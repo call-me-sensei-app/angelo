@@ -51,7 +51,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import kept_state, owned_paths, shared_replace, team_lock
+from . import kept_state, nofollow, owned_paths, shared_replace, team_lock
 
 FILE = "team-usage.json"
 LOCK = "team-usage.lock"
@@ -371,8 +371,8 @@ class UsageBuffer:
                 pass
             return
         temporary = self.path + ".tmp"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        with os.fdopen(os.open(temporary, flags, 0o600), "w", encoding="utf-8") as handle:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        with os.fdopen(nofollow.open(temporary, flags, 0o600), "w", encoding="utf-8") as handle:
             handle.write(_encode(owners))
             handle.flush()
             os.fsync(handle.fileno())

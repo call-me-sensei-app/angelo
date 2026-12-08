@@ -711,6 +711,7 @@ static const EnumPropertyItem spreadsheet_table_id_type_items[] = {
 #  include <memory>
 #  include <fmt/format.h>
 
+#  include "BKE_angelo_struct_lifetime.hh"
 #  include "AS_asset_representation.hh"
 
 #  include "DNA_anim_types.h"
@@ -765,6 +766,7 @@ static const EnumPropertyItem spreadsheet_table_id_type_items[] = {
 #  include "ED_clip.hh"
 #  include "ED_fileselect.hh"
 #  include "ED_image.hh"
+#  include "ED_uv_inspect.hh"
 #  include "ED_node.hh"
 #  include "ED_render.hh"
 #  include "ED_screen.hh"
@@ -793,6 +795,12 @@ namespace blender {
 /* -------------------------------------------------------------------- */
 /** \name Private Utilities
  * \{ */
+
+/* Angelo: BKE_angelo_struct_lifetime.hh. */
+static int rna_Space_session_uid_get(PointerRNA *ptr)
+{
+  return int(bke::struct_lifetime_number(ptr->data));
+}
 
 static StructRNA *rna_Space_refine(PointerRNA *ptr)
 {
@@ -2133,6 +2141,39 @@ static std::optional<std::string> rna_SpaceUVEditor_path(const PointerRNA *ptr)
 static PointerRNA rna_SpaceImageEditor_uvedit_get(PointerRNA *ptr)
 {
   return RNA_pointer_create_with_parent(*ptr, RNA_SpaceUVEditor, ptr->data);
+}
+
+/* Angelo: the UV inspection overlay's counts, as it last finished them (0 before it has). */
+static int rna_SpaceUVEditor_inspect_count(PointerRNA *ptr, int geometry::UVInspectCounts::*member)
+{
+  const geometry::UVInspectCounts *counts = ed::uv_inspect::counts_for_space(
+      *static_cast<const SpaceImage *>(ptr->data), nullptr);
+  return counts ? counts->*member : 0;
+}
+#  define RNA_UV_INSPECT_COUNT_GETTER(name) \
+    static int rna_SpaceUVEditor_inspect_##name##_get(PointerRNA *ptr) \
+    { \
+      return rna_SpaceUVEditor_inspect_count(ptr, &geometry::UVInspectCounts::name); \
+    }
+RNA_UV_INSPECT_COUNT_GETTER(faces)
+RNA_UV_INSPECT_COUNT_GETTER(islands)
+RNA_UV_INSPECT_COUNT_GETTER(stacked_islands)
+RNA_UV_INSPECT_COUNT_GETTER(overlap_faces)
+RNA_UV_INSPECT_COUNT_GETTER(padding_faces)
+RNA_UV_INSPECT_COUNT_GETTER(flipped_faces)
+RNA_UV_INSPECT_COUNT_GETTER(bounds_faces)
+RNA_UV_INSPECT_COUNT_GETTER(overlap_islands)
+RNA_UV_INSPECT_COUNT_GETTER(padding_islands)
+RNA_UV_INSPECT_COUNT_GETTER(flipped_islands)
+RNA_UV_INSPECT_COUNT_GETTER(bounds_islands)
+#  undef RNA_UV_INSPECT_COUNT_GETTER
+
+static bool rna_SpaceUVEditor_inspect_is_current_get(PointerRNA *ptr)
+{
+  bool current = false;
+  const geometry::UVInspectCounts *counts = ed::uv_inspect::counts_for_space(
+      *static_cast<const SpaceImage *>(ptr->data), &current);
+  return counts && current;
 }
 
 static void rna_SpaceImageEditor_mode_update(Main *bmain, Scene *scene, PointerRNA *ptr)
@@ -4451,6 +4492,17 @@ static void rna_def_space(BlenderRNA *brna)
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_ui_text(prop, "Type", "Space data type");
 
+  /* Angelo: an identity that outlives a free (BKE_angelo_struct_lifetime.hh). */
+  prop = RNA_def_property(srna, "session_uid", PROP_INT, PROP_NONE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_int_funcs(prop, "rna_Space_session_uid_get", nullptr, nullptr);
+  RNA_def_property_range(prop, 1, INT_MAX);
+  RNA_def_property_ui_text(prop,
+                           "Session UID",
+                           "A number for this operator, editor or modifier that is never 0 and "
+                           "never given to another one in this session, unlike its address (not "
+                           "saved in files)");
+
   /* Access to #V2D_VIEWSYNC_SCREEN_TIME. */
   prop = RNA_def_property(srna, "show_locked_time", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_funcs(prop, "rna_Space_view2d_sync_get", "rna_Space_view2d_sync_set");
@@ -4584,6 +4636,128 @@ static void rna_def_space_image_uv(BlenderRNA *brna)
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", SI_DRAW_METADATA);
   RNA_def_property_ui_text(prop, "Show Metadata", "Display metadata properties of the image");
   RNA_def_property_update(prop, NC_SPACE | ND_SPACE_IMAGE, nullptr);
+
+  /* Angelo: UV inspection overlay (doc/angelo/uv_inspect.rst). */
+  prop = RNA_def_property(srna, "show_inspect", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "uv_inspect.flag", SI_UV_INSPECT_SHOW);
+  RNA_def_property_ui_text(prop,
+                           "Inspect UVs",
+                           "Mark faces whose UVs overlap, sit closer to another island than the padding, are "
+                           "mirrored, or leave their tile");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_IMAGE, nullptr);
+
+  prop = RNA_def_property(srna, "inspect_overlap", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "uv_inspect.flag", SI_UV_INSPECT_OVERLAP);
+  RNA_def_property_ui_text(
+      prop, "Overlapping", "Mark faces whose UVs cover part of another face (stacked islands aside)");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_IMAGE, nullptr);
+
+  prop = RNA_def_property(srna, "inspect_padding", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "uv_inspect.flag", SI_UV_INSPECT_PADDING);
+  RNA_def_property_ui_text(prop,
+                           "Too Close",
+                           "Mark faces closer to another island of their tile than the padding the texture "
+                           "size and mip levels need");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_IMAGE, nullptr);
+
+  prop = RNA_def_property(srna, "inspect_flipped", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "uv_inspect.flag", SI_UV_INSPECT_FLIPPED);
+  RNA_def_property_ui_text(prop, "Flipped", "Mark faces whose UVs are mirrored");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_IMAGE, nullptr);
+
+  prop = RNA_def_property(srna, "inspect_bounds", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "uv_inspect.flag", SI_UV_INSPECT_BOUNDS);
+  RNA_def_property_ui_text(prop,
+                           "Out of Bounds",
+                           "Mark islands outside their UDIM tile, or outside 0 to 1 when the image has no "
+                           "UDIM tiles");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_IMAGE, nullptr);
+
+  prop = RNA_def_property(srna, "inspect_texture_size", PROP_INT, PROP_PIXEL);
+  RNA_def_property_int_sdna(prop, nullptr, "uv_inspect.texture_size");
+  RNA_def_property_range(prop, 16, 65536);
+  RNA_def_property_ui_range(prop, 64, 16384, 64, -1);
+  RNA_def_property_ui_text(prop, "Texture Size", "Texture width in pixels the padding is measured for");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_IMAGE, nullptr);
+
+  prop = RNA_def_property(srna, "inspect_mips", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "uv_inspect.mips");
+  RNA_def_property_range(prop, 0, 16);
+  RNA_def_property_ui_range(prop, 0, 12, 1, -1);
+  RNA_def_property_ui_text(prop,
+                           "Mip Levels",
+                           "Mip levels the padding must survive: islands closer than 2^(levels+1) texels are "
+                           "too close");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_IMAGE, nullptr);
+
+  prop = RNA_def_property(srna, "inspect_opacity", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_float_sdna(prop, nullptr, "uv_inspect.opacity");
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(prop, "Inspect Opacity", "Opacity of the marked faces");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_IMAGE, nullptr);
+
+  struct InspectCount {
+    const char *identifier;
+    const char *name;
+    const char *description;
+    const char *get;
+  };
+  const InspectCount inspect_counts[] = {
+      {"inspect_faces", "Inspected Faces", "Faces the overlay inspected", "rna_SpaceUVEditor_inspect_faces_get"},
+      {"inspect_islands",
+       "Inspected Islands",
+       "UV islands the overlay found",
+       "rna_SpaceUVEditor_inspect_islands_get"},
+      {"inspect_stacked_islands",
+       "Stacked Islands",
+       "Islands lying exactly on another (an intentional stack, never counted as overlapping)",
+       "rna_SpaceUVEditor_inspect_stacked_islands_get"},
+      {"inspect_overlap_faces",
+       "Overlapping Faces",
+       "Faces whose UVs overlap other faces",
+       "rna_SpaceUVEditor_inspect_overlap_faces_get"},
+      {"inspect_padding_faces",
+       "Too Close Faces",
+       "Faces closer to another island than the padding",
+       "rna_SpaceUVEditor_inspect_padding_faces_get"},
+      {"inspect_flipped_faces",
+       "Flipped Faces",
+       "Faces whose UVs are mirrored",
+       "rna_SpaceUVEditor_inspect_flipped_faces_get"},
+      {"inspect_bounds_faces",
+       "Out of Bounds Faces",
+       "Faces of islands outside their tile",
+       "rna_SpaceUVEditor_inspect_bounds_faces_get"},
+      {"inspect_overlap_islands",
+       "Overlapping Islands",
+       "Islands with an overlapping face",
+       "rna_SpaceUVEditor_inspect_overlap_islands_get"},
+      {"inspect_padding_islands",
+       "Too Close Islands",
+       "Islands with a face closer to another island than the padding",
+       "rna_SpaceUVEditor_inspect_padding_islands_get"},
+      {"inspect_flipped_islands",
+       "Flipped Islands",
+       "Islands with a mirrored face",
+       "rna_SpaceUVEditor_inspect_flipped_islands_get"},
+      {"inspect_bounds_islands",
+       "Out of Bounds Islands",
+       "Islands outside their tile",
+       "rna_SpaceUVEditor_inspect_bounds_islands_get"},
+  };
+  for (const InspectCount &count : inspect_counts) {
+    prop = RNA_def_property(srna, count.identifier, PROP_INT, PROP_NONE);
+    RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+    RNA_def_property_int_funcs(prop, count.get, nullptr, nullptr);
+    RNA_def_property_ui_text(prop, count.name, count.description);
+  }
+
+  prop = RNA_def_property(srna, "inspect_is_current", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_boolean_funcs(prop, "rna_SpaceUVEditor_inspect_is_current_get", nullptr);
+  RNA_def_property_ui_text(prop,
+                           "Inspection Current",
+                           "The counts match the UVs as they are (otherwise new ones are being made)");
 
   prop = RNA_def_property(srna, "show_uv", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", SI_NO_DRAW_UV_GUIDE);

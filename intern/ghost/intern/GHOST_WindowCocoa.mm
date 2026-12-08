@@ -7,6 +7,7 @@
 #include "GHOST_ContextNone.hh"
 #include "GHOST_Debug.hh"
 #include "GHOST_SystemCocoa.hh"
+#include "GHOST_WindowManager.hh"
 
 /* Don't generate OpenGL deprecation warning. This is a known thing, and is not something easily
  * solvable in a short term. */
@@ -887,6 +888,21 @@ GHOST_TSuccess GHOST_WindowCocoa::setOrder(GHOST_TWindowOrder order)
         [NSApp activateIgnoringOtherApps:YES];
       }
       orderFrontAndMakeKey(window_, system_cocoa_->window_focus_);
+      if (!system_cocoa_->window_focus_ && ![NSApp isActive]) {
+        /* Without window focus (`--no-window-focus`) AppKit does not send
+         * windowDidBecomeKey:/windowDidResignKey: while the application is inactive, even though
+         * the helper ordered this window frontmost within the application and made it key. Sync
+         * GHOST and WM activation as createWindow does so winactive matches the native order. */
+        GHOST_WindowManager *wm = system_cocoa_->getWindowManager();
+        GHOST_WindowCocoa *prev = wm ? static_cast<GHOST_WindowCocoa *>(wm->getActiveWindow()) :
+                                       nullptr;
+        if (prev && prev != this) {
+          system_cocoa_->handleWindowEvent(GHOST_kEventWindowDeactivate, prev);
+        }
+        if (prev != this) {
+          system_cocoa_->handleWindowEvent(GHOST_kEventWindowActivate, this);
+        }
+      }
     }
     else {
       NSArray *windowsList;

@@ -90,7 +90,7 @@ def chat():
 def hits():
     from angelo_agent import chat_view
     area, _ = chat()
-    return chat_view._views.get(area.as_pointer(), {}).get("hits", [])
+    return chat_view._views.get(area.session_uid, {}).get("hits", [])
 
 
 def actions():
@@ -98,26 +98,30 @@ def actions():
 
 
 def click(action, value=None):
-    """Press and release on the drawn button, exactly where a person would click."""
-    area, region = chat()
-    rect = next(r for r, a, v in hits() if a == action and (value is None or v == value))
-    from qa_input import chat_point   # The chat's points as window pixels (its scale, right to left mirrored).
-    x, y = chat_point(region, rect)
+    """Press and release on the drawn button, exactly where a person would click, once its place has settled (rows
+    the start-up checks add move it; qa_input.click_settled)."""
     import qa_input
-    if action in qa_input.GRANT_ACTIONS:   # It reaches a grant: only a person's click (move, then press).
-        return qa_input.press(window(), x, y)
-    window().event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)
-    window().event_simulate(type='LEFTMOUSE', value='PRESS', x=x, y=y)
-    window().event_simulate(type='LEFTMOUSE', value='RELEASE', x=x, y=y)
+    from angelo_agent import chat_view
+    find = lambda: next((r for r, a, v in hits() if a == action and (value is None or v == value)), None)  # noqa: E731
+
+    def fire(rect):
+        x, y = qa_input.chat_point(chat()[1], rect)   # The chat's points as window pixels (scale, mirrored).
+        if action in qa_input.GRANT_ACTIONS:   # It reaches a grant: only a person's click (move, then press).
+            return qa_input.press(window(), x, y)
+        window().event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)
+        window().event_simulate(type='LEFTMOUSE', value='PRESS', x=x, y=y)
+        window().event_simulate(type='LEFTMOUSE', value='RELEASE', x=x, y=y)
+    qa_input.click_settled(lambda: chat_view._views.get(chat()[0].session_uid, {}), find, fire)
 
 
 def click_welcome(action, value=None):
     """Click the welcome screen's own button, in window coordinates."""
     from angelo_agent import intro
-    area = next(a for a in window().screen.areas if a.as_pointer() == intro._open["area"])
+    area = next(a for a in window().screen.areas if a.session_uid == intro._open["area"])
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in intro._open["plan"]["hits"] if a == action and (value is None or v == value))
     x, y = qa_hit.ipoint(qa_hit.PIXELS, region, rect)
+    state.setdefault("welcome_clicks", []).append({"action": action, "rect": list(rect), "at": [x, y]})
     import qa_input
     if action in qa_input.GRANT_ACTIONS:   # It reaches a grant: only a person's click (move, then press).
         return qa_input.press(window(), x, y)
@@ -143,7 +147,7 @@ def click_card(action, value=None):
     """Click the visible card's own control, in window coordinates."""
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in reversed(active.plan.hits) if a == action and (value is None or v == value))
     x, y = qa_hit.ipoint(qa_hit.PIXELS, region, rect)  # Mirrored back in a right-to-left language.
@@ -176,7 +180,7 @@ def menu_pixels(path):
     import popup_pixels
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rgb = popup_pixels.load(path)
     k = rgb.shape[1] / window().width   # Screenshot pixels per window pixel.
@@ -372,7 +376,7 @@ def tick():
                 return .1
             capture("first-run-0-setup-narrow.png")
             plan = card_host._active.plan
-            area = next(a for a in window().screen.areas if a.as_pointer() == card_host._active.area)
+            area = next(a for a in window().screen.areas if a.session_uid == card_host._active.area)
             region = next(r for r in area.regions if r.type == 'WINDOW')
             checks["narrow_card_fits_its_view"] = (plan.card[0] >= 0 and plan.card[0] + plan.card[2] <= region.width
                                                    and plan.card[1] >= 0 and plan.card[1] + plan.card[3] <= region.height)
@@ -529,8 +533,40 @@ def tick():
                 return .2   # What the click opens, once it lands: the state, not a time.
             capture("first-run-6-api-key-form.png")
             checks["api_key_form_not_preferences"] = not preferences_open() and bool(quick_connect._key_form)
-            window().event_simulate(type='ESC', value='PRESS', x=10, y=10)
-            window().event_simulate(type='ESC', value='RELEASE', x=10, y=10)
+            state["phase"] = "api_sheet_drawn"
+            return .2
+        if phase == "api_sheet_drawn":
+            # The sheet is a modal card over the 3D view, and Esc is its own only with the pointer over that view
+            # (card_host_input.keeps_key: never outside it): Esc pressed over the top bar left it open, and the open
+            # sheet held the later Manual mode change for ever (layout_blocking; b6edc4dae33 recheck2). As a person
+            # dismisses it: the sheet drawn in its own view (the key form is set before the sheet opens), the
+            # pointer on that view, Esc, and that sheet must close (no sheet within the wait: a failure).
+            from angelo_agent import card_host
+
+            def drawn_sheet():
+                sheet = card_host._active
+                if sheet is None or getattr(sheet.card, "kind", None) != "connection_sheet" or sheet.plan is None:
+                    return None
+                area = next((a for a in window().screen.areas if a.session_uid == sheet.area), None)
+                region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
+                return (sheet, region) if region is not None else None
+            if not wait(phase, lambda: drawn_sheet() is not None, limit=10):
+                return .2
+            sheet, region = drawn_sheet()
+            checks["the_connection_sheet_is_shown"] = True
+            x, y = region.x + region.width // 2, region.y + region.height // 2
+            window().event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)
+            window().event_simulate(type='ESC', value='PRESS', x=x, y=y)
+            window().event_simulate(type='ESC', value='RELEASE', x=x, y=y)
+            state["sheet_kind"], state["sheet_card_id"] = sheet.card.kind, id(sheet.card)
+            state["phase"] = "api_form_closed"
+            return .3
+        if phase == "api_form_closed":
+            from angelo_agent import card_host
+            if not wait(phase, lambda: id(getattr(card_host._active, "card", None)) != state["sheet_card_id"]
+                        and not card_host.is_active("connection_sheet")):
+                return .2
+            checks["escape_over_the_sheet_closes_it"] = True
             state["phase"] = "intro_again"
             return .4
         if phase == "intro_again":
@@ -550,6 +586,13 @@ def tick():
             state["phase"] = "standard"
             return .4
         if phase == "standard":
+            # Each part of the wait, kept so a timeout says which one never came (and the mode change's own error).
+            state["standard_wait"] = {"director": director.is_director(window()), "started": qa_boot.started(),
+                                      "preferred_mode": director.preferred_mode(), "welcome_open": intro.is_open(),
+                                      "mode_changing": director._timer is not None, "last_error": director.last_error,
+                                      "boot_waiting_on": qa_boot.waiting_on(),
+                                      "modal_operators": [getattr(op, "bl_idname", type(op).__name__)
+                                                          for op in getattr(window(), "modal_operators", ())]}
             if not wait(phase, lambda: not director.is_director(window()) and qa_boot.started()
                         and director.preferred_mode() == "MANUAL"):
                 return .2

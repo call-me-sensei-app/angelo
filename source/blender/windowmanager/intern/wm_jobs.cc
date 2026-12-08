@@ -28,6 +28,7 @@
 #  include "BLI_winstuff.hh"
 #endif
 
+#include "BKE_angelo_document_resume.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_report.hh"
@@ -150,6 +151,14 @@ struct wmJob {
   const void *owner;
   eWM_JobFlag flag;
   bool suspended, running, ready;
+  /**
+   * Angelo: the job's init callback is running (#WM_jobs_start). Code it runs (a depsgraph driver,
+   * a handler) can ask to kill this very job, which the start uses again after the init: the kill
+   * is then recorded in #angelo_kill_pending and done as soon as the init returns
+   * (#wm_jobs_end_killed_run), before #WM_jobs_start returns. #angelo_window_gone: the job's
+   * window was closed meanwhile (#wm_jobs_timer_end), so no new run starts in it.
+   */
+  bool angelo_initializing, angelo_kill_pending, angelo_window_gone;
   eWM_JobType job_type;
 
   /** Data shared with the worker code, so can be accessed and edited from several threads. */
@@ -188,22 +197,6 @@ struct wmJob {
   /** This run's ERROR and WARNING copies, made at the first one. */
   wm::angelo::JobReportsCapture *angelo_capture;
 };
-
-/**
- * Angelo: the job types whose runs keep their own reports: the table of `_bpy._angelo_jobs`
- * (`bpy_angelo_jobs.cc`), each made with a Scene as its owner.
- */
-static bool wm_job_angelo_keeps_reports(const eWM_JobType job_type)
-{
-  return ELEM(job_type,
-              WM_JOB_TYPE_RENDER,
-              WM_JOB_TYPE_OBJECT_BAKE,
-              WM_JOB_TYPE_POINTCACHE,
-              WM_JOB_TYPE_BAKE_GEOMETRY_NODES,
-              WM_JOB_TYPE_USD_EXPORT,
-              WM_JOB_TYPE_ALEMBIC_EXPORT,
-              WM_JOB_TYPE_OBJECT_SIM_FLUID);
-}
 
 /** Angelo: the job whose end callbacks run now (#wm_job_end), or null. Main thread only. */
 static wmJob *angelo_ending_job = nullptr;
@@ -436,7 +429,7 @@ wmJob *WM_jobs_get(wmWindowManager *wm,
     BKE_reports_init(wm_job->worker_status.reports, RPT_STORE | RPT_PRINT);
     BKE_report_print_level_set(wm_job->worker_status.reports, RPT_WARNING);
 
-    if (owner && wm_job_angelo_keeps_reports(job_type)) {
+    if (owner && wm::angelo::job_keeps_reports(job_type)) {
       const ID *owner_id = static_cast<const ID *>(owner);
       BLI_assert(GS(owner_id->name) == ID_SCE);
       wm_job->angelo_keeps_reports = true;
@@ -465,7 +458,10 @@ bool WM_jobs_progress_test(const wmWindowManager *wm, const void *owner, int job
       continue;
     }
 
-    if ((wm_job.flag & WM_JOB_PROGRESS) && (wm_job.running || wm_job.suspended)) {
+    /* Angelo: a quiet job's progress is shown by its owner, not here (#WM_JOB_QUIET). */
+    if ((wm_job.flag & WM_JOB_PROGRESS) && !(wm_job.flag & WM_JOB_QUIET) &&
+        (wm_job.running || wm_job.suspended))
+    {
       return true;
     }
   }
@@ -502,7 +498,7 @@ static void wm_jobs_update_progress_bars(wmWindowManager *wm)
 
   for (wmJob &wm_job : wm->runtime->jobs) {
     if (wm_job.threads.first() && !wm_job.ready) {
-      if (wm_job.flag & WM_JOB_PROGRESS) {
+      if ((wm_job.flag & WM_JOB_PROGRESS) && !(wm_job.flag & WM_JOB_QUIET)) {
         /* Accumulate global progress for running jobs. */
         jobs_progress++;
         total_progress += wm_job.worker_status.progress;
@@ -696,6 +692,14 @@ static void wm_jobs_test_suspend_stop(wmWindowManager *wm, wmJob *test)
         continue;
       }
 
+      /* Angelo: wait for every job whose thread evaluates or writes the document. */
+      if ((test->flag & WM_JOB_AFTER_DOCUMENT_WRITERS) &&
+          WM_jobs_type_evaluates_document(wm_job.job_type))
+      {
+        suspend = true;
+        continue;
+      }
+
       /* If new job is not render, then check for same job type. */
       if (0 == (test->flag & WM_JOB_EXCL_RENDER)) {
         if (wm_job.job_type != test->job_type) {
@@ -729,7 +733,19 @@ static void wm_jobs_test_suspend_stop(wmWindowManager *wm, wmJob *test)
 #endif
 }
 
+static bool wm_jobs_start_ex(wmWindowManager *wm, wmJob *wm_job);
+static bool wm_jobs_end_killed_run(wmWindowManager *wm, wmJob *wm_job);
+
 void WM_jobs_start(wmWindowManager *wm, wmJob *wm_job)
+{
+  wm_jobs_start_ex(wm, wm_job);
+}
+
+/**
+ * #WM_jobs_start. Returns false when \a wm_job no longer exists: code its init ran killed it, so it
+ * was ended and freed before this returned (#wm_jobs_end_killed_run).
+ */
+static bool wm_jobs_start_ex(wmWindowManager *wm, wmJob *wm_job)
 {
   if (wm_job->running) {
     /* Signal job to end and restart. */
@@ -764,9 +780,25 @@ void WM_jobs_start(wmWindowManager *wm, wmJob *wm_job)
         wm_job->running = true;
 
         if (wm_job->initjob) {
+          /* Angelo: code the init runs never replaces the document the start resumes in. */
+          const bke::angelo::DocumentResumeScope resume_scope;
+          wm_job->angelo_initializing = true;
           wm_job->initjob(wm_job->run_customdata);
+          wm_job->angelo_initializing = false;
         }
-
+        /* Angelo: a job whose window code its init ran closed (a first run has no timer yet, which
+         * the window's close would find) never starts in it. */
+        if (wm_job->win && BLI_findindex(&wm->windows, wm_job->win) == -1) {
+          wm_job->angelo_window_gone = true;
+          wm_job->angelo_kill_pending = true;
+        }
+        /* Angelo: killed by code its init ran: no thread starts; the run ends now, and a run asked
+         * for after the kill starts (a driver that refreshes the preview its job draws). */
+        if (wm_job->angelo_kill_pending) {
+          return wm_jobs_end_killed_run(wm, wm_job);
+        }
+      }
+      if (wm_job->suspended == false) {
         wm_job->worker_status.stop = false;
         wm_job->ready = false;
         wm_job->worker_status.progress = 0.0;
@@ -796,6 +828,7 @@ void WM_jobs_start(wmWindowManager *wm, wmJob *wm_job)
       printf("job fails, not initialized\n");
     }
   }
+  return true;
 }
 
 static void wm_job_end(wmWindowManager *wm, wmJob *wm_job)
@@ -862,6 +895,22 @@ static void wm_job_free(wmWindowManager *wm, wmJob *wm_job)
 /* Stop job, end thread, free data completely. */
 static void wm_jobs_kill_job(wmWindowManager *wm, wmJob *wm_job)
 {
+  if (wm_job->angelo_initializing) {
+    /* Angelo: asked from inside its own init, which #WM_jobs_start resumes after: deferred. A run
+     * asked for before the kill is dropped now, as a kill drops it; only one asked for after it
+     * starts once the init returns (#wm_jobs_end_killed_run). */
+    wm_job->angelo_kill_pending = true;
+    wm_job->worker_status.stop = true;
+    if (wm_job->customdata) {
+      wm_job->free(wm_job->customdata);
+      wm_job->customdata = nullptr;
+    }
+    if (wm_job->angelo_pending_reports) {
+      wm_job->angelo_pending_reports = nullptr;
+      wm_job_angelo_attached_update(wm_job);
+    }
+    return;
+  }
   bool update_progress = (wm_job->flag & WM_JOB_PROGRESS) != 0;
 
   if (wm_job->running) {
@@ -904,11 +953,67 @@ static void wm_jobs_kill_job(wmWindowManager *wm, wmJob *wm_job)
   }
 }
 
+/**
+ * Angelo: end a run that code its own init killed (#angelo_kill_pending), with no thread started:
+ * its end and cancel callbacks run and its data is freed, as a kill does. A run asked for after the
+ * kill (`customdata` set again: a restart) then starts, as #wm_jobs_handle_finished starts one,
+ * unless the job's window was closed meanwhile; otherwise the job is removed. Returns whether
+ * \a wm_job still exists.
+ */
+static bool wm_jobs_end_killed_run(wmWindowManager *wm, wmJob *wm_job)
+{
+  BLI_assert(wm_job->running && wm_job->threads.first() == nullptr);
+  const bool update_progress = (wm_job->flag & WM_JOB_PROGRESS) != 0;
+  wm_job->angelo_kill_pending = false;
+  wm_job->worker_status.stop = true;
+  if (wm_job->angelo_window_gone) {
+    /* Its window, and the timer it held, are freed (#wm_window_free): neither is used again. */
+    wm_job->wt = nullptr;
+    wm_job->win = nullptr;
+  }
+  wm_job_end(wm, wm_job);
+
+  const bool restart_asked = wm_job->customdata != nullptr;
+  wm_job_free_run(wm, wm_job, restart_asked);
+  wm_job->run_customdata = nullptr;
+  wm_job->run_free = nullptr;
+  wm_job->running = false;
+
+  if (wm_job->angelo_window_gone && wm_job->customdata) {
+    /* No run starts in a window that is gone. */
+    wm_job->free(wm_job->customdata);
+    wm_job->customdata = nullptr;
+  }
+  if (wm_job->customdata) {
+    return wm_jobs_start_ex(wm, wm_job);
+  }
+  if (wm_job->wt) {
+    WM_event_timer_remove(wm, wm_job->win, wm_job->wt);
+    wm_job->wt = nullptr;
+  }
+  wm_job_free(wm, wm_job);
+  if (update_progress) {
+    wm_jobs_update_progress_bars(wm);
+  }
+  return false;
+}
+
 void WM_jobs_kill_all(wmWindowManager *wm)
 {
+  /* Angelo: a job whose init runs stays listed until that init returns, its kill deferred as any
+   * other kill of it is (#wm_jobs_kill_job: a run asked for before it is dropped). */
+  auto first_killable = [&]() -> wmJob * {
+    for (wmJob &job : wm->runtime->jobs) {
+      if (!job.angelo_initializing) {
+        return &job;
+      }
+      wm_jobs_kill_job(wm, &job);
+    }
+    return nullptr;
+  };
   wmJob *wm_job;
 
-  while ((wm_job = wm->runtime->jobs.first())) {
+  while ((wm_job = first_killable())) {
     wm_jobs_kill_job(wm, wm_job);
   }
 
@@ -980,6 +1085,14 @@ void wm_jobs_timer_end(wmWindowManager *wm, wmTimer *wt)
 {
   wmJob *wm_job = static_cast<wmJob *>(BLI_findptr(&wm->runtime->jobs, wt, offsetof(wmJob, wt)));
   if (wm_job) {
+    if (wm_job->angelo_initializing) {
+      /* Angelo: its window closes from inside its init; the kill is deferred (#wm_jobs_kill_job)
+       * and the window and its timers are freed before the init returns: neither is referred to
+       * again from now (a timer allocated meanwhile at the same address is not this job's). */
+      wm_job->angelo_window_gone = true;
+      wm_job->wt = nullptr;
+      wm_job->win = nullptr;
+    }
     wm_jobs_kill_job(wm, wm_job);
   }
 }
@@ -1020,7 +1133,9 @@ void wm_jobs_timer(wmWindowManager *wm, wmTimer *wt)
       }
     }
     else if (wm_job->suspended) {
-      WM_jobs_start(wm, wm_job);
+      if (!wm_jobs_start_ex(wm, wm_job)) {
+        wm_job = nullptr; /* Angelo: ended by code its init ran. */
+      }
     }
 
     /* Move pending reports generated by the worker thread to the WM main list. */
@@ -1096,6 +1211,17 @@ bool WM_jobs_has_pending_or_running(const wmWindowManager *wm)
 {
   for (const wmJob &job : wm->runtime->jobs) {
     if (job.running || job.customdata || job.run_customdata) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool WM_jobs_any_running(const wmWindowManager *window_manager,
+                         const FunctionRef<bool(eWM_JobType)> counts)
+{
+  for (const wmJob &job : window_manager->runtime->jobs) {
+    if ((job.running || job.suspended) && counts(eWM_JobType(job.job_type))) {
       return true;
     }
   }

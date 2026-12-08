@@ -87,10 +87,60 @@ class JournalWriter:
         self.lock = threading.RLock()
         self.last_write = None  # "append" or "rewrite": what the last successful save wrote (None: nothing).
         self.owned_fields = frozenset()  # Field values only the caller holds and never changes in place.
+        self._group_commit = None
+        self._last_sync_written = None
         self.reset()
+
+    def _check_async_owner(self):
+        """Subclass hook (``GuardedWriter``/``OwnedWriter``) re-checked before a background batch writes."""
+
+    def _ensure_group_commit(self):
+        if self._group_commit is None:
+            self._group_commit = journal.GroupCommitWriter(self.path, check_owner=self._check_async_owner)
+        return self._group_commit
+
+    def _on_group_flushed(self, written, error):
+        """Subclass hook (``GuardedWriter``) to update disk identity/CRC across async batches."""
+
+    def _apply_group_results(self, completed, error, *, raise_error=True):
+        for written in completed:
+            self._identity = written
+            self._on_group_flushed(written, None)
+        if error is not None:
+            self._on_group_flushed(None, error)
+            self.reset()
+            if raise_error:
+                raise error
+
+    def poll_async(self):
+        """Non-blocking: apply completed async batches and return any background write error."""
+        with self.lock:
+            gc = self._group_commit
+            if gc is None:
+                return None
+            completed, error = gc.drain_completed()
+            if completed or error is not None:
+                self._apply_group_results(completed, error, raise_error=False)
+            return error
+
+    def flush(self, *, raise_error=True):
+        """Synchronously flush any queued non-barrier background appends to disk."""
+        with self.lock:
+            gc = self._group_commit
+            if gc is not None and gc.has_pending():
+                self._apply_group_results(*gc.flush(), raise_error=raise_error)
 
     def reset(self):
         """Forget the file: the next save rewrites it whole."""
+        gc = getattr(self, "_group_commit", None)
+        if gc is not None:
+            if gc.has_pending():
+                completed, error = gc.flush()
+                for written in completed:
+                    self._on_group_flushed(written, None)
+                if error is not None:
+                    self._on_group_flushed(None, error)
+            gc.reset_identity(None)
         self._identity = None
         self._seq = 0
         self._base_bytes = self._tail_bytes = 0
@@ -160,6 +210,7 @@ class JournalWriter:
                              list(self._field_values.items()))
 
     def _commit_rewrite(self, data, field_bytes, rows, row_bytes, results, ledger, sealed, fields):
+        self.flush(raise_error=False)
         try:
             identity = journal.rewrite(self.path, data, self._before_replace)
         except BaseException:
@@ -167,6 +218,8 @@ class JournalWriter:
             raise
         self.reset()
         self._identity, self._base_bytes = identity, len(data)
+        if self._group_commit is not None:
+            self._group_commit.reset_identity(identity)
         self._fields = dict(field_bytes)
         self._field_values = dict(fields) if fields is not None else {}
         self._rows, self._row_bytes = rows, row_bytes
@@ -177,18 +230,24 @@ class JournalWriter:
         self.last_write = "rewrite"
 
     # -- one record ----------------------------------------------------------------
-    def append(self, fields, rows, results, ledger, sealed=0, *, changes_only=False):
-        """Append what changed since the last write. False when only a rewrite can describe it.
-
-        ``changes_only`` (a pump's owed save) encodes only the rows new or touched since, and the scrub's;
-        otherwise the current request's rows are compared too. Raises ``journal.FileChanged`` (nothing
-        written) when the file is not the one last written, and the write's own error otherwise; either
-        way the next save rewrites the whole file.
-        """
+    def append(self, fields, rows, results, ledger, sealed=0, *, changes_only=False, sync=True):
+        """Append what changed since the last write (``sync=False`` uses background group commit)."""
+        self._last_sync_written = None
+        if sync:
+            self.flush(raise_error=False)
+        elif self._group_commit is not None:
+            completed, error = self._group_commit.drain_completed()
+            if completed or error is not None:
+                self._apply_group_results(completed, error, raise_error=False)
         change = self._changes(fields, rows, results, ledger, sealed, changes_only)
         if change is None:
             return False
         changed, removed, (updates, length, new_sealed, carry), (results_part, result_values), ledger_change = change
+        if ledger_change and not sync:
+            self.flush(raise_error=False)
+            if not self.ready:
+                return False
+            sync = True
         parts = []
         if changed:
             parts.append(("set", journal.obj(changed)))
@@ -204,7 +263,13 @@ class JournalWriter:
         if parts:
             record = journal.obj([("seq", b"%d" % (self._seq + 1))] + parts) + b"\n"
             try:
-                self._identity = journal.append(self.path, self._identity, record)
+                if sync:
+                    self._identity = journal.append(self.path, self._identity, record)
+                    self._last_sync_written = self._identity
+                    if self._group_commit is not None:
+                        self._group_commit.reset_identity(self._identity)
+                else:
+                    self._ensure_group_commit().enqueue(self._identity, record)
             except BaseException:
                 self.reset()
                 raise

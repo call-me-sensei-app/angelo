@@ -47,6 +47,13 @@ WATCH_SECONDS = 0.5   # How often a hosting worker's process is checked while it
 # Test-only names a worker keeps: a QA fault probe, and a test's isolated-profile marker (suite_isolation), so a suite
 # that serves as the worker runs in place, never relaunched under another process id. Absent outside tests.
 QA_ENVIRONMENT = qa_environment.NAMES
+# Release switches forwarded to hosted workers only when explicitly set to a valid value in Angelo's environment.
+RELEASE_SWITCHES = {
+    "ANGELO_LEAN_PLAN_SCHEMA": frozenset({"0", "1"}),
+    "ANGELO_ADAPTIVE_EFFORT": frozenset({"0", "1"}),
+    "ANGELO_ADAPTIVE_VIEW_RESOLUTION": frozenset({"0", "1"}),
+    "ANGELO_WORKER_MODEL_TIER": frozenset({"fast", "balanced"}),
+}
 
 
 class WorkerUnavailable(RuntimeError):
@@ -100,6 +107,10 @@ def worker_environment(environ, private, platform=None):
                 ANGELO_DISABLE_LOCAL_CLI="1", ANGELO_DISABLE_KEYCHAIN="1")
     from . import strict_flag   # It loads no preferences: Strict script protection as this Angelo has it.
     kept.update(strict_flag.carried())
+    for name, allowed in RELEASE_SWITCHES.items():
+        value = environ.get(name)
+        if isinstance(value, str) and value in allowed:
+            kept[name] = value
     return kept
 
 

@@ -46,7 +46,8 @@ CHOICE = APPROVED_ITEM.variants[0].browser_choice
 
 class SelectedTests(unittest.TestCase):
  @contextmanager
- def fixture(self,*,cancel=False,allow_error=False,deny_error=False,file_error=False,payload=b'12345678'):
+ def fixture(self,*,cancel=False,allow_error=False,deny_error=False,file_error=False,landing_error=False,
+             payload=b'12345678'):
   events=[];stop=threading.Event();account=AccountObservation('account', 'profile', 'runtime')
   row=SimpleNamespace(control_fingerprint=ROW.control_fingerprint, disabled=False, format=ROW.format,
                       filename=ROW.filename, quality_label=ROW.quality_label)
@@ -75,6 +76,8 @@ class SelectedTests(unittest.TestCase):
    _selected_transfer=None,_download_cleanup=None,_combined_stop=lambda value:value,current_account=lambda value:account)
   class Landing:
    path=Path('/private/tmp/fixture-private-landing')
+   def verify(self):
+    if landing_error:raise BrowserUnavailable('DOWNLOAD_LANDING_CHANGED')
    def remove(self):events.append(('landing-removed',None));self.path=None
   class File:
    size = len(payload)
@@ -128,6 +131,12 @@ class SelectedTests(unittest.TestCase):
    with self.assertRaisesRegex(BrowserUnavailable,'DOWNLOAD_SELECTION_CHANGED'):
     with selected.open_selected(c,APPROVED_ITEM,CHOICE,a,stop,256*1024*1024):pass
    click.assert_not_called();self.assertFalse(any(m=='Browser.setDownloadBehavior'for m,v in events))
+ def test_landing_refusal_precedes_writer_configuration_and_click(self):
+  with self.fixture(landing_error=True)as(c,a,p,events,stop,click):
+   with self.assertRaisesRegex(BrowserUnavailable,'DOWNLOAD_LANDING_CHANGED'):
+    with selected.open_selected(c,APPROVED_ITEM,CHOICE,a,stop,256*1024*1024):self.fail('Refused landing used')
+   self.assertFalse(any(method=='Browser.setDownloadBehavior'for method,_ in events))
+   click.assert_not_called()
  def test_actual_canceled_terminal_never_verifies_or_yields_file(self):
   with self.fixture(cancel=True)as(c,a,p,events,stop,click):
    with self.assertRaisesRegex(BrowserUnavailable,'CANCELLED'):
@@ -212,7 +221,9 @@ class SelectedTests(unittest.TestCase):
    fixture.connection.listing.assert_called_once()
    fixture.connection.open_selected.assert_called_once()
    item, variant = fixture.expected
-   self.assertIs(fixture.connection.open_selected.call_args.args[0], item)
+   # The download gets the listing as authorize checked it: the same reviewed facts (fab_provider._reviewed).
+   from angelo_agent.fab_provider import _reviewed
+   self.assertEqual(_reviewed(fixture.connection.open_selected.call_args.args[0]), _reviewed(item))
    self.assertIs(fixture.connection.open_selected.call_args.args[1], variant.browser_choice)
    fixture.click.assert_called_once()
 

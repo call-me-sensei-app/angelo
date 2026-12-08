@@ -42,7 +42,7 @@ class AngeloTrialTests(unittest.TestCase):
         try:   # Closed before its folder goes: Windows cannot remove an open database.
             with mock.patch.object(eval_live_agent.subprocess, "run", run), \
                     mock.patch.object(eval_live_agent, "trial_environment", environment), \
-                    mock.patch.object(eval_live_agent.addon_pin, "trial_stamp", return_value={}), \
+                    mock.patch.object(eval_live_agent.addon_pin, "trial_stamp", return_value={"imports": "checkout"}), \
                     mock.patch.object(eval_live_agent.trace_export, "after_trial", lambda folder, report, *a, **k: report):
                 return eval_live_agent.run_trial(Path("/bin/true"), root / "out", accounts, args, 1, 1)
         finally:

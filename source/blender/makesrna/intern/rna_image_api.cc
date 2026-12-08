@@ -22,6 +22,7 @@
 
 #ifdef RNA_RUNTIME
 
+#  include "BLI_angelo_writers.hh"
 #  include "BLI_listbase.hh"
 #  include "BLI_math_base_c.hh"
 #  include "BLI_string.hh"
@@ -81,6 +82,7 @@ static void rna_Image_save_render(Image *image,
       opts.im_format.quality = clamp_i(quality, 0, 100);
     }
 
+    const angelo_writers::ArgumentPath argument(&opts);
     if (!BKE_image_save(reports, bmain, image, nullptr, &opts)) {
       BKE_reportf(
           reports, RPT_ERROR, "Image '%s' could not be saved to '%s'", image->id.name + 2, path);
@@ -114,6 +116,7 @@ static void rna_Image_save(Image *image,
       opts.im_format.quality = clamp_i(quality, 0, 100);
     }
     opts.save_copy = save_copy;
+    const angelo_writers::ArgumentPath argument(path && path[0] ? &opts : nullptr);
     if (!BKE_image_save(reports, bmain, image, nullptr, &opts)) {
       BKE_reportf(reports,
                   RPT_ERROR,

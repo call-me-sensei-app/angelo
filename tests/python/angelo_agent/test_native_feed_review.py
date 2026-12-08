@@ -79,6 +79,15 @@ class Harness(TurnContextFixture):
         for value in patches:
             value.start()
             self.addCleanup(value.stop)
+        self._accepted_rounds = 0
+        record_accepted = self.c.record_provider_accepted
+
+        def count_accepted(*args, **kwargs):
+            before = self.c._accepted_ledger
+            record_accepted(*args, **kwargs)
+            if self.c._accepted_ledger is not None and self.c._accepted_ledger is not before:
+                self._accepted_rounds += 1
+        self.c.record_provider_accepted = count_accepted
         self._prepare = turn_context.prepare
         self._prepare(self.window, self.chat).commit()  # An earlier turn of this chat.
         self.built = []
@@ -92,7 +101,10 @@ class Harness(TurnContextFixture):
         self.addCleanup(recorder.stop)
 
     def tearDown(self):
-        self.c.close()
+        # Give background performance/usage writers the full host hang cap to drain before removing self.directory.
+        write_turn = sys.modules[Controller.__module__].write_turn
+        with patch.object(write_turn, "CLOSE_SECONDS", CAP_S):
+            self.c.close()
         self.directory.cleanup()
         super().tearDown()
 
@@ -119,6 +131,7 @@ class Harness(TurnContextFixture):
 
     def send(self, text):
         """What console.execute does: prepare, send, commit."""
+        self._accepted_rounds = 0
         turn = self._prepare(self.window, self.chat, message=text)
         self.c.send(text, turn.observation, recovery_evidence=turn.recovery_evidence)
         turn.commit()
@@ -153,7 +166,7 @@ class Harness(TurnContextFixture):
 
     def continuation_accepted(self):
         """The continuation's message was answered (the fixture's assistant event counts as acceptance)."""
-        return len(self.prompts) >= 2 and self.c._accepted_ledger is not None
+        return len(self.prompts) >= 2 and self._accepted_rounds >= 2 and self.c._accepted_ledger is not None
 
 
 class DefectRepeatedEditDeltaTests(Harness):

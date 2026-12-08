@@ -22,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angelo-gui-smoke"))
 OUT.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # eval_addon_source, beside this script.
+import eval_addon_source  # noqa: E402  The add-on this app imports: the checkout's, or on another app its own.
+eval_addon_source.install()
 addon_utils.enable("angelo_agent", default_set=False, persistent=False)
 from angelo_agent import ui, console, chat_view, preferences_ui
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # qa_operator, beside this suite.
@@ -209,7 +212,7 @@ def tick():
                 bpy.ops.angelo.attach_reference(filepath=str(image))
             state["checks"]["reference_snapshot_attached"] = len(controller.attachments) == 1 and Path(controller.attachments[0]["path"]).read_bytes() == image.read_bytes()
             capture("chat-reference-attached.png", main_window)
-            state["checks"]["chat_controls_have_hits"] = {"model", "approval", "attach", "voice", "remove_reference"} <= {action for _, action, _ in chat_view._views[chat.as_pointer()]["hits"]}
+            state["checks"]["chat_controls_have_hits"] = {"model", "approval", "attach", "voice", "remove_reference"} <= {action for _, action, _ in chat_view._views[chat.session_uid]["hits"]}
             with bpy.context.temp_override(window=main_window, area=chat):
                 bpy.ops.angelo.remove_reference(index=0)
             state["checks"]["reference_removed"] = not controller.attachments
@@ -232,14 +235,14 @@ def tick():
             chat.spaces.active.history[-1].body = ""
             # Test ordinary click/release semantics without OS input or touching
             # another Blender process. Popups must not be opened on mouse-down.
-            source_view = chat_view._views[chat.as_pointer()]
+            source_view = chat_view._views[chat.session_uid]
             original_dispatch = chat_view.dispatch_action
             try:
                 calls = []
                 chat_view.dispatch_action = lambda context, controller, action, value: calls.append(action)
                 region = next(r for r in chat.regions if r.type == "WINDOW")
-                handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=main_window.as_pointer(),
-                                               focused_area=chat.as_pointer(), session=controller.state["id"],
+                handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=main_window.session_uid,
+                                               focused_area=chat.session_uid, session=controller.state["id"],
                                                selected_all=False, anchor=None, dragging=False, pending_click=None)
                 with bpy.context.temp_override(window=main_window, area=chat, region=region):
                     from qa_input import chat_point   # The chat's points as window pixels (its scale, right to left mirrored).
@@ -328,7 +331,7 @@ def tick():
             state["chat_draw_error"] = chat_view.last_error
             if os.environ.get("ANGELO_QA_LIVE") == "1":
                 chat = next(a for a in main_window.screen.areas if console.is_chat(a))
-                state["checks"]["completed_header"] = ui._header_states.get(chat.as_pointer()) == ("Completed", False, None)
+                state["checks"]["completed_header"] = ui._header_states.get(chat.session_uid) == ("Completed", False, None)
             with bpy.context.temp_override(window=main_window):
                 bpy.ops.angelo.settings()
                 for mode in ("codex_subscription", "claude_subscription"):
@@ -360,7 +363,7 @@ def tick():
         if state["phase"] == "setup_button":
             capture("chat-needs-connection.png", main_window)
             chat = next(a for a in main_window.screen.areas if console.is_chat(a))
-            state["checks"]["chat_setup_button"] = any(action == "settings" for _, action, _ in chat_view._views[chat.as_pointer()]["hits"])
+            state["checks"]["chat_setup_button"] = any(action == "settings" for _, action, _ in chat_view._views[chat.session_uid]["hits"])
             with bpy.context.temp_override(window=main_window, area=chat):
                 bpy.ops.angelo.switch_session(session_id=state["return_session"])
             state["checks"]["configured_connection_hides_setup"] = ui.connection_available()
@@ -370,7 +373,7 @@ def tick():
         if state["phase"] == "last_frame":
             capture("native-chat-live.png", main_window)
             chat = next(a for a in main_window.screen.areas if console.is_chat(a))
-            view = chat_view._views[chat.as_pointer()]
+            view = chat_view._views[chat.session_uid]
             state["checks"]["codex_composer_geometry"] = view["geometry"]["rect"] == (15, 20, chat.regions[0].width - 30, 98) if chat.regions[0].type == "WINDOW" else view["geometry"]["radius"] == 22
             if os.environ.get("ANGELO_QA_LIVE") == "1":
                 state["checks"]["tool_activity_and_changes_are_visible"] = any(action == "expand" for _, action, _ in view["hits"]) and any(action == "changes" for _, action, _ in view["hits"])

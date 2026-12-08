@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 import os, stat, sys, uuid  # noqa: E401
 from pathlib import Path
 
-from . import anchored_windows, change_clock, private_conventions, private_roots, script_confinement, storage
+from . import anchored_windows, change_clock, nofollow, private_conventions, private_roots
 from .private_conventions import subtree_mounts  # noqa: F401 - file tools' name for it
 from .checkpoint_filesystem import (_file_info, _open_directory_at, _open_file, _private_directory,
     _replace_file, _unlink_file, assert_directory_identity, directory_info, entry_info, entry_name,
@@ -91,15 +91,15 @@ def _close(folder):
 def _owner_token(folder=None, path=None):
     """The owner token inside an opened folder (a descriptor or a Windows handle) or at ``path``, or None."""
     # Never blocks and never follows: no wait on a FIFO, no link, only a regular file, a bounded read (R10-M-3).
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
         if type(folder) is int:
-            descriptor = os.open(private_roots.OWNER, flags, dir_fd=folder)
+            descriptor = nofollow.open(private_roots.OWNER, flags, dir_fd=folder)
         else:
             target = (_canonical_path(folder) if folder is not None else None) or path
             if target is None:
                 return None
-            descriptor = os.open(Path(target) / private_roots.OWNER, flags)
+            descriptor = nofollow.open(Path(target) / private_roots.OWNER, flags)
         try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 return None
@@ -149,9 +149,9 @@ class FileWorkspace:
         self.known = {identity for identity in map(private_roots.hold, self.excluded) if identity is not None}
         self.convention = private_conventions.Convention()
         self.canonical = private_conventions.canonical(self.root)
+        # Agent scripts reach the chat's own folder only while they run for that chat (``chat_workspace``, in C):
+        # a file tool's workspace opens nothing to scripts.
         self.own = self._is_own(own)
-        if self.own:   # Agent scripts use the chat's own workspace as the file tools do.
-            script_confinement.open_folder(self.root, storage.NATIVE_PROFILE_FAMILIES)
 
     @property
     def lexical(self):

@@ -18,6 +18,7 @@
 #include "BLI_listbase.hh"
 #include "BLI_string_utf8.hh"
 
+#include "BKE_angelo_id_ownership.hh"
 #include "BKE_animsys.hh"
 #include "BKE_callbacks.hh"
 #include "BKE_fcurve_driver.h"
@@ -339,6 +340,9 @@ float BPY_driver_exec(PathResolvedRNA *anim_rna,
    * For copy-on-evaluation we always cache expressions and write errors in the
    * original driver, otherwise these would get freed while editing.
    * Due to the GIL this is thread-safe. */
+
+  /* Angelo: what a Python driver allocates is a callback's (BKE_angelo_id_ownership.hh). */
+  blender::bke::angelo::ScopedIDOwnershipCallback owned_by_callback;
 
   PyObject *driver_vars = nullptr;
   PyObject *retval = nullptr;

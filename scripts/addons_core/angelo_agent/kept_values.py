@@ -24,14 +24,40 @@ stated (``unkeyed_values_replaced``); what the next one will replace of the
 program's own writes too (``unkeyed_writes``).
 """
 
-from .animated_values import Channels, _differs, _key, _read, _write
+from .animated_values import Channels, _differs, _read, _write
+from .id_session import original_uid
 
 FOLLOW = "kept_values_follow"  # stage.extras: {handle or alias: [object-relative paths] or "*"}, or "*" for all.
 _CACHE = "kept_values_channels"  # stage.extras: (stage shape, the channels kept), rebuilt when the shape changes.
 ALL = "*"
 _KEYED = {"keyframe_insert": "property", "keyframe_delete": "property", "keyframe_configure": "property",
           "keyframe_edit": "property", "keyframe_copy": "property", "fcurve_modifier": "property"}
-_WHOLE = frozenset({"action_set", "nla_edit", "nla_push_down", "operator_run"})
+_WHOLE = frozenset({"action_set", "nla_edit", "nla_push_down", "anim_layer", "operator_run"})
+
+
+def _escape_id(name):
+    return (name.replace("\\", "\\\\").replace('"', '\\"')
+            .replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r"))
+
+
+def _shape_key_path(name):
+    return 'data.shape_keys.key_blocks["%s"].value' % _escape_id(name)
+
+
+def follow_paths(extras, reference, paths):
+    """Add exact followed paths for ``reference`` during staged execution and invalidate cached kept entries."""
+    if not paths or reference is None or extras is None:
+        return
+    rule = extras.get(FOLLOW)
+    if rule == ALL or not isinstance(rule, dict):
+        return
+    if rule.get(reference) == ALL:
+        return
+    existing = rule.setdefault(reference, [])
+    for path in paths:
+        if path not in existing:
+            existing.append(path)
+    extras.pop(_CACHE, None)
 
 
 def follow(program):
@@ -55,6 +81,13 @@ def follow(program):
             add(target, ALL if params.get(_KEYED[kind]) is None else [params[_KEYED[kind]]])
         elif kind == "property_keyframe":
             add(target, list(params["values"]))
+        elif kind == "shape_key_batch" and params.get("frame") is not None:
+            if params["mode"] == "SET_VALUES":
+                names = set(params.get("names") or ())
+                keys = [k for k in params["values"] if not names or k in names]
+                add(target, [_shape_key_path(k) for k in keys])
+            elif params.get("names"):
+                add(target, [_shape_key_path(n) for n in params["names"]])
         elif kind in _WHOLE or kind == "shape_key_value" and params.get("frame") is not None:
             add(target, ALL)
     return found
@@ -92,12 +125,12 @@ def _kept(objects, rule):
     pairs = [(reference, block, prefix) for reference, obj in objects.items() for block, prefix in _owners(obj)]
     prefixes = {}
     for reference, block, prefix in pairs:
-        prefixes.setdefault(_key(block), []).append((prefix, rule.get(reference, ())))
+        prefixes.setdefault(original_uid(block), []).append((prefix, rule.get(reference, ())))
     channels = Channels([block for _reference, block, _prefix in pairs], read=False)
     drivers = {}
     found = []
     for owner, path in channels.entries:
-        pointer = _key(owner)
+        pointer = original_uid(owner)
         if pointer not in drivers:
             drivers[pointer] = _drivers(owner)
         if path not in drivers[pointer] and not any(_followed(prefix, path, paths)
@@ -160,11 +193,11 @@ def keep(check, stage, view_layer):
     for reference, obj in list(stage.originals.items()) + list(created.items()):
         if reference in set(stage.binding.get("writes", ())) or reference in created:
             for block, prefix in _owners(obj):
-                owners.setdefault(_key(block), []).append((prefix, rule.get(reference, ())))
+                owners.setdefault(original_uid(block), []).append((prefix, rule.get(reference, ())))
     channels, stored, now = check.channels, check.after_writes, check.channels.read()
     restored = []
     for slot, (owner, path) in enumerate(channels.entries):
-        rules = owners.get(_key(owner))
+        rules = owners.get(original_uid(owner))
         if (rules is None or path in _drivers(owner) or any(_followed(prefix, path, paths) for prefix, paths in rules)
                 or stored[slot] is None or now[slot] is None or not _differs(stored[slot], now[slot])):
             continue

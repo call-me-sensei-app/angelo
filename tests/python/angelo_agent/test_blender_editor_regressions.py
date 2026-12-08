@@ -38,14 +38,8 @@ import qa_boot  # noqa: E402  (Angelo's start-up is over: the shared boot gate)
 ui._authentication.start = lambda *a, **kw: None
 ui.refresh_connected_models = lambda *a, **kw: None
 addon_utils.enable("angelo_agent", default_set=False, persistent=False)
-main = bpy.context.window_manager.windows[0]
-ui._main_window_pointer = main.as_pointer()
-area_pointer = next(a.as_pointer() for a in main.screen.areas if a.type == "PROPERTIES")
-layout_workspace = main.workspace
 state = {"phase": "boot", "success": False, "checks": {}, "binary": bpy.app.binary_path,
          "host_modules": str(Path(ui.__file__).parent), "fixture": "Native GUI only; no accounts, inference or scene edits"}
-started = time.monotonic()
-scene_before = [(o.name, tuple(o.location)) for o in main.scene.objects]
 sessions = {}
 subtypes = [("DRIVERS", None), ("ASSETS", None), ("UV", None), ("GeometryNodeTree", None),
             ("TIMELINE", None), ("IMAGE_EDITOR", "PAINT"), ("DOPESHEET", "ACTION")]
@@ -58,7 +52,9 @@ def save():
 
 
 def area():
-    return next(a for a in main.screen.areas if a.as_pointer() == area_pointer)
+    found = next((a for a in main.screen.areas if a.session_uid == area_uid), None)
+    assert found is not None, f"Area {area_uid} is missing from screen {main.screen.name!r}"
+    return found
 
 
 def select(identity):
@@ -74,7 +70,7 @@ def popout():
 
 
 def popped_chat():
-    popped = next(w for w in bpy.context.window_manager.windows if w.as_pointer() != main.as_pointer())
+    popped = next(w for w in bpy.context.window_manager.windows if w.session_uid != main.session_uid)
     return popped, next(a for a in popped.screen.areas if console.is_chat(a))
 
 
@@ -92,11 +88,19 @@ def fail_relocate(*args, **kwargs):
 
 
 def tick():
-    global subtype_index, area_pointer
+    global subtype_index, main, layout_workspace, modeling_workspace, layout_screen_uid, area_uid, scene_before, started
     try:
-        assert time.monotonic() - started < 90, "Regression fixture timed out"
         phase = state["phase"]
+        if phase != "boot":
+            assert time.monotonic() - started < 90, "Regression fixture timed out"
         if phase == "boot":
+            started = time.monotonic()
+            main = bpy.context.window_manager.windows[0]
+            ui._main_window_uid = main.session_uid
+            layout_workspace, modeling_workspace = main.workspace, bpy.data.workspaces["Modeling"]
+            layout_screen_uid = main.screen.session_uid
+            area_uid = next(a.session_uid for a in main.screen.areas if a.type == "PROPERTIES")
+            scene_before = [(o.name, tuple(o.location)) for o in main.scene.objects]
             ui.setup_chat_area(main, area())
             sessions["a"] = ui.get_controller().state["id"]
             line = area().spaces.active.history[-1]
@@ -131,13 +135,18 @@ def tick():
             ui.show_session(sessions["b"])
             select("CODING_AGENT")
             state["checks"]["inactive_console_space_switches_to_its_session_draft"] = area().spaces.active.history[-1].body == "Private draft B"
-            main.workspace = bpy.data.workspaces["Modeling"]
+            main.workspace = modeling_workspace
             state["phase"] = "hidden_workspace"
         elif phase == "hidden_workspace":
+            if main.workspace != modeling_workspace:
+                return .1
             ui.show_session(sessions["a"])
             main.workspace = layout_workspace
             state["phase"] = "workspace_restored"
         elif phase == "workspace_restored":
+            if main.workspace != layout_workspace:
+                return .1
+            assert main.screen.session_uid == layout_screen_uid, "The window returned to a different layout screen"
             state["checks"]["inactive_workspace_draft_is_conversation_scoped"] = area().spaces.active.history[-1].body == "Private draft A 🧊"
             state["checks"]["other_conversation_draft_remains_recoverable"] = ui._drafts[sessions["b"]] == ("Private draft B", 5)
             state["phase"] = "subtype"
@@ -150,7 +159,7 @@ def tick():
                 popout()
                 _, source = popped_chat()
                 state["fallback_draft_immediately_after_popout"] = source.spaces.active.history[-1].body
-                main.workspace = bpy.data.workspaces["Modeling"]
+                main.workspace = modeling_workspace
                 state["phase"] = "fallback_failure_start"
             else:
                 identity, mode = subtypes[subtype_index]
@@ -169,9 +178,11 @@ def tick():
             subtype_index += 1
             state["phase"] = "subtype"
         elif phase == "fallback_failure_start":
+            if main.workspace != modeling_workspace:
+                return .1
             _, source = popped_chat()
             state["fallback_source_before"] = {"windows": len(bpy.context.window_manager.windows), "draft": source.spaces.active.history[-1].body}
-            state["checks"]["workspace_change_requires_fallback_dock"] = not any(a.as_pointer() == ui._dock_area_pointer for a in main.screen.areas)
+            state["checks"]["workspace_change_requires_fallback_dock"] = not any(a.session_uid == ui._dock_area_uid for a in main.screen.areas)
             docking.relocate_chat = fail_relocate
             assert 'FINISHED' in return_popout()
             state["checks"]["queued_return_does_not_close_source_early"] = len(bpy.context.window_manager.windows) == 2
@@ -228,4 +239,4 @@ def tick():
 
 
 save()
-bpy.app.timers.register(tick, first_interval=1)
+bpy.app.timers.register(qa_boot.gated(tick), first_interval=1)

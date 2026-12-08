@@ -131,6 +131,12 @@ def open_id(request):
     return value if type(value) is str and 0 < len(value) <= 64 and value.isalnum() else None
 
 
+def clear_open(session, opened):
+    """Drop ``session``'s active ``open_id`` only if it still matches ``opened``."""
+    if opened is not None and OPENS.get(session) == opened:
+        OPENS.pop(session, None)
+
+
 def event(session, kind, data, redact=str):
     frame = {"session": session, "kind": kind, "data": plain(data, redact), "t": time.time()}
     if OPENS.get(session) is not None:

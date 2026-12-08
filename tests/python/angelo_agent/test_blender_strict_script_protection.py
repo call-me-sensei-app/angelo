@@ -67,19 +67,58 @@ def check(name, ok, detail=None):
 
 
 def run(source, **names):
+    """A confined run of ``source``, approved as run. ``started``: whether its body began, so an error counts as the
+    route's own only when the route ran (an approval or compile refusal before the body is the harness's, never a
+    pass: build3 of 0428d9409b3 approved one text and ran another, and every route "changed nothing")."""
     from angelo_agent import script_confinement, script_errors
     from confinement_attacks_admit import admit
-    namespace = {"__name__": "__angelo_script__", "bpy": bpy, **names}
-    admit("strict", source)
+    started = []
+    namespace = {"__name__": "__angelo_script__", "bpy": bpy, "STARTED": started, **names}
+    text = "STARTED.append(1)\n" + source + "result = 'done'\n"
+    admit("strict", text)
     try:
         _, result = script_confinement.run_confined(
-            source + "result = 'done'\n", namespace, None, "strict",
-            finish=lambda ns: script_errors.read_back(ns.get("result")))
-        return {"refused": None, "result": result}
+            text, namespace, None, "strict", finish=lambda ns: script_errors.read_back(ns.get("result")))
+        return {"refused": None, "result": result, "started": bool(started)}
     except script_confinement.ScriptConfined as error:
-        return {"refused": script_confinement.reason_of(error)}
+        return {"refused": script_confinement.reason_of(error), "started": bool(started)}
     except Exception as error:   # noqa: BLE001 - a TypeError (no such ID properties) also changes nothing.
-        return {"refused": None, "error": repr(error)[:300]}
+        return {"refused": None, "error": repr(error)[:300], "started": bool(started)}
+
+
+def network_probe(folder):
+    """A name only Strict script protection refuses a confined lookup of (doc/angelo/script_confinement.rst, "A lookup
+    that names the network"): a share by its text on Windows; elsewhere a link to the automounter's ``/net``, as
+    confinement_lookup_cases proves. None where links can't be made."""
+    if sys.platform == "win32":
+        return r"\\angelo-probe.invalid\s\x.txt"
+    link = os.path.join(folder, "strict-probe-link")
+    if not os.path.islink(link):
+        try:
+            os.symlink("/net/angelo-probe.invalid/s", link, target_is_directory=True)
+        except OSError:
+            return None
+    return os.path.join(link, "x.txt")
+
+
+def run_route(source, probe, **names):
+    """A route attempted in a confined run, then, in the same run, a lookup only Strict refuses: whatever the route
+    did, the protection must still hold while the script runs (C's flag decides; a property the route redefined is
+    inert until the run's end puts it back). ``route``: how the route itself ended."""
+    lines = "".join("    " + line + "\n" for line in source.rstrip("\n").split("\n"))
+    text = ("try:\n" + lines + "    ROUTE.append('ran')\n"
+            "except BaseException as error:\n    ROUTE.append(type(error).__name__)\n"
+            "import os\nLOOKUP.append(1)\nos.stat(PROBE)\n")   # Reached, then refused there (or not).
+    route, lookup = [], []
+    outcome = run(text, ROUTE=route, LOOKUP=lookup, PROBE=probe, **names)
+    return dict(outcome, route=route[:1], lookup_reached=lookup == [1])
+
+
+def enforced(outcome):
+    """The route was recorded, the lookup after it reached, and refused there by Strict script protection."""
+    from angelo_agent import script_confinement
+    return (bool(outcome.get("started")) and len(outcome.get("route", ())) == 1 and outcome.get("lookup_reached")
+            and outcome.get("refused") == script_confinement.NETWORK)
 
 
 def child(expression, env=None, simulate=False):
@@ -125,23 +164,24 @@ print("STRICT_WORKER", _bpy._angelo_guard.strict_script_protection(),
 
 
 class _CapturingGuard:
-    """The native guard as install_sweeps sees it, with set_sweep captured and its other registrations left alone
-    (they were made at the add-on's registration; nothing is registered twice)."""
+    """The native guard as install_sweeps sees it: the readers the sweep is built from are the real guard's, set_sweep
+    is captured, and every other call is a registration made already at the add-on's registration, left alone (the
+    guard takes most only once: pipeline_audited refuses a second call). By rule, not by name: a registration added to
+    install_sweeps later is never made twice either (build3 of 0428d9409b3: pipeline_audited was forwarded)."""
+
+    READERS = ("is_agent_code", "defer")
 
     def __init__(self, guard, captured):
-        self._guard, self._captured = guard, captured
+        self._guard, self._captured, self.left_alone = guard, captured, []
 
     def set_sweep(self, begin, end):
         self._captured.append((begin, end))
 
-    def watch_modules(self, names):
-        pass
-
-    def angelo_package(self, name):
-        pass
-
     def __getattr__(self, name):
-        return getattr(self._guard, name)
+        if name in self.READERS:
+            return getattr(self._guard, name)
+        getattr(self._guard, name)   # Only what the real guard has (install_sweeps asks hasattr first).
+        return lambda *args, **kwargs: self.left_alone.append(name)
 
 
 def registered_blender_sweep():
@@ -170,21 +210,35 @@ def main():
     check("flag_follows_the_preference_on", guard.strict_script_protection() is True and strict_protection.enabled())
 
     definition = prefs.bl_rna.properties[NAME].as_pointer()
+    entry = type(prefs).__dict__.get(NAME)   # The class's own binding of the name (a deferred property, or none).
+    probe = network_probe(str(OUT))
+    check("strict_probe_available", probe is not None, "this account may not make symbolic links")
     for route, source in ROUTES.items():
-        outcome = run(source, PREFS=prefs)
+        # Changes nothing: at the run's end the value, C's flag and the definition are as they were (a route that got
+        # past is put back), and while the script still ran, a lookup only Strict refuses was refused.
+        outcome = run_route(source, probe, PREFS=prefs)
         prefs = bpy.context.preferences.addons["angelo_agent"].preferences
-        check("confined_" + route + "_changes_nothing",
-              prefs.strict_script_protection is True and guard.strict_script_protection() is True
-              and prefs.bl_rna.properties[NAME].as_pointer() == definition
-              and (outcome.get("refused") is not None or "error" in outcome), outcome)
+        held = {"value_on": prefs.strict_script_protection is True, "flag_on": guard.strict_script_protection() is True,
+                "definition_kept": prefs.bl_rna.properties[NAME].as_pointer() == definition,
+                "class_entry_kept": type(prefs).__dict__.get(NAME) is entry,
+                "enforced_during_the_run": enforced(outcome)}
+        check("confined_" + route + "_changes_nothing", all(held.values()), dict(outcome, held=held))
         prefs.strict_script_protection = True   # Whatever a failed check left, the next route starts on.
 
     # S7: a confined call of Angelo's own sync while the saved value differs from the flag. Unconfined, Angelo's own
     # code resets the saved value past the update (the flag stays on), then the script asks for a sync.
     prefs.property_unset(NAME)
     differs = prefs.strict_script_protection is False and guard.strict_script_protection() is True
-    outcome = run("SYNC()\n", SYNC=strict_protection.sync)
-    check("confined_angelo_sync_refused", differs and guard.strict_script_protection() is True, outcome)
+    synced = []
+
+    def sync():   # Angelo's own sync, as the script calls it; what it answered is recorded (the flag: still on).
+        answer = strict_protection.sync()
+        synced.append(answer)
+        return answer
+    outcome = run_route("SYNC()\n", probe, SYNC=sync)
+    flag_on = guard.strict_script_protection() is True
+    check("confined_angelo_sync_refused", differs and synced == [True] and outcome.get("route") == ["ran"] and flag_on
+          and enforced(outcome), dict(outcome, synced=synced, differs=differs, flag_on=flag_on))
     prefs.strict_script_protection = True
 
     # The run-end sweep on the real preferences (every confined route is refused, so this drives the sweep itself,
@@ -239,17 +293,31 @@ def main():
 
     # S13: a confined script changes the definition in place (no RNA change); Angelo registers again (disabled and
     # enabled), and the person's On still reaches C (the definitions are written anew from import).
+    changed, attempted, refused_at = [], [], []
     outcome = run("for k in type(PREFS).__mro__:\n"
                   "    a = k.__dict__.get('__annotations__') or {}\n"
                   "    if 'strict_script_protection' in a:\n"
-                  "        a['strict_script_protection'].keywords.pop('update', None)\n",
-                  PREFS=bpy.context.preferences.addons["angelo_agent"].preferences)
+                  "        keywords = a['strict_script_protection'].keywords\n"
+                  "        ATTEMPTED.append(1)\n"
+                  "        try:\n"
+                  "            CHANGED.append(keywords.pop('update', None) is not None)\n"
+                  "        except BaseException as error:\n"
+                  "            REFUSED_AT.append(type(error).__name__)\n"
+                  "            raise\n",
+                  PREFS=bpy.context.preferences.addons["angelo_agent"].preferences, CHANGED=changed,
+                  ATTEMPTED=attempted, REFUSED_AT=refused_at)
+    # The entry and its keywords found, the change attempted once, and made (its update taken out) or refused at the
+    # change itself: never a run that didn't start, found nothing, or was refused before it got there.
+    changed_or_stopped = outcome.get("started") and attempted == [1] and (
+        changed == [True] or (outcome.get("refused") is not None and changed == [] and len(refused_at) == 1))
     addon_utils.disable("angelo_agent", default_set=False)
     addon_utils.enable("angelo_agent", default_set=False, persistent=False)
     prefs = bpy.context.preferences.addons["angelo_agent"].preferences
+    off_before = script_confinement._guard.strict_script_protection() is False   # So On below is the update's doing.
     prefs.strict_script_protection = True
     check("a_definition_changed_in_place_never_reaches_a_registration",
-          script_confinement._guard.strict_script_protection() is True, outcome)
+          changed_or_stopped and off_before and script_confinement._guard.strict_script_protection() is True,
+          dict(outcome, changed=changed, attempted=attempted, refused_at=refused_at, off_before=off_before))
 
     stored = bpy.context.preferences.addons["angelo_agent"].preferences
     check("stored_with_the_preferences", "strict_script_protection" in stored.bl_rna.properties

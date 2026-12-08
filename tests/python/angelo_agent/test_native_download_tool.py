@@ -145,12 +145,11 @@ class CardTests(unittest.TestCase):
                                      possible)
 
     def test_the_cards_chip_says_download_never_scene_changes(self):
-        # A download changes no scene; the chip comes from the family's approvals module, and a family without
-        # one keeps the scene-change chip. The approvals modules load in Blender; here, on the stand-in bpy.
-        with mock.patch.dict(sys.modules, {"bpy": BPY, "bpy.types": BPY.types, "bpy.props": BPY.props}):
-            self.assertEqual(routing.approval_kind(NAME), "File download")
-            for name in ("angelo_sculpt_program", "angelo_execute_python", "angelo_library_import"):
-                self.assertIsNone(routing.approval_kind(name), name)
+        # A download changes no scene: its chip comes from approval_families.KINDS, and a tool that changes the
+        # scene says so (approval_families.SCENE_CHANGES; test_native_approval_kinds keeps every tool in one).
+        self.assertEqual(routing.approval_kind(NAME, {}), "File download")
+        for name in ("angelo_sculpt_program", "angelo_execute_python", "angelo_library_import"):
+            self.assertEqual(routing.approval_kind(name, {}), "Scene changes", name)
 
     def test_a_long_link_is_shortened_on_the_card(self):
         url = "https://example.com/" + "a" * 1500

@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "testing/testing.h"
 
+#include "DNA_constraint_types.h"
+#include "DNA_image_types.h"
 #include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_node_types.h"
@@ -12,6 +14,7 @@
 #include "RNA_define.hh"
 
 #include "BKE_collection.hh"
+#include "BKE_constraint.h"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_gtest_base.hh"
@@ -678,6 +681,141 @@ TEST_F(LibQueryTest, libquery_unused_ids_recursive)
     EXPECT_TRUE((id_iter->tag & ID_TAG_DOIT) == 0);
   }
   FOREACH_MAIN_ID_END;
+}
+
+TEST_F(LibQueryTest, libquery_batch_indirectly_used_equivalence)
+{
+  TestData context;
+  Main *bmain = context.bmain;
+
+  Scene *scene_a = BKE_scene_add(bmain, "SceneA");
+  Scene *scene_b = BKE_scene_add(bmain, "SceneB");
+  CTX_data_scene_set(context.C, scene_a);
+
+  Library *lib = BKE_id_new<Library>(bmain, "TestLib");
+  id_us_ensure_real(&lib->id);
+
+  /* Directly used local objects (only referenced by local scenes/objects). */
+  Object *ob_local_only = BKE_object_add_only_object(bmain, OB_EMPTY, "ObLocalOnly");
+  Object *ob_local_child = BKE_object_add_only_object(bmain, OB_EMPTY, "ObLocalChild");
+  ob_local_child->parent = ob_local_only;
+  BKE_collection_object_add(bmain, scene_a->master_collection, ob_local_only);
+  BKE_collection_object_add(bmain, scene_a->master_collection, ob_local_child);
+
+  /* Multi-scene local object (not indirectly used). */
+  Object *ob_multi_scene_local = BKE_object_add_only_object(bmain, OB_EMPTY, "ObMultiSceneLocal");
+  BKE_collection_object_add(bmain, scene_a->master_collection, ob_multi_scene_local);
+  BKE_collection_object_add(bmain, scene_b->master_collection, ob_multi_scene_local);
+
+  /* Linked object referenced by another linked object via parent. */
+  Object *ob_linked_parent = BKE_id_new_in_lib<Object>(bmain, lib, "ObLinkedParent");
+  Object *ob_linked_child = BKE_id_new_in_lib<Object>(bmain, lib, "ObLinkedChild");
+  ob_linked_child->parent = ob_linked_parent;
+  BKE_collection_object_add(bmain, scene_a->master_collection, ob_linked_parent);
+  BKE_collection_object_add(bmain, scene_a->master_collection, ob_linked_child);
+
+  /* Linked object referenced ONLY by itself (self-constraint + self IDProperty) -> must NOT count
+   * as indirectly used! */
+  Object *ob_linked_self_only = BKE_id_new_in_lib<Object>(bmain, lib, "ObLinkedSelfOnly");
+  bConstraint *self_con = BKE_constraint_add_for_object(
+      ob_linked_self_only, "SelfTrack", CONSTRAINT_TYPE_TRACKTO);
+  static_cast<bTrackToConstraint *>(self_con->data)->tar = ob_linked_self_only;
+  ob_linked_self_only->id.properties = bke::idprop::create_group("SelfProps").release();
+  IDP_AddToGroup(ob_linked_self_only->id.properties,
+                 bke::idprop::create("SelfRef", &ob_linked_self_only->id).release());
+  BKE_collection_object_add(bmain, scene_a->master_collection, ob_linked_self_only);
+
+  /* Linked object referenced by another linked object via constraint. */
+  Object *ob_linked_constraint_target = BKE_id_new_in_lib<Object>(
+      bmain, lib, "ObLinkedConstraintTarget");
+  bConstraint *other_con = BKE_constraint_add_for_object(
+      ob_linked_self_only, "OtherTrack", CONSTRAINT_TYPE_TRACKTO);
+  static_cast<bTrackToConstraint *>(other_con->data)->tar = ob_linked_constraint_target;
+  BKE_collection_object_add(bmain, scene_a->master_collection, ob_linked_constraint_target);
+
+  /* Multi-scene linked object also indirectly used by a linked collection. */
+  Object *ob_multi_scene_indirect = BKE_id_new_in_lib<Object>(
+      bmain, lib, "ObMultiSceneIndirect");
+  Collection *linked_col = BKE_id_new_in_lib<Collection>(bmain, lib, "LinkedCol");
+  BKE_collection_object_add(bmain, scene_a->master_collection, ob_multi_scene_indirect);
+  BKE_collection_object_add(bmain, scene_b->master_collection, ob_multi_scene_indirect);
+  /* Temporarily clear lib so BKE_collection_object_add allows populating the linked collection. */
+  linked_col->id.lib = nullptr;
+  BKE_collection_object_add(bmain, linked_col, ob_multi_scene_indirect);
+  linked_col->id.lib = lib;
+
+  /* Mesh used by a linked object vs mesh only used by a local object. */
+  Mesh *mesh_indirect = BKE_id_new_in_lib<Mesh>(bmain, lib, "MeshIndirect");
+  ob_linked_child->data = id_cast<ID *>(mesh_indirect);
+  Mesh *mesh_local = BKE_mesh_add(bmain, "MeshLocal");
+  ob_local_only->data = id_cast<ID *>(mesh_local);
+
+  /* Heterogeneous Image list: plain local Image FIRST in bmain->images, followed by a linked
+   * Image carrying an IDProperty reference to a linked Object. Both scalar and batch queries
+   * must evaluate per-owner filter flags rather than skipping the whole Image list. */
+  Image *img_plain_first = BKE_id_new<Image>(bmain, "ImgPlainFirst");
+  UNUSED_VARS(img_plain_first);
+  Image *img_linked_with_prop = BKE_id_new_in_lib<Image>(bmain, lib, "ImgLinkedWithProp");
+  Object *ob_used_by_linked_img = BKE_id_new_in_lib<Object>(bmain, lib, "ObUsedByLinkedImg");
+  img_linked_with_prop->id.properties = bke::idprop::create_group("ImgProps").release();
+  IDP_AddToGroup(img_linked_with_prop->id.properties,
+                 bke::idprop::create("ObjRef", &ob_used_by_linked_img->id).release());
+  BKE_collection_object_add(bmain, scene_a->master_collection, ob_used_by_linked_img);
+
+  /* Empty candidate set returns empty. */
+  EXPECT_TRUE(BKE_library_IDs_indirectly_used_find(bmain, Set<ID *>{}).is_empty());
+
+  Set<ID *> all_candidates = {
+      &ob_local_only->id,
+      &ob_local_child->id,
+      &ob_multi_scene_local->id,
+      &ob_linked_parent->id,
+      &ob_linked_child->id,
+      &ob_linked_self_only->id,
+      &ob_linked_constraint_target->id,
+      &ob_multi_scene_indirect->id,
+      &mesh_indirect->id,
+      &mesh_local->id,
+      &ob_used_by_linked_img->id,
+  };
+
+  /* Verify exact equivalence both without and with Main::relations cache. */
+  for (const bool use_relations_cache : {false, true}) {
+    if (use_relations_cache) {
+      BKE_main_relations_create(bmain, 0);
+    }
+
+    const Set<ID *> batch_result = BKE_library_IDs_indirectly_used_find(bmain, all_candidates);
+
+    EXPECT_FALSE(batch_result.contains(&ob_local_only->id));
+    EXPECT_FALSE(batch_result.contains(&ob_local_child->id));
+    EXPECT_FALSE(batch_result.contains(&ob_multi_scene_local->id));
+    EXPECT_TRUE(batch_result.contains(&ob_linked_parent->id));
+    EXPECT_FALSE(batch_result.contains(&ob_linked_child->id));
+    EXPECT_FALSE(batch_result.contains(&ob_linked_self_only->id));
+    EXPECT_TRUE(batch_result.contains(&ob_linked_constraint_target->id));
+    EXPECT_TRUE(batch_result.contains(&ob_multi_scene_indirect->id));
+    EXPECT_TRUE(batch_result.contains(&mesh_indirect->id));
+    EXPECT_FALSE(batch_result.contains(&mesh_local->id));
+    EXPECT_TRUE(batch_result.contains(&ob_used_by_linked_img->id));
+
+    for (ID *candidate : all_candidates) {
+      EXPECT_EQ(batch_result.contains(candidate),
+                BKE_library_ID_is_indirectly_used(bmain, candidate))
+          << "Mismatch for ID " << candidate->name
+          << " (use_relations_cache=" << use_relations_cache << ")";
+    }
+
+    /* Subset queries must also match per-ID results exactly. */
+    const Set<ID *> subset = {&ob_linked_self_only->id, &ob_linked_parent->id};
+    const Set<ID *> subset_result = BKE_library_IDs_indirectly_used_find(bmain, subset);
+    EXPECT_EQ(subset_result.size(), 1);
+    EXPECT_TRUE(subset_result.contains(&ob_linked_parent->id));
+
+    if (use_relations_cache) {
+      BKE_main_relations_free(bmain);
+    }
+  }
 }
 
 /** \} */

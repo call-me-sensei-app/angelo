@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(1, str(Path(__file__).resolve().parent))
 from angelo_agent import product_env  # noqa: E402  (standard library only)
 import native_suite_paths  # noqa: E402  (standard library only)
+import local_endpoint  # noqa: E402  (socket or pipe, lsof or netstat; standard library only)
 LOG_MARKERS = ("BLI_assert failed", "Segmentation fault", "Traceback", "Not freed memory blocks")
 # external_cli.SUN_PATH_LIMIT (macOS sun_path is 104 bytes with the NUL) and
 # the length of the listener's per-state socket name.
@@ -62,13 +63,16 @@ def isolated_environment(root, run=None):
     folders["run"] = Path(run) if run else runtime_directory(root)
     for folder in folders.values():
         folder.mkdir(mode=0o700, exist_ok=True)
+    # The XDG base directories go too, so on Linux they default under the private HOME (external_app_env.py).
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("BLENDER_", product_env.PREFIX, *product_env.LEGACY_PREFIXES, "PYTHON"))}
+           if not key.startswith(("BLENDER_", product_env.PREFIX, *product_env.LEGACY_PREFIXES, "PYTHON"))
+           and key not in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_DIRS",
+                           "XDG_DATA_DIRS")}
     env.update(HOME=str(folders["home"]), TMPDIR=str(folders["tmp"]) + "/",
                BLENDER_USER_RESOURCES=str(folders["resources"]), BLENDER_USER_CONFIG=str(folders["config"]),
                ANGELO_STATE_DIR=str(folders["state"]), ANGELO_CONNECTIONS_DIR=str(folders["accounts"]),
                ANGELO_CLI_RUNTIME_DIR=str(folders["run"]), ANGELO_DISABLE_DEFAULT_CHAT="1",
-               ANGELO_QA_DIR=str(root))
+               ANGELO_QA_DIR=str(root), **local_endpoint.private_home(folders))   # Windows: USERPROFILE, APPDATA...
     return env
 
 
@@ -106,7 +110,7 @@ def run_host():
     report["exit_code"] = result.returncode
     report["fatal_log_markers"] = [marker for marker in LOG_MARKERS if marker in text]
     report["isolated_tmp_entries"] = sorted(path.name for path in (root / "tmp").iterdir())
-    socket_left = bool(report.get("socket_at_quit")) and Path(report["socket_at_quit"]).exists()
+    socket_left = bool(report.get("socket_at_quit")) and local_endpoint.present(report["socket_at_quit"])
     report["exit_withdrew_endpoint_and_socket"] = (not (root / "state/cli/endpoint.json").exists()
                                                    and bool(report.get("socket_at_quit")) and not socket_left)
     report["success"] = (bool(report.get("success")) and result.returncode == 0 and not report["fatal_log_markers"]
@@ -257,13 +261,12 @@ def sequence_a():
            "after": cli("status"), "text": cli("--format", "text", "status")}
     record = json.loads((STATE / "cli/endpoint.json").read_text())
     forged = OUT / "forged-state"
-    (forged / "cli").mkdir(parents=True, mode=0o700)
+    local_endpoint.make_private(forged / "cli")   # Private as Angelo's own, so only the token is wrong.
     descriptor = os.open(forged / "cli/endpoint.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w") as handle:
         json.dump(dict(record, token="0" * 64), handle)
     out["forged"] = cli("status", state_dir=forged)
-    lsof = subprocess.run(["lsof", "-nP", "-a", "-p", str(os.getpid()), "-i"], capture_output=True, text=True, timeout=30)
-    out["inet_sockets"] = lsof.stdout.strip()
+    out["inet_sockets"] = local_endpoint.inet_text()
     return out
 
 
@@ -319,7 +322,9 @@ def heartbeat():
     try:
         phase = state["phase"]
         if time.monotonic() - state["started"] > 240:
-            raise TimeoutError("Fixture timed out in phase " + phase)
+            from angelo_agent import external_host as listener   # So a timeout names the listener's own status.
+            raise TimeoutError("Fixture timed out in phase %s (local access: %s; allow_local_cli %s)" % (
+                phase, listener.status_text(), getattr(ui.preferences(), "allow_local_cli", None)))
         prefs = ui.preferences()
         if phase == "boot":
             if ARGS.objects:
@@ -340,10 +345,9 @@ def heartbeat():
         elif phase == "listening" and (STATE / "cli/endpoint.json").exists():
             endpoint = STATE / "cli/endpoint.json"
             record = json.loads(endpoint.read_text())
-            check("endpoint_owner_only", os.stat(endpoint).st_mode & 0o777 == 0o600)
-            check("runtime_directory_private_and_isolated", os.stat(Path(record["socket"]).parent).st_mode & 0o777 == 0o700
-                  and Path(record["socket"]).parent == Path(os.environ["ANGELO_CLI_RUNTIME_DIR"]))
-            check("socket_owner_only", os.stat(record["socket"]).st_mode & 0o777 == 0o600)
+            for name, passed in local_endpoint.private_facts(endpoint, record,
+                                                             os.environ["ANGELO_CLI_RUNTIME_DIR"]).items():
+                check(name, passed)   # POSIX: modes 0600/0700; Windows: access lists and the pipe's name.
             in_worker("a", sequence_a)
             state["phase"] = "sequence_a"
         elif phase == "sequence_a" and "a" in state["results"]:
@@ -364,13 +368,13 @@ def heartbeat():
             if "error" in results:
                 raise RuntimeError(results["error"])
             phase_after_sequence_b(results)
-            state["socket"] = json.loads((STATE / "cli/endpoint.json").read_text())["socket"]
+            state["socket"] = local_endpoint.address(json.loads((STATE / "cli/endpoint.json").read_text()))
             prefs.allow_local_cli = False
             state["phase"] = "closing"
             return 0.3
         elif phase == "closing":
             check("toggle_off_removes_endpoint_and_socket", not (STATE / "cli/endpoint.json").exists()
-                  and not Path(state["socket"]).exists())
+                  and not local_endpoint.present(state["socket"]))
             in_worker("c", lambda: {"off": cli("status")})
             state["phase"] = "sequence_c"
         elif phase == "sequence_c" and "c" in state["results"]:
@@ -392,7 +396,7 @@ def heartbeat():
             grant_guard.harness(setattr, prefs, "allow_local_cli", True)  # Quit while listening: exit must withdraw the record and socket.
             state["phase"] = "quit_listening"
         elif phase == "quit_listening" and (STATE / "cli/endpoint.json").exists():
-            report["socket_at_quit"] = json.loads((STATE / "cli/endpoint.json").read_text())["socket"]
+            report["socket_at_quit"] = local_endpoint.address(json.loads((STATE / "cli/endpoint.json").read_text()))
             report["success"] = all(report["checks"].values())
             return finish()
         return 0.05

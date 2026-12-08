@@ -15,6 +15,7 @@
 
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -28,6 +29,8 @@
 #include "DNA_layer_types.h"
 #include "DNA_scene_types.h"
 
+#include "BKE_angelo_stage_links.hh"
+#include "BKE_angelo_document_replacement.hh"
 #include "BKE_blender_undo.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
@@ -55,6 +58,7 @@
 #include "ED_sculpt.hh"
 #include "ED_undo.hh"
 #include "angelo_asset_noundo_delta.hh"
+#include "angelo_undo_memfile_compare.hh"
 
 #include "RNA_access.hh"
 #include "WM_api.hh"
@@ -73,6 +77,8 @@ struct AngeloUndoCapture {
   UndoStack *stack = nullptr;
   UndoStep *active = nullptr;
   MemFileUndoStep *before = nullptr;
+  /* The MemFile the Before was encoded against (its chunks shared), or null when independent. */
+  MemFileUndoStep *before_reference = nullptr;
   MemFileUndoStep *pending_after = nullptr;
   UndoCaptureScope *guard = nullptr;
   uint scene_uid = 0;
@@ -80,8 +86,14 @@ struct AngeloUndoCapture {
   bool operation_active = false;
   bool finished = false;
   bool stock_asset = false;
+  bool typed_settings = false;
+  bool settings_depth_released = false;
+  bool settings_file_saved = false;
+  bool one_file = false;
+  char asset_label[sizeof(UndoStep::name)] = {};
   const Scene *asset_scene = nullptr;
   const ViewLayer *asset_view_layer = nullptr;
+  SessionUID asset_view_layer_lifetime;
   ed::undo::asset::AssetNoUndoDelta *asset_noundo = nullptr;
   bool asset_publication_attempted = false;
   bool asset_history_published = false;
@@ -154,21 +166,30 @@ static void detached_free(MemFileUndoStep *step)
 }
 
 /** Equality of encoded Main, not of editor runtime or the cost of owning these chunks. */
-static bool memfile_contents_equal(const MemFile &a, const MemFile &b)
+/* `same_document`: compare what the snapshots hold, apart from when each was written
+ * (angelo_undo_memfile_compare.hh); otherwise every byte. */
+static bool memfile_contents_equal(const MemFile &a, const MemFile &b, const bool same_document = false)
 {
-  const MemFileChunk *x = static_cast<const MemFileChunk *>(a.chunks.first());
-  const MemFileChunk *y = static_cast<const MemFileChunk *>(b.chunks.first());
-  while (x && y) {
-    if (x->id_session_uid != y->id_session_uid || x->size != y->size ||
-        (x->buf != y->buf && x->size != 0 && std::memcmp(x->buf, y->buf, x->size) != 0))
-    {
+  if (same_document) {
+    if (!ed::undo::angelo_compare::same_document_chunks(a, b)) {
       return false;
     }
-    x = static_cast<const MemFileChunk *>(x->next);
-    y = static_cast<const MemFileChunk *>(y->next);
   }
-  if (x || y) {
-    return false;
+  else {
+    const MemFileChunk *x = static_cast<const MemFileChunk *>(a.chunks.first());
+    const MemFileChunk *y = static_cast<const MemFileChunk *>(b.chunks.first());
+    while (x && y) {
+      if (x->id_session_uid != y->id_session_uid || x->size != y->size ||
+          (x->buf != y->buf && x->size != 0 && std::memcmp(x->buf, y->buf, x->size) != 0))
+      {
+        return false;
+      }
+      x = static_cast<const MemFileChunk *>(x->next);
+      y = static_cast<const MemFileChunk *>(y->next);
+    }
+    if (x || y) {
+      return false;
+    }
   }
   const int64_t a_shared = a.shared_storage ? a.shared_storage->sharing_info_by_address_id.size() :
                                               0;
@@ -203,12 +224,19 @@ static bool captured_states_equal(const MemFileUndoStep &a, const MemFileUndoSte
                                                         *b.angelo_sculpt_state);
 }
 
+/* `window`: the window the snapshot is made in, whose scene it records (BLO_writefile.hh,
+ * #BLO_UndoWindowScope); required, so no capture can leave it out (review 9 of 8c77be0322c: a
+ * stock-asset capture without its scope). A transaction's snapshots come through
+ * `capture_transaction_memfile`, which supplies the transaction's own window. */
 static MemFileUndoStep *capture_memfile(Main *bmain,
+                                        const wmWindow *window,
                                         MemFileUndoStep *previous,
                                         const bool keep_bookkeeping,
                                         const char **r_error,
-                                        MemFileUndoStep **r_pending = nullptr)
+                                        MemFileUndoStep **r_pending = nullptr,
+                                        const bool fail_encode = false)
 {
+  const BLO_UndoWindowScope own_window(window);
   ed::sculpt_paint::undo::MainUndoState *sculpt_state =
       ed::sculpt_paint::undo::main_undo_state_capture(*bmain, r_error);
   if (*r_error) {
@@ -253,7 +281,7 @@ static MemFileUndoStep *capture_memfile(Main *bmain,
   const size_t sculpt_bytes = step->angelo_sculpt_state ? ed::sculpt_paint::undo::main_undo_state_memory_size(
                                                  *step->angelo_sculpt_state) :
                                              0;
-  if (!ok || sculpt_bytes == std::numeric_limits<size_t>::max() ||
+  if (!ok || fail_encode || sculpt_bytes == std::numeric_limits<size_t>::max() ||
       sculpt_bytes > std::numeric_limits<size_t>::max() - step->data->memfile.size)
   {
     if (reference) {
@@ -338,8 +366,37 @@ class InitialCheckpointRecalcRestore {
   }
 };
 
-static MemFileUndoStep *capture_checkpoint_initial(Main &main, const char **error)
+/* Every snapshot of a transaction (its Before and its published After, the stock-asset path's and
+ * the program commit's) records the window the transaction began in (`capture.window`, the context
+ * window at `undo_begin_impl`), never one a call site picks: review 10 of 21b0c4ee01b found a capture
+ * site could pass none and record the OS-focused window's scene. A window closed since refuses the
+ * snapshot rather than recording another window's scene; the caller's failure path recovers. */
+static MemFileUndoStep *capture_transaction_memfile(const AngeloUndoCapture &capture,
+                                                    MemFileUndoStep *previous,
+                                                    const bool keep_bookkeeping,
+                                                    const char **r_error,
+                                                    MemFileUndoStep **r_pending = nullptr,
+                                                    const bool fail_encode = false)
 {
+  bool open = false;
+  if (capture.wm && capture.window) {
+    for (const wmWindow &window : capture.wm->windows) {
+      open |= &window == capture.window;
+    }
+  }
+  if (!open) {
+    *r_error = "The window this change began in is no longer open; its Undo step was not recorded";
+    return nullptr;
+  }
+  return capture_memfile(
+      capture.main, capture.window, previous, keep_bookkeeping, r_error, r_pending, fail_encode);
+}
+
+static MemFileUndoStep *capture_checkpoint_initial(Main &main,
+                                                   const wmWindow *window,
+                                                   const char **error)
+{
+  const BLO_UndoWindowScope own_window(window);   /* Its scene: capture_memfile's. */
   ed::sculpt_paint::checkpoint::CodecLimits limits;
   if (!WM_checkpoint_memory_limits(limits, 0, nullptr)) {
     *error = "Insufficient available memory for initial checkpoint Undo"; return nullptr;
@@ -374,6 +431,25 @@ static MemFileUndoStep *capture_checkpoint_initial(Main &main, const char **erro
   return step;
 }
 
+/* The window a Restore's own snapshot records: the one the Restore was asked in, while it is one of
+ * the live window manager's windows (the UI is kept across the read), else the context's. The file
+ * read sets the context to the first window before this snapshot (wm_file_read_post), so a Restore
+ * asked from a chat docked in a second window would otherwise record the first window's scene, and an
+ * Undo back to "Snapshot Restored" after that window closed would switch scenes (review 13 of
+ * b0fb973ea98). */
+static const wmWindow *restore_window(const wmWindowManager &wm,
+                                      const bContext *C,
+                                      const CheckpointCaptureOwner *owner)
+{
+  const void *asked = BKE_undosys_checkpoint_restore_window(owner);
+  for (const wmWindow &window : wm.windows) {
+    if (&window == asked) {
+      return &window;
+    }
+  }
+  return C ? CTX_wm_window(C) : nullptr;
+}
+
 bool ED_angelo_undo_checkpoint_initial(bContext *C,
                                       CheckpointCaptureOwner *owner,
                                       const char **r_error)
@@ -400,7 +476,7 @@ bool ED_angelo_undo_checkpoint_initial(bContext *C,
   UndoStack *stack = wm->runtime->undo_stack;
   /* The ordinary MemFile encoder flushes pending Sculpt geometry. Reuse the complete
    * Angelo encoder instead: it retains all graph owners, BMLog provenance and flush flags. */
-  MemFileUndoStep *initial = capture_checkpoint_initial(*main, error);
+  MemFileUndoStep *initial = capture_checkpoint_initial(*main, restore_window(*wm, C, owner), error);
   if (!initial) { return false; }
   STRNCPY(initial->step.name, CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Snapshot Restored"));
   initial->step.use_old_bmain_data = false;
@@ -603,7 +679,8 @@ static bool grids_in_several_graphs(Main &bmain)
 }
 
 static AngeloUndoCapture *undo_begin_impl(bContext *C, const char **r_error,
-                                          const bool synchronize, AngeloUndoCapture **r_pending)
+                                          const bool synchronize, AngeloUndoCapture **r_pending,
+                                          const bool typed_settings = false)
 {
   if (BKE_undosys_restore_phase() != UndoRestorePhase::Inactive) {
     *r_error = BKE_undosys_restore_refusal_message();
@@ -645,6 +722,12 @@ static AngeloUndoCapture *undo_begin_impl(bContext *C, const char **r_error,
   bool has_sculpt_state = false;
   bool has_dyntopo_session = false;
   for (const Object &object : bmain->objects) {
+    /* Pose Mode has no Undo type of its own and restores through MemFile Undo. Every other mode
+     * keeps its own Undo step or session state, which the Before MemFile cannot restore. */
+    if (typed_settings && (object.mode & ~OB_MODE_POSE) != 0) {
+      *r_error = "Settings commit Undo requires Object or Pose Mode";
+      return nullptr;
+    }
     if (object.mode & OB_MODE_EDIT) {
       *r_error = "Finish the Edit Mode interaction before applying the staged change";
       return nullptr;
@@ -652,6 +735,14 @@ static AngeloUndoCapture *undo_begin_impl(bContext *C, const char **r_error,
     const bool sculpting = (object.mode & OB_MODE_SCULPT) && object.runtime->sculpt_session;
     has_sculpt_state |= sculpting;
     has_dyntopo_session |= sculpting && BKE_object_sculpt_use_dyntopo(&object);
+  }
+  if (typed_settings) {
+    for (const Scene &scene : bmain->scenes) {
+      if (BKE_angelo_is_stage_scene(scene)) {
+        *r_error = "Suspend the private stage before capturing settings commit Undo";
+        return nullptr;
+      }
+    }
   }
   /* The writer does this too. Resolve pending view-layer state before binding the scope. */
   if (!BKE_main_view_layers_synced_ensure(bmain)) {
@@ -661,6 +752,8 @@ static AngeloUndoCapture *undo_begin_impl(bContext *C, const char **r_error,
   AngeloUndoCapture *capture = MEM_new<AngeloUndoCapture>(__func__);
   if (r_pending) { *r_pending = capture; }
   capture->context = C;
+  capture->typed_settings = typed_settings;
+  capture->settings_file_saved = typed_settings && wm->file_saved;
   capture->main = bmain;
   capture->wm = wm;
   capture->window = CTX_wm_window(C);
@@ -694,15 +787,46 @@ static AngeloUndoCapture *undo_begin_impl(bContext *C, const char **r_error,
 
   /* An ordinary Object Mode commit still writes just its usual post snapshot. Any live Sculpt
    * state needs an exact boundary independent of the active history type or pruned strokes. */
-  if (has_sculpt_state) {
-    capture->before = capture_memfile(bmain, nullptr, false, r_error, &capture->before);
+  if (has_sculpt_state || typed_settings) {
+    /* A settings commit always keeps its Before in history, so encode it against the active
+     * MemFile like any Undo push: unchanged IDs share that step's chunks (the writer compares
+     * chunk contents). A Sculpt-only boundary may be dropped below, so it stays independent. */
+    MemFileUndoStep *reference = typed_settings ? reinterpret_cast<MemFileUndoStep *>(
+                                                      BKE_undosys_stack_active_with_type(
+                                                          stack, BKE_UNDOSYS_TYPE_MEMFILE)) :
+                                                  nullptr;
+    capture->before = capture_transaction_memfile(
+        *capture, reference, false, r_error, &capture->before);
+    capture->before_reference = capture->before ? reference : nullptr;
     if (!capture->before) {
       BKE_undosys_capture_finalize(capture->guard, C);
       ED_angelo_undo_discard(capture);
     if (r_pending) { *r_pending = nullptr; }
       return nullptr;
     }
-    if (capture->active->type == BKE_UNDOSYS_TYPE_MEMFILE &&
+    if (typed_settings) {
+      /* Never use an older Undo step as a substitute for the fresh pre-commit state: a rollback
+       * restores this Before, and Undo of the commit returns to it. It is hidden only when the
+       * active MemFile step is the newest (no Redo branch) and holds the same document (every
+       * byte but each snapshot's own bookkeeping and non-restored screen pointer,
+       * angelo_undo_memfile_compare.hh), so landing there is landing on Before and one commit
+       * takes one Undo. A change Main took without an Undo push (Save As rebasing relative paths,
+       * a new file path) makes them differ: Before then stays visible and Undo stops on it
+       * through Blender's normal in-place memfile decode (preserving editor state such as the 3D
+       * cursor via blend_read_undo_preserve). */
+      const bool hide_before =
+          capture->active && capture->active->type == BKE_UNDOSYS_TYPE_MEMFILE &&
+          !capture->active->next &&
+          memfile_contents_equal(
+              reinterpret_cast<MemFileUndoStep *>(capture->active)->data->memfile,
+              capture->before->data->memfile,
+              true);
+      capture->before->step.skip = hide_before;
+      STRNCPY(capture->before->step.name,
+              hide_before ? capture->active->name :
+                            CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Before Checked Program"));
+    }
+    else if (capture->active->type == BKE_UNDOSYS_TYPE_MEMFILE &&
         captured_states_equal(*reinterpret_cast<MemFileUndoStep *>(capture->active),
                               *capture->before))
     {
@@ -749,6 +873,61 @@ AngeloUndoCapture *ED_angelo_undo_begin(bContext *C, const char **error, const b
   return undo_begin_impl(C, error, synchronize, nullptr);
 }
 
+AngeloUndoCapture *ED_angelo_undo_begin_settings(bContext *C, const char **error)
+{
+  return undo_begin_impl(C, error, false, nullptr, true);
+}
+
+bool ED_angelo_undo_restore_settings(bContext *C, AngeloUndoCapture *capture, const char **error)
+{
+  if (!capture || !capture->typed_settings || !capture->before || capture->operation_active ||
+      !BKE_undosys_capture_validate(capture->guard) || CTX_data_main(C) != capture->main ||
+      CTX_wm_manager(C) != capture->wm || CTX_wm_window(C) != capture->window)
+  {
+    *error = "The settings commit Undo restore point is unavailable";
+    return false;
+  }
+  capture->finished = true;
+  BLO_memfile_clear_future(&capture->before->data->memfile);
+  capture->before->step.use_old_bmain_data = false;
+  /* The Undo decoder uses the next step's flag for an Undo. Force Before's bytes even
+   * for an implicit setter write Blender did not tag as a changed ID. */
+  MemFileUndoStep barrier{};
+  barrier.step.type = BKE_UNDOSYS_TYPE_MEMFILE;
+  barrier.step.use_old_bmain_data = false;
+  bool history_owns_before = false;
+  const bool restored = BKE_undosys_capture_restore_before(
+      capture->guard, C, &capture->before->step, &barrier.step, &history_owns_before, nullptr);
+  if (history_owns_before) {
+    capture->before = nullptr;
+  }
+  wmWindowManager *wm = CTX_wm_manager(C);
+  if (wm && wm == capture->wm && wm->op_undo_depth > 0) {
+    --wm->op_undo_depth;
+    capture->settings_depth_released = true;
+  }
+  if (!restored) {
+    *error = "The settings commit Undo restore did not complete";
+    return false;
+  }
+  /* The detached Before is independent of the old active history. Do not carry
+   * IDs across the next history traversal based on relative chunk comparisons. */
+  Main *restored_main = CTX_data_main(C);
+  ID *id;
+  FOREACH_MAIN_ID_BEGIN (restored_main, id) {
+    restored_main->angelo_memfile_undo_reread_session_uids.add(id->session_uid);
+  }
+  FOREACH_MAIN_ID_END;
+  restored_main->use_memfile_full_barrier = true;
+  if (wm) {
+    wm->file_saved = capture->settings_file_saved;
+    for (Scene &scene : restored_main->scenes) {
+      WM_windows_scene_data_sync(&wm->windows, &scene);
+    }
+  }
+  return true;
+}
+
 void ED_angelo_undo_discard(AngeloUndoCapture *capture)
 {
   if (!capture) {
@@ -758,11 +937,22 @@ void ED_angelo_undo_discard(AngeloUndoCapture *capture)
   if (capture->operation_active) {
     return; /* A bridge-held reference keeps the owner alive until its private operation ends. */
   }
+  if (capture->before && capture->before_reference) {
+    /* The reference's future flags describe this Before, which never reaches history. */
+    for (UndoStep &step : capture->stack->steps) {
+      if (&step == &capture->before_reference->step) {
+        BLO_memfile_clear_future(&capture->before_reference->data->memfile);
+        break;
+      }
+    }
+  }
+  capture->before_reference = nullptr;
   detached_free(capture->before);
   capture->before = nullptr;
   detached_free(capture->pending_after);
   capture->pending_after = nullptr;
-  if (!capture->asset_undo_depth_released && BKE_undosys_restore_protects_main(capture->main) &&
+  if (!capture->asset_undo_depth_released && !capture->settings_depth_released &&
+      BKE_undosys_restore_protects_main(capture->main) &&
       CTX_data_main(capture->context) == capture->main &&
       CTX_wm_manager(capture->context) == capture->wm)
   {
@@ -797,10 +987,17 @@ AngeloUndoCapture *ED_angelo_undo_stock_asset_begin(
     bContext *C,
     const std::shared_ptr<const BLOAssetSourcePaths> &source_paths,
     const char **error,
-    AngeloUndoCapture **pending_owner)
+    AngeloUndoCapture **pending_owner,
+    const char *one_file_operator,
+    const char *label)
 {
   if (!C || CTX_data_mode_enum(C) != CTX_MODE_OBJECT) {
     *error = "Leave editing or sculpt mode before importing an asset"; return nullptr;
+  }
+  /* Angelo: an import that may have to roll back (a Main replacement) is admitted by the document
+   * gate before it changes anything, not refused at its rollback (BKE_angelo_document_replacement.hh). */
+  if (const char *refusal = bke::document_replacement_refusal()) {
+    *error = refusal; return nullptr;
   }
   AngeloUndoCapture *local = nullptr;
   AngeloUndoCapture **slot = pending_owner ? pending_owner : &local;
@@ -810,12 +1007,19 @@ AngeloUndoCapture *ED_angelo_undo_stock_asset_begin(
     if (!undo_begin_impl(C, error, false, slot)) { return nullptr; }
     capture = *slot;
     capture->stock_asset = true;
+    capture->one_file = one_file_operator != nullptr;
+    if (label) {
+      STRNCPY(capture->asset_label, label);
+    }
     capture->asset_scene = CTX_data_scene(C);
     capture->asset_view_layer = CTX_data_view_layer(C);
+    if (capture->asset_view_layer) {
+      capture->asset_view_layer_lifetime = capture->asset_view_layer->runtime->lifetime;
+    }
     capture->asset_noundo = ed::undo::asset::asset_noundo_delta_prepare(*capture->main, error);
     if (!capture->asset_noundo) { ED_angelo_undo_discard(capture); *slot = nullptr; return nullptr; }
     if (!capture->before) {
-      capture_memfile(capture->main, nullptr, false, error, &capture->before);
+      capture_transaction_memfile(*capture, nullptr, false, error, &capture->before);
     }
     if (!capture->before) { ED_angelo_undo_discard(capture); *slot = nullptr; return nullptr; }
     capture->before->step.skip = false;
@@ -826,7 +1030,8 @@ AngeloUndoCapture *ED_angelo_undo_stock_asset_begin(
     STRNCPY(capture->before->step.name,
             CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Before Asset Import"));
     BKE_undosys_capture_stock_import_enable(
-        capture->guard, C, capture->wm, capture->window, capture->wm->op_undo_depth, source_paths);
+        capture->guard, C, capture->wm, capture->window, capture->wm->op_undo_depth, source_paths,
+        one_file_operator);
     capture->asset_result.recoverable = true;
     return capture;
   }
@@ -855,11 +1060,30 @@ AngeloAssetTransactionResult ED_angelo_undo_stock_asset_status(const AngeloUndoC
   return capture->asset_result;
 }
 
+#ifdef WITH_GTESTS
+static OneFileRollbackTestFault next_one_file_rollback_fault = OneFileRollbackTestFault::None;
+
+void ED_angelo_undo_test_fail_next_one_file_rollback(const OneFileRollbackTestFault fault)
+{
+  next_one_file_rollback_fault = fault;
+}
+#endif
+
 AngeloAssetTransactionResult ED_angelo_undo_stock_asset_recover(bContext *C, AngeloUndoCapture *capture)
 {
   if (!capture || !capture->stock_asset) { return ED_angelo_undo_stock_asset_status(capture); }
   if (ELEM(capture->asset_result.state, AngeloAssetTransactionState::Restored,
            AngeloAssetTransactionState::Committed)) { return capture->asset_result; }
+  /* Angelo: the rollback replaces Main. Refused by the document gate (code that resumes in the
+   * document runs), nothing is touched and the transaction stays pending, so the rollback can be
+   * settled once that code returns (the import was admitted at its start). */
+  if (const char *refusal = bke::document_replacement_refusal()) {
+    AngeloAssetTransactionResult pending = capture->asset_result;
+    pending.state = AngeloAssetTransactionState::Active;
+    pending.recoverable = true;
+    pending.error = refusal;
+    return pending;
+  }
   BKE_undosys_capture_stock_import_disable(capture->guard);
   if (!C || CTX_data_main(C) != capture->main || CTX_wm_manager(C) != capture->wm ||
       capture->asset_publication_attempted || capture->asset_restore_dispatched ||
@@ -877,9 +1101,30 @@ AngeloAssetTransactionResult ED_angelo_undo_stock_asset_recover(bContext *C, Ang
   read_barrier.step.type = BKE_UNDOSYS_TYPE_MEMFILE;
   read_barrier.step.use_old_bmain_data = false;
   bool restored = false;
+  void (*test_fail_after_editor_delivery)(bContext *) = nullptr;
+#ifdef WITH_GTESTS
+  const auto fault = capture->one_file ?
+                         std::exchange(next_one_file_rollback_fault, OneFileRollbackTestFault::None) :
+                         OneFileRollbackTestFault::None;
+  if (fault != OneFileRollbackTestFault::None) {
+    test_set_one_file_rollback_decode(&capture->before->step, fault);
+  }
+  BLI_SCOPED_DEFER([fault]() {
+    if (fault != OneFileRollbackTestFault::None) {
+      test_set_one_file_rollback_decode(nullptr, OneFileRollbackTestFault::None);
+    }
+  });
+  if (fault == OneFileRollbackTestFault::EditorDelivery) {
+    test_fail_after_editor_delivery = test_queue_one_file_rollback_preview;
+  }
+#endif
   try {
-    restored = BKE_undosys_capture_restore_before(
-        capture->guard, C, &capture->before->step, &read_barrier.step, &history_owns_before);
+    restored = BKE_undosys_capture_restore_before(capture->guard,
+                                                  C,
+                                                  &capture->before->step,
+                                                  &read_barrier.step,
+                                                  &history_owns_before,
+                                                  test_fail_after_editor_delivery);
   }
   catch (...) {
     if (history_owns_before) { capture->before = nullptr; }
@@ -919,7 +1164,12 @@ AngeloAssetTransactionResult ED_angelo_undo_stock_asset_finish(bContext *C, Ange
       for (const Scene &scene : capture->main->scenes) {
         if (&scene != capture->asset_scene || scene.id.session_uid != capture->scene_uid) { continue; }
         for (const ViewLayer &layer : scene.view_layers) {
-          if (&layer == capture->asset_view_layer) { context_matches = true; break; }
+          if (&layer == capture->asset_view_layer &&
+              (!capture->one_file || layer.runtime->lifetime == capture->asset_view_layer_lifetime))
+          {
+            context_matches = true;
+            break;
+          }
         }
         break;
       }
@@ -960,6 +1210,32 @@ bool ED_angelo_undo_stock_asset_close(AngeloUndoCapture *&capture)
   ED_angelo_undo_discard(capture); capture = nullptr; return true;
 }
 
+UndoCaptureScope *ED_angelo_undo_one_file_checkpoint_guard(bContext *C, AngeloUndoCapture *capture)
+{
+  if (!capture || !capture->one_file || capture->operation_active ||
+      capture->asset_result.state != AngeloAssetTransactionState::RecoveryRequired ||
+      capture->asset_result.recoverable || !C || CTX_wm_manager(C) != capture->wm ||
+      !BKE_undosys_capture_one_file_checkpoint_matches(capture->guard, CTX_data_main(C))) {
+    return nullptr;
+  }
+  return capture->guard;
+}
+
+#ifdef WITH_GTESTS
+static bool fail_next_one_file_after = false;
+static std::optional<bool> fail_next_one_file_publication;
+
+void ED_angelo_undo_test_fail_next_one_file_after()
+{
+  fail_next_one_file_after = true;
+}
+
+void ED_angelo_undo_test_fail_next_one_file_publication(const bool after_publication)
+{
+  fail_next_one_file_publication = after_publication;
+}
+#endif
+
 bool ED_angelo_undo_finish_prepare(bContext *C,
                                    AngeloUndoCapture *capture,
                                    const bool keep,
@@ -982,7 +1258,7 @@ bool ED_angelo_undo_finish_prepare(bContext *C,
     return false;
   }
   if (synchronize && !synchronize_grid_owners(*capture, r_error)) {
-    if (!capture->stock_asset) { BKE_undosys_capture_finalize(capture->guard, C); }
+    if (!capture->stock_asset && !capture->typed_settings) { BKE_undosys_capture_finalize(capture->guard, C); }
     return false;
   }
   Main *bmain = capture->main;
@@ -991,15 +1267,26 @@ bool ED_angelo_undo_finish_prepare(bContext *C,
       bmain, false, reinterpret_cast<int *>(&override_flags));
   auto *previous = reinterpret_cast<MemFileUndoStep *>(
       BKE_undosys_stack_active_with_type(capture->stack, BKE_UNDOSYS_TYPE_MEMFILE));
-  MemFileUndoStep *after = capture_memfile(
-      bmain, capture->before ? capture->before : previous, true, r_error,
-      capture->stock_asset ? &capture->pending_after : nullptr);
+  bool fail_encode = false;
+#ifdef WITH_GTESTS
+  if (capture->one_file && fail_next_one_file_after) {
+    fail_encode = true;
+    fail_next_one_file_after = false;
+  }
+#endif
+  MemFileUndoStep *after = capture_transaction_memfile(
+      *capture,
+      capture->before ? capture->before : previous,
+      true,
+      r_error,
+      capture->stock_asset ? &capture->pending_after : nullptr, fail_encode);
   if (!after) {
-    if (!capture->stock_asset) { BKE_undosys_capture_finalize(capture->guard, C); }
+    if (!capture->stock_asset && !capture->typed_settings) { BKE_undosys_capture_finalize(capture->guard, C); }
     return false;
   }
-  if (capture->before && previous) {
-    /* The independent baseline shares no serialized chunks with the older memfile. */
+  if (capture->before && previous && capture->before_reference != previous) {
+    /* An independent baseline shares no serialized chunks with the older memfile. A Before
+     * encoded against `previous` set its future flags, which still describe that Before. */
     BLO_memfile_clear_future(&previous->data->memfile);
   }
   if (capture->stock_asset) {
@@ -1008,15 +1295,27 @@ bool ED_angelo_undo_finish_prepare(bContext *C,
     after->angelo_asset_noundo_side = ed::undo::asset::AssetNoUndoSide::After;
     after->step.use_old_bmain_data = false;
     STRNCPY(after->step.name, CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Import Asset"));
+    if (capture->asset_label[0]) {
+      STRNCPY(after->step.name, capture->asset_label);
+    }
   }
   if (capture->stock_asset) { capture->asset_publication_attempted = true; }
-  if (!BKE_undosys_capture_publish(
+  UndoStep *const imported_from = capture->one_file ? &capture->before->step : nullptr;
+  bool refuse_publication = false, refuse_delivery = false;
+#ifdef WITH_GTESTS
+  if (capture->one_file && fail_next_one_file_publication) {
+    refuse_publication = !*fail_next_one_file_publication;
+    refuse_delivery = *fail_next_one_file_publication;
+    fail_next_one_file_publication.reset();
+  }
+#endif
+  if (refuse_publication || !BKE_undosys_capture_publish(
           capture->guard, capture->before ? &capture->before->step : nullptr, &after->step))
   {
     if (capture->stock_asset) { capture->pending_after = nullptr; }
     detached_free(after);
     *r_error = "The protected native Undo publication was refused";
-    if (!capture->stock_asset) { BKE_undosys_capture_finalize(capture->guard, C); }
+    if (!capture->stock_asset && !capture->typed_settings) { BKE_undosys_capture_finalize(capture->guard, C); }
     return false;
   }
   if (capture->stock_asset) { capture->asset_history_published = true; }
@@ -1029,8 +1328,15 @@ bool ED_angelo_undo_finish_prepare(bContext *C,
   if (override_flags & RNA_OVERRIDE_MATCH_RESULT_CREATED) {
     WM_main_add_notifier(NC_WM | ND_LIB_OVERRIDE_CHANGED, nullptr);
   }
-  if (!BKE_undosys_capture_finalize(capture->guard, C)) {
+  if (!BKE_undosys_capture_finalize(capture->guard, C, refuse_delivery)) {
     *r_error = "Native Undo was published, but final editor delivery could not be completed";
+  }
+  else if (imported_from &&
+           (capture->stack->step_active != &after->step ||
+            capture->stack->step_active_memfile != &after->step ||
+            after->step.prev != imported_from || imported_from->skip))
+  {
+    *r_error = "Native Undo could not confirm the import and its live predecessor";
   }
   return true;
 }
@@ -1065,6 +1371,29 @@ bool ED_angelo_undo_has_restored_baseline(bContext *C, const UndoStep &sculpt_st
 }
 
 #ifdef WITH_GTESTS
+MemFileUndoStep *test_capture_memfile(Main *bmain, const wmWindow *window, const char **r_error)
+{
+  return capture_memfile(bmain, window, nullptr, false, r_error);
+}
+
+MemFileUndoStep *test_capture_transaction_memfile(Main *bmain,
+                                                 wmWindowManager *wm,
+                                                 wmWindow *began_in,
+                                                 MemFileUndoStep *previous,
+                                                 const char **r_error)
+{
+  AngeloUndoCapture capture;
+  capture.main = bmain;
+  capture.wm = wm;
+  capture.window = began_in;
+  return capture_transaction_memfile(capture, previous, previous != nullptr, r_error);
+}
+
+void test_free_capture(MemFileUndoStep *step)
+{
+  detached_free(step);
+}
+
 namespace ed::sculpt_paint::undo {
 std::shared_ptr<MainUndoTestFault> main_undo_test_fault_arm_index(bContext *C,
                                                                   const int step_index,

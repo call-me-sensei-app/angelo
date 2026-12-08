@@ -9,7 +9,9 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <optional>
+#include <string>
 
 #include "BKE_report.hh"
 
@@ -19,6 +21,8 @@
 
 namespace blender {
 
+struct ARegion;
+struct ScrArea;
 struct UndoStack;
 struct wmMsgBus;
 struct wmKeyConfig;
@@ -156,6 +160,10 @@ enum class wmIMEOwnerType : int8_t {
 };
 
 struct WindowRuntime {
+  /** Angelo: this window's number for the session and its address then (BKE_angelo_ui_session_uid.hh). */
+  uint32_t session_uid = 0;
+  uint32_t session_uid_owner[2] = {};
+
   /** All events #wmEvent (ghost level events were handled). */
   ListBaseT<wmEvent> event_queue = {nullptr, nullptr};
 
@@ -194,6 +202,28 @@ struct WindowRuntime {
   /** The caret rectangle (x, y, width, height in window pixels) a #wmIMEOwnerType::Script
    * session was last placed at, so an unchanged caret doesn't move the candidate window again. */
   std::array<int, 4> ime_script_rect = {0, 0, 0, 0};
+
+  /**
+   * Angelo: the tooltip a control a script draws asked for (#WM_tooltip_script_request): its text and the
+   * control's rectangle (x, y, width, height in window device pixels). Empty text means no request.
+   */
+  std::string script_tip_text = {};
+  std::array<int, 4> script_tip_rect = {0, 0, 0, 0};
+  /** Drawable width and height, font DPI and UI pixel size when the request was made. */
+  std::array<int, 4> script_tip_geometry = {};
+  std::uint64_t script_tip_font_revision = 0;
+  /** Identities of the requester, resolved against the live screen before the timer opens the tooltip. */
+  const ScrArea *script_tip_area = nullptr;
+  const ARegion *script_tip_region = nullptr;
+  const ARegion *script_tip_draw_region = nullptr;
+  /** A stock tooltip still owns the slot until this event-loop timer transfers it. */
+  wmTimer *script_tip_transfer = nullptr;
+  double script_tip_delay = 0.0;
+  bool script_tip_renewed = false;
+  /** A press suppresses this request until the hover ends. Deactivation requires new pointer motion. */
+  bool script_tip_suppressed = false;
+  bool script_tip_needs_hover = false;
+  std::array<int, 2> script_tip_inactive_xy = {};
 
   /* Optionally store the size and position using this key in the user's recents file. */
   std::string recents_storage_key = {};

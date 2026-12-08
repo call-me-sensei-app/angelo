@@ -44,7 +44,7 @@ from angelo_agent.derived_geometry import POINT_PATHS  # noqa: E402
 from angelo_agent.program_completion import capture_program, mint_completion  # noqa: E402
 from angelo_agent.rna_rules import PropertyPathError  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 
 report = {"checks": {}, "cases": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path,
           "version": bpy.app.version_string}
@@ -115,7 +115,7 @@ def commit_program(name, operations, writes=(), checks=()):
         if staged.get("final") or staged.get("ready_to_commit"):
             break
     check(name + "_stages", staged.get("ready_to_commit"))
-    bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    commit_qa_job(job)
     summary = certify(job, arguments)
     report["cases"][name] = {"status": job.result.get("status"), "verification": job.result.get("verification"),
                              "certified": summary is not None, "error": job.result.get("error")}

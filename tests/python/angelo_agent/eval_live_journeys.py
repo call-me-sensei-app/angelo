@@ -42,7 +42,9 @@ def journey_samples(records):
         if record.get("kind") == "edit" and completed and record.get("host_check_passed") is True and verified is not None:
             samples["prompt_to_first_verified_change"].append(verified)
         accept = record.get("accept") or {}
+        commit = accept.get("receipt") if isinstance(accept.get("receipt"), dict) else {}
         if (record.get("kind") == "preview" and record.get("host_check_passed") is True
+                and commit.get("status") == "completed"   # A timing beside a failed commit receipt is no accept time.
                 and type(accept.get("accept_to_commit_ms")) in {int, float}):
             samples["staged_preview_accept"].append(accept["accept_to_commit_ms"])
     return samples

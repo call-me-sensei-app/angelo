@@ -10,10 +10,13 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
+#include <utility>
 
 #include "MEM_guardedalloc.h"
 
+#include "BLI_fileops.hh"
 #include "BLI_ghash.hh"
 #include "BLI_linklist.hh"
 #include "BLI_path_utils.hh" /* Only for assertions. */
@@ -28,6 +31,7 @@
 #include "BKE_idtype.hh"
 #include "BKE_main.hh"
 #include "BKE_preview_image.hh"
+#include "BKE_report.hh"
 
 #include "BLO_readfile.hh"
 
@@ -377,7 +381,6 @@ void BLO_read_invalidate_message(BlendHandle *bh, Main *bmain, const char *messa
 /** #BLO_angelo_last_read: main thread only. */
 static std::string blo_angelo_read_path;
 static FileIdentity blo_angelo_read_identity;
-
 bool BLO_angelo_last_read(std::string *r_path, FileIdentity *r_identity)
 {
   if (!BLI_thread_is_main() || blo_angelo_read_path.empty()) {
@@ -390,7 +393,8 @@ bool BLO_angelo_last_read(std::string *r_path, FileIdentity *r_identity)
 
 BlendFileData *BLO_read_from_file(const char *filepath,
                                   eBLOReadSkip skip_flags,
-                                  BlendFileReadReport *reports)
+                                  BlendFileReadReport *reports,
+                                  const FileIdentity *expected)
 {
   BLI_assert(!BLI_path_is_rel(filepath));
   BLI_assert(BLI_path_is_abs_from_cwd(filepath));
@@ -398,7 +402,7 @@ BlendFileData *BLO_read_from_file(const char *filepath,
   BlendFileData *bfd = nullptr;
   FileData *fd;
 
-  fd = blo_filedata_from_file(filepath, reports);
+  fd = blo_filedata_from_file(filepath, reports, BLO_asset_source_paths_current(), expected);
   if (BLI_thread_is_main()) {
     /* Before its libraries are read: the file this read is of, or none. */
     const bool known = fd != nullptr && fd->file_identity.has_value();

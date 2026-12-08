@@ -7,12 +7,11 @@ model is not an entitlement: only a credential-scoped catalog can enable it.
 Never infer a billing route from a model-name prefix or an inherited API key.
 """
 
-from . import byteplus_models, fal_3d, fal_models
+from .display_text import Text
 from .model_profiles import MODELS as _PROFILES
+from .provider_specs import BASE_SPECS, CODING, GENAI, _model
 from .ui_text import n_
 
-CODING = "CODING"
-GENAI = "GENAI"
 # Section titles and descriptions in Preferences > AI Providers (marked for translation, translated where drawn).
 GROUPS = ((CODING, n_("Coding agents"), n_("Models that operate Angelo through the native agent runtime")),
           (GENAI, n_("Media generation"), n_("Image, 3D and video providers used by Media Studio and Generation Flows")))
@@ -21,106 +20,7 @@ PROVIDER_NAMES = {"OPENAI": "OpenAI", "ANTHROPIC": "Anthropic", "XAI": "Grok / x
                   "BYTEPLUS": "BytePlus", "TRIPO": "Tripo", "MESHY": "Meshy", "FAL": "fal",
                   "ENDPOINT": "Organization endpoint"}
 
-
-def _model(identity, name, *, efforts=(), images=False, fast=None, context=0, default=False, kind=None):
-    # No default effort here: ``chat_settings.default_effort`` decides it for every model, from ``efforts``.
-    model = {"id": identity, "name": name, "description": "", "efforts": list(efforts),
-             "images": images, "fast_tier": fast,
-             "context_window": context, "default": default, "runtime_default_alias": False}
-    if kind:   # A model of another kind than its connection's (fal: video, and TRELLIS 3D).
-        model["kind"] = kind
-    return model
-
-
-SPECS = {
-    "codex_subscription": {"group": CODING, "provider": "OPENAI", "method": "SUBSCRIPTION", "runtime": "codex", "name": "ChatGPT"},
-    "codex_api": {"group": CODING, "provider": "OPENAI", "method": "API_KEY", "runtime": "codex", "name": "OpenAI API"},
-    "claude_subscription": {"group": CODING, "provider": "ANTHROPIC", "method": "SUBSCRIPTION", "runtime": "claude", "name": "Claude"},
-    "claude_api": {"group": CODING, "provider": "ANTHROPIC", "method": "API_KEY", "runtime": "claude", "name": "Anthropic API"},
-    "grok_api": {"group": CODING, "provider": "XAI", "method": "API_KEY", "runtime": "codex", "name": "Grok API",
-                 "base_url": "https://api.x.ai/v1", "probe": "/models", "env_key": "ANGELO_XAI_API_KEY",
-                 "docs": "https://docs.x.ai/developers/models/grok-4.6", "web_search": True,
-                 "models": [_model("grok-4.6", "Grok 4.6", efforts=("low", "medium", "high", "xhigh"),
-                                   images=True, default=True)]},
-    "minimax_api": {"group": CODING, "provider": "MINIMAX", "method": "API_KEY", "runtime": "codex", "name": "MiniMax API",
-                    "base_url": "https://api.minimax.io/v1", "probe": "/models", "env_key": "ANGELO_MINIMAX_API_KEY",
-                    "docs": "https://platform.minimax.io/docs/api-reference/responses-create",
-                    # M3's effort is an on/off control, NOT a graduated depth slider.
-                    # Do not advertise Fast until Codex's tier mapping is verified.
-                    "models": [_model("MiniMax-M3", "MiniMax M3", efforts=("none", "high"),
-                                      images=True, context=1000000, default=True)]},
-    "kimi_api": {"group": CODING, "provider": "KIMI", "method": "API_KEY", "runtime": "codex", "name": "Kimi API",
-                 "base_url": "https://api.moonshot.ai/v1", "probe": "/models", "env_key": "ANGELO_KIMI_API_KEY",
-                 "docs": "https://platform.kimi.ai/docs/guide/codex-kimi", "web_search": True,
-                 "models": [_model("kimi-k3", "Kimi K3", efforts=("low", "high", "max"),
-                                   images=True, context=1048576, default=True)]},
-    # Gemini 4 Carbon and Gemini 4 Neon through the agent runtime's native Gemini wire (doc/angelo/ai_providers.rst,
-    # "Gemini 4 Carbon", "Gemini 4 Neon"): they are the Gemini coding models Angelo offers (maintainer 2026-11-23; Argon stays
-    # out). Carbon stays the connection's default, at medium (chat_settings.DEFAULT_EFFORT_EXCEPTIONS); Neon runs at
-    # the common default, high. Listed only when the pinned runtime declares the wire (``runtime_wire``,
-    # ``available``) and run only by that runtime, never the person's own Codex (``runtime_launch.codex_command``).
-    # Facts read 2026-11-12: aistudio.google.com/docs/whats-new-gemini-4-carbon (1,048,576-token window shared by
-    # input, thinking and output; thinking low, medium or high, not off; images in). Read 2026-11-23:
-    # aistudio.google.com/docs/whats-new-gemini-4-neon (the same Gemini 4 API, no request schema changes; the same
-    # shared 1,048,576-token window; thinking low, medium, high (its default) or xhigh, not minimal; images in) and
-    # aistudio.google.com/docs/models. Neon's xhigh is not offered: the bundled runtime's Gemini wire sends xhigh
-    # and above as "high" (codex-api gemini/request.rs thinking_level), so the choice would silently run at high
-    # (next release: the runtime's mapping first).
-    "gemini_api": {"group": CODING, "provider": "GOOGLE", "method": "API_KEY", "runtime": "codex", "name": "Gemini API",
-                   "base_url": "https://generativelanguage.googleapis.com/v1beta", "probe": "/models?pageSize=1000",
-                   "auth_header": "x-goog-api-key", "env_key": "ANGELO_GEMINI_API_KEY", "wire_api": "gemini",
-                   "key_family": "google_ai_studio",
-                   # The wire's stream rules (a silent stream's limit and re-send) are STREAM_SETTINGS["gemini"].
-                   "key_url": "https://aistudio.google.com/app/api-keys",
-                   "docs": "https://aistudio.google.com/docs/whats-new-gemini-4-carbon",
-                   "models": [_model("gemini-4-carbon", "Gemini 4 Carbon", efforts=("low", "medium", "high"),
-                                     images=True, context=1048576, default=True),
-                              _model("gemini-4-neon", "Gemini 4 Neon", efforts=("low", "medium", "high"),
-                                     images=True, context=1048576)]},
-    "openai_images_api": {"group": GENAI, "provider": "OPENAI", "method": "API_KEY", "runtime": None, "name": "OpenAI Images",
-                          "base_url": "https://api.openai.com/v1", "probe": "/models", "kind": "IMAGE",
-                          "docs": "https://developers.openai.com/api/docs/guides/image-generation",
-                          "models": [_model("gpt-image-2.5-flare", "GPT Image 2.5 Flare", default=True),
-                                     _model("gpt-image-2.5-sunburst", "GPT Image 2.5 Sunburst")]},
-    "gemini_images_api": {"group": GENAI, "provider": "GOOGLE", "method": "API_KEY", "runtime": None, "name": "Gemini Images",
-                          "base_url": "https://generativelanguage.googleapis.com/v1beta", "probe": "/models?pageSize=1000",
-                          "auth_header": "x-goog-api-key", "kind": "IMAGE", "key_family": "google_ai_studio",
-                          "docs": "https://ai.google.dev/gemini-api/docs/image-generation",
-                          # Google recommends 2.1 for new projects. A key whose
-                          # catalog doesn't list it keeps 2 as its default.
-                          "models": [_model("gemini-nano-banana-2.1", "Nano Banana 2.1", default=True),
-                                     _model("gemini-3.1-flash-image", "Nano Banana 2"),
-                                     _model("gemini-3-pro-image", "Nano Banana Pro")]},
-    "seedream_api": {"group": GENAI, "provider": "BYTEPLUS", "method": "API_KEY", "runtime": None, "name": "BytePlus ModelArk",
-                     "base_url": "https://ark.ap-southeast.bytepluses.com/api/v3", "probe": None, "kind": "IMAGE",
-                     "docs": "https://docs.byteplus.com/en/docs/modelark/seedream-5-0-pro",
-                     # Seedance video on the same ModelArk key (byteplus_models), the default first.
-                     "models": [_model("dola-seedream-5-0-pro-260628", "Seedream 5.0 Pro", default=True)]
-                     + sorted((_model(identity, entry["name"], kind="VIDEO", default=identity == byteplus_models.DEFAULT_MODEL)
-                               for identity, entry in byteplus_models.MODELS.items()), key=lambda m: not m["default"])},
-    "tripo_api": {"group": GENAI, "provider": "TRIPO", "method": "API_KEY", "runtime": None, "name": "Tripo 3D",
-                  "base_url": "https://openapi.tripo3d.ai/v3", "probe": "/account/balance", "kind": "3D",
-                  "docs": "https://developers.tripo3d.ai/en/docs/changelog",
-                  "models": [_model("P2-20260801", "Tripo P2", default=True),
-                             _model("v3.1-20260211", "Tripo 3.1")]},
-    "meshy_api": {"group": GENAI, "provider": "MESHY", "method": "API_KEY", "runtime": None, "name": "Meshy 3D",
-                  "base_url": "https://api.meshy.ai", "probe": "/openapi/v1/balance", "kind": "3D",
-                  "docs": "https://docs.meshy.ai/en/api/changelog",
-                  "models": [_model("meshy-7", "Meshy 7", default=True), _model("meshy-7.1", "Meshy 7.1")]},
-    # fal: one queue API for many video models (fal_models holds their schemas). Its key is sent as
-    # "Authorization: Key <key>" (auth_scheme). The free check reads one entry of fal's model list on api.fal.ai
-    # (an absolute probe URL: the queue host has no such endpoint); it proves the key, not model access. Inputs
-    # are uploaded through fal's storage API on rest.fal.ai (service_hosts admits it for the key).
-    "fal_api": {"group": GENAI, "provider": "FAL", "method": "API_KEY", "runtime": None, "name": "fal Video",
-                "base_url": "https://queue.fal.run", "probe": "https://api.fal.ai/v1/models?limit=1",
-                "auth_scheme": "Key", "kind": "VIDEO", "service_hosts": ("queue.fal.run", "rest.fal.ai"),
-                "storage_url": "https://rest.fal.ai", "key_url": "https://fal.ai/dashboard/keys",
-                "docs": "https://fal.ai/docs/api-reference/inference-api/index",
-                # The default first: Media Studio selects a connection's first ready model of a kind.
-                "models": sorted((_model(identity, entry["name"], default=identity == fal_models.DEFAULT_MODEL)
-                                  for identity, entry in fal_models.MODELS.items()), key=lambda m: not m["default"])
-                + [_model(identity, entry["name"], kind="3D") for identity, entry in fal_3d.MODELS.items()]},
-}
+SPECS = dict(BASE_SPECS)
 # Coding models the pinned agent runtime's own catalog for their wire does not list, each with the listed model it runs
 # like (``endpoint_catalog.entry``): the launch gives Codex that model's entry under this one's name, efforts and
 # default, so it never runs on Codex's generic fallback (10 KB of tool output, generic shell and patch tools). Gemini 4
@@ -152,6 +52,11 @@ GEMINI_IMAGE_CONTROLS = {
     "gemini-nano-banana-2.1": {"aspect": _GEMINI_ASPECTS + _GEMINI_PANORAMIC, "resolution": ("1K", "2K", "4K")},
     "gemini-3.1-flash-image": {"aspect": _GEMINI_ASPECTS + _GEMINI_PANORAMIC, "resolution": ("512", "1K", "2K", "4K")},
     "gemini-3-pro-image": {"aspect": _GEMINI_ASPECTS, "resolution": ("1K", "2K", "4K")},
+}
+SEEDREAM_IMAGE_CONTROLS = {
+    "dola-seedream-5-5-261028": {"resolution": ("1K", "2K", "4K"), "min_pixels": 921600, "max_pixels": 8294400},
+    "dola-seedream-5-0-pro-260628": {"resolution": ("1K", "2K"), "min_pixels": 921600, "max_pixels": 4624220},
+    "dola-seedream-5-0-flash-260915": {"resolution": ("1K", "2K"), "min_pixels": 921600, "max_pixels": 4624220},
 }
 # Team connections (method TEAM): the same services through the signed-in
 # organization's Angelo gateway, which applies the org's own provider key
@@ -301,8 +206,12 @@ def custom_provider(mode):
 
 def organization_mode(mode):
     """A connection the organization provides (a team one through the gateway, or its own endpoint): never a
-    personal one, so the policy's ``AllowPersonalConnections`` doesn't refuse it."""
-    return mode in TEAM_MODES or is_endpoint(mode)
+    personal one, so the policy's ``AllowPersonalConnections`` doesn't refuse it. A personal endpoint (one the
+    person added, ``endpoint_connections.is_personal``) is a personal connection."""
+    if mode in TEAM_MODES:
+        return True
+    from .endpoint_connections import is_personal
+    return is_endpoint(mode) and not is_personal(mode)
 
 
 def profile_model(profile):
@@ -318,7 +227,7 @@ def profile_model(profile):
 # connection spec with "plan_terms": {"note": <one short line>, "url": <the
 # plan's terms page>}. People may connect their own plan; AI Providers shows the
 # note, and automated benchmarks refuse such connections and use the provider's
-# pay-per-token API instead (doc/angelo/model_routing.rst). No spec carries it yet.
+# pay-per-token API instead (doc/angelo/model_routing.rst).
 
 
 def model_kind(mode, model):
@@ -346,16 +255,25 @@ def available(mode):
     the pinned runtime declares that wire, so no build lists a connection its runtime would fail on at the first
     turn."""
     spec = spec_for(mode)
-    switch = spec.get("remote_switch")
-    if switch:   # One a release manager can turn off without a release (remote_features).
-        from . import remote_features
-        if not remote_features.enabled(switch):
-            return False
+    if spec.get("unavailable"):
+        return False
+    if not enabled_in_feed(mode):
+        return False
     wire = runtime_wire(mode)
     if not wire:
         return True
     from . import agent_runtime
     return agent_runtime.supports_wire(wire)
+
+
+def enabled_in_feed(mode, directory=None):
+    """Whether the signed update feed allows this mode's UI to be shown."""
+    spec = spec_for(mode)
+    switch = spec.get("remote_switch")
+    if switch:   # One a release manager can turn off without a release (remote_features).
+        from . import remote_features
+        return remote_features.enabled(switch, directory)
+    return True
 
 
 def key_family(mode):
@@ -376,8 +294,20 @@ def spec_for(mode):
     raise ValueError("Unknown AI connection type")
 
 
+def person_turns_only(mode):
+    """Whether ``mode`` runs only the person's own chat messages: never a helper consultation, a collaborator, AI
+    Enhance, a connected app's task or a request Angelo sends by itself (``gemini_subscription``: Google's terms)."""
+    try:
+        return bool(spec_for(mode).get("person_turns_only"))
+    except ValueError:
+        return False
+
+
 def runtime_kind(mode):
-    runtime = spec_for(mode)["runtime"]
+    spec = spec_for(mode)
+    if spec.get("unavailable"):
+        raise ValueError(Text(spec["unavailable"]))
+    runtime = spec["runtime"]
     if not runtime:
         raise ValueError("Media generation connections cannot run coding agents")
     return runtime
@@ -385,7 +315,8 @@ def runtime_kind(mode):
 
 def provider_items(group):
     providers = dict.fromkeys(s["provider"] for m, s in SPECS.items()
-                              if s["group"] == group and s["method"] != TEAM and available(m))
+                              if s["group"] == group and s["method"] != TEAM and not s.get("connect_only")
+                              and available(m))
     return [(p, PROVIDER_NAMES[p], "Connect to " + PROVIDER_NAMES[p]) for p in providers]
 
 
@@ -404,7 +335,8 @@ def provider_choice_items(group):
 def methods(group, provider):
     """Methods a person can add in the New connection form; team connections come from signing in."""
     return tuple(s["method"] for m, s in SPECS.items()
-                 if s["group"] == group and s["provider"] == provider and s["method"] != TEAM and available(m))
+                 if s["group"] == group and s["provider"] == provider and s["method"] != TEAM
+                 and not s.get("connect_only") and available(m))
 
 
 def is_coding(record):
@@ -413,6 +345,18 @@ def is_coding(record):
 
 def is_team(mode):
     return spec_for(mode)["method"] == TEAM
+
+
+def uses_key(mode):
+    """Whether ``mode`` authenticates with a user-supplied key (pay-per-token API key or key-authenticated plan)."""
+    spec = spec_for(mode)
+    return spec["method"] == "API_KEY" or bool(spec.get("key_auth"))
+
+
+def is_native_signin(mode):
+    """Whether ``mode`` authenticates through an official CLI's browser sign-in (no key field)."""
+    spec = spec_for(mode)
+    return spec["method"] == "SUBSCRIPTION" and not spec.get("key_auth")
 
 
 def service_mode(mode):

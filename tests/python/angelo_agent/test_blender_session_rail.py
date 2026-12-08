@@ -66,6 +66,7 @@ ui.refresh_connected_models = lambda *args, **kwargs: None
 addon_utils.enable('angelo_agent', default_set=False, persistent=False)
 from angelo_agent import (chat_launcher, connect_hero, live_view, live_view_draw, parallel_sessions,  # noqa: E402
                           rail_pictures, session_rail, session_rail_draw, worker_routing, worker_sessions)
+from angelo_agent.ui_text import iface_  # noqa: E402
 from parallel_workers_qa import op, paint, primitive, program  # noqa: E402
 import composer_hint_qa  # noqa: E402
 from hosted_worker_chat import connect, hosted  # noqa: E402
@@ -124,16 +125,16 @@ def probe():
     if window is None or state.get('capturing') or bpy.context.window != window or bpy.context.area != view_area() \
             or bpy.context.region != view_region():
         return
-    placed = session_rail_draw.last.get(window.as_pointer())
-    here = placed and placed[0] == view_area().as_pointer()
+    placed = session_rail_draw.last.get(window.session_uid)
+    here = placed and placed[0] == view_area().session_uid
     tiles = {t.session: (t.kind, t.status) for t in placed[1].tiles} if here else {}
     live = getattr(_bpy, '_angelo_live', None)
     text_end = getattr(live, 'text_info_end', None)   # The build's: where its text info ended.
     from angelo_agent import asset_shelf_add
     region = bpy.context.region
-    shelf = asset_shelf_add.places.get(bpy.context.area.as_pointer())
+    shelf = asset_shelf_add.places.get(bpy.context.area.session_uid)
     pills = ([qa_hit.from_window(qa_hit.RAW, region, rect[0], rect[1] + rect[3])[1] for _action, rect in shelf[1]]
-             if shelf and shelf[0] == window.as_pointer() else [])
+             if shelf and shelf[0] == window.session_uid else [])
     bottom = max([session_rail.bottom_inset(bpy.context.area.regions, region)] + pills)
     frames.append({'at': time.monotonic(), 'tiles': tiles,
                    'pictures': {session: rail_pictures._drawn.get(session, 0.0) for session in tiles},
@@ -183,9 +184,10 @@ bpy.types.SpaceView3D.draw_handler_add(probe, (), 'WINDOW', 'POST_PIXEL')   # Af
 chat_launcher.BLINK_EVERY = float('inf')
 
 
-def plan():
-    placed = session_rail_draw.last.get(window.as_pointer())
-    return placed[1] if placed else None
+def plan():   # Where it was drawn on screen (mirrored back in a right-to-left language).
+    from angelo_agent import session_rail_place
+    placed = session_rail_draw.last.get(window.session_uid)
+    return session_rail_place.on_screen(placed[1], placed[2]) if placed else None
 
 
 # Where the rail starts (break-it P1-13 U1/U2, P1-14 V1/V2): each case changes the text info Blender draws at the
@@ -257,11 +259,11 @@ def text_case():
         return True
     since = state['text_since']
     if answer == 'held' and 'held_since' not in state:   # Statistics go on only once the press is seen set.
-        pressing = session_rail_draw.pressed.get(window.as_pointer()) == ('switch', state['pressed_session'])
+        pressing = session_rail_draw.pressed.get(window.session_uid) == ('switch', state['pressed_session'])
         if not (pressing and any(f['at'] > since for f in frames)):
             if time.monotonic() - since < 3.0:
                 return True
-            check('a_press_on_a_tile_is_held_' + case, False, session_rail_draw.pressed.get(window.as_pointer()))
+            check('a_press_on_a_tile_is_held_' + case, False, session_rail_draw.pressed.get(window.session_uid))
         text_view('held_statistics')
         state['held_since'] = state['text_since'] = time.monotonic()
         return True
@@ -271,7 +273,7 @@ def text_case():
     frame = seen[-1] if seen else {'top': None, 'text_end': None, 'height': None, 'ui_scale': None, 'tiles': {}}
     headers, bottom = frame.get('headers'), frame.get('bottom')
     found = {k: frame.get(k) for k in ('top', 'text_end', 'height', 'ui_scale', 'rail_scale', 'session_count', 'pill_tops')}
-    found.update(headers=headers, bottom=bottom, pressed=session_rail_draw.pressed.get(window.as_pointer()))
+    found.update(headers=headers, bottom=bottom, pressed=session_rail_draw.pressed.get(window.session_uid))
     report.setdefault('text_info', {})[case] = found
     check('rail_drawn_with_text_info_' + case, seen, found)
     line = bpy.context.preferences.ui_styles[0].widget.points * frame['ui_scale'] * 1.6   # Blender's text line.
@@ -665,7 +667,8 @@ def tick():
             check('rail_starts_below_the_headers_over_the_view', plan().panel[1] + plan().panel[3]
                   <= view_region().height - covered, [plan().panel, view_region().height, covered])
             check('worker_tiles_say_which_worker_and_what_it_builds',
-                  [(t.role, t.title) for t in plan().tiles[1:]] == [('Worker 1', 'Room'), ('Worker 2', 'Lamp')],
+                  [(t.role, t.title) for t in plan().tiles[1:]] == [(iface_("Worker {number}", number=n), title)
+                                                                     for n, title in ((1, 'Room'), (2, 'Lamp'))],
                   [(t.role, t.title) for t in plan().tiles])
             check('window_shows_the_document', window.scene == document)
             report['timings']['picture_draw_ms'] = [round(s * 1000, 3) for s in rail_pictures.draw_seconds]
@@ -694,10 +697,13 @@ def tick():
             # pixel size halves or doubles: judged from it on every platform (composer_hint_qa.as_the_chat_allows;
             # release-106's Windows T4 run, 2026-10-25, where the 2x chat is 163 units wide).
             from angelo_agent import chat_composer, document_scene
-            whole, seen = composer_hint_qa.as_the_chat_allows(chat_area(), document_scene.notice(ui.get_controller())
-                                                              or '')
-            check('the_away_hint_is_drawn_as_whole_as_the_chat_allows',
-                  whole and seen['hint'].startswith(document_scene.AWAY.split('{')[0]), seen)
+            # The away hint in the person's language, as ``iface_`` fills it (visual order in RTL, as it is drawn).
+            controller = ui.get_controller()
+            notice, lead_scene = document_scene.notice(controller) or '', document_scene.scene_of(controller)
+            away_hint = lead_scene is not None and iface_(document_scene.AWAY, scene=lead_scene.name)
+            whole, seen = composer_hint_qa.as_the_chat_allows(chat_area(), notice)
+            check('the_away_hint_is_drawn_as_whole_as_the_chat_allows', whole and notice == away_hint,
+                  dict(seen, notice=notice, away_hint=away_hint))
             report.setdefault('hint_regimes', {})['away'] = seen['regime']
             state['long_hint'] = composer_hint_qa.longest(composer_hint_qa.drawn(chat_area()).get('font_size', 12))
             state['hint'] = chat_composer.hint
@@ -716,10 +722,12 @@ def tick():
             screenshot('1a-longest-hint-%s.png' % phase[-2:])
             if phase == 'hint-1x':
                 state['hint_scale'] = seen['scale']
-                bpy.context.preferences.view.ui_scale = 2.0
+                # Twice the starting look's scale, restored after (never a fixed scale: the variant's own look stays).
+                state['hint_base'] = bpy.context.preferences.view.ui_scale
+                bpy.context.preferences.view.ui_scale = 2 * state['hint_base']
                 advance('hint-2x')
                 return .1
-            bpy.context.preferences.view.ui_scale = 1.0
+            bpy.context.preferences.view.ui_scale = state.pop('hint_base')
             from angelo_agent import chat_composer
             chat_composer.hint = state.pop('hint')
             window.scene = document
@@ -848,10 +856,10 @@ def tick():
             return .3
         if phase == 'card':
             from angelo_agent import card_host, chat_view
-            if not card_host.shown_on(view_area().as_pointer()) and not waited(8):
+            if not card_host.shown_on(view_area().session_uid) and not waited(8):
                 return .2
-            check('a_corner_card_shows_over_the_live_view', card_host.shown_on(view_area().as_pointer()))
-            chat_view._views.setdefault(chat_area().as_pointer(), {})["focus_request"] = True
+            check('a_corner_card_shows_over_the_live_view', card_host.shown_on(view_area().session_uid))
+            chat_view._views.setdefault(chat_area().session_uid, {})["focus_request"] = True
             x, y = view_point(0.5, 0.45)
             send('MOUSEMOVE', 'NOTHING', x, y)
             for key, text, mods in (('A', 'a', {}), ('X', 'x', {}), ('S', 'ß', {'alt': True}),
@@ -1014,8 +1022,14 @@ def tick():
         if phase == 'step-follows':
             if not answers['room']:
                 return .05 if not waited(20) else finish('the progress report never answered')
+            # The count as the tile words it in the interface language (session_rail.progress_text), read in reading
+            # order: an English literal never appears on a German or Arabic tile (Mac 1 de/ar run, 11-27).
+            from angelo_agent import rtl_text
+            from angelo_agent.ui_text import plural_
+            count = rtl_text.to_logical(plural_(3, "{done} of {count} step", "{done} of {count} steps", done=1))
             if on_screen_within_a_second('a_step_on_its_tile', state['room_answered_at'],
-                                         lambda f: 'Walls' in room_says(f) and '1 of 3 steps' in room_says(f)) is None:
+                                         lambda f: 'Walls' in room_says(f)
+                                         and count in rtl_text.to_logical(room_says(f))) is None:
                 return .05
             built = 'Built the room: floor, wall, table.'
             if not HOSTED:
@@ -1057,9 +1071,18 @@ def tick():
             advance('clock-follows')
             return .05
         if phase == 'clock-follows':
+            # The clock as the tile words it in the interface language (live_progress.elapsed: "1s", "1 s", Arabic
+            # reversed), read in reading order and ending the line, after a non-digit so "11s" never passes for "1s".
+            from angelo_agent import live_progress, rtl_text
+
+            def says_clock(frame, n):
+                line = rtl_text.to_logical(room_says(frame)).rstrip()
+                clock = rtl_text.to_logical(live_progress.elapsed(n))
+                return line.endswith(clock) and not line[:-len(clock)][-1:].isdigit()
+
             for second in (1, 2):
                 if on_screen_within_a_second('clock_second_%d_on_its_tile' % second, state['turn_at'] + second,
-                                             lambda f, n=second: room_says(f).endswith(' %ds' % n)) is None:
+                                             lambda f, n=second: says_clock(f, n)) is None:
                     return .05
             room_chat = chats['room']
             if HOSTED:

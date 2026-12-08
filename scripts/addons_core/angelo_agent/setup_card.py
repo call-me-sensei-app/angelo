@@ -16,6 +16,7 @@ Layout is pure (host-testable with a fake view); ``act`` changes Blender prefere
 
 from . import card_kit as kit, firstlaunch_controls as fc, settings_import as si, ui_tokens as tokens
 from .ui_text import iface_, n_
+from .rna_fields import property_declarations
 
 WIDTH = 540
 TITLE = n_("Set up Angelo")
@@ -30,6 +31,10 @@ IMPORT_ANGELO = n_("Use my earlier Angelo settings")
 IMPORT_NOTE = n_("Brings over your preferences, shortcuts and add-ons from {app} {version}")
 IMPORT_NONE = n_("No earlier Blender settings were found on this computer")
 IMPORT_SHARED = n_("Angelo already uses the settings folder set for Blender")
+# Linux only, for an install that is not in this person's apps menu yet (linux_apps_menu): on by default, as the
+# Windows installer adds Angelo to the Start menu; switching it off is the "Not now" (Preferences > System later).
+APPS_MENU = n_("Add Angelo to your apps menu")
+APPS_MENU_NOTE = n_("Its icon in your launcher, and .blend files open in Angelo")
 OPTIONS = n_("Mouse and Spacebar")
 SELECT, SELECT_LEFT, SELECT_RIGHT = n_("Select with"), n_("Left click"), n_("Right click")
 SPACE, SPACE_PLAY, SPACE_TOOLS, SPACE_SEARCH = n_("Spacebar"), n_("Play"), n_("Tools"), n_("Search")
@@ -83,7 +88,7 @@ class Effects:
         self.bpy = bpy
 
     def languages(self):
-        prop = self.bpy.context.preferences.view.bl_rna.properties["language"]
+        prop = property_declarations(self.bpy.context.preferences.view.bl_rna)["language"]
         ids = [item.identifier for item in prop.enum_items]
         return [(identifier, name) for identifier, name in ((resolve(c, ids), n) for c, n in LANGUAGES) if identifier]
 
@@ -121,6 +126,15 @@ class Effects:
         if prefs is not None and hasattr(prefs, name):
             setattr(prefs, name, value)
 
+    def apps_menu_offer(self):
+        """Whether to offer adding this install to the Linux apps menu (``linux_apps_menu``)."""
+        from . import linux_apps_menu
+        return linux_apps_menu.offer(self.bpy.app.binary_path)
+
+    def add_to_apps_menu(self):
+        from . import linux_apps_menu
+        linux_apps_menu.register_async(self.bpy.app.binary_path)
+
     def import_source(self):
         """``(settings_import.Source or None, reason)``: the earlier settings "Use my Blender settings" brings."""
         from . import settings_import_apply
@@ -137,29 +151,32 @@ class SetupCard(kit.BaseCard):
         self.effects, self.finished = effects, finished
         self.menu_open = self.options_open = self.use_blender = False
         self.source, self.source_reason = effects.import_source()
+        self.offer_menu = self.add_menu = bool(getattr(effects, "apps_menu_offer", lambda: False)())
         self.keymap_choices = {}   # Mouse and Spacebar choices changed here: kept over an import's.
         self.outcome = None
         self.settled = 0   # Bumped after a theme change, once Blender has reloaded its interface fonts.
 
     def version(self):
         e = self.effects
-        return (self.settled, self.menu_open, self.options_open, self.use_blender, e.language(), e.look(),
+        return (self.settled, self.menu_open, self.options_open, self.use_blender, self.add_menu, e.language(), e.look(),
                 e.get("select_mouse", "LEFT"), e.get("spacebar_action", "PLAY"))
 
     def layout(self, view, region_w, region_h, scale, ui):
         def plan(size):
-            builder = self._build(view, size, region_w, ui)
+            builder = self._build(view, size, region_w, ui, region_h=region_h)
             # Placed as if Light's note were shown, whichever look is chosen: choosing a look never moves the card,
             # so the Look row stays under the pointer (a centred card shifted it by half the note's height and the
             # next click on Dark missed: 1.0.5 first_launch_frames).
-            tall = builder if self.effects.look() == "light" else self._build(view, size, region_w, ui, note=True)
+            tall = builder if self.effects.look() == "light" else self._build(view, size, region_w, ui, note=True,
+                                                                              region_h=region_h)
             top = min((region_h + tall.height()) / 2, region_h - 10 * builder.s)
             return builder.place((region_w - builder.width) / 2, top, True, (region_w, region_h))
-        return kit.fit(plan, region_w, region_h, scale, minimum=0.55)
+        return kit.fit(plan, region_w, region_h, scale)
 
-    def _build(self, view, s, region_w, ui, note=False):
+    def _build(self, view, s, region_w, ui, note=False, region_h=None):
         width = min(WIDTH * s, region_w - 32 * s)
         b = fc.Builder(view, s, width, ui, padding=28)
+        width = b.width   # A side strip over the view may narrow it (card_room).
         banner_h = width * fc.BANNER_ASPECT
         b.custom(0, 0, width, banner_h, fc.banner, fc.banner_ready())
         b.y = banner_h * 0.30
@@ -182,8 +199,11 @@ class SetupCard(kit.BaseCard):
 
         h = tokens.FIELD_HEIGHT * s
         x, top, w = row(iface_(LANGUAGE), h)
+        lang_rect = (x, top, w, h)
         b.custom(x, top, w, h, fc.dropdown_field, native_name(self.effects.language()), self.menu_open,
                  hit=("language_menu", None))
+        lang_key, _lang_open = b.register_picker("language_menu", None, "language", open=self._language_open,
+                                                 close_action="menu_close")
         menu_anchor = top + h + 6 * s
         b.y = top + h + 14 * s
         h = tokens.SEGMENTED_HEIGHT * s
@@ -195,6 +215,9 @@ class SetupCard(kit.BaseCard):
             b.paragraph(iface_(LIGHT_NOTE), tokens.TYPE_SMALL, kit.MUTED, x=x, width=w, leading=1.45)
             b.gap(12)
         self._import_row(b)
+        if self.offer_menu:
+            b.gap(8)
+            self._toggle_row(b, iface_(APPS_MENU), iface_(APPS_MENU_NOTE), self.add_menu, "apps_menu", True)
         b.gap(8)
         b.disclosure("options", iface_(OPTIONS), self.options_open)
         if self.options_open:
@@ -210,8 +233,11 @@ class SetupCard(kit.BaseCard):
         b.gap(24)
         b.buttons([("continue", None, iface_(CONTINUE), "primary", True)], size=15, height=42)
         if self.menu_open:
-            self._menu(b, menu_anchor)
+            self._menu(b, menu_anchor, lang_rect, lang_key, region_h)
         return b
+
+    def _language_open(self):
+        return self.menu_open
 
     @staticmethod
     def _segments(b, x, top, w, action, choices, current):
@@ -221,45 +247,60 @@ class SetupCard(kit.BaseCard):
         b.segmented(action, segments, current, width=w, x=x)
 
     def _import_row(self, b):
-        from . import ui_kit_controls as controls
-        s, source = b.s, self.source
+        source = self.source
         available = source is not None
-        toggle_w, toggle_h = controls.toggle_size(s)
-        text_w = b.inner - 2 * 16 * s - toggle_w - 14 * s
         title = iface_(IMPORT_ANGELO) if available and source.app == si.ANGELO else iface_(IMPORT)
         if available:
             note = iface_(IMPORT_NOTE, app=source.app, version=source.version_label)
         else:
             note = iface_(IMPORT_SHARED) if self.source_reason == si.SHARED else iface_(IMPORT_NONE)
+        self._toggle_row(b, title, note, self.use_blender, "import", available)
+
+    @staticmethod
+    def _toggle_row(b, title, note, on, action, available):
+        """A panel row with a title, a note and the kit's switch at its end; the whole row is the hit."""
+        from . import ui_kit_controls as controls
+        s = b.s
+        toggle_w, toggle_h = controls.toggle_size(s)
+        text_w = b.inner - 2 * 16 * s - toggle_w - 14 * s
         title_lines = b.lines(title, text_w, tokens.TYPE_BODY * s)
         note_lines = b.lines(note, text_w, tokens.TYPE_SMALL * s)
         height = (len(title_lines) * tokens.TYPE_BODY * 1.45 + len(note_lines) * tokens.TYPE_SMALL * 1.45) * s + 26 * s
         top = b.y
-        b.custom(b.pad, top, b.inner, height, fc.row_panel, self.use_blender,
-                 hit=("import", None) if available else None)
+        b.custom(b.pad, top, b.inner, height, fc.row_panel, on, hit=(action, None) if available else None)
         b.y = top + 13 * s
         b.paragraph(title, tokens.TYPE_BODY, kit.TEXT if available else kit.MUTED, x=b.pad + 16 * s,
                     width=text_w, leading=1.45)
         b.paragraph(note, tokens.TYPE_SMALL, kit.MUTED, x=b.pad + 16 * s, width=text_w, leading=1.45)
         b.y = top + (height - toggle_h) / 2   # The kit's switch, not a hit of its own: the whole row is.
-        b.kit("toggle", toggle_h, {"row": False, "on": self.use_blender, "action": "import", "value": None,
+        b.kit("toggle", toggle_h, {"row": False, "on": on, "action": action, "value": None,
                                    "enabled": available}, (), x=b.pad + b.inner - 16 * s - toggle_w, width=toggle_w)
         b.y = top + height
 
-    def _menu(self, b, anchor):
+    def _menu(self, b, anchor, lang_rect, lang_key, region_h=None):
         s = b.s
         languages = self.effects.languages()
         columns = 3 if b.inner >= 440 * s else 2
         item_h, pad = 30 * s, 8 * s
         rows = -(-len(languages) // columns)
+        panel_h = rows * item_h + 2 * pad
+        current = self.effects.language()
+        # When the multi-column grid would leave the region (small window / high UI scale), fall back to the kit's
+        # scrollable, keyboard-navigable select popover so every language stays reachable inside the view.
+        if region_h is not None and anchor + panel_h > region_h - 8 * s:
+            # Preserve the full-card click-away layer below the scrollable list so exposed form controls stay inert.
+            b.custom(0, 0, b.width, b.height(), fc._nothing, hit=("menu_close", None), focus=False,
+                     overlay=True, select_key=lang_key)
+            lx, ltop, lw, lh = lang_rect
+            b.select_popover(lang_key, lx, ltop, lw, lh, languages, current)
+            return
         panel_w = b.inner
         cell = (panel_w - 2 * pad) / columns
-        b.popup(b.pad, anchor, panel_w, rows * item_h + 2 * pad, "menu_close")
-        current = self.effects.language()
+        b.popup(b.pad, anchor, panel_w, panel_h, "menu_close", select_key=lang_key)
         for index, (identifier, name) in enumerate(languages):
             column, row_ = index // rows, index % rows   # Column-major: alphabetical order reads down each column.
             b.custom(b.pad + pad + column * cell, anchor + pad + row_ * item_h, cell - 4 * s, item_h, fc.menu_item,
-                     name, identifier == current, hit=("language", identifier), overlay=True)
+                     name, identifier == current, hit=("language", identifier), overlay=True, select_key=lang_key)
 
     def act(self, action, value, host):
         e = self.effects
@@ -278,6 +319,8 @@ class SetupCard(kit.BaseCard):
                 host.after(0.3, lambda: self._settle(host))
         elif action == "import":
             self.use_blender = not self.use_blender and self.source is not None
+        elif action == "apps_menu":
+            self.add_menu = not self.add_menu and self.offer_menu
         elif action == "options":
             self.options_open = not self.options_open
         elif action == "select":
@@ -293,6 +336,8 @@ class SetupCard(kit.BaseCard):
                 self.outcome = "skip"
                 host.close("skip")
         elif action == "continue":
+            if self.add_menu:
+                e.add_to_apps_menu()   # In the background: Continue never waits for xdg-mime (linux_apps_menu).
             self.outcome = "import" if self.use_blender else "save"
             host.close("done")
         host.redraw()

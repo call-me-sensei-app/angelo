@@ -30,6 +30,9 @@ namespace blender::angelo_guard {
 struct Deferred {
   PyObject_HEAD
   PyObject *function;
+  /** The chat whose code made it (`code_run_chat`: its region's, when every agent frame there was that chat's):
+   * standing code keeps its own chat's folder, never another's (`run_chat_for`). */
+  int chat;
 };
 
 static PyObject *deferred_call(PyObject *self, PyObject *args, PyObject *kwargs)
@@ -38,6 +41,7 @@ static PyObject *deferred_call(PyObject *self, PyObject *args, PyObject *kwargs)
   if (native_stack_check() < 0) {
     return nullptr;
   }
+  const RunChat chat_scope(run_chat_for(((Deferred *)self)->chat, confined_now()));
   const RegionMark mark = region_enter();
   PyObject *result = PyObject_Call(((Deferred *)self)->function, args, kwargs);
   region_leave(mark, nullptr);
@@ -63,6 +67,22 @@ static void deferred_dealloc(PyObject *self)
   Py_TYPE(self)->tp_free(self);
 }
 
+/** Whether two callables a trampoline may run are the same, calling no code of anyone's: the same object, or two
+ * bound methods of one function on one object (stock Python's method equality for a function, which compares by
+ * identity). A script's method read again after its class became `ConfinedAttr` is a fresh binding in a fresh
+ * trampoline: `handlers.remove(self.method)` must still find the entry it added. A method whose `__func__` is not a
+ * function compares by identity only (stock would run its `__eq__`). */
+static bool same_callable(PyObject *mine, PyObject *theirs)
+{
+  if (mine == theirs) {
+    return true;
+  }
+  return PyMethod_Check(mine) && PyMethod_Check(theirs) &&
+         PyMethod_GET_SELF(mine) == PyMethod_GET_SELF(theirs) &&
+         PyMethod_GET_FUNCTION(mine) == PyMethod_GET_FUNCTION(theirs) &&
+         PyFunction_Check(PyMethod_GET_FUNCTION(mine));
+}
+
 static PyObject *deferred_richcompare(PyObject *self, PyObject *other, int op)
 {
   /* Equal to what it runs: `handlers.remove(function)` and `function in handlers` keep working. */
@@ -71,7 +91,7 @@ static PyObject *deferred_richcompare(PyObject *self, PyObject *other, int op)
   }
   PyObject *mine = ((Deferred *)self)->function;
   PyObject *theirs = Py_TYPE(other) == &deferred_type ? ((Deferred *)other)->function : other;
-  const bool equal = mine == theirs;
+  const bool equal = same_callable(mine, theirs);
   return PyBool_FromLong(op == Py_EQ ? equal : !equal);
 }
 
@@ -104,9 +124,16 @@ PyObject *deferred_function(PyObject *value)
 
 PyObject *defer(PyObject *function)
 {
+  int chat = code_run_chat();
   if (Py_TYPE(function) == &deferred_type) {
-    Py_INCREF(function);
-    return function;
+    const int held = ((Deferred *)function)->chat;
+    if (run_chat_for(held, confined_now()) == held) {
+      Py_INCREF(function);
+      return function;
+    }
+    /* Handed on inside another chat's region: wrapped to run for no chat. A standing callable runs for a chat only
+     * when every region that handed it on was that chat's (the review of 84b94a1a65c, S2). */
+    chat = 0;
   }
   Deferred *self = PyObject_GC_New(Deferred, &deferred_type);
   if (self == nullptr) {
@@ -114,8 +141,18 @@ PyObject *defer(PyObject *function)
   }
   Py_INCREF(function);
   self->function = function;
+  self->chat = chat;
   PyObject_GC_Track((PyObject *)self);
   return (PyObject *)self;
+}
+
+PyObject *defer_for(PyObject *function, const int chat)
+{
+  PyObject *deferred = defer(function);
+  if (deferred != nullptr && Py_TYPE(deferred) == &deferred_type && deferred != function) {
+    ((Deferred *)deferred)->chat = chat;
+  }
+  return deferred;
 }
 
 int deferred_type_ready()

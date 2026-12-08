@@ -43,12 +43,12 @@ def write_at(fd, data, offset):
 
 def rewrite_keeping_stamp(fd):
     """Another writer: one byte in the middle replaced in place, modification time put back exactly (futimens on
-    POSIX, SetFileTime on Windows: ``file_times.set_times_exact``)."""
+    POSIX, SetFileTime on Windows: ``file_times.set_times``)."""
     before = os.fstat(fd)
     offset = before.st_size // 2
     byte = read_at(fd, 1, offset)
     write_at(fd, bytes([byte[0] ^ 0xFF]), offset)
-    file_times.set_times_exact(fd, ns=(before.st_atime_ns, before.st_mtime_ns))
+    file_times.set_times(fd, ns=(before.st_atime_ns, before.st_mtime_ns))
     after = os.fstat(fd)
     assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == \
         (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns), "the stamp was not kept"

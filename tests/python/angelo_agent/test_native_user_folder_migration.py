@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from host_test_policy import environment_skip
+from startup_heap import startup_heap
 import uuid
 from pathlib import Path
 from unittest.mock import patch
@@ -42,6 +43,7 @@ _spec.loader.exec_module(migrate)
 @unittest.skipUnless(anchored_files_supported(), environment_skip("descriptor- or handle-relative storage required"))
 class UserFolderMigrationTests(unittest.TestCase):
     def setUp(self):
+        startup_heap(self)   # A rename's lease sweep collects only what this test made (startup_heap).
         self.temp = tempfile.TemporaryDirectory(prefix="angelo-user-folder-migration-")
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name).resolve() / "home"

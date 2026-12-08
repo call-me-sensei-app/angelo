@@ -135,7 +135,7 @@ def top_bar():
     from angelo_agent import uv_checker
     with bpy.context.temp_override(window=window()):
         bpy.ops.wm.redraw_timer(type='DRAW_WIN', iterations=1)
-    return uv_checker.drawn.get(window().as_pointer())
+    return uv_checker.drawn.get(window().session_uid)
 
 
 def counts():

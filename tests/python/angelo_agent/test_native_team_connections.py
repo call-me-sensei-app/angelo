@@ -65,7 +65,7 @@ class Tokens:
     def __init__(self):
         self.issued, self.lock = ["token-1"], threading.Lock()
 
-    def access_token(self, stale=""):
+    def access_token(self, stale="", owner=None):   # ``owner``: the binding's scope (team_account_refresh).
         with self.lock:
             if stale == self.issued[-1]:
                 self.issued.append("token-%d" % (len(self.issued) + 1))
@@ -256,13 +256,13 @@ class ChildEnvironmentTests(unittest.TestCase):
         api = "1b6f3c55-8d0e-4a8e-9b51-7f1f0a3c2d11"
         team = team_connections.connection_id(CONSOLE, "org-1", "user-1", "claude_team")
         with tempfile.TemporaryDirectory() as state, platform_env.cleared(PATH="/usr/bin"):
-            for mode, identity in (("claude_api", api), ("claude_team", team)):
+            for mode, identity, key in (("claude_api", api, "sk-ant-test-key"), ("claude_team", team, GRANT_KEY)):
                 with self.subTest(mode=mode):
-                    env = profile_environment(child_environment(mode, GRANT_KEY), mode, state, False, identity)
+                    env = profile_environment(child_environment(mode, key), mode, state, False, identity)
                     self.assertEqual(Path(env["CLAUDE_CONFIG_DIR"]), Path(state) / "claude-profile" / identity)
                     require_angelo_profile(mode, env, identity)
                     # A chat without a connection record (ui.connection_settings with record=None) gets no profile.
-                    unbound = profile_environment(child_environment(mode, GRANT_KEY), mode, state, True, None)
+                    unbound = profile_environment(child_environment(mode, key), mode, state, True, None)
                     self.assertNotIn("CLAUDE_CONFIG_DIR", unbound)
                     refused = [(unbound, None), (env, None), (env, "2c7e4d66-9e1f-4b9f-8c62-8a2a1b4d3e22"),
                                (dict(env, CLAUDE_CONFIG_DIR=str(Path.home() / ".claude")), identity),
@@ -283,9 +283,10 @@ class ChildEnvironmentTests(unittest.TestCase):
                      "CLAUDE_CODE_HOST_AUTH_ENV_VAR": "HOST_TOKEN", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
                      "CLAUDE_CODE_HOST_GATEWAY_LINEAGE": "1", "CLAUDE_CODE_SIMPLE": "1", "PATH": "/usr/bin"}
         with platform_env.cleared(inherited):
-            for mode in ("claude_api", "claude_team", "claude_subscription"):
+            for mode, key in (("claude_api", "sk-ant-test-key"), ("claude_team", GRANT_KEY),
+                              ("claude_subscription", "")):
                 with self.subTest(mode=mode):
-                    self.assertEqual(set(child_environment(mode, GRANT_KEY)) & set(inherited), {"PATH"})
+                    self.assertEqual(set(child_environment(mode, key)) & set(inherited), {"PATH"})
 
     def test_a_claude_session_without_web_search_is_told_so(self):
         from angelo_agent.claude_text import NO_WEB_SEARCH   # A Claude session reads the Claude per-model text.
@@ -347,7 +348,7 @@ class ChildEnvironmentTests(unittest.TestCase):
         controller = SimpleNamespace(state={"provider": "grok_team"}, api_key=GRANT_KEY)
         with patch("angelo_agent.providers.check_connection", side_effect=AssertionError("probed")):
             models = CodexProvider(controller, {}).connect(catalog_only=True)
-            self.assertEqual([m["id"] for m in models], ["grok-4.6"])
+            self.assertEqual([m["id"] for m in models], ["grok-4.7", "grok-4.6"])
             controller.api_key = ""
             with self.assertRaisesRegex(RpcError, "Sign in to your Angelo team"):
                 CodexProvider(controller, {}).connect(catalog_only=True)

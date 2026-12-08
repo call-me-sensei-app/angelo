@@ -93,6 +93,19 @@ class ClaudeVisualEvidence:
             frame['baseline_revision'] = camera.get('mesh_revision', identity)
         return frame
 
+    @staticmethod
+    def _slot_signature(key):
+        return json.loads(key)[1]
+
+    @staticmethod
+    def _with_resolution(arguments, views, resolution, shading):
+        """Carry ``resolution`` explicitly only when ``views``'s omitted default would differ."""
+        if resolution is not None and 'resolution' not in arguments:
+            from .view_framing import default_resolution
+            if default_resolution(arguments, views, shading) != resolution:
+                return dict(arguments, resolution=resolution)
+        return arguments
+
     def _parts(self, operation):
         name, arguments = operation['tool'], operation['arguments']
         if name not in VISUAL_IMAGE_TOOLS:
@@ -101,11 +114,18 @@ class ClaudeVisualEvidence:
         if name == 'angelo_sculpt_review':
             signature = dict(arguments, baseline=self._frame(arguments['baseline'], comparison=True))
             return [(json.dumps([name, signature], sort_keys=True, separators=(',', ':')), (name, arguments))]
+        canonical = arguments
+        if name == 'angelo_view':
+            # Canonicalize the full call once (program_run.canonical_view: defaults filled, target as targets,
+            # whole-call adaptive resolution), then split into per-angle keys while keeping as-asked arguments.
+            from .program_run import canonical_view
+            canonical = canonical_view(arguments)
         parts = []
-        for angle in arguments['views']:
+        for angle, canon_angle in zip(arguments['views'], canonical['views']):
             request = dict(arguments, views=[angle])
-            signature = dict(request, region=arguments.get('region', ''),
-                             framing_reference=self._frame(arguments.get('framing_reference')))
+            canon_request = dict(canonical, views=[canon_angle])
+            signature = dict(canon_request, region=canon_request.get('region', ''),
+                             framing_reference=self._frame(canon_request.get('framing_reference')))
             parts.append((json.dumps([name, signature], sort_keys=True, separators=(',', ':')), (name, request)))
         return parts
 
@@ -164,7 +184,8 @@ class ClaudeVisualEvidence:
         timing = result.get('timing') if isinstance(result.get('timing'), dict) else {}
         seconds = timing.get('capture_wall_ms')
         for (key, request), record in zip(parts, records):
-            self.requests[key] = request
+            if not refreshed or key not in self.requests:
+                self.requests[key] = request
             self.feedback[key] = record
             self.dirty.discard(key)
             if not refreshed:  # The model asked: these views are now the most recent ones.
@@ -188,27 +209,42 @@ class ClaudeVisualEvidence:
         self.looks.clear()
         return records
 
-    def refresh_operations(self):
+    def _refresh_groups(self):
         # Keep the native tool's maximum of three images per capture, while
         # avoiding three round trips for matching front/right/three-quarter views.
-        operations, groups = [], {}
+        entries, groups = [], {}
         recent_first = sorted(self.requests, key=lambda key: -self.asked.get(key, 0))
         for key in recent_first:
             name, args = self.requests[key]
             if key not in self.dirty:
                 continue
             if name == 'angelo_sculpt_review':
-                operations.append({'tool': name, 'arguments': copy.deepcopy(args)})
+                entries.append(({'tool': name, 'arguments': copy.deepcopy(args)}, [key], None, None))
                 continue
-            common = {field: value for field, value in args.items() if field != 'views'}
-            group = json.dumps([name, common], sort_keys=True, separators=(',', ':'))
-            operation = groups.get(group)
-            if operation is None or len(operation['arguments']['views']) == 3:
-                operation = {'tool': name, 'arguments': dict(common, views=[])}
-                operations.append(operation)
-                groups[group] = operation
-            operation['arguments']['views'].extend(args['views'])
-        return operations
+            common = {field: copy.deepcopy(value) for field, value in args.items() if field != 'views'}
+            resolution, shading = None, None
+            if name == 'angelo_view':
+                signature = self._slot_signature(key)
+                resolution, shading = signature.get('resolution'), signature.get('shading', 'SOLID')
+                group_fields = {field: value for field, value in signature.items() if field != 'views'}
+                group = json.dumps([name, group_fields], sort_keys=True, separators=(',', ':'))
+            else:
+                group = json.dumps([name, common], sort_keys=True, separators=(',', ':'))
+            entry = groups.get(group)
+            if entry is None or len(entry[0]['arguments']['views']) == 3:
+                entry = ({'tool': name, 'arguments': dict(common, views=[])}, [], resolution, shading)
+                entries.append(entry)
+                groups[group] = entry
+            entry[0]['arguments']['views'].extend(copy.deepcopy(args['views']))
+            entry[1].append(key)
+        for operation, _keys, resolution, shading in entries:
+            if operation['tool'] == 'angelo_view':
+                operation['arguments'] = self._with_resolution(
+                    operation['arguments'], operation['arguments']['views'], resolution, shading)
+        return entries
+
+    def refresh_operations(self):
+        return [operation for operation, _keys, _resolution, _shading in self._refresh_groups()]
 
     clock = staticmethod(time.monotonic)
 
@@ -233,11 +269,11 @@ class ClaudeVisualEvidence:
         self.edited = False
         report = {'stale_visual_evidence_discarded': True, 'refreshed_views': []}
         stale, started, measured, attempted = [], self.clock(), 0.0, False
-        for operation in self.refresh_operations():
-            costs = [self.cost.get(key, 0.0) for key, _request in self._parts(operation)]
-            pending = list(zip(operation['arguments'].get('views') or [None], costs))
+        for operation, keys, resolution, shading in self._refresh_groups():
+            views = operation['arguments'].get('views') or [None]
+            pending = [(key, angle, self.cost.get(key, 0.0)) for key, angle in zip(keys, views)]
             while pending:
-                estimate = max(measured, max(cost for _angle, cost in pending))
+                estimate = max(measured, max(cost for _key, _angle, cost in pending))
                 left = REFRESH_SECONDS - (self.clock() - started)
                 count = len(pending) if estimate <= 0 else min(len(pending), int(left / estimate))
                 if not attempted:
@@ -245,11 +281,14 @@ class ClaudeVisualEvidence:
                 elif left <= 0:
                     count = 0
                 if count < 1:
-                    stale.extend(self._stale(operation, angle, REFRESH_BUDGET) for angle, _cost in pending)
+                    stale.extend(self._stale_slot(key, REFRESH_BUDGET) for key, _angle, _cost in pending)
                     break
-                batch, pending = [angle for angle, _cost in pending[:count]], pending[count:]
+                chosen, pending = pending[:count], pending[count:]
+                batch = [angle for _key, angle, _cost in chosen]
                 part = operation if batch == [None] else {
-                    'tool': operation['tool'], 'arguments': dict(operation['arguments'], views=batch)}
+                    'tool': operation['tool'],
+                    'arguments': self._with_resolution(
+                        dict(operation['arguments'], views=batch), batch, resolution, shading)}
                 if not current():
                     return None
                 self.pin_cameras()
@@ -269,7 +308,7 @@ class ClaudeVisualEvidence:
                 elif decided(result):
                     return problem
                 else:
-                    stale.extend(self._stale(part, angle, CAPTURE_FAILED, problem) for angle in batch)
+                    stale.extend(self._stale_slot(key, CAPTURE_FAILED, problem) for key, _angle, _cost in chosen)
         # Captured most recent first, attached in the order the views were first asked for, as before.
         order = {key: index for index, key in enumerate(self.requests)}
         kept = iter(sorted((key for key in self.feedback if key in order), key=order.get))
@@ -278,13 +317,15 @@ class ClaudeVisualEvidence:
             report.update(stale_views=stale, stale_views_note=STALE_NOTE)
         return report
 
-    @staticmethod
-    def _stale(operation, angle, reason, error=None):
-        """One kept view that was not captured again, as the model can ask for it."""
-        arguments = dict(operation['arguments'])
-        if angle is not None:
-            arguments['views'] = [angle]
-        entry = {'tool': operation['tool'], 'arguments': arguments, 'reason': reason}
+    def _stale_slot(self, key, reason, error=None):
+        """One kept view that was not captured again, keeping its original as-asked arguments."""
+        name, request = self.requests[key]
+        arguments = copy.deepcopy(request)
+        if name == 'angelo_view':
+            signature = self._slot_signature(key)
+            arguments = self._with_resolution(
+                arguments, arguments['views'], signature.get('resolution'), signature.get('shading', 'SOLID'))
+        entry = {'tool': name, 'arguments': arguments, 'reason': reason}
         if error:
             entry['error'] = ' '.join(str(error).split())[:300]
         return entry

@@ -22,7 +22,7 @@ import bpy
 from . import live_windows
 
 WAIT = 2.0          # Seconds: a chat that has not drawn by then is reported anyway (a hidden or minimised window).
-_drawn = {}         # chat area pointer -> when its region last drew (time.monotonic), while a dock waits.
+_drawn = {}         # chat area session number -> when its region last drew (time.monotonic), while a dock waits.
 _handler = None
 
 
@@ -31,7 +31,7 @@ def _record():
     from . import console
     area = bpy.context.area
     if area is not None and console.is_chat(area):
-        _drawn[area.as_pointer()] = time.monotonic()
+        _drawn[area.session_uid] = time.monotonic()
 
 
 def _stop_watching():
@@ -47,7 +47,7 @@ def finish_dock(window, area, on_complete=None):
     Angelo settles (``chat_launcher.settled``) and ``on_complete(window, area)`` runs, if the area still exists."""
     global _handler
     from . import ui
-    pointer, window_pointer, since = area.as_pointer(), window.as_pointer(), time.monotonic()
+    pointer, window_pointer, since = area.session_uid, window.session_uid, time.monotonic()
     if _handler is None:
         _handler = bpy.types.SpaceConsole.draw_handler_add(_record, (), 'WINDOW', 'POST_PIXEL')
     area.tag_redraw()
@@ -59,7 +59,7 @@ def finish_dock(window, area, on_complete=None):
         ui._layout_timer = None
         from . import chat_launcher
         chat_launcher.settled(window_pointer)
-        chat = next((a for a in live_windows.areas(target) if a.as_pointer() == pointer), None)
+        chat = next((a for a in live_windows.areas(target) if a.session_uid == pointer), None)
         if on_complete and chat is not None:
             try:
                 on_complete(target, chat)
@@ -67,7 +67,7 @@ def finish_dock(window, area, on_complete=None):
                 print("Angelo: after the chat docked:", error)
         return None
 
-    ui._layout_timer = live_windows.deferred(lambda: bpy.context.window_manager, window_pointer, check)
+    ui._layout_timer = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(window_pointer), check)
     bpy.app.timers.register(ui._layout_timer, first_interval=0.02)
 
 

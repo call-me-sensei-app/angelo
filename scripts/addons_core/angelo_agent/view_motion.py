@@ -136,7 +136,8 @@ def _fixed_camera(window, primary, item, objects, frames, epoch, resolution, dea
         for frame in frames:
             window.scene.frame_set(frame)
             found, whole = view_free_camera.scene_bounds(window)
-            corners.extend(found or ())
+            if found is not None and len(found) > 0:
+                corners.extend(found.tolist() if hasattr(found, "tolist") else found)
             complete = complete and whole
             if time.perf_counter() > deadline:
                 complete = False

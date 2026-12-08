@@ -45,7 +45,7 @@ BACKDROP_PAD = 0.2        # button2d_gizmo.cc ED_gizmo_button2d_group_background
                           # drawn inside that rect (interface_draw.cc draw_roundbox_4fv_ex insets recti by it).
 BUTTONS_MAX = 4           # Zoom, pan, camera and perspective (camera lock instead in a camera view).
 
-_places = {}     # window pointer -> (area pointer, centre x, centre y, radius) in window pixels, as last drawn.
+_places = {}     # window number -> (area number, centre x, centre y, radius) in window pixels, as last drawn.
 _hover = set()   # Window pointers whose circle the pointer is over.
 _pressed = set()
 _cramped = set()  # Window pointers whose 3D view holds no readable panel: the circle stands for it (``draw``).
@@ -351,7 +351,7 @@ def navigation_rect(area, region):
     data = getattr(region, "data", None)
     corner = region_of(area)
     top_right = getattr(region, "alignment", "") != 'QUAD_SPLIT' or (
-        corner is not None and corner.as_pointer() == region.as_pointer())
+        corner is not None and corner.session_uid == region.session_uid)
     return gizmo_rect(visible_rect(area.regions, region), preferences.system.ui_scale, preferences.view, shown,
                       top_right, column_buttons(bool(getattr(data, "lock_rotation", False)),
                                                 getattr(data, "view_perspective", "") == 'CAMERA'),
@@ -370,13 +370,13 @@ def draw(window, area, region, count, waiting, scale, avoid=(), cramped=False):
     import gpu
     from . import canvas_controls, chat_view, rail_glyph
     cx, cy, radius = spot(area, region, scale, avoid)
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     cramp(pointer, cramped)
     if radius <= 0:
         _places.pop(pointer, None)
         leave(window)
         return
-    _places[pointer] = (area.as_pointer(), region.x + cx, region.y + cy, radius)
+    _places[pointer] = (area.session_uid, region.x + cx, region.y + cy, radius)
     hover = pointer in _hover
     gpu.state.blend_set('ALPHA')
     marks = scale * min(1.0, radius / (round_button.DISC * scale / 2))   # A shrunk circle's badge and dot shrink too.
@@ -413,7 +413,7 @@ def hit(window_pointer, x, y):
 def handle(window, event):
     """Circle hover/press/release and Return restore the panel; no taken press reaches the view. Return
     ``RUNNING_MODAL`` for what it takes, None otherwise (moves always pass on)."""
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     place = _places.get(pointer)
     if place is None or not shown(pointer):
         leave(window)
@@ -453,14 +453,14 @@ def restore(window):
     leave(window)
     if not minimized():
         return
-    place = _places.pop(window.as_pointer(), None)
+    place = _places.pop(window.session_uid, None)
     parallel_setting.set_rail_minimized(False)
     _redraw(window, place[0] if place else None)
 
 
 def leave(window):
     """The pointer left the circle (or it went): no hover or press stays, and the cursor is the view's again."""
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     if pointer in _hover:
         _hover.discard(pointer)
         _cursor(window, False)
@@ -496,5 +496,5 @@ def _cursor(window, hand):
 
 def _redraw(window, area_pointer):
     for area in live_windows.areas(window):
-        if area_pointer is None or area.as_pointer() == area_pointer:
+        if area_pointer is None or area.session_uid == area_pointer:
             area.tag_redraw()

@@ -163,6 +163,30 @@ TEST_F(NlaTrackTest, BKE_nlatrack_remove_and_free)
   EXPECT_EQ(-1, BLI_findindex(&adt.nla_tracks, track1));
 }
 
+TEST_F(NlaTrackTest, BKE_nlatrack_remove_and_free_from_animdata_keeps_solo_true)
+{
+  AnimData adt{};
+  NlaTrack *plain = BKE_nlatrack_new_tail(&adt.nla_tracks, false);
+  NlaTrack *solo1 = BKE_nlatrack_new_tail(&adt.nla_tracks, false);
+  NlaTrack *solo2 = BKE_nlatrack_new_tail(&adt.nla_tracks, false);
+  /* Two soloed tracks, as joining two armatures that each solo one leaves them. */
+  solo1->flag |= NLATRACK_SOLO;
+  solo2->flag |= NLATRACK_SOLO;
+  adt.flag |= ADT_NLA_SOLO_TRACK;
+
+  /* An unsoloed track's removal leaves the solo state alone. */
+  BKE_nlatrack_remove_and_free_from_animdata(adt, plain, false);
+  EXPECT_TRUE(adt.flag & ADT_NLA_SOLO_TRACK);
+  /* A soloed track leaves it set while another soloed track remains. */
+  BKE_nlatrack_remove_and_free_from_animdata(adt, solo1, false);
+  EXPECT_TRUE(adt.flag & ADT_NLA_SOLO_TRACK);
+  EXPECT_TRUE(BKE_nlatrack_is_enabled(adt, *solo2));
+  /* The last soloed track takes it along. */
+  BKE_nlatrack_remove_and_free_from_animdata(adt, solo2, false);
+  EXPECT_FALSE(adt.flag & ADT_NLA_SOLO_TRACK);
+  EXPECT_EQ(0, adt.nla_tracks.count());
+}
+
 TEST_F(NlaTrackTest, BKE_nlatrack_new_tail)
 {
   AnimData adt{};

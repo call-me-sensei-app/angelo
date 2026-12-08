@@ -31,6 +31,13 @@
 #include "mathutils_bvhtree.hh" /* own include */
 
 #ifndef MATH_STANDALONE
+#  include <algorithm>
+#  include <cfloat>
+#  include <cmath>
+
+#  include "BLI_math_vector.hh"
+#  include "BLI_task.hh"
+
 #  include "DNA_mesh_types.h"
 #  include "DNA_object_types.h"
 
@@ -1169,15 +1176,51 @@ static const Mesh *bvh_get_mesh(const char *funcname,
   return mesh;
 }
 
+static inline bool bvhtree_coord_is_finite(const float3 &p)
+{
+  return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+}
+
+static inline void bvhtree_tri_aabb_compute(const float3 &p0,
+                                            const float3 &p1,
+                                            const float3 &p2,
+                                            float r_bv[6])
+{
+  /* A triangle with any non-finite coordinate cannot produce valid intersections; emit the
+   * branch-refit empty identity box so it never poisons sibling or parent bounds with NaN/Inf. */
+  if (!bvhtree_coord_is_finite(p0) || !bvhtree_coord_is_finite(p1) ||
+      !bvhtree_coord_is_finite(p2)) [[unlikely]]
+  {
+    r_bv[0] = FLT_MAX;
+    r_bv[1] = -FLT_MAX;
+    r_bv[2] = FLT_MAX;
+    r_bv[3] = -FLT_MAX;
+    r_bv[4] = FLT_MAX;
+    r_bv[5] = -FLT_MAX;
+    return;
+  }
+  const float3 min_co = math::min(math::min(p0, p1), p2);
+  const float3 max_co = math::max(math::max(p0, p1), p2);
+  r_bv[0] = min_co.x;
+  r_bv[1] = max_co.x;
+  r_bv[2] = min_co.y;
+  r_bv[3] = max_co.y;
+  r_bv[4] = min_co.z;
+  r_bv[5] = max_co.z;
+}
+
 static PyObject *bvhtree_from_mesh(const Mesh *mesh, const float epsilon)
 {
+  const Span<float3> positions = mesh->vert_positions();
   const Span<int> corner_verts = mesh->corner_verts();
   const Span<int3> corner_tris = mesh->corner_tris();
   const Span<int> tri_faces = mesh->corner_tri_faces();
   const uint coords_len = uint(mesh->verts_num);
   float (*coords)[3] = MEM_new_array_uninitialized<float[3]>(size_t(coords_len), __func__);
   uint (*tris)[3] = MEM_new_array_uninitialized<uint[3]>(size_t(corner_tris.size()), __func__);
-  memcpy(coords, mesh->vert_positions().data(), sizeof(float[3]) * size_t(mesh->verts_num));
+  if (mesh->verts_num > 0) {
+    memcpy(coords, positions.data(), sizeof(float[3]) * size_t(mesh->verts_num));
+  }
   int *orig_index = nullptr;
   float3 *orig_normal = nullptr;
   BVHTree *tree = BLI_bvhtree_new(int(corner_tris.size()), epsilon, PY_BVH_TREE_TYPE_DEFAULT,
@@ -1189,16 +1232,47 @@ static PyObject *bvhtree_from_mesh(const Mesh *mesh, const float epsilon)
       orig_normal = MEM_new_array_uninitialized<float3>(size_t(mesh->faces_num), __func__);
       MutableSpan(orig_normal, face_normals.size()).copy_from(face_normals);
     }
-    for (const int64_t i : corner_tris.index_range()) {
-      float co[3][3];
-      tris[i][0] = uint(corner_verts[corner_tris[i][0]]);
-      tris[i][1] = uint(corner_verts[corner_tris[i][1]]);
-      tris[i][2] = uint(corner_verts[corner_tris[i][2]]);
-      copy_v3_v3(co[0], coords[tris[i][0]]);
-      copy_v3_v3(co[1], coords[tris[i][1]]);
-      copy_v3_v3(co[2], coords[tris[i][2]]);
-      BLI_bvhtree_insert(tree, int(i), co[0], 3);
-      orig_index[i] = int(tri_faces[i]);
+    if (!corner_tris.is_empty() && PY_BVH_AXIS_DEFAULT == 6 &&
+        BLI_bvhtree_prepare_aabb_leafs(tree, int(corner_tris.size())))
+    {
+      if (!tri_faces.is_empty()) {
+        memcpy(orig_index, tri_faces.data(), sizeof(int) * size_t(tri_faces.size()));
+      }
+      threading::parallel_for(corner_tris.index_range(), 4096, [&](const IndexRange range) {
+        constexpr int chunk_size = 256;
+        float bvs[chunk_size][6];
+        for (int64_t chunk_start = range.start(); chunk_start < range.one_after_last();
+             chunk_start += chunk_size)
+        {
+          const int count = int(
+              std::min<int64_t>(chunk_size, range.one_after_last() - chunk_start));
+          for (int i = 0; i < count; i++) {
+            const int64_t tri_idx = chunk_start + i;
+            const int3 &tri = corner_tris[tri_idx];
+            const uint v0 = uint(corner_verts[tri[0]]);
+            const uint v1 = uint(corner_verts[tri[1]]);
+            const uint v2 = uint(corner_verts[tri[2]]);
+            tris[tri_idx][0] = v0;
+            tris[tri_idx][1] = v1;
+            tris[tri_idx][2] = v2;
+            bvhtree_tri_aabb_compute(positions[v0], positions[v1], positions[v2], bvs[i]);
+          }
+          BLI_bvhtree_insert_aabb_range(tree, int(chunk_start), count, nullptr, bvs);
+        }
+      });
+    }
+    else {
+      for (const int64_t i : corner_tris.index_range()) {
+        float co[3][3];
+        tris[i][0] = uint(corner_verts[corner_tris[i][0]]);
+        tris[i][1] = uint(corner_verts[corner_tris[i][1]]);
+        tris[i][2] = uint(corner_verts[corner_tris[i][2]]);
+        copy_v3_v3(co[0], coords[tris[i][0]]);
+        copy_v3_v3(co[1], coords[tris[i][1]]);
+        copy_v3_v3(co[2], coords[tris[i][2]]);
+        BLI_bvhtree_insert(tree, int(i), co[0], 3);
+        orig_index[i] = int(tri_faces[i]);
+      }
     }
     BLI_bvhtree_balance(tree);
   }

@@ -104,11 +104,12 @@ class _Cameras:
     """The scene camera of each orbit in one program (module docstring), placing orbits in dependency order."""
 
     def __init__(self, operations, camera, cameras, used):
-        from .action_catalog import deleted_references, written_references
+        from .action_catalog import written_references
+        from .program_temporaries import removed_references  # A camera this program made and deleted is gone too.
         from .program_frames import frame_updates
         self.operations, self.camera, self.cameras, self.used = operations, camera, cameras, used
         self.frame_moves = frame_updates({"operations": operations})
-        self.effects = [(frozenset(written_references(operation)), frozenset(deleted_references(operation)))
+        self.effects = [(frozenset(written_references(operation)), frozenset(removed_references(operation)))
                         for operation in operations]
         self.created = {"$" + operation["parameters"]["alias"].lstrip("$"): index
                         for index, operation in enumerate(operations)

@@ -14,16 +14,23 @@ Ownership and locking:
 
 * Only ``StoreWriter`` (snapshot_store_writer.py) mutates the store, while it
   holds the store lock. That lock is never taken by Blender's main thread.
+  Writer sessions cannot nest on the same thread (a nested ``writer()`` raises
+  ``StoreBusy`` before recovery runs so uncommitted bytes are never truncated).
 * Packs are append-only. Readers see only committed index rows, so appending
   never disturbs a reader. Garbage collection deletes only packs without any
   referenced chunk. Compaction relocates referenced chunks and therefore also
-  holds the profile transaction, which restore holds while it reads.
+  holds the profile transaction, which restore holds while it reads. Verification
+  passes outside the profile transaction hold the store lock across
+  ``reassemble()`` and release it before acquiring the profile transaction.
 * Lock order is always profile transaction, then store lock.
 
 Reads never create the store. A missing index simply has no manifests.
 Python's sqlite3 opens paths, not descriptors: the directory chain is validated
 as non-link private storage and the index files as single-link regular files
 immediately before every connection.
+Known limit: Restore still selects the store for an adopted (``storage="store"``)
+record whose manifest is corrupt, even when a healthy leftover ``scene.blend``
+survives (see checkpoints.py).
 """
 
 import array
@@ -35,13 +42,14 @@ import sqlite3
 import stat
 import sys
 import threading
+import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from .checkpoint_filesystem import _file_info, _open_file, _private_directory, entry_info
-from .checkpoint_transactions import lock_descriptor
+from .checkpoint_transactions import holds_transaction, lock_descriptor
 from . import owned_paths
 
 STORE_NAME = "snapshot-store"
@@ -70,6 +78,7 @@ _SCHEMA = (
 )
 _THREAD_LOCKS = {}
 _THREAD_LOCKS_GUARD = threading.Lock()
+_HELD_LOCKS = threading.local()
 
 
 class StoreBusy(RuntimeError):
@@ -93,7 +102,10 @@ def encode_ids(ids):
 
 def decode_ids(blob):
     values = array.array("q")
-    values.frombytes(zlib.decompress(blob))
+    try:
+        values.frombytes(zlib.decompress(blob))
+    except (zlib.error, TypeError) as error:
+        raise ValueError("Snapshot manifest chunk list is corrupted: " + str(error)) from None
     if sys.byteorder != "little":
         values.byteswap()
     return values
@@ -101,6 +113,8 @@ def decode_ids(blob):
 
 def read_at(descriptor, size, offset):
     """Read exactly ``size`` bytes at ``offset`` or raise ValueError."""
+    if size < 0 or offset < 0:
+        raise ValueError("Snapshot pack bounds are invalid")
     parts, done = [], 0
     while done < size:
         if hasattr(os, "pread"):
@@ -208,18 +222,27 @@ class SnapshotStore:
         finally:
             connection.close()
 
+    def holds_lock(self):
+        """True when the calling thread currently holds this store's exclusive lock."""
+        return str(self.directory) in getattr(_HELD_LOCKS, "held", ())
+
     @contextmanager
-    def writer(self, timeout=30):
-        """Exclusive writer session (thread and inter-process lock)."""
-        from .snapshot_store_writer import StoreWriter
+    def locked(self, timeout=30, *, _create=False):
+        """Pin a stable read/verification view (exclusive store lock, reentrant per thread)."""
         key = str(self.directory)
+        held = getattr(_HELD_LOCKS, "held", None)
+        if held is not None and key in held:
+            yield
+            return
         with _THREAD_LOCKS_GUARD:
             thread_lock = _THREAD_LOCKS.setdefault(key, threading.Lock())
-        if not thread_lock.acquire(timeout=timeout):
+        acquired = thread_lock.acquire(blocking=False) if timeout <= 0 else thread_lock.acquire(timeout=timeout)
+        if not acquired:
             raise StoreBusy("The snapshot store is busy")
         try:
-            with _private_directory(self.packs, create=True):
-                pass
+            if _create:
+                with _private_directory(self.packs, create=True):
+                    pass
             with _private_directory(self.directory) as folder:
                 descriptor = _open_file(folder, LOCK_NAME, os.O_RDWR | os.O_CREAT)
                 try:
@@ -230,36 +253,52 @@ class SnapshotStore:
                     if isinstance(error, RuntimeError):
                         raise StoreBusy(str(error)) from None
                     raise
+            if held is None:
+                held = _HELD_LOCKS.held = set()
+            held.add(key)
             try:
-                connection = self.connect(create=True)
-                try:
-                    session = StoreWriter(self, connection)
-                    try:
-                        session.recover()
-                        yield session
-                    except sqlite3.Error as error:
-                        raise ValueError("The snapshot index rejected an update: " + str(error)) from None
-                    finally:
-                        session.close()
-                finally:
-                    connection.close()
+                yield
             finally:
+                held.discard(key)
                 release()
                 os.close(descriptor)
         finally:
             thread_lock.release()
 
+    @contextmanager
+    def writer(self, timeout=30):
+        """Exclusive writer session (thread and inter-process lock; sessions cannot nest)."""
+        from .snapshot_store_writer import StoreWriter
+        if self.holds_lock():
+            raise StoreBusy("Snapshot store writer sessions cannot nest")
+        with self.locked(timeout=timeout, _create=True):
+            connection = self.connect(create=True)
+            try:
+                session = StoreWriter(self, connection)
+                try:
+                    session.recover()
+                    yield session
+                except sqlite3.Error as error:
+                    raise ValueError("The snapshot index rejected an update: " + str(error)) from None
+                finally:
+                    session.close()
+            finally:
+                connection.close()
+
     # -- reads -----------------------------------------------------------
-    def manifest(self, ref):
-        """Return (file digest, file size, ordered chunk IDs) or None."""
+    def manifest_stamp(self, ref):
+        """Raw ``(file_digest, file_size, chunk_ids)`` for cheap manifest identity checks, or None."""
         with self.reader() as connection:
             if connection is None:
                 return None
             row = connection.execute("SELECT file_digest, file_size, chunk_ids FROM manifests WHERE ref=?",
                                      (ref,)).fetchone()
-        if row is None:
-            return None
-        return bytes(row[0]), row[1], decode_ids(row[2])
+        return None if row is None else (bytes(row[0]), row[1], bytes(row[2]))
+
+    def manifest(self, ref):
+        """Return (file digest, file size, ordered chunk IDs) or None."""
+        stamp = self.manifest_stamp(ref)
+        return None if stamp is None else (stamp[0], stamp[1], decode_ids(stamp[2]))
 
     def manifest_refs(self):
         with self.reader() as connection:
@@ -287,40 +326,55 @@ class SnapshotStore:
             raise ValueError("Snapshot data is incomplete: referenced chunks are missing from the store")
         return result
 
-    def reassemble(self, ref, destination=None, *, expected_digest=None, expected_size=None, verify_chunks=False):
+    def reassemble(self, ref, destination=None, *, expected_digest=None, expected_size=None,
+                   verify_chunks=False, expected_chunks=None):
         """Stream a snapshot's exact original bytes; verify the whole-file digest.
 
         ``destination`` is a writable binary handle or None (verification only).
-        Raises ValueError for missing, truncated or corrupted data; nothing is
-        reported as restored unless the reconstructed bytes match exactly.
+        Raises ValueError for missing, truncated or corrupted data; every
+        referenced chunk (both newly written and previously deduplicated) is
+        decoded and hashed into the reconstructed whole-file digest before any
+        caller adopts or restores the manifest. Callers outside the profile
+        transaction hold the store lock across lookup and pack reads so
+        concurrent compaction cannot retire a pack mid-read.
         """
-        with self.reader() as connection:
-            if connection is None:
-                raise ValueError("The snapshot store is missing")
-            row = connection.execute("SELECT file_digest, file_size, chunk_ids FROM manifests WHERE ref=?",
-                                     (ref,)).fetchone()
-            if row is None:
-                raise ValueError("The snapshot manifest is missing from the store")
-            file_digest, file_size, ids = bytes(row[0]), row[1], decode_ids(row[2])
-            if expected_digest is not None and file_digest != expected_digest:
-                raise ValueError("The snapshot manifest does not match its recorded file hash")
-            if expected_size is not None and file_size != expected_size:
-                raise ValueError("The snapshot manifest does not match its recorded size")
-            locations = self.locations(connection, ids)
-        hasher = hashlib.blake2b(digest_size=DIGEST_BYTES)
-        total = 0
-        try:
-            with _private_directory(self.packs) as folder:
-                for data in self._decoded_chunks(folder, ids, locations, verify_chunks):
-                    hasher.update(data)
-                    total += len(data)
-                    if destination is not None:
-                        destination.write(data)
-        except zlib.error as error:
-            raise ValueError("Snapshot chunk data is corrupted: " + str(error)) from None
-        if total != file_size or hasher.digest() != file_digest:
-            raise ValueError("Reassembled snapshot does not match its recorded hash; it was not used")
-        return total, file_digest
+        if not self.exists():
+            raise ValueError("The snapshot store is missing")
+        lock = nullcontext() if holds_transaction(self.root) or self.holds_lock() else self.locked()
+        with lock:
+            with self.reader() as connection:
+                if connection is None:
+                    raise ValueError("The snapshot store is missing")
+                row = connection.execute("SELECT file_digest, file_size, chunk_ids FROM manifests WHERE ref=?",
+                                         (ref,)).fetchone()
+                if row is None:
+                    raise ValueError("The snapshot manifest is missing from the store")
+                file_digest, file_size, ids = bytes(row[0]), row[1], decode_ids(row[2])
+                if expected_digest is not None and file_digest != expected_digest:
+                    raise ValueError("The snapshot manifest does not match its recorded file hash")
+                if expected_size is not None and file_size != expected_size:
+                    raise ValueError("The snapshot manifest does not match its recorded size")
+                locations = self.locations(connection, ids)
+            if expected_chunks is not None:
+                if len(ids) != len(expected_chunks):
+                    raise ValueError("Reassembled snapshot does not match its recorded hash; it was not used")
+                for chunk_id, want_digest in zip(ids, expected_chunks):
+                    if locations[chunk_id][5] != want_digest:
+                        raise ValueError("Snapshot chunk %d failed verification" % chunk_id)
+            hasher = hashlib.blake2b(digest_size=DIGEST_BYTES)
+            total = 0
+            try:
+                with _private_directory(self.packs) as folder:
+                    for data in self._decoded_chunks(folder, ids, locations, verify_chunks):
+                        hasher.update(data)
+                        total += len(data)
+                        if destination is not None:
+                            destination.write(data)
+            except zlib.error as error:
+                raise ValueError("Snapshot chunk data is corrupted: " + str(error)) from None
+            if total != file_size or hasher.digest() != file_digest:
+                raise ValueError("Reassembled snapshot does not match its recorded hash; it was not used")
+            return total, file_digest
 
     def _decoded_chunks(self, folder, ids, locations, verify):
         """Yield every chunk's original bytes in manifest order.
@@ -328,8 +382,10 @@ class SnapshotStore:
         Reads, decompression and per-chunk digests release the GIL, so they run
         on a few threads with a bounded look-ahead (at most READ_AHEAD_CHUNKS
         decoded chunks in memory) while the caller hashes and writes in order.
-        Without pread, or when a manifest spans more than OPEN_PACK_LIMIT packs,
-        chunks are read sequentially with a bounded descriptor cache.
+        Without pread (Windows), or when a manifest spans more than
+        OPEN_PACK_LIMIT packs, chunks are read sequentially; up to
+        OPEN_PACK_LIMIT pack descriptors are opened up front so descriptors stay
+        consistent across multi-pack reads.
         """
         packs = {locations[chunk_id][0] for chunk_id in locations}
         parallel = hasattr(os, "pread") and len(packs) <= OPEN_PACK_LIMIT and len(ids) > 1
@@ -338,7 +394,7 @@ class SnapshotStore:
         def load(chunk_id):
             pack, offset, stored, raw, codec, chunk_digest = locations[chunk_id]
             descriptor = descriptors.get(pack)
-            if descriptor is None:  # Sequential path only.
+            if descriptor is None:  # Sequential path when a manifest spans > OPEN_PACK_LIMIT packs.
                 if len(descriptors) >= OPEN_PACK_LIMIT:
                     os.close(descriptors.pop(next(iter(descriptors))))
                 descriptor = descriptors[pack] = self._open_pack(folder, pack)
@@ -348,12 +404,13 @@ class SnapshotStore:
             return data
 
         try:
+            if len(packs) <= OPEN_PACK_LIMIT:
+                for pack in sorted(packs):
+                    descriptors[pack] = self._open_pack(folder, pack)
             if not parallel:
                 for chunk_id in ids:
                     yield load(chunk_id)
                 return
-            for pack in sorted(packs):
-                descriptors[pack] = self._open_pack(folder, pack)
             pool = ThreadPoolExecutor(max_workers=READ_THREADS, thread_name_prefix="angelo-snapshot-read")
             try:
                 pending, remaining = collections.deque(), iter(ids)
@@ -410,17 +467,18 @@ class _Vanished(Exception):
     """A -wal or -shm with no link left: SQLite removed it while it was looked at."""
 
 
-MAX_INDEX_CHECKS = 8  # Each vanish shows another connection closed; a busy store sees two in a row (review 2026-10-19).
+MAX_INDEX_CHECKS = 8  # Each vanish shows another connection closed; bounded progressive backoff prevents tight-spinning.
+_INDEX_RETRY_PAUSES = (0.0, 0.001, 0.002, 0.005, 0.015, 0.04, 0.1)
 
 
 def _retried(check):
-    """``check()``, run again while an index side file vanishes during it, at most ``MAX_INDEX_CHECKS`` times; one
-    that keeps vanishing past that is refused like any invalid file."""
-    for _ in range(MAX_INDEX_CHECKS - 1):
+    """Run ``check()`` up to ``MAX_INDEX_CHECKS`` times while a side file vanishes (up to 163 ms sleep/loop,
+    489 ms across 3 loops in one manual plan, plus I/O/scheduling); exhaustion still refuses the operation."""
+    for attempt in range(MAX_INDEX_CHECKS - 1):
         try:
             return check()
         except _Vanished:
-            continue
+            time.sleep(_INDEX_RETRY_PAUSES[min(attempt, len(_INDEX_RETRY_PAUSES) - 1)])
     try:
         return check()
     except _Vanished:
@@ -428,12 +486,11 @@ def _retried(check):
 
 
 def _index_file_info(folder, name):
-    """``_file_info`` of an index file, from one look. SQLite itself deletes the write-ahead log and shared-memory
-    files (``-wal``, ``-shm``) when the last connection to the index closes, so one seen as a regular file with no
-    link left was being removed while it was looked at (2026-10-19: a stored restore point read as unavailable, and
-    an ingestion failed its verification, whenever another connection closed during the check; about 1 in 5,000
-    checks against a busy worker): ``_Vanished``, and the caller checks once more (``_retried_once``). Everything
-    else stays refused as before: the index with no link, a hard link, a symbolic link or another file type."""
+    """``_file_info`` of an index file, from one look. SQLite deletes ``-wal``/``-shm`` when the last connection
+    closes, so a regular side file with no link left was being removed mid-check (2026-10-19: a stored restore point
+    read as unavailable or ingestion verification failed when another connection closed; ~1 in 5,000 checks against a
+    busy worker): raise ``_Vanished`` so ``_retried`` re-checks across repeated observations of a disappearing side
+    file. Everything else stays refused: unlinked index, hard link, symlink or other file type."""
     info = entry_info(folder, name)  # One look: a second could catch the removal the first missed.
     if name != INDEX_NAME and stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
         raise _Vanished(name)

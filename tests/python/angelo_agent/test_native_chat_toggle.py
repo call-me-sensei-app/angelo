@@ -217,12 +217,12 @@ class FollowTests(unittest.TestCase):
         covered = later.index("if live_windows.covered(bpy.context.window_manager):")
         self.assertLess(covered, later.index("tab_drawn(window, since)"),
                         "Under the start-up cover no 3D view draws: the wait for its draw starts at the lift")
-        self.assertIn("_pending[window.as_pointer()] = (workspace, time.monotonic(), session)", later[covered:])
+        self.assertIn("_pending[window.session_uid] = (workspace, time.monotonic(), session)", later[covered:])
         watch = source.split("\ndef _watch(", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("ui._layout_timer is not None or _pending", watch, "no hidden hint for the moment between")
         launcher = (ADDON / "chat_launcher.py").read_text()
-        self.assertIn("window.as_pointer() in chat_toggle._pending", launcher, "no corner Angelo flash meanwhile")
-        self.assertIn("drawn_at[area.as_pointer()] = time.monotonic()", launcher)
+        self.assertIn("window.session_uid in chat_toggle._pending", launcher, "no corner Angelo flash meanwhile")
+        self.assertIn("drawn_at[area.session_uid] = time.monotonic()", launcher)
 
     def test_off_in_1_0_4(self):
         """Tab-follow waits for 1.0.4.x: its followed chat was sometimes not painted until the pointer moved."""
@@ -340,6 +340,23 @@ class WiringTests(unittest.TestCase):
         self.assertIn("chat_toggle.register()", init)
         self.assertIn("chat_toggle.unregister()", init)
         ast.parse((ADDON / "chat_toggle.py").read_text())
+
+
+class AnchorTests(unittest.TestCase):
+    """The Chat button's recorded rectangle is the button as drawn (top_bar_fit.drawn_units): the chat hint's arrow
+    and every GUI suite's click aim at it. An icon-only button is one unit wide in a wider row; recorded as the row,
+    the arrow stood 7 px right of the button (2.2.0, test_blender_chat_hint's pixel check)."""
+
+    def test_an_icon_only_button_is_one_unit_wide_and_a_labelled_one_its_row(self):
+        from angelo_agent import top_bar_fit
+        self.assertEqual(top_bar_fit.drawn_units("", 1.75), top_bar_fit.ICON_UNITS)
+        self.assertEqual(top_bar_fit.drawn_units("Chat", 3.25), 3.25)
+        self.assertEqual(top_bar_fit.drawn_units("", 0.5), 0.5, "never wider than its row")
+
+    def test_the_toggle_records_the_button_as_drawn(self):
+        source = (ADDON / "chat_toggle.py").read_text(encoding="utf-8")
+        draw = source.split("def draw(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("top_bar_anchor.record(context, region, top_bar_fit.drawn_units(label, units), unit)", draw)
 
 
 if __name__ == "__main__":

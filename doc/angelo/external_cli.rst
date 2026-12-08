@@ -5,7 +5,7 @@
 External coding-agent CLI (``angelo``)
 **************************************
 
-**Status: 2.0.1.** The ``angelo`` command and its local socket are the transport external AI apps connected in
+**Status: 2.0.1; Windows since 2.2.0.** The ``angelo`` command and its local socket are the transport external AI apps connected in
 Preferences reach Angelo through (their MCP launcher, ``external_mcp.rst``). Since 2.0.1 no client runs a tool: an
 external agent works only through Angelo's own agent, and ``call`` and the tool catalogue are refused for every
 client (maintainer's decision, 2026-11-18; break-it review S5). A client label without an app key can read
@@ -37,8 +37,10 @@ Design rules
 * **Names are reserved:** a connected app's name is never a keyless client's label, even while its key file is
   missing or unreadable (``LocalCliServer.reserved``).
 * **Codes:** machine ``code`` fields exist only in the CLI envelope, never in tool results.
-* **Platforms and launcher:** macOS first. Linux shares the Unix-socket code (host tests only). Windows refuses to
-  listen (named pipe not implemented). The launcher is ``scripts/angelo/angelo_cli.py`` run by the bundled Python in
+* **Platforms and launcher:** macOS, Linux and Windows (2.2.0). macOS and Linux share the Unix-socket code
+  (``test_blender_external_cli`` runs on both, Linux on the Linux QA's GPU machine); Windows listens on a named
+  pipe with the same handshake, frames and limits (`Windows named pipe`_). The launcher is
+  ``scripts/angelo/angelo_cli.py`` run by the bundled Python in
   isolated mode (``-I``); it is not installed on ``PATH``.
 * **Names and protocol:** the command, launcher, runtime directory, socket name, messages and HMAC contexts use
   ``angelo``. Earlier variable spellings remain deprecated fallbacks (``native_editor_build.rst``, "Legacy names").
@@ -52,7 +54,8 @@ Architecture
 
    coding agent shell -> angelo_cli.py -> cli_client.py (stdlib only, no bpy)
    external AI app    -> angelo_mcp.py -> external_mcp (stdlib only, no bpy; its app key)
-     -> Unix socket in a private runtime directory: peer UID check,
+     -> Unix socket in a private runtime directory: peer UID check
+        (Windows: a named pipe only this user can open: peer SID check),
         token challenge (+ app proof), one framed JSON request per connection
         -> external_cli.LocalCliServer connection thread (no bpy)
            -> external_service.RequestService: commands, bounds, rate limit
@@ -63,9 +66,17 @@ Module                               Responsibility
 ==================================== ==========================================
 ``external_cli_protocol.py``         Framing, token proofs, exit codes, envelope,
                                      endpoint/runtime-directory checks, escaping
-``external_cli.py``                  Listener, peer credentials, endpoint
-                                     record, connection limits, reserved app
-                                     names, Windows refusal
+``external_cli.py``                  Listener, connection limits, reserved
+                                     app names
+``external_cli_files.py``            Its private runtime folder, the
+                                     endpoint record, liveness probes
+``external_cli_peer.py``             Peer credentials: UID (POSIX), SID before
+                                     and after the first frame (Windows)
+``cli_pipe_windows.py``              The Windows named pipe: its access list,
+                                     overlapped I/O with deadlines, the client
+                                     SID checks, the client's server-PID check
+``windows_private.py``               Windows' "mode 0700": owner, no reparse
+                                     point, an access list for this user only
 ``file_owner.py``                    "Is this file this user's own?" on every
                                      platform (owner ID; owner SID on Windows)
 ``external_requests.py``             Path projection, work queue, rate limit,
@@ -116,11 +127,14 @@ Transport and authentication
   and ``/tmp/angelo-<uid>`` elsewhere. Created ``0700``; ``lstat`` must show a
   real directory owned by the effective UID with no group/other bits, or
   listening is refused. The owner question is asked through
-  ``file_owner.owned_by_this_user`` here and for the endpoint record and an
-  app's key file: the client and an app's launcher run these checks on any
-  platform, and Windows has no ``os.geteuid`` (it answers with the owner SID
-  against the process's own; the mode bits then refuse there, as "unsafe",
-  where an ``AttributeError`` used to end the command). The socket is ``angelo-cli-<digest of the state
+  ``file_owner.owned_by_this_user`` here: the client and an app's launcher run
+  these checks on any platform, and Windows has no ``os.geteuid`` (it answers
+  with the owner SID against the process's own, and reads the access list where
+  POSIX reads mode bits: `Windows named pipe`_). The endpoint record and an
+  app's key file are judged on the descriptor whose bytes are read, never by
+  name (``_private_file``: POSIX its ``fstat`` owner and mode; Windows no
+  reparse point, and the owner SID and access list from that very handle,
+  ``windows_private.private_descriptor``), opened through ``nofollow``. The socket is ``angelo-cli-<digest of the state
   directory>.sock``, bound under umask ``077`` and set ``0600``; a path over
   103 bytes is refused with advice to shorten the runtime directory.
 * **Endpoint record:** ``<state>/cli/endpoint.json`` (directory ``0700``,
@@ -155,6 +169,50 @@ Transport and authentication
   test of ``external_cli.py`` and by ``lsof`` in the native fixture, which
   also checks that no team sign-in is waiting: the team sign-in callback is
   the app's only network listener and exists only during a sign-in).
+
+Windows named pipe
+==================
+
+Windows has no Unix-domain socket peer credentials and no mode bits, so the listener uses a named pipe
+(``cli_pipe_windows``) and the private-file checks read access lists (``windows_private``). Everything else is the
+POSIX contract above: the switch, the kill switch, the endpoint record, the handshake, frames, deadlines and limits.
+
+* **Name.** ``\\.\pipe\angelo-cli-<32 random hex>``, new at every start and written into the endpoint record
+  (whose ``pipe`` field replaces ``socket``; a record must hold exactly one, and a pipe name only in this form, so a
+  record can never point a client at another computer). No runtime directory is used. Pipe names are not secret:
+  any user can list them. The random name only keeps anyone from creating it before Angelo does.
+* **Access list.** Protected, one entry: this user's SID, full access. Other users (administrators included, unless
+  they first take ownership) can neither open it nor add an instance of it. When Angelo runs elevated (high
+  integrity or above) the pipe also carries a High mandatory label, no write-up and no read-up, so only elevated
+  processes of this user can open it: a non-elevated process can't drive an elevated Angelo across UAC.
+* **Instances.** The first is created with ``FILE_FLAG_FIRST_PIPE_INSTANCE``, so a name someone else already holds
+  fails the start instead of being joined, and every instance Angelo creates is kept only when its owner is
+  Angelo's own: one created in a moment when Angelo held no instance can never join another user's pipe. If that
+  ever happens the listener stops and the card says why (``Unavailable: Another process took the local
+  connection's name``) instead of retrying silently; the next start takes a fresh random name.
+* **Remote clients.** ``PIPE_REJECT_REMOTE_CLIENTS``: the kernel refuses an SMB client.
+* **Peer SID, before any frame.** The client's first byte is a fixed preamble. The server reads it within the frame
+  deadline (Windows lets a pipe server impersonate its client only after reading from the pipe), impersonates the
+  client at identification level, reads that token's user SID and closes on another user's SID or any failure, all
+  before it sends the challenge. The client opens the pipe with ``SECURITY_IDENTIFICATION``, so the server can
+  identify it but never act as it. The client's process ID is read for display and audit only.
+* **The server, as the client sees it.** Before writing anything the client requires the pipe's server process
+  (``GetNamedPipeServerProcessId``) to be the endpoint record's PID and the pipe's owner to be this user (or the
+  Administrators group an elevated Angelo records): a process ID can be reused, and after a crash another user
+  could re-create the listed name. A client running elevated also requires the pipe's High label (an elevated
+  Angelo's), which a non-elevated process can't give a pipe of its own. The server must then prove the token. Until it has, a client relays none of its
+  words: a refusal before the welcome passes on only as one of Angelo's fixed refusal texts (on every platform,
+  ``external_cli_protocol.unproven_refusal``).
+* **Deadlines.** All pipe I/O is overlapped: each read or write waits at most the frame deadline, a timed-out one is
+  cancelled and waited for, and stopping access cancels whatever waits.
+* **Private files.** The ``cli`` folder is created with a protected access list (this user and ``SYSTEM``), and the
+  endpoint record gets its own protected list before its token is written, whatever the folder passes on; the
+  client and the server require the folder and the record to be this user's, not a link, junction or other reparse
+  point, and allowed to nobody but this user, ``SYSTEM`` and ``Administrators`` (what mode 0700 allows ``root``)
+  beyond reading attributes, entries a folder only passes on to what it holds included. A profile folder's default access list passes; one a
+  policy shares with ``Users`` or ``Everyone`` is refused, as a POSIX folder with group bits is. App key files and
+  their folder (``external_mcp.rst``) follow the same rule.
+* **Audit.** ``peer_uid`` holds the client's SID on Windows.
 
 Commands
 ========
@@ -222,7 +280,11 @@ Validation
 
 * Host (no Blender; Linux CI with ``--max-skips 0``): ``test_native_external_cli_transport.py`` (framing, proofs,
   private directories, endpoint safety, real sockets: token mismatch, impostor listener, peer mismatch, oversized
-  and slow frames, connection limit, stale records, stop, exit hook, Windows refusal, no network listener),
+  and slow frames, connection limit, stale records, stop, exit hook, no network listener),
+  ``test_native_external_cli_pipe_windows.py`` (every host: the record's pipe address, the access-list rule and the
+  lists Angelo writes, the deciding peer check; on the Windows VM CI legs, real pipes: a status round trip, the pipe's
+  access list and first-instance rule, the server-PID check, the frame deadline, a 6 MiB response, shutdown from
+  another thread, the connection limit, stop, private folders, junctions and key files),
   ``test_native_external_cli_service.py`` (commands, codes, projection, bounds, audit of a refused call, client
   usage and escaping) and ``test_native_external_cli_host.py`` (real ``Controller`` through the real listener and
   client: status, ``session new``, a refused call reaching no controller, toggle-off, kill switch, failure latch).
@@ -233,13 +295,21 @@ Validation
 
   It enables the toggle, runs real client processes (status, a refused call and tools, text output, a forged
   token, ``session new``), turns access off, tests the kill switch, quits while listening, and requires an unchanged
-  scene, no provider start, no TCP listener and clean logs.
+  scene, no provider start, no TCP listener and clean logs. It runs on macOS and Windows (``local_endpoint``: the
+  socket or pipe, mode bits or access lists, ``lsof`` or ``netstat``; on Windows ``USERPROFILE``, ``APPDATA``,
+  ``LOCALAPPDATA`` and ``TEMP`` also point into its private folders). On a Windows machine with a desktop session,
+  ``scripts/angelo/gcp_windows_mcp_live.sh`` with ``SUITES`` runs it and ``test_blender_external_mcp.py`` on an
+  installed MSI (the shipped Python files changed since the MSI's commit overlaid, nothing else).
 
 Known gaps
 ==========
 
-* Linux and Windows are not natively validated; Windows does not listen.
-* Peer credentials are verified natively only on macOS; Linux ``SO_PEERCRED`` is exercised by host tests on CI.
+* Peer credentials are verified natively on macOS (``LOCAL_PEERCRED``) and Linux (``SO_PEERCRED``, in the Linux
+  QA's native run).
+* Windows: elevated and non-elevated never mix. An elevated Angelo admits only elevated clients of this user (its
+  pipe's High label), and an elevated client accepts only a pipe with that label, since a non-elevated process of
+  this user could rewrite the endpoint record to name its own pipe. Start both elevated, or neither. Running Angelo
+  elevated is not natively validated.
 * Same-user processes can read the token; approvals in Angelo remain the boundary.
 
 Security analysis

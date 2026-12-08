@@ -71,6 +71,40 @@ std::optional<eRotationModes> get_rotation_mode_from_rna_pointer(const PointerRN
 bool is_rotation_path(ParsedRNAPathRef rna_path);
 
 /**
+ * Angelo: whether `prop` of `ptr` is one of Blender's own rotation properties of a pose bone or an
+ * object (`rotation_euler`, `rotation_quaternion`, `rotation_axis_angle`): decided by the
+ * property itself, never its name, so an add-on property of the same name pattern and size
+ * (`rotation_custom_euler`, say) is not taken for the bone's rotation.
+ */
+bool is_builtin_rotation_property(const PointerRNA &ptr, const PropertyRNA *prop);
+
+/**
+ * Angelo: whether `prop` on `ptr` is animatable and accepts `array_index` (matching
+ * `BKE_animsys_rna_path_resolve`'s array-bounds rule: an array property requires
+ * `0 <= array_index < len`, while a single-value property accepts any index). Write-free.
+ */
+bool rna_property_writes_component(PointerRNA &ptr, PropertyRNA *prop, int array_index);
+
+/**
+ * Angelo: write-free validation matching `BKE_animsys_rna_path_resolve` without allocating
+ * unset runtime PointerProperty IDProperty groups. Resolves `subpath` from `root_ptr` using
+ * `RNA_property_pointer_get_never_create` for existing pointers and inspects the registered
+ * PropertyGroup StructRNA schema when stepping through an unset non-ID runtime PointerProperty.
+ *
+ * Known 2.3.0 limits:
+ * - Stale-schema repair: `RNA_property_pointer_get_never_create` calls `rna_idproperty_check`
+ *   (`rna_access.cc`), which frees an incompatible stored IDProperty if a stored scalar was
+ *   re-registered as a `PointerProperty` and probed before evaluation repaired its backing.
+ * - Temporary ancestor allocation: traversing three or more instantiated nested `PointerProperty`
+ *   groups exceeds `PointerRNA::ancestors`' inline capacity (`ANCESTOR_POINTERRNA_DEFAULT_SIZE`
+ *   in `RNA_types.hh`) and allocates a temporary heap buffer (freed before returning; unset
+ *   groups take the schema-only branch and stay unmaterialized).
+ */
+bool rna_path_writes_component_write_free(PointerRNA root_ptr,
+                                          ParsedRNAPathRef subpath,
+                                          int array_index);
+
+/**
  * Returns a Vector of ID properties on the given pointer that can be animated. Not all pointer
  * types are supported. Unsupported pointer types will return an empty vector.
  */

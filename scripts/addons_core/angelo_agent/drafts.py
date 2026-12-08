@@ -13,6 +13,12 @@ def console_byte_offset(body, caret):
     return len(body[:max(0, caret)].encode("utf-8"))
 
 
+def space_key(space):
+    """A console ``space``'s key in the saved buffers: its own session number (Space.session_uid), never given to
+    another editor in this session."""
+    return space.session_uid if space is not None else None
+
+
 def chat_draft_line(space):
     """The chat's draft line in a Console ``space``, or None: its agent input in the native build
     (``SpaceConsole.coding_agent_input``, also while the space shows Python); without it (a stock binary), the last
@@ -28,7 +34,7 @@ def read_chat_draft(space, buffers):
         return line.body, line.current_character
     if hasattr(space, "coding_agent_input") or space.language == "angelo":
         return None
-    saved = buffers.get(space.as_pointer(), {}).get("angelo")
+    saved = buffers.get(space_key(space), {}).get("angelo") if buffers else None
     return saved["history"][-1] if saved and saved["history"] else None
 
 
@@ -39,7 +45,7 @@ def write_chat_draft(space, draft, buffers):
     if line is not None:
         line.body, line.current_character = draft
         return
-    saved = buffers.get(space.as_pointer(), {}).get("angelo")
+    saved = buffers.get(space_key(space), {}).get("angelo") if buffers else None
     if saved and saved["history"]:
         saved["history"][-1] = draft
 

@@ -84,7 +84,7 @@ class Workspaces(list):
 
 
 def area(address, size):
-    return SimpleNamespace(as_pointer=lambda: address, width=size, height=size, type="VIEW_3D")
+    return SimpleNamespace(as_pointer=lambda: address, session_uid=address, width=size, height=size, type="VIEW_3D")
 
 
 Window = type("Window", (), {"__module__": "bpy.types",
@@ -107,6 +107,7 @@ class Stage(unittest.TestCase):
         self.workspaces = Workspaces([Workspace("Layout", 10, [area(1, 50)])])
         self.window = Window()
         self.window.as_pointer = lambda: 0x9100
+        self.window.session_uid = 0x7100   # Its own number, never its address.
         self.window.workspace = self.workspaces[0]
         self.timers, self.removed, self.override = [], [], {}
         manager = SimpleNamespace(windows=[self.window], session_uid=77)

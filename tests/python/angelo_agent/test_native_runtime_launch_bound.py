@@ -26,7 +26,8 @@ class LaunchAnswerThroughBindings(Case):
                                                  platform="linux", secrets=lambda: (), hosted=lambda: list(self.hosted),
                                                  threads=lambda found: self.record,
                                                  executable=lambda kind, settings: "/x/codex", **keywords)
-        service._codex = lambda request, found, settings, executable: (["/x/codex", "app-server"], {})
+        # Plans._codex's shape: (command, env, the connection's verified models or None).
+        service._codex = lambda request, found, settings, executable: (["/x/codex", "app-server"], {}, None)
         service._relay = lambda child: ("fd:passed", None)
         self.addCleanup(service.close)
         return service

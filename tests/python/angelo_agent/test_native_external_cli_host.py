@@ -25,11 +25,23 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
 from angelo_agent import cli_client
+from host_test_policy import environment_skip  # noqa: E402
 from angelo_agent import external_host
 from angelo_agent.controller import Controller, ToolDispatchBudget
 from angelo_agent.external_host import ClientRegistry, ExternalHost, external_label
 from angelo_agent.sessions import SessionCollection
-from host_test_policy import environment_skip
+
+
+def setUpModule():
+    """The host's own policy sources (files, registry, the person's ``ANGELO_POLICY_FILE``, which may name a network
+    share) are never read by these tests: each reads only the policy it sets up (review r29)."""
+    global _restore_policy_sources
+    from antigravity_fixtures import isolate_policy_sources
+    _restore_policy_sources = isolate_policy_sources()
+
+
+def tearDownModule():
+    _restore_policy_sources()
 
 
 class Executor:
@@ -100,11 +112,11 @@ class DrainPacingTests(unittest.TestCase):
         self.assertEqual(len(served), 3)
 
 
-@unittest.skipIf(sys.platform == "win32", environment_skip("Needs the Unix-socket listener, which Windows does not "
-                                                           "open yet (doc/angelo/external_cli.rst)"))
 class ExternalHostTests(unittest.TestCase):
+    """The real host through the real listener and client: a Unix socket, or on Windows the named pipe."""
+
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="scli-", dir="/tmp"))
+        self.root = Path(tempfile.mkdtemp(prefix="scli-", dir=None if sys.platform == "win32" else "/tmp"))
         self.addCleanup(shutil.rmtree, self.root, True)
         self.state = str(self.root / "state")
         self.env = Environment(self.state)
@@ -112,6 +124,76 @@ class ExternalHostTests(unittest.TestCase):
         self.host = ExternalHost(self.env, environ={}, runtime_directory=self.root / "run")
         self.addCleanup(self.host.stop)
         self.addCleanup(lambda: [c.close() for c in self.env._controllers.values()])
+
+    @unittest.skipUnless(sys.platform == "win32", environment_skip("the Windows registry exists only on Windows"))
+    def test_the_registry_policy_closes_the_pipe(self):
+        """AllowLocalCLIAccess = 0 at the policy key, read through the real ``winreg`` by the real reader: the open pipe
+        closes (nothing answers its name), no endpoint, and the card's reason (external_mcp.rst, "Organization
+        policy"). Both levels are keys of a private registry hive in this test's temp folder (``RegLoadAppKeyW``: a
+        hive file only this process sees, gone with the folder), so the test never writes the person's registry, needs
+        no right to delete from it, and reads none of the host's own policy (VM CI c4d1d91d87c; reviews r28, r29)."""
+        import ctypes
+        import os
+        import types
+        import winreg
+        from ctypes import wintypes
+        from angelo_agent import cli_pipe_windows, managed_policy, policy_cache
+        folder = tempfile.mkdtemp(prefix="angelo hive ")
+        self.addCleanup(shutil.rmtree, folder, True)
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.RegLoadAppKeyW.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(wintypes.HKEY), wintypes.DWORD,
+                                            wintypes.DWORD, wintypes.DWORD)
+        advapi32.RegLoadAppKeyW.restype = wintypes.LONG
+        hive = wintypes.HKEY()
+        code = advapi32.RegLoadAppKeyW(os.path.join(folder, "policy.hive"), ctypes.byref(hive), winreg.KEY_ALL_ACCESS,
+                                       0, 0)
+        self.assertEqual(code, 0, ctypes.FormatError(code))   # Vista and later, no privilege: never a skip.
+        handles = [hive.value]
+        self.addCleanup(lambda: [winreg.CloseKey(handle) for handle in reversed(handles)])   # Unloads the hive.
+        for level in ("machine", "user"):
+            handles.append(winreg.CreateKeyEx(hive.value, level, 0, winreg.KEY_ALL_ACCESS))
+        registry = types.SimpleNamespace(**{name: getattr(winreg, name) for name in dir(winreg)
+                                            if not name.startswith("_")})
+        registry.HKEY_LOCAL_MACHINE, registry.HKEY_CURRENT_USER = handles[1], handles[2]
+        policy_key = winreg.CreateKeyEx(handles[2], managed_policy.WINDOWS_KEY, 0, winreg.KEY_ALL_ACCESS)
+        handles.append(policy_key)
+        self.addCleanup(policy_cache.reset)   # Nothing read again at teardown: no host source is ever read.
+
+        def reload():
+            return managed_policy.reload(windows=lambda: managed_policy.windows_sources(registry))
+        policy = reload()
+        self.assertTrue(policy.allow_local_cli_access, policy.sources)   # The empty key: access stays on...
+        self.host.pump()
+        self.assertIsNotNone(self.host.server)   # ...and the pipe answers its name.
+        name = self.host.server.pipe_name
+        cli_pipe_windows.connect(name, os.getpid(), 5).close()
+        winreg.SetValueEx(policy_key, "AllowLocalCLIAccess", 0, winreg.REG_DWORD, 0)
+        policy = reload()
+        self.assertFalse(policy.allow_local_cli_access)
+        self.assertTrue(any("HKEY_CURRENT_USER" in str(source) for source in policy.sources), policy.sources)
+        self.host.pump()
+        self.assertIsNone(self.host.server)
+        with self.assertRaises(FileNotFoundError):   # Closed, not only forgotten: no instance of the pipe is left.
+            cli_pipe_windows.connect(name, os.getpid(), 1)
+        self.assertFalse((Path(self.state) / "cli" / "endpoint.json").exists())
+        self.assertEqual(str(self.host.status), managed_policy.CLI_OFF)
+        self.assertEqual(cli_client.run({"command": "status", "args": {}}, self.state, "agent", 5)["code"], "unavailable")
+
+    def test_a_listener_that_stopped_by_itself_turns_access_off_and_says_why(self):
+        """Break-it review 2, finding 4: after a squatted pipe name the listener never retries silently while the
+        card says access is on; the host stops it, shows why, and a later start takes a fresh name."""
+        self.host.pump()
+        server = self.host.server
+        self.assertIsNotNone(server)
+        from angelo_agent import display_text, external_cli
+        server.failure = display_text.Text(external_cli.PIPE_TAKEN)
+        self.host.pump()
+        self.assertIsNone(self.host.server)
+        self.assertEqual(self.host.status, "Unavailable: Another program on this computer is already using Angelo's "
+                                           "connection for apps.")
+        self.assertEqual(self.host.status.fields["reason"].template, external_cli.PIPE_TAKEN)   # Translated (MW-4b).
+        self.assertFalse(server.listening)
+        self.assertEqual(cli_client.run({"command": "status", "args": {}}, self.state, "agent", 5)["code"], "unavailable")
 
     def tick(self):
         """One ui.pump: host drain, then each chat's events and shared tool dispatch."""

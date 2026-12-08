@@ -129,6 +129,8 @@ def _redraw_chats(frame=True):
     from . import console, marble_frames
     frames += frame
     _last_frame = time.monotonic()
+    if frame:
+        marble_frames.begin_tick()
     for _window, area in live_windows.window_areas(bpy.context.window_manager):
         if console.is_chat(area):
             if frame:

@@ -124,11 +124,12 @@ def _source_value(node, index, captures):
     return None, "not a source"
 
 
-def _check_model(node, catalog):
+def _check_model(node, catalog, *, entry=...):
     """(reason this generator can't run with its account/model, its SETUP code or None), or (None, None)."""
     if not node["connection_id"] or not node["model"]:
         return "choose an account and model", SETUP_MODEL
-    entry = catalog(node["connection_id"], node["model"])
+    if entry is ...:
+        entry = catalog(node["connection_id"], node["model"])
     if entry is None:
         return "its account or model isn't in the catalog; choose one from angelo_studio_catalog", SETUP_MODEL
     wanted = GENERATOR_KINDS[node["type"]]
@@ -195,6 +196,14 @@ def evaluate(flow, index, *, catalog, captures=None, last_keys=None, splits=None
     from . import flow_graph_parts as parts   # The character-parts steps (it imports this module's names).
     captures, last_keys, splits = captures or {}, last_keys or {}, splits or {}
     nodes = {n["id"]: n for n in flow["nodes"]}
+    _cat_cache = {}
+
+    def cached_catalog(cid, mid):
+        key = (cid, mid)
+        if key not in _cat_cache:
+            _cat_cache[key] = catalog(cid, mid)
+        return _cat_cache[key]
+
     result = {}
     for identity in topological_order(flow):
         node = nodes[identity]
@@ -207,7 +216,7 @@ def evaluate(flow, index, *, catalog, captures=None, last_keys=None, splits=None
             result[identity] = parts.evaluate_split(flow, node, result, splits)
             continue
         if node["type"] == "GENERATE_3D_EACH":
-            result[identity] = parts.evaluate_unexpanded_parts(flow, node, catalog, result)
+            result[identity] = parts.evaluate_unexpanded_parts(flow, node, cached_catalog, result)
             continue
         if node["type"] == "PLACE_CHARACTER":
             result[identity] = parts.evaluate_character(flow, node, result)
@@ -230,7 +239,7 @@ def evaluate(flow, index, *, catalog, captures=None, last_keys=None, splits=None
             if not upstream:
                 result[identity]["setup"] = SETUP_LINK
             continue
-        result[identity] = _evaluate_generator(flow, node, index, catalog, result, last_keys)
+        result[identity] = _evaluate_generator(flow, node, index, cached_catalog, result, last_keys)
     return result
 
 
@@ -261,12 +270,47 @@ def _upstream(flow, node, states):
     return texts, references, waiting, blocked, setup
 
 
+def _refused_by_model(node, prompt, reference_count, catalog, *, mode=None):
+    """Why a generator step's model would refuse its controls, composed prompt and inputs when the run starts it, or
+    None: the run's own checks with placeholder inputs. Image and 3D: ``StudioAgent.generation``
+    (``generation_options``, then ``validate_generation``). Video: ``flow_host.start`` (its frames' mode, options
+    fitted to the model) then ``video_generation`` (only video controls, ``checked_options``, ``validate_any``)."""
+    if node["type"] not in {"GENERATE_IMAGE", "GENERATE_3D", "GENERATE_VIDEO"}:
+        return None
+    if mode is None:
+        mode = (catalog(node["connection_id"], node["model"]) or {}).get("mode")
+    if not mode:
+        return None
+    from .studio_generation import GenerationError
+    try:
+        if node["type"] == "GENERATE_VIDEO":
+            from . import fal_models
+            from .fal_video import validate_any
+            from .studio_agent_video import VIDEO_OPTIONS
+            frames = fal_models.mode_for(reference_count > 0, reference_count > 1)
+            options = fal_models.fitted_options(node["model"], frames, node.get("options") or {})
+            if set(options) - VIDEO_OPTIONS:
+                return "Video models take duration, resolution, aspect and audio; inspect the catalog"
+            options = fal_models.checked_options(node["model"], frames, options)
+            validate_any(node["model"], prompt, options, {"first": reference_count > 0, "last": reference_count > 1})
+            return None
+        from .studio_controls import generation_options
+        from .studio_generation import validate_generation
+        options = generation_options(mode, node["model"], node.get("options") or {})
+        validate_generation(mode, node["model"], prompt, options, [{}] * reference_count)
+    except (ValueError, GenerationError) as error:
+        return str(error)
+    return None
+
+
 def _evaluate_generator(flow, node, index, catalog, states, last_keys):
     texts, references, waiting, blocked, upstream_setup = _upstream(flow, node, states)
     reference_count = len(inputs_of(flow, node["id"], REFERENCE_INPUT[node["type"]]))
-    problem, setup = _check_model(dict(node, _reference_count=reference_count), catalog)
+    cat = catalog(node["connection_id"], node["model"]) if node["connection_id"] and node["model"] else None
+    problem, setup = _check_model(dict(node, _reference_count=reference_count), catalog, entry=cat)
     prompt = compose_prompt(node, texts)
-    entry = {"key": None, "outputs": [], "chosen": None, "prompt": prompt, "references": references}
+    entry = {"key": None, "outputs": [], "chosen": None, "prompt": prompt, "references": references,
+             **({"mode": cat["mode"]} if cat and cat.get("mode") else {})}
     if node["type"] == "GENERATE_IMAGE" and not prompt and not blocked and not problem:
         problem, setup = "add a prompt or link a Text node", SETUP_PROMPT
     if node["type"] in {"GENERATE_3D", "GENERATE_VIDEO"} and not prompt and not reference_count and not problem:
@@ -276,6 +320,9 @@ def _evaluate_generator(flow, node, index, catalog, states, last_keys):
         blocked_state = dict(entry, state=BLOCKED, reason=problem or blocked, fixed_block=True)
         setup = setup if problem else upstream_setup
         return dict(blocked_state, setup=setup) if setup else blocked_state
+    refused = _refused_by_model(node, prompt, reference_count, catalog, mode=cat.get("mode") if cat else None)
+    if refused:   # The model's own checks, as a run makes them: never priced, waited for or started to be refused.
+        return dict(entry, state=BLOCKED, reason=refused, fixed_block=True)
     if waiting:
         return dict(entry, state=WAITING, reason="waits for " + ", ".join(f"'{w}'" for w in waiting), waits=list(waiting))
     key = input_key(node, prompt, references)
@@ -331,13 +378,16 @@ def plan(flow, states, *, scope="ALL", node=None, price=None, accounts=None):
             continue
         state = states[identity]
         upstream_generators = [u for u in inputs_of(flow, identity, REFERENCE_INPUT[current["type"]]) if u in generating]
+        mode = state.get("mode")
         line = {"node": identity, "label": current.get("label") or identity, "type": current["type"],
                 "model": current["model"], "connection_id": current["connection_id"],
+                **({"mode": mode} if mode else {}),
                 "account": accounts.get((current["connection_id"], current["model"]), current["model"]),
                 "options": current["options"], "variants": current["variants"], "review": current["review"],
                 "depends_on": upstream_generators, "reason": state.get("reason"),
                 # A video step's frames are frames, not references (its price never uses reference rates).
-                "price_each": price(dict(current, _references=0 if current["type"] == "GENERATE_VIDEO" else
+                "price_each": price(dict(current, **({"mode": mode} if mode else {}),
+                                         _references=0 if current["type"] == "GENERATE_VIDEO" else
                                          len(inputs_of(flow, identity, REFERENCE_INPUT[current["type"]]))))}
         if state.get("fixed_block"):
             lines.append(dict(line, action="BLOCKED", count=0))
@@ -390,7 +440,8 @@ def select(run_plan, flow, *, excluded=(), stops=None):
 
     Unticking a step also leaves out every planned step after it. A review stop
     on a generating step defers the planned steps after it to a later card.
-    Returns ``{now, later, excluded, total, unknown_prices, count}``.
+    Returns ``{now, later, excluded, total, unknown_prices, count, later_total, later_unknown, stops}``: a total
+    counts known prices only, and its ``unknown`` count says how many steps it leaves out.
     """
     stops = stops or {}
     generating = [l for l in run_plan["lines"] if l["action"] == "GENERATE"]
@@ -408,8 +459,10 @@ def select(run_plan, flow, *, excluded=(), stops=None):
     later = [l for l in generating if l["node"] not in left_out and l["node"] in deferred]
     known = [l["price_each"] * l["count"] for l in now if l["price_each"] is not None]
     return {"now": now, "later": later, "excluded": sorted(left_out), "count": sum(l["count"] for l in now),
-            "total": round(sum(known), 2), "unknown_prices": sum(1 for l in now if l["price_each"] is None),
-            "later_total": round(sum(l["price_each"] * l["count"] for l in later if l["price_each"] is not None), 2),
+            # Kept to the sub-cent (a $0.0047 image is never $0.00); shown by media_disclosure.amount.
+            "total": round(sum(known), 6), "unknown_prices": sum(1 for l in now if l["price_each"] is None),
+            "later_total": round(sum(l["price_each"] * l["count"] for l in later if l["price_each"] is not None), 6),
+            "later_unknown": sum(1 for l in later if l["price_each"] is None),
             "stops": {l["node"]: stops.get(l["node"], l["review"]) for l in generating}}
 
 

@@ -21,9 +21,12 @@ import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
+import ctypes
+import ctypes.util
 import json
 import os
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -114,8 +117,8 @@ def top_bar_point(name):
     """Inside a top-bar button: Chat, Studio and Flows follow each other from Chat's left edge (chat_toggle.anchors),
     each as wide as top_bar_fit recorded it; 40% into the button is on it whatever Blender's small gap between them."""
     from angelo_agent import chat_toggle, top_bar_fit
-    left, right, bottom = chat_toggle.anchors[window().as_pointer()]
-    fitted = top_bar_fit.widths[window().as_pointer()]
+    left, right, bottom = chat_toggle.anchors[window().session_uid]
+    fitted = top_bar_fit.widths[window().session_uid]
     x = left
     for each in ("chat", "studio", "flows"):
         _, units, unit = fitted[each]
@@ -140,20 +143,479 @@ def record_top_bar():
     chat_toggle.draw = draw
 
 
-def chat_view_state():
+def chat_view_state(target=None):
     from angelo_agent import chat_view, console
-    area = next((a for a in window().screen.areas if console.is_chat(a)), None)
-    return chat_view._views.get(area.as_pointer(), {}) if area else {}
+    win = target or window()
+    area = next((a for a in win.screen.areas if console.is_chat(a)), None) if win and win.screen else None
+    return chat_view._views.get(area.session_uid, {}) if area else {}
 
 
-def chat_point(action):
+def chat_point(action, target=None):
     """Window coordinates of a chat control's centre (its hit rectangle is in the chat's points)."""
     from angelo_agent import console
-    area = next(a for a in window().screen.areas if console.is_chat(a))
+    win = target or window()
+    area = next(a for a in win.screen.areas if console.is_chat(a))
     region = next(r for r in area.regions if r.type == 'WINDOW')
-    rect = next(r for r, a, _ in chat_view_state().get("hits", []) if a == action)
+    rect = next(r for r, a, _ in chat_view_state(win).get("hits", []) if a == action)
     import qa_input   # The chat's points as window pixels (its scale, right to left mirrored).
     return qa_input.chat_point(region, rect)
+
+
+def popped_chat_window():
+    from angelo_agent import console
+    main, studio = window(), studio_window()
+    for win in windows():
+        if win != main and win != studio and win.screen and any(console.is_chat(a) for a in win.screen.areas):
+            return win
+    return None
+
+
+def plus_hit_point(target, action, value):
+    from angelo_agent import console
+    import qa_plus_menu
+    area = next((a for a in target.screen.areas if console.is_chat(a)), None) if target and target.screen else None
+    region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
+    rect = qa_plus_menu.hit(chat_view_state(target), action, value)
+    return qa_input.chat_point(region, rect) if region is not None and rect is not None else None
+
+
+def plus_media_studio_point(target):
+    return plus_hit_point(target, "popup_add_open", "media_studio")
+
+
+def window_bounds(target):
+    return [target.x, target.y, target.width, target.height]
+
+
+def native_ordered_handles():
+    """Observed native OS window handles in front-to-back stacking order (independent of Blender WM state):
+    AppKit ``[NSApp orderedWindows]`` on macOS, Win32 ``EnumWindows`` on Windows, X11 ``XQueryTree`` on Linux."""
+    if sys.platform == "darwin":
+        import macos_window
+        return [handle for handle, _, visible in macos_window.ordered_windows() if visible]
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        pid = os.getpid()
+        found = []
+        buf = ctypes.create_unicode_buffer(64)
+        enum_cb = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def callback(hwnd, _lparam):
+            win_pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+            if win_pid.value == pid and (user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd)):
+                if user32.GetClassNameW(hwnd, buf, 64) and buf.value == "GHOST_WindowClass":
+                    found.append(int(hwnd))
+            return True
+
+        user32.EnumWindows(enum_cb(callback), 0)
+        return found
+    if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+        try:
+            x11 = ctypes.CDLL("libX11.so.6")
+        except OSError:
+            return []
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XQueryTree.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+            ctypes.POINTER(ctypes.c_uint)]
+        x11.XQueryTree.restype = ctypes.c_int
+        x11.XGetGeometry.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+        x11.XGetGeometry.restype = ctypes.c_int
+        x11.XFree.argtypes = [ctypes.c_void_p]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            return []
+        try:
+            root = x11.XDefaultRootWindow(dpy)
+            r_ret, p_ret = ctypes.c_ulong(), ctypes.c_ulong()
+            children = ctypes.POINTER(ctypes.c_ulong)()
+            count = ctypes.c_uint()
+            if not x11.XQueryTree(dpy, root, ctypes.byref(r_ret), ctypes.byref(p_ret),
+                                  ctypes.byref(children), ctypes.byref(count)):
+                return []
+            try:
+                found = []
+                for idx in range(count.value - 1, -1, -1):
+                    wid = int(children[idx])
+                    rr = ctypes.c_ulong()
+                    x, y = ctypes.c_int(), ctypes.c_int()
+                    w, h, bw, d = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+                    if (x11.XGetGeometry(dpy, wid, ctypes.byref(rr), ctypes.byref(x), ctypes.byref(y),
+                                         ctypes.byref(w), ctypes.byref(h), ctypes.byref(bw), ctypes.byref(d))
+                            and w.value > 100 and h.value > 100):
+                        found.append(wid)
+                return found
+            finally:
+                if children:
+                    x11.XFree(children)
+        finally:
+            x11.XCloseDisplay(dpy)
+    return []
+
+
+def native_stacking_supported():
+    """True on backends that expose native OS window stacking (macOS, Windows, Linux X11)."""
+    return (sys.platform in ("darwin", "win32")
+            or (sys.platform.startswith("linux") and bool(os.environ.get("DISPLAY"))))
+
+
+def native_is_ahead(front_handle, back_handle):
+    """Whether ``front_handle`` is ordered ahead of ``back_handle`` in native OS window order,
+    or None when handles are missing or native window order cannot be observed."""
+    if front_handle is None or back_handle is None:
+        return None
+    ordered = native_ordered_handles()
+    if front_handle not in ordered or back_handle not in ordered:
+        return None
+    return ordered.index(front_handle) < ordered.index(back_handle)
+
+
+def native_order_ok(front_handle, back_handle):
+    """True when native order puts ``front_handle`` ahead of ``back_handle``.
+    On supported backends (macOS, Windows, X11), ``native_is_ahead`` returning None is a FAILURE.
+    Only where the display server cannot expose stacking is an explicit skip recorded."""
+    if not native_stacking_supported():
+        state.setdefault(
+            "native_stacking_skipped",
+            f"display server does not expose native stacking ({sys.platform}, DISPLAY={os.environ.get('DISPLAY')!r})",
+        )
+        return True
+    return native_is_ahead(front_handle, back_handle) is True
+
+
+def record_native_handle(role):
+    known = state.setdefault("native_handles", {})
+    seen = set(known.values())
+    fresh = [h for h in native_ordered_handles() if h not in seen]
+    if len(fresh) == 1:
+        known[role] = fresh[0]
+    elif fresh and role == "main":
+        known[role] = fresh[0]
+    return known.get(role)
+
+
+def win32_show(hwnd, cmd):
+    ctypes.windll.user32.ShowWindow(ctypes.c_void_p(hwnd), cmd)
+
+
+def win32_is_zoomed(hwnd):
+    return bool(ctypes.windll.user32.IsZoomed(ctypes.c_void_p(hwnd)))
+
+
+def win32_is_iconic(hwnd):
+    return bool(ctypes.windll.user32.IsIconic(ctypes.c_void_p(hwnd)))
+
+
+class _XWindowAttributes(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_int), ("y", ctypes.c_int), ("width", ctypes.c_int), ("height", ctypes.c_int),
+        ("border_width", ctypes.c_int), ("depth", ctypes.c_int), ("visual", ctypes.c_void_p),
+        ("root", ctypes.c_ulong), ("c_class", ctypes.c_int), ("bit_gravity", ctypes.c_int),
+        ("win_gravity", ctypes.c_int), ("backing_store", ctypes.c_int), ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong), ("save_under", ctypes.c_int), ("colormap", ctypes.c_ulong),
+        ("map_installed", ctypes.c_int), ("map_state", ctypes.c_int), ("all_event_masks", ctypes.c_long),
+        ("your_event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int), ("screen", ctypes.c_void_p),
+    ]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong),
+        ("format", ctypes.c_int), ("l", ctypes.c_long * 5),
+    ]
+
+
+class _XMapRequestEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p), ("parent", ctypes.c_ulong), ("window", ctypes.c_ulong),
+    ]
+
+
+class _XEventBuf(ctypes.Union):
+    _fields_ = [("type", ctypes.c_int), ("xclient", _XClientMessageEvent),
+                ("xmaprequest", _XMapRequestEvent), ("pad", ctypes.c_long * 24)]
+
+
+_X11_HANDLE = [None]
+_MINI_WM = [None]
+
+
+def _x11():
+    if _X11_HANDLE[0] is None:
+        lib = ctypes.cdll.LoadLibrary(ctypes.util.find_library("X11") or "libX11.so.6")
+        lib.XOpenDisplay.restype = ctypes.c_void_p
+        lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        lib.XDefaultRootWindow.restype = ctypes.c_ulong
+        lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        lib.XDefaultScreen.restype = ctypes.c_int
+        lib.XDefaultScreen.argtypes = [ctypes.c_void_p]
+        lib.XInternAtom.restype = ctypes.c_ulong
+        lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        lib.XGetWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_XWindowAttributes)]
+        lib.XGetWindowProperty.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
+            ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
+        ]
+        lib.XChangeProperty.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+            ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+        ]
+        lib.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+        lib.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]
+        lib.XPending.restype = ctypes.c_int
+        lib.XPending.argtypes = [ctypes.c_void_p]
+        lib.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        lib.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        lib.XUnmapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        lib.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        lib.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        lib.XIconifyWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int]
+        lib.XFlush.argtypes = [ctypes.c_void_p]
+        lib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.XFree.argtypes = [ctypes.c_void_p]
+        lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        _X11_HANDLE[0] = lib
+    return _X11_HANDLE[0]
+
+
+def x11_has_ewmh_wm():
+    x11 = _x11()
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        return False
+    try:
+        root = x11.XDefaultRootWindow(dpy)
+        atom = x11.XInternAtom(dpy, b"_NET_SUPPORTING_WM_CHECK", 0)
+        t, fmt, n, rem = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+        data = ctypes.c_void_p()
+        if x11.XGetWindowProperty(dpy, root, atom, 0, 1, 0, 33, ctypes.byref(t), ctypes.byref(fmt),
+                                  ctypes.byref(n), ctypes.byref(rem), ctypes.byref(data)) == 0 and data:
+            try:
+                return n.value >= 1
+            finally:
+                x11.XFree(data)
+        return False
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+def x11_window_info(wid):
+    x11 = _x11()
+    dpy = x11.XOpenDisplay(None)
+    try:
+        attr = _XWindowAttributes()
+        x11.XGetWindowAttributes(dpy, wid, ctypes.byref(attr))
+        a_wm = x11.XInternAtom(dpy, b"WM_STATE", 0)
+        t, fmt, n, rem = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+        data = ctypes.c_void_p()
+        wm_st = None
+        if x11.XGetWindowProperty(dpy, wid, a_wm, 0, 2, 0, a_wm, ctypes.byref(t), ctypes.byref(fmt),
+                                  ctypes.byref(n), ctypes.byref(rem), ctypes.byref(data)) == 0 and data:
+            try:
+                if n.value >= 1:
+                    wm_st = int(ctypes.cast(data, ctypes.POINTER(ctypes.c_uint32))[0])
+            finally:
+                x11.XFree(data)
+        return {"map_state": attr.map_state, "wm_state": wm_st}
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+def x11_net_wm_state_names(wid):
+    x11 = _x11()
+    dpy = x11.XOpenDisplay(None)
+    try:
+        a_state = x11.XInternAtom(dpy, b"_NET_WM_STATE", 0)
+        wanted = {
+            x11.XInternAtom(dpy, b"_NET_WM_STATE_MAXIMIZED_HORZ", 0): "MAX_HORZ",
+            x11.XInternAtom(dpy, b"_NET_WM_STATE_MAXIMIZED_VERT", 0): "MAX_VERT",
+            x11.XInternAtom(dpy, b"_NET_WM_STATE_FULLSCREEN", 0): "FULLSCREEN",
+        }
+        t, fmt, n, rem = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+        data = ctypes.c_void_p()
+        names = set()
+        if x11.XGetWindowProperty(dpy, wid, a_state, 0, 64, 0, 4, ctypes.byref(t), ctypes.byref(fmt),
+                                  ctypes.byref(n), ctypes.byref(rem), ctypes.byref(data)) == 0 and data:
+            try:
+                ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))
+                for i in range(n.value):
+                    if int(ptr[i]) in wanted:
+                        names.add(wanted[int(ptr[i])])
+            finally:
+                x11.XFree(data)
+        return names
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+def x11_set_maximized(wid, enable):
+    x11 = _x11()
+    dpy = x11.XOpenDisplay(None)
+    try:
+        root = x11.XDefaultRootWindow(dpy)
+        ev = _XClientMessageEvent(
+            type=33, send_event=1, window=wid,
+            message_type=x11.XInternAtom(dpy, b"_NET_WM_STATE", 0), format=32,
+        )
+        ev.l[0] = 1 if enable else 0
+        ev.l[1] = x11.XInternAtom(dpy, b"_NET_WM_STATE_MAXIMIZED_HORZ", 0)
+        ev.l[2] = x11.XInternAtom(dpy, b"_NET_WM_STATE_MAXIMIZED_VERT", 0)
+        x11.XSendEvent(dpy, root, 0, (1 << 20) | (1 << 19), ctypes.byref(ev))
+        x11.XFlush(dpy)
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+def x11_iconify(wid):
+    x11 = _x11()
+    dpy = x11.XOpenDisplay(None)
+    try:
+        x11.XIconifyWindow(dpy, wid, x11.XDefaultScreen(dpy))
+        x11.XFlush(dpy)
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+class _MiniEwmhWm:
+    """Minimal ICCCM/EWMH responder activated ONLY under bare Xvfb when no real X11 WM owns _NET_SUPPORTING_WM_CHECK.
+
+    Fixture limits (review ag1-0317, constructed):
+    * It needs bare Xvfb with a responsive display. A window manager without the EWMH marker may already own root
+      redirection; then ``XSync`` can deliver ``BadAccess`` to Xlib's default handler, which exits the fixture before
+      the mask check, and a stalled Xlib leaves the worker running: ``stop()`` joins it for one second only, so cleanup
+      after a timeout is best effort.
+    * An exception the worker raises while handling an event after ``_ready`` is set ends it silently (``_run``'s
+      handler records only start errors): an early one shows as a generic phase timeout, and a late one can leave a
+      passing receipt, because the runner never sees its traceback.
+    """
+
+    def __init__(self):
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._settled = threading.Event()
+        self._start_error = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self, timeout=5.0):
+        self._thread.start()
+        if not self._settled.wait(timeout=timeout):
+            self.stop()
+            raise TimeoutError("mini EWMH WM did not finish XSelectInput/XSync within %.1f s" % timeout)
+        if self._start_error is not None:
+            self.stop()
+            raise RuntimeError("mini EWMH WM failed to start: %s" % self._start_error) from self._start_error
+        if not self._ready.is_set():
+            self.stop()
+            raise RuntimeError("mini EWMH WM exited before completing XSelectInput/XSync")
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+
+    def _run(self):
+        x11 = None
+        dpy = None
+        try:
+            x11 = _x11()
+            dpy = x11.XOpenDisplay(None)
+            if not dpy:
+                self._start_error = RuntimeError("XOpenDisplay(None) returned NULL")
+                return
+            root = x11.XDefaultRootWindow(dpy)
+            a_state = x11.XInternAtom(dpy, b"_NET_WM_STATE", 0)
+            a_active = x11.XInternAtom(dpy, b"_NET_ACTIVE_WINDOW", 0)
+            a_change = x11.XInternAtom(dpy, b"WM_CHANGE_STATE", 0)
+            a_wm = x11.XInternAtom(dpy, b"WM_STATE", 0)
+            mask = (1 << 19) | (1 << 20)
+            x11.XSelectInput(dpy, root, mask)
+            x11.XSync(dpy, 0)
+            attr = _XWindowAttributes()
+            if not x11.XGetWindowAttributes(dpy, root, ctypes.byref(attr)) or (attr.your_event_mask & mask) != mask:
+                self._start_error = RuntimeError(
+                    "XSelectInput root subscription failed (your_event_mask=0x%x)" % attr.your_event_mask
+                )
+                return
+            self._ready.set()
+            self._settled.set()
+            ev = _XEventBuf()
+            while not self._stop.is_set():
+                if x11.XPending(dpy) == 0:
+                    time.sleep(0.01)
+                    continue
+                x11.XNextEvent(dpy, ctypes.byref(ev))
+                if ev.type == 20:  # MapRequest
+                    wid = ev.xmaprequest.window
+                    arr = (ctypes.c_uint32 * 2)(1, 0)
+                    x11.XChangeProperty(dpy, wid, a_wm, a_wm, 32, 0, arr, 2)
+                    x11.XMapWindow(dpy, wid)
+                    x11.XFlush(dpy)
+                elif ev.type == 33:  # ClientMessage
+                    msg = ev.xclient
+                    wid = msg.window
+                    if msg.message_type == a_state:
+                        t, fmt, n, rem = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+                        data = ctypes.c_void_p()
+                        atoms = []
+                        if x11.XGetWindowProperty(dpy, wid, a_state, 0, 64, 0, 4, ctypes.byref(t),
+                                                  ctypes.byref(fmt), ctypes.byref(n), ctypes.byref(rem),
+                                                  ctypes.byref(data)) == 0 and data:
+                            try:
+                                ptr = ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))
+                                atoms = [int(ptr[i]) for i in range(n.value)]
+                            finally:
+                                x11.XFree(data)
+                        action = msg.l[0]
+                        for a in (msg.l[1], msg.l[2]):
+                            if not a:
+                                continue
+                            if action == 1 and a not in atoms:
+                                atoms.append(int(a))
+                            elif action == 0 and a in atoms:
+                                atoms.remove(int(a))
+                            elif action == 2:
+                                atoms.remove(int(a)) if a in atoms else atoms.append(int(a))
+                        arr = (ctypes.c_ulong * len(atoms))(*atoms)
+                        x11.XChangeProperty(dpy, wid, a_state, 4, 32, 0, arr, len(atoms))
+                        x11.XFlush(dpy)
+                    elif msg.message_type == a_change and msg.l[0] == 3:
+                        arr = (ctypes.c_uint32 * 2)(3, 0)
+                        x11.XChangeProperty(dpy, wid, a_wm, a_wm, 32, 0, arr, 2)
+                        x11.XUnmapWindow(dpy, wid)
+                        x11.XFlush(dpy)
+                    elif msg.message_type == a_active:
+                        arr = (ctypes.c_uint32 * 2)(1, 0)
+                        x11.XChangeProperty(dpy, wid, a_wm, a_wm, 32, 0, arr, 2)
+                        x11.XMapWindow(dpy, wid)
+                        x11.XRaiseWindow(dpy, wid)
+                        x11.XSetInputFocus(dpy, wid, 1, 0)
+                        x11.XFlush(dpy)
+        except Exception as exc:
+            if not self._ready.is_set():
+                self._start_error = exc
+        finally:
+            self._settled.set()
+            if dpy:
+                x11.XCloseDisplay(dpy)
+
+
+def stop_mini_wm():
+    if _MINI_WM[0] is not None:
+        _MINI_WM[0].stop()
+        _MINI_WM[0] = None
 
 
 def flows_button_point():
@@ -237,11 +699,14 @@ def clipped_top_bar_labels(expected=("chat", "studio", "flows", "mode")):
     without one; [] when every label fits. The label's width is measured here at Blender's widget font."""
     import blf
     from angelo_agent import top_bar_fit
-    fitted = top_bar_fit.widths.get(window().as_pointer(), {})
+    fitted = top_bar_fit.widths.get(window().session_uid, {})
     blf.size(0, prefs.ui_styles[0].widget.points * prefs.system.ui_scale)
     clipped = [name for name in expected if name not in fitted]
     for name, (label, units, unit) in fitted.items():
-        if blf.dimensions(0, label)[0] + TEXT_MARGINS * unit > units * unit:
+        if not label:   # Icon only: one unit drawn in its row (top_bar_fit.ICON_ROW_UNITS); no label to fit.
+            if units < top_bar_fit.ICON_UNITS:
+                clipped.append(name)
+        elif blf.dimensions(0, label)[0] + TEXT_MARGINS * unit > units * unit:
             clipped.append(name)
     return clipped
 
@@ -285,7 +750,7 @@ def flow_window_checks(target, path):
     # Calibrated on the 1.0.5 capture with "Can't run" (about 800 such pixels): an error red has blue near its green;
     # an orange socket or link (blue far under green) is not one.
     red = int(((r >= 160) & (g <= 110) & (b >= 70) & (abs(g - b) <= 25)).sum())
-    drawn_bar = flow_window._bars.get(area.as_pointer(), {}).get("drawn") or {}
+    drawn_bar = flow_window._bars.get(area.session_uid, {}).get("drawn") or {}
     fields = {key: lines for key, lines in flow_text_field.drawn.items() if key[0] == tree.name}
     whole = all("".join(lines).replace(" ", "") == getattr(tree.nodes[key[1]], key[2]).replace(" ", "").replace("\n", "")
                 for key, lines in fields.items())
@@ -304,7 +769,7 @@ def flow_window_checks(target, path):
 
 def click_welcome(action, value=None):
     from angelo_agent import intro
-    area = next(a for a in window().screen.areas if a.as_pointer() == intro._open["area"])
+    area = next(a for a in window().screen.areas if a.session_uid == intro._open["area"])
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in intro._open["plan"]["hits"] if a == action and (value is None or v == value))
     press(*qa_hit.point(qa_hit.PIXELS, region, rect))
@@ -313,16 +778,21 @@ def click_welcome(action, value=None):
 def welcome_fits():
     from angelo_agent import intro
     plan = intro._open.get("plan")
-    area = next((a for a in window().screen.areas if a.as_pointer() == intro._open.get("area")), None)
+    area = next((a for a in window().screen.areas if a.session_uid == intro._open.get("area")), None)
     region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
     if not plan or not region:
         return None
+    most = (plan.get("scroll") or {}).get("most", 0)   # The welcome's own scroll (welcome_screen.layout).
     return {"height": round(plan["height"]), "view": region.height, "scale": round(plan["scale"], 3),
-            "card": any((action, value) == ("slide_try", "studio") for _, action, value in plan["hits"]),
-            "fits": plan["height"] <= region.height - 32 * prefs.system.ui_scale}
+            # Reachable: on screen or scrolled to (focus_hits: every control, Tab and the wheel bring it in).
+            "card": any((action, value) == ("slide_try", "studio")
+                        for _, action, value in plan.get("focus_hits", plan["hits"])),
+            "fits": plan["height"] <= region.height - 32 * prefs.system.ui_scale or most > 0,
+            "max_scroll": round(most), "compact": plan.get("compact")}
 
 
 def finish(error=None):
+    stop_mini_wm()
     if error:
         state["error"] = "".join(traceback.format_exception(error)).replace("Traceback (most recent", "Trace (most recent")
     state["success"] = not error and state["phase"] == "complete" and bool(checks) and all(checks.values())
@@ -354,13 +824,23 @@ def tick():
             if not ("top_bar" in state and settled() and director.is_director(window())
                     and any(a == "attach" for _, a, _ in chat_view_state().get("hits", []))):
                 return .3
+            record_native_handle("main")
+            window_rna = bpy.types.Window.bl_rna
+            raise_fn = window_rna.functions.get("angelo_raise")
+            active_prop = window_rna.properties.get("angelo_is_active")
+            checks["window_rna_exposes_angelo_raise_and_wm_active_property"] = bool(
+                raise_fn is not None and "raised" in raise_fn.parameters
+                and raise_fn.parameters["raised"].type == 'BOOLEAN'
+                and active_prop is not None and active_prop.type == 'BOOLEAN' and active_prop.is_readonly
+                and active_prop.description == "Whether this window is currently active in Angelo's window manager")
             state["layout"] = layout_signature()
             # No account is connected here: the chat bar is still Angelo's navigation (1.0.5). Its + opens the menu.
             press(*chat_point("attach"))
             state["phase"] = "plus"
             return .5
         if phase == "plus":
-            if not wait(phase, lambda: (chat_view_state().get("popover") or {}).get("kind") == "add"):
+            if not wait(phase, lambda: (chat_view_state().get("popover") or {}).get("kind") == "add"
+                        and (chat_view_state().get("popover") or {}).get("rows")):
                 return .2
             rows = chat_view_state()["popover"]["rows"]
             top = [r["value"] for r in rows if r["kind"] in {"row", "group"} and not r.get("depth")]
@@ -414,6 +894,428 @@ def tick():
             checks["media_studio_from_the_top_bar_draws_its_content"] = drawn("top_bar", path)
             checks["media_studio_from_the_top_bar_has_no_stock_header"] = no_stock_header("top_bar", path)
             capture("studio-3-director-button-pressed.png")
+            record_native_handle("studio")
+            # Q4-3: open a live Expand prompt draft in Studio, focus main, then use the real registered
+            # + ▸ Create ▸ Media Studio entry from docked Chat and from popped-out Chat; Studio must
+            # raise in place with WM activation, native OS window order, same window/area identity,
+            # same bounds, and draft kept.
+            from angelo_agent import studio as studio_mod
+            area = studio.screen.areas[0]
+            with bpy.context.temp_override(window=studio, area=area):
+                bpy.ops.angelo.studio_prompt('INVOKE_DEFAULT', area_pointer=str(area.session_uid),
+                                             prompt="applied base prompt")
+            studio_mod.view(area)["expanded_prompt"] = "unapplied expand draft"
+            area.tag_redraw()
+            state["studio_before_raise"] = {
+                "window": studio.as_pointer(), "area": area.as_pointer(),
+                "bounds": window_bounds(studio), "draft": "unapplied expand draft",
+            }
+            window().angelo_raise()
+            state["phase"] = "docked_focus"
+            return .3
+        if phase == "docked_focus":
+            handles = state.get("native_handles", {})
+            # On Windows, Studio is an owned popup and always stacks above its owner main window; verify activation
+            # in the docked case and stacking against the sibling popped-out Chat window in popped_focus/popped_raised.
+            if not wait(phase, lambda: studio_window() is not None and window().angelo_is_active
+                        and not studio_window().angelo_is_active
+                        and (sys.platform == "win32" or native_order_ok(handles.get("main"), handles.get("studio")))
+                        and any(a == "attach" for _, a, _ in chat_view_state(window()).get("hits", []))):
+                return .2
+            state["native_order_before_docked_raise"] = native_is_ahead(handles.get("main"), handles.get("studio"))
+            press(*chat_point("attach", window()), target=window())
+            state["phase"] = "docked_plus_open"
+            return .4
+        if phase == "docked_plus_open":
+            import qa_plus_menu
+            if not wait(phase, lambda: qa_plus_menu.at_top(chat_view_state(window()))
+                        and plus_media_studio_point(window()) is not None):
+                return .2
+            press(*plus_media_studio_point(window()), target=window())
+            state["phase"] = "docked_raised"
+            return .4
+        if phase == "docked_raised":
+            from angelo_agent import console, studio as studio_mod
+            handles = state.get("native_handles", {})
+            if not wait(phase, lambda: studio_window() is not None and studio_window().angelo_is_active
+                        and not window().angelo_is_active
+                        and native_order_ok(handles.get("studio"), handles.get("main"))):
+                return .2
+            studio = studio_window()
+            area = studio.screen.areas[0]
+            view_state = studio_mod.view(area)
+            before = state["studio_before_raise"]
+            studio_ahead = native_is_ahead(handles.get("studio"), handles.get("main"))
+            docked_order_ok = (
+                True if not native_stacking_supported()
+                else (studio_ahead is True if sys.platform == "win32"
+                      else (studio_ahead is True and state.get("native_order_before_docked_raise") is True))
+            )
+            state["studio_raise_docked"] = {
+                "window": studio.as_pointer(), "area": area.as_pointer(), "bounds": window_bounds(studio),
+                "studio_active": studio.angelo_is_active, "main_active": window().angelo_is_active,
+                "native_main_ahead_before": state.get("native_order_before_docked_raise"),
+                "native_studio_ahead_after": studio_ahead,
+                "prompt_dialog": bool(view_state.get("prompt_dialog")),
+                "expanded_prompt": view_state.get("expanded_prompt"),
+            }
+            checks["plus_media_studio_from_docked_chat_raises_in_place_with_focus_bounds_and_draft"] = (
+                studio.angelo_is_active and not window().angelo_is_active
+                and docked_order_ok
+                and studio.as_pointer() == before["window"] and area.as_pointer() == before["area"]
+                and window_bounds(studio) == before["bounds"]
+                and bool(view_state.get("prompt_dialog")) and view_state.get("expanded_prompt") == before["draft"])
+            chat_area = next(a for a in window().screen.areas if console.is_chat(a))
+            chat_region = next(r for r in chat_area.regions if r.type == 'WINDOW')
+            with bpy.context.temp_override(window=window(), area=chat_area, region=chat_region):
+                bpy.ops.angelo.pop_out()
+            state["phase"] = "popped_chat_ready"
+            return .4
+        if phase == "popped_chat_ready":
+            if not wait(phase, lambda: popped_chat_window() is not None):
+                return .2
+            popped = popped_chat_window()
+            with bpy.context.temp_override(window=popped):
+                bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
+            record_native_handle("popped")
+            if not popped.angelo_is_active:
+                popped.angelo_raise()
+            state["phase"] = "popped_focus"
+            return .3
+        if phase == "popped_focus":
+            popped = popped_chat_window()
+            handles = state.get("native_handles", {})
+            if not wait(phase, lambda: popped is not None and studio_window() is not None
+                        and popped.angelo_is_active and not studio_window().angelo_is_active
+                        and native_order_ok(handles.get("popped"), handles.get("studio"))
+                        and any(a == "attach" for _, a, _ in chat_view_state(popped).get("hits", []))):
+                return .2
+            state["native_order_before_popped_raise"] = native_is_ahead(handles.get("popped"), handles.get("studio"))
+            press(*chat_point("attach", popped), target=popped)
+            state["phase"] = "popped_plus_open"
+            return .4
+        if phase == "popped_plus_open":
+            import qa_plus_menu
+            popped = popped_chat_window()
+            if not wait(phase, lambda: popped is not None and qa_plus_menu.at_top(chat_view_state(popped))
+                        and plus_media_studio_point(popped) is not None):
+                return .2
+            press(*plus_media_studio_point(popped), target=popped)
+            state["phase"] = "popped_raised"
+            return .4
+        if phase == "popped_raised":
+            from angelo_agent import console, studio as studio_mod
+            popped = popped_chat_window()
+            handles = state.get("native_handles", {})
+            if not wait(phase, lambda: studio_window() is not None and popped is not None
+                        and studio_window().angelo_is_active and not popped.angelo_is_active
+                        and native_order_ok(handles.get("studio"), handles.get("popped"))):
+                return .2
+            studio = studio_window()
+            area = studio.screen.areas[0]
+            view_state = studio_mod.view(area)
+            before = state["studio_before_raise"]
+            studio_ahead = native_is_ahead(handles.get("studio"), handles.get("popped"))
+            popped_order_ok = (
+                True if not native_stacking_supported()
+                else (studio_ahead is True and state.get("native_order_before_popped_raise") is True)
+            )
+            state["studio_raise_popped"] = {
+                "window": studio.as_pointer(), "area": area.as_pointer(), "bounds": window_bounds(studio),
+                "popped_bounds": window_bounds(popped),
+                "studio_active": studio.angelo_is_active, "popped_active": popped.angelo_is_active,
+                "native_popped_ahead_before": state.get("native_order_before_popped_raise"),
+                "native_studio_ahead_after": studio_ahead,
+                "prompt_dialog": bool(view_state.get("prompt_dialog")),
+                "expanded_prompt": view_state.get("expanded_prompt"),
+            }
+            checks["plus_media_studio_from_popped_chat_raises_in_place_with_focus_bounds_and_draft"] = (
+                studio.angelo_is_active and not popped.angelo_is_active
+                and popped_order_ok
+                and studio.as_pointer() == before["window"] and area.as_pointer() == before["area"]
+                and window_bounds(studio) == before["bounds"]
+                and bool(view_state.get("prompt_dialog")) and view_state.get("expanded_prompt") == before["draft"])
+            chat_area = next(a for a in popped.screen.areas if console.is_chat(a))
+            chat_region = next(r for r in chat_area.regions if r.type == 'WINDOW')
+            with bpy.context.temp_override(window=popped, area=chat_area, region=chat_region):
+                bpy.ops.angelo.return_dock()
+            state["phase"] = "popped_returned"
+            return .4
+        if phase == "popped_returned":
+            from angelo_agent import console, studio as studio_mod
+            if not wait(phase, lambda: popped_chat_window() is None and len(windows()) == 2
+                        and any(console.is_chat(a) for a in window().screen.areas)):
+                return .2
+            state.get("native_handles", {}).pop("popped", None)
+            # MUST 1 (GUI): leave Image Studio's model picker open with Expand draft + pending Enhance,
+            # focus docked Chat, and choose + ▸ Create ▸ Video. Studio must raise in place, switch to
+            # Video, dismiss the Image popover and clear its hit targets, preserve Expand/Enhance, and
+            # never let a click at the old row write the Image model into Video's selection.
+            studio = studio_window()
+            area = studio.screen.areas[0]
+            view_state = studio_mod.view(area)
+            view_state["kind"] = "IMAGE"
+            view_state["enhancing"] = True
+            view_state["popover"] = {
+                "action": "model", "kind": "IMAGE", "title": "Select model",
+                "entries": [{"label": "GPT Image", "value": ("fixture_img", "gpt-image-1")}],
+                "anchor": (40, 500), "scroll": 0,
+            }
+            with bpy.context.temp_override(window=studio, area=area):
+                area.tag_redraw()
+                bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
+            state["video_old_popover_rect"] = view_state["popup_hits"][0][0]
+            window().angelo_raise()
+            state["phase"] = "video_contextual_focus"
+            return .3
+        if phase == "video_contextual_focus":
+            handles = state.get("native_handles", {})
+            if not wait(phase, lambda: window().angelo_is_active and not studio_window().angelo_is_active
+                        and (sys.platform == "win32" or native_order_ok(handles.get("main"), handles.get("studio")))
+                        and any(a == "attach" for _, a, _ in chat_view_state(window()).get("hits", []))):
+                return .2
+            press(*chat_point("attach", window()), target=window())
+            state["phase"] = "video_plus_open"
+            return .4
+        if phase == "video_plus_open":
+            import qa_plus_menu
+            if not wait(phase, lambda: qa_plus_menu.at_top(chat_view_state(window()))
+                        and plus_hit_point(window(), "popup_add_group", "video_tools") is not None):
+                return .2
+            press(*plus_hit_point(window(), "popup_add_group", "video_tools"), target=window())
+            state["phase"] = "video_group_open"
+            return .4
+        if phase == "video_group_open":
+            import qa_plus_menu
+            if not wait(phase, lambda: qa_plus_menu.on_page(chat_view_state(window()), "video_tools")
+                        and plus_hit_point(window(), "popup_add_open", "video") is not None):
+                return .2
+            press(*plus_hit_point(window(), "popup_add_open", "video"), target=window())
+            state["phase"] = "video_contextual_raised"
+            return .4
+        if phase == "video_contextual_raised":
+            from angelo_agent import studio as studio_mod
+            handles = state.get("native_handles", {})
+            if not wait(phase, lambda: studio_window() is not None and studio_window().angelo_is_active
+                        and not window().angelo_is_active
+                        and studio_mod.view(studio_window().screen.areas[0]).get("kind") == "VIDEO"
+                        and native_order_ok(handles.get("studio"), handles.get("main"))):
+                return .2
+            studio = studio_window()
+            area = studio.screen.areas[0]
+            reg = next(r for r in area.regions if r.type == 'WINDOW')
+            view_state = studio_mod.view(area)
+            state["video_contextual_before_click"] = {
+                "kind": view_state.get("kind"),
+                "popover": bool(view_state.get("popover")),
+                "popup_hits": len(view_state.get("popup_hits") or ()),
+                "prompt_dialog": bool(view_state.get("prompt_dialog")),
+                "expanded_prompt": view_state.get("expanded_prompt"),
+                "enhancing": bool(view_state.get("enhancing")),
+            }
+            rx, ry = qa_hit.point(qa_hit.PIXELS, reg, state["video_old_popover_rect"])
+            press(rx, ry, target=studio)
+            state["phase"] = "video_contextual_clicked"
+            return .4
+        if phase == "video_contextual_clicked":
+            from angelo_agent import studio as studio_mod
+            studio = studio_window()
+            area = studio.screen.areas[0]
+            view_state = studio_mod.view(area)
+            before = state["studio_before_raise"]
+            pre = state["video_contextual_before_click"]
+            handles = state.get("native_handles", {})
+            video_model = view_state.get("models", {}).get("VIDEO")
+            state["video_contextual_after_click"] = {"video_model": video_model}
+            checks["contextual_video_open_dismisses_image_popover_and_preserves_expand_and_enhance"] = (
+                studio.as_pointer() == before["window"] and area.as_pointer() == before["area"]
+                and window_bounds(studio) == before["bounds"]
+                and native_order_ok(handles.get("studio"), handles.get("main"))
+                and pre["kind"] == "VIDEO" and not pre["popover"] and pre["popup_hits"] == 0
+                and pre["prompt_dialog"] and pre["expanded_prompt"] == before["draft"] and pre["enhancing"]
+                and video_model != ("fixture_img", "gpt-image-1"))
+            view_state["enhancing"] = False
+            if sys.platform == "win32":
+                studio_hwnd = handles.get("studio")
+                if not studio_hwnd:
+                    checks["win32_raising_minimized_maximized_studio_preserves_maximized_placement"] = False
+                    raise AssertionError("Missing native Studio HWND on Windows")
+                win32_show(studio_hwnd, 3)   # SW_MAXIMIZE
+                state["phase"] = "win32_maximized"
+                return .4
+            if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+                studio_xid = handles.get("studio")
+                if not studio_xid:
+                    checks["x11_raising_minimized_maximized_after_fullscreen_studio_restores_and_activates"] = False
+                    raise AssertionError("Missing native Studio X11 window handle")
+                if not x11_has_ewmh_wm():
+                    wm_helper = _MiniEwmhWm()
+                    wm_helper.start()
+                    _MINI_WM[0] = wm_helper
+                x11_set_maximized(studio_xid, True)
+                state["phase"] = "x11_maximized"
+                return .3
+            if not window().angelo_is_active:
+                window().angelo_raise()
+            state["phase"] = "popped_returned_focus"
+            return .3
+        if phase == "x11_maximized":
+            studio = studio_window()
+            studio_xid = state["native_handles"]["studio"]
+            if not wait(phase, lambda: {"MAX_HORZ", "MAX_VERT"} <= x11_net_wm_state_names(studio_xid)):
+                return .2
+            with bpy.context.temp_override(window=studio):
+                bpy.ops.wm.window_fullscreen_toggle()
+            state["phase"] = "x11_fullscreen_on"
+            return .3
+        if phase == "x11_fullscreen_on":
+            studio = studio_window()
+            studio_xid = state["native_handles"]["studio"]
+            if not wait(phase, lambda: "FULLSCREEN" in x11_net_wm_state_names(studio_xid)):
+                return .2
+            with bpy.context.temp_override(window=studio):
+                bpy.ops.wm.window_fullscreen_toggle()
+            state["phase"] = "x11_fullscreen_off"
+            return .3
+        if phase == "x11_fullscreen_off":
+            studio_xid = state["native_handles"]["studio"]
+            if not wait(phase, lambda: "FULLSCREEN" not in x11_net_wm_state_names(studio_xid)):
+                return .2
+            x11_iconify(studio_xid)
+            state["phase"] = "x11_minimized"
+            return .3
+        if phase == "x11_minimized":
+            studio_xid = state["native_handles"]["studio"]
+            info = x11_window_info(studio_xid)
+            if not wait(phase, lambda: info["map_state"] == 0 and info["wm_state"] == 3):
+                return .2
+            state["x11_minimized_info"] = info
+            window().angelo_raise()
+            state["phase"] = "x11_chat_focus"
+            return .3
+        if phase == "x11_chat_focus":
+            if not wait(phase, lambda: window().angelo_is_active
+                        and any(a == "attach" for _, a, _ in chat_view_state(window()).get("hits", []))):
+                return .2
+            press(*chat_point("attach", window()), target=window())
+            state["phase"] = "x11_plus_open"
+            return .4
+        if phase == "x11_plus_open":
+            import qa_plus_menu
+            if not wait(phase, lambda: qa_plus_menu.at_top(chat_view_state(window()))
+                        and plus_media_studio_point(window()) is not None):
+                return .2
+            press(*plus_media_studio_point(window()), target=window())
+            state["phase"] = "x11_restored"
+            return .4
+        if phase == "x11_restored":
+            from angelo_agent import studio as studio_mod
+            handles = state["native_handles"]
+            studio_xid = handles["studio"]
+            info = x11_window_info(studio_xid)
+            if not wait(phase, lambda: studio_window() is not None
+                        and info["map_state"] == 2 and info["wm_state"] == 1
+                        and studio_window().angelo_is_active and not window().angelo_is_active
+                        and native_order_ok(studio_xid, handles.get("main"))):
+                return .2
+            studio = studio_window()
+            area = studio.screen.areas[0]
+            view_state = studio_mod.view(area)
+            before = state["studio_before_raise"]
+            ahead = native_is_ahead(studio_xid, handles.get("main"))
+            net_states = sorted(x11_net_wm_state_names(studio_xid))
+            state["x11_maximize_fullscreen_minimize_raise"] = {
+                "before": state.get("x11_minimized_info"),
+                "after": info,
+                "net_wm_states": net_states,
+                "studio_active": studio.angelo_is_active,
+                "main_active": window().angelo_is_active,
+                "native_studio_ahead": ahead,
+                "same_window": studio.as_pointer() == before["window"],
+                "same_area": area.as_pointer() == before["area"],
+                "draft_kept": bool(view_state.get("prompt_dialog"))
+                and view_state.get("expanded_prompt") == before["draft"],
+            }
+            checks["x11_raising_minimized_maximized_after_fullscreen_studio_restores_and_activates"] = (
+                state.get("x11_minimized_info", {}).get("map_state") == 0
+                and state.get("x11_minimized_info", {}).get("wm_state") == 3
+                and info["map_state"] == 2 and info["wm_state"] == 1
+                and studio.angelo_is_active and not window().angelo_is_active
+                and ahead is True
+                and studio.as_pointer() == before["window"] and area.as_pointer() == before["area"]
+                and bool(view_state.get("prompt_dialog")) and view_state.get("expanded_prompt") == before["draft"])
+            x11_set_maximized(studio_xid, False)
+            stop_mini_wm()
+            window().angelo_raise()
+            state["phase"] = "popped_returned_focus"
+            return .3
+        if phase == "win32_maximized":
+            studio_hwnd = state["native_handles"]["studio"]
+            if not wait(phase, lambda: win32_is_zoomed(studio_hwnd)):
+                return .2
+            win32_show(studio_hwnd, 6)   # SW_MINIMIZE
+            state["phase"] = "win32_minimized"
+            return .4
+        if phase == "win32_minimized":
+            studio_hwnd = state["native_handles"]["studio"]
+            if not wait(phase, lambda: win32_is_iconic(studio_hwnd)):
+                return .2
+            window().angelo_raise()
+            state["phase"] = "win32_chat_focus"
+            return .3
+        if phase == "win32_chat_focus":
+            if not wait(phase, lambda: window().angelo_is_active
+                        and any(a == "attach" for _, a, _ in chat_view_state(window()).get("hits", []))):
+                return .2
+            press(*chat_point("attach", window()), target=window())
+            state["phase"] = "win32_plus_open"
+            return .4
+        if phase == "win32_plus_open":
+            import qa_plus_menu
+            if not wait(phase, lambda: qa_plus_menu.at_top(chat_view_state(window()))
+                        and plus_media_studio_point(window()) is not None):
+                return .2
+            press(*plus_media_studio_point(window()), target=window())
+            state["phase"] = "win32_restored"
+            return .4
+        if phase == "win32_restored":
+            from angelo_agent import studio as studio_mod
+            handles = state["native_handles"]
+            studio_hwnd = handles["studio"]
+            if not wait(phase, lambda: studio_window() is not None and not win32_is_iconic(studio_hwnd)
+                        and studio_window().angelo_is_active):
+                return .2
+            studio = studio_window()
+            area = studio.screen.areas[0]
+            view_state = studio_mod.view(area)
+            before = state["studio_before_raise"]
+            zoomed = win32_is_zoomed(studio_hwnd)
+            iconic = win32_is_iconic(studio_hwnd)
+            ahead = native_is_ahead(studio_hwnd, handles.get("main"))
+            state["win32_maximize_minimize_raise"] = {
+                "zoomed": zoomed, "iconic": iconic, "native_studio_ahead": ahead,
+                "same_window": studio.as_pointer() == before["window"],
+                "same_area": area.as_pointer() == before["area"],
+                "draft_kept": bool(view_state.get("prompt_dialog"))
+                and view_state.get("expanded_prompt") == before["draft"],
+            }
+            checks["win32_raising_minimized_maximized_studio_preserves_maximized_placement"] = (
+                zoomed and not iconic and ahead is True
+                and studio.as_pointer() == before["window"] and area.as_pointer() == before["area"]
+                and bool(view_state.get("prompt_dialog")) and view_state.get("expanded_prompt") == before["draft"])
+            win32_show(studio_hwnd, 9)   # SW_RESTORE back to normal placement
+            state["phase"] = "win32_unmaximized"
+            return .3
+        if phase == "win32_unmaximized":
+            studio_hwnd = state["native_handles"]["studio"]
+            if not wait(phase, lambda: not win32_is_zoomed(studio_hwnd)):
+                return .2
+            window().angelo_raise()
+            state["phase"] = "popped_returned_focus"
+            return .3
+        if phase == "popped_returned_focus":
+            if not wait(phase, lambda: window().angelo_is_active):
+                return .2
             press_at(studio_button_point)
             state["phase"] = "closed"
             return .5
@@ -441,7 +1343,7 @@ def tick():
             after = capture("studio-4-director-flows-menu.png")
             # The popup opens under the button over the editor below it: its rows are the registry's, and the pixels
             # under it change against the capture before the click.
-            area = next(a for a in window().screen.areas if a.as_pointer() == flow_menu._open["area"])
+            area = next(a for a in window().screen.areas if a.session_uid == flow_menu._open["area"])
             region = next(r for r in area.regions if r.type == 'WINDOW')
             x, y, w_, h_ = qa_hit.rect(qa_hit.LAYOUT, region, flow_menu._open["layout"]["rect"])
             box = (x, y, x + w_, y + h_)
@@ -594,8 +1496,8 @@ def tick():
             language = state.pop("measuring", None)
             if language:
                 redraw_top_bar()
-                fitted = top_bar_fit.widths.get(window().as_pointer(), {})
-                room = top_bar_fit.rooms.get(window().as_pointer(), {})
+                fitted = top_bar_fit.widths.get(window().session_uid, {})
+                room = top_bar_fit.rooms.get(window().session_uid, {})
                 tight = room.get("level", 0) >= top_bar_fit.STUDIO_ICONS   # No room: icon-only (top_bar_fit.compact).
                 state["rooms"].setdefault(state["label_mode"], {})[language] = room
                 current = {"studio": "" if tight else studio_toggle.label(),
@@ -606,7 +1508,7 @@ def tick():
             if state["label_languages"]:
                 language = state["label_languages"].pop(0)
                 if language:
-                    top_bar_fit.widths.pop(window().as_pointer(), None)   # Re-recorded by the next draw.
+                    top_bar_fit.widths.pop(window().session_uid, None)   # Re-recorded by the next draw.
                     prefs.view.language = state["measuring"] = language
                 return .3
             mode = state["label_mode"]
@@ -647,19 +1549,21 @@ def tick():
                 return .3
             if prefs.view.ui_scale != 2.0:
                 from angelo_agent import top_bar_fit
-                top_bar_fit.widths.pop(window().as_pointer(), None)   # Director's buttons are not drawn in Manual.
+                top_bar_fit.widths.pop(window().session_uid, None)   # Director's buttons are not drawn in Manual.
                 prefs.view.ui_scale = 2.0
                 return .5
             redraw_top_bar()
             from angelo_agent import top_bar_fit
             state["clipped_at_scale_two"] = clipped_top_bar_labels()
-            room = state["room_at_scale_two"] = top_bar_fit.rooms.get(window().as_pointer(), {})
+            room = state["room_at_scale_two"] = top_bar_fit.rooms.get(window().session_uid, {})
             checks["the_top_bar_labels_fit_at_ui_scale_two"] = not state["clipped_at_scale_two"]
             # Angelo's buttons leave the menus and tabs their room: everything fits, or Studio and Flows went
             # icon-only and Chat dropped its shortcut (measured: top_bar_fit.compact).
-            fitted = top_bar_fit.widths.get(window().as_pointer(), {})
+            fitted = top_bar_fit.widths.get(window().session_uid, {})
             checks["at_ui_scale_two_angelos_buttons_leave_the_tabs_room"] = bool(room) and (
-                room["left"] + room["right"] <= room["width"] or room["level"] == top_bar_fit.CHAT_ICON)
+                room["left"] + room["right"] <= room["width"])   # Review N4: fits, never "at the last fold".
+            checks["at_ui_scale_two_the_model_holds_the_drawn_right_side"] = bool(room) and (
+                room.get("right_drawn") is not None and room["right_drawn"] <= room["right"] + 1)
             # Permanent: whatever the level, both buttons are drawn (an icon at least).
             checks["at_ui_scale_two_studio_and_flows_are_still_there"] = "studio" in fitted and "flows" in fitted
             capture("studio-10-manual-top-bar-ui-scale-2.png")

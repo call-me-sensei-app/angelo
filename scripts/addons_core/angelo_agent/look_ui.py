@@ -82,13 +82,24 @@ class ANGELO_OT_camera_look(bpy.types.Operator):
     def invoke(self, context, event):
         """A person's Camera Look is the card (look_card), which applies through ``look_system.apply`` as this
         operator's EXEC path does; this run changes nothing, so it pushes no Undo step."""
-        from . import card_host, look_card
+        from . import card_host, card_scene, look_card
         if not card_host.is_active("camera_look"):
-            camera = bpy.data.objects.get(self.camera) if self.camera else context.scene.camera
-            camera = camera if camera is not None and camera.type == "CAMERA" else None
-            applied = json.loads(context.scene.get(look_system.STATE, "{}")).get("preset")
+            try:   # Its camera and look are one scene's: a named camera only when that scene holds it.
+                scope = card_scene.resolve(context)
+                # The scene's own camera of that name first (a linked namesake is not it), else the file's, which
+                # ``take`` then refuses as not in this scene.
+                camera = (scope.scene.objects.get(self.camera) or bpy.data.objects.get(self.camera)) \
+                    if self.camera else scope.scene.camera
+                camera = camera if camera is not None and camera.type == "CAMERA" else None
+                scope.take([camera])
+            except card_scene.Refused as why:
+                self.report({"ERROR"}, str(why))
+                return {"CANCELLED"}
+            applied = json.loads(scope.scene.get(look_system.STATE, "{}")).get("preset")
             card_host.request(look_card.LookCard(camera.name if camera else None,
-                                                 camera.data.dof.aperture_fstop if camera else 5.6, applied))
+                                                 camera.data.dof.aperture_fstop if camera else 5.6, applied,
+                                                 camera_uid=camera.session_uid if camera else None),
+                              scope=scope)
             card_host.pump(lambda: True)
         return {"CANCELLED"}
 
@@ -106,7 +117,8 @@ class ANGELO_OT_camera_look(bpy.types.Operator):
 
     def run(self, context):
         scene = context.scene
-        camera = bpy.data.objects.get(self.camera) if self.camera else scene.camera
+        camera = (scene.objects.get(self.camera) or bpy.data.objects.get(self.camera)) if self.camera \
+            else scene.camera   # The scene's own camera of that name first: never a linked namesake instead.
         if camera is None or camera.type != "CAMERA":
             raise look_system.LookError("A look is a camera's; name a camera or set the scene's", code="VALIDATION")
         amount = 0.0
@@ -131,7 +143,10 @@ class ANGELO_OT_camera_look(bpy.types.Operator):
         except look_spec.LookError as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
-        if receipt.get("group") is None:
+        from .look_card import kept_line
+        if kept_line(receipt):   # What Take Off kept and why, never "No look on" while the look is still there.
+            self.report({"WARNING"}, kept_line(receipt))
+        elif receipt.get("group") is None:
             self.report({"INFO"}, iface_("No look on {camera}", camera=receipt["camera"]))
         else:
             from .look_card import PRESET_LABELS, STAGE_LABELS   # The card's names, translated as it shows them.
@@ -145,16 +160,22 @@ CLASSES = (ANGELO_OT_camera_look,)
 
 
 def register():
-    from . import chat_destinations
-    for cls in CLASSES:
+    from . import chat_destinations, look_autofocus, look_autofocus_bake, look_autofocus_first_key, look_owned
+    for cls in (CLASSES + look_autofocus.CLASSES + look_autofocus_bake.CLASSES
+                + look_autofocus_first_key.CLASSES):
         bpy.utils.register_class(cls)
+    look_owned.install()   # Its record identities renew on each file load (look_owned.RUN).
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
-        "camera_look", TITLE, WHY, glyph=GLYPH, order=25,   # In Render tools, after Bake maps.
-        operator=ANGELO_OT_camera_look.bl_idname, owner="look_ui"))
+        "camera_look", TITLE, WHY, glyph=GLYPH, order=25,   # In the Render group, after Bake maps.
+        operator=ANGELO_OT_camera_look.bl_idname, owner="look_ui", opens="card"))
+    look_autofocus.register_feature()   # In the Render group, after Camera Look.
 
 
 def unregister():
-    from . import chat_destinations
+    from . import chat_destinations, look_autofocus, look_autofocus_bake, look_autofocus_first_key, look_owned
+    look_owned.uninstall()
+    look_autofocus.unregister_feature()
     chat_destinations.unregister("camera_look")
-    for cls in reversed(CLASSES):
+    for cls in reversed(CLASSES + look_autofocus.CLASSES + look_autofocus_bake.CLASSES
+                         + look_autofocus_first_key.CLASSES):
         bpy.utils.unregister_class(cls)

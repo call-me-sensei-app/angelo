@@ -20,8 +20,10 @@ import secrets
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from . import job_failure_reports as failure_reports
 from . import kept_state, owned_paths, shared_replace
 from .job_spec import JOB_ID, PREVIEW
+from .refusal_codes import refusal_code
 
 ACTIVE = frozenset({"queued", "starting", "running", "stopping"})
 TERMINAL = frozenset({"done", "cancelled", "failed", "interrupted"})
@@ -37,7 +39,7 @@ FILE_NAME = "jobs.json"
 VERSION = 1
 SHOWN_VERSION = 1  # Marks made under the proven-input delivery contract.
 # What identifies one published output (long_jobs.rst, "Output identity"); a model's entry lists at most MAX_OUTPUTS.
-OUTPUT_KEYS = ("file", "view", "views", "node", "slot", "layers", "image", "name", "map", "tile", "cache", "frames")
+OUTPUT_KEYS = ("file", "view", "views", "node", "slot", "layers", "image", "name", "map", "tile", "depth", "cache", "frames")
 MAX_OUTPUTS = 24
 NOT_MADE = "The baked material could not be made; the maps are published."
 FRAME_MARK = "####"  # Stands for the frame number in the ``file`` of an animation's output (job_render_outputs).
@@ -244,8 +246,10 @@ class JobStore:
 
 
 def _holds_files(record):
-    """A record that still says where a render's kept frames are: never trimmed (job_recovery)."""
-    return bool(record["detail"].get("staging") or record["detail"].get("recover_into"))
+    """A record that still says where a render's kept frames are (job_recovery), or a staging folder its clean-up
+    may not have removed (job_staging_sweep): never trimmed."""
+    detail = record["detail"]
+    return bool(detail.get("staging") or detail.get("recover_into") or detail.get("discard_staging"))
 
 
 def _scalar(value):
@@ -408,6 +412,10 @@ def context_entry(record, *, position=None):
         if detail.get(key):   # A Cycles render's device as it started, and why when that is the CPU (render_device).
             entry[key] = detail[key]
     if record["status"] in TERMINAL:
+        if type(receipt.get("scene_changed")) is bool:
+            entry["scene_changed"] = receipt["scene_changed"]
+        if isinstance(receipt.get("error_code"), str):
+            entry["error_code"] = refusal_code(receipt)
         if record.get("started") and record.get("ended"):
             entry["seconds"] = round(record["ended"] - record["started"], 1)
         if detail.get("peak_memory_mb"):   # What its Cycles render used at most (job_deadline.observe_memory).
@@ -420,14 +428,18 @@ def context_entry(record, *, position=None):
             if receipt.get(key) and not (key == "images" and outputs):  # Each output names its image itself.
                 entry[key] = receipt[key]
         if receipt.get("materials"):   # The baked materials, made but never assigned (bake_maps_material).
-            entry["materials"] = [made if isinstance(made, str) else {"target": made.get("target"), "error": NOT_MADE}
-                                  for made in receipt["materials"]]   # Its error may name a file's absolute path.
+            # A failure's error may name a file's absolute path; a skip's is a fixed sentence (nothing to bake into one).
+            entry["materials"] = [made if isinstance(made, str) else {
+                "target": made.get("target"), "error": made["error"] if made.get("skipped") else NOT_MADE}
+                for made in receipt["materials"]]
         if outputs:
             entry["outputs"] = outputs[:MAX_OUTPUTS]
             if len(outputs) > MAX_OUTPUTS:
                 entry["outputs_more"] = len(outputs) - MAX_OUTPUTS
         if record["status"] != "done" and record["reason"]:
             entry["reason"] = record["reason"][:300]
+        if record["status"] == "failed" and (said := failure_reports.for_agent(receipt)):
+            entry["reports"] = said   # Why, in Blender's words: the Info log is not the agent's to read.
     return entry
 
 

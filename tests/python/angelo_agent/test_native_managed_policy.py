@@ -148,14 +148,24 @@ class OrganizationTests(PolicyCase):
         managed_policy.set_organization_source(lambda: org)
         self.assertFalse(managed_policy.current().allow_personal_connections)
         managed_policy.set_organization_source(lambda: None)
-        self.assertEqual(managed_policy.current(), machine)
+        if machine.team_only:   # Signed out under a required team sign-in: the strictest (break-it delta review M2).
+            from angelo_agent import team_org_policy
+            strictest = managed_policy.with_organization(machine, team_org_policy.org_policy(team_org_policy.STRICTEST))
+            self.assertEqual(managed_policy.current(), strictest)
+            self.assertFalse(managed_policy.organization_known())
+        managed_policy.reset(replace(machine, allow_personal_connections=True, require_team_sign_in=False))
+        managed_policy.set_organization_source(lambda: None)
+        self.assertEqual(managed_policy.current(), replace(machine, allow_personal_connections=True,
+                                                           require_team_sign_in=False), "no team required: the machine's")
 
     def test_the_token_answers_policy_is_read_strictly(self):
         from angelo_agent.team_view import org_policy
         self.assertIsNone(org_policy(None))
         self.assertIsNone(org_policy([]))
         self.assertEqual(org_policy({}), {"allowPersonalConnections": True, "allowLocalCliAccess": True,
-                                          "allowVoice": True, "allowCollaborators": True, "adminContact": ""})
+                                          "allowVoice": True, "allowCollaborators": True, "allowExternalApps": True,
+                                          "allowExternalAppSteering": True, "allowAddOnServers": True,
+                                          "adminContact": ""})
         odd = org_policy({"allowPersonalConnections": "false", "allowVoice": 0, "adminContact": "x\ny"})
         self.assertEqual((odd["allowPersonalConnections"], odd["allowVoice"], odd["adminContact"]), (False, False, ""))
 
@@ -347,7 +357,7 @@ class SourceTests(PolicyCase):
         NIT 1): an unusable one turns the dependent key off and reports it."""
         unusable = {"url": "ftp://nope", "feed": "ftp://nope", "organization": "not-a-uuid", "domains": ["bad domain"],
                     "file": "/no/such/roots.pem", "text": "", "allow": "maybe", "require": "maybe", "disable": "maybe",
-                    "endpoints": [{"id": "x"}]}
+                    "endpoints": [{"id": "x"}], "apps": 7}
         valid = UserSourceTests.WIDENING
         for key, needed in managed_policy.REQUIRES.items():
             field, kind = managed_policy.KEYS[key]
@@ -388,6 +398,7 @@ class UserSourceTests(unittest.TestCase):
     WIDENING = {"allow": True, "require": False, "disable": False, "url": "https://console.example.test",
                 "feed": "https://feed.example.test/feed.json", "organization": "6f1c2b9e-0000-4000-8000-000000000001",
                 "domains": ["example.test"], "file": "<roots>", "text": "help@example.test",
+                "apps": ["claude_code", "codex", "claude_desktop", "cursor", "vscode", "other"],
                 "endpoints": [{"id": "a1" * 16, "name": "X", "baseUrl": "https://llm.example.test",
                                "formats": {"openai-responses": {"path": "/v1"}},
                                "models": [{"id": "m", "format": "openai-responses"}]}]}
@@ -505,7 +516,8 @@ class UserSourceTests(unittest.TestCase):
 
     def test_an_unreadable_file_is_no_policy(self):
         """A file too deep for the parser reads as no policy, never an error wherever the policy is read (NIT 4)."""
-        with patch.object(managed_policy.json, "loads", side_effect=RecursionError("deep")):
+        from angelo_agent import policy_files   # The readers' home (managed_policy re-exports them).
+        with patch.object(policy_files.json, "loads", side_effect=RecursionError("deep")):
             self.assertIsNone(managed_policy._read_json(str(self.roots)))
 
 
@@ -535,7 +547,9 @@ class EnforcementTests(PolicyCase):
             self.assertIs(connection_access.find_connection("team-1"), team)
             self.use(RequireTeamSignIn=True)
             self.assertIsNone(connection_access.find_connection(personal["id"]), "not until the team sign-in")
-            signed_in["value"] = True
+            signed_in["value"] = True   # Signed in, the organization's policy is known too (team_org_policy's
+            managed_policy.set_organization_source(lambda: {})   # signed_in_policy: here it narrows nothing).
+            self.addCleanup(managed_policy.set_organization_source, None)
             self.assertEqual(connection_access.find_connection(personal["id"]), personal)
         self.assertIn(personal["id"], store.records, "the stored connection itself is kept")
 
@@ -558,6 +572,123 @@ class EnforcementTests(PolicyCase):
                          {"NODE_EXTRA_CA_CERTS": "/own.pem"})
         # Codex adds CODEX_CA_CERTIFICATE to its native roots; the inherited spellings never reach a child.
         self.assertEqual(team_runtime.apply_policy({}, "codex_team"), {"CODEX_CA_CERTIFICATE": str(pem)})
+
+    def test_a_legacy_chat_adopts_no_personal_connection_before_a_required_team_sign_in(self):
+        """2.2.0 final audit: under RequireTeamSignIn, offline with the organization's kept copy (which allows
+        personal connections), an unbound chat adopted the store's active personal record and moved its session to
+        it, though every lookup and the page refused it: adoption asks the one rule too."""
+        from angelo_agent import native_suggestions
+        store = SimpleNamespace(records={"p1": {"id": "p1", "mode": "claude_api"}}, active="p1")
+        signed_in = {"value": False}
+        fake_team = SimpleNamespace(signed_in=lambda: signed_in["value"])
+        self.use(RequireTeamSignIn=True)
+        managed_policy.set_organization_source(lambda: {})
+        self.addCleanup(managed_policy.set_organization_source, None)
+        with patch.object(connection_access, "_team", lambda: fake_team):
+            self.assertIsNone(native_suggestions.adoptable_connection(store, "claude_api"))
+            signed_in["value"] = True
+            self.assertEqual(native_suggestions.adoptable_connection(store, "claude_api")["id"], "p1")
+            self.assertIsNone(native_suggestions.adoptable_connection(store, "codex_api"))   # Another mode: never.
+
+    def required_sign_in_offline(self):
+        """RequireTeamSignIn, the organization's kept copy allowing personal connections, the team not signed in."""
+        signed_in = {"value": False}
+        self.use(RequireTeamSignIn=True)
+        managed_policy.set_organization_source(lambda: {})
+        self.addCleanup(managed_policy.set_organization_source, None)
+        patcher = patch.object(connection_access, "_team", lambda: SimpleNamespace(signed_in=lambda: signed_in["value"]))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return signed_in
+
+    def test_a_personal_sign_in_waits_for_a_required_team_sign_in_as_its_status(self):
+        """2.2.0 final audit: a sign-in or reconnect form left open when the team went offline still started the
+        provider's interactive login. A sign-in asks the one rule and, refused, says why as its status and returns:
+        nothing raises through the modal that pressed it (review r4: an ERROR escaped AI Providers' page). A status
+        check reads only and runs as before."""
+        from angelo_agent import authentication
+        signed_in = self.required_sign_in_offline()
+        auth = authentication.NativeAuthentication()
+        past = LookupError("past the policy check")
+        with patch.object(authentication, "native_auth_command", side_effect=past):
+            self.assertIsNone(auth.start("codex_subscription", {}, tempfile.mkdtemp(), login=True, identity="c1"))
+            self.assertIn("requires signing in to its Angelo team", display_text.shown(auth.status["c1"]))
+            with self.assertRaises(LookupError):   # A status check: on to the runtime.
+                auth.start("codex_subscription", {}, tempfile.mkdtemp(), login=False, identity="c2")
+            signed_in["value"] = True
+            with self.assertRaises(LookupError):
+                auth.start("codex_subscription", {}, tempfile.mkdtemp(), login=True, identity="c3")
+
+    def test_a_refusal_at_a_personal_form_is_a_warning_and_cancels(self):
+        reports = []
+        operator = SimpleNamespace(report=lambda kind, text: reports.append((sorted(kind)[0], str(text))))
+        signed_in = self.required_sign_in_offline()
+        self.assertEqual(connection_access.report_refusal(operator), {'CANCELLED'})
+        self.assertEqual([kind for kind, _text in reports], ["WARNING"])   # Never ERROR: bpy.ops would raise.
+        signed_in["value"] = True
+        self.assertIsNone(connection_access.report_refusal(operator))
+
+    def test_the_forms_refuse_before_they_change_anything(self):
+        """The save form refuses before a key is replaced or a record saved (a refused replacement left a working
+        connection Not connected); the legacy key form before the key is stored; the sheet before it saves, with
+        the refusal's own text (an operator error's trailing newline left its reason empty)."""
+        import ast
+        source = (ROOT / "scripts/addons_core/angelo_agent/ui.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        def method(cls, name):
+            node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls)
+            return next(n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == name)
+        def first_line(function, text):
+            return min(n.lineno for n in ast.walk(function) if text in ast.unparse(n).split("\n")[0])
+        save = method("ANGELO_OT_new_connection", "execute")
+        refused = first_line(save, "report_refusal(self)")
+        for change in ("replace_connection_key(", "connections().add(", "connections().save()"):
+            self.assertLess(refused, first_line(save, change), change)
+        key = method("ANGELO_OT_api_key", "execute")
+        self.assertLess(first_line(key, "report_refusal(self)"), first_line(key, "_memory_keys[mode] ="))
+        sheet = (ROOT / "scripts/addons_core/angelo_agent/providers_sheet.py").read_text(encoding="utf-8")
+        submit = sheet[sheet.index("    def submit(self, host):"):]
+        refused = submit.index("personal_refusal_now()")
+        self.assertLess(refused, submit.index(".new_connection("))   # Before a record is saved or its key replaced.
+        # Before it, wipe() runs only for a key typed for another destination (credential binding): it empties the
+        # sheet's own field, never a saved key. The wipe after a committed save stays after the refusal.
+        early = submit[:refused]
+        self.assertEqual(early.count("self.wipe()"), 1, early)
+        self.assertIn('getattr(self, "_key_target", None) not in (None, self._target()):\n            self.wipe()',
+                      early)
+        self.assertLess(refused, submit.index("self.wipe()", refused + 1))
+        self.assertIn("str(error).strip().split", submit)
+
+    def test_the_sheet_refused_by_policy_keeps_a_bound_key_and_saves_nothing(self):
+        """The connection sheet under a managed refusal (review tk-winr10): a key typed for this destination stays
+        in the field, the refusal's reason shows, and nothing is saved; a key typed for another destination is
+        emptied first (credential binding), so the sheet asks for a key, and still nothing is saved."""
+        from unittest.mock import Mock
+        new_connection = Mock()
+        fake_bpy = SimpleNamespace(context=None, app=None, types=SimpleNamespace(Operator=object),
+                                   ops=SimpleNamespace(angelo=SimpleNamespace(new_connection=new_connection)))
+        ui = SimpleNamespace(shown=lambda text: "refused: " + str(text))
+        host = SimpleNamespace(redraw=Mock(), close=Mock(), after=Mock())
+        with patch.dict(sys.modules, {"bpy": fake_bpy, "angelo_agent.ui": ui}):
+            from angelo_agent import providers_sheet, provider_registry, ui_kit_field as field
+            for bound in (True, False):
+                with self.subTest(bound=bound), patch.object(providers_sheet, "bpy", fake_bpy), \
+                        patch.object(providers_sheet.credential_binding, "enforce_binding",
+                                     lambda secret, *_args, **_kwargs: secret), \
+                        patch.object(connection_access, "personal_refusal_now", lambda: "team only"):
+                    sheet = object.__new__(providers_sheet.ConnectionSheet)
+                    sheet.__dict__.update(
+                        connection_id="", editing=False, group=provider_registry.CODING, provider="ANTHROPIC",
+                        method="API_KEY", name=field.FieldState(),
+                        key=field.FieldState(text="sk-ant-typed", secret=True),
+                        model=field.FieldState(), remember=True, reuse_chosen=True, reuse=False, advanced=False,
+                        select_open=False, highlight=None, status=None, _version=0, _key_route=None)
+                    sheet._key_target = sheet._target() if bound else ("other", "destination", "API_KEY", None)
+                    sheet.submit(host)
+                    self.assertEqual(sheet.status[:2], ("error", "refused: team only") if bound
+                                     else ("error", "Enter an API key to create this connection"))
+                    self.assertEqual(sheet.key.text, "sk-ant-typed" if bound else "")
+                    new_connection.assert_not_called()
 
     def test_collaborators_voice_and_local_cli(self):
         from angelo_agent import external_host, voice
@@ -688,10 +819,25 @@ class ReadsAndStatusTests(unittest.TestCase):
         self.assertEqual(team_status_bar.status_item(signed_in, Policy()), ("Northwind Studio · mika", "COMMUNITY"))
         self.assertEqual(team_status_bar.status_item(AccountView(status="signed_in", org_name="N", email="m@x",
                                                                  seat=False), Policy())[1], "ERROR")
-        self.assertEqual(team_status_bar.status_item(AccountView(), Policy()), ("Sign in", "USER"))
+        # A first launch (nothing ended, no policy naming a team) shows no team item at all.
+        self.assertEqual(team_status_bar.status_item(AccountView(), Policy()), ("", "NONE"))
+        self.assertEqual(team_status_bar.status_item(AccountView(message="Sign-in canceled."), Policy()), ("", "NONE"))
+        self.assertEqual(team_status_bar.status_item(AccountView(), Policy(organization="org-1")), ("Sign In", "USER"))
         team_only = Policy(allow_personal_connections=False)
-        self.assertEqual(team_status_bar.status_item(AccountView(), team_only), ("Sign in", "ERROR"))
-        self.assertEqual(team_status_bar.status_item(AccountView(status="signing_in"), Policy()), ("Signing in…", "TIME"))
+        self.assertEqual(team_status_bar.status_item(AccountView(), team_only), ("Sign In", "ERROR"))
+        self.assertEqual(team_status_bar.status_item(AccountView(), Policy(require_team_sign_in=True)), ("Sign In", "ERROR"))
+        for ended in ("signed_out", "unfinished"):   # The person's own action, or an attempt: plain.
+            self.assertEqual(team_status_bar.status_item(AccountView(ended=ended), Policy()), ("Sign In", "USER"), ended)
+        # A key store that couldn't be read at startup claims nothing lost: no item, as on a first launch.
+        unread = AccountView(message="Angelo couldn't check for a saved team sign-in (the key store didn't respond).")
+        self.assertEqual(team_status_bar.status_item(unread, Policy()), ("", "NONE"))
+        for ended in ("expired", "console"):  # A sign-in they had was lost: flagged.
+            self.assertEqual(team_status_bar.status_item(AccountView(ended=ended), Policy()),
+                             ("Team: Sign In Again", "ERROR"), ended)
+        for ended in ("removed", "refused"):  # Signing in again with that account can't help (audit TS-3).
+            self.assertEqual(team_status_bar.status_item(AccountView(ended=ended), Policy()),
+                             ("Team: No Access", "ERROR"), ended)
+        self.assertEqual(team_status_bar.status_item(AccountView(status="signing_in"), Policy()), ("Signing In…", "TIME"))
         self.assertEqual(team_status_bar.status_item(None, Policy(), unavailable=True), ("", "NONE"))
         self.assertEqual(team_status_bar.status_item(None, team_only, unavailable=True)[1], "ERROR")
         self.assertEqual([team_status_bar.short_number(n) for n in (999, 1250, 1250000, 3_000_000_000)],

@@ -7,6 +7,7 @@ user counts, commit, and cleanup require the compiled material-sharing suite.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+from suite_isolation import next_session_uid  # Stub session ids: never reused (suite_isolation).
 
 import importlib
 import sys
@@ -22,7 +23,7 @@ from angelo_agent import material_sharing, node_edit_spec  # noqa: E402
 class Material:
     def __init__(self, name, users=1, **markers):
         self.name, self.users, self.markers = name, users, markers
-        self.session_uid = id(self)
+        self.session_uid = next_session_uid()
         self.id_type = "MATERIAL"
         self.node_tree = object()
         self.animation_data = None
@@ -119,11 +120,11 @@ class MaterialIdentityTests(unittest.TestCase):
         self.assertIsNotNone(registered)
         token, _entry = registered
         self.assertTrue(token.startswith("pending:"))
-        self.assertEqual(context._obligation_copy_sources[token], (previous.as_pointer(), previous.session_uid))
-        self.assertTrue(provenance._from_source(context, private, (previous.as_pointer(), previous.session_uid)))
+        self.assertEqual(context._obligation_copy_sources[token], previous.session_uid)
+        self.assertTrue(provenance._from_source(context, private, previous.session_uid))
         unrelated = Material(previous.name, **previous.markers)
         context.owned_ids.add(unrelated)
-        self.assertFalse(provenance._from_source(context, private, (unrelated.as_pointer(), unrelated.session_uid)))
+        self.assertFalse(provenance._from_source(context, private, unrelated.session_uid))
 
     def test_fresh_all_users_keeps_real_aliases_and_unrelated_materials(self):
         paint, green, copied = Material("Paint", 2), Material("Green"), Material("Paint Copy")

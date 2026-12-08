@@ -33,8 +33,10 @@ class HandOver(unittest.TestCase):
         self.assertIn('"${%s:?' % provider_accounts.CODEX_ACCOUNT_ENV, bench)   # A send without it stops.
         sent = bench.index('EXTRA_META+=",%s=' % KEY)
         dry = bench.index('if [[ "${ANGELO_GCP_DRY_RUN:-0}" == "1" ]]')
-        self.assertGreater(sent, bench.index("rm -rf \"$work\"; return 0", dry),
-                           "added after the dry run's metadata listing, which would print the email")
+        dry_run = bench[dry:sent]
+        self.assertIn('echo "  metadata: angelo-stages=', dry_run)
+        self.assertRegex(dry_run, r'(?m)^    return 0\n  fi\s*$',
+                         "the account is added after the dry run prints metadata and returns")
         self.assertLess(sent, bench.index("redo bench"), "on the metadata the send writes")
 
     def test_the_machine_exports_it_to_every_run_before_any_starts(self):

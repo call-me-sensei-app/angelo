@@ -13,10 +13,12 @@
 #  error WIN32 only!
 #endif /* WIN32 */
 
+#include <atomic>
 #include <ole2.h> /* For drag-n-drop. */
 #include <windows.h>
 
 #include "GHOST_System.hh"
+#include "GHOST_Win32KeyState.hh"
 
 class GHOST_EventButton;
 class GHOST_EventCursor;
@@ -296,6 +298,28 @@ class GHOST_SystemWin32 : public GHOST_System {
    */
   void initDebug(GHOST_Debug debug) override;
 
+  /***************************************************************************************
+   ** Angelo: a hidden-window session (doc/angelo/mcp_headless_window.rst)
+   ***************************************************************************************/
+
+  /**
+   * Whether this process started as an app's hidden-window session (`ANGELO_HIDDEN_AGENT=1` in
+   * its environment when the system was created, before Python runs): its windows are created
+   * without being shown, never raised or activated, until #revealHiddenWindows. It only narrows
+   * what a window does (it grants nothing), and a window shown by any means ends it.
+   */
+  bool isHiddenStart() const
+  {
+    return hidden_start_;
+  }
+
+  /** The window message that reveals a hidden-start window (#GHOST_WindowWin32::revealHidden).
+   * Registered by name, so Angelo's Python sends it to its own windows with `SendMessageW`. */
+  static UINT revealHiddenMessage();
+
+  /** The hidden start ends: windows created from now on are shown as usual. */
+  void endHiddenStart();
+
  protected:
   /**
    * Initializes the system.
@@ -390,6 +414,16 @@ class GHOST_SystemWin32 : public GHOST_System {
                                                          RAWINPUT const &raw);
 
   /**
+   * The application was activated or deactivated (WM_ACTIVATEAPP): resets the key state
+   * #processKeyEvent keeps and, on activation, marks the keys down now as inherited.
+   */
+  void keyboardActivated(bool active);
+
+  /** Forgets inherited sources whose virtual key is now up, once no raw input waits. */
+  void reconcileInheritedKeys();
+  void forgetInheritedUp(int only_vk);
+
+  /**
    * Process special keys `VK_OEM_*`, to see if current key layout
    * gives us anything special, like `!` on French AZERTY.
    * \param vKey: The virtual key from #hardKey.
@@ -476,6 +510,8 @@ class GHOST_SystemWin32 : public GHOST_System {
   __int64 freq_;
   /** AltGr on current keyboard layout. */
   bool has_alt_gr_;
+  /** Key hold, activation inheritance, and scanned/scanless source tracking. */
+  GHOST_Win32KeyState key_state_;
   /** Language identifier. */
   WORD lang_id_;
   /** Stores keyboard layout. */
@@ -483,6 +519,10 @@ class GHOST_SystemWin32 : public GHOST_System {
 
   /** Console status. */
   bool console_status_;
+
+  /** Started as a hidden-window session (#isHiddenStart). Atomic: the claim watchdog reads it from its
+   * own thread (#GHOST_SystemWin32 constructor). */
+  std::atomic<bool> hidden_start_;
 
   /** Wheel delta accumulators. */
   int wheel_delta_accum_vertical_;

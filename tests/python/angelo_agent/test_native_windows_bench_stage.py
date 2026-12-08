@@ -29,6 +29,8 @@ SYSTEM):
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 import platform_env
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -37,16 +39,19 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from gcp_windows_fake_storage import install_fake_modules  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from gcp_windows_fake_storage import seed  # noqa: E402
 from host_test_policy import environment_skip, required_skip  # noqa: E402
 from ps_stderr_lint import stderr_hazards  # noqa: E402
 
 SCRIPTS = HERE.parents[2] / "scripts/angelo"
-VM_SCRIPTS = ("windows_final_runs.ps1", "windows_bench_tools.ps1", "windows_bench_preboot.ps1", "windows_session_start.ps1",
+VM_SCRIPTS = ("windows_final_runs.ps1", "windows_bench_tools.ps1", "windows_bench_cli.ps1", "windows_bench_preboot.ps1",
+              "windows_session_start.ps1",
               "windows_bench_session_command.ps1",
               "windows_bootstrap_stages.ps1", "windows_gui_checks.ps1", "windows_cloud_bootstrap.ps1")
 # gcp_windows_validate.sh drives the VM from the macOS workstation; its runs against a stand-in gcloud are checked
@@ -57,6 +62,29 @@ WORKSTATION_ONLY = unittest.skipIf(os.name == "nt", environment_skip(
 
 def text(name):
     return (SCRIPTS / name).read_text(encoding="utf-8")
+
+
+def fake_launcher(fake, *args, **extra):
+    bin_dir = fake / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    install_fake_modules(bin_dir)
+    gcloud = bin_dir / "gcloud"
+    shutil.copy(HERE / "gcp_windows_fake_cloud.py", gcloud)
+    gcloud.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "FAKE_CALLS": str(fake / "calls"), "FAKE_CONFIRMED": str(fake / "confirmed"), "TMPDIR": str(fake),
+           "ANGELO_GCP_PROJECT": "proj", "ANGELO_GCP_ZONE": "zone-a", "ANGELO_GCP_NAME": "vm",
+           "ANGELO_GCP_DRY_RUN": "0", "ANGELO_GCP_POLL_SECONDS": "0", "ANGELO_GCP_READY_SETTLE_SECONDS": "0",
+           **extra}
+    calls = fake / "calls"
+    calls.unlink(missing_ok=True)
+    ran = subprocess.run(["bash", str(SCRIPTS / "gcp_windows_validate.sh"), *args], env=env,
+                         capture_output=True, text=True, timeout=60)
+    return ran, calls.read_text() if calls.exists() else ""
+
+
+def bench_source():
+    return text("gcp_windows_validate.sh").split("bench() {", 1)[1].split("\n}\n", 1)[0]
 
 
 class NativeStderrTests(unittest.TestCase):
@@ -106,6 +134,19 @@ class NativeStderrTests(unittest.TestCase):
 
 
 class KeptSignInTests(unittest.TestCase):
+    def test_a_kept_sign_in_is_checked_by_its_clis_and_an_expired_one_names_the_machine(self):
+        """ab-opus and aids-opus-a (2026-11-26): the sign-in files were there, the logins had expired. Prep and the
+        pre-boot run each CLI's own check (check-sign-in --claude/--codex), and refuse naming the machine."""
+        stage = text("windows_final_runs.ps1")
+        prep = stage[stage.index('if ($mode -in "prep", "prepdry") {'):stage.index("# 6. A desktop session")]
+        self.assertIn('"check-sign-in", "--connections-dir", $connections, "--claude", $facts.claude, '
+                      '"--codex", $facts.codex', prep)
+        self.assertIn('throw "prepdry refused: sign-in expired or missing on $env:COMPUTERNAME', prep)
+        self.assertIn("SIGN-IN EXPIRED or missing on $env:COMPUTERNAME", prep)
+        guard = text("windows_bench_preboot.ps1")
+        self.assertIn('$check += @("--claude", $known.claude, "--codex", $known.codex)', guard)
+        self.assertIn("expired or is missing on $env:COMPUTERNAME", guard)
+
     def test_prep_checks_the_markers_accounts_again_and_keeps_the_sign_in(self):
         stage = text("windows_final_runs.ps1")
         prep = stage[stage.index('if ($mode -in "prep", "prepdry") {'):stage.index("# 6. A desktop session")]
@@ -129,38 +170,15 @@ class WaitOffTests(unittest.TestCase):
     """``gcp_windows_validate.sh wait-off`` against a stand-in gcloud: each observation is one (VM status, result
     objects) step, read by a describe and a listing; ``DONE`` holds the bootstrap's text."""
 
-    FAKE = r"""#!/usr/bin/env bash
-step="$(cat "$FAKE/step")"
-pick() { local n="$step"; while [[ ! -f "$FAKE/$1.$n" ]]; do n=$((n - 1)); done; cat "$FAKE/$1.$n"; }
-case "$*" in
-  *"compute instances describe"*) pick vm ;;
-  *"storage ls"*) for name in $(pick ls); do echo "gs://bucket/result/$name"; done; echo $((step + 1)) > "$FAKE/step" ;;
-  *"storage cat"*/result/DONE*) cat "$FAKE/DONE" ;;
-  *"storage cat"*/result/FAILED*) cat "$FAKE/FAILED" ;;
-  *"compute instances stop"*) echo stopped >> "$FAKE/stops" ;;
-  *) echo "unexpected gcloud $*" >&2; exit 1 ;;
-esac
-"""
-
     def wait_off(self, steps, done=None, failed=None):
         with tempfile.TemporaryDirectory() as folder:
             fake = Path(folder)
-            (fake / "bin").mkdir()
-            (fake / "bin/gcloud").write_text(self.FAKE)
-            (fake / "bin/gcloud").chmod(0o755)
-            (fake / "step").write_text("0")
-            for index, (vm, objects) in enumerate(steps):
-                (fake / ("vm.%d" % index)).write_text(vm + "\n")
-                (fake / ("ls.%d" % index)).write_text(objects)
+            (fake / "steps.json").write_text(json.dumps(steps))
             for name, content in (("DONE", done), ("FAILED", failed)):
                 if content is not None:
                     (fake / name).write_text(content)
-            env = dict(os.environ, PATH="%s%s%s" % (fake / "bin", os.pathsep, os.environ["PATH"]), FAKE=str(fake),
-                       ANGELO_GCP_PROJECT="example-project", ANGELO_GCP_ZONE="example-zone-a",
-                       ANGELO_GCP_NAME="example-vm", ANGELO_GCP_POLL_SECONDS="0",
-                       ANGELO_GCP_READY_SETTLE_SECONDS="0")
-            return subprocess.run(["bash", str(SCRIPTS / "gcp_windows_validate.sh"), "wait-off"], env=env,
-                                  capture_output=True, text=True, timeout=60)
+            ran, _ = fake_launcher(fake, "wait-off")
+            return ran
 
     def test_rc7s_stage_dying_after_sign_in_ready_is_never_ready_and_fails(self):
         # A stage that died after it: SIGN-IN-READY, then its own exit 1 seconds later (DONE), then the VM off.
@@ -208,10 +226,15 @@ class BenchVerdictTests(unittest.TestCase):
     """Read from the launcher's source, so it holds on every host."""
 
     def test_bench_returns_wait_offs_verdict(self):
-        gcp = text("gcp_windows_validate.sh")
-        bench = gcp[gcp.index("bench() {"):gcp.index("down() {")]
-        self.assertIn("wait_off || code=1", bench)
-        self.assertRegex(bench, re.compile(r'return "\$code"\s*\n}'))
+        bench = bench_source()
+        self.assertIn("wait_off || code=$?", bench)
+        self.assertTrue(bench.rstrip().endswith('return "$code"'))
+
+    def test_a_frozen_candidate_checks_its_stored_full_msi_digest(self):
+        tools = text("windows_bench_tools.ps1")
+        freeze = tools.split("function Freeze-MsiCandidate", 1)[1].split("\n}\n", 1)[0]
+        for check in ("'^[0-9a-f]{64}$'", 'verify-msi $InstallDir $candidate $actual', 'freeze-msi $InstallDir $candidate $actual'):
+            self.assertLess(freeze.index(check), freeze.index("return [ordered]@{ folder = $candidate"))
 
 
 class BenchUserTests(unittest.TestCase):
@@ -270,37 +293,19 @@ class BenchUserTests(unittest.TestCase):
 class OneshotSourcesTests(unittest.TestCase):
     """The tree and cottage one-shots' source picture on the Windows machines: from the private bucket only."""
 
-    FAKE = r"""#!/usr/bin/env bash
-echo "$*" >> "$FAKE/calls"
-case "$*" in
-  *"buckets describe"*) cat "$FAKE/bucket.json" ;;
-  *"get-iam-policy"*) cat "$FAKE/policy.json" ;;
-  *"storage cp"*|*"storage ls"*) ;;
-  *) echo "unexpected gcloud $*" >&2; exit 1 ;;
-esac
-"""
     PRIVATE = {"uniform_bucket_level_access": True, "public_access_prevention": "enforced"}
     POLICY = {"bindings": [{"role": "roles/storage.objectAdmin", "members": ["serviceAccount:vm@example.com"]}]}
 
     def upload(self, bucket, policy, files):
-        import json
         with tempfile.TemporaryDirectory() as folder:
             fake, pictures = Path(folder), Path(folder) / "pictures"
-            (fake / "bin").mkdir()
             pictures.mkdir()
-            (fake / "bin/gcloud").write_text(self.FAKE)
-            (fake / "bin/gcloud").chmod(0o755)
             (fake / "bucket.json").write_text(json.dumps(bucket))
             (fake / "policy.json").write_text(json.dumps(policy))
             for name, data in files.items():
                 (pictures / name).write_bytes(data)
-            env = dict(os.environ, PATH="%s%s%s" % (fake / "bin", os.pathsep, os.environ["PATH"]), FAKE=str(fake),
-                       ANGELO_GCP_PROJECT="example-project", ANGELO_GCP_ZONE="example-zone-a",
-                       ANGELO_GCP_NAME="example-vm")
-            ran = subprocess.run(["bash", str(SCRIPTS / "gcp_windows_validate.sh"), "oneshot-sources", str(pictures)],
-                                 env=env, capture_output=True, text=True, timeout=60)
-            calls = (fake / "calls").read_text() if (fake / "calls").is_file() else ""
-        return ran, calls
+            ran, calls = fake_launcher(fake, "oneshot-sources", str(pictures))
+            return ran, "\n".join(line for line in calls.splitlines() if "/angelo-windows-operation" not in line)
 
     @WORKSTATION_ONLY
     @unittest.skipUnless(shutil.which("bash") and shutil.which("python3"), required_skip("needs bash and python3"))
@@ -335,10 +340,11 @@ esac
         install = tools[tools.index("function Install-OneshotSources"):tools.index("function Freeze-MsiCandidate")]
         self.assertIn("final_runs_sources.py", install)
         self.assertIn("if ($LASTEXITCODE -ne 0) { throw", install)
-        clone = text("gcp_windows_validate.sh")
-        clone = clone[clone.index("clone() {"):clone.index("down() {")]
-        self.assertIn('g storage cp "gs://$BUCKET/bench/oneshot-sources/*" "gs://$bucket/bench/oneshot-sources/"', clone)
-        self.assertIn("--uniform-bucket-level-access --public-access-prevention", clone)
+        provision = text("gcp_windows_provision.sh")
+        clone = provision[provision.index("clone() ("):provision.index("\n)", provision.index("clone() ("))]
+        self.assertIn('storage cp "gs://$source_bucket/bench/oneshot-sources/*" "gs://$BUCKET/bench/oneshot-sources/"', clone)
+        self.assertLess(clone.index("reserve_new_vm"), clone.index("copy clone source pictures"))
+        self.assertIn("--uniform-bucket-level-access --public-access-prevention", provision)
         self.assertNotRegex(clone + stage, r"signurl|sign-url|allUsers")
 
 
@@ -366,8 +372,7 @@ class PrepDryTests(unittest.TestCase):
                         "prepdry never removes the marker: only prep, which then waits for -SignIn")
 
     def test_the_launcher_takes_prepdry_as_unbilled(self):
-        bench = text("gcp_windows_validate.sh")
-        bench = bench[bench.index("bench() {"):bench.index("down() {")]
+        bench = bench_source()
         self.assertIn("prep|dry|prepdry) ;;", bench)
         self.assertIn('[[ "$mode" == prep && -z "$candidate" && "$wait_minutes" == 0 ]] && echo release+bench', bench)
 
@@ -379,11 +384,19 @@ class PrebootTests(unittest.TestCase):
         stage = text("windows_final_runs.ps1")
         body = stage[stage.index("# ------------------------------------------------------------------ the stage"):]
         order = [body.index(marker) for marker in (
-            'if (-not $candidateMsi -and $waitMinutes -gt 0) {', "$ready = Assert-PrebootReady $stockUrl",
-            '"gs://$Bucket/result/PREBOOT-READY"', "$candidateMsi = Wait-PrebootCandidate $waitMinutes",
+            'if (-not $candidateMsi -and $waitMinutes -gt 0) {',
+            '$candidateMsi = Wait-PrebootCandidate $waitMinutes $nonce $commit $stockUrl',
             '$candidateSha = Get-Meta "angelo-bench-candidate-sha256" ""', 'if ($candidateMsi -like "gs://*"',
             "$facts = Prepare-Bench")]
         self.assertEqual(order, sorted(order))
+
+        wait = text("windows_bench_preboot.ps1").split("function Wait-PrebootCandidate", 1)[1]
+        order = [wait.index(marker) for marker in (
+            "$ready = Assert-PrebootReady $StockUrl $Only", "Assert-PrebootIdentity $Nonce $Commit",
+            '[IO.File]::WriteAllText($readyFile, "ready-v1|$Nonce|$Commit`n")',
+            '"gs://$Bucket/result/PREBOOT-READY"', 'Get-Meta "angelo-bench-candidate-msi" ""', "return $named")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("Assert-PrebootIdentity $Nonce $Commit", wait[order[-2]:order[-1]])
 
     def test_each_check_refuses_saying_what_it_found(self):
         guard = text("windows_bench_preboot.ps1")
@@ -441,8 +454,7 @@ class PrebootTests(unittest.TestCase):
         self.assertNotIn("function Assert-PrebootReady", stage)
 
     def test_the_launcher_refuses_a_preboot_it_cannot_run(self):
-        gcp = text("gcp_windows_validate.sh")
-        bench = gcp[gcp.index("bench() {"):gcp.index("down() {")]
+        bench = bench_source()
         self.assertIn('pre-boot (ANGELO_BENCH_CANDIDATE_WAIT_MINUTES) is for prep or prepdry', bench)
         self.assertIn("pre-boot waits for its candidate: leave ANGELO_BENCH_CANDIDATE_MSI unset", bench)
         self.assertIn('EXTRA_META+=",angelo-bench-candidate-wait-minutes=$wait_minutes"', bench, "always set: never inherited")
@@ -458,7 +470,7 @@ class LauncherUsageTests(unittest.TestCase):
                              text=True, timeout=60, env=dict(os.environ, ANGELO_GCP_PROJECT="p", ANGELO_GCP_ZONE="z",
                                                               ANGELO_GCP_NAME="n"))
         self.assertEqual(ran.returncode, 2)
-        for line in ("bench deliver MSI", "oneshot-sources DIR", "`down` deletes everything"):
+        for line in ("bench deliver MSI PREBOOT-REQUEST", "oneshot-sources DIR", "down --disposable INSTANCE_ID"):
             self.assertIn(line, ran.stdout)
         self.assertNotIn("set -euo pipefail", ran.stdout)
 
@@ -467,112 +479,193 @@ class LauncherUsageTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("bash"),
                      environment_skip("The launcher is a bash script run from the workstation, not the VM"))
 class PrebootLauncherTests(unittest.TestCase):
-    """``wait-preboot`` and ``bench deliver`` against a stand-in gcloud: each step is one (VM status, result objects)
-    observation, advanced by a listing; every other call is recorded."""
+    """Run the real launcher as a legacy caller against a fake VM and bucket."""
 
-    FAKE = r"""#!/usr/bin/env bash
-step="$(cat "$FAKE/step")"
-pick() { local n="$step"; while [[ ! -f "$FAKE/$1.$n" ]]; do n=$((n - 1)); done; cat "$FAKE/$1.$n"; }
-echo "$*" >> "$FAKE/calls"
-case "$*" in
-  *"compute instances describe"*"maxRunDuration"*) echo 28800 ;;
-  *"compute instances describe"*"angelo-bench-candidate-msi"*) cat "$FAKE/named" 2>/dev/null || true ;;
-  *"compute instances describe"*) pick vm ;;
-  *"storage ls"*) for name in $(pick ls); do echo "gs://bucket/result/$name"; done; echo $((step + 1)) > "$FAKE/step" ;;
-  *"storage cat"*/result/PREBOOT-READY*) echo "ready: signed in (chatgpt); no Angelo installed" ;;
-  *"storage cat"*/result/DONE*) cat "$FAKE/DONE" ;;
-  *"storage cat"*/result/FAILED*) echo "the stage threw" ;;
-  *"storage cat"*/live/HEARTBEAT*) echo "at: $(cat "$FAKE/beat" 2>/dev/null || date +%s)" ;;
-  *"storage cp"*|*"add-metadata"*|*"compute instances stop"*|*"set-scheduling"*) ;;
-  *) echo "unexpected gcloud $*" >&2; exit 1 ;;
-esac
-"""
+    slug = "preboot-fixture"
+    lock = f"{slug} 1234567890 fixture-host"
+    nonce = "1234567890-42-" + "a" * 32
+    commit = "1234567890abcdef" * 2 + "12345678"
+    instance_id = "987654321"
+    ready = ("RUNNING", "PREBOOT-READY")
+    candidate_bytes = b"fixture MSI\x00\xff\r\n"
 
-    def run_launcher(self, args, steps, done=None, named="", beat=None, **extra):
-        with tempfile.TemporaryDirectory() as folder:
-            fake = Path(folder)
-            (fake / "bin").mkdir()
-            (fake / "bin/gcloud").write_text(self.FAKE)
-            (fake / "bin/gcloud").chmod(0o755)
-            (fake / "step").write_text("0")
-            (fake / "calls").write_text("")
-            for index, (vm, objects) in enumerate(steps):
-                (fake / ("vm.%d" % index)).write_text(vm + "\n")
-                (fake / ("ls.%d" % index)).write_text(objects)
-            if done is not None:
-                (fake / "DONE").write_text(done)
-            (fake / "named").write_text(named)
-            if beat is not None:
-                (fake / "beat").write_text(str(beat))
-            msi = fake / "Angelo-1.1.0-windows-x64.msi"
-            msi.write_bytes(b"candidate")
-            env = dict(os.environ, PATH="%s%s%s" % (fake / "bin", os.pathsep, os.environ["PATH"]), FAKE=str(fake),
-                       ANGELO_GCP_PROJECT="example-project", ANGELO_GCP_ZONE="example-zone-a",
-                       ANGELO_GCP_NAME="example-vm", ANGELO_GCP_POLL_SECONDS="0", ANGELO_GCP_READY_SETTLE_SECONDS="0",
-                       **extra)
-            argv = [str(msi) if arg == "MSI" else arg for arg in args]
-            ran = subprocess.run(["bash", str(SCRIPTS / "gcp_windows_validate.sh"), *argv], env=env,
-                                 capture_output=True, text=True, timeout=60)
-            return ran, (fake / "calls").read_text()
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.fake = Path(temp.name)
+        self.msi = self.fake / "candidate MSI.msi"
+        self.msi.write_bytes(self.candidate_bytes)
+        self.sha = hashlib.sha256(self.candidate_bytes).hexdigest()
+
+    def prepare_request(self, steps, *, fake=None, zone="zone-a", bucket="proj-vm", nonce=None):
+        fake = self.fake if fake is None else fake
+        nonce = self.nonce if nonce is None else nonce
+        location = f"proj|{zone}|vm|{bucket}"
+        generation = seed(fake, f"gs://{bucket}/angelo-windows-lease", f"{location}|legacy|-|{nonce}|{self.lock}\n")
+        seed(fake, f"gs://{bucket}/LOCK-{self.slug}", f"{self.lock} vm\n")
+        (fake / "instance-id").write_text(self.instance_id)
+        (fake / "metadata.json").write_text(json.dumps({
+            "angelo-bucket": bucket, "angelo-lock": self.lock, "angelo-lock-generation": generation,
+            "angelo-src-nonce": nonce, "angelo-src-commit": self.commit,
+        }))
+        (fake / "steps.json").write_text(json.dumps(steps))
+        (fake / "step").unlink(missing_ok=True)
+        if any("PREBOOT-READY" in markers.split() for _, markers in steps):
+            (fake / "preboot-ready").touch()
+            (fake / "preboot-record").write_bytes(f"ready-v1|{nonce}|{self.commit}\n".encode("ascii"))
+        return f"{location}|{self.instance_id}|{generation}|{nonce}|{self.commit}|{self.lock}"
+
+    def run_launcher(self, *args, fake=None, **extra):
+        fake = self.fake if fake is None else fake
+        return fake_launcher(fake, *args, **{
+            "ANGELO_GCP_OWNERSHIP_RECEIPT": "", "ANGELO_VM_LOCK_SLUG": self.slug,
+            "ANGELO_GCP_BUCKET": "proj-vm", "ANGELO_GCP_RECOVERY_DIR": str(fake), **extra,
+        })
+
+    def wait_for_request(self, expected, **extra):
+        ran, calls = self.run_launcher("wait-preboot", **extra)
+        self.assertEqual(ran.returncode, 0, (ran.stdout, ran.stderr))
+        prefix = "PREBOOT REQUEST: "
+        tokens = [line[len(prefix):] for line in ran.stdout.splitlines() if line.startswith(prefix)]
+        self.assertEqual(tokens, [expected])
+        return tokens[0], ran, calls
+
+    def assert_no_delivery(self, calls):
+        self.assertNotIn("add-metadata", calls)
+        self.assertNotIn("/bench/candidate/", calls)
+        self.assertNotIn("compute instances stop", calls)
 
     def test_a_ready_machine_is_left_running_for_its_candidate(self):
-        ran, calls = self.run_launcher(["wait-preboot"], [("RUNNING", ""), ("RUNNING", ""), ("RUNNING", "PREBOOT-READY")])
-        self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertIn("PREBOOT READY: ready: signed in (chatgpt)", ran.stdout)
+        expected = self.prepare_request([("RUNNING", ""), ("RUNNING", ""), self.ready])
+        _, ran, calls = self.wait_for_request(expected)
+        self.assertIn(f"PREBOOT READY: vm boot {self.nonce}, commit {self.commit}", ran.stdout.splitlines())
+        self.assertIn("storage cat gs://proj-vm/result/PREBOOT-READY#", calls)
         self.assertNotIn("instances stop", calls)
 
-    def test_a_refused_preboot_fails_and_is_seen_off(self):
-        ran, _ = self.run_launcher(["wait-preboot"], [("RUNNING", ""), ("RUNNING", "FAILED"), ("TERMINATED", "FAILED")])
-        self.assertNotEqual(ran.returncode, 0)
+    def test_a_preboot_refusing_expired_sign_in_fails_and_is_seen_off(self):
+        self.prepare_request([("RUNNING", ""), ("RUNNING", "FAILED"), ("TERMINATED", "FAILED")])
+        expired = "pre-boot refused: the sign-in (claude, chatgpt) expired or is missing on vm"
+        (self.fake / "FAILED").write_text(expired + "\r\n")
+        ran, calls = self.run_launcher("wait-preboot")
+        self.assertEqual(ran.returncode, 1, (ran.stdout, ran.stderr))
         self.assertIn("PRE-BOOT FAILED: the stage ended before it was ready", ran.stderr)
+        self.assertIn(expired, ran.stdout)
+        self.assertNotIn("PREBOOT REQUEST:", ran.stdout)
         self.assertIn("confirmed powered off", ran.stdout)
+        self.assertIn("storage cat gs://proj-vm/result/FAILED", calls)
+        self.assertNotIn("compute instances stop", calls)
 
     def test_deliver_names_the_candidate_then_waits_for_the_end(self):
-        ran, calls = self.run_launcher(["bench", "deliver", "MSI"], [
-            ("RUNNING", "PREBOOT-READY"), ("RUNNING", "PREBOOT-READY SIGNED-IN-KEPT"),
-            ("RUNNING", "DONE PREBOOT-READY SIGNED-IN-KEPT"), ("TERMINATED", "DONE PREBOOT-READY SIGNED-IN-KEPT")],
-            done="validate exit code: 0\r\n")
-        self.assertEqual(ran.returncode, 0, ran.stderr)
+        expected = self.prepare_request([
+            self.ready, ("RUNNING", "PREBOOT-READY SIGNED-IN-KEPT"),
+            ("RUNNING", "DONE PREBOOT-READY SIGNED-IN-KEPT"), ("TERMINATED", "DONE PREBOOT-READY SIGNED-IN-KEPT"),
+        ])
+        (self.fake / "DONE").write_bytes(b"validate exit code: 0\r\n")
+        progress = {"FAKE_ADVANCE_AFTER_CANDIDATE": "1"}
+        token, _, _ = self.wait_for_request(expected, **progress)
+        ran, calls = self.run_launcher("bench", "deliver", str(self.msi), token, **progress)
+        self.assertEqual(ran.returncode, 0, (ran.stdout, ran.stderr))
         meta = [line for line in calls.splitlines() if "add-metadata" in line]
         self.assertEqual(len(meta), 1)
-        self.assertRegex(meta[0], r"angelo-bench-candidate-msi=gs://example-project-example-vm/bench/candidate/"
-                                  r"[0-9a-f]{12}-Angelo-1\.1\.0-windows-x64\.msi,angelo-bench-candidate-sha256=[0-9a-f]{64}")
-        self.assertLess(calls.index("storage cp --no-clobber"), calls.index("add-metadata"), "uploaded before it is named")
+        url = f"gs://proj-vm/bench/candidate/{self.sha}.msi"
+        self.assertIn(f"angelo-bench-candidate-msi={url},angelo-bench-candidate-sha256={self.sha}", meta[0])
+        self.assertEqual((self.fake / "uploaded-candidate").read_bytes(), self.candidate_bytes)
+        upload = next(line for line in calls.splitlines() if "storage cp --if-generation-match=0" in line
+                      and line.endswith(url))
+        ready_read = "storage cat gs://proj-vm/result/PREBOOT-READY#"
+        order = [calls.index(ready_read), calls.index(upload), calls.rindex(ready_read), calls.index(meta[0]),
+                 calls.index("storage cat gs://proj-vm/result/DONE")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("SIGNED IN ALREADY", ran.stdout)
+        self.assertIn("stage exit code: 0", ran.stdout)
         self.assertIn("confirmed powered off", ran.stdout)
+        self.assertNotIn("compute instances stop", calls)
 
     def test_deliver_refuses_a_second_candidate_for_one_request(self):
-        ran, calls = self.run_launcher(["bench", "deliver", "MSI"], [("RUNNING", "PREBOOT-READY")],
-                                       named="gs://example-project-example-vm/bench/candidate/0123456789ab-older.msi")
-        self.assertEqual(ran.returncode, 1)
+        expected = self.prepare_request([self.ready])
+        token, _, _ = self.wait_for_request(expected)
+        metadata = self.fake / "metadata.json"
+        items = json.loads(metadata.read_text())
+        older_sha = hashlib.sha256(b"earlier MSI").hexdigest()
+        items.update({
+            "angelo-bench-candidate-msi": f"gs://proj-vm/bench/candidate/{older_sha}.msi",
+            "angelo-bench-candidate-sha256": older_sha,
+        })
+        metadata.write_text(json.dumps(items))
+        ran, calls = self.run_launcher("bench", "deliver", str(self.msi), token)
+        self.assertEqual(ran.returncode, 3)
         self.assertIn("already took its candidate", ran.stderr)
-        self.assertNotIn("add-metadata", calls)
-        self.assertNotIn("storage cp", calls)
+        self.assert_no_delivery(calls)
+
+    def test_legacy_deliver_needs_the_token_from_the_ready_wait(self):
+        expected = self.prepare_request([self.ready])
+        token, _, _ = self.wait_for_request(expected)
+        ran, calls = self.run_launcher("bench", "deliver", str(self.msi))
+        self.assertEqual(ran.returncode, 3)
+        self.assertIn("needs the PREBOOT REQUEST from the earlier ready wait", ran.stderr)
+        self.assertEqual(calls, "")
+
+        successor = self.prepare_request([self.ready], nonce="1234567891-43-" + "b" * 32)
+        self.wait_for_request(successor)
+        ran, calls = self.run_launcher("bench", "deliver", str(self.msi), token)
+        self.assertEqual(ran.returncode, 3)
+        self.assertIn("the intended pre-boot request no longer owns vm", ran.stderr)
+        self.assert_no_delivery(calls)
+
+    def test_legacy_deliver_ties_the_token_to_its_zone_and_bucket(self):
+        expected = self.prepare_request([self.ready])
+        token, _, _ = self.wait_for_request(expected)
+        for zone, bucket in (("zone-b", "proj-vm"), ("zone-a", "other-bench-bucket")):
+            with self.subTest(zone=zone, bucket=bucket):
+                target = self.fake / f"{zone}-{bucket}"
+                target.mkdir()
+                current = self.prepare_request([self.ready], fake=target, zone=zone, bucket=bucket)
+                self.assertEqual(token.split("|")[4:], current.split("|")[4:])
+                location = {"fake": target, "ANGELO_GCP_ZONE": zone, "ANGELO_GCP_BUCKET": bucket}
+                self.wait_for_request(current, **location)
+                ran, calls = self.run_launcher("bench", "deliver", str(self.msi), token, **location)
+                self.assertEqual(ran.returncode, 3)
+                self.assertIn("the intended pre-boot request no longer owns vm", ran.stderr)
+                self.assert_no_delivery(calls)
 
     def test_a_dry_run_deliver_changes_nothing(self):
-        ran, calls = self.run_launcher(["bench", "deliver", "MSI"], [("RUNNING", "PREBOOT-READY")], ANGELO_GCP_DRY_RUN="1")
+        ran, calls = self.run_launcher("bench", "deliver", str(self.msi), ANGELO_GCP_DRY_RUN="1")
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertIn("DRY RUN: nothing is uploaded or named.", ran.stdout)
-        self.assertNotIn("add-metadata", calls)
-        self.assertNotIn("storage cp", calls)
+        self.assertIn("DRY RUN: would upload", ran.stdout)
+        self.assertEqual(calls, "")
 
     def test_the_stall_guard_stays_on_after_a_kept_sign_in(self):
         # prepdry says SIGNED-IN-KEPT and then runs a dry session for as long as it takes: a hung one is still stopped.
-        kept = "PREBOOT-READY SIGNED-IN-KEPT"
-        ran, calls = self.run_launcher(["bench", "deliver", "MSI"], [
-            ("RUNNING", "PREBOOT-READY"), ("RUNNING", kept), ("RUNNING", kept), ("RUNNING", kept), ("TERMINATED", kept)],
-            beat=1000, ANGELO_GCP_HEARTBEAT_MINUTES="1", ANGELO_GCP_STALL_CONFIRM="2")
-        self.assertNotEqual(ran.returncode, 0)
+        expected = self.prepare_request([self.ready, ("RUNNING", "PREBOOT-READY SIGNED-IN-KEPT")])
+        (self.fake / "beat").write_text("1000")
+        progress = {"FAKE_ADVANCE_AFTER_CANDIDATE": "1"}
+        token, _, _ = self.wait_for_request(expected, **progress)
+        ran, calls = self.run_launcher("bench", "deliver", str(self.msi), token, **progress,
+                                       ANGELO_GCP_HEARTBEAT_MINUTES="1", ANGELO_GCP_STALL_CONFIRM="2")
+        self.assertEqual(ran.returncode, 1, (ran.stdout, ran.stderr))
         self.assertIn("SIGNED IN ALREADY", ran.stdout)
+        self.assertIn("STALLED (1 of 2)", ran.stderr)
         self.assertIn("STALLED (2 of 2)", ran.stderr)
-        self.assertIn("compute instances stop", calls)
+        stop = "compute instances stop vm --zone=zone-a"
+        before_stop, _, _ = calls.partition(stop)
+        heartbeat = "storage cat gs://proj-vm/live/HEARTBEAT"
+        self.assertEqual(before_stop.count(heartbeat), 2)
+        after_last_poll = before_stop[before_stop.rindex(heartbeat):]
+        self.assertIn("storage cat gs://proj-vm/angelo-windows-lease#", after_last_poll)
+        self.assertIn(f"storage cat gs://proj-vm/LOCK-{self.slug}#", after_last_poll)
+        self.assertEqual(calls.count(stop), 1)
+        self.assertIn("confirmed powered off", ran.stdout)
 
     def test_deliver_refuses_a_machine_that_is_not_waiting(self):
-        for steps in ([("TERMINATED", "")], [("RUNNING", "")], [("RUNNING", "PREBOOT-READY DONE")]):
-            with self.subTest(steps=steps):
-                ran, calls = self.run_launcher(["bench", "deliver", "MSI"], steps)
-                self.assertEqual(ran.returncode, 1)
-                self.assertIn("bench deliver refused", ran.stderr)
-                self.assertNotIn("add-metadata", calls)
+        expected = self.prepare_request([self.ready])
+        token, _, _ = self.wait_for_request(expected)
+        for observation in (("TERMINATED", ""), ("RUNNING", ""), ("RUNNING", "PREBOOT-READY DONE")):
+            with self.subTest(observation=observation):
+                (self.fake / "steps.json").write_text(json.dumps([observation]))
+                ran, calls = self.run_launcher("bench", "deliver", str(self.msi), token)
+                self.assertEqual(ran.returncode, 3)
+                self.assertIn("not waiting in pre-boot", ran.stderr)
+                self.assert_no_delivery(calls)
 
 
 

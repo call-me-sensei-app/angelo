@@ -22,6 +22,7 @@ from .refusal_codes import RefusalError, coded
 from .studio_generation import GenerationError, validate_generation, public_url
 from .studio_spec import validate_studio
 from .studio_agent_video import kind_of, price_note, reference_list, video_generation, video_price
+from .studio_agent_3d import model_price, model_price_note, model_prices
 from .studio_controls import capabilities, generation_options  # noqa: F401 - re-exported: flows and tests import them here
 from .checkpoints import _transaction
 from .checkpoint_policy import MAX_CREATED_FILE, _file_info, _open_file, _private_directory, _unlink_file
@@ -147,7 +148,9 @@ class StudioAgent:
             if asset["kind"] != "IMAGE":
                 raise RefusalError("Only a library IMAGE can be used as a generation reference", code="VALIDATION")
             path = self.library.checked_file(asset, asset["files"][0])
-            return {"path": str(path), "name": asset["prompt"][:160] or path.name}
+            from .references import MIME   # Its type, known from the library's checked suffix: preflight reads it.
+            return {"path": str(path), "name": asset["prompt"][:160] or path.name,
+                    **({"mime": MIME[path.suffix.lower()]} if path.suffix.lower() in MIME else {})}
         # Syntax only, NO DNS or URL fetch until the user approves usage.
         try:
             parsed = public_url(identity)
@@ -177,16 +180,27 @@ class StudioAgent:
         validate_generation(choice["mode"], choice["id"], args["prompt"], options, references)
         return choice, binding, options, references
 
-    def usage_label(self, name, args):
+    def usage_details(self, name, args):
         if name == "angelo_studio_generate":
             choice, _, options, refs = self.generation(args)
             billing = " · Angelo team" if choice.get("team") else " · API billing" + (" · unverified access" if not choice["verified"] else "")  # i18n: stored on the call and in chat rows, shown by studio_approvals; kept English
             if kind_of(choice["mode"], choice["id"]) == "VIDEO":
                 billing += price_note(choice, options, refs)
-            return choice["account"] + " · " + choice["name"] + billing
+            elif kind_of(choice["mode"], choice["id"]) == "3D":
+                billing += model_price_note(choice, options, refs)
+            else:   # An image's price from the same row Studio's dialog and Flows read (flow_prices).
+                from .studio_agent_3d import image_price_note
+                billing += image_price_note(choice, options, refs)
+            from .provider_registry import PROVIDER_NAMES, SPECS   # Two accounts may share a name: say whose.
+            provider = PROVIDER_NAMES.get(SPECS.get(choice["mode"], {}).get("provider"), "")
+            label = choice["account"] + " · " + choice["name"] + (" · " + provider if provider else "") + billing
+            return label, (choice["mode"], bool(choice.get("team")))
         if name == "angelo_studio_enhance":
-            return self.enhancer(args)["label"]
-        return ""
+            return self.enhancer(args)["label"], None
+        return "", None
+
+    def usage_label(self, name, args):
+        return self.usage_details(name, args)[0]
 
     def precondition(self, name, arguments):
         args = validate_studio(name, arguments)
@@ -198,7 +212,7 @@ class StudioAgent:
             return (choice["connection"], choice["mode"], binding.model_ids, binding.verified,
                 binding.scope_digest(), json.dumps(options, sort_keys=True),
                 tuple(fingerprint(r["path"]) if r.get("path") else r["url"] for r in reference_list(refs)),
-                len(args.get("frames", [])), args.get("folder", ""))
+                len(args.get("frames", [])), args.get("folder", ""), bool(choice.get("team")))
         if name == "angelo_studio_enhance":
             return self.enhancer(args)["signature"]
         if name == "angelo_studio_create_folder":
@@ -248,7 +262,9 @@ class StudioAgent:
         args = validate_studio(name, arguments)
         self.refresh()
         if name == "angelo_studio_catalog":
-            entries = [dict(m, controls=capabilities(m["mode"], m["id"])) for m in self.catalog()]
+            from . import model_routes
+            entries = [dict(m, controls=capabilities(m["mode"], m["id"]), **model_prices(m),
+                            **model_routes.catalog_metadata(m)) for m in self.catalog()]
             # Never expose credentials, profiles or runtime objects.
             return {"models": entries, "kinds": ["IMAGE", "3D", "VIDEO"], "enhance": self._enhancer_status(), "enhancement_accounts": self.enhancement_accounts(),
                 "billing": "Separate GenAI API accounts, NOT coding subscriptions", "concurrent_jobs_max": 4}
@@ -267,11 +283,13 @@ class StudioAgent:
             choice, binding, options, refs = self.generation(args)
             if self.jobs.closed or len(self.jobs.active) >= 4:
                 raise GenerationError("Wait for a generation to finish (four jobs maximum)")
-            video = kind_of(choice["mode"], choice["id"]) == "VIDEO"
-            asset = self.library.add(kind_of(choice["mode"], choice["id"]), args["prompt"].strip(), choice["name"], choice["connection"],
+            asset_kind = kind_of(choice["mode"], choice["id"])
+            video = asset_kind == "VIDEO"
+            asset = self.library.add(asset_kind, args["prompt"].strip(), choice["name"], choice["connection"],
                 args.get("folder", ""), mode=choice["mode"], model_id=choice["id"], options=options,
                 reference_names=[r["name"] for r in reference_list(refs)],
-                **({"price": video_price(choice, options, refs)} if video else {}))
+                **({"price": video_price(choice, options, refs)} if video
+                   else {"price": model_price(choice, options, refs)} if asset_kind == "3D" else {}))
             try:
                 self.jobs.start(asset, binding, options, refs)
             except Exception:

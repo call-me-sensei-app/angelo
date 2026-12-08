@@ -90,7 +90,7 @@ void pose_apply(Object *ob,
 
 }  // namespace
 
-static bool is_fcurve_evaluatable(const FCurve &fcu)
+bool pose_fcurve_is_evaluatable(const FCurve &fcu)
 {
   if (fcu.flag & (FCURVE_MUTED | FCURVE_DISABLED)) {
     return false;
@@ -249,8 +249,11 @@ static void blend_rotation_with_conversion(PointerRNA &ptr,
   }
 
   for (FCurve *fcurve : rotation_fcurves) {
-    BLI_assert_msg(fcurve->array_index >= 0 && fcurve->array_index < 4,
-                   "Rotation properties have at most 4 components.");
+    /* Rotation properties have at most 4 components. A curve's array index comes from the file
+     * and is not bounded by it: one past the components writes nothing, as in evaluation. */
+    if (fcurve->array_index < 0 || fcurve->array_index >= 4) {
+      continue;
+    }
     fcurve_rotation_values[fcurve->array_index] = evaluate_fcurve(fcurve, eval_time);
   }
 
@@ -307,7 +310,7 @@ static void animsys_blend_in_fcurves(PointerRNA &ptr,
   for (FCurve *fcurve : fcurves) {
     ParsedRNAPathRef rna_path = fcurve->rna_path_parsed();
 
-    if (!is_fcurve_evaluatable(*fcurve)) {
+    if (!pose_fcurve_is_evaluatable(*fcurve)) {
       continue;
     }
 
@@ -315,10 +318,22 @@ static void animsys_blend_in_fcurves(PointerRNA &ptr,
       continue;
     }
 
+    /* Only a component the rotation has (3 for Euler, 4 for quaternion and axis-angle): a curve's
+     * array index comes from the file and is not bounded by it, and every blend path below indexes
+     * by it. A rotation with no such curve is not blended at all. */
+    const std::optional<eRotationModes> mode = get_rotation_mode_from_path(rna_path);
+    const int components = ELEM(mode, ROT_MODE_QUAT, ROT_MODE_AXISANGLE) ? 4 : 3;
+    if (fcurve->array_index < 0 || fcurve->array_index >= components) {
+      continue;
+    }
+
     Vector<FCurve *> &rotation_fcurves = rotation_fcurve_map.lookup_or_add_default(rna_path);
     rotation_fcurves.append(fcurve);
   }
 
+  /* Paths named like a rotation that do not resolve to one (an add-on's `rotation_custom_euler`,
+   * say): blended below as ordinary properties, whose writes are bounded by the property. */
+  Vector<ParsedRNAPathRef> not_rotations;
   for (const auto &[rna_path, rotation_fcurves] : rotation_fcurve_map.items()) {
     PointerRNA resolved_ptr;
     PropertyRNA *resolved_prop;
@@ -326,17 +341,28 @@ static void animsys_blend_in_fcurves(PointerRNA &ptr,
       continue;
     }
 
-    std::optional<eRotationModes> ptr_rotation_mode_opt = get_rotation_mode_from_rna_pointer(
-        resolved_ptr);
-    BLI_assert_msg(
-        ptr_rotation_mode_opt.has_value(),
-        "We have an FCurve on a rotation property, the RNA data should have a rotation order.");
-    const eRotationModes ptr_rotation_mode = ptr_rotation_mode_opt.value();
-
     const std::optional<eRotationModes> fcurve_rotation_mode_opt = get_rotation_mode_from_path(
         rna_path);
     BLI_assert(fcurve_rotation_mode_opt.has_value());
     const eRotationModes fcurve_rotation_mode = fcurve_rotation_mode_opt.value();
+    std::optional<eRotationModes> ptr_rotation_mode_opt = get_rotation_mode_from_rna_pointer(
+        resolved_ptr);
+
+    /* Every blend path below reads and writes the property as a rotation of this many
+     * components, indexed by the curves' array indices (already bounded by it). */
+    const int components = ELEM(fcurve_rotation_mode, ROT_MODE_QUAT, ROT_MODE_AXISANGLE) ? 4 : 3;
+    /* Angelo: only Blender's own rotation of a pose bone or an object, by the resolved property
+     * itself: a same-size property whose name merely looks like a rotation (an add-on's
+     * `rotation_custom_euler` on a pose bone) would otherwise write the bone's rotation. */
+    if (!ptr_rotation_mode_opt.has_value() ||
+        !is_builtin_rotation_property(resolved_ptr, resolved_prop) ||
+        RNA_property_type(resolved_prop) != PROP_FLOAT || !RNA_property_array_check(resolved_prop) ||
+        RNA_property_array_length(&resolved_ptr, resolved_prop) != components)
+    {
+      not_rotations.append(rna_path);
+      continue;
+    }
+    const eRotationModes ptr_rotation_mode = ptr_rotation_mode_opt.value();
 
     /* The check for Euler rotation mode means we will *not* do any conversion if both modes are
      * euler. Since we *cannot* know the exact euler mode of the stored FCurves we have to assume
@@ -365,8 +391,12 @@ static void animsys_blend_in_fcurves(PointerRNA &ptr,
     }
   }
 
+  for (const ParsedRNAPathRef rna_path : not_rotations) {
+    rotation_fcurve_map.remove(rna_path);
+  }
+
   for (FCurve *fcu : fcurves) {
-    if (!is_fcurve_evaluatable(*fcu)) {
+    if (!pose_fcurve_is_evaluatable(*fcu)) {
       continue;
     }
 

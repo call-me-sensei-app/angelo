@@ -41,6 +41,12 @@ GENERATOR = {"IMAGE": "GENERATE_IMAGE", "3D": "GENERATE_3D"}
 STEP = {"IMAGE": "Image", "3D": "3D model"}   # i18n: canonical step names (the templates'), shown translated
 
 
+def converts(kind):
+    """Whether Turn into a flow takes Studio's ``kind`` tab: one whose setup maps to a flow step (GENERATOR). Studio
+    draws the pill only there (``studio.top_row_end``)."""
+    return kind in GENERATOR
+
+
 def options_for(mode, model, setup):
     """The settings of ``setup`` (Studio's state) this provider mode and model accept, as a flow stores them."""
     from .studio_agent import capabilities
@@ -105,9 +111,12 @@ def references_of(references, folder=""):
 
 
 def turn_into_flow(context, state):
-    """Build the flow of Studio's ``state`` and open it in the mode's home for flows. Returns the tree."""
-    from . import flow_nodes, flow_open, flow_tree, flow_window, studio
+    """Build the flow of Studio's ``state`` and open it in the mode's home for flows. Returns the tree, or None on a
+    tab it doesn't convert (``converts``)."""
     kind = state.get("kind", "IMAGE")
+    if not converts(kind):   # Video's setup maps to no flow step: nothing to build (and no pill drawn there).
+        return None
+    from . import flow_nodes, flow_open, flow_tree, flow_window, studio
     chosen = studio.selected(state)
     options = options_for((chosen or {}).get("mode", ""), (chosen or {}).get("id", ""), state)
     references = list(state.get("references") or ())[:1 if kind == "3D" else 4]   # What the step can take.
@@ -172,12 +181,12 @@ class ANGELO_OT_studio_turn_into_flow(Operator):
 
     @classmethod
     def poll(cls, context):
-        # A Workflows run already is a flow; F3 finds this operator on any tab, so the tab is checked here.
+        # Only a tab it converts (a Workflows run already is a flow; Video maps to no step): F3 finds it on any tab.
         area = _studio_area(context)
         if area is None:
             return False
         from . import studio
-        return studio.view(area).get("kind") in STEP
+        return converts(studio.view(area).get("kind"))
 
     def execute(self, context):
         from . import studio

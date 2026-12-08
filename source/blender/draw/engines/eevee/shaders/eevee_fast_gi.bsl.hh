@@ -606,14 +606,67 @@ void setup([[global_invocation_id]] const uint3 global_id,
 
   const ViewMatrices view = views.get(0);
 
+  float2 depth_extent = float2(textureSize(srt.depth_tx, 0).xy);
+  float2 uv = (float2(texel_fullres) + 0.5f) / depth_extent;
+  float depth = reverse_z::read(texelFetch(srt.depth_tx, texel_fullres, 0).r);
+
   /* Export normal. */
-  /* FIXME: This is zero for opaque layer when we are processing the refraction layer.
-   * This is because the GBuffer header was cleared in between the layers. The refraction layer
-   * currently have incorrect fast GI coming from opaque layer. */
+  /* When GBuffer shading was skipped on a converged adaptive tile (or cleared between opaque and
+   * refraction layers), reconstruct the view-space geometric normal from the fresh prepass depth
+   * buffer so distant screen-space GI horizon hits on converged surfaces keep accurate facing
+   * weights without requiring TBDR GBuffer loads. */
   float3 vN = view.normal_world_to_view(gbuf.surface_N());
 
   if (!is_processed) {
     vN = float3(0.0f, 0.0f, 1.0f);
+    if (depth < 1.0f) {
+      int2 max_tx = int2(depth_extent) - 1;
+      int2 tx_r = min(texel_fullres + int2(1, 0), max_tx);
+      int2 tx_l = max(texel_fullres - int2(1, 0), int2(0));
+      int2 tx_u = min(texel_fullres + int2(0, 1), max_tx);
+      int2 tx_d = max(texel_fullres - int2(0, 1), int2(0));
+      float d_r = reverse_z::read(texelFetch(srt.depth_tx, tx_r, 0).r);
+      float d_l = reverse_z::read(texelFetch(srt.depth_tx, tx_l, 0).r);
+      float d_u = reverse_z::read(texelFetch(srt.depth_tx, tx_u, 0).r);
+      float d_d = reverse_z::read(texelFetch(srt.depth_tx, tx_d, 0).r);
+      /* Penalize clamped border texels (tx == texel_fullres) and sky neighbors (d >= 1.0) so
+       * one-sided differences only select distinct, in-bounds surface neighbors. */
+      float err_r = (tx_r.x != texel_fullres.x && d_r < 1.0f) ? abs(d_r - depth) : FLT_MAX;
+      float err_l = (tx_l.x != texel_fullres.x && d_l < 1.0f) ? abs(d_l - depth) : FLT_MAX;
+      float err_u = (tx_u.y != texel_fullres.y && d_u < 1.0f) ? abs(d_u - depth) : FLT_MAX;
+      float err_d = (tx_d.y != texel_fullres.y && d_d < 1.0f) ? abs(d_d - depth) : FLT_MAX;
+      if (min(err_r, err_l) < FLT_MAX && min(err_u, err_d) < FLT_MAX) {
+        float3 vP_c = view.point_screen_to_view(float3(uv, depth));
+        float3 dPdx = (err_r <= err_l) ?
+                          (view.point_screen_to_view(
+                               float3((float2(tx_r) + 0.5f) / depth_extent, d_r)) -
+                           vP_c) :
+                          (vP_c - view.point_screen_to_view(
+                                      float3((float2(tx_l) + 0.5f) / depth_extent, d_l)));
+        float3 dPdy = (err_u <= err_d) ?
+                          (view.point_screen_to_view(
+                               float3((float2(tx_u) + 0.5f) / depth_extent, d_u)) -
+                           vP_c) :
+                          (vP_c - view.point_screen_to_view(
+                                      float3((float2(tx_d) + 0.5f) / depth_extent, d_d)));
+        float dx_len_sq = dot(dPdx, dPdx);
+        float dy_len_sq = dot(dPdy, dPdy);
+        if (dx_len_sq > 0.0f && dy_len_sq > 0.0f) {
+          /* Normalize tangent directions before cross() so rejection is scale-invariant across
+           * both tiny and huge scenes. */
+          float3 t_x = dPdx * inversesqrt(dx_len_sq);
+          float3 t_y = dPdy * inversesqrt(dy_len_sq);
+          float3 vN_geo = cross(t_x, t_y);
+          float len_sq = dot(vN_geo, vN_geo);
+          if (len_sq > 1e-8f) {
+            vN = vN_geo * inversesqrt(len_sq);
+            if (dot(vN, view.view_incident_vector(vP_c)) < 0.0f) {
+              vN = -vN;
+            }
+          }
+        }
+      }
+    }
   }
 
   /* Compress as the format is unsigned. */
@@ -669,8 +722,6 @@ void setup([[global_invocation_id]] const uint3 global_id,
   barrier();
 
   /* Re-project radiance. */
-  float2 uv = (float2(texel_fullres) + 0.5f) / float2(textureSize(srt.depth_tx, 0).xy);
-  float depth = reverse_z::read(texelFetch(srt.depth_tx, texel_fullres, 0).r);
   float3 P = view.point_screen_to_world(float3(uv, depth));
 
   float3 ssP_prev = view.ndc_to_screen(project_point(uni.raytrace_buf.history_persmat, P));

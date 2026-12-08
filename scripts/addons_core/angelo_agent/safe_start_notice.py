@@ -43,11 +43,11 @@ shown_failures = None   # (title, [(module, name, cause)], more) of the failed a
 
 def display_names(modules):
     """``modules`` as the person knows them: each add-on's own name, else its module name."""
-    import addon_utils
     try:
+        import addon_utils
         known = {module.__name__: module for module in addon_utils.modules(refresh=False)}
     except Exception:   # A name is a convenience: the module name stands.
-        known = {}
+        return list(modules)
     names = []
     for module in modules:
         found = known.get(module)
@@ -90,6 +90,7 @@ class FailuresCard(NoticeCard):
         from .update_card import WIDTH
         width = min(WIDTH * scale, region_w - 40 * scale)
         b = kit.Builder(view, scale, width, ui, padding=22)
+        width = b.width   # A side strip over the view may narrow it (card_room).
         icon = 40 * scale
         b.icon(self.icon, b.pad, b.y, 40)
         text_x = b.pad + icon + 14 * scale

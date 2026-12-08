@@ -14,6 +14,10 @@ G=$ROOT/extern/gtest
 INTERN=$ROOT/source/blender/python/intern
 ${CXX:-c++} -std=c++20 -O1 -pthread -Wall -Wextra -I"$G/include" -I"$G" -I"$OUT/shim" -I"$INTERN" \
   "$G/src/gtest-all.cc" "$G/src/gtest_main.cc" \
-  "$INTERN/bpy_angelo_guard_authority_core.cc" "$INTERN/bpy_angelo_guard_authority_core_test.cc" \
+  "$INTERN/bpy_angelo_guard_authority_core.cc" "$INTERN/bpy_angelo_guard_authority_keys.cc" \
+  "$INTERN/bpy_angelo_guard_authority_covers.cc" "$INTERN/bpy_angelo_guard_authority_ledger.cc" \
+  "$INTERN/bpy_angelo_guard_authority_pointer.cc" "$INTERN/bpy_angelo_guard_authority_tickets.cc" \
+  "$INTERN/bpy_angelo_guard_authority_core_test.cc" "$INTERN/bpy_angelo_guard_authority_keys_test.cc" \
+  "$INTERN/bpy_angelo_guard_authority_ledger_test.cc" "$INTERN/bpy_angelo_guard_authority_frames_test.cc" \
   -o "$OUT/core_tests"
 "$OUT/core_tests"

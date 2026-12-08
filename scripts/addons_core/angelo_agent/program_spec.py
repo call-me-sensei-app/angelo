@@ -9,12 +9,14 @@ from .request_recovery import FIELD as RECOVERY_FIELD, CITATION_SCHEMA, citation
 MAX_OPERATIONS = 32
 MAX_INPUT_OBJECTS = 64
 MAX_CHECKS = 32
+MAX_POST_VIEWS = 4
 
 REFERENCE_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 160}
 REVISION_SCHEMA = {"type": "string", "minLength": 1, "maxLength": 128}
 SET_SCHEMA = {"type": "array", "maxItems": MAX_INPUT_OBJECTS, "items": {
     "type": "object", "properties": {"handle": REFERENCE_SCHEMA, "revision": REVISION_SCHEMA},
     "required": ["handle", "revision"], "additionalProperties": False}}
+POST_VIEWS_SCHEMA = {"type": "array", "maxItems": MAX_POST_VIEWS, "items": {"type": "object"}}
 
 
 def _operation_schema():
@@ -44,7 +46,8 @@ def tools():
                  "expected_checks": {"type": "array", "maxItems": MAX_CHECKS, "items": _checks_schema(),
                                      "description": "Only requested results no operation states (dimensions "
                                                     "after a scale or modifier, counts, relations). The host checks "
-                                                    "what the operations imply itself: never restate it."}},
+                                                    "what the operations imply itself: never restate it."},
+                 "post_views": POST_VIEWS_SCHEMA},
                  "required": ["mode", "operations"], "additionalProperties": False},
              "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}}] + [
         {"name": name, "description": description,
@@ -125,7 +128,12 @@ def observed_check_references(arguments):
             if not reference.startswith("$") and not (reference in created and reference == check.get("target"))]
 
 
-def _created_name_targets(checks, operations, revisions, aliases):
+def _gone(check):
+    """The one check an object this program used up can pass: that it no longer exists (program_temporaries)."""
+    return check.get("kind") == "object_exists" and check.get("expected") is False
+
+
+def _created_name_targets(checks, operations, revisions, aliases, consumed=frozenset()):
     """Checks naming an object this program creates, bound to that creation's alias.
 
     "Create a cube named X" plans often check ``target: "X"``, which used to
@@ -137,7 +145,8 @@ def _created_name_targets(checks, operations, revisions, aliases):
     got that name: Blender suffixes a taken name (``Rig.001``), and not every
     creating kind derives a name check (``armature_create`` derives none), so
     without it the bound check could pass on a differently named object.
-    Anything else is left for the caller to reject.
+    A creation this program used up (``consumed``) is bound only by a check that it no longer exists; any other
+    check of it is refused in the used-up wording. Anything else is left for the caller to reject.
     """
     created, named = {}, []
     for operation in operations:
@@ -149,9 +158,15 @@ def _created_name_targets(checks, operations, revisions, aliases):
         if not target or target in revisions or target in aliases or len(created.get(target, ())) != 1:
             continue
         parameters = created[target][0]["parameters"]
+        if parameters.get("alias") and "$" + parameters["alias"].lstrip("$") in consumed:
+            if not _gone(check):
+                from .program_temporaries import USED_UP
+                raise ValueError(USED_UP % _shown(target))
+            check["target"] = "$" + parameters["alias"].lstrip("$")
+            continue
         if not parameters.get("alias"):
             number = 1
-            while "$created_%d" % number in aliases:
+            while "$created_%d" % number in aliases or "$created_%d" % number in consumed:
                 number += 1
             parameters["alias"] = "created_%d" % number
         alias = "$" + parameters["alias"].lstrip("$")
@@ -167,6 +182,22 @@ def _created_name_targets(checks, operations, revisions, aliases):
                                  "check that it gets that name: target it by its $alias" % _shown(check["expected"]))
             checks.append(check)
     return checks
+
+
+def operation_aliases(operation, batches):
+    """The aliases a canonical program operation creates, in order; ``batches`` counts the program's batches and
+    copies across calls. A batch or object_arrange defines one alias per copy and counts as one operation (copies
+    share one bound and one ordinal); a studio setup its camera alias; any other kind its ``alias``. The one
+    definition a program's validation and a plan's alias screen (``program_run.created_plan_aliases``) share."""
+    from .batch_spec import program_aliases as batch_aliases
+    from .action_placement_spec import arrange_program_aliases
+    params = operation["parameters"]
+    if operation["kind"] == "batch":
+        return batch_aliases(operation, batches)
+    if operation["kind"] == "object_arrange":
+        return arrange_program_aliases(operation, batches)
+    alias = params.get("alias") or (params.get("camera_alias") if operation["kind"] == "scene_studio_setup" else None)
+    return [alias] if alias else []
 
 
 def validate_program(name, arguments=None, *, derive_checks=False):
@@ -194,7 +225,7 @@ def validate_program(name, arguments=None, *, derive_checks=False):
                                           if RECOVERY_FIELD in arguments else {})}
     required = {"mode", "operations"}
     from .camera_guards import FIELD as MEASURED, validate as validate_measured  # Host-written (orbits), unpublished.
-    if set(arguments) - (required | {"read_set", "write_set", "expected_checks", RECOVERY_FIELD, MEASURED}) or required - set(arguments):
+    if set(arguments) - (required | {"read_set", "write_set", "expected_checks", "post_views", RECOVERY_FIELD, MEASURED}) or required - set(arguments):
         raise ValueError("Declare mode and operations (with read_set/write_set for existing objects); "
                          "no unexpected program fields")
     if type(arguments["mode"]) is not str or arguments["mode"] not in {"APPLY", "PREVIEW"}:
@@ -236,23 +267,30 @@ def validate_program(name, arguments=None, *, derive_checks=False):
     if len(operations) > MAX_OPERATIONS:
         raise ValueError("A native program requires 1-%s bounded operations; this one has %s: split it into several "
                          "programs (they can follow one another in one plan)" % (MAX_OPERATIONS, len(operations)))
-    from .action_catalog import VALIDATED_OPERATIONS, validate_operation, affected_references, written_references
+    from .action_catalog import (VALIDATED_OPERATIONS, WRAPPED_KINDS, validate_operation, affected_references,
+                                 written_references)
+    from .wrapped_op_schemas import operation_schema as wrapped_operation_schema
     from .read_only import thawed
-    from .batch_spec import program_aliases as batch_aliases
     write_handles = {entry["handle"] for entry in normalized["write_set"]}
     aliases, canonical, batches = set(), [], {}
+    from .program_temporaries import USED_UP, consumed_references
+    consumed = set()  # Aliases an earlier operation used up (joined, deleted, converted away): program_temporaries.
     from .open_values import wrapped
     def admitted(operation):
         # A $alias in an open map; a kind that is not a string (unhashable too) is validate_operation's to refuse.
-        if isinstance(operation, dict) and isinstance(operation.get("kind"), str) and operation["kind"] in VALIDATED_OPERATIONS:
-            operation = wrapped(operation, thawed(VALIDATED_OPERATIONS[operation["kind"]]),
-                                lambda text: text if text in aliases else None)
+        kind = operation.get("kind") if isinstance(operation, dict) else None
+        if isinstance(kind, str) and (kind in WRAPPED_KINDS or kind in VALIDATED_OPERATIONS):
+            # A wrapped kind's open positions from its sealed declaration, never a table a script could edit.
+            schema = wrapped_operation_schema(kind) if kind in WRAPPED_KINDS else thawed(VALIDATED_OPERATIONS[kind])
+            operation = wrapped(operation, schema, lambda text: text if text in aliases else None)
         operation = validate_operation(operation)
         # Every dependency has to have been observed and declared before work.
         for reference in affected_references(operation):
             if reference is None:
                 continue
             if reference.startswith("$"):
+                if reference in consumed:
+                    raise ValueError(USED_UP % _shown(reference))
                 if reference not in aliases:
                     raise ValueError("An operation references a missing or forward-created alias (%s): a $alias "
                                      "names only an object created earlier in this program; target an existing "
@@ -266,13 +304,15 @@ def validate_program(name, arguments=None, *, derive_checks=False):
         if unwritten:
             raise ValueError("Every mutated existing target (and object_join source) must appear in the write set (%s)"
                              % _shown(unwritten[0]))
-        alias = operation["parameters"].get("alias")
-        # A batch defines one alias per copy and counts as one operation; its copies have their own bound.
-        for alias in batch_aliases(operation, batches) if operation["kind"] == "batch" else [alias] if alias else []:
+        # A batch or object_arrange defines one alias per copy and counts as one operation; copies share one bound.
+        for alias in operation_aliases(operation, batches):
             reference = alias if alias.startswith("$") else "$" + alias
-            if reference in aliases:
+            if reference in aliases or reference in consumed:
                 raise ValueError("A created alias cannot be redefined within a program")
             aliases.add(reference)
+        for reference in consumed_references(operation):
+            aliases.discard(reference)
+            consumed.add(reference)
         return operation
 
     for index, operation in enumerate(operations):
@@ -285,18 +325,27 @@ def validate_program(name, arguments=None, *, derive_checks=False):
         raise ValueError("A program may request at most 32 expected checks")
     from .validation_spec import CHECK_SCHEMA, validate_checks
     if checks:
-        checks = [wrapped(check, CHECK_SCHEMA, lambda text: text if text in aliases else None) for check in checks]
-        checks = _created_name_targets(validate_checks(checks), canonical, revisions, aliases)
+        known = lambda text: text if text in aliases or text in consumed else None  # noqa: E731
+        checks = [wrapped(check, CHECK_SCHEMA, known) for check in checks]
+        checks = _created_name_targets(validate_checks(checks), canonical, revisions, aliases, consumed)
         from .program_names import private_name
         if any(check["kind"] == "object_name" and private_name(check["expected"]) for check in checks):
             raise ValueError("An object_name check cannot expect a private staged name (__angelo_...): expect the "
                              "name the object has after commit, as results report it")
     normalized["expected_checks"] = copy.deepcopy(checks)
+    if "post_views" in arguments:
+        from .program_run import validate_post_views
+        normalized["post_views"] = validate_post_views(arguments["post_views"], aliases=aliases, consumed=consumed)
     if MEASURED in arguments:
         normalized[MEASURED] = validate_measured(arguments[MEASURED], aliases)
     from .program_checks import admit_obligations
     for check in admit_obligations(normalized):
         target = check.get("target")
+        if target in consumed:
+            if _gone(check):
+                continue
+            from .program_temporaries import USED_UP
+            raise ValueError(USED_UP % _shown(target))
         if target and target not in revisions and target not in aliases:
             raise ValueError("Expected checks must target declared objects or existing staged aliases (%s is "
                              "neither): check an object this program creates through its $alias, an existing one "

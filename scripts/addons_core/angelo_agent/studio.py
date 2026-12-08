@@ -15,13 +15,15 @@ import gpu
 
 from . import card_kit as kit, chat_view as canvas, live_windows, studio_views, ui_tokens as tokens, edit_tool_hold
 from . import grant_gestures, studio_workflow_ops, studio_workflow_run as workflow_run, studio_workflows as workflows
-from .studio_state import (StudioLibrary, model_options, notice_rows, studio_layout, setup_text, top_row, FOLDER_ROWS,
+from . import scissor_rect
+from .studio_state import (StudioLibrary, model_options, studio_layout, setup_text, top_row, FOLDER_ROWS,
                            OPTION_LABELS)
 from .studio_generation import StudioJobs
 from .provider_registry import PROVIDER_NAMES, SPECS
 from .references import ReferenceStore, MIME
 from .studio_previews import release_preview
-from .display_text import describe_error, shown
+from . import studio_notice
+from .display_text import describe_error
 from .ui_text import iface_, n_
 
 language_id = "angelo_genai"
@@ -111,8 +113,7 @@ def prepare_area(window, area):
     area.spaces.active.prompt = ""
     region = next((r for r in area.regions if r.type == 'WINDOW'), None)
     if region:
-        # Console calls banner on every draw while scrollback is empty. Seed
-        # both native buffers once so bootstrap cannot steal field focus.
+        # Console banners every draw while scrollback is empty; seeding both buffers once keeps field focus.
         with bpy.context.temp_override(window=window, area=area, region=region):
             if not area.spaces.active.history:
                 bpy.ops.console.history_append(text="", current_character=0, remove_duplicates=False)
@@ -149,6 +150,7 @@ def copy_as_script(context):
     return {'CANCELLED'}
 
 
+@scissor_rect.hosted   # All of the callback: Blender's scissor and masks as found, put back (P1-11).
 def draw():
     global last_error, draw_count
     with tokens.themed():   # Studio follows the interface theme (ui_kit.rst, "Light and dark").
@@ -164,13 +166,15 @@ def draw():
             if width < 300 or height < 150:
                 canvas.shape(0, 0, width, height, tokens.CARD)
                 canvas.text(iface_("Media Studio · widen this editor"), 12, max(10, height - 24), 11, tokens.TEXT)
-                state["hits"], state["popup_hits"] = [], []
+                state.update(hits=[], popup_hits=[], geometry={}, covers=[], field_focus=None, focus=None)
+                state.pop("popover", None), state.pop("asset_press", None)   # Nothing drawn takes input.
                 consent_regions(area, region, state)   # No control drawn: none for C to ticket.
                 return
             if state["collapsed"] is None:
                 state["collapsed"] = width < 740
-            state["hits"], state["fields"] = [], {}
-            state["geometry"] = studio_layout(width, height, state["collapsed"])
+            state["hits"], state["fields"], state["covers"] = [], {}, []
+            notice = studio_notice.measure(state, width, height)   # Kept clear below the columns (studio_notice).
+            state["geometry"] = studio_layout(width, height, state["collapsed"], studio_notice.reserved(notice))
             gpu.state.blend_set('ALPHA')
             canvas.shape(0, 0, width, height, tokens.CARD)
             # Measured in the interface language, left to right (a translation widens its tab, never cuts it).
@@ -191,14 +195,8 @@ def draw():
                 rect = state["geometry"][name]
                 if rect[2] > 0 and rect[3] > 0:
                     function(state, rect)
-            if state.get("notice"):   # The whole sentence, wrapped (studio_state.notice_rows), never cut to one line.
-                rows = notice_rows(shown(state["notice"]), lambda part: canvas.measure(part, 11), max(100, width - 58))
-                box = 21 + 14 * len(rows)
-                canvas.shape(14, 15, width - 28, box, tokens.PANEL_HOVER, 8)
-                for index, row in enumerate(rows):
-                    canvas.text(row, 26, 15 + box - 23 - index * 14, 11, tokens.TEXT)
-                canvas.icon("close", width - 31, 15 + box / 2 - 1)
-                hit(state, (width - 47, 15, 33, box), "clear_notice")
+            if notice:   # The whole sentence, wrapped, never cut to one line; a cover over every hit beneath.
+                studio_notice.draw(state, width, notice, hit)
             popup(state, width, height)
             expanded_prompt(state, width, height)
             focus_ring(state)   # The keyboard's ring, over everything drawn (studio_draw).
@@ -208,7 +206,6 @@ def draw():
         except Exception as error:
             last_error = str(error)
             print("Angelo Media Studio draw:", error)
-            gpu.state.scissor_test_set(False)
             gpu.state.blend_set('NONE')
         finally:
             canvas_rtl.end()
@@ -217,12 +214,12 @@ def draw():
 def consent_regions(area, region, state):
     """Tell C where Studio draws its controls now (``studio.<action>``): the person's press on one mints its ticket and
     the click runs in that scope (``studio_input.activate``); Generate, Enhance and a workflow's run, check and fit."""
-    from . import grant_guard   # Focus: the keyboard's control, else the field being typed in (its Return).
+    from . import canvas_focus, grant_guard   # Focus: the keyboard's control, else the field typed in (its Return).
     hits = ([(rect, "popup", value) for rect, value in state.get("popup_hits", [])] if state.get("popover")
             else state.get("hits", []))
-    field = ("focus", state["field_focus"]) if state.get("field_focus") else None
-    grant_guard.canvas_regions(bpy.context.window, region, "studio:%d" % area.as_pointer(), hits, 1.0,
-                               state.get("mirror") is not None, prefix="studio.", focus=state.get("focus") or field)
+    focus = canvas_focus.reported_focus(state) or (state.get("field_focus") and ("focus", state["field_focus"]))
+    grant_guard.canvas_regions(bpy.context.window, region, "studio:%d" % area.session_uid, hits, 1.0,
+                               state.get("mirror") is not None, prefix="studio.", focus=focus)
 
 
 # Media Studio's Asset Browser library row (studio_draw.library_rows): action -> operator.
@@ -243,8 +240,10 @@ def top_row_end(state, width, height):
         from . import studio_to_flow
     except ImportError:
         studio_to_flow = None
-    if state["kind"] == "WORKFLOW":
-        return   # A workflow run already is a flow (Open in Generation Flow is on its card).
+    if studio_to_flow is not None and not studio_to_flow.converts(state["kind"]):
+        return   # Workflows (a run already is a flow) and Video (no flow step): no pill that could only fail.
+    if studio_to_flow is None and state["kind"] == "WORKFLOW":
+        return   # Without the module, the label: never on Workflows (Open in Generation Flow is on its card).
     if studio_to_flow is not None:
         # Drawn only where it clears the tabs and Create on its left (a narrow Studio shows the tabs whole).
         if width - studio_to_flow.pill_width(lambda text, size: canvas.measure(text, size)) - 14 >= state.get("tabs_end", width):
@@ -256,13 +255,11 @@ def top_row_end(state, width, height):
 def open_popup(state, action, anchor):
     entries, title = [], ""
     if action == "model":
-        from . import studio_video_ui
+        from . import model_routes
         title = n_("Select model")
         current = selected(state)
         for model in options(state):
-            description = iface_("{provider} · {account}", provider=PROVIDER_NAMES[SPECS[model["mode"]]["provider"]], account=setup_text(model, "account"))
-            note = studio_video_ui.rate_note(model["mode"], model["id"], state.get("video_resolution", "")) if state["kind"] == "VIDEO" else ""
-            entries.append({"label": model["name"], "description": " · ".join(filter(None, (description, note))),
+            entries.append({"label": model["name"], "description": model_routes.picker_description(model, state),
                 "value": (model["connection"], model["id"]), "selected": bool(current and (current["connection"], current["id"]) == (model["connection"], model["id"]))})
     elif action == "folder_picker":
         title = n_("Folders")
@@ -275,12 +272,14 @@ def open_popup(state, action, anchor):
         title = n_("Quality") if action == "quality" else n_("Background")
         choices = ("auto", "low", "medium", "high", "xhigh", "max") if action == "quality" else ("auto", "opaque", "transparent")
         entries = [{"label": OPTION_LABELS[c], "value": c, "selected": state[action] == c, "ui": True} for c in choices]
-    state["popover"] = {"action": action, "title": title, "entries": entries, "anchor": (anchor[0], anchor[1] + anchor[3]), "scroll": 0}
+    state["popover"] = {"action": action, "kind": state["kind"], "title": title, "entries": entries, "anchor": (anchor[0], anchor[1] + anchor[3]), "scroll": 0}
 
 
 def select_tab(state, kind):
     """Show Studio's ``kind`` tab: its own click, and an opener's (studio_toggle), which never reaches a grant."""
-    state.update(kind=kind, create_scroll=0, grid_scroll=0, field_focus=None, selection=None)
+    for key in ("popover", "popup_rect", "popup_hover"):
+        state.pop(key, None)
+    state.update(kind=kind, create_scroll=0, grid_scroll=0, field_focus=None, selection=None, popup_hits=[])
 
 
 def click(context, state, action, value, rect):
@@ -313,21 +312,21 @@ def click(context, state, action, value, rect):
     elif action == "refresh":
         library().reload()
     elif action in {"reference", "import"}:
-        bpy.ops.angelo.studio_files('INVOKE_DEFAULT', purpose="REFERENCE" if action == "reference" else "IMPORT", area_pointer=str(context.area.as_pointer()))
+        bpy.ops.angelo.studio_files('INVOKE_DEFAULT', purpose="REFERENCE" if action == "reference" else "IMPORT", area_pointer=str(context.area.session_uid))
     elif action == "url":
-        bpy.ops.angelo.studio_url('INVOKE_DEFAULT', area_pointer=str(context.area.as_pointer()))
+        bpy.ops.angelo.studio_url('INVOKE_DEFAULT', area_pointer=str(context.area.session_uid))
     elif action == "remove_reference":
         state["references"] = [r for r in state["references"] if r["id"] != value]
     elif action == "folder_new":
-        bpy.ops.angelo.studio_folder('INVOKE_DEFAULT', area_pointer=str(context.area.as_pointer()))
+        bpy.ops.angelo.studio_folder('INVOKE_DEFAULT', area_pointer=str(context.area.session_uid))
     elif action == "generate":
-        bpy.ops.angelo.studio_generate('INVOKE_DEFAULT', area_pointer=str(context.area.as_pointer()))
+        bpy.ops.angelo.studio_generate('INVOKE_DEFAULT', area_pointer=str(context.area.session_uid))
     elif action == "enhance":
-        bpy.ops.angelo.studio_enhance('INVOKE_DEFAULT', area_pointer=str(context.area.as_pointer()))
+        bpy.ops.angelo.studio_enhance('INVOKE_DEFAULT', area_pointer=str(context.area.session_uid))
     elif action == "expand":
-        bpy.ops.angelo.studio_prompt('INVOKE_DEFAULT', area_pointer=str(context.area.as_pointer()), prompt=state["prompt"])
+        bpy.ops.angelo.studio_prompt('INVOKE_DEFAULT', area_pointer=str(context.area.session_uid), prompt=state["prompt"])
     elif action == "review_enhance":
-        bpy.ops.angelo.studio_prompt('INVOKE_DEFAULT', area_pointer=str(context.area.as_pointer()), prompt=state["enhanced"], enhanced=True)
+        bpy.ops.angelo.studio_prompt('INVOKE_DEFAULT', area_pointer=str(context.area.session_uid), prompt=state["enhanced"], enhanced=True)
     elif action == "discard_enhance":
         state["enhanced"] = None
     elif action == "undo_enhance":
@@ -343,7 +342,7 @@ def click(context, state, action, value, rect):
         state.pop("prompt_dialog", None)
         state["field_focus"] = None
     elif action == "asset":
-        bpy.ops.angelo.studio_asset('INVOKE_DEFAULT', asset_id=value, area_pointer=str(context.area.as_pointer()))
+        bpy.ops.angelo.studio_asset('INVOKE_DEFAULT', asset_id=value, area_pointer=str(context.area.session_uid))
     elif action == "to_flow":
         from . import studio_to_flow
         studio_to_flow.turn_into_flow(context, state)
@@ -367,10 +366,10 @@ def attach(state, paths):
 def defer_drop(window, area):
     line = area.spaces.active.history[-1] if area.spaces.active.history else None
     before = line.body if line else ""
-    pointer, wp = area.as_pointer(), window.as_pointer()
+    pointer, wp = area.session_uid, window.session_uid
 
     def finish(current_window):   # The live window (live_windows.deferred waits while it is between screens), or None.
-        target = next((a for a in live_windows.areas(current_window) if a.as_pointer() == pointer and is_studio(a)), None)
+        target = next((a for a in live_windows.areas(current_window) if a.session_uid == pointer and is_studio(a)), None)
         if not target or not target.spaces.active.history:
             return None
         history = target.spaces.active.history[-1]
@@ -383,7 +382,7 @@ def defer_drop(window, area):
                 view(target)["notice"] = describe_error(error)
         redraw()
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, wp, finish), first_interval=.03)
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(wp), finish), first_interval=.03)
 
 
 def cancel_requests():

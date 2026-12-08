@@ -13,8 +13,8 @@ from bpy.types import Operator
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from . import studio as core   # Rebound state (_jobs) is read through the module.
 from .fal_video import RESUMABLE
-from .provider_registry import PROVIDER_NAMES, SPECS, is_coding, service_mode
-from .studio_state import KIND_LABELS, error_text, model_label, status_title
+from .provider_registry import PROVIDER_NAMES, is_coding
+from .studio_state import KIND_LABELS, error_text, model_label, request_of, status_title
 from .ui_text import iface_, n_, rpt_
 from .studio_input import state_for
 from .studio import (  # noqa: E402 (studio imports this module after defining these)
@@ -177,16 +177,20 @@ class ANGELO_OT_studio_asset(Operator):
             op.asset_id = self.asset_id
             layout.label(text=iface_("Drag items into the 3D view, onto objects, the Outliner, the chat or a node editor"),
                          translate=False)
-        active, service = self.asset_id in core._jobs.active, service_of(asset)
-        if active and service == "seedream_api":   # byteplus_video: a created task can't be stopped safely.
+        # The job's provider from its record (a saved task, its mode, a saved fal request: studio_state.job_provider),
+        # and what it makes: a Seedream image is not a BytePlus video, nor a mode-less BytePlus task fal's (Codex r2).
+        from .studio_state import job_provider
+        active, provider = self.asset_id in core._jobs.active, job_provider(asset)
+        followed = asset["kind"] in {"VIDEO", "3D"} or (provider == PROVIDER_NAMES["FAL"] and asset["kind"] == "IMAGE")
+        if active and provider == PROVIDER_NAMES["BYTEPLUS"] and asset["kind"] == "VIDEO":   # A created task can't
             layout.label(text="BytePlus can't stop a video once it's sent: it finishes, is billed and is saved here.")
-        elif active and (asset["kind"] == "VIDEO" or service == "fal_api"):
+        elif active and provider == PROVIDER_NAMES["FAL"] and followed:
             op = layout.operator("angelo.studio_asset_action", text=iface_("Cancel at fal"), translate=False)
-            op.action, op.asset_id = "STOP", self.asset_id
+            op.action, op.asset_id, op.request = "CANCEL", self.asset_id, request_of(asset)   # What was shown.
             layout.label(text="fal cancels a queued request; one already started may still finish and be billed.")
-        elif asset["kind"] == "VIDEO" and asset["status"] in RESUMABLE:
+        elif provider == PROVIDER_NAMES["FAL"] and followed and asset["status"] in RESUMABLE:   # Paused: fal 3D too.
             op = layout.operator("angelo.studio_asset_action", text="Stop local monitoring")
-            op.action, op.asset_id = "STOP", self.asset_id
+            op.action, op.asset_id, op.request = "STOP_LOCAL", self.asset_id, request_of(asset)
         elif self.asset_id in core._jobs.active:
             op = layout.operator("angelo.studio_asset_action", text="Stop local monitoring")
             op.action, op.asset_id = "STOP", self.asset_id
@@ -206,9 +210,12 @@ class ANGELO_OT_studio_asset_action(Operator):
     action: StringProperty(options={'SKIP_SAVE'})
     asset_id: StringProperty(options={'SKIP_SAVE'})
     area_pointer: StringProperty(options={'SKIP_SAVE'})
+    request: StringProperty(options={'SKIP_SAVE'})   # CANCEL / STOP_LOCAL: the request the clicked button was for.
 
     def execute(self, context):
         try:
+            if self.action in {"CANCEL", "STOP_LOCAL"}:
+                return self._stop_shown(self.action == "CANCEL")
             if self.action == "STOP" and self.asset_id in core._jobs.active:
                 core._jobs.stop(self.asset_id)
             elif self.action == "STOP":   # A video no worker follows (paused, or waiting for its connection).
@@ -223,6 +230,25 @@ class ANGELO_OT_studio_asset_action(Operator):
         except (ValueError, OSError, KeyError) as error:
             self.report({'ERROR'}, error_text(error))
             return {'CANCELLED'}
+
+    def _stop_shown(self, remote):
+        """The clicked button's own action, on the request it showed, or nothing: "Cancel at fal" only while a worker
+        here follows that request; "Stop local monitoring" only while none does (a resume may attach one between the
+        draw and the click), and never a cancel at fal."""
+        asset = library().assets[self.asset_id]
+        if (request_of(asset) != self.request or (self.asset_id in core._jobs.active) != remote
+                or (not remote and asset.get("status") not in RESUMABLE)):   # Finished or stopped since: no stop.
+            self.report({'WARNING'}, rpt_("This request changed after its details were shown; nothing was stopped. "
+                                          "Open its details again"))
+            redraw()
+            return {'CANCELLED'}
+        if remote:
+            core._jobs.stop(self.asset_id)
+        else:
+            from . import video_resume
+            video_resume.stop_following(library(), asset)
+        redraw()
+        return {'FINISHED'}
 
 
 class ANGELO_OT_studio_import_3d(Operator):
@@ -275,6 +301,8 @@ class ANGELO_OT_studio_export(Operator):
             target = Path(self.filepath)
             if not target.is_absolute() or target.exists():
                 raise ValueError(n_("Choose a new absolute output path; existing files are never overwritten"))
+            if inside(target, library().directory):   # Its files belong to its assets.
+                raise ValueError(n_("Choose a folder outside the Media Studio library"))
             owned_paths.require_writable(target)
             shutil.copyfile(source, target)
             return {'FINISHED'}
@@ -283,10 +311,22 @@ class ANGELO_OT_studio_export(Operator):
             return {'CANCELLED'}
 
 
-def service_of(asset):
-    """The personal service an asset's connection mode uses ("" when it has none, or one no longer known)."""
-    mode = asset.get("mode") or ""
-    return service_mode(mode) if mode in SPECS else ""
+def inside(target, folder):
+    """Whether ``target`` (a path that may not exist yet) is in ``folder``, by the identity of its nearest existing
+    folder and each one above it, never by spelling (a case alias on macOS, a link, ``..``): True when unsure."""
+    import os
+    try:
+        if Path(target).resolve().is_relative_to(Path(folder).resolve()):   # Through every link on the way.
+            return True
+        for spelling in (Path(target), Path(target).resolve()):   # As written, and through every link on the way.
+            known = spelling.parent
+            while not known.exists() and known != known.parent:
+                known = known.parent
+            if any(os.path.samefile(above, folder) for above in (known, *known.parents) if above.exists()):
+                return True
+        return False
+    except OSError:
+        return True
 
 
 grant_guard.guard(ANGELO_OT_enhancer_settings)   # Only the person's click grants (grant_guard).

@@ -74,14 +74,21 @@ RUNTIMES = {
     "codex": {"label": "Codex", "floor": (0, 160, 0), "ceiling": (0, 162, 0),
               "relies_on": "app-server experimentalApi and the undocumented -c keys",
               "update": "npm install -g @openai/codex, or brew upgrade --cask codex"},
+    # Google's official Antigravity CLI, for its ACP server (``agy acp``, doc/angelo/ai_providers.rst, "Gemini
+    # subscription"): the floor is the first release T3 Code's published guide names for the ACP server with session
+    # config options (1.5.1); the ceiling the newest the release's live proof ran on.
+    "agy": {"label": "Antigravity CLI", "floor": (1, 5, 1), "ceiling": (1, 5, 12),
+            "relies_on": "agy acp with session config options", "update": "agy update"},
 }
 INSTALL = {"claude": "npm install -g @anthropic-ai/claude-code, or brew install --cask claude-code",
-           "codex": "npm install -g @openai/codex, or brew install --cask codex"}
+           "codex": "npm install -g @openai/codex, or brew install --cask codex",
+           "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash"}
 # Linux has no Homebrew casks: Claude Code's own installer or npm, and npm for Codex (a release bundles its own).
 LINUX_INSTALL = {"claude": "curl -fsSL https://claude.ai/install.sh | bash, or npm install -g @anthropic-ai/claude-code",
-                 "codex": "npm install -g @openai/codex"}
+                 "codex": "npm install -g @openai/codex",
+                 "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash"}
 LINUX_UPDATE = {"claude": "claude update, or npm install -g @anthropic-ai/claude-code",
-                "codex": "npm install -g @openai/codex"}
+                "codex": "npm install -g @openai/codex", "agy": "agy update"}
 CODEX_BUNDLE = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
 
 PROBE_SECONDS = 2.0          # The login-shell probe is killed after this long, once per process.
@@ -235,7 +242,7 @@ def find_executable(name, configured=""):
     (C's ``may_run`` still refuses one a script wrote; nothing is kept past the process)."""
     found = _find_executable(name, configured)
     if found:
-        owned_paths.vouch_program(found)   # Its real file too, through a link (an installer's versions/X).
+        cli_windows.vouch_found(found)   # Its real file through a link (versions/X), and a shim's script.
     return found
 
 
@@ -290,19 +297,25 @@ def chosen(name):
 def _find_windows(name, configured, environ, registry=None):
     """Configured file, PATH, the ChatGPT app's codex, well-known folders, then the PATH saved in the registry."""
     configured = (configured or "").strip()
-    found = None
-    for candidate in (os.path.expandvars(os.path.expanduser(configured)) if configured else "",
-                      shutil.which(name, path=_process_path()),
-                      *(cli_windows.chatgpt_codex(environ) if name == "codex" else ())):
-        if candidate and Path(candidate).is_file():
-            found = candidate
-            break
+    found, skipped, changed = None, [], []
+    configured_file = os.path.expandvars(os.path.expanduser(configured)) if configured else ""
+    if configured_file and os.path.isabs(configured_file) and Path(configured_file).is_file():
+        found = configured_file   # The person's own choice in Preferences: a full path, never one relative to a folder.
+    # Everything Angelo finds by itself, PATH included, must be a place nobody else can change (cli_windows).
+    found = found or cli_windows.which_trusted(name, _process_path().split(os.pathsep), skipped=skipped, changed=changed)
+    found = found or next(iter(cli_windows.chatgpt_codex(environ) if name == "codex" else ()), None)
     directories = cli_windows.known_directories(environ, Path.home())
-    found = found or shutil.which(name, path=os.pathsep.join(directories))
-    found = found or shutil.which(name, path=os.pathsep.join(cli_windows.registry_path(registry)))
-    if not found:
-        raise RpcError(not_found_message(name, configured, directories, platform="win32"))
-    if name == "claude" and cli_windows.git_bash(environ, shutil.which) is None:
+    found = found or cli_windows.which_trusted(name, directories, skipped=skipped, changed=changed)
+    found = found or cli_windows.which_trusted(name, cli_windows.registry_path(registry), skipped=skipped, changed=changed)
+    if not found and changed:   # A copy an agent script changed: Angelo's own refusal, saying how to clear it.
+        try:
+            owned_paths.require_runnable(changed[0])
+        except PermissionError as error:
+            raise RpcError(str(error)) from None
+    if not found:   # A copy skipped as changeable by others is the reason to give, in the person's language.
+        raise RpcError(cli_windows.skipped_text(RUNTIMES[name]["label"], skipped[0]) if skipped
+                       else not_found_message(name, configured, directories, platform="win32"))
+    if name == "claude" and cli_windows.git_bash(environ, _process_path()) is None:
         raise RpcError(cli_windows.GIT_BASH_MISSING)
     return found
 
@@ -323,7 +336,7 @@ def with_runtime_path(env, executable, windows=None):
     path = env.get(key, "")
     own = os.path.dirname(executable)
     if windows and "CLAUDE_CODE_GIT_BASH_PATH" not in env:
-        bash = cli_windows.git_bash(env, lambda name: shutil.which(name, path=path))
+        bash = cli_windows.git_bash(env, path)
         if bash:
             env["CLAUDE_CODE_GIT_BASH_PATH"] = bash
     present = path.split(os.pathsep)
@@ -339,9 +352,12 @@ def with_runtime_path(env, executable, windows=None):
 
 def _find_node(env):
     """node.exe for an npm shim's script: on the child's PATH, in the well-known folders or the saved PATH."""
-    path = os.pathsep.join([env.get(_path_key(env, True), ""), *cli_windows.known_directories(os.environ, Path.home()),
-                            *cli_windows.registry_path()])
-    found = shutil.which("node.exe", path=path)
+    skipped = []
+    found = cli_windows.which_trusted("node.exe", [*env.get(_path_key(env, True), "").split(os.pathsep),
+                                                   *cli_windows.known_directories(os.environ, Path.home()),
+                                                   *cli_windows.registry_path()], skipped=skipped)
+    if not found and skipped:
+        raise RpcError(cli_windows.skipped_text("Node.js", skipped[0]))
     if not found:
         raise RpcError("Node.js was not found, and this CLI was installed with npm, which runs it with Node.js. Install "
                        "Node.js LTS (https://nodejs.org, or run: winget install OpenJS.NodeJS.LTS), then reconnect.")
@@ -357,8 +373,8 @@ def runtime_command(command, env, windows=None):
         return command
     try:
         args, extra = cli_windows.launch_command(command, lambda: _find_node(env), env)
-    except cli_windows.UnsafeBatchArguments as error:
-        raise RpcError(str(error)) from None
+    except cli_windows.UnsafeBatchArguments as error:   # Its Text: the chat's error row shows it translated.
+        raise RpcError(error.args[0]) from None
     env.update(extra)
     return args
 
@@ -377,14 +393,14 @@ def launch(command, *, env, **kwargs):
     if relay is not None:
         return relay(command, env=env, **kwargs)
     argv = runtime_command(command, env)
-    owned_paths.require_runnable(argv[0])   # Installed, on PATH or the person's pick, never one from state (C).
+    owned_paths.runnable_argv(argv)   # Installed, on PATH or the person's pick, never one from state (C).
     return child_process.popen(argv, env=env, **kwargs)
 
 
 def run_cli(command, *, env, **kwargs):
     """Run a provider CLI to completion like ``subprocess.run`` (a timeout ends its whole process tree)."""
     argv = runtime_command(command, env)
-    owned_paths.require_runnable(argv[0])
+    owned_paths.runnable_argv(argv)
     return child_process.run(argv, env=env, **kwargs)
 
 

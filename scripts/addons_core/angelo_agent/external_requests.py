@@ -22,7 +22,7 @@ import uuid
 from collections import deque
 from pathlib import Path
 
-from . import kept_state, owned_paths, shared_replace
+from . import kept_state, nofollow, owned_paths, shared_replace
 
 WORK_QUEUE_SIZE = 16
 MAIN_THREAD_TIMEOUT = 10.0
@@ -201,10 +201,10 @@ class AuditLog:
 
     def record(self, **fields):
         line = (json.dumps(dict(fields, time=round(time.time(), 3)), sort_keys=True) + "\n").encode("utf-8")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
         with self._lock:
             try:
-                descriptor = os.open(owned_paths.require_writable(self.path), flags, 0o600)
+                descriptor = nofollow.open(owned_paths.require_writable(self.path), flags, 0o600)
                 try:
                     os.write(descriptor, line)
                     size = os.fstat(descriptor).st_size

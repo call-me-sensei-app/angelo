@@ -37,6 +37,14 @@ struct Main;
 void wm_exit_schedule_delayed(const bContext *C);
 
 /**
+ * Write the session recovery file (File > Recover > Last Session), as a quit does.
+ * \return true when written.
+ */
+bool wm_exit_session_recovery_write(Main *bmain);
+/** The project's settings and the last project, as a quit keeps them (no GPU needed). */
+void wm_exit_project_data_store(Main *bmain);
+
+/**
  * Reference of the #ND_FILEREAD notifier a checkpoint Restore sends: its document holds Sculpt
  * state that its private BASE file does not, so the read leaves the document modified instead
  * of saved (quit prompts, auto-save writes it). Compared by address only.

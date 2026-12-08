@@ -69,41 +69,80 @@ class Surface:
         self.positions = np.asarray(positions, dtype=np.float64)[used]
         self.triangles = local.reshape(-1, 3)
         self.tree = None
+        self._bbox_min = self.positions.min(axis=0) if len(self.positions) else np.full(3, np.inf)
+        self._bbox_max = self.positions.max(axis=0) if len(self.positions) else np.full(3, -np.inf)
         try:
             from mathutils.bvhtree import BVHTree
         except ImportError:
             BVHTree = None
         if BVHTree is not None and len(self.triangles):
             self.tree = BVHTree.FromPolygons(self.positions.tolist(), self.triangles.tolist())
+        elif len(self.triangles):
+            tri = self.positions[self.triangles]
+            centre = tri.mean(axis=1)
+            size = np.linalg.norm(tri - centre[:, None], axis=2).max(axis=1)
+            face = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            face /= np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-30)
+            self._tri_a, self._tri_b, self._tri_c = tri[:, 0], tri[:, 1], tri[:, 2]
+            self._origin = centre[0]
+            self._rel_centre = centre - self._origin
+            self._c2 = (self._rel_centre * self._rel_centre).sum(axis=1)
+            self._size, self._face = size, face
 
     def nearest(self, points, reach):
         """(points, normals, triangle indices) of the nearest skin to each query point; NaN points and index -1
         where none is within ``reach``."""
-        hits = np.full((len(points), 3), np.nan)
-        normals = np.zeros((len(points), 3))
-        index = np.full(len(points), -1, dtype=np.int64)
-        if not len(self.triangles):
+        pts = np.asarray(points, dtype=np.float64)
+        hits = np.full((len(pts), 3), np.nan)
+        normals = np.zeros((len(pts), 3))
+        index = np.full(len(pts), -1, dtype=np.int64)
+        if not len(self.triangles) or not len(pts):
             return hits, normals, index
         if self.tree is not None:
-            for i, p in enumerate(points):
+            for i, p in enumerate(pts):
                 found = self.tree.find_nearest(tuple(p), reach)
                 if found[0] is not None:
                     hits[i], normals[i], index[i] = found[0][:], found[1][:], found[2]
             return hits, normals, index
-        tri = self.positions[self.triangles]
-        centre = tri.mean(axis=1)
-        size = np.linalg.norm(tri - centre[:, None], axis=2).max(axis=1)
-        face = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        face /= np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-30)
-        for i, p in enumerate(points):
-            near = np.where(np.linalg.norm(centre - p, axis=1) - size <= reach)[0]
-            if not len(near):
+        finite = bool(np.isfinite(reach))
+        reach2 = reach * reach if finite else np.inf
+        if finite:
+            delta = np.maximum(0.0, np.maximum(pts - self._bbox_max, self._bbox_min - pts))
+            cand = np.flatnonzero((delta * delta).sum(axis=1) <= reach2)
+            if not len(cand):
+                return hits, normals, index
+        else:
+            cand = np.arange(len(pts), dtype=np.int64)
+        a, b, c = self._tri_a, self._tri_b, self._tri_c
+        rel_c, c2, size, face = self._rel_centre, self._c2, self._size, self._face
+        lim2 = (reach + size) ** 2 * (1.0 + 1e-9) + 1e-12 if finite else None
+        step = max(1, min(128, 65536 // max(1, len(rel_c))))
+        for start in range(0, len(cand), step):
+            batch = cand[start:start + step]
+            sub = pts[batch]
+            if finite:
+                rsub = sub - self._origin
+                cd2 = (rsub * rsub).sum(axis=1)[:, None] + c2[None, :] - 2.0 * (rsub @ rel_c.T)
+                pi, ti = np.where(cd2 <= lim2[None, :])
+            else:
+                pi = np.repeat(np.arange(len(sub)), len(rel_c))
+                ti = np.tile(np.arange(len(rel_c)), len(sub))
+            if not len(pi):
                 continue
-            closest = _closest_on_triangles(p, tri[near, 0], tri[near, 1], tri[near, 2])
-            d = np.linalg.norm(closest - p, axis=1)
-            k = int(np.argmin(d))
-            if d[k] <= reach:
-                hits[i], normals[i], index[i] = closest[k], face[near[k]], near[k]
+            closest = _closest_on_triangles(sub[pi], a[ti], b[ti], c[ti])
+            d2 = ((closest - sub[pi]) ** 2).sum(axis=1)
+            ok = d2 <= reach2
+            if not ok.any():
+                continue
+            pi, ti, closest, d2 = pi[ok], ti[ok], closest[ok], d2[ok]
+            order = np.lexsort((ti, d2, pi))
+            pi_o = pi[order]
+            keep = np.empty(len(pi_o), dtype=bool)
+            keep[0] = True
+            keep[1:] = pi_o[1:] != pi_o[:-1]
+            win = order[keep]
+            out = batch[pi[win]]
+            hits[out], normals[out], index[out] = closest[win], face[ti[win]], ti[win]
         return hits, normals, index
 
 

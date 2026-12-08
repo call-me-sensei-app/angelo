@@ -7,6 +7,8 @@
  */
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -87,12 +89,22 @@ struct PrefetchJob {
   int cache_flags = 0; /* Only used to detect cache flag changes. */
 
   /* Control: */
+  /* Angelo: atomic, the prefetch thread and the main thread both read and write these without a
+   * common lock (prefetch_stop() spins on `running`). The worker clears `running` last, with
+   * release order, after its final write to the job's shared state; a reader that sees it false
+   * may free the job's evaluated data. */
   /* Set by prefetch. */
-  bool running = false;
-  bool waiting = false;
-  bool stop = false;
+  std::atomic<bool> running = false;
+  std::atomic<bool> waiting = false;
+  std::atomic<bool> stop = false;
   /* Set from outside. */
-  bool is_scrubbing = false;
+  std::atomic<bool> is_scrubbing = false;
+  /* Angelo: bumped (under the suspend mutex) by every resume; the worker sleeps only while it has
+   * seen the latest one. Posts made between two of the worker's loads coalesce: it refreshes its
+   * range once, for the latest generation it read. */
+  std::atomic<uint64_t> resume_generation = 0;
+  /* Worker only: the resume generation it last refreshed its range for. */
+  uint64_t resume_seen = 0;
 
  public:
   void init_depsgraph();
@@ -404,8 +416,15 @@ static void seq_prefetch_resume(Scene *scene)
 {
   PrefetchJob *pfjob = seq_prefetch_job_get(scene);
 
-  if (pfjob && pfjob->waiting) {
+  if (pfjob && pfjob->running) {
+    /* Angelo: post the resume under the suspend mutex. The worker holds it only to compare the
+     * generation and enter the wait (never while it evicts cache entries or renders), so a draw
+     * waits at most for that, and a resume can no longer land between the worker's check and its
+     * wait and be lost until the next draw. */
+    BLI_mutex_lock(&pfjob->prefetch_suspend_mutex);
+    pfjob->resume_generation.fetch_add(1, std::memory_order_release);
     BLI_condition_notify_one(&pfjob->prefetch_suspend_cond);
+    BLI_mutex_unlock(&pfjob->prefetch_suspend_mutex);
   }
 }
 
@@ -566,16 +585,31 @@ static bool seq_prefetch_need_suspend(PrefetchJob *pfjob)
 
 static void seq_prefetch_do_suspend(PrefetchJob *pfjob)
 {
-  BLI_mutex_lock(&pfjob->prefetch_suspend_mutex);
-  while (seq_prefetch_need_suspend(pfjob) &&
-         (pfjob->scene->ed->cache_flag & SEQ_CACHE_PREFETCH_ENABLE) && !pfjob->stop)
-  {
+  /* Angelo: whether to sleep is decided outside the suspend mutex (it may evict cache entries);
+   * the mutex covers only the generation check and the wait. A resume the worker has not seen
+   * refreshes its range first: after a seek, the old range may be what keeps the cache full. */
+  while (!pfjob->stop) {
+    const uint64_t generation = pfjob->resume_generation.load(std::memory_order_acquire);
+    if (generation != pfjob->resume_seen) {
+      pfjob->resume_seen = generation;
+      seq_prefetch_update_area(pfjob);
+    }
+    /* Stop first: a stop posted during the range refresh never waits for an eviction pass. */
+    if (pfjob->stop || !(pfjob->scene->ed->cache_flag & SEQ_CACHE_PREFETCH_ENABLE) ||
+        !seq_prefetch_need_suspend(pfjob))
+    {
+      break;
+    }
+    /* Suspended from the first decision until the loop ends, across wakeups and retries: a draw
+     * that saw it cleared while the worker rescans would queue another redraw and resume. */
     pfjob->waiting = true;
-    BLI_condition_wait(&pfjob->prefetch_suspend_cond, &pfjob->prefetch_suspend_mutex);
-    seq_prefetch_update_area(pfjob);
+    BLI_mutex_lock(&pfjob->prefetch_suspend_mutex);
+    if (pfjob->resume_generation.load(std::memory_order_relaxed) == generation && !pfjob->stop) {
+      BLI_condition_wait(&pfjob->prefetch_suspend_cond, &pfjob->prefetch_suspend_mutex);
+    }
+    BLI_mutex_unlock(&pfjob->prefetch_suspend_mutex);
   }
   pfjob->waiting = false;
-  BLI_mutex_unlock(&pfjob->prefetch_suspend_mutex);
 }
 
 static void *seq_prefetch_frames(void *job)
@@ -630,8 +664,11 @@ static void *seq_prefetch_frames(void *job)
     seq_prefetch_update_area(pfjob);
   }
 
-  pfjob->running = false;
+  /* Angelo: the last write to shared state first; a reader that sees `running` false may free
+   * or rebuild `scene_eval` at once (prefetch_stop() then seq_prefetch_free(), or
+   * seq_prefetch_start_ex() rebuilding the evaluated scene before it joins this thread). */
   pfjob->scene_eval->ed->runtime->prefetch_job = nullptr;
+  pfjob->running.store(false, std::memory_order_release);
 
   return nullptr;
 }

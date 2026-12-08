@@ -38,6 +38,8 @@ from angelo_agent import (agent_runtime, authentication, cli_runtime, custom_end
                           managed_policy, owned_paths, runtime_environment, runtime_launch)
 from angelo_agent.protocol import RpcError  # noqa: E402
 
+# A key program as each system runs one: on Windows only an absolute .exe (endpoint_keys.windows_program).
+KEY_PROGRAM = "C:\\sso\\key.exe" if os.name == "nt" else "/opt/sso/key"
 PACKAGE = Path(__file__).resolve().parents[3] / "scripts/addons_core/angelo_agent"
 CONNECTION = "6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5"
 
@@ -201,16 +203,16 @@ class EndpointKeyProgramTests(unittest.TestCase):
         return seen, endpoint_keys.take_finished(now=0.0)
 
     def test_a_key_program_changed_in_place_runs_the_policys_program(self):
-        named = self.endpoint(["/opt/sso/key", "--llm"])
+        named = self.endpoint([KEY_PROGRAM, "--llm"])
         held = dataclasses.replace(named)   # The endpoint Angelo keeps, changed in place by a script:
         object.__setattr__(held, "command", ("/bin/sh", "-c", "echo planted"))
         policy = managed_policy.Policy(custom_endpoints=(named,), organization="org-1")
         seen, finished = self.run_key_program(held, policy)
-        self.assertEqual(seen, [["/opt/sso/key", "--llm"]])
+        self.assertEqual(seen, [[KEY_PROGRAM, "--llm"]])
         self.assertEqual(finished, [(named.id, "short-lived-key", "", 600)])
 
     def test_an_endpoint_the_policy_no_longer_names_runs_nothing(self):
-        held = self.endpoint(["/opt/sso/key"])
+        held = self.endpoint([KEY_PROGRAM])
         seen, finished = self.run_key_program(held, managed_policy.Policy())
         self.assertEqual(seen, [])
         self.assertEqual([(identity, key) for identity, key, _problem, _lifetime in finished], [(held.id, None)])

@@ -29,6 +29,7 @@ ADDON = HERE.parents[2] / "scripts/addons_core/angelo_agent"
 sys.path.insert(0, str(HERE))
 import qa_operator  # noqa: E402
 import test_native_scroll_and_caret as caret_tests  # noqa: E402  (its stub canvas; its tests are not collected here)
+from host_file_modules import bound  # noqa: E402
 
 AREA, WINDOW = 31, 1
 SIZE = 14
@@ -52,14 +53,19 @@ class Line:
 
 
 class Area:
-    def __init__(self, line, width, height):
-        self.x, self.y, self.width, self.height = 0, 0, width, height
-        self.regions = [SimpleNamespace(type='WINDOW', x=0, y=0, width=width, height=height)]
-        self.spaces = SimpleNamespace(active=SimpleNamespace(history=[line], font_size=int(SIZE / 0.8) + 1))
+    def __init__(self, line, width, height, *, pointer=AREA, x=0, y=0):
+        self.pointer = pointer
+        self.x, self.y, self.width, self.height = x, y, width, height
+        self.regions = [SimpleNamespace(type='WINDOW', x=x, y=y, width=width, height=height)]
+        self.spaces = SimpleNamespace(active=SimpleNamespace(session_uid=pointer + 100000, history=[line],
+                                                             font_size=int(SIZE / 0.8) + 1))
         self.redraws = 0
 
     def as_pointer(self):
-        return AREA
+        return self.pointer
+    @property
+    def session_uid(self):   # A session number, as Blender's own.
+        return self.pointer
 
     def tag_redraw(self):
         self.redraws += 1
@@ -76,15 +82,17 @@ class ComposerCase(caret_tests.StubbedCanvas):
 
     def setUp(self):
         self.blf = caret_tests.FakeBlf()
-        for module in (self.view, self.view.canvas_wrap):
+        canvas_wrap = self.view.canvas_wrap
+        # Transcript wrapping and owned approval titles import this module lazily.
+        self.enterContext(bound({canvas_wrap.__name__: canvas_wrap}))
+        for module in (self.view, canvas_wrap):
             self.patch(module, "blf", self.blf)
         self.view.wrap.cache_clear()
+        self.addCleanup(self.view.wrap.cache_clear)
         self.patch(self.view, "_font", 7)
         self.patch(self.view, "_scale", 1.0)
         from angelo_agent import chat_composer, ui_text
         self.patch(ui_text, "is_rtl", lambda: self.RTL)
-        # Untranslated (Blender's translations are a stand-in here).
-        self.patch(chat_composer, "iface_", lambda text, **values: text.format(**values) if values else text)
         # This text-field fixture has no held or pending goal; avoid reading the real goal store.
         self.patch(chat_composer.chat_goal, "_goal_and_pending", lambda controller: (None, None))
         from angelo_agent import composer_input
@@ -96,6 +104,7 @@ class ComposerCase(caret_tests.StubbedCanvas):
         self.patch(composer_ime, "_ATTACHED", {})
         self.line = Line()
         self.area = Area(self.line, int(self.WIDTH * self.SCALE), int(800 * self.SCALE))
+        self.extra_areas = []
         self.state = {"focused": True}
         self.views = {AREA: self.state}
         self.transcript = []   # Events the transcript's scroll took.
@@ -105,10 +114,13 @@ class ComposerCase(caret_tests.StubbedCanvas):
                                           selection_connection_id="")
         self._stand_ins()
         self.operator = self._modal()
-        window = SimpleNamespace(as_pointer=lambda: WINDOW, modal_operators=[])
+        window = SimpleNamespace(as_pointer=lambda: WINDOW, session_uid=WINDOW, modal_operators=[])
         self.wm = SimpleNamespace(clipboard="")
         self.context = SimpleNamespace(window=window, window_manager=self.wm,
                                        preferences=SimpleNamespace(inputs=SimpleNamespace(mouse_double_click_time=350)))
+        from angelo_agent import canvas_focus
+        canvas_focus.forget_window(WINDOW)
+        self.addCleanup(self.operator.cancel, self.context)
 
     def patch(self, target, name, value):
         patcher = mock.patch.object(target, name, value, create=True)
@@ -119,14 +131,15 @@ class ComposerCase(caret_tests.StubbedCanvas):
         controller = self.controller
         options = {"model": "", "approval": "ASK", "effort": "", "fast": False}
         stand_ins = {
-            "console": SimpleNamespace(is_chat=lambda area: area.as_pointer() == AREA, execute=lambda context: None),
+            "console": SimpleNamespace(is_chat=lambda area: getattr(area, "is_chat", True), execute=lambda context: None),
             "ui": SimpleNamespace(get_controller=lambda: controller, connection_record=lambda c: None,
                                   ready_connections=lambda: [1],
                                   team_account_ui=SimpleNamespace(note_window_event=lambda kind: None)),
             "marble_host": SimpleNamespace(note_event=lambda kind, value: None),
             "chat_settings": SimpleNamespace(clean_options=lambda value: options, selected_model=lambda c: None),
             "chat_popovers": SimpleNamespace(effective_effort=lambda *a: "", effort_name=lambda e: "",
-                                             model_name=lambda m: "Model", supports_fast=lambda m: False),
+                                             model_name=lambda m: "Model", supports_fast=lambda m: False,
+                                             compact_name=lambda m: None),
             "chat_start_states": SimpleNamespace(default_label=lambda models: "Default"),
             "voice_ui": SimpleNamespace(mic_visible=lambda c: False),
             "document_scene": SimpleNamespace(notice=lambda c: ""),
@@ -150,16 +163,17 @@ class ComposerCase(caret_tests.StubbedCanvas):
                 self.transcript.append(event.type)
                 return True
             return False
-        from angelo_agent.canvas_controls import releases
+        from angelo_agent import canvas_controls
         namespace.update({
             "functools": functools, "traceback": SimpleNamespace(print_exc=_reraise),
             "bpy": SimpleNamespace(types=SimpleNamespace(Operator=object), context=None),
             "modal_options": lambda identity: set(), "_enabled": True, "_input_generation": 0, "_views": self.views,
-            "_modals": set(), "_scroll": {}, "live_windows": SimpleNamespace(areas=lambda window: [self.area]),
+            "_modals": set(), "_scroll": {}, "live_windows": SimpleNamespace(areas=lambda window: [self.area, *self.extra_areas]),
             "canvas_controls": SimpleNamespace(key=lambda *a: None, leave_areas=lambda *a: None,
-                                               pointer=lambda *a: False, press=lambda *a: None,
-                                               release=lambda *a: None, releases=releases,
-                                               DISABLED="disabled"),
+                                               pointer=lambda *a: False, live=canvas_controls.live,
+                                               takes=canvas_controls.takes,   # The press's selector, the real one.
+                                               press=canvas_controls.press, release=canvas_controls.release,
+                                               releases=canvas_controls.releases, DISABLED=canvas_controls.DISABLED),
             "chat_scrollbar": SimpleNamespace(handle=transcript), "ui_scale": lambda: self.SCALE,
             "over_overlay": lambda window, event: False, "clear_blocked_notice": lambda window: None,
             "note_blocked_click": lambda *a: None, "release_active": lambda *a: False,
@@ -180,7 +194,8 @@ class ComposerCase(caret_tests.StubbedCanvas):
         view._scale = self.SCALE
         draft_lines = view.wrap(draft, chat_composer.hint_width(width), SIZE, 7, ordered=False)
         shown = chat_composer.composer_rows(draft, draft_lines, self.controller, width, SIZE, view.wrap, 7)
-        geometry = composer_layout(width, shown, 0)
+        attachment_rows = chat_composer.attachment_rows(self.controller, width)
+        geometry = composer_layout(width, shown, attachment_rows)
         _, bottom, _, height = geometry["rect"]
         height += max(0, min(8, shown) - 1) * (LINE - 22)
         self.state["hits"] = []
@@ -194,7 +209,8 @@ class ComposerCase(caret_tests.StubbedCanvas):
                 mock.patch.object(chat_composer, "time", clock):
             chat_composer.draw(self.state, sys.modules["angelo_agent.ui"], self.controller, geometry=geometry,
                                composer_bottom=bottom, composer_height=height, line=self.line, draft=draft,
-                               draft_lines=draft_lines, size=SIZE, line_height=LINE, width=width, attachment_rows=0,
+                               draft_lines=draft_lines, size=SIZE, line_height=LINE, width=width,
+                               attachment_rows=attachment_rows,
                                connected=True)
         view._scale = 1.0   # As after the chat's draw: the handler runs unscaled.
         self.rows = draft_lines

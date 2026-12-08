@@ -82,7 +82,7 @@ def press_for_real(action):
     shielded until the pointer has rested below it), so the click runs in its C ticket's scope."""
     def rect():
         active = card_host._active
-        area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+        area = next(a for a in window().screen.areas if a.session_uid == active.area)
         region = next(r for r in area.regions if r.type == 'WINDOW')
         return qa_hit.rect(qa_hit.PIXELS, region, next(r for r, name, _ in reversed(active.plan.hits) if name == action))
     qa_input.aim(window(), rect)

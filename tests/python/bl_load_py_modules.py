@@ -24,6 +24,22 @@ EXCLUDE_MODULE_PATHS = {
 
     # These tests which run stand-alone and aren't imported as modules.
     os.path.join("bl_pkg", "tests"),
+
+    # Angelo: the Unreal Editor plugin the add-on installs into an Unreal project. Its Python runs inside Unreal
+    # (`import unreal`), never in Blender, so it is a payload, not a module.
+    os.path.join("angelo_agent", "unreal_plugin"),
+}
+
+# Angelo: add-on modules that are deliberately another module under the add-on's name (each replaces its own
+# `sys.modules` entry with the shared helper: one module object for code that must not import the add-on package).
+# Only these may resolve to another file; the target must be loaded from its own file by this test.
+ALIAS_MODULES = {
+    "angelo_agent.app_launch": "angelo_app_launch",
+    "angelo_agent.change_clock": "angelo_change_clock",
+    "angelo_agent.live_windows": "angelo_live_windows",
+    "angelo_agent.render_device": "angelo_render_device.device",
+    "angelo_agent.render_device_facts": "angelo_render_device.facts",
+    "angelo_agent.render_device_session": "angelo_render_device.session",
 }
 
 # Some modules need to add to the `sys.path`.
@@ -88,6 +104,10 @@ def load_modules():
 
     modules = []
     module_paths = []
+    # Angelo: `(file, name, module)` of the listed alias modules (ALIAS_MODULES), and the file this scan found for
+    # every module name, so an alias's target is checked against its own discovered file.
+    aliases = []
+    discovered_files = {}
 
     # paths blender stores scripts in.
     paths = bpy.utils.script_paths()
@@ -120,6 +140,7 @@ def load_modules():
                                 (mod, mod_dir, mod_full, mod_dir_prev, mod_full_prev))
 
             modules.append(__import__(mod))
+            discovered_files[mod] = mod_full
 
             module_names[mod] = mod_dir, mod_full
     del module_names
@@ -131,8 +152,11 @@ def load_modules():
         os.sep + "templates_osl" + os.sep,
         os.sep + "templates_py" + os.sep,
         os.sep + "bl_app_templates_system" + os.sep,
-    ] + ([(os.sep + f + os.sep) for f in EXCLUDE_MODULE_PATHS] +
-         [(os.sep + f + ".py") for f in EXCLUDE_MODULE_PATHS])
+    ]
+    # Angelo: the excluded paths alone, also skipped before import (below).
+    exclude_paths = ([(os.sep + f + os.sep) for f in EXCLUDE_MODULE_PATHS] +
+                     [(os.sep + f + ".py") for f in EXCLUDE_MODULE_PATHS])
+    ignore_paths += exclude_paths
 
     #
     # now submodules
@@ -143,6 +167,11 @@ def load_modules():
             for submod, submod_full in module_names_all(mod_dir):
                 # fromlist is ignored, ugh.
                 mod_name_full = m.__name__ + "." + submod
+
+                # Angelo: an excluded path is never imported (not only excused afterwards): a payload for another
+                # program would run up to its first import of that program.
+                if any(excluded in submod_full for excluded in exclude_paths):
+                    continue
 
                 sys_path_back = sys.path[:]
 
@@ -156,9 +185,15 @@ def load_modules():
                     mod_imp = sys.modules[mod_name_full]
 
                     sys.path[:] = sys_path_back
+                    discovered_files[mod_name_full] = submod_full
 
                     # check we load what we ask for.
-                    assert os.path.samefile(mod_imp.__file__, submod_full)
+                    # Angelo: or one of the listed alias modules (ALIAS_MODULES), which is its target module; the
+                    # target is checked against its own discovered file below.
+                    if not os.path.samefile(mod_imp.__file__, submod_full):
+                        assert ALIAS_MODULES.get(mod_name_full) == mod_imp.__name__
+                        aliases.append((submod_full, mod_name_full, mod_imp))
+                        continue
 
                     modules.append(mod_imp)
                 except Exception:
@@ -194,6 +229,16 @@ def load_modules():
     # remove loaded files
     loaded_files = list({m.__file__ for m in modules})
     loaded_files.sort()
+
+    for alias_file, alias_name, target in aliases:
+        # The alias is exactly the module this test imported under the target's name, from the file the scan found.
+        target_name = ALIAS_MODULES[alias_name]
+        target_file = discovered_files.get(target_name)
+        if (target_file is None or sys.modules.get(target_name) is not target or
+                not any(m is target for m in modules) or not os.path.samefile(target.__file__, target_file)):
+            raise Exception("Alias %r (%s) is not %s loaded from its own file %r" %
+                            (alias_file, alias_name, target_name, target_file))
+    loaded_files.extend(alias_file for alias_file, _name, _target in aliases if alias_file not in loaded_files)
 
     for f in loaded_files:
         source_files.remove(f)

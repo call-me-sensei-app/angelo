@@ -5,7 +5,7 @@
 Contract: doc/angelo/camera_look.rst. The look is the camera's own settings plus one compositor node group; these are
 the closed forms it is built from: natural vignetting (cos^4 of the angle from the optical axis, from the real focal
 length and sensor), focus breathing (a no-Python driver expression), exposure in stops between two camera settings,
-grain sized as a share of the frame, and the stage table and presets every builder and the typed operation read.
+grain sized as a share of the frame, film contrast about middle grey, white balance's direction, and the stage table and presets every builder and the typed operation read.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
@@ -124,6 +124,47 @@ class GrainTests(unittest.TestCase):
     def test_grain_is_a_share_of_the_frame_not_of_pixels(self):
         self.assertAlmostEqual(spec.grain_pixels(0.001, 1080), 1.08)
         self.assertAlmostEqual(spec.grain_pixels(0.001, 2160) / spec.grain_pixels(0.001, 1080), 2.0)
+
+
+class FilmCurveTests(unittest.TestCase):
+    """Contrast is a power about middle grey (2.1.0 pivoted on 0.5 and pushed a dark frame's shadows below zero)."""
+
+    def test_middle_grey_stays_at_any_contrast(self):
+        for contrast in (-0.5, 0.0, 0.15, 0.45, 1.0):
+            self.assertAlmostEqual(spec.film_curve(spec.MIDDLE_GREY, 0.0, contrast), spec.MIDDLE_GREY)
+
+    def test_no_contrast_is_pure_exposure(self):
+        for value in (0.001, 0.05, 0.18, 2.0):
+            self.assertAlmostEqual(spec.film_curve(value, 1.5, 0.0), value * 2.0 ** 1.5)
+
+    def test_dark_values_stay_positive_and_ordered(self):
+        # A moonlit frame's channels, scene-linear: the 0.5 pivot made 1.15 * v - 0.075 of them, all below zero.
+        for contrast in (0.1, 0.15, 0.4, 0.45, 1.0):
+            red, green, blue = (spec.film_curve(v, 0.0, contrast) for v in (0.03, 0.02, 0.012))
+            self.assertGreater(blue, 0.0)
+            self.assertGreater(red, green)
+            self.assertGreater(green, blue)
+
+    def test_more_contrast_spreads_around_middle_grey(self):
+        low, high = 0.05, 0.8
+        self.assertLess(spec.film_curve(low, 0.0, 0.3), spec.film_curve(low, 0.0, 0.0))
+        self.assertGreater(spec.film_curve(high, 0.0, 0.3), spec.film_curve(high, 0.0, 0.0))
+        self.assertGreater(spec.film_curve(low, 0.0, -0.3), spec.film_curve(low, 0.0, 0.0))
+
+    def test_full_negative_contrast_is_flat_grey(self):
+        self.assertAlmostEqual(spec.film_curve(0.7, 0.0, -1.0), spec.MIDDLE_GREY, places=2)
+
+
+class WhiteBalanceTests(unittest.TestCase):
+    """Colour management renders the named temperature neutral: above 6,500 K warms (2.1.0 had it backwards)."""
+
+    def test_direction(self):
+        self.assertTrue(spec.white_balance_warms(8700.0))
+        self.assertFalse(spec.white_balance_warms(5200.0))
+        self.assertFalse(spec.white_balance_warms(spec.NEUTRAL_WHITE))
+
+    def test_warm_portrait_warms(self):
+        self.assertTrue(spec.white_balance_warms(spec.PRESETS["WARM_PORTRAIT"]["stages"]["film"]["temperature"]))
 
 
 class StageTests(unittest.TestCase):

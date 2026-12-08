@@ -89,7 +89,7 @@ def redraw():
 
 def capture_canvas():
     request = capture_request
-    if request is None or bpy.context.area.as_pointer() != request['area']:
+    if request is None or bpy.context.area.session_uid != request['area']:
         return
     width, height = bpy.context.region.width, bpy.context.region.height
     pixels = gpu.state.active_framebuffer_get().read_color(0, 0, width, height, 4, 0, 'UBYTE')
@@ -107,7 +107,7 @@ def capture(name, dialog=False):
             bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
             bpy.ops.screen.screenshot(filepath=str(OUT / name))
         return
-    capture_request = {'area': context_parts()['area'].as_pointer()}
+    capture_request = {'area': context_parts()['area'].session_uid}
     redraw()
     request, capture_request = capture_request, None
     assert 'pixels' in request, 'The actual chat framebuffer was not captured'
@@ -141,7 +141,7 @@ def approval_shown(call_id):
     if not controller.pending[call_id].approval:
         return False
     redraw()
-    hits = chat_view._views[context_parts()['area'].as_pointer()]['hits']
+    hits = chat_view._views[context_parts()['area'].session_uid]['hits']
     return any(found == 'approve' and argument == call_id for _, found, argument in hits)
 
 
@@ -155,7 +155,7 @@ def review_details_published(call_id):
     parts = context_parts()
     area, region = parts['area'], parts['region']
     preview, details = approval_review.review_rows(
-        controller.pending[call_id], area.as_pointer(), *approval_review.canvas_geometry(area, region),
+        controller.pending[call_id], area.session_uid, *approval_review.canvas_geometry(area, region),
         chat_view._font, chat_view._mono, chat_view.wrap, True)
     return bool(preview) and bool(details)
 
@@ -164,7 +164,7 @@ def click(action, value=None):
     dismiss_reports()
     redraw()
     area = context_parts()['area']
-    hits = chat_view._views[area.as_pointer()]['hits']
+    hits = chat_view._views[area.session_uid]['hits']
     rect = next(rect for rect, found, argument in hits if found == action and (value is None or argument == value))
     x, y = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
     import qa_input
@@ -172,7 +172,7 @@ def click(action, value=None):
         from angelo_agent import approval_arming
         if action == 'accept_native_preview':   # The next phase reads the review this press opens (heartbeat waits).
             state['awaiting_invoke'] = (len(state.get('invokes', [])), time.monotonic())
-        view = chat_view._views[area.as_pointer()]
+        view = chat_view._views[area.session_uid]
         qa_input.window_click(window, context_parts()['region'], rect, action,
                               ready=lambda: approval_arming.view(view).key_armed((action, value)),
                               scale=chat_view.ui_scale())
@@ -182,7 +182,7 @@ def click(action, value=None):
         from angelo_agent import approval_arming
         event('MOUSEMOVE', 'NOTHING', x, rect[1] - 6)
         deadline = time.monotonic() + 10
-        while not approval_arming.view(chat_view._views[area.as_pointer()]).key_armed((action, value)) and time.monotonic() < deadline:
+        while not approval_arming.view(chat_view._views[area.session_uid]).key_armed((action, value)) and time.monotonic() < deadline:
             time.sleep(0.02)   # Until its shield has passed (the arming's own signal), capped against a hang.
     event('MOUSEMOVE', 'NOTHING', x, y)   # Every click arrives where the pointer is, as a person's does: an aimed
     event('LEFTMOUSE', 'PRESS', x, y)     # click on a card elsewhere (close_dialog) left it there.
@@ -230,10 +230,10 @@ def close_dialog(confirm=True):
 
     def accept():   # Read at the click: the card shows a moment after the operator asked for it.
         shown = card_host._active
-        area = next(a for a in window.screen.areas if a.as_pointer() == shown.area)
+        area = next(a for a in window.screen.areas if a.session_uid == shown.area)
         region = next(r for r in area.regions if r.type == 'WINDOW')
         rect = next(r for r, action, _value in shown.plan.hits if action == 'accept')
-        return qa_hit.rect(qa_hit.PIXELS, region, rect)   # A card lays out in region pixels, mirrored right to left.
+        return qa_hit.rect(qa_hit.CARD, region, rect)   # A card: region pixels, mirrored about itself right to left.
 
     def ready():   # The arming's own signal that Accept's shield has passed where it is drawn (card_host_input).
         shown = card_host._active
@@ -351,7 +351,7 @@ def heartbeat():
                 return .05
             state.pop('awaiting_invoke')
         area = context_parts()['area']
-        source = chat_view._views.setdefault(area.as_pointer(), {})
+        source = chat_view._views.setdefault(area.session_uid, {})
         if phase == 'layout':
             controller = ui.get_controller()
             state['original_image_names'] = {item.name for item in bpy.data.images}
@@ -360,8 +360,8 @@ def heartbeat():
             with bpy.context.temp_override(**context_parts()):
                 console.render(bpy.context, force=True)
                 area.spaces.active.history[-1].body = 'Composer draft must survive native reviews.'
-            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.as_pointer(),
-                                           focused_area=area.as_pointer(), session=controller.state['id'],
+            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.session_uid,
+                                           focused_area=area.session_uid, session=controller.state['id'],
                                            selected_all=False, anchor=None, dragging=False, pending_click=None)
             for name in ('ANGELO_OT_accept_native_preview', 'ANGELO_OT_project_brief', 'ANGELO_OT_performance_summary', 'ANGELO_OT_restore_checkpoint'):
                 track_dialog(name)

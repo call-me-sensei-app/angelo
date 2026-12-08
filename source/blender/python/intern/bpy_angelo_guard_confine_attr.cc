@@ -17,6 +17,7 @@
 
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_journal.hh"
+#include "bpy_angelo_guard_confine_paths.hh"
 
 namespace blender::angelo_guard {
 
@@ -27,6 +28,10 @@ namespace blender::angelo_guard {
 struct ConfinedAttr {
   PyObject_HEAD
   PyObject *original;
+  /** The chat whose script made the class (`code_run_chat` when the region ended): what reaches it runs for that
+   * chat at the top of a thread (an operator or panel the person runs later keeps its own chat's folder), and for no
+   * chat inside another chat's region (`run_chat_for`; the break-it of 20b6e6f205f, MUST-1 and NIT-3). */
+  int chat;
 };
 
 static PyObject *attr_get(PyObject *self, PyObject *object, PyObject *type)
@@ -44,6 +49,7 @@ static PyObject *attr_get(PyObject *self, PyObject *object, PyObject *type)
     if (native_stack_check() < 0) {
       return nullptr;
     }
+    const RunChat chat_scope(run_chat_for(((ConfinedAttr *)self)->chat, confined_now()));
     const RegionMark mark = region_enter();
     bound = get(original, object, type); /* A property's getter runs here: confined. */
     region_leave(mark, nullptr);
@@ -54,7 +60,9 @@ static PyObject *attr_get(PyObject *self, PyObject *object, PyObject *type)
   if (bound == nullptr || !PyCallable_Check(bound)) {
     return bound;
   }
-  PyObject *deferred = defer(bound);
+  /* Looked up inside another chat's region, it runs for none: chat A's timer of chat B's method must not write for B
+   * with A's inputs (the review of 84b94a1a65c, S2). */
+  PyObject *deferred = defer_for(bound, run_chat_for(((ConfinedAttr *)self)->chat, confined_now()));
   Py_DECREF(bound);
   return deferred;
 }
@@ -70,6 +78,7 @@ static int attr_set(PyObject *self, PyObject *object, PyObject *value)
   if (native_stack_check() < 0) {
     return -1;
   }
+  const RunChat chat_scope(run_chat_for(((ConfinedAttr *)self)->chat, confined_now()));
   const RegionMark mark = region_enter();
   const int result = set(original, object, value);
   region_leave(mark, nullptr);
@@ -81,6 +90,7 @@ static PyObject *attr_call(PyObject *self, PyObject *args, PyObject *kwargs)
   if (native_stack_check() < 0) {
     return nullptr;
   }
+  const RunChat chat_scope(run_chat_for(((ConfinedAttr *)self)->chat, confined_now()));
   const RegionMark mark = region_enter();
   PyObject *result = PyObject_Call(((ConfinedAttr *)self)->original, args, kwargs);
   region_leave(mark, nullptr);
@@ -142,6 +152,7 @@ PyObject *confined_attr_new(PyObject *original)
     return nullptr;
   }
   attr->original = Py_NewRef(original);
+  attr->chat = code_run_chat();
   PyObject_GC_Track((PyObject *)attr);
   return (PyObject *)attr;
 }

@@ -29,7 +29,10 @@ void VKWorkInFlight::begin_work()
   TimelineValue async_timeline_prev = async_timeline_values_[work_index_];
   if (async_timeline_prev > 0) {
     VKDevice &device = VKBackend::get().device;
-    device.wait_for_timeline(async_timeline_prev);
+    if (!device.wait_for_timeline(async_timeline_prev)) {
+      return;
+    }
+    async_timeline_values_[work_index_] = 0;
   }
 }
 

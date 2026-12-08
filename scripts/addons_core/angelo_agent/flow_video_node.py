@@ -19,7 +19,10 @@ from . import fal_models
 from .flow_nodes import VIDEO_IDNAME, _GeneratorNode, _models
 from .ui_text import iface_, n_
 
-_items = {}   # Blender requires enum strings to stay referenced.
+# Blender borrows dynamic enum strings. The model catalogue and translated
+# default labels define the entries, which can be shared across all nodes.
+_items = {}
+_default_items = {}
 
 
 def _offer(node):
@@ -47,9 +50,13 @@ def _choice(key, plural):
     """An options-JSON value from the model's own list, as an enum (empty while no model is chosen)."""
     def items(self, context):
         offer = _offer(self)
-        values = list(offer[plural]) if offer else []
-        _items[(self.as_pointer(), key)] = entries = [(v, v, "") for v in values] or [("", iface_("Model default"), "")]
-        return entries
+        values = tuple(offer[plural]) if offer else ()
+        if values:
+            if values not in _items:
+                _items[values] = [(value, value, "") for value in values]
+            return _items[values]
+        label = iface_("Model default")
+        return _default_items.setdefault(label, [("", label, "")])
 
     def get(self):
         offer = _offer(self)

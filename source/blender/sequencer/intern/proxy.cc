@@ -65,28 +65,35 @@ struct ProxyBuildContext {
 
   Scene *scene = nullptr;
   Strip *strip = nullptr;
-  /** Angelo: the proxy settings of the strip the person edits (`strip` is a copy the build owns), where their typed
-   * folder is kept (BLI_angelo_writers.hh); only its address, the tag's, is used. */
-  const void *original_proxy = nullptr;
+  /** Angelo: the original RNA instances for the writer inputs. */
+  const Strip *original_strip = nullptr;
+  const StripProxy *original_proxy = nullptr;
+  const StripElem *original_elements = nullptr;
 };
 
 /** Angelo: what a strip's proxy paths are built from (BLI_angelo_writers.hh): its proxy folder (the tag) or file, the
  * editing's proxy storage, and the strip's own folder and file names (proxies are named after them). */
-static Vector<angelo_writers::Input, 12> angelo_proxy_inputs(const Scene *scene, const void *proxy)
+static Vector<angelo_writers::Input, 12> angelo_proxy_inputs(const Scene *scene,
+                                                           const Strip *strip,
+                                                           const StripProxy *proxy,
+                                                           const StripElem *element)
 {
+  using angelo_writers::InputKind;
+  using angelo_writers::Property;
   Vector<angelo_writers::Input, 12> inputs;
   const ID *owner = scene ? &scene->id : nullptr;
-  inputs.append({owner, proxy, "StripProxy", "directory"});
-  for (const char *prop : {"filepath", "use_proxy_custom_directory", "use_proxy_custom_file"}) {
-    inputs.append({owner, nullptr, "StripProxy", prop});
-  }
-  inputs.append({owner, nullptr, "SequenceEditor", "proxy_storage"});
-  inputs.append({owner, nullptr, "SequenceEditor", "proxy_dir"});
+  const Editing *editing = scene ? scene->ed : nullptr;
+  inputs.append({InputKind::Location, owner, proxy, Property::StripProxy_directory});
+  inputs.append({InputKind::Location, owner, proxy, Property::StripProxy_filepath});
+  inputs.append({InputKind::Refinement, owner, proxy, Property::StripProxy_use_proxy_custom_directory});
+  inputs.append({InputKind::Refinement, owner, proxy, Property::StripProxy_use_proxy_custom_file});
+  inputs.append({InputKind::Refinement, owner, editing, Property::SequenceEditor_proxy_storage});
+  inputs.append({InputKind::Location, owner, editing, Property::SequenceEditor_proxy_dir});
   /* The strip's own files: proxies are named after them. */
-  inputs.append({owner, nullptr, "MovieStrip", "filepath"});
-  inputs.append({owner, nullptr, "ImageStrip", "directory"});
-  inputs.append({owner, nullptr, "StripElement", "filename"});
-  inputs.append({owner, nullptr, "Strip", "name"});
+  inputs.append({InputKind::Location, owner, strip, Property::MovieStrip_filepath});
+  inputs.append({InputKind::Location, owner, strip, Property::ImageStrip_directory});
+  inputs.append({InputKind::NamePart, owner, strip, Property::Strip_name});
+  inputs.append({InputKind::NamePart, owner, element, Property::StripElement_filename});
   return inputs;
 }
 
@@ -524,7 +531,9 @@ bool proxy_build_start(Main *bmain,
 
     context->scene = scene;
     context->strip = strip_new;
+    context->original_strip = strip;
     context->original_proxy = strip->data->proxy;
+    context->original_elements = strip->data->stripdata;
 
     context->view_id = i; /* only for images */
 
@@ -539,7 +548,8 @@ bool proxy_build_start(Main *bmain,
       anim = context->movie_reader.get();
       if (anim) {
         /* Angelo: the proxy files open here (BLI_angelo_writers.hh). */
-        const angelo_writers::InputScope inputs(angelo_proxy_inputs(scene, strip->data->proxy));
+        const angelo_writers::InputScope inputs(
+            angelo_proxy_inputs(scene, strip, context->original_proxy, context->original_elements));
         context->movie_proxy_builder = MOV_proxy_builder_start(anim,
                                                                context->size_flags,
                                                                context->quality,
@@ -566,7 +576,8 @@ static void seq_proxy_build_frame(const Scene *scene,
                                   const Strip &strip,
                                   const StripElem &strip_elem,
                                   int proxy_render_size,
-                                  const bool overwrite)
+                                  const bool overwrite,
+                                  Span<angelo_writers::Input> angelo_inputs)
 {
   char filepath[PROXY_MAXFILE];
 
@@ -608,7 +619,7 @@ static void seq_proxy_build_frame(const Scene *scene,
     }
   }
   /* Angelo: a proxy frame is written where the strip's data names it now (BLI_angelo_writers.hh). */
-  if (const char *refusal = angelo_writers::refusal(filepath)) {
+  if (const char *refusal = angelo_writers::refusal_for(filepath, angelo_inputs)) {
     printf("%s: '%s'\n", refusal, filepath);
   }
   else {
@@ -684,7 +695,10 @@ static void image_proxy_builder_process(ProxyBuildContext &context,
 
   const char *base_path = ID_BLEND_PATH_FROM_GLOBAL(&context.scene->id);
   const int tot_views = BKE_scene_multiview_num_views_get(&context.scene->r);
-
+  auto angelo_inputs = angelo_proxy_inputs(
+      context.scene, context.original_strip, context.original_proxy, context.original_elements);
+  /* The same proxy inputs apply to every size. Only the filename instance changes between frames. */
+  angelo_writers::Input &filename = angelo_inputs.last();
 
   for (int elem_index = 0; elem_index < strip.content_length(); elem_index++) {
     const StripElem &s_elem = strip.data->stripdata[elem_index];
@@ -730,21 +744,22 @@ static void image_proxy_builder_process(ProxyBuildContext &context,
     }
 
     if (ibuf != nullptr) {
+      filename.data = context.original_elements ? context.original_elements + elem_index : nullptr;
       if (context.size_flags & IMB_PROXY_25) {
         seq_proxy_build_frame(
-            context.scene, context.view_id, ibuf, strip, s_elem, 25, context.overwrite);
+            context.scene, context.view_id, ibuf, strip, s_elem, 25, context.overwrite, angelo_inputs);
       }
       if (context.size_flags & IMB_PROXY_50) {
         seq_proxy_build_frame(
-            context.scene, context.view_id, ibuf, strip, s_elem, 50, context.overwrite);
+            context.scene, context.view_id, ibuf, strip, s_elem, 50, context.overwrite, angelo_inputs);
       }
       if (context.size_flags & IMB_PROXY_75) {
         seq_proxy_build_frame(
-            context.scene, context.view_id, ibuf, strip, s_elem, 75, context.overwrite);
+            context.scene, context.view_id, ibuf, strip, s_elem, 75, context.overwrite, angelo_inputs);
       }
       if (context.size_flags & IMB_PROXY_100) {
         seq_proxy_build_frame(
-            context.scene, context.view_id, ibuf, strip, s_elem, 100, context.overwrite);
+            context.scene, context.view_id, ibuf, strip, s_elem, 100, context.overwrite, angelo_inputs);
       }
 
       if (set_progress_fn) {
@@ -779,10 +794,10 @@ void proxy_build_process(ProxyBuildContext *context,
                          bool *has_updated,
                          const FunctionRef<void(float progress)> set_progress_fn)
 {
-  /* Angelo: what this strip's proxy files are written from (BLI_angelo_writers.hh). */
-  const angelo_writers::InputScope inputs(angelo_proxy_inputs(context->scene, context->original_proxy));
   if (context->strip->type == STRIP_TYPE_MOVIE) {
     if (context->movie_proxy_builder) {
+      const angelo_writers::InputScope inputs(angelo_proxy_inputs(
+          context->scene, context->original_strip, context->original_proxy, context->original_elements));
       MOV_proxy_builder_process(
           context->movie_proxy_builder, should_stop, has_updated, set_progress_fn);
       close_movie_proxy_builder(context, *should_stop);
@@ -799,7 +814,8 @@ void proxy_build_process(ProxyBuildContext *context,
 void proxy_build_finish(ProxyBuildContext *context)
 {
   {
-    const angelo_writers::InputScope inputs(angelo_proxy_inputs(context->scene, context->original_proxy));
+    const angelo_writers::InputScope inputs(angelo_proxy_inputs(
+        context->scene, context->original_strip, context->original_proxy, context->original_elements));
     close_movie_proxy_builder(context, false);
   }
   seq_free_strip_recurse(nullptr, context->strip, true);

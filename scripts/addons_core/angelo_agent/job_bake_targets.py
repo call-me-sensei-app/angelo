@@ -2,36 +2,20 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What a texture bake writes into: the target's bake images, and the objects a high-to-low bake reads.
 
-Blender bakes into the image of each material's active, selected Image Texture
-node. A request either leaves that choice to the materials (``active_images``)
-or names the image by its resource ID; then ``TargetNodes`` points every
-material of the target at it for the job and puts the node trees back exactly:
-the active node, its selection, the node shown in textured views, and no
-temporary node left. What it changed is recorded on the scene with the job's
-settings (``job_settings``), so a file saved while the bake ran is put back
-when it is next opened.
-
-A UDIM image is baked tile by tile by Blender. ``covered_tiles`` says which
-tiles the target's faces lie in (the bake writes those and leaves the others'
-pixels as they are); ``restorable_tiles`` whether a stopped bake can be undone:
-Python reaches only an image's first tile, so a tile's backup is its own saved
-file or packed data, valid while the image has no unsaved changes
-(``reload_tiles``).
-
-``check_target`` and ``check_sources`` refuse what Blender's bake would refuse
-only once its job runs (a target disabled in renders, a source outside the
-view layer, a cage with other faces), so the approval never offers such a
-bake. ``written`` reads from the images whether a bake that ended wrote them,
-which Blender's own completion handler does not say.
-
-Model-facing refusals are English. Main thread only.
+Blender bakes into each material's active, selected Image Texture node (``active_images``), or ``TargetNodes``
+points every material at a requested image and restores active/selection/shown nodes (recorded on the scene via
+``job_settings`` for save/reopen recovery). UDIM tiles use ``covered_tiles``, ``restorable_tiles``, and
+``reload_tiles``. ``check_target`` and ``check_sources`` reject invalid bake targets/sources before start; native
+destination records track written revisions. Model-facing refusals are English. Main thread only.
 """
 
 import os
 from array import array
+from typing import NamedTuple
 
 import bpy
 
+from . import bake_maps_held
 from .blend_file_paths import located, tile_file_path
 from .job_spec import DATA_MAPS, JobRequestError, check_resolution
 
@@ -57,6 +41,7 @@ def active_images(target):
             raise JobRequestError("Every material of %s needs an active, selected Image Texture node with an image to "
                                   "bake into; or pass image (the resource ID of a loaded image) or resolution (a new "
                                   "image) and the job points the materials at it" % target.name, code="VALIDATION")
+        check_image(node.image)
         images.append(node.image)
     if not images:
         raise JobRequestError("%s has no material to bake into; give it a material first" % target.name,
@@ -93,11 +78,14 @@ def create_image(name, size, bake_type):
     return image
 
 
-def remove_created(name):
+def remove_created(record, scene=None, *, recover=False):
     """Remove the image a job created and did not finish (also from a file saved while the bake ran)."""
-    image = bpy.data.images.get(name) if name else None
-    if image is not None and image.library is None:
+    image = bake_maps_held.resolve("images", record, scene, recover=recover)
+    if image is not None:
         bpy.data.images.remove(image)
+    elif recover:
+        return record
+    return None if bake_maps_held.release(None, record, scene) else record
 
 
 def _in_view_layer(view_layer, obj):
@@ -107,8 +95,15 @@ def _in_view_layer(view_layer, obj):
 def check_target(window, target):
     """What Blender requires of the object baked onto, checked before its job starts."""
     try:
-        if target.type != 'MESH' or not target.data.uv_layers or not target.data.polygons:
-            raise JobRequestError("Bake onto a mesh with faces and a UV map", code="VALIDATION")
+        # Each refusal names the object and what it lacks, so the person or agent fixes that one.
+        if target.type != 'MESH':
+            raise JobRequestError("%s is not a mesh; bake onto a mesh with faces and a UV map" % target.name,
+                                  code="VALIDATION")
+        if not target.data.polygons:
+            raise JobRequestError("%s has no faces to bake onto" % target.name, code="VALIDATION")
+        if not target.data.uv_layers:
+            raise JobRequestError("%s has no UV map; unwrap it (UV Layout) before baking" % target.name,
+                                  code="VALIDATION")
     except ReferenceError:
         raise JobRequestError("The object to bake onto was removed", code="STALE_REVISION") from None
     active = window.view_layer.objects.active
@@ -117,6 +112,47 @@ def check_target(window, target):
     if not _in_view_layer(window.view_layer, target) or target.hide_render:
         raise JobRequestError("%s is excluded from the view layer or disabled in renders; a bake needs it enabled"
                               % target.name, code="VALIDATION")
+
+
+TRANSFORM = ("%s has a zero or invalid scale on some axis, so the bake can't use its transform; correct its scale "
+             "and bake again")
+
+
+def check_transform(obj, inverse=True):
+    """Refuses ``obj`` when the bake can't use its world matrix: Object.angelo_bake_transform_usable, the very rule
+    Blender's bake applies (BKE_object_angelo_bake_matrix_usable; ``inverse`` when the bake inverts it: a target
+    projected onto by extrusion or with normals in object space, every source; a custom cage is only moved forward).
+    A failed inverse gives the bake's rays no direction, and a tangent normal map's misses then read as baked."""
+    if not obj.angelo_bake_transform_usable(inverse=inverse):
+        raise JobRequestError(TRANSFORM % obj.name, code="VALIDATION")
+
+
+def check_transforms(target, sources, cage, project, object_normals):
+    """The world matrices a bake that runs will use, however its distances were chosen (the rule the bake operator
+    applies again, angelo_bake_transforms_check): the target moved forward always, inverted when the bake projects
+    onto it by extrusion (``project`` with no ``cage``) or turns normals into object space (``object_normals``); each
+    source inverted when it ``project``s; a custom ``cage`` only moved forward. Call it only for a bake that runs: a
+    set folded to constants runs no bake and needs none."""
+    try:
+        check_transform(target, inverse=(project and cage is None) or object_normals)
+        if project:
+            for source in sources:
+                check_transform(source)
+            if cage is not None:
+                check_transform(cage, inverse=False)
+    except ReferenceError:
+        raise JobRequestError("An object of this bake was removed", code="STALE_REVISION") from None
+
+
+def check_planned_transforms(plans, atlas):
+    """``check_transforms`` for each texture-set plan's bakes: a plan folded to constants runs none (an atlas still
+    bakes each target's coverage by itself); it projects when a step bakes from its sources; OBJECT_NORMAL turns
+    normals into the target's own space."""
+    for plan in plans:
+        if plan.steps or atlas:
+            check_transforms(plan.target, plan.sources, plan.cage,
+                             project=bool(plan.sources) and any(step.from_sources for step in plan.steps),
+                             object_normals=any(step.key == "OBJECT_NORMAL" for step in plan.steps))
 
 
 def check_sources(window, target, sources, cage):
@@ -151,12 +187,17 @@ def _faces(obj):
 class TargetNodes:
     """One image as the bake target of every material of ``target``, for one job."""
 
-    def __init__(self, target, image):
+    def __init__(self, target, image, materials=None):
         self.target, self.image, self.records = target, image, []
+        # The materials to point at the image when the caller knows more than the slots (a texture set: every one the
+        # target's render evaluation bakes through, bake_maps_plan.destination_materials).
+        self.given = materials
 
     def materials(self):
         """The target's materials, each once (raises JobRequestError when the job could not point them at the image)."""
-        found = list(dict.fromkeys(slot.material for slot in self.target.material_slots if slot.material is not None))
+        found = list(dict.fromkeys(self.given if self.given is not None else
+                                   (slot.material for slot in self.target.material_slots
+                                    if slot.material is not None)))
         if not found:
             raise JobRequestError("Give %s a material first; a bake writes through its materials" % self.target.name,
                                   code="VALIDATION")
@@ -167,49 +208,73 @@ class TargetNodes:
                                       code="UNSUPPORTED")
         return found
 
-    def apply(self):
+    def apply(self, scene=None):
         """Point every material at the image; returns what was changed, as plain data for ``restore``."""
         for material in self.materials():
             nodes = material.node_tree.nodes
-            record = {"material": material.name, "active": nodes.active.name if nodes.active else None,
-                      "textured": [node.name for node in nodes if node.show_texture]}
+            record = {"material": bake_maps_held.hold(material, scene),
+                      "active": nodes.active.angelo_identifier if nodes.active else None,
+                      "textured": [node.angelo_identifier for node in nodes if node.show_texture]}
+            self.records.append(record)
             node = next((node for node in nodes if node.bl_idname == "ShaderNodeTexImage" and node.image == self.image),
                         None)
             record["created"] = node is None
             if node is None:
                 node = nodes.new("ShaderNodeTexImage")
+                record["node"] = node.angelo_identifier
                 node.name = node.label = TEMPORARY_NODE
                 node.image = self.image
-            record.update(node=node.name, select=bool(node.select) and not record["created"])
-            self.records.append(record)  # Recorded before the tree changes: a failure below is still undone.
+            record.update(node=node.angelo_identifier, select=bool(node.select))
             nodes.active, node.select = node, True
         return self.records
 
-    def restore(self):
-        restore(self.records)
-        self.records = []
+    def activate(self):
+        """Adding the Emit graph can move the active node. Restore the bake target before invoking Blender."""
+        for record in self.records:
+            material = bake_maps_held.resolve("materials", record["material"])
+            nodes = material.node_tree.nodes
+            node = next(item for item in nodes if item.angelo_identifier == record["node"])
+            nodes.active, node.select = node, True
+
+    def restore(self, scene=None):
+        self.records = restore(self.records, scene)
+        return self.records
 
 
-def restore(records):
+def restore(records, scene=None, *, recover=False):
     """Put back the node trees ``TargetNodes.apply`` changed (also from a file saved while the bake ran)."""
+    if not isinstance(records, (list, tuple)):
+        return records
+    pending = []
     for record in reversed(records):
         try:
-            material = bpy.data.materials.get(record["material"])
+            material_record = record.get("material")
+            material = bake_maps_held.resolve("materials", material_record, scene, recover=recover)
             nodes = material.node_tree.nodes if material is not None and material.node_tree is not None else None
             if nodes is None:
+                if recover or not bake_maps_held.release(material, material_record, scene):
+                    pending.append(record)
                 continue  # The person removed the material meanwhile.
-            node = nodes.get(record["node"])
+            by_id = {node.angelo_identifier: node for node in nodes}
+            node_id, active = record.get("node"), record["active"]
+            node = by_id.get(node_id)
             if node is not None and record["created"]:
                 nodes.remove(node)
+                del by_id[node_id]
             elif node is not None:
                 node.select = record["select"]
-            nodes.active = nodes.get(record["active"]) if record["active"] else None
-            for other in nodes:
-                shown = other.name in record["textured"]
-                if other.show_texture != shown:
-                    other.show_texture = shown
+            if active is None or active in by_id:
+                nodes.active = by_id.get(active)
+            textured = set(record["textured"])
+            for identifier in (textured | {node_id, active}) & by_id.keys():
+                shown = identifier in textured
+                if by_id[identifier].show_texture != shown:
+                    by_id[identifier].show_texture = shown
+            if not bake_maps_held.release(material, material_record, scene):
+                pending.append(record)
         except (AttributeError, KeyError, TypeError, ReferenceError, RuntimeError):
-            pass  # The rest are still put back.
+            pending.append(record)   # The rest are still put back.
+    return pending[::-1]
 
 
 def _pixels(image):
@@ -223,39 +288,96 @@ def snapshot(images):
     return [(image, _pixels(image)) for image in images]
 
 
-def written(image, was_clean, kept):
-    """Whether a bake that ended really wrote ``image``: True, False, or None when nothing can tell.
+class DestinationWrite(NamedTuple):
+    revisions: tuple
+    written: bool
+    refused: bool
 
-    Blender calls ``object_bake_complete`` for every bake job that was not stopped, also one it refused
-    inside the job (an object disabled in renders, a cage with other faces), so the handler is no
-    evidence. A bake marks what it writes as changed: an image without unsaved changes before the bake
-    has them afterwards only if it was written. An image that already had unsaved changes is compared
-    with the pixels kept at start (``kept``); without that copy there is nothing to compare.
-    """
+
+def take_destination_evidence(scene):
+    """Take the native watch's handoff. Its revisions have the same width as Image RNA."""
+    words = scene.pop("_angelo_bake_destinations", ())
+    records = {}
+    for offset in range(0, len(words), 4):
+        uid, pixels, source, flags = words[offset:offset + 4]
+        records[uid & 0xFFFFFFFF] = DestinationWrite((pixels, source), bool(flags & 1), bool(flags & 2))
+    return records
+
+
+def staged_nodes(notes, nodes):
+    """The native node clipboard compares copied subdata with the staging records."""
+    pairs = []
+    for record in nodes:
+        uid = record["material"]["uid"]
+        pairs.extend((uid, element) for element in (record.get("node"), record["active"], *record["textured"])
+                     if element is not None)
+    for record in notes.get("graphs", ()):
+        if record["material"] is not None:
+            pairs.extend((record["material"]["uid"], element) for element in (*record["nodes"], *record["active"]))
+        pairs.extend((group["uid"], 0) for group in record["groups"])
+    return " ".join(f"{uid} {node}" for uid, node in pairs)
+
+
+def destination_uid(image):
     try:
-        if was_clean:
-            return bool(image.is_dirty)
-        if kept is None:
-            return None
-        return len(image.pixels) != len(kept) or _pixels(image) != kept
+        return image.session_uid & 0xFFFFFFFF
+    except (AttributeError, ReferenceError):
+        return None
+
+
+def destination_revisions(image):
+    return image.angelo_pixel_revision, image.angelo_source_revision
+
+
+def destination_changed(image, record):
+    try:
+        return image is None or (record is not None and
+                                 (record.refused or destination_revisions(image) != record.revisions))
     except ReferenceError:
-        return False  # The image was removed meanwhile.
+        return True
 
 
-def put_back(snapshots):
-    """Write and verify the kept pixels (a stopped bake writes too); False if any could not be restored."""
-    restored = bool(snapshots)
-    for image, values in snapshots:
+def destination_results(images, evidence):
+    """Whether each expected image has a current write, and whether any destination was edited."""
+    evidence = evidence or {}
+    changed = any(record.refused for record in evidence.values())
+    written = []
+    for image in images:
+        uid = destination_uid(image)
+        record = evidence.get(uid)
+        edited = uid is None or destination_changed(image, record)
+        changed |= edited
+        written.append(record is not None and record.written and not edited)
+    return written, changed
+
+
+def put_back_written(images, snapshots, reload, evidence):
+    """Restore only proven writes. Check again at each image, after any earlier restorations."""
+    if evidence is None:
+        return False
+    backups = {destination_uid(image): pixels for image, pixels in snapshots}
+    reload_ids = {destination_uid(image) for image in reload}
+    restored = True
+    for image in images:
+        uid = destination_uid(image)
+        record = evidence.get(uid)
+        if record is None or not record.written:
+            continue
+        if destination_changed(image, record):
+            restored = False
+            continue
         try:
-            if len(image.pixels) == len(values):
-                image.pixels.foreach_set(values)
+            if uid in reload_ids:
+                restored &= reload_tiles(image)
+            elif (uid in backups and len(image.pixels) == len(backups[uid])
+                  and not destination_changed(image, record)):
+                image.pixels.foreach_set(backups[uid])
                 image.update()
-                if _pixels(image) != values:
-                    restored = False
+                restored &= _pixels(image) == backups[uid]
             else:
                 restored = False
         except (ReferenceError, RuntimeError, ValueError):
-            restored = False  # Continue restoring the other images even if this one no longer accepts its copy.
+            restored = False
     return restored
 
 
@@ -363,3 +485,14 @@ def tile_copy_names(image, taken):
     names = {tile.number: "%s.%d%s" % (stem, tile.number, suffix) for tile in image.tiles}
     taken.update(name.lower() for name in names.values())
     return "%s.<UDIM>%s" % (stem, suffix), names
+
+
+def admit_tiles(target, image, *, explicit, tiles):
+    """A UDIM image's tile sizes, after checking each and that the target's faces lie in one of them."""
+    check_tiles(image)
+    baked = covered_tiles(target, image, explicit=explicit)
+    if not baked:
+        raise JobRequestError("None of %s's faces lie in a tile of the image %s (its active UV map); move the UVs "
+                              "into a tile or add that tile" % (target.name, image.name), code="VALIDATION")
+    tiles[image.name] = {"baked": baked, "count": len(image.tiles)}
+    return [tuple(tile.size) for tile in image.tiles]

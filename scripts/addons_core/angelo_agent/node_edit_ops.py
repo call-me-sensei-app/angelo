@@ -15,6 +15,7 @@ Groups, duplicates and interface sockets are ``node_copy``.
 from .refusal_codes import refusal_code, refusal_details
 from .node_edit_spec import MAX_TREE_LINKS, MAX_TREE_NODES, OUTPUT_TYPES, SURFACE_OUTPUTS, NodeEditError
 from . import node_generic
+from .rna_fields import property_declarations
 
 WRITABLE_SOCKETS = frozenset({"VALUE", "INT", "BOOLEAN", "VECTOR", "RGBA", "ROTATION"})
 OUTPUT_DEFAULT_NODES = frozenset({"ShaderNodeValue", "ShaderNodeRGB"})
@@ -145,7 +146,7 @@ def write_sockets(node, values, outputs=False):
             names = ", ".join(repr(item.identifier) for item in (node.outputs if outputs else node.inputs))
             raise NodeEditError("SOCKET_NOT_FOUND", "%s has no %s socket %r; sockets: %s" % (
                 node.name[:64], "output" if outputs else "input", name, names[:400]))
-        prop = socket.bl_rna.properties.get("default_value")
+        prop = property_declarations(socket.bl_rna).get("default_value")
         if socket.type not in WRITABLE_SOCKETS or prop is None:
             raise NodeEditError("SOCKET_TYPE", "%s %s sockets take no value here" % (name, socket.type))
         rna_rules.write(socket, prop, name, value)

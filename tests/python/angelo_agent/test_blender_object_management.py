@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import native_programs as native, scene_queries as queries  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 
 report = {"checks": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path, "version": bpy.app.version_string}
 window = bpy.context.window_manager.windows[0]
@@ -55,7 +55,7 @@ def settle(job):
 
 
 def commit(job):
-    result = bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    result = commit_qa_job(job)
     report.setdefault("results", []).append({key: job.result.get(key) for key in ("status", "error")})
     return "FINISHED" in result and job.result.get("status") == "committed"
 
@@ -324,7 +324,7 @@ def forced_rollback():
     job, _ = run(program([op("object_rename", cube, name="QA Renamed"),
                           op("collection_link", cube, collection="QA Rollback", create=True, mode="MOVE")], writes=[cube]))
     with patch.object(native.BlenderProgramBackend, "_apply_collection_intents", fail_after):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
     check("rollback_reports_failure", job.result.get("status") == "failed" and not job.result.get("partial_changes_possible"))
     check("rollback_restores_name_and_membership", cube.name == "Cube" and membership(cube) == ["Collection"]
           and bpy.data.collections.get("QA Rollback") is None and no_stages())

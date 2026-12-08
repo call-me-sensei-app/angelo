@@ -18,7 +18,12 @@
     Publish-BenchSessionCommand  the stage, after the session's DONE: <out> to gs://<bucket>/bench/session-<nonce>/out
 #>
 
-function Get-BenchSessionInput { "$(Get-Meta 'angelo-bench-session-input' '')".Trim() }
+# Read once per process: the session's check and its dispatch, and the stage's fetch and upload, act on one answer.
+$script:benchSessionInput = $null
+function Get-BenchSessionInput {
+    if ($null -eq $script:benchSessionInput) { $script:benchSessionInput = "$(Get-Meta 'angelo-bench-session-input' '')".Trim() }
+    return $script:benchSessionInput
+}
 
 function Receive-BenchSessionCommand([string]$Source, [string]$Bucket, [string]$Dir) {
     if ($Source -notlike "gs://$Bucket/*") { throw "angelo-bench-session-input must be a folder in gs://$Bucket/ (got $Source)" }

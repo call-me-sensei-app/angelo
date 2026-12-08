@@ -79,6 +79,8 @@ Made changes_wrote(const std::string &path_key);
  * records of the files now in it. Returns how many records went, or -1 when the record can't be rewritten.
  */
 int changes_forget(const std::string &folder_key);
+/** Whether the record can't be read now (then every question about it answers Unknown: fail closed). */
+bool changes_unreadable();
 /** Path and content records held now (tests). */
 size_t changes_paths_count();
 size_t changes_content_count();

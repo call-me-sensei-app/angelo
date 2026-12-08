@@ -83,7 +83,7 @@ def query_rows(tool, result):
         if not isinstance(rows, list):
             return None
     elif tool == "angelo_scene_object":
-        rows = [result]
+        rows = result["objects"] if isinstance(result.get("objects"), list) else [result]
     else:
         return None  # Never infer from arbitrary script output or nested metadata.
     observed = []

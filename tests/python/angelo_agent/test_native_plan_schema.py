@@ -177,10 +177,12 @@ class PlanSchemaTests(unittest.TestCase):
         # Large kinds stay deferred: their schemas cost more than the lookup round they save.
         for kind in ("shader_nodes", "geometry_nodes", "create_object", "node_edit", "operator_run"):
             self.assertIn(kind, CLAUDE_DEFERRED_ACTIONS)
-        exact, deferred = variants(native_plan_schema())
+        exact, deferred = variants(native_plan_schema(lean=False))
         exact = list(exact)
         self.assertEqual(exact, [tool["name"] for tool in TOOLS if tool["name"] not in DEFERRED_TOOLS])
         self.assertEqual(deferred, [t["name"] for t in TOOLS if t["name"] in DEFERRED_TOOLS])
+        self.assertEqual(native_plan_schema()["properties"]["operations"]["items"]["properties"]["tool"]["enum"],
+                         [tool["name"] for tool in TOOLS])
         for required in ("angelo_scene_program", "angelo_apply_recipe", "angelo_agent_capabilities", "angelo_scene_verify"):
             self.assertIn(required, exact)
 
@@ -196,7 +198,7 @@ class PlanSchemaTests(unittest.TestCase):
                          {"properties": {"type": {"const": "X"}, "default": {"type": "null"}}})
 
     def test_core_kinds_and_checks_are_exact_and_deferred_ones_are_named(self):
-        program = arguments_of(native_plan_schema(), "angelo_scene_program")
+        program = arguments_of(native_plan_schema(lean=False), "angelo_scene_program")
         operations = program["properties"]["operations"]["items"]
         # Without string length limits: the host enforces those (plan_schema.without_lengths). The union is
         # written as if/then (tagged_unions), which accepts the same operations.
@@ -208,7 +210,7 @@ class PlanSchemaTests(unittest.TestCase):
         self.assertEqual(operations["properties"]["parameters"], {"type": "object"})
         self.assertFalse(operations["additionalProperties"])
         checks = program["properties"]["expected_checks"]["items"]
-        verify = arguments_of(native_plan_schema(), "angelo_scene_verify")["properties"]["checks"]["items"]
+        verify = arguments_of(native_plan_schema(lean=False), "angelo_scene_verify")["properties"]["checks"]["items"]
         self.assertEqual(checks, verify, "Programs and standalone verification share one check projection")
         core = [without_lengths(model_schema(v)) for v in CHECK_VARIANTS if plan_schema._core_check(v)]
         self.assertEqual(checks, discriminated(without_lengths(model_schema(plan_schema._checks_items()))))
@@ -242,42 +244,62 @@ class PlanSchemaTests(unittest.TestCase):
         self.assertIn("SHRINKWRAP", deferred_index()["deferred_modifier_types"]["types"])
 
     def test_allowed_subsets_are_never_broadened(self):
-        collaborator = json.dumps(native_plan_schema(COLLABORATOR_TOOLS))
-        for name in TOOL_MAP:
-            if name not in COLLABORATOR_TOOLS:
-                self.assertNotIn('"' + name + '"', collaborator)
-        exact, deferred = variants(native_plan_schema({"angelo_sculpt_view", "angelo_scene_search"}))
+        for lean in (True, False):
+            collaborator = json.dumps(native_plan_schema(COLLABORATOR_TOOLS, lean=lean))
+            for name in TOOL_MAP:
+                if name not in COLLABORATOR_TOOLS:
+                    self.assertNotIn('"' + name + '"', collaborator)
+        exact, deferred = variants(native_plan_schema({"angelo_sculpt_view", "angelo_scene_search"}, lean=False))
         self.assertEqual(list(exact), ["angelo_scene_search"])
         self.assertEqual(deferred, ["angelo_sculpt_view"])
-        self.assertEqual(list(variants(native_plan_schema({"angelo_scene_verify"}))[0]), ["angelo_scene_verify"])
-        empty = native_plan_schema(frozenset())
-        self.assertEqual(empty["properties"]["operations"]["maxItems"], 0)
-        self.assertNotIn("$defs", empty)
+        self.assertEqual(list(variants(native_plan_schema({"angelo_scene_verify"}, lean=False))[0]), ["angelo_scene_verify"])
+        self.assertEqual(set(native_plan_schema({"angelo_sculpt_view", "angelo_scene_search"})
+                             ["properties"]["operations"]["items"]["properties"]["tool"]["enum"]),
+                         {"angelo_sculpt_view", "angelo_scene_search"})
+        for lean in (True, False):
+            empty = native_plan_schema(frozenset(), lean=lean)
+            self.assertEqual(empty["properties"]["operations"]["maxItems"], 0)
+            self.assertNotIn("$defs", empty)
 
     def test_plan_and_instruction_budgets(self):
-        self.assertLessEqual(encoded(native_plan_schema()), PLAN_BUDGET_BYTES)
+        from plan_budgets import CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES, LEAN_PLAN_BUDGET_BYTES
+        self.assertLessEqual(encoded(native_plan_schema(lean=False)), PLAN_BUDGET_BYTES)
+        self.assertLessEqual(encoded(native_plan_schema(lean=True)), LEAN_PLAN_BUDGET_BYTES)
         self.assertLessEqual(len((CLAUDE_INSTRUCTIONS + CLAUDE_PLAN_INSTRUCTIONS).encode()), CLAUDE_INSTRUCTION_BUDGET_BYTES)
+        from angelo_agent.claude_plan_guidance import for_tools, lean_tail
+        from angelo_agent.claude_text import claude_tail
+        self.assertLessEqual(len((CLAUDE_INSTRUCTIONS + for_tools(None) + claude_tail(None) + lean_tail(None)).encode()),
+                             CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES)
 
     def test_the_shipped_request_with_parallel_edit_on_keeps_every_budget(self):
         """Parallel edit ships ON on a capable machine, and the tool list is built once per launch, so a fresh
         interpreter measures that request (coverage_prefix.py --parallel-on): a lead chat's plan schema, its
         instructions with the family's announcement (every turn while ON), and every tool declared in full."""
         import subprocess
+        from plan_budgets import CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES, LEAN_PLAN_BUDGET_BYTES
         environ = {key: value for key, value in os.environ.items()
                    if key not in ("ANGELO_ENABLE_PARALLEL_AGENTS", "SENSEI_ENABLE_PARALLEL_AGENTS")}   # Not forced.
         report = json.loads(subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "coverage_prefix.py"),
                                             "--parallel-on"], env=environ, capture_output=True, text=True,
                                            check=True, timeout=120).stdout)
         self.assertTrue(report["parallel_on"])
-        self.assertLessEqual(report["claude_plan_schema_bytes"], PLAN_BUDGET_BYTES)
+        self.assertTrue(report["lean_plan_schema"])
+        self.assertLessEqual(report["claude_plan_schema_bytes"], LEAN_PLAN_BUDGET_BYTES)
         self.assertGreater(report["claude_plan_schema_bytes"], encoded(native_plan_schema()))   # It measured ON.
         self.assertLessEqual(report["claude_instructions_bytes"] + report["lead_announcement_bytes"],
-                             CLAUDE_INSTRUCTION_BUDGET_BYTES)
+                             CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES)
         self.assertLess(report["codex_dynamic_tools_bytes"], DECLARED_TOOLS_BUDGET_BYTES)
+        legacy = json.loads(subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "coverage_prefix.py"),
+                                            "--parallel-on"], env=dict(environ, ANGELO_LEAN_PLAN_SCHEMA="0"),
+                                           capture_output=True, text=True, check=True, timeout=120).stdout)
+        self.assertLessEqual(legacy["claude_plan_schema_bytes"], PLAN_BUDGET_BYTES)
+        self.assertLessEqual(legacy["claude_instructions_bytes"] + legacy["lead_announcement_bytes"],
+                             CLAUDE_INSTRUCTION_BUDGET_BYTES)
 
 def assert_standards_vectors(test, validator):
-    """Standards validation of the plan (run by the transport suite's jsonschema test)."""
-    schema = native_plan_schema()
+    """Standards validation of both full and lean plan schemas (run by the transport suite's jsonschema test)."""
+    from angelo_agent.plan_validation import screen_plan
+    schema = native_plan_schema(lean=False)
     validator.check_schema(schema)
     valid = validator(schema).is_valid
     cube = {"kind": "create_primitive", "target": None, "parameters": {"primitive": "CUBE", "alias": "cube", "size": 2}}
@@ -349,12 +371,22 @@ def assert_standards_vectors(test, validator):
         test.assertTrue(valid(plan({"tool": "angelo_scene_program", "arguments": dict(program, expected_checks=[check])})),
                         check)
         test.assertTrue(validator(CHECK_SCHEMA).is_valid(check), check)
-    collaborator = validator(native_plan_schema(COLLABORATOR_TOOLS)).is_valid
+    collaborator = validator(native_plan_schema(COLLABORATOR_TOOLS, lean=False)).is_valid
     test.assertFalse(collaborator(plan(deferred)), "A collaborator plan cannot name a mutation, even generically")
     test.assertTrue(collaborator(plan({"tool": "angelo_sculpt_view", "arguments": {}})))
 
+    # Default lean envelope: enforces tool allowlist & envelope shape while screen_plan() rejects invalid arguments.
+    lean_schema = native_plan_schema(lean=True)
+    validator.check_schema(lean_schema)
+    lean_valid = validator(lean_schema).is_valid
+    test.assertTrue(lean_valid(plan({"tool": "angelo_scene_program", "arguments": program})))
+    test.assertFalse(lean_valid(plan({"tool": "angelo_python_shell", "arguments": {}})))
+    test.assertFalse(validator(native_plan_schema(COLLABORATOR_TOOLS, lean=True)).is_valid(plan(deferred)))
+    for bad_arg_plan in invalid[1:]:
+        test.assertTrue(screen_plan(bad_arg_plan["operations"], None).problems, bad_arg_plan)
+
     original = validator(CHECK_SCHEMA).is_valid
-    program = arguments_of(native_plan_schema(), "angelo_scene_program")
+    program = arguments_of(native_plan_schema(lean=False), "angelo_scene_program")
     projected = validator(program["properties"]["expected_checks"]["items"]).is_valid
     vectors = [{"kind": "dimensions", "target": "$a", "expected": [1, 2, 3], "tolerance": 0.1},
                {"kind": "dimensions", "target": "$a", "expected": [1, 2], "tolerance": 0.1},

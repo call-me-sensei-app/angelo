@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Machine inputs a native suite needs from outside the app under test: a Godot editor, pinned held-out models, a
-hardware GPU, a window that can be captured.
+hardware GPU, a window that can be captured, Git LFS test files.
 
 A suite names its inputs in the manifest (``Suite.inputs``). Before planning, ``run_native_suites`` resolves each one
 once per run: from its variable when the caller set it, else from what the machine or the checkout provides (Godot's
@@ -29,6 +29,12 @@ it: a software OpenGL window on a virtual display is captured black, and Angelo 
 Everything else is the input FAILING (``Failed``), and its suite an error of the run with the reason, never a skip:
 a black picture where a hardware GPU draws, a capture that raised, an app that did not answer, a renderer that
 could not be named. A broken screenshot or a window that never draws is a defect, not a property of the machine.
+
+Git LFS test files are checked in two ways: ``lfs:<folder>`` (e.g. Blender's own ``tests/files/animation``) comes with
+the tree and any Git LFS pointer among its files FAILS the input (``lfs_files``), never a skip, before any input that
+could skip the suite; ``animation_files`` (``lfs_folder``) resolves ``ANGELO_QA_ANIMATION_FILES`` or the checkout
+folder for ``test_blender_anim_layers_heldout``. The Windows sender sends every Git LFS file real; the build machine's
+source proof counts pointers.
 """
 
 import hashlib
@@ -266,13 +272,182 @@ def window_capture(env, cache_root, probe=None, gpu_probe=None):
                       % (detail, name))
 
 
+LFS_PREFIX = "lfs:"
+LFS_FOLDER = re.compile(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")
+LFS_POINTER = b"version https://git-lfs.github.com/spec/"
+CHECKOUT = HERE.parents[2]
+ANIMATION_FILES_ENV = "ANGELO_QA_ANIMATION_FILES"
+ANIMATION_FILES = CHECKOUT / "tests/files/animation"
+
+
+LEGACY_ACTION_FILES = ("legacy-action-without-idroot.blend",)   # test_blender_game_rig_legacy_source reads it.
+HELDOUT_ANIMATION_FILES = ("luxo.blend", "dolphin.blend", "chinchilla_mdef.blend", "IK.blend", "pathJumper.blend",
+                           "CtrlObject.blend", "cubesphere.blend")   # test_blender_anim_layers_heldout reads these.
+
+
+def _same_folder(first, second):
+    """Whether two absolute paths are one directory, by identity (``os.path.samefile``), not spelling: a case-only
+    alias on a case-insensitive volume, a trailing slash, ``..`` or a directory link all name the same folder. A path
+    that does not exist is the same only as its own spelling."""
+    if first == second:
+        return True
+    try:
+        return first.is_dir() and second.is_dir() and os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
+def lfs_folder(variable, folder, names):
+    """A resolver for the folder of Git LFS files a suite reads (``names``): the folder the variable names when set,
+    else the checkout's ``folder``. The folder is chosen once per run (``selected``: an absolute path, and whether it
+    is the checkout's own folder by directory identity), ``resolve`` uses that one choice for both decisions (whether
+    the checkout's ``lfs:`` check stands, and what this input validates), and the suite is given that absolute path,
+    so a relative variable means the same folder to the runner and to Blender.
+
+    A file the suite reads that is missing, or a Git LFS pointer, fails the input in every case, never a skip: in
+    the checkout's folder (a snapshot without ``.git`` has no tracked inventory to catch it), and in another folder,
+    which must then hold every file as real content (review-tk-fcb MUST-1, review-tk-fcb2 MUSTs 1-2: a skip left the
+    run green). The checkout's own folder, however it is spelled, also keeps the checkout's ``lfs:`` check of every
+    tracked file there. A variable that cannot be resolved (an unknown ``~user``) fails the input, naming it."""
+    def selected(env):
+        """``(absolute folder, whether it is the checkout's own)``; ``Failed`` when the variable cannot be resolved."""
+        default = Path(folder).resolve()
+        raw = env.get(variable)
+        if not raw:
+            return default, True
+        try:
+            expanded = Path(raw).expanduser()
+            if expanded.parts and expanded.parts[0].startswith("~"):   # Python before 3.12 leaves ~user as it is.
+                raise RuntimeError("no home folder for %s" % expanded.parts[0])
+            chosen = expanded.resolve()
+        except (RuntimeError, OSError, ValueError) as error:
+            raise Failed("%s (%s) cannot be resolved to a folder: %s" % (variable, raw, error)) from None
+        return chosen, _same_folder(chosen, default)
+
+    def validate(choice):
+        root, own = choice
+        missing, pointers = [], []
+        for name in names:
+            path = root / name
+            if not path.is_file():
+                missing.append(name)
+                continue
+            with path.open("rb") as handle:
+                if handle.read(len(LFS_POINTER)) == LFS_POINTER:
+                    pointers.append(name)
+        if not missing and not pointers:
+            return str(root)
+        lacks = "%s%s" % ((": missing " + ", ".join(missing[:4])) if missing else "",
+                          ("%s Git LFS pointers %s" % (";" if missing else ":", ", ".join(pointers[:4])))
+                          if pointers else "")
+        if own:
+            try:
+                where = root.relative_to(HERE.parents[2].resolve()).as_posix()
+            except ValueError:   # A checkout folder outside this checkout (a test's).
+                where = str(root)
+            repair = ("fetch them with git lfs pull --include=%s" % where if (CHECKOUT / ".git").exists() else
+                      "restore them from a copy of the tree that has them (this tree has no .git to fetch them)")
+            raise Failed("the checkout's %s lacks %d of the files the suite reads%s; %s, or set %s to a folder "
+                         "holding them" % (root, len(missing) + len(pointers), lacks, repair, variable))
+        raise Failed("%s, which %s names, lacks %d of the files the suite reads%s; give it every file as real "
+                     "content, or unset %s to read the checkout's" % (
+                         root, variable, len(missing) + len(pointers), lacks, variable))
+
+    def resolve(env, cache_root, choice=None):
+        return validate(choice if choice is not None else selected(env))
+    resolve.selected = selected   # resolve() chooses once and asks it whether the suite opens the checkout's folder.
+    resolve.variable = variable
+    return resolve
+
+
 # name: (the variable the suite reads, resolver(env, cache_root) -> value). Godot's value is the editors joined.
 RESOLVERS = {
     "godot": (GODOT_ENV, lambda env, cache_root: os.pathsep.join(godot_editors(env))),
     "physics_heldout": (PHYSICS_ASSETS_ENV, physics_assets),
     "hardware_gpu": (GPU_ENV, hardware_gpu),
     "window_capture": (CAPTURE_ENV, window_capture),
+    "animation_files": (ANIMATION_FILES_ENV, lfs_folder(ANIMATION_FILES_ENV, ANIMATION_FILES,
+                                                         HELDOUT_ANIMATION_FILES)),
+    # Blender's legacy Action file: the one way to get an untyped slot (test_blender_game_rig_legacy_source).
+    "legacy_action_file": (ANIMATION_FILES_ENV, lfs_folder(ANIMATION_FILES_ENV, ANIMATION_FILES,
+                                                           LEGACY_ACTION_FILES)),
 }
+
+# A folder of the checkout whose Git LFS files a suite reads (``"lfs:tests/files/animation"``). It reaches the suite
+# as the files themselves, never a variable. A pointer in their place (a tree sent or archived without its large
+# files) FAILS the input:
+# Blender reads a pointer as "File format is not supported", which reads like a product defect, and a skip would
+# hide the tree's defect. Folder names are plain (letters, digits, _ - /). The Windows sender sends every Git LFS file
+# real and refuses any pointer (scripts/angelo/gcp_windows_source.sh); this check covers every tree, however it was made.
+
+
+def lfs_files(folder, root=None):
+    """FOLDER (repository-relative) holding real files: its path. ``Failed`` when it is missing or empty, or when any
+    file in it is a Git LFS pointer, naming the pointers and how to fill them."""
+    if not LFS_FOLDER.fullmatch(folder):
+        raise Failed("Git LFS input folder %r is not a plain repository folder name" % folder)
+    path = (CHECKOUT if root is None else Path(root)) / folder
+    try:
+        files = sorted(item for item in path.rglob("*") if item.is_file()) if path.is_dir() else []
+    except OSError as error:
+        raise Failed("cannot list the Git LFS input folder %s: %s" % (folder, error)) from None
+    if not files:
+        raise Failed("the Git LFS input folder %s is missing or empty in this tree (%s)" % (folder, path))
+    base = CHECKOUT if root is None else Path(root)
+    if (base / ".git").exists():   # a checkout: every file its commit has there must be present (a partial checkout)
+        try:   # the commit, not the index: a staged deletion is still a file the suite needs (review 9da5228e40a)
+            # Trust this one checkout for this process only: Windows desktop QA runs as another user than the account
+            # that received the tree, and git refuses a checkout of "dubious ownership" (review d331f437af0).
+            listed = subprocess.run(["git", "-c", "safe.directory=" + base.as_posix(), "-C", str(base), "ls-tree", "-r",
+                                     "-z", "--name-only", "HEAD", "--", folder], capture_output=True)
+        except OSError as error:
+            raise Failed("cannot run git to list %s: %s" % (folder, error)) from None
+        if listed.returncode != 0:
+            raise Failed("cannot list the tracked files of %s: %s" % (folder, listed.stderr.decode("utf-8", "replace")[:200]))
+        present = {item.relative_to(base).as_posix() for item in files}
+        missing = sorted(name for name in listed.stdout.decode("utf-8", "surrogateescape").split("\0")
+                         if name and name not in present)
+        if missing:
+            raise Failed("%d tracked file(s) of %s are missing from this tree: %s" % (
+                len(missing), folder, ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")))
+    pointers = []
+    for item in files:
+        try:
+            with open(item, "rb") as stream:
+                head = stream.read(len(LFS_POINTER))
+        except OSError as error:   # unreadable or gone since the listing: this suite's input error, not the run's
+            raise Failed("cannot read %s in the Git LFS input folder %s: %s" % (
+                item.relative_to(path).as_posix(), folder, error)) from None
+        if head == LFS_POINTER:
+            pointers.append(item.relative_to(path).as_posix())
+    if pointers:
+        raise Failed("%d of %d files in %s are Git LFS pointers, not the files (%s): fill them from Git LFS "
+                     "(git lfs checkout %s) or send the tree with them" % (
+                         len(pointers), len(files), folder, ", ".join(pointers[:5]) + (" ..." if len(pointers) > 5
+                                                                                      else ""), folder))
+    return str(path)
+
+
+def resolver(name, resolvers=None):
+    """(variable, resolver) for input NAME: a named machine input, or ``lfs:<folder>`` (variable None)."""
+    if name.startswith(LFS_PREFIX):
+        return None, lambda env, cache_root, folder=name[len(LFS_PREFIX):]: lfs_files(folder)
+    return (RESOLVERS if resolvers is None else resolvers)[name]
+
+
+def _overridden(suite, name, choices):
+    """Whether ``suite`` opens another folder than the checkout's for its ``lfs:`` input NAME: one of its own inputs
+    reads that checkout folder unless a variable names another folder, and its one choice for this run (``choices``,
+    from ``lfs_folder.selected``, by directory identity) is another folder. That input then validates the folder the
+    suite opens, a missing file or a pointer there failing the input."""
+    folder = (CHECKOUT / name[len(LFS_PREFIX):]).resolve()
+    for other in suite.inputs:
+        choice = choices.get(other)
+        if choice is None or choice[2] != folder:
+            continue
+        if choice[0] == "failed" or not choice[1][1]:   # Its variable names another folder, or cannot be resolved:
+            return True                                  # that input's own failure says so, naming the variable.
+    return False
 
 
 def resolve(suites, env, cache_root, resolvers=None, failed=None):
@@ -283,14 +458,37 @@ def resolve(suites, env, cache_root, resolvers=None, failed=None):
     an error of the run. Without ``failed`` the failure is raised: it is never dropped, and never a skip.
     """
     resolvers = RESOLVERS if resolvers is None else resolvers
+    suites = list(suites)   # Read twice (the folder choices, then each suite): an iterator would be spent.
     resolved, values, unavailable = {}, {}, {}
+    choices = {}   # Each folder input's one choice for the run: ("ok", (folder, own), default) or ("failed", why, default).
+    for suite in suites:
+        for name in suite.inputs:
+            selected = None if name.startswith(LFS_PREFIX) else getattr(resolver(name, resolvers)[1], "selected", None)
+            if selected is None or name in choices:
+                continue
+            default = selected({})[0]
+            try:
+                choices[name] = ("ok", selected(env), default)
+            except Failed as error:
+                choices[name] = ("failed", "input %s failed: %s" % (name, error), default)
     for suite in suites:
         found = {}
-        for name in suite.inputs:
+        # Git LFS inputs first: a pointer is a defect of the tree that must surface, never be hidden behind another
+        # input's skip (a suite that also needs Godot on a machine without it).
+        for name in sorted(suite.inputs, key=lambda name: not name.startswith(LFS_PREFIX)):
+            if name.startswith(LFS_PREFIX) and _overridden(suite, name, choices):
+                continue   # The suite opens the folder its variable names; its own input checks that one.
+            if name not in resolved and choices.get(name, ("ok",))[0] == "failed":
+                if failed is None:
+                    raise Failed(choices[name][1])
+                resolved[name] = ("failed", resolver(name, resolvers)[0], choices[name][1])
             if name not in resolved:
-                variable, resolver = resolvers[name]
+                variable, resolve_one = resolver(name, resolvers)
                 try:
-                    resolved[name] = ("ok", variable, resolver(env, cache_root))
+                    if name in choices:   # The run's one choice, the same _overridden read.
+                        resolved[name] = ("ok", variable, resolve_one(env, cache_root, choice=choices[name][1]))
+                    else:
+                        resolved[name] = ("ok", variable, resolve_one(env, cache_root))
                 except Unavailable as error:
                     resolved[name] = ("unavailable", variable, "input %s unavailable: %s" % (name, error))
                 except Failed as error:
@@ -301,7 +499,8 @@ def resolve(suites, env, cache_root, resolvers=None, failed=None):
             if state != "ok":
                 (unavailable if state == "unavailable" else failed)[suite.name] = value
                 break
-            found[variable] = value
+            if variable is not None:   # an lfs: input is the files themselves
+                found[variable] = value
         else:
             values[suite.name] = found
     return values, unavailable

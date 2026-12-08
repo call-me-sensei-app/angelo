@@ -63,6 +63,9 @@ class MTLStorageBuf : public StorageBuf {
   /* Synchronization event for host reads. */
   id<MTLSharedEvent> gpu_write_fence_ = nil;
   uint64_t host_read_signal_value_ = 0;
+  /* Committed/active command buffer tracked by async_flush_to_host() on UMA so read() can wait on
+   * that specific command buffer instead of forcing a full GPU_finish() stall. */
+  id<MTLCommandBuffer> flush_cmd_buf_ = nil;
 
  public:
   MTLStorageBuf(size_t size, GPUUsageType usage, const char *name);

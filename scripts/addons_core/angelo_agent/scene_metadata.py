@@ -9,8 +9,16 @@ from .scene_read_fields import (MODIFIER_FIELDS, REVISION_MODIFIERS, CONSTRAINT_
                                 CONSTRAINT_COMMON_FIELDS, CONSTRAINT_TYPE_FIELDS, NODE_FIELDS,
                                 KNOWN_NODES, TEXTURE_MAPPING_FIELDS, COLOR_MAPPING_FIELDS,
                                 CAMERA_FIELDS, CAMERA_DOF_FIELDS, CAMERA_STEREO_FIELDS, LIGHT_FIELDS)
-from .scene_read_values import BudgetExceeded, label, finite_number, vector, session_uid
+from .scene_read_values import BudgetExceeded, hash_value, label, finite_number, vector, session_uid
 from .action_camera_light_spec import is_default_light_graph
+from .program_custom_values import _uid
+from .rna_fields import property_declarations, read_optional
+from .rna_rules import plain
+
+_MISSING = object()
+_VALUE_SOCKETS = frozenset({"VALUE", "INT", "BOOLEAN", "VECTOR", "RGBA", "ROTATION"})
+_ID_SOCKETS = frozenset({"OBJECT", "MATERIAL", "COLLECTION", "IMAGE"})
+_READABLE_SOCKETS = _VALUE_SOCKETS | _ID_SOCKETS
 
 
 class MetadataReader:
@@ -29,7 +37,7 @@ class MetadataReader:
             return finite_number(value)
         if type(value) is str:
             return label(value)
-        if hasattr(value, "session_uid"):
+        if read_optional(value, "session_uid") is not None:
             return self.resource(value, "OBJECT" if isinstance(value, bpy.types.Object) else None)
         if isinstance(value, (list, tuple, array)) or type(value).__name__ in ("Vector", "Color", "Euler", "Quaternion", "bpy_prop_array"):
             return [self.safe_value(v) for v in islice(value, 16)]
@@ -40,8 +48,9 @@ class MetadataReader:
     def settings(self, value, fields):
         result = {}
         for field in fields:
-            if hasattr(value, field):
-                result[field] = self.safe_value(getattr(value, field))
+            item = read_optional(value, field, _MISSING)
+            if item is not _MISSING:
+                result[field] = self.safe_value(item)
         return result
 
     def constraint(self, constraint, work):
@@ -54,11 +63,12 @@ class MetadataReader:
             from .generic_settings import values
             work.take(items=8)
             result["generic"] = values(constraint, lambda obj: label(obj.name))
-        if hasattr(constraint, "targets"):
-            if len(constraint.targets) > self.max_list:
+        targets = read_optional(constraint, "targets")
+        if targets is not None:
+            if len(targets) > self.max_list:
                 raise BudgetExceeded()
             result["targets"] = []
-            for target in constraint.targets:
+            for target in targets:
                 work.take(items=1)
                 result["targets"].append(self.settings(target, ("target", "subtarget", "weight")))
         return result
@@ -68,6 +78,43 @@ class MetadataReader:
         return {"interpolation": ramp.interpolation, "color_mode": ramp.color_mode,
                 "hue_interpolation": ramp.hue_interpolation,
                 "elements": [{"position": finite_number(e.position), "color": vector(e.color)} for e in ramp.elements]}
+
+    def _shader_settings_digest(self, owner, work, *, base=None, exclude=()):
+        """Hash writable compiled fields locally, including full descriptions and labels."""
+        props = property_declarations(base if base is not None else owner.bl_rna)
+        values = {}
+        for name, prop in props.items():
+            if (name in exclude or prop.is_readonly or prop.is_runtime or getattr(prop, "is_registered", False)
+                    or prop.type in {"POINTER", "COLLECTION"}):
+                continue
+            if getattr(prop, "is_array", False):
+                if not prop.array_length:  # An instance length can call a getter.
+                    continue
+                work.take(items=prop.array_length)
+            else:
+                work.take(items=1)
+            value = plain(read_optional(owner, name))
+            if type(value) is str:
+                work.take(packed=len(value.encode("utf-8")))
+            values[name] = value
+        return hash_value(values)
+
+    def _shader_interface(self, tree, work):
+        interface = read_optional(tree, "interface")
+        root = read_optional(interface, "root_panel")
+        if root is None:
+            return None
+
+        def visit(item, depth):
+            children = read_optional(item, "interface_items", ())
+            if depth > 32 or len(children) > self.max_list:
+                raise BudgetExceeded("Node interface exceeds observation budget")
+            work.take(items=1)
+            return [read_optional(item, "identifier"), read_optional(item, "in_out"),
+                    self._shader_settings_digest(item, work),
+                    [visit(child, depth + 1) for child in children]]
+
+        return [read_optional(interface, "active_index"), visit(root, 0)]
 
     def nodes(self, tree, work, seen=None):
         if tree is None:
@@ -80,7 +127,12 @@ class MetadataReader:
             result["revision_limitations"].append("node_group_cycle_or_depth")
             return result
         seen.add(session_uid(tree))
+        shader = read_optional(tree, "bl_idname") == "ShaderNodeTree" and hasattr(tree, "bl_rna")
         result["animation"] = self.animation(tree, work)
+        if shader:
+            result["settings_digest"] = self._shader_settings_digest(
+                tree, work, exclude=property_declarations(bpy.types.ID.bl_rna))
+            result["interface"] = self._shader_interface(tree, work)
         for node in tree.nodes:
             work.take(items=1)
             inputs = []
@@ -92,11 +144,13 @@ class MetadataReader:
                         "type": socket.type, "linked": bool(socket.is_linked)}
                 # Never emit a script, arbitrary string default, image/file path or
                 # IDProperty. Numeric/vector/bool sockets are explicit semantic data.
-                if socket.type in {"VALUE", "INT", "BOOLEAN", "VECTOR", "RGBA", "ROTATION"} and hasattr(socket, "default_value"):
-                    item["default"] = self.safe_value(socket.default_value)
-                elif socket.type in {"OBJECT", "MATERIAL", "COLLECTION", "IMAGE"} and hasattr(socket, "default_value"):
-                    item["resource"] = self.resource(socket.default_value, socket.type)
-                    if socket.default_value is not None:
+                kind = item["type"]
+                default = read_optional(socket, "default_value", _MISSING) if kind in _READABLE_SOCKETS else _MISSING
+                if kind in _VALUE_SOCKETS and default is not _MISSING:
+                    item["default"] = self.safe_value(default)
+                elif kind in _ID_SOCKETS and default is not _MISSING:
+                    item["resource"] = self.resource(default, kind)
+                    if default is not None:
                         result["revision_limitations"].append("node_resource_socket_dependency")
                 elif socket.type == "STRING":
                     result["revision_limitations"].append("unread_string_socket")
@@ -105,12 +159,20 @@ class MetadataReader:
             for socket in node.outputs:
                 work.take(items=1)
                 item = {"name": label(socket.name), "identifier": label(socket.identifier), "type": socket.type}
-                if socket.type in {"VALUE", "INT", "BOOLEAN", "VECTOR", "RGBA", "ROTATION"} and hasattr(socket, "default_value"):
-                    item["default"] = self.safe_value(socket.default_value)
+                if item["type"] in _VALUE_SOCKETS:
+                    default = read_optional(socket, "default_value", _MISSING)
+                    if default is not _MISSING:
+                        item["default"] = self.safe_value(default)
                 outputs.append(item)
             item = {"name": label(node.name), "label": label(node.label), "type": node.bl_idname,
                     "mute": bool(node.mute), "settings": self.settings(node, NODE_FIELDS), "inputs": inputs,
                     "outputs": outputs}
+            if shader:
+                # Unknown nodes may have file or script fields. Their type-specific settings
+                # stay with the guarded generic reader below.
+                base = None if node.bl_idname in KNOWN_NODES else bpy.types.Node.bl_rna
+                item["settings_digest"] = self._shader_settings_digest(node, work, base=base)
+                item["parent"] = label(read_optional(read_optional(node, "parent"), "name", ""))
             if any(isinstance(v, dict) and "id" in v for v in item["settings"].values()):
                 result["revision_limitations"].append("node_resource_setting_dependency")
             if node.bl_idname not in KNOWN_NODES and node.bl_idname != "NodeFrame":  # Frames: node_graph_check.
@@ -118,7 +180,7 @@ class MetadataReader:
                 from .node_generic import NodeRuleError, check_type
                 from .generic_settings import foreign_ids, values
                 try:
-                    check_type(node.bl_idname, "SHADER" if getattr(tree, "bl_idname", "") == "ShaderNodeTree" else "GEOMETRY")
+                    check_type(node.bl_idname, "SHADER" if read_optional(tree, "bl_idname") == "ShaderNodeTree" else "GEOMETRY")
                     if foreign_ids(node) and node.bl_idname not in {"ShaderNodeTexImage", "ShaderNodeTexEnvironment"}:
                         raise NodeRuleError("datablock")
                     work.take(items=8)
@@ -132,17 +194,20 @@ class MetadataReader:
                 item["texture_mapping"] = self.settings(node.texture_mapping, TEXTURE_MAPPING_FIELDS)
                 item["color_mapping"] = self.settings(node.color_mapping, COLOR_MAPPING_FIELDS)
                 item["color_mapping"]["color_ramp"] = self.color_ramp(node.color_mapping.color_ramp, work)
-            if hasattr(node, "image"):
-                item["image"] = self.resource(node.image, "IMAGE")
-                if node.image:
+            image = read_optional(node, "image", _MISSING)
+            if image is not _MISSING:
+                item["image"] = self.resource(image, "IMAGE")
+                if image:
                     result["revision_limitations"].append("image_pixel_dependency")
-            if hasattr(node, "node_tree"):
-                item["group"] = self.resource(node.node_tree, "NODETREE")
-                item["group_graph"] = self.nodes(node.node_tree, work, seen)
+            group = read_optional(node, "node_tree", _MISSING)
+            if group is not _MISSING:
+                item["group"] = self.resource(group, "NODETREE")
+                item["group_graph"] = self.nodes(group, work, seen)
                 if item["group_graph"]:
                     result["revision_limitations"].extend(item["group_graph"]["revision_limitations"])
-            if hasattr(node, "color_ramp"):
-                item["color_ramp"] = self.color_ramp(node.color_ramp, work)
+            ramp = read_optional(node, "color_ramp", _MISSING)
+            if ramp is not _MISSING:
+                item["color_ramp"] = self.color_ramp(ramp, work)
             result["nodes"].append(item)
         for link in tree.links:
             work.take(items=1)
@@ -190,10 +255,25 @@ class MetadataReader:
                 return self.nodes(tree, budget)
             finally:
                 self.resource = formatter
-        return shared_read(work, ("nodes", tree.as_pointer()) if hasattr(tree, "as_pointer") else None, read,
+        return shared_read(work, ("nodes", _uid(tree)), read,
                            resource=self.resource)
 
-    def modifiers(self, obj, work):
+    def bevel_profile(self, profile, work):
+        """A custom Bevel profile's points (location, both handle types) and sampling settings, or None when it has
+        none or more points than a read lists."""
+        points = list(getattr(profile, "points", None) or ())
+        if not points or len(points) > self.max_list:
+            return None
+        work.take(items=len(points))
+        return {"points": [[finite_number(point.location[0]), finite_number(point.location[1]),
+                            label(getattr(point, "handle_type_1", "")), label(getattr(point, "handle_type_2", ""))]
+                           for point in points],
+                **{name: self.safe_value(getattr(profile, name, None))
+                   for name in ("preset", "use_clip", "use_sample_straight_edges", "use_sample_even_lengths")}}
+
+    def modifiers(self, obj, work, textures=None):
+        """``textures``: the scene a Flesh collider's private copy samples its textures in. Their states are then
+        recorded (``collider_textures``) rather than limiting the revision."""
         if len(obj.modifiers) > self.max_list:
             raise BudgetExceeded()
         result, unsupported = [], []
@@ -207,7 +287,12 @@ class MetadataReader:
             if modifier.type not in REVISION_MODIFIERS and modifier.type != "NODES":
                 # A generic type is fingerprinted by every natively writable setting (generic_settings).
                 from .generic_settings import DENIED_MODIFIERS, foreign_ids, values
-                if modifier.type in DENIED_MODIFIERS or foreign_ids(modifier):
+                foreign = foreign_ids(modifier)
+                if textures is not None:
+                    from .collider_textures import modifier_textures
+                    sampled = modifier_textures(modifier)
+                    foreign = [field for field in foreign if getattr(modifier, field) not in sampled]
+                if modifier.type in DENIED_MODIFIERS or foreign:
                     unsupported.append("modifier:" + modifier.type)
                 else:
                     work.take(items=8)
@@ -216,8 +301,20 @@ class MetadataReader:
                 from .particle_rules import summary
                 item["particles"] = summary(modifier.particle_system.settings, lambda target: label(target.name))
             if modifier.type == "BEVEL" and getattr(modifier, "profile_type", None) == "CUSTOM":
-                unsupported.append("bevel_custom_profile")
-            if modifier.type == "DISPLACE" and getattr(modifier, "texture", None) is not None:
+                profile = self.bevel_profile(getattr(modifier, "custom_profile", None), work)
+                if profile is None:
+                    unsupported.append("bevel_custom_profile")
+                else:   # Its points and sampling: what the copy Blender makes with the modifier evaluates.
+                    item["custom_profile"] = profile
+            if textures is not None:
+                from .collider_textures import modifier_textures, revision_state
+                sampled = modifier_textures(modifier)
+                if sampled:
+                    item["textures"] = [revision_state(texture, textures, work) for texture in sampled]
+                if any(getattr(getattr(texture, "animation_data", None), "action", None) is not None
+                       or len(getattr(getattr(texture, "animation_data", None), "drivers", ())) for texture in sampled):
+                    unsupported.append("collider_texture_animation")   # Staging refuses it too (a moving input).
+            elif modifier.type == "DISPLACE" and getattr(modifier, "texture", None) is not None:
                 unsupported.append("displace_texture_dependency")
             if modifier.type in {"MESH_DEFORM", "SURFACE_DEFORM"} and getattr(modifier, "is_bound", False):
                 unsupported.append("modifier_bind_cache")
@@ -236,14 +333,15 @@ class MetadataReader:
 
     def action_curves(self, action):
         # Native layered Actions and older legacy Actions, read without slot changes.
-        if hasattr(action, "layers") and len(action.layers):
-            for layer in action.layers:
+        layers = read_optional(action, "layers", ())
+        if len(layers):
+            for layer in layers:
                 for strip in layer.strips:
-                    for bag in getattr(strip, "channelbags", ()):
+                    for bag in read_optional(strip, "channelbags", ()):
                         for curve in bag.fcurves:
                             yield curve
         else:
-            for curve in getattr(action, "fcurves", ()):
+            for curve in read_optional(action, "fcurves", ()):
                 yield curve
 
     def action(self, action, work):
@@ -276,7 +374,7 @@ class MetadataReader:
                 "revision_limitations": sorted(set(limitations))}
 
     def animation(self, value, work):
-        animation = getattr(value, "animation_data", None)
+        animation = read_optional(value, "animation_data")
         if animation is None:
             return {"action": None, "nla_tracks": [], "drivers": []}
         result = {"action": self.action(animation.action, work), "nla_tracks": [], "drivers": [],
@@ -334,6 +432,9 @@ class MetadataReader:
         if obj.type != "ARMATURE":
             return result
         data = obj.data
+        # Rest Position swaps every bone's pose matrix for its rest matrix (armature_update.cc) with the pose channels
+        # unchanged: what the rig deforms differs under the same channels (review tk-flesh6 MUST 2).
+        result["pose_position"] = getattr(data, "pose_position", "POSE")
         bones = data.edit_bones if obj.mode == "EDIT" else data.bones
         for bone in bones:
             work.take(items=1)

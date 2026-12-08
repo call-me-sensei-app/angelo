@@ -22,6 +22,7 @@ int SphereProbeModule::probe_render_extent() const
 
 void SphereProbeModule::init()
 {
+  view_dirty_ = true;
   if (!instance_.is_viewport() || instance_.is_image_render) {
     /* TODO(jbakker): should we check on the subtype as well? Now it also populates even when
      * there are other light probes in the scene. */
@@ -34,6 +35,7 @@ void SphereProbeModule::init()
 
 void SphereProbeModule::begin_sync()
 {
+  view_dirty_ = true;
   LightProbeModule &light_probes = instance_.light_probes;
   SphereProbeData &world_data = *static_cast<SphereProbeData *>(&light_probes.world_sphere_);
   {
@@ -135,6 +137,7 @@ bool SphereProbeModule::ensure_atlas()
 
 void SphereProbeModule::end_sync()
 {
+  view_dirty_ = true;
   const bool atlas_resized = ensure_atlas();
   if (atlas_resized) {
     instance_.light_probes.world_sphere_.do_render = true;
@@ -195,6 +198,7 @@ SphereProbeModule::UpdateInfo SphereProbeModule::update_info_from_probe(SpherePr
 
   probe.do_render = false;
   probe.use_for_render = true;
+  view_dirty_ = true;
   return info;
 }
 
@@ -275,16 +279,18 @@ void SphereProbeModule::remap_to_octahedral_projection(const SphereProbeAtlasCoo
 
   /* Sync with atlas usage for shading. */
   GPU_memory_barrier(GPU_BARRIER_TEXTURE_FETCH);
+  view_dirty_ = true;
 }
 
 void SphereProbeModule::set_view(View & /*view*/)
 {
+  const float clamp_indirect = instance_.uniform_data.data.clamp.surface_indirect;
+  if (!view_dirty_ && !instance_.draw_overlays && last_clamp_indirect_ == clamp_indirect) {
+    return;
+  }
+
   Vector<SphereProbe *> probe_active;
   for (auto &probe : instance_.light_probes.sphere_map_.values()) {
-    /* Last slot is reserved for the world probe. */
-    if (lightprobe_sphere_count_ >= SPHERE_PROBE_MAX - 1) {
-      break;
-    }
     if (!probe.use_for_render) {
       continue;
     }
@@ -316,6 +322,11 @@ void SphereProbeModule::set_view(View & /*view*/)
     return a < b;
   });
 
+  /* Last slot is reserved for the world probe. */
+  if (probe_active.size() > SPHERE_PROBE_MAX - 1) {
+    probe_active.resize(SPHERE_PROBE_MAX - 1);
+  }
+
   /* Push all sorted data to the UBO. */
   int probe_id = 0;
   for (auto &probe : probe_active) {
@@ -335,6 +346,9 @@ void SphereProbeModule::set_view(View & /*view*/)
   instance_.manager->submit(select_ps_);
 
   sync_display(probe_active);
+
+  last_clamp_indirect_ = clamp_indirect;
+  view_dirty_ = false;
 }
 
 void SphereProbeModule::sync_display(Vector<SphereProbe *> &probe_active)

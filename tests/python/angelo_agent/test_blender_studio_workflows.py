@@ -238,7 +238,7 @@ def click(action, value=None):
     event = SimpleNamespace(type='LEFTMOUSE', value='PRESS', mouse_x=x,
                             mouse_y=y, mouse_prev_y=qa_hit.point(qa_hit.RAW, r, rect, 0.5, 0.0)[1], unicode="", ctrl=False,
                             oskey=False, alt=False, shift=False)
-    handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=target.as_pointer(), focus_area=None,
+    handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=target.session_uid, focus_area=None,
                                    dragging=False)   # The operator's own methods, as its modal reaches them.
     with bpy.context.temp_override(window=target, area=area, region=r):
         studio.ANGELO_OT_studio_input.modal(handler, bpy.context, event)
@@ -361,7 +361,10 @@ def tick():
                 return .3
             state["character"], state["sheet"] = str(character_png()), str(sheet_png())
             accounts = {}
-            for provider, label in (("OPENAI", "QA OpenAI Images"), ("MESHY", "QA Meshy")):
+            # The 3D accounts (a comma list): one whose models the parts role prefers (the default), one it does not
+            # name, so it falls back (@tripo), or both, the unpreferred one first in registry order (@both).
+            mesh_providers = os.environ.get("ANGELO_WORKFLOWS_QA_3D", "MESHY").split(",")
+            for provider, label in [("OPENAI", "QA OpenAI Images")] + [(p, "QA " + p.title()) for p in mesh_providers]:
                 record = ui.connections().add(provider, "API_KEY", label, group="GENAI")
                 ui._memory_keys[record["id"]] = "qa-fixture-key-not-a-real-account"
                 ui._api_connections.results[record["id"]] = CheckResult("verified", "Fixture", True,
@@ -390,7 +393,20 @@ def tick():
             entries = flow_open.template_entries()
             template = flow_templates.template(value["template"])
             chosen = {role: (flow_templates._choose(spec, entries) or {}).get("id") for role, spec in template["roles"].items()}
-            checks["roles_resolve_to_the_connected_accounts"] = chosen == {"sheet": "gpt-image-2.5-sunburst", "mesh": "meshy-7"}
+            # flow_templates' rule, its inputs read from the product, never a model named here (a pinned id went red
+            # on the unchanged app when the registry's default 3D model changed): a role takes the first model of
+            # its preference that a connected account offers, else the first its accounts offer of its kind, in the
+            # provider registry's order; each with the account that offers it.
+            offered = [(state["accounts"][mode], model["id"], model.get("kind", SPECS[mode]["kind"]))
+                       for mode in SPECS if mode in state["accounts"] for model in SPECS[mode]["models"]]
+            expected = {role: next((offer[:2] for model in spec["prefer"] for offer in offered
+                                    if offer[1:] == (model, spec["kind"])),
+                                   next((offer[:2] for offer in offered if offer[2] == spec["kind"]), None))
+                        for role, spec in template["roles"].items()}
+            checks["roles_resolve_to_the_connected_accounts"] = (all(expected.values()) and chosen == {
+                role: pair[1] for role, pair in expected.items()})
+            state["roles"] = {"chosen": chosen, "expected": {role: list(pair) for role, pair in expected.items()}}
+            state["role_steps"] = {node["role"]: node["id"] for node in template["flow"]["nodes"] if node.get("role")}
             checks["the_parts_check_is_not_offered_until_measured"] = parts_check.READY or not hits("wf_check")
             checks["the_fit_operator_runs_only_on_the_measured_account_and_model"] = fit_gate() == {
                 ("codex_subscription", "gpt-6.1-sol"): True, ("codex_api", "gpt-6.1-sol"): False,
@@ -417,6 +433,12 @@ def tick():
             value, tree, _, _ = current()
             checks["edit_in_generation_flow_shows_the_run"] = (tree is not None
                                                                and target.screen.areas[0].spaces.active.node_tree == tree)
+            # What the run wrote, not what a selector would pick: each role's step bound to the expected account and
+            # model. The stand-in outputs below carry these bindings.
+            state["bound"] = {role: [tree.nodes[step].connection_id, tree.nodes[step].model]
+                              for role, step in state["role_steps"].items()} if tree is not None else {}
+            checks["the_runs_steps_bind_the_expected_accounts_and_models"] = (
+                bool(state["bound"]) and state["bound"] == state["roles"]["expected"])
             capture("workflows-3b-flow-window.png", target)
             with bpy.context.temp_override(window=target, area=target.screen.areas[0]):
                 bpy.ops.wm.window_close()
@@ -444,7 +466,7 @@ def tick():
             sheet = entry["states"][flow_templates.SHEET_STEP]
             state["sheet_state"] = sheet.get("state")
             output = add_output("IMAGE", Path(state["sheet"]), sheet["key"], flow_templates.SHEET_STEP,
-                                state["accounts"]["openai_images_api"], "gpt-image-2.5-sunburst")
+                                *state["bound"]["sheet"])
             state["sheet_asset"] = output["id"]
             flow_host.tree_changed(tree)
             state["phase"] = "split"
@@ -502,13 +524,23 @@ def tick():
         if phase == "models":
             value, tree, shown, running = current()
             checks["declining_the_parts_runs_nothing"] = not running and not flow_host.active_runs() and not studio._jobs.active
-            states = flow_host.refresh(tree)["states"]
+            evaluated = flow_host.refresh(tree)
+            states, expanded = evaluated["states"], {node["id"]: node for node in evaluated["flow"]["nodes"]}
+            part_pairs = {}
             for part in shown["parts"]:
-                if part["id"] == state["skipped"] or not part["step"]:
+                if not part["step"]:
+                    continue
+                # Every part's own expanded step, the unticked one too, is bound as the parts role expects
+                # (flow_fanout copies its node's binding onto each); a ticked part's stand-in carries that binding.
+                step = expanded.get(part["step"], {})
+                part_pairs[part["step"]] = [step.get("connection_id"), step.get("model")]
+                if part["id"] == state["skipped"]:
                     continue
                 split = next(p for p in shown["split"]["parts"] if p["id"] == part["id"])
-                add_output("3D", part_glb(split), states[part["step"]]["key"], part["step"],
-                           state["accounts"]["meshy_api"], "meshy-7")
+                add_output("3D", part_glb(split), states[part["step"]]["key"], part["step"], *part_pairs[part["step"]])
+            checks["every_parts_step_binds_the_expected_account_and_model"] = bool(part_pairs) and all(
+                pair == state["roles"]["expected"]["mesh"] for pair in part_pairs.values())
+            state["part_pairs"] = part_pairs
             flow_host.tree_changed(tree)
             state["phase"] = "place_ready"
             return .5

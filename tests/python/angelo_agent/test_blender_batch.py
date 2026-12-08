@@ -401,6 +401,37 @@ def declared_sources():
     check("declared_two_undos", named("QA Plank") == ["QA Plank 01"] and objects()["QA Plank 01"].data.users == 1 and no_stages())
 
 
+def arrange_then_batch():
+    """C1 (review r2/r3): a copying object_arrange takes a copy ordinal, so a batch of a separate declared object after
+    it names its copies $copy2_0_*; its derived copies check reads those copies (separate source meshes, linked copies
+    by default), it commits, and the alias a later lookup uses resolves to the copy."""
+    from angelo_agent.program_run import extract_created_aliases
+    baseline("batch QA arrange")
+    made = []
+    for name, y in (("QA Ring Source", 12), ("QA Row Source", 14)):
+        data = bpy.data.meshes.new(name)   # Separate meshes: the batch's copies share the row source's only.
+        data.from_pydata([(0, 0, 0), (0.2, 0, 0), (0, 0.2, 0)], [], [(0, 1, 2)])
+        obj = bpy.data.objects.new(name, data)
+        obj.location = (0, y, 0)
+        window.scene.collection.objects.link(obj)
+        made.append(obj)
+    window.view_layer.update()
+    queries.invalidate()
+    ring, row = made
+    job = committed("an_arrange_then_a_batch_of_another_object", [
+        op("object_arrange", sources=[handle(ring)], mode="RING", count=3, radius=2),
+        batch([handle(row)], array=[{"step": [0.5, 0, 0], "count": 3}])], writes=[ring], reads=[row])
+    aliases = extract_created_aliases(job.result)
+    report["arrange_aliases"] = sorted(aliases)
+    check("the_batch_copies_are_named_after_the_arrange", "$copy2_0_2" in aliases and "$copy2_0_3" in aliases)
+    copy = window.view_layer.objects.get(next((obj.name for obj in objects()
+                                               if handle(obj) == aliases.get("$copy2_0_2")), ""))
+    check("its_copy_alias_resolves_to_a_copy_of_the_row_source",
+          copy is not None and copy != row and copy.data == row.data)
+    undo()
+    check("arrange_then_batch_undo", not named("QA Row Source.") and not named("QA Ring Source.") and no_stages())
+
+
 def recovery():
     """A forced commit failure, a stale binding and a name too long leave the scene as it was; a held number is
     passed over."""
@@ -512,6 +543,19 @@ def names_the_program_asks_for():
           and near(objects()["QA Rung 1"].location, (0, 52, 0)))
     undo()
     check("requested_names_one_undo", not named("QA Rung") and no_stages())
+    # Blender auto-names bulk copies with .001, .002 suffixes; parking bulk copies under private temporary names
+    # prevents the second copy's temporary Post.002 from colliding with the first copy's planned Post.002 when
+    # Post.001 is reserved by a later create in the same program.
+    job = committed("a_batch_copy_skips_reserved_dot_001_without_colliding_with_sibling_temp_name", [
+        cube("QA Post", "post", (0, 60, 0)), batch(["$post"], array=[{"step": [1, 0, 0], "count": 3}]),
+        cube("QA Post.001", "post1", (0, 62, 0))])
+    post_part = job.result["operation_results"][1]["parts"][0]
+    check("the_batch_copies_skip_reserved_dot_001",
+          named("QA Post") == ["QA Post", "QA Post.001", "QA Post.002", "QA Post.003"]
+          and (post_part["first"], post_part["last"]) == ("QA Post.002", "QA Post.003")
+          and near(objects()["QA Post.001"].location, (0, 62, 0)))
+    undo()
+    check("reserved_dot_001_one_undo", not named("QA Post") and no_stages())
     job = committed("a_name_asked_twice_keeps_blenders_suffix", [
         cube("QA Peg", "peg1", (0, 54, 0)), cube("QA Peg", "peg2", (1, 54, 0))])
     check("the_second_is_suffixed_and_stated", named("QA Peg") == ["QA Peg", "QA Peg.001"]
@@ -545,6 +589,7 @@ def run_checks():
     unit_of_parts()
     positions_path_and_scatter()
     declared_sources()
+    arrange_then_batch()
     recovery()
     bounds()
     names_the_program_asks_for()

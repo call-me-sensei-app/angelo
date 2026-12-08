@@ -50,7 +50,9 @@ static void node_shader_buts_tex_sky(ui::Layout &layout, bContext * /*C*/, Point
       ui::Layout &col = layout.column(true);
       col.prop(ptr, "sun_size", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
       col.prop(ptr, "sun_intensity", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
+      col.prop(ptr, "limb_darkening", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
     }
+    layout.prop(ptr, "sun_temperature", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
 
     {
       ui::Layout &col = layout.column(true);
@@ -87,6 +89,8 @@ static void node_shader_init_tex_sky(bNodeTree * /*ntree*/, bNode *node)
   tex->air_density = 1.0f;
   tex->aerosol_density = 1.0f;
   tex->ozone_density = 1.0f;
+  tex->sun_temperature = 5772.0f;
+  tex->limb_darkening = 0.6f;
   tex->sky_model = SHD_SKY_MULTIPLE_SCATTERING;
   node->storage = tex;
 }
@@ -280,14 +284,16 @@ static int node_shader_gpu_tex_sky(GPUMaterial *mat,
                                              tex->altitude,
                                              tex->air_density,
                                              tex->aerosol_density,
-                                             tex->ozone_density);
+                                             tex->ozone_density,
+                                             tex->sun_temperature);
     SKY_single_scattering_precompute_sun(sun_elevation,
                                          sun_size,
                                          tex->altitude,
                                          tex->air_density,
                                          tex->aerosol_density,
                                          pixel_bottom,
-                                         pixel_top);
+                                         pixel_top,
+                                         tex->sun_temperature);
   }
   else {
     SKY_multiple_scattering_precompute_texture(pixels.data(),
@@ -298,7 +304,8 @@ static int node_shader_gpu_tex_sky(GPUMaterial *mat,
                                                tex->altitude,
                                                tex->air_density,
                                                tex->aerosol_density,
-                                               tex->ozone_density);
+                                               tex->ozone_density,
+                                               tex->sun_temperature);
     SKY_multiple_scattering_precompute_sun(sun_elevation,
                                            sun_size,
                                            tex->altitude,
@@ -306,7 +313,8 @@ static int node_shader_gpu_tex_sky(GPUMaterial *mat,
                                            tex->aerosol_density,
                                            tex->ozone_density,
                                            pixel_bottom,
-                                           pixel_top);
+                                           pixel_top,
+                                           tex->sun_temperature);
   }
 
   XYZ_to_RGB xyz_to_rgb;
@@ -327,6 +335,8 @@ static int node_shader_gpu_tex_sky(GPUMaterial *mat,
                                -SKY_earth_intersection_angle(tex->altitude)};
   GPUNodeLink *sky_texture = GPU_image_sky(
       mat, GPU_SKY_WIDTH, GPU_SKY_HEIGHT, pixels.data(), &layer, sampler);
+  /* Angelo: the limb coefficient's domain, shared with Cycles (intern/sky). */
+  const float limb_darkening = SKY_limb_coefficient(tex->limb_darkening);
   return GPU_stack_link(mat,
                         node,
                         "node_tex_sky_nishita",
@@ -340,8 +350,10 @@ static int node_shader_gpu_tex_sky(GPUMaterial *mat,
                         GPU_uniform(pixel_bottom),
                         GPU_uniform(pixel_top),
                         GPU_uniform(sun_params),
+                        GPU_uniform(&limb_darkening),
                         sky_texture,
-                        GPU_constant(&layer));
+                        GPU_constant(&layer),
+                        GPU_shading_data());
 }
 
 static void node_shader_update_sky(bNodeTree *ntree, bNode *node)

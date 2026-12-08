@@ -12,6 +12,7 @@ import bpy
 from . import chat_add_menu, grant_guard, ui_text
 
 SURFACE = "flowmenu"
+_regions = {}   # window session number -> last region pointer that registered consent regions for SURFACE.
 
 
 def _window_rect(region, rect, scale, rtl):
@@ -27,12 +28,15 @@ def _cover(window, rect, region=None):
     as any other, and C refuses only an agent script's own thread (a cover can only narrow). One C could not clear
     goes by itself once its region does (the draw sync), and fails closed until then."""
     authority = grant_guard._authority()
-    if authority.available():
+    if authority.available() and window:
+        win_ptr = window if isinstance(window, int) else window.as_pointer()
+        if not win_ptr:
+            return
         try:
             if region is None:
-                authority.GUARD.cover(window.as_pointer(), SURFACE, rect)
+                authority.GUARD.cover(win_ptr, SURFACE, rect)   # C keys by address, read now.
             else:
-                authority.GUARD.cover(window.as_pointer(), SURFACE, rect, region.as_pointer())
+                authority.GUARD.cover(win_ptr, SURFACE, rect, region.as_pointer())
         except (PermissionError, ValueError, TypeError, AttributeError) as error:   # An older guard: no cover.
             print("Angelo: the Flows popup's cover was not registered:", error)
 
@@ -49,12 +53,40 @@ def consent_regions(state, region):
         if items[index]["kind"] in chat_add_menu.ACTIONABLE and top > bottom:
             hits.append(((rx, bottom, rw, top - bottom), "row", index))
     scale, rtl = state.get("scale") or 1.0, ui_text.is_rtl()
+    if bpy.context.window is not None and region is not None:
+        _regions[bpy.context.window.session_uid] = region.as_pointer()
     grant_guard.canvas_regions(bpy.context.window, region, SURFACE, hits, scale, rtl, prefix="flowmenu.",
                                focus=("row", state["cursor"]) if state["keyboard"] else None)
     _cover(bpy.context.window, _window_rect(region, geometry["list_rect"], scale, rtl), region)
 
 
 def closed(window):
-    """The popup closed in ``window``: what it covered starts again."""
-    if window is not None:
-        _cover(window, None)
+    """The popup closed in the live ``window``: close C's surface, clear regions, focus and cover. A number is
+    refused (a session number read as an address reached another window, or none); once the window is gone,
+    ``forget`` drops what is kept for it."""
+    if window is None:
+        return
+    if isinstance(window, int):
+        raise TypeError("flow_menu_guard.closed takes the live window, not a number")
+    win_ptr = window.as_pointer()
+    reg_ptr = _regions.pop(window.session_uid, None)
+    grant_guard.closed(win_ptr, SURFACE)
+    authority = grant_guard._authority()
+    if authority.available():
+        guard = authority.GUARD
+        if reg_ptr:   # Clearing regions only narrows; C accepts () even while confined.
+            try:
+                guard.consent_regions(win_ptr, SURFACE, (), reg_ptr)
+            except (PermissionError, ValueError, TypeError, AttributeError):
+                pass
+        if not grant_guard.inside_agent_code():   # Clear focus even when opened by code (close_surface skips focus).
+            try:
+                guard.focus(win_ptr, SURFACE, "", "", False)
+            except (PermissionError, ValueError, TypeError, AttributeError):
+                pass
+    _cover(win_ptr, None)
+
+
+def forget(session_uid):
+    """The popup's window is gone: drop what is kept for it (C's surface, regions and cover went with the window)."""
+    _regions.pop(session_uid, None)

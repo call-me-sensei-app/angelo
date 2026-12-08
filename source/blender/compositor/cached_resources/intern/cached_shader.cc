@@ -74,16 +74,19 @@ gpu::Shader *CachedShader::shader() const
  * Cached Shader Container.
  */
 
+static constexpr int kMaxUnusedShaderEvaluations = 16;
+
 void CachedShaderContainer::reset()
 {
-  /* First, delete all resources that are no longer needed. */
-  map_.remove_if([](auto item) { return !item.value->needed; });
+  /* Evict shaders only after they go unused for multiple consecutive active evaluations so
+   * toggling or muting nodes does not incur immediate GPU shader recompilation hitches. */
+  map_.remove_if(
+      [](auto item) { return item.value->advance_and_should_evict(kMaxUnusedShaderEvaluations); });
+}
 
-  /* Second, reset the needed status of the remaining resources to false to ready them to track
-   * their needed status for the next evaluation. */
-  for (auto &value : map_.values()) {
-    value->needed = false;
-  }
+void CachedShaderContainer::free()
+{
+  map_.clear();
 }
 
 gpu::Shader *CachedShaderContainer::get(const char *info_name, ResultPrecision precision)
@@ -93,7 +96,7 @@ gpu::Shader *CachedShaderContainer::get(const char *info_name, ResultPrecision p
   auto &cached_shader = *map_.lookup_or_add_cb(
       key, [&]() { return std::make_unique<CachedShader>(info_name, precision); });
 
-  cached_shader.needed = true;
+  cached_shader.mark_needed();
   return cached_shader.shader();
 }
 

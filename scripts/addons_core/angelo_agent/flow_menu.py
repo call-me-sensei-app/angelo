@@ -2,26 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Angelo's own dropdown: the Flows popup (Director), a flow's Add step menu and the render engine switcher.
 
-1.0.5 review: Flows opened Blender's stock dropdown (small grey text, a node-tree icon per item) and a flow's Add
-step Blender's node Add menu. ``doc/angelo/studio_entry_points.rst`` (section 3) makes this popup Director's Flows:
-the top bar's button, an Asset Browser or Shelf pill and the welcome's slide open it under themselves. It lists the
-Generation Flows rows (``flow_open.menu_rows``, the registry the + menu and the start page draw), New Flow first,
-then *Start from a template*, then *Your flows*, with the + menu's row (``chat_add_menu.draw_row``). The flow bar
-(``flow_window``) opens the same dropdown for Add step with the step types (``flow_window.step_rows``); a step row
-adds that node at the pointer for the person to place, as Shift+A does. Director's engine button opens it with the
-render engine choices (``ENGINES``, ``render_engines.menu_rows``; doc/angelo/render_engines.rst).
-
-* **Look** (section 4, popups): ``card_kit.CARD`` fill, ``RADIUS_PANEL``, the + menu's rows at ``ROW_HEIGHT`` and its
-  section labels, at least ``MIN_WIDTH`` wide, why lines wrapped and never cut. A row with no glyph (a template, one
-  of your flows: section 2) has no tile. Mirrored in a right-to-left language, like the chat.
-* **Where**: on the editor below the button (the top bar's, which ``screen.areas`` does not list) or under the
-  pointer's pill, hanging ``top`` pixels below that editor's top edge, kept inside it; it scrolls when the editor is
-  shorter than the list.
-* **Input**: the opener's operator stays modal while the menu is open and holds the window's input, as a menu does
-  (``input_policy.HOLDING_TOOLS``): a click on a row runs it with an Undo step; a click anywhere else, Escape or the
-  button again closes it; arrow keys move a ``FOCUS`` ring, Return opens; the wheel scrolls. The quit key and what is
-  not input pass (``input_policy.overlay_passes``).
-* ``layout`` is pure and ``paint`` reads no Blender context, so geometry is host-tested and pixels checked offscreen.
+Lists Generation Flows rows (``flow_open.menu_rows``), flow step types (``flow_window.step_rows``), or render engine
+choices (``ENGINES``, ``render_engines.menu_rows``) using ``chat_add_menu.draw_row`` with ``card_kit.CARD`` styling,
+RTL mirroring, scrolling, and modal input (``input_policy.HOLDING_TOOLS``).
+``layout`` is pure and ``paint`` reads no Blender context, so geometry is host-tested and pixels checked offscreen.
 """
 
 import bpy
@@ -29,7 +13,8 @@ from bpy.app.handlers import persistent
 from bpy.props import FloatProperty, StringProperty
 from bpy.types import Operator
 
-from . import chat_add_menu, flow_menu_guard, flow_open, grant_guard, input_policy, live_windows, ui_text
+from . import chat_add_menu, flow_menu_guard, flow_open, grant_guard, grant_hints, input_policy, live_windows
+from . import scissor_rect, ui_text
 from . import ui_tokens as tk
 
 IDENTITY = "angelo.flow_menu"
@@ -142,7 +127,7 @@ def row_at(geometry, items, x, y):
 
 def is_open(window=None, menu=None):
     """A dropdown is open (in ``window``; of kind ``menu``): each top-bar button is pressed only for its own."""
-    return (_open is not None and (window is None or _open["window"] == window.as_pointer())
+    return (_open is not None and (window is None or _open["window"] == window.session_uid)
             and (menu is None or _open["menu"] == menu))
 
 
@@ -166,7 +151,7 @@ def under_top_bar(window, x):
 
 
 def _area(window):
-    return next((a for a in live_windows.areas(window) if a.as_pointer() == _open["area"]), None)
+    return next((a for a in live_windows.areas(window) if a.session_uid == _open["area"]), None)
 
 
 def _region(area):
@@ -176,7 +161,7 @@ def _region(area):
 def _redraw():
     if _open is None:
         return
-    area = _area(live_windows.find(bpy.context.window_manager, _open["window"]))
+    area = _area(live_windows.find(bpy.context.window_manager, live_windows.session(_open["window"])))
     if area is not None:
         area.tag_redraw()
     from . import chat_toggle
@@ -189,14 +174,13 @@ def close(reason="closed"):
         return
     _note("close", reason=reason, drawn=_open.get("layout") is not None)
     _redraw()
-    window = live_windows.find(bpy.context.window_manager, _open["window"], live=False)   # The cursor needs no screen.
+    win_ptr = _open["window"]
+    wm = getattr(bpy.context, "window_manager", None)
+    window = live_windows.find(wm, live_windows.session(win_ptr), live=False) if wm is not None else None   # The cursor needs no screen.
     _open = None
-    flow_menu_guard.closed(window)   # What it covered starts again (the grant guard).
+    flow_menu_guard.closed(window) if window is not None else flow_menu_guard.forget(win_ptr)
     if window is not None:
-        try:
-            window.cursor_modal_restore()
-        except (RuntimeError, TypeError):
-            pass
+        _set_cursor(window, False)
     from . import chat_toggle
     chat_toggle.redraw_top_bars()
 
@@ -204,7 +188,7 @@ def close(reason="closed"):
 def open_from_top_bar(window):
     """Open the Flows popup under the top bar's Flows button (the welcome's slide), as a click on it does."""
     from . import chat_toggle, top_bar_fit
-    anchor, fitted = chat_toggle.anchors.get(window.as_pointer()), top_bar_fit.widths.get(window.as_pointer(), {})
+    anchor, fitted = chat_toggle.anchors.get(window.session_uid), top_bar_fit.widths.get(window.session_uid, {})
     x = anchor[0] if anchor else window.width / 2
     for name in ("chat", "studio"):   # Chat, Studio, Flows follow each other from Chat's left edge.
         if name in fitted:
@@ -220,11 +204,12 @@ def open_from_top_bar(window):
     return is_open(window)
 
 
+@scissor_rect.hosted   # All of the callback: Blender's scissor and masks as found, put back (scissor_rect).
 def _draw():
     global drawn
     from . import chat_view
     state, area, region = _open, bpy.context.area, bpy.context.region
-    if state is None or area is None or region is None or area.as_pointer() != state["area"]:
+    if state is None or area is None or region is None or area.session_uid != state["area"]:
         return
     paint(state, region.width, region.height, chat_view.ui_scale())
     flow_menu_guard.consent_regions(state, region)
@@ -242,52 +227,49 @@ def paint(state, region_width, region_height, scale):
     gpu.matrix.scale((scale, scale))   # Laid out in unscaled pixels, as the chat canvas; scissors scale back.
     width, height = region_width / scale, region_height / scale
     canvas_rtl.begin(width)
-    old_scissor = gpu.state.scissor_get()
     try:
-        items = state["rows"]
-        wrap_rows(chat_view, items, menu_width(width))
-        # The box stays under its button in every language (the top bar is not mirrored); only its content mirrors:
-        # laid out where it shows, then given in the mirrored drawing's coordinates (review P1).
-        geometry = layout(items, state["anchor"] / scale - 2 * PAD, width, height, state["scroll"], state["top"])
-        if canvas_rtl.mirrored():
-            geometry = mirrored(geometry, width)
-        state["layout"], state["scroll"], state["scale"] = geometry, geometry["scroll"], scale
-        x, y, w, h = geometry["rect"]
-        radius = tk.RADIUS_PANEL
-        for grow, alpha in ((8, 0.06), (4, 0.10), (1, 0.16)):   # A soft shadow: it floats over the editor.
-            chat_view.shape(x - grow, y - grow - 2, w + 2 * grow, h + 2 * grow, (0, 0, 0, alpha), radius + grow)
-        chat_view.shape(x, y, w, h, kit.LINE, radius + 1)
-        chat_view.shape(x + 1, y + 1, w - 2, h - 2, kit.CARD, radius)
-        gpu.state.scissor_test_set(True)
-        lx, ly, lw, lh = geometry["list_rect"]
-        gpu.state.scissor_set(*chat_view._scissor(lx, ly, lw, lh))
-        cursor = state["cursor"] if state["keyboard"] else None
-        for index, (row, rect) in enumerate(zip(items, geometry["rows"])):
-            rx, ry, rw, rh = rect
-            if ry + rh <= ly or ry >= ly + lh:
-                continue
-            if row["kind"] == "section":   # The + menu's section label.
-                label = chat_add_menu._label(row["label"]).upper()
-                chat_view.text(chat_view.elide(label, rw - 16, 11), rx + 8, ry + 8, 11, chat_view.MUTED)
-                continue
-            if row["kind"] == "header":   # Says what the rows are; a rule under it.
-                chat_add_menu.draw_row(chat_view, row, (rx, ry + HEADER_GAP, rw, rh - HEADER_GAP), glyphs=draw_glyph)
-                chat_view.shape(rx + 8, ry + 3, rw - 16, 1, kit.LINE)
-                continue
-            if state["hover"] == index or cursor == index:
-                fill = kit.PANEL_HOVER if state["pressed"] != index else kit.LINE_PRESSED
-                chat_view.shape(rx, ry + 1, rw, rh - 2, fill, tk.RADIUS_CONTROL)
-            if cursor == index:
-                ui_kit.focus_ring(chat_view, (rx, ry + 1, rw, rh - 2), tk.RADIUS_CONTROL, 1.0)
-            chat_add_menu.draw_row(chat_view, row, rect, glyphs=draw_glyph)
-        if geometry["max_scroll"]:
-            thumb_h = max(22, lh * lh / geometry["content_height"])
-            thumb_y = ly + lh - thumb_h - (lh - thumb_h) * geometry["scroll"] / geometry["max_scroll"]
-            gpu.state.scissor_set(*chat_view._scissor(x + 1, y + 1, w - 2, h - 2))
-            chat_view.shape(x + w - 5, thumb_y, 2, thumb_h, chat_view.MUTED, 1)
+        with scissor_rect.host(), scissor_rect.scope() as clipping:   # The list, then the scrollbar; Blender's back.
+            items = state["rows"]
+            wrap_rows(chat_view, items, menu_width(width))
+            # The box stays under its button in every language (the top bar is not mirrored); only its content mirrors:
+            # laid out where it shows, then given in the mirrored drawing's coordinates (review P1).
+            geometry = layout(items, state["anchor"] / scale - 2 * PAD, width, height, state["scroll"], state["top"])
+            if canvas_rtl.mirrored():
+                geometry = mirrored(geometry, width)
+            state["layout"], state["scroll"], state["scale"] = geometry, geometry["scroll"], scale
+            x, y, w, h = geometry["rect"]
+            radius = tk.RADIUS_PANEL
+            for grow, alpha in ((8, 0.06), (4, 0.10), (1, 0.16)):   # A soft shadow: it floats over the editor.
+                chat_view.shape(x - grow, y - grow - 2, w + 2 * grow, h + 2 * grow, (0, 0, 0, alpha), radius + grow)
+            chat_view.shape(x, y, w, h, kit.LINE, radius + 1)
+            chat_view.shape(x + 1, y + 1, w - 2, h - 2, kit.CARD, radius)
+            lx, ly, lw, lh = geometry["list_rect"]
+            clipping.narrow(*chat_view._scissor(lx, ly, lw, lh))
+            cursor = state["cursor"] if state["keyboard"] else None
+            for index, (row, rect) in enumerate(zip(items, geometry["rows"])):
+                rx, ry, rw, rh = rect
+                if ry + rh <= ly or ry >= ly + lh:
+                    continue
+                if row["kind"] == "section":   # The + menu's section label.
+                    label = chat_add_menu._label(row["label"]).upper()
+                    chat_view.text(chat_view.elide(label, rw - 16, 11), rx + 8, ry + 8, 11, chat_view.MUTED)
+                    continue
+                if row["kind"] == "header":   # Says what the rows are; a rule under it.
+                    chat_add_menu.draw_row(chat_view, row, (rx, ry + HEADER_GAP, rw, rh - HEADER_GAP), glyphs=draw_glyph)
+                    chat_view.shape(rx + 8, ry + 3, rw - 16, 1, kit.LINE)
+                    continue
+                if state["hover"] == index or cursor == index:
+                    fill = kit.PANEL_HOVER if state["pressed"] != index else kit.LINE_PRESSED
+                    chat_view.shape(rx, ry + 1, rw, rh - 2, fill, tk.RADIUS_CONTROL)
+                if cursor == index:
+                    ui_kit.focus_ring(chat_view, (rx, ry + 1, rw, rh - 2), tk.RADIUS_CONTROL, 1.0)
+                chat_add_menu.draw_row(chat_view, row, rect, glyphs=draw_glyph)
+            if geometry["max_scroll"]:
+                thumb_h = max(22, lh * lh / geometry["content_height"])
+                thumb_y = ly + lh - thumb_h - (lh - thumb_h) * geometry["scroll"] / geometry["max_scroll"]
+                clipping.narrow(*chat_view._scissor(x + 1, y + 1, w - 2, h - 2))
+                chat_view.shape(x + w - 5, thumb_y, 2, thumb_h, chat_view.MUTED, 1)
     finally:
-        gpu.state.scissor_set(*old_scissor)
-        gpu.state.scissor_test_set(False)
         canvas_rtl.end()
         gpu.matrix.pop()
         chat_view._scale = saved
@@ -367,15 +349,29 @@ class ANGELO_OT_flow_menu(Operator):
         space = type(area.spaces.active)
         if space not in _handlers:   # Added after the editor's own drawing (the chat canvas), so drawn above it.
             _handlers[space] = space.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
-        _open = {"menu": self.menu, "window": window.as_pointer(), "area": area.as_pointer(),
+        _open = {"menu": self.menu, "window": window.session_uid, "area": area.session_uid,
                  "anchor": anchor - target.x, "top": top, "rows": rows(self.menu, window), "layout": None,
                  "hover": None,
                  "pressed": None, "cursor": None, "keyboard": False, "scroll": 0, "token": object()}
         self.token = _open["token"]
-        context.window_manager.modal_handler_add(self)
+        # The person opened it (their press's grant scope): its keyboard row is theirs, so Down, Down, Return mints.
+        # C refuses outside that scope (a code or agent open; Blender's own top-bar button: rows then need a click).
+        grant_guard.opened(window, flow_menu_guard.SURFACE)   # The review of 395860caf94, N6.
+        try:
+            added = context.window_manager.modal_handler_add(self)
+        except Exception:
+            close("modal failed")   # i18n: a history reason for suites, never shown
+            raise
+        if added is False:
+            close("modal failed")   # i18n: a history reason for suites, never shown
+            return {'CANCELLED'}
         _note("invoke", result="opened", area=area.type, menu=self.menu)
         _redraw()
         return {'RUNNING_MODAL'}
+
+    def cancel(self, context):
+        if _open is not None and _open["token"] is getattr(self, "token", None):
+            close("cancelled")   # i18n: a history reason for suites, never shown
 
     def modal(self, context, event):
         state = _open
@@ -387,7 +383,7 @@ class ANGELO_OT_flow_menu(Operator):
         if input_policy.overlay_passes(event, context.window_manager):
             return {'PASS_THROUGH'}
         window = context.window
-        if window is None or window.as_pointer() != state["window"]:
+        if window is None or window.session_uid != state["window"]:
             return {'PASS_THROUGH'}
         area = _area(window)
         region = _region(area)
@@ -427,7 +423,10 @@ class ANGELO_OT_flow_menu(Operator):
             if event.value == 'RELEASE':
                 pressed, state["pressed"] = state["pressed"], None
                 if pressed is not None and pressed == index:   # In the scope of the person's press on that row.
-                    grant_guard.ticketed("flowmenu.", "row", index, _run, window, area, items[index])
+                    try:
+                        grant_guard.ticketed("flowmenu.", "row", index, _run, window, area, items[index])
+                    finally:
+                        close("ran a row")   # i18n: a history reason for suites, never shown
                     return {'FINISHED'}
                 area.tag_redraw()
                 return {'RUNNING_MODAL'}
@@ -444,7 +443,14 @@ class ANGELO_OT_flow_menu(Operator):
             cursor = state["cursor"]   # The row Return acts on, before the key moves the cursor.
             chosen = chat_add_menu.key(popup, event)
             if chosen is not None:   # A key grants only on the row the person focused (C decides).
-                grant_guard.ticketed("flowmenu.", "row", cursor, _run, window, area, chosen)
+                lost = grant_hints.focus_lost(window, flow_menu_guard.SURFACE, "flowmenu.row", cursor, hint=None)
+                if lost is not None:   # C dropped it (the window left, an agent ran): the menu stays, a click works.
+                    grant_hints.show(lost)
+                    return {'RUNNING_MODAL'}
+                try:
+                    grant_guard.ticketed("flowmenu.", "row", cursor, _run, window, area, chosen)
+                finally:
+                    close("ran a row")   # i18n: a history reason for suites, never shown
                 return {'FINISHED'}
             if event.type in {'UP_ARROW', 'DOWN_ARROW', 'HOME', 'END'}:
                 state.update(cursor=popup["cursor"], keyboard=True, hover=None, scroll=popup["scroll"])
@@ -466,11 +472,17 @@ def _set_cursor(window, hand):
 
 @persistent
 def _load_pre(*_args):
-    """Opening a file drops every modal operator and replaces the windows: the menu goes with them, its cover too."""
+    """Opening a file drops every modal operator and replaces the windows: close C's surface, regions and cover too."""
     global _open
-    window = _open and live_windows.find(bpy.context.window_manager, _open["window"], live=False)
+    if _open is None:
+        return
+    win_ptr = _open["window"]
+    wm = getattr(bpy.context, "window_manager", None)
+    window = live_windows.find(wm, live_windows.session(win_ptr), live=False) if wm is not None else None
     _open = None
-    flow_menu_guard.closed(window)
+    flow_menu_guard.closed(window) if window is not None else flow_menu_guard.forget(win_ptr)
+    if window is not None:
+        _set_cursor(window, False)
 
 
 def register():
@@ -479,10 +491,9 @@ def register():
 
 
 def unregister():
-    global _open
     if _load_pre in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(_load_pre)
-    _open = None
+    _load_pre()
     for space, handler in _handlers.items():
         space.draw_handler_remove(handler, 'WINDOW')
     _handlers.clear()

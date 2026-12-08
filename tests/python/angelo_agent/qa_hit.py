@@ -14,8 +14,11 @@ hit is drawn only with that mapping's inverse. A surface is one of:
 ``COMPOSER_TEXT``  the composer's text field (``chat_composer`` columns, ``draft_rows``): layout units scaled like
             the chat but never mirrored (``chat_view``: ``pointer_x(x, region.width / scale)`` undoes the mirror).
 ``PIXELS``  surfaces laid out in region pixels and mirrored about the region's width in a right-to-left language
-            (``card_host``, ``intro``, ``connect_hero``, ``providers_page_host``, ``flow_window``). Input:
+            (``intro``, ``connect_hero``, ``providers_page_host``, ``flow_window``). Input:
             ``x = pointer_x(mouse_x - region.x, region.width)``.
+``CARD``    ``card_host``'s visible card: region pixels mirrored about the card's own rectangle in a right-to-left
+            language (``card_room.axis``), so the card stands where it is laid out. Input:
+            ``x = layout_x(mouse_x - region.x, axis)``.
 ``RAW``     region pixels never mirrored: a 3D view projection (``location_3d_to_region_2d``), Blender's own regions,
             the library overlay, photo and media drops.
 ``mirrored_about(axis)``  region pixels mirrored about ``axis`` (a draw's ``canvas_rtl.axis()``, which a surface keeps
@@ -42,9 +45,11 @@ class Surface:
 
 
 REGION = object()   # Mirrored about the region's own width in a right-to-left language.
+OWN_CARD = object()   # Mirrored about the visible card's own rectangle in a right-to-left language (card_room).
 LAYOUT = Surface("LAYOUT", True, REGION)
 COMPOSER_TEXT = Surface("COMPOSER_TEXT", True, None)
 PIXELS = Surface("PIXELS", False, REGION)
+CARD = Surface("CARD", False, OWN_CARD)
 RAW = Surface("RAW", False, None)
 
 
@@ -57,6 +62,12 @@ def ui_scale():
     """The chat canvas's scale (``chat_view.ui_scale``). Read at each call: a suite may change the scale."""
     from angelo_agent import chat_view
     return chat_view.ui_scale()
+
+
+def card_axis():
+    """The x the visible card is mirrored about right to left (``card_room.axis`` of its rectangle)."""
+    from angelo_agent import card_host, card_room
+    return card_room.axis(card_host._active.plan.card)
 
 
 def is_rtl():
@@ -80,6 +91,9 @@ def xy(surface, region, x, y, *, scale=None, rtl=None):
     if surface.mirror is REGION:
         if _rtl(rtl):
             px = region.width - px
+    elif surface.mirror is OWN_CARD:
+        if _rtl(rtl):
+            px = card_axis() - px
     elif surface.mirror is not None:
         px = surface.mirror - px
     return region.x + px, region.y + py
@@ -97,6 +111,12 @@ def ipoint(surface, region, rect, fx=0.5, fy=0.5, *, scale=None, rtl=None):
     return int(x), int(y)
 
 
+def transcript_rect(run):
+    """A selectable run's drawn rectangle in unmirrored chat layout units."""
+    from angelo_agent import chat_view
+    return run.left(chat_view.measure), run.y, run.width(chat_view.measure), run.height
+
+
 def rect(surface, region, rect, *, scale=None, rtl=None):
     """Window pixels (x, y, width, height) of ``rect`` where ``surface`` draws it: left and bottom edges, whichever
     side mirroring put them."""
@@ -112,6 +132,9 @@ def from_window(surface, region, x, y, *, scale=None, rtl=None):
     if surface.mirror is REGION:
         if _rtl(rtl):
             px = region.width - px
+    elif surface.mirror is OWN_CARD:
+        if _rtl(rtl):
+            px = card_axis() - px
     elif surface.mirror is not None:
         px = surface.mirror - px
     scale = _scale(surface, scale)

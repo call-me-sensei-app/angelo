@@ -30,8 +30,8 @@ class RevisionPass:
         if window is None:   # Closed or replaced since the pass began: no revision, as for an unreadable one.
             raise SceneQueryError("The bound window is gone")
         if self._members is None:   # Listed at the first read: a pass that reads nothing lists nothing.
-            self._members = {member.as_pointer() for member in window.scene.objects}
-        if obj.as_pointer() not in self._members:   # As object_revision refuses it (scene_queries._bound_target).
+            self._members = {int(member.session_uid) for member in window.scene.objects}
+        if int(obj.session_uid) not in self._members:   # As object_revision refuses it (scene_queries._bound_target).
             raise SceneQueryError("Native program target must belong to the bound scene")
         work = scene_queries._read_budget()
         work.shared = self._shared   # The pass's shared reads; the budget, charges and limitations are this object's.

@@ -506,7 +506,11 @@ class ContractTests(unittest.TestCase):
             self.assertIn(shading, schema["shading"]["enum"])
             self.assertIn(shading, TOOL_MAP["angelo_view"]["description"])
             self.assertEqual(views("FRONT", shading=shading)["shading"], shading)
-        plan = json.dumps(native_plan_schema())
+        from angelo_agent import claude_plan_guidance
+        lean_text = claude_plan_guidance.for_tools(None)
+        self.assertIn("compare?:", lean_text)
+        self.assertIn(VIEWS_NOTE, lean_text)
+        plan = json.dumps(native_plan_schema(lean=False))
         self.assertIn('"compare"', plan)
         self.assertIn(json.dumps(VIEWS_NOTE), plan)
         with self.assertRaises(ValueError) as caught:

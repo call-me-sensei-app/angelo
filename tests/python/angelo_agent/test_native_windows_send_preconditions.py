@@ -16,6 +16,9 @@
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+from collections import Counter
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -34,6 +37,7 @@ for folder in (HERE, SCRIPTS):
 import source_extract  # noqa: E402
 import source_tree  # noqa: E402
 from test_native_windows_source_send import ENV, LauncherFixture, git, git_lfs_works  # noqa: E402
+from gcp_windows_fake_storage import objects  # noqa: E402
 from host_test_policy import environment_skip, required_skip  # noqa: E402
 
 
@@ -54,6 +58,8 @@ class LiteBuildInfoTests(unittest.TestCase):
             (source / "CMakeLists.txt").write_text(
                 'cmake_minimum_required(VERSION 3.10)\nproject(lite NONE)\noption(WITH_BUILDINFO "" ON)\n')
             lite = ROOT / "build_files/cmake/config/blender_lite.cmake"
+            self.assertTrue(lite.is_file(), "Materialize tracked build_files/cmake/config/blender_lite.cmake "
+                            "from the tested revision before running this fixture.")
 
             def cmake(*args):
                 done = subprocess.run(["cmake", *map(str, args)], capture_output=True, text=True)
@@ -93,7 +99,7 @@ class BenchCommitTests(unittest.TestCase):
         self.assertNotIn("= Get-SentCommit", top.replace("$script:commit = Get-SentCommit", ""),
                          "no proof at the top, outside every mode")
         session = bench[bench.index("if ($Session) {"):bench.index('if (-not $Stage) { throw')]
-        order = [session.index(step) for step in ("try {", "Read-SentCommit", "$facts = Read-Facts", "} catch {",
+        order = [session.index(step) for step in ("try {", "Read-SentCommit", "$facts = Read-BenchSessionFacts", "} catch {",
                                                   '$reason = "$_"', "} finally {",
                                                   'Set-Content (Join-Path $out "DONE-$Nonce")')]
         self.assertEqual(order, sorted(order), "a refusal still writes DONE, with its reason")
@@ -147,12 +153,102 @@ class SendableTests(unittest.TestCase):
                      environment_skip("the launcher is bash with git and Git LFS, run from the workstation"))
 class LauncherRefusalTests(LauncherFixture, unittest.TestCase):
     def test_the_launcher_refuses_to_send_one(self):
-        self.assertEqual(self.redo().returncode, 0)
+        self.redo_ok()
         os.symlink("keep.txt", self.repo / "alias.txt")
         self.commit({})
         done = self.redo()
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("1 tracked symbolic link(s): alias.txt", done.stderr)
+
+
+    def test_expected_cut_is_rechecked_under_the_guard_before_lease_write(self):
+        refused = self.redo(ANGELO_GCP_EXPECTED_SOURCE=self.first,
+                            FAKE_GUARD_RACE="git commit -q --allow-empty -m moved")
+        self.assertEqual(refused.returncode, 3, refused.stderr)
+        self.assertFalse(any(line.startswith("storage cp") and "angelo-windows-lease" in line
+                             for line in (self.fake / "log").read_text().splitlines()))
+        self.assertFalse(objects(self.fake))
+        self.assertFalse((self.fake / "metadata.json").exists())
+
+    def test_expected_cut_supplies_exact_helpers_even_after_checkout_moves_at_queue_publication(self):
+        changed = "printf 'other boot' > scripts/angelo/windows_cloud_bootstrap.ps1 && " \
+                  "printf 'other queue' > scripts/angelo/windows_command_queue.ps1 && git commit -qam moved"
+        self.redo_ok(ANGELO_GCP_EXPECTED_SOURCE=self.first, race=("tools/windows_command_queue.ps1", changed))
+        self.assertNotEqual(self.head(), self.first)
+        meta = json.loads((self.fake / "metadata.json").read_text())
+        self.assertEqual(self.send()["commit"], self.first)
+        for key, name in (("windows-startup-script-ps1", "windows_cloud_bootstrap.ps1"),
+                          ("angelo-queue-loader", "windows_queue_loader.ps1")):
+            self.assertEqual(bytes.fromhex(meta[key]), git(self.repo, "show", f"{self.first}:scripts/angelo/{name}"))
+        queue = (self.bucket / "tools/windows_command_queue.ps1").read_bytes()
+        self.assertEqual(queue, git(self.repo, "show", f"{self.first}:scripts/angelo/windows_command_queue.ps1"))
+        expected = {"commit": self.first, "sha256": hashlib.sha256(queue).hexdigest()}
+        self.assertEqual(json.loads((self.bucket / "tools/manifest.json").read_text())["windows_command_queue.ps1"], expected)
+        self.assertEqual(meta["angelo-queue-sha256"], expected["sha256"])
+
+    def test_failed_same_slug_dispatch_leaves_predecessor_proof_and_returns_failure_to_fresh_waiter(self):
+        self.redo_ok()
+        previous = json.loads((self.fake / "metadata.json").read_text())
+        previous_done = self.bucket / "result/DONE"
+        previous_done.parent.mkdir()
+        previous_failed = previous_done.with_name("FAILED")
+        previous_done.write_bytes(b"validate exit code: 0\r\n")
+        previous_failed.write_bytes(b"old error\r\nlast line\r\n\r\n")
+        failed = self.redo(race=("input/send-*/angelo-commit.pack", "git commit -q --allow-empty -m moved"))
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn("stopped before dispatch", failed.stderr)
+        self.assertFalse(objects(self.fake))
+        self.assertEqual(previous_done.read_bytes(), b"validate exit code: 0\r\n")
+        journal = next(self.fake.glob("angelo-win-ownership.*/predecessor-DONE"))
+        self.assertEqual(journal.read_bytes(), previous_done.read_bytes())
+        self.assertEqual(journal.with_name("predecessor-FAILED").read_bytes(), previous_failed.read_bytes())
+        status = self.redo(command="status")
+        self.assertEqual(status.returncode, 1, status.stderr)
+        self.assertIn("FAILED: pre-start dispatch", status.stderr)
+        self.assertNotIn("DONE", status.stdout)
+        self.assertIn(previous["angelo-src-nonce"], (journal.parent / "recovery").read_text())
+        waiter = self.redo(command="wait-off")
+        self.assertEqual(waiter.returncode, 1, waiter.stderr)
+        self.assertIn("FAILED: pre-start dispatch", waiter.stderr)
+        self.redo_ok()
+
+    def test_receiptless_pre_start_failure_is_cold_even_with_a_held_operation_guard(self):
+        receipt = self.fake / "ownership.json"
+        request = {"ANGELO_GCP_OWNERSHIP_RECEIPT": str(receipt), "ANGELO_VM_LOCK_SLUG": "cut220-fixture",
+                   "ANGELO_GCP_EXPECTED_SOURCE": self.first}
+        failed = self.redo(keep_guard=True, race=("input/send-*/angelo-commit.pack", "git commit -q --allow-empty -m moved"),
+                           **request)
+        self.assertNotEqual(failed.returncode, 0, failed.stderr)
+        self.assertIn("stopped before dispatch", failed.stderr)
+        self.assertNotIn("Reconcile any pending operation", failed.stderr)
+        self.assertFalse(receipt.exists())
+        self.assertFalse(objects(self.fake), "the operation guard, lease and compatibility marker are gone")
+        meta = json.loads((self.fake / "metadata.json").read_text())
+        self.assertNotIn("angelo-lock", meta)
+        self.assertNotIn("angelo-lock-generation", meta)
+        marker = meta["angelo-dispatch-failed"]
+        self.assertRegex(marker, r"^cut220-fixture/[0-9]+-[0-9]+-[0-9a-f]{32}/[1-9][0-9]*$")
+        self.assertIn(marker, failed.stderr)
+        log = next(self.fake.glob("angelo-win-ownership.*/recovery")).read_text().splitlines()
+        pending = Counter(line.removeprefix("pending ") for line in log if line.startswith("pending "))
+        confirmed = Counter(line.removeprefix("confirmed ") for line in log if line.startswith("confirmed "))
+        self.assertFalse(pending - confirmed, "the R12 journal gate permits cold settlement")
+        self.assertNotIn("instances start", (self.fake / "log").read_text())
+        self.redo_ok(ANGELO_GCP_EXPECTED_SOURCE=self.head())
+
+    def test_ambiguous_pre_start_upload_preserves_both_exact_generations(self):
+        receipt = self.fake / "ownership.json"
+        failed = self.redo("input/send-*/angelo-commit.pack", keep_guard=True,
+                           ANGELO_GCP_OWNERSHIP_RECEIPT=str(receipt), ANGELO_VM_LOCK_SLUG="cut220-fixture",
+                           ANGELO_GCP_EXPECTED_SOURCE=self.first)
+        self.assertEqual(failed.returncode, 3, failed.stderr)
+        self.assertIn("Reconcile any pending operation", failed.stderr)
+        self.assertFalse(receipt.exists())
+        lease = objects(self.fake)["gs://example-bucket/angelo-windows-lease"]
+        meta = json.loads((self.fake / "metadata.json").read_text())
+        self.assertEqual(lease["generation"], meta["angelo-lock-generation"])
+        self.assertIn("gs://example-bucket/angelo-windows-operation", objects(self.fake))
+        self.assertFalse(meta.get("angelo-dispatch-failed"))
 
 
 class JunctionTests(unittest.TestCase):

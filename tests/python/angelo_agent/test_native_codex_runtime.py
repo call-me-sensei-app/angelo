@@ -700,12 +700,17 @@ class OpenThreadTests(PoolCase):
 class EligibilityTests(unittest.TestCase):
     def test_only_chatgpt_subscription_text_plan_chats_share(self):
         chat = SimpleNamespace(voice=None)
+        api_chat = SimpleNamespace(voice=None, api_key="sk-test")
         self.assertTrue(codex_runtime.eligible(chat, "codex_subscription", False, True))
+        self.assertTrue(codex_runtime.eligible(api_chat, "codex_api", False, True))
+        self.assertFalse(codex_runtime.eligible(chat, "codex_api", False, True),
+                         "Direct keyring-only codex_api without api_key uses private unkeyed path")
         self.assertFalse(codex_runtime.eligible(SimpleNamespace(voice=object()), "codex_subscription", False, True))
+        self.assertFalse(codex_runtime.eligible(SimpleNamespace(voice=object(), api_key="sk-test"), "codex_api", False, True))
         self.assertFalse(codex_runtime.eligible(chat, "codex_subscription", False, False), "Collaborators, enhancement")
         self.assertFalse(codex_runtime.eligible(chat, "codex_subscription", False, True, catalog_only=True))
         self.assertFalse(codex_runtime.eligible(chat, "codex_subscription", True, True))
-        for mode in ("codex_api", "team_codex", "openrouter_api"):
+        for mode in ("team_codex", "openrouter_api"):
             self.assertFalse(codex_runtime.eligible(chat, mode, False, True))
 
 
@@ -773,7 +778,9 @@ class ProviderTests(PoolCase):
         self.assertEqual(second.connect(), "fork-1")
         self.assertEqual(len(self.processes), 1, "No process start, no initialize for the second chat")
         self.assertEqual(process.methods().count("initialize"), 1)
-        self.assertEqual(process.methods().count("account/read"), 2, "Every connect still checks the account")
+        self.assertEqual(process.methods().count("account/read"), 2, "Keyring subscription (no auth.json) verifies account live")
+        self.assertEqual(process.methods().count("config/read"), 2, "Local MCP isolation check runs on every lease")
+        self.assertEqual(process.methods().count("model/list"), 1, "Warm connect reuses cached model catalog")
         voice = self.chat()
         voice.connect(voice=True)
         self.assertEqual(process.methods()[-1], "thread/start", "A voice thread is never a fork")
@@ -824,6 +831,25 @@ class ProviderTests(PoolCase):
         self.assertEqual(len(self.processes), 2, "The next chat checks a new process")
         first.close()
         self.assertTrue(self.processes[0].closed.is_set())
+
+    def test_warm_connect_check_cache_invalidates_on_explicit_reconnect_and_catalog_refresh(self):
+        provider = self.chat()
+        provider.connect()
+        process = self.processes[0]
+        self.assertEqual(process.methods().count("model/list"), 1)
+        # Second warm chat hits cached checks (0 extra account/read, config/read, model/list).
+        second = self.chat()
+        second.connect()
+        self.assertEqual(process.methods().count("model/list"), 1)
+        # Explicit reconnect on an existing Lease forces live re-check.
+        provider.controller.state["native_id"] = None
+        provider.connect()
+        self.assertEqual(process.methods().count("model/list"), 2)
+        # Catalog refresh invalidates warm runtime checks for the connection.
+        provider.list_models()
+        third = self.chat()
+        third.connect()
+        self.assertEqual(process.methods().count("model/list"), 3)
 
 
 class LegacyProvider:

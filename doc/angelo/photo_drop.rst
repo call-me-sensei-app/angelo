@@ -7,10 +7,11 @@ Photo drop on the 3D view (1.0.8)
 
 Dropping a photo from Finder or Explorer on the 3D view opens Angelo's drop card at the drop point. It offers
 **Make a 3D model** (image to 3D through Media Studio's providers, placed where the photo landed when it is
-ready), **Use as a reference** (the chat's next message), **Use as a material** (on the object it landed on) and
-**Add as a picture** (a reference image standing at the drop point). No browser, no import dialog: two clicks from
-a photo to a model in the scene. The chat bar's + menu offers the same card for a picked file (**Photo to 3D
-model…**), standing at the 3D cursor. Director and Manual behave the same.
+ready), **Use as a reference** (the chat's next message), **Use as a material** (on the object it landed on), **Use
+as decals** (every dropped picture stuck on the mesh it landed on, decals.rst "Your own pictures") and **Add as a
+picture** (a reference image standing at the drop point). No browser, no import dialog: two clicks from
+a photo to a model in the scene. Chat bar :menuselection:`+ --> Photo to 3D model…` offers the same card for a
+picked file, standing at the 3D cursor. Director and Manual behave the same.
 
 Module ownership
 ----------------
@@ -54,6 +55,8 @@ Make a 3D model         PNG or JPEG by its bytes (what Tripo and     Not such a 
                         a 3D model ready to bill                     Providers first" (a click opens AI Providers)
 Use as a reference      PNG, JPEG or WebP, and the chat is idle      Names the formats, or asks to wait for the turn
 Use as a material       The photo landed on a local mesh object      "Drop it on an object…"
+Use as decals           Every dropped file is a PNG, JPEG or         Names the formats, or "Drop it on a mesh…"
+                        OpenEXR picture and it landed on a mesh
 Add as a picture        Always (any image Blender reads)             —
 ======================  ===========================================  ================================================
 
@@ -63,7 +66,8 @@ as Generate warns) and the estimated price (``flow_prices``; an unknown price sa
 chooses which one bills. The first offered is Media Studio's current 3D choice, then the last photo drop's, then the
 first ready model; a model that is not ready is never offered.
 
-Several files dropped at once: the card uses the first and says so. Use as a reference follows the chat: disabled
+Several files dropped at once: Use as decals takes them all, as one set (the card says so); the other choices use
+the first. Use as a reference follows the chat: disabled
 while a turn runs, enabled again when it ends. A drop while another card that must be answered is on screen (a crash
 report, What's New) is refused with a reason rather than queued, so a card never opens later, or in another file. A choice that fails (a file over Media Studio's
 20 MiB reference limit, four generations already running, a chat that became busy) keeps the card open with the
@@ -86,6 +90,9 @@ Each choice reuses the code the same choice already has elsewhere:
   message is written.
 * **Use as a material**: ``media_place.apply_picture_materials`` on the object under the pointer (Principled with
   the picture as Base Color and Alpha), one Undo step (``Photo as material``).
+* **Use as decals**: ``decal_picture_ops.place_dropped``: the pictures added and placed at the drop point on the mesh
+  (by its identity) in the view it landed in, one Undo step (``Place Decals``); a refusal leaves the file as it was.
+  Some placed and some not: the card stays, says how many, and keeps that row done (decals.rst, "Results").
 * **Add as a picture**: ``media_place.add_references`` at the drop point, facing the view, one Undo step
   (``Photo as picture``).
 

@@ -8,6 +8,9 @@ after the snapshot worker verified it, a manifest in the deduplicated store
 (``storage == "store"``, snapshot_store.py); restore yields the exact captured
 bytes either way. Retention operates only on validated, application-owned
 files; it never recursively removes folders or deletes a user's project.
+Known limit: for an adopted (``storage == "store"``) record whose manifest is
+corrupt, Restore (``_copy_legacy_scene``) still selects the store rather than
+falling back to a surviving leftover ``scene.blend`` full copy.
 """
 
 from contextlib import ExitStack
@@ -21,6 +24,7 @@ from .checkpoint_policy import (CAPTURE_MODES, EVERY_REQUEST, _digest, _file_inf
     _identity, _open_file, _private_directory, _protected_refs, _read_json,
     _replace_file, _unlink_file, _write_json,
     checkpoint_ref, clean_journal, journal_file_limit, plan_retention, restore_evidence)
+from . import chat_workspace, checkpoint_targets
 from .files import BLOCKED, FileWorkspace, relative_path
 from .checkpoint_transactions import _transaction, holds_transaction
 from .checkpoint_records import _number, _record
@@ -45,8 +49,8 @@ _MIXIN_NAMES = (current_kinds, planned_entry, version_key, _JournalOwner, _Resto
 _CAPTURE_STARTS = {}
 _LAST_CREATED = 0
 
-_PRIVATE_NAMES = {"checkpoints", "checkpoint-captures", "checkpoint-scenes", "sessions", "references", "codex-profile", "claude-profile", "snapshot-store",
-                  "connections.json", "connections.lock", "checkpoint.lock", "session.json", "checkpoint-policy.json", "performance.json", "checkpoint-timeline.json", "checkpoint-seal"}
+_PRIVATE_NAMES = {"checkpoints", "checkpoint-captures", "checkpoint-scenes", "checkpoint-pack-pending", "sessions", "references", "codex-profile", "claude-profile", "snapshot-store",
+                  "connections.json", "connections.lock", "checkpoint.lock", "session.json", "checkpoint-policy.json", "checkpoint-policy.lock", "performance.json", "checkpoint-timeline.json", "checkpoint-seal"}
 
 
 def _require_safe_deletion():
@@ -126,6 +130,8 @@ class CheckpointStore(CheckpointRetentionMixin, CheckpointRestorePlanMixin):
                     clean["capture_ms"] = round((time.monotonic() - started) * 1000, 3)
             _write_json(folder, "checkpoint.json", clean)
             record.update(clean)
+        from . import checkpoint_inventory_cache
+        checkpoint_inventory_cache.invalidate_directory(self.root, self.session_id)
 
     def _save_journal(self, expected, record):
         """Fresh v4 file-journal merge only; no capture fields can be replaced."""
@@ -144,6 +150,8 @@ class CheckpointStore(CheckpointRetentionMixin, CheckpointRestorePlanMixin):
             merged = dict(current, files=clean["files"])
             _write_json(folder, "checkpoint.json", merged)
             record.update(merged)
+        from . import checkpoint_inventory_cache
+        checkpoint_inventory_cache.invalidate_directory(self.root, self.session_id)
 
     def complete(self, identity, *, capture_ms=None):
         """Call after the successful main-thread native save, never before it."""
@@ -167,24 +175,24 @@ class CheckpointStore(CheckpointRetentionMixin, CheckpointRestorePlanMixin):
                 clean = decode_record(record, identity)
                 with _private_directory(self.folder(identity)) as folder:
                     _write_json(folder, "checkpoint.json", clean)
+                from . import checkpoint_inventory_cache
+                checkpoint_inventory_cache.invalidate_directory(self.root, self.session_id)
                 record = clean
             else:
                 self.save(record)
             return record
 
-    def _target(self, item):
-        root = Path(item["root"])
-        if root.resolve() != root or any(part in BLOCKED for part in root.parts):
-            raise ValueError("Journal workspace links are not restorable")
-        lexical = root / item["path"]
-        if any(path.is_symlink() or path.is_junction() for path in (lexical, *lexical.parents) if path.is_relative_to(root)):
-            raise ValueError("Journal targets cannot follow links")
-        target = FileWorkspace(root, own=self.root / "workspace").path(item["path"])
-        if target == root or (target.is_relative_to(self.root) and target.relative_to(self.root).parts[0] in _PRIVATE_NAMES):
-            raise ValueError("Private application state is not a file journal target")
-        if target.exists() and (not target.is_file() or target.stat().st_size > journal_file_limit(item)):
-            raise ValueError("A journaled target is no longer a regular file within its bounded size limit; restore was not applied")
-        return target
+    def _own(self):
+        """The chat's own folder (``chat_workspace``): the one workspace the file tools treat as the chat's."""
+        return chat_workspace.folder(self.root, self.session_id)
+
+    def _target_root(self, item, *, recorded_at=None):
+        # A file the tools journaled in the folder every chat shared before 2.2.0 is where ``migrate`` moved it.
+        return chat_workspace.moved_root(self.root, Path(item["root"]), item.get("path"), recorded_at=recorded_at)
+
+    def _target(self, item, *, recorded_at=None, allow_legacy=True, allow_cross_chat=False):
+        return checkpoint_targets.resolve_target(
+            self, item, recorded_at=recorded_at, allow_legacy=allow_legacy, allow_cross_chat=allow_cross_chat)
 
     def journal(self, identity, root, relative, *, kind="file_tool", restore_entry=None, pending=False):
         """Durably prepare a before-image for the latest global capture window.
@@ -200,7 +208,10 @@ class CheckpointStore(CheckpointRetentionMixin, CheckpointRestorePlanMixin):
                 raise ValueError("File effects require a new ordered request snapshot; legacy timing cannot be proved")
             if type(pending) is not bool or kind not in {"file_tool", "studio_export"}:
                 raise ValueError("Invalid host file-journal preparation")
-            root = Path(root).resolve()
+            raw_root = Path(root)
+            if raw_root.is_symlink() or raw_root.is_junction():
+                raise ValueError("Journal workspace links are not restorable")
+            root = raw_root.resolve()
             if restore_entry is not None:
                 if record["purpose"] != "safety" or not record["protected"] or kind != "file_tool":
                     raise ValueError("Restore evidence only authorizes a protected safety journal")
@@ -211,8 +222,14 @@ class CheckpointStore(CheckpointRetentionMixin, CheckpointRestorePlanMixin):
                     raise ValueError("Restore evidence does not match the safety target")
                 if evidence["current_kind"] == "studio_export":
                     kind = "studio_export_safety"
-            self._target({"root": str(root), "path": relative, "kind": kind})
-            path = FileWorkspace(root, own=self.root / "workspace").path(relative)
+                root = checkpoint_targets.resolve_legacy_restore_root(self, root, relative, evidence)
+            allow_cross_chat = restore_entry is not None
+            validated = self._target({"root": str(root), "path": relative, "kind": kind},
+                                     allow_legacy=allow_cross_chat, allow_cross_chat=allow_cross_chat)
+            if allow_cross_chat:
+                path = validated
+            else:
+                path = FileWorkspace(root, own=self._own()).path(relative)
             relative = str(path.relative_to(root))
             if kind == "studio_export" and (path.exists() or path.is_symlink()):
                 raise ValueError("Studio export journaling requires an absent target; no overwrites")
@@ -229,13 +246,17 @@ class CheckpointStore(CheckpointRetentionMixin, CheckpointRestorePlanMixin):
             if len(record["files"]) == 2048:
                 raise ValueError("This request reached its bounded journal-version limit; start a new request")
             sequence, window = allocate_event(self)
-            item = {"root": str(root), "path": relative, "existed": path.is_file(),
+            try:
+                existed = stat.S_ISREG(path.stat().st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                existed = False
+            item = {"root": str(root), "path": relative, "existed": existed,
                     "backup": str(uuid.uuid4()) + ".bin", "mode": 0o600,
                     "sequence": sequence, "window": window, "phase": "pending" if pending else "ready",
                     "effect_sequence": sequence, "effect_kind": "studio_export" if kind != "file_tool" else "file_tool"}
             if kind != "file_tool":
                 item["kind"] = kind
-            self._target(item)
+            self._target(item, allow_legacy=allow_cross_chat, allow_cross_chat=allow_cross_chat)
             backup_created = False
             try:
                 if item["existed"]:
@@ -375,17 +396,21 @@ class CheckpointStore(CheckpointRetentionMixin, CheckpointRestorePlanMixin):
                 fd = _open_file(recoveries, target.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
                 try:
                     with os.fdopen(fd, "wb", buffering=8 * 1024 * 1024) as handle:
-                        copy = lambda out: _copy_from(folder, "scene.blend", out)
-                        if record.get("storage") == "store":  # Exact original bytes or an error; never a partial scene.
-                            copy = lambda out: SnapshotStore(self.root).reassemble(checkpoint_ref(self.session_id, identity), out,
-                                expected_digest=bytes.fromhex(record["scene_hash"]), expected_size=record["scene_bytes"])
-                        copy_sealed(self.root, record, copy, handle)  # Verified against its seal (checkpoint_seal.py).
+                        self._copy_legacy_scene(record, folder, handle)
                         handle.flush()
                         os.fsync(handle.fileno())
                 except (OSError, ValueError):
                     _unlink_file(recoveries, target.name)
                     raise
             return record, target
+
+    def _copy_legacy_scene(self, record, folder, handle):
+        copy = lambda out: _copy_from(folder, "scene.blend", out)
+        if record.get("storage") == "store":
+            copy = lambda out: SnapshotStore(self.root).reassemble(
+                checkpoint_ref(self.session_id, record["id"]), out,
+                expected_digest=bytes.fromhex(record["scene_hash"]), expected_size=record["scene_bytes"])
+        copy_sealed(self.root, record, copy, handle)
 
     def _restore(self, plan, *, participants=None):
         return apply_file_restore(self, plan, participants=participants,

@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Angelo Contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Directory/owner controls with native seams mocked; no Windows API/ACL/GUI operation."""
+"""Modeled Windows directory ownership and an offline native scratch fixture."""
 import suite_isolation  # noqa: F401
 from pathlib import Path, PureWindowsPath
 import ctypes
 import sys
+import tempfile
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -13,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts/addons_cor
 from angelo_agent import fab_browser_windows_store_setup as setup
 from angelo_agent.fab_browser_profile_metadata_windows import _SessionAPI, ProfileUnavailable
 from angelo_agent.fab_browser_profile_windows import _native_structures
-from angelo_agent.fab_browser_download_file_windows import DownloadFileUnavailable
+from angelo_agent.fab_browser_download_file_windows import DownloadFileUnavailable, Landing
+from host_test_policy import environment_skip
 
 
 class Environment:
@@ -122,16 +124,17 @@ class StoreSetupTests(unittest.TestCase):
                     raise ProfileUnavailable('ROOT_CLOSE_UNKNOWN', owner=self)
                 self.released = True
         module = ModuleType('angelo_agent.fab_browser_profile_session_windows')
-        module._PinnedRoot = Root
         module.BINDING = 'fab-browser-profile-windows.json'
         self.Root = Root
         for manager in (patch.object(setup, 'Path', PureWindowsPath),
                         patch.object(setup, '_SessionAPI', API),
+                        patch.object(setup, '_PinnedRoot', Root),
                         patch.object(setup.storage, 'data_directory', return_value=e.data),
                         patch.object(setup.storage, 'connection_directory', return_value=e.directory),
-                        patch.object(setup.private_roots, 'retained_profiles', side_effect=lambda _: e.records),
+                        patch.object(setup.private_roots, 'retained_profiles', side_effect=lambda _, reader: e.records),
                         patch.dict(sys.modules, {module.__name__: module})):
             self.enterContext(manager)
+        self.reader = Mock(side_effect=AssertionError('The modeled registry handles this read'))
 
     def prepare(self):
         return setup.prepare_roots(self.environment.directory, self.environment.scratch)
@@ -303,7 +306,7 @@ class StoreSetupTests(unittest.TestCase):
         owner = self.prepare()
         self.environment.legacy = True
         with self.assertRaises(ProfileUnavailable) as caught:
-            owner.refuse_legacy()
+            owner.refuse_legacy(reader=self.reader)
         self.assertEqual(caught.exception.code, 'PROFILE_LEGACY_LAYOUT_REQUIRES_RECOVERY')
         self.assertIs(caught.exception.owner, owner)
         self.assertIsNone(owner._legacy_handles[0])
@@ -314,32 +317,32 @@ class StoreSetupTests(unittest.TestCase):
         owner = self.prepare()
         self.environment.records = [str(self.environment.scratch / (setup.private_roots.FAB_BROWSER_PREFIX + 'old'))]
         with self.assertRaises(ProfileUnavailable) as caught:
-            owner.refuse_legacy()
+            owner.refuse_legacy(reader=self.reader)
         self.assertEqual(caught.exception.code, 'PROFILE_LEGACY_LAYOUT_REQUIRES_RECOVERY')
         self.assertEqual(len(self.environment.records), 1)
 
     def test_new_nested_registry_record_does_not_masquerade_as_direct_legacy(self):
         owner = self.prepare()
         self.environment.records = [str(owner.scratch / (setup.private_roots.FAB_BROWSER_PREFIX + 'new'))]
-        owner.refuse_legacy()
+        owner.refuse_legacy(reader=self.reader)
         self.assertFalse(owner._legacy_uncertain)
 
     def test_direct_scratch_legacy_prefix_and_scan_bound_refuse(self):
         owner = self.prepare()
         self.environment.names = [setup.private_roots.FAB_BROWSER_PREFIX + 'old']
         with self.assertRaises(ProfileUnavailable) as caught:
-            owner.refuse_legacy()
+            owner.refuse_legacy(reader=self.reader)
         self.assertEqual(caught.exception.code, 'PROFILE_LEGACY_LAYOUT_REQUIRES_RECOVERY')
         self.environment.names = ['ordinary'] * 4097
         with self.assertRaises(ProfileUnavailable) as caught:
-            owner.refuse_legacy()
+            owner.refuse_legacy(reader=self.reader)
         self.assertEqual(caught.exception.code, 'PROFILE_STORE_LEGACY_SCAN_BOUND')
 
     def test_unknown_legacy_probe_keeps_native_parent_guards_and_blocks_release(self):
         owner = self.prepare()
         self.environment.pending_legacy = True
         with self.assertRaises(ProfileUnavailable):
-            owner.refuse_legacy()
+            owner.refuse_legacy(reader=self.reader)
         self.assertTrue(owner._legacy_uncertain)
         self.assertIsNotNone(owner._legacy_handles[0])
         with self.assertRaises(ProfileUnavailable):
@@ -350,11 +353,11 @@ class StoreSetupTests(unittest.TestCase):
         owner = self.prepare()
         self.environment.legacy = self.environment.close_legacy_error = True
         with self.assertRaises(ProfileUnavailable):
-            owner.refuse_legacy()
+            owner.refuse_legacy(reader=self.reader)
         self.assertTrue(owner._legacy_uncertain)
         self.assertEqual(owner._legacy_handles[0].value, 999)
         with self.assertRaises(ProfileUnavailable):
-            owner.refuse_legacy()
+            owner.refuse_legacy(reader=self.reader)
         self.assertEqual(len([event for event in self.environment.events if event == ('parent_close', 999)]), 1)
 
 
@@ -450,6 +453,27 @@ class PersistentDirectoryNativeTests(unittest.TestCase):
         self.assertTrue(api.create_directory_into(ctypes.c_void_p(123), 'removable', 'S-1-5-21-123', ctypes.c_void_p()))
         self.assertNotEqual(events[0][0] & 0x00010000, 0)
         self.assertEqual((events[0][3], events[0][4]), (1, 2))
+
+
+@unittest.skipUnless(sys.platform == 'win32', environment_skip('Windows local NT directory handles and DACLs'))
+class NativeScratchTests(unittest.TestCase):
+    def test_download_landing_provisions_missing_scratch_through_held_local_directories(self):
+        with tempfile.TemporaryDirectory() as name:
+            data = Path(name).resolve() / 'app-data'
+            scratch = data / setup.private_roots.SCRATCH
+            with patch.object(setup.storage, 'data_directory', return_value=data), \
+                    patch.object(setup.private_roots, 'scratch_root',
+                                 side_effect=AssertionError('Unheld scratch creation')):
+                landing = Landing()
+                path = landing.path
+                try:
+                    self.assertEqual(path.parent, scratch)
+                    self.assertTrue(path.is_dir())
+                    landing.verify()
+                finally:
+                    landing.remove()
+            self.assertFalse(path.exists())
+            self.assertTrue(scratch.is_dir())
 
 
 if __name__ == '__main__':

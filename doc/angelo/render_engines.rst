@@ -29,7 +29,8 @@ One list of choices (``render_engines.choices``) feeds every surface, so they ne
   opening one dropdown replaces the other.
 * **The Render menu**, in both modes: **Render Engine ▸** (the same choices, the current one marked) and
   **AI Render…** at the top, before Render Image (``render_engines.render_menu``).
-* **The chat bar's + menu**: **AI render** in Create's **Render** group (``chat_destinations`` id ``ai_render``, a member of ``render_tools``).
+* **The chat bar**: chat bar :menuselection:`+ --> Create --> Render --> AI Render` (``chat_destinations`` id
+  ``ai_render``, a member of ``render_tools``).
 * **F3**: Render Engine (``angelo.render_engines``) and AI Render (``angelo.ai_render``).
 
 A choice runs ``angelo.render_engine_set`` (``engine``, ``preset``) with an Undo step and reports where Cycles will
@@ -101,6 +102,136 @@ panels (Render Properties > Sampling > Viewport and Render) change in three smal
 
 The text is Angelo's (``sources.EXTRA_MSGIDS``), translated in every language. Host test:
 ``test_native_cycles_denoiser_help``.
+
+Cycles renders like Blender
+===========================
+
+With default settings Cycles decides when to stop sampling as Blender's Cycles does, and Blender's render tests pass:
+their reference images (``tests/files/render``, ``ctest -R cycles_``) match within the tests' own tolerance, and so do
+the compositor's. A speed-up that fails them (a different noise pattern counts) is kept behind an explicit setting that
+is off by default, or not shipped. Reference images and tolerances are never changed to fit one. The tests are the
+measure: a speed-up that passes them can still round some cases differently (see below).
+
+Angelo 2.3.0 checked every Cycles and compositor speed-up of its performance work against this rule:
+
+* Path termination, shadow rays and the ray offset off a surface are Blender's. Three variants are not shipped: a linear
+  Russian roulette on some paths from the third bounce, a roulette on some light-tree shadow rays from the second
+  bounce, and a shortcut that skipped the self-intersection test for hits well inside a triangle. The two roulettes
+  changed the noise of the scenes behind all nine failing Cycles render tests and the two-source shadow bake, for
+  0.3-1.4 % less CPU render time on six scenes; the shortcut is not equivalent once the hit point goes through the
+  object's transform (an instance far from the origin), so a shadow ray could start on the wrong side of a neighbouring
+  triangle.
+* **Stop Sooner When Denoising** (Render Properties > Sampling > Render, under Min Samples; ``cycles.
+  use_denoise_early_stop``, off) is the opt-in for the denoiser-coupled early stop (policy and its unit test:
+  ``integrator/denoise_early_stop.h``, ``integrator_denoise_early_stop_test``). It can change a render only when all of
+  these hold: a final render (never the viewport or a bake) with adaptive sampling and denoising (a final render
+  denoises once sampling ends; the viewport's Start Sample does not apply); Min Samples automatic (0; an explicit value,
+  64 included, turns it off); a Noise Threshold of 0 (automatic) or 0.01 and higher; no light group and no noisy pass
+  other than Noisy Image and the Shadow Catcher's noisy pass, each beside its denoised pass (a Diffuse Direct or other
+  light pass, an AOV or a noisy Volume Scatter turns it off). Then the computed Min Samples becomes at most 30 (with
+  Angelo's Final preset, 64 becomes 30 and the first convergence check moves from sample 80 to sample 32) and the
+  threshold in use is raised four times, to at most max(threshold, 1.0); where the computed Min Samples is already 30 or
+  fewer and the threshold in use already 1.0 or more, it changes nothing. Where it stops sooner, a compositor reading
+  **Noisy Image** can get a noisier input. Measured on and off within one development build on a Linux CPU (35942e6cdea,
+  before the ray-offset rollback, which both sides shared), on two held-out scenes it rendered 6.4-6.7 times faster and
+  lost 2.95 and 5.36 dB of PSNR against a 4096-sample reference (5.86 dB on Blender's hair_close_up test scene), which
+  is why it is not the default. Off, Cycles turns the Noise Threshold and Min Samples into its sampling exactly as stock
+  Cycles does. A change made from Python, an assignment or a reset with ``property_unset``, reaches the next render with
+  Persistent Data too (``test_blender_cycles_reset_render``).
+* The other Cycles speed-ups of 2.3.0 stay on: they pass the reference tests (light tree and area-light importance,
+  Voronoi and Noise textures, random-walk subsurface, fused shadow and background writes, BVH build, shader compile, the
+  first sample batch of a background render). They reorder some floating-point arithmetic, so the render tests match
+  within their tolerance rather than bit for bit, and far from the origin (around 2^24 units) an area light's sampling
+  weight can differ slightly from Blender's. Against 2.2.0's Cycles on the same CPU (28-core AMD EPYC, six scenes, 256
+  fixed samples and Angelo's Final preset, measured on the shipped code) they took up to 13 % off the render time, most
+  in scenes with many lights; a sky-lit exterior was 0.3-0.4 % slower.
+
+The setting's text is Angelo's (``sources.EXTRA_MSGIDS``), translated in every language. Host test:
+``test_native_cycles_render_parity``.
+
+A denoise that reports failure while the render goes on (the denoiser runs out of memory, or its passes can't be copied
+back from the graphics card it runs on) leaves no current denoised pass: where rendering continues and output succeeds,
+the render and its saved tiles take the noisy pass, and so does the viewport's next update
+(``integrator/path_trace.cpp``, ``integrator/denoiser_gpu.cpp``; ``test_native_cycles_render_parity`` checks those
+``has_denoised_result`` flag assignments and the ``DenoiserGPU`` readback-guard expression at the source level, not the
+guard's return value, tile pass selection in ``integrator/path_trace_tile.cpp``, or runtime pixel outputs for a first
+failure, a failure after an earlier success, or a valid host-resident frame with an old CPU error). Known limits (as in
+stock Blender, for a later release): a failed transfer between the render's device and a different denoising device (a
+CUDA render denoised by OptiX — both the CUDA-side input readback and the result upload back to the render device in
+``integrator/denoiser_gpu.cpp`` — a second graphics card's samples, or CPU OpenImageDenoise copying from and uploading
+filtered passes back to a graphics card with unchecked synchronization in ``integrator/denoiser_oidn.cpp``), a failed
+final-tile readback from a graphics card (``integrator/path_trace_tile.cpp``: ``PathTraceTile`` discards the readback
+result and marks the tile copied, so selecting the noisy pass can still publish stale or unwritten host pixels), or a
+viewport update whose display buffer can't be written can still leave the output or viewport update with stale or
+unwritten pixels. At session startup, a creation error on either the render device or a separate denoising device
+records the error and requests cancellation (``session/session.cpp``, ``blender/session.cpp``); however, in a final
+render with Persistent Data on when scene and session parameters match, ``BlenderSession::reset_session()`` clears both
+the error and the cancellation request (even for a newly created session, ``util/progress.h``), so a healthy sampling
+device such as the CPU can still start sampling. Once rendering is running, a failure of the device the render samples
+on ends the render with its error; the noisy-image fallback applies only to reported denoise failures where rendering
+continues and output succeeds.
+
+While the engine prepares the preview
+=====================================
+
+Until EEVEE has compiled its engine shaders, a Material Preview or EEVEE Rendered view is cleared and only overlays
+draw: objects vanish and only their selection outlines remain, for seconds on a first switch in a session and longer
+on a slow driver. Blender explains this with "Compiling EEVEE engine shaders" in the view's info text, which Director
+hides (``director_layout.configure`` turns ``overlay.show_text`` off), as does any view with overlays or text info off.
+The UI/UX audit found it on the decals hand tool's first Material Preview (DC-3, 2026-11-27). A Cycles Rendered
+view is blank the same way until Cycles' first result, which on a first GPU run waits for its kernels.
+
+``preview_preparing`` draws **Preparing the preview…** in such a view:
+
+* **When**: the view does not show Blender's info text, and its last draw showed a stand-in while the engine prepares
+  what it needs: ``Region.angelo_engine_preparing``, which the draw manager sets from the engine
+  (``DrawEngine::angelo_preparing``). EEVEE sets it while its engine shaders are missing (the cleared view) and while
+  material shaders are queued (objects draw with default materials meanwhile): the cases its info text reports as
+  "Compiling …". (Its queued-textures count is read too, but 5.3 never raises it: image loading shows no stand-in
+  here.) Material shaders count for every pass, so the note can stay a moment while only shadows or reflections still
+  use a default material, as Blender's own "Compiling shaders" line does. Background work that leaves the picture as it
+  is never counts: optimized variants of a material's shaders some seconds after it first shows (Metal only,
+  ``GPU_pass_should_optimize``, and only for a material with texture samplers that passes
+  ``GPUCodegen::should_optimize_heuristic``; info text "Optimizing shaders …") and Angelo's warm-up of those variants
+  (``GPU_shader_warm_cache_async``, Metal only), and on Vulkan any pipeline compiled in the last frame. A first version
+  read all of that as Blender's
+  whole compiler queue (``bpy.app.is_job_running('SHADER_COMPILATION')``, which is
+  ``GPU_shader_compiler_has_pending_work``) and still said "Preparing the preview…" over the finished material (PN-1,
+  Windows T4, 2026-11-27). The note shows from the first such frame: where the driver compiles inside the draw
+  (Vulkan compiles a pipeline in the frame that first needs it; OpenGL without parallel compilation compiles its
+  shaders there), that frame stays on screen while the window waits, so any delay before
+  showing leaves exactly the blank view (a first version waited 0.4 s and never drew there). A shown note stays 0.6 s
+  (``MIN_SHOWN``; one module timer then redraws each view whose note is due, through ``live_windows`` and holding
+  no window, so the add-on's timer, window and register inventories cover it), so a quick material compile never
+  flickers it.
+* **Where**: centred between the toolbar and sidebar drawn over the view, 10 px under the Library's search pill
+  (``library_overlay_draw``), so it covers neither the pill nor the middle of the scene. It keeps clear of everything
+  the Library drew over the view in that frame (the shapes its ``Painter`` recorded, clipped to the scrolled grid, the
+  drag ghost left out: an open search or browse panel, a download's progress bar under the pill), taking the first
+  clear spot below, right of or left of what it would cover, then the same along the bottom of the view. Where none
+  is clear (a free span under about 600 pt with the browse panel open, or a view under about 600 pt tall and 1000 pt
+  wide with search open) the note is not drawn: it never covers the Library, whose open panel shows the view is busy.
+  The Library's draw handler is registered before the note's, so the note reads this frame's shapes.
+  Its state is per region (each view of a quad view has its own); a file load clears it, and the timer forgets a
+  freed view within a second.
+* **What**: a card-kit ``PANEL`` pill with a ``LINE`` border and the sentence in ``TEXT``; drawing only, no input.
+* **Cycles**: a Rendered view shows nothing of the scene until Cycles' first result: on a first GPU run it loads or
+  compiles its kernels for seconds to minutes ("Loading render kernels" in the hidden info text; Metal compiles them
+  the first time), then syncs the scene and builds the BVH. Its viewport display driver keeps
+  ``RenderEngine::angelo_first_result_pending`` true from its creation until the first result is uploaded (copied on
+  the main thread at each draw, under the GPU context lock uploads take, so the frame that first shows a result is the
+  one that clears it), and the external draw engine (``draw::external``) reads it after ``view_draw``. Only the first
+  result counts, so a reset while navigating never shows the note. A paused view (the header's pause button, or the
+  automatic pause during a final render or bake, ``RE_ENGINE_VIEW_PAUSED``/``_AUTO``) is waiting on purpose, not
+  preparing: no note while it stays paused. A session that failed clears the flag: Blender's info text shows the
+  error, but in Director, which hides it, the view stays blank with no word, as it would in stock Blender with text
+  info off. An add-on engine that never sets the field never shows the note. Such an engine prepares outside the
+  draw, so its note waits ``SHOW_DELAY`` (0.25 s) before showing, and a first result that comes in a frame or two
+  never flashes it; EEVEE's shows at once, since its first preparing frame can be the one left on screen.
+* Upstream (5.3.1, 5.4 ``main``) still clears the view and writes the info-text line, and has no per-view way to ask
+  whether a view is waiting; nothing there replaces this. 5.4 ``main`` adds a ``RegionView3D`` runtime member
+  (8aa8277e29a), a possible later home for the flag. Cycles' display driver reads ``RegionView3D::rflag`` beside the
+  Angelo lines, which 5.4 renames: a textual merge conflict there, no change of meaning.
 
 Installed engines
 =================
@@ -249,7 +380,78 @@ than draw without one. A background Angelo does start, and there GPU-less use is
 
 A GPU machine pays one boolean test per entry point. The windowless native suites that render or draw on the GPU stay
 ``needs_opengl`` and skipped on the GPU-less Windows builders (``test_native_suite_opengl``): there they would only
-show the refusal.
+show the refusal. The check is a heuristic: it counts EEVEE, Workbench, Hydra Storm and engines declared with
+``bl_use_gpu_context``, the render operators and the ``gpu`` modules, in a suite's code and in Python it runs from a
+string (a confined script), and a suite declares what it cannot see. A suite-level skip also skips that suite's checks
+that need no GPU; they run on the GPU machines (the T4 run on Windows). No suite reads a caught exception's text for a
+GPU refusal's words but ``test_blender_gpu_unavailable`` (its subject) and ``test_blender_parallel_workers``' one forced
+offscreen failure (``REFUSAL_READS``), so a wrong refusal on a GPU machine fails there.
+
+A bake whose render device fails
+--------------------------------
+
+When Cycles cannot bake on its device (GPU kernels that fail to load or compile, an allocation that fails, an
+OptiX pipeline that does not link), its session ends with an error. Blender's bake read nothing of it: the bake's
+progress callback never checks the session's error (the render's does), and ``RE_bake_engine`` always succeeded,
+so the bake operator wrote its cleared images as the result and reported nothing. A texture-set bake on such a
+machine produced blank maps (seen on a Tesla T4: kernels that could not compile, and OptiX kernels the 596.86
+driver could not link).
+
+Cycles now reports the session's error after a bake (``BlenderSession::bake``) and sets ``RE_ENGINE_BAKE_ERROR`` on
+the engine; ``RE_bake_engine`` clears the flag on entry, stops at the first image that sets it and fails. The bake
+operator then reports Cycles' message and "Problem baking object" (``bpy.ops.object.bake`` raises ``RuntimeError``
+with both) and writes nothing.
+
+* Nothing is written. With Clear Image off (Bake, Output) images keep what they held before the bake; with it on
+  (the default) the bake cleared them before baking, as it always has, also for a cancelled bake. A bake of several
+  images (UDIM tiles, several targets) is all or nothing, like a render: an error on one image discards the images
+  already baked in that call.
+* Each bake reports its own error, also when an earlier render in the same session (Persistent Data) reported the
+  same message, and never writes it onto the last render's Render Result, which the bake shares the ``Render``
+  with.
+* An object no texel takes its result from is skipped before the engine sees it (``RE_bake_engine``): a
+  Selected to Active source the rays from the active object never hit, or one with no surface (a metaball that is
+  not its family's basis, whose surface the basis carries; empty text). Blender bakes each selected source with its
+  own call and stops at the first that fails, so these must not fail: they bake as before.
+* An object that texels do take their result from but that Cycles does not render fails the same way, saying why:
+  the object sync records where it left the bake target out (``BlenderSync::get_bake_target_miss``) and the bake
+  reports one sentence for it, "Cycles does not render this object, so nothing was baked from it: ..." followed by
+  "all of its Ray Visibility options under Visibility in Object Properties are off" (all seven, Raycast included),
+  "it is not shown in renders (Show In under Visibility, or Show Instancer under Instancing, in Object Properties)"
+  or "it has no surface Cycles can render", or the sentence alone when the sync never met it. Blender then adds
+  "Problem baking object" (or "Error baking from object" for a Selected to Active source). Before, such a bake
+  reported success and baked nothing. Each sentence is translated (``sources.EXTRA_MSGIDS``).
+* Simplify's Camera Culling and Distance Culling (Render Properties, Simplify, Culling) never leave out the object
+  baked from: the active object, or the Selected to Active source being baked. Both are measured from the scene
+  camera, which a bake does not look through, so before an object outside its view or beyond the distance margin
+  baked nothing (stock Blender: an empty image reported as a success). Every other object they cull stays out of
+  the bake, as in a render, and the object's own Ray Visibility still applies (``BlenderSync::sync_object``).
+* A bake bakes from the object itself, never from an instance of it that another object makes (a collection instance,
+  a Geometry Nodes or particle instance): Cycles bakes from the first object marked as the bake target, and every
+  instance used to be marked too, so with the instancer's collection ahead of the object's the bake baked from an
+  instance elsewhere, putting that place's light and occlusion into the object's texels. The object's own evaluated
+  geometry (curves, text, metaballs reach Cycles as instances the object makes of itself) still counts. An object not
+  shown in renders whose instances are fails as not shown, instead of baking from an instance.
+* Persistent Data (Render Properties, Performance) keeps the session of an earlier render, and a bake after an F12
+  render in it baked nothing and reported success, twice over: setting the bake target did not mark the scene for
+  sync, so no object became the target, and the render's own "Combined" pass (empty in a bake) stayed beside the
+  bake's and was the one Blender read back. Setting the target now syncs the scene, and the bake's pass replaces
+  the scene's passes as a render's do (``bake_setup_pass``): the bake writes the same image as without Persistent
+  Data. Possibly Blender issue #96300 ("empty transparent image", not reproduced there). Only a change of target
+  (or depsgraph) resyncs, so the further images of one bake (UDIM tiles) add no sync.
+* The kernel's pass state comes only from the passes that exist (``Film::device_update``): Cryptomatte is written
+  only with its passes, and the Cryptomatte and AOV offsets are unused without them (AOV writes check it). A render's
+  Cryptomatte setting kept by Persistent Data would otherwise have the bake write Cryptomatte samples at the
+  render's offsets, past the end of the bake's much smaller buffer.
+* Cryptomatte post-processing (sorting each pixel's ID slots) is decided from the scene being rendered, before any
+  work is scheduled: it used to be decided after the first work was scheduled, from the previous render. Besides the
+  bake, this changes one render: a fresh 1-sample render with Cryptomatte now sorts it (it was left unsorted), which
+  differs only where a pixel holds several IDs. Upstream has the same order: a contribution candidate.
+* A bake ends the Persistent Data session: the bake always freed the render's engine, and now frees the depsgraph
+  it kept too (it was overwritten and leaked, upstream as well). The next F12 render syncs from scratch.
+* The flag is C++ only: Cycles sets it; a Python ``RenderEngine.bake()`` cannot, so add-on engines bake as before.
+  For an upstream submission an engine-agnostic way (an error set through the engine's report or RNA) is the
+  likely shape. Upstream main has neither the check nor the flag (checked 2026-11-27).
 
 Open Shading Language on OptiX and the NVIDIA driver
 ----------------------------------------------------
@@ -275,6 +477,46 @@ driver bug. Update the NVIDIA driver to version 610 or newer, or use a 580 serie
 * The sentence is a constant, so it is translated like any report: Cycles hands its error to the render's report,
   which Blender looks up, and the Image Editor's render line now looks the same text up. It is listed in
   ``sources.EXTRA_MSGIDS`` because the extractor does not read Cycles.
+
+Ambient Occlusion and Bevel node samples
+----------------------------------------
+
+The Ambient Occlusion and Bevel shader nodes are the only part of Cycles that takes several samples within one path
+sample (their Samples setting). Under the blue-noise sampling patterns (Automatic, the default for renders and bakes)
+each pixel owns a section of one shared sample sequence and its neighbours own the next sections. Blender indexed a
+node's samples as ``sample * samples_per_node + branch`` inside that section, so they ran into the neighbouring
+pixels' sections: neighbouring pixels and texels traced the same rays. Their noise correlated (0.16 to 0.36 between
+adjacent texels in ambient occlusion and thickness bakes), and OpenImageDenoise could not remove it (about 1.1x less
+error, against 2x to 5x on independent noise). Under Sobol-Burley (developer patterns) the index mask, sized for the
+path samples, folded the node's samples onto the first ones.
+
+``intern/cycles/kernel/sample/branched_index.h`` gives a node's samples sections ``samples_per_node`` times longer and
+gives Sobol-Burley a mask sized for all of them. Every pixel's samples stay its own, and neighbouring texels' noise is
+blue (correlation -0.04 to -0.08), so the texture-set bake's denoise ("Denoised maps" in ``long_jobs.rst``) removes it.
+
+* The sections are counted in 64 bits. Past 2^32 sequence indices (pixels x samples x node samples: a 4096 x 4096
+  bake at 64 samples with 16 AO samples, or 8192 x 8192 at 8 x 16) a 32-bit index would wrap and texels one power
+  of two apart would trace identical rays (repeated UV islands at such offsets would repeat their noise). The high
+  word picks another sequence instead, through a bijection that maps only 0 to 0, so pixels inside one 2^32 block
+  keep the blue-noise relation and no two blocks draw from the same sequence. Sobol-Burley's mask covers the whole
+  index past 2^31 node samples (Open Shading Language passes any count).
+* The node samples follow the scene's Seed. The pixel index is scrambled with the Seed, so its high word, and with
+  it the node samples' sequence, changes with the Seed; before, every Seed drew the node samples from the same
+  sequence. This matters for the Bevel node: its normal is a normalized average, so at a few samples per path
+  sample one sequence leaves a smooth offset over the whole image (up to about 0.01 in a curvature bake at 4 Bevel
+  samples). That offset used to be the same for every Seed; it now scatters by Seed around the same expected value
+  and averages out across Seeds, like every other sample dimension's error. More Bevel samples shrink it (32 or
+  more for curvature maps). The same Seed draws the same node samples on every device.
+* What changes: the noise, never the expected value, of every render and bake whose material has a Bevel node (2
+  samples at least, 4 by default) or an Ambient Occlusion node above 1 sample (16 by default), under Automatic, every
+  Blue-Noise pattern and Sobol-Burley, on every device and in the viewport. A 2.1 frame and a 2.2 frame of such a
+  scene with the same seed no longer match pixel for pixel, and pixel-exact references of them need regenerating.
+* What does not change: scenes without these nodes or with an Ambient Occlusion node at 1 sample (the index is
+  exactly the path sample index), Tabulated Sobol ("Classic"), which draws every pixel from its own hashed pattern,
+  and vertex-colour bakes, which Cycles always samples with Tabulated Sobol.
+* Upstream Blender has the same indexing (checked on main, 2026-11-27) and no report of it: an upstream
+  contribution candidate under the usual policy. Upstream would likely keep the function in ``pattern.h`` beside
+  ``blue_noise_indexing`` rather than a header of its own.
 
 V-Ray for Blender
 -----------------
@@ -377,6 +619,22 @@ Validation
   both sides of each bound, Open Shading Language on and off, an OSL camera alone, an unknown version). Host:
   ``test_native_cycles_optix_osl_driver`` (the check runs before anything is loaded, the library comes from the
   system only, the sentence is one constant every language translates, the report and the Image Editor look it up).
+* Unit: ``KernelSampleBranchedIndex.*`` in ``cycles_test`` (one sample per node is the path sample index for every
+  pattern; neighbouring pixels' node samples share no sequence index under blue noise, and neither do pixels 2^32
+  indices apart, and every 2^32 block has a sequence of its own; under Sobol-Burley every node sample stays distinct
+  after the mask, past 2^31 of them too; an unknown pattern asserts). Host: ``test_native_cycles_branched_sampling``
+  (the nodes reach the branched indexing through ``path_state.h`` and ``pattern.h``; the header ships with the kernel
+  sources). The node-sample measurements (correlation, denoise gain at 16 to 256 rays on held-out shapes over 10 seeds
+  each, bit-identity of renders without these nodes) are by hand, on Linux CPU and on a T4 with CUDA and OptiX.
+* Render tests: the Cycles render-test scenes with these nodes (``shader/bevel``, ``bevel_mblur``,
+  ``ambient_occlusion``, ``ambient_occlusion_only_local``, ``bake_raytrace/bake_bevel``, ``camera/osl_camera_bevel``,
+  ``reports/principled_bsdf_bevel_emission_137420``) pass unchanged, with their folders' other scenes, on CPU: they pin
+  Tabulated Sobol or one AO sample, so their images are identical to before. Forced to Automatic (blue noise), the base
+  and the fix keep the same mean (within 0.03 of 255 per channel); the AO scenes take one AO sample, so they stay
+  identical, and only the Bevel scenes exercise the change. No reference was regenerated. On a T4 with CUDA (the 2.1.0
+  app's kernel, base and fixed, each compiled at run time) the same scenes (``osl_camera_bevel`` was not run there)
+  pass the references as stored, and forced to Automatic the base and the fix keep the same mean (one bevel pixel
+  differs by 1/255 between the two separately compiled kernels).
 * Host: ``test_native_render_engines`` (choices and order, installed engines, presets read back, GPU only when set up, refused
   engines, the button's width, the dropdown kind and pressed states, glyphs, the template, accounts, ratio, memory,
   and the click as the approval: one priced generation, a new take, refusals); ``test_native_flow_menu``,
@@ -385,5 +643,18 @@ Validation
   states and the add-on's own operators); app: ``test_blender_engine_setup``.
 * Host: ``test_native_render_extensions`` (``HeadlessTests``: an add-on's engine refused in a background Angelo at
   admission and at start, for jobs and looks; Blender's own engines and the window unaffected).
+* Host: ``test_native_preview_preparing`` (when the note shows, where it sits, its wiring); app:
+  ``test_blender_preview_preparing`` (a new material's first Material Preview in Director: the note while
+  EEVEE compiles from its first pending frame, gone after its minimum time, none in Solid or where Blender's own
+  line shows).
 * App: ``test_blender_render_engines`` (Director's button and dropdown, a Cycles choice that lands on the GPU and
   renders there, the Render menu, the AI render card's phases with a stand-in run), with screenshots in Director.
+* Host: ``test_native_cycles_bake_device_error`` (Cycles reports and flags a failed bake session after it ends, without
+  the render's de-duplication or Render Result, and a bake with no target; ``RE_bake_engine`` clears the flag on
+  entry, stops at a flagged image and fails; the operator then writes nothing; an object without texels is
+  skipped; the no-target report; setting a new bake target syncs the scene and the bake's pass replaces the
+  scene's; Cryptomatte and AOV state follow the passes; the kept depsgraph is freed). By hand: a forced kernel-load failure (gdb returning false from
+  ``ccl::CPUDevice::load_kernels``) bakes a blank image and reports success without the fix, and fails with "Failed
+  loading render kernel, see console for errors" and "Problem baking object" with it; without the forced failure
+  both bake the same image. An F12 render then an AO bake with Persistent Data: blank (no texel written, success
+  reported) before, the same image as without Persistent Data after.

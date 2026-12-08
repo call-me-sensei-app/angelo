@@ -288,7 +288,7 @@ class AwayTests(unittest.TestCase):
         time.sleep(1.0)
         cpu, wall = time.process_time() - cpu, time.perf_counter() - wall
         self.assertEqual(wakes[0], 0)
-        machine_clock.assert_within(self, cpu / wall, 0.002, "seconds of the whole process's CPU a second")
+        machine_clock.assert_cpu_rate(self, cpu, wall, 0.002, "seconds of the whole process's CPU a second")
         region = worker_dispatch.away(Lead())   # A short region with work: the clock's one wake, after it ended.
         worker_dispatch.back(region)
         time.sleep(worker_away.AWAY_AFTER * 4)

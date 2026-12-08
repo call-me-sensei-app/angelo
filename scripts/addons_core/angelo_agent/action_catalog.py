@@ -17,36 +17,49 @@ from .action_schema_types import (
     vector, nullable, obj, _validate, float32_vector, without_nulls,
 )
 from .action_schemas import (
-    MODIFIER_SETTINGS, MODIFIER_OPERANDS, SHADER_NODE_TYPES, GEOMETRY_NODE_TYPES, LINK,
+    MODIFIER_SETTINGS, MODIFIER_OPERANDS, MODIFIER_NULL_CLEARS, SHADER_NODE_TYPES, GEOMETRY_NODE_TYPES, LINK,
     FACE_SELECTOR, EDGE_SELECTOR, CONSTRAINT_SETTINGS, TARGETLESS_CONSTRAINTS, PARAMETER_SCHEMAS,
     INDEXED_KINDS, TOPOLOGY_KINDS, CREATE_KINDS, ACTION_SCHEMAS,
-    OPERATION_SCHEMAS, VALIDATED_OPERATIONS, CAPABILITIES, ORIGIN_FIELDS, _extra_inputs, _mutations,
+    OPERATION_SCHEMAS, VALIDATED_OPERATIONS, CAPABILITIES, ORIGIN_FIELDS, _extra_inputs, _mutations, WRAPPED_KINDS,
 )
+from .wrapped_op_schemas import mutations
 from .action_camera_light_spec import CAMERA_LIGHT_KINDS, canonical_camera_light, data_fields
-from . import action_properties, particle_rules, action_bones_spec as _bones, action_operator_spec as operator_spec
-from . import node_edit_spec, batch_spec, material_rules
 from .action_world_spec import canonical as _canonical_world
 from .node_graph_rules import validate_graph
-from . import anim_spec, anim_structure_spec, open_values, read_only, scene_binding, mode_fields, kind_notes
-
-# (canonical result, raw operation) -> None; bone settings paths and rest/pose rules, ParticleSettings by RNA path,
-# operator_run's allow-list, exact property values and selection rules.
+from . import (
+    action_properties, particle_rules, action_bones_spec as _bones, action_operator_spec as operator_spec,
+    node_edit_spec, batch_spec, material_rules, action_kind_suggest, hand_grab_spec, shape_key_spec,
+    anim_spec, anim_structure_spec, open_values, read_only, scene_binding, mode_fields, kind_notes, declared_aliases,
+    action_selectors as _selectors, action_spatial_spec as _spatial, action_boolean_spec as _bools,
+    action_ergonomics as _ergo, action_anime_spec as _anime, action_w4_registry as _w4, wrapped_op_kinds,
+)
+from .geometry_node_work import geometry_node_work  # noqa: F401  Re-exported: action_nodes, action_budget read it.
+# (canonical result, raw operation) -> None
 _SPEC_RULES = {'world_configure': lambda result, raw: _canonical_world(result['parameters']),
-               'bone_set': _bones.canonical, 'particle_set': lambda result, raw: particle_rules.canonical(raw, result),
+               'bone_set': _bones.canonical, 'hand_grab_prop': hand_grab_spec.canonical,
+               'particle_set': lambda result, raw: particle_rules.canonical(raw, result),
                'operator_run': lambda result, raw: operator_spec.canonical(result['parameters'], raw['parameters']),
                'node_edit': node_edit_spec.canonical, 'batch': batch_spec.canonical,
+               'create_primitive': _ergo.canonical_create_primitive,
+               'object_align': _spatial.canonical_object_align, 'mesh_boolean': _bools.canonical_mesh_boolean,
+               'pattern_linear': _ergo.canonical_pattern_linear, 'pattern_radial': _ergo.canonical_pattern_radial,
+               **_anime.anime_spec_rules(), **_w4.w4_spec_rules(),
                **{kind: material_rules.canonical for kind in material_rules.KINDS},
                **{kind: anim_spec.canonical for kind in anim_spec.KEY_KINDS},
-               **{kind: anim_structure_spec.canonical for kind in anim_structure_spec.STRUCTURE_KINDS}}
+               **{kind: anim_structure_spec.canonical for kind in anim_structure_spec.STRUCTURE_KINDS},
+               **{kind: shape_key_spec.canonical for kind in shape_key_spec.KINDS}}
 # Key, Action, NLA and marker kinds own their references and families.
 _ANIMATION_SPECS = {**{kind: anim_spec for kind in anim_spec.KEY_KINDS},
                     **{kind: anim_structure_spec for kind in anim_structure_spec.STRUCTURE_KINDS}}
 
 def validate_operation(operation):
     """Return an independent canonical operation, rejecting unknown keys/kinds."""
+    if type(operation) is dict and type(operation.get('kind')) is str and operation['kind'] in WRAPPED_KINDS:
+        return wrapped_op_kinds.validate(operation)   # A wrapped operation's own sealed, closed schema.
     if type(operation) is not dict or type(operation.get('kind')) is not str or operation['kind'] not in VALIDATED_OPERATIONS:
-        raise ValueError('Choose a documented native action kind')   # Read from the registered, read-only copy:
+        raise ValueError(action_kind_suggest.refusal(*((operation.get('kind'), VALIDATED_OPERATIONS, operation) if type(operation) is dict else (None, VALIDATED_OPERATIONS))))
     schema = read_only.thawed(VALIDATED_OPERATIONS[operation['kind']]); operation = open_values.wrapped(operation, schema, open_values.long_handle)
+    operation = _ergo.canonicalize_operation(declared_aliases.bare_alias(operation), schema)
     if operation['kind'] in {'property_set', 'property_keyframe'} and type(operation.get('parameters')) is dict:
         # A typed reason (file path, driver, custom property...) before the generic schema error.
         action_properties.screen_values(operation['parameters'].get('values'))
@@ -114,18 +127,9 @@ def validate_operation(operation):
     if kind == 'mesh_recalculate_normals' and params['topology_digest'] is not None and (
             params['index_scope'] != 'CURRENT' or not params['face_indices']):
         raise ValueError('A planned topology digest requires explicit CURRENT face indexes')
-    selector = params.get('face_selector')
-    if selector is not None:
-        if params.get('face_indices') or selector['area_min'] > selector['area_max']:
-            raise ValueError('Choose indexes or one valid rule-based face selector, not both')
-        if selector['normal'] is not None:
-            length = math.sqrt(sum(value * value for value in selector['normal']))
-            if length < .000001:
-                raise ValueError('Face selector normal must be nonzero')
-            selector['normal'] = [value / length for value in selector['normal']]
-    edge_selector = params.get('edge_selector')
-    if edge_selector is not None and (params.get('edge_indices') or edge_selector['angle_min'] > edge_selector['angle_max']):
-        raise ValueError('Choose indexes or one valid rule-based edge selector, not both')
+    selector, edge_selector = params.get('face_selector'), params.get('edge_selector')
+    _selectors.validate_face_selector(selector, params.get('face_indices'))
+    _selectors.validate_edge_selector(edge_selector, params.get('edge_indices'))
     if kind in {'mesh_extrude', 'mesh_inset', 'mesh_subdivide', 'mesh_delete'} and not params['face_indices'] and selector is None:
         raise ValueError('This mesh action requires explicit face indexes or a rule-based selector')
     if kind == 'mesh_bevel' and not params['edge_indices'] and edge_selector is None:
@@ -140,9 +144,9 @@ def validate_operation(operation):
     if kind == 'transform' and all(params[field] is None for field in ('location', 'rotation', 'scale')):
         raise ValueError('Transform requires at least one explicit channel')
     if kind == 'modifier_add' or kind == 'modifier_configure':
-        # What the call states (SETTINGS_NOTE; a typed null keeps a setting, as leaving it out does); kernels check the rest.
-        settings = params['settings'] = (without_nulls(params['settings']) if params['type'] in MODIFIER_SETTINGS
-                                         else params['settings'])
+        if params['type'] in MODIFIER_SETTINGS:
+            params['settings'] = without_nulls(params['settings'], keep=MODIFIER_NULL_CLEARS.get(params['type'], ()))
+        settings = params['settings']
         if params['type'] == 'MIRROR' and 'axes' in settings and not any(settings['axes']):
             raise ValueError('Mirror requires at least one axis')
         if params['type'] == 'MIRROR':
@@ -233,6 +237,8 @@ def validate_operation(operation):
 def affected_references(operation):
     """All document/alias object dependencies, including read-only operands."""
     operation = validate_operation(operation)
+    if operation['kind'] in WRAPPED_KINDS:   # Its target and every handle in its parameters.
+        return wrapped_op_kinds.references(operation)
     params = operation['parameters']
     refs = [] if operation['target'] is None else [operation['target']]
     if operation['kind'] in {'modifier_add', 'modifier_configure'} and params['type'] in MODIFIER_OPERANDS:
@@ -253,13 +259,18 @@ def affected_references(operation):
         refs.extend(action_properties.references(params['values']))
     if operation['kind'] == 'object_duplicate' or (operation['kind'] == 'material_assign' and params['source']):
         refs.append(params['source'])
+    if operation['kind'] == 'object_align':
+        refs.extend(_spatial.align_references(params))
+    elif operation['kind'] == 'mesh_boolean':
+        refs.extend(_bools.cutter_references(params))
+    refs.extend(_w4.w4_affected_references(operation['kind'], params))
     if operation['kind'] in {'object_join', 'batch'}:
         refs.extend(params['sources'])
-    refs.extend(material_rules.also(operation))
+    refs.extend(material_rules.also(operation) + shape_key_spec.references(operation) + _anime.anime_references(operation))
     if operation['kind'] == 'object_convert':
         refs.append(params['source'])
-    if operation['kind'] == 'bone_set':
-        refs.extend(_bones.references(params))  # A pose bone's custom shape.
+    if operation['kind'] in {'bone_set', 'hand_grab_prop'}:
+        refs.extend((_bones.references if operation['kind'] == 'bone_set' else hand_grab_spec.prop_references)(params))
     if operation['kind'] in _ANIMATION_SPECS:
         refs.extend(_ANIMATION_SPECS[operation['kind']].references(operation))  # A copy source, a marker camera.
     return tuple(dict.fromkeys(refs))
@@ -269,100 +280,89 @@ def _setting_references(settings):
     from .rna_rules import object_reference
     return [object_reference(value) for value in settings.values() if object_reference(value) is not None] \
         if isinstance(settings, dict) else []
-
-
 def written_references(operation):
     """The references an operation changes: its target, and object_join's sources (deleted)."""
     operation = validate_operation(operation)
-    refs = [] if operation['target'] is None else [operation['target']]
+    if operation['kind'] in WRAPPED_KINDS:   # Its target when it mutates it, and its write handles.
+        return wrapped_op_kinds.written(operation)
+    refs = [] if (operation['target'] is None or operation['kind'] == 'shape_key_sync'
+                  or _anime.anime_read_only_target(operation)) else [operation['target']]
     if operation['kind'] == 'object_join' or (operation['kind'] == 'batch' and batch_spec.moves_sources(
             operation['parameters'])):  # A batch that places or varies its unit moves the sources too.
         refs.extend(operation['parameters']['sources'])
+    elif operation['kind'] == 'object_arrange':
+        refs.extend(_w4.w4_written_references(operation['kind'], operation['parameters']))
     if operation['kind'] == 'object_convert' and not operation['parameters']['keep_original']:
         refs.append(operation['parameters']['source'])  # Deleted after conversion.
-    return tuple(refs + material_rules.also(operation))
+    return tuple(refs + material_rules.also(operation) + shape_key_spec.written_extra(operation))
 
 
 def deleted_references(operation):
     """The existing objects an operation deletes: object_delete's target, object_join's sources and, without
-    keep_original, object_convert's source. Commit approves exactly these deletions (program_commit_scope)."""
-    kind, params = operation['kind'], operation.get('parameters') or {}
-    if kind == 'object_delete':
-        return (operation['target'],)
-    if kind == 'object_join':
-        return tuple(params.get('sources', ()))
-    return (params['source'],) if kind == 'object_convert' and not params.get('keep_original', True) else ()
+    keep_original, object_convert's source."""
+    from .program_temporaries import removed_references
+    return tuple(reference for reference in removed_references(operation) if not reference.startswith('$'))
 
 
-# What each kind makes that did not exist before (static; resource_dependencies reports it).
 CREATES = {'create_primitive': ['object', 'mesh'], 'armature_create': ['object', 'armature'],
            'object_duplicate': ['object', 'data_if_full'], 'batch': ['object', 'data_if_full'],
-           'create_object': ['object', 'curve_if_text_or_curve'],
-           'camera_create': ['object', 'camera'], 'light_create': ['object', 'light'],
-           'mesh_separate': ['object', 'mesh'], 'object_convert': ['object', 'mesh'],
-           'material_principled': ['material'], 'shader_nodes': ['material'],
-           'geometry_nodes': ['node_group'], 'keyframe_insert': ['action_if_absent']}
+           'create_object': ['object', 'curve_if_text_or_curve'], 'camera_create': ['object', 'camera'],
+           'light_create': ['object', 'light'], 'mesh_separate': ['object', 'mesh'],
+           'object_convert': ['object', 'mesh'], 'material_principled': ['material'], 'shader_nodes': ['material'],
+           'geometry_nodes': ['node_group'], 'keyframe_insert': ['action_if_absent'],
+           **_anime.ANIME_CREATES, **_w4.W4_CREATES}
+# Kernels that only write settings through RNA on existing owners. Their writes are replayed by the settings log and
+# restored by the memfile Undo of a settings commit, which also restores Pose Mode (program_preimages'
+# SETTINGS_UNDO_MODES), so they bind objects in Pose Mode too. Every other kernel requires Object Mode.
+SETTINGS_EDIT_KINDS = frozenset({'property_set', 'property_keyframe'})
 
 
 def resource_dependencies(operation):
-    """Executor staging requirements. Never mutate a shared source ID in place.
-
-    Stage all references and remap intra-object modifier/constraint/parent IDs.
-    Mesh edits/material-slot assignment require a private mesh copy; keyframes
-    require a private Action copy. New materials/node groups need journaled ID
-    cleanup on abort and ownership transfer on commit, not source-ID deletion.
-    """
+    """Executor staging requirements. Never mutate a shared source ID in place."""
     operation = validate_operation(operation)
-    kind = operation['kind']
-    creates = CREATES.get(kind, [])
-    mutates = list(_mutations[kind])
+    kind, params = operation['kind'], operation['parameters']
+    if kind in WRAPPED_KINDS:
+        return wrapped_op_kinds.resource_dependencies(operation)
+    creates, mutates, properties = CREATES.get(kind, []), list(_mutations[kind]), []
     if kind in {'camera_configure', 'light_configure'}:
-        # Only written families transfer at commit: a look_at-only edit must
-        # not replace (and so de-instance) shared camera/light data.
-        params = operation['parameters']
         mutates = [family for family in mutates if family == 'object' or
                    (family == 'transforms' and 'look_at' in params) or
                    (family in {'camera', 'light'} and data_fields(kind, params))]
-    properties = []
-    if kind == 'bone_set':  # Rest edits swap the armature data; pose edits copy the pose.
-        mutates = _bones.families(operation['parameters'])
-    if kind == 'operator_run':  # Object-level state only for forcefield_toggle: never de-instance shared data.
-        mutates = operator_spec.families(operation['parameters'])
-    if kind in _ANIMATION_SPECS:  # Data channels swap the data; RENAME is an intent; markers are scene state.
+    if kind in {'bone_set', 'hand_grab_prop'}:
+        mutates = (_bones if kind == 'bone_set' else hand_grab_spec).families(params)
+    elif kind == 'operator_run':
+        mutates = operator_spec.families(params)
+    elif kind in _ANIMATION_SPECS:
         mutates = _ANIMATION_SPECS[kind].families(operation)
-    if kind == 'node_edit':  # An object's material or Geometry Nodes trees, or the bound scene's World.
-        mutates = node_edit_spec.families(operation['parameters'])
-    if kind == 'visibility_set':
-        # A collection lives in the bound scene, written like its settings.
-        mutates = ['scene'] if operation['parameters']['collection'] is not None else ['object', 'visibility']
-    if kind == 'property_keyframe':
-        # Data paths key the data, which commit swaps whole. Blender keys data into the
-        # object's Action (another slot) when it has one, so that Action always transfers.
-        properties = list(operation['parameters']['values'])
+    elif kind == 'node_edit':
+        mutates = node_edit_spec.families(params)
+    elif kind == 'visibility_set':
+        mutates = ['scene'] if params['collection'] is not None else ['object', 'visibility']
+    elif kind == 'property_keyframe':
+        properties = list(params['values'])
         object_paths = any(action_properties.data_family(path) is None for path in properties)
         data_paths = any(action_properties.data_family(path) == 'data' for path in properties)
         mutates = ['object'] + ['properties'] * object_paths + ['animation'] + ['data'] * data_paths
-    if kind == 'property_set':
-        # Only the written owner transfers at commit: object settings are
-        # copied path by path, written data is swapped, scene paths copied.
-        properties = list(operation['parameters']['values'])
+    elif kind == 'property_set':
+        properties = list(params['values'])
         if action_properties.owner_of(properties[0]) == action_properties.SCENE:
             mutates = ['scene']
         else:
-            # Object and active-material settings transfer path by path (the material
-            # in place, as Blender edits it); data paths swap in the private data copy.
             families = {action_properties.data_family(path) for path in properties}
             mutates = ['object'] + ['properties'] * bool(families & {None, 'material'}) + ['data'] * ('data' in families)
+    mutates, creates, properties = _w4.w4_resource_overrides(kind, params, mutates, creates, properties)
+    ov_mut, ov_prop = _anime.anime_resource_overrides(kind, params)
+    if ov_mut is not None:
+        mutates, properties = ov_mut, ov_prop
     return {'references': list(affected_references(operation)), 'mutates': mutates,
-            'creates': list(creates), 'requires_object_mode': True, 'properties': properties,
-            'private_mesh': 'mesh' in _mutations[kind], 'private_action': 'animation' in _mutations[kind]}
-
-
+            'creates': list(creates), 'requires_object_mode': kind not in SETTINGS_EDIT_KINDS, 'properties': properties,
+            'private_mesh': 'mesh' in mutates,
+            'private_action': 'animation' in (mutates if kind == 'hand_grab_prop' else mutations(kind))}
 def action_capabilities():
     """Bounded JSON discovery, including every permitted field and default."""
     return {'summary': copy.deepcopy(CAPABILITIES), 'actions': [
         {'kind': kind, 'target': 'null' if kind in CREATE_KINDS else 'document_handle_or_alias',
-         'parameters': copy.deepcopy(schema), 'mutates': list(_mutations[kind])}
+         'parameters': copy.deepcopy(schema), 'mutates': list(mutations(kind))}
         for kind, schema in ACTION_SCHEMAS.items()]}
 
 
@@ -374,10 +374,8 @@ def action_index():
     """
     return {'summary': copy.deepcopy(CAPABILITIES),
             'actions': [{'kind': kind, 'target': 'null' if kind in CREATE_KINDS else 'document_handle_or_alias',
-                         'mutates': list(_mutations[kind])} for kind in ACTION_SCHEMAS],
+                         'mutates': list(mutations(kind))} for kind in ACTION_SCHEMAS],
             'lookup': 'Read exact parameter schemas with family ACTIONS and up to 32 names.'}
-
-
 def catalog(kind=None):
     if kind is None:
         return action_capabilities()
@@ -385,47 +383,10 @@ def catalog(kind=None):
         raise ValueError('Unknown native action kind')
     result = {'kind': kind, 'parameters': copy.deepcopy(ACTION_SCHEMAS[kind]),
               'target': 'null' if kind in CREATE_KINDS else 'document_handle_or_alias',
-              'mutates': list(_mutations[kind])}
-    note = kind_notes.note(kind)  # What its schema can't say: its numbers' meaning, or its fields by mode.
+              'mutates': list(mutations(kind))}
+    # What its schema can't say: its numbers' meaning, its fields by mode, or a wrapped kind's target and guide.
+    note = wrapped_op_kinds.note(kind) if kind in WRAPPED_KINDS else kind_notes.note(kind)
     return dict(result, note=note) if note else result
-
-
-def geometry_node_work(parameters, shape):
-    """Conservative acyclic graph bound, before Blender evaluates any nodes."""
-    nodes = {node['id']: node for node in parameters['nodes']}
-    incoming = {identifier: [] for identifier in nodes}
-    for link in parameters['links']:
-        if link['to_socket'] in {'Mesh', 'Geometry'}:
-            incoming[link['to_node']].append(link['from_node'])
-    memo = {}
-
-    def bound(identifier):
-        if identifier in memo:
-            return memo[identifier]
-        node = nodes[identifier]
-        kind, inputs = node['type'], node['inputs']
-        parents = [bound(parent) for parent in incoming[identifier]]
-        if kind not in GEOMETRY_NODE_TYPES:  # Generic: the kernel bounds the built nodes (node_generic.tree_bound).
-            memo[identifier] = max(parents, default=0)
-            return memo[identifier]
-        count = sum(parents) if kind == 'JOIN_GEOMETRY' else (max(parents) if parents else 0)
-        if kind == 'GROUP_INPUT':
-            count = max(shape['vertices'], shape['faces'] * 4, shape['edges'] * 2)
-        elif kind == 'MESH_CUBE':
-            x, y, z = (inputs['Vertices ' + axis] for axis in 'XYZ')
-            count = 2 * (x * y + y * z + z * x)
-        elif kind == 'MESH_GRID':
-            count = inputs['Vertices X'] * inputs['Vertices Y']
-        elif kind == 'SUBDIVIDE_MESH':
-            count *= 4 ** inputs['Level']
-        elif kind == 'EXTRUDE_MESH':
-            count *= 6
-        memo[identifier] = count
-        return count
-
-    # Bound disconnected nodes as well: lazy evaluation is not a safety promise.
-    values = [bound(identifier) for identifier in nodes]
-    return max(values, default=0)
 
 
 def estimated_work(operation, shape=None):
@@ -447,45 +408,39 @@ def estimated_work(operation, shape=None):
     params, kind = operation['parameters'], operation['kind']
     vertices, edges, faces = (counts[name] for name in ('vertices', 'edges', 'faces'))
     if kind == 'create_primitive':
-        primitive = params['primitive']
-        if primitive == 'CUBE':
-            vertices, edges, faces = 8, 12, 6
-        elif primitive == 'PLANE':
-            vertices, edges, faces = 4, 4, 1
-        elif primitive == 'GRID':
+        p = params['primitive']
+        if p in {'CUBE', 'PLANE'}:
+            vertices, edges, faces = (8, 12, 6) if p == 'CUBE' else (4, 4, 1)
+        elif p == 'GRID':
             x, y = params['x_segments'], params['y_segments']
             vertices, edges, faces = (x + 1) * (y + 1), x * (y + 1) + y * (x + 1), x * y
-        elif primitive == 'ICO_SPHERE':
-            multiplier = 4 ** (params['subdivisions'] - 1)
-            vertices, edges, faces = 10 * multiplier + 2, 30 * multiplier, 20 * multiplier
-        elif primitive == 'UV_SPHERE':
-            vertices = params['segments'] * (params['rings'] + 1) + 2
-            edges, faces = vertices * 3, params['segments'] * params['rings']
-        elif primitive == 'CIRCLE':
-            vertices = edges = params['segments']
-            faces = int(params['fill'])
-        elif primitive == 'TORUS':
-            faces = vertices = params['major_segments'] * params['minor_segments']
-            edges = 2 * faces
+        elif p == 'ICO_SPHERE':
+            m = 4 ** (params['subdivisions'] - 1)
+            vertices, edges, faces = 10 * m + 2, 30 * m, 20 * m
+        elif p == 'UV_SPHERE':
+            vertices = params['segments'] * (params['rings'] + 1) + 2; edges, faces = vertices * 3, params['segments'] * params['rings']
+        elif p == 'CIRCLE':
+            vertices = edges = params['segments']; faces = int(params['fill'])
+        elif p in {'TORUS', 'PIPE'}:
+            n = params['major_segments'] * params['minor_segments'] if p == 'TORUS' else 4 * params['segments']
+            vertices = faces = n; edges = 2 * n
         else:
-            vertices, edges = 2 * params['segments'] + 2, 3 * params['segments']
-            faces = params['segments'] + (2 if params['cap_ends'] else 0)
+            vertices, edges, faces = 2 * params['segments'] + 2, 3 * params['segments'], params['segments'] + (2 if params['cap_ends'] else 0)
+    elif kind in _anime.ANIME_SCHEMAS:
+        vertices, edges, faces = _anime.anime_work_counts(kind, params, (vertices, edges, faces))
+    elif (w4_c := _w4.w4_estimated_counts(kind, params, vertices, edges, faces)) is not None:
+        vertices, edges, faces = w4_c
+    elif kind in {'pattern_linear', 'pattern_radial'}:
+        vertices, edges, faces = vertices * params['count'], edges * params['count'], faces * params['count']
     elif kind in {'mesh_extrude', 'mesh_inset'}:
-        # Without an observed valence array, all edges may touch the selection.
         growth = edges * 2
-        vertices += growth
-        edges += growth * 2
-        faces += growth
+        vertices, edges, faces = vertices + growth, edges + growth * 2, faces + growth
     elif kind in {'mesh_subdivide', 'mesh_bend', 'mesh_bevel'}:
-        # Every face may be subdivided, each growing by at most (cuts + 1)^2. A bend's parallel cuts split each
-        # edge at most once per cut, and the edges a cut adds lie in its plane, so no later cut crosses them.
         growth = (faces * ((params['cuts'] + 1) ** 2) if kind == 'mesh_subdivide'
                   else edges * (params['segments'] - 1) if kind == 'mesh_bend'
                   else len(params['edge_indices']) * 64 * (params['segments'] + 1) ** 2)
-        vertices += growth
-        edges += growth * 2
-        faces += growth
-    evaluated = max(vertices, faces * 4, edges * 2)
+        vertices, edges, faces = vertices + growth, edges + growth * 2, faces + growth
+    evaluated = max(vertices, faces * 4, edges * 2) * (3 if kind == 'anime_outline' else 1)
     if kind == 'geometry_nodes':
         evaluated = max(evaluated, geometry_node_work(params, counts))
     if kind in {'modifier_add', 'modifier_configure'}:

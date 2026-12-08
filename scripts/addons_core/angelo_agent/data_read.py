@@ -140,6 +140,9 @@ class _Reader:
             if fixed and fixed["identifier"] in values.NAME_PROPERTIES and fixed["subtype"] not in values.PATH_SUBTYPES:
                 for offset in range(0, min(length or 0, MAX_SCANNED_KEYS), 64):
                     items, _length, _more = self.access.items(collection, offset, min(64, MAX_SCANNED_KEYS-offset))
+                    self.access.prefetch_references(
+                        collection, [((("index", index),), item) for index, item in items
+                                     if item is not None and not policy.refusal(item)])
                     for _index, item in items:
                         if item is not None:
                             row = self.rows.reference(item, locate=False)

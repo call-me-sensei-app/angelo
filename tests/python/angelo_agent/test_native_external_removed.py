@@ -27,7 +27,9 @@ REMOVED = ("external_work", "external_apps", "external_records", "launcher_recor
            # agent-path tools that open a hidden-window Angelo, so they are not listed.
            "headless_session", "headless_host", "headless_answers", "headless_files", "headless_working_copy",
            "HeadlessSession", "HeadlessHost",
-           "angelo_task", "send_external_task", "ExternalWork", "ExternalApps")
+           "angelo_task", "send_external_task", "ExternalWork")
+# 2.0.0's ``ExternalApps`` class lived only in ``external_apps`` (banned above, so no import of it can come back); since
+# 2.2.0 ``ExternalApps`` is the managed-policy key naming the apps an organization allows (app_policy).
 PATTERN = re.compile(r"\b(%s)\b" % "|".join(map(re.escape, REMOVED)))
 FOLDERS = ("scripts/addons_core/angelo_agent", "scripts/angelo", "tests/python/angelo_agent", "source/blender/python")
 SUFFIXES = (".py", ".cc", ".hh", ".h", ".c")

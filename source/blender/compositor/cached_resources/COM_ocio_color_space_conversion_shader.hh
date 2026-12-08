@@ -74,6 +74,7 @@ class OCIOColorSpaceConversionShaderContainer : CachedResourceContainer {
 
  public:
   void reset() override;
+  void free();
 
   /* Check if there is an available OCIOColorSpaceConversionShader cached resource with the given
    * parameters in the container, if one exists, return it, otherwise, return a newly created one
@@ -138,6 +139,7 @@ class OCIOToDisplayShaderContainer : CachedResourceContainer {
 
  public:
   void reset() override;
+  void free();
 
   /* Check if there is an available OCIOToDisplayShader cached resource with the given
    * parameters in the container, if one exists, return it, otherwise, return a newly created one

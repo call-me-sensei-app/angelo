@@ -26,6 +26,8 @@
 
 #include "ED_space_api.hh"
 
+#include "GPU_state_snapshot.hh"
+
 #include "BPY_extern.hh" /* For public API. */
 
 #include "bpy_capi_utils.hh"
@@ -56,7 +58,12 @@ static void cb_region_draw(const bContext *C, ARegion * /*region*/, void *custom
 
   cb_func = PyTuple_GET_ITEM((PyObject *)customdata, 1);
   cb_args = PyTuple_GET_ITEM((PyObject *)customdata, 2);
+  /* Angelo: whatever GPU state the callback leaves (a scissor left on, colour writes left off), what is drawn after
+   * it (other callbacks, a popup's live buttons, a stereo eye's composition) sees the state as it was, whether the
+   * callback returns or raises. See GPU_state_snapshot.hh. */
+  const GPUDrawState gpu_state = GPU_draw_state_capture();
   result = PyObject_CallObject(cb_func, cb_args);
+  GPU_draw_state_restore(gpu_state);
 
   if (result) {
     Py_DECREF(result);

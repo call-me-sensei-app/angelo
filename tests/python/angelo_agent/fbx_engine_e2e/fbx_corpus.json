@@ -1,0 +1,348 @@
+{
+  "rule": "Fixed 2026-11-26 20:45 JST before any download or run. Public FBX files from three open repositories, each pinned to a commit: three.js's FBX example models, assimp's FBX test models and ufbx's test data (files written by Maya, 3ds Max, MotionBuilder, Blender, ZBrush, Marvelous Designer, Cinema 4D, Revit and Mixamo, FBX 5000 to 7700, binary and ASCII). DEV files are the ones the work is developed and debugged against; HELD_OUT files are only run to evaluate and are never used to tune anything. Within ufbx's data, the held-out pick takes one file of each rigged, animated, shape-key, smoothing or material family not in DEV, newest FBX version, binary. No file is dropped after a run.",
+  "never_committed": "Third-party files: fetched into a cache by fetch_fbx_corpus.py, never committed (they would ship in the installer).",
+  "sources": {
+    "three.js": {
+      "repo": "mrdoob/three.js",
+      "commit": "940edbc5bd982d1cd73721d4c156f70a1806bd10",
+      "licence": "repository MIT; examples/models/fbx/README.md states per-file licences where known",
+      "folder": "examples/models/fbx/"
+    },
+    "assimp": {
+      "repo": "assimp/assimp",
+      "commit": "93fe5d82fb206e850a21809bf45800ae00b17fc7",
+      "licence": "test/models: BSD (repository LICENSE); test/models-nonbsd: per-file third-party terms",
+      "folder": "test/"
+    },
+    "ufbx": {
+      "repo": "ufbx/ufbx",
+      "commit": "5955c5c0b042ac2dc6f32955ab206aaec0620cfc",
+      "licence": "MIT or Unlicense (LICENSE)",
+      "folder": "data/"
+    }
+  },
+  "files": [
+    {
+      "set": "DEV",
+      "source": "three.js",
+      "path": "Samba Dancing.fbx",
+      "bytes": 3681360,
+      "sha256": "b9003ee562c87bf03051c3a502411b0808d3513f1d74a2011f7530d9f067069f"
+    },
+    {
+      "set": "DEV",
+      "source": "three.js",
+      "path": "morph_test.fbx",
+      "bytes": 16556,
+      "sha256": "8a3d7775324f480abc282eb007e3f319780060eedcef238c3af99df5961399b8"
+    },
+    {
+      "set": "DEV",
+      "source": "three.js",
+      "path": "monkey.fbx",
+      "bytes": 44892,
+      "sha256": "e233cfc62c7a20f2e639abac8754158af036cdc3ca753488447bba37b45e9232"
+    },
+    {
+      "set": "DEV",
+      "source": "assimp",
+      "path": "models/FBX/animation_with_skeleton.fbx",
+      "bytes": 195420,
+      "sha256": "eb4d07ccc536aff6c7f8c1ecae82c171719b32115d4d4c30ed0be32eb7ab89e3"
+    },
+    {
+      "set": "DEV",
+      "source": "assimp",
+      "path": "models-nonbsd/FBX/2013_BINARY/multiple_animations_test.fbx",
+      "bytes": 34576,
+      "sha256": "c291becf34fc06a3ae017c78598125a98af92542d95e015f298a3a872d238af4"
+    },
+    {
+      "set": "DEV",
+      "source": "ufbx",
+      "path": "maya_character_7500_binary.fbx",
+      "bytes": 199712,
+      "sha256": "7de4908843eb92ad1f00d76e2703b2b7332a55422e29e28910d3416a2622e442"
+    },
+    {
+      "set": "DEV",
+      "source": "ufbx",
+      "path": "max_transformed_skin_7500_binary.fbx",
+      "bytes": 49424,
+      "sha256": "bc2a6b22eb3ac80704e7484b853d24aa50cf5c1de8ab7e9a225a837290a6a5a4"
+    },
+    {
+      "set": "DEV",
+      "source": "ufbx",
+      "path": "maya_blend_shape_cube_7700_binary.fbx",
+      "bytes": 26688,
+      "sha256": "1f2632312b0ba54fc9ef2031cca1187804526b4381973ddf065ce16782210bc8"
+    },
+    {
+      "set": "DEV",
+      "source": "ufbx",
+      "path": "blender_279_sausage_6100_ascii.fbx",
+      "bytes": 176079,
+      "sha256": "027a56de80abe7a6adc873ee3b5bb306b127322ec5dbe742c284b17ec37071d9"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "mixamo.fbx",
+      "bytes": 3080384,
+      "sha256": "062bfc75d03a68b8a4aaa4cae6d50c6624bef45684df8aca5302ab1023e27d6c"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "warrior/Warrior.fbx",
+      "bytes": 2052864,
+      "sha256": "f00e5b65fface7d30beeb96b7469f129809810020b694af53c7e25affcb6762c"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "archer/ArcherRi01.fbx",
+      "bytes": 318160,
+      "sha256": "f926e7439bcd6e733b05e6f7fa18aae011cfeed424d24ae5f4ca2fe434ab7115"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "ball_anims_asc_2018.fbx",
+      "bytes": 122821,
+      "sha256": "75588ca4acd1bfe331e1879322dbcd7c7c4d259f44a5a3c027874000f9b81b04"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "Head_69.fbx",
+      "bytes": 2082668,
+      "sha256": "a2dc2123f49667d0f8881fa079b68be6fc054d36b31bbaf4d94fdcbc76acbfa2"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "RotationTest.fbx",
+      "bytes": 19228,
+      "sha256": "ef6783a6a39b74ef46d23160e3beec4047408c49d270d1bb8db2745db0832695"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "morph-translation.fbx",
+      "bytes": 759424,
+      "sha256": "73e25274d6e28713da60dbf110fd90cb49cefb891fd3c86b6e9127daaeb96bb2"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "nurbs.fbx",
+      "bytes": 4299,
+      "sha256": "18a1a98f97575e24f581ed38acdddfd194ce77edb6bad089ba9bbbe1223793c4"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "vCube.fbx",
+      "bytes": 12460,
+      "sha256": "c0c2d4a07aae2060d4c623e2642a7f9d576ff8f2dc595152ddcfc2a07d214304"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "three.js",
+      "path": "exampleWindow.fbx",
+      "bytes": 70560,
+      "sha256": "fc221e730c8a61e2a34fa3fc59e2308f4d6eb6e9154b44a7b7bb76ebab2fc126"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "assimp",
+      "path": "models/FBX/spider.fbx",
+      "bytes": 123292,
+      "sha256": "37ca4979dec31f5fbf41eaac2594918d56459cad3461e4b35425396142d4fe0a"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "assimp",
+      "path": "models/FBX/huesitos.fbx",
+      "bytes": 111564,
+      "sha256": "1f15e2f0e0b637e97ecd37102330f311d04a95389d3cb009a0309cbd5f4f171d"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "assimp",
+      "path": "models/FBX/global_settings.fbx",
+      "bytes": 57596,
+      "sha256": "4baae0f0f176f6a221749451ec23fd7378ce32906341396ece9d99cc74ecc9c5"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "assimp",
+      "path": "models/FBX/cubes_with_mirroring_and_pivot.fbx",
+      "bytes": 88496,
+      "sha256": "b0cfc3d7b6e84ae5aa408bf5cd328225b627a3fc0f751a02913e4bb7f313dc1c"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "assimp",
+      "path": "models/FBX/maxPbrMaterial_metalRough.fbx",
+      "bytes": 20439,
+      "sha256": "4b259489329f8dae292faae826f319e26bbd70a9fe91ac95cc6f9691c3b34b2e"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "assimp",
+      "path": "models-nonbsd/FBX/2013_ASCII/jeep1.fbx",
+      "bytes": 344077,
+      "sha256": "c3f3d76b708c28b9ee4f64549e4a67ede6fc2e0bc54b9b2e6ae3cfed560430c3"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "assimp",
+      "path": "models-nonbsd/FBX/2013_BINARY/anims_with_full_rotations_between_keys.fbx",
+      "bytes": 368592,
+      "sha256": "ade9dc96f077786bd4d538322d89458278a5bb34d3e9ff97232da199e2fbc848"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "assimp",
+      "path": "models-nonbsd/FBX/2013_BINARY/Cinema4D.fbx",
+      "bytes": 38800,
+      "sha256": "5253b18b9b2b28e5b8cc608a57ca9176732a0cc2f975c3253696568836033f45"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "assimp",
+      "path": "models-nonbsd/FBX/2013_BINARY/kwxport_test_vcolors.fbx",
+      "bytes": 617536,
+      "sha256": "172e83f9b2e97b12017ce7783b55f987823561e2fee8d137148ae9a942b6dba6"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "maya_kenney_character_7700_binary.fbx",
+      "bytes": 741936,
+      "sha256": "b84398b1876edb4a718615985a801393fcc0548e8e65a5c3ba133f30993c3b0e"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "maya_human_ik_7400_binary.fbx",
+      "bytes": 406960,
+      "sha256": "994867fa26b36ca135fe2c52fe550caae831456e73e08129ecb663f5d7a896fa"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "max7_skin_5000_binary.fbx",
+      "bytes": 76128,
+      "sha256": "2f8444bad01757a82ba2393e00150248a45d863aea368bba488632106d4dd485"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "blender_293_half_skinned_7400_binary.fbx",
+      "bytes": 15740,
+      "sha256": "537700c737063bc9e96d3bb34dc7c7400f6327d7036fb24193e0028364337140"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "blender_293_barbarian_7400_binary.fbx",
+      "bytes": 584748,
+      "sha256": "bd78a4fc05abe83cb3bb26e4ca649a3c5e7cb1e0c6f523fcd599e48cd0435e04"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "maya_game_sausage_7500_binary_wiggle.fbx",
+      "bytes": 62976,
+      "sha256": "211941698f00d5e3f0d71ab0b8df15ed1603f86bbed7d1f1ca7b4c51104e353b"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "motionbuilder_sausage_rrss_7700_binary.fbx",
+      "bytes": 147792,
+      "sha256": "3b3e5a423fd6bdacb11a0202320b48c81167cff15fe86675c32efddb76fd2d5d"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "motionbuilder_smoothing_7700_binary.fbx",
+      "bytes": 120272,
+      "sha256": "cbe80a46bc2926af305e438e48de9d9072e6fae0f48ef093f29d6de19b8b9c90"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "max2009_blob_6100_binary.fbx",
+      "bytes": 300320,
+      "sha256": "01cca499b3325ecc893b389623b80236a5ed91d36f3851524d6a7d0729221cda"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "zbrush_d20_7500_binary.fbx",
+      "bytes": 43744,
+      "sha256": "e81f362902d2effad6f1d7f426f04568b415076b18c966cf3bb1728ffc5ddd5c"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "marvelous_quad_7700_binary.fbx",
+      "bytes": 58960,
+      "sha256": "242f6e16ec8c5adeec405fd48dfd6762529524d277c80fc07ce500e7e3ec6e60"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "maya_rotation_order_7500_binary.fbx",
+      "bytes": 53472,
+      "sha256": "78ad2c3511678301d8f9143cc239ebed7caa46e34fc847f3a21c2f697b6d2807"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "maya_transformed_skin_7700_binary.fbx",
+      "bytes": 38560,
+      "sha256": "e585c8fc5f3b0ffc80bab2ccdc39b60547227f2896adf2f7c71300497f49334d"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "maya_advanced_skinned_pivot_7700_binary.fbx",
+      "bytes": 35728,
+      "sha256": "b7face7779a1c54f4f2cbb8ee1f91cd7a8b78c8e3d08687eae2d4b5a1f518160"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "blender_340_y_up_7400_binary.fbx",
+      "bytes": 28956,
+      "sha256": "86cbc4ccdffecc94ffc1140319f028b85cef165445bdbc9c9ee64009483c3d13"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "revit_wall_square_7700_binary.fbx",
+      "bytes": 88128,
+      "sha256": "ee9f8306f0b452ebcf8dcc1c4beb53fbf40b4858ac64a7e7c3429bef244f9832"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "maya_anim_layers_7500_binary.fbx",
+      "bytes": 41312,
+      "sha256": "4ddaada6ac4075197e448a1d9b5bc5d8d9214fe0d52424656c8221da6603bd70"
+    },
+    {
+      "set": "HELD_OUT",
+      "source": "ufbx",
+      "path": "max_gltf_material_7700_binary.fbx",
+      "bytes": 79120,
+      "sha256": "8e29caf9b7d1c9de101a73d8b1cbbc34ad933a8c366749ed0dbbab94762558f9"
+    }
+  ]
+}

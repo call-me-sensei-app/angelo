@@ -27,13 +27,17 @@ namespace Hyperbond.AngeloLink
         public static LivePreview Preview { get; } = new LivePreview();
         public static string Linked { get; private set; } = "";   // Asset path linked to Angelo, or "".
         public static string Waiting { get; private set; } = "";  // Asset path of an unanswered request.
+        static string _waitingId = "";   // That request's id: only its own answer ends the wait.
+        static string _closing = "";     // The asset this editor stopped: its saves re-import until Angelo's "ended".
         public static string LastMessage { get; private set; } = "";   // The newest notice (tests read it).
 
         static int _nextId = 1;
         static long _saving = -1;   // The "save" of Angelo's newest "saved" for the linked asset, until re-imported.
         static bool _rescan;
         static double _lastRescan;
-        static Matrix4x4? _modelRoot;   // The linked model's root transform as last imported (KeepPlacement).
+        // Each model's root transform as last imported (KeepPlacement), per asset: a stopped or ended asset's last
+        // import can finish after another asset is linked, and must never write that asset's root.
+        static readonly Dictionary<string, Matrix4x4?> _modelRoots = new Dictionary<string, Matrix4x4?>();
 
         static AngeloLink()
         {
@@ -88,9 +92,10 @@ namespace Hyperbond.AngeloLink
                 return;
             }
             Waiting = asset;
+            _waitingId = NewId();
             Client.Request(new Dictionary<string, object>
             {
-                ["type"] = "open", ["id"] = NewId(), ["project"] = AssetRules.ProjectRoot,
+                ["type"] = "open", ["id"] = _waitingId, ["project"] = AssetRules.ProjectRoot,
                 ["project_name"] = Application.productName, ["asset"] = AssetRules.ToWire(asset), ["node"] = nodeName,
             });
         }
@@ -98,11 +103,14 @@ namespace Hyperbond.AngeloLink
         public static void StopLink()
         {
             if (Linked != "" && Client.IsReady)
+            {
                 Client.Request(new Dictionary<string, object>
                 {
                     ["type"] = "close", ["id"] = NewId(), ["project"] = AssetRules.ProjectRoot,
                     ["asset"] = AssetRules.ToWire(Linked),
                 });
+                _closing = Linked;   // A save Angelo is still writing reaches here before its "ended".
+            }
             SetLinked("");
             Waiting = "";
             Preview.Clear();
@@ -171,14 +179,17 @@ namespace Hyperbond.AngeloLink
                     break;
                 case "opened":
                     SetLinked(asset);
-                    _modelRoot = ModelRoot(asset);
-                    Waiting = "";
+                    _modelRoots[asset] = ModelRoot(asset);
+                    var answer = LinkProtocol.Text(header, "id");   // None: the agent's request, by asset.
+                    if (answer != "" ? answer == _waitingId : Waiting == asset)   // Not an earlier one's late answer.
+                        Waiting = "";
                     Notify(name + " is open in Angelo. Changes made there show here live.", false);
                     break;
                 case "refused":
                     if (LinkProtocol.Text(header, "code") != "superseded")
                         Notify(LinkProtocol.Text(header, "message", "Angelo didn't open the asset."), true);
-                    Waiting = "";
+                    if (LinkProtocol.Text(header, "id") == _waitingId)
+                        Waiting = "";
                     break;
                 case "scene":
                     if (asset == Linked)
@@ -189,13 +200,19 @@ namespace Hyperbond.AngeloLink
                     }
                     break;
                 case "saved":
-                    if (asset == Linked)
+                    if (asset != "" && (asset == Linked || asset == _closing))
                     {
                         _saving = header.ContainsKey("save") ? LinkProtocol.Number(header, "save", -1) : -1;
                         AssetDatabase.ImportAsset(asset, ImportAssetOptions.ForceUpdate);   // Re-import now.
                     }
                     break;
+                case "closed":
+                    if (asset == _closing)
+                        _closing = "";
+                    break;
                 case "ended":
+                    if (asset == _closing)
+                        _closing = "";
                     if (asset == Linked)
                     {
                         SetLinked("");
@@ -213,6 +230,14 @@ namespace Hyperbond.AngeloLink
         /// asset; the next change in Angelo brings a new preview. Angelo hears "reimported".</summary>
         internal static void OnImported(string[] imported)
         {
+            // The asset this editor stopped keeps its placement repair through its last import (Angelo sends its
+            // "saved" before "ended"), but only the linked asset's preview and acknowledgement belong to the link.
+            if (_closing != "" && _closing != Linked && System.Array.IndexOf(imported, _closing) >= 0)
+            {
+                var closing = _closing;
+                var kept = Placements(closing);
+                EditorApplication.delayCall += () => KeepPlacement(closing, kept);
+            }
             if (Linked == "" || System.Array.IndexOf(imported, Linked) < 0)
                 return;
             Preview.Clear();   // Forget the export too, or the next rescan would put the old preview back.
@@ -260,12 +285,9 @@ namespace Hyperbond.AngeloLink
         static void KeepPlacement(string asset, Dictionary<Object, Matrix4x4> placements)
         {
             var after = ModelRoot(asset);
+            _modelRoots[asset] = after;   // This asset's own root, never the asset linked now.
             if (placements == null || after == null)
-            {
-                _modelRoot = after;
                 return;
-            }
-            _modelRoot = after;
             var moved = 0;
             foreach (var instance in AssetRules.FindInstances(asset))
             {
@@ -289,7 +311,7 @@ namespace Hyperbond.AngeloLink
         /// is about to change (the re-import of Angelo's save gave it another root transform), else null.</summary>
         static Dictionary<Object, Matrix4x4> Placements(string asset)
         {
-            var before = _modelRoot;
+            var before = _modelRoots.TryGetValue(asset, out var root) ? root : null;
             var after = ModelRoot(asset);
             if (before == null || after == null || before.Value == after.Value)
                 return null;

@@ -25,6 +25,8 @@ from angelo_agent.codex_plan import PLAN_TOOLS, ordinary_schema  # noqa: E402
 from angelo_agent.providers import _plan_problems  # noqa: E402
 from angelo_agent.strict_schema import decode  # noqa: E402
 from angelo_agent.tool_specs import native_plan_schema, validate_call  # noqa: E402
+from angelo_agent.program_run import created_plan_aliases  # noqa: E402
+from angelo_agent.view_spec import TOOL_NAME as VIEW_TOOL  # noqa: E402
 from test_native_codex_plan import _resolver, resolver  # noqa: E402
 
 try:
@@ -88,6 +90,52 @@ class PartsTests(unittest.TestCase):
         for found, rate in zip(fit.rates, rates):
             self.assertAlmostEqual(found, rate, places=6)
         self.assertLess(fit.rms, 1e-6)
+
+
+class PlanAliasTests(unittest.TestCase):
+    """A later step of a plan names an object an earlier program's batch or arrange copied, for every placement: the
+    plan's alias pass reads the program as validated (every batch field present), as the program itself counts it.
+    W-25 Linux reds: on Waves' plan pass, a batch without a mirror (array) or with mirror alone raised KeyError
+    ('mirror', 'array') out of plan validation."""
+
+    PLACEMENTS = (
+        ("array", {"array": [{"step": [1, 0, 0], "count": 3}]}),
+        ("array, mirror", {"array": [{"step": [1, 0, 0], "count": 2}], "mirror": "Y"}),
+        ("at", {"at": [[0, 0, 0], [2, 0, 0]]}),
+        ("along", {"along": {"points": [[0, 0, 0], [4, 0, 0]], "count": 3}}),
+        ("scatter", {"scatter": {"count": 3, "min": [0, 0, 0], "max": [4, 4, 0]}}),
+        ("mirror alone", {"mirror": "X"}),
+    )
+
+    def plan(self, operation):
+        program = {"tool": "angelo_scene_program", "arguments": {"mode": "APPLY", "operations": [
+            cube("Post", "post", [0, 0, 0.5], [0.1, 0.1, 1]), operation]}}
+        return [program, {"tool": VIEW_TOOL, "arguments": {"targets": ["$post_2"], "views": ["ISO"]}}]
+
+    def test_a_copys_alias_is_known_to_the_next_step_for_every_placement(self):
+        for label, placement in self.PLACEMENTS:
+            with self.subTest(placement=label):
+                problems, _ = _plan_problems(self.plan({"kind": "batch", "parameters": dict(
+                    {"sources": ["$post"]}, **placement)}), PLAN_TOOLS, resolver())
+                self.assertEqual(problems, [])
+
+    def test_an_arranged_copy_is_known_too(self):
+        for operation in ({"kind": "object_arrange", "parameters": {"sources": ["$post"], "mode": "STACK", "count": 3,
+                                                                    "axis": "Z"}},
+                          {"kind": "object_arrange", "parameters": {"sources": ["$post"], "mode": "MIRROR_GEOMETRY",
+                                                                    "axis": "X"}}):
+            with self.subTest(mode=operation["parameters"]["mode"]):
+                arguments = validate_call("angelo_scene_program", self.plan(operation)[0]["arguments"])
+                self.assertIn("$post_2", created_plan_aliases({"tool": "angelo_scene_program", "arguments": arguments}))
+                problems, _ = _plan_problems(self.plan(operation), PLAN_TOOLS, resolver())
+                self.assertEqual(problems, [])
+
+    def test_a_name_no_step_created_is_still_refused(self):
+        plan = self.plan({"kind": "batch", "parameters": {"sources": ["$post"], "array": [{"step": [1, 0, 0],
+                                                                                          "count": 2}]}})
+        plan[1]["arguments"]["targets"] = ["$post_3"]   # Two instances: only $post_2 exists.
+        problems, _ = _plan_problems(plan, PLAN_TOOLS, resolver())
+        self.assertEqual(len(problems), 1)
 
 
 class ClaudeReencodingTests(unittest.TestCase):

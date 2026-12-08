@@ -105,8 +105,8 @@ def probe():
     """POST_PIXEL after Angelo's own: what the rail showed in a frame the product drew (this suite forces none)."""
     if window is None or state.get('capturing') or bpy.context.window != window or bpy.context.area != view_area():
         return
-    placed = session_rail_draw.last.get(window.as_pointer())
-    tiles = {t.session: t.kind for t in placed[1].tiles} if placed and placed[0] == view_area().as_pointer() else {}
+    placed = session_rail_draw.last.get(window.session_uid)
+    tiles = {t.session: t.kind for t in placed[1].tiles} if placed and placed[0] == view_area().session_uid else {}
     frames.append({'at': time.monotonic(), 'tiles': tiles})
     del frames[:-2000]
 
@@ -137,7 +137,7 @@ def click(x, y):
 
 
 def tile_point(session):
-    placed = session_rail_draw.last.get(window.as_pointer())
+    placed = session_rail_draw.last.get(window.session_uid)
     tile = next(t for t in placed[1].tiles if t.session == session)
     return qa_hit.ipoint(qa_hit.RAW, view_region(), tile.rect)   # The rail reads region pixels.
 
@@ -146,7 +146,7 @@ def approve_rect(call_id):
     """The window rectangle of the Approve the chat area drew for ``call_id`` (its hit), or None."""
     area = chat_area()
     region = next(r for r in area.regions if r.type == 'WINDOW')
-    for rect, action, value in chat_view._views.get(area.as_pointer(), {}).get('hits', []):
+    for rect, action, value in chat_view._views.get(area.session_uid, {}).get('hits', []):
         if action == 'approve' and value == call_id:
             from qa_input import chat_rect   # The chat's points as window pixels (its scale and mirror).
             return chat_rect(region, rect)
@@ -156,14 +156,14 @@ def approve_rect(call_id):
 def approve_ready(call_id):
     """The arming's own signal that this Approve's shield has passed where it is drawn now (approval_arming)."""
     from angelo_agent import approval_arming
-    return approval_arming.view(chat_view._views.get(chat_area().as_pointer(), {})).key_armed(("approve", call_id))
+    return approval_arming.view(chat_view._views.get(chat_area().session_uid, {})).key_armed(("approve", call_id))
 
 
 def approve_point(call_id):
     """The window point of the Approve the chat area drew for ``call_id`` (its hit), or None."""
     area = chat_area()
     region = next(r for r in area.regions if r.type == 'WINDOW')
-    for rect, action, value in chat_view._views.get(area.as_pointer(), {}).get('hits', []):
+    for rect, action, value in chat_view._views.get(area.session_uid, {}).get('hits', []):
         if action == 'approve' and value == call_id:
             from qa_input import chat_point   # The chat's points as window pixels (its scale, right to left mirrored).
             return chat_point(region, rect)

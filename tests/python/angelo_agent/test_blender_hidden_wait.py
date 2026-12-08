@@ -55,7 +55,7 @@ def chat():
 def canvas():
     from angelo_agent import chat_view
     area, _region = chat()
-    return chat_view._views.get(area.as_pointer(), {}) if area else {}
+    return chat_view._views.get(area.session_uid, {}) if area else {}
 
 
 def check(name, value, kind="native-contract"):
@@ -182,9 +182,9 @@ def tick():
         if phase == "boot":
             if not qa_boot.started() or chat()[0] is None or not canvas().get("message_viewport"):
                 return .2
-            import angelo_agent
-            check("exact_source_addon", Path(angelo_agent.__file__).resolve().parent ==
-                  (ROOT / "scripts/addons_core/angelo_agent").resolve())
+            from eval_addon_source import verified_module_origin
+            state["observed"]["add_on_origin"] = verified_module_origin(approval_wait, require_checkout_match=True)
+            check("exact_source_addon", True)
             state["observed"]["native_build_hash"] = bpy.app.build_hash.decode("ascii", "replace")
             state["observed"]["diagnostic_python_ownership_commit"] = "4daea5d11d05bc2d900e623acb959b90cd6f8bf2"
             a = ui.get_controller()
@@ -211,7 +211,7 @@ def tick():
             state["phase"] = "hidden"
         elif phase == "hidden":
             launcher_waiting.refresh()
-            rect = launcher_waiting._rects.get(window().as_pointer())
+            rect = launcher_waiting._rects.get(window().session_uid)
             if not wait(chat_toggle.chat_state(window(), bpy.context.window_manager.windows)[0] == "hidden" and rect):
                 return .1
             # What the launcher listed and why (ask-why): every chat in ui's order, its card and whether it waits.

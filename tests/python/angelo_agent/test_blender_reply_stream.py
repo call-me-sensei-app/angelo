@@ -113,7 +113,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def actions():
@@ -306,11 +306,10 @@ def boot(controller, checks):
     from angelo_agent import director, ui
     if not director.is_director(window()) or not qa_boot.started():
         return .2
-    import angelo_agent
-    state["observed"]["add_on"] = str(Path(angelo_agent.__file__).resolve().parent)
-    checks["the_add_on_is_this_checkouts"] = (state["observed"]["add_on"]
-                                              == str((ROOT / "scripts/addons_core/angelo_agent").resolve()))
-    assert checks["the_add_on_is_this_checkouts"], "The bundled add-on loaded instead of this checkout's"
+    from eval_addon_source import verified_module_origin
+    origin = verified_module_origin(director, require_checkout_match=True)
+    state["observed"]["add_on"] = str(Path(origin["package"]).parent)
+    checks["the_add_on_is_this_checkouts"] = True
     if not wait(lambda: not ui._authentication.running and ("welcome_connect", "claude_subscription") in actions()):
         return .2
     click("welcome_connect", "claude_subscription")

@@ -94,7 +94,11 @@ def refusal(short, omitted, scene=False):
         from .action_schema_types import OVER_LIMIT_NOTE
         return ("%s is over the typed programs' mesh input limits (%s), so no program can bind it; %s"
                 % (short, omitted.get("counts") or "see revision_omitted", OVER_LIMIT_NOTE))
-    if reason == "UNSUPPORTED" or (reason == "BUDGET" and "original_state_work_budget" in detail):
+    if reason == "BUDGET" and "original_state_work_budget" in detail:   # A constraint-heavy rig (Rigify's): say so.
+        return ("%s's exact state is more than a typed program can read (%s: a rig's bones, constraints and drivers "
+                "count toward it), so no program can bind it, the checked rig tools (Pose Body, root motion, "
+                "retargeting) included; %s" % (short, detail, SCRIPT))
+    if reason == "UNSUPPORTED":
         return "%s's revision cannot be read (%s), so no program can bind it; %s" % (short, detail or reason, SCRIPT)
     if reason == INEXACT and detail != "angelo_scene_search":  # A detail lookup: reading it again gives the same.
         return "%s has no exact revision: the lookup that showed it last gave none, and no reason; %s" % (short, SCRIPT)

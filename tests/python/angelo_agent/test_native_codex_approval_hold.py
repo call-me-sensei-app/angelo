@@ -12,7 +12,8 @@ Responses endpoint and answers an ``angelo_execute_python`` call six yield times
 Runs where a codex is available (``ANGELO_TEST_CODEX``, else the agent runtime); skipped otherwise, as on GitHub CI,
 which carries no runtime. Required at every cut against the exact bundled runtime, as the prefix test is: the
 Windows release stage runs it on the MSI's codex.exe and the macOS release build on ANGELO_AGENT_RUNTIME_DIR's codex,
-and a skip fails both.
+and a skip fails both. The macOS build runs it with the python3 on its PATH (no numpy or other third-party package),
+so what it imports must stay stdlib-only at import time (test_native_registry_bare_python guards that).
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).

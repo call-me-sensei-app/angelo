@@ -23,7 +23,7 @@ from test_native_scene_queries import FakeObject
 from test_native_turn_context import Clock, TurnContextFixture, Update, make_window, object_id
 from test_native_feed_review import DONE, LOOKUP, Harness
 from angelo_agent import change_feed, turn_context
-from angelo_agent.model_results import model_result, plan_results
+from angelo_agent.model_results import SCRIPT_AUTHORITY, model_result, plan_results
 
 
 class PinControllerAcknowledgementTests(Harness):
@@ -150,8 +150,8 @@ class PinModelResultTests(unittest.TestCase):
         shown = model_result("angelo_scene_object", copy.deepcopy(refusal))
         self.assertEqual(shown, {k: v for k, v in refusal.items() if k != "native_exec_ms"})
         refused = dict(SCRIPT, success=False, error="NameError", error_code="SCRIPT_FAILED", main_data_restored=True)
-        self.assertEqual(set(model_result("angelo_execute_python", refused)),
-                         set(refused) - {"native_exec_ms", "native_dispatch_wait_ms"})
+        self.assertEqual(set(model_result("angelo_execute_python", refused)),   # The authority receipt is the host's.
+                         set(refused) - {"native_exec_ms", "native_dispatch_wait_ms", *SCRIPT_AUTHORITY})
 
     def test_paging_and_truncation_facts_stay(self):
         result = dict(SEARCH, truncated=True, next_cursor="c2", uncertain_count=3, matching_count_exact=False)

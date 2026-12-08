@@ -50,7 +50,7 @@ def _literal(value):
 def _object_parts(schema, definitions, aliases):
     """``[(name, rendered, optional)]`` of an object schema's properties, in order."""
     required = set(schema.get("required", ()))
-    return [(name, _typescript(child, definitions, aliases), name not in required)
+    return [(name, _typescript(child, definitions, aliases, prop_name=name), name not in required)
             for name, child in (schema.get("properties") or {}).items()]
 
 
@@ -105,12 +105,16 @@ def typescript(schema, definitions=None):
     return _typescript(schema, definitions, None)
 
 
-def _typescript(schema, definitions, aliases):
+def _typescript(schema, definitions, aliases, prop_name=None):
     rendered = _render_type(_resolve(schema, definitions), definitions, aliases)
     # Compare a whole rendered type node, never arbitrary text or property names.
-    # These aliases belong only to the program reference; the public renderer
-    # retains its ordinary output when no local declarations accompany it.
-    return aliases.get(rendered, rendered) if aliases else rendered
+    # Never alias non-color 4-tuples (such as ``region``) to ``RGBA``.
+    if not aliases:
+        return rendered
+    alias = aliases.get(rendered)
+    if alias == "RGBA" and prop_name is not None and "color" not in prop_name.lower():
+        return rendered
+    return alias or rendered
 
 
 def _render_type(schema, definitions, aliases):
@@ -140,12 +144,27 @@ def _render_type(schema, definitions, aliases):
         count = schema.get("minItems")
         if count is not None and count == schema.get("maxItems") and 1 <= count <= _MAX_TUPLE:
             return "[" + ",".join([item] * count) + "]"
-        return ("(%s)[]" if "|" in item or "&" in item else "%s[]") % item
+        return ("(%s)[]" if needs_brackets(item) else "%s[]") % item
     if kind == "integer":
         return "number"
     if kind in ("string", "number", "boolean", "null"):
         return kind
     return "unknown"
+
+
+def needs_brackets(item):
+    """Whether an array's item type needs brackets before ``[]``: a union or intersection at its own top level, never one
+    inside an object, a tuple or brackets (``{a:string|{object:string}}[]`` is already one type). Depth-aware, so an
+    aliased item (``{target:Obj}``) and its expansion bracket alike (test_native_codex_reference_aliases)."""
+    depth = 0
+    for char in item:
+        if char in "{[(":
+            depth += 1
+        elif char in "}])":
+            depth -= 1
+        elif char in "|&" and depth == 0:
+            return True
+    return False
 
 
 def _reference_aliases():
@@ -232,7 +251,7 @@ def response_format_kinds():
                  if kind in PLAN_CORE_ACTIONS and not (wider and kind in MODIFIER_KINDS))
 
 
-def checks_reference(short_identifiers=True):
+def checks_reference(short_identifiers=True, *, skip_declarations=()):
     """The reference a thread with the verifier but no program tool reads (a read-only collaborator): the exact core
     checks and the other check kinds by name, which angelo_scene_verify's declaration points at."""
     project = (lambda schema: model_schema(model_facing(schema))) if short_identifiers else model_schema
@@ -242,11 +261,11 @@ def checks_reference(short_identifiers=True):
     body = ["type Check=" + _typescript({"oneOf": checks}, {}, aliases).replace('target:string', 'target:Target') + ";",
             _deferred_lines().split("\n")[1]]
     target = "o<n> handle or $alias" if short_identifiers else "object handle or $alias"
-    return "\n".join(["Program reference (angelo_scene_verify checks; Target = %s):" % target]
-                     + _used_declarations(declarations, body) + body)
+    used = [line for line in _used_declarations(declarations, body) if line not in skip_declarations]
+    return "\n".join(["Program reference (angelo_scene_verify checks; Target = %s):" % target] + used + body)
 
 
-def program_reference(short_identifiers=True, plan=False):
+def program_reference(short_identifiers=True, plan=False, *, include_scene_lines=True, skip_declarations=()):
     """The instructions block: core operations and checks as TypeScript, the rest by name.
 
     ``short_identifiers``: the model-facing projection a short-identifier
@@ -291,5 +310,139 @@ def program_reference(short_identifiers=True, plan=False):
     body += list(dict.fromkeys(kind_notes.mode_statement(kind) for kind in CODEX_REFERENCE_ACTIONS
                                if kind in kind_notes.MODE_FIELDS))
     body.append(_deferred_lines())
-    body += _scene_lines(aliases)
-    return "\n".join(lines + (_used_declarations(declarations, body) if plan else declarations) + body)
+    if include_scene_lines:
+        body += _scene_lines(aliases)
+    decls = _used_declarations(declarations, body) if plan or not include_scene_lines else declarations
+    if skip_declarations:
+        decls = [line for line in decls if line not in skip_declarations]
+    return "\n".join(lines + decls + body)
+
+
+def _core_tool_signatures(allowed=None, *, short_identifiers=True):
+    """``(signatures, deferred_names, alias_decls)`` for core Angelo tools as compact TypeScript."""
+    from .identifiers import INFERRED_FIELDS
+    from .plan_schema import DEFERRED_TOOLS
+    from .tool_specs import CODEX_REFERENCED_ITEMS, declared
+    aliases, declarations = _reference_aliases()
+    signatures, deferred = [], []
+    for tool in declared(allowed):
+        name = tool["name"]
+        if name in DEFERRED_TOOLS:
+            deferred.append(name)
+            continue
+        if name in CODEX_REFERENCED_ITEMS:
+            schema = (model_facing(tool["inputSchema"], INFERRED_FIELDS.get(name, ()))
+                      if short_identifiers else tool["inputSchema"])
+            schema = model_schema(schema)
+            required = set(schema.get("required", ()))
+            props = schema.get("properties", {})
+            parts = []
+            for key, sub in props.items():
+                opt = "" if key in required else "?"
+                if key == "operations":
+                    ts_type = "Op[]"
+                elif key in ("expected_checks", "checks"):
+                    ts_type = "Check[]"
+                else:
+                    ts_type = _typescript(sub, schema.get("$defs", {}), aliases)
+                parts.append("%s%s:%s;" % (key, opt, ts_type))
+            sig = "{%s}" % "".join(parts)
+        else:
+            schema = (model_facing(tool["inputSchema"], INFERRED_FIELDS.get(name, ()))
+                      if short_identifiers else tool["inputSchema"])
+            schema = model_schema(schema)
+            sig = _typescript(schema, schema.get("$defs", {}), aliases)
+        signatures.append((name, sig))
+    return signatures, deferred, declarations
+
+
+def _worker_shared_tools():
+    """Tools offered to both a lead chat and its workers (``parallel_access``): keeping their signatures ahead of
+    lead/worker-only tools lets Claude workers share the lead's prompt cache prefix byte for byte."""
+    from .remote_executor import local_tools, worker_tools
+    from .worker_spec import PART_NAMES, WORKER_NAMES
+    reads, edits = worker_tools()
+    return (reads | edits | local_tools()) - WORKER_NAMES - PART_NAMES
+
+
+def _script_targets_note():
+    from .plan_schema import SCRIPT_TARGETS
+    return "angelo_execute_python: " + "; ".join("%s: %s" % (k, v) for k, v in SCRIPT_TARGETS.items()) + "."
+
+
+def lean_tool_reference(allowed=None, *, short_identifiers=True, include_scene_lines=False, split_tail=False):
+    """Compact TypeScript signatures for core tools, core program operations and checks (``ANGELO_LEAN_PLAN_SCHEMA``).
+
+    ``include_scene_lines`` defaults to False for Claude sessions because ``claude_text`` already states
+    ``scene_settings_line()`` and ``job_arguments()`` once in the shared base/tail. With ``split_tail=True``,
+    returns ``(shared, tail)`` where ``shared`` contains only tools both a lead and its workers share and
+    ``tail`` contains lead-only or worker-only tool signatures/names placed after ``claude_tail``.
+    """
+    signatures, deferred, declarations = _core_tool_signatures(allowed, short_identifiers=short_identifiers)
+    shared_set = _worker_shared_tools() if split_tail else None
+    shared_sigs = [(n, s) for n, s in signatures if shared_set is None or n in shared_set]
+    tail_sigs = [] if shared_set is None else [(n, s) for n, s in signatures if n not in shared_set]
+    shared_def = [n for n in deferred if shared_set is None or n in shared_set]
+    tail_def = [] if shared_set is None else [n for n in deferred if n not in shared_set]
+    shared_body = ["type %s=%s;" % (name, sig) for name, sig in shared_sigs]
+    shared_decls = _used_declarations(declarations, shared_body)
+    lines = ["Core tool argument signatures:"]
+    lines.extend(shared_decls)
+    lines.extend(shared_body)
+    shared_names = {name for name, _sig in shared_sigs}
+    if "angelo_apply_recipe" in shared_names:
+        from .action_recipes import APPLY_SCALE_NOTE
+        lines.append("angelo_apply_recipe (bevel-and-shade): " + APPLY_SCALE_NOTE)
+    if "angelo_view" in shared_names:
+        from .view_spec import VIEWS_NOTE
+        lines.append("angelo_view views: " + VIEWS_NOTE)
+    if "angelo_scene_program" in shared_names:
+        from .action_schemas import SETTINGS_NOTE
+        lines.append("Program settings: " + SETTINGS_NOTE)
+        lines.append("For anime/stylized looks, use the anime_* action kinds.")
+    if "angelo_execute_python" in shared_names:
+        lines.append(_script_targets_note())
+    if shared_def:
+        lines.append("Deferred tools (angelo_agent_capabilities {family:\"TOOLS\",names:[...]}): "
+                     + ",".join(shared_def) + ".")
+    ref_text = ""
+    if any(name == "angelo_scene_program" for name, _sig in signatures):
+        ref_text = program_reference(short_identifiers=short_identifiers, plan=False,
+                                     include_scene_lines=include_scene_lines, skip_declarations=set(shared_decls))
+    elif any(name == "angelo_scene_verify" for name, _sig in signatures):
+        ref_text = checks_reference(short_identifiers=short_identifiers, skip_declarations=set(shared_decls))
+    if ref_text:
+        lines.append(ref_text)
+    shared_text = "\n".join(lines)
+    if not split_tail:
+        return shared_text
+    emitted = set(shared_decls) | {line for line in ref_text.splitlines() if line in declarations}
+    tail_body = ["type %s=%s;" % (name, sig) for name, sig in tail_sigs]
+    tail_decls = [line for line in _used_declarations(declarations, tail_body) if line not in emitted]
+    tail_lines = tail_decls + tail_body
+    if any(name == "angelo_execute_python" for name, _sig in tail_sigs):
+        tail_lines.append(_script_targets_note())
+    if tail_def:
+        tail_lines.append("More deferred tools ({family:\"TOOLS\"}): " + ",".join(tail_def) + ".")
+    return shared_text, "\n".join(tail_lines)
+
+
+def code_mode_declarations(allowed=None, *, short_identifiers=True):
+    """Compact TypeScript ``declare const tools`` block for ``codex-rs`` ``thread/start.codeModeDeclarations``."""
+    signatures, deferred, declarations = _core_tool_signatures(allowed, short_identifiers=short_identifiers)
+    used_decls = _used_declarations(declarations, [sig for _name, sig in signatures])
+    lines = ["```ts"] + used_decls + ["declare const tools: {"]
+    for name, sig in signatures:
+        lines.append("  %s(args: %s): Promise<unknown>;" % (name, sig))
+    for name in deferred:
+        lines.append("  more__%s(args: Record<string, unknown>): Promise<unknown>;" % name)
+    lines.append("};")
+    lines.append("```")
+    if any(name == "angelo_execute_python" for name, _sig in signatures):
+        lines.append(_script_targets_note())
+    if any(name == "angelo_scene_program" for name, _sig in signatures):
+        lines.append(program_reference(short_identifiers=short_identifiers, plan=False,
+                                       skip_declarations=set(used_decls)))
+    elif any(name == "angelo_scene_verify" for name, _sig in signatures):
+        lines.append(checks_reference(short_identifiers=short_identifiers, skip_declarations=set(used_decls)))
+    return "\n".join(lines)

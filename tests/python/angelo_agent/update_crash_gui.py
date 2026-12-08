@@ -38,7 +38,7 @@ def card():
 
 def card_region():
     state = host()._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == state.area)
+    area = next(a for a in window().screen.areas if a.session_uid == state.area)
     return area, next(r for r in area.regions if r.type == 'WINDOW'), state
 
 

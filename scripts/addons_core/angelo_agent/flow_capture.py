@@ -20,6 +20,7 @@ _scene_changes = 0
 _captures = {}     # (tree name, node name) -> (scene change count, monotonic time)
 
 
+@bpy.app.handlers.persistent   # Counts across File > Open too (Blender drops the others on load).
 def _scene_updated(scene, depsgraph):
     """Count edits that can change a capture; this flow's own node edits don't."""
     global _scene_changes
@@ -95,10 +96,11 @@ def clear():
     _captures.clear()
 
 
-def register():
-    bpy.app.handlers.depsgraph_update_post.append(_scene_updated)
+def register():   # Idempotent, a reloaded copy replaced (app_hooks).
+    from . import app_hooks
+    app_hooks.add_handler(bpy.app.handlers.depsgraph_update_post, _scene_updated)
 
 
 def unregister():
-    if _scene_updated in bpy.app.handlers.depsgraph_update_post:
-        bpy.app.handlers.depsgraph_update_post.remove(_scene_updated)
+    from . import app_hooks
+    app_hooks.remove_handler(bpy.app.handlers.depsgraph_update_post, _scene_updated)

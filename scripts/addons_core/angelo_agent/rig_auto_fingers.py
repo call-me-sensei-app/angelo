@@ -1,0 +1,117 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Rig from Markers' fingertip markers (doc/angelo/rigging.rst, "Fingers"). numpy only, no Blender.
+
+Fingers are not read from the mesh: digits named from a mesh's shape were wrong too often on unseen hands (2.1.0's
+fingers review: 35 misnamed of 326 counter-cases). Instead each hand has a fingertip marker per finger the person
+(or the agent, from a render) places, and the person checks:
+
+* The middle finger's tip is the hand's own end marker (``HAND_TIP``): the hand follows the wrist-to-middle-fingertip
+  line, as before. ``MARKERS`` adds the thumb, index, ring and little fingertips.
+* **Unset** (never placed): a fingertip sits where the fitted metarig puts that finger now, following the hand
+  (``defaults``), is drawn as a small open ring, is neither a guess nor doubtful, and is never stored or used by the
+  fit, so a rig built without fingertips is the rig built before them.
+* **Set** (placed by the person, or proposed by the agent): the finger's chain turns and scales from its knuckle so
+  its tip lands on the marker (``fit``); its knuckle stays where the hand puts it.
+* ``doubtful`` names a set fingertip that is too near or too far from its wrist for any hand (``REACH`` of the
+  wrist-to-middle-fingertip length) or across the body's midline from it.
+
+``REFERENCE`` is Rigify's human metarig (Blender 5.3's bundled Rigify), left side, armature space, facing -Y: the
+wrist, and each finger's knuckle (``.01`` head) and tip (``.03`` tail); the right side is its mirror.
+``test_blender_rig_auto_fingers`` reads them from the real metarig, so a Rigify change fails there first.
+"""
+
+import numpy as np
+
+DIGITS = ("THUMB", "INDEX", "RING", "PINKY")
+CHAINS = {"THUMB": "thumb", "INDEX": "f_index", "MIDDLE": "f_middle", "RING": "f_ring", "PINKY": "f_pinky"}
+MARKERS = tuple("%s_TIP_%s" % (digit, side) for side in ("L", "R") for digit in DIGITS)
+REACH = (0.25, 1.6)   # of the wrist-to-middle-fingertip length: where any hand's fingertips can be
+
+REFERENCE = {   # left side; metres, armature space (test_blender_rig_auto_fingers pins them to the real metarig)
+    "WRIST": (0.6594, 0.0492, 1.3061),
+    "THUMB": ((0.6705, 0.0214, 1.2738), (0.7194, -0.0098, 1.1995)),
+    "INDEX": ((0.7464, 0.0051, 1.2482), (0.7892, 0.0006, 1.1636)),
+    "MIDDLE": ((0.7518, 0.0277, 1.2487), (0.7888, 0.0216, 1.1525)),
+    "RING": ((0.7540, 0.0521, 1.2482), (0.7781, 0.0498, 1.1577)),
+    "PINKY": ((0.7528, 0.0763, 1.2428), (0.7611, 0.0772, 1.1782)),
+}
+
+
+def parse(name):
+    """(digit, side) of a fingertip marker name, or None."""
+    if name not in MARKERS:
+        return None
+    digit, _, side = name.rpartition("_TIP_")
+    return digit, side
+
+
+def reference(side):
+    """The metarig's wrist and {digit: (knuckle, tip)} for ``side`` ("L" or "R")."""
+    flip = np.array([1.0 if side == "L" else -1.0, 1.0, 1.0])
+    wrist = np.asarray(REFERENCE["WRIST"], float) * flip
+    return wrist, {d: (np.asarray(REFERENCE[d][0], float) * flip, np.asarray(REFERENCE[d][1], float) * flip)
+                   for d in CHAINS}
+
+
+def _hand_map(side, wrist, hand_tip):
+    from .rig_auto_fit import Map
+    ref_wrist, ref = reference(side)
+    return Map(ref_wrist, ref["MIDDLE"][1], wrist, hand_tip)
+
+
+def defaults(markers):
+    """{fingertip: point} where the fitted metarig puts each finger following its hand, from ``markers``' wrists and
+    middle fingertips (the body's frame, as ``rig_auto_review.complete`` gives them)."""
+    out = {}
+    for side in ("L", "R"):
+        wrist, tip = markers.get("WRIST_" + side), markers.get("HAND_TIP_" + side)
+        if wrist is None or tip is None or np.linalg.norm(np.asarray(tip) - np.asarray(wrist)) < 1e-9:
+            continue
+        hand = _hand_map(side, np.asarray(wrist, float), np.asarray(tip, float))
+        _wrist, ref = reference(side)
+        for digit in DIGITS:
+            out["%s_TIP_%s" % (digit, side)] = hand.point(ref[digit][1])
+    return out
+
+
+def doubtful(markers, set_tips):
+    """The set fingertips (``set_tips``) out of any hand's reach of their wrist, or across the midline from it
+    (the body's frame: midline x = 0)."""
+    out = []
+    for name in sorted(set_tips):
+        digit_side = parse(name)
+        if digit_side is None or name not in markers:
+            continue
+        side = digit_side[1]
+        wrist, end = markers.get("WRIST_" + side), markers.get("HAND_TIP_" + side)
+        if wrist is None or end is None:
+            continue
+        wrist, end, tip = (np.asarray(p, float) for p in (wrist, end, markers[name]))
+        length, reach = float(np.linalg.norm(end - wrist)), float(np.linalg.norm(tip - wrist))
+        crossed = np.sign(tip[0]) != np.sign(wrist[0]) and abs(tip[0]) > 0.25 * length
+        if length < 1e-9 or not REACH[0] * length <= reach <= REACH[1] * length or crossed:
+            out.append(name)
+    return out
+
+
+def fit(bones, maps, part, measured):
+    """Turn each set finger's chain so its tip lands on its marker (``rig_auto_fit.fit`` calls this after the hand's
+    map): ``maps`` and ``part`` get a map per set finger and its three bones; ``measured`` holds the set fingertips.
+    The knuckle stays where the hand's map puts it."""
+    from .rig_auto_fit import Map
+    for name in MARKERS:
+        if name not in measured:
+            continue
+        digit, side = parse(name)
+        chain = ["%s.%02d.%s" % (CHAINS[digit], k, side) for k in (1, 2, 3)]
+        if not all(c in bones for c in chain):
+            continue
+        hand = maps.get("hand." + side)
+        knuckle, tip = np.asarray(bones[chain[0]]["head"], float), np.asarray(bones[chain[2]]["tail"], float)
+        try:
+            maps[name] = Map(knuckle, tip, hand.point(knuckle), np.asarray(measured[name], float))
+        except ValueError:   # A fingertip on its knuckle: the finger keeps the hand's map.
+            continue
+        for bone in chain:
+            part[bone] = name

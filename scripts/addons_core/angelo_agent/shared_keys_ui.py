@@ -76,14 +76,31 @@ def _refresh(ui, identity):
     ui.runtime_bindings.retire_connection(identity)
 
 
-def share(source_id):
-    """Give ``source_id``'s current key to each connection that uses it, then check those connections."""
+def share(source_id, check=True):
+    """Give ``source_id``'s current key to each connection that uses it, then (``check``) check those connections."""
     ui = _ui()
     records = ui.connections().records
+    from . import connection_form, credential_binding
+    source = records.get(source_id)
+    source_route = connection_form.memory_route_of(source_id)
+    if source and source_route is not None and source_route != credential_binding.provider_route(source["mode"]):
+        return
     for identity in shared_keys.mirror(records, ui._memory_keys, source_id):
-        _refresh(ui, identity)
         record = records[identity]
-        if record["mode"] in ui.HTTP_MODES and ui._memory_keys.get(identity):
+        key = ui._memory_keys.get(identity)
+        if key:
+            try:
+                credential_binding.clean_key(key, mode=record["mode"])
+            except ValueError:
+                ui._memory_keys.pop(identity, None)
+                connection_form.drop_memory_route(identity)
+                _refresh(ui, identity)
+                continue
+            connection_form.set_memory_route(identity, record["mode"])
+        else:
+            connection_form.drop_memory_route(identity)
+        _refresh(ui, identity)
+        if check and record["mode"] in ui.HTTP_MODES and ui._memory_keys.get(identity):
             ui._api_connections.start(record, ui._memory_keys[identity])
 
 
@@ -104,9 +121,11 @@ def link(record, source_id):
 def unlink(record):
     """``record`` takes a key of its own (entered in the same form); its mirrored copy is dropped first."""
     ui = _ui()
+    from . import connection_form
     shared_keys.unlink(record)
     ui.connections().save()
     ui._memory_keys.pop(record["id"], None)
+    connection_form.drop_memory_route(record["id"])
     _refresh(ui, record["id"])
 
 
@@ -114,9 +133,11 @@ def strand(source_id):
     """After ``source_id`` was removed: its dependents keep their records but lose the key (they need their own);
     their open turns stop, as a removed connection's do. Returns their ids; the caller saves the unlinked records."""
     ui = _ui()
+    from . import connection_form
     stranded = shared_keys.orphans(ui.connections().records, source_id)
     for identity in stranded:
         ui._memory_keys.pop(identity, None)
+        connection_form.drop_memory_route(identity)
         for controller in ui._controllers.values():
             if controller.state.get("connection_id") == identity:
                 controller.stop()

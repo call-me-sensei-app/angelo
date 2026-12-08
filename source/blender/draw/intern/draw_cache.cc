@@ -538,14 +538,18 @@ void drw_batch_cache_generate_requested(Object *ob, TaskGraph &task_graph)
                           ((mode == CTX_MODE_EDIT_MESH) && (ob->mode == OB_MODE_EDIT))));
 
   switch (ob->type) {
-    case OB_MESH:
+    case OB_MESH: {
+      bool preview_use_hide = false;
+      Mesh *preview = DRW_angelo_preview_mesh_get(*ob, &preview_use_hide);
+      Mesh &mesh = preview ? *preview : DRW_mesh_get_for_drawing(*id_cast<Mesh *>(ob->data));
       DRW_mesh_batch_cache_create_requested(task_graph,
                                             *ob,
-                                            DRW_object_get_data_for_drawing<Mesh>(*ob),
+                                            mesh,
                                             *scene,
                                             is_paint_mode,
-                                            use_hide);
+                                            preview ? preview_use_hide : use_hide);
       break;
+    }
     case OB_CURVES_LEGACY:
     case OB_FONT:
     case OB_SURF:

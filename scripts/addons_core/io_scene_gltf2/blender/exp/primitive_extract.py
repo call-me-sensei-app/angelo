@@ -2,9 +2,24 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import os
 import numpy as np
 from copy import deepcopy
 from mathutils import Vector
+
+
+def _native_fast():
+    """The native mesh extraction module (``_bpy._gltf_fast``), or None where the build has none."""
+    try:
+        import _bpy
+        return getattr(_bpy, "_gltf_fast", None)
+    except Exception:
+        return None
+
+
+# The native extractor writes the stock exporter's file byte for byte (same vertex order, indices and bounds; proved
+# by io_gltf_fast_parity_test), so it is on by default. ANGELO_GLTF_DISABLE_FAST_PATH=1 turns it off for an export.
+_GLTF_FAST = _native_fast()
 from ...blender.com.data_path import get_sk_exported
 from ...io.com.constants import ROUNDING_DIGIT
 from ...io.exp.user_extensions import export_user_extensions
@@ -16,6 +31,228 @@ from .material.texture_info import gather_udim_texture_info
 from . import skins as gltf2_blender_gather_skins
 from . attribute_utils import extract_attribute_data
 
+# Diagnostic flag inspected by verification tests to confirm fast-path engagement vs fallback.
+_LAST_FAST_PATH_USED = False
+
+
+def _build_fast_attributes_dict(raw_attrs):
+    vertex_count = raw_attrs['vertex_count']
+    # The bounds as the stock exporter takes them (accessors.array_to_accessor): NumPy's own reduction, so a signed
+    # zero comes out as it does there.
+    positions = np.frombuffer(raw_attrs['pos_bytes'], dtype=np.float32).reshape(-1, 3)
+    attrs = {
+        'POSITION': {
+            '_gltf_fast_bytes': raw_attrs['pos_bytes'],
+            'count': vertex_count,
+            'min': np.amin(positions, axis=0).tolist() if vertex_count else [0.0, 0.0, 0.0],
+            'max': np.amax(positions, axis=0).tolist() if vertex_count else [0.0, 0.0, 0.0],
+            'component_type': gltf2_io_constants.ComponentType.Float,
+            'data_type': gltf2_io_constants.DataType.Vec3,
+        }
+    }
+    norm_bytes = raw_attrs['norm_bytes']
+    if norm_bytes is not None:
+        attrs['NORMAL'] = {
+            '_gltf_fast_bytes': norm_bytes,
+            'count': vertex_count,
+            'component_type': gltf2_io_constants.ComponentType.Float,
+            'data_type': gltf2_io_constants.DataType.Vec3,
+        }
+    for uv_i, uv_bytes in enumerate(raw_attrs['uv_bytes']):
+        attrs['TEXCOORD_' + str(uv_i)] = {
+            '_gltf_fast_bytes': uv_bytes,
+            'count': vertex_count,
+            'component_type': gltf2_io_constants.ComponentType.Float,
+            'data_type': gltf2_io_constants.DataType.Vec2,
+        }
+    return attrs
+
+
+def _try_extract_primitives_fast(
+        materials,
+        blender_mesh,
+        uuid_for_skined_data,
+        blender_vertex_groups,
+        modifiers,
+        export_settings):
+    """Attempt native C++ bulk extraction for standard triangle meshes.
+
+    Returns `(primitives, additional_materials, shared_attributes)` on success, or `None` to
+    fall back seamlessly to stock `PrimitiveCreator`.
+    """
+    if _GLTF_FAST is None or os.environ.get("ANGELO_GLTF_DISABLE_FAST_PATH") == "1":
+        return None
+
+    # Fall back whenever an extension from outside this exporter is active: its hooks run during the export (material
+    # gathering included, before the native call) and can change the settings or data the extraction reads, which only
+    # the stock path follows. The exporter's own (game physics, added to every export) reads the scene and writes its
+    # extension after extraction, the same on both paths.
+    exporter = __name__.split('.')[0]
+    for extension in export_settings.get('gltf_user_extensions') or ():
+        if type(extension).__module__.split('.')[0] != exporter:
+            return None
+    if export_settings.get('gltf_meshopt_compression'):
+        return None
+    if export_settings.get('gltf_loose_edges') or export_settings.get('gltf_loose_points'):
+        return None
+
+    use_normals = bool(export_settings.get('gltf_normals', True))
+    uv_layers = blender_mesh.uv_layers
+    num_uv_layers = len(uv_layers)
+    if use_normals and export_settings.get('gltf_tangents') and num_uv_layers > 0:
+        return None
+
+    # Fall back if armature skinning applies.
+    if export_settings.get('gltf_skins') and modifiers is not None:
+        for mod in modifiers:
+            if mod.type == "ARMATURE" and mod.object is not None:
+                return None
+
+    # Fall back if exported shape keys exist.
+    if blender_mesh.shape_keys is not None and export_settings.get('gltf_morph'):
+        if ((blender_mesh.is_evaluated is True and blender_mesh.get('gltf2_mesh_applied') is not None)
+                or blender_mesh.is_evaluated is False):
+            if len(get_sk_exported(blender_mesh.shape_keys.key_blocks)) > 0:
+                return None
+
+    # Fall back if exported custom attributes (_ or KHR_) exist on non-EDGE exportable domains.
+    if export_settings.get('gltf_attributes'):
+        for attr in blender_mesh.attributes:
+            name = attr.name
+            if not (name.startswith("_") or name.startswith("KHR_")):
+                continue
+            if attr.domain == "EDGE":
+                continue
+            if (gltf2_blender_conversion.get_component_type(attr.data_type) is not None and
+                    gltf2_blender_conversion.get_data_type(attr.data_type) is not None):
+                return None
+
+    uv_names = [uv.name for uv in uv_layers] if export_settings.get('gltf_texcoords', True) else []
+    uv_names_set = set(uv_names)
+    yup = bool(export_settings.get('gltf_yup', True))
+    split_by_material = (export_settings.get('gltf_materials', 'EXPORT') != 'NONE')
+    shared_accessors = bool(export_settings.get('gltf_shared_accessors', False))
+
+    # Run cheap material/UDIM/attribute-UV/VC eligibility checks BEFORE invoking native C++
+    # extraction so fallback paths never waste triangulation, deduplication, or buffer copies.
+    if len(blender_mesh.polygons) == 0:
+        used_mat_indices = []
+    elif not split_by_material:
+        used_mat_indices = [-1]
+    elif hasattr(_GLTF_FAST, 'get_used_material_indices'):
+        used_mat_indices = _GLTF_FAST.get_used_material_indices(blender_mesh)
+        if used_mat_indices is None:
+            return None
+    else:
+        return None
+
+    no_materials = True
+    deferred_warnings = []
+    warned_vc_nodetree = False
+    vc_mode = export_settings.get('gltf_vertex_color', 'MATERIAL')
+    active_vc_no_mat = export_settings.get('gltf_active_vertex_color_when_no_material', False)
+    vc_name_setting = export_settings.get('gltf_vertex_color_name', '')
+    color_attrs = blender_mesh.color_attributes
+
+    for mat_idx in used_mat_indices:
+        _, base_material, material_info = get_base_material(mat_idx, materials, export_settings)
+        if base_material is not None:
+            no_materials = False
+        # UDIM textures require UV-tile splitting in stock Python path.
+        if material_info['udim_info']:
+            return None
+        # Custom-attribute UVMaps (not regular uv_layers) require stock Python path.
+        for uv_entry in material_info['uv_info'].values():
+            if uv_entry.get('type') == 'Attribute' and uv_entry['value'] not in uv_names_set:
+                return None
+        # Vertex color eligibility check mirroring `PrimitiveCreator.manage_VC` without logging
+        # duplicate warnings before we know whether the fast path succeeds.
+        if vc_mode != "NONE":
+            vc_info = material_info['vc_info']
+            color_type = vc_info['color_type']
+            alpha_type = vc_info['alpha_type']
+            if color_type is None and alpha_type is None:
+                if (base_material is not None and vc_mode in ("ACTIVE", "NAME")) or (
+                        base_material is None and active_vc_no_mat is True):
+                    if (base_material is not None and vc_mode == "ACTIVE") or (
+                            base_material is None and active_vc_no_mat is True):
+                        if color_attrs.render_color_index != -1:
+                            return None
+                    elif base_material is not None and vc_mode == "NAME":
+                        if color_attrs.find(vc_name_setting) != -1:
+                            return None
+                elif base_material is not None and vc_mode == "MATERIAL":
+                    if not warned_vc_nodetree and color_attrs.active_color_index != -1:
+                        deferred_warnings.append(
+                            'The active Vertex Color will not be exported, as it is not used in the node tree of the material'
+                        )
+                        warned_vc_nodetree = True
+            elif color_type is None and alpha_type is not None:
+                deferred_warnings.append(
+                    'We are not managing this case for now (Vertex Color alpha without color)'
+                )
+            else:
+                vc_color_name = None
+                if vc_mode == "NAME":
+                    if color_attrs.find(vc_name_setting) != -1:
+                        vc_color_name = vc_name_setting
+                elif vc_mode == "ACTIVE":
+                    if color_attrs.render_color_index != -1:
+                        vc_color_name = color_attrs[color_attrs.render_color_index].name
+                else:
+                    if color_type == "name":
+                        vc_color_name = vc_info['color']
+                    elif color_type == "active":
+                        if color_attrs.render_color_index != -1:
+                            vc_color_name = color_attrs[color_attrs.render_color_index].name
+                if vc_color_name is not None:
+                    return None
+
+    if export_settings.get('gltf_all_vertex_colors') is True and len(color_attrs) > 0:
+        if (not no_materials) or active_vc_no_mat is True:
+            return None
+
+    extracted = _GLTF_FAST.extract_mesh_primitives(
+        blender_mesh, use_normals, uv_names, yup, split_by_material, shared_accessors
+    )
+    if extracted is None:
+        return None
+
+    for warning_msg in deferred_warnings:
+        export_settings['log'].warning(warning_msg)
+
+    raw_primitives, raw_shared = extracted
+
+    primitives = []
+    if not shared_accessors:
+        for raw_prim in raw_primitives:
+            primitives.append({
+                'attributes': _build_fast_attributes_dict(raw_prim['attrs']),
+                'indices': {
+                    '_gltf_fast_bytes': raw_prim['indices_bytes'],
+                    'count': raw_prim['index_count'],
+                    'component_type': raw_prim['index_component_type'],
+                },
+                'material': raw_prim['material'],
+                'uvmap_attributes_index': {},
+            })
+        export_settings['log'].info('Primitives created: %d' % len(primitives))
+        return primitives, [None] * len(primitives), None
+    else:
+        for raw_prim in raw_primitives:
+            primitives.append({
+                'indices': {
+                    '_gltf_fast_bytes': raw_prim['indices_bytes'],
+                    'count': raw_prim['index_count'],
+                    'component_type': raw_prim['index_component_type'],
+                },
+                'material': raw_prim['material'],
+                'uvmap_attributes_index': {},
+            })
+        shared_attrs = _build_fast_attributes_dict(raw_shared) if (raw_shared is not None and primitives) else None
+        export_settings['log'].info('Primitives created: %d' % len(primitives))
+        return primitives, [None] * len(primitives), shared_attrs
+
 
 def extract_primitives(
         materials,
@@ -25,8 +262,22 @@ def extract_primitives(
         modifiers,
         export_settings):
     """Extract primitives from a mesh."""
+    global _LAST_FAST_PATH_USED
     export_settings['log'].info("Extracting primitive: " + blender_mesh.name)
 
+    fast_result = _try_extract_primitives_fast(
+        materials,
+        blender_mesh,
+        uuid_for_skined_data,
+        blender_vertex_groups,
+        modifiers,
+        export_settings,
+    )
+    if fast_result is not None:
+        _LAST_FAST_PATH_USED = True
+        return fast_result
+
+    _LAST_FAST_PATH_USED = False
     primitive_creator = PrimitiveCreator(
         materials,
         blender_mesh,

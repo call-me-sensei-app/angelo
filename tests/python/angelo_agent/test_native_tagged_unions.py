@@ -131,8 +131,9 @@ def mutated_plans(plan, most=30):
 @unittest.skipIf(Draft202012Validator is None, required_skip("jsonschema is not installed"))
 class EquivalenceTests(unittest.TestCase):
     def test_both_forms_accept_exactly_the_same_plans(self):
-        before, after = Draft202012Validator(one_of_plan()), Draft202012Validator(native_plan_schema())
-        Draft202012Validator.check_schema(native_plan_schema())
+        # The exact typed form (ANGELO_LEAN_PLAN_SCHEMA=0); the lean envelope, on by default, is plan_schema's.
+        before, after = Draft202012Validator(one_of_plan()), Draft202012Validator(native_plan_schema(lean=False))
+        Draft202012Validator.check_schema(native_plan_schema(lean=False))
         checked = differ = 0
         for plan in corpus():
             self.assertTrue(after.is_valid(plan), plan)
@@ -145,7 +146,7 @@ class EquivalenceTests(unittest.TestCase):
         self.assertEqual(differ, 0)
 
     def test_every_union_still_has_one_member_per_tag(self):
-        plan = native_plan_schema()
+        plan = native_plan_schema(lean=False)   # The exact typed form; the lean envelope has no union.
         tag, exact, deferred = members(plan["properties"]["operations"]["items"])
         self.assertEqual(tag, "tool")
         self.assertEqual(set(exact) | set(deferred), {tool["name"] for tool in TOOLS})
@@ -181,7 +182,7 @@ class ErrorTests(unittest.TestCase):
     }
 
     def test_a_mismatch_names_its_field_in_under_a_thousand_characters(self):
-        plan, before = native_plan_schema(), one_of_plan()
+        plan, before = native_plan_schema(lean=False), one_of_plan()
         for name, (value, path, reason) in self.MISTAKES.items():
             with self.subTest(name):
                 text = mismatch(value, plan)
@@ -193,7 +194,7 @@ class ErrorTests(unittest.TestCase):
                 self.assertEqual(shown(text), text)
 
     def test_an_unknown_tool_or_kind_lists_the_choices(self):
-        plan = native_plan_schema()
+        plan = native_plan_schema(lean=False)
         for value, path in (({"operations": [{"tool": "angelo_move", "arguments": {}}]}, "/operations/0/tool"),
                             (program({"kind": "move", "target": "o3", "parameters": {}}),
                              "/operations/0/arguments/operations/0/kind")):
@@ -202,9 +203,9 @@ class ErrorTests(unittest.TestCase):
             self.assertIn("%s: must be equal to one of the allowed values" % path, text)
 
     def test_valid_plans_have_no_answer(self):
-        plan = native_plan_schema()
-        for value in corpus():
-            self.assertIsNone(mismatch(value, plan), value)
+        for plan in (native_plan_schema(lean=False), native_plan_schema(lean=True)):
+            for value in corpus():
+                self.assertIsNone(mismatch(value, plan), value)
 
 
 if __name__ == "__main__":

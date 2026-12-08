@@ -7,6 +7,8 @@
  */
 
 #include <cmath>
+#include <cstring>
+#include <memory>
 
 #include "BKE_lib_id.hh"
 #include "BKE_library.hh"
@@ -69,8 +71,13 @@ std::recursive_mutex &text_runtime_mutex_get()
 struct SeqFontMap {
   /* File path -> font ID mapping for file-based fonts. */
   Map<std::string, int> path_to_file_font_id;
-  /* Datablock name -> font ID mapping for memory (datablock) fonts. */
-  Map<std::string, int> name_to_mem_font_id;
+  /* Datablock name -> font IDs for memory (datablock) fonts. Angelo: every live version (each its
+   * own bytes), so strips keeping an older version alive share it instead of loading it again. */
+  Map<std::string, Vector<int>> name_to_mem_font_ids;
+  /* Angelo: a memory font's own copy of its bytes, by font ID, freed when the font is. BLF reads a
+   * memory font's bytes for as long as it is loaded, and the packed file they came from can be
+   * unpacked or freed while a strip still uses the font. */
+  Map<int, std::unique_ptr<Vector<uchar>>> mem_font_bytes;
 
   /* Font access mutex. Recursive since it is locked from
    * text strip rendering, which can call into loading from within. */
@@ -87,10 +94,15 @@ void fontmap_clear()
     BLF_unload_id(item.value);
   }
   g_font_map.path_to_file_font_id.clear();
-  for (const auto &item : g_font_map.name_to_mem_font_id.items()) {
-    BLF_unload_id(item.value);
+  for (const auto &item : g_font_map.name_to_mem_font_ids.items()) {
+    for (const int fontid : item.value) {
+      BLF_unload_id(fontid);
+    }
   }
-  g_font_map.name_to_mem_font_id.clear();
+  g_font_map.name_to_mem_font_ids.clear();
+  /* Fonts other strips still hold keep their bytes until they are unloaded. */
+  g_font_map.mem_font_bytes.remove_if(
+      [](const auto &item) { return !BLF_is_loaded_id(item.key); });
 
   if (g_fallback_font_id >= 0) {
     BLF_unload_id(g_fallback_font_id);
@@ -111,44 +123,50 @@ static int strip_load_font_file(const std::string &path)
       [&](int *fontid) {
         /* Path already in cache: add reference to already loaded font,
          * or load a new one in case that
-         * font id was unloaded behind our backs. */
-        if (*fontid >= 0) {
-          if (BLF_is_loaded_id(*fontid)) {
-            BLF_addref_id(*fontid);
-          }
-          else {
-            *fontid = BLF_load_unique(path.c_str());
-          }
+         * font id was unloaded behind our backs.
+         * Angelo: also after an earlier failed load (-1, e.g. all font slots were in use). */
+        if (*fontid >= 0 && BLF_is_loaded_id(*fontid)) {
+          BLF_addref_id(*fontid);
+        }
+        else {
+          *fontid = BLF_load_unique(path.c_str());
         }
         return *fontid;
       });
   return fontid;
 }
 
+/** Angelo: a unique memory font from a copy of `data` the map keeps until the font is unloaded. */
+static int strip_load_font_mem_copy(const std::string &name, const uchar *data, int data_size)
+{
+  auto bytes = std::make_unique<Vector<uchar>>(Span<uchar>(data, data_size));
+  const int fontid = BLF_load_mem_unique(name.c_str(), bytes->data(), data_size);
+  if (fontid >= 0) {
+    g_font_map.mem_font_bytes.add_overwrite(fontid, std::move(bytes));
+  }
+  return fontid;
+}
+
 static int strip_load_font_mem(const std::string &name, const uchar *data, int data_size)
 {
   std::lock_guard lock(g_font_map.mutex);
-  int fontid = g_font_map.name_to_mem_font_id.add_or_modify(
-      name,
-      [&](int *fontid) {
-        /* New name: load font. */
-        *fontid = BLF_load_mem_unique(name.c_str(), data, data_size);
-        return *fontid;
-      },
-      [&](int *fontid) {
-        /* Name already in cache: add reference to already loaded font,
-         * or (if we're on the main thread) load a new one in case that
-         * font id was unloaded behind our backs. */
-        if (*fontid >= 0) {
-          if (BLF_is_loaded_id(*fontid)) {
-            BLF_addref_id(*fontid);
-          }
-          else {
-            *fontid = BLF_load_mem_unique(name.c_str(), data, data_size);
-          }
-        }
-        return *fontid;
-      });
+  /* Angelo: a live font of this name made from the same bytes, compared with the copy it keeps (an
+   * address alone can be reused by other data once the packed file was freed). Loaded and compared
+   * when a strip loads its font, not per frame. */
+  Vector<int> &fontids = g_font_map.name_to_mem_font_ids.lookup_or_add_default(name);
+  for (const int fontid : fontids) {
+    const std::unique_ptr<Vector<uchar>> *bytes = g_font_map.mem_font_bytes.lookup_ptr(fontid);
+    if (bytes && (*bytes)->size() == data_size && BLF_is_loaded_id(fontid) &&
+        memcmp((*bytes)->data(), data, size_t(data_size)) == 0)
+    {
+      BLF_addref_id(fontid);
+      return fontid;
+    }
+  }
+  const int fontid = strip_load_font_mem_copy(name, data, data_size);
+  if (fontid >= 0) {
+    fontids.append(fontid);
+  }
   return fontid;
 }
 
@@ -160,7 +178,13 @@ static void strip_unload_font(int fontid)
    * it from our maps. */
   if (unloaded) {
     g_font_map.path_to_file_font_id.remove_if([&](auto item) { return item.value == fontid; });
-    g_font_map.name_to_mem_font_id.remove_if([&](auto item) { return item.value == fontid; });
+    for (auto item : g_font_map.name_to_mem_font_ids.items()) {
+      if (item.value.contains(fontid)) {
+        item.value.remove_first_occurrence_and_reorder(fontid);
+      }
+    }
+    g_font_map.name_to_mem_font_ids.remove_if([](auto item) { return item.value.is_empty(); });
+    g_font_map.mem_font_bytes.remove(fontid); /* Angelo: its bytes go with it. */
   }
 }
 
@@ -1070,6 +1094,10 @@ static void apply_text_alignment(const TextVars *data,
 
 void text_effect_update_runtime(const RenderData *context, TextVars &text, const int2 image_size)
 {
+  /* Angelo: every caller under the runtime lock (it is recursive; most callers hold it already).
+   * The Add Text operators did not, while a prefetch or render worker can be laying out another
+   * strip with the same process-wide fallback font, changing its size and flags under it. */
+  std::scoped_lock runtime_lock(text_runtime_mutex);
   if (text.runtime == nullptr) {
     text.runtime = MEM_new<TextVarsRuntime>(__func__);
   }

@@ -73,6 +73,16 @@ struct DrawEngine {
 
   char info[GPU_INFO_SIZE] = {'\0'};
 
+  /**
+   * Angelo: the last #draw of a viewport showed a stand-in for the scene while what it needs is still being
+   * prepared (EEVEE: a cleared view, or default materials while its shaders compile; an external engine such as
+   * Cycles: no first result yet, RenderEngine::angelo_first_result_pending).
+   * Background work that leaves the picture as it is (optimized variants and their warm-up on Metal, Vulkan
+   * pipelines) does not count. #DRW_draw_view copies it to the region
+   * (#bke::ARegionRuntimeFlag::ANGELO_ENGINE_PREPARING, `Region.angelo_engine_preparing`).
+   */
+  bool angelo_preparing = false;
+
   bool used = false;
 
   virtual ~DrawEngine() = default;
@@ -196,6 +206,10 @@ bool DRW_object_use_hide_faces(const Object *ob);
 bool DRW_object_is_visible_psys_in_active_context(const Object *object,
                                                   const ParticleSystem *psys);
 
+/** A borrowed stand-in for native viewport drawing only. Valid through the current sync. */
+Mesh *DRW_angelo_preview_mesh_get(const Object &object, bool *r_use_hide = nullptr);
+int DRW_object_material_used_for_drawing(const Object &object);
+
 /**
  * Convenient accessor for object data, that also automatically returns
  * the base or tessellated mesh depending if GPU subdivision is enabled.
@@ -218,6 +232,9 @@ inline Mesh &DRW_mesh_get_for_drawing(Mesh &mesh)
 template<> inline Mesh &DRW_object_get_data_for_drawing(const Object &object)
 {
   BLI_assert(object.type == OB_MESH);
+  if (Mesh *preview = DRW_angelo_preview_mesh_get(object)) {
+    return *preview;
+  }
   return DRW_mesh_get_for_drawing(*id_cast<Mesh *>(object.data));
 }
 
@@ -297,6 +314,7 @@ struct DRWContext {
 
   struct {
     bool draw_background = false;
+    bool angelo_preview_meshes = false;
   } options;
 
   /** Convenience pointer to text_store owned by the viewport */

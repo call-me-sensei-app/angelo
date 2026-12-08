@@ -289,6 +289,39 @@ void BKE_animsys_nla_remap_keyframe_values(NlaKeyframingContext *context,
                                            BitVector<> &r_values_mask);
 
 /**
+ * Angelo: whether #BKE_animsys_nla_remap_keyframe_values passes values through unchanged for
+ * `context` (none, or a full-influence Replace strip with no upper tracks evaluating), so the
+ * Action's raw output reaches RNA as it is; the same decision the remapping takes.
+ */
+bool BKE_animsys_nla_remap_is_identity(const NlaKeyframingContext *context);
+
+/**
+ * Angelo: whether the remapping passes `rna_path[index]` through unchanged: the context is the
+ * identity (#BKE_animsys_nla_remap_is_identity), or its edited strip is a full-influence Replace
+ * strip and no upper strip evaluating at this frame plays an F-Curve for that channel on any
+ * playing layer (the upper tracks are the only correction then). An upper strip whose channels
+ * cannot be read (a meta or transition strip) counts as playing it.
+ */
+bool BKE_animsys_nla_remap_channel_passes_through(const NlaKeyframingContext *context,
+                                                  blender::StringRefNull rna_path,
+                                                  int index);
+
+/**
+ * Angelo: evaluate `strip_values` (for elements where `strip_animated` is true) forward through
+ * the NLA keyframing context — blended onto the lower stack by the edited strip's blend mode and
+ * influence, then through every upper strip in `context->upper_estrips` — writing the final
+ * NLA-blended values into `r_blended_values`. Returns false when the edited strip does not
+ * evaluate or has strip time modifiers that remap strip time.
+ */
+bool BKE_animsys_nla_eval_keyframe_values(NlaKeyframingContext *context,
+                                          PointerRNA *prop_ptr,
+                                          PropertyRNA *prop,
+                                          Span<float> strip_values,
+                                          Span<bool> strip_animated,
+                                          const AnimationEvalContext *anim_eval_context,
+                                          MutableSpan<float> r_blended_values);
+
+/**
  * Free all cached contexts from the list.
  */
 void BKE_animsys_free_nla_keyframing_context_cache(ListBaseT<NlaKeyframingContext> *cache);

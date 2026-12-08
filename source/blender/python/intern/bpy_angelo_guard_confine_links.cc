@@ -185,7 +185,24 @@ std::wstring parent(const std::wstring &folder, const std::wstring &root)
   return (cut == std::wstring::npos || cut + 1 <= root.size()) ? root : folder.substr(0, cut);
 }
 
+thread_local bool fail_tag_lookup_override = false;
+
 }  // namespace
+
+bool fail_tag_lookup_for_test()
+{
+  return fail_tag_lookup_override;
+}
+
+ScopedFailTagLookup::ScopedFailTagLookup() : previous_(fail_tag_lookup_override)
+{
+  fail_tag_lookup_override = true;
+}
+
+ScopedFailTagLookup::~ScopedFailTagLookup()
+{
+  fail_tag_lookup_override = previous_;
+}
 
 bool reparse_tag_keeps_data(const uint32_t tag)
 {

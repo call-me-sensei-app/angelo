@@ -25,6 +25,7 @@ TASK_SET = "steering"
 # deadline already allows twice per task (eval_live_agent.run_trial).
 WAIT_S = float(os.environ.get("ANGELO_EVAL_TASK_TIMEOUT", "300"))
 NAMES = {"$a": "Steer A", "$b": "Steer B", "$c": "Steer C", "$d": "Steer D"}
+SCENE_OBJECTS = tuple(NAMES.values())   # Named in no shipped text the model reads (eval_leaks).
 
 
 def _unit(alias, x, size=1.0):

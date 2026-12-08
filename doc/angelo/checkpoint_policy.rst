@@ -72,6 +72,32 @@ A restored document is never its private BASE file's content (that file lacks
 the installed Sculpt state), so the read leaves it modified: quit prompts and
 auto-save writes it.
 
+Terminal one-file import recovery
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An attachment or Team Library scene import that cannot settle its native
+Undo transaction can retain its guard on the document. If native rollback is
+available, Asset Recovery still uses the import's retained Before. For a
+terminal receipt, the activity row offers scene recovery for the exact native
+transaction and the chat and request checkpoint bound before the import began.
+If rollback fails after dispatch, the native guard keeps protecting the Main
+left by the decoder and still admits that checkpoint. Retention protects the
+bound checkpoint during deferred delivery and native recovery. The checkpoint
+is prepared again using
+the sealed version 3 BASE or the sealed version 4 BASE and Sculpt companion.
+Native preparation reads retained descriptors and verifies the decoded files.
+
+Confirmation fixes the transaction and scene-only mode for execution. A dismissed
+or stale confirmation expires with its owner, and the settled activity row
+keeps the original receipt and loses its recovery action. The guard stays in
+force until the checkpoint's protection owns replacement. A refusal before
+replacement keeps the original import owner and receipt. Replacement retires
+the owner's private resources and preserves the original publication outcome.
+The UI uses the native replacement result to distinguish refusal from partial
+recovery. Successful recovery establishes the scene's initial Undo boundary.
+It keeps chat history, workspace files and their history markers. Its
+confirmation explains that the uncertain scene has no Undo restore snapshot.
+
 Content binding
 ~~~~~~~~~~~~~~~
 
@@ -472,11 +498,21 @@ metadata observations, not persistent generation tokens. Fresh ledger writes
 preserve current file journals and protection. Structural validation returns
 independent copies and cannot turn a caller-supplied dictionary into ownership.
 
-Creation and metadata replacement are separate operations. A failed metadata
-acknowledgment can follow visible replacement; the attempt then returns no
-writer, permits no retry, and keeps truthful partial state. Intent-only residue
-is measurable under its exact declared name but never becomes a creation fact
-from file presence. Unknown files and links retain the existing refusal rules.
+Creation and metadata replacement are separate operations. ``_native_output``
+declares each role in ``checkpoint.json`` before creating the empty
+``scene.blend@`` or ``sculpt.runtime@`` file, so an orderly write failure after
+creation leaves a declared intent-only entry that inventory measures cleanly.
+A failed metadata acknowledgment can follow visible replacement; the attempt
+then returns no writer, permits no retry, and keeps truthful partial state.
+Intent-only residue is measurable under its exact declared name but never
+becomes a creation fact from file presence. Unknown files and links retain the
+existing strict refusal rules. **Abrupt-stop limit:** each atomic metadata
+write (``checkpoint_filesystem._write_json``) stages a sibling ``.<uuid>.tmp``
+file before replacing ``checkpoint.json``; if the process terminates abruptly
+(crash or power loss) after creating that temporary file and before replacement
+or cleanup runs, the surviving ``.tmp`` file is treated as an unknown file and
+intentionally blocks inventory and pruning (fail closed) rather than silently
+sweeping unrecognized files.
 
 Close the native owner before calling ``abandon`` in ``finally``; active native
 ownership prevents premature descriptor closure. Abandon consumes resources before cleanup, closes
@@ -765,8 +801,8 @@ by identity (device and inode) on every folder from above the workspace down to
 the target and on each folder actually opened, so a case or Unicode spelling of
 a private folder on a filesystem that treats them as one is still refused;
 paths are compared too where a filesystem has no inode. The one exception is
-explicit: the chat's own default workspace (``<profile>/workspace``,
-``FileWorkspace(..., own=...)``), only when the workspace is exactly that real
+explicit: the chat's own folder (``<profile>/workspaces/<chat id>``,
+``chat_workspace``; ``FileWorkspace(..., own=...)``), only when the workspace is exactly that real
 folder (a link there grants nothing) and it is not itself private; then only the
 folders above it are exempt, never a private folder inside it. Folders Angelo
 makes for its own processes' state (a worker Blender's, a headless session's:
@@ -827,8 +863,9 @@ are recorded in the account-independent used-store list too. The
 retained-profile list keeps a last good copy beside it for a fresh process
 whose list cannot be read, and every state folder and account store Angelo used
 is recorded in the per-user data folder (``used-private-stores.json``). The
-checkpoint store's own workspace checks take the store's default workspace as
-their exception, and every reader or writer that opens a folder ``path()``
+checkpoint store's own workspace checks take the store's chat's own folder as
+their exception (a file journaled in the folder every chat shared before 2.2.0
+restores where ``chat_workspace.migrate`` moved it), and every reader or writer that opens a folder ``path()``
 admitted (the ``.blend`` metadata reader, Studio exports) opens it through
 ``FileWorkspace.folder``; a family member is matched by its name on disk where a file
 tool meets it, never by listing the temporary folder. File tools open the target
@@ -892,11 +929,13 @@ moves it into a private profile-wide store, ``<profile>/snapshot-store``:
   manifest: whole-file BLAKE2b-256 digest, size and ordered chunk IDs.
 * ``snapshot_ingest.py`` streams the full copy (no-follow, single link,
   unchanged while read), commits chunks and the manifest, **reassembles the
-  manifest and requires the exact whole-file digest, size and every chunk
-  digest**, then, under the profile transaction, re-checks the record and file
-  identity, records ``storage: "store"`` and ``scene_hash`` and only then deletes
-  the full copy. Any failure keeps the full copy authoritative and reports a
-  concise chat notice.
+  manifest while still holding the store lock** (so concurrent compaction cannot
+  retire a pack mid-read) and requires the exact whole-file digest, size and
+  every chunk digest, then releases the store lock before acquiring the profile
+  transaction to re-check the record, manifest, capture pin and file identity,
+  record ``storage: "store"`` and ``scene_hash`` and only then delete the full
+  copy. Any failure keeps the full copy authoritative and reports a concise chat
+  notice.
 
 Restore uses the same ``recovery_copy`` → ``open_mainfile`` path. For a stored
 point it writes the reassembled bytes into the working copy and refuses to open
@@ -905,13 +944,101 @@ anything whose whole-file digest or size differs from ``scene_hash`` /
 intermediate state restores: before ingestion (full copy), after a manifest
 commit but before adoption (full copy; the next start re-ingests and replaces the
 manifest), and after adoption with a leftover full copy (the store is
-authoritative; start-up recovery deletes the leftover once the manifest is
-confirmed). A crash while writing leaves only unreachable pack bytes, which the
-next writer truncates or removes. ``availability`` checks that the manifest
-exists; restore still verifies every byte.
+authoritative; start-up recovery verifies the store copy outside the profile
+transaction under the store lock, then briefly reacquires the profile
+transaction to re-check the record, manifest, capture pin and file identity
+before deleting the leftover). **Known limits:** if an adopted record's store
+manifest is damaged, start-up recovery preserves its leftover full copy and
+continues processing unrelated snapshots, but Restore still selects the store
+for that ``storage: "store"`` record even when the healthy full copy survives.
+Likewise, if an interrupted ingestion leaves a READY full copy whose committed
+manifest has a damaged chunk-ID list, start-up recovery queues the snapshot,
+``commit_manifest()`` fails and rolls back while trying to decode the old chunk
+list to adjust reference counts, and automatic repacking continues to fail on
+subsequent launches even though the intact full copy remains restorable.
+A crash while writing leaves only unreachable pack bytes, which the next writer
+truncates or removes. ``availability`` checks that the manifest exists; restore
+still verifies every byte.
 
 At start-up the worker queues every READY version-3 full copy oldest first,
-including snapshots captured before deduplication existed (migration). Each full
+including snapshots captured before deduplication existed (migration), and runs
+leftover full-copy verification in a separate task behind that finite startup
+batch and its retries and ahead of automatic retention maintenance; after the
+startup batch finishes, dispatch is FIFO and a queued or refreshed maintenance
+run keeps its slot so later captures cannot starve it. When a packing worker is
+running for the profile (``snapshot_service.running(root)``), native ordinary
+capture persists a pending-pack marker
+(``<profile>/checkpoint-pack-pending/<session>_<checkpoint>.pending``, kept
+outside ``checkpoint.json`` and checkpoint folders to preserve downgrade
+compatibility with released builds) in the same profile transaction as ``READY``
+publication, closing the interval before ingestion is submitted to the worker
+queue. While any version-3 full copy carries that marker or is queued/running
+for ingestion, maintenance keeps its FIFO slot and continues enforcing age
+limits, count limits, protection, physical-usage accounting and store cleanup,
+while the retention planner excludes those unpacked full copies from
+byte-pressure eviction so history that will fit after deduplication is not
+removed prematurely (over-limit notices are suppressed when deferred unpacked
+copies are the only reason usage exceeds ``max_bytes``). Ingestion clears the
+marker on adoption, skip, failure or busy-retry exhaustion (and pruning /
+orphan sweeps remove stale markers); once the deferred ingestion attempts finish
+(whether they succeed, are skipped, fail or exhaust busy retries), maintenance
+replans once against the actual post-ingest deduplicated or surviving full-copy
+state. **Known limits (deferral and lock-contention handoffs):** (1) after
+start-up, exhausting busy retries on a foreground ingestion defers recovery so a
+later submission can wake recovery in the priority deque and place rediscovered
+work ahead of ordinary FIFO tasks; likewise, a busy maintenance run handing its
+retry off to the main-thread pump releases its maintenance slot before the pump
+resubmits, which can let a later queued capture start first. (2) Two Angelo
+instances sharing a profile (unsupported for concurrent use): the persisted
+pending-pack marker lets a second instance's maintenance defer byte-only
+removals for newly published version-3 full copies across processes, but the
+second instance is not notified when the first finishes or fails packing (so a
+deferred replan in the second instance waits for its next maintenance trigger),
+and pre-existing unmarked full copies queued only in another instance's local
+start-up migration queue remain visible only to that instance's worker.
+(3) In ``snapshot_worker._maintain``, ``clean_store()`` runs after
+``enforce_retention()`` and before ``_deferred_replan`` is registered, so an
+I/O error raised by ``clean_store()`` on a pass that deferred byte removals can
+strand that deferred replan if the queued ingestion then fails or is skipped,
+leaving usage over budget until the next maintenance trigger. (4) In
+``test_native_w4_wake_and_snapshots.py``, the
+``ingest_failure_triggers_replan_via_service`` subtest holds pumping until after
+the first maintenance pass completes, so the blocking capture's ordinary
+``ingested`` event can schedule a pass alongside the failure-specific replan
+handoff (the direct-worker subtests and the gated-handoff failure fixture
+isolate the exact post-failure replan without a preceding ``ingested`` event).
+(5) If terminal marker removal (``checkpoint_pack_pending.clear``) fails with an
+I/O error on a failed, skipped or busy-exhausted ingestion while the full copy
+remains ``READY``, the surviving marker can keep deferring byte-only removals
+(orphan sweeps preserve markers for ``READY`` full copies) until ingestion is
+retried and succeeds or the marker is removed.
+(6) Cross-process worker captures in both hosted mode (default,
+``ANGELO_WORKER_CHAT_HOST=1``) and lane mode (``ANGELO_WORKER_CHAT_HOST=0``)
+keep the v2.2.0/release retention behavior: worker processes run without a local
+packing worker for the shared lead profile and do not publish pending-pack
+markers at ``READY``, so their unpacked full-copy bytes count immediately
+against ``max_bytes`` and can push older unprotected history out (in lane mode
+until the lead submits ingestion via ``after_capture()`` after the capture RPC
+returns; in hosted mode until a lead recovery scan discovers and queues them).
+Active-snapshot protection (``protected_snapshot_refs``) also keeps release
+limits and covers lead chats rather than worker chats: automatic maintenance
+protects a worker checkpoint only while its boundary is above that run's
+maintenance watermark (once at or below the watermark, automatic retention
+evaluates it under the configured count, age, and byte limits and can prune a
+live worker checkpoint); manual **Review Snapshot Retention** does not use the
+maintenance watermark and instead relies on its busy check (refusing to plan or
+prune while any chat is busy) and exact confirmation. Both modes are covered by
+a dedicated post-v2.3.0 cross-process retention design. (7) Local enqueue
+failure: if ``snapshot_service.after_capture()`` fails while submitting a
+locally marked capture to the running worker (``worker.submit_ingest``), it
+clears the pending-pack marker on disk without triggering an immediate replan,
+so any maintenance pass that already deferred byte-only removals on that marker
+waits until the next maintenance trigger (and the unpacked copy waits for a
+recovery scan).
+Transient profile-lock
+contention keeps one deferred startup scan eligible through adoption until
+migration finishes, and retention never double-counts a redundant full copy
+beside an already-accounted store manifest. Each full
 copy is deleted only after its reassembly verified byte-identical. Legacy
 version 1/2 records are never rewritten and stay full copies.
 Version4 pairs remain full copies; BASE adoption and leftover-copy deletion do
@@ -926,13 +1053,29 @@ and compaction copies the verified live chunks of packs with at least 25% (and
 directories are 0700 and files 0600; the directory chain is opened without
 following links, index files are checked as single-link private regular files
 before SQLite opens them by path (it cannot open a descriptor), and unknown
-files in ``packs`` stop maintenance without being removed. Writers hold a store
-lock (thread lock plus an inter-process file lock) that Blender's main thread
-never takes. Compaction relocates live data and therefore also holds the
-profile transaction, which restore holds while it reads; the lock order is
-always profile transaction, then store lock, and the worker only tries the store
-lock briefly while holding the transaction. Profiles holding deduplicated
-snapshots cannot be read by builds older than this storage format.
+files in ``packs`` stop maintenance without being removed. **Known limit
+(index side-file retry):** checking ``index.sqlite-wal`` and ``index.sqlite-shm``
+retries synchronously up to 8 checks with progressive backoff
+(``snapshot_store._retried``) when a side file vanishes mid-check; sustained
+WAL/SHM churn can request up to 163 ms of sleep per retry loop (up to 489 ms
+across three loops during one manual retention plan, plus I/O and scheduling),
+and exhaustion can still refuse the operation. Writers hold a store
+lock (thread lock plus an inter-process file lock; writer sessions cannot nest
+on the same thread) that Blender's main thread never takes. Compaction relocates
+live data and therefore also holds the profile transaction, which restore holds
+while it reads; the lock order is always profile transaction, then store lock,
+and maintenance tries the store lock without waiting (non-blocking) while
+holding the transaction, deferring cleanly on contention so another instance's
+ingestion or verification never stalls a capture. Garbage collection runs
+outside the profile transaction with a bounded store-lock wait, and a busy
+store cleanup keeps one deferred cleanup-only retry eligible independently of
+retention supersession with bounded backoff that yields to queued ingestion,
+without re-running retention.
+Policy saves coordinate with retention tombstone commits via a dedicated
+policy lock (``checkpoint-policy.lock``) independent of ``checkpoint.lock`` so
+a looser saved policy stops pending deletions without blocking behind Restore.
+Profiles holding deduplicated snapshots cannot be read by builds older than
+this storage format.
 
 File-journal before-images remain separate small files beside each record and
 are not deduplicated.
@@ -959,11 +1102,13 @@ explains the default beside the field: unchanged scene data is stored once, so
 Automatic removal never touches:
 
 * durably protected safety snapshots;
-* the current/active request snapshot of **every** chat; the main thread
+* the current/active request snapshot of every lead chat; the main thread
   collects these references for each run (``snapshot_service.request_maintenance``)
-  together with the timeline position at that moment, and points captured after
-  that position are protected too because their chats may not have bound them
-  yet;
+  together with the timeline position (watermark) at that moment, and points
+  captured after that watermark are protected on that automatic run too because
+  their chats may not have bound them yet (worker chats in hosted and lane modes
+  are not covered by ``protected_snapshot_refs`` and rely only on this watermark
+  during automatic maintenance; see "Deduplicated storage", known limit (6));
 * checkpoints owning write versions at or after the earliest retained capture
   boundary (the file-restore dependency rule below), and legacy points whose
   journal order cannot be proved. A READY capture, and any version 4 capture,
@@ -1021,12 +1166,17 @@ same way and re-checks only those under the transaction.
 A reference is a ``(session_uuid, checkpoint_uuid)`` pair or
 ``session_uuid/checkpoint_uuid`` string. Do not pass ``None`` references. The
 dependency rule is deliberately conservative and can leave a budget unmet; it
-does not compact or rewrite history. When it reinstates a candidate, selection
+does not compact or rewrite history. Batches are ordered so every committed
+prefix preserves the file-restore chain of every surviving point, and mutual
+dependencies stay protected. When it reinstates a candidate, selection
 repeats so that a later unprotected point can still be chosen.
 
 Byte accounting: the budget covers snapshot folders (metadata, journal
 before-images, full copies awaiting ingestion) plus the store's live chunk bytes
-(stored size, after compression) and index files. Shared chunks are counted
+(stored size, after compression) and index files; locally marked or queued full
+copies defer byte-only eviction until packed, whereas unmarked unpacked worker
+copies count immediately and can push older history out (see "Deduplicated
+storage", known limit (6)). Shared chunks are counted
 once. A candidate's ``bytes`` are its own files plus the store bytes its removal
 actually releases after the earlier candidates, that is, the chunks no remaining
 snapshot references (``store_bytes``). Removing an old point whose blocks newer
@@ -1046,9 +1196,11 @@ still has backing data. Deleted points cannot be used as file-journal anchors.
 Already-completed restore copies in ``recoveries`` are not candidates and are
 not included in these budgets.
 
-The manual review still requires ``user_confirmed=True`` and rejects a plan if
-the inventory, exact candidates or supplied protected references changed (a
-finished ingestion also changes the inventory). Malformed, missing, linked or
+The manual review (**Review Snapshot Retention**) does not use the automatic
+maintenance watermark; instead it refuses to plan or prune while any chat is
+busy, requires ``user_confirmed=True`` for the exact listed snapshots, and
+rejects a plan if the inventory, exact candidates or supplied protected
+references changed (a finished ingestion also changes the inventory). Malformed, missing, linked or
 unexpected storage fails closed. Only named regular files in validated UUID
 snapshot directories are unlinked, never arbitrary directories, credentials or
 original user projects. Removal is unavailable when the platform can anchor
@@ -1186,23 +1338,38 @@ Windows file anchoring
 ----------------------
 
 The file tools, ``angelo_studio_export``, file journals and restores, and every
-snapshot read, write and removal go through ``checkpoint_filesystem``. On macOS
-and Linux a folder is a directory descriptor (``openat``/``O_NOFOLLOW``). On
-Windows (``anchored_windows.py`` over the ctypes binding ``windows_nt.py``) it is
+steady-state snapshot read, write and removal go through ``checkpoint_filesystem``.
+On macOS and Linux a folder is a directory descriptor (``openat``/``O_NOFOLLOW``).
+On Windows (``anchored_windows.py`` over the ctypes binding ``windows_nt.py``) it is
 a directory handle with the same guarantee; there is no path-string fallback on
-either.
+either. The exceptional seal-recovery scan (``checkpoint_seal._sealed_records``,
+reached when ``cutoff.json`` or the seal key is missing or damaged—including
+on a request recovering via ``_request_key`` -> ``_signing_key``—or when
+verifying a checkpoint with an unknown seal ID reaches ``_profile_key_id`` to
+refuse a rotated or foreign key even while the current cutoff and key are
+healthy) is a documented exception to this handle-anchoring guarantee: it reads
+``checkpoint.json`` through ``shared_replace.open_file(..., nofollow=True)``
+(sharing delete on Windows, with ``nofollow.guarded`` two-look verification on
+the final component) after ``is_symlink()`` checks. Consequently, it does not
+anchor parent directories: on Windows, a directory junction at a session or
+record directory can pass ``is_symlink()`` filters, and on POSIX, replacing a
+checked ancestor directory with a symlink between traversal and open can
+redirect the scan despite final-component ``O_NOFOLLOW``. In either ancestor
+case, the scan can read checkpoint metadata outside the profile.
 
 **Threat model.** The inputs are untrusted: the relative paths a model chooses,
 and a workspace that may hold hostile entries (a cloned project with symbolic
 links, junctions or mount points pointing outside it, 8.3 short-name aliases,
 alternate data streams) or be changed by another process while Angelo works
 (folders renamed or replaced by links between Angelo's check and its effect).
-The guarantee: every read, write, publication, replacement and deletion acts on
-an object reached from the volume root through real directories only, so nothing
-outside the selected workspace (or Angelo's private profile) is read, created,
-changed or deleted, whatever is swapped during the operation. Out of scope, as on
-POSIX: a program running as the same user can change the workspace directly, and
-kernel filter drivers are trusted.
+The guarantee (for handle-anchored operations through ``checkpoint_filesystem``,
+excluding the seal-recovery scan exception noted above): every read, write,
+publication, replacement and deletion acts on an object reached from the volume
+root through real directories only, so nothing outside the selected workspace
+(or Angelo's private profile) is read, created, changed or deleted, whatever is
+swapped during the operation. Out of scope, as on POSIX: a program running as
+the same user can change the workspace directly, and kernel filter drivers are
+trusted.
 
 **How Windows keeps it.**
 
@@ -1261,8 +1428,10 @@ kernel filter drivers are trusted.
 
 * A data reparse point that is not a link (OneDrive placeholder, deduplicated or
   compressed file) is a file: it is read through a reopened handle that must be
-  the same file (same volume and file ID), and is never written in place; writes
-  publish a new file. No OneDrive folder has been tested.
+  the same file (same volume and file ID). Workspace writes publish a new file.
+  Only File > Export opts into opening a picked existing file through its
+  provider for an in-place write, with the same identity check. No OneDrive
+  folder has been tested.
 * Windows keeps only the owner-write bit of a POSIX mode (as read-only). Private
   storage relies on the per-user profile folder's access list (``%LOCALAPPDATA%``).
 * NTFS journals directory metadata itself; Angelo does not flush directories
@@ -1471,6 +1640,45 @@ kernel filter drivers are trusted.
   reparse point even from an open with ``FILE_OPEN_REPARSE_POINT``, so such a file
   reads and is replaced like any other. A reparse point no driver handles fails
   closed on read.
+
+Single opens that must not follow a link (``nofollow``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Outside the anchored backend, an open of one name that must not follow a link
+(a preset, a record, a key, a marker, a private file) goes through
+``angelo_agent.nofollow``: ``nofollow.open``, or ``shared_replace.open_shared`` /
+``open_file`` with ``nofollow=True``. Windows has no ``O_NOFOLLOW`` (it reads as 0),
+so a bare flag refused a link on POSIX and followed one on Windows (2.3.0's R3
+release run: a shape key preset loaded through a symbolic link). POSIX keeps the
+flag. Windows looks at the final component twice (``lstat``), before and after
+the open: a link or name-surrogate reparse point at either look is refused
+(``ELOOP``); otherwise the descriptor is kept when it is the plain file seen at the
+first look (a writer's atomic replace since then leaves the reader its file) or the
+plain file at the name now. A file identity of zero (some SMB or NAS servers) is
+unknown, never a match: then the descriptor is kept only when the second look
+succeeded, saw a plain file, and both comparisons were inconclusive. A name missing at the second look leaves the first
+look's identity to decide; a second look that fails otherwise (a delete still
+pending answers "access denied", which can hide what is there) refuses the open.
+On POSIX a journal rewrite locks the file at the name itself (a file replaced
+between its open and its lock, or created after an open found none, is let go and
+the name opened again); on Windows there is no lock: the rewrite closes its handle
+and checks the name again just before the replace, and the lease and the worker
+hand-off keep one writer where a lease can be had (``session_lease.held`` lets a
+store write when no lease file can be opened or locked, for instance a read-only
+state folder: a save that then fails reports why, and one that succeeds is not
+guarded by a lease). Either way it trusts a held file's CRC only when the
+descriptor is verifiably that file: equal, known device and file IDs, never a name
+gone since the open (``session_guard._open_destination``). Limits: a transient link to the very file seen first passes (the descriptor
+is that file); a link followed by the open and gone by the second look can pass
+where no identity is known; a create or truncate has acted on a link's target
+before the second look; ancestor folders are not looked at. A caller that judges
+the opened file (owner, access list) judges the descriptor, never the name
+(``external_cli_protocol._private_file``: ``windows_private.private_descriptor``). The chat lease opens its own name on Windows
+(``FILE_FLAG_OPEN_REPARSE_POINT``) and refuses a reparse point before it locks or
+writes anything. ``O_CREAT | O_EXCL`` and ``dir_fd`` opens need no help (they
+follow nothing, or are POSIX's). ``test_native_nofollow_opens`` scans the literal
+spellings of ``O_NOFOLLOW`` in the add-on and holds each to those, or to code named
+as POSIX-only with its reason.
 
 Validation
 ----------

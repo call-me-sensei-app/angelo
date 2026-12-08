@@ -587,6 +587,8 @@ void RNA_property_update_main(Main *bmain, Scene *scene, PointerRNA *ptr, Proper
  * but this isn't likely to be a performance problem.
  */
 bool RNA_property_update_check(PropertyRNA *prop);
+/** Angelo: only the depsgraph tags #RNA_property_update gives a change of `prop` (no callback or notifier). */
+void RNA_property_update_depsgraph(Main *bmain, PointerRNA *ptr, PropertyRNA *prop);
 
 /* Property Data */
 

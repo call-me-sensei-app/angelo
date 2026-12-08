@@ -33,7 +33,7 @@ import re
 import stat
 from pathlib import Path
 
-from . import ed25519, update_feed
+from . import ed25519, nofollow, update_feed
 
 KEYS_FILE = Path(__file__).resolve().parent / "linux_release_keys.json"
 FORMAT = "angelo-release-manifest"
@@ -373,7 +373,7 @@ def read_own_file(root, name, limit):
     never blocks (``O_NONBLOCK``); only ``ManifestError`` comes out, never an ``OSError``."""
     path = os.path.join(root, name)
     try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        descriptor = nofollow.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         raise ManifestError("unsigned", "The release has no %s" % name) from None
     try:
@@ -401,9 +401,15 @@ def check_tree(root, version, keys=None, platform="linux-x64"):
     ``keys`` defaults to the shipped ``linux_release_keys.json``. The signature is checked before anything in the
     manifest is believed, and the manifest before any file is read.
     """
-    keys = load_keys() if keys is None else keys
     if Path(root).name != root_name(version, platform):
         raise ManifestError("wrong_release", "The folder is not %s" % root_name(version, platform))
+    return check_contents(root, version, keys, platform)
+
+
+def check_contents(root, version, keys=None, platform="linux-x64"):
+    """``check_tree`` without the folder-name rule: an installed release keeps the person's own folder (the updater
+    swaps the new release into that path), so its name is the first version installed there, not this one."""
+    keys = load_keys() if keys is None else keys
     manifest = read_own_file(root, MANIFEST_NAME, MAX_MANIFEST)
     key_id = verify_signature(manifest, read_own_file(root, SIGNATURE_NAME, MAX_SIGNATURE), keys)
     expected = parse_manifest(manifest, version, platform)

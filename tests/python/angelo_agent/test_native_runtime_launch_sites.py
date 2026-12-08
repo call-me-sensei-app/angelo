@@ -42,10 +42,18 @@ STARTERS = {
 NOT_THE_RUNTIME = "never the agent runtime: "
 # Every process start that bypasses child_process, and why it never starts Angelo's runtime.
 CLASSIFIED = {
+    "cli_windows.py:node_has_hooks": NOT_THE_RUNTIME + "the node.exe an npm CLI would run, asked one question with -p "
+                                     "(is module.register there), after C's start check (require_runnable)",
     "cli_runtime.py:_run_login_shell": NOT_THE_RUNTIME + "the person's login shell, read for its PATH",
-    "crash_gpu.py:relaunch": NOT_THE_RUNTIME + "Angelo itself (bpy.app.binary_path), restarted",
+    "crash_gpu.py:relaunch": NOT_THE_RUNTIME + "Angelo itself (app_launch: its launcher on Linux), restarted",
     "crash_gpu.py:restart_with_opengl": NOT_THE_RUNTIME + "Angelo itself, restarted (a default argument)",
     "download_names.py:_read": NOT_THE_RUNTIME + "macOS /usr/sbin/scutil --dns",
+    "motion_capability.py:_nvidia_smi": NOT_THE_RUNTIME + "NVIDIA's nvidia-smi, asked for the GPUs (Motion from Words' "
+                                        "check)",
+    "motion_engine.py:__init__": NOT_THE_RUNTIME + "the motion worker: the private motion runtime's Python running "
+                                 "motion_worker/<engine>_worker.py (the default of its popen argument)",
+    "motion_runtime.py:run_cancellable": NOT_THE_RUNTIME + "the private motion runtime's Python and its pip, "
+                                         "installing the pinned packages",
     "endpoint_keys.py:run_command": NOT_THE_RUNTIME + "the managed policy's key program (one a script made is refused)",
     "engine_link_writeback.py:_run": NOT_THE_RUNTIME + "a background Blender (Angelo's binary) exporting for an engine",
     "engine_preflight_link.py:_run": NOT_THE_RUNTIME + "a background Blender re-importing an export",
@@ -60,7 +68,12 @@ CLASSIFIED = {
     "fab_convert.py:run": NOT_THE_RUNTIME + "a background Blender converting a Fab download",
     "headless_pipe.py:__init__": NOT_THE_RUNTIME + "the headless Angelo (Angelo's own binary)",
     "headless_window.py:__init__": NOT_THE_RUNTIME + "Angelo's own binary in its hidden window",
+    "headless_window_launch.py:start_warden": NOT_THE_RUNTIME + "the launcher's own bundled Python running the hidden "
+                                       "session's warden (headless_window_warden), a default argument",
     "headless_window_lock.py:ask": NOT_THE_RUNTIME + "macOS osascript asking the person",
+    "headless_window_busy.py:_restart": NOT_THE_RUNTIME + "the person's Angelo started again as they launched it",
+    "linux_apps_menu.py:refresh_stale": NOT_THE_RUNTIME + "hands its popen to register_async (the apps-menu entry)",
+    "linux_apps_menu.py:register_async": NOT_THE_RUNTIME + "the bundled Python running freedesktop.py's registration",
     "pdf_process_output.py:run": NOT_THE_RUNTIME + "the bundled Python reading a PDF",
     "pdf_process_limits.py:<module>": NOT_THE_RUNTIME + "the PDF reader's Windows Popen subclass (the bundled Python)",
     "studio_assets_host.py:convert_batch": NOT_THE_RUNTIME + "a background Blender converting assets",
@@ -71,6 +84,8 @@ CLASSIFIED = {
     "update_install.py:start": NOT_THE_RUNTIME + "the updater's install helper",
     "update_stage_mac.py:run": NOT_THE_RUNTIME + "macOS codesign/ditto/hdiutil for an update",
     "update_stage_win.py:authenticode": NOT_THE_RUNTIME + "PowerShell reading an update's signature",
+    "view_exr_codecs.py:_kill": NOT_THE_RUNTIME + "names Popen only to end the EXR decoder itself when ending its tree "
+                                                  "fails (the decoder child_process.popen started)",
     "web_environment.py:_wait_for_bake": NOT_THE_RUNTIME + "a background Blender baking a web environment",
     "web_export.py:_run_gltfpack": NOT_THE_RUNTIME + "the bundled gltfpack",
     "web_readback.py:_run": NOT_THE_RUNTIME + "a background Blender reading an export back",

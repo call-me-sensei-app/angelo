@@ -89,6 +89,8 @@ def layout_kept():
 def _layout():
     try:
         import bpy
+        # Addresses, not session numbers: a load with Load UI off keeps the workspace structs and renews their numbers,
+        # and this record asks whether the same structs survived the load (test_native_tab_build_keeps_mode).
         return frozenset(w.as_pointer() for w in bpy.data.workspaces)
     except Exception:   # noqa: BLE001 - unknown: replaced (layout_kept)
         return None

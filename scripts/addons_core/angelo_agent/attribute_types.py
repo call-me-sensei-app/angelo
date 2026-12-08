@@ -20,6 +20,10 @@ FIELDS = {"FLOAT": ("value", 1, "float"), "INT": ("value", 1, "int"), "INT8": ("
           "QUATERNION": ("value", 4, "float"), "INT16_2D": ("value", 2, "int"), "INT32_2D": ("value", 2, "int"),
           "FLOAT4X4": ("value", 16, "float")}
 UNREAD = {"STRING": "variable-length text has no bulk read"}
+# Attribute types exposed on all four BMesh domains (bm.{verts,edges,faces,loops}.layers.<name>);
+# CORNER FLOAT2 is exposed separately as bm.loops.layers.uv.
+BMESH_LAYERS = {"FLOAT": "float", "INT": "int", "BOOLEAN": "bool", "FLOAT_VECTOR": "float_vector",
+                "FLOAT_COLOR": "float_color", "BYTE_COLOR": "color", "STRING": "string"}
 
 
 def codes(by_kind):

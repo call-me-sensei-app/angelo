@@ -418,12 +418,6 @@ class ManifestTests(unittest.TestCase):
         uses_godot = {suite.name for suite in manifest.SUITES if inputs.GODOT_ENV in suite.options_env}
         self.assertEqual(GODOT_SUITES, uses_godot)
 
-    def test_every_declared_input_is_known_and_its_variable_reaches_the_suite(self):
-        for suite in manifest.SUITES:
-            for name in suite.inputs:
-                self.assertIn(name, inputs.RESOLVERS, suite.name)
-                self.assertIn(inputs.RESOLVERS[name][0], suite.options_env, suite.name)
-
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):

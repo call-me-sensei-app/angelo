@@ -30,6 +30,7 @@
 #include "BKE_global.hh"
 #include "BKE_main.hh"
 #include "BKE_modifier.hh"
+#include "BKE_angelo_writer_inputs.hh"
 #include "BKE_report.hh"
 #include "BKE_screen.hh"
 
@@ -81,6 +82,9 @@ struct FluidJob {
   double start;
 
   int *pause_frame;
+  bool interface_locked;
+  bool started;
+  bool cache_write_failed;
 };
 
 static inline bool fluid_is_bake_all(FluidJob *job)
@@ -171,24 +175,26 @@ static bool fluid_validate_paths(FluidJob *job, ReportList *reports)
 {
   FluidDomainSettings *fds = job->fmd->domain;
   char temp_dir[FILE_MAX];
-  temp_dir[0] = '\0';
-  bool is_relative = false;
+  STRNCPY(temp_dir, fds->cache_directory);
 
   const char *relbase = BKE_modifier_path_relbase(job->bmain, job->ob);
 
   /* We do not accept empty paths, they can end in random places silently, see #51176. */
-  if (fds->cache_directory[0] == '\0') {
+  const bool use_default = temp_dir[0] == '\0';
+  if (use_default) {
     char cache_name[64];
     BKE_fluid_cache_new_name_for_current_session(sizeof(cache_name), cache_name);
-    BKE_modifier_path_init(fds->cache_directory, sizeof(fds->cache_directory), cache_name);
-    BKE_reportf(reports,
-                RPT_WARNING,
-                "Fluid: Empty cache path, reset to default '%s'",
-                fds->cache_directory);
+    BKE_modifier_path_init(temp_dir, sizeof(temp_dir), cache_name);
   }
 
-  BLI_strncpy(temp_dir, fds->cache_directory, FILE_MAXDIR);
-  is_relative = BLI_path_abs(temp_dir, relbase);
+  const bool is_relative = BLI_path_abs(temp_dir, relbase);
+
+  if (const char *refusal = angelo_writers::refusal_folder(
+          temp_dir, BKE_fluid_angelo_cache_inputs(job->ob, fds)))
+  {
+    BKE_angelo_report_write_error(reports, refusal, temp_dir);
+    return false;
+  }
 
   /* Ensure whole path exists */
   const bool dir_exists = BLI_dir_create_recursive(temp_dir);
@@ -226,8 +232,13 @@ static bool fluid_validate_paths(FluidJob *job, ReportList *reports)
     BLI_path_rel(temp_dir, relbase);
   }
 
-  /* Copy final dir back into domain settings */
-  BLI_strncpy(fds->cache_directory, temp_dir, FILE_MAXDIR);
+  /* Copy final dir back into domain settings only when filling an empty default path; overwriting
+   * an explicit path with BLI_path_abs's slash-normalized copy on Windows would invalidate the
+   * writer guard's recorded string digest for FluidDomainSettings.cache_directory. */
+  if (use_default) {
+    BLI_strncpy(fds->cache_directory, temp_dir, FILE_MAXDIR);
+    BKE_reportf(reports, RPT_WARNING, "Fluid: Empty cache path, reset to default '%s'", temp_dir);
+  }
   return true;
 }
 
@@ -239,17 +250,13 @@ static void fluid_job_free(void *customdata)
 
 static FluidJob *fluid_job_create(bContext *C, wmOperator *op)
 {
-  FluidJob *job = MEM_new_uninitialized<FluidJob>("FluidJob");
+  FluidJob *job = MEM_new_zeroed<FluidJob>("FluidJob");
   char error_msg[256] = "\0";
 
   if (!fluid_job_init(C, job, op, error_msg, sizeof(error_msg))) {
     if (error_msg[0]) {
       BKE_report(op->reports, RPT_ERROR, error_msg);
     }
-    fluid_job_free(job);
-    return nullptr;
-  }
-  if (!fluid_validate_paths(job, op->reports)) {
     fluid_job_free(job);
     return nullptr;
   }
@@ -284,7 +291,7 @@ static void fluid_job_report_texts(const eReportType type,
                                       __VA_ARGS__), \
                          BLI_sprintfN(format, (job)->name, __VA_ARGS__))
 
-static void fluid_bake_sequence(FluidJob *job)
+static void fluid_bake_sequence(FluidJob *job, const angelo_writers::RefusalScope &writes)
 {
   FluidDomainSettings *fds = job->fmd->domain;
   Scene *scene = job->scene;
@@ -297,6 +304,7 @@ static void fluid_bake_sequence(FluidJob *job)
 
   if (frames <= 0) {
     STRNCPY_UTF8(fds->error, N_("No frames to bake"));
+    job->success = 0;
     return;
   }
 
@@ -347,6 +355,10 @@ static void fluid_bake_sequence(FluidJob *job)
       job->success = 0;
       return;
     }
+    if (writes.message()) {
+      job->success = 0;
+      break;
+    }
   }
 
   /* Restore frame position that we were on before bake. */
@@ -356,33 +368,44 @@ static void fluid_bake_sequence(FluidJob *job)
 static void fluid_bake_endjob(void *customdata)
 {
   FluidJob *job = static_cast<FluidJob *>(customdata);
+  if (!job->started) {
+    if (job->interface_locked) {
+      WM_locked_interface_set(G_MAIN->wm.first(), false);
+    }
+    return;
+  }
   FluidDomainSettings *fds = job->fmd->domain;
 
-  if (fluid_is_bake_noise(job) || fluid_is_bake_all(job)) {
-    fds->cache_flag &= ~FLUID_DOMAIN_BAKING_NOISE;
-    fds->cache_flag |= FLUID_DOMAIN_BAKED_NOISE;
-    fds->cache_flag &= ~FLUID_DOMAIN_OUTDATED_NOISE;
-  }
-  if (fluid_is_bake_mesh(job) || fluid_is_bake_all(job)) {
-    fds->cache_flag &= ~FLUID_DOMAIN_BAKING_MESH;
-    fds->cache_flag |= FLUID_DOMAIN_BAKED_MESH;
-    fds->cache_flag &= ~FLUID_DOMAIN_OUTDATED_MESH;
-  }
-  if (fluid_is_bake_particle(job) || fluid_is_bake_all(job)) {
-    fds->cache_flag &= ~FLUID_DOMAIN_BAKING_PARTICLES;
-    fds->cache_flag |= FLUID_DOMAIN_BAKED_PARTICLES;
-    fds->cache_flag &= ~FLUID_DOMAIN_OUTDATED_PARTICLES;
-  }
-  if (fluid_is_bake_guiding(job) || fluid_is_bake_all(job)) {
-    fds->cache_flag &= ~FLUID_DOMAIN_BAKING_GUIDE;
-    fds->cache_flag |= FLUID_DOMAIN_BAKED_GUIDE;
-    fds->cache_flag &= ~FLUID_DOMAIN_OUTDATED_GUIDE;
-  }
-  if (fluid_is_bake_data(job) || fluid_is_bake_all(job)) {
-    fds->cache_flag &= ~FLUID_DOMAIN_BAKING_DATA;
-    fds->cache_flag |= FLUID_DOMAIN_BAKED_DATA;
-    fds->cache_flag &= ~FLUID_DOMAIN_OUTDATED_DATA;
-  }
+  const auto finish_cache = [&](bool selected,
+                                eFluidDomain_CacheFlag baking,
+                                eFluidDomain_CacheFlag baked,
+                                eFluidDomain_CacheFlag outdated,
+                                int &pause_frame) {
+    if (!selected && !fluid_is_bake_all(job)) {
+      return;
+    }
+    fds->cache_flag &= ~baking;
+    if (job->cache_write_failed) {
+      fds->cache_flag &= ~baked;
+      fds->cache_flag |= outdated;
+      pause_frame = 0;
+    }
+    else {
+      /* A user pause keeps Blender's resumable bake. A refused write cannot be resumed. */
+      fds->cache_flag |= baked;
+      fds->cache_flag &= ~outdated;
+    }
+  };
+  finish_cache(fluid_is_bake_noise(job), FLUID_DOMAIN_BAKING_NOISE, FLUID_DOMAIN_BAKED_NOISE,
+               FLUID_DOMAIN_OUTDATED_NOISE, fds->cache_frame_pause_noise);
+  finish_cache(fluid_is_bake_mesh(job), FLUID_DOMAIN_BAKING_MESH, FLUID_DOMAIN_BAKED_MESH,
+               FLUID_DOMAIN_OUTDATED_MESH, fds->cache_frame_pause_mesh);
+  finish_cache(fluid_is_bake_particle(job), FLUID_DOMAIN_BAKING_PARTICLES, FLUID_DOMAIN_BAKED_PARTICLES,
+               FLUID_DOMAIN_OUTDATED_PARTICLES, fds->cache_frame_pause_particles);
+  finish_cache(fluid_is_bake_guiding(job), FLUID_DOMAIN_BAKING_GUIDE, FLUID_DOMAIN_BAKED_GUIDE,
+               FLUID_DOMAIN_OUTDATED_GUIDE, fds->cache_frame_pause_guide);
+  finish_cache(fluid_is_bake_data(job), FLUID_DOMAIN_BAKING_DATA, FLUID_DOMAIN_BAKED_DATA,
+               FLUID_DOMAIN_OUTDATED_DATA, fds->cache_frame_pause_data);
   DEG_id_tag_update(&job->ob->id, ID_RECALC_GEOMETRY);
 
   G.is_rendering = false;
@@ -390,6 +413,9 @@ static void fluid_bake_endjob(void *customdata)
 
   /* Bake was successful:
    * Report for ended bake and how long it took. */
+  if (job->cache_write_failed) {
+    return; /* The worker already reported the failed output. */
+  }
   if (job->success) {
     /* Show bake info. */
     const double seconds = BLI_time_now_seconds() - job->start;
@@ -422,120 +448,105 @@ static void fluid_bake_startjob(void *customdata, wmJobWorkerStatus *worker_stat
   job->do_update = &worker_status->do_update;
   job->progress = &worker_status->progress;
   job->start = BLI_time_now_seconds();
-  job->success = 1;
 
-  /* Angelo: the bake makes and writes folders under the cache folder its data names
-   * (BLI_angelo_writers.hh). */
-  {
-    char cache_dir[FILE_MAX];
-    STRNCPY(cache_dir, fds->cache_directory);
-    BLI_path_abs(cache_dir, relbase);
-    if (const char *refusal = angelo_writers::refusal_folder(
-            cache_dir, BKE_fluid_angelo_cache_inputs(job->ob, fds)))
-    {
-      printf("%s: '%s'\n", refusal, cache_dir);
-      STRNCPY(fds->error, refusal); /* What the job's end reports. */
-      job->success = 0;
+  angelo_writers::RefusalScope writes;
+  if (!fluid_validate_paths(job, worker_status->reports)) {
+    worker_status->stop = true;
+    return;
+  }
+  const bool all = fluid_is_bake_all(job);
+  const bool noise = all || fluid_is_bake_noise(job);
+  const bool mesh = all || fluid_is_bake_mesh(job);
+  const bool particles = all || fluid_is_bake_particle(job);
+  const bool guiding = all || fluid_is_bake_guiding(job);
+  const bool data = all || fluid_is_bake_data(job);
+  const struct {
+    const char *name;
+    bool needed;
+  } directories[] = {{FLUID_DOMAIN_DIR_NOISE, noise},
+                     {FLUID_DOMAIN_DIR_MESH, mesh},
+                     {FLUID_DOMAIN_DIR_PARTICLES, particles},
+                     {FLUID_DOMAIN_DIR_GUIDE, guiding},
+                     {FLUID_DOMAIN_DIR_CONFIG, data},
+                     {FLUID_DOMAIN_DIR_DATA, data},
+                     {FLUID_DOMAIN_DIR_SCRIPT, data && bool(fds->flags & FLUID_DOMAIN_EXPORT_MANTA_SCRIPT)}};
+  for (const auto &directory : directories) {
+    if (!directory.needed) {
+      continue;
+    }
+    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, directory.name);
+    BLI_path_abs(temp_dir, relbase);
+    if (!BLI_dir_create_recursive(temp_dir)) {
+      BKE_angelo_report_write_error(
+          worker_status->reports, N_("Could not write the fluid cache"), temp_dir);
+      worker_status->stop = true;
       return;
     }
   }
+  job->started = true;
+  job->success = 1;
 
   G.is_break = false;
   G.is_rendering = true;
   BKE_spacedata_draw_locks(REGION_DRAW_LOCK_BAKING);
 
-  if (fluid_is_bake_noise(job) || fluid_is_bake_all(job)) {
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_NOISE);
-    BLI_path_abs(temp_dir, relbase);
-    BLI_dir_create_recursive(temp_dir); /* Create 'noise' subdir if it does not exist already */
+  if (noise) {
     fds->cache_flag &= ~(FLUID_DOMAIN_BAKED_NOISE | FLUID_DOMAIN_OUTDATED_NOISE);
     fds->cache_flag |= FLUID_DOMAIN_BAKING_NOISE;
     job->pause_frame = &fds->cache_frame_pause_noise;
   }
-  if (fluid_is_bake_mesh(job) || fluid_is_bake_all(job)) {
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_MESH);
-    BLI_path_abs(temp_dir, relbase);
-    BLI_dir_create_recursive(temp_dir); /* Create 'mesh' subdir if it does not exist already */
+  if (mesh) {
     fds->cache_flag &= ~(FLUID_DOMAIN_BAKED_MESH | FLUID_DOMAIN_OUTDATED_MESH);
     fds->cache_flag |= FLUID_DOMAIN_BAKING_MESH;
     job->pause_frame = &fds->cache_frame_pause_mesh;
   }
-  if (fluid_is_bake_particle(job) || fluid_is_bake_all(job)) {
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_PARTICLES);
-    BLI_path_abs(temp_dir, relbase);
-
-    /* Create 'particles' subdir if it does not exist already */
-    BLI_dir_create_recursive(temp_dir);
-
+  if (particles) {
     fds->cache_flag &= ~(FLUID_DOMAIN_BAKED_PARTICLES | FLUID_DOMAIN_OUTDATED_PARTICLES);
     fds->cache_flag |= FLUID_DOMAIN_BAKING_PARTICLES;
     job->pause_frame = &fds->cache_frame_pause_particles;
   }
-  if (fluid_is_bake_guiding(job) || fluid_is_bake_all(job)) {
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_GUIDE);
-    BLI_path_abs(temp_dir, relbase);
-    BLI_dir_create_recursive(temp_dir); /* Create 'guiding' subdir if it does not exist already */
+  if (guiding) {
     fds->cache_flag &= ~(FLUID_DOMAIN_BAKED_GUIDE | FLUID_DOMAIN_OUTDATED_GUIDE);
     fds->cache_flag |= FLUID_DOMAIN_BAKING_GUIDE;
     job->pause_frame = &fds->cache_frame_pause_guide;
   }
-  if (fluid_is_bake_data(job) || fluid_is_bake_all(job)) {
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_CONFIG);
-    BLI_path_abs(temp_dir, relbase);
-    BLI_dir_create_recursive(temp_dir); /* Create 'config' subdir if it does not exist already */
-
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_DATA);
-    BLI_path_abs(temp_dir, relbase);
-    BLI_dir_create_recursive(temp_dir); /* Create 'data' subdir if it does not exist already */
+  if (data) {
     fds->cache_flag &= ~(FLUID_DOMAIN_BAKED_DATA | FLUID_DOMAIN_OUTDATED_DATA);
     fds->cache_flag |= FLUID_DOMAIN_BAKING_DATA;
     job->pause_frame = &fds->cache_frame_pause_data;
-
-    if (fds->flags & FLUID_DOMAIN_EXPORT_MANTA_SCRIPT) {
-      BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_SCRIPT);
-      BLI_path_abs(temp_dir, relbase);
-      BLI_dir_create_recursive(temp_dir); /* Create 'script' subdir if it does not exist already */
-    }
   }
   DEG_id_tag_update(&job->ob->id, ID_RECALC_GEOMETRY);
 
-  fluid_bake_sequence(job);
+  fluid_bake_sequence(job, writes);
+  if (const char *message = writes.message()) {
+    BKE_angelo_report_write_error(worker_status->reports, message, writes.path());
+    job->cache_write_failed = true;
+  }
 
   worker_status->do_update = true;
-  worker_status->stop = false;
+  worker_status->stop = job->cache_write_failed;
 }
 
 static void fluid_free_endjob(void *customdata)
 {
   FluidJob *job = static_cast<FluidJob *>(customdata);
-  FluidDomainSettings *fds = job->fmd->domain;
-
-  G.is_rendering = false;
-  WM_locked_interface_set(G_MAIN->wm.first(), false);
+  if (job->started) {
+    G.is_rendering = false;
+  }
+  if (job->started || job->interface_locked) {
+    WM_locked_interface_set(G_MAIN->wm.first(), false);
+  }
+  if (!job->success) {
+    return;
+  }
 
   /* Reflect the now empty cache in the viewport too. */
   DEG_id_tag_update(&job->ob->id, ID_RECALC_GEOMETRY);
 
   /* Free was successful:
    *  Report for ended free job and how long it took */
-  if (job->success) {
-    /* Show free job info */
-    const double seconds = BLI_time_now_seconds() - job->start;
-    FLUID_JOB_REPORT(job, RPT_INFO, N_("Fluid: %s complete (%.2fs)"), seconds);
-  }
-  else {
-    if (fds->error[0] != '\0') {
-      FLUID_JOB_REPORT(job,
-                       RPT_ERROR,
-                       N_("Fluid: %s failed at frame %d: %s"),
-                       *job->pause_frame,
-                       static_cast<const char *>(fds->error));
-    }
-    else { /* User canceled the free job */
-      FLUID_JOB_REPORT(
-          job, RPT_WARNING, N_("Fluid: %s canceled at frame %d!"), *job->pause_frame);
-    }
-  }
+  const double seconds = BLI_time_now_seconds() - job->start;
+  FLUID_JOB_REPORT(job, RPT_INFO, N_("Fluid: %s complete (%.2fs)"), seconds);
 }
 
 static void fluid_free_startjob(void *customdata, wmJobWorkerStatus *worker_status)
@@ -547,7 +558,12 @@ static void fluid_free_startjob(void *customdata, wmJobWorkerStatus *worker_stat
   job->do_update = &worker_status->do_update;
   job->progress = &worker_status->progress;
   job->start = BLI_time_now_seconds();
-  job->success = 1;
+  angelo_writers::RefusalScope writes;
+  if (!fluid_validate_paths(job, worker_status->reports)) {
+    worker_status->stop = true;
+    return;
+  }
+  job->started = true;
 
   G.is_break = false;
   G.is_rendering = true;
@@ -575,10 +591,16 @@ static void fluid_free_startjob(void *customdata, wmJobWorkerStatus *worker_stat
   }
 #ifdef WITH_FLUID
   BKE_fluid_cache_free(fds, job->ob, cache_map);
+  if (const char *message = writes.message()) {
+    BKE_angelo_report_write_error(worker_status->reports, message, writes.path());
+    worker_status->stop = true;
+    return;
+  }
 #else
   UNUSED_VARS(fds);
   UNUSED_VARS(cache_map);
 #endif
+  job->success = 1;
 
   worker_status->do_update = true;
   worker_status->stop = false;
@@ -597,11 +619,13 @@ static wmOperatorStatus fluid_bake_exec(bContext *C, wmOperator *op)
   }
 
   wmJobWorkerStatus worker_status = {};
+  worker_status.reports = op->reports;
   fluid_bake_startjob(job, &worker_status);
   fluid_bake_endjob(job);
+  const bool failed = !job->started || job->cache_write_failed;
   fluid_job_free(job);
 
-  return OPERATOR_FINISHED;
+  return failed ? OPERATOR_CANCELLED : OPERATOR_FINISHED;
 }
 
 static wmOperatorStatus fluid_bake_invoke(bContext *C, wmOperator *op, const wmEvent * /*_event*/)
@@ -623,6 +647,7 @@ static wmOperatorStatus fluid_bake_invoke(bContext *C, wmOperator *op, const wmE
   WM_jobs_callbacks(wm_job, fluid_bake_startjob, nullptr, nullptr, fluid_bake_endjob);
 
   WM_locked_interface_set_with_flags(CTX_wm_manager(C), REGION_DRAW_LOCK_BAKING);
+  job->interface_locked = true;
 
   WM_jobs_start(CTX_wm_manager(C), wm_job);
   WM_event_add_modal_handler(C, op);
@@ -655,11 +680,13 @@ static wmOperatorStatus fluid_free_exec(bContext *C, wmOperator *op)
   }
 
   wmJobWorkerStatus worker_status = {};
+  worker_status.reports = op->reports;
   fluid_free_startjob(job, &worker_status);
   fluid_free_endjob(job);
+  const bool success = job->success;
   fluid_job_free(job);
 
-  return OPERATOR_FINISHED;
+  return success ? OPERATOR_FINISHED : OPERATOR_CANCELLED;
 }
 
 static wmOperatorStatus fluid_free_invoke(bContext *C, wmOperator *op, const wmEvent * /*_event*/)
@@ -681,6 +708,7 @@ static wmOperatorStatus fluid_free_invoke(bContext *C, wmOperator *op, const wmE
   WM_jobs_callbacks(wm_job, fluid_free_startjob, nullptr, nullptr, fluid_free_endjob);
 
   WM_locked_interface_set_with_flags(CTX_wm_manager(C), REGION_DRAW_LOCK_BAKING);
+  job->interface_locked = true;
 
   WM_jobs_start(CTX_wm_manager(C), wm_job);
   WM_event_add_modal_handler(C, op);

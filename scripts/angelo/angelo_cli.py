@@ -9,8 +9,8 @@ site-packages cannot change what runs::
     <bundled python3.13> -I scripts/angelo/angelo_cli.py --client claude-code status
 
 On macOS the bundled interpreter is
-``Angelo.app/Contents/Resources/5.2/python/bin/python3.13``; the transport is a
-Unix socket, so Windows has no listener yet.
+``Angelo.app/Contents/Resources/5.3/python/bin/python3.13``; the transport is a
+private Unix socket on macOS/Linux and a private named pipe on Windows.
 
 The client is pure standard library and sits next to the add-on it talks to.
 See doc/angelo/external_cli.rst for commands, envelopes and exit codes.

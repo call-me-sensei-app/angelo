@@ -26,6 +26,16 @@ format's own personal mode, so request rules follow that mode
   models, so a saved chat on it reports ``REMOVED`` instead of failing to load.
 * **Worker chats** (another Blender process) have no account: ``spec`` asks Angelo
   for the chat's own spec over the relay (``runtime_probes``), never a key.
+* **Personal endpoints** (doc/angelo/ai_providers.rst, "Personal model servers"):
+  a server the person added themself (``personal_endpoints``), on their own
+  network. Its modes are ``endpoint_personal_<format>_<endpoint id>``, so whether
+  a mode is personal is read from the mode alone (``is_personal``), in a worker
+  too. It needs no team and no seat; the policy's ``AllowPersonalConnections``
+  decides it, as for every personal connection (``admits``,
+  ``provider_registry.organization_mode``). Its connection and key-slot ids are
+  over the mode and endpoint alone (``personal_connection_id``,
+  ``personal_key_identity``): the endpoint's id is random and its file is the
+  person's own.
 
 Standard library only; no bpy.
 """
@@ -41,9 +51,26 @@ METHOD = "ENDPOINT"
 PROVIDER = "ENDPOINT"
 ENV_KEY = "ANGELO_ENDPOINT_KEY"   # Set by the app in an endpoint's Codex child only; never read from the person.
 REMOVED = n_("Your organization no longer offers this model server. Choose another connection in AI Providers.")
+PERSONAL_REMOVED = n_("This model server was removed from AI Providers. Choose another connection.")
+# A custom or personal endpoint's model that maps to no Angelo model: Angelo has not measured its reliability. Not
+# "untested": beside Test connection that reads as "the test didn't run" (UI/UX audit 2.2.0, PE-2).
+MODEL_UNRATED = n_("{model} · not rated by Angelo")
 NO_SEAT = n_("Your organization's model server needs a seat in your Angelo team. Contact your admin for access.")
 MODE_PREFIX = "endpoint_"
-_MODE = re.compile(r"endpoint_([a-z_]+)_([0-9a-f]{32})")
+PERSONAL_PREFIX = "endpoint_personal_"
+# The context a personal server's models must hold, per agent runtime (doc/angelo/ai_providers.rst, "The context
+# check"): Test connection checks the server keeps a request that long (``endpoint_check_context``), and the runtime is
+# told it is the model's window (``build_spec``, ``claude_context_environment``), so it compacts the conversation
+# before the server would cut or refuse it. A local model's name says nothing of the window its server gives it, and
+# each runtime's guess for a name it doesn't know (Codex 272K, Claude Code 200K) is far past a local default.
+# Measured 2026-11-26 (qwen3:8b, doc/angelo/ai_providers.rst, "Measured on real servers"): servers count the same
+# request differently (Codex's first request was 19,525 tokens by Ollama's count and 32,965 by LM Studio's, which
+# refused every request at 32,768), and a conversation grows from there. Claude Code's first request is about 35K
+# tokens (performance.rst, "Fixed opening of a new chat") and it keeps room for its reply before it compacts, so at
+# 32,768 it compacted after every turn. Each value is the next standard window above what was measured.
+PERSONAL_CONTEXT = {"codex": 65536, "claude": 131072}
+CLAUDE_CONTEXT_VARIABLE = "CLAUDE_CODE_MAX_CONTEXT_TOKENS"   # Claude Code's window for a model it doesn't recognize.
+_MODE = re.compile(r"endpoint_(personal_)?([a-z_]+)_([0-9a-f]{32})")
 _FORMAT_BY_TOKEN = {name.replace("-", "_"): name for name in FORMATS}
 _NAMESPACE = uuid.UUID("ab6773c2-8f23-4356-8b18-c71f01e265ab")  # Angelo custom endpoint connections.
 # A mapped model the registry doesn't list (no coding connection offers it): the efforts every Codex model accepts.
@@ -51,23 +78,36 @@ _PROFILE_EFFORTS = ("low", "medium", "high")
 
 _endpoints = ()       # The effective endpoints in this (Angelo's) process, set by ``set_current``.
 _admitted = False     # Whether this process's account may use them (``account_admits``), set with them.
+_personal = ()        # The person's own endpoints in this (Angelo's) process, set by ``set_personal``.
+_personal_allowed = False   # Whether the policy lets personal connections be used now, set with them.
 _relayed = {}         # A worker's specs, by mode, as Angelo answered them.
 
 
-def mode_for(endpoint_id, format_id):
-    return "%s%s_%s" % (MODE_PREFIX, format_id.replace("-", "_"), endpoint_id)
+def mode_for(endpoint_id, format_id, personal=False):
+    return "%s%s_%s" % (PERSONAL_PREFIX if personal else MODE_PREFIX, format_id.replace("-", "_"), endpoint_id)
 
 
 def parse_mode(mode):
-    """``(format id, endpoint id)`` of an endpoint mode, or None for any other string."""
+    """``(format id, endpoint id)`` of an endpoint mode (an organization's or a personal one), or None for any other
+    string."""
     found = _MODE.fullmatch(mode) if isinstance(mode, str) else None
-    if not found or found.group(1) not in _FORMAT_BY_TOKEN:
+    if not found or found.group(2) not in _FORMAT_BY_TOKEN:
         return None
-    return _FORMAT_BY_TOKEN[found.group(1)], found.group(2)
+    return _FORMAT_BY_TOKEN[found.group(2)], found.group(3)
 
 
 def is_endpoint(mode):
     return parse_mode(mode) is not None
+
+
+def is_personal(mode):
+    """Whether ``mode`` is a personal endpoint's (``mode_for(..., personal=True)``): read from the mode alone."""
+    return is_endpoint(mode) and mode.startswith(PERSONAL_PREFIX)
+
+
+def removed_message(mode):
+    """What a chat on an endpoint that is no longer offered says (English; shown translated)."""
+    return PERSONAL_REMOVED if is_personal(mode) else REMOVED
 
 
 def runtime_of(mode):
@@ -133,16 +173,57 @@ def admitted():
     return _admitted
 
 
+def set_personal(endpoints, allowed=False):
+    """The person's own endpoints in Angelo's process (``personal_endpoint_ui``), and whether the policy lets
+    personal connections be used now; a launch refuses while ``allowed`` is False (``team_runtime``)."""
+    global _personal, _personal_allowed
+    _personal, _personal_allowed = tuple(endpoints), bool(allowed)
+
+
+def admits(mode):
+    """Whether a request may start on endpoint ``mode`` in Angelo's process: the account's seat for an
+    organization's endpoint (``account_admits``), the policy for a personal one."""
+    return _personal_allowed if is_personal(mode) else _admitted
+
+
 def current():
     return _endpoints
 
 
+def personal():
+    return _personal
+
+
 def find(endpoint_id):
+    """An organization's current endpoint by id, or None."""
     return next((e for e in _endpoints if e.id == endpoint_id), None)
+
+
+def find_personal(endpoint_id):
+    """One of the person's own endpoints by id, or None."""
+    return next((e for e in _personal if e.id == endpoint_id), None)
+
+
+def endpoint_for(mode):
+    """The current endpoint ``mode`` is on, from the pool its mode names, or None."""
+    parsed = parse_mode(mode)
+    if parsed is None:
+        return None
+    return (find_personal if is_personal(mode) else find)(parsed[1])
 
 
 def connection_id(console_url, org_id, user_id, mode):
     return str(uuid.uuid5(_NAMESPACE, "|".join(("connection", console_url, org_id, user_id, mode))))
+
+
+def personal_connection_id(mode):
+    """A personal endpoint format's connection id: stable over restarts, from its mode (whose endpoint id is random)."""
+    return str(uuid.uuid5(_NAMESPACE, "|".join(("personal-connection", mode))))
+
+
+def personal_key_identity(endpoint_id):
+    """The key slot (a UUID for ``saved_keys``) of the person's own key for their own endpoint."""
+    return str(uuid.uuid5(_NAMESPACE, "|".join(("personal-key", endpoint_id))))
 
 
 def claude_model_overrides(mode):
@@ -240,14 +321,19 @@ def build_spec(endpoint, format_id):
     form = endpoint.format(format_id)
     models = endpoint.models_in(format_id)
     runtime = RUNTIMES[format_id]
+    # A person's own server with one format is named as they named it; otherwise each format's connection says which.
+    name = endpoint.name if endpoint.personal and len(endpoint.formats) == 1 else "%s · %s" % (endpoint.name, label)
     spec = {"group": CODING, "provider": PROVIDER, "method": METHOD, "runtime": runtime, "personal": personal,
-            "name": ("%s · %s" % (endpoint.name, label))[:64], "endpoint": endpoint.id, "format": format_id,
+            "personal_endpoint": endpoint.personal, "name": name[:64], "endpoint": endpoint.id, "format": format_id,
             "server": endpoint.server, "base_url": endpoint.url(format_id), "host": endpoint.host,
             "credential": endpoint.credential, "env_key": ENV_KEY, "auth_header": form.header,
             "auth_scheme": form.scheme, "extra_headers": dict(endpoint.extra_headers),
             "web_search": False,   # Codex's web search is a hosted OpenAI tool; a server may not pass it through.
             "openai_service": _openai_service(endpoint, format_id),
             "models": [_model(m, index == 0) for index, m in enumerate(models)], "removed": False}
+    if endpoint.personal:   # The window Test connection checks the server holds (PERSONAL_CONTEXT).
+        for model in spec["models"]:
+            model["context_window"] = PERSONAL_CONTEXT[runtime]
     if runtime == "codex":   # Claude Code speaks Messages itself: no Codex wire.
         spec["wire_api"] = wire
     return spec
@@ -259,7 +345,8 @@ def removed_spec(mode):
     format_id, endpoint_id = parse_mode(mode)
     wire, personal, label = FORMATS[format_id]
     spec = {"group": CODING, "provider": PROVIDER, "method": METHOD, "runtime": RUNTIMES[format_id],
-            "personal": personal, "name": label, "endpoint": endpoint_id, "format": format_id, "env_key": ENV_KEY,
+            "personal": personal, "personal_endpoint": is_personal(mode), "name": label, "endpoint": endpoint_id,
+            "format": format_id, "env_key": ENV_KEY,
             "credential": "none", "web_search": False, "openai_service": False, "models": [], "removed": True}
     if RUNTIMES[format_id] == "codex":
         spec["wire_api"] = wire
@@ -273,7 +360,7 @@ def spec(mode):
     if parsed is None:
         return None
     format_id, endpoint_id = parsed
-    endpoint = find(endpoint_id)
+    endpoint = endpoint_for(mode)
     if endpoint is not None and endpoint.format(format_id) is not None:
         return build_spec(endpoint, format_id)
     if mode in _relayed:
@@ -285,8 +372,9 @@ def spec(mode):
             found = runtime_relay.probe("endpoint_spec").get("spec")
         except RpcError:
             found = None   # Angelo couldn't answer: the chat reads its connection as gone, never a crash.
-        if isinstance(found, dict) and found.get("method") == METHOD and parse_mode(mode) == (
-                found.get("format"), found.get("endpoint")):
+        if (isinstance(found, dict) and found.get("method") == METHOD
+                and parse_mode(mode) == (found.get("format"), found.get("endpoint"))
+                and bool(found.get("personal_endpoint")) == is_personal(mode)):
             _relayed[mode] = found
             return found
     return removed_spec(mode)
@@ -308,6 +396,22 @@ def records(view, console_url, endpoints):
             output[identity] = {"id": identity, "name": spec_entry["name"], "provider": PROVIDER, "method": METHOD,
                                 "mode": mode, "model": "", "reuse_native": False, "group": spec_entry["group"],
                                 "native_profile": None, "endpoint": endpoint.id}
+    return output
+
+
+def personal_records(endpoints):
+    """``{id: record}``: a coding connection per format of each of the person's own endpoints (``personal``)."""
+    output = {}
+    for endpoint in endpoints:
+        for format_id, _form in endpoint.formats:
+            if not endpoint.models_in(format_id):
+                continue
+            mode = mode_for(endpoint.id, format_id, personal=True)
+            identity = personal_connection_id(mode)
+            spec_entry = build_spec(endpoint, format_id)
+            output[identity] = {"id": identity, "name": spec_entry["name"], "provider": PROVIDER, "method": METHOD,
+                                "mode": mode, "model": "", "reuse_native": False, "group": spec_entry["group"],
+                                "native_profile": None, "endpoint": endpoint.id, "personal_endpoint": True}
     return output
 
 
@@ -341,6 +445,13 @@ def claude_environment(spec_entry, key):
     if custom:
         env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(custom)
     return env
+
+
+def claude_context_environment(spec_entry):
+    """The variables that tell Claude Code a personal server's model window (``PERSONAL_CONTEXT``), or none."""
+    if not spec_entry.get("personal_endpoint") or not spec_entry["models"]:
+        return {}
+    return {CLAUDE_CONTEXT_VARIABLE: str(spec_entry["models"][0]["context_window"])}
 
 
 def provider_entry(spec_entry):

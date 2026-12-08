@@ -4,11 +4,27 @@
 
 The program plans a material's slot from the slots it knows (``program_material_obligations.place``); the native
 operation appends at the count it finds. An earlier operation that changed the object's slots makes them differ.
+
+Where that operation only added empty slots (applying a Boolean whose operand has no material adds one: Blender
+gives the result a slot for the operand's faces), the material fills the planned empty slot, as Blender's material
+picker fills an empty active slot, and lands where the program planned it (``FILL``, read by the kernels through
+``appended_slot``). Before this a raised garden bed cut by a Boolean and then given its material was refused in
+both recorded Opus 5.5 build-accuracy trials (2026-11-26, develop set), which then ended with nothing built.
 """
 
 from .program_jobs import ProgramError
 
 SLOT_CHANGING = ("modifier_apply", "object_convert", "mesh_separate")   # The planner models joins itself.
+FILL = "fill_slots"  # extras: {"operation": index, "slots": {reference: the planned empty slot it fills}}.
+
+
+def appended_slot(context, reference, count):
+    """The slot a material the operation appends to ``reference`` lands in: the planned empty slot it fills
+    (``FILL``, this operation only), else the next one (``count``, the slots the object has)."""
+    fill = context.extras.get(FILL) or {}
+    if fill.get("operation") == context.extras.get("obligation_operation_index", 0):
+        return fill.get("slots", {}).get(reference, count)
+    return count
 
 
 def _lands_held(stage, operation, effect, target, slots, planned):
@@ -32,9 +48,13 @@ def appended_where_planned(stage, operation, effect, index):
     Geometry Nodes Set Material its material), the material goes elsewhere and the operation fails for certain:
     refused here, before it runs, with what to change, never left to fail as unexplained after it."""
     operations = stage.binding["program"]["operations"]
+    fill = stage.extras[FILL] = {"operation": index, "slots": {}}
     for target, planned in effect["append"].items():
         slots = stage.context.resolve(target).material_slots
         if len(slots) == planned or _lands_held(stage, operation, effect, target, slots, planned):
+            continue
+        if planned < len(slots) and all(slot.material is None for slot in slots[planned:]):
+            fill["slots"][target] = planned  # Only empty slots were added: the material fills the planned one.
             continue
         earlier = [(number, item["kind"]) for number, item in enumerate(operations[:index])
                    if item.get("target") == target and item["kind"] in SLOT_CHANGING]

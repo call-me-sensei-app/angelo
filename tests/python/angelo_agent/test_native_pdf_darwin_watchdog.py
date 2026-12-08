@@ -267,6 +267,7 @@ class OutputFacadeTests(unittest.TestCase):
         for failure, code in ((policy.FootprintExceeded('threshold'), 'limit'),
                               (policy.AccountingUnavailable('lost'), 'resource')):
             with self.subTest(code=code), mock.patch.object(pdf_text, 'available', return_value=True), \
+                    mock.patch.object(pdf_text, 'PYTHON', pdf_text.interpreter() or sys.executable), \
                     mock.patch.object(output, 'run', side_effect=failure), self.assertRaises(pdf_text.Unreadable) as caught:
                 pdf_text.extract('brief.pdf')
             self.assertEqual(caught.exception.code, code)

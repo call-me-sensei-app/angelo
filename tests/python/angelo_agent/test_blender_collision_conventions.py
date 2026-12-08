@@ -67,6 +67,7 @@ def solid(name, outline, height, matrix):
     face = bm.faces.new([bm.verts.new((x, y, 0)) for x, y in outline])
     top = [e for e in bmesh.ops.extrude_face_region(bm, geom=[face])["geom"] if isinstance(e, bmesh.types.BMVert)]
     bmesh.ops.translate(bm, verts=top, vec=(0, 0, height))
+    bm.normal_update()   # recalc_face_normals reads each face's normal: current, after the move above.
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(mesh)
     bm.free()

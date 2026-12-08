@@ -70,10 +70,11 @@ class CanonicalTests(unittest.TestCase):
                              ["parameters"]["settings"], {})
 
     def test_the_model_reads_the_fact_where_defaults_were(self):
-        from angelo_agent import action_catalog, tool_specs
+        from angelo_agent import action_catalog, claude_plan_guidance, tool_specs
         program_tool = json.dumps(tool_specs.TOOL_MAP["angelo_scene_program"])
         self.assertEqual(program_tool.count(SETTINGS_NOTE), 4)  # modifier_add/configure, constraint_add, material.
-        self.assertEqual(json.dumps(tool_specs.native_plan_schema()).count(SETTINGS_NOTE), 3)  # The core kinds.
+        self.assertEqual(claude_plan_guidance.for_tools(None).count(SETTINGS_NOTE), 1)  # Once in Claude's lean text.
+        self.assertEqual(json.dumps(tool_specs.native_plan_schema(lean=False)).count(SETTINGS_NOTE), 3)  # Legacy core.
         for kind in ("modifier_add", "modifier_configure", "constraint_add", "material_principled"):
             self.assertIn(SETTINGS_NOTE, json.dumps(action_catalog.catalog(kind)), kind)
 

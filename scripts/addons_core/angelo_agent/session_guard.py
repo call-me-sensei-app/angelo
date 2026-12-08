@@ -34,6 +34,7 @@ Standard library only; no bpy.
 
 import os
 import stat
+import weakref
 import zlib
 
 from . import session_journal as journal
@@ -118,6 +119,7 @@ class GuardedWriter(JournalWriter):
         """
         if not self.leased or not session_lease.owns(self) or not session_lease.held(self):
             return False
+        self.flush(raise_error=False)
         current = identity_of(self.path)
         if current is None:
             crc = None
@@ -187,41 +189,64 @@ class GuardedWriter(JournalWriter):
         except OSError:
             return False
 
-    def append(self, fields, rows, results, ledger, sealed=0, *, changes_only=False):
+    def watch_owner(self, check):
+        """``check`` (its store's ``_refuse_unkept``) runs before each background batch writes, held weakly: a writer
+        that held its store's method kept the store, and the store this writer, alive until a garbage collection, so
+        the chat's lease (released when the writer is gone, ``session_lease``) stayed open, and on Windows an open
+        lease refuses a rename of its folder (carrying an earlier version's state over: "Access is denied", 2.3.0).
+        Records the store queued keep it alive until they are written (``_keep_alive``), so their batch still runs
+        its check."""
+        self._owner_check = weakref.WeakMethod(check)
+
+    def _keep_alive(self):
+        """The store whose check a queued record's batch runs, held by the queue until the record is written: a
+        store dropped with records queued still refuses them once its chat was handed off (``HOSTED``)."""
+        owner = getattr(self, "_owner_check", None)
+        return owner() if owner is not None else None
+
+    def _check_async_owner(self):
         self._refuse()
-        before = self._identity
-        try:
-            appended = super().append(fields, rows, results, ledger, sealed, changes_only=changes_only)
-        except BaseException as error:
-            left = getattr(error, "journal_left", None)
-            if left is not None:   # The file as this write left it, under the lock: still this writer's.
-                self.expected, cut = left
-                self.crc = self.crc if cut else None
-            raise
-        written = self._identity
-        if written is not before and isinstance(written, journal.Appended):
+        owner = getattr(self, "_owner_check", None)
+        check = owner() if owner is not None else None
+        if check is not None:
+            check()
+
+    def _on_group_flushed(self, written, error):
+        if written is not None and isinstance(written, journal.Appended):
             self.expected = written.full
             self.crc = zlib.crc32(written.record, self.crc) if self.crc is not None else None
-        return appended
+        if error is not None:
+            left = getattr(error, "journal_left", None)
+            if left is not None:
+                self.expected, cut = left
+                self.crc = self.crc if cut else None
+
+    def append(self, fields, rows, results, ledger, sealed=0, *, changes_only=False, sync=True):
+        with self.lock:
+            self._refuse()
+            if sync:
+                self.flush(raise_error=False)
+            try:
+                appended = super().append(fields, rows, results, ledger, sealed, changes_only=changes_only, sync=sync)
+            except BaseException as error:
+                left = getattr(error, "journal_left", None)
+                if left is not None:   # The file as this write left it, under the lock: still this writer's.
+                    self.expected, cut = left
+                    self.crc = self.crc if cut else None
+                raise
+            written = self._last_sync_written
+            if written is not None and isinstance(written, journal.Appended):
+                self.expected = written.full
+                self.crc = zlib.crc32(written.record, self.crc) if self.crc is not None else None
+            return appended
 
     def _commit_rewrite(self, data, field_bytes, rows, row_bytes, results, ledger, sealed, fields):
         self._refuse()
+        self.flush(raise_error=False)
         fd = failed = None
         try:
-            try:
-                fd = journal.open_shared(self.path, follow=False)
-            except FileNotFoundError:
-                pass
-            except OSError as error:
-                raise JournalTaken("This chat's file is not the one its store last wrote: %s" % error) from error
-            if fd is not None and fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX)   # An append waiting on this file finds it unlinked afterwards.
-            current = identity_of(self.path)
-            if fd is not None and current is not None:
-                held = os.fstat(fd)
-                if (held.st_dev, held.st_ino) != current[:2]:
-                    current = unknown()   # Replaced between the open and the lock.
-            if not self._matches(current, fd):
+            fd, current, vouching = self._open_destination()
+            if not self._matches(current, vouching):
                 raise JournalTaken("Another writer changed this chat's file; it is not written over")
             if fd is not None and fcntl is None:
                 # Windows: no lock to hold, and MoveFileExW never replaces a name any handle has open, this
@@ -250,6 +275,39 @@ class GuardedWriter(JournalWriter):
             self._follow(ledger)
             if not self.append(fields, rows, results, ledger, sealed):
                 raise failed
+
+    def _open_destination(self):
+        """The file at the path, opened and (POSIX) ``flock``ed, with its identity: ``(fd, current, vouching)``.
+        The lock is the destination's own: a file replaced between the open and the lock is let go and the name opened
+        again, so an append that locks the destination waits for this rewrite. ``vouching`` is the descriptor only
+        when it is verifiably the destination (equal, known device and file IDs): only then may its CRC stand for the
+        file this writer last wrote. A name gone after the open, or IDs the file system leaves unknown, vouch for
+        nothing; an expected absence matches by equality only once a look confirms the name is still free (a
+        journal that appeared after the failed open is opened and locked like any other)."""
+        for _ in range(3):
+            try:
+                fd = journal.open_shared(self.path, follow=False)
+            except FileNotFoundError:
+                current = identity_of(self.path)
+                if current is None:
+                    return None, None, None
+                continue   # Created since the failed open: lock it before anything is decided.
+            except OSError as error:
+                raise JournalTaken("This chat's file is not the one its store last wrote: %s" % error) from error
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)   # An append waiting on this file finds it unlinked afterwards.
+                current, held = identity_of(self.path), os.fstat(fd)
+            except BaseException:
+                os.close(fd)
+                raise
+            if current is None or not is_unknown(current) and (held.st_dev, held.st_ino) == current[:2]:
+                verified = current is not None and held.st_dev and held.st_ino
+                return fd, current, fd if verified else None
+            if is_unknown(current):
+                return fd, current, None
+            os.close(fd)   # Replaced between the open and the lock: lock the destination instead.
+        raise JournalTaken("This chat's file kept changing while it was opened; it is not written over")
 
     def _still(self, checked):
         """Just before a rewrite's replace: the file is still the one checked (by ``stat``: no handle of ours is

@@ -14,7 +14,8 @@ clock). Native's ``admit`` ignores ctime, so before content binding this capture
   the safety record is content-sealed and Restores.
 * Native admission: POST is refused when the bind was skipped (pair and safety); hasher misuse is refused (wrong
   role, another capsule's hasher, a partial read, a spent hasher, a second ``capture_bind``); ``capture_facts`` keys
-  and the module's public names are pinned, so no API returns the binding; an ordinary request on this (fine-clock)
+  and the module's public names are pinned. A sealed request prepares an opaque one-file Restore, and a call with
+  no terminal import is refused before replacing the scene. An ordinary request on this (fine-clock)
   volume binds nothing; a fine prediction contradicted by a coarse stamp is refused; in a WITH_GTESTS build, a
   capture whose Sculpt owners appear without a BASE binding is refused, and a Restore that fails after replacing the
   document reloads the content-sealed safety, or refuses it when its bytes were rewritten keeping the stamp
@@ -54,6 +55,7 @@ from angelo_agent import checkpoint_capture as capture_api  # noqa: E402
 from angelo_agent import checkpoint_seal  # noqa: E402
 from angelo_agent.checkpoint_capture import CaptureOwner, capture_checkpoint  # noqa: E402
 from angelo_agent.checkpoint_publication import CheckpointPublicationMixin  # noqa: E402
+from angelo_agent.checkpoint_recovery import CheckpointRecovery  # noqa: E402
 from angelo_agent.checkpoints import CheckpointStore  # noqa: E402
 from content_binding_fixtures import Rewrite, SaveEvents, read_all, rewrite_keeping_stamp, sculpt_target  # noqa: E402
 
@@ -187,10 +189,31 @@ class RestoreFromObjectMode(RestoreFixture):
     def test_a_rewritten_safety_refuses_restore_to_a_version_4_target(self):
         self.refused_restore(4)
 
+    def check_one_file_restore_without_a_terminal_import(self, record):
+        self.assertEqual((record["purpose"], checkpoint_seal.binding(record)), ("request", "content"))
+        path, scene_uid = bpy.data.filepath, bpy.context.scene.session_uid
+        owner = CheckpointRecovery.prepare(self.controller.checkpoints, record["id"], one_file=True)
+        try:
+            prepared = NATIVE.prepare_one_file_restore(owner)
+            try:
+                self.assertEqual(type(prepared).__name__, "PyCapsule")
+                self.assertIs(NATIVE.one_file_restore_replaced(prepared), False)
+                with self.assertRaisesRegex(ValueError, "Only the terminal import's request checkpoint is admitted"):
+                    NATIVE.restore_one_file(prepared, str(uuid.uuid4()))
+                self.assertIs(NATIVE.one_file_restore_replaced(prepared), False)
+                self.assertEqual((bpy.data.filepath, bpy.context.scene.session_uid), (path, scene_uid))
+                self.assertIn("AfterCheckpoint", bpy.data.objects)
+            finally:
+                NATIVE.close_restore(prepared)
+        finally:
+            owner.close()
+
     def test_an_untouched_safety_is_content_sealed_and_restores(self):
         for version in (3, 4):
             with self.subTest(version=version):
                 record = self.target(version)
+                if version == 4:
+                    self.check_one_file_restore_without_a_terminal_import(record)
                 self.assertEqual(self.restore(record["id"]), ["FINISHED"])
                 notice = next(m for m in reversed(self.controller.state["messages"])
                               if m.get("restore_source_checkpoint") == record["id"])
@@ -356,12 +379,15 @@ class NativeAdmission(Fixture):
         self.assertEqual(set(facts), {"capture_id", "scene_bytes", "runtime_bytes", "owner_count", "format_version",
                                       "post_state"})
         public = sorted(name for name in dir(NATIVE) if not name.startswith("_"))
+        self.maxDiff = None
         self.assertEqual(public, sorted([
             "adopt_restored_document", "begin_restore", "capture", "capture_abort", "capture_bind", "capture_close",
             "capture_facts", "capture_hasher", "capture_never_packs", "capture_post", "capture_release",
             "clear_failed_restore", "close_restore", "failed_restore_safety", "is_recovery_copy", "prepare_restore",
             "quiesce_jobs", "reload_failed_restore", "restore", "restore_handler_errors", "restored_save_pending",
             "set_state_root",
+            # One-file recovery exposes an opaque capsule, guarded completion (True), and a replacement Boolean.
+            "prepare_one_file_restore", "restore_one_file", "one_file_restore_replaced",
             # 7db16e3e860's Restore memory admission: a capsule, byte counts and outcome names, or None; no binding.
             "restore_admission", "restore_admission_state", "restore_admission_begin_target",
             "restore_admission_end_target"]), "a new public entry must not return the binding: pin it here")

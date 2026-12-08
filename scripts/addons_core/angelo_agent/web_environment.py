@@ -184,7 +184,8 @@ def _wait_for_bake(job, command, out, scratch):
             else:
                 options["start_new_session"] = True
             owned_paths.require_runnable(command[0])
-            job.process = subprocess.Popen(command, **options)
+            from . import app_launch
+            job.process = subprocess.Popen(command, env=app_launch.child_environment(None, command[0]), **options)
             try:
                 code = job.process.wait(timeout=BAKE_SECONDS)
             except subprocess.TimeoutExpired:
@@ -236,8 +237,9 @@ def _start_bake(job, scene):
         _remove(scratch)
         raise
     script = Path(__file__).with_name("web_world_bake.py")
-    command = [bpy.app.binary_path, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode",
-               "--python-exit-code", "1", "--python", str(script), "--", library, scene.world.name,
+    from . import app_launch
+    command = [bpy.app.binary_path, "--background", "--factory-startup", "--disable-autoexec",
+               "--offline-mode", "--python-exit-code", "1", "--python", str(script), "--", library, scene.world.name,
                scene.render.engine, out, str(WIDTH), str(WIDTH // 2), str(SAMPLES), str(scene.frame_current)]
     return threading.Thread(target=_wait_for_bake, name="Angelo web world bake", daemon=True,
                             args=(job, command, out, scratch)), scratch

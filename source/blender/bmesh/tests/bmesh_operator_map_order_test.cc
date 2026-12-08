@@ -24,6 +24,7 @@
 
 #include "testing/testing.h"
 
+#include "BLI_math_vector_c.hh"
 #include "BLI_rand.hh"
 #include "BLI_vector.hh"
 
@@ -198,6 +199,101 @@ TEST_F(BMeshOperatorMapOrderTest, FreeOrderIgnoresElementAddresses)
   for (const int i : results.index_range().drop_front(1)) {
     EXPECT_EQ(results[i], results[0]) << "padding " << padding_counts[i];
   }
+}
+
+TEST_F(BMeshOperatorMapOrderTest, EdgeBevelDeterminismAndLimitOffset)
+{
+  /* Exercise edge bevel with clamp_overlap (limit_offset) and offset_adjust across different
+   * pool paddings to verify cached worklist iteration preserves exact deterministic order. */
+  Vector<Vector<int>> results;
+  for (const int padding : padding_counts) {
+    BMesh *bm = new_bmesh();
+    pad_pools(bm, padding);
+    create_grid(bm, 8);
+    BMO_op_callf(bm, BMO_FLAG_DEFAULTS, "extrude_face_region geom=%Hf", BM_ELEM_HIDDEN);
+    BMO_op_callf(bm,
+                 BMO_FLAG_DEFAULTS,
+                 "bevel geom=%Hev offset=%f segments=%i profile=%f affect=%i clamp_overlap=%b",
+                 BM_ELEM_HIDDEN,
+                 0.15f,
+                 3,
+                 0.5f,
+                 int(BEVEL_AFFECT_EDGES),
+                 true);
+    results.append(face_corner_order(bm));
+    BM_mesh_free(bm);
+  }
+  ASSERT_FALSE(results[0].is_empty());
+  for (const int i : results.index_range().drop_front(1)) {
+    EXPECT_EQ(results[i], results[0]) << "padding " << padding_counts[i];
+  }
+}
+
+TEST_F(BMeshOperatorMapOrderTest, ParallelSharpEdgeTagFromAngleMatchesReference)
+{
+  /* Build a 104x104 grid (> 21,000 edges > BM_THREAD_LIMIT) with an exact vertex column at x = 0
+   * folded at 45 degrees, so bm_mesh_edges_sharp_tag runs its multi-threaded BM_iter_parallel path. */
+  BMesh *bm = new_bmesh();
+  create_grid(bm, 104);
+  ASSERT_GT(bm->totedge, BM_THREAD_LIMIT);
+
+  BMIter iter;
+  BMVert *v;
+  BM_ITER_MESH (v, &iter, bm, BM_VERTS_OF_MESH) {
+    if (v->co[0] > 0.0f) {
+      v->co[2] = v->co[0];
+    }
+  }
+  BMFace *f;
+  BM_ITER_MESH (f, &iter, bm, BM_FACES_OF_MESH) {
+    BM_elem_flag_enable(f, BM_ELEM_SMOOTH);
+  }
+  BMEdge *e;
+  BM_ITER_MESH (e, &iter, bm, BM_EDGES_OF_MESH) {
+    BM_elem_flag_enable(e, BM_ELEM_SMOOTH);
+  }
+  BM_mesh_normals_update(bm);
+
+  /* 30-degree split angle should mark the 45-degree fold edges sharp while keeping flat edges
+   * smooth. */
+  const float split_angle = float(M_PI) / 6.0f;
+  const float split_angle_cos = cosf(split_angle);
+  BM_edges_sharp_from_angle_set(bm, split_angle);
+
+  int sharp_count = 0;
+  int smooth_count = 0;
+  BM_ITER_MESH (e, &iter, bm, BM_EDGES_OF_MESH) {
+    if (e->l == nullptr) {
+      continue;
+    }
+    BMLoop *l_a = e->l;
+    BMLoop *l_b = l_a->radial_next;
+    const bool manifold_smooth = (l_b->radial_next == l_a) && (l_a->v != l_b->v) &&
+                                 BM_elem_flag_test(l_a->f, BM_ELEM_SMOOTH) &&
+                                 BM_elem_flag_test(l_b->f, BM_ELEM_SMOOTH);
+    bool expected_tag = false;
+    bool expected_smooth = true;
+    if (manifold_smooth) {
+      const float dot = dot_v3v3(l_a->f->no, l_b->f->no);
+      if (dot >= split_angle_cos) {
+        expected_tag = true;
+      }
+      else {
+        expected_smooth = false;
+      }
+    }
+    EXPECT_EQ(bool(BM_elem_flag_test(e, BM_ELEM_TAG)), expected_tag);
+    EXPECT_EQ(bool(BM_elem_flag_test(e, BM_ELEM_SMOOTH)), expected_smooth);
+    if (!expected_smooth) {
+      sharp_count++;
+    }
+    else if (expected_tag) {
+      smooth_count++;
+    }
+  }
+  EXPECT_GT(sharp_count, 50);
+  EXPECT_GT(smooth_count, 20000);
+  BM_mesh_free(bm);
 }
 
 }  // namespace blender

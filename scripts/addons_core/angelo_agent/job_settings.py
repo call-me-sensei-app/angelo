@@ -32,8 +32,14 @@ import json
 import bpy
 
 from . import job_animated_settings as animated, live_target, owned_paths
+from .job_manager import deferred_scenes
+from .job_spec import JobRequestError
+from .rna_fields import property_declarations
+from .ui_text import iface_, n_
 
 TAG = "_angelo_job_restore"
+RECOVERY_EVIDENCE = "_angelo_job_recovery_evidence"
+RECOVERY_WARNING = n_("Job recovery is incomplete")
 # Settings that name where Blender writes once the job or look renders or bakes: the render's images
 # (``render.filepath``), a File Output node's folder (``.directory``), a simulation's disk cache (``.bake_directory``).
 # Blender's own writer reads them later, so what a job sets in them is asked of C first, like any write of Angelo's
@@ -49,20 +55,20 @@ def check_write_targets(values):
             owned_paths.require_writable(value.replace("{{", "{").replace("}}", "}"))
 
 
-def _restore_bake_nodes(data):
+def _restore_bake_nodes(data, scene=None):
     from . import job_bake_targets
-    job_bake_targets.restore(data)
+    return job_bake_targets.restore(data, scene, recover=True)
 
 
-def _remove_bake_image(data):
+def _remove_bake_image(data, scene=None):
     from . import job_bake_targets
-    job_bake_targets.remove_created(data)
+    return job_bake_targets.remove_created(data, scene, recover=True)
 
 
 # A runner's temporary changes beyond scene settings: recorded key -> the function that puts its data back.
-def _restore_bake_maps(data):
+def _restore_bake_maps(data, scene=None):
     from . import bake_maps_steps
-    bake_maps_steps.restore_notes(data)
+    return bake_maps_steps.restore_notes(data, scene)
 
 
 EXTRA_RESTORERS = {"bake_nodes": _restore_bake_nodes, "bake_image": _remove_bake_image, "bake_maps": _restore_bake_maps}
@@ -95,15 +101,17 @@ def rna_key(scene, path):
     return owner.bl_rna.identifier, name
 
 
+def _read_record(scene, key):
+    try:
+        data = json.loads(scene.get(key, "{}"))
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _tag(scene):
     """What a job recorded on this scene: ``(values, extras)``, each {} when none or unreadable."""
-    raw = scene.get(TAG)
-    try:
-        data = json.loads(raw) if raw is not None else {}
-    except (TypeError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
+    data = _read_record(scene, TAG)
     values, extras = data.get("values"), data.get("extras")
     return (values if isinstance(values, dict) else {}), (extras if isinstance(extras, dict) else {})
 
@@ -116,34 +124,39 @@ def _recorded(scene):
 def _differs(scene, path, value):
     try:
         return get(scene, path) != value
-    except (AttributeError, TypeError, ValueError, ReferenceError, KeyError):
+    except (AttributeError, KeyError, ReferenceError, RuntimeError, TypeError, ValueError):
         return True  # No longer there (a renamed node, a removed object): reported as not restored.
 
 
 def put_back(scene, originals):
     """Set every recorded value again, last applied first; returns the paths that did not take their value."""
-    pending = [(path, value) for path, value in reversed(list(originals.items()))]
+    recorded = list(reversed(list(originals.items())))
+    pending = recorded
     for _attempt in range(RESTORE_PASSES):
         for path, value in pending:
             try:
                 if get(scene, path) != value:
                     put(scene, path, value)
-            except (AttributeError, TypeError, ValueError, ReferenceError, KeyError):
+            except (AttributeError, KeyError, ReferenceError, RuntimeError, TypeError, ValueError):
                 pass  # A later pass may succeed once the setting it depends on is back.
-        pending = [(path, value) for path, value in pending if _differs(scene, path, value)]
+        pending = [(path, value) for path, value in recorded if _differs(scene, path, value)]
         if not pending:
             break
     return [path for path, _value in pending]
 
 
-def _restore_extras(extras):
+def _restore_extras(extras, scene=None):
+    pending = {}
     for key, data in extras.items():
         restorer = EXTRA_RESTORERS.get(key)
         if restorer is not None:
             try:
-                restorer(data)
+                remaining = restorer(data, scene)
             except Exception:
-                pass  # One runner's leftovers never stop the others being put back.
+                remaining = data  # Keep its evidence and put back everything else we can.
+            if remaining:
+                pending[key] = remaining
+    return pending
 
 
 def scene_value(scene, path):
@@ -152,19 +165,50 @@ def scene_value(scene, path):
     return recorded[path] if path in recorded else get(scene, path)
 
 
+def keep_recovery_evidence(scene, job, pending):
+    """Keep unresolved settings or resources on their owning scene, keyed by the job that changed them."""
+    if scene is None or not pending:
+        return
+    evidence = _read_record(scene, RECOVERY_EVIDENCE)
+    entries = evidence.setdefault(str(job), [])
+    if pending not in entries:
+        entries.append(pending)
+        scene[RECOVERY_EVIDENCE] = json.dumps(evidence)
+    print(f"Angelo: {RECOVERY_WARNING} ({scene.name}, job {job})")
+
+
+def _restore_settings(scene, values, held):
+    paths = put_back(scene, values)
+    pending = {"values": {path: values[path] for path in paths}} if paths else {}
+    channels = []
+    paths += animated.release(scene, held, pending=channels)
+    if channels:
+        pending[animated.HELD] = channels
+    return paths, pending
+
+
 def restore_tags(busy_scenes=()):
     """Restore what a job left on a saved scene; ``busy_scenes`` (session UIDs) still have a running job."""
     restored = []
     for scene in bpy.data.scenes:
-        if TAG not in scene or scene.session_uid in busy_scenes:
+        if (TAG not in scene or getattr(scene, "library", None) is not None
+                or scene.session_uid in busy_scenes or scene.session_uid in deferred_scenes):
             continue
         values, extras = _tag(scene)
-        put_back(scene, values)  # A setting this build no longer has is skipped; the rest are restored.
-        animated.release(scene, extras.get(animated.HELD))
-        _restore_extras(extras)
+        _paths, pending = _restore_settings(scene, values, extras.get(animated.HELD))
+        pending.update(_restore_extras(extras, scene))
+        if pending:
+            keep_recovery_evidence(scene, _read_record(scene, TAG).get("job", "unknown"), pending)
+        else:
+            restored.append(scene.name)
         del scene[TAG]
-        restored.append(scene.name)
     return restored
+
+
+def recovery_status(scene):
+    if scene is not None and RECOVERY_EVIDENCE in scene:
+        return iface_(RECOVERY_WARNING), 'ERROR', "", None
+    return None
 
 
 class Overrides:
@@ -172,7 +216,10 @@ class Overrides:
     scene = live_target.SceneAttribute()   # Held across the job's ticks: None once its scene is deleted (a load stops it).
 
     def __init__(self, scene, identity):
+        if getattr(scene, "session_uid", None) in deferred_scenes:
+            raise JobRequestError(RECOVERY_WARNING, code="RECOVERY_REQUIRED")
         self.scene, self.identity, self.originals, self.extras = scene, identity, {}, {}
+        self.deferred_scene = None
 
     def _record(self):
         self.scene[TAG] = json.dumps({"job": self.identity, "values": self.originals, "extras": self.extras})
@@ -193,31 +240,44 @@ class Overrides:
         held += animated.hold(self.scene, paths)
         self._record()
 
-    def release(self):
-        """Unmute what ``hold`` muted; the paths of channels no longer found."""
-        try:
-            held = self.extras.pop(animated.HELD, None)
-            return animated.release(self.scene, held) if self.scene is not None else []
-        except ReferenceError:
-            return []  # The scene was removed while the job ran.
-
     def note(self, key, data):
         """Record a runner's other temporary change (JSON data its ``EXTRA_RESTORERS`` entry can put back)."""
         self.extras[key] = data
         self._record()
 
-    def restore(self):
+    def defer(self):
+        """The cleanup timer owns the live tag until it can safely restore this scene."""
+        if (scene := self.scene) is not None:
+            self.deferred_scene = scene.session_uid
+            deferred_scenes.add(self.deferred_scene)
+
+    def retire(self):
+        deferred_scenes.discard(self.deferred_scene)
+        self.deferred_scene = None
+        self.originals, self.extras = {}, {}
+
+    def restore(self, *, for_copy=False):
         """Put everything back; returns the setting paths Blender did not take (normally none)."""
         unrestored = []
+        retire = not for_copy
         try:
-            if self.scene is None:
-                raise ReferenceError("The job's scene was deleted")
-            unrestored = put_back(self.scene, self.originals) + self.release()
-            if TAG in self.scene:
-                del self.scene[TAG]
+            if (scene := self.scene) is not None:
+                unrestored, pending = _restore_settings(scene, self.originals, self.extras.get(animated.HELD))
+                if for_copy and unrestored:
+                    self.originals = pending.get("values", {})
+                    self.extras[animated.HELD] = pending.get(animated.HELD, [])
+                    self._record()
+                    return unrestored
+                keep_recovery_evidence(scene, self.identity, pending)
+                if TAG in scene:
+                    del scene[TAG]
+                retire = True
         except ReferenceError:
-            pass  # The scene was removed while the job ran; nothing is left to restore.
-        self.originals, self.extras = {}, {}
+            if for_copy:
+                return [RECOVERY_WARNING]
+        finally:
+            if retire:
+                self.retire()
         return unrestored
 
 
@@ -232,5 +292,5 @@ class DisplayNone:
     def __exit__(self, *_):
         prefs = bpy.context.preferences
         prefs.view.render_display_type = self.view
-        if not prefs.bl_rna.properties['is_dirty'].is_readonly:
+        if not property_declarations(prefs.bl_rna)['is_dirty'].is_readonly:
             prefs.is_dirty = self.dirty

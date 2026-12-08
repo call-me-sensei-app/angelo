@@ -14,6 +14,7 @@
 #include "BLI_bounds_types.hh"
 #include "BLI_compiler_attrs.hh"
 #include "BLI_function_ref.hh"
+#include "BLI_mutex.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_sys_types.hh"
 #include "BLI_vector.hh"
@@ -65,6 +66,18 @@ void BLF_cache_flush_set_fn(void (*cache_flush_fn)());
  * use unique font instances for threaded parts, see #BLF_load_unique.
  */
 int BLF_load(const char *filepath) ATTR_WARN_UNUSED_RESULT ATTR_NONNULL(1);
+/**
+ * Angelo: #BLF_load whose lookup and new reference happen in one load-lock scope; a font this call
+ * creates gets `new_font_flags` before it is published (a font already loaded keeps its flags).
+ */
+int BLF_load_flags(const char *filepath, FontFlags new_font_flags) ATTR_WARN_UNUSED_RESULT
+    ATTR_NONNULL(1);
+/**
+ * A font from memory, shared with an earlier load of the same `name`, buffer address and length
+ * (Angelo), each load taking a reference. The caller keeps `mem` (at least `mem_size` > 0 bytes)
+ * unchanged and alive until the reference it took is released (#BLF_unload_id); so does
+ * #BLF_load_mem_unique's caller.
+ */
 int BLF_load_mem(const char *name, const unsigned char *mem, int mem_size) ATTR_WARN_UNUSED_RESULT
     ATTR_NONNULL(1, 2);
 
@@ -78,6 +91,13 @@ bool BLF_is_loaded_id(int fontid) ATTR_WARN_UNUSED_RESULT;
  * Unlike #BLF_load, it does not look whether a font with the same
  * path or name is already loaded. Primary use case is when using BLF
  * functions from a non-main thread.
+ *
+ * Angelo: a unique font (from this, #BLF_load_unique_flags, #BLF_load_mem_unique or
+ * #BLF_load_interface) is its caller's own. Lookups by path or name (#BLF_load, #BLF_load_mem,
+ * #BLF_is_loaded) never find it, nothing but its owner releases it (#BLF_unload by path,
+ * #BLF_unload_all and #BLF_reset_fonts skip it; the owner calls #BLF_unload_id), and glyph
+ * fallback never draws from it, though it may itself fall back to the fallback stack
+ * (#BLF_load_fallback).
  */
 int BLF_load_unique(const char *filepath) ATTR_WARN_UNUSED_RESULT ATTR_NONNULL(1);
 /**
@@ -86,6 +106,34 @@ int BLF_load_unique(const char *filepath) ATTR_WARN_UNUSED_RESULT ATTR_NONNULL(1
  */
 int BLF_load_unique_flags(const char *filepath, FontFlags flags) ATTR_WARN_UNUSED_RESULT
     ATTR_NONNULL(1);
+/**
+ * Angelo: the interface's own unique font, in font slot 0 when that is free. Slot 0 is reserved
+ * for it (no other load takes it), so font ID 0 stays the interface's first font across reloads.
+ */
+int BLF_load_interface(const char *filepath, FontFlags flags) ATTR_WARN_UNUSED_RESULT
+    ATTR_NONNULL(1);
+/**
+ * Angelo: a font of the glyph fallback stack's own (unique, with #BLF_DEFAULT and `flags`). Only
+ * such fonts are fallback candidates. #BLF_load_font_stack owns the stack's; tests may load one.
+ */
+int BLF_load_fallback(const char *filepath, FontFlags flags) ATTR_WARN_UNUSED_RESULT
+    ATTR_NONNULL(1);
+/**
+ * Angelo: make the interface's unique font `fontid` its first font, font ID 0, in one step: the
+ * previous first font (the interface's own) is freed, and font 0 is never vacant or another's.
+ * Main thread only, between draw batches, and `fontid` must be the caller's exclusively (a
+ * unique font loaded once, not a fallback stack font). A Python `blf.bind_imbuf(0, ...)` binding
+ * held across the swap does not carry over to the new font 0.
+ * \return false (nothing changed) when `fontid` is not such a font.
+ */
+bool BLF_interface_font_set_first(int fontid);
+/**
+ * Angelo: #BLF_interface_font_set_first for a staged `candidate` that is first opened and sized
+ * (at `size`); a staged candidate that cannot be is released and font 0 is left as it was. An ID
+ * that is not a staged font (-1, 0, a fallback stack font, a shared or doubly referenced one) is
+ * left untouched.
+ */
+bool BLF_interface_font_promote(int candidate, float size);
 int BLF_load_mem_unique(const char *name, const unsigned char *mem, int mem_size)
     ATTR_NONNULL(1, 2);
 
@@ -148,6 +196,15 @@ void BLF_metrics_attach(int fontid, const unsigned char *mem, int mem_size) ATTR
 void BLF_aspect(int fontid, float x, float y, float z);
 void BLF_position(int fontid, float x, float y, float z);
 void BLF_size(int fontid, float size);
+/** Angelo: #BLF_size that says whether the font could be sized (its face could be opened). */
+bool BLF_size_checked(int fontid, float size);
+/**
+ * Angelo: `fontid` (a font just loaded for the caller, or -1) if it can be opened and sized at
+ * `size`; otherwise it is released and -1 returned. A load can return a valid ID for a damaged
+ * file (a bundled font's file name is published without opening it), so a caller that replaces a
+ * working font checks the replacement first.
+ */
+int BLF_keep_if_usable(int fontid, float size);
 
 /**
  * Weight class: 100 (Thin) - 400 (Normal) - 900 (Heavy).
@@ -465,7 +522,11 @@ void BLF_state_print(int fontid);
 
 /* XXX, bad design */
 extern int blf_mono_font;
-extern int blf_mono_font_render; /* don't mess drawing with render threads. */
+
+/** Font to use in depsgraph and render threads, to avoid sharing state with the
+ * main thread. Must hold lock while using. */
+extern int blf_mono_font_render;
+extern Mutex blf_mono_font_render_mutex;
 
 /**
  * Result of drawing/evaluating the string

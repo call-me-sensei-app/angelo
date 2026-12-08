@@ -23,6 +23,10 @@ sys.path.insert(0, str(HERE))
 import test_native_composer_input as composer_tests  # noqa: E402  (its stand-ins; its tests are not collected here)
 
 
+def composer_state(space_uid):
+    return {"focused": True, "composer_space_uid": space_uid}
+
+
 class Areas(composer_tests.ComposerCase):
     def test_an_area_that_shows_its_chat_again_takes_the_scroll_another_area_left(self):
         """R5-1: Return to Dock reuses the docked area, whose old state chat_view._views keeps: it showed its own
@@ -120,7 +124,7 @@ class Areas(composer_tests.ComposerCase):
         from angelo_agent import composer_input
         first, second = composer_tests.Line("hello"), composer_tests.Line("hello")
         first.current_character = second.current_character = 5
-        here, there = {"focused": True}, {"focused": True}
+        here, there = composer_state(51), composer_state(52)
         composer_input.insert(here, first, " world", session="chat")
         composer_input.insert(there, second, "!", session="chat")
         self.assertTrue(composer_input.key(self.undo(), here, first, self.wm, platform="mac", session="chat"))
@@ -139,7 +143,7 @@ class Areas(composer_tests.ComposerCase):
         history to an equal draft on another line gave some draft another's text or lost it: a copied line (a
         pop-out, a dock, Swap Areas, the chat toggle) starts its own, as any draft written elsewhere does."""
         from angelo_agent import composer_input
-        line, area, maximized = composer_tests.Line(""), {"focused": True}, {"focused": True}
+        line, area, maximized = composer_tests.Line(""), composer_state(51), composer_state(51)
         composer_input.insert(area, line, "hello", session="chat")
         composer_input.insert(maximized, line, " world", session="chat")   # Maximized: the same line elsewhere.
         self.assertTrue(composer_input.key(self.undo(), area, line, self.wm, platform="mac", session="chat"))
@@ -147,7 +151,7 @@ class Areas(composer_tests.ComposerCase):
         for text in ("hello", ""):   # A copy equal to its draft, or to an older one.
             copied = composer_tests.Line(text)
             copied.current_character = len(text)
-            self.assertFalse(composer_input.key(self.undo(), {"focused": True}, copied, self.wm, platform="mac",
+            self.assertFalse(composer_input.key(self.undo(), composer_state(52), copied, self.wm, platform="mac",
                                                 session="chat"), "nothing of its own: Blender's Undo")
             self.assertEqual(copied.body, text)
         line.body = "hello there"   # Written over (Return to Dock's old line): a new history, never older text.
@@ -160,22 +164,24 @@ class Areas(composer_tests.ComposerCase):
         chat line (R12-1); a Python Console's last line is no chat draft either way."""
         from angelo_agent import composer_input
         sent, draft = composer_tests.Line(""), composer_tests.Line("")
-        composer_input.insert({"focused": True}, sent, "fix the roof", session="chat")
-        composer_input.insert({"focused": True}, draft, "x", session="chat")
+        composer_input.insert(composer_state(51), sent, "fix the roof", session="chat")
+        composer_input.insert(composer_state(52), draft, "x", session="chat")
         stock = composer_tests.Line("y")   # A stock binary's chat (no coding_agent_input): its last line (R12-1).
-        composer_input.insert({"focused": True}, stock, "z", session="chat")
+        composer_input.insert(composer_state(53), stock, "z", session="chat")
 
         class Native:   # One lookup per space: its history is never walked.
-            type, coding_agent_input = 'CONSOLE', draft
+            type, session_uid, coding_agent_input = 'CONSOLE', 52, draft
 
             @property
             def history(self):
                 raise AssertionError("the prune walked a Console history")
-        python = SimpleNamespace(type='CONSOLE', history=[composer_tests.Line("print()")], coding_agent_input=None)
-        stock_chat = SimpleNamespace(type='CONSOLE', language="angelo", history=[sent, stock])
-        stock_python = SimpleNamespace(type='CONSOLE', language="python", history=[composer_tests.Line("1")])
-        for other in (python.history[-1], stock_python.history[-1]):   # No chat draft: pruned, though last.
-            composer_input.insert({"focused": True}, other, "#", session="chat")
+        python = SimpleNamespace(type='CONSOLE', session_uid=54, history=[composer_tests.Line("print()")],
+                                 coding_agent_input=None)
+        stock_chat = SimpleNamespace(type='CONSOLE', session_uid=53, language="angelo", history=[sent, stock])
+        stock_python = SimpleNamespace(type='CONSOLE', session_uid=55, language="python",
+                                       history=[composer_tests.Line("1")])
+        for space in (python, stock_python):   # No chat draft: pruned, though last.
+            composer_input.insert(composer_state(space.session_uid), space.history[-1], "#", session="chat")
         spaces = [Native(), python, stock_chat, stock_python, SimpleNamespace(type='VIEW_3D')]
         windows = SimpleNamespace(window_areas=lambda wm: [], every_window=lambda wm: [], settled=lambda wm: True,
                                   screen_areas=lambda screen: screen.areas)
@@ -185,14 +191,24 @@ class Areas(composer_tests.ComposerCase):
         bpy = SimpleNamespace(data=SimpleNamespace(screens=screens))
         with mock.patch.dict(sys.modules, {"angelo_agent.live_windows": windows, "bpy": bpy}):
             composer_input.sweep({}, self.wm, now=1.0)
-        self.assertEqual(sorted(key[0] for key in composer_input._HISTORIES), sorted([id(draft), id(stock)]))
+        self.assertEqual(set(composer_input._HISTORIES), {(52, "chat"), (53, "chat")})
+
+    def test_replacement_line_in_the_same_space_with_the_same_text_starts_fresh(self):
+        from angelo_agent import composer_input
+        state = composer_state(51)
+        sent = composer_tests.Line()
+        composer_input.insert(state, sent, "hello", session="chat")
+        replacement = composer_tests.Line(sent.body)
+        replacement.current_character = sent.current_character
+        self.assertFalse(composer_input.key(self.undo(), state, replacement, self.wm, platform="mac", session="chat"))
+        self.assertEqual(replacement.body, "hello")
 
     def test_another_areas_history_never_comes_back_into_a_sent_draft(self):
         """R8-3: an area whose draft was sent took another area's history of an equal (empty) draft, so Cmd+Z brought
         back the other area's text. A line has only its own history now (round 11)."""
         from angelo_agent import composer_input
         first, second = composer_tests.Line(""), composer_tests.Line("")
-        here, there = {"focused": True}, {"focused": True}
+        here, there = composer_state(51), composer_state(52)
 
         def press(kind, state, line, unicode="", **held):
             flags = dict(shift=False, ctrl=False, alt=False, oskey=False)

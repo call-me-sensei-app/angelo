@@ -210,6 +210,7 @@ class StrayRemoveTests(Blender):
         self.workspaces.insert(1, tab)
         second = type(self.window)()
         second.as_pointer = lambda: 0x9200
+        second.session_uid = 0x9200
         Workspace_show(second, tab)
         Workspace_show(self.window, tab)
         self.bpy.context.window_manager.windows.append(second)

@@ -41,8 +41,8 @@ SHA-256 over canonical text: comparison only, never authority or evidence.
 import hashlib
 import json
 import time
-
 from . import memory_context, scene_binding
+from .context_rebase import context_cap_status, price_cliff_status  # noqa: F401
 from .job_spec import JOB_ID
 
 LEDGER_VERSION = 1

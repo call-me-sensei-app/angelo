@@ -77,6 +77,14 @@ class _Server(socketserver.ThreadingTCPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _Handler)
 
+    def server_bind(self):
+        from . import addon_servers
+        # Angelo's own server: AllowAddOnServers never refuses it. Only this exact class, handler and loopback port:
+        # a subclass or another handler an add-on brings is an add-on's server (delta review of 1cf0673c950, N1).
+        if type(self) is _Server and self.RequestHandlerClass is _Handler and self.server_address == ("127.0.0.1", 0):
+            addon_servers.permit(self.socket)
+        super().server_bind()
+
     def handle_error(self, request, client_address):
         """One request's error ends that request only; an aborted connection says nothing, anything else is kept."""
         if not aborted(sys.exc_info()[1]):

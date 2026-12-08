@@ -165,6 +165,16 @@ PUSH_CONSTANT(float, upper_bound)
 DO_STATIC_COMPILATION()
 GPU_SHADER_CREATE_END()
 
+GPU_SHADER_CREATE_INFO(compositor_min_max_float_in_range)
+COMPUTE_FUNCTION("reduce_min_max_float_in_range")
+ADDITIONAL_INFO(compositor_parallel_reduction_shared)
+ADDITIONAL_INFO(compositor_parallel_reduction_float2_shared)
+ADDITIONAL_INFO(compositor_parallel_reduction_output_float2)
+PUSH_CONSTANT(float, lower_bound)
+PUSH_CONSTANT(float, upper_bound)
+DO_STATIC_COMPILATION()
+GPU_SHADER_CREATE_END()
+
 /* --------------------------------------------------------------------
  * Velocity Reductions.
  */

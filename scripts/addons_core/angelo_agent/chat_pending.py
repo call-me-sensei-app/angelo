@@ -25,7 +25,7 @@ import os
 import time
 
 from . import edit_tool_hold, owned_paths, owned_replace, session_lease, shared_replace
-from .steering import DELIVERING, PAUSED, QUEUE, SENDING, STEER
+from .steering import DELIVERING, EDITABLE, PAUSED, QUEUE, SENDING, STEER
 from .ui_text import iface_, n_
 
 NOW, AFTER, SEND, EDIT, REMOVE = n_("Now", "Angelo"), n_("After this turn"), n_("Send"), n_("Edit"), n_("Remove")
@@ -48,7 +48,7 @@ PAUSED_TEXT = {
 }
 MORE = n_("{count} more waiting")
 STEER_CAPTION = n_("Sent while Angelo worked")   # Under a delivered steer's bubble in the transcript.
-PAD, CONTROL_H, MAX_ROWS, GAP = 12, 26, 3, 6
+PAD, CONTROL_H, MAX_ROWS, GAP, RIM = 12, 26, 3, 6, 1
 
 
 # Holding, steering and sending --------------------------------------------------------------------------------------
@@ -318,42 +318,75 @@ def load(controller):
 # The tray -----------------------------------------------------------------------------------------------------------
 
 def _rows(view, item, width, size):
+    from itertools import islice
     from .external_transcript import unframed   # A connected app's words as it sent them, never the agent's frame.
     text = iface_(item.label) if item.host else unframed(item.text) if item.text.strip() else iface_(PICTURE)
-    rows = tuple(view.wrap(text, max(40, width - 2 * PAD), size, view._font))
+    limit = max(40, width - 2 * PAD)
+    scale = getattr(view, "_scale", 1.0)
+    if (prefix := getattr(view, "wrap_prefix", None)) is not None:
+        rows = tuple(prefix(text, limit, size, view._font, MAX_ROWS + 1, scale=scale))
+    elif (stream := getattr(view, "iter_wrap", None)) is not None:
+        rows = tuple(islice(stream(text, limit, size, view._font, scale=scale), MAX_ROWS + 1))
+    else:
+        rows = tuple(view.wrap(text, limit, size, view._font))
     if len(rows) > MAX_ROWS:   # A long message shows its start; Edit brings all of it back.
         rows = rows[:MAX_ROWS - 1] + ((view.elide(rows[MAX_ROWS - 1][0].rstrip() + " …", width - 2 * PAD, size), 0),)
     return rows
 
 
-def _layout(controller, width, size, line_height, room):
+def _bubble_limit(width):
+    return max(40, min(width - 32, max(120, (width - 32) * 0.7)))
+
+
+def item_actions(controller, item):
+    """``(label, action, value)`` controls available for an editable pending message."""
+    if item.phase not in EDITABLE:
+        return ()
+    actions = []
+    if not item.host:
+        actions.append((iface_(EDIT), "pending_edit", item.id))
+    actions.append((iface_(REMOVE), "pending_remove", item.id))
+    if item.phase == PAUSED:
+        actions.append((iface_(SEND), "pending_send", item.id))
+    elif controller.turn_running() and item.can_steer and steerable(controller):
+        actions.append((iface_(NOW, "Angelo"), "pending_mode", (item.id, STEER)))
+        actions.append((iface_(AFTER), "pending_mode", (item.id, QUEUE)))
+    return tuple(actions)
+
+
+def _layout(controller, width, size, line_height, room, preferred=None):
     """``(items shown, how many older ones are not, their heights)``: the newest that fit in ``room``."""
     from . import chat_view as view
-    bubble = max(120, (width - 32) * 0.7)
+    bubble = _bubble_limit(width)
     shown, heights, used = [], [], 0
-    for item in reversed(controller.inbox.items()):
+    items = controller.inbox.items()
+    for item in reversed(items):
         height = PAD + len(_rows(view, item, bubble, size)) * line_height + 8 + CONTROL_H + GAP
-        if shown and used + height > room:
+        needed = used + height + GAP + (20 if len(shown) + 1 < len(items) else 0)
+        if needed > room or (shown and preferred is not None and needed > preferred):
             break
         shown.insert(0, item)
         heights.insert(0, height)
         used += height
-    hidden = len(controller.inbox) - len(shown)
+    hidden = len(items) - len(shown)
     return shown, hidden, heights
 
 
-def tray_height(controller, width, size, line_height, room):
-    if not len(controller.inbox):
+def tray_height(controller, width, size, line_height, room, preferred=None):
+    if not len(controller.inbox) or room < PAD + line_height + 8 + CONTROL_H + 2 * GAP:
         return 0
-    _, hidden, heights = _layout(controller, width, size, line_height, room)
-    return sum(heights) + (20 if hidden else 0) + GAP
+    _, hidden, heights = _layout(controller, width, size, line_height, room, preferred)
+    return sum(heights) + (20 if hidden else 0) + GAP if heights else 0
 
 
-def draw_tray(controller, state, width, bottom, size, line_height, room):
+def draw_tray(controller, state, width, bottom, size, line_height, room, preferred=None):
     """The tray from ``bottom`` up: an "N more waiting" line when older ones don't fit, then each bubble."""
     from . import chat_view as view, ui_tokens as tk
-    shown, hidden, heights = _layout(controller, width, size, line_height, room)
-    top = bottom + sum(heights) + (20 if hidden else 0) + GAP
+    state["pending_drawn"] = {}
+    shown, hidden, heights = _layout(controller, width, size, line_height, room, preferred)
+    if not shown:
+        return
+    top = bottom + sum(heights) + (20 if hidden else 0) + GAP - RIM
     if hidden:
         label = iface_(MORE).format(count=hidden)
         view.text(label, width - 16 - view.measure(label, tk.TYPE_SMALL), top - 16, tk.TYPE_SMALL, view.MUTED)
@@ -394,11 +427,11 @@ def _chip(controller, item):
 def _draw_bubble(controller, state, item, width, top, size, line_height):
     from . import chat_view as view, ui_kit_controls, ui_kit_status, ui_tokens as tk
     ui = state.get("ui")
-    bubble = max(120, (width - 32) * 0.7)
+    bubble = _bubble_limit(width)
     rows = _rows(view, item, bubble, size)
     bubble_width = min(bubble, max(view.measure(value, size) for value, _ in rows) + 2 * PAD)
     x, text_bottom = width - 16 - bubble_width, top - PAD - len(rows) * line_height
-    view.shape(x - 1, text_bottom - 1, bubble_width + 2, top - text_bottom + 2, tk.EDGE, 15)   # Outlined: not sent.
+    view.shape(x - RIM, text_bottom - RIM, bubble_width + 2 * RIM, top - text_bottom + 2 * RIM, tk.EDGE, 15)
     view.shape(x, text_bottom, bubble_width, top - text_bottom, view.BG, 14)
     y = top - line_height - 2
     for value, _ in rows:
@@ -406,37 +439,52 @@ def _draw_bubble(controller, state, item, width, top, size, line_height):
         y -= line_height
     controls_y = text_bottom - 8 - CONTROL_H
     right = width - 16
+    drawn, drew = state.setdefault("pending_drawn", {}), False
     if item.phase not in (DELIVERING, SENDING):   # Remove and Edit, then Send or Now · After this turn.
         for label, action in ((REMOVE, "pending_remove"), (EDIT, "pending_edit"))[:1 if item.host else 2]:
             label = iface_(label)
             w = view.measure(label, tk.TYPE_SMALL) + 18
+            if right - w < 0 or right > width:
+                break
             right -= w
+            rect = (right, controls_y, w, CONTROL_H)
             view.text(label, right + 9, controls_y + 8, tk.TYPE_SMALL, view.TEXT)
-            state["hits"].append(((right, controls_y, w, CONTROL_H), action, item.id))
-        right -= 6
+            state["hits"].append((rect, action, item.id))
+            drawn[(action, item.id)] = rect
+            drew = True
+        if drew:
+            right -= 6
     if item.phase == PAUSED:
         label = iface_(SEND)
         w = view.measure(label, tk.TYPE_SMALL) + 28
-        right -= w
-        view.shape(right, controls_y, w, CONTROL_H, tk.TEAL, CONTROL_H / 2)
-        view.text(label, right + 14, controls_y + 8, tk.TYPE_SMALL, tk.INK)
-        state["hits"].append(((right, controls_y, w, CONTROL_H), "pending_send", item.id))
-        right -= 8
+        if right - w >= 0 and right <= width:
+            right -= w
+            rect = (right, controls_y, w, CONTROL_H)
+            view.shape(right, controls_y, w, CONTROL_H, tk.TEAL, CONTROL_H / 2)
+            view.text(label, right + 14, controls_y + 8, tk.TYPE_SMALL, tk.INK)
+            state["hits"].append((rect, "pending_send", item.id))
+            drawn[("pending_send", item.id)] = rect
+            right -= 8
+            drew = True
     elif item.phase not in (DELIVERING, SENDING) and controller.turn_running() and item.can_steer \
             and steerable(controller):
         segments = ((STEER, iface_(NOW)), (QUEUE, iface_(AFTER)))
         w = min(ui_kit_controls.segmented_width(view, 1.0, segments), max(96, right - 160))
-        rect = (right - w, controls_y, w, CONTROL_H)
-        ui_kit_controls.draw_segmented(view, rect, 1.0, ui, segments, item.mode, action="pending_mode")
-        for hit_rect, _, mode in ui_kit_controls.segmented_hits(rect, segments, "pending_mode"):
-            state["hits"].append((hit_rect, "pending_mode", (item.id, mode)))
-        right -= w + 8
+        if right - w >= 0 and right <= width:
+            rect = (right - w, controls_y, w, CONTROL_H)
+            ui_kit_controls.draw_segmented(view, rect, 1.0, ui, segments, item.mode, action="pending_mode")
+            for hit_rect, _, mode in ui_kit_controls.segmented_hits(rect, segments, "pending_mode"):
+                state["hits"].append((hit_rect, "pending_mode", (item.id, mode)))
+                drawn[("pending_mode", (item.id, mode))] = hit_rect
+            right -= w + 8
+            drew = True
     kind, chip = _chip(controller, item)
     chip_kind = {PAUSED: "failed", SENDING: "running", STEER: "needs_you"}.get(kind, "preview")
     cw, ch = ui_kit_status.chip_size(view, chip_kind, 1.0, chip)
     left = 16
-    ui_kit_status.draw_chip(view, (left, controls_y + (CONTROL_H - ch) / 2, cw, ch), 1.0, ui, kind=chip_kind,
-                            label=chip)
+    if left + cw <= (right - 4 if drew else width):
+        ui_kit_status.draw_chip(view, (left, controls_y + (CONTROL_H - ch) / 2, cw, ch), 1.0, ui, kind=chip_kind,
+                                label=chip)
     room = right - (left + cw + 8)
     if room > 40:   # The line says why; a narrow chat keeps the chip alone.
         view.text(view.elide(_line(controller, item), room, tk.TYPE_SMALL), left + cw + 8, controls_y + 8,

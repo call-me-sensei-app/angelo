@@ -56,6 +56,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include <sys/stat.h>
@@ -415,8 +416,26 @@ struct GHOST_InstanceVK {
     return true;
   }
 
+  /** Angelo: Mesa's Vulkan drivers present to an X server only through its DRI3 extension, except
+   * the one that renders on the CPU (lavapipe), whose images go out as plain X images. On a server
+   * without DRI3 (Xvfb, Xvnc, xrdp's Xorg) a GPU driver of Mesa's sends a DRI3 request anyway, and
+   * libxcb ends the connection it went out on, which is Blender's own: the session closes the
+   * moment the first window presents (2.2.0 lane D: Xvfb on an AMD V620, RADV, Mesa 25.2.8).
+   * Assumed: every Mesa driver that is not a CPU device presents to X11 only through DRI3. One
+   * that copies through the CPU image path instead (Dozen on WSLg's Xwayland, perhaps) is left
+   * out needlessly there, and the launch draws with Mesa's CPU device or OpenGL. */
+  static bool presents_only_through_dri3(const GHOST_DeviceVK &device_vk)
+  {
+    return device_vk.properties.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU &&
+           strncmp(device_vk.device_driver_properties.driverInfo, "Mesa ", 5) == 0;
+  }
+
+  /** \a x11_without_dri3: the X server the windows present to has no DRI3 extension; the devices
+   * #presents_only_through_dri3 are left out (another vendor's driver or Mesa's CPU one
+   * remains). */
   bool select_physical_device(const GHOST_GPUDevice &preferred_device,
-                              const blender::Span<const char *> required_extensions)
+                              const blender::Span<const char *> required_extensions,
+                              const bool x11_without_dri3)
   {
     VkPhysicalDevice requested_physical_device = VK_NULL_HANDLE;
     VkPhysicalDevice fallback_physical_device = VK_NULL_HANDLE;
@@ -440,6 +459,14 @@ struct GHOST_InstanceVK {
         continue;
       }
       if (!blender::gpu::GPU_vulkan_is_supported_driver(physical_device)) {
+        continue;
+      }
+      if (x11_without_dri3 && presents_only_through_dri3(device_vk)) {
+        CLOG_INFO(&LOG,
+                  "Vulkan device '%s' (%s) left out: it presents to X11 only through DRI3, which "
+                  "this X server does not have",
+                  device_vk.properties.properties.deviceName,
+                  device_vk.device_driver_properties.driverName);
         continue;
       }
 
@@ -1017,7 +1044,8 @@ GHOST_TSuccess GHOST_ContextVK::swapBufferAcquire()
 
   const bool use_hdr_swapchain = hdr_info_ &&
                                  (hdr_info_->wide_gamut_enabled || hdr_info_->hdr_enabled) &&
-                                 device_vk.use_vk_ext_swapchain_colorspace;
+                                 device_vk.use_vk_ext_swapchain_colorspace &&
+                                 (supported_swapchain_usage_ & VK_IMAGE_USAGE_STORAGE_BIT);
   if (use_hdr_swapchain != use_hdr_swapchain_) {
     /* Re-create swapchain if HDR mode was toggled in the system settings. */
     recreateSwapchain(use_hdr_swapchain);
@@ -1063,8 +1091,20 @@ GHOST_TSuccess GHOST_ContextVK::swapBufferAcquire()
           submission_frame_data.acquire_semaphore,
           VK_NULL_HANDLE,
           &image_index);
-      if (ELEM(acquire_result, VK_ERROR_OUT_OF_DATE_KHR, VK_SUBOPTIMAL_KHR)) {
-        recreateSwapchain(use_hdr_swapchain);
+      if (ELEM(acquire_result, VK_ERROR_OUT_OF_DATE_KHR, VK_SUBOPTIMAL_KHR) &&
+          recreateSwapchain(use_hdr_swapchain) != GHOST_kSuccess && swapchain_ != VK_NULL_HANDLE)
+      {
+        /* No replacement this frame. A suboptimal image is acquired and still presentable while
+         * its swap-chain and image stand; an out-of-date swap-chain can only fail again, so it
+         * is discarded and this frame has none (as a minimized window): the next frame tries to
+         * create one. Retrying here would never end. */
+        if (acquire_result == VK_SUBOPTIMAL_KHR && image_index < swapchain_images_.size() &&
+            swapchain_images_[image_index].vk_image != VK_NULL_HANDLE)
+        {
+          break;
+        }
+        submission_frame_data.discard_pile.swapchains.push_back(swapchain_);
+        swapchain_ = VK_NULL_HANDLE;
       }
     }
   }
@@ -1135,6 +1175,7 @@ void GHOST_ContextVK::setPresentFence(VkSwapchainKHR swapchain, VkFence present_
 
 GHOST_TSuccess GHOST_ContextVK::swapBufferRelease()
 {
+  present_extent_last_.reset();
   /* Minimized windows don't have a swapchain and swapchain image. In this case we perform the draw
    * to release render graph and discarded resources. */
   if (swapchain_ == VK_NULL_HANDLE) {
@@ -1157,7 +1198,8 @@ GHOST_TSuccess GHOST_ContextVK::swapBufferRelease()
   GHOST_Frame &submission_frame_data = frame_data_[render_frame_];
   const bool use_hdr_swapchain = hdr_info_ &&
                                  (hdr_info_->wide_gamut_enabled || hdr_info_->hdr_enabled) &&
-                                 device_vk.use_vk_ext_swapchain_colorspace;
+                                 device_vk.use_vk_ext_swapchain_colorspace &&
+                                 (supported_swapchain_usage_ & VK_IMAGE_USAGE_STORAGE_BIT);
 
   GHOST_VulkanSwapChainData swap_chain_data;
   swap_chain_data.image = swapchain_image.vk_image;
@@ -1199,6 +1241,11 @@ GHOST_TSuccess GHOST_ContextVK::swapBufferRelease()
     this->setPresentFence(swapchain_, present_fence);
   }
   acquired_swapchain_image_index_.reset();
+
+  /* A sub-optimal present still presented the image. */
+  if (ELEM(present_result, VK_SUCCESS, VK_SUBOPTIMAL_KHR)) {
+    present_extent_last_ = render_extent_;
+  }
 
   if (ELEM(present_result, VK_ERROR_OUT_OF_DATE_KHR, VK_SUBOPTIMAL_KHR)) {
     recreateSwapchain(use_hdr_swapchain);
@@ -1390,13 +1437,26 @@ static GHOST_TSuccess selectPresentMode(const GHOST_TVSyncModes vsync,
 static bool selectSurfaceFormat(const VkPhysicalDevice physical_device,
                                 const VkSurfaceKHR surface,
                                 bool use_hdr_swapchain,
-                                VkSurfaceFormatKHR &r_surfaceFormat)
+                                VkSurfaceFormatKHR &r_surfaceFormat,
+                                std::string &r_problem)
 {
-  uint32_t format_count;
-  volk::vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, surface, &format_count, nullptr);
+  /* Both queries can fail (a surface that is being reconfigured, a lost surface): their results
+   * are checked, and `r_problem` says why no format was chosen, so a failure is never silent. */
+  uint32_t format_count = 0;
+  VkResult result = volk::vkGetPhysicalDeviceSurfaceFormatsKHR(
+      physical_device, surface, &format_count, nullptr);
   vector<VkSurfaceFormatKHR> formats(format_count);
-  volk::vkGetPhysicalDeviceSurfaceFormatsKHR(
-      physical_device, surface, &format_count, formats.data());
+  if (result == VK_SUCCESS && format_count != 0) {
+    result = volk::vkGetPhysicalDeviceSurfaceFormatsKHR(
+        physical_device, surface, &format_count, formats.data());
+    formats.resize(format_count);
+  }
+  if (!ELEM(result, VK_SUCCESS, VK_INCOMPLETE) || formats.empty()) {
+    r_problem = std::string("vkGetPhysicalDeviceSurfaceFormatsKHR: ") +
+                blender::gpu::to_string(result) + ", " + std::to_string(format_count) +
+                " formats";
+    return false;
+  }
 
   array<VkSurfaceFormatKHR, 3> selection_order = {{
 #if defined(_WIN32) || defined(__APPLE__)
@@ -1420,6 +1480,13 @@ static bool selectSurfaceFormat(const VkPhysicalDevice physical_device,
     }
   }
 
+  std::stringstream offered;
+  offered << "no supported format among " << formats.size() << " offered (HDR "
+          << (use_hdr_swapchain ? "on" : "off") << "):";
+  for (const VkSurfaceFormatKHR &format : formats) {
+    offered << " " << int(format.format) << "/" << int(format.colorSpace);
+  }
+  r_problem = offered.str();
   return false;
 }
 
@@ -1464,12 +1531,34 @@ GHOST_TSuccess GHOST_ContextVK::recreateSwapchain(bool use_hdr_swapchain)
   GHOST_InstanceVK &instance_vk = vulkan_instance.value();
   GHOST_DeviceVK &device_vk = instance_vk.device.value();
 
-  surface_format_ = {};
+  /* The format is replaced only by a chosen one. The Vulkan backend sizes and formats the
+   * window's back buffer from it (#getVulkanSwapChainFormat) even while no swap-chain exists, so
+   * a failed choice must keep the last usable format: clearing it first left
+   * VK_FORMAT_UNDEFINED there and aborted the next frame (RADV on Wayland after a compositor
+   * resize). The swap-chain is not changed; the next frame tries again. */
+  VkSurfaceFormatKHR surface_format = surface_format_;
+  std::string problem;
   if (!selectSurfaceFormat(
-          device_vk.vk_physical_device, surface_, use_hdr_swapchain, surface_format_))
+          device_vk.vk_physical_device, surface_, use_hdr_swapchain, surface_format, problem))
   {
+    if (!surface_format_failing_) {
+      CLOG_ERROR(&LOG,
+                 "Vulkan: the swap-chain keeps %s/%s: %s",
+                 to_string_vk_format(surface_format_.format),
+                 to_string_vk_color_space(surface_format_.colorSpace),
+                 problem.c_str());
+    }
+    surface_format_failing_ = true;
     return GHOST_kFailure;
   }
+  if (surface_format_failing_) {
+    CLOG_WARN(&LOG,
+              "Vulkan: the surface offers a supported format again: %s/%s",
+              to_string_vk_format(surface_format.format),
+              to_string_vk_color_space(surface_format.colorSpace));
+    surface_format_failing_ = false;
+  }
+  surface_format_ = surface_format;
 
   VkPresentModeKHR present_mode;
   if (!selectPresentMode(getVSync(), device_vk.vk_physical_device, surface_, &present_mode)) {
@@ -1503,6 +1592,7 @@ GHOST_TSuccess GHOST_ContextVK::recreateSwapchain(bool use_hdr_swapchain)
              GHOST_kFailure);
   }
 
+  supported_swapchain_usage_ = capabilities.supportedUsageFlags;
   use_hdr_swapchain_ = use_hdr_swapchain;
   render_extent_ = capabilities.currentExtent;
   render_extent_min_ = capabilities.minImageExtent;
@@ -2004,7 +2094,18 @@ GHOST_TSuccess GHOST_ContextVK::initializeDrawingContext()
     optional_device_extensions.append(VK_KHR_SPIRV_1_4_EXTENSION_NAME);
     optional_device_extensions.append(VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
 
-    if (!instance_vk.select_physical_device(preferred_device_, required_device_extensions)) {
+    /* One query, answered from Xlib's extension cache after the first window's context. */
+    bool x11_without_dri3 = false;
+#ifdef WITH_GHOST_X11
+    if (platform_ == GHOST_kVulkanPlatformX11 && display_ != nullptr) {
+      int major_opcode, first_event, first_error;
+      x11_without_dri3 = !XQueryExtension(
+          display_, "DRI3", &major_opcode, &first_event, &first_error);
+    }
+#endif
+    if (!instance_vk.select_physical_device(
+            preferred_device_, required_device_extensions, x11_without_dri3))
+    {
       return GHOST_kFailure;
     }
 
@@ -2024,6 +2125,14 @@ GHOST_TSuccess GHOST_ContextVK::initializeDrawingContext()
   render_extent_ = {0, 0};
   render_extent_min_ = {0, 0};
   surface_format_ = {VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+
+  /* Setup initial supported swapchain usages. */
+  if (surface_ != VK_NULL_HANDLE) {
+    VkSurfaceCapabilitiesKHR surface_capabilities = {};
+    volk::vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+        device_vk.vk_physical_device, surface_, &surface_capabilities);
+    supported_swapchain_usage_ = surface_capabilities.supportedUsageFlags;
+  }
 
   active_context_ = this;
   return GHOST_kSuccess;

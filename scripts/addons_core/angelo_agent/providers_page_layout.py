@@ -10,16 +10,19 @@ API: ``layout(view, model, region_w, top, scale, ui) -> Plan`` (``top`` is the p
 pixels: the View2D scroll moves it); ``plan.card[3]`` is the page height the panel's spacer reserves.
 """
 
-from . import card_kit as kit, ui_tokens as tk
+from . import card_kit as kit, connect_settle, ui_tokens as tk
 from .card_kit import Plan, _state
 
 MAX_WIDTH = 720
 NARROW = 540            # Below this column width the readiness chip moves under the name.
+GLYPH_TONES = {"teal": "check", "managed": "lock"}   # A chip of these tones leads with that glyph.
+MIN_TEXT = 300          # A row's text column is never narrower: wider controls move below the text instead.
 BANNER_ASPECT = 480 / 1520   # welcome_screen.BANNER_ASPECT (the banner art's height over width).
 def tones():
     """Current draw's status colours; a plan stores resolved colours, not import-time values."""
     return {"teal": (tk.TEAL, tk.TEAL_SOFT), "amber": (tk.AMBER, tk.AMBER_SOFT),
-            "coral": (tk.CORAL, tk.CORAL_SOFT), "muted": (tk.MUTED, tk.NEUTRAL_SOFT)}
+            "coral": (tk.CORAL, tk.CORAL_SOFT), "muted": (tk.MUTED, tk.NEUTRAL_SOFT),
+            "managed": (tk.AMBER, tk.AMBER_SOFT)}   # A setting the organization's policy decides: with the lock glyph.
 
 
 def __getattr__(name):
@@ -38,6 +41,9 @@ class Page:
     def __init__(self, view, scale, width, ui):
         self.view, self.s, self.ui, self.width = view, scale, ui, width
         self.y, self.items, self.hits, self.focus = 0.0, [], [], []
+        self.anchors = {}   # A section's ``id`` -> its top (page y): where a section is, whatever its language.
+        self.tips = {}   # (action, value) -> message id: icon-only buttons' tooltips (card_tips)
+        self.tip_places = {}   # (action, value) -> (x, w, h) in the page: which hit is the icon (card_tips._at)
 
     def measure(self, text, size, mono=False):
         return self.view.measure(text, size * self.s, self.view._mono if mono else self.view._font)
@@ -74,21 +80,26 @@ class Page:
     def button_width(self, label, size=13, icon=None):
         return self.measure(label, size) + 2 * 15 * self.s + (18 * self.s if icon else 0)
 
-    def icon_button(self, x, top, glyph, action, value, tip=""):
+    def icon_button(self, x, top, glyph, action, value, tip):
+        """A round button that is only an icon; ``tip`` (a message id) is its tooltip (``card_tips``)."""
+        if not tip:
+            raise ValueError("an icon-only button says what it does: give %s a tip" % action)
         side = 30 * self.s
         self.items.append(("iconbtn", x, top, side, glyph, action, value))
         self.hit(x, top, side, side, action, value)
+        self.tips[(action, value)] = tip
+        self.tip_places[(action, value)] = (x, side, side)
         return side
 
     def chip(self, x, top, label, tone, size=11.5, spinner=False):
         """A pill; returns its width."""
         s = self.s
-        w = self.measure(label, size) + 2 * 9 * s + (14 * s if tone == "teal" or spinner else 0)
+        w = self.chip_width(label, tone, size, spinner)   # One width rule: a glyph tone's chip leaves its glyph room.
         self.items.append(("chip", x, top, w, 21 * s, label, tone, size * s, spinner))
         return w
 
     def chip_width(self, label, tone, size=11.5, spinner=False):
-        return self.measure(label, size) + 2 * 9 * self.s + (14 * self.s if tone == "teal" or spinner else 0)
+        return self.measure(label, size) + 2 * 9 * self.s + (14 * self.s if tone in GLYPH_TONES or spinner else 0)
 
 
 def layout(view, model, region_w, top, scale, ui=None):
@@ -159,13 +170,18 @@ def _attention(page, notices):
         if notice.get("locks"):
             cx = x
             y += 4 * s
+            targets = notice.get("lock_actions", {})   # A lock with a section on this page takes you there.
             for label in notice["locks"]:
-                cw = page.chip_width(label, "amber")
+                target = targets.get(label)
+                cw = page.button_width(label, 12, icon="lock") if target else page.chip_width(label, "amber")
                 if cx + cw > w - pad and cx > x:
-                    cx, y = x, y + 26 * s
-                page.chip(cx, y, label, "amber")
+                    cx, y = x, y + 30 * s
+                if target:
+                    page.button(cx, y - 2 * s, label, "secondary", target, "", size=12, height=26, icon="lock")
+                else:
+                    page.chip(cx, y, label, "amber")
                 cx += cw + 6 * s
-            y += 25 * s
+            y += 29 * s
         if notice.get("action"):
             label, action, value = notice["action"]
             y += 4 * s
@@ -209,11 +225,17 @@ def _section(page, section):
     s, w = page.s, page.width
     page.y += 4 * s
     top = page.y
+    if section.get("id"):
+        page.anchors[section["id"]] = top
     add = section.get("add")
     add_w = page.button_width(add[0], icon="plus") if add else 0
     page.y += page.text_block(section["title"], 0, page.y, w - add_w - 12 * s, 17, tk.TEXT, 1.3) + 3 * s
     if section.get("description"):
         page.y += page.text_block(section["description"], 0, page.y, w - add_w - 12 * s, 12.5, tk.MUTED)
+    if section.get("notices"):   # A blocking state, above the rows it blocks (UI audit 2.2.0, MW-9).
+        page.y += 10 * s
+        _attention(page, section["notices"])
+        page.y -= 8 * s
     if add:
         page.button(w - add_w, top + 6 * s, add[0], "ghost", add[1], add[2], icon="plus")
     page.y += 12 * s
@@ -226,6 +248,9 @@ def _section(page, section):
                 x, page.y = 0, page.y + 36 * s
             x += page.button(x, page.y, label, "secondary", action, value, size=12.5, icon="plus") + 8 * s
         page.y += 30 * s + 10 * s
+    if section.get("lock"):   # A section a policy turned off: why, in its place (a managed setting's lock line).
+        page.items.append(("glyph", "lock", 0, page.y + 2.5 * s, 12 * s, tk.AMBER))
+        page.y += page.text_block(section["lock"], 18 * s, page.y, w - 18 * s, 12, tk.AMBER) + 8 * s
     if not rows:
         if section.get("empty"):
             page.y += page.text_block(section["empty"], 0, page.y, w, 12.5, tk.MUTED) + 8 * s
@@ -260,6 +285,11 @@ def _row(page, row, top):
     if chip and not narrow:
         right += chip_w + 10 * s
     text_w = w - x - pad - right
+    # Controls too wide to leave the text its column (a connected app's chip and buttons on a mid-width page) go under
+    # the text, left-aligned and wrapping, so the sentence never wraps into a sliver.
+    stacked = right > 0 and text_w < MIN_TEXT * s
+    if stacked:
+        text_w, narrow = w - x - pad, True
     y = top + pad - 1 * s
     name_w = min(page.measure(row["name"], 15), text_w)
     name_rows = page.lines(row["name"], text_w, 15)
@@ -274,8 +304,14 @@ def _row(page, row, top):
     if chip and narrow:
         page.chip(x, y + 3 * s, chip[0], chip[1], spinner=chip[2])
         y += 28 * s
-    for line in row.get("lines", ()):
-        y += page.text_block(line, x, y, text_w if not narrow else w - x - pad, 12.5, tk.MUTED) + 1 * s
+    line_w = text_w if not narrow else w - x - pad
+    lines = row.get("lines", ())
+    if not narrow and right and any(len(page.lines(line, text_w, 12.5)) > 1 for line in lines):
+        # A line that would wrap in the column beside the chip and buttons: the row's text goes under them, at the
+        # full width, instead of a squeezed column (UI/UX audit 2.2.0, PE-1).
+        y, line_w = max(y, top + pad - 5 * s + 30 * s + 6 * s), w - x - pad
+    for line in lines:
+        y += page.text_block(line, x, y, line_w, 12.5, tk.MUTED) + 1 * s
     facts = row.get("facts", ())
     if facts:
         y += 6 * s
@@ -304,21 +340,45 @@ def _row(page, row, top):
         y += 8 * s
         page.button(x, y, label, "secondary", action, value, size=12.5, height=28)
         y += 28 * s
+    if stacked:
+        y = _controls_below(page, row, buttons, x, y + 10 * s)
     bottom = max(y, top + pad + 40 * s) + pad
+    if stacked:
+        return bottom
     # Right side, top-aligned with the name.
     rx = w - pad
-    for glyph, action, value in reversed(row.get("icons", ())):
+    spots = []   # Placed from the right edge, added left to right: Tab follows reading order.
+    for glyph, action, value, tip in reversed(row.get("icons", ())):
         rx -= 30 * s
-        page.icon_button(rx, top + pad - 5 * s, glyph, action, value)
+        spots.append((page.icon_button, (rx, top + pad - 5 * s, glyph, action, value, tip)))
         rx -= 4 * s
     for label, action, value, style in reversed(buttons):
-        bw = page.button_width(label)
-        rx -= bw
-        page.button(rx, top + pad - 5 * s, label, style, action, value)
+        rx -= page.button_width(label)
+        spots.append((page.button, (rx, top + pad - 5 * s, label, style, action, value)))
         rx -= 8 * s
+    for place, args in reversed(spots):
+        place(*args)
     if chip and not narrow:
         page.chip(rx - chip_w - 2 * s, top + pad + 0.5 * s, chip[0], chip[1], spinner=chip[2])
     return bottom
+
+
+def _controls_below(page, row, buttons, x, y):
+    """A stacked row's buttons and icons, in order, from ``x`` at ``y``, wrapping to the row's width; returns the bottom."""
+    s, right_edge = page.s, page.width - 18 * page.s
+    bx = x
+    for label, action, value, style in buttons:   # The order they have beside the text: buttons, then icons.
+        bw = page.button_width(label)
+        if bx + bw > right_edge and bx > x:
+            bx, y = x, y + 38 * s
+        page.button(bx, y, label, style, action, value)
+        bx += bw + 8 * s
+    for glyph, action, value, tip in row.get("icons", ()):
+        if bx + 30 * s > right_edge and bx > x:
+            bx, y = x, y + 38 * s
+        page.icon_button(bx, y, glyph, action, value, tip)
+        bx += 34 * s
+    return y + 30 * s
 
 
 def _switch_row(page, row, top):
@@ -362,6 +422,7 @@ def _switch_row(page, row, top):
 def _place(page, x0, y_top, region_w):
     s, height = page.s, page.y
     plan = Plan(scale=s, card=(x0, y_top - height, page.width, height))
+    plan.anchors = {key: y_top - top for key, top in page.anchors.items()}   # A section's id -> its top, region y.
     ops, ui = plan.ops, page.ui
 
     def rect(x, top, w, h):
@@ -410,8 +471,17 @@ def _place(page, x0, y_top, region_w):
     for x, top, w, h, action, value in page.hits:
         plan.hits.append((rect(x, top, w, h), action, value))
     plan.focus_order = list(page.focus)
+    plan.tips = dict(page.tips)
+    plan.tip_places = dict(page.tip_places)
     plan.animated = any(op[0] == "chip" and op[5] for op in ops)
+    connect_settle.tracker(ui, connect_settle.AI_PROVIDERS).drawn(plan.hits)   # Where connection controls are now.
     return plan
+
+
+def press_lands(ui, x, y, target=None):
+    """Whether a press at (x, y) on ``target`` may land on the page: no connection control moved there lately
+    (connect_settle); an ordinary control keeps its click."""
+    return connect_settle.tracker(ui, connect_settle.AI_PROVIDERS).lands(x, y, action=target[0] if target else None)
 
 
 __all__ = ["layout", "MAX_WIDTH", "PAGE_BG", "TONES"]

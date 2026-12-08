@@ -6,11 +6,14 @@
  * \ingroup RNA
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <sstream>
+#include <string>
+#include <string_view>
 
 #include <fmt/format.h>
 
@@ -22,6 +25,7 @@
 #include "DNA_scene_types.h"
 #include "DNA_windowmanager_types.h"
 
+#include "BLI_angelo_writers.hh"
 #include "BLI_dynstr.hh"
 #include "BLI_fileops.hh"
 #include "BLI_listbase.hh"
@@ -1911,7 +1915,9 @@ char RNA_property_array_item_char(PropertyRNA *prop, int index)
   const char *coloritem = "RGBA";
   PropertySubType subtype = RNA_property_subtype(prop);
 
-  BLI_assert(index >= 0);
+  if (index < 0) {
+    return '\0'; /* A stored index no component has: callers fall back to the number. */
+  }
 
   /* get string to use for array index */
   if ((index < 4) && ELEM(subtype, PROP_QUATERNION, PROP_AXISANGLE)) {
@@ -3039,6 +3045,131 @@ bool RNA_property_path_from_ID_check(PointerRNA *ptr, PropertyRNA *prop)
   return ret;
 }
 
+/* The RNA update is a separate call from its setter. Only a declared confined store awaiting an update arms this
+ * check. The writer gate matches the store's data, declaration, and chat before taking its pending record. */
+static thread_local PropertyRNA *angelo_update_after_store = nullptr;
+
+class AngeloPropertyEdit {
+  const PointerRNA &ptr_;
+  const angelo_writers::Gate *writer_gate_ = nullptr;
+  PropertyRNA *prop_ = nullptr;
+  void *edit_ = nullptr;
+
+  void finish(const bool accepted, const angelo_writers::PropertyValue *requested = nullptr)
+  {
+    void *token = edit_;
+    edit_ = nullptr;
+    if (writer_gate_->property_edit_end(token, ptr_, accepted, requested)) {
+      angelo_update_after_store = prop_;
+    }
+  }
+
+ public:
+  explicit AngeloPropertyEdit(const PointerRNA &ptr) : ptr_(ptr) {}
+  AngeloPropertyEdit(const AngeloPropertyEdit &) = delete;
+  AngeloPropertyEdit &operator=(const AngeloPropertyEdit &) = delete;
+
+  void begin(PropertyRNA *prop, const char *identifier = nullptr, bool updating = false);
+
+  template<typename T> void stored(const T value, ReportList *reports = nullptr)
+  {
+    if (edit_) {
+      const angelo_writers::PropertyValue requested{value};
+      finish(!reports || !BKE_reports_contain(reports, RPT_ERROR), &requested);
+    }
+  }
+
+  void updated()
+  {
+    if (edit_) {
+      finish(true);
+    }
+  }
+
+  ~AngeloPropertyEdit()
+  {
+    if (edit_) {
+      finish(false);
+    }
+  }
+};
+
+void AngeloPropertyEdit::begin(PropertyRNA *prop, const char *identifier, const bool updating)
+{
+  if (!BLI_fileops_confine_possible()) {
+    return;
+  }
+  const BLI_FileGate *file_gate = BLI_fileops_gate_get();
+  if (!ptr_.owner_id || !file_gate || !file_gate->confined || !file_gate->confined()) {
+    return;
+  }
+  if (identifier == nullptr) {
+    identifier = RNA_property_identifier(prop);
+  }
+  prop_ = rna_ensure_property(prop);
+  writer_gate_ = angelo_writers::gate_get();
+  if (writer_gate_ && writer_gate_->property_edit_begin && writer_gate_->property_edit_end) {
+    using angelo_writers::PropertyEditKind;
+    const PropertyEditKind store = prop_->update ? PropertyEditKind::StoreWithUpdate : PropertyEditKind::Store;
+    const PropertyEditKind kind = updating ? PropertyEditKind::Update : store;
+    edit_ = writer_gate_->property_edit_begin(ptr_, identifier, kind);
+  }
+  else if (!updating && file_gate->script_property_set) {
+    file_gate->script_property_set(ptr_, identifier);
+  }
+}
+
+/* Angelo: every depsgraph tag rna_property_update gives a change of `prop` (resolved, `is_rna` from
+ * before resolving), under its own conditions; nothing else (no update callback, notifier or message).
+ * One function, so a property reset (bpy `property_unset`) tags exactly as an assignment does. */
+static void rna_property_update_depsgraph(Main *bmain,
+                                          PointerRNA *ptr,
+                                          PropertyRNA *prop,
+                                          const bool is_rna)
+{
+  if (is_rna && ptr->owner_id != nullptr && ((prop->flag & PROP_NO_DEG_UPDATE) == 0)) {
+    const short id_type = ptr->owner_id->id_type();
+    if (ID_TYPE_USE_COPY_ON_EVAL(id_type)) {
+      const uint flags = (prop->flag & PROP_DEG_SYNC_ONLY) ?
+                             ID_RECALC_SYNC_TO_EVAL :
+                             (ID_RECALC_SYNC_TO_EVAL | ID_RECALC_PARAMETERS);
+      if (ptr->type != nullptr && RNA_struct_is_ID(ptr->type) &&
+          prop == RNA_struct_name_property(RNA_ID))
+      {
+        /* #BKE_id_rename already notifies guarded bake watches iff the name actually changed.
+         * Keep Blender's own depsgraph sync tag without triggering a spurious bake invalidation
+         * on unchanged RNA/Properties confirms. */
+        if (bmain != nullptr) {
+          DEG_id_tag_update_ex_for_rename(bmain, ptr->owner_id, flags, false);
+        }
+        else {
+          DEG_id_tag_update_for_rename(ptr->owner_id, flags, false);
+        }
+      }
+      else {
+        DEG_id_tag_update(ptr->owner_id, flags);
+      }
+    }
+  }
+  const bool is_idprop = (prop->flag & PROP_IDPROPERTY) &&
+                         !RNA_struct_is_a(ptr->type, RNA_OperatorProperties);
+  const bool use_deg_update = !(prop->flag & PROP_NO_DEG_UPDATE);
+  if (!is_rna || (is_idprop && use_deg_update)) {
+    DEG_id_tag_update(ptr->owner_id,
+                      ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY | ID_RECALC_PARAMETERS);
+    /* When updating an ID pointer property, tag depsgraph for update. */
+    if (prop->type == PROP_POINTER && RNA_struct_is_ID(RNA_property_pointer_type(ptr, prop))) {
+      DEG_relations_tag_update(bmain);
+    }
+  }
+}
+
+void RNA_property_update_depsgraph(Main *bmain, PointerRNA *ptr, PropertyRNA *prop)
+{
+  const bool is_rna = (prop->magic == RNA_MAGIC);
+  rna_property_update_depsgraph(bmain, ptr, rna_ensure_property(prop), is_rna);
+}
+
 static void rna_property_update(
     bContext *C, Main *bmain, Scene *scene, PointerRNA *ptr, PropertyRNA *prop)
 {
@@ -3049,18 +3180,32 @@ static void rna_property_update(
     if (prop->update) {
       /* ideally no context would be needed for update, but there's some
        * parts of the code that need it still, so we have this exception */
-      if (prop->flag & PROP_CONTEXT_UPDATE) {
-        if (C) {
-          if ((prop->flag & PROP_CONTEXT_PROPERTY_UPDATE) == PROP_CONTEXT_PROPERTY_UPDATE) {
-            (reinterpret_cast<ContextPropUpdateFunc>(prop->update))(C, ptr, prop);
-          }
-          else {
-            reinterpret_cast<ContextUpdateFunc>(reinterpret_cast<void *>(prop->update))(C, ptr);
+      const auto update = [&] {
+        if (prop->flag & PROP_CONTEXT_UPDATE) {
+          if (C) {
+            if ((prop->flag & PROP_CONTEXT_PROPERTY_UPDATE) == PROP_CONTEXT_PROPERTY_UPDATE) {
+              (reinterpret_cast<ContextPropUpdateFunc>(prop->update))(C, ptr, prop);
+            }
+            else {
+              reinterpret_cast<ContextUpdateFunc>(reinterpret_cast<void *>(prop->update))(C, ptr);
+            }
           }
         }
+        else {
+          prop->update(bmain, scene, ptr);
+        }
+      };
+      if (prop->arraydimension == 0 && prop == angelo_update_after_store &&
+          (C || !(prop->flag & PROP_CONTEXT_UPDATE)))
+      {
+        angelo_update_after_store = nullptr;
+        AngeloPropertyEdit edit(*ptr);
+        edit.begin(prop, nullptr, true);
+        update();
+        edit.updated();
       }
       else {
-        prop->update(bmain, scene, ptr);
+        update();
       }
     }
 
@@ -3080,19 +3225,11 @@ static void rna_property_update(
       /* we could add nullptr check, for now don't */
       WM_msg_publish_rna(mbus, ptr, prop);
     }
-    if (ptr->owner_id != nullptr && ((prop->flag & PROP_NO_DEG_UPDATE) == 0)) {
-      const short id_type = ptr->owner_id->id_type();
-      if (ID_TYPE_USE_COPY_ON_EVAL(id_type)) {
-        if (prop->flag & PROP_DEG_SYNC_ONLY) {
-          DEG_id_tag_update(ptr->owner_id, ID_RECALC_SYNC_TO_EVAL);
-        }
-        else {
-          DEG_id_tag_update(ptr->owner_id, ID_RECALC_SYNC_TO_EVAL | ID_RECALC_PARAMETERS);
-        }
-      }
-    }
     /* End message bus. */
   }
+
+  /* Angelo: the depsgraph tags, in one function a property reset shares (RNA_property_update_depsgraph). */
+  rna_property_update_depsgraph(bmain, ptr, prop, is_rna);
 
   /* NOTE(@ideasman42): Regarding the #RNA_OperatorProperties check.
    * Operator properties use ID-property storage but aren't custom properties,
@@ -3122,14 +3259,6 @@ static void rna_property_update(
      * So editing custom properties only causes updates in the UI,
      * keep this exception because it happens to be useful for driving settings.
      * Python developers on the other hand will need to manually 'update_tag', see: #74000. */
-    DEG_id_tag_update(ptr->owner_id,
-                      ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY | ID_RECALC_PARAMETERS);
-
-    /* When updating an ID pointer property, tag depsgraph for update. */
-    if (prop->type == PROP_POINTER && RNA_struct_is_ID(RNA_property_pointer_type(ptr, prop))) {
-      DEG_relations_tag_update(bmain);
-    }
-
     WM_main_add_notifier(NC_WINDOW, nullptr);
     if (ptr->owner_id) {
       WM_main_add_notifier(NC_ID | NA_EDITED, nullptr);
@@ -3218,15 +3347,14 @@ static void angelo_note_property_set(const PointerRNA *ptr, PropertyRNA *prop)
   if (gate != nullptr && gate->script_property_set != nullptr && ptr != nullptr && ptr->owner_id != nullptr &&
       prop != nullptr && gate->confined != nullptr && gate->confined())
   {
-    /* Keyed by the data's type too (the re-read of 0a0d4e95743, MUST-5): a strip's `filepath` is not the render's,
-     * a node's `name` is not a File Output item's. */
-    gate->script_property_set(ptr->owner_id->session_uid, ptr->type, RNA_property_identifier(prop));
+    /* The instance distinguishes sibling data, and the type distinguishes unrelated properties such
+     * as a strip's filepath and the render's. */
+    gate->script_property_set(*ptr, RNA_property_identifier(prop));
   }
 }
 
 void RNA_property_boolean_set(PointerRNA *ptr, PropertyRNA *prop, bool value)
 {
-  angelo_note_property_set(ptr, prop);
   BLI_assert(RNA_property_type(prop) == PROP_BOOLEAN);
 
   PropertyRNAOrID prop_rna_or_id;
@@ -3237,6 +3365,8 @@ void RNA_property_boolean_set(PointerRNA *ptr, PropertyRNA *prop, bool value)
   IDProperty *idprop = prop_rna_or_id.idprop;
   BoolPropertyRNA *bprop = reinterpret_cast<BoolPropertyRNA *>(prop_rna_or_id.rnaprop);
   BLI_assert(rna_property_can_access_pointer_data(*ptr, *bprop));
+  AngeloPropertyEdit edit(*ptr);
+  edit.begin(prop_rna_or_id.rnaprop, prop_rna_or_id.identifier.c_str());
 
   if (bprop->set_transform) {
     /* Get raw, untransformed (aka 'storage') value. */
@@ -3273,6 +3403,7 @@ void RNA_property_boolean_set(PointerRNA *ptr, PropertyRNA *prop, bool value)
 #endif
     }
   }
+  edit.stored(value);
 }
 
 static void rna_property_boolean_fill_default_array_values(
@@ -3675,6 +3806,9 @@ void RNA_property_boolean_get_default_array(PointerRNA *ptr, PropertyRNA *prop, 
           break;
       }
     }
+    else {
+      std::fill_n(values, idprop->len, false);   /* Angelo: no UI data, default false. */
+    }
   }
   else if (prop->arraydimension == 0) {
     values[0] = bprop->defaultvalue;
@@ -3745,7 +3879,6 @@ int RNA_property_int_get(PointerRNA *ptr, PropertyRNA *prop)
 
 void RNA_property_int_set(PointerRNA *ptr, PropertyRNA *prop, int value)
 {
-  angelo_note_property_set(ptr, prop);
   BLI_assert(RNA_property_type(prop) == PROP_INT);
 
   PropertyRNAOrID prop_rna_or_id;
@@ -3756,6 +3889,8 @@ void RNA_property_int_set(PointerRNA *ptr, PropertyRNA *prop, int value)
   IDProperty *idprop = prop_rna_or_id.idprop;
   IntPropertyRNA *iprop = reinterpret_cast<IntPropertyRNA *>(prop_rna_or_id.rnaprop);
   BLI_assert(rna_property_can_access_pointer_data(*ptr, *iprop));
+  AngeloPropertyEdit edit(*ptr);
+  edit.begin(prop_rna_or_id.rnaprop, prop_rna_or_id.identifier.c_str());
 
   if (iprop->set_transform) {
     /* Get raw, untransformed (aka 'storage') value. */
@@ -3783,6 +3918,7 @@ void RNA_property_int_set(PointerRNA *ptr, PropertyRNA *prop, int value)
               .release());
     }
   }
+  edit.stored(value);
 }
 
 static void rna_property_int_fill_default_array_values(
@@ -4132,6 +4268,9 @@ void RNA_property_int_get_default_array(PointerRNA *ptr, PropertyRNA *prop, int 
             nullptr, 0, ui_data->default_value, length, values);
       }
     }
+    else {
+      std::fill_n(values, length, 0);   /* Angelo: no UI data, default 0 (see the float version). */
+    }
   }
   else if (prop->arraydimension == 0) {
     values[0] = iprop->defaultvalue;
@@ -4206,7 +4345,6 @@ float RNA_property_float_get(PointerRNA *ptr, PropertyRNA *prop)
 
 void RNA_property_float_set(PointerRNA *ptr, PropertyRNA *prop, float value)
 {
-  angelo_note_property_set(ptr, prop);
   BLI_assert(RNA_property_type(prop) == PROP_FLOAT);
 
   PropertyRNAOrID prop_rna_or_id;
@@ -4217,6 +4355,8 @@ void RNA_property_float_set(PointerRNA *ptr, PropertyRNA *prop, float value)
   IDProperty *idprop = prop_rna_or_id.idprop;
   FloatPropertyRNA *fprop = reinterpret_cast<FloatPropertyRNA *>(prop_rna_or_id.rnaprop);
   BLI_assert(rna_property_can_access_pointer_data(*ptr, *fprop));
+  AngeloPropertyEdit edit(*ptr);
+  edit.begin(prop_rna_or_id.rnaprop, prop_rna_or_id.identifier.c_str());
 
   if (fprop->set_transform) {
     /* Get raw, untransformed (aka 'storage') value. */
@@ -4249,6 +4389,7 @@ void RNA_property_float_set(PointerRNA *ptr, PropertyRNA *prop, float value)
               .release());
     }
   }
+  edit.stored(value);
 }
 
 static void rna_property_float_fill_default_array_values(
@@ -4634,6 +4775,11 @@ void RNA_property_float_get_default_array(PointerRNA *ptr, PropertyRNA *prop, fl
                                                           length,
                                                           values);
     }
+    else {
+      /* Angelo: an ID property without UI data defaults to 0; the values were left unwritten,
+       * so callers (the animation layer stack's blend defaults) read uninitialized memory. */
+      std::fill_n(values, length, 0.0f);
+    }
   }
   else if (prop->arraydimension == 0) {
     values[0] = fprop->defaultvalue;
@@ -4824,22 +4970,6 @@ int RNA_property_string_length(PointerRNA *ptr, PropertyRNA *prop)
   return int(property_string_length_storage(ptr, prop_rna_or_id));
 }
 
-/** Angelo: a string an agent script sets (any string property, from Python or from C on its thread) is the
- * script's: a writer that builds an output path from it judges the write (doc/angelo/script_confinement.rst,
- * "Output paths in data"). */
-static void angelo_note_string_set(const PointerRNA *ptr, const PropertyRNAOrID &prop_rna_or_id)
-{
-  if (!BLI_fileops_confine_possible()) {
-    return; /* As angelo_note_property_set. */
-  }
-  const BLI_FileGate *gate = BLI_fileops_gate_get();
-  if (gate != nullptr && gate->script_property_set != nullptr && ptr->owner_id != nullptr &&
-      gate->confined != nullptr && gate->confined())
-  {
-    gate->script_property_set(ptr->owner_id->session_uid, ptr->type, prop_rna_or_id.identifier.c_str());
-  }
-}
-
 void RNA_property_string_set(PointerRNA *ptr, PropertyRNA *prop, const char *value)
 {
   BLI_assert(RNA_property_type(prop) == PROP_STRING);
@@ -4850,8 +4980,9 @@ void RNA_property_string_set(PointerRNA *ptr, PropertyRNA *prop, const char *val
   IDProperty *idprop = prop_rna_or_id.idprop;
   StringPropertyRNA *sprop = reinterpret_cast<StringPropertyRNA *>(prop_rna_or_id.rnaprop);
   BLI_assert(rna_property_can_access_pointer_data(*ptr, *sprop));
+  AngeloPropertyEdit edit(*ptr);
+  edit.begin(prop_rna_or_id.rnaprop, prop_rna_or_id.identifier.c_str());
 
-  angelo_note_string_set(ptr, prop_rna_or_id);
   /* Value can be nullptr, see #145562. */
   /* FIXME: unclear if this function is supposed to accept nullptr values? */
   std::string value_set = value ? value : "";
@@ -4881,6 +5012,7 @@ void RNA_property_string_set(PointerRNA *ptr, PropertyRNA *prop, const char *val
                                           IDP_FLAG_STATIC_TYPE));
     }
   }
+  edit.stored(std::string_view(value_set));
 }
 
 void RNA_property_string_set_bytes(PointerRNA *ptr, PropertyRNA *prop, const char *value, int len)
@@ -4894,8 +5026,9 @@ void RNA_property_string_set_bytes(PointerRNA *ptr, PropertyRNA *prop, const cha
   IDProperty *idprop = prop_rna_or_id.idprop;
   StringPropertyRNA *sprop = reinterpret_cast<StringPropertyRNA *>(prop_rna_or_id.rnaprop);
   BLI_assert(rna_property_can_access_pointer_data(*ptr, *sprop));
+  AngeloPropertyEdit edit(*ptr);
+  edit.begin(prop_rna_or_id.rnaprop, prop_rna_or_id.identifier.c_str());
 
-  angelo_note_string_set(ptr, prop_rna_or_id);
   std::string value_set = {value, size_t(len)};
   if (sprop->set_transform) {
     /* Get raw, untransformed (aka 'storage') value. */
@@ -4924,6 +5057,7 @@ void RNA_property_string_set_bytes(PointerRNA *ptr, PropertyRNA *prop, const cha
           group, IDP_New(IDP_STRING, &val, prop_rna_or_id.identifier.ref(), IDP_FLAG_STATIC_TYPE));
     }
   }
+  edit.stored(std::string_view(value_set));
 }
 
 void RNA_property_string_get_default(PointerRNA *ptr,
@@ -5100,7 +5234,6 @@ int RNA_property_enum_get(PointerRNA *ptr, PropertyRNA *prop)
 
 void RNA_property_enum_set(PointerRNA *ptr, PropertyRNA *prop, int value)
 {
-  angelo_note_property_set(ptr, prop);
   BLI_assert(RNA_property_type(prop) == PROP_ENUM);
 
   PropertyRNAOrID prop_rna_or_id;
@@ -5111,6 +5244,8 @@ void RNA_property_enum_set(PointerRNA *ptr, PropertyRNA *prop, int value)
   IDProperty *idprop = prop_rna_or_id.idprop;
   EnumPropertyRNA *eprop = reinterpret_cast<EnumPropertyRNA *>(prop_rna_or_id.rnaprop);
   BLI_assert(rna_property_can_access_pointer_data(*ptr, *eprop));
+  AngeloPropertyEdit edit(*ptr);
+  edit.begin(prop_rna_or_id.rnaprop, prop_rna_or_id.identifier.c_str());
 
   if (eprop->set_transform) {
     /* Get raw, untransformed (aka 'storage') value. */
@@ -5136,6 +5271,7 @@ void RNA_property_enum_set(PointerRNA *ptr, PropertyRNA *prop, int value)
               .release());
     }
   }
+  edit.stored(value);
 }
 
 int RNA_property_enum_get_default(PointerRNA *ptr, PropertyRNA *prop)
@@ -5262,7 +5398,7 @@ void RNA_property_pointer_set(PointerRNA *ptr,
                               PointerRNA ptr_value,
                               ReportList *reports)
 {
-  angelo_note_property_set(ptr, prop);
+  PropertyRNA *const original_prop = prop;
   /* Detect IDProperty and retrieve the actual PropertyRNA pointer before cast. */
   IDProperty *idprop = rna_idproperty_check(&prop, ptr);
 
@@ -5311,7 +5447,10 @@ void RNA_property_pointer_set(PointerRNA *ptr,
     if (!((prop->flag & PROP_NEVER_NULL) && !ptr_value) &&
         !((prop->flag & PROP_ID_SELF_CHECK) && ptr->owner_id == ptr_value.owner_id))
     {
+      AngeloPropertyEdit edit(*ptr);
+      edit.begin(original_prop);
       pprop->set(ptr, ptr_value, reports);
+      edit.stored(static_cast<const PointerRNA *>(&ptr_value), reports);
     }
 
 #ifndef NDEBUG
@@ -5376,6 +5515,8 @@ void RNA_property_pointer_set(PointerRNA *ptr,
   }
 
   /* Assigning to an IDProperty. */
+  AngeloPropertyEdit edit(*ptr);
+  edit.begin(original_prop);
   ID *value = static_cast<ID *>(ptr_value.data);
 
   if (ptr_value.has_type() && !RNA_struct_is_a(ptr_value.type, RNA_ID)) {
@@ -5420,6 +5561,7 @@ void RNA_property_pointer_set(PointerRNA *ptr,
           bke::idprop::create(prop->identifier.ref(), value, IDP_FLAG_STATIC_TYPE).release());
     }
   }
+  edit.stored(static_cast<const PointerRNA *>(&ptr_value));
 }
 
 PointerRNA RNA_property_pointer_get_default(Main &bmain, PointerRNA & /*ptr*/, PropertyRNA &prop)
@@ -5546,6 +5688,8 @@ void RNA_property_collection_next(CollectionPropertyIterator *iter)
     }
   }
   else {
+    /* Angelo: an iterator that does not track its storage leaves it null (CollectionPropertyIterator). */
+    iter->storage = nullptr;
     cprop->next(iter);
   }
 }
@@ -5565,6 +5709,9 @@ void RNA_property_collection_skip(CollectionPropertyIterator *iter, int num)
       iter->valid = (internal->ptr < internal->endptr);
       if (iter->valid) {
         RNA_property_collection_next(iter);
+      }
+      else {
+        iter->storage = nullptr;
       }
       return;
     }
@@ -7183,6 +7330,7 @@ void rna_iterator_listbase_begin(CollectionPropertyIterator *iter,
   internal->skip = skip;
 
   iter->valid = (internal->link != nullptr);
+  iter->storage = internal->link;
 
   if (skip && iter->valid && skip(iter, internal->link)) {
     rna_iterator_listbase_next(iter);
@@ -7203,6 +7351,7 @@ void rna_iterator_listbase_next(CollectionPropertyIterator *iter)
     internal->link = internal->link->next;
     iter->valid = (internal->link != nullptr);
   }
+  iter->storage = internal->link;
 }
 
 void *rna_iterator_listbase_get(CollectionPropertyIterator *iter)
@@ -7257,6 +7406,8 @@ void rna_iterator_array_begin(CollectionPropertyIterator *iter,
   internal->length = length;
 
   iter->valid = (internal->ptr != internal->endptr);
+  /* Angelo: an array the iterator owns (a snapshot) is never retired under it. */
+  iter->storage = (iter->valid && !internal->free_ptr) ? internal->ptr : nullptr;
 
   if (skip && iter->valid && skip(iter, internal->ptr)) {
     rna_iterator_array_next(iter);
@@ -7277,6 +7428,7 @@ void rna_iterator_array_next(CollectionPropertyIterator *iter)
     internal->ptr += internal->itemsize;
     iter->valid = (internal->ptr != internal->endptr);
   }
+  iter->storage = (iter->valid && !internal->free_ptr) ? internal->ptr : nullptr;
 }
 
 void *rna_iterator_array_get(CollectionPropertyIterator *iter)
@@ -8631,6 +8783,9 @@ int RNA_function_call(
     bContext *C, ReportList *reports, PointerRNA *ptr, FunctionRNA *func, ParameterList *parms)
 {
   if (func->call) {
+    /* Angelo: what a remap inside removes to break a dependency cycle reaches the caller's reports
+     * (a Python caller gets them as warnings: #FUNC_PYTHON_WARNINGS). */
+    const CollectionInstancingRepairReports repairs(reports);
     func->call(C, reports, ptr, parms);
 
     return 0;

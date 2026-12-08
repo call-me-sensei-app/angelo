@@ -12,8 +12,11 @@ holds linear values.
 """
 
 import io
+import os
 import struct
 import zlib
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy
 
@@ -22,24 +25,26 @@ PNG_COLOUR_TYPES = {1: 0, 2: 4, 3: 2, 4: 6}   # Channels -> grey, grey+alpha, RG
 EXR_MAGIC, EXR_VERSION = 20000630, 2
 EXR_HALF, EXR_FLOAT = 1, 2
 EXR_ZIP, EXR_ZIP_LINES = 3, 16
-LEVEL = 6
+LEVEL = 3   # Fast zlib level: 2-3x quicker encoding with near-identical size on baked texture maps.
+EXR_WORKERS = min(4, max(1, os.cpu_count() or 1))
 BAND_BYTES = 2 ** 20   # Float pixels composed and encoded at once: a file streams out band by band.
 
 
 def srgb_encode(linear):
     """Linear values to the sRGB transfer, clipped to 0..1 (a new array; its arithmetic in place)."""
     x = numpy.clip(linear, 0.0, 1.0)
-    curve = numpy.power(x, 1.0 / 2.4)
-    curve *= 1.055
-    curve -= 0.055
-    straight = x <= 0.0031308
-    x *= 12.92
+    curve = numpy.power(x, numpy.float32(1.0 / 2.4))
+    curve *= numpy.float32(1.055)
+    curve -= numpy.float32(0.055)
+    straight = x <= numpy.float32(0.0031308)
+    x *= numpy.float32(12.92)
     numpy.copyto(x, curve, where=~straight)
     return x
 
 
 def _chunk(kind, data):
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    crc = zlib.crc32(data, zlib.crc32(kind)) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
 
 
 def band_rows(width, channels, lines=1):
@@ -112,11 +117,27 @@ def _zip(block):
     half = (data.size + 1) // 2
     coded = numpy.empty_like(data)
     coded[:half], coded[half:] = data[0::2], data[1::2]
-    delta = coded[1:] - coded[:-1]   # Bytes wrap as the format's 16-bit difference plus 128 does.
-    delta += 128
-    coded[1:] = delta
-    del delta
-    return zlib.compress(coded, LEVEL)
+    delta = numpy.empty_like(coded)
+    delta[0] = coded[0]
+    numpy.subtract(coded[1:], coded[:-1], out=delta[1:])
+    delta[1:] += 128
+    del coded
+    return zlib.compress(delta, LEVEL)
+
+
+def _zip_block(block):
+    packed = _zip(block)
+    return (packed, len(packed)) if len(packed) < block.nbytes else (block, block.nbytes)
+
+
+def _exr_workers(rows_per_band, width, channels, itemsize):
+    """Bounded worker count for parallel 16-line EXR ZIP blocks within the per-file peak memory budget."""
+    blocks_per_band = -(-rows_per_band // EXR_ZIP_LINES)
+    block_bytes = min(rows_per_band, EXR_ZIP_LINES) * channels * width * itemsize
+    if EXR_WORKERS <= 1 or blocks_per_band <= 1 or block_bytes * blocks_per_band < 65536:
+        return 1
+    mem_cap = max(1, BAND_BYTES // max(1, block_bytes * 2))
+    return min(EXR_WORKERS, blocks_per_band, mem_cap)
 
 
 def write_exr(out, band, shape, depth=16, premultiply=False):
@@ -125,7 +146,7 @@ def write_exr(out, band, shape, depth=16, premultiply=False):
     by A as it goes. The offset table is written last, once the blocks' sizes are known."""
     height, width, channels = shape
     names = {1: "Y", 2: "YA", 3: "RGB", 4: "RGBA"}[channels]
-    kind, dtype = (EXR_HALF, "<f2") if depth == 16 else (EXR_FLOAT, "<f4")
+    kind, dtype, itemsize = (EXR_HALF, "<f2", 2) if depth == 16 else (EXR_FLOAT, "<f4", 4)
     order = sorted(range(channels), key=lambda index: names[index])   # EXR stores channels by name.
     chlist = b"".join(names[index].encode() + b"\0" + struct.pack("<iB3xii", kind, 0, 1, 1) for index in order) + b"\0"
     box = struct.pack("<iiii", 0, 0, width - 1, height - 1)
@@ -140,21 +161,52 @@ def write_exr(out, band, shape, depth=16, premultiply=False):
     table = out.tell()
     out.write(bytes(8 * -(-height // EXR_ZIP_LINES)))
     offsets = []
-    for top, count in _bands(height, band_rows(width, channels, EXR_ZIP_LINES)):
-        pixels = band(top, count)
-        if premultiply:
-            pixels = numpy.concatenate([pixels[..., :3] * pixels[..., 3:4], pixels[..., 3:4]], axis=-1)
-        planar = numpy.empty((count, channels, width), dtype=dtype)   # Each line's channels one after another.
-        for position, index in enumerate(order):
-            planar[:, position] = pixels[..., index]
-        del pixels
-        for start in range(0, count, EXR_ZIP_LINES):
-            block = planar[start:start + EXR_ZIP_LINES]
-            packed = _zip(block)
-            data = packed if len(packed) < block.nbytes else block
-            offsets.append(out.tell() - origin)
-            out.write(struct.pack("<ii", top + start, len(packed) if data is packed else block.nbytes))
-            out.write(data)
+    rows_per_band = band_rows(width, channels, EXR_ZIP_LINES)
+    workers = _exr_workers(min(height, rows_per_band), width, channels, itemsize)
+    pool = None   # A local the finally below shuts down (guard_work: never a pool that outlives the call).
+    if workers > 1:
+        pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        for top, count in _bands(height, rows_per_band):
+            pixels = band(top, count)
+            planar = numpy.empty((count, channels, width), dtype=dtype)   # Each line's channels one after another.
+            if premultiply:
+                alpha = pixels[..., 3]
+                for position, index in enumerate(order):
+                    planar[:, position] = alpha if index == 3 else pixels[..., index] * alpha
+                del alpha
+            else:
+                for position, index in enumerate(order):
+                    planar[:, position] = pixels[..., index]
+            del pixels
+            starts = range(0, count, EXR_ZIP_LINES)
+            if pool is None or len(starts) <= 1:
+                for start in starts:
+                    data, size = _zip_block(planar[start:start + EXR_ZIP_LINES])
+                    offsets.append(out.tell() - origin)
+                    out.write(struct.pack("<ii", top + start, size))
+                    out.write(data)
+            else:
+                # Sliding window of at most ``workers`` blocks in flight so peak memory stays bounded.
+                pending = deque()
+                for start in starts:
+                    pending.append((start, pool.submit(_zip_block, planar[start:start + EXR_ZIP_LINES])))
+                    if len(pending) >= workers:
+                        done_start, fut = pending.popleft()
+                        data, size = fut.result()
+                        offsets.append(out.tell() - origin)
+                        out.write(struct.pack("<ii", top + done_start, size))
+                        out.write(data)
+                while pending:
+                    done_start, fut = pending.popleft()
+                    data, size = fut.result()
+                    offsets.append(out.tell() - origin)
+                    out.write(struct.pack("<ii", top + done_start, size))
+                    out.write(data)
+            del planar
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
     end = out.tell()
     out.seek(table)
     out.write(struct.pack("<%dQ" % len(offsets), *offsets))

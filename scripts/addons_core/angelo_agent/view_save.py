@@ -96,7 +96,8 @@ def _by_settings(scene, values, image, path):
     settings = LookSettings(scene, "view")
     try:
         settings.apply(values)
-        image.save_render(str(path), scene=scene)
+        with owned_paths.angelo_writes(path):   # The reference picture's own file, which Angelo named.
+            image.save_render(str(path), scene=scene)
     finally:
         unrestored = settings.restore()
     return unrestored

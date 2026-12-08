@@ -7,7 +7,7 @@ bl_info = {
     # This is now displayed as the maintainer, so show the foundation.
     # "author": "Campbell Barton, Bastien Montagne, Jens Restemeier, @Mysteryem", # Original Authors
     "author": "Blender Foundation",
-    "version": (5, 15, 0),
+    "version": (5, 15, 1),
     "blender": (5, 0, 0),
     "location": "File > Import-Export",
     "description": "FBX IO meshes, UVs, vertex colors, materials, textures, cameras, lamps and actions",
@@ -114,6 +114,39 @@ class ImportFBX(bpy.types.Operator, ImportHelper):
         name="Image Search",
         description="Search subdirs for any associated images (WARNING: may be slow)",
         default=True,
+    )
+
+    angelo_texture_access: EnumProperty(
+        name="Texture Access",
+        items=(('ALL', "All", "Use the standard FBX texture search"),
+               ('FOLDER', "Import Folder", "Read texture files only from the import folder"),
+               ('EMBEDDED', "Embedded", "Use only embedded textures"),
+               ('REFERENCES', "References", "Keep embedded textures and record texture file names")),
+        default='ALL',
+        options={'HIDDEN', 'SKIP_SAVE'},
+    )
+    angelo_texture_root: StringProperty(
+        name="Texture Folder",
+        description="Folder for external textures, or the FBX folder when empty",
+        subtype='DIR_PATH',
+        options={'HIDDEN', 'SKIP_SAVE'},
+    )
+    angelo_texture_base: StringProperty(
+        name="Texture Base",
+        description="Folder textures are looked up beside, or the FBX folder when empty",
+        subtype='DIR_PATH',
+        options={'HIDDEN', 'SKIP_SAVE'},
+    )
+    angelo_texture_root_identity: StringProperty(
+        name="Texture Folder Identity",
+        description="The texture folder's identity as a check found it; empty: any",
+        options={'HIDDEN', 'SKIP_SAVE'},
+    )
+
+    # Compatibility with earlier one-file imports.
+    angelo_embedded_textures_only: BoolProperty(
+        default=False,
+        options={'HIDDEN', 'SKIP_SAVE'},
     )
 
     use_alpha_decals: BoolProperty(
@@ -539,6 +572,12 @@ class ExportFBX(bpy.types.Operator, ExportHelper):
         "others will get no animation at all)",
         default=True,
     )
+    bake_anim_use_action_slots: BoolProperty(
+        name="Takes by Action Slot",
+        description="With All Actions, write one take per action with every object that has a slot in it, and "
+        "never write an action onto an object it was not made for (game engines list each take as one clip)",
+        default=False,
+    )
     bake_anim_force_startend_keying: BoolProperty(
         name="Force Start/End Keying",
         description="Always add a keyframe at start and end of actions for animated channels",
@@ -714,6 +753,9 @@ def export_panel_animation(layout, operator):
         body.prop(operator, "bake_anim_use_all_bones")
         body.prop(operator, "bake_anim_use_nla_strips")
         body.prop(operator, "bake_anim_use_all_actions")
+        row = body.row()
+        row.enabled = operator.bake_anim_use_all_actions
+        row.prop(operator, "bake_anim_use_action_slots")
         body.prop(operator, "bake_anim_force_startend_keying")
         body.prop(operator, "bake_anim_step")
         body.prop(operator, "bake_anim_simplify_factor")

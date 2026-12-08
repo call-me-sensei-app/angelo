@@ -92,7 +92,7 @@ def press(x, y):
 def click_card(action):
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in reversed(active.plan.hits) if a == action)
     press(*qa_hit.point(qa_hit.PIXELS, region, rect))
@@ -100,7 +100,7 @@ def click_card(action):
 
 def click_welcome(action):
     from angelo_agent import intro
-    area = next(a for a in window().screen.areas if a.as_pointer() == intro._open["area"])
+    area = next(a for a in window().screen.areas if a.session_uid == intro._open["area"])
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in intro._open["plan"]["hits"] if a == action)
     press(*qa_hit.point(qa_hit.PIXELS, region, rect))

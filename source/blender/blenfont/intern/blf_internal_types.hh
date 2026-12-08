@@ -351,6 +351,25 @@ struct FontBLF {
   /** Number of references to this font object. When it reaches zero, font is unloaded. */
   std::atomic<uint32_t> reference_count;
 
+  /**
+   * Angelo, the lookup and release policy: loaded "unique" (#BLF_load_unique, #BLF_load_mem_unique
+   * and the flags variants): the caller's own instance, often drawn with on another thread (render
+   * stamps, compositor and Sequencer text, the color grid). Set before the font is published and
+   * never changed. A unique font is never shared by a lookup (#BLF_load, #BLF_load_mem) and never
+   * released by another caller (#BLF_unload by path, #BLF_unload_all, #BLF_reset_fonts; its owner
+   * unloads it by ID). Fallback eligibility is #fallback_stack's alone.
+   */
+  bool unique = false;
+
+  /**
+   * Angelo, the glyph fallback eligibility policy: one of the fallback stack's own fonts
+   * (#BLF_load_fallback, owned by #BLF_load_font_stack). Only these are glyph fallback candidates:
+   * the stack never draws with them itself, so no thread uses one as its primary font, and their
+   * size only changes while a fallback glyph is rendered, under #ft_lib_mutex. Set before the font
+   * is published.
+   */
+  bool fallback_stack = false;
+
   /** Aspect ratio or scale. */
   float aspect[3];
 

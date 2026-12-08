@@ -11,7 +11,8 @@ lost the object (INTERNAL_ERROR).
 
 Identity, not the name, finds each one again: every new object and every other ID the program created with a public
 name (a copied material, a new mesh, group, Action...). A memory-backed suspension keeps the same IDs and records
-the name and type each had (``SUSPENDED``, by pointer); a file-backed one marks each with the name it had
+the name and type each had (``SUSPENDED``, by session number: an undo can move a block, never renumber it); a
+file-backed one marks each with the name it had
 (``MARKER``, an ID property only the private bundle ever holds: set just before the write, removed on load). A
 move is recorded per ID type (``DRIFTED``: the name a result gave -> the name held now, composed across
 suspensions), the staged collections of an object without an alias (``program_names.NAMED``) follow it, and
@@ -24,21 +25,29 @@ from .program_names import NAMED
 
 MARKER = "_angelo_new_object"
 SUSPENDED = "suspended_new_names"
+IDENTITIES = "new_object_identities"  # {session number: stage-local number} of every new object, kept across loads.
 DRIFTED = "drifted_new_names"
 NOTE = "renamed_while_waiting"
 MAX_NOTE_ROWS = 32
 _PRIVATE = "__angelo_"
 
 
+def program_objects(stage):
+    """Editable stage objects. Collider reference copies sit below the stage collection's direct objects."""
+    if getattr(stage, "binding", {}).get("colliders") is not None:
+        return stage.collection.objects
+    return getattr(stage.scene, "objects", ())
+
+
 def new_objects(stage):
     """The staged objects this program made: every stage object that is not a declared object's copy."""
-    declared = {obj.as_pointer() for obj in stage.objects.values()}
-    return [obj for obj in getattr(stage.scene, "objects", ()) if obj.as_pointer() not in declared]
+    declared = {int(obj.session_uid) for obj in stage.objects.values()}
+    return [obj for obj in program_objects(stage) if int(obj.session_uid) not in declared]
 
 
 def created(stage):
     """Every ID this program made that holds a public name: its new objects and the other IDs it created."""
-    made = {obj.as_pointer(): obj for obj in new_objects(stage)}
+    made = {int(obj.session_uid): obj for obj in new_objects(stage)}
     context = getattr(stage, "context", None)
     for block in getattr(context, "created_ids", None) or ():
         try:
@@ -46,7 +55,7 @@ def created(stage):
         except ReferenceError:
             continue
         if kind not in ("SCENE", "COLLECTION") and not name.startswith(_PRIVATE):
-            made.setdefault(block.as_pointer(), block)
+            made.setdefault(int(block.session_uid), block)
     return list(made.values())
 
 
@@ -54,7 +63,7 @@ def remember(stage):
     """Before a suspension: the type and name of each created ID, by identity (memory-backed); returns the IDs."""
     made = created(stage)
     if made:
-        stage.extras[SUSPENDED] = {block.as_pointer(): [block.id_type, block.name] for block in made}
+        stage.extras[SUSPENDED] = {int(block.session_uid): [block.id_type, block.name] for block in made}
     return made
 
 
@@ -77,10 +86,52 @@ def reattached(stage):
         return
     moved = {}
     for block in created(stage):
-        kind, old = names.get(block.as_pointer(), (None, None))
+        kind, old = names.get(int(block.session_uid), (None, None))
         if old is not None and old != block.name:
             moved.setdefault(kind, {})[old] = block.name
     follow(stage.extras, moved)
+
+
+def identity(extras, obj):
+    """The stage-local number of a new object: given once, the same in the settings log, its replay and the storage
+    seal, before and after any suspension (a file-backed load gives the object another session number; ``reloaded``
+    carries the number over)."""
+    numbers = extras.get(IDENTITIES)
+    uid = int(obj.session_uid)
+    if numbers is None or uid not in numbers:
+        numbers = dict(numbers or {})
+        numbers[uid] = max(numbers.values(), default=0) + 1
+        extras[IDENTITIES] = numbers
+    return numbers[uid]
+
+
+def numbered(extras):
+    """{session number: stage-local number} of the new objects numbered so far."""
+    return dict(extras.get(IDENTITIES) or {})
+
+
+def holder(stage, number):
+    """The staged new object with stage-local ``number``, or None."""
+    uids = {value: uid for uid, value in numbered(getattr(stage, "extras", {})).items()}
+    uid = uids.get(number)
+    return next((obj for obj in getattr(stage.scene, "objects", ()) if int(obj.session_uid) == uid), None)
+
+
+def reloaded(extras, held):
+    """After a file-backed load (``held``: ``loaded``'s map), before ``follow``: each numbered object's number moves to
+    the session number the load gave it. The bundle's created-ID markers are the correspondence; a numbered object
+    without one (it was not new when suspended) keeps no number."""
+    numbers = extras.get(IDENTITIES)
+    if not numbers:
+        return
+    names = extras.get(SUSPENDED) or {}
+    moved = {}
+    for uid, number in numbers.items():
+        kind, name = names.get(uid, (None, None))
+        block = held.get((kind, name)) if kind == "OBJECT" else None
+        if block is not None:
+            moved[int(block.session_uid)] = number
+    extras[IDENTITIES] = moved
 
 
 def loaded(blocks):

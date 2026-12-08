@@ -95,7 +95,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def controller():
@@ -135,7 +135,7 @@ def card_hit(action):
     """Window coordinates of a control of the card on screen (``card_host``), by its action."""
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     return qa_hit.point(qa_hit.PIXELS, region, next(rect for rect, name, _ in reversed(active.plan.hits) if name == action))
 

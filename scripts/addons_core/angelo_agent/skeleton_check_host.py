@@ -46,14 +46,6 @@ def report(scene, armature, target, fmt="AUTO"):
     return result
 
 
-def report_for(scene, name, target, fmt="AUTO"):
-    """The person's card: the report for the armature named ``name`` in ``scene``, looked up again each time."""
-    armature = scene.objects.get(name)
-    if armature is None or armature.type != "ARMATURE":
-        raise LookupError("The armature %r is gone" % name[:64])
-    return report(scene, armature, target, fmt)
-
-
 def execute(window, name, request):
     armature = armature_for(window, request.get("armature"))
     try:

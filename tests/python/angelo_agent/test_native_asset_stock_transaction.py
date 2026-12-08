@@ -432,7 +432,7 @@ class StockDependencyGuardTest(unittest.TestCase):
                         def __exit__(self, kind, *_args):
                             if kind is None and target.objects:
                                 target.objects = [chosen]
-                                store.live.append(SimpleNamespace(filepath=store.token, as_pointer=lambda: 17))
+                                store.live.append(SimpleNamespace(filepath=store.token, session_uid=17))
                     return Load()
             for token in (str(source_dep), '//dep.blend', str(copy_dep)):
                 libraries = Libraries(token)

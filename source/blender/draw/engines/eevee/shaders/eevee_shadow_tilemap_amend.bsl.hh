@@ -27,6 +27,7 @@ namespace eevee {
 struct TilemapAmend {
   [[storage(4, read)]] const ShadowTileMapData (&tilemaps_buf)[];
   [[storage(5, read_write)]] LightData (&light_buf_write)[];
+  [[storage(6, read)]] const ShadowTileMapClip (&tilemaps_clip_buf)[];
 
   [[shared]] uint tiles_local[SHADOW_TILEMAP_RES][SHADOW_TILEMAP_RES];
 
@@ -36,10 +37,25 @@ struct TilemapAmend {
 struct AmendCtx {
   int2 tile_co;
 
-  void eval_directional(TilemapAmend &srt, uint /*index*/, LightData light)
+  void eval_directional(TilemapAmend &srt, uint index, LightData light)
   {
+    if (light.tilemap_index == LIGHT_NO_SHADOW) {
+      return;
+    }
+
+    /* Synchronize directional light clip bounds with the stored tilemap clip range (which may
+     * retain a viewport hysteresis envelope across edits so cached pages remain valid). */
+    if (all(equal(tile_co, int2(0)))) {
+      int clip_index = srt.tilemaps_buf[light.tilemap_index].clip_data_index;
+      ShadowTileMapClip clip_data = srt.tilemaps_clip_buf[clip_index];
+      if (clip_data.clip_near_stored <= clip_data.clip_far_stored) {
+        srt.light_buf_write[index].clip_near = floatBitsToOrderedInt(clip_data.clip_near_stored);
+        srt.light_buf_write[index].clip_far = floatBitsToOrderedInt(clip_data.clip_far_stored);
+      }
+    }
+
     /* This only works on clip-maps. Cascade have already the same LOD for every tile-maps. */
-    if (light.tilemap_index == LIGHT_NO_SHADOW || light.type != LIGHT_SUN) {
+    if (light.type != LIGHT_SUN) {
       return;
     }
 

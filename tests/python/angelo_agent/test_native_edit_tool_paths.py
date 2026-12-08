@@ -187,14 +187,23 @@ PUMP_STAGES = {
         "saved_keys_ui.discard", "saved_keys_ui.pump", "store.records.items", "store.records.keys",
         "store.reload_if_changed", "team_account_ui.pump", "always_allow.sync", "worker_consent_lead.tick",
         "prewarm_ui.pump", "quick_connect.pump", "references.refresh_readers", "state_directory", "endpoint_ui.pump",
+        "personal_endpoint_ui.pump", "antigravity_provider.end_ineligible",
         "threading.Thread", "threading.Thread(target=controller.provider.close, daemon=True).start",
         "worker_dispatch.any_waiting", "worker_dispatch.dispatchable", "worker_mirror_reader.any_reading",
         "any_asking", "document_key", "main_window", "_tools_wait", "tools_wait", "edit_tool_hold.running"},
     "files only (snapshots' worker events, project memory, drafts, the chat's own save)": {
-        "snapshot_service.pump", "prepare_project_memory", "restore_unsent", "controller.save",
-        "_sessions.save_if_due", "console_spaces"},
+        "snapshot_service.pump", "restore_unsent", "controller.save",
+        "_sessions.save_if_due", "console_spaces",
+        "chat_workspace_retention.flush_saved_documents",   # Flushes already-captured save paths to private marker files only.
+        "memory_project_ui.pump"},   # Its worker reads and checks the saved file only; on the main thread it reads
+    # the shown window's document key and bpy.data.filepath and binds the receipt to the controller (no scene edit).
+    "bounded retry of owned private files": {"one_file_cleanup.pump"},
+    "main-thread wakeup bookkeeping (main_wake: thread-safe flags and a timer handle, no Blender data)": {
+        "main_wake.acknowledge", "main_wake.has_external_work", "main_wake.housekeeping_due", "main_wake.pending",
+        "main_wake.set_active_work", "main_wake.set_held"},
+    "folder hold clock (reads the shown document and sampled edit hold)": {"pending_delivery.before_folder_events"},
     "the chat's own interface (draw, redraw, its input handler)": {
-        "approval_wait.awaiting", "area.as_pointer", "bpy.context.temp_override", "chat_view.composer_input.sweep",
+        "approval_wait.awaiting", "bpy.context.temp_override", "chat_view.composer_input.sweep",
         "chat_view.ensure_input", "console.is_chat", "console.redraw_chats", "console.render", "header.tag_redraw",
         "live_windows.areas", "live_windows.screenless", "live_windows.settled", "live_windows.windows",
         "preferences_ui.redraw", "_header_states.get", "_controllers.values",
@@ -216,6 +225,9 @@ TICKED_STAGES = {
         "the spinner and redraws; state reads": {"_library.busy", "_spin_step", "fab_host.busy", "fab_host.needs_pump",
                                                  "library_overlay.redraw_all", "preferences_ui.redraw",
                                                  "edit_tool_hold.running"},
+        # Fab's Chrome presence probe (fab_browser_presence): whether a probe is out and whether its answer changed
+        # the notice; flags only, the probe itself runs off the main thread and reads no scene data.
+        "the browser presence probe's flags": {"probing", "take_changed"},
         "says work waits (the status line; no scene data)": {"edit_tool_hold.note_waiting"},
         "Python itself": {"bool"}},
     ("rail_pictures.py", "_tick"): {
@@ -299,6 +311,11 @@ class EveryPath(unittest.TestCase):
         self.assertEqual(sorted(calls - reviewed), [], "gate it in ui.pump, or classify it in PUMP_STAGES")
         self.assertEqual(sorted(reviewed - calls), [], "no longer called: remove it from PUMP_STAGES")
 
+    def test_folder_hold_clock_precedes_ready_delivery(self):
+        pump = INDEX["ui.py"]["pump"]
+        stages = ["pending_delivery.before_folder_events", "controller.pump_events"]
+        self.assertEqual([text for _, text in _references(pump) if text in stages], stages)
+
     def test_the_writers_refuse_under_the_operation(self):   # The last line, whatever route reached them.
         for module, name in (("library_import.py", "import_item"), ("web_export.py", "run_exporter"),
                              ("job_manager.py", "JobManager._start")):
@@ -381,7 +398,13 @@ class EveryPath(unittest.TestCase):
             ("worker_sessions.py", "_tick"): ({"_launching": []}, {"_launching": ["worker"]}),
         }
         upkeep = {   # Guarded with no work the person waits on: never the status line (reviewed, with why).
+            ("detail_frame_life.py", "_retry_pending"): "a held object's panels frame kept after the operation; no "
+                                                        "one waits on it",
+            ("detail_frame_life.py", "_sweep_once"): "every panels holder and record checked once after enabling or "
+                                                     "a load; no one waits",
             ("export_baked.py", "_record"): "a bake binding's record after an export's plan",
+            ("face_rig_live.py", "_apply"): "a phone's latest frame: the stream goes on after the operation, nothing "
+                                            "queues",
             ("job_render_video.py", "reap"): "reaps ended encoders; the job's own tick says it waits",
             ("job_ui.py", "_keep_pending"): "publishes a closed document's stopped render, once after a load",
             ("job_ui.py", "_startup"): "restores job tags at startup",

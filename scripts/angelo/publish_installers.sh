@@ -11,14 +11,25 @@
 # environment is read from the generic password whose service is $ANGELO_KEYCHAIN_SERVICE and whose account is the
 # variable's name (security add-generic-password -s <service> -a <NAME> -w). The values go into this process's
 # environment only: never onto a command line, into a file or onto the screen. --dry-run and --verify-only need no
-# credentials, so they never open the Keychain. See doc/angelo/releasing.rst, "Publishing the installers".
+# credentials, so they never open the Keychain. Bound requests delegate credential loading to the Python child
+# after its local checks. See doc/angelo/releasing.rst, "Publishing the installers".
 set -euo pipefail
 set +x   # Never trace: the trace would print the values.
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 needs_credentials=1
+# Darwin v2 requires a separately pinned interpreter and an isolated launcher.
 for argument in "$@"; do
     case "$argument" in
+        --bound-inputs-v2|--bound-inputs-v2=*)
+            echo "publish_installers.sh: Darwin bound v2 is disabled and requires the pinned direct launcher" >&2
+            exit 1 ;;
+    esac
+done
+for argument in "$@"; do
+    case "$argument" in
+        --bound*|--cut|--cut=*|--verified-sha256|--verified-sha256=*)
+            exec python3 -I -B "$here/publish_installers.py" "$@" ;;
         --dry-run|--verify-only|-h|--help) needs_credentials=0 ;;
     esac
 done

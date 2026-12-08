@@ -32,7 +32,7 @@ REQUEST = "019a1b2c-3d4e-7f80-9a1b-2c3d4e5f6a7b"
 def binding(team=False):
     models = tuple(fal_models.MODELS)
     if team:
-        tokens = type("Tokens", (), {"access_token": lambda self, stale="": "team-token-1",
+        tokens = type("Tokens", (), {"access_token": lambda self, stale="", owner=None: "team-token-1",
                                      "redact": lambda self, text: text.replace("team-token-1", "[REDACTED]")})()
         return GenerationBinding("c", "fal_team", models, True, "", "https://gateway.example/v1/fal", tokens, "scope")
     return GenerationBinding("c", "fal_api", models, True, KEY)

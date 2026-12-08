@@ -166,9 +166,29 @@ new code, tests and documentation never introduce them.
 - [Tension map](doc/angelo/tension_map.rst): the native Tension modifier (signed
   stretch and compression attributes against a rest shape), the 3D view's tension
   overlay, the + menu's one click and card, and their measured cost.
+- [Flesh](doc/angelo/flesh.rst): the native Flesh modifier (joints swell and tighten from the pose, colliders
+  press in with a dip and a bulge, every distance a multiple of the measured thickness), the + menu's one click and
+  card, and the agent's typed ``modifier_add`` of ``FLESH`` (colliders: a collection by name).
+- [Animation layers](doc/angelo/animation_layers.rst): several layers per layered
+  Action (upstream's data, Angelo's mute and solo bits), upstream's NLA blend math,
+  keys into the active layer solved through the stack, anchoring, merge down and
+  flatten, the panel, + menu row and the agent's ``angelo.anim_layer``.
 - [Viewport UV checker](doc/angelo/uv_checker.rst): the 3D viewport's UV checker (grid,
   checker, texel density, stretch, flipped UVs) drawn by the overlay engine from each mesh's UVs,
   never touching materials; its card and controls, and the agent's ``UV_CHECKER`` look.
+- [Detail Kit](doc/angelo/detail_kit.rst): panel greebles on chosen faces, fasteners, grilles and
+  quilted cloth on them, catenary cables and pipes between anchors, and the node-group kit, all
+  seeded Geometry Nodes written by code; the ``detail_panels``/``detail_pieces``/``detail_cables``
+  declarations and their checks.
+- [UV inspection](doc/angelo/uv_inspect.rst): the UV editor's overlay of overlapping, too-close,
+  flipped and out-of-bounds UVs, its counts, Select Inspected and ``bpy_extras.uv_inspect``.
+- [Face expressions](doc/angelo/face_expressions.rst): ARKit's 52 expression shape keys fitted to
+  any head from landmarks the person confirms (proposed from openings, eyeballs and the face's
+  surface), the control board's drivers, face capture by ARKit name, and the checks the agent reads.
+- [Pixel Art](doc/angelo/pixel_art.rst): a mesh set up as pixel art (an even texel
+  density on its own UV map, islands on the texel grid, its look baked into a palette,
+  nearest sampling), the Pixel Pencil's whole-texel strokes through the native
+  ``_bpy._angelo_texels`` writer (one Undo step each), the export and the agent's checks.
 - [Native coverage checklist](doc/angelo/native_coverage.rst): what agents can
   do natively, partially, or only through reviewed Python, with coverage
   metrics; update it with every action kind you add or change.
@@ -184,6 +204,9 @@ new code, tests and documentation never introduce them.
   Unity's, Unreal's and Three.js's importers do with a scene, each rule's engine
   source and versions, the typed fixes (one Undo step), and the re-import
   comparison that runs after a web export and an engine-link save.
+- [Engine export and the native FBX import](doc/angelo/engine_export.rst): FBX and
+  glTF for Unity, Unreal and Godot with each engine's preset and a read-back that
+  proves the file; bone orientation on File > Import > FBX; the engine proof.
 - [Angelo's features and where to find them](doc/angelo/features.rst): the people's guide to every
   major feature and its + menu path; the agent reads the same list (``feature_guide``, the ``FEATURES``
   lookup), and a host test keeps the menu, the list and this page together.

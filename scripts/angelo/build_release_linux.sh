@@ -17,6 +17,9 @@
 #                              upstream's buildbot config (build_files/buildbot/config/blender_linux.cmake)
 #   ANGELO_ALLOW_MISSING_GPU=1 a build without the GPU kernels (development, CI, rehearsal): recorded, never a release
 #   ANGELO_ALLOW_MISSING_RUNTIME=1  a build without the agent runtime (likewise recorded, never a release)
+#   ANGELO_ALLOW_UNDATED_NOTES=1  a build of a development head whose CHANGELOG.md holds an Unreleased entry (a QA or
+#                              rehearsal build before the release is dated): the release-notes check only warns,
+#                              recorded as "dated-notes", never a release
 #   ANGELO_RELEASE_BUILD_DIR   output directory (default: ../build-angelo-linux-release)
 #   ANGELO_LIBDIR              pre-compiled libraries (default: lib/linux_x64 of this or the main checkout)
 #   ANGELO_BUILD_JOBS          parallel jobs (default: the CPU count)
@@ -79,7 +82,12 @@ echo "Libraries: $LIBDIR"
 PY="$LIBDIR/python/bin/python3.13"
 
 "$PY" "$SOURCE/scripts/angelo/release_checks.py" source-clean "$SOURCE"
-"$PY" "$SOURCE/scripts/angelo/release_checks.py" release-dated "$SOURCE"
+UNDATED=0
+if ! "$PY" "$SOURCE/scripts/angelo/release_checks.py" release-dated "$SOURCE"; then
+  [[ "${ANGELO_ALLOW_UNDATED_NOTES:-}" == "1" ]] || fail "the release notes are not dated for this version (above)"
+  echo "release notes: not dated; ANGELO_ALLOW_UNDATED_NOTES=1 builds on, recorded as never a release" >&2
+  UNDATED=1
+fi
 # The agent runtime every release bundles, or none (ANGELO_ALLOW_MISSING_RUNTIME=1: recorded, never a release).
 AGENT_RUNTIME="${ANGELO_AGENT_RUNTIME_DIR:-}"
 RUNTIME_ARGS=()
@@ -127,11 +135,15 @@ fi
 if [[ "$MISSING_RUNTIME" == "1" ]]; then
   ALLOWED_MISSING="$("$PY" -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1]) + ["agent-runtime"]))' "$ALLOWED_MISSING")"
 fi
+if [[ "$UNDATED" == "1" ]]; then
+  ALLOWED_MISSING="$("$PY" -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1]) + ["dated-notes"]))' "$ALLOWED_MISSING")"
+fi
 "$SOURCE/scripts/angelo/release_libdir_cache.sh" check "$BUILD" "$LIBDIR" "$ACTUAL"
 # Unix Makefiles, upstream's default on Linux: Rocky Linux 8's ninja (1.8) cannot read this build graph's
 # multiple-output rules.
 # CMake reads its arguments in order (see TOOLKIT_ARGS and GPU_ARGS above).
-cmake -S "$SOURCE" -B "$BUILD" -G "Unix Makefiles" "${TOOLKIT_ARGS[@]}" -C "$CONFIG" \
+# A release carries no GTest seam (WITH_GTESTS sources), even from a build folder whose cache had the tests on.
+cmake -S "$SOURCE" -B "$BUILD" -G "Unix Makefiles" "${TOOLKIT_ARGS[@]}" -C "$CONFIG" -DWITH_GTESTS=OFF \
   -DLIBDIR="$LIBDIR" -DWITH_INSTALL_PORTABLE=ON -DCMAKE_INSTALL_PREFIX="$BUILD/install" \
   -DCMAKE_BUILD_TYPE=Release "${RUNTIME_ARGS[@]}" "${GPU_ARGS[@]}"
 "$SOURCE/scripts/angelo/release_libdir_cache.sh" record "$BUILD" "$LIBDIR" "$ACTUAL" "$PINNED"
@@ -147,6 +159,10 @@ INSTALL="$BUILD/install"   # its own folder: $BUILD/bin also holds build tools (
 # Debug symbols go to $BUILD/debug-symbols (kept with the release kit for crash reports, never shipped); the shipped
 # files keep only a debuglink naming the symbol file.
 "$PY" "$SOURCE/scripts/angelo/linux_build_record.py" strip "$BUILD" ${RUNTIME_FOLDER:+--runtime-folder "$RUNTIME_FOLDER"}
+# Blender's precompiled Python extensions search only the package's lib folder, so one that needs a library beside it
+# (MaterialX's renderers) loaded only after another import had loaded that one: give them $ORIGIN here, where
+# Blender's Rocky Linux 8 environment has patchelf (stage repeats it, and the package check imports each alone).
+"$PY" "$SOURCE/scripts/angelo/linux_package.py" reach-siblings "$INSTALL"
 "$PY" "$SOURCE/scripts/angelo/linux_build_record.py" built "$BUILD" --seconds $(( $(date +%s) - START ))
 "$PY" "$SOURCE/scripts/angelo/release_checks.py" lfs-pointers "$INSTALL"
 SERIES="$(awk '$1 == "#define" && $2 == "BLENDER_VERSION" { printf "%d.%d", $3 / 100, $3 % 100 }' \

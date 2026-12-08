@@ -49,7 +49,7 @@ from pathlib import Path
 from . import carry_over_links as links, folder_moves, shared_replace
 
 SNAPSHOT_UNIT = frozenset({"snapshot-store", "checkpoints", "checkpoint-timeline.json", "checkpoint-seal",
-                           "checkpoint-captures", "checkpoint-scenes"})
+                           "checkpoint-captures", "checkpoint-scenes", "checkpoint-pack-pending"})
 CARRYING = ".carrying-"   # The temporary name of a cross-volume copy, beside its target.
 CHUNK = 1 << 20
 SHARING_RETRIES = (0.1, 0.3, 0.9)   # Seconds; Windows: an antivirus scan or an index may hold a file for a moment.

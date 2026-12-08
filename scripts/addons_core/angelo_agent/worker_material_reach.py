@@ -82,8 +82,8 @@ def animated(block, allowed=frozenset(), seen=None):
     seen = set() if seen is None else seen
     for node in getattr(block, "nodes", ()):
         inner = getattr(node, "node_tree", None)
-        if inner is not None and inner.as_pointer() not in seen:
-            seen.add(inner.as_pointer())
+        if inner is not None and inner.session_uid not in seen:
+            seen.add(inner.session_uid)
             found = animated(inner, frozenset(), seen)
             if found:
                 return found
@@ -157,7 +157,7 @@ SIMPLE_PATH = re.compile(r'^(?:[A-Za-z_]\w*|\["[^"\\]*"\])(?:\[\d+\])?$')   # A 
 def reader(added):
     """The first driver in the whole file that can read what a swap changes, as (its owner, words), or None (break-it
     P2R7 H-2: a driver already in the scene read the incoming object by path through the Scene). Counted: any
-    variable on a datablock the merge added (``added``: their pointers); any Single Property variable reading
+    variable on a datablock the merge added (``added``: their session numbers); any Single Property variable reading
     anything but a plain property of the driver's own owner (a path can walk to any object: ``objects["Body"]``,
     ``parent.active_material``); any Context Property variable; any Python expression (``use_self``, or one Blender
     cannot evaluate without Python). Not counted: transform, distance and rotation variables, which read where
@@ -181,7 +181,7 @@ def _reads(driver, owner, added):
     for variable in driver.variables:
         for target in variable.targets:
             found = target.id
-            if found is not None and found.as_pointer() in added:
+            if found is not None and int(found.session_uid) in added:
                 return "variable %r reading %s %r of this merge" % (variable.name, type(found).__name__.lower(),
                                                                     found.name)
         if variable.type == "CONTEXT_PROP":
@@ -239,7 +239,7 @@ def incoming(blocks, added):
                     continue
                 if isinstance(user, bpy.types.Scene) and not isinstance(block, bpy.types.Scene):
                     found.update((user, user.collection))   # Its root collection is embedded: read on its own.
-                elif isinstance(user, bpy.types.Collection) or user.as_pointer() in added:
+                elif isinstance(user, bpy.types.Collection) or int(user.session_uid) in added:
                     found.add(user)
                 else:
                     return user, block
@@ -299,9 +299,9 @@ def render_unsafe(scene):
     stack, seen = list(trees) if on else [], set()
     while stack:
         found = stack.pop()
-        if found.as_pointer() in seen:
+        if found.session_uid in seen:
             continue
-        seen.add(found.as_pointer())
+        seen.add(found.session_uid)
         for node in found.nodes:
             if node.bl_idname not in COMPOSITOR:
                 return "the compositor's %s node %r" % (node.bl_label, node.name)
@@ -317,6 +317,6 @@ def rendered(view_layer):
         layer = stack.pop()
         if layer.exclude or layer.collection.hide_render:
             continue
-        found.update(obj.as_pointer() for obj in layer.collection.objects if not obj.hide_render)
+        found.update(obj.session_uid for obj in layer.collection.objects if not obj.hide_render)
         stack.extend(layer.children)
     return found

@@ -61,17 +61,17 @@ class Scope:
         """The highest object of ``obj``'s parent chain that moves (or ``obj``): a keyed car under a still road
         curve or scene root is the car; a mesh on an animated rig's bone is the rig. A parent whose motion is
         unknown ends the climb."""
-        top, seen = obj, {obj.as_pointer()}
+        top, seen = obj, {obj.session_uid}
         parent = obj.parent
-        while parent is not None and parent.as_pointer() not in seen and len(seen) < 64:
+        while parent is not None and parent.session_uid not in seen and len(seen) < 64:
             if not self.moves(parent) or self.exhausted:
                 break
-            seen.add(parent.as_pointer())
+            seen.add(parent.session_uid)
             top, parent = parent, parent.parent
         return top
 
     def _ask(self, kind, obj, test):
-        key = (kind, obj.as_pointer())
+        key = (kind, obj.session_uid)
         if key in self.memo:
             return self.memo[key]
         if self.depth == 0:
@@ -164,9 +164,9 @@ class Scope:
                 referenced.append(modifier.get(item.identifier) if hasattr(modifier, "get") else None)
         while stack:
             tree = stack.pop()
-            if tree is None or tree.as_pointer() in seen:
+            if tree is None or tree.session_uid in seen:
                 continue
-            seen.add(tree.as_pointer())
+            seen.add(tree.session_uid)
             if animated(tree):
                 return True
             for node in tree.nodes:
@@ -213,7 +213,7 @@ def pointers(owner):
 
 
 def parts(view_layer, tops, include_self=False):
-    """``{top pointer: {"parts", "unread", "more"}}``: each top's hierarchy objects that render (a rendering
+    """``{top session_uid: {"parts", "unread", "more"}}``: each top's hierarchy objects that render (a rendering
     collection of the view layer, not hidden for render) and are no boolean operand, at most ``MAX_MEMBERS``
     (``more`` when there were more); ``unread`` the rendering ones the view layer does not evaluate (disabled in
     viewports), which no read can measure. Children come from one pass over the view layer's objects
@@ -221,16 +221,16 @@ def parts(view_layer, tops, include_self=False):
     rendering, operands, children = _rendering(view_layer)
     depsgraph, found = view_layer.depsgraph, {}
     for top in tops:
-        members, queue, seen = [top], [top], {top.as_pointer()}
+        members, queue, seen = [top], [top], {top.session_uid}
         while queue and len(members) <= MAX_MEMBERS:
-            for child in children.get(queue.pop().as_pointer(), ()):
-                if child.as_pointer() not in seen:
-                    seen.add(child.as_pointer())
+            for child in children.get(queue.pop().session_uid, ()):
+                if child.session_uid not in seen:
+                    seen.add(child.session_uid)
                     members.append(child)
                     queue.append(child)
         group = {"parts": [], "unread": [], "more": len(members) > MAX_MEMBERS}
         for member in members[:MAX_MEMBERS]:
-            renders = (member.as_pointer() in rendering and member.as_pointer() not in operands
+            renders = (member.session_uid in rendering and member.session_uid not in operands
                        and not member.hide_render)
             if not renders and not (include_self and member == top):
                 continue
@@ -238,27 +238,27 @@ def parts(view_layer, tops, include_self=False):
                 group["parts"].append(member)
             elif renders and member.type in GEOMETRY_TYPES:
                 group["unread"].append(member)
-        found[top.as_pointer()] = group
+        found[top.session_uid] = group
     return found
 
 
 def _rendering(view_layer):
-    """``(pointers of the objects in a rendering collection of the view layer, pointers of boolean operands,
-    {parent pointer: [children]})``."""
+    """``(session_uids of the objects in a rendering collection of the view layer, session_uids of boolean
+    operands, {parent session_uid: [children]})``."""
     found, stack, operands, children = set(), [view_layer.layer_collection], set(), {}
     while stack:
         layer = stack.pop()
         if layer.exclude or layer.collection.hide_render:
             continue
-        found.update(obj.as_pointer() for obj in layer.collection.objects)
+        found.update(obj.session_uid for obj in layer.collection.objects)
         stack.extend(layer.children)
     for obj in view_layer.objects:
         if obj.parent is not None:
-            children.setdefault(obj.parent.as_pointer(), []).append(obj)
+            children.setdefault(obj.parent.session_uid, []).append(obj)
         for modifier in obj.modifiers:  # A boolean's cutter shapes another object; it is no part of its own.
             if modifier.type == "BOOLEAN":
                 if getattr(modifier, "operand_type", "OBJECT") == "COLLECTION" and modifier.collection is not None:
-                    operands.update(item.as_pointer() for item in modifier.collection.all_objects)
+                    operands.update(item.session_uid for item in modifier.collection.all_objects)
                 elif getattr(modifier, "object", None) is not None:
-                    operands.add(modifier.object.as_pointer())
+                    operands.add(modifier.object.session_uid)
     return found, operands, children

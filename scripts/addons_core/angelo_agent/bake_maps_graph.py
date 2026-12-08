@@ -17,7 +17,8 @@ as they are, so the bake reads the material's actual values.
 Cycles' own rules are kept: a Principled BSDF's Alpha weighs everything it adds
 (its weight and emission); a shader passed into a group is read through the
 group's input; a colour linked into a shader socket is emission; a colour linked
-into a float input is converted to one value as Angelo converts it (``scalar``).
+into a float input is converted to one value as Cycles converts it (``scalar``; a folded constant through
+``_converted``: luminance, never the red channel); a Transparent BSDF is as transparent as its Color's average.
 Three sums carry the weights (``SUMS``): ``WEIGHT`` is the BSDFs' share of the
 surface, ``TRANSPARENCY`` the transparent share (alpha is one minus it), and the
 colour channels are weighted sums the packer divides by ``WEIGHT`` where it is
@@ -51,6 +52,13 @@ KNOWN = frozenset({"ShaderNodeBsdfPrincipled", "ShaderNodeBsdfGlass", "ShaderNod
                    "ShaderNodeBsdfToon", "ShaderNodeBsdfHair", "ShaderNodeBsdfHairPrincipled",
                    "ShaderNodeBsdfRayPortal"}) | NOT_SURFACE | METALS | MATTE
 NORMAL_INPUTS = ("Normal", "Coat Normal")
+# The Principled BSDF's layer inputs and what a closure without them carries (bake_maps_spec.LAYERS); a Glass or
+# Refraction BSDF is all transmission, a Sheen BSDF all sheen, Subsurface Scattering all subsurface.
+LAYER_INPUTS = {"TRANSMISSION": ("Transmission Weight", 0.0), "COAT": ("Coat Weight", 0.0),
+                "COAT_ROUGHNESS": ("Coat Roughness", 0.03), "SHEEN": ("Sheen Weight", 0.0),
+                "SPECULAR": ("Specular IOR Level", 0.5), "SUBSURFACE": ("Subsurface Weight", 0.0)}
+LAYER_NODES = {"TRANSMISSION": frozenset({"ShaderNodeBsdfGlass", "ShaderNodeBsdfRefraction"}),
+               "SHEEN": frozenset({"ShaderNodeBsdfSheen"}), "SUBSURFACE": frozenset({"ShaderNodeSubsurfaceScattering"})}
 BLACK, WHITE = (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
 
 
@@ -123,14 +131,15 @@ def _default(socket):
 class Graph:
     """One material's channel graphs. With ``build`` False it only folds (planning); True it adds the nodes."""
 
-    def __init__(self, material, build=False, record=None):
+    def __init__(self, material, build=False, record=None, keep_group=None):
         self.material, self.build = material, build
-        self.record = record if record is not None else new_record(material)
+        self.record, self.keep_group = record, keep_group
         self.approximated, self.normal_used, self.displacement = set(), False, None
         self._bindings = []   # Analysis: the parent's values of the inputs of the group being read.
         # The channel each shader-typed input of the group being read carries: a value (analysis), or a socket of
         # the group copy (build).
         self._closures = []
+        self._luma = None   # The working space's luminance weights, read once (``_luminance``).
 
     # -- values ---------------------------------------------------------------------------------------------
     def value(self, socket, tree):
@@ -142,9 +151,41 @@ class Graph:
             return _default(socket)   # A closure plugged into a value: Cycles reads nothing from it either.
         if not self.build:
             if source.node.bl_idname == "NodeGroupInput" and self._bindings:
-                return self._bindings[-1].get(source.identifier, VARYING)
+                return self._converted(self._bindings[-1].get(source.identifier, VARYING), source.type, socket.type)
             return VARYING
         return source
+
+    def _converted(self, value, from_type, to_type):
+        """A folded value crossing a link as Cycles converts it (``ConvertNode``): a colour into a float input is its
+        luminance in the scene's working space, a vector the average of its components, and an int input truncates.
+        Never a colour's first channel."""
+        if not isinstance(value, Const) or to_type not in {'VALUE', 'INT'}:
+            return value
+        if from_type == 'RGBA':
+            value = _grey(sum(w * c for w, c in zip(self._luminance(), value.rgb)))
+        elif from_type == 'VECTOR':
+            value = _grey(sum(value.rgb) / 3.0)
+        return _grey(float(int(value.rgb[0]))) if to_type == 'INT' else value
+
+    def _luminance(self):
+        """The working space's luminance weights, as Cycles takes them (``rgb_to_y``: Y of its RGB to XYZ)."""
+        if self._luma is None:
+            from mathutils import Color
+            self._luma = tuple(Color(primary).from_scene_linear_to_xyz_d65()[1]
+                               for primary in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))
+        return self._luma
+
+    def average(self, tree, a):
+        """A colour's mean as one value (Cycles' alpha: one minus the average transparency)."""
+        if isinstance(a, Const):
+            return _grey(sum(a.rgb) / 3.0)
+        if not self.build:
+            return VARYING
+        node = self._new(tree, "ShaderNodeVectorMath")
+        node.operation = 'DOT_PRODUCT'
+        node.inputs[1].default_value = (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
+        tree.links.new(a, node.inputs[0])
+        return _by_id(node.outputs, "Value")
 
     def scalar(self, socket, tree):
         """A float input's value as the node reads it: a colour or vector linked into it is converted by Angelo's
@@ -160,11 +201,11 @@ class Graph:
 
     def _new(self, tree, idname):
         node = tree.nodes.new(idname)
+        if tree == self.material.node_tree:
+            self.record["nodes"].append(node.angelo_identifier)
         node.name = node.label = PREFIX + idname.removeprefix("ShaderNode")
         node.location = (-10000.0, -10000.0)   # Out of the person's view in the node editor.
         node.select = False
-        if tree == self.material.node_tree:
-            self.record["nodes"].append(node.name)
         return node
 
     def _link(self, tree, value, socket):
@@ -283,7 +324,9 @@ class Graph:
         if channel == "WEIGHT":
             return alpha if surface else _grey(0.0)
         if channel == "TRANSPARENCY":
-            if idname in {"ShaderNodeBsdfTransparent", "ShaderNodeHoldout"}:
+            if idname == "ShaderNodeBsdfTransparent":   # Its weight is its Color; alpha takes the average.
+                return self.average(tree, self.value(inputs["Color"], tree))
+            if idname == "ShaderNodeHoldout":
                 return _grey(1.0)
             return self.one_minus(tree, alpha) if principled else _grey(0.0)
         if channel == "EMISSION":
@@ -306,6 +349,12 @@ class Graph:
                 value = _grey(1.0)
             else:
                 value = self.scalar(inputs["Roughness"], tree) if "Roughness" in inputs else _grey(0.5)
+        elif channel in LAYER_INPUTS:   # A Principled layer; another closure is all of it or none (LAYER_NODES).
+            name, default = LAYER_INPUTS[channel]
+            if principled:
+                value = self.scalar(inputs[name], tree)
+            else:
+                value = _grey(1.0 if idname in LAYER_NODES.get(channel, ()) else default)
         else:
             raise coded(ValueError("Not a material channel: %s" % channel), "INTERNAL_ERROR")   # A host invariant.
         return self.multiply(tree, value, alpha)
@@ -331,7 +380,8 @@ class Graph:
             return folded
         copy = node.node_tree.copy()
         copy.name = PREFIX + node.node_tree.name
-        self.record["groups"].append(copy.name)
+        self.record["groups"].append(self.keep_group(copy))
+        copy.use_fake_user = False
         item = copy.interface.new_socket(OUTPUT_SOCKET, in_out='OUTPUT', socket_type='NodeSocketColor')
         closures, carried = self._carry_closures(node, tree, copy, channel)
         self._closures.append(closures)
@@ -418,15 +468,11 @@ def _group_output(tree):
     return next((node for node in outputs if node.is_active_output), outputs[0] if outputs else None)
 
 
-def new_record(material):
-    return {"material": material.name, "nodes": [], "groups": [], "active": None}
-
-
 def analyse(material):
     """``{channel: Const or VARYING}`` for every material channel and sum, with what the tree uses."""
     graph = Graph(material)
     values = {channel: graph.surface(channel) for channel in ("BASE_COLOR", "METALLIC", "ROUGHNESS", "EMISSION",
-                                                              *SUMS)}
+                                                              *LAYER_INPUTS, *SUMS)}
     height = graph.height()
     values["HEIGHT"] = height
     return {"values": values, "normal": graph.normal_used, "displacement": graph.displacement,

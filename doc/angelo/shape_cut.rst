@@ -9,7 +9,7 @@ Draw-to-cut hard-surface modeling: draw a shape on a surface and cut, add, inter
 with the result live and editable until you apply it. Stock Blender has the pieces (the Boolean modifier with its
 Exact, Fast and Manifold solvers, Bevel, Weighted Normal, Smooth by Angle, Knife Project, and the Add Cube tool's
 surface-aligned placement) but no tool that draws a cutting shape on a surface. Upstream's 5.3 Carver is a Grease
-Pencil tool. Planned for Angelo 2.1.0.
+Pencil tool. Shipped in Angelo 2.1.0.
 
 One description of a cut
 ========================

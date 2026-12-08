@@ -287,6 +287,7 @@ class GateTests(unittest.TestCase):
         job.poll()   # Staged: it keeps the lease.
         call = SimpleNamespace(id="c", native_preparation=None, finished_preparation=None)
         chat = SimpleNamespace(native_jobs={"c": job}, _native_cleanup=[], pending={}, _writer_wanted=True,
+                               lock=threading.RLock(), _folder_admissions={}, _folder_calls_held_at=None,
                                set_document=lambda document: None)
         stopper = threading.Thread(target=Controller._discard_native_job, args=(chat, call))   # As cancel_tools does.
         stopper.start()

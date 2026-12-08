@@ -48,14 +48,12 @@ OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angel
 OUT.mkdir(parents=True, exist_ok=True)
 os.environ.update(ANGELO_DISABLE_DEFAULT_CHAT="1", ANGELO_CONNECTIONS_DIR=str(OUT / "accounts"),
                   ANGELO_STATE_DIR=str(OUT / "state"))
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "scripts/addons_core"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import approvals, native_programs as native, scene_queries as queries  # noqa: E402
 from angelo_agent.blender_tools import BlenderExecutor  # noqa: E402
 from angelo_agent.claude_outcomes import certified_completion  # noqa: E402
 from angelo_agent.controller import Controller, ToolDispatchBudget  # noqa: E402
 from angelo_agent.program_orbits import has_orbit  # noqa: E402
+from eval_addon_source import verified_module_origin  # noqa: E402
 from program_qa_helpers import args_for, no_stages  # noqa: E402
 from oneshot_mini_checks import behind  # noqa: E402  (the one-shot grader's rule, never a copy of its constant)
 
@@ -63,7 +61,7 @@ DOCUMENT = ("review-light-rig-fixture", 1)
 CONTROLLER = {}
 RESOLUTIONS = []
 report = {"checks": {}, "observations": {}, "faults": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path,
-          "version": bpy.app.version_string, "checkout_modules": None}
+          "version": bpy.app.version_string}
 
 
 def check(name, condition):
@@ -356,11 +354,11 @@ def rolled_camera(camera):
 
 
 def run_checks():
+    report["module_origin"] = verified_module_origin(native)
+    report["checks"]["production_module_loaded"] = True
     bpy.context.preferences.edit.use_global_undo = True
     native.register()
     bpy.utils.register_class(ControllerCommit)
-    report["checkout_modules"] = native.__file__
-    check("checkout_modules_loaded", str(ROOT) in native.__file__)
     queries.invalidate()
     camera = window().scene.camera
     check("factory_camera", camera is not None and (camera.matrix_world.translation - Vector((7.3589, -6.9258, 4.9583))).length < 1e-3)

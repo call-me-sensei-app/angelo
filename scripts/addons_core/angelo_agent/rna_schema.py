@@ -46,9 +46,29 @@ class _Fixed:
 _SCHEMAS = {}
 STRUCT_DEPTH = 4  # How deep ``object_dependencies._structs`` reads nested structs.
 _OBJECT_TYPES = ("Object", "Collection")
-_TYPES = None   # Built once: what bpy.types says about every struct type (``_type_facts``).
+_TYPES = None   # What bpy.types says about every struct type (``_type_facts``), for one RNA declaration generation.
 _REACH = {}
 _DESCENDS = {}
+_GENERATION = [None]   # The RNA declaration generation the facts above were read in.
+
+
+def _current():
+    """Drop every fact read from RNA declarations once a type or property was registered, unregistered or redefined
+    since (Blender's runtime declaration generation, ``_bpy._rna_declaration_generation``): families, open types and
+    reach include run-time types, and a cached schema must never outlive the declarations it was read from."""
+    global _TYPES
+    try:
+        import _bpy
+    except ImportError:   # Host tests: nothing is cached.
+        _bpy = None
+    reader = getattr(_bpy, "_rna_declaration_generation", None)
+    generation = reader() if reader is not None else None
+    if generation != _GENERATION[0] or generation is None:
+        _TYPES = None
+        _SCHEMAS.clear()
+        _REACH.clear()
+        _DESCENDS.clear()
+        _GENERATION[0] = generation
 
 
 def _type_facts():
@@ -60,14 +80,21 @@ def _type_facts():
     register (nodes, sockets), a PropertyGroup, or a struct with no properties of its own (a Geometry Nodes
     modifier's ``properties``, refined to the interface Blender defines at run time)."""
     global _TYPES
+    _current()
     if _TYPES is None:
         import bpy
-        compiled, open_types, bases, children = {}, set(), {}, {}
+        compiled, open_types, bases, children, identifiers = {}, set(), {}, {}, []
         for name in dir(bpy.types):
-            rna = getattr(getattr(bpy.types, name, None), "bl_rna", None)
+            cls = getattr(bpy.types, name, None)
+            rna = getattr(cls, "bl_rna", None)
             if rna is None or not hasattr(rna, "functions"):
                 continue
-            compiled[rna.identifier] = rna.as_pointer()
+            identifiers.append(rna.identifier)
+            # Compiled: a struct makesrna defines, static and never freed (``Struct.is_runtime`` False). A class an
+            # add-on registers is named here too, but its RNA is freed when it is unregistered, and a later one can
+            # take its address: never kept by address.
+            if not _runtime(rna):
+                compiled[rna.identifier] = rna.as_pointer()
             base = rna.base
             if base is not None:
                 bases[rna.identifier] = base.identifier
@@ -75,7 +102,7 @@ def _type_facts():
             if any(function.is_registered for function in rna.functions) or not any(
                     prop.identifier != "rna_type" for prop in rna.properties):
                 open_types.add(rna.identifier)
-        for identifier in compiled:  # Everything deriving from PropertyGroup holds run-time properties.
+        for identifier in identifiers:  # Everything deriving from PropertyGroup holds run-time properties.
             chain = identifier
             while chain is not None and chain != "PropertyGroup":
                 chain = bases.get(chain)
@@ -86,9 +113,14 @@ def _type_facts():
     return _TYPES
 
 
+def _runtime(rna):
+    """Whether the struct type was defined at run time (Blender's own flag; unknown counts as run time)."""
+    return getattr(rna, "is_runtime", True) is not False
+
+
 def _compiled(rna):
-    """Whether ``rna`` is the struct type ``bpy.types`` names under its identifier (not one defined at run time)."""
-    return _type_facts()[0].get(rna.identifier) == rna.as_pointer()
+    """Whether ``rna`` is a compiled struct type: static for the process, so a cache may key it by address."""
+    return not _runtime(rna) and _type_facts()[0].get(rna.identifier) == rna.as_pointer()
 
 
 def _family(identifier):
@@ -126,6 +158,7 @@ def _leads_to_objects(prop, depth):
 
 def reaches(identifier, depth):
     """Whether one compiled struct type has an Object or Collection pointer within ``depth`` more levels."""
+    _current()
     key = (identifier, depth)
     if key not in _REACH:
         import bpy
@@ -151,8 +184,9 @@ def _schema(struct):
     rna = getattr(struct, "bl_rna", None)
     if rna is None or type(rna).__module__ != "bpy.types":
         return None
+    _current()
     pointer = rna.as_pointer()
-    found = _SCHEMAS.get(pointer)
+    found = _SCHEMAS.get(pointer) if _compiled(rna) else None   # Provenance first: only static types are cached.
     if found is not None:
         return found
     if not _compiled(rna):  # Defined at run time (a modifier's interface inputs): every property, read whole.
@@ -176,12 +210,13 @@ def descends(item, depth):
     rna = getattr(item, "bl_rna", None)
     if rna is None or type(rna).__module__ != "bpy.types":
         return True
+    _current()
+    if not _compiled(rna):   # Provenance first: a run-time type is never looked up by address.
+        return True
     key = (rna.as_pointer(), depth)
     found = _DESCENDS.get(key)
     if found is None:
-        found = not _compiled(rna) or _is_open(rna.identifier) or reaches(rna.identifier, depth)
-        if _compiled(rna):
-            _DESCENDS[key] = found
+        found = _DESCENDS[key] = _is_open(rna.identifier) or reaches(rna.identifier, depth)
     return found
 
 

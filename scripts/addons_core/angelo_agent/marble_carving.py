@@ -24,6 +24,9 @@ frames (the GUI suite and the benchmark rely on it).
 import math
 from collections import namedtuple
 from functools import lru_cache
+from itertools import repeat
+
+import numpy as np
 
 from .marble_mark import SIZE, polyline
 
@@ -65,143 +68,274 @@ class Random:
         return self.state / 2147483647
 
 
-def _stone(point, shade):
-    t = min(1.0, math.dist(point, STONE_CENTRE) / STONE_RADIUS)
-    for (start, low), (end, high) in zip(STONE, STONE[1:]):
-        if t <= end:
-            f = (t - start) / (end - start)
-            return tuple(min(1.0, (low[k] + (high[k] - low[k]) * f) * shade) for k in range(3)) + (1.0,)
-    return STONE[-1][1] + (1.0,)
+def _vein_arrays():
+    """Flattened vein segments as ``(starts (M,2), ends (M,2), widths (M,))`` float64 arrays."""
+    cubics, vein_w = [], []
+    for data, width in VEINS:
+        toks = data.split()
+        idx, cur, last_c = 0, None, None
+        while idx < len(toks):
+            tok = toks[idx]
+            cmd = tok[0]
+            if cmd not in "MCS":
+                return _vein_arrays_polyline()
+            val = float(tok[1:])
+            idx += 1
+            if cmd == "M":
+                cur, last_c = (val, float(toks[idx])), None
+                idx += 1
+            elif cmd == "C":
+                p1 = (val, float(toks[idx]))
+                p2 = (float(toks[idx + 1]), float(toks[idx + 2]))
+                p3 = (float(toks[idx + 3]), float(toks[idx + 4]))
+                idx += 5
+                cubics.append((cur, p1, p2, p3))
+                vein_w.append(width)
+                cur, last_c = p3, p2
+            else:
+                p1 = (2.0 * cur[0] - last_c[0], 2.0 * cur[1] - last_c[1]) if last_c else cur
+                p2 = (val, float(toks[idx]))
+                p3 = (float(toks[idx + 1]), float(toks[idx + 2]))
+                idx += 3
+                cubics.append((cur, p1, p2, p3))
+                vein_w.append(width)
+                cur, last_c = p3, p2
+    if not cubics:
+        empty = np.empty((0, 2), dtype=np.float64)
+        return empty, empty, np.empty(0, dtype=np.float64)
+    cp = np.array(cubics, dtype=np.float64)
+    seg_lens = np.hypot(np.diff(cp[:, :, 0], axis=1), np.diff(cp[:, :, 1], axis=1)).sum(axis=1)
+    steps = np.clip(np.ceil(seg_lens / 10.0).astype(np.int64), 2, 32)
+    offsets = np.cumsum(steps) - steps
+    total_pts = int(steps.sum())
+    c_idx = np.repeat(np.arange(len(steps)), steps)
+    rep_steps = np.repeat(steps, steps)
+    t = (np.arange(total_pts, dtype=np.float64) - np.repeat(offsets, steps) + 1.0) / rep_steps
+    u = 1.0 - t
+    u2, t2 = u * u, t * t
+    ends = ((u2 * u)[:, None] * cp[c_idx, 0] + (3.0 * u2 * t)[:, None] * cp[c_idx, 1]
+            + (3.0 * u * t2)[:, None] * cp[c_idx, 2] + (t2 * t)[:, None] * cp[c_idx, 3])
+    ends[:, 1] = SIZE - ends[:, 1]
+    s0 = cp[:, 0].copy()
+    s0[:, 1] = SIZE - s0[:, 1]
+    starts = np.empty_like(ends)
+    starts[1:] = ends[:-1]
+    starts[offsets] = s0
+    widths = np.repeat(np.array(vein_w, dtype=np.float64), steps)
+    return starts, ends, widths
 
 
-def _grid(columns, rows, random):
+def _vein_arrays_polyline():
+    starts, ends, widths = [], [], []
+    for data, width in VEINS:
+        pts = np.asarray(polyline(data), dtype=np.float64)
+        if len(pts) < 2:
+            continue
+        pts[:, 1] = SIZE - pts[:, 1]
+        starts.append(pts[:-1])
+        ends.append(pts[1:])
+        widths.append(np.full(len(pts) - 1, width, dtype=np.float64))
+    if not starts:
+        empty = np.empty((0, 2), dtype=np.float64)
+        return empty, empty, np.empty(0, dtype=np.float64)
+    return np.concatenate(starts), np.concatenate(ends), np.concatenate(widths)
+
+
+_STONE_C0 = np.array(STONE[0][1], dtype=np.float64)
+_STONE_C1 = np.array(STONE[1][1], dtype=np.float64)
+_STONE_C2 = np.array(STONE[2][1], dtype=np.float64)
+_STONE_S1 = STONE[1][0]
+_EDGE_ARR = np.array(EDGE, dtype=np.float64)
+
+
+def _stone_batch(points, shades):
+    """Vectorized radial stone gradient for ``points`` (..., 2) and ``shades`` (N,)."""
+    t = np.minimum(1.0, np.hypot(points[..., 0] - STONE_CENTRE[0], points[..., 1] - STONE_CENTRE[1]) / STONE_RADIUS)
+    f0 = t / _STONE_S1
+    f1 = (t - _STONE_S1) / (1.0 - _STONE_S1)
+    rgb = np.where((t <= _STONE_S1)[..., None], _STONE_C0 + (_STONE_C1 - _STONE_C0) * f0[..., None],
+                   _STONE_C1 + (_STONE_C2 - _STONE_C1) * f1[..., None])
+    return np.minimum(1.0, rgb * shades[:, None, None])
+
+
+def _inset_batch(tris, distance):
+    """Vectorized incentre inset for triangles ``(N, 3, 2)``; returns ``(has_face (N,), faces (N, 3, 2))``."""
+    a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+    la = np.hypot(c[:, 0] - b[:, 0], c[:, 1] - b[:, 1])
+    lb = np.hypot(a[:, 0] - c[:, 0], a[:, 1] - c[:, 1])
+    lc = np.hypot(b[:, 0] - a[:, 0], b[:, 1] - a[:, 1])
+    perimeter = la + lb + lc
+    area = np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])) * 0.5
+    valid = (perimeter > 0.0) & (area > 0.0)
+    safe_p = np.where(valid, perimeter, 1.0)
+    radius = np.where(valid, 2.0 * area / safe_p, 0.0)
+    has_face = valid & (radius > distance)
+    centre = (la[:, None] * a + lb[:, None] * b + lc[:, None] * c) / safe_p[:, None]
+    k = np.where(has_face, (radius - distance) / np.where(has_face, radius, 1.0), 0.0)
+    return has_face, centre[:, None, :] + (tris - centre[:, None, :]) * k[:, None, None]
+
+
+def _pack_points_colours(xy, rgb):
+    """Fast C-level tuple packing for ``xy`` ``(..., 2)`` and ``rgb`` ``(..., 3)``."""
+    pts = list(zip(xy[..., 0].ravel().tolist(), xy[..., 1].ravel().tolist(), repeat(0.0)))
+    cols = list(zip(rgb[..., 0].ravel().tolist(), rgb[..., 1].ravel().tolist(),
+                    rgb[..., 2].ravel().tolist(), repeat(1.0)))
+    return pts, cols
+
+
+def _grid_tris(columns, rows):
+    """Build sorted ``(tris (N,3,2), centres (N,2), shades (N,))`` directly in NumPy using the Park-Miller stream."""
+    n_grid_rand = max(0, columns - 1) * max(0, rows - 1) * 2
+    n_tris = columns * rows * 2
+    n_tot = n_grid_rand + n_tris * 2
+    state = SEED
+    rands = [0.0] * n_tot
+    inv_m = 1.0 / 2147483647.0
+    for idx in range(n_tot):
+        state = (state * 16807) % 2147483647
+        rands[idx] = state * inv_m
+    r_arr = np.fromiter(rands, dtype=np.float64, count=n_tot)
     left, bottom, width, height = BLOCK
     step_x, step_y = width / columns, height / rows
-    chamfer = CORNER * (1 - math.sqrt(0.5))
-    points = []
-    for j in range(rows + 1):
-        line = []
-        for i in range(columns + 1):
-            edge = i in (0, columns) or j in (0, rows)
-            jitter_x = 0.0 if edge else (random() - 0.5) * step_x * 0.55
-            jitter_y = 0.0 if edge else (random() - 0.5) * step_y * 0.55
-            x, y = left + i * step_x + jitter_x, bottom + j * step_y + jitter_y
-            if i in (0, columns) and j in (0, rows):  # A corner moves onto the rounded corner's arc.
-                x += chamfer if i == 0 else -chamfer
-                y += chamfer if j == 0 else -chamfer
-            line.append((x, y))
-        points.append(line)
-    return points
+    chamfer = CORNER * (1.0 - math.sqrt(0.5))
+    pts = np.empty((rows + 1, columns + 1, 2), dtype=np.float64)
+    pts[:, :, 0] = left + np.arange(columns + 1, dtype=np.float64)[None, :] * step_x
+    pts[:, :, 1] = bottom + np.arange(rows + 1, dtype=np.float64)[:, None] * step_y
+    if columns > 1 and rows > 1:
+        jr = (r_arr[:n_grid_rand].reshape(rows - 1, columns - 1, 2) - 0.5) * 0.55
+        pts[1:rows, 1:columns, 0] += jr[:, :, 0] * step_x
+        pts[1:rows, 1:columns, 1] += jr[:, :, 1] * step_y
+    pts[0, 0] += (chamfer, chamfer)
+    pts[0, columns] += (-chamfer, chamfer)
+    pts[rows, 0] += (chamfer, -chamfer)
+    pts[rows, columns] += (-chamfer, -chamfer)
+    a, b, c, d = pts[:-1, :-1], pts[:-1, 1:], pts[1:, 1:], pts[1:, :-1]
+    parity = ((np.arange(rows)[:, None] + np.arange(columns)[None, :]) & 1).astype(bool)[:, :, None]
+    tris = np.empty((rows, columns, 2, 3, 2), dtype=np.float64)
+    tris[:, :, 0, 0] = a
+    tris[:, :, 0, 1] = b
+    tris[:, :, 0, 2] = np.where(parity, c, d)
+    tris[:, :, 1, 0] = np.where(parity, a, b)
+    tris[:, :, 1, 1] = c
+    tris[:, :, 1, 2] = d
+    tris = tris.reshape(n_tris, 3, 2)
+    centres = tris.mean(axis=1)
+    tr = r_arr[n_grid_rand:].reshape(n_tris, 2)
+    orders = np.hypot(centres[:, 0] - CENTRE[0], centres[:, 1] - CENTRE[1]) + tr[:, 0] * 260.0
+    shades = 1.0 + (tr[:, 1] - 0.5) * 0.05
+    perm = np.argsort(-orders, kind="stable")
+    return tris[perm], centres[perm], shades[perm]
 
 
-def _inset(triangle, distance):
-    """The triangle with every edge moved ``distance`` inwards (scaled about its incentre), or None."""
-    a, b, c = triangle
-    la, lb, lc = math.dist(b, c), math.dist(c, a), math.dist(a, b)
-    perimeter = la + lb + lc
-    area = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2
-    if perimeter <= 0 or area <= 0:
-        return None
-    radius = 2 * area / perimeter
-    if radius <= distance:
-        return None
-    centre = ((la * a[0] + lb * b[0] + lc * c[0]) / perimeter, (la * a[1] + lb * b[1] + lc * c[1]) / perimeter)
-    k = (radius - distance) / radius
-    return tuple((centre[0] + (p[0] - centre[0]) * k, centre[1] + (p[1] - centre[1]) * k) for p in triangle)
-
-
-def _clip(start, end, triangle):
-    """The part of segment ``start``-``end`` inside the counter-clockwise ``triangle`` (Cyrus-Beck), or None."""
-    low, high = 0.0, 1.0
-    dx, dy = end[0] - start[0], end[1] - start[1]
-    for k in range(3):
-        a, b = triangle[k], triangle[(k + 1) % 3]
-        nx, ny = -(b[1] - a[1]), b[0] - a[0]  # Points inwards for a counter-clockwise triangle.
-        numerator = nx * (start[0] - a[0]) + ny * (start[1] - a[1])
-        denominator = nx * dx + ny * dy
-        if abs(denominator) < 1e-12:
-            if numerator < 0:
-                return None
-            continue
-        t = -numerator / denominator
-        if denominator > 0:
-            low = max(low, t)
-        else:
-            high = min(high, t)
-        if low > high:
-            return None
-    return ((start[0] + dx * low, start[1] + dy * low), (start[0] + dx * high, start[1] + dy * high))
-
-
-def _vein_lines():
-    lines = []
-    for data, width in VEINS:
-        points = [(x, SIZE - y) for x, y in polyline(data)]
-        lines += [(points[k], points[k + 1], width) for k in range(len(points) - 1)]
-    return lines
-
-
-def _chip_mesh(triangle, shade, inset, veins):
-    """One chip's triangles: the darker edge, the inset face, then its vein pieces."""
-    positions, colours, indices = [], [], []
-
-    def add(points, colour_of):
-        start = len(positions)
-        for point in points:
-            positions.append((point[0], point[1], 0.0))
-            colours.append(colour_of(point))
-        for k in range(1, len(points) - 1):
-            indices.append((start, start + k, start + k + 1))
-
-    face = _inset(triangle, inset) if inset else None
-    if face is not None:
-        add(triangle, lambda p: tuple(c + (EDGE[k] - c) * EDGE_MIX
-                                      for k, c in enumerate(_stone(p, shade)[:3])) + (1.0,))
-        add(face, lambda p: _stone(p, shade))
-    else:
-        add(triangle, lambda p: _stone(p, shade))
-    low_x, high_x = min(p[0] for p in triangle), max(p[0] for p in triangle)
-    low_y, high_y = min(p[1] for p in triangle), max(p[1] for p in triangle)
-    for start, end, width in veins:
-        if (max(start[0], end[0]) < low_x or min(start[0], end[0]) > high_x
-                or max(start[1], end[1]) < low_y or min(start[1], end[1]) > high_y):
-            continue  # Cannot cross this chip: skip the clip.
-        piece = _clip(start, end, triangle)
-        if piece is None or math.dist(*piece) < 1e-6:
-            continue
-        (x1, y1), (x2, y2) = piece
-        length = math.dist(*piece)
-        nx, ny = -(y2 - y1) / length * width / 2, (x2 - x1) / length * width / 2
-        add(((x1 - nx, y1 - ny), (x2 - nx, y2 - ny), (x2 + nx, y2 + ny), (x1 + nx, y1 + ny)), lambda p: VEIN)
-    return Mesh(tuple(positions), tuple(colours), tuple(indices))
+def _vein_quads(tris, starts, ends, widths):
+    """Vectorized AABB culling + 1-pass (K, 3) Cyrus-Beck vein clipping against all ``tris`` ``(N, 3, 2)``."""
+    if not len(starts):
+        return {}
+    t_min, t_max = tris.min(axis=1), tris.max(axis=1)
+    v_min, v_max = np.minimum(starts, ends), np.maximum(starts, ends)
+    overlap = ((v_max[None, :, 0] >= t_min[:, None, 0]) & (v_min[None, :, 0] <= t_max[:, None, 0])
+               & (v_max[None, :, 1] >= t_min[:, None, 1]) & (v_min[None, :, 1] <= t_max[:, None, 1]))
+    hit_tri, hit_vein = np.nonzero(overlap)
+    if not len(hit_tri):
+        return {}
+    ea = tris[hit_tri]
+    eb = ea[:, (1, 2, 0), :]
+    sx, sy = starts[hit_vein, 0], starts[hit_vein, 1]
+    dx, dy = ends[hit_vein, 0] - sx, ends[hit_vein, 1] - sy
+    nx = -(eb[:, :, 1] - ea[:, :, 1])
+    ny = eb[:, :, 0] - ea[:, :, 0]
+    num = nx * (sx[:, None] - ea[:, :, 0]) + ny * (sy[:, None] - ea[:, :, 1])
+    den = nx * dx[:, None] + ny * dy[:, None]
+    par = np.abs(den) < 1e-12
+    t = -num / np.where(par, 1.0, den)
+    low = np.where((~par) & (den > 0.0), t, 0.0).max(axis=1)
+    high = np.where((~par) & (den < 0.0), t, 1.0).min(axis=1)
+    alive = (~np.any(par & (num < 0.0), axis=1)) & (low <= high)
+    if not np.any(alive):
+        return {}
+    hit_tri, hit_vein = hit_tri[alive], hit_vein[alive]
+    x1, y1 = sx[alive] + dx[alive] * low[alive], sy[alive] + dy[alive] * low[alive]
+    x2, y2 = sx[alive] + dx[alive] * high[alive], sy[alive] + dy[alive] * high[alive]
+    length = np.hypot(x2 - x1, y2 - y1)
+    keep = length >= 1e-6
+    if not np.any(keep):
+        return {}
+    hit_tri, hit_vein = hit_tri[keep], hit_vein[keep]
+    x1, y1, x2, y2, length = x1[keep], y1[keep], x2[keep], y2[keep], length[keep]
+    half_w = widths[hit_vein] * 0.5 / length
+    vnx = -(y2 - y1) * half_w
+    vny = (x2 - x1) * half_w
+    z = repeat(0.0)
+    by_tri = {}
+    for tri_idx, q0, q1, q2, q3 in zip(
+        hit_tri.tolist(),
+        zip((x1 - vnx).tolist(), (y1 - vny).tolist(), z),
+        zip((x2 - vnx).tolist(), (y2 - vny).tolist(), z),
+        zip((x2 + vnx).tolist(), (y2 + vny).tolist(), z),
+        zip((x1 + vnx).tolist(), (y1 + vny).tolist(), z),
+    ):
+        by_tri.setdefault(tri_idx, []).append((q0, q1, q2, q3))
+    return by_tri
 
 
 @lru_cache(maxsize=4)
 def chips(columns, rows, inset=0.0, veins=False):
     """The block's chips in the order they fall (outside first): ``Chip(centre, mesh)``; built once, cached."""
-    random = Random(SEED)
-    points = _grid(columns, rows, random)
-    lines = _vein_lines() if veins else ()
+    if columns <= 0 or rows <= 0:
+        return ()
+    tris, centres, shades_arr = _grid_tris(columns, rows)
+    c_list = list(zip(centres[:, 0].tolist(), centres[:, 1].tolist()))
+    has_face_list = None
+    stride = 3
+    if inset:
+        has_face, faces = _inset_batch(tris, inset)
+        both_xy = np.concatenate((tris, faces), axis=1)
+        both_rgb = _stone_batch(both_xy, shades_arr)
+        edge_rgb = both_rgb[:, :3] + (_EDGE_ARR - both_rgb[:, :3]) * EDGE_MIX
+        both_rgb[:, :3] = np.where(has_face[:, None, None], edge_rgb, both_rgb[:, :3])
+        all_pts, all_cols = _pack_points_colours(both_xy, both_rgb)
+        has_face_list = has_face.tolist()
+        stride = 6
+    else:
+        all_pts, all_cols = _pack_points_colours(tris, _stone_batch(tris, shades_arr))
+    veins_by_tri = _vein_quads(tris, *_vein_arrays()) if veins else {}
     out = []
-    for j in range(rows):
-        for i in range(columns):
-            a, b, c, d = points[j][i], points[j][i + 1], points[j + 1][i + 1], points[j + 1][i]
-            for triangle in (((a, b, c), (a, c, d)) if (i + j) % 2 else ((a, b, d), (b, c, d))):
-                centre = (sum(p[0] for p in triangle) / 3, sum(p[1] for p in triangle) / 3)
-                order = math.dist(centre, CENTRE) + random() * 260
-                shade = 1 + (random() - 0.5) * 0.05
-                out.append((order, Chip(centre, _chip_mesh(triangle, shade, inset, lines))))
-    out.sort(key=lambda item: -item[0])
-    return tuple(chip for _, chip in out)
+    vein_four = (VEIN, VEIN, VEIN, VEIN)
+    base_idx = ((0, 1, 2),)
+    inset_idx = ((0, 1, 2), (3, 4, 5))
+    for idx in range(len(tris)):
+        base = idx * stride
+        has_inset = bool(has_face_list and has_face_list[idx])
+        quads = veins_by_tri.get(idx)
+        end = base + (6 if has_inset else 3)
+        if not quads:
+            out.append(Chip(c_list[idx], Mesh(tuple(all_pts[base:end]), tuple(all_cols[base:end]),
+                                              inset_idx if has_inset else base_idx)))
+            continue
+        positions = all_pts[base:end]
+        colours = all_cols[base:end]
+        indices = [(0, 1, 2), (3, 4, 5)] if has_inset else [(0, 1, 2)]
+        for quad in quads:
+            start = len(positions)
+            positions.extend(quad)
+            colours.extend(vein_four)
+            indices.append((start, start + 1, start + 2))
+            indices.append((start, start + 2, start + 3))
+        out.append(Chip(c_list[idx], Mesh(tuple(positions), tuple(colours), tuple(indices))))
+    return tuple(out)
 
 
 def merge(meshes):
     positions, colours, indices = [], [], []
+    pos_ext, col_ext, idx_ext = positions.extend, colours.extend, indices.extend
     for mesh in meshes:
         start = len(positions)
-        positions += mesh.positions
-        colours += mesh.colours
-        indices += [(a + start, b + start, c + start) for a, b, c in mesh.indices]
+        pos_ext(mesh.positions)
+        col_ext(mesh.colours)
+        if start:
+            idx_ext([(a + start, b + start, c + start) for a, b, c in mesh.indices])
+        else:
+            idx_ext(mesh.indices)
     return Mesh(positions, colours, indices)
 
 
@@ -306,28 +440,36 @@ class Block:
     def flying(self, now, reduced):
         """The chips in flight at ``now``, moved, turned and faded, as one mesh."""
         positions, colours, indices = [], [], []
+        pos_ext, col_ext, idx_ext = positions.extend, colours.extend, indices.extend
         life = FADE_SECONDS if reduced else FALL_SECONDS
+        inv_life = 1.0 / life
+        half_g = GRAVITY * 0.5
+        chips_list = self.chips
+        radians, sin, cos = math.radians, math.sin, math.cos
         for flight in self.flights:
             age = now - flight.start
-            if age < 0 or age >= life:
+            if age < 0.0 or age >= life:
                 continue
-            chip = self.chips[flight.chip]
-            alpha = 1 - age / life
-            if reduced:
-                dx = dy = turn_sin = 0.0
-                turn_cos = 1.0
-            else:
-                dx, dy = flight.vx * age, flight.vy * age - GRAVITY * age * age / 2
-                angle = math.radians(flight.spin * age)
-                turn_sin, turn_cos = math.sin(angle), math.cos(angle)
-            cx, cy = chip.centre
+            chip = chips_list[flight.chip]
+            mesh = chip.mesh
+            alpha = 1.0 - age * inv_life
             start = len(positions)
-            for x, y, _ in chip.mesh.positions:
-                rx, ry = x - cx, y - cy
-                positions.append((cx + rx * turn_cos - ry * turn_sin + dx,
-                                  cy + rx * turn_sin + ry * turn_cos + dy, 0.0))
-            colours += [(r, g, b, a * alpha) for r, g, b, a in chip.mesh.colours]
-            indices += [(a + start, b + start, c + start) for a, b, c in chip.mesh.indices]
+            if reduced:
+                pos_ext(mesh.positions)
+            else:
+                dx = flight.vx * age
+                dy = flight.vy * age - half_g * age * age
+                angle = radians(flight.spin * age)
+                ts, tc = sin(angle), cos(angle)
+                cx, cy = chip.centre
+                tx = cx + dx - cx * tc + cy * ts
+                ty = cy + dy - cx * ts - cy * tc
+                pos_ext([(x * tc - y * ts + tx, x * ts + y * tc + ty, 0.0) for x, y, _ in mesh.positions])
+            col_ext([(r, g, b, a * alpha) for r, g, b, a in mesh.colours])
+            if start:
+                idx_ext([(a + start, b + start, c + start) for a, b, c in mesh.indices])
+            else:
+                idx_ext(mesh.indices)
         return Mesh(positions, colours, indices)
 
     def dust_mesh(self, now, reduced):

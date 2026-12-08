@@ -104,9 +104,7 @@ if ($BuildDir -match "\s" -or $SourceDir -match "\s") { throw "Blender's Windows
 New-Item -ItemType Directory -Force $BuildDir | Out-Null
 if ($ResultsDir) { New-Item -ItemType Directory -Force $ResultsDir | Out-Null }
 $allowed = @($AllowMissing | ForEach-Object { $_ -split "[,+ ]" } | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() })
-foreach ($name in $allowed) {
-    if ($name -notin "cuda", "optix", "hip", "hiprt", "oneapi", "dlss", "agent-runtime") { throw "-AllowMissing knows cuda, optix, hip, hiprt, oneapi, dlss and agent-runtime, not '$name'" }
-}
+foreach ($name in $allowed) { if ($name -notin "cuda", "optix", "hip", "hiprt", "oneapi", "dlss", "agent-runtime") { throw "-AllowMissing knows cuda, optix, hip, hiprt, oneapi, dlss and agent-runtime, not '$name'" } }
 $presigned = $Sign -and $env:ANGELO_SIGN_BACKEND -eq "Presigned"
 if ($SignedMsi -and -not ($presigned -and (Test-Path -LiteralPath $SignedMsi -PathType Leaf))) { throw "-SignedMsi finishes a remote-signed release (-Sign, ANGELO_SIGN_BACKEND=Presigned) with the signing VM's MSI: $SignedMsi" }
 if ($Sign -and "agent-runtime" -in $allowed) { throw "-Sign builds a release, and a release bundles the agent runtime: drop -AllowMissing agent-runtime and give -AgentRuntimeDir" }
@@ -124,26 +122,20 @@ if ($Sign) {
     # The shipped key list: a release that cannot verify the update feed never finds an update.
     $keys = Get-Content (Join-Path $SourceDir "scripts\addons_core\angelo_agent\update_keys.json") -Raw | ConvertFrom-Json
     $active = @($keys.keys | Where-Object { $_.status -ne "revoked" -and $_.public_key -and ([Convert]::FromBase64String($_.public_key)).Length -eq 32 })
-    if (-not $active -and -not $AllowNoUpdateKey) {
-        throw "update_keys.json has no active key: add the Cloud KMS update key (sign_update_feed.py add-key) or pass -AllowNoUpdateKey for a rehearsal"
-    }
+    if (-not $active -and -not $AllowNoUpdateKey) { throw "update_keys.json has no active key: add the Cloud KMS update key (sign_update_feed.py add-key) or pass -AllowNoUpdateKey for a rehearsal" }
     $cmakeVersion = [version](((& cmake --version) | Select-Object -First 1) -replace "[^\d.]", "")
     if ($cmakeVersion -lt [version]"3.19") { throw "CMake ${cmakeVersion}: signing the staged files needs CPack pre-build scripts (3.19+)" }
 }
 
 # --- Libraries and source assets --------------------------------------------------------------------------
-if (-not (Test-Path (Join-Path $LibDir ".git"))) {
-    throw "$LibDir is not a clone of Blender's lib-windows_x64; fetch the pinned libraries first (doc/angelo/native_editor_build.rst)."
-}
+if (-not (Test-Path (Join-Path $LibDir ".git"))) { throw "$LibDir is not a clone of Blender's lib-windows_x64; fetch the pinned libraries first (doc/angelo/native_editor_build.rst)." }
 $libsHead = (Invoke-NativeCapture git @("-C", $LibDir, "rev-parse", "HEAD")).Out | Select-Object -First 1
 # The validation machine's source is an archive (git init, no commits): it reads the pin from ANGELO_LIBS_SHA.
 $pinned = (Invoke-NativeCapture git @("-C", $SourceDir, "ls-tree", "HEAD", "lib/windows_x64")).Out | ForEach-Object { ($_ -split "\s+")[2] }
 if (-not $pinned) { $pinned = $env:ANGELO_LIBS_SHA }
 if ($pinned -and $libsHead -and $pinned -ne $libsHead) { Write-Warning "$LibDir is at $libsHead, this source pins $pinned" }
 $fetchHint = "the pinned libraries are not fully fetched (git -C lib\windows_x64 lfs pull)"
-foreach ($folder in "openvdb", "usd", "ffmpeg", "OpenImageDenoise", "embree", "osl", "python", "tbb", "openal") {
-    Assert-RealFiles (Join-Path $LibDir $folder) @("*.dll", "*.lib") $fetchHint
-}
+foreach ($folder in "openvdb", "usd", "ffmpeg", "OpenImageDenoise", "embree", "osl", "python", "tbb", "openal") { Assert-RealFiles (Join-Path $LibDir $folder) @("*.dll", "*.lib") $fetchHint }
 if ("hiprt" -notin $allowed) { Assert-RealFiles (Join-Path $LibDir "hiprt") @("*") $fetchHint }
 if ("oneapi" -notin $allowed) { Assert-RealFiles (Join-Path $LibDir "dpcpp") @("*.dll", "*.exe") $fetchHint }
 # Level Zero: level-zero, as the pinned libraries name it (platform_win32.cmake reads either spelling).
@@ -210,9 +202,7 @@ if (-not $AgentRuntimeDir) {
     $savedHome = $env:CODEX_HOME; $env:CODEX_HOME = $runtimeHome
     try {
         $reported = (Invoke-NativeCapture $codexExe @("--version")).Out | Select-Object -First 1
-        if ("$reported".Trim() -notmatch ("\s" + [regex]::Escape($runtimePin.version) + "$")) {
-            throw "$codexExe --version says '$reported'; this source pins Codex $($runtimePin.version)"
-        }
+        if ("$reported".Trim() -notmatch ("\s" + [regex]::Escape($runtimePin.version) + "$")) { throw "$codexExe --version says '$reported'; this source pins Codex $($runtimePin.version)" }
         $schema = Join-Path $runtimeHome "schema"
         [void](Invoke-NativeCapture $codexExe @("app-server", "generate-json-schema", "--experimental", "--out", $schema)); Assert-RuntimeWires $codexExe @($runtimePin.wire_apis); Assert-RuntimeCapabilities $codexExe $runtimePin.provider_capabilities
         foreach ($request in "ThreadStartParams", "ThreadResumeParams", "ThreadForkParams") {
@@ -234,14 +224,8 @@ if (-not $AgentRuntimeDir) {
 Write-Host ("Agent runtime: Codex {0} from {1}" -f $runtimePin.version, $agentRuntime.folder)
 
 # --- Toolchain --------------------------------------------------------------------------------------------
-foreach ($tool in "git", "cmake") {
-    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool is not on PATH" }
-}
-if ($Package) {
-    foreach ($tool in "candle", "light") {
-        if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool (WiX Toolset 3) is not on PATH" }
-    }
-}
+foreach ($tool in "git", "cmake") { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool is not on PATH" } }
+if ($Package) { foreach ($tool in "candle", "light") { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool (WiX Toolset 3) is not on PATH" } } }
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found: Visual Studio 2022 or its Build Tools are not installed" }
 $vs = & $vswhere -products * -version "[17.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -latest -format json | ConvertFrom-Json
@@ -265,9 +249,7 @@ $configureLog = Join-Path $BuildDir "angelo-configure.log"
 # (the hash unknown) and the manifest records the archive's commit (ANGELO_SRC_COMMIT). That fallback is never a
 # release: a package needs the commit checked out (release-build sends it to the validation machine).
 $history = (Invoke-NativeCapture git @("-C", $SourceDir, "rev-parse", "--verify", "-q", "HEAD^{commit}")).Out | Select-Object -First 1
-if ($Package -and -not $history) {
-    throw "A release MSI needs Blender's build info (the commit's hash in About): build from a git checkout of the commit (gcp_windows_validate.sh release-build sends one)"
-}
+if ($Package -and -not $history) { throw "A release MSI needs Blender's build info (the commit's hash in About): build from a git checkout of the commit (gcp_windows_validate.sh release-build sends one)" }
 $arguments = @(
     "-S", "`"$(ConvertTo-CMakePath $SourceDir)`"", "-B", "`"$(ConvertTo-CMakePath $BuildDir)`"", "-G", "`"$($toolset.generator)`"", "-A", "x64", "-T", $toolset.generator_toolset,
     "`"-DCMAKE_GENERATOR_INSTANCE=$($vs.installationPath)`"", "-C", "`"$(ConvertTo-CMakePath $release)`"",
@@ -276,6 +258,9 @@ $arguments = @(
     "`"-DLIBDIR=$(ConvertTo-CMakePath $LibDir)`"",
     # A library or toolkit CMake cannot find is an error, never a release feature quietly turned off.
     "-DWITH_STRICT_BUILD_OPTIONS=ON",
+    # A release carries no GTest seam (sources compiled WITH_GTESTS for their tests, wm_angelo_wake.cc's among
+    # them), even from a build folder whose cache once had the tests on.
+    "-DWITH_GTESTS=OFF",
     # Explorer thumbnails (BlendThumb.dll; blender_release.cmake switches the handler on only for macOS).
     "-DWITH_BLENDER_THUMBNAILER=ON",
     # As Blender's Windows build machines (build_files/buildbot/config/blender_windows.cmake).
@@ -360,9 +345,7 @@ $installed = @($exe, (Join-Path $bin ($identity.windows.exe_stem + $identity.win
 if ($AgentRuntimeDir) { $installed += @($runtimeFiles.required | ForEach-Object { Join-Path $bin "$($runtimeFiles.folder)\$_" }) }
 # A release build carries the marker that makes the app refuse another Codex in ANGELO_AGENT_RUNTIME.
 if ("agent-runtime" -notin $allowed) { $installed += Join-Path $bin $runtimeFiles.release_marker }
-foreach ($path in $installed) {
-    if (-not (Test-Path $path)) { Save-Manifest; throw "$path is missing after the build" }
-}
+foreach ($path in $installed) { if (-not (Test-Path $path)) { Save-Manifest; throw "$path is missing after the build" } }
 # The installed runtime is the checked one, byte for byte (an earlier configure's folder would install other files).
 foreach ($name in $agentRuntime.sha256.Keys) {
     $copy = Join-Path $bin "$($runtimeFiles.folder)\$name"
@@ -375,10 +358,7 @@ $installManifest = Join-Path $BuildDir "install_manifest.txt"
 $installedFiles = if (Test-Path $installManifest) { @(Get-Content $installManifest | Where-Object { $_ -and (Test-Path $_ -PathType Leaf) }) }
     else { @(Get-ChildItem $bin -Recurse -File | ForEach-Object { $_.FullName }) }
 $shippedPointers = @($installedFiles | Where-Object { (Get-Item -LiteralPath $_).Length -lt 1024 -and (Test-Pointer $_) })
-if ($shippedPointers) {
-    Save-Manifest
-    throw "Git LFS pointers would ship ($($shippedPointers.Count)): $($shippedPointers -join ', '); materialize them from local objects (git lfs checkout) and rebuild"
-}
+if ($shippedPointers) { Save-Manifest; throw "Git LFS pointers would ship ($($shippedPointers.Count)): $($shippedPointers -join ', '); materialize them from local objects (git lfs checkout) and rebuild" }
 # No builder path or credential may ship (doc/angelo/releasing.rst, "No builder paths"): every installed file,
 # binaries included, scanned with the bundled Python (release_checks.py builder-paths; the macOS build runs it too).
 $bundledPython = Get-ChildItem $bin -Recurse -Filter python.exe -File -ErrorAction SilentlyContinue |
@@ -398,9 +378,7 @@ $manifest.binary = $exe
 $version = @((Invoke-NativeCapture $exe @("--factory-startup", "--version")).Out)
 $reported = @($version | ForEach-Object { if ($_ -match "build hash:\s*(\S+)") { $Matches[1] } }) | Select-Object -First 1
 $manifest.build_hash = $reported
-if ($history -and (-not $reported -or -not $history.StartsWith($reported))) {
-    Save-Manifest; throw "the build reports hash '$reported', not the source's $history"
-}
+if ($history -and (-not $reported -or -not $history.StartsWith($reported))) { Save-Manifest; throw "the build reports hash '$reported', not the source's $history" }
 # The app is clang-cl's build: the flags it reports and the images lld-link wrote (release_checks.py windows-toolset).
 $toolsetReport = Join-Path $BuildDir "angelo-toolset.json"
 $images = @($installed | Where-Object { $_ -match "\.(exe|dll)$" -and $_ -notmatch "\\$([regex]::Escape($runtimeFiles.folder))\\" })

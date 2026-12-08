@@ -86,7 +86,7 @@ class SchemaNearMissTests(unittest.TestCase):
 
     def script(self):
         from angelo_agent.tagged_unions import members
-        return members(inline_references(native_plan_schema())["properties"]["operations"]["items"])[1][
+        return members(inline_references(native_plan_schema(lean=False))["properties"]["operations"]["items"])[1][
             "angelo_execute_python"]
 
     def test_the_runtimes_schema_has_no_length_limit_left_to_miss(self):

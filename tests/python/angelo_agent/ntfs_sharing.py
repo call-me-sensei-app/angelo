@@ -134,9 +134,9 @@ class Sharing:
             self.handles.pop(fd, None)
         return self._real.os_close(fd)
 
-    def _open_shared(self, path, follow=True):
+    def _open_shared(self, path, follow=True, reparse_point=False):
         if REAL:
-            fd = self._real.open_shared(path, follow)
+            fd = self._real.open_shared(path, follow, reparse_point)
         else:
             fd = self._real.os_open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
         self._held(fd, ALL, path)

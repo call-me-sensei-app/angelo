@@ -68,8 +68,10 @@ def use(service, args):
     point = _point(service.window, args)
     expected = fab_approval.executing(service, session=session, generation=host.ticket()[0], args=args,
                                      scene=service.window.scene.session_uid, location=point)
+    # It may join the person's Fab library only as its approval card said (it showed the item as not theirs, with the
+    # acquisition note); a person's own import never acquires here (review 3910131d48d MUST 2).
     return fab_native_job.start(host, service.window, args['item_id'], args['variant_id'], expected, point,
-                                targets=_targets(service, expected[1], args))
+                                targets=_targets(service, expected[1], args), acquire=expected[0].access != 'owned')
 
 
 def human_use(host, window, area, region, item_id, variant_id, *, at=None):
@@ -82,7 +84,7 @@ def human_use(host, window, area, region, item_id, variant_id, *, at=None):
     from . import library_actions, library_overlay, live_target, live_windows
     from .library_agent import LibraryPending
     from .ui_text import iface_
-    held_window, area_pointer = live_target.window_ref(window), area.as_pointer()
+    held_window, area_pointer = live_target.window_ref(window), area.session_uid
     title = expected[0].title
     state = library_overlay.state_for(area)
     pending = fab_native_job.start(host, window, item_id, variant_id, expected, tuple(window.scene.cursor.location))
@@ -96,7 +98,7 @@ def human_use(host, window, area, region, item_id, variant_id, *, at=None):
             return result
         finished = True
         current = held_window()
-        current_area = next((a for a in live_windows.areas(current) if a.as_pointer() == area_pointer), None) if current else None
+        current_area = next((a for a in live_windows.areas(current) if a.session_uid == area_pointer), None) if current else None
         view = library_overlay._views.get(area_pointer)
         if view is state:
             state.pop('progress', None)

@@ -2,12 +2,17 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <cmath>
+
 #include "BKE_attribute_math.hh"
 
 #include "BLI_array.hh"
 #include "BLI_array_utils.hh"
 #include "BLI_generic_virtual_array.hh"
 #include "BLI_math_vector_c.hh"
+#include "BLI_math_vector_types.hh"
+#include "BLI_offset_indices.hh"
+#include "BLI_task.hh"
 #include "BLI_vector.hh"
 #include "BLI_virtual_array.hh"
 
@@ -139,10 +144,22 @@ template<typename T> static T calculate_median(MutableSpan<T> values)
                   calculate_median<float>(z_vals));
   }
   else {
+    if constexpr (std::is_floating_point_v<T>) {
+      /* Propagate NaN explicitly before calling std::nth_element, which requires a strict weak
+       * ordering and exhibits undefined behavior if NaNs are present in the input range. */
+      for (const T &v : values) {
+        if (std::isnan(v)) {
+          return v;
+        }
+      }
+    }
     const auto middle_itr = values.begin() + values.size() / 2;
     std::nth_element(values.begin(), middle_itr, values.end());
     if (values.size() % 2 == 0) {
       auto *const left_middle_itr = std::max_element(values.begin(), middle_itr);
+      if constexpr (std::is_same_v<T, float>) {
+        return float(0.5 * (double(*left_middle_itr) + double(*middle_itr)));
+      }
       return math::midpoint<T>(*left_middle_itr, *middle_itr);
     }
     return *middle_itr;
@@ -189,26 +206,75 @@ class FieldAverageInput final : public bke::GeometryFieldInput {
     GVArray g_outputs;
 
     g_values.type().to_static_type<int, float, float3>([&]<typename T>() {
-      const VArraySpan<T> values = g_values.typed<T>();
+      const VArray<T> values_varray = g_values.typed<T>();
+      /* Avoid materializing a domain-sized buffer for constant (Single) fields. */
+      if (values_varray.is_single()) {
+        g_outputs = VArray<T>::from_single(values_varray.get_internal_single(), domain_size);
+        return;
+      }
+
+      const VArraySpan<T> values(values_varray);
 
       if (operation_ == Operation::Mean) {
+        using AccumType = std::conditional_t<
+            std::is_same_v<T, float>,
+            double,
+            std::conditional_t<std::is_same_v<T, float3>, double3, int64_t>>;
+
         if (group_indices.is_single()) {
-          const T mean = array_utils::compute_sum<T>(values) / domain_size;
+          const AccumType sum = threading::parallel_deterministic_reduce(
+              values.index_range(),
+              4096,
+              AccumType(0),
+              [&](const IndexRange range, AccumType acc) {
+                for (const int64_t i : range) {
+                  acc = acc + AccumType(values[i]);
+                }
+                return acc;
+              },
+              [](const AccumType &a, const AccumType &b) { return a + b; });
+          const T mean = [&]() {
+            if constexpr (std::is_same_v<T, int>) {
+              return int(sum / domain_size);
+            }
+            else {
+              return T(sum / double(domain_size));
+            }
+          }();
           g_outputs = VArray<T>::from_single(mean, domain_size);
         }
         else {
-          Map<int, std::pair<T, int>> sum_and_counts;
-          for (const int i : values.index_range()) {
-            auto &pair = sum_and_counts.lookup_or_add(group_indices[i], std::make_pair(T(), 0));
-            pair.first = pair.first + values[i];
-            pair.second = pair.second + 1;
+          const VArraySpan<int> group_ids_span(group_indices);
+          Array<int> dense_groups(domain_size, NoInitialization());
+          const int groups_num = array_utils::group_ids_to_indices(
+              group_ids_span, IndexMask(domain_size), dense_groups);
+
+          Array<AccumType> sums(groups_num, AccumType(0));
+          Array<int> counts(groups_num, 0);
+          for (const int64_t i : values.index_range()) {
+            const int group = dense_groups[i];
+            sums[group] = sums[group] + AccumType(values[i]);
+            counts[group]++;
           }
 
-          Array<T> outputs(domain_size);
-          for (const int i : values.index_range()) {
-            const auto &pair = sum_and_counts.lookup(group_indices[i]);
-            outputs[i] = pair.first / pair.second;
-          }
+          Array<T> means(groups_num, NoInitialization());
+          threading::parallel_for(IndexRange(groups_num), 4096, [&](const IndexRange range) {
+            for (const int64_t group : range) {
+              if constexpr (std::is_same_v<T, int>) {
+                means[group] = int(sums[group] / counts[group]);
+              }
+              else {
+                means[group] = T(sums[group] / double(counts[group]));
+              }
+            }
+          });
+
+          Array<T> outputs(domain_size, NoInitialization());
+          threading::parallel_for(IndexRange(domain_size), 4096, [&](const IndexRange range) {
+            for (const int64_t i : range) {
+              outputs[i] = means[dense_groups[i]];
+            }
+          });
           g_outputs = VArray<T>::from_container(std::move(outputs));
         }
       }
@@ -219,20 +285,40 @@ class FieldAverageInput final : public bke::GeometryFieldInput {
           g_outputs = VArray<T>::from_single(median, domain_size);
         }
         else {
-          Map<int, Vector<T>> groups;
-          for (const int i : values.index_range()) {
-            groups.lookup_or_add(group_indices[i], Vector<T>()).append(values[i]);
-          }
+          const VArraySpan<int> group_ids_span(group_indices);
+          Array<int> dense_groups(domain_size, NoInitialization());
+          const int groups_num = array_utils::group_ids_to_indices(
+              group_ids_span, IndexMask(domain_size), dense_groups);
 
-          Map<int, T> medians;
-          for (MutableMapItem<int, Vector<T>> group : groups.items()) {
-            medians.add(group.key, calculate_median<T>(group.value));
-          }
+          Array<int> offset_data;
+          Array<int> index_data;
+          const GroupedSpan<int> indices_by_group = offset_indices::build_groups_from_indices(
+              dense_groups, groups_num, offset_data, index_data);
 
-          Array<T> outputs(domain_size);
-          for (const int i : values.index_range()) {
-            outputs[i] = medians.lookup(group_indices[i]);
-          }
+          Array<T> medians(groups_num, NoInitialization());
+          threading::parallel_for(
+              IndexRange(groups_num),
+              64,
+              [&](const IndexRange range) {
+                Vector<T> group_values;
+                for (const int64_t group : range) {
+                  const Span<int> group_elems = indices_by_group[group];
+                  group_values.resize(group_elems.size());
+                  for (const int64_t k : group_elems.index_range()) {
+                    group_values[k] = values[group_elems[k]];
+                  }
+                  medians[group] = calculate_median<T>(group_values);
+                }
+              },
+              threading::accumulated_task_sizes(
+                  [&](const IndexRange range) { return indices_by_group.offsets[range].size(); }));
+
+          Array<T> outputs(domain_size, NoInitialization());
+          threading::parallel_for(IndexRange(domain_size), 4096, [&](const IndexRange range) {
+            for (const int64_t i : range) {
+              outputs[i] = medians[dense_groups[i]];
+            }
+          });
           g_outputs = VArray<T>::from_container(std::move(outputs));
         }
       }

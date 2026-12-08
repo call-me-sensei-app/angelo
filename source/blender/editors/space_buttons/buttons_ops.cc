@@ -227,15 +227,35 @@ static void file_browse_apply_path_templates(const Main *bmain,
 #ifdef WITH_PYTHON
 /** Angelo: a path the person set in a file or folder property by their own edit names that target for Angelo's own
  * writers, until anything else sets the property (doc/angelo/script_confinement.rst, "Angelo's own I/O"). */
-static void angelo_note_typed(PointerRNA *ptr, PropertyRNA *prop)
+static void angelo_note_typed(const bContext *C,
+                              PointerRNA *ptr,
+                              PropertyRNA *prop,
+                              const char *previous)
 {
   const PropertySubType subtype = RNA_property_subtype(prop);
   if (!ELEM(subtype, PROP_FILEPATH, PROP_DIRPATH)) {
     return;
   }
+  const bool supports_templates = (RNA_property_flag(prop) & PROP_PATH_SUPPORTS_TEMPLATES) != 0;
+  const bNode *node = nullptr;
+  if (supports_templates) {
+    if (const std::optional<AncestorPointerRNA> node_ptr =
+            RNA_struct_search_closest_ancestor_by_type(ptr, RNA_Node))
+    {
+      node = static_cast<const bNode *>(node_ptr->data);
+    }
+  }
+  const Scene *scene = (supports_templates && C != nullptr) ? CTX_data_scene(C) : nullptr;
   const std::string value = RNA_property_string_get(ptr, prop);
-  BPY_angelo_guard_note_typed(
-      value.c_str(), subtype == PROP_DIRPATH, ptr->owner_id, ptr->data, RNA_property_identifier(prop));
+  BPY_angelo_guard_note_typed(value.c_str(),
+                              subtype == PROP_DIRPATH,
+                              ptr->owner_id,
+                              ptr->data,
+                              RNA_property_identifier(prop),
+                              previous,
+                              scene,
+                              node,
+                              supports_templates);
 }
 #endif
 
@@ -295,10 +315,16 @@ static wmOperatorStatus file_browse_exec(bContext *C, wmOperator *op)
 
   file_browse_apply_path_templates(bmain, fbo->prop, path_str);
 
+#ifdef WITH_PYTHON
+  const PropertySubType note_subtype = RNA_property_subtype(fbo->prop);
+  const bool note_is_path = ELEM(note_subtype, PROP_FILEPATH, PROP_DIRPATH);
+  const std::string previous_value = note_is_path ? RNA_property_string_get(&fbo->ptr, fbo->prop) :
+                                                    std::string();
+#endif
   RNA_property_string_set(&fbo->ptr, fbo->prop, path_str.c_str());
 #ifdef WITH_PYTHON
-  if (!WM_angelo_in_agent_modal()) { /* A browser an agent script opened names no typed path. */
-    angelo_note_typed(&fbo->ptr, fbo->prop);
+  if (note_is_path && !WM_angelo_in_agent_modal()) { /* A browser an agent script opened names no typed path. */
+    angelo_note_typed(C, &fbo->ptr, fbo->prop, previous_value.c_str());
   }
 #endif
   RNA_property_update(C, &fbo->ptr, fbo->prop);

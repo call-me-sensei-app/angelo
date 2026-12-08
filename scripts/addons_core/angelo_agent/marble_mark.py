@@ -167,37 +167,114 @@ def triangulate(points):
     Collinear vertices are dropped without a triangle. A polygon that is not simple still ends (the least
     bad ear is clipped once no proper ear is left), so a damaged path degrades instead of hanging the draw.
     """
-    order = list(range(len(points)))
+    n = len(points)
+    if n < 3:
+        return []
+    order = list(range(n))
     if signed_area(points) < 0:
         order.reverse()
+    prv = [0] * n
+    nxt = [0] * n
+    for idx in range(n):
+        v = order[idx]
+        prv[v] = order[idx - 1]
+        nxt[v] = order[(idx + 1) % n]
+    px = [p[0] for p in points]
+    py = [p[1] for p in points]
+
+    def cross_idx(a, b, c):
+        return (px[b] - px[a]) * (py[c] - py[a]) - (py[b] - py[a]) * (px[c] - px[a])
+
+    reflex = {v for v in order if cross_idx(prv[v], v, nxt[v]) < 0.0}
     triangles = []
-    while len(order) > 3:
-        count = len(order)
-        reflex = {order[i] for i in range(count)
-                  if _cross(points[order[i - 1]], points[order[i]], points[order[(i + 1) % count]]) < 0}
+    remaining = n
+    head = order[0]
+    while remaining > 3:
         clipped = False
-        for i in range(count):
-            a, b, c = order[i - 1], order[i], order[(i + 1) % count]
-            turn = _cross(points[a], points[b], points[c])
+        b = head
+        for _ in range(remaining):
+            a, c = prv[b], nxt[b]
+            ax, ay = px[a], py[a]
+            bx, by = px[b], py[b]
+            cx, cy = px[c], py[c]
+            turn = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
             if abs(turn) < 1e-9:  # Collinear: no area to cover.
-                del order[i]
+                nxt[a] = c
+                prv[c] = a
+                reflex.discard(b)
+                for u in (a, c):
+                    if cross_idx(prv[u], u, nxt[u]) < 0.0:
+                        reflex.add(u)
+                    else:
+                        reflex.discard(u)
+                remaining -= 1
+                head = c
                 clipped = True
                 break
-            if turn < 0:
-                continue
-            if any(_inside(points[r], points[a], points[b], points[c]) for r in reflex if r not in (a, b, c)):
-                continue
-            triangles.append((a, b, c))
-            del order[i]
-            clipped = True
-            break
+            if turn > 0.0:
+                min_x = ax if ax < bx else bx
+                if cx < min_x:
+                    min_x = cx
+                max_x = ax if ax > bx else bx
+                if cx > max_x:
+                    max_x = cx
+                min_y = ay if ay < by else by
+                if cy < min_y:
+                    min_y = cy
+                max_y = ay if ay > by else by
+                if cy > max_y:
+                    max_y = cy
+                blocked = False
+                for r in reflex:
+                    if r == a or r == b or r == c:
+                        continue
+                    rx, ry = px[r], py[r]
+                    if rx < min_x or rx > max_x or ry < min_y or ry > max_y:
+                        continue
+                    if ((bx - ax) * (ry - ay) - (by - ay) * (rx - ax) >= 0.0
+                            and (cx - bx) * (ry - by) - (cy - by) * (rx - bx) >= 0.0
+                            and (ax - cx) * (ry - cy) - (ay - cy) * (rx - cx) >= 0.0):
+                        blocked = True
+                        break
+                if not blocked:
+                    triangles.append((a, b, c))
+                    nxt[a] = c
+                    prv[c] = a
+                    reflex.discard(b)
+                    for u in (a, c):
+                        if cross_idx(prv[u], u, nxt[u]) < 0.0:
+                            reflex.add(u)
+                        else:
+                            reflex.discard(u)
+                    remaining -= 1
+                    head = c
+                    clipped = True
+                    break
+            b = c
         if not clipped:  # Not simple: clip the most convex vertex anyway.
-            i = max(range(count), key=lambda k: _cross(points[order[k - 1]], points[order[k]],
-                                                       points[order[(k + 1) % count]]))
-            triangles.append((order[i - 1], order[i], order[(i + 1) % count]))
-            del order[i]
-    if len(order) == 3 and abs(_cross(*(points[k] for k in order))) >= 1e-9:
-        triangles.append(tuple(order))
+            best_v, best_turn = head, -math.inf
+            cur = head
+            for _ in range(remaining):
+                t = cross_idx(prv[cur], cur, nxt[cur])
+                if t > best_turn:
+                    best_turn, best_v = t, cur
+                cur = nxt[cur]
+            a, c = prv[best_v], nxt[best_v]
+            triangles.append((a, best_v, c))
+            nxt[a] = c
+            prv[c] = a
+            reflex.discard(best_v)
+            for u in (a, c):
+                if cross_idx(prv[u], u, nxt[u]) < 0.0:
+                    reflex.add(u)
+                else:
+                    reflex.discard(u)
+            remaining -= 1
+            head = c
+    if remaining == 3:
+        a, b, c = prv[head], head, nxt[head]
+        if abs(cross_idx(a, b, c)) >= 1e-9:
+            triangles.append((a, b, c))
     return triangles
 
 

@@ -55,6 +55,7 @@ set(BLENLIB_SRC
   ../../blenlib/intern/BLI_mempool.cc
   ../../blenlib/intern/listbase.cc
   ../../blenlib/intern/string.cc
+  ../../blenlib/intern/string_positional.cc
 
   # Dependency of BLI_ghash.cc
   ../../blenlib/intern/hash_mm2a.cc

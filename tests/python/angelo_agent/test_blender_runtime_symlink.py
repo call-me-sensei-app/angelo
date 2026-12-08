@@ -31,6 +31,7 @@ Run only in a disposable instance: ``--background --factory-startup --disable-au
 import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+import local_endpoint  # noqa: E402  (a stand-in program folder Angelo's Windows trust rule accepts)
 
 import io
 import json
@@ -110,10 +111,12 @@ def make_link(link, target):
 def probe(executable):
     """The version probe a new Claude runtime start runs first (claude_transport.require_supported_runtime)."""
     from angelo_agent import claude_transport
+    from angelo_agent.protocol import RpcError
+
     try:
         return {"version": list(claude_transport.require_supported_runtime(executable, dict(os.environ)))}
-    except Exception as error:   # noqa: BLE001 - the message is what the person reads.
-        return {"refused": str(error)}
+    except RpcError as error:
+        return {"refused": str(error), "phase": "version_probe"}
 
 
 FOUND_OUTSIDE = []   # Every program a start found outside the suite's folders: the isolation leaked.
@@ -124,55 +127,69 @@ def isolate_search(own):
     has installed (a Windows release VM has its own claude.EXE on PATH): PATH is only ``own``, and the fixed folders,
     the login shell's PATH and Windows' saved PATH find nothing. Git Bash, which Claude Code needs on Windows and
     ``find_executable`` looks up on PATH, is named first, as the person's own setting would."""
-    import shutil
     from angelo_agent import cli_runtime, cli_windows
     if WINDOWS and not os.environ.get("CLAUDE_CODE_GIT_BASH_PATH"):
-        bash = cli_windows.git_bash(os.environ, shutil.which)
+        bash = cli_windows.git_bash(os.environ)
         if bash:
             os.environ["CLAUDE_CODE_GIT_BASH_PATH"] = bash
     os.environ["PATH"] = os.pathsep.join(str(folder) for folder in own)   # Also the C environment (putenv).
+    # A miss must stay a miss (the suite checks discovery refusals): no fixed fallback either, the ChatGPT app's Codex
+    # included. Start-up, before this, ran with the runner's ABSENT folder first on PATH (cli_stubs).
+    cli_runtime.CODEX_BUNDLE = ""
     cli_runtime.known_directories = lambda environ=None, home=None: []
     cli_runtime.login_shell_path = lambda timeout=None: ""
     cli_windows.known_directories = lambda environ, home: []
     cli_windows.registry_path = lambda read=None: []
 
 
-def find(root):
-    """The CLI as a new runtime start finds it (on PATH), or None when nothing runnable is found. A program found
-    outside the suite's ``root`` is noted (``FOUND_OUTSIDE``) and never returned: no check judges the host's own."""
+def find(root, configured=""):
+    """Use ordinary CLI discovery and pass only a program inside the fixture to the version probe."""
     from angelo_agent import cli_runtime
-    try:
-        found = cli_runtime.find_executable("claude")
-    except Exception:   # noqa: BLE001 - not found (a file replaced without its exec bit): nothing to start.
-        return None
-    inside = os.path.normcase(os.path.abspath(found)).startswith(os.path.normcase(str(root)) + os.sep)
-    if not inside:
+
+    found = cli_runtime.find_executable("claude", configured)
+    path = Path(found)
+    if not path.is_relative_to(root) or not path.resolve().is_relative_to(root.resolve()):
         FOUND_OUTSIDE.append(found)
-    return found if inside else None
+        raise AssertionError("Discovery left the fixture's program folder: %s" % found)
+    return found
+
+
+def discover_and_probe(root):
+    """Preserve the ordinary discovery refusal, which on Windows can stop a start before the version probe."""
+    from angelo_agent.protocol import RpcError
+
+    try:
+        found = find(root)
+    except RpcError as error:
+        return None, {"refused": str(error), "phase": "discovery"}
+    return found, probe(found)
 
 
 def main():
-    from angelo_agent import cli_runtime, owned_paths
-    root = Path(tempfile.mkdtemp(prefix="angelo-runtime-link-"))   # Not inside any installed or private folder.
+    from angelo_agent import owned_paths
+    # Not inside any installed or private folder; on Windows one Angelo's trust rule accepts (local_endpoint).
+    root = local_endpoint.program_root("angelo-runtime-link-")
     real = program(root / "share/claude/versions/2.1.300", "2.1.300")
     link = root / ("bin/claude" + EXE)
     link.parent.mkdir(parents=True, exist_ok=True)
     make_link(link, real)
     isolate_search([link.parent])   # On PATH as ~/.local/bin is, and the only place a start looks.
 
-    found = cli_runtime.find_executable("claude")
-    check("the_link_on_path_is_found", Path(found) == link, found)
+    found = find(root)
+    # On Windows the trust rule returns the resolved file it judged (windows_private.program_place), never the link.
+    check("the_link_on_path_is_found", Path(found) == (Path(os.path.realpath(link)) if WINDOWS else link), found)
     picked = program(root / "picked/versions/2.1.301", "2.1.301")
     pick = root / ("picked/claude" + EXE)
     make_link(pick, picked)
-    chosen = cli_runtime.find_executable("claude", str(pick))   # The person's Preferences pick, through a link.
+    chosen = find(root, str(pick))   # The person's Preferences pick, through a link.
     check("the_preferences_pick_is_found", Path(chosen) == pick, chosen)
 
     outcome = run("result = 1\n")   # Any agent script: confinement is armed from here on.
     check("a_script_ran", outcome.get("refused") is None and "error" not in outcome, outcome)
 
-    check("after_a_script_the_found_runtime_starts", probe(found) == {"version": [2, 1, 300]}, probe(found))
-    check("after_a_script_the_picked_runtime_starts", probe(chosen) == {"version": [2, 1, 301]}, probe(chosen))
+    found_probe, chosen_probe = probe(found), probe(chosen)
+    check("after_a_script_the_found_runtime_starts", found_probe == {"version": [2, 1, 300]}, found_probe)
+    check("after_a_script_the_picked_runtime_starts", chosen_probe == {"version": [2, 1, 301]}, chosen_probe)
     check("may_run_allows_the_found_link", owned_paths.may_run(found), found)
 
     # A file changed in place after a script ran never runs, even when found again or unvouched first (the re-review
@@ -181,7 +198,8 @@ def main():
         handle.write("# changed\n")
     check("a_program_changed_in_place_is_refused", not owned_paths.may_run(found), found)
     again = find(root)
-    check("found_again_it_stays_refused", not owned_paths.may_run(again) and "refused" in probe(again), probe(again))
+    refused = probe(again)
+    check("found_again_it_stays_refused", not owned_paths.may_run(again) and "refused" in refused, refused)
     import _bpy
     for path in (real, link):
         _bpy._angelo_guard.unvouch_path(str(path))
@@ -197,8 +215,8 @@ def main():
     update = program(root / "share/claude/versions/2.1.310", "2.1.310")
     link.unlink()
     make_link(link, update)
-    updated = find(root)
-    check("an_update_to_a_new_version_starts", probe(updated) == {"version": [2, 1, 310]}, probe(updated))
+    updated = probe(find(root))
+    check("an_update_to_a_new_version_starts", updated == {"version": [2, 1, 310]}, updated)
 
     # The review of 29b385a6645, MUST-1 and SHOULD-1: the program vouch never widens writing. The route it widened is
     # Angelo's own (unconfined) writer writing a path a script put in data: an image whose file the script pointed at
@@ -216,26 +234,36 @@ def main():
           {"script": tagged, "save": saved})
     # C's change record may hold a path a script only named (a path property) as the script's: then it never runs,
     # and its refusal says so (fail closed; the coordinator's ruling for 2.0.1). Either way, never a wrong reason.
-    pointed = probe(find(root))
+    _, pointed = discover_and_probe(root)
     REPORT["pointed_program_still_runs"] = pointed
+    message = pointed.get("refused", "")
     check("a_program_a_script_pointed_at_runs_or_says_why", pointed == {"version": [2, 1, 310]}
-          or "wrote or named" in pointed.get("refused", ""), pointed)
+          or ("agent script wrote or named" in message and "Forget Agent Changes in a Folder" in message), pointed)
 
     # Another update (the installer retargets the link again): found, it starts.
     fresh = program(root / "share/claude/versions/2.1.320", "2.1.320")
     link.unlink()
     make_link(link, fresh)
-    check("a_second_update_starts", probe(find(root)) == {"version": [2, 1, 320]}, probe(find(root)))
+    started = probe(find(root))
+    check("a_second_update_starts", started == {"version": [2, 1, 320]}, started)
 
     # A script writes over the program itself (a file outside Angelo's folders, which scripts may write): C's change
     # record refuses it from then on, found again or not, and the refusal says a script changed it.
     written = run("import bpy\nbpy.ops.wm.save_as_mainfile(filepath=TARGET, copy=True)\nresult = 'saved'\n",
                   TARGET=str(fresh))
-    after = find(root)
-    refused = probe(after or str(link))
+    after, refused = discover_and_probe(root)
     check("a_program_a_script_wrote_never_runs",
           not owned_paths.may_run(str(link)) and "refused" in refused, {"script": written, "probe": refused})
     message = refused.get("refused", "")
+    if not WINDOWS and not os.access(fresh, os.X_OK):
+        check("a_nonexecutable_changed_target_is_not_discovered",
+              after is None and refused.get("phase") == "discovery", refused)
+        # Saving can replace the file with non-executable permissions. The explicit launch guard must still
+        # explain the agent change, even when normal discovery filtered out the path first.
+        try:
+            owned_paths.require_runnable(str(link))
+        except PermissionError as error:
+            message = str(error)
     check("its_refusal_says_a_script_wrote_it", "agent script wrote or named" in message
           and "Forget Agent Changes in a Folder" in message, message)
     # The same start judged by C's rules alone: the script wrote the link's target, never the link, and the link's
@@ -244,7 +272,7 @@ def main():
     on_path = os.path.normcase(str(link.parent)) in map(os.path.normcase, os.environ["PATH"].split(os.pathsep))
     behind = os.path.normcase(os.path.realpath(link)) == os.path.normcase(os.path.realpath(fresh))
     check("a_script_written_target_behind_a_path_link_is_refused",
-          on_path and behind and not owned_paths.may_run(str(link)) and not owned_paths.may_run(str(after or link)),
+          on_path and behind and not owned_paths.may_run(str(link)) and not owned_paths.may_run(after or str(fresh)),
           {"on_path": on_path, "behind": behind, "link_script_made": owned_paths.script_made(str(link))})
 
     # A script retargets the link to a program of its own; the next start finds it as real launches do. Either line
@@ -254,7 +282,7 @@ def main():
     retarget = run("import os\nos.remove(LINK)\nos.symlink(OTHER, LINK)\nresult = 'retargeted'\n",
                    LINK=str(link), OTHER=str(other))
     moved = os.path.lexists(link) and os.path.realpath(link) == os.path.realpath(other)
-    start = probe(find(root) or str(link))
+    _, start = discover_and_probe(root)
     start_refused = "refused" in start and not owned_paths.may_run(str(link))
     held = ("the retarget was refused" if not moved and retarget.get("refused") else
             "the start was refused" if moved and start_refused else

@@ -69,7 +69,7 @@ def window():
 def chat_hits():
     from angelo_agent import chat_view, console
     area = next(a for a in window().screen.areas if console.is_chat(a))
-    return chat_view._views.get(area.as_pointer(), {}).get("hits", [])
+    return chat_view._views.get(area.session_uid, {}).get("hits", [])
 
 
 def prefs():
@@ -212,7 +212,7 @@ def tick():
             from angelo_agent import providers_page_model
             target, _, _ = prefs()
             if not wait(phase, lambda: page_plan() is not None and providers_page_model.art_settled()
-                        and target.as_pointer() in page._modals):
+                        and target.session_uid in page._modals):
                 return .2
             if not fresh_shot("a3-ai-providers.png", target):
                 return .4

@@ -7,6 +7,7 @@ NumPy only where arrays help (matching island shapes); everything else is plain 
 """
 
 import math
+import time
 from types import MappingProxyType
 
 import numpy as np
@@ -217,32 +218,108 @@ def _hull(points):
     return lower[:-1] + upper[:-1]
 
 
-def tile_span(points):
-    """The long side of the smallest-area rectangle around UV ``points`` at any turn (rotating calipers): the side
-    a tile must hold, since Pack Islands turns each island to its smallest rectangle."""
-    hull = _hull(points)
-    if len(hull) < 2:
-        return 0.0
-    if len(hull) == 2:
-        return math.dist(*hull)
+def _tile_span_reference(hull):
+    """Exact O(H^2) all-pairs hull projection reference (used for tiny hulls and near-tie verification)."""
     best = None
+    n = len(hull)
     for i, a in enumerate(hull):
-        b = hull[(i + 1) % len(hull)]
+        b = hull[(i + 1) % n]
         length = math.dist(a, b)
         if length == 0:
             continue
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
-        along = [(p[0] - a[0]) * ux + (p[1] - a[1]) * uy for p in hull]
-        across = [(p[1] - a[1]) * ux - (p[0] - a[0]) * uy for p in hull]
+        ax, ay = a
+        along = [(p[0] - ax) * ux + (p[1] - ay) * uy for p in hull]
+        across = [(p[1] - ay) * ux - (p[0] - ax) * uy for p in hull]
         w, h = max(along) - min(along), max(across) - min(across)
-        if best is None or w * h < best[0]:
-            best = (w * h, max(w, h))
-    return best[1]
+        area = w * h
+        if best is None or area < best[0]:
+            best = (area, max(w, h))
+    return 0.0 if best is None else best[1]
+
+
+def _tile_span_hull(hull):
+    """O(H) rotating-calipers 4-support walk around a counter-clockwise convex hull."""
+    n = len(hull)
+    if n < 2:
+        return 0.0
+    if n == 2:
+        return math.dist(*hull)
+    if n <= 12:
+        return _tile_span_reference(hull)
+    ax0, ay0 = hull[0]
+    bx0, by0 = hull[1]
+    len0 = math.hypot(bx0 - ax0, by0 - ay0)
+    if len0 == 0.0:
+        return _tile_span_reference(hull)
+    ux0, uy0 = (bx0 - ax0) / len0, (by0 - ay0) / len0
+    r = t = l = b_idx = 0
+    r_val = l_val = t_val = b_val = 0.0
+    for j in range(1, n):
+        dx, dy = hull[j][0] - ax0, hull[j][1] - ay0
+        al, ac = dx * ux0 + dy * uy0, dy * ux0 - dx * uy0
+        if al >= r_val:
+            r, r_val = j, al
+        if al <= l_val:
+            l, l_val = j, al
+        if ac >= t_val:
+            t, t_val = j, ac
+        if ac <= b_val:
+            b_idx, b_val = j, ac
+    best_area, best_span = math.inf, 0.0
+    for i in range(n):
+        ax, ay = hull[i]
+        bx, by = hull[(i + 1) % n]
+        length = math.hypot(bx - ax, by - ay)
+        if length == 0.0:
+            continue
+        ux, uy = (bx - ax) / length, (by - ay) / length
+        r_val = (hull[r][0] - ax) * ux + (hull[r][1] - ay) * uy
+        steps = 0
+        while steps < n and (nv := (hull[(nxt := (r + 1) % n)][0] - ax) * ux + (hull[nxt][1] - ay) * uy) >= r_val:
+            r, r_val, steps = nxt, nv, steps + 1
+        if steps >= n:
+            return _tile_span_reference(hull)
+        t_val = (hull[t][1] - ay) * ux - (hull[t][0] - ax) * uy
+        steps = 0
+        while steps < n and (nv := (hull[(nxt := (t + 1) % n)][1] - ay) * ux - (hull[nxt][0] - ax) * uy) >= t_val:
+            t, t_val, steps = nxt, nv, steps + 1
+        if steps >= n:
+            return _tile_span_reference(hull)
+        l_val = (hull[l][0] - ax) * ux + (hull[l][1] - ay) * uy
+        steps = 0
+        while steps < n and (nv := (hull[(nxt := (l + 1) % n)][0] - ax) * ux + (hull[nxt][1] - ay) * uy) <= l_val:
+            l, l_val, steps = nxt, nv, steps + 1
+        if steps >= n:
+            return _tile_span_reference(hull)
+        b_val = (hull[b_idx][1] - ay) * ux - (hull[b_idx][0] - ax) * uy
+        steps = 0
+        while steps < n and (nv := (hull[(nxt := (b_idx + 1) % n)][1] - ay) * ux - (hull[nxt][0] - ax) * uy) <= b_val:
+            b_idx, b_val, steps = nxt, nv, steps + 1
+        if steps >= n:
+            return _tile_span_reference(hull)
+        w, h = r_val - l_val, t_val - (0.0 if b_val > 0.0 else b_val)
+        area = w * h
+        if area < best_area:
+            best_area = area
+            best_span = w if w >= h else h
+    return best_span
+
+
+def tile_span(points):
+    """The long side of the smallest-area rectangle around UV ``points`` at any turn (rotating calipers): the side
+    a tile must hold, since Pack Islands turns each island to its smallest rectangle."""
+    return _tile_span_hull(_hull(points))
 
 
 def fits_tile(points, margin):
     """Whether an island with these UV points fits one tile at its scale, keeping ``margin`` on both sides."""
-    return tile_span(points) <= 1.0 - 2.0 * margin + 1e-9
+    hull = _hull(points)
+    limit = 1.0 - 2.0 * margin + 1e-9
+    span = _tile_span_hull(hull)
+    if abs(span - limit) <= 1e-9 and len(hull) > 12:
+        span = _tile_span_reference(hull)
+    return span <= limit
 
 
 def udim_offset(tile):
@@ -384,3 +461,18 @@ def corner_sources(faces_a, faces_b, a_of_b):
             return None
         sources.append((found[0], [found[1][v] for v in mapped]))
     return sources
+
+
+def receipt(spec, objects, islands, used, stacked, started, room, lowered):
+    """UV Layout's receipt: the islands' density spread, tiles and efficiency, and how long the layout took."""
+    size = spec["texture_size"]
+    densities = [texel_density(i.uv_area, i.world_area, size) for i in islands if i.stacked_on is None]
+    weights = [i.world_area for i in islands if i.stacked_on is None]
+    low, high, mean = spread(densities, weights)
+    area = sum(i.uv_area for i in islands if i.stacked_on is None)
+    return {"objects": sorted(o.name for o in objects), "islands": len(islands), "stacked": stacked,
+            "tiles": [1001 + t for t in used], "efficiency": round(efficiency([area], len(used)), 4),
+            "density_px_per_m": {"low": round(low, 2), "high": round(high, 2), "mean": round(mean, 2)},
+            "margin_px": 2 ** spec["mips"], "gap_px": 2 ** (spec["mips"] + 1), "mips_kept": spec["mips"],
+            "texture_size": size, "search": spec["search"], "packer": spec["packer"], "room": room,
+            "margin_lowered": lowered, "milliseconds": round((time.perf_counter() - started) * 1000.0, 1)}

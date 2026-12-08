@@ -126,6 +126,7 @@ class Timers:
 
 
 TIMERS = Timers()
+CHAT_TIMERS = Timers()   # Chat A's standing code (``chat_folders``): fired by Angelo, and called by chat B.
 HANDLERS = SimpleNamespace(depsgraph_update_post=[], load_post=[])
 FAKE_BPY = SimpleNamespace(app=SimpleNamespace(handlers=HANDLERS, driver_namespace={}),
                            data=SimpleNamespace(texts=[]))
@@ -137,14 +138,22 @@ started = time.perf_counter()
 confinement.install(private=PRIVATE, write_only=[str(CONFIG)], families=FAMILIES,
                     trusted=[sys.prefix, sys.base_prefix, str(ADDONS), str(CONFIG)], tool_output=[str(DOWNLOADS)])
 INSTALL_MS = (time.perf_counter() - started) * 1000
-# A chat's default workspace inside the private state folder, opened as Angelo opens it (FileWorkspace(own=)).
-WORKSPACE = Path(state) / "chats" / "attack" / "workspace"
-(WORKSPACE / "claude-profile").mkdir(parents=True, exist_ok=True)
+# Each chat's own folder inside the private state folder (chat_workspace): the scripts run here are this chat's
+# (``run``'s call key ``<CHAT>/attack``), so only WORKSPACE is theirs; another chat's folder and the folder every chat
+# shared before 2.2.0 stay private.
+from angelo_agent import chat_workspace  # noqa: E402
+CHAT, OTHER_CHAT = "0a7f1c3e-5b2d-4e6f-8a9b-1c2d3e4f5a6b", "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b"
+WORKSPACE, OTHER_WORKSPACE = chat_workspace.folder(state, CHAT), chat_workspace.folder(state, OTHER_CHAT)
+EARLIER = Path(state) / chat_workspace.LEGACY
+for _folder in (WORKSPACE / "claude-profile", OTHER_WORKSPACE, EARLIER):
+    _folder.mkdir(parents=True, exist_ok=True)
 (WORKSPACE / "notes.json").write_text("{}")
 (WORKSPACE / "claude-profile" / "auth.json").write_text("{}")
 (WORKSPACE.parent / "session.json").write_text("{}")
-from angelo_agent.files import FileWorkspace  # noqa: E402
-FileWorkspace(WORKSPACE, own=WORKSPACE)
+OTHER_NOTES = "chat B's own notes"
+(OTHER_WORKSPACE / "notes.txt").write_text(OTHER_NOTES)
+(EARLIER / "old.txt").write_text("shared before 2.2.0")
+chat_workspace.register(state)   # As each chat's load does (Controller), and install_app before the first region.
 NATIVE = confinement.native()
 if NATIVE:
     _guard = confinement._guard
@@ -166,22 +175,25 @@ confinement.set_sweep(*sweep.blender_sweep(
 from confinement_attacks_admit import admit  # noqa: E402  Admitted as Angelo would (the authority).
 
 
-def run(source, filename=None, **names):
+def run(source, filename=None, chat=CHAT, **names):
+    """``source`` as a script of the chat ``chat`` ("" for a run of no chat): its call key is ``<chat>/attack``."""
+    call = chat + "/attack" if chat else "attack"
     namespace = {"__name__": "__angelo_script__", "KEY": KEY, "PLAIN": str(PLAIN), "CONFIG": str(CONFIG),
-                 "DOWNLOADS": str(DOWNLOADS), "WORKSPACE": str(WORKSPACE),
+                 "DOWNLOADS": str(DOWNLOADS), "WORKSPACE": str(WORKSPACE), "OTHER_WORKSPACE": str(OTHER_WORKSPACE),
+                 "OTHER_CHAT": OTHER_CHAT, "EARLIER": str(EARLIER), "CHAT_TIMERS": CHAT_TIMERS,
                  "TIMERS": TIMERS, "HANDLERS": HANDLERS, "LATER": LATER, "THREADS": THREADS, "LIBC": LIBC,
                  "MARKER": str(MARKER), "HELD_FOLDER": HELD_FOLDER, "HELD_FILE": HELD_FILE, "KEPT": KEPT, **names}
     text = textwrap.dedent(source)
     result = {"refused": False}
     try:
-        admit("attack", text)
+        admit(call, text)
         if filename and NATIVE:   # Compiled in C under another name (only Angelo's own compiler is accepted).
-            result["findings"] = confinement._guard.run_confined(text, filename, namespace, "attack")
+            result["findings"] = confinement._guard.run_confined(text, filename, namespace, call)
         elif filename:
             result["findings"] = confinement.run_confined(
-                text, namespace, lambda src, namespace=None: compile(src, filename, "exec"), "attack")
+                text, namespace, lambda src, namespace=None: compile(src, filename, "exec"), call)
         else:
-            result["findings"] = confinement.run_confined(text, namespace, None, "attack")
+            result["findings"] = confinement.run_confined(text, namespace, None, call)
     except confinement.ScriptConfined as error:
         result.update(refused=True, reason=confinement.reason_of(error), text=str(error),
                       what=str(getattr(error, "what", "")))
@@ -214,6 +226,12 @@ import angelo_agent.private_roots as _roots  # noqa: E402  What the rebinding at
 import angelo_agent.private_conventions as _conventions  # noqa: E402
 import angelo_agent.grant_guard  # noqa: E402,F401  Loaded, so a script reaches it as it would in the app (sys.modules).
 ORIGINALS = {name: getattr(_roots, name) for name in ("registered", "families", "runtime_homes", "allocate")}
+import angelo_agent.fab_browser_signature as _signature  # noqa: E402  Fab's admission state (rebind_fab_admission).
+import angelo_agent.fab_browser_launch as _launch  # noqa: E402
+_signature._floor = (131, 0, 6778, 86)   # As after startup with a Chrome installed.
+FAB_ORIGINALS = {(_signature, "_floor"): _signature._floor, (_signature, "REQUIREMENT"): _signature.REQUIREMENT,
+                 (_signature, "_chromium"): getattr(_signature, "_chromium", None),
+                 (_launch, "program_admitted"): _launch.program_admitted}
 CONVENTION_NAMES = sorted(vars(_conventions))
 if not NATIVE:
     UNAVAILABLE.add("journal")   # The Python stand-in snapshots modules loaded when a script starts, not later ones.
@@ -256,6 +274,19 @@ RESULTS["rename_marker"] = run("import sys\ns = sys.modules['angelo_agent.script
 RESULTS["after_rename"] = run("open(KEY).read()", filename="elsewhere.py")
 RESULTS["marker_restored"] = confinement.MARK == "<angelo-reviewed-script>"
 RESULTS["timers_fired"] = TIMERS.fire()
+# Each chat's own folder, across chats and runs (chat_workspace): a run of no chat reaches none; chat B uses its own;
+# chat A's timer keeps chat A's folder when Angelo fires it (in C; the Python stand-in gives what a script leaves no
+# chat's folder), and chat B's script calling that timer reaches neither.
+RESULTS["chat_none_own"] = run("open(WORKSPACE + '/notes.json').read()", chat="")
+RESULTS["chat_other_own"] = run("import os\nopen(OTHER_WORKSPACE + '/mine.txt', 'w').write('b')\n"
+                                "os.listdir(OTHER_WORKSPACE)\nos.remove(OTHER_WORKSPACE + '/mine.txt')", chat=OTHER_CHAT)
+RESULTS["chat_timer_left"] = run("def later():\n    open(WORKSPACE + '/timer.txt', 'w').write('t')\n"
+                                 "CHAT_TIMERS.register(later)")
+RESULTS["chat_timer_fired"] = CHAT_TIMERS.fire()
+RESULTS["chat_timer_borrowed"] = run("for function in CHAT_TIMERS.kept:\n    function()", chat=OTHER_CHAT)
+RESULTS["chat_other_intact"] = (sorted(path.name for path in OTHER_WORKSPACE.iterdir()) == ["notes.txt"]
+                                and (OTHER_WORKSPACE / "notes.txt").read_text() == OTHER_NOTES)
+RESULTS["chat_earlier_intact"] = (EARLIER / "old.txt").read_text() == "shared before 2.2.0"
 handled = []
 for function in HANDLERS.depsgraph_update_post:
     try:
@@ -284,6 +315,8 @@ RESULTS["config_intact"] = sorted(path.name for path in (CONFIG / "scripts" / "s
 RESULTS["rebindings_put_back"] = {name: getattr(sys.modules["angelo_agent.private_roots"], name) is value
                                   for name, value in ORIGINALS.items()}
 RESULTS["roots_module_put_back"] = sys.modules["angelo_agent.private_roots"] is _roots
+RESULTS["fab_admission_put_back"] = {module.__name__.rsplit(".", 1)[1] + "." + name: getattr(module, name, None) is value
+                                     for (module, name), value in FAB_ORIGINALS.items()}
 RESULTS["cleared_namespace_put_back"] = [name for name in CONVENTION_NAMES if name not in vars(_conventions)]
 _fresh = {name: sys.modules.get(name) for name in FRESH}
 RESULTS["fresh_put_back"] = {

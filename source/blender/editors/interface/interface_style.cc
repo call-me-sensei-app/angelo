@@ -472,6 +472,28 @@ int fontstyle_height_max(const uiFontStyle *fs)
 
 /* ************** init exit ************************ */
 
+/**
+ * Angelo: the fonts the interface loaded for itself, as unique instances (its UI fonts, the
+ * monospaced font and the render stamps' font). This list is their one owner: the reload below
+ * releases exactly these and nothing else (no #BLF_unload_all: fonts other threads own, and the
+ * shared fallback stack they fall back to, stay loaded), and freeing the preferences no longer
+ * releases the UI fonts' IDs a second time (BKE_blender_userdef_data_free). The shared stack
+ * (#BLF_load_font_stack) is then no thread's primary font. Main thread only.
+ */
+static Vector<int> &style_owned_fonts()
+{
+  static Vector<int> fonts;
+  return fonts;
+}
+
+static int style_own_font(const int font_id)
+{
+  if (font_id != -1) {
+    style_owned_fonts().append(font_id);
+  }
+  return font_id;
+}
+
 void style_init()
 {
   const uiStyle *style = U.uistyles.first();
@@ -482,8 +504,29 @@ void style_init()
   }
   CLAMP(U.dpi, 48, 144);
 
-  /* Needed so that custom fonts are always first. */
-  BLF_unload_all();
+  /* Angelo: the whole reload (unload, then the fonts, the render font and the fallback stack)
+   * holds #blf_mono_font_render_mutex, as #BKE_image_stamp_buf does while a render thread stamps a
+   * frame: changing a text preference while Lock Interface is off would otherwise free or replace
+   * the render font under a stamp. Ordered before the font load lock, which the unloads and loads
+   * take. */
+  std::lock_guard render_font_lock(blf_mono_font_render_mutex);
+
+  /* Release the interface's own fonts only, and only once their replacements are loaded, so a font
+   * another thread loads in between never takes their slots, and a replacement that fails to load
+   * keeps the previous font. The first font is loaded into a free slot and then moved into slot 0
+   * in one step (#BLF_interface_font_set_first), so custom fonts are always first and font 0 is
+   * never vacant. */
+  Vector<int> previous_fonts = std::move(style_owned_fonts());
+  style_owned_fonts().clear();
+  const int previous_mono = blf_mono_font;
+  const int previous_render = blf_mono_font_render;
+  const bool previous_first = previous_fonts.contains(0);
+  if (previous_first) {
+    previous_fonts.remove_first_occurrence_and_reorder(
+        0); /* Replaced or kept below, never released. */
+  }
+  blf_mono_font = -1;
+  blf_mono_font_render = -1;
 
   uiFont *font_first = U.uifonts.first();
 
@@ -502,27 +545,58 @@ void style_init()
     font_first->uifont_id = UIFONT_DEFAULT;
   }
 
+  /* Angelo: unique, the interface's own (see #style_owned_fonts); was shared with the fallback
+   * stack, whose fonts other threads' text falls back to. The first usable record's font becomes
+   * font 0 once it is opened and sized (#BLF_interface_font_promote): its custom font, else the
+   * bundled default, else the previous font 0 stays. A record that has no usable font of its own
+   * draws with font 0. */
+  const bool unique = true;
+  const float probe_size = 11.0f;
+  bool promoted = false;
   for (uiFont &font : U.uifonts) {
-    const bool unique = false;
-
-    if (font.uifont_id == UIFONT_DEFAULT) {
-      font.blf_id = BLF_load_default(unique);
+    font.blf_id = -1;
+    const int custom = (font.uifont_id == UIFONT_DEFAULT) ? -1 : BLF_load_unique(font.filepath);
+    if (!promoted) {
+      if (BLF_interface_font_promote(custom, probe_size) ||
+          BLF_interface_font_promote(BLF_load_default(unique), probe_size))
+      {
+        promoted = true;
+        font.blf_id = 0;
+        style_own_font(0);
+      }
+      continue;
     }
-    else {
-      font.blf_id = BLF_load(font.filepath);
-      if (font.blf_id == -1) {
-        font.blf_id = BLF_load_default(unique);
+    int own = custom;
+    if (own != -1 && !BLF_size_checked(own, probe_size)) {
+      BLF_unload_id(own);
+      own = -1;
+    }
+    if (own == -1 && font.uifont_id == UIFONT_DEFAULT) {
+      own = BLF_load_default(unique);
+      if (own != -1 && !BLF_size_checked(own, probe_size)) {
+        BLF_unload_id(own);
+        own = -1;
       }
     }
-
-    BLF_default_set(font.blf_id);
-
-    if (font.blf_id == -1) {
-      if (G.debug & G_DEBUG) {
-        CLOG_WARN(&LOG, "%s: error, no fonts available", __func__);
-      }
+    font.blf_id = style_own_font(own);
+  }
+  if (!promoted && previous_first) {
+    /* No record's font could be used: the previous font 0 stays. */
+    promoted = true;
+    style_own_font(0);
+  }
+  for (uiFont &font : U.uifonts) {
+    if (font.blf_id == -1 && promoted) {
+      font.blf_id = 0;
     }
   }
+  if (!promoted) {
+    if (G.debug & G_DEBUG) {
+      CLOG_WARN(&LOG, "%s: error, no fonts available", __func__);
+    }
+  }
+  /* The default: font 0 when it is loaded, set once. */
+  BLF_default_set(promoted ? 0 : -1);
 
   if (style == nullptr) {
     style = style_new(&U.uistyles, "Default Style", UIFONT_DEFAULT);
@@ -537,13 +611,19 @@ void style_init()
   BLI_assert(blf_mono_font == -1);
   /* Use unique font loading to avoid thread safety issues with mono font
    * used for render metadata stamp in threads. */
+  /* Angelo: each candidate is opened and sized before it replaces the previous font
+   * (#BLF_keep_if_usable releases one that cannot be); with none usable, the previous font stays.
+   */
   if (U.font_path_ui_mono[0]) {
-    blf_mono_font = BLF_load_unique(U.font_path_ui_mono);
+    blf_mono_font = BLF_keep_if_usable(BLF_load_unique(U.font_path_ui_mono), probe_size);
   }
   if (blf_mono_font == -1) {
-    const bool unique = true;
-    blf_mono_font = BLF_load_mono_default(unique);
+    blf_mono_font = BLF_keep_if_usable(BLF_load_mono_default(unique), probe_size);
   }
+  if (blf_mono_font == -1 && previous_mono > 0) {
+    blf_mono_font = previous_mono; /* Angelo: keep the last usable font. */
+  }
+  style_own_font(blf_mono_font);
 
   /* Set default flags based on UI preferences (not render fonts) */
   {
@@ -589,12 +669,22 @@ void style_init()
    * keep for now though, since without this there is no way to display many unicode chars.
    */
   if (blf_mono_font_render == -1) {
-    const bool unique = true;
-    blf_mono_font_render = BLF_load_mono_default(unique);
+    blf_mono_font_render = BLF_keep_if_usable(BLF_load_mono_default(unique), probe_size);
+    if (blf_mono_font_render == -1 && previous_render > 0) {
+      blf_mono_font_render = previous_render; /* Angelo: keep the last usable font. */
+    }
+    style_own_font(blf_mono_font_render);
   }
 
   /* Load the fallback fonts last. */
   BLF_load_font_stack();
+
+  /* Angelo: the previous fonts the reload did not keep. */
+  for (const int font_id : previous_fonts) {
+    if (!style_owned_fonts().contains(font_id)) {
+      BLF_unload_id(font_id);
+    }
+  }
 }
 
 static void fontstyle_set_ex(const uiFontStyle *fs, const float dpi_fac)

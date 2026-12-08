@@ -24,7 +24,7 @@ import stat
 import time
 from pathlib import Path
 
-from . import owned_paths, session_journal
+from . import nofollow, owned_paths, session_journal
 
 # Names one UTC second can give the copies of one chat (two instances keeping it at once take the next).
 KEPT_NAMES = 100
@@ -276,7 +276,7 @@ def mark_owed(path):
     a load before a later save lands lists every chat on disk again (``owed``), never losing one made meanwhile from
     the switcher (quit with the save still refused)."""
     try:
-        os.close(os.open(str(path) + OWED, os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600))
+        os.close(nofollow.open(str(path) + OWED, os.O_CREAT | os.O_WRONLY, 0o600))
     except OSError as error:
         print("Angelo: the chat list's owed save could not be marked:", error)
 

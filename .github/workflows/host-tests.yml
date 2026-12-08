@@ -22,15 +22,23 @@ concurrency:
 
 jobs:
   host-tests:
-    name: Host tests
+    # Shards balanced by measured time (run_host_tests.py --shard, host_shards.py and host_test_seconds.json), as on
+    # Windows. One job outgrew its cap as the suite grew (2.1.0, 2026-11-25: about 20,500 tests, cancelled at 35
+    # minutes with a third still to run). Each shard's run stops itself at HOST_TESTS_LIMIT_MINUTES and says why
+    # (--timeout), before the job cap, which leaves room for set-up; it warns past 60% of it, and
+    # test_native_host_ci_shards keeps every shard's predicted time under half of it, so growth asks for a shard.
+    name: Host tests (Linux ${{ matrix.shard }}/12)
     runs-on: ubuntu-latest
-    # The suite (about 12,200 tests) takes 15-20 minutes on a hosted runner, so 20 minutes cancelled runs mid-suite
-    # by runner speed alone (2026-10-29: main and several PRs ran 19-21 min). Room for the suite to grow.
-    timeout-minutes: 35
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env:
-      # Branding and base-mesh thumbnail tests read Git LFS content; LFS bandwidth
-      # is metered, so fetch just these paths and cache them by content hash.
-      LFS_ASSETS: release/branding/angelo/**,release/windows/msix/Assets/**,scripts/addons_core/angelo_agent/assets/base_mesh_thumbs/**
+      HOST_TESTS_LIMIT_MINUTES: 40
+      # Branding, base-mesh thumbnail and showcase-still tests read Git LFS content; LFS
+      # bandwidth is metered, so fetch just these paths and cache them by content hash.
+      LFS_ASSETS: release/branding/angelo/**,release/windows/msix/Assets/**,scripts/addons_core/angelo_agent/assets/base_mesh_thumbs/**,scripts/addons_core/angelo_agent/assets/hero-*
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -75,29 +83,40 @@ jobs:
         run: python -m pip install numpy==2.3.4 jsonschema==4.23.0
 
       - name: Run host tests (no unexpected skips)
-        run: python tests/python/angelo_agent/run_host_tests.py --max-skips 0
+        run: >-
+          python tests/python/angelo_agent/run_host_tests.py --max-skips 0 --shard ${{ matrix.shard }}/12
+          --timeout $((HOST_TESTS_LIMIT_MINUTES * 60)) --durations-out "$RUNNER_TEMP/host-test-seconds.json"
+
+      - name: Keep the shard's measured file times (host_shards.py update)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-test-seconds-linux-${{ matrix.shard }}
+          path: ${{ runner.temp }}/host-test-seconds.json
+          if-no-files-found: ignore
 
   host-tests-windows:
     # The same suite on Windows, where Angelo also ships: path spelling, file modes, POSIX-only APIs and process
-    # handling differ there, and nothing else runs these tests on Windows. Four shards (run_host_tests.py --shard)
-    # run in parallel; each is one process, as the whole suite is on the other job. Platform skips carry
+    # handling differ there, and nothing else runs these tests on Windows. Six shards (run_host_tests.py --shard)
+    # run in parallel, each one process, balanced and time-limited as on Linux. Platform skips carry
     # host_test_policy.environment_skip and are listed with their reasons; any other skip fails the shard.
-    name: Host tests (Windows ${{ matrix.shard }}/4)
+    name: Host tests (Windows ${{ matrix.shard }}/12)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     defaults:
       run:
         shell: bash
     env:
-      LFS_ASSETS: release/branding/angelo/**,release/windows/msix/Assets/**,scripts/addons_core/angelo_agent/assets/base_mesh_thumbs/**
+      LFS_ASSETS: release/branding/angelo/**,release/windows/msix/Assets/**,scripts/addons_core/angelo_agent/assets/base_mesh_thumbs/**,scripts/addons_core/angelo_agent/assets/hero-*
       # The add-on runs in Blender's Python, which is always in UTF-8 mode (bpy_interface.cc sets
       # preconfig.utf8_mode); without it Windows' default text encoding is the ANSI code page, which no shipped
       # interpreter uses.
       PYTHONUTF8: "1"
+      HOST_TESTS_LIMIT_MINUTES: 40
     steps:
       - name: Keep line endings as committed
         # Git for Windows defaults to core.autocrlf=true; the tests digest and compare source files byte for byte, and
@@ -141,4 +160,14 @@ jobs:
         run: python -m pip install numpy==2.3.4 jsonschema==4.23.0
 
       - name: Run host tests (no unexpected skips)
-        run: python tests/python/angelo_agent/run_host_tests.py --max-skips 0 --shard ${{ matrix.shard }}/4
+        run: >-
+          python tests/python/angelo_agent/run_host_tests.py --max-skips 0 --shard ${{ matrix.shard }}/12
+          --timeout $((HOST_TESTS_LIMIT_MINUTES * 60)) --durations-out "$RUNNER_TEMP/host-test-seconds.json"
+
+      - name: Keep the shard's measured file times (host_shards.py update)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-test-seconds-windows-${{ matrix.shard }}
+          path: ${{ runner.temp }}/host-test-seconds.json
+          if-no-files-found: ignore

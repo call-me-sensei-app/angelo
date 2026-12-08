@@ -58,16 +58,21 @@ GEOMETRY_CHECKS = tuple(sorted(OBSERVES))
 # until a check states it.
 GEOMETRY_KEEPS = frozenset({
     # Material slots and face material indexes.
-    "material_assign", "material_principled", "shader_nodes",
+    "material_assign", "material_principled", "shader_nodes", "material_pbr_preset",
     # UV maps, shape keys and vertex groups beside the geometry.
-    "uv_pack", "uv_project", "uv_smart_project", "uv_unwrap", "shape_key_add", "shape_key_value", "armature_bind",
+    "uv_pack", "uv_project", "uv_smart_project", "uv_unwrap", "shape_key_add", "shape_key_value",
+    "shape_key_sync", "shape_key_cleanup", "shape_key_batch", "armature_bind",
     # Vertices move against an origin the derived transform checks state; the shape in the world stays.
     "transform_apply", "origin_set",
     # A data setting by path (the derived property check states it; POINT_PATHS below rewrite points), and keys
     # of data settings.
     "property_set", "property_keyframe", "keyframe_configure", "keyframe_edit", "fcurve_modifier",
-    # New primitives, empties, curves and text whose shape the parameters state.
-    "create_primitive", "create_object",
+    # New primitives, empties, curves, text and parametric lathe/sweep whose shape the parameters state.
+    "create_primitive", "create_object", "create_lathe", "create_sweep",
+    # Anime/stylized ops & studio setup: material/outline/custom-normal writes or exact parametric studio/hair/character geometry.
+    "anime_cel_shader", "anime_outline", "anime_face_normals", "anime_hair_strand", "scene_studio_setup",
+    "anime_character_base", "anime_eye_kit", "anime_hair_style", "anime_face_sdf_shader",
+    "anime_garment_fit", "anime_character_check",
 })
 # property_set (and property_keyframe) data paths that rewrite points beside the value they state, and how.
 # test_blender_geometry_measures sweeps every settable curve, lattice and mesh data setting and pins this table.
@@ -150,8 +155,12 @@ def effects(operation):
         return frozenset({TOPOLOGY, EXTENT, SHAPE} if params["segments"] > 1 else {EXTENT, SHAPE})
     if kind == "curve_points":
         return frozenset({TOPOLOGY, EXTENT, SHAPE})  # Its derived counts and positions observe all three.
-    if kind in ("modifier_apply", "object_convert", "mesh_separate"):
+    if kind in ("modifier_apply", "object_convert", "mesh_separate", "mesh_boolean", "pattern_linear", "pattern_radial"):
         return frozenset({TOPOLOGY, EXTENT, SHAPE})  # Whatever the modifier or conversion made.
+    if kind in ("mesh_cleanup", "mesh_bridge_fill"):
+        return frozenset({TOPOLOGY, EXTENT, SHAPE, ORDER})
+    if kind == "object_arrange" and params.get("mode") == "MIRROR_GEOMETRY" and params.get("merge_into_target"):
+        return frozenset({TOPOLOGY, EXTENT, SHAPE, ORDER})
     return EVERY_CLASS  # A new kind writing geometry: unverified until it is classified.
 
 
@@ -171,13 +180,20 @@ def geometry_reference(operation):
     Keys of a data channel add ``data`` to an animation kind: they change its
     Action, not its geometry, and its static families have no geometry family.
     """
-    from .action_catalog import CREATES, _mutations, resource_dependencies
+    from .action_catalog import CREATES, mutations, resource_dependencies
     kind = operation["kind"]
     if kind in ("property_set", "property_keyframe"):  # A value written (and keyed) like any other, or points rewritten.
         return operation["target"] if any(path in POINT_PATHS for path in operation["parameters"]["values"]) else None
     if kind == "operator_run" and keeps_geometry(operation["parameters"]["operator"]):
         return None
-    if kind in GEOMETRY_KEEPS or not (set(_mutations[kind]) | set(CREATES.get(kind, ()))) & GEOMETRY_FAMILIES:
+    if (kind == "object_arrange" and operation["parameters"].get("mode") == "MIRROR_GEOMETRY"
+            and operation["parameters"].get("merge_into_target")):
+        sources = operation["parameters"].get("sources") or ()
+        return sources[0] if sources else None
+    if kind in GEOMETRY_KEEPS or not (set(mutations(kind)) | set(CREATES.get(kind, ()))) & GEOMETRY_FAMILIES:
+        return None
+    from .wrapped_op_kinds import is_wrapped, declaration
+    if is_wrapped(kind) and declaration(kind).get("keeps_geometry"):   # The runner proves it on every call.
         return None
     dependencies = resource_dependencies(operation)
     if operation["target"] is not None:
@@ -188,6 +204,15 @@ def geometry_reference(operation):
     return None
 
 
+def geometry_references(operation):
+    """Every object whose geometry ``operation`` (canonical) changes."""
+    if (operation["kind"] == "object_arrange" and operation["parameters"].get("mode") == "MIRROR_GEOMETRY"
+            and operation["parameters"].get("merge_into_target")):
+        return list(operation["parameters"].get("sources") or ())
+    ref = geometry_reference(operation)
+    return [ref] if ref is not None else []
+
+
 def unchecked_geometry(operations, checks):
     """Unverified-effect rows for each geometry change whose every class no check of its object observes."""
     observed = {}
@@ -195,15 +220,17 @@ def unchecked_geometry(operations, checks):
         observed.setdefault(check.get("target"), set()).update(_observed(check))
     rows = []
     for index, operation in enumerate(operations):
-        reference = geometry_reference(operation)
-        if reference is None:
+        refs = geometry_references(operation)
+        if not refs:
             continue
         derived = {TOPOLOGY} if operation["kind"] in DERIVED_TOPOLOGY else set()
-        missing = sorted(effects(operation) - observed.get(reference, set()) - derived)
-        if missing:
-            rows.append({"operation": index, "root": {"target": reference}, "reason": REASON,
-                         "affected": [{"kind": operation["kind"], "unobserved": missing,
-                                       "checked_by": sorted({kind for kind, seen in OBSERVES.items() if seen & set(missing)}
-                                                            | ({POSITIONS_CHECK} if set(missing) & {EXTENT, SHAPE}
-                                                               else set()))}]})
+        op_effects = effects(operation)
+        for reference in refs:
+            missing = sorted(op_effects - observed.get(reference, set()) - derived)
+            if missing:
+                rows.append({"operation": index, "root": {"target": reference}, "reason": REASON,
+                             "affected": [{"kind": operation["kind"], "unobserved": missing,
+                                           "checked_by": sorted({kind for kind, seen in OBSERVES.items() if seen & set(missing)}
+                                                                | ({POSITIONS_CHECK} if set(missing) & {EXTENT, SHAPE}
+                                                                   else set()))}]})
     return rows

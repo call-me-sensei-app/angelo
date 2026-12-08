@@ -9,7 +9,7 @@ from bpy.props import StringProperty
 from bpy.types import Menu, Operator
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from .chat_settings import APPROVALS, clean_options
-from .display_text import Text, shown
+from .display_text import shown
 from .ui_text import iface_, n_, rpt_
 
 
@@ -87,9 +87,11 @@ class ANGELO_OT_set_approval(Operator):
         from . import managed_policy
         if self.mode not in APPROVALS:  # Only the three modes; never a typo read as some other mode.
             return {'CANCELLED'}
-        if self.mode == "AUTO_BOUNDED" and managed_policy.current().require_ask_for_edits:
+        policy = managed_policy.current()
+        if self.mode == "AUTO_BOUNDED" and policy.require_ask_for_edits:
             # RequireAskForEdits: the chat reads as Ask either way (chat_settings.clean_options); say why.
-            self.report({'ERROR'}, shown(Text(managed_policy.ASK_REQUIRED)))
+            self.report({'ERROR'}, shown(managed_policy.off_reason(policy, "require_ask_for_edits",
+                                                                   managed_policy.ASK_REQUIRED)))
             return {'CANCELLED'}
         controller = get_controller()
         try:
@@ -183,10 +185,12 @@ def always_allow_set(prefs, value):
 def draw_always_allow(layout, prefs):
     """Preferences: the Always allow scripts toggle, or the organization's lock in its place (AllowAutoApproval)."""
     from . import managed_policy
-    if not managed_policy.current().allow_auto_approval:
+    policy = managed_policy.current()
+    if not policy.allow_auto_approval:
         row = layout.row()
         row.label(text="Always allow scripts")
-        row.label(text=shown(Text(managed_policy.AUTO_APPROVAL_OFF)), icon='LOCKED', translate=False)
+        why = managed_policy.off_reason(policy, "allow_auto_approval", managed_policy.AUTO_APPROVAL_OFF)
+        row.label(text=shown(why), icon='LOCKED', translate=False)
     elif prefs is not None:
         from . import script_access   # The toggle's description holds SENTENCE; the link sits under it.
         layout.prop(prefs, "always_allow_scripts")

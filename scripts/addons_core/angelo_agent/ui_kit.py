@@ -43,6 +43,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 
 from . import ui_tokens as tk
+from . import scissor_rect
 
 State = namedtuple("State", ["hover", "pressed", "focus", "enabled", "reason"], defaults=(False, False, False, True, None))
 REST = State()
@@ -155,20 +156,18 @@ def check(view, cx, cy, unit, color, thickness):
 @contextmanager
 def clip(x, y, w, h):
     """Scissor to ``(x, y, w, h)`` (region pixels, as already placed) inside whatever the caller clips to, then
-    put the caller's scissor rectangle back: a component inside a clipped scroll box never unclips its host."""
-    import gpu
-    previous = tuple(gpu.state.scissor_get())
-    px, py, pw, ph = previous
-    if pw > 0 and ph > 0:
-        x0, y0 = max(x, px), max(y, py)
-        w, h = min(x + w, px + pw) - x0, min(y + h, py + ph) - y0
-        x, y = x0, y0
-    gpu.state.scissor_test_set(True)
-    gpu.state.scissor_set(int(x), int(y), max(1, int(w)), max(1, int(h)))
-    try:
+    put the caller's scissor back (``scissor_rect.clip``): a component inside a clipped scroll box never unclips its
+    host, one drawn unclipped never leaves its own scissor on for what the host draws after it, and one whose box is
+    scrolled wholly out of the caller's clip draws nothing (never a pixel of it).
+
+    Each draw callback is a ``scissor_rect.host``, which reads Blender's scissor test and colour mask from
+    ``gpu.state`` (an older build without those getters: the region's kind), and the helper keeps the record as the
+    add-on's only scissor writer, so no rectangle an earlier draw left
+    behind reads as a clip (2.2.0 F5b: a scrolled Bake card's section scissor outlived its draw and cut Cancel and
+    Bake away after a relayout to whole)."""
+    from . import canvas_rtl
+    with scissor_rect.clip(*canvas_rtl.pixels(x, y, w, h)):
         yield
-    finally:
-        gpu.state.scissor_set(*previous)
 
 
 def dim(color, factor=0.42):

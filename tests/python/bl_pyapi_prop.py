@@ -513,6 +513,162 @@ class TestPropEnum(unittest.TestCase):
     # TODO: Add expected failure cases (e.g. handling of invalid items identifiers).
 
 
+class UnsetTagGroup(bpy.types.PropertyGroup):
+    """A setting in a PointerProperty group of an ID with an update callback, as Cycles' scene.cycles settings are."""
+    value: IntProperty(update=lambda _self, _context: None)
+    plain: IntProperty()
+
+
+class TestPropUnsetTag(unittest.TestCase):
+    """Angelo: a ``property_unset()`` that removes a stored value gives the owning ID the depsgraph tag an assignment of
+    the same property gives it, so the evaluated copy (and a Persistent Data render) sees the default (a Cycles setting
+    reset from Python stayed on: cycles-parity review r2). A reset is not an assignment: no update callback runs, and
+    a property whose assignment tags nothing (no update callback or notifier) is not tagged by its reset either.
+    Reviews r3/r4: a raw custom property's reset frees the descriptor it was given, a DNA-backed property stores
+    nothing to remove, an update callback may reset its own property, and each check starts from an evaluated copy
+    that holds the assigned value."""
+
+    def setUp(self):
+        self.calls = []
+        id_type.test_unset_tag = BoolProperty(
+            default=False, update=lambda prop_self, _context: self.calls.append(prop_self.test_unset_tag))
+        bpy.utils.register_class(UnsetTagGroup)
+        id_type.test_unset_group = PointerProperty(type=UnsetTagGroup)
+        self.depsgraph = bpy.context.evaluated_depsgraph_get()
+        self.depsgraph.update()
+
+    def tearDown(self):
+        del id_type.test_unset_group
+        bpy.utils.unregister_class(UnsetTagGroup)
+        del id_type.test_unset_tag
+
+    def evaluated(self):
+        self.depsgraph.update()
+        return id_inst.evaluated_get(self.depsgraph)
+
+    def test_reset_runs_no_update_callback(self):
+        id_inst.test_unset_tag = True
+        self.assertEqual(self.calls, [True])
+        id_inst.property_unset("test_unset_tag")
+        self.assertFalse(id_inst.test_unset_tag)
+        self.assertEqual(self.calls, [True])
+
+    def test_reset_reaches_the_evaluated_copy(self):
+        id_inst.test_unset_tag = True
+        self.assertTrue(self.evaluated().test_unset_tag)
+        id_inst.property_unset("test_unset_tag")
+        self.assertFalse(self.evaluated().test_unset_tag)
+
+    def test_nested_group_reset_reaches_the_evaluated_copy(self):
+        id_inst.test_unset_group.value = 3
+        self.assertEqual(self.evaluated().test_unset_group.value, 3)
+        id_inst.test_unset_group.property_unset("value")
+        self.assertEqual(self.evaluated().test_unset_group.value, 0)
+
+    def test_reset_of_a_property_whose_assignment_tags_nothing_tags_nothing(self):
+        # An agent's host metadata is cleared this way and must stay as quiet as writing it (no scene update).
+        id_inst.test_unset_group.plain = 3
+        self.assertEqual(self.evaluated().test_unset_group.plain, 0)   # Its assignment did not tag either.
+        id_inst.update_tag()
+        self.assertEqual(self.evaluated().test_unset_group.plain, 3)
+        id_inst.test_unset_group.property_unset("plain")
+        self.assertEqual(id_inst.test_unset_group.plain, 0)
+        self.assertEqual(self.evaluated().test_unset_group.plain, 3)
+
+    def test_reset_of_a_raw_custom_property_whose_name_is_its_type(self):
+        # '["int"]' resolves to the stored IDProperty itself, the entry the reset frees. Its Python assignment tags
+        # nothing, so its reset tags nothing either: the evaluated copy keeps the value until something else tags.
+        group = id_inst.test_unset_group
+        group["int"] = 7
+        id_inst.update_tag()
+        self.assertEqual(self.evaluated().test_unset_group["int"], 7)
+        group.property_unset('["int"]')
+        self.assertNotIn("int", group.keys())
+        self.assertEqual(self.evaluated().test_unset_group["int"], 7)
+
+    def test_reset_of_an_id_pointer_rebuilds_the_relations(self):
+        # As assigning None does (rna_property_update tags the relations for an ID pointer): a material that only
+        # the property referenced leaves the depsgraph.
+        id_type.test_unset_material = PointerProperty(type=bpy.types.Material, update=lambda _self, _context: None)
+        material = bpy.data.materials.new("test_unset_material")
+        try:
+            id_inst.test_unset_material = material
+            self.depsgraph.update()
+            self.assertIn(material, [item.original for item in self.depsgraph.ids])
+            id_inst.property_unset("test_unset_material")
+            self.depsgraph.update()
+            self.assertNotIn(material, [item.original for item in self.depsgraph.ids])
+        finally:
+            del id_type.test_unset_material
+            bpy.data.materials.remove(material)
+
+    def test_reset_under_a_main_override_still_rebuilds_the_files_relations(self):
+        # The reset tags through G_MAIN, never a context lookup (which can run Python while the property is held):
+        # inside temp_override(blend_data=None) the file's graph still drops a material only the property referenced
+        # (negative-control baseline: e4ff588f92f before review r6 switched from CTX_data_main() to G_MAIN, where
+        # blend_data=None misses the file's graph and leaves the material in it).
+        id_type.test_unset_material = PointerProperty(type=bpy.types.Material, update=lambda _self, _context: None)
+        material = bpy.data.materials.new("test_unset_material_override")
+        try:
+            id_inst.test_unset_material = material
+            self.depsgraph.update()
+            self.assertIn(material, [item.original for item in self.depsgraph.ids])
+            with bpy.context.temp_override(blend_data=None):
+                id_inst.property_unset("test_unset_material")
+            self.depsgraph.update()
+            self.assertNotIn(material, [item.original for item in self.depsgraph.ids])
+        finally:
+            del id_type.test_unset_material
+            bpy.data.materials.remove(material)
+
+    def test_reset_of_a_property_on_an_id_without_evaluated_copies_tags_it_as_an_assignment_does(self):
+        # An Image has no evaluated copy; an assignment still tags it. Observed here: the depsgraph reads the IMAGE
+        # type as updated after the reset as after the assignment (catches the tag being dropped for an ID without
+        # evaluated copies, review r6). The Image's own update count, which the compositor's cache reads, is not
+        # exposed to Python; both come from the same DEG_id_tag_update call.
+        bpy.types.Image.test_unset_image = BoolProperty(update=lambda _self, _context: None)
+        image = bpy.data.images.new("test_unset_image", 4, 4)
+        seen = []
+
+        def updated(_scene, depsgraph):
+            seen.append(depsgraph.id_type_updated('IMAGE'))
+        bpy.app.handlers.depsgraph_update_post.append(updated)
+        try:
+            self.depsgraph.update()
+            seen.clear()
+            image.test_unset_image = True
+            self.depsgraph.update()
+            self.assertTrue(any(seen), "the assignment (the control) tags the Image")
+            seen.clear()
+            image.property_unset("test_unset_image")
+            self.depsgraph.update()
+            self.assertTrue(any(seen), "the reset tags the Image as the assignment did")
+        finally:
+            bpy.app.handlers.depsgraph_update_post.remove(updated)
+            bpy.data.images.remove(image)
+            del bpy.types.Image.test_unset_image
+
+    def test_reset_of_a_dna_property_changes_nothing(self):
+        settings = id_inst.tool_settings
+        before = settings.use_auto_normalize
+        settings.property_unset("use_auto_normalize")
+        self.assertEqual(settings.use_auto_normalize, before)
+
+    def test_update_callback_that_resets_its_own_property(self):
+        calls = []
+
+        def update(prop_self, _context):
+            calls.append(prop_self.test_unset_self)
+            prop_self.property_unset("test_unset_self")
+        id_type.test_unset_self = BoolProperty(default=False, update=update)
+        try:
+            id_inst.test_unset_self = True
+            self.assertEqual(calls, [True])
+            self.assertFalse(id_inst.test_unset_self)
+        finally:
+            del id_type.test_unset_self
+
+
 class TestPropCollectionAndPointer(unittest.TestCase):
 
     def setUp(self):

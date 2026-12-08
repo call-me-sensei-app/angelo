@@ -27,9 +27,15 @@ pass through, and so do Tab, Return, Space and Esc while the chat has keyboard
 focus, which move through and choose its connect options. The chat counts it as a canvas, not a foreground tool
 (``input_policy.CANVAS_INPUTS``), so the connect options stay usable beside it.
 
-Media: ``MEDIA`` is the one table. An ``image`` entry ships in ``assets/`` (a
-few hundred KB at most). A ``video`` entry (``url``, ``poster``, ``bytes``) is
-the slot for the recorded bridge build; today the slot shows its poster still.
+Media: ``MEDIA`` is the one table, and each release brings its own art, as Blender's splash does: one entry
+names the release it belongs to (``release``, major.minor), its credit and its caption, and the release ships
+only that entry's files. The art is made in Angelo, ideally showing the release's new features. A host test
+fails when the entry is older than Angelo's own version (``app_version``, not ``bpy.app.version``), so a
+release can't ship the previous release's art by accident (``doc/angelo/releasing.rst``). The 2.2 entry is
+the ramen stall from the "Sketch to Set" showcase film (``release/branding/angelo/hero_still.py``); the 2.2.0
+pick stays open for a feature showcase. An ``image`` entry ships in ``assets/`` (a few hundred KB at most). A
+``video`` entry (``url``, ``poster``, ``bytes``) is the slot for a recorded build; until a player lands, the
+slot shows its poster still.
 The player that will replace it must fetch a video too large to bundle on first
 show, and play it only while the showcase is visible and its window active.
 ``ANGELO_DISABLE_HERO=1`` turns the showcase off for automation.
@@ -48,8 +54,8 @@ from . import (brand_picture, canvas_controls, canvas_rtl, input_policy, live_wi
 from .ui_text import iface_, n_
 
 ASSETS = Path(__file__).resolve().parent / "assets"
-MEDIA = ({"kind": "image", "file": "hero-stone-bridge.webp", "title": n_("A stone bridge at dusk")},)
-EYEBROW = n_("Made with Angelo")
+MEDIA = ({"release": "2.3", "kind": "image", "file": "hero-ramen-alley.webp", "credit": n_("Made with Angelo"),
+          "title": n_("A ramen stall on a rainy night")},)
 PROMPT = n_("Connect an AI account in the chat to start creating.")
 EXPLORE = n_("Explore the empty scene")
 FADE_SECONDS = 0.35
@@ -101,7 +107,7 @@ def _show(ui, window, area):
     global _handler, shown
     SHOWCASE.show("showcase")
     _state.clear()
-    _state.update(window=window.as_pointer(), area=area.as_pointer(),
+    _state.update(window=window.session_uid, area=area.session_uid,
                   fading_since=None, hover=None, pressed=None, focus=None, plan=None, token=object())
     if _handler is None:
         _handler = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
@@ -129,7 +135,7 @@ def _release():
 
 def _redraw():
     for _window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.as_pointer() == _state.get("area"):
+        if area.session_uid == _state.get("area"):
             area.tag_redraw()
 
 
@@ -200,18 +206,19 @@ def _yields(area_pointer):
 
 def _draw():
     area = bpy.context.area
-    if area is not None and not _yields(area.as_pointer()):
+    if area is not None and not _yields(area.session_uid):
         paint_beneath(area, bpy.context.region)
 
 
-def paint_beneath(area, region):
-    """Paint the showcase into this 3D view's region, if it is the one the showcase covers."""
+def paint_beneath(area, region, cover=None):
+    """Paint the showcase into this 3D view's region, if it is the one the showcase covers. ``cover``: the rectangle
+    (region pixels, canvas orientation) of the card or welcome drawn over it, which its caption must stay clear of."""
     global _dismissed, last_error
-    if not _state or area is None or region is None or area.as_pointer() != _state["area"]:
+    if not _state or area is None or region is None or area.session_uid != _state["area"]:
         return
     canvas_rtl.begin(region.width)  # Mirrored in a right-to-left language.
     try:
-        _paint(region)
+        _paint(region, cover)
     except Exception:  # Never leave the scene covered by a half-drawn showcase.
         import gpu
         gpu.state.blend_set('NONE')
@@ -223,7 +230,7 @@ def paint_beneath(area, region):
         canvas_rtl.end()
 
 
-def _paint(region):
+def _paint(region, cover=None):
     global _shader
     from . import chat_view as view
     import gpu
@@ -249,14 +256,21 @@ def _paint(region):
     radius = 16 * s
     for corner in ((x, y, 0), (x + w, y, 1), (x + w, y + h, 2), (x, y + h, 3)):  # Rounded corners on the backdrop.
         _fillet(view, *corner, radius, BACKDROP[:3] + (alpha,))
-    view.shape(x, y, w, 110 * s, (0, 0, 0, 0.38 * alpha), radius)  # A caption band, as on a gallery card.
-    view.text(iface_(EYEBROW), x + 24 * s, y + 64 * s, 12 * s, MINT[:3] + (alpha,))
-    view.text(iface_(MEDIA[0]["title"]), x + 24 * s, y + 30 * s, 22 * s, TEXT[:3] + (alpha,))
+    plan["caption"] = caption = _caption(view, plan["image"], s, cover)
+    if caption is not None:
+        view.shape(x, y, w, 110 * s, (0, 0, 0, 0.38 * alpha), radius)  # A caption band, as on a gallery card.
+        view.text(iface_(MEDIA[0]["credit"]), x + 24 * s, y + 64 * s, 12 * s, MINT[:3] + (alpha,))
+        view.text(iface_(MEDIA[0]["title"]), x + 24 * s, y + 30 * s, 22 * s, TEXT[:3] + (alpha,))
     for index, line in enumerate(plan["prompt"]):
-        view.text(line, (region.width - _width(view, line, 17 * s)) / 2, y - 34 * s - index * 24 * s, 17 * s,
-                  TEXT[:3] + (alpha,))
-    lit = _state.get("hover") == ("explore", None)
+        width, base = _width(view, line, 17 * s), y - 34 * s - index * 24 * s
+        if clear((region.width - width) / 2, base - 0.3 * 17 * s, width, 17 * s * 1.3, cover):
+            view.text(line, (region.width - width) / 2, base, 17 * s, TEXT[:3] + (alpha,))
     rect = plan["link_rect"]
+    if not clear(*rect, cover):   # Under the setup card or the welcome (a small window, audit SC-1): not drawn and
+        plan["hits"] = []         # not clickable, never cut by the card's edge; it is back once the card closes.
+        gpu.state.blend_set('NONE')
+        return
+    lit = _state.get("hover") == ("explore", None)
     colour = (tk.LINK_HOVER if lit else tk.LINK)[:3] + (alpha,)
     view.text(plan["link"], rect[0] + 6 * s, rect[1] + 7 * s, 14 * s, colour)
     view.stroke(rect[0] + 6 * s, rect[1] + 4 * s, rect[0] + rect[2] - 6 * s, rect[1] + 4 * s, colour, 1)
@@ -264,6 +278,29 @@ def _paint(region):
         canvas_controls.draw(view, plan["hits"], _state.get("hover"), _state.get("pressed"), _state.get("focus"),
                              styles={("explore", None): "link"}, scale=s, layers=False)
     gpu.state.blend_set('NONE')
+
+
+def clear(x, y, width, height, cover):
+    """Whether the box ``(x, y, width, height)`` stands fully clear of ``cover`` (the card or welcome drawn over the
+    showcase, canvas orientation; None: nothing over it). What isn't is not drawn at all: never cut by its edge."""
+    return cover is None or x + width <= cover[0] or cover[0] + cover[2] <= x or y + height <= cover[1] \
+        or cover[1] + cover[3] <= y
+
+
+def _caption(view, image, s, cover):
+    """The caption's drawn bounds (canvas orientation, like ``cover``), or None when it is not drawn: its credit and
+    title lines from the left inset to the wider line's measured end, from the title's descent to the credit's
+    ascent. It is drawn whole or not at all: only inside the picture, inset on both sides, and fully clear of the
+    card or welcome drawn over it (in any window size, language or direction; never partly hidden)."""
+    x, y = image[0] + 24 * s, image[1] + 30 * s - 0.3 * 22 * s   # A line's glyphs: 0.3 em below its baseline,
+    top = image[1] + 64 * s + 12 * s                              # one em above it.
+    width = max(_width(view, iface_(MEDIA[0]["credit"]), 12 * s), _width(view, iface_(MEDIA[0]["title"]), 22 * s))
+    if x + width > image[0] + image[2] - 24 * s:
+        return None
+    if cover is not None and not (x + width <= cover[0] or cover[0] + cover[2] <= x
+                                  or top <= cover[1] or cover[1] + cover[3] <= y):
+        return None
+    return (x, y, width, top - y)
 
 
 def _width(view, text, size):
@@ -311,12 +348,12 @@ class ANGELO_OT_connect_hero(Operator):
         from . import intro
         if not _state or _state.get("token") is not self.token:
             return {'FINISHED', 'PASS_THROUGH'}  # Closed: whatever this event is, it belongs to what is below.
-        if intro.is_open() or _state["fading_since"] is not None or context.window.as_pointer() != _state["window"]:
+        if intro.is_open() or _state["fading_since"] is not None or context.window.session_uid != _state["window"]:
             return {'PASS_THROUGH'}
         function_key = event.type[:1] == "F" and event.type[1:].isdigit()
         if event.type in WINDOW_EVENTS or event.ctrl or event.oskey or function_key:
             return {'PASS_THROUGH'}  # Timers, window events and app shortcuts (save, open, preferences) still work.
-        area = next((a for a in live_windows.areas(context.window) if a.as_pointer() == _state["area"]), None)
+        area = next((a for a in live_windows.areas(context.window) if a.session_uid == _state["area"]), None)
         region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
         if region is None or "plan" not in _state or _state["plan"] is None:
             return {'PASS_THROUGH'}
@@ -327,10 +364,13 @@ class ANGELO_OT_connect_hero(Operator):
             return {'PASS_THROUGH'}  # The chat and everything else stay usable.
         x = canvas_rtl.pointer_x(event.mouse_x - region.x, region.width)
         from . import card_host
-        if card_host.takes_input(_state["area"], x, event.mouse_y - region.y):
+        if card_host.takes_input(_state["area"], event.mouse_x - region.x, event.mouse_y - region.y):   # On screen.
             return {'PASS_THROUGH'}  # A card over the showcase (opened before or after it) takes its own input.
         hit = canvas_controls.hit_at(_state["plan"]["hits"], x, event.mouse_y - region.y)
         key = (hit[1], hit[2]) if hit else None
+        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':   # It takes this release: a chat gesture that
+            from . import chat_input_routing                          # began elsewhere ends here (a refused press's
+            chat_input_routing.overlay_release(context.window)        # mark too), as card_host and intro report.
         if event.type == 'MOUSEMOVE':
             context.window.cursor_set('HAND_POINT' if key else 'DEFAULT')
             if key != _state["hover"]:

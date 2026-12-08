@@ -89,6 +89,15 @@ void DEG_graph_replace_owners(Depsgraph *depsgraph,
                               Scene *scene,
                               ViewLayer *view_layer);
 
+/**
+ * Returns true if `depsgraph` already has valid built relations for `(scene, view_layer)` and
+ * can preserve them across an in-place memfile undo without forcing a full relations rebuild.
+ * Must be queried before #DEG_graph_replace_owners overwrites the previous scene/view_layer.
+ */
+bool DEG_graph_can_preserve_relations_on_undo(const Depsgraph *depsgraph,
+                                              const Scene *scene,
+                                              const ViewLayer *view_layer);
+
 /** Free graph's contents and graph itself. */
 void DEG_graph_free(Depsgraph *graph);
 
@@ -131,6 +140,17 @@ const char *DEG_update_tag_as_string(IDRecalcFlag flag);
 /** Tag given ID for an update in all the dependency graphs. */
 void DEG_id_tag_update(ID *id, unsigned int flags);
 void DEG_id_tag_update_ex(Main *bmain, ID *id, unsigned int flags);
+/**
+ * Tag given ID for an update in all dependency graphs after an identity-preserving datablock
+ * rename. Only callers that actually changed the ID's name (such as #BKE_id_rename) should pass
+ * \a notify_bake = true; RNA post-edit sync tags that also fire on unchanged confirms pass
+ * false so an unchanged confirm does not invalidate a running bake.
+ */
+void DEG_id_tag_update_for_rename(ID *id, unsigned int flags, bool notify_bake = true);
+void DEG_id_tag_update_ex_for_rename(Main *bmain,
+                                     ID *id,
+                                     unsigned int flags,
+                                     bool notify_bake = true);
 
 void DEG_graph_id_tag_update(Main *bmain, Depsgraph *depsgraph, ID *id, unsigned int flags);
 
@@ -171,6 +191,12 @@ void DEG_editors_update(Depsgraph *depsgraph, bool time);
 
 /** Clear recalc flags after editors or renderers have handled updates. */
 void DEG_ids_clear_recalc(Depsgraph *depsgraph, bool backup);
+
+/**
+ * Mark that an evaluated ID's `recalc` bits were written outside normal depsgraph tagging
+ * (e.g. simulation subframes), so the next #DEG_ids_clear_recalc falls back to a full scan.
+ */
+void DEG_ids_mark_untracked_recalc(Depsgraph *depsgraph);
 
 /**
  * Restore recalc flags, backed up by a previous call to #DEG_ids_clear_recalc.

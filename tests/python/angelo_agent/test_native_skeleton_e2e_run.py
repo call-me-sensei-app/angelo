@@ -46,10 +46,11 @@ class CrashReporterTests(unittest.TestCase):
     def test_a_stand_in_reporter_is_stopped_by_its_pid(self):
         scratch = Path(tempfile.mkdtemp()).resolve()
         folder = scratch / "run" / "h"
-        reporter = scratch / "CrashReportClient"   # this Python under the reporter's name
-        reporter.symlink_to(sys.executable)
-        stand_in = subprocess.Popen([str(reporter), "-c", "import time; time.sleep(60)",
-                                     str(folder / "Library/Crashes/CrashReport-UE-Skel-pid-1")])
+        reporter = scratch / "CrashReportClient"   # /bin/sh keeps argv[0] in ps (macOS Framework Python re-execs Python).
+        reporter.symlink_to("/bin/sh")
+        stand_in = subprocess.Popen([str(reporter), "-c", "read x",
+                                     str(folder / "Library/Crashes/CrashReport-UE-Skel-pid-1")],
+                                    stdin=subprocess.PIPE)
         self.addCleanup(shutil.rmtree, scratch, True)
         try:
             deadline = time.monotonic() + CAP_S
@@ -58,6 +59,8 @@ class CrashReporterTests(unittest.TestCase):
             self.assertEqual(run.stop_crash_reporters(folder, wait=1.0), [stand_in.pid])
             self.assertEqual(stand_in.wait(timeout=CAP_S), -15)
         finally:
+            if stand_in.stdin is not None:
+                stand_in.stdin.close()
             if stand_in.poll() is None:
                 stand_in.kill()
                 stand_in.wait()

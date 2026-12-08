@@ -237,6 +237,14 @@ void BKE_scene_update_tag_audio_volume(Depsgraph *, Scene *scene);
 
 void BKE_scene_graph_update_tagged(Depsgraph *depsgraph, Main *bmain);
 void BKE_scene_graph_evaluated_ensure(Depsgraph *depsgraph, Main *bmain);
+/**
+ * Angelo: evaluate a graph a scene preview draws, if it never was (render_preview.cc). Like
+ * #BKE_scene_graph_evaluated_ensure without the depsgraph callbacks or editor updates, so no
+ * handler runs (one could free the preview or start a job), and without writing back to original
+ * data. An agent's stage scene is never evaluated here (nothing has checked it). Main thread, with
+ * no job evaluating or writing the document. Whether the graph has an evaluated scene after.
+ */
+bool BKE_scene_graph_evaluate_for_preview(Depsgraph *depsgraph, Main *bmain);
 
 void BKE_scene_graph_update_for_newframe(Depsgraph *depsgraph);
 /**

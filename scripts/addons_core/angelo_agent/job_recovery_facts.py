@@ -10,6 +10,7 @@ job, every plan entry well-formed. ``_legacy`` derives the same for a record wri
 
 from pathlib import Path, PurePosixPath
 
+from . import job_outputs
 from . import job_render_outputs as render_outputs
 from .job_spec import FORMATS, MAX_FRAMES
 
@@ -47,7 +48,37 @@ def _legacy(record):
                       "extension": FORMATS[request.get("format", "PNG")]}]}
 
 
-def _usable(saved):
+def _valid_sibling(name):
+    return isinstance(name, str) and bool(name) and name not in (".", "..") and "/" not in name and "\\" not in name
+
+
+def _record_hints(root, relative, saved, record):
+    hints, recorded_at = [], None
+    if isinstance(record, dict):
+        detail = record.get("detail") if isinstance(record.get("detail"), dict) else {}
+        staging = detail.get("staging")
+        if isinstance(staging, str) and staging:
+            staging_path = Path(staging)
+            if staging_path.is_relative_to(root) and staging_path != root:
+                hints.append(staging_path.relative_to(root))
+        identity = record.get("id")
+        if isinstance(identity, str) and identity:
+            hints.append(relative.parent / (job_outputs.STAGING_PREFIX + identity))
+        recover_into = detail.get("recover_into")
+        if _valid_sibling(recover_into):
+            hints.append(relative.parent / recover_into)
+        for key in ("ended", "started", "created"):
+            value = record.get(key)
+            if isinstance(value, (int, float)):
+                recorded_at = value
+                break
+    into = saved.get("into")
+    if _valid_sibling(into):
+        hints.append(relative.parent / into)
+    return tuple(hints), recorded_at
+
+
+def _usable(saved, record=None):
     if type(saved) is not dict or not all(isinstance(saved.get(key), str) for key in ("root", "output")):
         return None
     frames, plan = saved.get("frames"), saved.get("plan")
@@ -74,4 +105,11 @@ def _usable(saved):
     root, output = Path(saved["root"]), Path(saved["output"])
     if not output.is_relative_to(root) or output == root:
         return None
+    from . import chat_workspace
+    relative = output.relative_to(root)
+    hints, recorded_at = _record_hints(root, relative, saved, record)
+    moved = chat_workspace.moved_root(root.parent, root, relative, hints=hints,
+                                      recorded_at=recorded_at)   # A 2.1 job's shared folder, moved at the upgrade (NIT-5).
+    if moved != root:
+        saved = dict(saved, root=str(moved), output=str(moved / relative))
     return dict(saved, plan=clean, step=step)

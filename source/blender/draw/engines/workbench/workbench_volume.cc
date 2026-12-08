@@ -37,6 +37,16 @@ void VolumePass::sync(SceneResources &resources)
   dummy_flag_tx_.ensure_3d(gpu::TextureFormat::UINT_8, int3(1), GPU_TEXTURE_USAGE_SHADER_READ);
 }
 
+void VolumePass::update_sample(const SceneState &scene_state)
+{
+  if (!active_) {
+    return;
+  }
+  double noise_offset;
+  BLI_halton_1d(3, 0.0, scene_state.sample, &noise_offset);
+  noise_ofs_ = float(noise_offset);
+}
+
 void VolumePass::object_sync_volume(Manager &manager,
                                     SceneResources &resources,
                                     const SceneState &scene_state,
@@ -91,7 +101,16 @@ void VolumePass::object_sync_volume(Manager &manager,
 
     int3 resolution;
     GPU_texture_get_mipmap_size(grid->texture, 0, resolution);
-    float3 slice_count = float3(resolution) * 5.0f;
+    /* Keep stock 5.0 slices/voxel for nearest-neighbor interpolation and default <= 8 AA. For
+     * smooth (linear/cubic) volumes at >= 16 full TAA samples (adaptive TAA is disabled whenever
+     * volumes are active), >= 2.0 slices/voxel stays strictly sub-voxel and at/above Nyquist
+     * while per-sample Halton jitter integrates smoothly across all samples. */
+    const bool smooth_interp = volume.display.interpolation_method != VOLUME_DISPLAY_INTERP_CLOSEST;
+    const float slices_per_voxel = (smooth_interp && scene_state.samples_len >= 32) ?
+                                       2.0f :
+                                       ((smooth_interp && scene_state.samples_len >= 16) ? 2.5f :
+                                                                                           5.0f);
+    float3 slice_count = float3(resolution) * slices_per_voxel;
 
     draw_volume_ps(
         manager, resources, sub_ps, ob_ref, scene_state.sample, slice_count, world_size);
@@ -202,17 +221,26 @@ void VolumePass::object_sync_modifier(Manager &manager,
   }
 }
 
+void VolumePass::pre_draw(Manager &manager, View &view)
+{
+  if (!active_) {
+    return;
+  }
+
+  manager.generate_commands(ps_, view);
+}
+
 void VolumePass::draw(Manager &manager, View &view, SceneResources &resources)
 {
   if (!active_) {
     return;
   }
 
-  stencil_tx_ = resources.depth_tx.ptr()->stencil_view();
+  stencil_tx_ = resources.depth_stencil_view_get();
 
   fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(resources.color_tx));
   fb_.bind();
-  manager.submit(ps_, view);
+  manager.submit_only(ps_, view);
 }
 
 void VolumePass::draw_slice_ps(Manager &manager,
@@ -251,6 +279,7 @@ void VolumePass::draw_volume_ps(Manager &manager,
 {
   double noise_offset;
   BLI_halton_1d(3, 0.0, taa_sample, &noise_offset);
+  noise_ofs_ = float(noise_offset);
 
   int max_slice = std::max({UNPACK3(slice_count)});
   float step_length = math::length((1.0f / slice_count) * world_size);
@@ -258,7 +287,7 @@ void VolumePass::draw_volume_ps(Manager &manager,
   ps.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ALPHA_PREMUL | DRW_STATE_CULL_FRONT);
   ps.push_constant("samples_len", max_slice);
   ps.push_constant("step_length", step_length);
-  ps.push_constant("noise_ofs", float(noise_offset));
+  ps.push_constant("noise_ofs", &noise_ofs_, 1);
 
   ps.draw(resources.volume_cube_batch, manager.unique_handle(ob_ref));
 }

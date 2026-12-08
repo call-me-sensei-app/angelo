@@ -16,7 +16,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import change_clock, live_windows
+from . import change_clock, live_windows, nofollow
 from .memory_evidence import scope_token
 from .checkpoint_capture_state import require_capture_idle, scene_usable
 from .checkpoint_transactions import _transaction
@@ -55,7 +55,7 @@ def capture_loaded_project(window, document, profile_id):
     if (not isinstance(window, bpy.types.Window) or not isinstance(document, (tuple, list)) or len(document) != 2
             or type(document[0]) is not str or type(document[1]) is not int
             or document[1] != window.scene.session_uid
-            or live_windows.find(bpy.context.window_manager, window.as_pointer(), live=False) is None):
+            or live_windows.find(bpy.context.window_manager, live_windows.session(window.session_uid), live=False) is None):
         raise ValueError("Loaded-project scope must match a live native window and scene identity")
     path = str(Path(bpy.data.filepath).resolve()) if bpy.data.filepath else ""
     return LoadedProjectScope(scope_token(profile_id), scope_token(document), path, _ISSUER)
@@ -80,7 +80,7 @@ class SavedProjectReceipt:
         # Through an open descriptor, as at admission: on Windows os.stat's st_ctime is the creation time but
         # os.fstat's is the last change, so a rewritten file never matched a stamp taken from the other.
         try:
-            fd = os.open(self._path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            fd = nofollow.open(self._path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
         except OSError:
             return False
         try:
@@ -106,8 +106,8 @@ def admit_saved_project(path, document, profile_id, *, loaded_project=None):
         raise ValueError("Saved-project admission needs the actual native loaded-document attestation")
     if target.suffix.lower() != ".blend":
         raise ValueError("Saved-project continuity requires an actual Blender project")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(target, flags)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    fd = nofollow.open(target, flags)
     with os.fdopen(fd, "rb") as handle:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode) or not 12 <= info.st_size <= MAX_PROJECT_BYTES:

@@ -100,7 +100,7 @@ def settled():
 def held(step, kind, prompt, references):
     """Record what the Studio window shows at ``step``; True when it is ``kind``, ``prompt`` and ``references``."""
     v, area = view(), studio_area()
-    seen = {"window": bool(studio_window()), "area": area.as_pointer() if area else None,
+    seen = {"window": bool(studio_window()), "area": area.session_uid if area else None,
             "kind": v and v["kind"], "prompt": v and v["prompt"], "references": len(v["references"]) if v else None}
     state["steps"][step] = seen
     return (seen["kind"], seen["prompt"], seen["references"]) == (kind, prompt, references)
@@ -191,7 +191,8 @@ def instrument_build():
 def fixture_transport(url, **kwargs):
     body = json.loads(kwargs.get("body") or b"{}")
     calls.append(body.get("model"))
-    if body.get("model") == "gemini-3.8-flash":   # AI Enhance's default model.
+    from angelo_agent import studio
+    if body.get("model") == studio.library().enhancer["model"]:   # AI Enhance's binding in force, whatever it names.
         return json.dumps({"steps": [{"type": "model_output", "content": [{"type": "text", "text": ENHANCED}]}]}).encode()
     gate.wait(60)
     image = {"type": "image", "mime_type": "image/jpeg", "data": base64.b64encode(picture[0]).decode()}
@@ -288,8 +289,17 @@ def tick():
                 return .2
             v = view()
             v["prompt"] = "a lantern"
-            with bpy.context.temp_override(window=studio_window(), area=studio_area()):
-                __import__("angelo_agent.grant_guard").grant_guard.stand_in().studio_enhance('EXEC_DEFAULT', area_pointer=str(studio_area().as_pointer()))
+            # Stands in for the confirmation the person saw (dialog_disclosure: Enhance runs only after its dialog
+            # drew its account and charge whole); this suite tests the enhancement after a file load, not the dialog.
+            from angelo_agent import studio_ops
+            record, config = studio_ops.enhancement_binding()
+            operator = studio_ops.ANGELO_OT_studio_enhance
+            operator._offered, operator._binding = (1.0, 1.0), (record.get("id"), config.get("model"))
+            try:
+                with bpy.context.temp_override(window=studio_window(), area=studio_area()):
+                    __import__("angelo_agent.grant_guard").grant_guard.stand_in().studio_enhance('EXEC_DEFAULT', area_pointer=str(studio_area().session_uid))
+            finally:
+                del operator._offered, operator._binding
             state["asked"] = time.monotonic()
             state["phase"] = "enhance_answered"
             return .2

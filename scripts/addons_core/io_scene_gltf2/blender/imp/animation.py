@@ -205,6 +205,8 @@ class BlenderAnimation():
 
         import_user_extensions('gather_import_animation_after_hook', gltf, anim_idx, track_name)
 
+        if gltf.import_settings.get('angelo_one_file'):
+            return  # These tracks belong to the new IDs, outside the document-wide picker.
         if hasattr(bpy.data.scenes[0], 'gltf2_animation_tracks') is False:
             return
 

@@ -62,8 +62,15 @@ void DebugFlags::CUDA::reset()
 
 void DebugFlags::HIP::reset()
 {
+  adaptive_compile = false;
+  use_local_atomic_sort = true;
+
   if (getenv("CYCLES_HIP_ADAPTIVE_COMPILE") != nullptr) {
     adaptive_compile = true;
+  }
+
+  if (const char *str = getenv("CYCLES_HIP_LOCAL_ATOMIC_SORT")) {
+    use_local_atomic_sort = (atoi(str) != 0);
   }
 }
 
@@ -121,6 +128,7 @@ void DebugFlags::reset()
   cpu.reset();
   cuda.reset();
   optix.reset();
+  hip.reset();
   metal.reset();
   texture_cache.reset();
 }

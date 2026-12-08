@@ -7,7 +7,8 @@ import threading
 import uuid
 
 from . import markup_store, owned_paths
-from .providers import CodexProvider, ClaudeProvider
+from .providers import CodexProvider, ClaudeProvider, provider_type
+from .provider_registry import person_turns_only
 from .provider_registry import billing_kind, runtime_kind
 from .routing import TOOLSET_VERSION, shared_context
 from .tool_specs import COLLABORATOR_TOOLS
@@ -146,8 +147,12 @@ class NativeDelegate:
             return
         try:
             context = self.context
-            provider_type = CodexProvider if runtime_kind(context.state["provider"]) == "codex" else ClaudeProvider
-            self.provider = provider_type(context, context.settings)
+            if person_turns_only(context.state["provider"]):   # A consultation is never the person's own message.
+                from .gemini_subscription import PERSON_ONLY
+                self._complete({"error": PERSON_ONLY, "read_only": True})
+                return
+            provider_class = provider_type(context.state["provider"], CodexProvider, ClaudeProvider)
+            self.provider = provider_class(context, context.settings)
             native_id = self.provider.connect()
             if context.cancelled:
                 return

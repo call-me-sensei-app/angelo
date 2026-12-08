@@ -40,7 +40,20 @@ PASSED = n_("Passed")
 COPY, COPIED, AGAIN = n_("Copy Report"), n_("Copied"), n_("Check Again")
 FORMAT_LABELS = {"GLB": n_("glTF (.glb)"), "FBX": "FBX"}
 GONE = n_("The armature {armature} is gone")
+ELSEWHERE = n_("The armature {armature} is no longer in this scene")
 FAILED = n_("The rig check couldn't run: {reason}")
+RECORDED = n_("As the agent's check found it. {armature} can't be found in this scene now (after Undo, a reload or a "
+              "delete), so it can't be checked again here.")
+
+
+def _text(found):
+    """A finding's looked_for, found and fix as the person reads them: its templates translated when it has them
+    (a live report), else the words the agent's step recorded (``skeleton_check.for_agent`` keeps the filled text,
+    not the templates: recorded data, shown as it was). A passed check recorded by name only has no words."""
+    if isinstance(found.get("text"), dict):
+        return render(found, iface_)
+    return {"looked_for": found.get("looked_for") or "", "found": found.get("found") or "",
+            "fix": found.get("fix") or found.get("note") or ""}
 
 
 def _sentence(text):
@@ -52,25 +65,50 @@ def _sentence(text):
 class SkeletonReportCard(kit.BaseCard):
     kind, priority, modal, cancel_action, outside_dismisses = KIND, 40, False, "close", False
 
-    def __init__(self, armature_name, scene_ref, target, fmt="AUTO", runner=None):
-        """``scene_ref()``: the scene, or None once freed (``live_target``); ``runner(scene, name, target, fmt)``:
-        the report (default ``skeleton_check_host.report_for``), so tests give their own."""
-        self.armature_name, self.scene_ref = armature_name, scene_ref
+    def __init__(self, armature, scene_ref, target, fmt="AUTO", runner=None, recorded=None):
+        """``armature``: the armature object, held by identity (``card_identity.Ref``: a rename is followed, a
+        namesake or a replacement is never it; a plain name is a test's stand-in). ``scene_ref()``: the scene, or None
+        once freed (``live_target``). ``runner(scene, name, target, fmt)``: the report (default: the held armature's,
+        ``skeleton_check_host.report``), so tests give their own. ``recorded``: a report the agent's step found,
+        shown as it was when its armature can't be found any more (nothing runs again)."""
+        from .card_identity import Ref
+        self.armature, self.scene_ref = Ref(armature), scene_ref
         self.target, self.fmt = target, fmt
         self.runner = runner
-        self.report, self.error = None, None
+        self.recorded = recorded is not None
+        self.report, self.error = recorded, None
         self.expanded, self.notes_open, self.more_open, self.copied = set(), False, False, False
         self._version = 0
-        self.run()
+        if not self.recorded:
+            self.run()
+
+    @property
+    def armature_name(self):
+        """The armature's name now, or the last one seen once it is gone (never another block's)."""
+        return self.armature.name if self.armature else self.armature.last
+
+    def _report(self, scene):
+        """The held armature's report in ``scene``: refused when it is gone or no longer in that scene."""
+        from . import live_target, skeleton_check_host
+        armature = self.armature.get()
+        if armature is None:
+            raise LookupError(iface_(GONE, armature=self.armature.last))
+        if not live_target.holds(scene.objects, armature):
+            raise LookupError(iface_(ELSEWHERE, armature=armature.name))
+        return skeleton_check_host.report(scene, armature, self.target, self.fmt)
 
     def run(self):
-        from . import skeleton_check_host
-        runner = self.runner or skeleton_check_host.report_for
+        if self.recorded:   # The step's own findings: there is no armature to check again.
+            return
         scene = self.scene_ref()
         try:
             if scene is None:
                 raise LookupError(iface_(GONE, armature=self.armature_name))
-            self.report, self.error = runner(scene, self.armature_name, self.target, self.fmt), None
+            if self.runner is not None:
+                self.report = self.runner(scene, self.armature_name, self.target, self.fmt)
+            else:
+                self.report = self._report(scene)
+            self.error = None
             self.fmt = self.report["format"]
         except Exception as error:   # Shown on the card; the person can fix the scene and check again.
             self.report, self.error = None, str(error)[:300]
@@ -100,11 +138,16 @@ class SkeletonReportCard(kit.BaseCard):
         b.paragraph(iface_(SUBTITLE, armature=self.armature_name, format=fmt_label), 12.5, kit.MUTED, x=text_x,
                     width=text_w, leading=1.45)
         b.y = max(b.y, top + 40 * scale) + 10 * scale
-        b.segmented("target", [(t, PROFILES[t].display) for t in TARGETS], self.target, width=b.inner)
+        live = not self.recorded   # A recorded report is the step's: another engine or format would need a check.
+        b.segmented("target", [(t, PROFILES[t].display) for t in TARGETS], self.target, width=b.inner, enabled=live)
         b.gap(8)
-        b.segmented("format", [(f, iface_(FORMAT_LABELS[f])) for f in FORMATS], self.fmt, width=b.inner)
+        b.segmented("format", [(f, iface_(FORMAT_LABELS[f])) for f in FORMATS], self.fmt, width=b.inner,
+                    enabled=live)
         b.gap(14)
         b.scroll_begin("findings")
+        if self.recorded:
+            b.notice("info", iface_(RECORDED, armature=self.armature_name))   # i18n: notice kind, never shown
+            b.gap(8)
         if self.report is None:
             b.notice("error", iface_(FAILED, reason=self.error or ""))   # i18n: notice kind (ui_kit_status), never shown
         else:
@@ -112,7 +155,7 @@ class SkeletonReportCard(kit.BaseCard):
         b.scroll_end()
         b.gap(14)
         b.buttons([("copy", None, iface_(COPIED if self.copied else COPY), "secondary", self.report is not None),
-                   ("again", None, iface_(AGAIN), "primary", True)])
+                   ("again", None, iface_(AGAIN), "primary", not self.recorded)])
         b.close_button("close")
         return b
 
@@ -126,7 +169,7 @@ class SkeletonReportCard(kit.BaseCard):
         notes = [f for f in report["findings"] if f["status"] == INFO]
         shown = problems if self.more_open else problems[:FIRST_PROBLEMS]
         for found in shown + (notes if self.notes_open else []):
-            text = render(found, iface_)
+            text = _text(found)
             text.update(found=_sentence(text["found"]), fix=_sentence(text["fix"]))   # "Looked for: ..." stays
             body = text["found"] + ("\n" + text["fix"] if text["fix"] else "")
             b.notice(NOTICE_KIND[found["status"]], iface_(CHECKS[found["check"]]), body,
@@ -152,9 +195,10 @@ class SkeletonReportCard(kit.BaseCard):
                  iface_(SUBTITLE, armature=self.armature_name, format=iface_(FORMAT_LABELS[self.fmt])),
                  iface_(VERDICT[report["verdict"]][1]), ""]
         for found in report["findings"]:
-            text = render(found, iface_)
+            text = _text(found)
             mark = {PASS: "+", INFO: "i", WARN: "!", FAIL: "x"}[found["status"]]
-            lines.append("[%s] %s: %s" % (mark, iface_(CHECKS[found["check"]]), text["found"]))
+            label = iface_(CHECKS[found["check"]])
+            lines.append("[%s] %s: %s" % (mark, label, text["found"]) if text["found"] else "[%s] %s" % (mark, label))
             if text["fix"]:
                 lines.append("    " + text["fix"])
         return "\n".join(lines)
@@ -162,6 +206,8 @@ class SkeletonReportCard(kit.BaseCard):
     def act(self, action, value, host):
         if action in {"close", "dismiss"}:
             host.close("closed")
+            return
+        if self.recorded and action in {"target", "format", "again"}:   # Nothing to check again.
             return
         if action == "target" and value in TARGETS:   # Another engine: its usual export format again.
             self.target, self.fmt = value, "AUTO"
@@ -182,7 +228,54 @@ class SkeletonReportCard(kit.BaseCard):
             import bpy
             bpy.context.window_manager.clipboard = self.text()
             self.copied = True
-            host.after(2.0, lambda: (setattr(self, "copied", False), host.redraw()))
+
+            def copied_ends():   # Returns None: the timer ends (a tuple made Blender report an error).
+                self.copied = False
+                host.redraw()
+            host.after(2.0, copied_ends)
         if action != "copy":
             self.copied = False
         host.redraw()
+
+
+def recorded_report(result):
+    """The step's report as the card reads it (``skeleton_check.for_agent`` keeps only the problems' findings and the
+    passed checks' names), or None when the result holds no usable findings."""
+    findings, passed = result.get("findings"), result.get("passed")
+    if result.get("verdict") not in VERDICT or not isinstance(findings, list) or not isinstance(passed, list):
+        return None
+    problems = [f for f in findings if isinstance(f, dict) and f.get("check") in CHECKS
+                and f.get("status") in NOTICE_KIND and isinstance(f.get("found"), str) and f["found"]
+                and isinstance(f.get("looked_for"), str)]
+    if len(problems) != len(findings):
+        return None
+    passes = [{"check": check, "status": PASS} for check in passed if check in CHECKS]
+    if not problems and not passes:   # Nothing the card could show.
+        return None
+    return {"verdict": result["verdict"], "format": result["format"], "findings": problems + passes}
+
+
+def from_step(result, context, controller=None):
+    """The card for an agent's ``angelo_skeleton_check`` step: checked again on the scene as it is now when its
+    armature is still there (``step_reports``), held by identity; else the findings the step recorded, shown as they
+    were (after Undo, a reload or a delete, its handle is stale). None when the result names no armature or engine."""
+    from . import live_target
+    armature = result.get("armature")
+    handle = armature.get("handle") if isinstance(armature, dict) else None
+    window = getattr(context, "window", None)
+    if not isinstance(handle, str) or window is None or result.get("target") not in TARGETS:
+        return None
+    fmt = result.get("format") if result.get("format") in FORMATS else "AUTO"
+    scene_ref = live_target.scene_ref(window.scene)
+    from . import scene_queries
+    try:   # The rig the step checked, by its handle in the scene its window shows: never a namesake or another's.
+        rig = scene_queries.resolve_object(window, handle)
+    except Exception:   # noqa: BLE001 - gone, replaced (load, Undo) or another scene's: the recorded findings.
+        rig = None
+    if rig is not None and rig.type == "ARMATURE":
+        return SkeletonReportCard(rig, scene_ref, result["target"], fmt)
+    recorded = recorded_report(result)   # Its format is the one the step resolved (GLB or FBX).
+    if recorded is None or recorded["format"] not in FORMATS:
+        return None
+    name = armature.get("name") if isinstance(armature.get("name"), str) else ""
+    return SkeletonReportCard(name[:64], scene_ref, result["target"], recorded["format"], recorded=recorded)

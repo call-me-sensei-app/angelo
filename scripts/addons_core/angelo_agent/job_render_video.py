@@ -35,7 +35,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from . import owned_paths
+from . import app_launch, owned_paths
 from .job_spec import JobRequestError
 from .ui_text import n_
 
@@ -157,7 +157,8 @@ class Encoder:
         try:
             owned_paths.runnable_argv(arguments)   # Never a program from state (C).
             self.process = (popen or child_process.popen)(arguments, stdout=self.log, stderr=subprocess.STDOUT,
-                                                          stdin=subprocess.DEVNULL, env=dict(os.environ))
+                                                          stdin=subprocess.DEVNULL,
+                                                          env=app_launch.child_environment(dict(os.environ), arguments[0]))
         except Exception:
             self.log.close()
             raise

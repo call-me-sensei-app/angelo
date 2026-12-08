@@ -318,6 +318,26 @@ def fbx_roundtrip_finds_leaf_bones_and_paths_and_leaves_nothing():
 
 
 @case
+def an_fbx_names_its_blend_without_the_folders_it_was_saved_in():
+    # Any FBX export, not only an engine preset: the header's ApplicationNativeFile held the .blend's full path, so
+    # every FBX handed out the folders of the computer it was made on (and usually the person's name with them).
+    fresh()
+    folder = OUT / "native-file" / "a folder"
+    folder.mkdir(parents=True, exist_ok=True)
+    blend = folder / "native-source.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(blend))
+    cube("Crate")
+    path = folder / "native.fbx"
+    bpy.ops.export_scene.fbx(filepath=str(path))
+    data = path.read_bytes()
+    home = os.path.expanduser("~")
+    leaks = [text for text in {str(folder), str(folder).replace("\\", "/"), home, home.replace("\\", "/")}
+             if len(text) > 1 and text.encode() in data]
+    details["native_file"] = {"leaks": len(leaks), "named": blend.name.encode() in data}
+    return not leaks and blend.name.encode() in data
+
+
+@case
 def a_clean_scene_reads_back_clean():
     def build():
         cube("Crate", (1, 2, 0.5))
@@ -630,6 +650,47 @@ def a_link_report_names_its_save_and_a_resaved_blend_writes_none():
             and written["saved_at"] > 0
             and stale is None and not os.path.exists(report_file))
 
+
+
+@case
+def unreal_shape_keys_and_rigid_clips_are_read_from_the_scene():
+    """The facts behind unreal_static_shape_keys and unreal_rigid_clips, from a real scene: a mesh with shape keys
+    and no armature, a door and a fan each with its own clip, then the mesh deformed by an armature."""
+    fresh()
+    face = cube("Face")
+    face.shape_key_add(name="Basis")
+    face.shape_key_add(name="Smile")
+    face.shape_key_add(name="Blink")
+    for name, x in (("Door", 3.0), ("Fan", 5.0)):
+        obj = cube(name, (x, 0, 0))
+        obj.animation_data_create().action = bpy.data.actions.new(name + "Clip")
+        for frame, angle in ((1, 0.0), (20, 1.0)):
+            obj.rotation_euler.z = angle
+            obj.keyframe_insert("rotation_euler", index=2, frame=frame)
+    before = check("UNREAL", "FBX")
+    skin(face, rig("Rig"), [("Root", 1.0)])
+    after = check("UNREAL", "FBX")
+    details["unreal_rules"] = {"before": sorted({f["code"] for f in before["findings"]}),
+                               "after": sorted({f["code"] for f in after["findings"]})}
+    return (has(before, "unreal_static_shape_keys", "Face") and has(before, "unreal_rigid_clips")
+            and not has(after, "unreal_static_shape_keys") and has(after, "unreal_rigid_clips"))
+
+
+@case
+def a_range_fix_reports_frames_blender_can_cover_and_keeps_undo():
+    fresh()
+    obj = cube("Platform")
+    scene = bpy.context.scene
+    scene.frame_start, scene.frame_end = 1, 10
+    for frame, z in ((-12, 0.0), (32, 1.0)):
+        obj.location.z = z
+        obj.keyframe_insert("location", index=2, frame=frame)
+    result = fix("UNITY", ("clip_outside_range", obj.name), fmt="FBX")
+    return (not result["success"] and result["applied"] == [] and result["undo_steps"] == 1
+            and [scene.frame_start, scene.frame_end] == [0, 32]
+            and "0 to 32" in result["failed"][0]["reason"] and "-12 to 32" in result["failed"][0]["reason"]
+            and has(check("UNITY", "FBX"), "clip_outside_range", obj.name)
+            and undo() and [bpy.context.scene.frame_start, bpy.context.scene.frame_end] == [1, 10])
 
 report = {"success": bool(checks) and all(checks.values()), "checks": checks, "details": details,
           "undo_history": HISTORY}

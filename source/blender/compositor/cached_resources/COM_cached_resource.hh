@@ -28,6 +28,29 @@ class CachedResource {
   /* A flag that represents the needed status of the cached resource. See the StaticCacheManager
    * class for more information on how this member is utilized in the caching mechanism. */
   bool needed = true;
+
+  /* Number of consecutive active evaluations where this resource was not requested. Enables
+   * age-based eviction so temporarily muted or bypassed nodes do not trigger immediate shader
+   * recompilation or image re-upload on the next evaluation. */
+  int unused_evaluations = 0;
+
+  void mark_needed()
+  {
+    this->needed = true;
+    this->unused_evaluations = 0;
+  }
+
+  /* Advance age by one evaluation and return true once the resource reaches the eviction limit. */
+  bool advance_and_should_evict(const int max_unused_evaluations)
+  {
+    if (this->needed) {
+      this->needed = false;
+      this->unused_evaluations = 0;
+      return false;
+    }
+    this->unused_evaluations++;
+    return this->unused_evaluations >= max_unused_evaluations;
+  }
 };
 
 /* -------------------------------------------------------------------------------------------------

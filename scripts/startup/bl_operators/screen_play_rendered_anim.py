@@ -9,6 +9,16 @@ from bpy.types import Operator
 from bpy.app.translations import pgettext_rpt as rpt_
 
 
+
+def _child_environment(env=None):
+    # Angelo: another Angelo starts as the executable itself, with the environment the person's launch gave this one
+    # (angelo_agent.app_launch: on Linux the package's library folder and the launcher's TBB preload).
+    try:
+        from angelo_agent.app_launch import child_environment
+    except ImportError:
+        return env
+    return child_environment(env, bpy.app.binary_path)
+
 def guess_player_path(preset):
     import sys
 
@@ -272,6 +282,8 @@ class PlayRenderedAnim(Operator):
 
         try:
             env_copy = os.environ.copy()
+            if cmd[0] == bpy.app.binary_path:   # Angelo's own player: another Angelo (not DJV, mplayer, ...).
+                env_copy = _child_environment(env_copy)
             if remove_OCIO_env:
                 env_copy.pop("OCIO", None)
             subprocess.Popen(cmd, env=env_copy)

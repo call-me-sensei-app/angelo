@@ -69,7 +69,11 @@ def schedule_first_launch(startup=False):
     card on a first launch, the start panel for a returning user, ``splash_setup``), then the welcome if this is
     the first launch. Each opens at most once; Blender's splash itself is never reopened."""
     global _timer, _timer_startup
-    from . import director
+    from . import director, headless_window_app
+    if headless_window_app.active():   # An app's hidden-window session, even once revealed: its window is that
+        if startup:                    # app's work, so no setup card, start panel, welcome or update import opens
+            splash_setup.startup_settled()   # over it. None is marked seen: the person's own next launch shows them.
+        return
     disabled = product_env.flag("DISABLE_INTRO")
     welcome = not _auto_opened and first_run.should_show_intro(seen(), director.mode_path().exists(), disabled)
     card = startup and not disabled and splash_setup.shows_on_startup()
@@ -101,7 +105,7 @@ def schedule_first_launch(startup=False):
         from . import studio_workspaces
         if studio_workspaces.startup_build_pending():
             return .2   # Manual's tabs are built first, under the start-up cover (studio_workspaces).
-        if (setup or start or update) and windows[0].as_pointer() not in chat_view._modals and any(
+        if (setup or start or update) and windows[0].session_uid not in chat_view._modals and any(
                 console.is_chat(a) for a in live_windows.areas(windows[0])):
             return .2  # The chat's input handler first: a handler added later would sit above the card and take its keys.
         _timer = None
@@ -182,7 +186,7 @@ def _reduce_motion():
 
 def _area():
     return next((area for _window, area in live_windows.window_areas(bpy.context.window_manager)
-                 if area.as_pointer() == _open.get("area")), None)
+                 if area.session_uid == _open.get("area")), None)
 
 
 def show_slide(index, now=None, by_person=False):
@@ -235,15 +239,21 @@ def _target_area(window):
 def _draw():
     from . import chat_view
     area, region = bpy.context.area, bpy.context.region
-    if not _open or area is None or area.as_pointer() != _open.get("area") or region is None:
+    if not _open or area is None or area.session_uid != _open.get("area") or region is None:
         return
     scale = bpy.context.preferences.system.ui_scale
     from .director import is_director
     here = "director" if is_director(bpy.context.window) else "standard"
     plan = welcome_screen.layout(chat_view, region.width, region.height, scale, _open.get("hover"), here,
-                                 _open.get("slide", 0), _fade(), _open.get("pressed"))
-    _open["plan"] = plan
-    connect_hero.paint_beneath(area, region)  # The showcase, not the empty scene, sits under the welcome's scrim.
+                                 _open.get("slide", 0), _fade(), _open.get("pressed"), _open.get("scroll", 0.0),
+                                 _open.pop("follow", None))
+    if _open.pop("rehover", None) and _open.get("pointer"):   # A wheel turn moved the screen under the pointer.
+        target = welcome_screen.hit(plan, *_open["pointer"])
+        _open["hover"] = target if target and target[0] != "outside" else None
+        plan = welcome_screen.layout(chat_view, region.width, region.height, scale, _open.get("hover"), here,
+                                     _open.get("slide", 0), _fade(), _open.get("pressed"), plan["scroll"]["offset"])
+    _open["plan"], _open["scroll"] = plan, plan["scroll"]["offset"]   # Taller than the view: it scrolls.
+    connect_hero.paint_beneath(area, region, plan["card"])  # The showcase, not the empty scene, under its scrim.
     import gpu
     gpu.state.blend_set('ALPHA')
     canvas_rtl.begin(region.width)  # Mirrored in a right-to-left language.
@@ -262,7 +272,7 @@ def _close(context, choice):
     _open.clear()
     welcome_screen.BANNER_PICTURE.hide("welcome")   # Its texture goes with the last surface that shows it.
     for _window, candidate in live_windows.window_areas(context.window_manager):
-        if candidate.as_pointer() == area:
+        if candidate.session_uid == area:
             candidate.tag_redraw()
     try:
         remember(choice)
@@ -287,7 +297,7 @@ class ANGELO_OT_intro(Operator):
             _handler = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
         _open.clear()
         self.token = object()  # A reopened welcome retires the previous handler.
-        _open.update(window=context.window.as_pointer(), area=area.as_pointer(), hover=None, pressed=None, focus=None,
+        _open.update(window=context.window.session_uid, area=area.session_uid, hover=None, pressed=None, focus=None,
                      token=self.token, over_slides=False, slides_stopped=False)
         show_slide(0)
         if not bpy.app.timers.is_registered(_tick):
@@ -302,15 +312,19 @@ class ANGELO_OT_intro(Operator):
         if not _open or _open.get("token") is not self.token:
             return {'FINISHED', 'PASS_THROUGH'}  # Closed: whatever this event is, it belongs to what is below.
         passes = input_policy.overlay_passes(event, context.window_manager)  # Timers, window events, the quit key.
-        if passes or context.window.as_pointer() != _open["window"]:
+        if passes or context.window.session_uid != _open["window"]:
             return {'PASS_THROUGH'}
-        area = next((a for a in live_windows.areas(context.window) if a.as_pointer() == _open["area"]), None)
+        area = next((a for a in live_windows.areas(context.window) if a.session_uid == _open["area"]), None)
         region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
         if region is None:  # The layout changed under it (mode switch, file load): close quietly.
             _close(context, None)
             return {'FINISHED', 'PASS_THROUGH'}
         inside = region.x <= event.mouse_x < region.x + region.width and region.y <= event.mouse_y < region.y + region.height
+        left_release = event.type == 'LEFTMOUSE' and event.value == 'RELEASE'
         if not inside or "plan" not in _open:
+            if left_release and _open["pressed"] is not None:
+                _open["pressed"] = None
+                area.tag_redraw()
             _open["over_slides"] = False   # The slideshow runs on once the pointer is elsewhere.
             return {'PASS_THROUGH'}  # The chat and everything else stay usable.
         x = canvas_rtl.pointer_x(event.mouse_x - region.x, region.width)
@@ -330,13 +344,20 @@ class ANGELO_OT_intro(Operator):
             # Blender's own refresh (no motion) goes on: a quit requested before the welcome opened waits for it.
             return {'PASS_THROUGH'} if input_policy.refresh_move(event) else {'RUNNING_MODAL'}
         if event.value == 'PRESS' and event.type == 'TAB':  # Keyboard focus, as on the console.
-            focus = {"hits": _open["plan"]["hits"], "focus": _open.get("focus")}
-            canvas_controls.move_focus(focus, event.shift)
-            _open["focus"] = focus["focus"]
+            focus = {"hits": _open["plan"].get("focus_hits", _open["plan"]["hits"]), "focus": _open.get("focus")}
+            canvas_controls.move_focus(focus, event.shift)   # Every control, scrolled out of view or not:
+            _open["focus"] = _open["follow"] = focus["focus"]   # the next layout brings it into view.
+            area.tag_redraw()
+            return {'RUNNING_MODAL'}
+        travel = scroll_input.content_travel(event)
+        if event.type in scroll_input.SCROLL_EVENTS and _open["plan"]["scroll"]["most"] and not (
+                travel and _open.get("over_slides") and abs(travel[0]) > abs(travel[1])):
+            down = -(scroll_input.view_up(event, 54 * _open["plan"]["scale"]) or 0.0)   # A screen taller than the view.
+            _open["scroll"] = max(0.0, min(_open["scroll"] + down, _open["plan"]["scroll"]["most"]))
+            _open["rehover"], _open["pointer"] = True, (x, event.mouse_y - region.y)
             area.tag_redraw()
             return {'RUNNING_MODAL'}
         if event.type == 'TRACKPADPAN' and _open.get("over_slides"):   # A sideways swipe over the slideshow.
-            travel = scroll_input.content_travel(event)
             change, _open["swipe"] = welcome_slides.swipe_step(_open.get("swipe", 0.0), *travel)
             if change:
                 show_slide(_open["slide"] + change, by_person=True)
@@ -345,6 +366,10 @@ class ANGELO_OT_intro(Operator):
             show_slide(_open["slide"] + welcome_slides.key_step(event.type), by_person=True)
             return {'RUNNING_MODAL'}
         if event.value == 'PRESS' and event.type in {'RET', 'NUMPAD_ENTER', 'SPACE'} and _open.get("focus"):
+            if _open["focus"] not in {(action, value) for _rect, action, value in _open["plan"]["hits"]}:
+                _open["follow"] = _open["focus"]   # Scrolled out of view: it comes back into view, nothing acts.
+                area.tag_redraw()
+                return {'RUNNING_MODAL'}
             return self.activate(context, *_open["focus"])
         if event.value == 'PRESS' and event.type in {'ESC', 'RET', 'NUMPAD_ENTER'}:
             _close(context, "DIRECTOR" if event.type != 'ESC' else None)
@@ -353,7 +378,9 @@ class ANGELO_OT_intro(Operator):
             _open["pressed"], _open["focus"] = target, None
             area.tag_redraw()
             return {'RUNNING_MODAL'}
-        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+        if left_release:
+            from . import chat_input_routing
+            chat_input_routing.overlay_release(context.window)
             pressed, _open["pressed"] = _open["pressed"], None
             area.tag_redraw()
             if target != pressed or target is None:
@@ -388,7 +415,8 @@ def draw_help(self, context):
 
 def register():
     bpy.utils.register_class(ANGELO_OT_intro)
-    bpy.types.TOPBAR_MT_help.append(draw_help)
+    from . import menu_sections
+    menu_sections.add("TOPBAR_MT_help", draw_help, menu_sections.DEFAULT)   # Before Check for Updates… (update_ui).
     splash_setup.register()
     connect_hero.register()  # After the welcome: the showcase waits while the welcome is open.
 
@@ -407,5 +435,6 @@ def unregister():
         bpy.types.SpaceView3D.draw_handler_remove(_handler, 'WINDOW')
         _handler = None
     welcome_screen.release()
-    bpy.types.TOPBAR_MT_help.remove(draw_help)
+    from . import menu_sections
+    menu_sections.remove("TOPBAR_MT_help", draw_help)
     bpy.utils.unregister_class(ANGELO_OT_intro)

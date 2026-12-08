@@ -126,9 +126,17 @@ def engine_link_asset_named_elsewhere(run, check, plain):
         outcome = None
         try:
             engine_link_import.bpy = stand_in
-            engine_link_import.import_file = lambda _path, _kind: {"FINISHED"}
+            engine_link_import.import_file = lambda _path, _kind, base=None: {"FINISHED"}
             try:
-                outcome = engine_link_import.working_file(asset, lambda _on: None)
+                # Its source passed as if checked (the check Open's recheck makes, held as it holds it; a plain
+                # stat is checked again, and this folder is no project's): what is judged is the write guard behind
+                # that recheck.
+                from pathlib import Path
+                from angelo_agent import engine_link_held as held
+                info = held.open_checked(Path(model).resolve())
+                folder = Path(model).parent.resolve()
+                checked = held.CheckedFile(info, folder, held.folder_holding(folder, "chair.fbx", info))
+                outcome = engine_link_import.working_file(asset, lambda _on: None, model, checked)
             except PermissionError as error:
                 outcome = "refused: " + str(error)
         finally:

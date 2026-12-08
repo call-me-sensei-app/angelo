@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import native_programs as native, scene_queries as queries  # noqa: E402
 from angelo_agent.claude_outcomes import certified_completion, compact_receipt, terse_receipt  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 
 report = {"checks": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path, "version": bpy.app.version_string}
 window = bpy.context.window_manager.windows[0]
@@ -59,7 +59,7 @@ def settle(job):
 
 
 def commit(job):
-    result = bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    result = commit_qa_job(job)
     report.setdefault("results", []).append({key: job.result.get(key) for key in ("status", "error")})
     return "FINISHED" in result and job.result.get("status") == "committed"
 
@@ -342,7 +342,7 @@ def recovery():
     job, _ = run(program([op("material_principled", rail, name="QA Iron", inputs={"Base Color": BLUE}, shared="ALL_USERS")],
                          writes=[rail]))
     with patch.object(native.BlenderProgramBackend, "_apply_collection_intents", fail_after):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
     check("rollback_reports_failure", job.result.get("status") == "failed" and not job.result.get("partial_changes_possible"))
     check("rollback_restores_slots_names_and_scene",
           all(material_of(name) == material for name, material in users.items())
@@ -361,7 +361,7 @@ def recovery():
     with patch.object(native.BlenderProgramBackend, "resume_stage", side_effect=AssertionError("stale stage hydrated")) as resumed, \
             patch.object(native.BlenderProgramBackend, "create_stage", side_effect=AssertionError("stale stage restarted")) as restarted, \
             patch.object(native.BlenderProgramBackend, "commit", side_effect=AssertionError("stale stage committed")) as commit_attempt:
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
     report["changed_users_result"] = dict(job.result)
     report["changed_users_dispatch"] = {"resume": resumed.call_count, "create_stage": restarted.call_count,
                                         "commit": commit_attempt.call_count}
@@ -533,7 +533,7 @@ def property_paths_of_a_shared_material():
     check("changed_path_users_stage", staged.get("ready_to_commit"))
     cube = objects()["Cube"]
     cube.data.materials.append(paint)
-    bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    commit_qa_job(job)
     report["changed_path_users_result"] = {key: job.result.get(key) for key in ("status", "error", "scene_changed")}
     check("a_changed_path_user_set_is_refused", job.result.get("status") == "failed"
           and "users of material 'QA Paint' changed" in job.result.get("error", "")
@@ -702,7 +702,7 @@ def one_statement_for_several_objects():
                           op("material_principled", "$slab", name="QA Slate", inputs={"Base Color": RED},
                              also=[handle(old), handle(pillar)])], writes=[old, pillar]))
     with patch.object(native.BlenderProgramBackend, "_apply_collection_intents", fail_after):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
     check("also_rollback_restores_slots_names_and_scene", job.result.get("status") == "failed"
           and not job.result.get("partial_changes_possible") and native._fingerprint(objects()["QA Old"]) == fingerprint
           and len(objects()["QA Old"].material_slots) == 2 and len(objects()["QA Pillar"].material_slots) == 1

@@ -17,18 +17,17 @@ with its staged memberships; a collection gone from the bound scene meanwhile is
 
 from .program_jobs import ProgramError
 from .program_names import NAMED  # noqa: F401  (re-exported: tests and readers find the key here)
-
-
-def staged_membership(stage, obj, alias):
-    """The collection names a new object holds on the stage after every staged edit (program order); None when
-    staging recorded none, which commit treats as a fault rather than guessing the Scene Collection."""
-    from .action_object_management import _membership
-    if alias is not None:
-        return _membership(stage.context, alias)
-    # No alias: a separated part (its target's collections when it was separated) or an unaliased create, by the
-    # name commit gives it, followed across suspensions (program_names._unaliased, stage_new_objects.follow).
-    members = stage.extras.get(NAMED, {}).get(obj.name)
-    return list(members) if members is not None else None
+from .program_collection_guard import (  # noqa: F401  (re-exported)
+    check_planned_collections,
+    collection_content_uneditable_reason,
+    live_collection_lookup as _live_collection_lookup,
+    local_collection_name_taken,
+    record_collections,
+    require_editable_creation_parent as _require_editable_creation_parent,
+    require_editable_destination as _require_editable_destination,
+    staged_membership,
+    validate_planned_collections,
+)
 
 
 def verify_new_memberships(backend, stage, new_objects):
@@ -36,19 +35,19 @@ def verify_new_memberships(backend, stage, new_objects):
     commit rolls back (an internal fault: staging promised these collections)."""
     from .action_object_management import MASTER_COLLECTION
     from .program_objects import _scene_collections
-    aliases = {obj.as_pointer(): "$" + alias.lstrip("$") for alias, obj in stage.context.aliases.items()}
-    pointers = {obj.as_pointer() for obj in new_objects}
+    aliases = {obj.session_uid: "$" + alias.lstrip("$") for alias, obj in stage.context.aliases.items()}
+    pointers = {obj.session_uid for obj in new_objects}
     actual = {pointer: [] for pointer in pointers}
     for collection in [backend.scene.collection, *_scene_collections(backend.scene)]:
         name = MASTER_COLLECTION if collection == backend.scene.collection else collection.name
         for item in collection.objects:
-            if item.as_pointer() in pointers:
-                actual[item.as_pointer()].append(name)
+            if item.session_uid in pointers:
+                actual[item.session_uid].append(name)
     for obj in new_objects:
-        wanted = staged_membership(stage, obj, aliases.get(obj.as_pointer()))
-        if wanted is None or sorted(actual[obj.as_pointer()]) != sorted(wanted):
+        wanted = staged_membership(stage, obj, aliases.get(obj.session_uid))
+        if wanted is None or sorted(actual[obj.session_uid]) != sorted(wanted):
             raise ProgramError("COMMIT_FIDELITY: the new object %r is in %s, not its staged collections %s"
-                               % (obj.name[:64], sorted(actual[obj.as_pointer()])[:8], (wanted or [])[:8]),
+                               % (obj.name[:64], sorted(actual[obj.session_uid])[:8], (wanted or [])[:8]),
                                code="INTERNAL_ERROR")
 
 
@@ -99,6 +98,8 @@ def link_new_objects(backend, stage, new_objects, memberships, scope):
                                % obj.name[:64], code="INTERNAL_ERROR")
         for name in wanted:
             if name not in index:
+                _collections, _local, _linked, resolve = _live_collection_lookup(backend.scene)
+                _require_editable_destination(backend.scene, resolve, name, repr(obj.name[:64]))
                 raise ProgramError("COLLECTION_NOT_FOUND: %r, which the new object %r joins, is no longer in the bound "
                                    "scene" % (name[:64], obj.name[:64]), code="STALE_DEPENDENCY")
             index[name].objects.link(obj)
@@ -109,13 +110,13 @@ class ProgramMembershipMixin:
     __slots__ = ()
 
     def _collection_index(self):
-        """Every local collection of the bound scene by its exact name (the master is "Scene Collection"). A library
-        collection cannot hold a local object and never stands for a local one of its name."""
+        """Every content-editable local collection of the bound scene by its exact name (master is "Scene Collection")."""
         from .action_object_management import MASTER_COLLECTION
         from .program_objects import _scene_collections
         found = {collection.name: collection for collection in _scene_collections(self.scene)
-                 if collection.library is None}
-        found[MASTER_COLLECTION] = self.scene.collection
+                 if collection.library is None and collection_content_uneditable_reason(collection) is None}
+        if collection_content_uneditable_reason(self.scene.collection, scene=self.scene) is None:
+            found[MASTER_COLLECTION] = self.scene.collection
         return found
 
     def _collections_named(self, names):
@@ -130,6 +131,9 @@ class ProgramMembershipMixin:
         named = self._collections_named([name])
         if named:
             return named[0]
+        scene = getattr(self, "scene", None)
+        if scene is not None and getattr(scene, "collection", None) is not None:
+            _require_editable_creation_parent(scene, name)
         scope = for_backend(self)
         collection = scope.new_collection(name) if scope is not None else _bpy().data.collections.new(name)
         if collection.name != name:
@@ -149,7 +153,7 @@ class ProgramMembershipMixin:
         Staging refused a name any collection held; one the bound scene gained before commit is never adopted as
         the program's own (its objects would join the artist's collection): a stale dependency."""
         for name in stage.extras.get("created_collections", ()):
-            if self._collections_named([name]):
+            if self._collections_named([name]) or local_collection_name_taken(name):
                 raise ProgramError("collection_link NAME_TAKEN: a collection named %r was added before commit"
                                    % name[:64], code='STALE_DEPENDENCY')
             self.mutation_started = True
@@ -180,6 +184,12 @@ class ProgramMembershipMixin:
                 for collection in current:
                     drop = (edit["mode"] == "UNLINK" and collection == target) or (edit["mode"] == "MOVE" and collection != target)
                     if drop and any(item == obj for item in collection.objects):
+                        reason = collection_content_uneditable_reason(collection, scene=self.scene)
+                        if reason is not None:
+                            cname = MASTER_COLLECTION if collection == self.scene.collection else collection.name
+                            raise ProgramError(
+                                "COLLECTION_UNEDITABLE: cannot unlink %r from collection %r because it %s"
+                                % (obj.name[:64], cname[:64], reason), code="UNSUPPORTED")
                         collection.objects.unlink(obj)
                         journal.append(("unlink", collection, obj))
             wanted = sorted(stage.extras.get("memberships", {}).get(reference, ()))
@@ -202,6 +212,13 @@ class ProgramMembershipMixin:
             raise ProgramError("object_delete OBJECT_IN_USE: another object or datablock still depends on it", code='UNSUPPORTED')
         for collection in [self.scene.collection] + list(_scene_collections(self.scene)):
             if any(item == original for item in collection.objects):
+                reason = collection_content_uneditable_reason(collection, scene=self.scene)
+                if reason is not None:
+                    from .action_object_management import MASTER_COLLECTION
+                    cname = MASTER_COLLECTION if collection == self.scene.collection else collection.name
+                    raise ProgramError(
+                        "COLLECTION_UNEDITABLE: cannot unlink %r from collection %r because it %s"
+                        % (original.name[:64], cname[:64], reason), code="UNSUPPORTED")
                 collection.objects.unlink(original)
                 journal.append(("unlink", collection, original))
         return [] if original.users_collection else [original]

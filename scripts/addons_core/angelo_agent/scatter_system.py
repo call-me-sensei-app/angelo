@@ -14,16 +14,188 @@ import numpy as np
 
 import bpy
 
-from . import scatter_nodes, scatter_spec
+from . import scatter_bounds, scatter_nodes, scatter_spec
+from .ui_text import n_
 
-MODIFIER = "Angelo Scatter"
+MODIFIER = "Angelo Scatter"   # i18n: the modifier's name, matched by code, never translated
+UNMEASURABLE = n_("{asset} draws something whose size cannot be read (a volume inside its instances); scatter the "
+                  "objects it is made of instead")
 LAYERS_PROPERTY = "angelo_scatter_layers"   # The checked layers as JSON, so the card can show and rebuild them.
+REALIZED = "angelo_scatter_realized"         # A system made editable (scatter_realize): its collection.
 
 
-def asset_radius(objects, layer):
-    """A layer's collision radius: the largest of its assets' (``scatter_spec.collision_radius``)."""
+def _corners(obj):
+    """The box around what an instance of ``obj`` draws, in its own space (``scatter_bounds``: nested instances and an
+    Empty's collection included), without the object's transform, which Object Info (Original) leaves out
+    (``Object.dimensions`` includes the object's scale, so a source scaled to 0.1 used to space and cull its
+    full-size instances at a tenth). An asset that draws nothing has no size; one whose size cannot be read is
+    refused."""
+    try:
+        return scatter_bounds.corners(obj) or [(0.0, 0.0, 0.0)] * 8
+    except scatter_bounds.Unmeasurable:
+        raise scatter_spec.refusal(UNMEASURABLE, asset=obj.name) from None
+
+
+def footprint(obj):
+    """The size of what an instance of ``obj`` draws, in its own space."""
+    corners = _corners(obj)
+    return tuple(max(c[axis] for c in corners) - min(c[axis] for c in corners) for axis in range(3))
+
+
+def _surface_normals(surface, system):
+    """The surface as evaluated now, in ``system``'s own space (the world when None: instances are placed and aligned
+    there): ``(vertex slopes, corner slopes, corner faces, face vertices mask helper)``, slopes in degrees from
+    horizontal; None when it has instances or no faces (anything may stand on those), or custom normals under a
+    mirroring transform (not measured: see below)."""
+    import bpy
+    evaluated = surface.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    try:
+        geometry = bpy.types.GeometrySet.from_evaluated_object(evaluated)
+        cloud = geometry.instances_pointcloud()
+        if cloud is not None and len(cloud.points):
+            return None   # Its instances' normals are not in its mesh.
+    except (TypeError, RuntimeError):
+        pass
+    try:
+        mesh = evaluated.to_mesh()
+    except RuntimeError:
+        return None
+    try:
+        if not len(mesh.polygons):
+            return None
+        vertex = np.zeros(len(mesh.vertices) * 3)
+        mesh.vertices.foreach_get("normal", vertex)
+        corner = np.zeros(len(mesh.loops) * 3)
+        mesh.corner_normals.foreach_get("vector", corner)   # Custom normals included: what placement samples.
+        corner_vert = np.zeros(len(mesh.loops), dtype=np.int64)
+        mesh.loops.foreach_get("vertex_index", corner_vert)
+        sizes = np.zeros(len(mesh.polygons), dtype=np.int64)
+        mesh.polygons.foreach_get("loop_total", sizes)
+        custom = "custom_normal" in mesh.attributes
+    finally:
+        evaluated.to_mesh_clear()
+    turn = np.array(surface.matrix_world.to_3x3().inverted_safe().transposed())   # Normals through the transform.
+    flip = surface.matrix_world.to_3x3().determinant() < 0.0
+    if system is not None:   # Into the system's space: a point goes by its inverse, so a normal by its transpose.
+        turn = np.array(system.matrix_world.to_3x3()).T @ turn
+        flip ^= system.matrix_world.to_3x3().determinant() < 0.0
+    if flip and custom:
+        # Blender's own normals follow the faces' winding, which a mirror reverses, but stored custom normals (free
+        # ones, or ones kept in each corner's space) go through the transform as they are: which way they end up
+        # cannot be told from here, so the surface is not measured (the caller then allows any slope).
+        return None
+    if flip:   # A mirroring transform reverses the faces' winding, and Blender's normals follow the winding.
+        turn = -turn
+
+    def slopes(values):
+        world = values.reshape(-1, 3) @ turn.T
+        length = np.maximum(np.linalg.norm(world, axis=1), 1e-12)
+        return np.degrees(np.arccos(np.clip(world[:, 2] / length, -1.0, 1.0)))
+    face_of_corner = np.repeat(np.arange(len(sizes)), sizes)
+    return slopes(vertex), slopes(corner), face_of_corner, corner_vert
+
+
+def steepest_slope(surface, system=None, rule=None, normals=None):
+    """The steepest slope an instance aligned to ``surface`` can stand on, in degrees from horizontal (up to 180 for
+    an overhang), over every face where points can land. The distributor reads the density, and so a slope rule, at
+    face corners (corner normals: flat, sharp and custom ones as placement samples them), so a face can hold points
+    when any of its corners passes the rule; without one, every face can. A point's normal is its face's corner
+    normals interpolated: while every corner of the face points up, it is never steeper than the steepest corner;
+    when one points down it can point anywhere, so that face bounds the slope at 180. 180 when the surface cannot be
+    read (instances)."""
+    normals = _surface_normals(surface, system) if normals is None else normals
+    if normals is None:
+        return 180.0
+    _vertex, corner, face_of_corner, _corner_vert = normals
+    faces = int(face_of_corner.max(initial=-1)) + 1
+    if rule is None:
+        open_corner = np.ones(len(corner), dtype=bool)
+    else:
+        passes = (corner >= rule["min"] - rule.get("soft", 0.0)) & (corner <= rule["max"] + rule.get("soft", 0.0))
+        open_faces = np.zeros(faces, dtype=bool)
+        np.logical_or.at(open_faces, face_of_corner, passes)
+        open_corner = open_faces[face_of_corner]
+    if not open_corner.any():
+        return 0.0
+    down = np.zeros(faces, dtype=bool)
+    np.logical_or.at(down, face_of_corner, corner > 90.0)
+    if down[face_of_corner[open_corner]].any():
+        return 180.0
+    return float(corner[open_corner].max())
+
+
+def layer_slopes(surface, layers, system=None):
+    """``steepest_slope`` for each layer (read once; only where a layer aligns to the surface)."""
+    if not any(layer.get("transform", {}).get("align", 0.0) > 0.0 for layer in layers):
+        return [0.0] * len(layers)
+    normals = _surface_normals(surface, system)
+    return [steepest_slope(surface, system, layer.get("rules", {}).get("slope"), normals)
+            if normals is not None else 180.0 for layer in layers]
+
+
+def asset_radius(objects, layer, surface_slope=90.0):
+    """A layer's collision radius: the largest reach of its assets across the ground about their origins, leaning as
+    far as its tilt and its alignment to the surface allow (``scatter_spec.origin_radius``, ``lean``), at its largest
+    scale, times its spacing."""
     scale_max = layer["transform"]["scale"][1]
-    return max(scatter_spec.collision_radius(obj.dimensions, scale_max, layer["spacing"]) for obj in objects)
+    leaning = scatter_spec.lean(layer, surface_slope)
+    return max(scatter_spec.origin_radius(_corners(obj), scale_max, layer["spacing"], leaning=leaning)
+               for obj in objects)
+
+
+def asset_extent(objects, layer):
+    """How far a layer's assets reach from an instance's origin in 3D at its largest scale: camera culling widens the
+    view by it, whatever the spacing (which may be 0) or the tilt."""
+    scale_max = layer["transform"]["scale"][1]
+    return max(scatter_spec.origin_radius(_corners(obj), scale_max, planar=False) for obj in objects)
+
+
+def render_open(assets):
+    """For each layer, whether any of its assets can render differently from the viewport
+    (``scatter_bounds.render_differs``): its viewport size then says nothing of its render, so renders keep it all."""
+    from . import scatter_bounds
+    return [any(scatter_bounds.render_differs(obj) for obj in objects) for objects in assets]
+
+
+def render_stale(system):
+    """The layers whose assets now render differently from the viewport although the group culls them in renders by
+    their viewport size: the decision is made when the group is built (``render_open``), so a render-only modifier
+    or setting added to an asset later leaves it stale until the person scatters again. Renders could then drop an
+    instance they show. Empty when the group says nothing (an earlier Angelo's) or render culling is off."""
+    mod = modifier(system)
+    flags = mod.node_group.get(scatter_nodes.RENDER_OPEN_PROPERTY) if mod is not None else None
+    try:
+        if flags is None or not get_input(system, "Cull Camera"):   # i18n: an input name
+            return []
+        cull = getattr(mod.properties.inputs, _identifier(mod.node_group, "Cull Render"))   # i18n: an input name
+    except (KeyError, AttributeError):   # An edited interface: Make Editable's own checks name it.
+        return []
+    if not cull.value and getattr(cull, "type", "VALUE") == "VALUE":
+        return []
+    layers = _layers(system)
+    assets = drawn_assets(mod.node_group)
+    if len(assets) != len(layers):   # Not the graph the builder made: judge every asset it draws, as one layer.
+        every = [obj for row in assets for obj in row]
+        return [layer["name"] for layer, kept in zip(layers, flags) if not kept] if render_open([every])[0] else []
+    current = render_open(assets)
+    return [layer["name"] for layer, kept, now in zip(layers, flags, current) if now and not kept]
+
+
+def drawn_assets(group):
+    """The objects each layer draws, read from the group itself (rename-proof): the builder makes one Geometry to
+    Instance node per layer, in layer order, fed by an Object Info node per asset."""
+    rows = []
+    for node in group.nodes:
+        if node.bl_idname != "GeometryNodeGeometryToInstance":
+            continue
+        row = []
+        for link in node.inputs[0].links:
+            source = link.from_node
+            obj = source.inputs["Object"].default_value if source.bl_idname == "GeometryNodeObjectInfo" else None
+            if obj is not None:
+                row.append(obj)
+        rows.append(row)
+    return rows
 
 
 def _identifier(group, name):
@@ -56,31 +228,25 @@ def set_inputs(system, values):
     system.update_tag()
 
 
-def camera_tangents(camera, scene):
-    """The camera's half field of view as tangents (x, y), for the culling test."""
-    data = camera.data
-    if data.type == "ORTHO":
-        return 1e3, 1e3   # Culling is perspective; an orthographic camera keeps everything in its sides.
-    width, height = scene.render.resolution_x * scene.render.pixel_aspect_x, \
-        scene.render.resolution_y * scene.render.pixel_aspect_y
-    fit = data.sensor_fit
-    if fit == "AUTO":
-        fit = "HORIZONTAL" if width >= height else "VERTICAL"
-    sensor = data.sensor_height if fit == "VERTICAL" else data.sensor_width
-    half = sensor * 0.5 / data.lens
-    if fit == "VERTICAL":
-        return half * width / height, half
-    return half, half * height / width
+def home_collection(scene, obj):
+    """Where a new object beside ``obj`` goes in ``scene``: the first of ``obj``'s collections that only ``scene``
+    holds, else the scene's own (``scene_homes.home``). A surface linked into two scenes, or in a collection a Linked
+    Copy scene shares, never puts the new system where the other scene shows it (W-20 r1 MUST-5, r2 MUST-1)."""
+    from . import scene_homes
+    return scene_homes.home(scene, obj.users_collection)
 
 
 def create(context, surface, layers, assets, name="Scatter"):
     """A new scatter system on ``surface`` for checked ``layers``; ``assets[i]`` lists layer i's objects."""
     import json
 
-    radii = [asset_radius(objects, layer) for objects, layer in zip(assets, layers)]
-    group = scatter_nodes.build(layers, assets, radii, name=scatter_nodes.GROUP_NAME)
+    slopes = layer_slopes(surface, layers)
+    radii = [asset_radius(objects, layer, slope) for objects, layer, slope in zip(assets, layers, slopes)]
+    extents = [asset_extent(objects, layer) for objects, layer in zip(assets, layers)]
+    collection = home_collection(context.scene, surface)   # Chosen before anything is made.
+    group = scatter_nodes.build(layers, assets, radii, name=scatter_nodes.GROUP_NAME, extents=extents,
+                                render_open=render_open(assets))
     system = bpy.data.objects.new(name, bpy.data.meshes.new(name))
-    collection = surface.users_collection[0] if surface.users_collection else context.scene.collection
     collection.objects.link(system)
     system.matrix_world.identity()
     mod = system.modifiers.new(MODIFIER, "NODES")
@@ -90,16 +256,46 @@ def create(context, surface, layers, assets, name="Scatter"):
     return system, radii
 
 
+def outdated(system):
+    """Whether ``system``'s group is one Angelo 2.1 built (no version on it: every asset of a layer at each point,
+    seeds above 2^24 merged, culling by the collision radius in world space), which Rebuild Scatter brings up to
+    date. One decision for the card, Rebuild and Make Editable (``current``)."""
+    mod = modifier(system)
+    return mod is not None and scatter_nodes.VERSION_PROPERTY not in mod.node_group
+
+
+def current(system):
+    """Whether ``system``'s group is today's builder's (``scatter_nodes.VERSION``); a draft's or a newer Angelo's is
+    neither current nor outdated, and only scattering again replaces it."""
+    mod = modifier(system)
+    return mod is not None and mod.node_group.get(scatter_nodes.VERSION_PROPERTY) == scatter_nodes.VERSION
+
+
+def readable(system):
+    """Whether Make Editable reads ``system``'s group: today's builder's or one it reads the same way
+    (``scatter_nodes.READABLE_VERSIONS``)."""
+    mod = modifier(system)
+    return mod is not None and mod.node_group.get(scatter_nodes.VERSION_PROPERTY) in scatter_nodes.READABLE_VERSIONS
+
+
+def rebuild(context, system):
+    """Rebuild ``system`` with today's builder from its own layers and its group's own objects, keeping every input's
+    value; refuses, before any change, a group that is current, newer or edited and a dependency that is gone or
+    cannot be told apart (``scatter_rebuild``)."""
+    from . import scatter_rebuild
+    return scatter_rebuild.rebuild(context, system)
+
+
 def set_culling(system, scene, camera, viewport, render, distance):
-    tan_x, tan_y = camera_tangents(camera, scene) if camera is not None else (0.5, 0.5)
+    """Culling by ``camera``. Whether its frame culls is read from the camera at every evaluation (a panoramic one
+    has no frame: Camera Info's Is Panoramic); **Cull Frame** stays the person's own switch."""
     set_inputs(system, {"Cull Camera": camera, "Cull Viewport": bool(viewport and camera),
-                        "Cull Render": bool(render and camera), "Cull Distance": float(distance),
-                        "Cull Tan X": tan_x, "Cull Tan Y": tan_y})
+                        "Cull Render": bool(render and camera), "Cull Distance": float(distance)})
 
 
 def facts(system, depsgraph):
     """What the system placed: ``{"instances", "layers": [count per layer], "positions": [N, 3], "layer": [N]}``
-    (instances in world space; proxy points are not instances)."""
+    (instances in the system's own space, where its radii are measured; proxy points are not instances)."""
     geometry = system.evaluated_get(depsgraph).evaluated_geometry()
     cloud = geometry.instances_pointcloud() if geometry is not None else None
     count = len(cloud.points) if cloud is not None else 0

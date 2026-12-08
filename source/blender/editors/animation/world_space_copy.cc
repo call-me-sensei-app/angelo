@@ -619,14 +619,22 @@ static Array<TransformFCurves> build_fcurves_for_paste(
 
     for (FCurve *fcurve : channelbag.fcurves()) {
       StringRefNull fcurve_path(fcurve->rna_path());
+      /* A curve's array index is not bounded by the file: one the destination array does not
+       * have takes no part. */
       if (fcurve_path == loc_path) {
-        transform_fcurves.location[fcurve->array_index].fcurve = fcurve;
+        if (transform_fcurves.location.index_range().contains(fcurve->array_index)) {
+          transform_fcurves.location[fcurve->array_index].fcurve = fcurve;
+        }
       }
       else if (fcurve_path == rot_path) {
-        transform_fcurves.rotation[fcurve->array_index].fcurve = fcurve;
+        if (transform_fcurves.rotation.index_range().contains(fcurve->array_index)) {
+          transform_fcurves.rotation[fcurve->array_index].fcurve = fcurve;
+        }
       }
       else if (fcurve_path == scale_path) {
-        transform_fcurves.scale[fcurve->array_index].fcurve = fcurve;
+        if (transform_fcurves.scale.index_range().contains(fcurve->array_index)) {
+          transform_fcurves.scale[fcurve->array_index].fcurve = fcurve;
+        }
       }
       else if (fcurve_path == rotation_mode_path) {
         BLI_assert(rotation_mode_fcurve == nullptr);
@@ -700,8 +708,11 @@ static void paste_world_space(Main &bmain,
   ClipboardData clipboard_data;
   for (FCurve *fcurve : channelbag.fcurves()) {
     BLI_assert(fcurve != nullptr);
+    if (fcurve->array_index < 0 || fcurve->array_index >= 12) {
+      continue; /* Not bounded by the file: an index past the 12 kept takes no part. */
+    }
     Array<FCurve *> &fcurves = clipboard_data.lookup_or_add(fcurve->rna_path(),
-                                                            Array<FCurve *>(12));
+                                                            Array<FCurve *>(12, nullptr));
     fcurves[fcurve->array_index] = fcurve;
   }
 

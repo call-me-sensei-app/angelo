@@ -140,8 +140,11 @@ def main():
                                             connection_name="Grok QA", api_key=KEY)
     grok = next(r for r in ui.connections().records.values() if r["mode"] == "grok_api")
     account = account_name(grok["id"], profile)
+    from angelo_agent import credential_binding
     pump_until(idle)
-    check("remember_is_on_by_default", 'FINISHED' in result and fake.items.get(account) == KEY)
+    check("remember_is_on_by_default", 'FINISHED' in result
+          and credential_binding.unpack_stored(fake.items.get(account)) == (
+              credential_binding.provider_route("grok_api"), KEY))
     check("saved_automatically_without_prompt", all(call[2] is False for call in fake.calls))
     check("no_key_in_connection_metadata", KEY not in ui.connections().path.read_text())
     check("typed_key_verified", ui.connection_ready(grok))
@@ -163,7 +166,9 @@ def main():
     check("memory_only_is_labelled", "Key in memory only · enter it again after restarting" in _draw())
     __import__("angelo_agent.grant_guard").grant_guard.stand_in().new_connection('EXEC_DEFAULT', connection_id=grok["id"], remember_key=True)
     pump_until(idle)
-    check("remember_current_key_without_retyping", fake.items.get(account) == OTHER)
+    check("remember_current_key_without_retyping",
+          credential_binding.unpack_stored(fake.items.get(account)) == (
+              credential_binding.provider_route("grok_api"), OTHER))
 
     __import__("angelo_agent.grant_guard").grant_guard.stand_in().new_connection('EXEC_DEFAULT', group="CODING", provider="ANTHROPIC", method="API_KEY",
                                    connection_name="Claude QA", api_key=KEY)

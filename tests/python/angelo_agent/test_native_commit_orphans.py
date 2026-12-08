@@ -73,6 +73,9 @@ class Block:
 
     def as_pointer(self):
         return id(self)
+    @property
+    def session_uid(self):   # A session number, as Blender's own.
+        return id(self)
 
 
 class PathTests(unittest.TestCase):

@@ -144,11 +144,14 @@ class UpdateRestartTests(unittest.TestCase):
         saves = [(name, args) for name, args, _kwargs in self.notices.record.operators if name.startswith("wm.save")]
         return saves, launched
 
-    def test_a_pending_question_is_asked_and_the_restart_waits(self):
-        saves, launched = self.save(pending=True)
-        self.assertEqual(saves, [("wm.save_mainfile", ("INVOKE_DEFAULT",))])
-        self.assertEqual(launched, [], "the restart waits for the save")
-        self.assertTrue(self.restart._watch["asking"])
+    def test_a_pending_question_stops_the_restart_and_saves_nothing(self):
+        """The question's answer is native and invisible to the restart, so a save it did not make could otherwise
+        authorize it (the review of 7dcf445cc78, MUST 1): Save and Restart says to save first."""
+        notices = []
+        with patch.object(self.restart, "_notice", side_effect=lambda *args: notices.append(args)):
+            saves, launched = self.save(pending=True)
+        self.assertEqual((saves, launched, self.restart._watch), ([], [], None))
+        self.assertEqual(notices, [(self.restart.SAVE_FAILED_TITLE, self.restart.SAVE_FAILED_BODY)])
 
     def test_a_recovery_copy_says_why_and_never_saves(self):
         notices = []
@@ -157,34 +160,16 @@ class UpdateRestartTests(unittest.TestCase):
         self.assertEqual((saves, launched), ([], []))
         self.assertEqual(notices, [(self.restart.SAVE_FAILED_TITLE, self.restart.RECOVERY_COPY_BODY)])
 
-    def test_only_a_save_of_the_document_to_its_own_path_continues_the_restart(self):
-        """A snapshot capture or a Save Copy elsewhere runs save_post too; neither is the document saved."""
-        import os
-        import tempfile
-        launched = []
-        with tempfile.TemporaryDirectory() as directory:
-            document, other = os.path.join(directory, "stool.blend"), os.path.join(directory, "copy.blend")
-            for path in (document, other):
-                open(path, "wb").close()
-            self.notices.bpy.data.filepath, self.notices.bpy.data.is_dirty = document, False
-            state = os.path.join(directory, "state")
-            pending = [True]
-            native = SimpleNamespace(_angelo_checkpoint=SimpleNamespace(restored_save_pending=lambda: pending[0]))
-            ui = SimpleNamespace(state_directory=lambda: state)
-            with patch.dict(sys.modules, {"_bpy": native, "angelo_agent.ui": ui}), \
-                    patch.object(self.restart, "launch", side_effect=lambda *args: launched.append(args)), \
-                    patch.object(self.restart, "_dirty_images", return_value=[]):
-                self.restart._watch = {"offer": "o", "ready": "r", "saved_path": None, "failed": False,
-                                       "opened": 0.0 + __import__("time").monotonic(), "asking": True}
-                self.restart._on_saved(os.path.join(state, "checkpoints", "x", "scene.blend"))   # A capture.
-                self.restart._on_saved(other)                                                # A Save Copy.
-                self.assertEqual(self.restart._watch_save(), 0.3)
-                self.restart._on_saved(document)   # The document, but its question is still open: not saved.
-                self.assertEqual(self.restart._watch_save(), 0.3)
-                pending[0] = False
-                self.assertIsNone(self.restart._watch_save())
-                settle(self.notices.bpy)
-        self.assertEqual(len(launched), 1)
+    def test_no_later_save_continues_a_restart_it_stopped(self):
+        """After Save and Restart stopped for the question, the person's own File > Save (its question answered), a
+        Save Copy or a snapshot capture runs save_post: none of them restarts."""
+        saves, launched = self.save(pending=True)
+        for path in ("/work/stool.blend", "/work/copy.blend"):
+            for handler in list(self.notices.bpy.app.handlers.save_post):
+                handler(path, None)
+        self.notices.bpy.data.is_dirty = False
+        settle(self.notices.bpy)
+        self.assertEqual(launched, [])
 
     def test_without_a_question_the_file_is_saved_and_the_restart_goes_on(self):
         saves, launched = self.save(pending=False)

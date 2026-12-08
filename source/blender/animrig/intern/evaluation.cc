@@ -6,6 +6,7 @@
  * \ingroup animrig
  */
 
+#include "ANIM_action_layers.hh"
 #include "ANIM_evaluation.hh"
 
 #include "BKE_animsys.hh"
@@ -28,14 +29,6 @@ namespace animrig {
 using namespace internal;
 
 /**
- * Blend the intermediate_result into the final_result based on the layer
- * weight and mix mode.
- */
-void blend_layer_results(EvaluationResult &final_result,
-                         const EvaluationResult &intermediate_result,
-                         const Layer &current_layer);
-
-/**
  * Apply the result of the animation evaluation to the given data-block.
  *
  * \param flush_to_original: when true, look up the original data-block (assuming the given one is
@@ -50,34 +43,18 @@ EvaluationResult evaluate_action(PointerRNA &animated_id_ptr,
                                  const slot_handle_t slot_handle,
                                  const AnimationEvalContext &anim_eval_context)
 {
-  EvaluationResult result;
-
-  /* Evaluate each layer in order. */
-  for (Layer *layer : action.layers()) {
-    if (layer->influence <= 0.0f) {
-      /* Don't bother evaluating layers without influence. */
-      continue;
+  /* Angelo: muted layers and, while any layer is soloed, layers that are not soloed do not play;
+   * the rest blend bottom to top with upstream's NLA math (ANIM_action_layers.hh). A single layer
+   * (every upstream Action) is taken as-is, exactly as before. */
+  if (action.layers().size() == 1) {
+    Layer *layer = action.layer(0);
+    if (layer->influence <= 0.0f || !layer_is_evaluated(action, *layer)) {
+      return {};
     }
-
-    EvaluationResult layer_result = evaluate_layer(
-        animated_id_ptr, action, *layer, slot_handle, anim_eval_context);
-    if (!layer_result) {
-      continue;
-    }
-
-    if (!result) {
-      /* Simple case: no results so far, so just use this layer as-is. There is
-       * nothing to blend/combine with, so ignore the influence and combination
-       * options. */
-      result = std::move(layer_result);
-      continue;
-    }
-
-    /* Complex case: blend this layer's result into combined result. */
-    blend_layer_results(result, layer_result, *layer);
+    return evaluate_layer(animated_id_ptr, action, *layer, slot_handle, anim_eval_context);
   }
-
-  return result;
+  const Vector<Layer *> layers = evaluated_layers(action);
+  return evaluate_layer_stack(animated_id_ptr, action, layers, slot_handle, anim_eval_context);
 }
 
 void evaluate_and_apply_action(PointerRNA &animated_id_ptr,
@@ -250,50 +227,6 @@ static EvaluationResult evaluate_strip(PointerRNA &animated_id_ptr,
   }
 
   return {};
-}
-
-void blend_layer_results(EvaluationResult &final_result,
-                         const EvaluationResult &intermediate_result,
-                         const Layer &current_layer)
-{
-  /* TODO?: store the layer results sequentially, so that we can step through
-   * them in parallel, instead of iterating over one and doing map lookups on
-   * the other. */
-
-  for (const auto &channel_result : intermediate_result.items()) {
-    const PropIdentifier &prop_ident = channel_result.key;
-    AnimatedProperty *last_prop = final_result.lookup_ptr(prop_ident);
-    const AnimatedProperty &anim_prop = channel_result.value;
-
-    if (!last_prop) {
-      /* Nothing to blend with, so just take (influence * value). */
-      final_result.store(prop_ident.rna_path,
-                         prop_ident.array_index,
-                         anim_prop.value * current_layer.influence,
-                         anim_prop.prop_rna);
-      continue;
-    }
-
-    /* TODO: move this to a separate function. And write more smartness for rotations. */
-    switch (current_layer.mix_mode()) {
-      case Layer::MixMode::Replace:
-        last_prop->value = anim_prop.value * current_layer.influence;
-        break;
-      case Layer::MixMode::Offset:
-        last_prop->value = math::interpolate(
-            current_layer.influence, last_prop->value, anim_prop.value);
-        break;
-      case Layer::MixMode::Add:
-        last_prop->value += anim_prop.value * current_layer.influence;
-        break;
-      case Layer::MixMode::Subtract:
-        last_prop->value -= anim_prop.value * current_layer.influence;
-        break;
-      case Layer::MixMode::Multiply:
-        last_prop->value *= anim_prop.value * current_layer.influence;
-        break;
-    };
-  }
 }
 
 namespace internal {

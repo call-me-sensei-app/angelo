@@ -58,6 +58,8 @@ struct SubsurfaceModule {
 
   /* Process direct and indirect radiance separately. */
   bool use_split_radiance_ = false;
+  /* Mark SSS tiles + 3x3 halo in Film's adaptive SSS protection mask on warmup samples. */
+  bool32_t adaptive_mark_sss_ = 0;
 
  public:
   SubsurfaceModule(Instance &inst) : inst_(inst)

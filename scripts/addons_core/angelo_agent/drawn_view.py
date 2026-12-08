@@ -16,7 +16,8 @@ RNA); a change to only those is drawn after the next change the settings do show
 
 WAIT = 2.0    # A view's frame is awaited at most this long: a window that is not drawn (minimized) still gets pictures.
 RESUMED = 1.0  # A wait not asked about for this long was left off (a hold, hidden panels): the next one starts afresh.
-_drawn = {}   # RegionView3D pointer -> (settings, perspective matrix) of its last frame.
+_drawn = {}   # Region session number -> (settings, perspective matrix) of its view's last frame (never the
+# RegionView3D's address: a replacement can arrive at it with copied settings before its region draws).
 _waiting = {}  # Who waits (a session's picture) -> (when it began waiting for its view's frame, when it last asked).
 gave_up = [0]  # Fixtures: waits that ran out (``WAIT``) this launch.
 
@@ -26,7 +27,8 @@ def _flat(values):
 
 
 def _pointer(value):
-    return value.as_pointer() if value is not None else None
+    """An ID's session number (never its address: a later ID can have a freed one's)."""
+    return int(value.session_uid) if value is not None else None
 
 
 def settings(space, rv3d, width, height, scene):
@@ -54,26 +56,27 @@ def note(space, rv3d, region, scene):
     """PRE_VIEW of a 3D view: the settings and matrices this frame draws with."""
     if rv3d is None or region is None or not hasattr(rv3d, "view_rotation"):
         return
-    key = rv3d.as_pointer()
+    key = region.session_uid
     _drawn.pop(key, None)   # Last noted last: only views not drawn for longest are dropped.
     _drawn[key] = (settings(space, rv3d, region.width, region.height, scene), _flat(rv3d.perspective_matrix))
     if len(_drawn) > 64:   # Views closed long ago (each window's handful at most is live).
         del _drawn[next(iter(_drawn))]
 
 
-def current(space, rv3d, width, height, scene):
-    """Whether ``rv3d``'s matrices now are those a frame drew from exactly its settings now."""
-    kept = _drawn.get(rv3d.as_pointer())
+def current(space, rv3d, width, height, scene, region):
+    """Whether ``rv3d``'s matrices now are those a frame of ``region`` (the region that draws it) drew from exactly
+    its settings now."""
+    kept = _drawn.get(region.session_uid)
     return kept is not None and kept == (settings(space, rv3d, width, height, scene), _flat(rv3d.perspective_matrix))
 
 
 def ready(key, area, found, scene, now, covered=False):
-    """Whether ``key``'s picture through the view ``found`` (``(region_3d, width, height)`` of ``area``, or None: no
+    """Whether ``key``'s picture through the view ``found`` (``(region_3d, width, height, region)`` of ``area``, or None: no
     view) may be decided now: no view, its matrices current, or its frame awaited ``WAIT`` already (asked about at
     least every ``RESUMED``; a wait left off longer starts again). Otherwise its regions are tagged, so the frame
     that brings its matrices up to date comes, and the caller tries again. ``covered``: Angelo's start-up cover is
     up (``angelo_live_windows.covered``), under which no view draws, so that time is never counted against ``WAIT``."""
-    if found is None or current(area.spaces.active, found[0], found[1], found[2], scene):
+    if found is None or current(area.spaces.active, found[0], found[1], found[2], scene, found[3]):
         _waiting.pop(key, None)
         return True
     began, asked = _waiting.get(key, (now, now))

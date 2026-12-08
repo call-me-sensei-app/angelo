@@ -43,6 +43,8 @@ bool live_is_part(PyObject *object);
 PyObject *live_draw(PyObject *self, PyObject *args, PyObject *kwds);
 PyObject *live_camera_draw(PyObject *self, PyObject *args, PyObject *kwds);
 PyObject *live_region_tabs(PyObject *self, PyObject *area);
+PyObject *live_depsgraph_evaluated(PyObject *self, PyObject *args);
+PyObject *live_depsgraph_update_count(PyObject *self, PyObject *args);
 PyObject *live_shader_state(PyObject *self, PyObject *args, PyObject *kwds);
 PyObject *live_pipeline_stats(PyObject *self, PyObject *args);
 PyObject *live_pipelines_pending(PyObject *self, PyObject *args);

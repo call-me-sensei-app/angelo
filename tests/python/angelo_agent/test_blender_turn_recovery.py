@@ -34,7 +34,9 @@ chat starts in Auto):
   changed stays, and the person and the model are told exactly that.
 * The receipt of a request says how it went: a script that raised, and which
   round of a later request received the view the model asked for.
-* A script that uses the application preferences says so on its approval card.
+* A script that uses the application preferences says so on its approval card. Declining it ends the turn, and
+  the chat's last row says to the person that the step and anything after it did not run (translated: checked in
+  the Arabic pass), never the model-facing error.
 
 Run through ``run_native_suites.py --gui --include test_blender_turn_recovery``;
 check ``turn-recovery.json`` for ``success`` and ``phase == "complete"``.
@@ -96,7 +98,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def actions():
@@ -310,6 +312,11 @@ def progress_phase(phase, controller):
     if phase == "progress_arabic":
         from angelo_agent.ui_text import is_rtl
         checks["progress_arabic_is_right_to_left"] = is_rtl()
+        from angelo_agent.ui_text import display_notice
+        row = state.get("declined_row") or {}
+        shown = display_notice(row) if row else ""
+        state["declined_row_arabic"] = shown
+        checks["the_decline_row_is_translated"] = bool(shown) and shown != row.get("text")
         capture("progress-3-arabic.png")
         bpy.context.preferences.view.language = 'en_US'
         area, _ = chat()
@@ -614,8 +621,18 @@ def tick():
             if not wait(lambda: not controller.busy):
                 return .2
             checks["a_decline_still_ends_the_turn"] = controller.status == "Interrupted" and played() == 14
+            from angelo_agent import stopped_request
+            notices = rows("system")
+            state["declined_row"] = notices[-1] if notices else None
+            # The turn's last word is the person's, translated, not the model-facing error (2.2.0).
+            last = notices[-1] if notices else {}
+            checks["a_decline_tells_the_person_what_did_not_run"] = (
+                last.get("text") == stopped_request.DECISION_ROWS["DECLINED"]
+                and (last.get("i18n") or [None])[0] == last.get("text")
+                and (last.get("stopped_request") or {}).get("decision") == "DECLINED")   # Kept on the stored row.
+            capture("recovery-7-declined.png")
             from angelo_agent import chat_view
-            chat_view._scroll[(chat()[0].as_pointer(), controller.state["id"])] = 10 ** 6  # The top of the transcript: its first work group.
+            chat_view._scroll[(chat()[0].session_uid, controller.state["id"])] = 10 ** 6  # The top of the transcript: its first work group.
             chat()[0].tag_redraw()
             state["phase"] = "progress_rows"
             return .5

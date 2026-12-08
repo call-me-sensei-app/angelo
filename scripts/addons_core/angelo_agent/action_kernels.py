@@ -19,6 +19,7 @@ from .action_nodes import _material, _geometry
 from .action_object import _transform, _parent, _constraint, _keyframe, _armature, _bind
 from . import action_camera_light
 from .action_property import apply_property_set
+from .program_transfers import record_settings
 from .action_world import apply_world_configure
 from . import action_object_management as management
 from . import action_animation as animation
@@ -29,12 +30,13 @@ from . import action_constraints as constraints
 from . import action_bones as bones
 from . import action_particles as particles
 from . import action_operators as operators
-from . import anim_keys, anim_key_edits, anim_fmodifiers, anim_copy, anim_actions, anim_nla, anim_markers
-from .action_schemas import CONSTRAINT_SETTINGS
+from . import anim_keys, anim_key_edits, anim_fmodifiers, anim_copy, anim_actions, anim_nla, anim_markers, anim_layers
+from .action_schemas import CONSTRAINT_SETTINGS, WRAPPED_KINDS
 
 
 _ANIMATION_KERNELS = {'keyframe_edit': anim_key_edits.edit, 'fcurve_modifier': anim_fmodifiers.apply,
-                      'keyframe_copy': anim_copy.apply, 'action_set': anim_actions.apply, 'nla_edit': anim_nla.apply}
+                      'keyframe_copy': anim_copy.apply, 'action_set': anim_actions.apply, 'nla_edit': anim_nla.apply,
+                      'anim_layer': anim_layers.apply_typed}
 
 
 def runtime_capabilities():
@@ -53,22 +55,33 @@ def apply_operation(context, operation):
     if not isinstance(context, StagedActionContext):
         raise RefusalError('Native kernels require an explicit StagedActionContext', code='INTERNAL_ERROR')
     operation = validate_operation(operation)
+    result = _apply(context, operation)
+    # Whatever the kind: the settings paths it declares writing reach replay and the storage seal.
+    record_settings(context, operation)
+    return result
+
+
+def _apply(context, operation):
     kind = operation['kind']
+    if kind in WRAPPED_KINDS:   # One of Angelo's reviewed operators on its staged target (wrapped_op_runner).
+        from . import wrapped_op_runner
+        obj = context.resolve(operation['target'])
+        assert_evaluation_budget(context, obj)
+        return wrapped_op_runner.run(context, obj, operation)
     if kind == 'create_primitive':
         return _primitive(context, operation)
     if kind == 'armature_create':
         return _armature(context, operation)
     if kind in {'camera_create', 'light_create'}:
         return action_camera_light.create(context, operation)
-    if kind == 'property_set':
+    if kind in {'property_set', 'property_keyframe'}:
         # The owner may be the stage scene, which has no evaluation budget of its own.
-        return apply_property_set(context, operation)
+        apply = apply_property_set if kind == 'property_set' else animation.key_properties
+        return apply(context, operation)
     if kind == 'world_configure':
         return apply_world_configure(context, operation)
     if kind == 'visibility_set':
         return visibility.apply(context, operation)
-    if kind == 'property_keyframe':
-        return animation.key_properties(context, operation)
     if kind == 'object_duplicate':
         return management.duplicate(context, operation)
     if kind == 'object_convert':
@@ -83,20 +96,74 @@ def apply_operation(context, operation):
     if kind == 'batch':  # Copies of a staged unit; the kernel resolves and bounds its sources.
         from . import action_batch
         return action_batch.apply(context, operation)
+    if kind == 'anime_hair_strand':
+        from .action_anime_ops import apply_anime_hair_strand
+        return apply_anime_hair_strand(context, operation)
+    if kind == 'anime_lineart':
+        from .action_anime_ops import apply_anime_lineart
+        return apply_anime_lineart(context, operation)
+    if kind == 'anime_lighting':
+        from .action_anime_ops import apply_anime_lighting
+        return apply_anime_lighting(context, operation)
+    if kind == 'create_lathe':
+        from .action_parametric_ops import apply_create_lathe
+        return apply_create_lathe(context, operation)
+    if kind == 'create_sweep':
+        from .action_parametric_ops import apply_create_sweep
+        return apply_create_sweep(context, operation)
+    if kind == 'scene_studio_setup':
+        from .action_studio_ops import apply_scene_studio_setup
+        return apply_scene_studio_setup(context, operation)
+    if kind == 'object_arrange':
+        from .action_placement_ops import apply_object_arrange
+        return apply_object_arrange(context, operation)
+    if kind == 'anime_character_base':
+        from .anime_char_ops import apply_anime_character_base
+        return apply_anime_character_base(context, operation)
     obj = context.resolve(operation['target'])
     assert_evaluation_budget(context, obj)
     _guard_index_scope(context, obj, operation)
+    if kind == 'material_pbr_preset':
+        from .action_pbr_ops import apply_material_pbr_preset
+        return apply_material_pbr_preset(context, obj, operation)
+    if kind == 'object_place_on_surface':
+        from .action_placement_ops import apply_object_place_on_surface
+        return apply_object_place_on_surface(context, obj, operation)
+    if kind == 'anime_cel_shader':
+        from .action_anime_ops import apply_anime_cel_shader
+        return apply_anime_cel_shader(context, obj, operation)
+    if kind == 'anime_outline':
+        from .action_anime_ops import apply_anime_outline
+        return apply_anime_outline(context, obj, operation)
+    if kind == 'anime_face_normals':
+        from .action_anime_ops import apply_anime_face_normals
+        return apply_anime_face_normals(context, obj, operation)
+    if kind in {'anime_eye_kit', 'anime_hair_style', 'anime_face_sdf_shader', 'anime_garment_fit', 'anime_character_check'}:
+        from .anime_char_ops import dispatch_anime_character_op
+        return dispatch_anime_character_op(context, obj, operation)
     if kind == 'transform':
         return _transform(context, obj, operation)
+    if kind == 'object_align':
+        from .action_spatial import apply_object_align
+        return apply_object_align(context, obj, operation)
     if kind == 'mesh_separate':
         return join_separate.separate(context, obj, operation)
+    if kind == 'mesh_boolean':
+        from .action_boolean_ops import apply_mesh_boolean
+        return apply_mesh_boolean(context, obj, operation)
+    if kind == 'mesh_cleanup':
+        from .action_mesh_hygiene_ops import apply_mesh_cleanup
+        return apply_mesh_cleanup(context, obj, operation)
+    if kind == 'mesh_bridge_fill':
+        from .action_mesh_hygiene_ops import apply_mesh_bridge_fill
+        return apply_mesh_bridge_fill(context, obj, operation)
     if kind == 'curve_points':
         return curves.set_points(context, obj, operation)
     if kind == 'operator_run':
         return operators.run(context, obj, operation)
     if kind == 'object_join':
         return join_separate.join(context, obj, operation)
-    if kind.startswith('mesh_'):
+    if kind.startswith('mesh_') or kind in {'pattern_linear', 'pattern_radial'}:
         return _mesh_edit(context, obj, operation)
     if kind in {'modifier_add', 'modifier_configure'}:
         return _modifier(context, obj, operation)
@@ -126,6 +193,10 @@ def apply_operation(context, operation):
         return animation.add_shape_key(context, obj, operation)
     if kind == 'shape_key_value':
         return animation.set_shape_key(context, obj, operation)
+    if kind in {'shape_key_sync', 'shape_key_cleanup', 'shape_key_batch'}:
+        from . import shape_key_ops
+        return {'shape_key_sync': shape_key_ops.apply_sync, 'shape_key_cleanup': shape_key_ops.apply_cleanup,
+                'shape_key_batch': shape_key_ops.apply_batch}[kind](context, obj, operation)
     if kind == 'nla_push_down':
         return animation.push_down(context, obj, operation)
     if kind in {'material_principled', 'shader_nodes'}:
@@ -159,6 +230,9 @@ def apply_operation(context, operation):
         return action_camera_light.configure(context, obj, operation)
     if kind == 'bone_set':
         return bones.apply(context, obj, operation)
+    if kind == 'hand_grab_prop':
+        from . import hand_grab_ops
+        return hand_grab_ops.apply_staged(context, obj, operation)
     if kind == 'particle_set':
         return particles.apply(context, obj, operation)
     raise RefusalError('No kernel is registered for this catalog action', code='INTERNAL_ERROR')

@@ -11,6 +11,7 @@ for the contract the two share; ``test_blender_node_drop_targets`` drags in the 
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+from package_isolation import stubbed_modules  # noqa: E402  The package left as it was (no stand-in modules).
 
 import re
 import shutil
@@ -53,7 +54,7 @@ def _bpy_modules():
 
 
 MODULES = _bpy_modules()
-with mock.patch.dict(sys.modules, MODULES):
+with stubbed_modules(MODULES):
     from angelo_agent import flow_drop, flow_nodes  # noqa: E402
 
 
@@ -104,7 +105,7 @@ class LibraryTests(unittest.TestCase):
     def test_every_image_in_drop_order_and_models_are_named_not_dropped(self):
         images = {7: image(str(self.file)), 9: image("", packed_file=object())}
         entries = flow_drop.parse("image-id:7\nmodel:Chair\nimage-file:%s\nimage-id:9\n" % self.file)
-        with mock.patch.dict(sys.modules, MODULES):
+        with stubbed_modules(MODULES):
             ids, models, failures = flow_drop.library_images(entries, images.get, self.import_image, {}, items_of)
         self.assertEqual(ids, ["asset-1", "asset-2", "asset-3"])
         self.assertEqual(models, ["Chair"])
@@ -112,7 +113,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.imported, [b"png", b"png", b"pixels"], "a packed image is written out, then imported")
 
     def test_an_image_on_disk_is_used_as_is_unless_edited(self):
-        with mock.patch.dict(sys.modules, MODULES):
+        with stubbed_modules(MODULES):
             self.assertEqual(flow_drop.image_file(image(str(self.file)), str(self.folder / "t")), str(self.file))
             edited = image(str(self.file), is_dirty=True)
             self.assertNotEqual(flow_drop.image_file(edited, str(self.folder / "t")), str(self.file))
@@ -124,7 +125,7 @@ class LibraryTests(unittest.TestCase):
         broken = self.folder / "broken.png"
         broken.write_bytes(b"x")
         entries = flow_drop.parse("image-file:%s\nimage-file:%s" % (broken, self.file))
-        with mock.patch.dict(sys.modules, MODULES):
+        with stubbed_modules(MODULES):
             ids, _, failures = flow_drop.library_images(entries, {}.get, self.import_image, {}, items_of)
         self.assertEqual(ids, ["asset-2"])
         self.assertEqual(failures, ["Select a regular image file"])
@@ -137,7 +138,7 @@ class LibraryTests(unittest.TestCase):
                                   "studio-item:models/%s.blend/Object/A column\n"
                                   "studio-item:images/33333333-3333-3333-3333-333333333333.blend/Material/Gone"
                                   % (one, one, model))
-        with mock.patch.dict(sys.modules, MODULES):
+        with stubbed_modules(MODULES):
             ids, _, failures = flow_drop.library_images(entries, {}.get, self.import_image, library, items_of)
         self.assertEqual(ids, [one], "one step per item, its pictures together")
         self.assertEqual(self.imported, [], "never imported a second time")

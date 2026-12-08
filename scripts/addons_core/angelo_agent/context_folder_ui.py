@@ -94,8 +94,8 @@ def register():
     from . import chat_destinations
     bpy.utils.register_class(ANGELO_OT_context_folder)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
-        "context_folder", TITLE, WHY, glyph="feedback", order=87, operator=ANGELO_OT_context_folder.bl_idname,
-        placement="footer", lead_only=True, owner="context_folder_ui"))
+        "context_folder", TITLE, WHY, glyph="folder", order=87, operator=ANGELO_OT_context_folder.bl_idname,
+        placement="footer", lead_only=True, owner="context_folder_ui", opens="files"))
 
 
 def unregister():

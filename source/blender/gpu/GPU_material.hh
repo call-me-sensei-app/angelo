@@ -106,6 +106,9 @@ enum eGPUMaterialFlag {
   /* Signals scene time use. */
   GPU_MATFLAG_SCENE_TIME = (1 << 25),
 
+  /* Signals multiple BSDF nodes competing for the same GBuffer closure bin (stochastic). */
+  GPU_MATFLAG_STOCHASTIC_CLOSURE = (1 << 26),
+
   /* Tells the render engine the material was just compiled or updated. */
   GPU_MATFLAG_UPDATED = (1 << 29),
 };

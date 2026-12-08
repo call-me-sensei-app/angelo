@@ -1,34 +1,23 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Only the person grants (doc/angelo/grant_operators.rst): every operator and setting that grants, widens or consents
-to anything takes effect only from the person's own click, never from a script, an add-on or a keymap entry.
+takes effect only from the person's own click, never from a script, an add-on or a keymap entry.
 
-Found by the Copy setup break-it review (2026-11-14, M1): any Python, an agent script that runs without review
-included, could call ``bpy.ops.angelo.external_app_copy_setup(app="other")`` or the existing Connect and give an
-outside app access with every default level. The re-review (r2) showed that any guard Python holds can be undone by
-Python, so the person's presence is now C's to say (grant_authority, doc/angelo/grant_operators.rst "Authority in
-C"). For every such operator (``grant``):
+Authority lives in C (grant_authority). For every guarded operator (``grant``):
+* Never while an agent script runs (``script_running``), and never in background mode unless Angelo's own decision
+  opened a C grant scope (``automatic``).
+* Only with the person: a C grant scope opened by their press's ticket on an Angelo surface (``ticketed``), or the
+  ticket C minted for their real press on Blender's own button (``UI_TICKET``).
+* An operator that only narrows is not a grant; one that does both declares ``widens``.
 
-* **Never while an agent script runs** (``script_running``), and **never in background mode** (no person there)
-  unless Angelo's own decision opened a C grant scope (``automatic``: the chat's Auto policy, a headless session, a
-  worker's approval route).
-* **Only with the person**: a C grant scope their press's ticket opened on one of Angelo's own surfaces
-  (``ticketed``: the chat canvas, card hosts, the AI Providers page and its sheet), or the ticket C minted for their
-  real press on Blender's own button for this operator (``UI_TICKET``). Keys, keymap items, a direct ``bpy.ops`` call
-  and anything Python holds give neither.
-* An operator that only narrows (Disconnect, Ask before changes) is not a grant; one that does both says when it
-  widens (``widens``), and only that is guarded.
+Widening settings change only in a C grant scope or from Preferences (``setting``). No ``bpy`` at import."""
 
-Settings that widen (``ANGELO_Preferences.allow_local_cli``, ``helper_standing_consent``, the agents' executables)
-change only in a C grant scope or from the Preferences editor (``setting``). The confinement
-(doc/angelo/script_confinement.rst) keeps an agent script from Angelo's files and operators. This module needs no
-``bpy`` at import, so it is host-testable."""
-
+import itertools
 import threading
 import time
-
-from . import canvas_focus, grant_hints   # Which hits are controls; a press before its control armed: a hint.
+from . import consent_cap, grant_focus, grant_hints   # C's regions (capped); a refused focus; a press too soon.
 from .ui_text import n_, rpt_
+_INVOCATIONS = itertools.count(1)   # A dialog's invocation number (``guarded_invoke``): never given twice.
 
 UI_TICKET = "ui"   # The digest of a ticket C mints for a real press on Blender's own button for an operator.
 SCRIPT_TOOLS = frozenset({"angelo_execute_python"})
@@ -154,9 +143,8 @@ def grant(auto=False):
             if hasattr(self, "widens") and not self.widens(context):
                 return invoke(self, context, event)   # Narrowing: open to anything.
             reason, how = admission(cls.bl_idname)
-            # The instance, and what its dialog acts on as it opens (grant_gestures.dialog_target): its OK is for that.
-            dialog = "dialog:%d:%s" % (getattr(self, "as_pointer", lambda: id(self))(),
-                                       grant_gestures.target_key(self, context))
+            # This invocation (never its address) and what its dialog acts on (grant_gestures.dialog_target).
+            dialog = "dialog:%d:%s" % (next(_INVOCATIONS), grant_gestures.target_key(self, context))
             guard = _authority().GUARD
             if reason is None:   # Its dialog keeps the person's consent in C for its confirm (this instance only).
                 held = guard.carry(cls.bl_idname, UI_TICKET, dialog, browse) if how == UI_TICKET else \
@@ -231,11 +219,11 @@ ENTRIES = {}   # "module.qualname" of every function behind a grant, wrapped by 
 
 
 def inside_agent_code():
-    """Whether agent code is executing right now (``agent_script``): what an entry point refuses. Not a chat's
-    script call being marked executing, which the executor's own run of that script is. The confinement's stack
-    check counts too (a script cannot clear it; doc/angelo/script_confinement.rst)."""
+    """Whether agent code is executing right now (``agent_script``): what an entry point refuses. Not a chat's script
+    call marked executing, which the executor's own run of that script is. The confinement's stack check counts (a
+    script cannot clear it; doc/angelo/script_confinement.rst), and so does an agent-started modal (``agent_modal``)."""
     from . import script_confinement
-    return script_confinement.confined() or getattr(_here, "depth", 0) > 0
+    return script_confinement.confined() or getattr(_here, "depth", 0) > 0 or script_confinement.agent_modal()
 
 
 PLAIN = (bool, int, float, str, bytes, type(None))   # Values that answer the same each time they are read.
@@ -433,27 +421,27 @@ def value_digest(value):
 
 def canvas_regions(window, region, surface, hits, scale, rtl, prefix="canvas.", shielded=SHIELDED, focus=None,
                    popover=None, focus_moves=False):
-    """Tell C where ``surface`` draws its controls now: ``hits`` are ``(rect, action, value)`` laid out unscaled in
-    ``region`` (mirrored in a right-to-left language; only input Blender routes to it reaches them), and which has
-    keyboard focus (``focus``: ``(action, value)`` or None). C takes the focus as the person's only right after their
-    own Tab or press on it (the maintainer's keyboard ruling); a key on it then mints its ticket. ``popover`` False: no popover is open on the surface, so
-    one the person opened (``opened``) has closed. ``focus_moves``: the focus is a control a movement key acts on
-    (a slider), the only kind an arrow mints for. Nothing while an agent script runs."""
+    """Tell C where ``surface`` draws its controls now: ``hits`` (``(rect, action, value)``, unscaled in ``region``,
+    mirrored in a right-to-left language; only input Blender routes to it reaches them) and the keyboard focus
+    (``(action, value)`` or None: C takes it as the person's only after a Tab this surface took via
+    ``canvas_focus.tab_taken``, a press on it, or in a popover they opened). ``popover`` False: one the person opened
+    has closed. ``focus_moves``: a control a movement key acts on (a slider). While an agent script runs, only clearing."""
     grant_authority = _authority()
-    if not grant_authority.available() or script_running():
+    if not grant_authority.available() or (script_running() and hits):   # Clearing them only narrows: always.
         return
     regions = []
-    for (x, y, width, height), action, value in canvas_focus.controls(hits)[:MAX_REGIONS]:   # A shield is none.
-        left = region.width - (x + width) * scale if rtl else x * scale
-        regions.append((int(region.x + left), int(region.y + y * scale), int(width * scale), int(height * scale),
-                        prefix + action, value_digest(value), action in shielded))
+    for (x, y, width, height), action, value in consent_cap.capped(surface, hits, shielded, MAX_REGIONS):
+        left = region.x + (region.width - (x + width) * scale if rtl else x * scale)   # Whole pixels (consent_cap):
+        box = consent_cap.inward(left, region.y + y * scale, width * scale, height * scale, action in shielded)
+        regions += [box + (prefix + action, value_digest(value), action in shielded)] if box else []
     try:
-        if popover is False and getattr(grant_authority.GUARD, "close_surface", None) is not None:
+        if popover is False and not script_running() and getattr(grant_authority.GUARD, "close_surface", None):
             grant_authority.GUARD.close_surface(window.as_pointer(), surface)
         grant_authority.GUARD.consent_regions(window.as_pointer(), surface, tuple(regions), region.as_pointer())
         action, value = focus if focus else ("", None)
-        grant_authority.GUARD.focus(window.as_pointer(), surface, prefix + action if action else "",
-                                    value_digest(value) if action else "", bool(focus_moves and action))
+        if not script_running():   # Else only clearing got here (narrowing): C refuses naming a focus then. Kept:
+            grant_focus.report(grant_authority.GUARD, window, surface, prefix + action if action else "",
+                               value_digest(value) if action else "", regions, focus_moves)   # whether C took it.
     except (PermissionError, ValueError, TypeError) as error:
         print("Angelo: a surface's controls were not registered:", error)
 
@@ -472,12 +460,24 @@ def said_refusal(error):
 
 
 def opened(window, surface):
-    """A popover ``surface`` shows, opened by the person: C takes it as theirs only in the scope of their own ticketed
-    press or key (a popover code opened is never theirs); until it closes its focus is theirs and its arrows, Home
-    and End act (the coordinator's keyboard ruling, 2026-11-16)."""
+    """Popover ``surface`` opened by the person in their ticketed scope; until closed, its focus and keys act."""
     grant_authority = _authority()
     if grant_authority.available() and getattr(grant_authority.GUARD, "open_surface", None) is not None:
-        grant_authority.GUARD.open_surface(window.as_pointer(), surface)
+        grant_authority.GUARD.open_surface(window.as_pointer(), surface)   # C keys by address, read live.
+
+
+def closed(window, surface):
+    """Popover ``surface`` closed (narrowing): clears C's opened mark and its focus."""
+    if not window or inside_agent_code():
+        return
+    grant_authority = _authority()
+    if grant_authority.available() and getattr(grant_authority.GUARD, "close_surface", None) is not None:
+        ptr = window if isinstance(window, int) else window.as_pointer()
+        if ptr:
+            try:
+                grant_authority.GUARD.close_surface(ptr, surface)
+            except (PermissionError, ValueError, TypeError, AttributeError):
+                pass
 
 
 def by_click(action, value, function, *args, **kwargs):

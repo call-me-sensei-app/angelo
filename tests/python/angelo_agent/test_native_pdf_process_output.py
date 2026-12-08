@@ -148,6 +148,7 @@ class AdmissionTests(unittest.TestCase):
 
     def test_parent_reports_resource_refusal_without_reinstall_advice(self):
         with mock.patch.object(pdf_text, "available", return_value=True), \
+                mock.patch.object(pdf_text, "PYTHON", pdf_text.interpreter() or sys.executable), \
                 mock.patch.object(output, "run", return_value=types.SimpleNamespace(
                     returncode=0, stdout=b'{"ok":false,"code":"resource"}')) as run:
             with self.assertRaises(pdf_text.Unreadable) as caught:

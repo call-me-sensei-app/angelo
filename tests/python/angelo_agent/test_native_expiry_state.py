@@ -144,7 +144,8 @@ class UntilTests(unittest.TestCase):
         from angelo_agent import chat_blocks, chat_card_draw, chat_guard
         self.assertIn("approval_wait.until_rows(pending", inspect.getsource(chat_card_draw.approval_block))
         self.assertIn("approval_wait.until_text(pending)", inspect.getsource(chat_blocks.cards))
-        self.assertIn("until_text(call_)", inspect.getsource(chat_guard.approval_block))
+        self.assertIn("plain_rows(call_, width, size)", inspect.getsource(chat_guard.approval_block))
+        self.assertIn("until_text(call_)", inspect.getsource(chat_guard.plain_rows))   # The plain card's own text.
 
 if __name__ == "__main__":
     unittest.main()

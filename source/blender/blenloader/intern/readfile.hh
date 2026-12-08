@@ -244,6 +244,24 @@ struct FileData {
    * Set when reading a file from undo with incomplete preview, to trigger restart of preview jobs.
    */
   bool need_preview_render_restart = false;
+
+  /**
+   * Allow readfile code to accept references from linked to local data.
+   *
+   * \warning Use with caution! This can produce fully invalid data for a regular global Main
+   * data-base!
+   *
+   * \note Typically used for specific situation, e.g. the
+   * eBLOLibLinkFlags::BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES flag from linking code, to allow
+   * copy-pasting data with (linked) dependencies into the current open blendfile.
+   */
+  bool allow_linked_to_local_references = false;
+  /**
+   * Preserve NLA tweak-mode state on IDs read directly from this appended blend-file
+   * (#BLO_LIBLINK_APPEND_PRESERVE_NLA_TWEAKMODE). Intentionally NOT propagated to nested external
+   * libraries read via #read_libraries.
+   */
+  bool preserve_nla_tweakmode = false;
 };
 
 /**
@@ -275,10 +293,12 @@ void blo_undo_libraries_names_ensure_unique(Main &bmain, const Set<Library *> &k
  *
  * cannot be called with relative paths anymore!
  */
+/** \param expected: Angelo: the file this read must be (#BLO_read_from_file), or null. */
 FileData *blo_filedata_from_file(
     const char *filepath,
     BlendFileReadReport *reports,
-    std::shared_ptr<const BLOAssetSourcePaths> source_paths = BLO_asset_source_paths_current());
+    std::shared_ptr<const BLOAssetSourcePaths> source_paths = BLO_asset_source_paths_current(),
+    const FileIdentity *expected = nullptr);
 FileData *blo_filedata_from_memory(const void *mem, int memsize, BlendFileReadReport *reports,
                                   BLOCheckpointReadTokens *checkpoint_budget = nullptr);
 FileData *blo_filedata_from_memfile(MemFile *memfile,

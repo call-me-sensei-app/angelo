@@ -49,6 +49,15 @@ def flow(mode):
     return _flows.get(mode)
 
 
+def feedback(mode, item):
+    """Display text for a running or failed Connect row, including its retry details."""
+    if item is None or item["phase"] == "done":
+        return ""
+    if item["phase"] == "failed":
+        return iface_(item["reason"], **item["fields"])
+    return iface_(first_run.phase_text(item["phase"], mode))
+
+
 def _identity(record):
     return record["mode"] if record["reuse_native"] else record["id"]
 
@@ -65,11 +74,12 @@ def _reusable(store, mode, ready):
 def start(ui, controller, mode):
     """Begin (or retry) connecting ``mode`` for ``controller``'s chat."""
     if mode not in first_run.CONNECT:
-        raise ValueError("Only Claude and ChatGPT subscriptions connect in one step")
+        raise ValueError("This subscription can't connect in one step")
     if controller.busy:
         raise RuntimeError(iface_("Stop the current turn before connecting"))
-    if not first_run.runtime_available(mode, ui._authentication.status.get(mode)):
-        raise RuntimeError(iface_(first_run.CONNECT[mode]["install"]))
+    unavailable = _unavailable(mode, ui._authentication.status.get(mode))
+    if unavailable is not None:
+        raise RuntimeError(iface_(unavailable))
     _flows[mode] = {"token": uuid.uuid4().hex, "session": controller.state["id"], "record": None, "created": False, "phase": "checking",
                     "reason": "", "fields": {}, "bound": False, "started": time.monotonic()}
     _advance(ui, mode)
@@ -77,6 +87,19 @@ def start(ui, controller, mode):
 
 
 start = grant_guard.entry(start)
+
+
+def _unavailable(mode, status):
+    """Why ``mode`` can't be connected now (untranslated), or None. A Gemini subscription is decided by one
+    eligibility check, whose own reason it gives (such as an organization policy installed on this computer), then by
+    its CLI having been found; other modes by their runtime (r19, r20)."""
+    if mode == "gemini_subscription":
+        from . import gemini_subscription
+        reason = gemini_subscription.eligibility()
+        if reason is not None:
+            return reason
+        return None if gemini_subscription.installed() is True else first_run.CONNECT[mode]["install"]
+    return None if first_run.runtime_available(mode, status) else first_run.CONNECT[mode]["install"]
 
 
 def watch_reconnect(ui, controller, connection_id):
@@ -154,8 +177,10 @@ def _advance(ui, mode, item=None):
         item["phase"] = "signing_in" if str(auth.status.get(identity, "")).startswith("Complete sign-in") else "checking"
         return
     if not ui.connection_ready(record):
-        # Neither running nor signed in: the browser sign-in or its re-check failed.
-        _fail(ui, item, first_run.CONNECT[mode]["retry"])
+        # Neither running nor signed in: the browser sign-in or its re-check failed; a Gemini refusal says its own.
+        from . import gemini_subscription
+        own = gemini_subscription.own_refusal(auth.status.get(identity)) if mode == gemini_subscription.MODE else None
+        _fail(ui, item, own or first_run.CONNECT[mode]["retry"])
         return
     _bind(ui, item, record)
 
@@ -174,7 +199,12 @@ def _bind(ui, item, record):
     if controller.selection_models or ui.catalogs().entries.get(record["id"]):
         item["phase"] = "done"
     elif error:
-        _fail(ui, item, n_("Signed in, but models didn't load: {error}"), error=error[:160])
+        from . import gemini_subscription   # A Gemini refusal is shown whole, translated (never cut at 160).
+        own = gemini_subscription.own_refusal(error) if record["mode"] == gemini_subscription.MODE else None
+        if own:
+            _fail(ui, item, own)
+        else:
+            _fail(ui, item, n_("Signed in, but models didn't load: {error}"), error=error[:160])
 
 
 def _owns_created_setup(ui, item, record):
@@ -196,6 +226,15 @@ def _fail(ui, item, reason, **fields):
             print("Angelo: an unfinished connection could not be removed:", error)
         else:
             item.update(record=None, created=False)
+            _signed_out(ui, record)
+
+
+def _signed_out(ui, record):
+    """A Gemini subscription removed here goes as a removal from AI Providers does: its home and sign-in with it
+    (``antigravity_signin.sign_out``)."""
+    if record["mode"] == "gemini_subscription":
+        from . import antigravity_signin
+        antigravity_signin.sign_out_later(ui.connection_settings(record["mode"], record=record))
 
 
 def cancel(ui, mode, *, token=None):
@@ -220,6 +259,8 @@ def cancel(ui, mode, *, token=None):
             store.remove(record["id"])
         except OSError as error:   # Not saved (its file held open): it stays listed for the person to remove.
             print("Angelo: an unfinished connection could not be removed:", error)
+        else:
+            _signed_out(ui, record)
 
 
 cancel = grant_guard.entry(cancel)   # Never a script's: ACCOUNT_OPERATORS.
@@ -304,7 +345,7 @@ def reset():
 class ANGELO_OT_quick_connect(Operator):
     bl_idname = "angelo.quick_connect"
     bl_label = "Connect AI Account"
-    bl_description = "Connect this chat to your Claude or ChatGPT subscription, signing in through the provider's own browser page"
+    bl_description = "Connect this chat to your AI subscription, signing in through the provider's own browser page"
     mode: StringProperty(options={'SKIP_SAVE'})
 
     def execute(self, context):

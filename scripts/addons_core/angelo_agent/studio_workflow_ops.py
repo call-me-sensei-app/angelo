@@ -12,7 +12,7 @@ import bpy
 from bpy.props import StringProperty
 from bpy.types import Operator
 
-from . import flow_host, flow_templates, live_windows, owned_paths
+from . import dialog_disclosure, flow_host, flow_templates, live_windows, owned_paths
 from .provider_registry import is_coding
 from .studio_workflow_run import attach
 from .studio_workflows import _s, current
@@ -113,6 +113,7 @@ class ANGELO_OT_studio_workflow_check(Operator):
             if not is_coding(record):
                 raise ValueError(rpt_("Choose Claude or Codex for AI Enhance in AI Providers to compare parts"))
             self._name = iface_("{account} · {model}", account=record["name"], model=config["model"])
+            self._binding = (record.get("id"), config.get("model"))   # What the dialog shows; execute sends to it only.
         except ValueError as error:
             if state is not None:
                 state["notice"] = str(error)
@@ -121,9 +122,11 @@ class ANGELO_OT_studio_workflow_check(Operator):
         return context.window_manager.invoke_props_dialog(self, width=440, confirm_text=iface_("Compare"))
 
     def draw(self, context):
-        self.layout.label(text=self._name, translate=False)
-        self.layout.label(text="Uses this account's credits or subscription allowance.")
-        self.layout.label(text="Sends your character image and the parts sheet. It can be wrong; it only reports.")
+        dialog = dialog_disclosure.Dialog('studio_check_parts', 440)   # As Fit's: Compare after a whole pass.
+        dialog.add(self._name)
+        dialog.add(iface_("Uses this account's credits or subscription allowance."))
+        dialog.add(iface_("Sends your character image and the parts sheet. It can be wrong; it only reports."))
+        self._offered = dialog.draw(self.layout, context)
 
     def execute(self, context):
         import threading
@@ -134,7 +137,11 @@ class ANGELO_OT_studio_workflow_check(Operator):
         try:
             if state is None or state.get("enhancing"):
                 raise ValueError(rpt_("Wait for the running check to finish"))
+            if not dialog_disclosure.still_fits(context, getattr(self, "_offered", False)):   # Its dialog never drew all it commits to (dialog_disclosure).
+                raise ValueError(rpt_(dialog_disclosure.WITHHELD))
             record, config = s.enhancement_binding()
+            if (record.get("id"), config.get("model")) != getattr(self, "_binding", None):
+                raise ValueError(rpt_(dialog_disclosure.CHANGED))
             files, key = _check_images(state)
         except ValueError as error:
             self.report({'ERROR'}, str(error))
@@ -300,6 +307,7 @@ class ANGELO_OT_studio_workflow_fit(Operator):
         try:
             record, config = s.enhancement_binding()
             self._name = iface_("{account} · {model}", account=record["name"], model=config["model"])
+            self._binding = (record.get("id"), config.get("model"))   # What the dialog shows; execute sends to it only.
         except ValueError as error:
             if state is not None:
                 state["notice"] = str(error)
@@ -308,9 +316,13 @@ class ANGELO_OT_studio_workflow_fit(Operator):
         return context.window_manager.invoke_props_dialog(self, width=440, confirm_text=iface_("Fit"))
 
     def draw(self, context):
-        self.layout.label(text=self._name, translate=False)
-        self.layout.label(text="Uses this account's credits or subscription allowance.")
-        self.layout.label(text="Sends your character image and the parts. Place then puts each part where it shows.")
+        # Wrapped whole: Fit runs only after a pass that drew its account, credit and upload sentences (2.2.0 audit of
+        # F5final16: they were fixed-width labels, cut in longer translations, while Fit stayed offered).
+        dialog = dialog_disclosure.Dialog('studio_fit_parts', 440)
+        dialog.add(self._name)
+        dialog.add(iface_("Uses this account's credits or subscription allowance."))
+        dialog.add(iface_("Sends your character image and the parts. Place then puts each part where it shows."))
+        self._offered = dialog.draw(self.layout, context)
 
     def execute(self, context):
         import threading
@@ -321,7 +333,11 @@ class ANGELO_OT_studio_workflow_fit(Operator):
         try:
             if state is None or state.get("enhancing"):
                 raise ValueError(rpt_("Wait for the running check to finish"))
+            if not dialog_disclosure.still_fits(context, getattr(self, "_offered", False)):   # Its dialog never drew all it commits to (dialog_disclosure).
+                raise ValueError(rpt_(dialog_disclosure.WITHHELD))
             record, config = s.enhancement_binding()
+            if (record.get("id"), config.get("model")) != getattr(self, "_binding", None):
+                raise ValueError(rpt_(dialog_disclosure.CHANGED))
             files, part_ids, size, key, tree_name = _fit_images(state)
         except ValueError as error:
             self.report({'ERROR'}, str(error))

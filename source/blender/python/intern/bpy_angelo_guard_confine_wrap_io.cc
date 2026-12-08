@@ -159,12 +159,45 @@ static int judge_change(PyObject *value, const bool strict)
   return judge_descriptor(value, true);
 }
 
-static int descriptor_argument(PyObject *args, const signed char position)
+static const char *io_kwarg_name(const char *func, const signed char position)
 {
-  if (position < 0 || position >= PyTuple_GET_SIZE(args) || !PyLong_Check(PyTuple_GET_ITEM(args, position))) {
+  if (position < 0) {
+    return nullptr;
+  }
+  if (strcmp(func, "sendfile") == 0) {
+    return position == 0 ? "out_fd" : position == 1 ? "in_fd" : nullptr;
+  }
+  if (strcmp(func, "splice") == 0 || strcmp(func, "copy_file_range") == 0 || strcmp(func, "_fcopyfile") == 0) {
+    return position == 0 ? "src" : position == 1 ? "dst" : nullptr;
+  }
+  if (strcmp(func, "dup2") == 0) {
+    return position == 0 ? "fd" : position == 1 ? "fd2" : nullptr;
+  }
+  return position == 0 ? "fd" : nullptr;
+}
+
+static PyObject *io_kwarg_value(PyObject *kwargs, const char *func, const signed char position)
+{
+  if (kwargs == nullptr || !PyDict_Check(kwargs)) {
+    return nullptr;
+  }
+  const char *key = io_kwarg_name(func, position);
+  return key != nullptr ? PyDict_GetItemString(kwargs, key) : nullptr;
+}
+
+static int descriptor_argument(PyObject *args, PyObject *kwargs, const char *func, const signed char position)
+{
+  PyObject *value = nullptr;
+  if (position >= 0 && position < PyTuple_GET_SIZE(args)) {
+    value = PyTuple_GET_ITEM(args, position);
+  }
+  else {
+    value = io_kwarg_value(kwargs, func, position);
+  }
+  if (value == nullptr || !PyLong_Check(value)) {
     return -1;
   }
-  const long fd = PyLong_AsLong(PyTuple_GET_ITEM(args, position));
+  const long fd = PyLong_AsLong(value);
   PyErr_Clear();
   return int(fd);
 }
@@ -185,10 +218,18 @@ static PyObject *io_call(PyObject *index, PyObject *args, PyObject *kwargs)
       {
         return nullptr;
       }
+      if (PyObject *kw = io_kwarg_value(kwargs, wrap.name, position); kw != nullptr && judge_change(kw, strict) != 0) {
+        return nullptr;
+      }
     }
     for (const signed char position : wrap.reads) {
       if (position >= 0 && position < PyTuple_GET_SIZE(args) &&
           judge_descriptor(PyTuple_GET_ITEM(args, position), false) != 0)
+      {
+        return nullptr;
+      }
+      if (PyObject *kw = io_kwarg_value(kwargs, wrap.name, position);
+          kw != nullptr && judge_descriptor(kw, false) != 0)
       {
         return nullptr;
       }
@@ -199,6 +240,11 @@ static PyObject *io_call(PyObject *index, PyObject *args, PyObject *kwargs)
       {
         return nullptr;
       }
+      if (PyObject *kw = io_kwarg_value(kwargs, wrap.name, position);
+          kw != nullptr && judge_descriptor(kw, true) != 0)
+      {
+        return nullptr;
+      }
     }
   }
   if (!wrap.ownership) {
@@ -206,8 +252,10 @@ static PyObject *io_call(PyObject *index, PyObject *args, PyObject *kwargs)
   }
   /* A number closed or replaced is the script's no longer; the target of a dup2 of its own is (made.cc). */
   const bool closes = strcmp(wrap.name, "close") == 0, replaces = strcmp(wrap.name, "dup2") == 0;
-  const int closed = closes ? descriptor_argument(args, 0) : replaces ? descriptor_argument(args, 1) : -1;
-  const bool source_owned = replaces && made_descriptor(descriptor_argument(args, 0));
+  const int closed = closes ? descriptor_argument(args, kwargs, wrap.name, 0) :
+                     replaces ? descriptor_argument(args, kwargs, wrap.name, 1) :
+                                -1;
+  const bool source_owned = replaces && made_descriptor(descriptor_argument(args, kwargs, wrap.name, 0));
   const intptr_t closed_handle = closed >= 0 ? descriptor_handle(closed) : -1; /* Windows: read before it closes. */
   PyObject *result = PyObject_Call(wrap.original, args, kwargs);
   if (result != nullptr && closed >= 0) {
@@ -982,6 +1030,8 @@ int install_wrappers_io()
     PyErr_Clear();
   }
   install_native_entries();
+  install_address_wrappers(); /* Windows' addresses and waits (bpy_angelo_guard_confine_wrap_address.cc). */
+  install_render_internals(); /* The render engines' internals (bpy_angelo_guard_confine_render.cc). */
   install_process_wrappers();
   provenance_install();
   PyErr_Clear();

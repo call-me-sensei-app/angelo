@@ -54,8 +54,18 @@ class PerModelTextTests(unittest.TestCase):
         # BAKE_MAPS's for_engine and for_link in angelo_job_start's arguments (+61 B; long_jobs.rst, "Texture sets"): 14,389.
         # RETOPOLOGY and its faces and symmetry in the job arguments (toolset 57, retopology.rst): +77 B, 14,466.
         # UV_LAYOUT and its layout in the job arguments (toolset 58, uv_layout.rst): +268 B, 14,734.
+        # What the FEATURES family holds, a fact (toolset 62, flesh.rst "The agent"): +85 B, 14,890 -> 15,696 on merged v2.3.0.
         self.assertEqual(digest(providers.CLAUDE_INSTRUCTIONS + CLAUDE_PLAN_INSTRUCTIONS + claude_tail(None)),
-                         ("57178384951b", 14805))   # Plan mode's clause, agent_guidance.PLAN_SENTENCE (toolset 59): +71 B.
+                         ("94b79f7f0840", 15696))   # Plan mode's clause + gap-bake +215 + Flesh FEATURES +85 = 15,696.
+        # Candidate L (12-01): gap-bake's light_maps and node_maps in the job arguments, +215 B: 15,611.
+        # BAKE_MAPS's mesh_maps, atlas and pairs in the job arguments (toolset 62, long_jobs.rst): +161 B, 14,966 (pack_files: +21).
+        # A pair's objects as pointers, string|{object:string} (test_native_schema_consistency): +55 B, 15,021.
+        # BAKE_MAPS's targets in the job arguments (with atlas: one set of objects from their own surfaces): +18 B, 15,039.
+        # An array's item bracketed only for a top-level union (codex_reference.needs_brackets): pairs -2 B, 15,037.
+        # Toolset 63 (renumbered at integration): the person's other folders reach the chat only when they attach one
+        # (agent_chat.rst "Folder as context"), +101 B, 15,138 on the merged tree.
+        # 2.2.0's MOTION job kind (ai-motion-220): its line in the job reference with segments, path, reach, poses,
+        # between, root_motion and seed, and BAKE_MAPS' targets and pack_files in its kind line: +258 B, 15,396.
 
     def test_both_runtimes_state_the_job_start_arguments_in_one_form(self):
         from angelo_agent.codex_reference import job_arguments
@@ -103,8 +113,14 @@ class PerModelTextTests(unittest.TestCase):
         # limits rise by 77 B, to 26,257/26,286.
         # UV_LAYOUT and its layout in the job arguments (toolset 58, uv_layout.rst): +268 B, 26,525; plan mode (toolset 59):
         # +13 B deferred families, +71 B its clause, 26,609; the limits rise by 84 B, to 26,609/26,638.
-        self.assertEqual(digest(text), ("22dfe80305d4", 26609))
-        self.assertLessEqual(len(text.encode()), 26609)
+        # A pair's objects as pointers (Ref, the short identifiers' alias): -9 B, 26,761.
+        # BAKE_MAPS's targets (with atlas): +18 B, 26,779; the limits rise by 18 B, to 26,788/26,817.
+        # Toolset 63, Folder as context (agent_chat.rst): +101 B, 26,880 on the merged tree; limits 26,889/26,918.
+        # Bake pieces (toolset 62): +161 B. MOTION: +258 B. Lighting/node maps: +215 B -> 27,353 / 27,382.
+        # v2.3.0 integrated Wave 2 + 2.5 (toolset 67): region crop rect + deferred kinds/checks/tools -> 27,862 / 27,891.
+        # v2.3.0 Wave 4 + Wave 5 (anim_layer + 3 wrapped kinds: 96 kinds): measured 28,198 / 28,227.
+        self.assertEqual(digest(text), ("9bb1126ef284", 28198))
+        self.assertLessEqual(len(text.encode()), 28300)
         # On a runtime that shows tools' pictures without image() (image_proof.codex_guidance): that sentence only,
         # +29 B. Every other runtime keeps the text above. The release the API facts name (Blender 5.3): +0 B, 26,137.
         forwarded = providers.codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
@@ -116,8 +132,8 @@ class PerModelTextTests(unittest.TestCase):
         automatic = ("adds one data:image URL per further line, each shown to you automatically;\n"
                      "image(url) is optional (its second argument")
         self.assertEqual(forwarded, text.replace(manual, automatic))
-        self.assertEqual(len(forwarded.encode()), 26638)  # Same native policy, plus only the29B picture fact.
-        self.assertLessEqual(len(forwarded.encode()), 26638)
+        self.assertEqual(len(forwarded.encode()), 28227)  # Same native policy, plus only the 29B picture fact.
+        self.assertLessEqual(len(forwarded.encode()), 28330)
 
     def test_deferred_sculpt_policy_arrives_before_any_family_lookup(self):
         from itertools import product
@@ -129,13 +145,12 @@ class PerModelTextTests(unittest.TestCase):
             with self.subTest(short=short, plan=plan, team=team, forwarded=forwarded):
                 text = providers.codex_instructions(short_identifiers=short, deferred=True,
                                                      plan=plan, team=team, forwarded=forwarded)
-                print("SCULPT_BUDGET", short, plan, team, forwarded, digest(text))
                 self.assertEqual(text.count(SCULPT_SENTENCE), 1)
                 self.assertNotIn(SCULPT_GUIDANCE.strip(), text)
                 self.assertNotIn("mesh_revision", codex_tail(None, deferred=True, team=team))
                 # A non-sculpt lookup receives the same initial policy; no family request is required.
                 if plan:
-                    self.assertLessEqual(len(text.encode()), 26638 if forwarded else 26609)
+                    self.assertLessEqual(len(text.encode()), 28330 if forwarded else 28300)
         restricted = set(COLLABORATOR_TOOLS) - set(SCULPT_NAMES)
         self.assertNotIn(SCULPT_SENTENCE, codex_tail(restricted, deferred=True, team=False))
         for name in SCULPT_NAMES:
@@ -156,7 +171,8 @@ class PerModelTextTests(unittest.TestCase):
         # 0b81c98224d removes the 39B universal goal clause from the no-goal shared base; scoped tails keep it.
         # The equivalent concise delegation policy saves83B; full Sculpt guidance is unchanged.
         # The release the API facts name, Blender 5.3 (blender_release.RELEASE): +0 B, 15,774.
-        self.assertEqual(digest(providers.INSTRUCTIONS), ("a8b4d9982aa9", 15774))
+        # 15,774 -> 15,875 (toolset 63, renumbered at integration): the same Folder as context sentence after the file tools' line, +101 B.
+        self.assertEqual(digest(providers.INSTRUCTIONS), ("e03349d788c3", 15875))
 
     def test_every_runtime_text_states_each_shared_fact_once(self):
         from angelo_agent.agent_guidance import BLENDER_API_FACTS

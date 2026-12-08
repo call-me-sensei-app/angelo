@@ -56,6 +56,12 @@ class ReferencePdfTests(unittest.TestCase):
         available = patch.object(references_module.pdf_text, "available", return_value=True)
         available.start()
         self.addCleanup(available.stop)
+        # An available reader has an interpreter: a host CPython keeps python.exe in its prefix, not the bundled
+        # <prefix>/bin, so interpreter() alone finds none on Windows and extract would start None.
+        python = patch.object(references_module.pdf_text, "PYTHON",
+                              references_module.pdf_text.interpreter() or sys.executable)
+        python.start()
+        self.addCleanup(python.stop)
 
     def extractor(self, outcome="text"):
         fake = FakeExtractor(outcome)
@@ -145,6 +151,8 @@ class ToolReadThreadTests(unittest.TestCase):
         self.release = threading.Event()
         self.addCleanup(self.release.set)
         for context in (patch.object(references_module.pdf_text, "available", return_value=True),
+                        patch.object(references_module.pdf_text, "PYTHON",   # An available reader has an interpreter.
+                                     references_module.pdf_text.interpreter() or sys.executable),
                         patch.object(references_module.pdf_text.pdf_process_output, "run", FakeExtractor(gate=self.release))):
             context.start()
             self.addCleanup(context.stop)

@@ -105,12 +105,12 @@ branch a61b12b45ef, release configuration. Medians over 5 rounds x 12 frames (p7
 * **On, against stock Blender's nearest route** (one Color Grid image texture in a material on every object, in
   Material Preview):
 
-  ======================= ================ ================= ======================== ===============================
+  ======================= ================ ================= ========================= ===============================
   Navigating              Solid, off       Solid, checker    Material Preview, checker Material Preview, stock material
-  ======================= ================ ================= ======================== ===============================
-  Heavy scene             16.77 (16.95)    17.89 (18.07)     80.60 (80.89)            84.09 (84.55)
-  Edit Mode               8.41 (8.52)      8.66 (8.75)       --                       56.14 (56.37)
-  ======================= ================ ================= ======================== ===============================
+  ======================= ================ ================= ========================= ===============================
+  Heavy scene             16.77 (16.95)    17.89 (18.07)     80.60 (80.89)             84.09 (84.55)
+  Edit Mode               8.41 (8.52)      8.66 (8.75)       --                        56.14 (56.37)
+  ======================= ================ ================= ========================= ===============================
 
   Static frames: Solid off 2.07, Solid checker 4.17, Material Preview checker 4.80, stock material 2.96 ms; in Edit
   Mode 2.82, 2.92 and 2.87 ms. That is the overlay's own redraw. Stock Blender's route has nothing to redraw then, so
@@ -156,7 +156,7 @@ Controls
   per meter (128-2048); Objects (All visible, Selected); UV map (Active, Render, or a visible mesh's map by name);
   Mark flipped UVs. It writes only that view's settings, finds the view again on each use, and closes if the view is
   gone. Other values (any scale or target) are set through the properties.
-* Reached from the chat bar's + menu ("UV checker", section "Check", ``chat_destinations``), Director's top bar after
+* Reached from chat bar :menuselection:`+ --> Inspect --> UV Checker` (``chat_destinations``), Director's top bar after
   Blender's menus (its glyph button, pressed while on, and the arrow that opens the card), the 3D view header in
   Manual mode (the same two buttons, appended to ``VIEW3D_HT_header`` in Solid and Material Preview or while on),
   the 3D view's View menu (Toggle UV Checker, UV Checker…), and F3, whose menu search reads that menu in both

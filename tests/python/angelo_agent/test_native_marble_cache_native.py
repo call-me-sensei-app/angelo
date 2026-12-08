@@ -38,18 +38,18 @@ def run(window, area, region, controller, silent_deadline, out):
     probe.assert_inactive()
     start = time.monotonic()
     hard_deadline = min(start + probe.MAX_SECONDS, silent_deadline)
-    pointers = tuple(item.as_pointer() for item in (window, area, region))
+    pointers = tuple(item.session_uid for item in (window, area, region))
     original_wait = marble_host.tracker.current(controller)
     session = controller.state['id']
     space = area.spaces.active
-    state = chat_view._views[area.as_pointer()]
+    state = chat_view._views[area.session_uid]
     original_handler = chat_view._handler
     selection_keys = ('selection', 'focus', 'focused', 'input_serial', 'focus_request', 'blur_request')
     closed = [True]
 
     def alive():
-        return any(w.as_pointer() == pointers[0] and any(
-            a.as_pointer() == pointers[1] and any(r.as_pointer() == pointers[2] for r in a.regions)
+        return any(w.session_uid == pointers[0] and any(
+            a.session_uid == pointers[1] and any(r.session_uid == pointers[2] for r in a.regions)
             for a in live_windows.areas(w)) for w in live_windows.windows(bpy.context.window_manager))
 
     def identity():
@@ -63,7 +63,7 @@ def run(window, area, region, controller, silent_deadline, out):
 
     def target():
         context = bpy.context
-        return all(item is not None and item.as_pointer() == pointer
+        return all(item is not None and item.session_uid == pointer
                    for item, pointer in zip((context.window, context.area, context.region), pointers))
 
     def read_draft():

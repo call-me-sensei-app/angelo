@@ -1544,6 +1544,10 @@ int BKE_keyblock_curve_element_count(const ListBaseT<Nurb> *nurb)
   return tot;
 }
 
+/* Zero the trailing padding float per point (`fp[11]` per BezTriple, `fp[5]` per BPoint) whenever
+ * curve keyblocks are packed or transformed here so newly generated records do not persist
+ * uninitialized heap bytes. Existing padding bytes in untouched legacy files (which Save As keeps
+ * and adding a key from Basis can copy) are ignored during closure fingerprinting. */
 void BKE_keyblock_update_from_curve(const Curve * /*cu*/,
                                     KeyBlock *kb,
                                     const ListBaseT<Nurb> *nurb)
@@ -1567,6 +1571,7 @@ void BKE_keyblock_update_from_curve(const Curve * /*cu*/,
         }
         fp[9] = bezt->tilt;
         fp[10] = bezt->radius;
+        fp[11] = 0.0f;
         fp += KEYELEM_FLOAT_LEN_BEZTRIPLE;
       }
     }
@@ -1575,6 +1580,7 @@ void BKE_keyblock_update_from_curve(const Curve * /*cu*/,
         copy_v3_v3(fp, bp->vec);
         fp[3] = bp->tilt;
         fp[4] = bp->radius;
+        fp[5] = 0.0f;
         fp += KEYELEM_FLOAT_LEN_BPOINT;
       }
     }
@@ -1596,6 +1602,7 @@ void BKE_keyblock_curve_data_transform(const ListBaseT<Nurb> *nurb,
         }
         dst[9] = src[9];
         dst[10] = src[10];
+        dst[11] = 0.0f;
         src += KEYELEM_FLOAT_LEN_BEZTRIPLE;
         dst += KEYELEM_FLOAT_LEN_BEZTRIPLE;
       }
@@ -1605,6 +1612,7 @@ void BKE_keyblock_curve_data_transform(const ListBaseT<Nurb> *nurb,
         mul_v3_m4v3(dst, mat, src);
         dst[3] = src[3];
         dst[4] = src[4];
+        dst[5] = 0.0f;
         src += KEYELEM_FLOAT_LEN_BPOINT;
         dst += KEYELEM_FLOAT_LEN_BPOINT;
       }

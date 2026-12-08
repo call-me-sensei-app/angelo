@@ -30,7 +30,7 @@ def available():
 def press(state, identity, rect, area, event, x, y):
     """A press on a ready item: nothing happens until it moves (a drag) or is released (a click)."""
     forget_source()
-    state["asset_press"] = {"id": identity, "rect": rect, "area": area.as_pointer(), "x": x, "y": y,
+    state["asset_press"] = {"id": identity, "rect": rect, "area": area.session_uid, "x": x, "y": y,
                             "extend": bool(event.shift or event.ctrl or event.oskey)}
 
 
@@ -135,7 +135,7 @@ _source = {"area": 0, "items": frozenset()}   # The drag Media Studio's grid sta
 def came_back(area, identities):
     """Whether a drop on ``area`` is the drag its own grid started (a click that moved a little): it adds nothing, as
     an asset dropped back on the Asset Browser. Asked once per drop."""
-    back = area is not None and _source["area"] == area.as_pointer() and _source["items"] == frozenset(identities)
+    back = area is not None and _source["area"] == area.session_uid and _source["items"] == frozenset(identities)
     forget_source()
     return back
 
@@ -163,7 +163,7 @@ def start(context, identities):
         paths.extend(found["files"])
     if not prefixes:
         return False
-    _source.update(area=context.area.as_pointer() if context.area else 0, items=frozenset(identities))
+    _source.update(area=context.area.session_uid if context.area else 0, items=frozenset(identities))
     window = context.window
     if window is not None:
         window.cursor_set('WAIT')
@@ -189,7 +189,7 @@ def _drag_videos(context, studio, records, identities):
             continue
     if not paths:
         return False
-    _source.update(area=context.area.as_pointer() if context.area else 0, items=frozenset(identities))
+    _source.update(area=context.area.session_uid if context.area else 0, items=frozenset(identities))
     return bpy.ops.asset.angelo_drag('INVOKE_DEFAULT', library="", item_lines="", paths="\n".join(paths)) == {'FINISHED'}
 
 

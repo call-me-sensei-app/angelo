@@ -17,6 +17,7 @@ import suite_isolation  # noqa: F401  First: this test never sees a real provide
 import ast
 import sys
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -33,7 +34,7 @@ def blender_type(name):
     return type(name, (), {"__module__": "bpy.types"})
 
 
-Window, Scene = blender_type("Window"), blender_type("Scene")
+Window, Scene, ViewLayer = (blender_type(kind) for kind in ("Window", "Scene", "ViewLayer"))
 
 
 class Freed(AssertionError):
@@ -56,9 +57,13 @@ def poison(held):
     return held
 
 
+_window_uids = iter(range(100, 10**6))
+
+
 def window(pointer, screen, workspace=1, scene_uid=9, name="Layout"):
+    """A window Blender made: a new struct, so a new session number (Window.session_uid), whatever its address."""
     held = Window()
-    held.as_pointer = lambda: pointer
+    held.as_pointer, held.session_uid = (lambda: pointer), next(_window_uids)
     held.screen = SimpleNamespace(as_pointer=lambda: screen, name=name, show_fullscreen=name.endswith("-nonnormal"))
     held.workspace = SimpleNamespace(as_pointer=lambda: workspace)
     held.scene = SimpleNamespace(session_uid=scene_uid, name="Live")
@@ -74,7 +79,7 @@ class HeldWindowTests(unittest.TestCase):
         patcher = mock.patch.dict(sys.modules, {"bpy": self.bpy})
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.addCleanup(lambda: [delattr(kind, "__getattribute__") for kind in (Window, Scene)
+        self.addCleanup(lambda: [delattr(kind, "__getattribute__") for kind in (Window, Scene, ViewLayer)
                                  if "__getattribute__" in kind.__dict__])
 
     def holder(self, value):
@@ -101,22 +106,21 @@ class HeldWindowTests(unittest.TestCase):
                 getattr(held, field)
         self.assertEqual(held.as_pointer(), 0xA0)   # Its identity is all a holder keeps.
 
-    def test_windows_are_surveyed_on_the_main_thread_only(self):
-        """Break-it SW2-H-2: a worker lane surveyed Blender's windows and the shared token table."""
+    def test_windows_are_read_on_the_main_thread_only(self):
+        """Break-it SW2-H-2: a worker lane read Blender's windows."""
         import threading
         self.manager.windows.append(window(0xA0, 1))
         live, errors = live_target.window_ref(self.manager.windows[0]), []
 
         def lane():
-            for call in (live, lambda: live_target.survey(self.manager.windows)):
-                try:
-                    call()
-                except RuntimeError as error:
-                    errors.append(str(error))
+            try:
+                live()
+            except RuntimeError as error:
+                errors.append(str(error))
         thread = threading.Thread(target=lane)
         thread.start()
         thread.join()
-        self.assertEqual(len(errors), 2, errors)
+        self.assertEqual(len(errors), 1, errors)
         source = (ADDON / "worker_routing.py").read_text(encoding="utf-8")
         self.assertIn("worker_dispatch.submit(controller, lambda: run(None), on_error)", source)
 
@@ -132,15 +136,27 @@ class HeldWindowTests(unittest.TestCase):
     def test_a_load_ends_every_binding_made_before_it(self):
         self.manager.windows.append(window(0xA0, 1))
         executor = self.holder(self.manager.windows[0])
-        self.manager.session_uid = 41   # A load replaced the window manager: the same address may well come back.
+        self.manager.session_uid = 41   # A load replaced the window manager and every window: new structs, new numbers,
+        self.manager.windows[:] = [window(0xA0, 1)]   # at the same address, the same screen, the same workspace.
         self.assertIsNone(executor.window)   # A session uid is never given twice: it stays expired.
 
+    def test_a_load_that_keeps_the_window_still_ends_the_binding(self):
+        """Load UI off: Blender keeps the wmWindow (same number) but renews the window manager: another document."""
+        kept = window(0xA0, 1)
+        self.manager.windows.append(kept)
+        executor = self.holder(kept)
+        self.manager.session_uid = 41
+        self.assertIsNone(executor.window)
+
     def test_the_same_window_follows_its_workspace_and_a_maximized_area(self):
-        self.manager.windows.append(window(0xA0, 1))
-        executor = self.holder(self.manager.windows[0])
-        for shown in (window(0xA0, 3, name="Layout-nonnormal"), window(0xA0, 1), window(0xA0, 5, workspace=2)):
-            self.manager.windows[:] = [shown]   # Ctrl+Space and back; another workspace's screen.
-            self.assertIs(executor.window, shown)
+        held = window(0xA0, 1)
+        self.manager.windows.append(held)
+        executor = self.holder(held)
+        for screen, workspace, name in ((3, 1, "Layout-nonnormal"), (1, 1, "Layout"), (5, 2, "Shading")):
+            # Ctrl+Space and back; another workspace's screen: the same window struct shows another screen.
+            held.screen = SimpleNamespace(as_pointer=lambda: screen, name=name, show_fullscreen=False)
+            held.workspace = SimpleNamespace(as_pointer=lambda: workspace)
+            self.assertIs(executor.window, held)
         self.assertEqual(document_scene.shown_scene(executor), 9)
 
     def test_a_maximized_window_closed_and_replaced_is_another_window(self):
@@ -166,10 +182,71 @@ class HeldWindowTests(unittest.TestCase):
         executor.window = stand_in   # A host test's window, a worker's remote window.
         self.assertIs(executor.window, stand_in)
 
+    def test_view_layer_replacement_between_surveys_rejects_same_name_and_address(self):
+        scene = Scene()
+        scene.session_uid = 11
+        original, replacement = ViewLayer(), ViewLayer()
+        for layer, lifetime in ((original, "01"), (replacement, "02")):
+            layer.id_data, layer.name, layer.angelo_lifetime = scene, "Layer", lifetime
+            layer.as_pointer = lambda: 0xA0
+        scene.view_layers = [original]
+        self.bpy.data.scenes.append(scene)
+        live = live_target.view_layer_ref(original)
+        self.assertIs(live(), original)
+        scene.view_layers[:] = [replacement]
+        poison(original)
+        self.assertIsNone(live())
+        self.assertIs(live_target.view_layer_ref(replacement)(), replacement)
+
+    def test_team_import_refuses_a_layer_replaced_by_the_preimage_update(self):
+        import angelo_agent
+        from angelo_agent import blender_asset_commit, scene_signature, team_library_import
+        from angelo_agent.one_file_target import ImportTarget
+        from angelo_agent.refusal_codes import refusal_code
+        from angelo_agent.team_library_files import NotImported
+
+        active = window(0xA0, 1)
+        scene = active.scene
+        original, replacement = ViewLayer(), ViewLayer()
+        for layer, lifetime in ((original, "01"), (replacement, "02")):
+            layer.id_data, layer.name, layer.angelo_lifetime = scene, "Layer", lifetime
+        self.manager.windows.append(active)
+        self.bpy.data.scenes.append(scene)
+        context = self.bpy.context
+        context.window, context.scene, context.workspace = active, scene, active.workspace
+        context.view_layer = active.view_layer = original
+        scene.view_layers = [original]
+        context.temp_override = lambda **_: nullcontext()
+
+        def replace_layer():
+            context.view_layer = active.view_layer = replacement
+            scene.view_layers[:] = [replacement]
+            poison(original)
+
+        update = original.update = mock.Mock(side_effect=replace_layer)
+        ui = SimpleNamespace(document_key=lambda: (7, scene.session_uid))
+        with mock.patch.object(angelo_agent, "ui", ui, create=True), \
+             mock.patch.object(team_library_import, "bpy", self.bpy), \
+             mock.patch.object(team_library_import, "_view3d", return_value=(None, None)), \
+             mock.patch.object(team_library_import, "require_import_undo"), \
+             mock.patch.object(team_library_import, "importer_available", return_value=True), \
+             mock.patch.object(scene_signature, "scene_signature") as signature, \
+             mock.patch.object(blender_asset_commit, "one_file") as transaction:
+            target = ImportTarget(active, ui.document_key())
+            with self.assertRaises(NotImported) as refusal:
+                team_library_import.import_into_scene(target, "fixture.obj", {"format": "obj", "kind": "model"}, {})
+        self.assertEqual(refusal_code(refusal.exception), "STALE_CONTEXT")
+        update.assert_called_once_with()
+        signature.assert_not_called()
+        transaction.assert_not_called()
+
     def test_a_deleted_scene_ends_a_jobs_restore_without_an_error(self):
         """Break-it SW-M-1: a look's (and any job's) settings restore with its scene gone, and its slot comes back."""
         source = (ADDON / "view_render_restore.py").read_text(encoding="utf-8")
-        self.assertIn("if self.scene is None:   # Deleted (live_target)", source)
+        self.assertIn("class LookSettings(Overrides):", source)
+        self.assertNotIn("def restore(", source)
+        settings = (ADDON / "job_settings.py").read_text(encoding="utf-8")
+        self.assertIn("if (scene := self.scene) is not None:", settings)
         render = (ADDON / "view_render_runner.py").read_text(encoding="utf-8")
         self.assertIn("finally:   # The person's render slot comes back whatever the settings did", render)
 
@@ -182,24 +259,54 @@ HELD_FOR_A_REASON = {
     ("action_context.py", "StagedActionContext", "scene"): "the private stage scene, rebuilt at each resume",
     ("action_visibility.py", "BaseHidden", "view_layer"): "within one stage operation",
     ("chosen_tools_host.py", "_SceneSink", "scene"): "within one asset start call",
+    ("helpers_scene.py", "MeshEditSession", "layer"): "within one synchronous helper execute call",
+    ("program_transfers.py", "SettingsReplay", "scene"): "within one commit call, behind check_context",
+    ("scatter_paint.py", "Stroke", "layer"): "integer layer index into self.layers, not a Blender ViewLayer",
     ("view_layer_exclusion.py", "LayerFlags", "view_layer"): "within one call",
     ("worker_material_swaps.py", "Swaps", "view_layer"): "within one merge call (worker_merge creates and uses it)",
     ("visibility_facts.py", "Pass", "_layer"): "within one read-back (script_after.attach)",
 }
 # Dictionary entries holding one only for the statement after it (a temp_override's keywords).
-DICTIONARIES = {("character_compose.py", "override['window'] = window")}
+DICTIONARIES = {("character_compose.py", "override['window'] = window"),
+                # The pills' modal holds its window's session number (``self.window = context.window.session_uid``),
+                # never the window: the hover and pressed maps key a number to a number.
+                ("asset_shelf_add.py", "_hover[over] = self.window"),
+                ("asset_shelf_add.py", "_pressed[over] = self.window"),
+                # Integer LLM token context window count, not a Blender Window.
+                ("endpoint_catalog.py", "row['context_window'] = window"),
+                # temp_override dict built by CardActions._context and consumed synchronously in the same call.
+                ("pixel_art_ui.py", "override['view_layer'] = layer"),
+                # An ID property of a made World, haze or moon, not a Python holder: Blender's own pointer, saved,
+                # remapped by a scene copy and cleared when the scene goes (sky_system.OWNER).
+                ("sky_system.py", "datablock[OWNER] = scene"),
+                # temp_override keywords for the reorder that follows in the same call
+                # (shape_key_tools._sort_keys_by_category).
+                ("shape_key_tools.py", "override['scene'] = scene"),
+                ("shape_key_tools.py", "override['view_layer'] = view_layer")}
 # Closures over a window, scene or view layer that run within the call that made them (sort keys, draw and read
 # helpers, an operator's own import): never deferred to a timer, a lane or a callback.
 SYNCHRONOUS = {
-    ("anim_markers.py", "transfer"), ("docking.py", "join_column"), ("flow_character_ui.py", "execute"),
+    ("anim_markers.py", "transfer"), ("asset_shelf_add.py", "_clear_window"), ("asset_shelf_add.py", "click"),
+    ("asset_shelf_add.py", "modal"), ("docking.py", "join_column"), ("flow_character_ui.py", "execute"),
+    ("helpers_system.py", "line_up"),
     ("job_render_samples.py", "reader"), ("job_render_samples.py", "settings"), ("motion_facts.py", "after_edit"),
     ("motion_facts.py", "at_frames"), ("motion_facts.py", "_sample"),
-    ("scene_binding.py", "implicit_targets"), ("scene_validation.py", "execute"),
-    ("script_kit_support.py", "scene_support"), ("ui.py", "pump"), ("view_motion.py", "execute"),
-    ("visibility_facts.py", "staged"), ("object_dependencies.py", "walk"), ("live_target.py", "window_ref"),
+    ("program_collection_guard.py", "live_collection_lookup"),
+    ("program_collection_guard.py", "check_planned_collections"),
+    ("program_collection_guard.py", "validate_planned_collections"),
+    ("scene_binding.py", "implicit_targets"), ("scene_geometry.py", "_mesh"), ("scene_geometry.py", "uv_details"),
+    ("scene_validation.py", "execute"),
+    ("script_kit_support.py", "scene_support"), ("ui.py", "pump"), ("uv_layout_ui.py", "invoke"),
+    ("view_motion.py", "execute"),
+    ("visibility_facts.py", "staged"), ("window_tips.py", "_rows"), ("object_dependencies.py", "walk"),
+    ("live_target.py", "window_ref"),
     ("node_edit_commit.py", "transfer_world"), ("parallel_sessions.py", "parts_merged"),   # Rollbacks within the call.
     ("live_target.py", "scene_ref"),
     ("live_target.py", "view_layer_ref"),
+    ("providers_page_host.py", "_menu_event"),   # The menu's act runs within the event (providers_menu_input.event).
+    ("providers_page_host.py", "_sheet_event"),   # The sheet's key/popover acts run within the event.
+    ("scene_queries.py", "object_revision"),   # exact_fence.check runs it at once; the fence keeps results only.
+    ("root_motion.py", "extract_root_motion"),   # keyed_snapshot.restore_after_rewrite calls its evaluate at once.
 }
 # Generators holding one in their frame, and why that is safe.
 GENERATORS = {
@@ -213,6 +320,18 @@ GENERATORS = {
     ("live_view_draw.py", "hidden"): "a context manager, within one draw",
     ("job_animated_settings.py", "_sources"): "consumed at once by its caller",
     ("program_objects.py", "_scene_collections"): "consumed at once by its caller",
+    ("bevel_edit_view.py", "_mode_context"): "a context manager, within one call",
+    ("bevel_edit_view.py", "_mode_views"): "consumed at once by its caller (EditSession.restore)",
+    ("helpers_files.py", "_walk"): "recursive LayerCollection walker consumed at once by its caller",
+    ("photo_drop.py", "_in_drop"): "a context manager, within one drop call",
+    ("program_context.py", "paired_fence"): "a context manager, within one synchronous fence span",
+    ("decal_bake.py", "_settings"): "a context manager, within one bake call",
+    ("pixel_art_bake.py", "_scene_settings"): "a context manager, within one bake call (bake_colour's with block: "
+                                              "EXEC_DEFAULT bakes, nothing deferred)",
+    ("decal_bake.py", "bake_steps"): "handed before its first yield to _Bake, which holds them by identity "
+                                     "(live_target attributes); never read after",
+    ("card_scene.py", "asking"): "a context manager within one card action; it keeps live_target.window_ref and "
+                                 "deletes its argument before the yield",
 }
 NAMES = {"window", "scene", "view_layer", "layer"}
 FIELDS = {"window", "scene", "view_layer", "screen"}

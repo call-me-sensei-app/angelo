@@ -591,10 +591,12 @@ bool OIDNDenoiser::denoise_create_if_needed(const OIDNDenoiseContext &context)
 
   const bool use_pass_albedo = (context.denoise_params_.passes & DENOISER_PASS_ALBEDO) != 0;
   const bool use_pass_normal = (context.denoise_params_.passes & DENOISER_PASS_NORMAL) != 0;
+  const bool prefilter_guides = (params_.prefilter == DENOISER_PREFILTER_ACCURATE);
 
   const bool recreate_filter = (base_.oidn_filter_ == nullptr) ||
                                (base_.use_pass_albedo_ != use_pass_albedo) ||
                                (base_.use_pass_normal_ != use_pass_normal) ||
+                               (base_.use_prefilter_guides_ != prefilter_guides) ||
                                (base_.quality_ != params_.quality);
 
   if (!recreate_filter) {
@@ -616,7 +618,9 @@ bool OIDNDenoiser::denoise_create_if_needed(const OIDNDenoiseContext &context)
     base_.oidn_filter_ = nullptr;
   }
 
-  if (!base_.create_filters(params_.quality, use_pass_albedo, use_pass_normal)) {
+  if (!base_.create_filters(
+          params_.quality, use_pass_albedo, use_pass_normal, prefilter_guides))
+  {
     return false;
   }
 

@@ -21,6 +21,8 @@ class _JournalOwner:
     checkpoint_id: str
     version: tuple
     effect_sequence: int | None = None
+    recorded_at: float | None = None
+    allow_cross_chat: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,19 +83,26 @@ def _same_bytes(destination, name, source, backup_name, mode):
 def apply_file_restore(store, plan, *, participants=None, copy_file, replace_file, unlink_file):
     store._validate_file_restore(plan, participants)
     # Validate every backup and target before applying any file changes.
-    for target, backup, item in plan:
-        store._target(item)
+    for (target, backup, item), backup_owner in zip(plan, participants.backups):
+        resolved = store._session_store(backup_owner.session_id)._target(
+            item, recorded_at=backup_owner.recorded_at, allow_cross_chat=backup_owner.allow_cross_chat)
+        if resolved != target:
+            raise ValueError("A journaled target changed during restore validation")
         if item["existed"]:
             with _private_directory(backup.parent) as folder:
                 if _file_info(folder, backup.name).st_size > journal_file_limit(item, backup=True):
                     raise ValueError("A required file backup exceeds its bounded size limit")
     restored, unchanged = [], 0
     try:
-        for (target, backup, item), effect_owner in zip(plan, participants.effects):
-            store._target(item)
+        for (target, backup, item), backup_owner, effect_owner in zip(plan, participants.backups, participants.effects):
+            resolved = store._session_store(backup_owner.session_id)._target(
+                item, recorded_at=backup_owner.recorded_at, allow_cross_chat=backup_owner.allow_cross_chat)
+            if resolved != target:
+                raise ValueError("A journaled target changed during restore validation")
             if not item["existed"] and not target.parent.exists():
                 continue  # The new file and its parent are already absent.
-            with _private_directory(target.parent, create=item["existed"], within=Path(item["root"])) as destination:
+            within = store._target_root(item, recorded_at=backup_owner.recorded_at)
+            with _private_directory(target.parent, create=item["existed"], within=within) as destination:
                 if not item["existed"]:
                     try:
                         before = _file_info(destination, target.name)
@@ -104,7 +113,8 @@ def apply_file_restore(store, plan, *, participants=None, copy_file, replace_fil
                         unlink_file(destination, target.name)
                         restored.append(str(target))
                         applied = True
-                        store._record_restored_effect(item, owner=effect_owner, absent=True)
+                        store._record_restored_effect(item, owner=effect_owner, absent=True,
+                                                      recorded_at=backup_owner.recorded_at)
                         sync_directory(destination)
                     except (OSError, ValueError) as error:
                         if applied:
@@ -117,7 +127,8 @@ def apply_file_restore(store, plan, *, participants=None, copy_file, replace_fil
                             after = _file_info(destination, target.name)
                         except FileNotFoundError:
                             restored.append(str(target))
-                            store._record_restored_effect(item, owner=effect_owner, absent=True)
+                            store._record_restored_effect(item, owner=effect_owner, absent=True,
+                                                          recorded_at=backup_owner.recorded_at)
                             error.restore_progress_exact = True
                         except (OSError, ValueError):
                             error.restore_progress_exact = False
@@ -147,11 +158,12 @@ def apply_file_restore(store, plan, *, participants=None, copy_file, replace_fil
                             published = False
                         if published:
                             restored.append(str(target))
-                            store._record_restored_effect(item, owner=effect_owner)
+                            store._record_restored_effect(item, owner=effect_owner,
+                                                          recorded_at=backup_owner.recorded_at)
                         error.restore_progress_exact = published
                         raise
                     restored.append(str(target))
-                    store._record_restored_effect(item, owner=effect_owner)
+                    store._record_restored_effect(item, owner=effect_owner, recorded_at=backup_owner.recorded_at)
                     sync_directory(destination)
                 finally:
                     try:

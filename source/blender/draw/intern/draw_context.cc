@@ -40,6 +40,7 @@
 #include "BKE_lattice.hh"
 #include "BKE_layer.hh"
 #include "BKE_main.hh"
+#include "BKE_material.hh"
 #include "BKE_mball.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_wrapper.hh"
@@ -290,6 +291,47 @@ bool DRW_object_is_renderable(const Object *ob)
   }
 
   return true;
+}
+
+Mesh *DRW_angelo_preview_mesh_get(const Object &object, bool *r_use_hide)
+{
+  if (!DRWContext::is_active() || !drw_get().options.angelo_preview_meshes ||
+      object.type != OB_MESH || object.mode != OB_MODE_OBJECT ||
+      (object.base_flag & BASE_FROM_DUPLI))
+  {
+    return nullptr;
+  }
+  const Object *original = DEG_get_original(&object);
+  const DRWContext &draw_ctx = drw_get();
+  const bke::AngeloPreviewMesh &preview = original->runtime->angelo_preview;
+  if (DEG_get_mode(draw_ctx.depsgraph) != DAG_EVAL_VIEWPORT ||
+      preview.document != DEG_get_bmain(draw_ctx.depsgraph) || preview.view != draw_ctx.v3d ||
+      preview.region != draw_ctx.region ||
+      preview.scene_uid != DEG_get_input_scene(draw_ctx.depsgraph)->id.session_uid ||
+      preview.layer_lifetime != DEG_get_input_view_layer(draw_ctx.depsgraph)->runtime->lifetime.hash())
+  {
+    return nullptr;
+  }
+  if (const auto mesh = preview.mesh.lock()) {
+    if (original->type == OB_MESH && original->mode == OB_MODE_OBJECT && original->data &&
+        original->data->session_uid == preview.source_uid &&
+        !BKE_object_is_in_editmode(original))
+    {
+      if (r_use_hide) {
+        *r_use_hide = preview.use_hide;
+      }
+      return *mesh;
+    }
+  }
+  return nullptr;
+}
+
+int DRW_object_material_used_for_drawing(const Object &object)
+{
+  if (const Mesh *preview = DRW_angelo_preview_mesh_get(object)) {
+    return BKE_id_material_used_with_fallback_eval(preview->id);
+  }
+  return BKE_object_material_used_with_fallback_eval(object);
 }
 
 bool DRW_object_is_in_edit_mode(const Object *ob)
@@ -1820,6 +1862,12 @@ DRWTextStore *DRW_text_cache_ensure()
  * Used for both regular and off-screen drawing.
  * The global `DRWContext` needs to be set before calling this function.
  */
+static bool angelo_preview_view_supported(const View3D &view, const RenderEngineType &engine)
+{
+  return view.shading.type == OB_SOLID ||
+         (view.shading.type >= OB_MATERIAL && (engine.flag & RE_INTERNAL) != 0);
+}
+
 static void drw_draw_render_loop_3d(DRWContext &draw_ctx, RenderEngineType *engine_type)
 {
   using namespace blender::draw;
@@ -1829,6 +1877,9 @@ static void drw_draw_render_loop_3d(DRWContext &draw_ctx, RenderEngineType *engi
   /* Check if scene needs to perform the populate loop */
   const bool internal_engine = (engine_type->flag & RE_INTERNAL) != 0;
   const bool draw_type_render = v3d->shading.type == OB_RENDER;
+  /* External engines consume the live dependency graph. Keep their overlays on that mesh too. */
+  draw_ctx.options.angelo_preview_meshes = draw_ctx.mode == DRWContext::VIEWPORT &&
+                                           angelo_preview_view_supported(*v3d, *engine_type);
   const bool overlays_on = (v3d->flag2 & V3D_HIDE_OVERLAYS) == 0;
   const bool gpencil_engine_needed = DRW_render_check_grease_pencil(depsgraph, v3d);
   const bool do_populate_loop = internal_engine || overlays_on || !draw_type_render ||
@@ -1886,7 +1937,9 @@ static void drw_draw_render_loop_2d(DRWContext &draw_ctx)
       deg_iter_settings.depsgraph = depsgraph;
       deg_iter_settings.flags = DEG_OBJECT_ITER_FOR_RENDER_ENGINE_FLAGS;
       DEG_OBJECT_ITER_BEGIN (&deg_iter_settings, ob) {
-        draw::ObjectRef ob_ref(ob);
+        draw::ObjectRef ob_ref(ob,
+                               data_.dupli_object_current ? data_.dupli_parent : nullptr,
+                               data_.dupli_object_current);
         drw_engines_cache_populate(ob_ref, duplis, extraction);
       }
       DEG_OBJECT_ITER_END;
@@ -1930,6 +1983,13 @@ void DRW_draw_view(const bContext *C)
                                        (draw_ctx.v3d->shading.type != OB_RENDER);
 
     drw_draw_render_loop_3d(draw_ctx, engine_type);
+
+    /* Angelo: whether this draw showed a stand-in while an engine prepares (the region's post-pixel callbacks,
+     * drawn next, read it as `Region.angelo_engine_preparing`). */
+    bool preparing = false;
+    draw_ctx.view_data_active->foreach_enabled_engine(
+        [&](DrawEngine &instance) { preparing = preparing || instance.angelo_preparing; });
+    SET_FLAG_FROM_TEST(region->runtime->flag, preparing, bke::ARegionRuntimeFlag::ANGELO_ENGINE_PREPARING);
   }
   else {
     drw_draw_render_loop_2d(draw_ctx);
@@ -2302,6 +2362,10 @@ void DRW_draw_select_loop(Depsgraph *depsgraph,
                                                       DRWContext::SELECT_OBJECT;
 
   DRWContext draw_ctx(mode, depsgraph, viewport_size, nullptr, region, v3d);
+  if (v3d) {
+    draw_ctx.options.angelo_preview_meshes = angelo_preview_view_supported(
+        *v3d, *ED_view3d_engine_type(draw_ctx.scene, v3d->shading.type));
+  }
   draw_ctx.acquire_data();
   draw_ctx.enable_engines(use_gpencil);
   draw_ctx.engines_data_validate();
@@ -2363,6 +2427,10 @@ void DRW_draw_depth_loop(Depsgraph *depsgraph,
                       nullptr,
                       region,
                       v3d);
+  if (v3d) {
+    draw_ctx.options.angelo_preview_meshes = angelo_preview_view_supported(
+        *v3d, *ED_view3d_engine_type(draw_ctx.scene, v3d->shading.type));
+  }
   draw_ctx.acquire_data();
   draw_ctx.enable_engines(use_gpencil);
   draw_ctx.engines_init_and_sync([&](DupliCacheManager &duplis, ExtractionGraph &extraction) {

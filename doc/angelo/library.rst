@@ -93,7 +93,8 @@ Where people find it
   prefix; items matching every word come first, or those matching most words.
 * **The browser**: the same results docked along the view's left edge (Browse), with kind chips, more columns
   and a footer with the selected item's source, licence, size (or "on this computer") and its resolutions.
-* **The chat bar's + menu**: "Angelo Library" opens the browser (``chat_destinations``), in Director and Manual.
+* **The chat bar**: :menuselection:`+ --> Angelo Library` opens the browser (``chat_destinations``), in Director and
+  Manual.
 * **Add**: drag a tile into any 3D view of the window, or double-click it (or Return) to add it where the view
   looks. A model stands on the surface under the pointer (else the ground plane, else the 3D cursor), at its own
   size; a texture set goes on the object under the pointer (or the selected objects); an HDRI becomes the scene's
@@ -273,6 +274,6 @@ code runs, and a thread start the script confinement refuses leaves the worker
 restartable rather than holding an unstarted thread (``test_native_fab_owner_confined``).
 Actual account,
 download and native/combined-application acceptance remain open; see :doc:`fab`.
-Fab's sign-in browser is built for macOS and Windows (``platform_features``
-``fab_browser``); on Linux (beta) Fab reads "Fab is not available on this platform."
-from the first draw, and nothing of the browser is imported or started.
+Fab's sign-in browser is built for macOS, Windows and, from 2.2.0, Linux (``platform_features``
+``fab_browser``; :doc:`fab`, "Linux"). A system it is not built for reads "Fab is not available on
+this platform." from the first draw, and nothing of the browser is imported or started.

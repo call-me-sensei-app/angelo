@@ -508,8 +508,10 @@ class HoldsTeamAndCollaboratorThreadsAreNeverKeyed(unittest.TestCase):
     def test_only_a_personal_chatgpt_plan_chat_can_reach_a_keyed_runtime(self):
         from angelo_agent.provider_registry import CUSTOM_PROVIDER_MODES, SPECS, TEAM_MODES
         chat = SimpleNamespace(voice=None)
-        for mode in sorted(TEAM_MODES | CUSTOM_PROVIDER_MODES | {"codex_api"}):
+        for mode in sorted(TEAM_MODES | CUSTOM_PROVIDER_MODES):
             self.assertFalse(codex_runtime.eligible(chat, mode, mode in CUSTOM_PROVIDER_MODES, True), mode)
+        self.assertTrue(codex_runtime.eligible(SimpleNamespace(voice=None, api_key="sk-test"), "codex_api", False, True))
+        self.assertFalse(codex_runtime.eligible(chat, "codex_api", False, True))
         self.assertLessEqual({mode for mode in TEAM_MODES if SPECS[mode]["runtime"] == "codex"}, CUSTOM_PROVIDER_MODES)
         self.assertFalse(codex_runtime.eligible(chat, "codex_subscription", False, False), "Non-plan chats")
         self.assertFalse(codex_runtime.eligible(SimpleNamespace(voice=object()), "codex_subscription", False, True))

@@ -970,4 +970,37 @@ TEST_F(KeyframingTest, insert_keyframes__nla_time_remapping)
   BKE_nla_tweakmode_exit({object_with_nla->id, *object_with_nla->adt});
 }
 
+TEST_F(KeyframingTest, insert_vert_fcurve_replace_miss_does_not_access_bezt_oob)
+{
+  /* Regression test for fcurve.cc OOB read of `&fcu->bezt[a]` when `insert_bezt_fcurve` fails
+   * with `a == -1` (e.g., INSERTKEY_REPLACE on an empty F-Curve or missing frame). */
+  FCurve *fcu = BKE_fcurve_create();
+  fcu->rna_path_set("location");
+  fcu->array_index = 0;
+
+  const KeyframeSettings settings = get_keyframe_settings(false);
+  /* Empty F-Curve (`bezt == nullptr`, `totvert == 0`): must return UNKNOWN_FAILURE without UB. */
+  const SingleKeyingResult empty_res = insert_vert_fcurve(
+      fcu, {10.0f, 1.0f}, settings, INSERTKEY_REPLACE);
+  EXPECT_EQ(empty_res, SingleKeyingResult::UNKNOWN_FAILURE);
+  EXPECT_EQ(fcu->totvert, 0);
+  EXPECT_EQ(fcu->bezt, nullptr);
+
+  /* Insert one valid keyframe at frame 10 -> active_keyframe_index becomes 0. */
+  const SingleKeyingResult ok_res = insert_vert_fcurve(
+      fcu, {10.0f, 2.0f}, settings, INSERTKEY_NOFLAGS);
+  EXPECT_EQ(ok_res, SingleKeyingResult::SUCCESS);
+  EXPECT_EQ(fcu->totvert, 1);
+  EXPECT_EQ(BKE_fcurve_active_keyframe_index(fcu), 0);
+
+  /* Replace miss at frame 20 -> returns UNKNOWN_FAILURE and preserves existing active keyframe. */
+  const SingleKeyingResult miss_res = insert_vert_fcurve(
+      fcu, {20.0f, 3.0f}, settings, INSERTKEY_REPLACE);
+  EXPECT_EQ(miss_res, SingleKeyingResult::UNKNOWN_FAILURE);
+  EXPECT_EQ(fcu->totvert, 1);
+  EXPECT_EQ(BKE_fcurve_active_keyframe_index(fcu), 0);
+
+  BKE_fcurve_free(fcu);
+}
+
 }  // namespace blender::animrig::tests

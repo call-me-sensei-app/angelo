@@ -8,8 +8,12 @@ Uses Blender's own extractor (``_bl_i18n_utils``) so contexts are exactly what
 the runtime looks up: the RNA dump (operator, panel and property names, enum
 items), the Python UI scan (``text=``, ``iface_`` and friends), and the C/C++
 scan (``IFACE_``, ``TIP_``, ``BKE_report``). The result is filtered to what
-Angelo owns: the add-on, the startup scripts, the changed C++ files, and a short
-list of strings Angelo adds to Blender's own RNA (``sources.EXTRA_MSGIDS``).
+Angelo owns: the add-on, the startup scripts, the changed C++ files, a short
+list of strings Angelo adds to Blender's own RNA (``sources.EXTRA_MSGIDS``), and,
+by rule (``blender_text``), every C/C++ or RNA message that Blender's catalogues
+do not know and Blender's own sources (its release branch and main, read with
+git) do not write. The upstream text that rule finds is written beside the
+template (``blender_text.json``) for the host guard, which runs without git.
 A Python class's tooltip is read from the sources (``class_text``): the RNA
 dump finds none on the struct and takes the class docstring instead, which is
 dropped here.
@@ -33,7 +37,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 sys.path.insert(0, str(HERE.parent))
 
 from _bl_i18n_utils import bl_extract_messages as extractor, settings as settings_i18n, utils  # noqa: E402
-from i18n import class_text, po, scan, sources  # noqa: E402
+from i18n import blender_text, class_text, po, scan, sources  # noqa: E402
 
 SOURCE_PREFIX = ":src: "
 ANGELO_RNA = re.compile(r"(?i)angelo")
@@ -77,11 +81,29 @@ def normalize_source(location):
 
 def blender_reference(root):
     """Every msgid Blender's own catalogues translate, from the two most complete ones."""
-    known = set()
-    for name in ("zh_HANS", "ja"):
-        _, entries = po.read(str(root / "locale/po" / f"{name}.po"))
-        known.update(entry.id for entry in entries)
-    return known
+    return blender_text.catalogue_ids(root)
+
+
+def startup_docstrings(root):
+    """The class docstrings of Blender's startup UI scripts, whitespace aside: developer text the RNA dump takes for
+    a panel's tooltip, never interface text (review 62c0e1f1ac2)."""
+    found = set()
+    for path in (root / "scripts/startup").rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, ValueError, UnicodeDecodeError):
+            continue
+        found.update(blender_text._spaced(doc) for node in ast.walk(tree) if isinstance(node, ast.ClassDef)
+                     for doc in [ast.get_docstring(node, clean=False)] if doc)
+    return found
+
+
+def rule_source(location):
+    """A message source the ownership rule reads (``blender_text``): a shipping C/C++ file, or an RNA definition."""
+    path = normalize_source(location)
+    if path.startswith("bpy.types") or location.startswith("bpy.types"):
+        return True
+    return path.endswith(blender_text.C_SUFFIXES) and not blender_text.is_test(path)
 
 
 def operator_property_messages():
@@ -196,22 +218,60 @@ def main():
     extractor.dump_py_messages_from_files(msgs, reports, [str(f) for f in files if f.exists()], settings)
     extractor.dump_src_messages(msgs, reports, settings)
 
-    blender_msgids = blender_reference(root)
+    artifacts = []
+    entries = {}
+    known = blender_text.catalogue_keys(root)   # Blender's catalogues by (context, msgid), the default as "".
+    blender_msgids = {msgid for _, msgid in known}
     cpp_files = angelo_c_files() | set(sources.SHARED_PYTHON_FILES)
     lookup_only, literals = python_literals(root)
     addon_sources = {"angelo_agent/" + path.name: path.read_text(encoding="utf-8") for path in addon}
     class_tooltips = class_text.tooltips(addon_sources)
     class_docstrings = set().union(*(class_text.docstrings(source) for source in addon_sources.values()))
-    artifacts = []
-    entries = {}
+    # Each message as the catalogues key it: one spelling of the default context (""), and a C/C++ source's escape
+    # text as the string it passes at run time ("\\n" a newline, review 62c0e1f1ac2).
+    found = []
     for (ctxt, msgid), message in msgs.items():
         if not msgid:
             continue
-        ctxt = "" if ctxt == settings.DEFAULT_CONTEXT else ctxt  # One spelling of the default context: "".
-        comments = [line for line in message.comment_lines if SOURCE_PREFIX in line]
-        keep = [c.split(SOURCE_PREFIX, 1)[1] for c in comments if owned(c)]
-        # Blender's C++ files are mostly Blender's own text: keep only what Blender's catalogues do not know.
-        if keep and all(normalize_source(s) in cpp_files for s in keep) and msgid in blender_msgids:
+        locations = [c.split(SOURCE_PREFIX, 1)[1] for c in message.comment_lines if SOURCE_PREFIX in c]
+        ctxt = "" if ctxt in (settings.DEFAULT_CONTEXT, "*", None) else ctxt
+        if locations and all(normalize_source(c).endswith(blender_text.C_SUFFIXES) for c in locations):
+            try:   # A marked message: an escape that cannot be decoded is reported where it is written.
+                msgid = blender_text.runtime(msgid, strict=True)
+            except blender_text.UndecodableEscape as error:
+                raise SystemExit(f"extract_pot: {', '.join(locations[:3])}: a marked message has an escape that "
+                                 f"cannot be decoded ({error.args[0]!r}): {msgid[:80]!r}") from None
+        found.append((ctxt, msgid, message, locations))
+    # The ownership rule (blender_text.angelos): no Blender catalogue holds (context, msgid), and Blender's catalogues
+    # hold the text only in another context or Blender's own sources do not write it. The candidates are the dump's
+    # and the host scan's (the guard's), so the upstream list covers both and the guard and this template agree.
+    host = blender_text.angelo_c_text(root, known, set())
+    candidates = {(ctxt, msgid): locations for ctxt, msgid, _, locations in found
+                  if (ctxt, msgid) not in known and locations and all(rule_source(c) for c in locations)}
+    upstream, refs = blender_text.upstream_text({msgid for _, msgid in candidates} | {m for _, m in host}, root)
+    sidecar = blender_text.BLENDER_TEXT if Path(args.out).resolve() == sources.POT.resolve() else Path(
+        args.out + ".blender_text.json")   # A scratch extraction never rewrites the tracked pair (review 62c0e1f1ac2).
+    # Only text no Blender catalogue holds in any context: text a catalogue holds elsewhere is already decided by
+    # its catalogue (Angelo's in a new context), and the guard reads this list as "Blender's, untranslated"
+    # (review 78600c40ab4: Voxel Remesh, Load Factory Preferences).
+    blender_text.write_blender_text(upstream - blender_msgids, refs, sidecar)
+    # C/C++ text only where the host scan reads it too (test-only WITH_GTESTS blocks left out); RNA text only where a
+    # source writes it (text generated from data, "Locale code: az. ...", is no message) and never a startup
+    # panel's docstring (developer text the dump takes for a tooltip).
+    host_ids = {msgid for _, msgid in host} | {msgid for ctxt, msgid in host if ctxt is None}
+    rna_only = {key[1] for key, locations in candidates.items()
+                if all(location.startswith("bpy.types") for location in locations)}
+    written = blender_text.written_text(rna_only, root)
+    panel_docs = startup_docstrings(root)
+    rule = {key for key, locations in candidates.items()
+            if blender_text.angelos(key[0], key[1], known, blender_msgids, upstream)
+            and (key[1] in written and blender_text._spaced(key[1]) not in panel_docs
+                 if key[1] in rna_only else key[1] in host_ids)}
+    for ctxt, msgid, message, locations in found:
+        keep = [c for c in locations if owned(SOURCE_PREFIX + c) or (ctxt, msgid) in rule]
+        # Blender's C++ files are mostly Blender's own text: keep only what Blender's catalogues do not hold in
+        # this context (a dialog title Blender has only as an operator name is Angelo's to translate).
+        if keep and all(normalize_source(s) in cpp_files for s in keep) and (ctxt, msgid) in known:
             continue
         origins = {normalize_source(s) for s in keep}
         if keep and blender_extractor_artifact(msgid, origins, lookup_only, literals):
@@ -234,8 +294,14 @@ def main():
     for msgid, origins in class_tooltips.items():   # What the RNA dump cannot see on a Python class.
         if msgid not in blender_msgids:
             entries.setdefault(("", msgid), set()).update(origins)
-    for ctxt, msgid, origin in sources.EXTRA_MSGIDS:
+    for ctxt, msgid, origin in sources.extra_msgids(root):
         entries.setdefault((ctxt, msgid), set()).add(origin)
+    present = {msgid for _, msgid in entries}
+    for (ctxt, msgid), files in host.items():   # Angelo's C/C++ text the dump did not reach (a build left it out).
+        if not blender_text.angelos(ctxt, msgid, known, blender_msgids, upstream):
+            continue
+        if (ctxt is None and msgid not in present) or (ctxt is not None and (ctxt, msgid) not in entries):
+            entries[(ctxt or "", msgid)] = set(files)
     repo_files = sorted((sources.ADDON).glob("*.py")) + [sources.ROOT / f for f in sources.STARTUP_FILES]
     for ctxt, msgid, origin in plural_and_notice_messages(repo_files):
         entries.setdefault((ctxt, msgid), set()).add(origin)

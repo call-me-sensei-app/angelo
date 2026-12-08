@@ -23,7 +23,8 @@ from unittest.mock import patch
 import bpy
 
 assert bpy.app.background and "--factory-startup" in sys.argv
-assert Path(bpy.app.binary_path).stem == "Angelo"   # Angelo.exe on Windows
+from own_binary import is_angelo  # noqa: E402  Angelo, never the stale Blender beside it (own_binary.py)
+assert is_angelo(bpy.app.binary_path), bpy.app.binary_path
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angelo-scene-catalog-graphs"))
 OUT.mkdir(parents=True, exist_ok=True)
 os.environ.update(ANGELO_DISABLE_DEFAULT_CHAT="1", ANGELO_CONNECTIONS_DIR=str(OUT / "accounts"),

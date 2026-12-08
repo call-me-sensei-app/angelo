@@ -236,11 +236,8 @@ def _in_working_folder(root, resolved):
         info = resolved.stat()
     except OSError:
         return False
-    if info.st_nlink < 2:
-        return False
-    if working.is_symlink() or working.is_junction():   # A linked working folder is never walked (break-it 6-F5).
-        return True
-    return _holds_inode(working, info)
+    from .engine_link_held import working_file_link
+    return working_file_link(root, info)
 
 
 WORKING_SCAN_LIMIT = 50000   # Entries of a working folder checked for a hard link; past it, it counts as held.
@@ -361,9 +358,10 @@ def written_stamp(asset, save, link):
     return stamps.written(stamp_path(asset), asset.ident, save, link, WRITER)
 
 
-def working_is_current(asset):
-    """True when the working .blend exists and the asset file is still what Angelo last read or wrote."""
-    return os.path.isfile(working_path(asset)) and read_stamp(asset) == digest(asset.path)
+def working_is_current(asset, source=None):
+    """True when the working .blend exists and the asset file (``source``: Open's checked path) is still what Angelo
+    last read or wrote."""
+    return os.path.isfile(working_path(asset)) and read_stamp(asset) == digest(source or asset.path)
 
 
 def live_gltf(options):

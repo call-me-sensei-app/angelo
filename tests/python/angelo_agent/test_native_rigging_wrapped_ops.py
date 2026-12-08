@@ -86,6 +86,49 @@ class Declarations(unittest.TestCase):
                         self.assertEqual(prop["kind"], "BoolProperty", parameter)
                         self.assertEqual(spec.get("default"), prop["default"], parameter)
 
+    def test_a_wrapped_retarget_that_would_add_ik_controls_is_refused_before_it_bakes(self):
+        """Mac 2 audit PB-02: planting feet or IK limbs on a target without Angelo's IK controls made retarget add
+        them (Edit Mode) inside the program stage. The measure refuses it first, with the way out; with IK controls
+        on the target, or neither option, it measures as before."""
+        from types import SimpleNamespace
+        from unittest import mock
+        target = SimpleNamespace(name="Rig", type="ARMATURE", animation_data=None, data=SimpleNamespace(bones=[]),
+                                 pose=SimpleNamespace(bones=[]))
+        objects = {"target": target, "handles": {}, "parameters": {}}
+        with mock.patch.object(rigging_wrapped_ops, "_only_its_armatures"), \
+                mock.patch.object(rigging_wrapped_ops, "_bones", return_value=1), \
+                mock.patch.object(rigging_wrapped_ops, "_frames", return_value=10), \
+                mock.patch.object(rigging_wrapped_ops, "_constraints", return_value=0):
+            for lacks in (True, False):   # A rig that can take IK (both helpers stubbed: plain Python, no bpy).
+                with self.subTest(lacks=lacks), \
+                        mock.patch.object(rigging_wrapped_ops, "_lacks_ik", return_value=lacks), \
+                        mock.patch.object(rigging_wrapped_ops, "_can_take_ik", return_value=True):
+                    planting = dict(objects, parameters={"plant_feet": True})
+                    run = lambda: rigging_wrapped_ops.bake_measure(planting)  # noqa: E731
+                    if lacks:   # The way out that delivers it (Codex r8 MUST): the operator, or + menu > Rig.
+                        with self.assertRaisesRegex(ValueError, r"angelo\.add_ik_controls.*Rig > IK controls"):
+                            run()
+                    else:
+                        self.assertIn("frames", run())
+        # One rule with retarget's (Codex r8 SHOULD): an arm-only IK rig planting feet still needs foot controls.
+        roles = {"LeftFoot": "foot.L", "RightFoot": "foot.R", "LeftHand": "hand.L"}
+        arms, feet = [{"end": "hand.L"}], [{"end": "hand.L"}, {"end": "foot.L"}]
+        for parameters, limbs, wanted in (({"plant_feet": True}, [], True), ({"plant_feet": True}, arms, True),
+                                          ({"plant_feet": True}, feet, False), ({"limbs": "IK"}, [], True),
+                                          ({"limbs": "IK"}, arms, False), ({}, [], False)):
+            self.assertEqual(rigging_wrapped_ops.needs_ik(parameters, limbs, roles), wanted, (parameters, limbs))
+        self.assertFalse(rigging_wrapped_ops.needs_ik({"plant_feet": True}, [], None))   # Not a humanoid: retarget's.
+        self.assertFalse(rigging_wrapped_ops.needs_ik({"plant_feet": True}, arms, {"LeftHand": "hand.L"}))   # No feet.
+        # A rig that cannot take IK controls (its own constraints drive its legs: Rigify) is told what works instead.
+        def refusing(target):
+            return False
+        refusing.reason = "its own constraints drive thigh.L"
+        with mock.patch.object(rigging_wrapped_ops, "_only_its_armatures"), \
+                mock.patch.object(rigging_wrapped_ops, "_lacks_ik", return_value=True), \
+                mock.patch.object(rigging_wrapped_ops, "_can_take_ik", refusing):
+            with self.assertRaisesRegex(ValueError, r"cannot take \(its own constraints drive thigh\.L\).*plant_feet"):
+                rigging_wrapped_ops.bake_measure(dict(objects, parameters={"plant_feet": True}))
+
     def test_the_clip_export_is_not_wrapped(self):
         self.assertNotIn("angelo.export_action_clips", [d["operator"] for d in rigging_wrapped_ops.WRAPPED_OPS])
 
@@ -103,6 +146,43 @@ class Declarations(unittest.TestCase):
         results = {c["check"]: c["status"] for c in rigging_wrapped_ops.retarget_checks(
             {"source": "Src", "target": "Tgt"}, before, after)}
         self.assertEqual(results, {"source_unchanged": "fail", "one_new_action": "pass", "no_objects_added": "pass"})
+
+
+class Propose(unittest.TestCase):
+    """The agent's auto-rig is a proposal: it never rigs, and its checks fail one that added a rig."""
+
+    def test_the_proposal_is_declared_and_never_builds(self):
+        kinds = {d["kind"]: d for d in rigging_wrapped_ops.WRAPPED_OPS}
+        self.assertEqual(kinds["auto_rig_propose"]["operator"], "angelo.auto_rig_propose")
+        self.assertNotIn("angelo.auto_rig", [d["operator"] for d in rigging_wrapped_ops.WRAPPED_OPS])
+        self.assertNotIn("angelo.auto_rig_markers", [d["operator"] for d in rigging_wrapped_ops.WRAPPED_OPS])
+        self.assertEqual(kinds["auto_rig_propose"]["creates"], None)
+
+    def test_its_checks_fail_a_rig_and_pass_a_proposal(self):
+        checks = rigging_wrapped_ops.auto_rig_propose_checks
+        before = {"objects": {"Body": {"type": "MESH", "digest": "a"}}, "armatures": {}}
+        proposed = {"objects": {"Body": {"type": "MESH", "digest": "a"}}, "armatures": {}}
+        rigged = {"objects": {"Body": {"type": "MESH", "digest": "a"}, "Rig": {"type": "ARMATURE", "digest": "r"}},
+                  "armatures": {"Rig": {"bones": 160, "constraints": 300}}}
+        self.assertEqual({c["status"] for c in checks({"mesh": "Body"}, before, proposed)}, {"pass"})
+        self.assertEqual({c["check"]: c["status"] for c in checks({"mesh": "Body"}, before, rigged)},
+                         {"nothing_rigged": "fail", "no_armature_changed": "fail", "mesh_unchanged": "pass",
+                          "only_the_mesh": "pass"})
+
+    def test_its_checks_fail_a_changed_mesh_or_another_object(self):
+        """The proposal writes the mesh object's markers, never its data or another object (the break-it of
+        cbf0cb68986, S1)."""
+        checks = rigging_wrapped_ops.auto_rig_propose_checks
+        before = {"objects": {"Body": {"type": "MESH", "digest": "a"}, "Lamp": {"type": "LIGHT", "digest": "l"}},
+                  "armatures": {}}
+        edited = {"objects": {"Body": {"type": "MESH", "digest": "EDITED"}, "Lamp": {"type": "LIGHT", "digest": "l"}},
+                  "armatures": {}}
+        moved = {"objects": {"Body": {"type": "MESH", "digest": "a"}, "Lamp": {"type": "LIGHT", "digest": "l",
+                                                                              "parent": "Body"}}, "armatures": {}}
+        self.assertEqual({c["check"]: c["status"] for c in checks({"mesh": "Body"}, before, edited)}["mesh_unchanged"],
+                         "fail")
+        self.assertEqual({c["check"]: c["status"] for c in checks({"mesh": "Body"}, before, moved)}["only_the_mesh"],
+                         "fail")
 
 
 if __name__ == "__main__":

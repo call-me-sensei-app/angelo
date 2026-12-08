@@ -384,6 +384,32 @@ class JobLifecycleTests(Stand):
         self.assertIn('"handlers": ["addon_module.init"]', precondition[2])
         self.assertIn('"samples": 8', precondition[2])
 
+    def test_texture_set_shows_current_driver_labels_without_rebinding_their_code(self):
+        from angelo_agent import job_host
+
+        first = ["materials", 12, " (node tree)", "socket.default_value", 0, "custom(frame)", False]
+        second = ["materials", 37, " (node tree)", "socket.default_value", 0, "custom(frame)", False]
+        request = {"kind": "BAKE_MAPS"}
+        runner = SimpleNamespace(request=request, describe=dict, node_bindings=(), output_files=())
+        manager = SimpleNamespace(admit=lambda request: None)
+        job_ui = ModuleType("angelo_agent.job_ui")
+        job_ui.manager = lambda: manager
+        window = SimpleNamespace(scene=SimpleNamespace(session_uid=7))
+
+        def binding(drivers):
+            runner.extensions = policy.Report(None, None, [], drivers)
+            return job_host.precondition(None, window, "angelo_job_start", request)
+
+        with (patch.object(job_host, "_admit", return_value=(request, runner)),
+              patch.dict(sys.modules, {"angelo_agent.job_ui": job_ui}),
+              patch("angelo_agent.job_ui", job_ui, create=True)):
+            original = binding([(first, "Paint"), (second, "Stone")])
+            renamed = binding([(second, "Stone"), (first, "Varnish")])
+            edited = binding([(second, "Stone"), ([*first[:5], "custom(2 * frame)", False], "Varnish")])
+        self.assertEqual(original, renamed)
+        self.assertEqual(renamed.shown["extensions"]["drivers"], ["Stone", "Varnish"])
+        self.assertNotEqual(renamed, edited)
+
 
 class MessageBusTests(Stand):
     """``bpy.msgbus`` subscribers to the settings a view writes: Python cannot list them, the application can."""

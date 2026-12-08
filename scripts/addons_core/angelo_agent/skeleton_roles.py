@@ -183,6 +183,9 @@ def joint_ends(rig, view):
     return ends
 
 
+HIPS_TIE = 0.02   # of the rig's height: bones this much farther than the nearest are as near, for Hips
+
+
 def map_roles(rig):
     """The rig's ``Mapping``. Never raises for an odd rig: what can't be found is missing, with a note."""
     keep = rig.deform.copy() if rig.deform.any() else np.ones(len(rig.names), dtype=bool)
@@ -203,7 +206,7 @@ def map_roles(rig):
         mapping.notes.append("the rig is flat (no height): no humanoid layout to map")
         return mapping
     legs = _legs(rig, view, floor, height, mapping)
-    hips = _hips(rig, view, legs, mapping, floor)
+    hips = _hips(rig, view, legs, mapping, floor, height)
     _facing(rig, view, legs, mapping, floor)
     if hips is None:
         return mapping
@@ -289,7 +292,7 @@ def _legs(rig, view, floor, height, mapping):
     return legs
 
 
-def _hips(rig, view, legs, mapping, floor):
+def _hips(rig, view, legs, mapping, floor, height):
     if len(legs) != 2:
         return None
     above = view.lowest_common(legs[0][-1], legs[1][-1])
@@ -304,7 +307,11 @@ def _hips(rig, view, legs, mapping, floor):
             return above
     # The legs aren't below one bone at hip height in the hierarchy the engine gets (a control rig's deforming bones
     # parented through non-deforming ones, a leg parented elsewhere). Hips is then the bone, outside both legs,
-    # nearest the legs' tops.
+    # nearest the legs' tops; of bones as near as it (``HIPS_TIE`` of the height: a generated Rigify rig's pelvis
+    # bones start exactly where its first spine bone does), the one carrying the rig above it: whose bones fork above
+    # it (a chest into a neck and arms; a tail or a skirt chain never forks), then whose bones reach highest (a tail
+    # held straight up reaches above the head, but without a fork), then the most bones (a tail or a skirt chain
+    # beside the spine can outnumber a finger-less upper body).
     mapping.notes.append("the legs are not below one deforming bone at hip height: Hips is the bone nearest the tops "
                          "of both legs")
     for k in (0, 1):
@@ -316,7 +323,14 @@ def _hips(rig, view, legs, mapping, floor):
     others = [i for i in view.bones if i not in in_legs]
     if not others:
         return None
-    return min(others, key=lambda i: float(np.linalg.norm(rig.heads[i] - middle)))
+    distance = {i: float(np.linalg.norm(rig.heads[i] - middle)) for i in others}
+    nearest = min(distance.values())
+    tied = [i for i in others if distance[i] <= nearest + HIPS_TIE * height]
+    reach = {i: max(max(float(rig.heads[b][2]), float(rig.ends[b][2])) for b in view.subtree(i)) for i in tied}
+    forks = {i: any(len(view.children[b]) >= 2 and rig.heads[b][2] > rig.heads[i][2] for b in view.subtree(i))
+             for i in tied}
+    return max(tied, key=lambda i: (forks[i], round(reach[i] / (HIPS_TIE * height)), len(view.subtree(i)),
+                                    -distance[i]))
 
 
 def _horizontal(v):

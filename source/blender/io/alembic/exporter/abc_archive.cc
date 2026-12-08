@@ -11,6 +11,8 @@
 #include "BKE_blender_version.h"
 #include "BKE_main.hh"
 
+#include "BLI_path_utils.hh"
+
 #include "DNA_scene_types.h"
 
 #include <Alembic/Abc/ArchiveInfo.h>
@@ -24,7 +26,6 @@
 #include <Alembic/AbcGeom/ArchiveBounds.h>
 
 #ifdef WIN32
-#  include "BLI_path_utils.hh"
 #  include "BLI_string.hh"
 
 #  include "utfconv.hh"
@@ -44,7 +45,8 @@ static MetaData create_abc_metadata(const Main *bmain, double scene_fps)
 {
   MetaData abc_metadata;
 
-  std::string abc_user_description(bmain->filepath);
+  /* Angelo: the .blend's name only; its full path told anyone who got the archive the user's folders. */
+  std::string abc_user_description(BLI_path_basename(bmain->filepath));
   if (abc_user_description.empty()) {
     abc_user_description = "unknown";
   }

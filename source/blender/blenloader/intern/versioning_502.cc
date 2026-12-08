@@ -577,6 +577,29 @@ static void version_angelo_uv_checker_defaults(FileData &fd, Main &bmain)
 }
 
 /**
+ * Angelo: the UV editor's inspection overlay (#SpaceImageUVInspect) that a file was saved without gets its
+ * defaults; reading leaves new members zeroed. Keyed on the member like #version_angelo_uv_checker_defaults.
+ */
+static void version_angelo_uv_inspect_defaults(FileData &fd, Main &bmain)
+{
+  if (DNA_struct_member_exists_with_alias(
+          fd.filesdna.get(), "SpaceImage", "SpaceImageUVInspect", "uv_inspect"))
+  {
+    return;
+  }
+  const SpaceImageUVInspect defaults;
+  for (bScreen &screen : bmain.screens) {
+    for (ScrArea &area : screen.areabase) {
+      for (SpaceLink &sl : area.spacedata) {
+        if (sl.spacetype == SPACE_IMAGE) {
+          reinterpret_cast<SpaceImage *>(&sl)->uv_inspect = defaults;
+        }
+      }
+    }
+  }
+}
+
+/**
  * Angelo: the tension map overlay settings. Not version-gated (the file version is upstream's):
  * a file whose 3D views were saved without the fields gets the defaults instead of zero ranges.
  */
@@ -956,6 +979,7 @@ void blo_do_versions_502(FileData *fd, Library * /*lib*/, Main *bmain)
 
   /* Not gated by version: see #version_angelo_uv_checker_defaults. */
   version_angelo_uv_checker_defaults(*fd, *bmain);
+  version_angelo_uv_inspect_defaults(*fd, *bmain);
 
   /**
    * Always bump subversion in BKE_blender_version.h when adding versioning

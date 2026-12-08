@@ -12,7 +12,9 @@ from .handoff_model import model_result
 from .handoff_projection import Projection, compact
 from .handoff_receipts import Refused, compact_receipt, terse_receipt
 from .handoff_unchecked import unchecked_receipt
+from .handoff_program_copy import copied
 from .legacy_names import current_tool_name
+from .model_results import SCRIPT_AUTHORITY, SCRIPT_TOOL
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,8 @@ def prepare_activity(index, message, certification, reader, *, compact_json):
         raise Refused(UNSUPPORTED)
     tool = current_tool_name(tool)
     result = reader.read(message, "result", {})
+    if tool == SCRIPT_TOOL and type(result) is dict:   # Never the host's authority receipt, on any route below
+        result = copied(result, reader, SCRIPT_AUTHORITY)   # (model_results.SCRIPT_AUTHORITY): voice, collaborators.
     reverted = bool(reader.read(message, "reverted"))
     clean = reader.read(message, "status") == "completed" and not reverted
     plan, kind, merged = None, None, False

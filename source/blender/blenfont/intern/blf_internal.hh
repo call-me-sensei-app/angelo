@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "BLI_array.hh"
 #include "BLI_bounds_types.hh"
 #include "BLI_function_ref.hh"
@@ -67,6 +69,18 @@ enum class BLFWrapMode;
 /** Font array. */
 extern FontBLF *global_font[BLF_MAX_FONT];
 
+/**
+ * Global mutex lock for the freetype library. Functions like
+ * `FTC_Manager_LookupSize` are not safe to call from multiple threads
+ * and cache lookups can free the face or size of a different font.
+ *
+ * Recursive since locked functions call each other, for example glyph rendering
+ * changing the size of a fallback font.
+ *
+ * Lock order: #FontBLF::glyph_cache_mutex before this, never the other way around.
+ */
+extern std::recursive_mutex ft_lib_mutex;
+
 void blf_batch_draw_begin(FontBLF *font);
 void blf_batch_draw();
 
@@ -78,6 +92,8 @@ char *blf_dir_metrics_search(const char *filepath);
 
 int blf_font_init();
 void blf_font_exit();
+/** Angelo: #BLF_exit freed every font: the fallback stack (blf_font_default.cc) holds none now. */
+void blf_font_stack_forget();
 
 /**
  * Return glyph id from char-code.

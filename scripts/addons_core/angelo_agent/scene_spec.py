@@ -10,6 +10,7 @@ import re
 from . import read_only
 
 MAX_PAGE = 100
+MAX_OBJECT_BATCH = 16
 OBJECT_TYPES = ("MESH", "CURVE", "SURFACE", "META", "FONT", "ARMATURE", "LATTICE",
                 "EMPTY", "LIGHT", "CAMERA", "SPEAKER", "LIGHT_PROBE", "GREASEPENCIL",
                 "VOLUME", "POINTCLOUD", "CURVES")
@@ -57,17 +58,17 @@ SCENE_TOOLS = [
            "coverage": {"type": "string", "enum": list(COVERAGES), "default": "SCENE"},
            "limit": LIMIT, "cursor": CURSOR}),
     _tool("angelo_scene_object",
-          "Inspect one observed object handle without changing mode, selection or custom properties. "
-          "Choose rich sections: original/live-edit mesh topology and selected components, allowlisted "
-          "modifier settings, materials and node links (no paths, scripts or string defaults), UV, "
-          "rig/constraints, actions, camera/light settings and dependencies. Lists are bounded by limit; omitted entries and "
-          "over-budget geometry are explicit. object_revision is a bounded original-state observation, "
-          "not permission to mutate or a substitute for an operation-specific approval precondition. "
-          "Its observation_token covers this object only. frames: its world origin and geometry box (with its "
-          "children's, when it has any) at each of those frames, as Blender evaluates them; the frame is put back.",
-          {"object": HANDLE, "sections": {"type": "array", "items": {"type": "string", "enum": list(SECTIONS)},
-                                          "minItems": 1, "maxItems": len(SECTIONS), "uniqueItems": True},
-           "limit": LIMIT, "frames": FRAMES}, ("object",)),
+          "Inspect one observed object (object) or 1-16 objects (objects) without changing mode, selection or custom "
+          "properties. Choose rich sections: original/live-edit mesh topology, allowlisted modifiers, materials/nodes "
+          "(no paths or scripts), UV, rig/constraints, actions, camera/light and dependencies. Lists are bounded by "
+          "limit; object_revision is a bounded original-state observation, not mutation authority. frames: world "
+          "origin and geometry box (with children) at each frame, as Blender evaluates them; the frame is put back.",
+          {"object": HANDLE,
+           "objects": {"type": "array", "items": HANDLE, "minItems": 1, "maxItems": MAX_OBJECT_BATCH,
+                       "uniqueItems": True},
+           "sections": {"type": "array", "items": {"type": "string", "enum": list(SECTIONS)},
+                        "minItems": 1, "maxItems": len(SECTIONS), "uniqueItems": True},
+           "limit": LIMIT, "frames": FRAMES}),
     _tool("angelo_scene_relationships",
           "Query dependencies, incoming uses, and shared data/material relationships of one observed "
           "object in the bound scene. Includes parent, modifier/constraint targets, rig, action, "
@@ -142,11 +143,22 @@ def validate_scene(name, args):
         if type(result["coverage"]) is not str or result["coverage"] not in COVERAGES:
             raise ValueError("Choose SCENE or PAGE search coverage")
     elif name == "angelo_scene_object":
+        has_one, has_many = "object" in args, "objects" in args
+        if has_one == has_many:
+            raise ValueError("Provide object (one handle) or objects (1-%d handles), not both" % MAX_OBJECT_BATCH)
+        if has_many:
+            handles = args["objects"]
+            if (type(handles) is not list or not 1 <= len(handles) <= MAX_OBJECT_BATCH
+                    or any(type(h) is not str or re.fullmatch(HANDLE_PATTERN, h) is None for h in handles)
+                    or len(set(handles)) != len(handles)):
+                raise ValueError("Use 1-%d distinct exact admitted scene object handles in objects" % MAX_OBJECT_BATCH)
+            result["objects"] = list(handles)
         result["sections"] = _choice_list(args.get("sections", list(SECTIONS)), SECTIONS, nonempty=True)
         if "frames" in args:
             frames = args["frames"]
-            if (type(frames) is not list or not 1 <= len(frames) <= MAX_FRAMES or len(set(frames)) != len(frames)
-                    or any(type(frame) is not int or abs(frame) > 1048574 for frame in frames)):
+            if (type(frames) is not list or not 1 <= len(frames) <= MAX_FRAMES
+                    or any(type(frame) is not int or abs(frame) > 1048574 for frame in frames)
+                    or len(set(frames)) != len(frames)):
                 raise ValueError("frames: 1-%d different whole frame numbers" % MAX_FRAMES)
             result["frames"] = list(frames)
     elif name == "angelo_scene_relationships":

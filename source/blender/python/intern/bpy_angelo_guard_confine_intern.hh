@@ -13,16 +13,26 @@
 
 #include <cstdint>
 
+#include <array>
 #include <atomic>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "BLI_fileops.hh"
 
 #include "bpy_angelo_guard_confine_native.hh"
+#include "bpy_angelo_guard_confine_wrappers.hh"
 
 namespace blender {
 struct ID;
+struct PropertyRNA;
+namespace angelo_writers {
+enum class Property : uint8_t;
+enum class PropertyEditKind;
+struct PropertyValue;
+}
 }
 
 namespace blender::angelo_guard {
@@ -38,6 +48,7 @@ extern const char *const TOOL_OUTPUT;
 extern const char *const AUTORUN;
 extern const char *const OPERATOR;
 extern const char *const WRITE;
+extern const char *const WRITE_STEERED;
 extern const char *const GRANT;
 /** GRANT's sentence for what aims the person's click (a pointer move, a popup): not a grant. */
 extern const char POINTER[];
@@ -278,6 +289,9 @@ bool confined_now();
 
 /** A new reference to `function` run confined (an existing trampoline comes back as it is). */
 PyObject *defer(PyObject *function);
+/** `defer`, for chat `chat` (a handle; 0: none) instead of this thread's: a class attribute runs for the chat whose
+ * script made the class (attr.cc). */
+PyObject *defer_for(PyObject *function, int chat);
 
 /** `_angelo_guard.WorkItem` and `run_work` (bpy_angelo_guard_confine_work.cc). */
 extern PyTypeObject work_item_type;
@@ -361,92 +375,6 @@ int signal_change_noted(PyObject *args);
 void install_signal_wrappers();
 /** `_signal.signal` as Python had it (borrowed; bpy_angelo_guard_confine_wrap.cc). */
 PyObject *guard_original_signal();
-/** Whether `value` is evidently the script's code: a function of agent or uninstalled code, or a method, static or
- * class method, property, `lru_cache`, partial or callable object whose class calls one (attr.cc). */
-bool agent_callable(PyObject *value, int level = 0);
-/** Whether `value` is installed code as an attribute (an installed function, a method of one on an object the
- * script didn't make, a descriptor or builtin of a module or class): never a builtin bound to the script's data. */
-bool installed_attribute(PyObject *value);
-/** `weakref.finalize._registry` as this thread's outermost region found it, and every record added since judged at
- * its end: a genuine record runs confined and never at exit, anything else is removed (_leftovers.cc). */
-void finalize_snapshot();
-void finalize_settle(PyObject *findings);
-PyObject *guard_add_bytecode_loaders(PyObject *self, PyObject *codes);
-bool in_bytecode_loader();
-int provenance_compile(PyObject *args);
-int provenance_code_new(PyObject *args);
-int provenance_marshal(const char *event, PyObject *args);
-/** A confined thread's new SQLite connection: no database can be attached to it (bpy_angelo_guard_confine_wrap_io). */
-void sqlite_connected(PyObject *connection);
-/** Inside `_imp.get_frozen_object` for a frozen module's own bytes on this thread (bpy_angelo_guard_confine_wrap.cc). */
-extern thread_local int loading_frozen;
-/** Inside `socket.socketpair` on this thread: its own socket events may be allowed (`socketpair_event_allowed`). */
-extern thread_local int making_socketpair;
-/** Whether network event `name` (`args`) is `socket.socketpair`'s own, made while this thread is inside it: only
- * `socket.__new__`, and `socket.bind` / `socket.connect` to a loopback address, with every Python frame between the
- * event and the socketpair call the standard library's own `socket.py` code, never agent code (break-it-confine-
- * reparse 36bcdd2 read MUST-4: the allowance was thread-wide, and a `__del__`, a gc callback or a signal handler run
- * inside socketpair could open a connection). */
-bool socketpair_event_allowed(const char *name, PyObject *args);
-/** The second set of wrappers (bpy_angelo_guard_confine_wrap_io.cc). */
-int install_wrappers_io();
-/** The stat family's wrappers (bpy_angelo_guard_confine_wrap_lookup.cc): those only the network check needs are
- * installed only with Strict script protection on (`install_strict_lookups`). */
-int install_wrappers_lookup();
-/** The wrappers only Strict script protection needs (Ruling 17), when it turns on (or already is at install): the
- * stat family's and `os.DirEntry`'s network check, and the descriptor-ownership layer (wrap_io.cc, made.cc). Each
- * once; needs the GIL. */
-void install_strict_lookups();
-/** Those wrappers removed again when Strict script protection turns off: every module attribute and reference the
- * install replaced holds the original again (one walk), so the stat family is CPython's own. Needs the GIL. */
-void remove_strict_lookups();
-/** `os.DirEntry`'s original methods back (bpy_angelo_guard_confine_wrap_lookup_entry.cc). */
-void remove_wrappers_entry();
-/** `os.DirEntry`'s wrappers, installed with the strict lookups (bpy_angelo_guard_confine_wrap_lookup_entry.cc). */
-int install_wrappers_entry();
-/** For the file gate (`BLI_FileGate::lookup_refused`): a confined thread's lookup that would reach the network. */
-bool lookup_refused_by_gate(const char *path, bool follow_last);
-/** Native file entry points and SQLite (bpy_angelo_guard_confine_wrap_native.cc). */
-void install_native_entries();
-/** The pipeline modules' path gates (bpy_angelo_guard_confine_wrap_pipeline.cc). */
-void install_pipeline_entries();
-/** Put `wrapper` where `module_name.name` is `original`, and every other reference to it. */
-void put_in(const char *module_name, const char *name, PyObject *wrapper, PyObject *original);
-/** `module_name.name` is `original` again where it is `wrapper` (the reverse of `put_in`'s own attribute). */
-void put_back(const char *module_name, const char *name, PyObject *wrapper, PyObject *original);
-/** `put_in` for a wrapper only Strict script protection needs (Head 20 read R-4): recorded, so turning the switch off
- * puts every original back (`remove_strict_installs`). */
-void put_in_strict(const char *module_name, const char *name, PyObject *wrapper, PyObject *original);
-/** A type's method replaced for Strict script protection only, recorded the same way. */
-void set_method_strict(PyTypeObject *type, const char *name, PyObject *method, PyObject *original);
-/** Every recorded Strict-only install undone: attributes, the references `put_in` replaced, type methods. */
-void remove_strict_installs();
-/** Whether `object` is a wrapper Strict script protection installed and has not removed (another may stand over it). */
-bool installed_by_strict(PyObject *object);
-/** The descriptor-ownership layer's descriptor, handle and `_overlapped` wrappers (wrap_io.cc): with the switch. */
-void install_strict_io();
-/** Judge a path argument (str, bytes or PathLike) for a confined thread: -1 with ScriptConfined set when refused. */
-int judge_entry_path(PyObject *value, bool write);
-/** Point every loaded module's reference to `original` (and `__wrapped__`) at `wrapper`. */
-void replace_references(PyObject *original, PyObject *wrapper);
-/** Between these, replacements are collected and the loaded modules walked once for all of them at the end. */
-void replace_references_begin();
-void replace_references_end();
-/** The modules whose functions were replaced (bpy_angelo_guard_confine_wrap_owners.cc): `original`'s module is noted
- * by every replacement; a confined `_imp.create_builtin`/`create_dynamic` of one is refused. */
-void note_wrapped_owner(PyObject *original);
-/** An install site's module (the one it imported to replace something in): noted, and listed apart from what the
- * replacements noted (`install_site_modules`), so a test can check the noting against the sites. */
-void note_install_site(const char *module_name);
-std::vector<std::string> install_site_modules();
-bool names_a_wrapped_module(const char *name, bool dynamic);
-std::vector<std::string> wrapped_module_names();
-/** A spec of Angelo's own holding what `spec` answered once (its exact `name`, `origin`, ...), new reference or null;
- * `r_name` is that name. `steady_spec_prepare` takes the namespace type before any script runs. */
-PyObject *steady_spec(PyObject *spec, std::string &r_name);
-void steady_spec_prepare();
-
-
 /** Shared by the module's files (bpy_angelo_guard_confine.cc and its _run, _roots, _deferred). */
 bool refuse_if_confined(const char *what);
 /** A network share a script was refused: for the person (console, `network_shares_refused()`), never the agent. */
@@ -460,7 +388,10 @@ PyObject *guard_run_confined(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *guard_set_compiler(PyObject *self, PyObject *function);
 PyObject *guard_set_sweep(PyObject *self, PyObject *args);
 PyObject *guard_add_roots(PyObject *self, PyObject *args);
-PyObject *guard_add_open_roots(PyObject *self, PyObject *args);
+PyObject *guard_add_chat_workspaces(PyObject *self, PyObject *args);
+PyObject *guard_chat_workspace(PyObject *self, PyObject *arg);
+PyObject *guard_run_chat(PyObject *self, PyObject *args);
+PyObject *guard_retire_chat(PyObject *self, PyObject *arg);
 PyObject *guard_judge_path(PyObject *self, PyObject *args);
 /** What a script reads of the code around it (bpy_angelo_guard_confine_opaque.cc): frames not its own are opaque to
  * it, Angelo's package can't be imported by name. `angelo_package(name)` names the package at install; each module
@@ -481,14 +412,45 @@ bool owned_or_inside_owned(const std::string &key);
 bool owned_exactly(const std::string &path);
 /** Record `path` as Angelo's by identity (owned.cc); the caller decided it may. */
 bool record_owned(const std::string &path);
+#ifndef _WIN32
+struct FileIdentity {
+  long long dev = 0;
+  uint64_t ino = 0;
+
+  bool operator<(const FileIdentity &other) const
+  {
+    return dev < other.dev || (dev == other.dev && ino < other.ino);
+  }
+  bool operator==(const FileIdentity &other) const
+  {
+    return dev == other.dev && ino == other.ino;
+  }
+};
+/** Close and forget a pinned owned non-directory file record by exact `(device, inode)` after removal (owned.cc). */
+bool retire_owned_file(long long device, uint64_t inode);
+/** Close and forget any pinned owned non-directory file records in `targets` whose last link is gone, in one
+ * locked pass over the ownership registry (owned.cc). Returns the retired identities. */
+std::vector<FileIdentity> retire_owned_files(std::vector<FileIdentity> targets);
+/** End this process's record of an owned directory by exact `(device, inode)` (owned.cc). */
+bool release_owned_directory(long long device, uint64_t inode);
+/** Self-test `retire_file_records`'s `close_uncertain` latch on a disposable local record (owned.cc). */
+bool test_retire_file_close_error_latch(const std::string &path);
+/** Self-test that `retire_file_records` refuses unpinned (`fd < 0`) identity-only records (owned.cc). */
+bool test_retire_file_refuses_unpinned();
+/** Self-test `retire_file_records` batch pass with mixed retired, latched close-error, unpinned, and live records. */
+bool test_retire_files_batch_mixed(const std::string &retire_path,
+                                   const std::string &latch_path,
+                                   const std::string &live_path);
+#endif
 /** Whether `path` was born since this process's first script region began (or its birth time is unknown): a
  * script could have made it (C's change record keeps no folder made). */
 bool born_since_first_region(const std::string &path);
-/** Where Angelo's own code may write a path from Python state (writable.cc): private, made, or named by the person. */
+/** Where Angelo's code may write a path (writable_access.cc): private, made, or named by the person. */
 bool may_write(const std::string &path);
 /** `may_write` for a writer that reads the property `*tag` (`typed_tag`): also a path the person typed there. */
 bool may_write_for(const std::string &path, const std::string *tag);
-/** writable.cc's own reading of a path, shared with beside.cc: the one spelling C judges (Windows' forms folded;
+bool may_write_confirmed_output(const std::string &path);
+/** writable_paths.cc's reading of a path, shared with beside.cc: the one spelling C judges (Windows' forms folded;
  * empty: refused), its resolved key (empty: unanswerable), whether its last part is a link, whether `key` lies in
  * `folder`, whether confinement acts in this process (a script region began), whether `key` is or lies in the open
  * document's folder, whether a folder is too wide to name whole, and whether a script made `plain` or a folder above
@@ -501,19 +463,32 @@ bool write_confinement_active();
 bool write_in_document_folder(const std::string &key);
 bool too_wide(const std::string &key);
 bool write_script_made_on_the_way(const std::string &plain);
-/** tagged.cc: the file gate's round-3 callbacks (a data-block made on a confined thread; a string it set), and the
- * Python methods `script_set(owner_pointer, identifier)` and `script_originated(owner_pointer)`. */
+/** tagged.cc: the file gate records data-blocks and RNA property sets from confined threads. */
 void script_id_made(unsigned int session_uid, const char *source_file);
-void script_property_set(unsigned int owner_session_uid, const void *struct_type, const char *identifier);
+void script_property_set(const PointerRNA &ptr, const char *identifier);
+void *script_property_edit_begin(const PointerRNA &ptr, const char *identifier, angelo_writers::PropertyEditKind kind);
+bool script_property_edit_end(void *edit, const PointerRNA &ptr, bool accepted,
+                              const angelo_writers::PropertyValue *requested = nullptr);
+void finish_pending_writer_store();
+angelo_writers::Property writer_property_for_set(std::string_view type, std::string_view identifier);
+using WriterValueDigest = std::array<uint8_t, 32>;
+std::optional<WriterValueDigest> writer_property_value(PointerRNA &ptr, PropertyRNA *prop);
+std::optional<WriterValueDigest> writer_requested_value(const angelo_writers::PropertyValue &requested);
+inline constexpr char unidentified_writer_instance[] = "?";
+std::string writer_instance_key(const PointerRNA &ptr);
+enum class RNAPlace { None, Network, Folder, NamePart };
+RNAPlace rna_place_kind(PropertyRNA *prop);
 PyObject *guard_script_set(PyObject *self, PyObject *args);
 PyObject *guard_script_originated(PyObject *self, PyObject *arg);
+PyObject *guard_workspace_keep_alias(PyObject *self, PyObject *arg);
+PyObject *guard_workspace_dependency_is_remote(PyObject *self, PyObject *arg);
 /** beside.cc: `output_allowed_for(path, owner_pointer, data_pointer, identifier)`, the writers' judge from Python. */
 PyObject *guard_output_allowed_for(PyObject *self, PyObject *args);
 PyObject *guard_folder_allowed_for(PyObject *self, PyObject *args);
 /** The Python method `make_dir_beside` (beside.cc), in `writable_methods`. */
 PyObject *guard_make_dir_beside(PyObject *self, PyObject *args);
 /** The tag of the property `identifier` of the data at `data` in the data-block `owner`, as a typed path is kept
- * under it (writable.cc). */
+ * under it (writable_vouches.cc). */
 std::string typed_tag(const ID *owner, const void *data, const char *identifier);
 /** Record a path the person (or a program they connected) gave Angelo to write, for this process only: a file, or
  * (`persist` false: one call's) a folder of Blender's own. */
@@ -523,6 +498,9 @@ bool vouch(const std::string &path, bool folder, bool persist);
 bool vouch_program(const std::string &path);
 /** A script region began (owned.cc's region start): from now on `may_write` judges. */
 void writable_region_began();
+/** writers.cc: the chat a write on this thread is for: its job's (begun by that chat's code), else the chat whose
+ * region runs here; 0 for none (the person's later write, Angelo's own writers). */
+int writing_chat();
 
 /** The writers' gate (bpy_angelo_guard_confine_writers.cc, `BLI_angelo_writers.hh`): how many outermost regions run
  * (a writer job that begins meanwhile begins inside one), and its installation. */
@@ -548,7 +526,3 @@ namespace blender {
 /** The denied operators' refusal for an operator (`WM_OT_url_open` and its Python form `wm.url_open`), or null. */
 const char *BPY_angelo_guard_operator_refusal_id(const char *idname, const char *py_idname);
 }  // namespace blender
-
-namespace blender::angelo_guard {
-
-}  // namespace blender::angelo_guard

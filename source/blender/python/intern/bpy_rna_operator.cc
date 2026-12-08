@@ -15,6 +15,7 @@
 #include "BKE_context.hh"
 
 #include "BPY_extern.hh"
+#include "bpy_angelo_guard_confine.hh"
 #include "bpy_capi_utils.hh"
 
 #include "bpy_rna_operator.hh" /* Own include, #BPY_rna_operator_poll_message_set_method_def. */
@@ -127,11 +128,37 @@ static PyObject *BPY_rna_operator_poll_message_set(PyObject * /*self*/, PyObject
     return nullptr;
   }
 
+  /* A confined agent script's message callable (its operator's `poll` runs confined) is called later, when a tooltip
+   * shows it: it is held in its confined form (doc/angelo/script_confinement.rst). */
+  PyObject *stored = Py_NewRef(args);
+  if (!PyUnicode_Check(py_func_or_msg)) {
+    PyObject *message_fn = BPY_angelo_guard_defer_if_confined(py_func_or_msg);
+    if (message_fn == nullptr) {
+      Py_DECREF(stored);
+      return nullptr;
+    }
+    if (message_fn != py_func_or_msg) {
+      Py_DECREF(stored);
+      stored = PyTuple_New(args_len); /* A new tuple: never the caller's. */
+      if (stored == nullptr) {
+        Py_DECREF(message_fn);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(stored, 0, message_fn);
+      for (Py_ssize_t index = 1; index < args_len; index++) {
+        PyTuple_SET_ITEM(stored, index, Py_NewRef(PyTuple_GET_ITEM(args, index)));
+      }
+    }
+    else {
+      Py_DECREF(message_fn);
+    }
+  }
+
   bContext *C = BPY_context_get();
   bContextPollMsgDyn_Params params{};
   params.get_fn = pyop_poll_message_get_fn;
   params.free_fn = pyop_poll_message_free_fn;
-  params.user_data = Py_NewRef(args);
+  params.user_data = stored;
 
   CTX_wm_operator_poll_msg_set_dynamic(C, &params);
 

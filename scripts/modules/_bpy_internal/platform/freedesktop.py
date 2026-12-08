@@ -176,6 +176,21 @@ def handle_bin(do_register: bool, all_users: bool) -> str | None:
     return None
 
 
+def desktop_entry_string(value: str) -> str:
+    """``value`` as a desktop entry string: the Desktop Entry Specification's escapes for a backslash and line breaks."""
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+
+
+def desktop_exec_argument(arg: str) -> str:
+    """``arg`` as one argument of an Exec key (Desktop Entry Specification, "The Exec key"): double-quoted when it has
+    a reserved character, with the double quote, backtick, dollar sign and backslash escaped inside the quotes, ``%``
+    doubled so it is not a field code, then escaped as a string."""
+    arg = arg.replace("%", "%%")
+    if any(c in " \t\n\"'\\><~|&;$*?#()`" for c in arg):
+        arg = '"' + "".join("\\" + c if c in '"`$\\' else c for c in arg) + '"'
+    return desktop_entry_string(arg)
+
+
 def handle_desktop_file(do_register: bool, all_users: bool) -> str | None:
     # `cp ./blender.desktop ~/.local/share/applications/`
 
@@ -211,7 +226,15 @@ def handle_desktop_file(do_register: bool, all_users: bool) -> str | None:
     with open(filepath_desktop_src, "r", encoding="utf-8") as fh:
         data = fh.read()
 
-    data = data.replace("\nExec=blender %f\n", "\nExec={:s} %f\n".format(BLENDER_BIN))
+    # Angelo: the menu entry starts the package's launcher (it picks the bundled or the system TBB library), as the
+    # `angelo` command does, and TryExec hides the entry once that folder is moved or deleted. The path is quoted for
+    # the Exec key, so a folder name with a space, quote, `$` or `%` still starts Angelo.
+    launcher = os.path.join(BLENDER_DIR, ANGELO_LAUNCHER_FILENAME)
+    command = launcher if os.path.exists(launcher) else BLENDER_BIN
+    data = data.replace(
+        "\nExec=blender %f\n",
+        "\nTryExec={:s}\nExec={:s} %f\n".format(desktop_entry_string(command), desktop_exec_argument(command)),
+    )
 
     with open(filepath_desktop_dst, "w", encoding="utf-8") as fh:
         fh.write(data)
@@ -281,9 +304,11 @@ def handle_mime_association_xml(do_register: bool, all_users: bool) -> str | Non
         os.makedirs(dirpath_dst, exist_ok=True)
     del dirpath_dst
 
-    # Unfortunately there doesn't seem to be a way to know the installed location.
-    # Use hard-coded location.
-    package_xml_dst = os.path.join(base_dir, "mime", "application", filename)
+    # Angelo: `xdg-mime install` keeps the package as `mime/packages/<its file name>`; look for it there. (Upstream
+    # looks for `mime/application/x-blender.xml`, the type file the database generates, which only shares the
+    # package's name because upstream's package is `x-blender.xml`: with Angelo's own package name that check never
+    # matched, and unregistering left the package and the `.blend` type behind.)
+    package_xml_dst = os.path.join(base_dir, "mime", "packages", filename)
 
     if VERBOSE:
         sys.stdout.write("- {:s} mime type: {:s}\n".format(
@@ -337,6 +362,34 @@ def handle_mime_association_xml(do_register: bool, all_users: bool) -> str | Non
     return None
 
 
+def mimeapps_remove(path: str, desktop: str, mime: str) -> bool:
+    """Remove ``desktop`` from ``mime``'s lines of the mimeapps.list at ``path`` (a line naming no other application
+    goes); every other line is kept as it was. Returns whether the file changed."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            lines = fh.read().splitlines(keepends=True)
+    except OSError:
+        return False
+    out, changed = [], False
+    for line in lines:
+        key, sep, value = line.rstrip("\r\n").partition("=")
+        if sep and key.strip() == mime:
+            apps = [a for a in value.split(";") if a]
+            kept = [a for a in apps if a.strip() != desktop]
+            if kept != apps:
+                changed = True
+                if kept:
+                    out.append("{:s}={:s};\n".format(key, ";".join(kept)))
+                continue
+        out.append(line)
+    if changed:
+        filepath_tmp = path + ".angelo-tmp"
+        with open(filepath_tmp, "w", encoding="utf-8") as fh:
+            fh.write("".join(out))
+        os.replace(filepath_tmp, path)
+    return changed
+
+
 def handle_mime_association_default(do_register: bool, all_users: bool) -> str | None:
     # `xdg-mime default blender.desktop application/x-blender`
 
@@ -345,8 +398,14 @@ def handle_mime_association_default(do_register: bool, all_users: bool) -> str |
             ("Setup" if do_register else "Remove"),
         ))
 
-    # NOTE: there doesn't seem to be a way to reverse this action.
+    # Angelo: unregistering takes Angelo out of the user's defaults again (`xdg-mime` has no command for it), so no
+    # entry is left naming a desktop file that no longer exists; any other application listed stays.
     if not do_register:
+        if not all_users:
+            config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME_DIR, ".config")
+            for path in (os.path.join(config_home, "mimeapps.list"),
+                         os.path.join(XDG_DATA_HOME, "applications", "mimeapps.list")):
+                mimeapps_remove(path, BLENDER_DESKTOP, BLENDER_MIME)
         return None
 
     cmd = (

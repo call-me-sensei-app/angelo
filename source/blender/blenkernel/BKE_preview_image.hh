@@ -44,6 +44,14 @@ struct PreviewImageRuntime {
    */
   int user_count = 0;
 
+  /**
+   * Angelo: holds on the preview (#BKE_previewimg_angelo_hold): while any is held, a free of the
+   * preview is deferred like one during a job's render (#PRV_TAG_DEFERRED_DELETE). Never copied:
+   * the copy constructor copies only #deferred_loading_data, so a copy made during a hold
+   * (#BKE_previewimg_copy) starts with none, as with #tag and #user_count.
+   */
+  int angelo_holds = 0;
+
   std::array<gpu::Texture *, NUM_ICON_SIZES> gputexture = {};
 
   /** Used to store data to defer the loading of the preview. If empty, loading is not deferred. */
@@ -167,6 +175,19 @@ void BKE_previewimg_render_end(PreviewImage *prv, int size, PreviewImageRenderEn
 bool BKE_previewimg_render_restart(PreviewImage *prv, int size);
 bool BKE_previewimg_is_rendering(const PreviewImage *prv, int size);
 bool BKE_previewimg_is_finished(const PreviewImage *prv, int size);
+
+/**
+ * Angelo: hold \a prv across main-thread code that can free it (an evaluation running handlers or
+ * drivers): a free of it meanwhile is deferred, as during a job's render. Each hold ends with
+ * #BKE_previewimg_angelo_release.
+ */
+void BKE_previewimg_angelo_hold(PreviewImage *prv);
+/**
+ * Angelo: end a hold (#BKE_previewimg_angelo_hold).
+ * \return false when the preview was freed meanwhile: it is then gone (freed here, or by the end of
+ * the job still rendering it) and must not be used again.
+ */
+bool BKE_previewimg_angelo_release(PreviewImage *prv);
 
 /**
  * Deferred preview images may fail to load, e.g. because the image couldn't be found on disk.

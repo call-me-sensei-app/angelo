@@ -21,6 +21,7 @@ import time
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import addon_utils
 import bpy
@@ -67,7 +68,7 @@ capture_request = None
 def capture_drawn_popup():
     """Read the current editor GPU target, avoiding macOS front-buffer lag."""
     request = capture_request
-    if request is None or bpy.context.area.as_pointer() != request["area"]:
+    if request is None or bpy.context.area.session_uid != request["area"]:
         return
     source = chat_view._views.get(request["area"], {})
     rect = source.get("popup_rect")
@@ -106,7 +107,7 @@ def redraw():
 def capture(name):
     global capture_request
     area, _ = area_region()
-    capture_request = {"area": area.as_pointer()}
+    capture_request = {"area": area.session_uid}
     redraw()
     request, capture_request = capture_request, None
     assert "pixels" in request, "The native popup draw callback did not capture this frame"
@@ -122,7 +123,7 @@ def capture(name):
         bpy.data.images.remove(image)
 
 
-def event(kind, value='PRESS', x=None, y=None, unicode=""):
+def event(kind, value='PRESS', x=None, y=None, unicode="", pan=0):
     area, region = area_region()
     if x is None:   # A key's event: anywhere inside the chat, in window pixels.
         px, py = region.x + region.width - 100, region.y + 40
@@ -130,16 +131,24 @@ def event(kind, value='PRESS', x=None, y=None, unicode=""):
         from qa_input import chat_point   # The chat's points as window pixels (its scale, right to left mirrored).
         px, py = chat_point(region, (x, y, 0, 0))
     data = SimpleNamespace(type=kind, value=value, mouse_x=px, mouse_y=py,
-                           mouse_prev_y=py, ctrl=False, oskey=False, shift=False, alt=False, unicode=unicode)
+                           mouse_prev_y=py + pan, ctrl=False, oskey=False, shift=False, alt=False, unicode=unicode)
     from angelo_agent import grant_guard   # The pickers as forms: the harness stands in for the person's input
     with bpy.context.temp_override(window=window, area=area, region=region):   # (test_blender_grant_surfaces: real).
         return grant_guard.harness(chat_view.ANGELO_OT_chat_input.modal, handler, bpy.context, data)
 
 
+def tap(kind):
+    """A key pressed and let go, as a person types it: a press with no key-up before the next press of the same key
+    is a held key (review of 145916b4a21, SHOULD: the result must not depend on how fast the harness runs)."""
+    result = event(kind)
+    event(kind, 'RELEASE')
+    return result
+
+
 def click(action, value=None, popup=True, before_release=None):
     redraw()
     area, _ = area_region()
-    source = chat_view._views[area.as_pointer()]
+    source = chat_view._views[area.session_uid]
     hits = source["popup_hits" if popup else "hits"]
     rect = next(rect for rect, found, arg in hits if found == action and (value is None or arg == value))
     x, y = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
@@ -154,6 +163,83 @@ def show(kind):
     with bpy.context.temp_override(window=window, area=area, region=region):
         assert chat_view.show_popover(bpy.context, kind)
     redraw()
+
+
+def check_slider_focus(source):
+    from angelo_agent import canvas_controls
+
+    target = ("popup_slider", None)
+    popup = source["popover"]
+    shapes, paint = [], canvas_controls.ring
+
+    def ring(x, y, w, h, radius, thickness, color):
+        shapes.append((x, y, w, h))
+        return paint(x, y, w, h, radius, thickness, color)
+
+    with patch.object(canvas_controls, "ring", ring):
+        for _ in popup["picker_stops"]:
+            event('TAB')
+            redraw()
+            if popup.get("tab_focus") == target:
+                break
+        assert popup.get("tab_focus") == target
+        rect, = [rect for rect, action, value in source["popup_hits"] if (action, value) == target]
+        assert rect == popup["layout"]["slider"]
+        x, y, w, h = rect
+        assert (x - 3, y - 3, w + 6, h + 6) in shapes
+        capture("reasoning-slider-tab-ring.png")
+    state["checks"]["tab_focus_draws_the_real_slider_ring_and_uses_its_hit"] = True
+
+
+def check_stationary_tooltip(source):
+    """Fix the tile placement in production's paint path and drive its real popover modal."""
+    from angelo_agent import chat_add_draw, chat_covers, ui_tokens
+
+    for panel, anchor, tile in (((12, 34, 180, 100), (24, 50, 128, 26), (24, 86, 128, 35)),
+                                ((18, 48, 188, 104), (30, 65, 134, 26), (30, 102, 134, 36))):
+        target, other = ("popup_add_group", "model"), ("popup_add_group", "render")
+
+        def layout(view, current, _controller, _w, _h, _target, clipping):
+            popup = current["popover"]
+            popup["stops"] = [(*target, 0, 0, anchor), (*other, 1, 0, tile)]
+            popup["layout"] = {"rect": panel, "max_scroll": 58}
+            current["popup_rect"] = panel
+            clipping.narrow(*view._scissor(*panel))
+            view.shape(*panel, ui_tokens.MENU, 10)
+            for rect, action in ((anchor, target), (tile, other)):
+                view.shape(*rect, ui_tokens.HIGHLIGHT, 8)
+                current["popup_hits"].append((rect, *action))
+            if chat_add_draw._focused(popup, *target):
+                popup["tip_due"] = anchor, "One\nTwo\nThree\nFour\nFive\nSix"
+
+        with patch.object(chat_add_draw, "_draw", layout):
+            show("add")
+            x, y = tile[0] + tile[2] / 2, tile[1] + tile[3] / 2
+            event('MOUSEMOVE', 'NOTHING', x, y)
+            assert source["popover"]["hover"] == other
+            event('TAB', x=x, y=y)
+            redraw()
+            cover = source["popup_tip_rect"]
+            assert chat_view.inside(cover, x, y)
+            assert (anchor, *target) in source["popup_hits"] and chat_covers.shown_focus(source) == target
+            previous_scroll = source["popover"]["scroll"]
+            event('WHEELDOWNMOUSE', x=x, y=y)
+            assert source["popover"]["scroll"] == previous_scroll, "the painted tip takes wheel events"
+            event('TRACKPADPAN', 'NOTHING', x, y, pan=-24)
+            assert source["popover"]["scroll"] == previous_scroll, "the painted tip takes trackpad pans"
+            event('LEFTMOUSE', 'PRESS', x, y)   # The pointer has stayed over the old tile since Tab.
+            assert source["popover"].get("pending") is None
+            event('LEFTMOUSE', 'RELEASE', x, y)
+            assert not source["popover"].get("page")
+            outside = (x, panel[1] + panel[3] + 3)
+            assert chat_view.inside(cover, *outside)
+            event('LEFTMOUSE', 'PRESS', *outside)
+            event('LEFTMOUSE', 'RELEASE', *outside)
+            event('RIGHTMOUSE', 'PRESS', *outside)
+            assert source["popover"]["kind"] == "add", "the painted tip past the panel takes mouse presses"
+            event('ESC')
+            assert not source.get("popover") and chat_covers.at(source, *outside)
+    state["checks"]["stationary_click_cannot_reach_a_tile_under_the_plus_tooltip"] = True
 
 
 def tick():
@@ -172,7 +258,7 @@ def tick():
             return 0.05
         area, region = area_region()
         controller = ui.get_controller()
-        source = chat_view._views.setdefault(area.as_pointer(), {})
+        source = chat_view._views.setdefault(area.session_uid, {})
         if state["phase"] == "layout":
             controller.models = copy.deepcopy(MODELS)
             controller.refresh_models = lambda: None
@@ -184,8 +270,8 @@ def tick():
             with bpy.context.temp_override(window=window, area=area, region=region):
                 console.render(bpy.context, force=True)
             area.spaces.active.history[-1].body = "Draft must survive model selection."
-            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.as_pointer(),
-                                           focused_area=area.as_pointer(), session=controller.state["id"],
+            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.session_uid,
+                                           focused_area=area.session_uid, session=controller.state["id"],
                                            selected_all=False, anchor=None, dragging=False, pending_click=None)
             def closed_on_press():
                 assert not source.get("popover"), "A picker must not inherit a held mouse gesture"
@@ -221,6 +307,7 @@ def tick():
             assert state["captures"]["reasoning-reduced-motion.png"]["pixel_hash"] == state["captures"]["reasoning-reduced-motion-second-frame.png"]["pixel_hash"]
             bpy.context.preferences.view.use_reduce_motion = state["reduce_motion_before"]
             state["checks"]["native_reduce_motion_preference_is_respected"] = True
+            check_slider_focus(source)
             controller.set_options(effort="xhigh")
             state["phase"] = "partial_fill"
             return 0.35
@@ -247,8 +334,13 @@ def tick():
             state["checks"]["slider_keyboard_reset_do_not_enable_paid_fast"] = True
             click("popup_fast")
             assert source["popover"]["kind"] == "fast_confirm" and not controller.state["options"]["fast"]
-            event('RET')
+            tap('RET')   # Before the next draw, as before.
             assert not controller.state["options"]["fast"], "Enter must not accidentally approve billing"
+            redraw()   # And once the confirmation is drawn whole, its Enable Fast button among its hits: still never.
+            assert any(action == "popup_enable_fast" for _, action, _ in source["popup_hits"])
+            tap('RET')
+            assert not controller.state["options"]["fast"], "Enter must not accidentally approve billing"
+            assert source["popover"]["kind"] == "fast_confirm", "the confirmation stays for the person's own click"
             state["phase"] = "confirmation"
             return 0.3
         if state["phase"] == "confirmation":
@@ -290,13 +382,19 @@ def tick():
             state["checks"]["default_has_one_checkmark_and_native_op_uses_custom_popup"] = True
             controller.models.extend([{**MODELS[1], "id": f"qa-{i}", "name": f"QA test model {i}"} for i in range(60)])
             show("models")
-            scroll_before = chat_view._scroll.get((area_region()[0].as_pointer(), controller.state["id"]), 0)
+            scroll_before = chat_view._scroll.get((area_region()[0].session_uid, controller.state["id"]), 0)
             event('WHEELDOWNMOUSE')
-            assert source["popover"]["scroll"] == 58 and chat_view._scroll.get((area_region()[0].as_pointer(), controller.state["id"]), 0) == scroll_before
+            assert source["popover"]["scroll"] == 58 and chat_view._scroll.get((area_region()[0].session_uid, controller.state["id"]), 0) == scroll_before
             redraw()
             event('END')
             assert source["popover"]["scroll"] == source["popover"]["layout"]["max_scroll"]
-            event('RET')
+            # Keys act only on what the person can see: a Return before a frame drew the row End moved to does nothing
+            # (R2's drawn-row rule; R2's own fixture pressed it there and failed). Once that frame is drawn, it picks.
+            tap('RET')
+            assert controller.state["options"]["model"] == "", "a key on a row no frame has drawn yet does nothing"
+            redraw()
+            assert source["popover"].get("cursor_key") == ("model", "qa-59")
+            tap('RET')
             assert controller.state["options"]["model"] == "qa-59"
             controller.models = copy.deepcopy(MODELS)
             controller.set_options(model="gpt-6.1-sol", fast=False)
@@ -331,6 +429,26 @@ def tick():
         if state["phase"] == "unsupported":
             capture("fast-unavailable.png")
             event('ESC')
+            assert not source.get("popover")
+            # Held out (not the case the fix was made on): a list the person opened with their own clicks (the model
+            # chip, then Models), their Down moving the cursor, the row drawn, then Return picks it.
+            click("model", popup=False)
+            click("popup_models")
+            assert source["popover"]["kind"] == "models"
+            model_before = controller.state["options"]["model"]
+            for _ in range(8):   # Down to the first other model (the list starts on its current one).
+                event('DOWN_ARROW')
+                redraw()   # The list draws the row the key moved to (its cursor is kept by identity at each rebuild).
+                cursor = source["popover"].get("cursor_key")
+                if cursor and cursor[0] == "model" and cursor[1] != model_before:
+                    break
+            assert cursor and cursor[0] == "model" and cursor[1] != model_before, cursor
+            tap('RET')
+            assert controller.state["options"]["model"] == cursor[1], "Down, the row drawn, Return: picked"
+            state["checks"]["a_list_the_person_opened_takes_their_own_keyboard_pick"] = True
+            controller.set_options(model="gpt-6.1-sol", fast=False)
+            if source.get("popover"):
+                event('ESC')
             assert not source.get("popover")
             click("approval", popup=False)
             assert source["popover"]["kind"] == "approval"
@@ -409,6 +527,7 @@ def tick():
             assert controller.state["native_id"] == "fixture-gpt-native"
             assert controller.state["id"] == state["shared_chat"]["id"]
             state["checks"]["return_to_provider_resumes_its_own_context"] = True
+            check_stationary_tooltip(source)
             state["checks"]["no_draw_errors"] = chat_view.last_error is None
             state["success"] = all(state["checks"].values())
             state["phase"] = "complete"

@@ -11,12 +11,17 @@ artist object or silently clearing its pointer during cleanup.
 
 import collections
 
-from . import exact_fence
+from . import exact_fence, native_fingerprint
+from .id_session import original_id
+from .program_custom_values import raw_custom_items
 from .program_jobs import ProgramError
-from .program_dependencies import (_bpy, _embedded_links, _mutable_dependencies, link_fields, MAX_FINGERPRINT_ITEMS,
+from .program_dependencies import (_bpy, _embedded_links, _mutable_dependencies, _uid, link_fields, MAX_FINGERPRINT_ITEMS,
                                    MAX_STAGE_IDS)
+from .rna_fields import (PropertyGroup, group_link_fields, property_declarations, read_declared, read_walk_field,
+                         registered_group, require_callback_free)
 
 
+@exact_fence.reads_only
 def assert_supported_custom_links(block):
     """Inspect serializable resources and embedded RNA, no evaluated geometry.
 
@@ -26,12 +31,14 @@ def assert_supported_custom_links(block):
     Inside an exact fence a root passes once (exact_fence); a refusal is never
     remembered.
     """
-    exact_fence.check("custom_links", (block.as_pointer(),), lambda: _inspect_custom_links(block))
+    block = original_id(block)
+    exact_fence.check("custom_links", (_uid(block),), lambda: _inspect_custom_links(block))
 
 
 def _inspect_custom_links(block):
-    with exact_fence.fence():  # Reads only: one table of each type's declarations for the walk.
-        _walk_custom_links(block)
+    if native_fingerprint.check_custom_links(block, MAX_FINGERPRINT_ITEMS, MAX_STAGE_IDS) is True:
+        return
+    _walk_custom_links(block)
 
 
 def _walk_custom_links(block):
@@ -41,7 +48,7 @@ def _walk_custom_links(block):
     # holder's link distance is not bounded either: bone collections nested under each other are reached through a
     # pose bone's bone, as deep as they nest; ``seen`` ends the walk and the budget bounds it. Unlike the program
     # walks, it queues each collection element (every holder may carry ID properties).
-    budget, seen, ids, queue = [MAX_FINGERPRINT_ITEMS], set(), set(), collections.deque([block])
+    budget, structs, ids, queue = [MAX_FINGERPRINT_ITEMS], set(), set(), collections.deque([block])
 
     def enqueue(child):
         if child is None or not hasattr(child, "bl_rna"):
@@ -58,45 +65,51 @@ def _walk_custom_links(block):
             raise ProgramError("ID-valued custom properties are not supported by isolated native programs; "
                                "remove the link or use a supported declared RNA dependency",
                                code='UNSUPPORTED')
-        if hasattr(value, "to_dict"):
-            value = value.to_dict()
-        elif hasattr(value, "to_list"):
-            value = value.to_list()
-        if isinstance(value, dict):
+        if isinstance(value, dict) or hasattr(value, "to_dict"):
             for item in value.values():
                 check_value(item, depth + 1)
-        elif isinstance(value, (list, tuple)):
+        elif isinstance(value, (list, tuple)) or hasattr(value, "to_list"):
             for item in value:
                 check_value(item, depth + 1)
 
     while queue:
         holder = queue.popleft()
-        pointer = int(holder.as_pointer())
-        identity = (pointer, holder.bl_rna.identifier)   # A view over another struct's data is its own holder.
-        if identity in seen:
-            continue
-        seen.add(identity)
+        rna = holder.bl_rna
         if isinstance(holder, bpy.types.ID):
-            ids.add(pointer)
+            uid = _uid(holder)
+            if uid in ids:
+                continue
+            ids.add(uid)
             if len(ids) > MAX_STAGE_IDS:
                 raise ProgramError("Custom link inspection exceeds the bounded dependency ID limit", code='LIMIT_EXCEEDED')
+        else:
+            # Embedded RNA has no ID session number. This visited set dies with the read-only walk.
+            identity = (rna.identifier, holder.as_pointer())
+            if identity in structs:
+                continue
+            structs.add(identity)
         budget[0] -= 1  # Not nesting: the queue is iterative, ``seen`` ends it and this budget bounds it.
         if budget[0] < 0:
             raise ProgramError("Embedded settings exceed bounded native admission limits", code='LIMIT_EXCEEDED')
         try:
-            keys = list(holder.keys())
+            count, items = raw_custom_items(holder)
         except (AttributeError, TypeError):
-            keys = []  # Many non-ID RNA structs do not support ID properties.
-        for key in keys:
-            check_value(holder[key], 0)
+            count, items = 0, ()  # Many non-ID RNA structs do not support ID properties.
+        if count > budget[0]:
+            raise ProgramError("Custom property links exceed bounded native admission limits", code='LIMIT_EXCEEDED')
+        for _, value in items:
+            check_value(value, 0)
         mesh = isinstance(holder, bpy.types.Mesh)
-        for name, kind, _prop in exact_fence.table("links", holder.bl_rna, link_fields):
+        fields = (group_link_fields(rna) if isinstance(holder, PropertyGroup) and registered_group(rna)
+                  else exact_fence.table("links", rna, link_fields))
+        for name, kind, prop in fields:
+            if kind != "POINTER" and mesh and name != "materials" and not getattr(prop, "is_runtime", False):
+                continue  # Packed mesh topology contains no custom ID links.
+            require_callback_free(rna, prop)
             if kind == "POINTER":
-                enqueue(getattr(holder, name, None))
+                enqueue(read_walk_field(prop, holder, name))
             elif kind in ("COLLECTION", "IDS"):  # IDS: a collection of IDs (rna_fields.link_fields).
-                if mesh and name != "materials":
-                    continue  # Packed mesh topology contains no custom ID links.
-                for child in getattr(holder, name):
+                for child in read_walk_field(prop, holder, name):
                     enqueue(child)
 
 
@@ -106,6 +119,29 @@ def _walk_custom_links(block):
 # what it uses (sculpt, paint, particle edit): a revision, a stage copy and a commit read the original data, so none
 # of them can be isolated from it.
 NO_BUFFER_MODES = frozenset(("OBJECT", "POSE"))
+OBJECT_MODE = frozenset(("OBJECT",))
+
+
+def admitted_modes(program):
+    """The modes a program's bound objects may be in, the same at bind and at every recheck (verify).
+
+    Object Mode, and Pose Mode as well when no operation's kernel requires Object Mode (its declaration's
+    ``requires_object_mode``, ``action_catalog.SETTINGS_EDIT_KINDS``): a settings edit is replayed under the memfile
+    Undo of a settings commit, which restores Pose Mode. A program with an operation that is not valid, or with none,
+    keeps Object Mode.
+    """
+    from .action_catalog import resource_dependencies
+
+    operations = list((program or {}).get("operations", ()))
+    if not operations:
+        return OBJECT_MODE
+    for operation in operations:
+        try:
+            if resource_dependencies(operation).get("requires_object_mode", True):
+                return OBJECT_MODE
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return OBJECT_MODE
+    return NO_BUFFER_MODES
 
 
 def _subject(obj, dependency):
@@ -117,19 +153,19 @@ def _mode_name(obj, mode=None):
     """Blender's own name of an object's mode ("Edit Mode", "Sculpt Mode", "Weight Paint"), else its identifier."""
     mode = obj.mode if mode is None else mode
     try:
-        return obj.bl_rna.properties["mode"].enum_items[mode].name
+        return property_declarations(obj.bl_rna)["mode"].enum_items[mode].name
     except (AttributeError, KeyError, TypeError):
         return mode.replace("_", " ").title()
 
 
 def _holders():
-    """{data pointer: object} for every object outside ``NO_BUFFER_MODES`` that has data, scanned once per exact
+    """{original data UID: object} for every object outside ``NO_BUFFER_MODES`` that has data, scanned once per exact
     fence. Only read for data with more than one user."""
     def build():
         found = {}
         for item in _bpy().data.objects:
             if item.mode not in NO_BUFFER_MODES and item.data is not None:
-                found.setdefault(item.data.as_pointer(), item)
+                found.setdefault(_uid(item.data), item)
         return found
     return exact_fence.check("objects_holding_data", (), build)
 
@@ -143,30 +179,33 @@ def _holder(obj):
     data = obj.data
     if data is None:
         return None
-    if getattr(data, "is_editmode", False):
+    if read_declared(data, "is_editmode", False):
         if obj.mode == "EDIT":
             return obj, "EDIT"
         for item in _bpy().data.objects:   # Only on the way to a refusal: name the object editing it.
             if item.data == data and item.mode == "EDIT":
                 return item, "EDIT"
         return None, "EDIT"   # Refused all the same, without naming an object.
-    if getattr(data, "users", 1) > 1:
-        holder = _holders().get(data.as_pointer())
+    if read_declared(data, "users", 1) > 1:
+        holder = _holders().get(_uid(data))
         if holder is not None:
             return holder, holder.mode
     return None
 
 
-def mode_refusal(obj, handle=None, dependency=False):
+def mode_refusal(obj, handle=None, dependency=False, modes=OBJECT_MODE):
     """The one refusal of an input whose mode, or another object's mode on its data, keeps typed programs from binding
     it, or None. The same code, text and details wherever it is found (bind, the fresh precondition before a commit,
     verify), so its words hold at each: nothing was applied. ``held_by`` names the object the person returns to
     Object Mode (the input itself, another object, or None when no editing object was found). It never suggests a
-    script: a script reads the same original data, and an edit buffer written back later overwrites what it wrote."""
-    if obj.mode != "OBJECT":
+    script: a script reads the same original data, and an edit buffer written back later overwrites what it wrote.
+    ``modes``: the program's ``admitted_modes``."""
+    if obj.mode not in modes:
         holder = obj
-        what = ("%s is in %s; typed programs bind objects only in Object Mode"
-                % (_subject(obj, dependency), _mode_name(obj)))
+        what = ("%s is in %s; %s"
+                % (_subject(obj, dependency), _mode_name(obj),
+                   "typed programs bind objects only in Object Mode" if "POSE" not in modes
+                   else "this program binds objects only in Object or Pose Mode"))
     else:
         held = _holder(obj)
         if held is None:
@@ -185,16 +224,21 @@ def mode_refusal(obj, handle=None, dependency=False):
                         details={"handles": [handle] if handle else [], "held_by": holder.name[:64] if holder else None})
 
 
-def admit_input(obj, limits, *, dependency=False, handle=None):
+def admit_input(obj, limits, *, dependency=False, handle=None, modes=OBJECT_MODE):
     """The checks every bound input object passes before its revision is compared (BlenderProgramBackend.bind).
 
     ``limits``: (MAX_VERTICES, MAX_EDGES, MAX_FACES). ``dependency``: ``obj`` is an undeclared dependency, which the
     refusals say; ``handle``: its handle, which they carry. What no mode change can fix (a linked object) is refused
-    first, then ``mode_refusal``. Returns the mesh vertex count it adds to the budget.
+    first, then ``mode_refusal`` under the program's ``modes`` (``admitted_modes``). Returns the mesh vertex count it
+    adds to the budget.
     """
     if obj.library or not obj.is_editable:
         raise ProgramError("Program write targets must be local editable objects", code='UNSUPPORTED')
-    refusal = mode_refusal(obj, handle, dependency)
+    if getattr(obj, "override_library", None) is not None:
+        raise ProgramError("Program inputs cannot be library overrides; make the object (and any library-overridden "
+                           "collection holding it) local first",
+                           code='UNSUPPORTED', details={"handles": [handle] if handle else []})
+    refusal = mode_refusal(obj, handle, dependency, modes)
     if refusal is not None:
         raise refusal
     if obj.instance_collection:
@@ -220,10 +264,44 @@ def declared_handles(binding):
     return {entry["handle"] for key in ("read_set", "write_set") for entry in program.get(key, ())}
 
 
-def assert_still_admitted(obj, handle, dependency):
-    """Verify's half of ``admit_input``: a mode entered after bind, by the input or by an object holding its data, is
-    ``mode_refusal`` before any revision is read. Shared data is scanned once per fence, as at bind."""
-    refusal = mode_refusal(obj, handle, dependency)
+def assert_existing_evaluation_budget(objects, colliders):
+    """Bound the original stacks before any copy or evaluation, with opening detaches already accounted for."""
+    from .action_budget import assert_evaluation_budget
+
+    class ReadOnlyBounds:
+        def __init__(self):
+            self.node_bounds, self.node_graphs = {}, {}
+            self.flesh_members = colliders.members_for if colliders else None
+            self.owned_ids = {block for obj in objects.values() for block in _mutable_dependencies(obj)}
+
+        def assert_staged(self, obj):
+            if obj not in objects.values():
+                raise ProgramError("Modifier dependencies must be explicitly declared", code="VALIDATION")
+            return obj
+
+        def require_private(self, block):
+            # _modifier_bound only reads counts and settings. Kernels will use private copies.
+            return block
+
+        def resolve(self, reference):
+            return self.assert_staged(objects[reference])
+
+    bounds, contact_checks = ReadOnlyBounds(), [0, {}]
+    for index, obj in enumerate(objects.values()):   # A Flesh share is named where it is charged (action_budget).
+        assert_evaluation_budget(bounds, obj, drivers=not index, contact_checks=contact_checks)
+
+
+def assert_still_admitted(obj, handle, dependency, modes=OBJECT_MODE):
+    """Verify's half of ``admit_input``: a linked/override change or mode entered after bind, by the input or by an
+    object holding its data, is refused before any revision is read, under the same ``admitted_modes`` as at bind.
+    Shared data is scanned once per fence, as at bind."""
+    if getattr(obj, "library", None) or not getattr(obj, "is_editable", True):
+        raise ProgramError("Program write targets must be local editable objects", code='UNSUPPORTED')
+    if getattr(obj, "override_library", None) is not None:
+        raise ProgramError("Program inputs cannot be library overrides; make the object (and any library-overridden "
+                           "collection holding it) local first",
+                           code='UNSUPPORTED', details={"handles": [handle] if handle else []})
+    refusal = mode_refusal(obj, handle, dependency, modes)
     if refusal is not None:
         raise refusal
 
@@ -231,13 +309,13 @@ def assert_still_admitted(obj, handle, dependency):
 def undeclared_dependencies(objects):
     """Objects the inputs point at (parents, constraint, modifier and driver targets, camera focus) that
     are not inputs themselves, once each in a stable order."""
-    pointers = {obj.as_pointer() for obj in objects}
+    pointers = {_uid(obj) for obj in objects}
     found = {}
     for obj in objects:
         for block in _mutable_dependencies(obj):
             for _, _, dependency in _embedded_links(block):
-                if isinstance(dependency, _bpy().types.Object) and dependency.as_pointer() not in pointers:
-                    found.setdefault(dependency.as_pointer(), dependency)
+                if isinstance(dependency, _bpy().types.Object) and _uid(dependency) not in pointers:
+                    found.setdefault(_uid(dependency), original_id(dependency))
     return list(found.values())
 
 
@@ -266,6 +344,7 @@ def observed_binding(controller, obj, scene=None):
 def read_revision(window, obj, revision):
     """An input's exact current object revision from the store's reader (or scene_queries); only a complete
     observation authorizes a program (native_programs.BlenderProgramBackend._revision)."""
+    obj = original_id(obj)
     if revision is not None:
         try:
             value = revision(window, obj)

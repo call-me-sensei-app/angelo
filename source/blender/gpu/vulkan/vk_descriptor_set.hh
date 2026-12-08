@@ -26,6 +26,7 @@ class VKStateManager;
 class VKDevice;
 class VKPushConstants;
 class VKShader;
+class VKShaderInterface;
 class VKDescriptorSetTracker;
 class VKVertexBuffer;
 
@@ -173,8 +174,10 @@ class VKDescriptorSetPoolUpdator : public VKDescriptorSetUpdator {
 class VKDescriptorSetTracker {
   friend class VKDescriptorSet;
 
-  /* Last used layout to identify changes. */
+  /* Last used layout and shader interface to identify changes. Two shaders may share a
+   * VkDescriptorSetLayout while mapping Vulkan bindings to different application slots. */
   VkDescriptorSetLayout vk_descriptor_set_layout_ = VK_NULL_HANDLE;
+  const VKShaderInterface *vk_shader_interface_ = nullptr;
 
  public:
   class VKDescriptorSetPoolUpdator descriptor_sets;

@@ -7,8 +7,8 @@ values a look sets are recorded on the scene first, together with every value
 of the image format and the video settings, because Blender changes those by
 itself when the file type changes (a 32-bit depth does not survive PNG, a video
 type has its own file format, the colour space follows the type). The restore
-writes them back in dependency order, twice, and reports any value Blender
-would not take back instead of assuming it did.
+uses the shared job settings restorer to put them back in dependency order,
+release the held animation and retain evidence of any unresolved settings.
 
 ``ResultSlot`` keeps the person's last render: a look renders into its own slot
 of Blender's Render Result image. Main thread only.
@@ -17,7 +17,7 @@ of Blender's Render Result image. Main thread only.
 import bpy
 
 from . import live_windows
-from .job_settings import TAG, Overrides, check_write_targets, get, put, rna_key
+from .job_settings import Overrides, check_write_targets, get, put, rna_key
 
 SLOT = "Angelo"  # The product's name: the render slot looks use. Python can add a slot but not remove one.
 _PLAIN_TYPES = frozenset({"BOOLEAN", "INT", "FLOAT", "STRING", "ENUM"})
@@ -123,33 +123,6 @@ class LookSettings(Overrides):
         for path, value in values.items():
             if get(scene, path) != value:
                 put(scene, path, value)
-
-    def restore(self):
-        """Put every recorded value back; return the paths Blender would not take back (none, normally)."""
-        originals, left = dict(self.originals), []
-        try:
-            if self.scene is None:   # Deleted (live_target): nothing is left to restore (break-it SW-M-1).
-                raise ReferenceError("The look's scene was deleted")
-            for _pass in range(2):  # A file type applies its own defaults when it is set: its values go second.
-                for path, value in reversed(list(originals.items())):
-                    try:
-                        if get(self.scene, path) != value:
-                            put(self.scene, path, value)
-                    except (AttributeError, TypeError, ValueError):
-                        pass
-            for path, value in originals.items():
-                try:
-                    if get(self.scene, path) != value:
-                        left.append(path)
-                except (AttributeError, TypeError, ValueError):
-                    left.append(path)
-            left += self.release()
-            if TAG in self.scene:
-                del self.scene[TAG]
-        except ReferenceError:
-            pass  # The scene was removed or its file closed; nothing is left to restore.
-        self.originals = {}
-        return left
 
 
 class ResultSlot:

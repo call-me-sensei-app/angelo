@@ -17,10 +17,14 @@ a new key). Only the app's next message on its current connection stamps it agai
 """
 
 import os
+from pathlib import Path
 
 from .ui_text import n_
 
 REVOKED = n_("Access for '{label}' ended, so its work here stopped. Messages it left waiting are not sent.")
+# The organization's policy now lets the app only look (app_policy, AllowExternalAppSteering): its reads go on.
+LOOK_ONLY = n_("Your organization now lets '{label}' only look, so its work here stopped. Messages it left waiting "
+               "are not sent.")
 
 
 _registries = {}   # clients.json path -> (its stat, its records)
@@ -48,24 +52,32 @@ def stamp_value(directory, label, record):
 def stamp(controller, record):
     """The app's message reached ``controller`` on the connection ``record`` describes."""
     controller.external_revoked = False
-    value = stamp_value(controller.workspace.parent, getattr(controller, "external_client", ""), record)
+    value = stamp_value(Path(controller.store.directory), getattr(controller, "external_client", ""), record)
     if controller.state.get("external_app") != value:
         controller.state["external_app"] = value
         controller.save()
 
 
-def revoked(controller):
+def revoked(controller, action="send"):
     """Whether this External conversation's app lost the access its last message came with: revoked this session,
-    or its stamped connection is no longer the registry's (``stamp``). A CLI client's conversation never is."""
+    its stamped connection is no longer the registry's (``stamp``), or the organization's policy now refuses it
+    ``action`` (``app_policy``; "send": giving work, the turn, goal and waiting messages; None: looking, as its live
+    session page does, which look-only keeps: break-it delta review N2). A controller loaded again forgets
+    ``external_revoked``, the policy does not (break-it review 1ba66edb0e0, N6). A CLI client's conversation
+    never is."""
     if getattr(controller, "external_revoked", False):
         return True
     stamped = controller.state.get("external_app") if isinstance(getattr(controller, "state", None), dict) else None
     if not stamped:
         return False
     client = getattr(controller, "external_client", "")
-    record = _record(controller.workspace.parent, client)
+    record = _record(Path(controller.store.directory), client)
+    if record is not None:
+        from . import app_policy, managed_policy
+        if app_policy.reason(managed_policy.current(), record.get("app"), action) is not None:
+            return True
     return (record is None or record.get("connected_at") != stamped.get("connected_at")
-            or _key(controller.workspace.parent, client) != stamped.get("key"))
+            or _key(Path(controller.store.directory), client) != stamped.get("key"))
 
 
 def _key(directory, client):
@@ -93,9 +105,11 @@ def _record(directory, client):
     return cached[1].get(client)
 
 
-def revoke(host, label, why):
+def revoke(host, label, why, *, looking=False):
     """End ``label``'s access now (module docstring). ``host``: the ``ExternalHost``. Never raises for one
-    conversation's failure: the others still stop."""
+    conversation's failure: the others still stop. ``looking``: the app may still look (the organization's policy took
+    only its steering away), so its parked reads, live pages and what the host holds for its reads stay; its turns,
+    goal and waiting messages end all the same."""
     from . import goal_controls
     from .external_agent import _end_page
     from .stop_notice import stop_notice_for
@@ -112,9 +126,11 @@ def revoke(host, label, why):
                 except Exception:  # noqa: BLE001 - the Stop itself never waits on its notice.
                     pass
                 controller.stop()
-            controller.emit("message", {"role": "system", **notice(REVOKED, label=label)})
+            controller.emit("message", {"role": "system", **notice(LOOK_ONLY if looking else REVOKED, label=label)})
         except Exception as error:  # noqa: BLE001 - the mark holds; the next conversation still stops.
             print("Angelo: an app's work could not be stopped:", type(error).__name__, error)
+    if looking:
+        return
     close_waiters(host, label, why)
     for identity in host._owned.pop(label, ()):   # Its live pages end; nothing it held is kept for a later app.
         _end_page(identity, why)

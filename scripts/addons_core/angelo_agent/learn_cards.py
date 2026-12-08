@@ -81,6 +81,8 @@ def steps(message, lookup):
         if not built:   # No hand command, or none this build has: say so, never guess.
             reason = hand.reason or learn_routes.OWN_TOOL
             built = [Step(kind, index, iface_(T_OWN), note=iface_(reason))]
+        if found and len(found) + len(built) > MAX_STEPS:
+            break   # Whole operations only: never a sequence cut before its last command (review of 55b7ead2602).
         found.extend(built)
         if len(found) >= MAX_STEPS:
             break

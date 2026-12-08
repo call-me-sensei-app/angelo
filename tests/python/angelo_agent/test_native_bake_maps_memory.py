@@ -13,20 +13,26 @@ lives outside Python; its measurement is described there.
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import gc
 import sys
 import tempfile
 import time
 import tracemalloc
 import unittest
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 import numpy
+
+import host_waits  # Waits on the work's own signal, capped only against a hang.
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import bake_maps_queue as queue_module  # noqa: E402
 from angelo_agent import bake_maps_write as write  # noqa: E402
+from angelo_agent import guard_work  # noqa: E402
 from angelo_agent.bake_maps_spec import HIGH_POSITION, LOW_NORMAL, LOW_POSITION  # noqa: E402
 
 GREY = (("ROUGHNESS", 0, ""),)
@@ -227,6 +233,74 @@ class QueueTests(unittest.TestCase):
             self.assertEqual((queue.held, queue.baking), (60, {0: 60}), "beyond the reservation is added")
             queue.release_bake()
             self.assertEqual(queue.held, 60)
+
+
+class ShippedPoolTests(unittest.TestCase):
+    """What the queue counts freed is freed: on the pool the job ships (``guard_work.Pool``), every channel array a
+    written set prepared can be collected once the queue is done, while the pool's workers sit idle for the next job.
+    Before 2.2.0 an idle worker kept its last job, so a set's channels outlived the budget that had let them go
+    (maintainer's audit of F5final16: 3 PNGs at 512 px, 4,194,304 bytes of channels still alive after collection)."""
+
+    def test_a_written_set_leaves_nothing_alive_in_the_idle_workers(self):
+        real, alive = write.prepare, []
+
+        def prepare(work, cancelled=lambda: False):
+            prepared = real(work, cancelled)
+            alive.extend(weakref.ref(array) for array in prepared["channels"].values()
+                         if isinstance(array, numpy.ndarray))   # A constant channel is a tuple, nothing to free.
+            return prepared
+        pool = guard_work.Pool(write.WORKERS, "test-bake-maps")   # As job_bake_maps makes it, idle once done.
+        self.addCleanup(pool.shutdown, wait=False)
+        folder = tempfile.mkdtemp()
+        with mock.patch.object(write, "prepare", prepare):
+            queue = queue_module.WriteQueue(pool, 1 << 40)
+            for index in range(3):
+                work = QueueTests.work(None, folder, index, size=512)
+                queue.hold_baked(index, write.array_bytes(work["sums"]))
+                queue.hand_over(index, work)
+            del work
+            host_waits.until(lambda: (queue.pump(), not queue.busy())[1], what="the set's files")
+        self.assertIsNone(queue.error)
+        self.assertEqual((sorted(queue.results), queue.held), ([0, 1, 2], 0))
+        self.assertGreaterEqual(len(alive), 3 * 2, "every target's array channels were seen")
+        del queue
+
+        def left():
+            gc.collect()
+            return [ref for ref in alive if ref() is not None]
+        host_waits.until(lambda: not left(), what="the channels' release")
+        self.assertTrue(all(thread.is_alive() for thread in pool._threads), "the workers were idle, not ended")
+
+    def test_a_failed_write_leaves_nothing_alive_while_its_error_is_kept(self):
+        """A file that fails: the queue keeps its first error for the job's finish (by type), never the frames that
+        held the target's channels (``WriteQueue._collect``; the worker's ``_tracebacks`` and ``_clear_frames``)."""
+        real, alive = write.prepare, []
+
+        def prepare(work, cancelled=lambda: False):
+            prepared = real(work, cancelled)
+            alive.extend(weakref.ref(array) for array in prepared["channels"].values()
+                         if isinstance(array, numpy.ndarray))
+            return prepared
+
+        def encode_one(prepared, job, cancelled=lambda: False):
+            raise OSError(28, "No space left on device")
+        pool = guard_work.Pool(write.WORKERS, "test-bake-maps")
+        self.addCleanup(pool.shutdown, wait=False)
+        with mock.patch.object(write, "prepare", prepare), mock.patch.object(write, "encode_one", encode_one):
+            queue = queue_module.WriteQueue(pool, 1 << 40)
+            work = QueueTests.work(None, tempfile.mkdtemp(), 0, size=512)
+            queue.hold_baked(0, write.array_bytes(work["sums"]))
+            queue.hand_over(0, work)
+            del work
+            host_waits.until(lambda: (queue.pump(), not queue.busy())[1], what="the failed set")
+        self.assertIsInstance(queue.error, OSError)
+        self.assertTrue(alive, "the channels were seen")
+
+        def left():
+            gc.collect()
+            return [ref for ref in alive if ref() is not None]
+        host_waits.until(lambda: not left(), what="the failed set's channels' release")   # The queue still lives.
+        self.assertIsNotNone(queue.error)
 
 
 class SetPeakTests(unittest.TestCase):

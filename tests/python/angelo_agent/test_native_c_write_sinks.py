@@ -54,11 +54,14 @@ class CWriteSinksTest(unittest.TestCase):
                 self.assertEqual(sinks.SITES.get(key), sinks.JUDGED)
         unpack = sinks.function_body("blenkernel/intern/bake_geometry_nodes_modifier_pack.cc",
                                      "unpack_geometry_nodes_bake")
-        self.assertEqual(unpack.count("if (angelo_refused(bake_path)) {"), 4, "every unpack branch, before deleting")
-        # A refused unpack leaves the bake as it was: its local folder is adopted only once the unpack may go ahead,
-        # and an image keeps a packed file whose unpack failed (the re-read of cf5befe2877, M2's class).
-        self.assertEqual(unpack.count("        return UnpackGeometryNodesBakeResult::Error;\n      }\n      adopt(resolved);"),
-                         4, "the bake's folder changes only after the check, in every branch")
+        unpack_files = sinks.function_body("blenkernel/intern/bake_geometry_nodes_modifier_pack.cc",
+                                           "unpack_bake_to_disk")
+        self.assertLess(unpack_files.index("angelo_writers::refusal(file_path)"), unpack_files.index("fstream fs"))
+        for mode in ("PF_USE_ORIGINAL", "PF_WRITE_ORIGINAL", "PF_USE_LOCAL", "PF_WRITE_LOCAL"):
+            with self.subTest(mode=mode):
+                branch = unpack.split(f"case {mode}: {{", 1)[1].split("case ", 1)[0]
+                self.assertLess(branch.index("if (angelo_refused(resolved))"), branch.index("delete_bake_on_disk"))
+                self.assertLess(branch.index("write_bake_on_disk(resolved)"), branch.index("adopt(resolved)"))
         self.assertNotIn("bake.directory = BLI_strdup", unpack.split("auto adopt = ")[0],
                          "nothing before adopt() rewrites the bake's folder")
         image = sinks.function_body("blenkernel/intern/packedFile.cc", "BKE_packedfile_unpack_image")

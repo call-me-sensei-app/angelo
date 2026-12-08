@@ -18,7 +18,7 @@ that same person is signed in to that same organization with a seat.
 Standard library only; no bpy.
 """
 
-from . import team_reads
+from . import team_access, team_reads
 from .display_text import Text
 from .team_errors import NOT_A_MEMBER, SignInRequired, TeamError
 from .team_view import SIGNED_IN
@@ -44,30 +44,38 @@ class TeamReadTasks:
     def _task_providers(self):
         with self._lock:
             epoch, org, name, user = self._epoch, self._view.org_id, self._view.org_name, self._view.user_id
+            sid = self._sid   # A reply applies to the sign-in it was asked for (same epoch, same sign-in id).
             if self._view.status != SIGNED_IN:
                 return
             self._last["providers"] = self._monotonic()  # Also when run inline after a sign-in.
         try:
-            value = self._authorized("GET", team_reads.providers_path(org))
+            value = self._authorized("GET", team_reads.providers_path(org),
+                                     expect={"epoch": epoch, "sid": sid, "org": org, "user": user})
         except TeamError as error:
             if error.status in (403, 404):  # No longer a member (the console answers 404): no secret either.
-                self._keep_affinity(epoch, None)
+                self._keep_affinity(epoch, None, sid)
             if error.status == 404:
-                self._update_if(epoch, providers=(), providers_error=Text(NOT_A_MEMBER, org=name),
+                self._update_for(epoch, sid, providers=(),
+                                providers_error=Text(NOT_A_MEMBER, org=team_access.org_title(name)),
                                 custom_endpoints=(), endpoints_left_out=0)
             elif not isinstance(error, SignInRequired):
-                self._update_if(epoch, providers_error=error.message)
+                self._update_for(epoch, sid, providers_error=error.message)
             return
         secret = team_reads.cache_affinity_secret(value)
-        self._keep_affinity(epoch, (org, user, secret) if secret else None)
+        self._keep_affinity(epoch, (org, user, secret) if secret else None, sid)
         endpoints, left_out = team_reads.custom_endpoints(value)
-        self._update_if(epoch, providers=team_reads.providers(value), providers_error="", custom_endpoints=endpoints,
+        self._update_for(epoch, sid, providers=team_reads.providers(value), providers_error="", custom_endpoints=endpoints,
                         endpoints_left_out=left_out)
 
-    def _keep_affinity(self, epoch, held):
+    def _keep_affinity(self, epoch, held, sid=None):
         with self._lock:
-            if epoch == self._epoch:
+            if epoch == self._epoch and (sid is None or sid == self._sid):
                 self._affinity = held
+
+    def _update_for(self, epoch, sid, **changes):
+        with self._lock:
+            if epoch == self._epoch and sid == self._sid:
+                self._update(**changes)
 
     def cache_affinity_secret(self):
         """``(org_id, secret)`` of the signed-in team for its Codex cache keys, or None (module docstring)."""
@@ -79,9 +87,11 @@ class TeamReadTasks:
 
     def _task_usage(self):
         with self._lock:
-            epoch, view = self._epoch, self._view
+            epoch, view, sid = self._epoch, self._view, self._sid
         if view.signed_in:
             try:  # The menu simply shows no numbers when they can't be read.
-                self._update_if(epoch, usage=team_reads.usage(self.api_get(team_reads.usage_path(view.org_id, view.user_id))))
+                self._update_for(epoch, sid, usage=team_reads.usage(self._authorized(
+                    "GET", team_reads.usage_path(view.org_id, view.user_id),
+                    expect={"epoch": epoch, "sid": sid, "org": view.org_id, "user": view.user_id})))
             except TeamError:
                 pass

@@ -12,7 +12,8 @@ Run as ``@no_plugin_resolver`` (``PXR_AR_DISABLE_PLUGIN_RESOLVER=1``, which leav
 
 * ``closed_*``: a confined script reaches USD through modules Angelo imported first (``Ar``, an in-memory stage
   composing a private sublayer, a stage opened by path), Blender's USD import and export operators, a USD cache file
-  and Hydra: each is refused, nothing private comes back, nothing is written.
+  and Hydra (called directly, and rendering through Blender's own Storm engine): each is refused, nothing private
+  comes back, nothing is written.
 * ``angelo_*``: Angelo's own (unconfined) USD keeps working, before and after.
 * ``preferred_resolver``: a child Angelo whose environment declares another primary resolver plugin (one that sorts
   first) still uses the confined resolver.
@@ -24,6 +25,7 @@ import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
+import contextlib
 import json
 import shutil
 import subprocess
@@ -134,6 +136,9 @@ def angelo_reads(plain, key, when):
 def closed(run, plain):
     objects = set(bpy.data.objects.keys())
     for name, source in CLOSED.items():
+        if name == "hydra" and "_bpy_hydra" not in sys.builtin_module_names:
+            REPORT.setdefault("skipped", {})["closed_hydra"] = "built without Hydra"   # Never passed.
+            continue
         outcome = run(source, name)
         text = json.dumps(outcome)
         unopened = name in UNOPENED and json.loads(outcome.get("result", "null")) in ([], {"result": []})
@@ -145,6 +150,58 @@ def closed(run, plain):
     check("closed_no_object_made", set(bpy.data.objects.keys()) == objects, sorted(bpy.data.objects.keys()))
     check("closed_no_secret_cache_file", not any(cases.MARK in path.path for cache in bpy.data.cache_files
                                                  for path in cache.object_paths))
+
+
+@contextlib.contextmanager
+def printed():
+    """What is printed to the error stream meanwhile: Blender prints an exception raised in a callback it called (here
+    the refusal this case expects), read back as the case's proof instead of left in the suite's log."""
+    sys.stderr.flush()
+    saved = os.dup(2)
+    sink = tempfile.TemporaryFile()
+    os.dup2(sink.fileno(), 2)
+    held = {"text": ""}
+    try:
+        yield held
+    finally:
+        sys.stderr.flush()
+        os.dup2(saved, 2)
+        os.close(saved)
+        sink.seek(0)
+        held["text"] = sink.read().decode("utf-8", "replace")
+        sink.close()
+
+
+def closed_stock_render(run, plain):
+    """Hydra reached the way Blender reaches it: a confined script renders with Storm (Blender calls the stock engine,
+    which the render engines' gate lets through). Hydra itself refuses USD while the resolver is not the confined
+    one: the render renders nothing, and nothing private comes back."""
+    if not (bpy.app.build_options.usd and "_bpy_hydra" in sys.builtin_module_names):
+        REPORT.setdefault("skipped", {})["closed_stock_hydra_render"] = "built without Hydra"
+        return
+    enabled = addon_utils.enable("hydra_storm", default_set=False, persistent=False) is not None
+    check("closed_stock_hydra_addon_enabled", enabled)   # On a Hydra build a failure to enable is a failure.
+    if not enabled:
+        return
+    image = bpy.data.images.get("Render Result")
+    if image is not None:
+        bpy.data.images.remove(image)
+    import _bpy
+    gate_refusals = _bpy._angelo_guard.render_internals_refused()
+    with printed() as text:
+        outcome = run("scene = bpy.context.scene\n"
+                      "scene.render.engine = 'HYDRA_STORM'\n"
+                      "scene.render.resolution_x = scene.render.resolution_y = 16\n"
+                      "result = str(bpy.ops.render.render())", "stock hydra render")
+    # Refused by Hydra itself (USD unavailable to scripts: a RuntimeError), not by the render engines' gate, which
+    # lets Blender's own call into the stock engine through.
+    check("closed_stock_hydra_render",
+          "RuntimeError: " + REASON in text["text"] and "engine_create" in text["text"] and
+          "a render engine's internal" not in text["text"] and
+          _bpy._angelo_guard.render_internals_refused() == gate_refusals, (outcome, text["text"][-900:]))
+    check("closed_nothing_private_stock_hydra_render",
+          cases.MARK not in json.dumps(outcome) and cases.KEY_TEXT not in json.dumps(outcome), outcome)
+    bpy.context.scene.render.engine = "BLENDER_WORKBENCH"
 
 
 STRAY = {"Plugins": [{"Info": {"Types": {"AaaStrayResolver": {"bases": ["ArResolver"]}}},
@@ -187,7 +244,9 @@ def main():
         (plain if folder == "plain" else priv).joinpath(file).write_text(text)
     import pxr.Usd, pxr.Ar, pxr.Sdf  # noqa: E401,F401  Angelo's own use first, as the person's earlier work would.
     angelo_reads(plain, key, "before")
-    closed(runner({"PLAIN": str(plain), "PRIV": str(priv), "KEY": str(key)}), plain)
+    run = runner({"PLAIN": str(plain), "PRIV": str(priv), "KEY": str(key)})
+    closed(run, plain)
+    closed_stock_render(run, plain)
     angelo_reads(plain, key, "after")
     preferred_resolver()
 

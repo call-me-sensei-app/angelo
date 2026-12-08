@@ -8,9 +8,11 @@ API (rects are region pixels ``(x, y, w, h)``, y up; ``scale`` is the UI scale; 
     chip_size(view, kind, scale, label=None) -> (w, h)
     draw_chip(view, rect, scale, ui=None, kind="running", label=None, time=0.0)
     notice(view, x, top, width, scale, ui=None, draw=True, kind="info", title="", body="", actions=(),
-           details=None, expanded=False, details_action=None, details_value=None) -> (height, hits)
+           details=None, expanded=False, details_action=None, details_value=None, close=None) -> (height, hits)
         kind: info | warn | error | success; actions: [(action, value, label, style)] (card_kit button styles);
-        details: technical text shown mono in a collapsed "Details" disclosure; hits: [(rect, action, value)].
+        details: technical text shown mono in a collapsed "Details" disclosure; hits: [(rect, action, value)];
+        close: (action, value) for the round x at the trailing top corner (a card the person may close), the
+        title wrapped clear of it.
         draw=False only measures (the height and hits a later draw at the same place will have).
     code_block_height(view, code, scale, header=True) -> h
     draw_code_block(view, rect, scale, ui=None, code="", line_numbers=False, label="", copy_action=None,
@@ -32,6 +34,7 @@ CODE_FILL = (0.063, 0.071, 0.086, 1)       # Inset one step darker than the card
 CODE_HEADER = (0.082, 0.090, 0.110, 1)
 NOTICE_FILL = tk.PANEL
 NEUTRAL_SOFT = (1, 1, 1, 0.08)
+CLOSE_SIDE = 24   # A notice's close button, before the scale (card_kit's is 28 on a card's larger corner).
 
 # kind -> (default label, accent, soft fill, mark)
 CHIP_KINDS = {
@@ -52,9 +55,27 @@ def _chip_label(kind, label):
     return label if label is not None else iface_(CHIP_KINDS[kind][0])
 
 
+CHIP_PAD = 9 + 8 + 6 + 10   # Pixels (at scale 1) a chip adds to its label: the mark, its gaps and the ends.
+
+
+def _capped(view, label, size, room):
+    """``label`` cut with "…" in reading order (``canvas_rtl.elide``) when wider than ``room`` at ``size``: a chip or
+    a notice's action never reaches past the card that holds it (break-it reviews of card-rtl 1d7aaec1bc0 N2 and
+    e959718f024 N5)."""
+    if label and room > 0 and ui_kit.measure(view, label, size) > room:
+        return canvas_rtl.elide(label, lambda part: ui_kit.measure(view, part, size), room)
+    return label
+
+
+def chip_label(view, kind, scale, label=None, room=None):
+    """The chip's label as drawn: its own or its kind's, cut to fit a chip at most ``room`` wide (None: any)."""
+    text = _chip_label(kind, label)
+    return text if room is None else _capped(view, text, tk.TYPE_MICRO * scale, room - CHIP_PAD * scale)
+
+
 def chip_size(view, kind, scale, label=None):
     size = tk.TYPE_MICRO * scale
-    width = ui_kit.measure(view, _chip_label(kind, label), size) + (9 + 8 + 6 + 10) * scale
+    width = ui_kit.measure(view, _chip_label(kind, label), size) + CHIP_PAD * scale
     return width, tk.CHIP_HEIGHT * scale
 
 
@@ -95,7 +116,7 @@ def _lines(view, text, width, size, mono=False):
 
 @ui_kit.blending
 def notice(view, x, top, width, scale, ui=None, draw=True, kind="info", title="", body="", actions=(),
-           details=None, expanded=False, details_action=None, details_value=None):
+           details=None, expanded=False, details_action=None, details_value=None, close=None):
     """Lay out (and with ``draw``, draw) a notice whose top-left corner is ``(x, top)``; returns ``(height, hits)``."""
     s = scale
     accent, mark = NOTICE_KINDS[kind]
@@ -103,11 +124,17 @@ def notice(view, x, top, width, scale, ui=None, draw=True, kind="info", title=""
     tx = x + pad + icon + 10 * s
     text_w = width - (tx - x) - pad
     title_size, body_size, mono_size = tk.TYPE_BODY * s, 13 * s, tk.TYPE_MONO * s
-    title_lines = _lines(view, title, text_w, title_size)
+    close_side = CLOSE_SIDE * s if close else 0.0
+    title_lines = _lines(view, title, text_w - (close_side + 6 * s if close else 0.0), title_size)
     body_lines = _lines(view, body, text_w, body_size)
     detail_lines = _lines(view, details, text_w - 20 * s, mono_size, mono=True) if details and expanded else []
     y = top - pad
     ops, hits = [], []
+    if close:   # Top-trailing (the canvas mirrors it in a right-to-left language), centred on the title's first line.
+        crect = (x + width - 10 * s - close_side, top - pad + (close_side - title_size * 1.4) / 2 - close_side,
+                 close_side, close_side)
+        ops.append(("close", crect, close[0], close[1]))
+        hits.append((crect, close[0], close[1]))
     for line in title_lines:
         ops.append(("text", line, tx, y, title_size, title_size * 1.4, tk.TEXT, False))
         y -= title_size * 1.4
@@ -120,6 +147,7 @@ def notice(view, x, top, width, scale, ui=None, draw=True, kind="info", title=""
         y -= 10 * s
         bh, bx = tk.BUTTON_HEIGHT_SMALL * s, tx
         for action, value, label, style in actions:
+            label = _capped(view, label, 12.5 * s, x + width - pad - tx - 28 * s)   # Never past the notice's edge.
             bw = ui_kit.measure(view, label, 12.5 * s) + 28 * s
             if bx > tx and bx + bw > x + width - pad:
                 bx, y = tx, y - bh - 8 * s
@@ -133,7 +161,8 @@ def notice(view, x, top, width, scale, ui=None, draw=True, kind="info", title=""
         dh = 13 * s * 1.7
         label = iface_(DETAILS)
         dw = ui_kit.measure(view, label, 13 * s) + 22 * s
-        rect = (tx, y - dh, dw, dh)
+        dx = tx if dw <= text_w else x + pad   # A narrow card at a large interface scale: from the notice's edge.
+        rect = (dx, y - dh, min(dw, x + width - pad - dx), dh)
         ops.append(("disclosure", rect, label, expanded, details_action, details_value))
         if details_action:
             hits.append((rect, details_action, details_value))
@@ -166,6 +195,9 @@ def _draw_notice(view, rect, s, ui, accent, mark, ops):
         elif kind == "button":
             _, brect, label, style, action, value = op
             card_draw.button(view, brect, label, style, tuple(state_for(ui, action, value))[:4], 12.5 * s)
+        elif kind == "close":
+            _, crect, action, value = op
+            card_draw.close_button(view, crect, tuple(state_for(ui, action, value))[:4])
         elif kind == "disclosure":
             _, drect, label, expanded, action, value = op
             card_draw.disclosure(view, drect, label, expanded, tuple(state_for(ui, action, value))[:4], 13 * s)

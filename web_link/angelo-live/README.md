@@ -42,7 +42,7 @@ scene.add(gltf.scene);
 live.track(gltf, "/models/chair.glb");
 ```
 
-In Angelo, add the link from the chat bar's + menu (Game engine live link ▸ Add Angelo Link to a web project…).
+In Angelo, add the link from the chat bar's + menu (Share ▸ Game engine live link ▸ Add Angelo Link to a Three.js project…).
 Then **Alt-click** an object in your canvas and click **Edit chair.glb in Angelo**, or call
 `live.edit("/models/chair.glb")`. Angelo asks you on a card, and from then on its edits show in your page.
 

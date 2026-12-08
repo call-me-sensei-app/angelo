@@ -20,7 +20,7 @@ from .ui_text import iface_, n_
 
 IDENTITY = "angelo.render_region_input"
 RENDER_LABEL, REVERT_LABEL, SHOW_LABEL = n_("Render region"), n_("Revert region"), n_("Show region render")
-places = {}        # area pointer -> (window pointer, [(action, (x, y, w, h) in window pixels)])
+places = {}        # area session number -> (window session number, [(action, (x, y, w, h) in window pixels)])
 _hover, _pressed, _starting = set(), set(), set()
 _handlers = []
 _view = {"view": None}
@@ -40,7 +40,7 @@ def _draw():
     area, region, window = context.area, context.region, context.window
     if area is None or region is None or window is None or region.type != 'WINDOW':
         return
-    pointer = area.as_pointer()
+    pointer = area.session_uid
     from . import render_region_draw
     busy = bpy.app.is_job_running('RENDER') or render_region_draw._tool["op"] is not None   # The tool's hint is there.
     if not render_region.shows_render(area) or busy:
@@ -72,7 +72,7 @@ def _draw():
         view.text(text, tx, y + (height - size) / 2 + 2 * scale, size, kit.TEXT)
         rects.append((action, (region.x + x, region.y + y, width, height)))
         x += width + gap
-    places[pointer] = (window.as_pointer(), rects)
+    places[pointer] = (window.session_uid, rects)
     _ensure_input(window)
 
 
@@ -89,7 +89,7 @@ def pill_at(window_pointer, x, y):
 
 def _area(pointer):
     for window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.as_pointer() == pointer:
+        if area.session_uid == pointer:
             return window, area
     return None, None
 
@@ -102,7 +102,7 @@ def _redraw(pointer):
 
 def _ensure_input(window):
     """Start this window's input handler after the draw (an operator never starts inside one)."""
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     if pointer in _starting or input_policy.handler_running(window, IDENTITY):
         return
     _starting.add(pointer)
@@ -118,7 +118,7 @@ def _ensure_input(window):
             except RuntimeError as error:
                 print("Angelo: render region pills input:", error)
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, start),
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), start),
                             first_interval=0.0)
 
 
@@ -147,7 +147,7 @@ class ANGELO_OT_render_region_input(Operator):
     bl_options = {'INTERNAL'} | input_policy.modal_options(bl_idname)   # Auto-save never waits for it.
 
     def invoke(self, context, event):
-        self.window = context.window.as_pointer()
+        self.window = context.window.session_uid
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -155,7 +155,7 @@ class ANGELO_OT_render_region_input(Operator):
         if input_policy.overlay_passes(event, context.window_manager):
             return {'PASS_THROUGH'}
         window = context.window
-        if window is None or window.as_pointer() != self.window:
+        if window is None or window.session_uid != self.window:
             return {'PASS_THROUGH'}
         if not any(p[0] == self.window for p in places.values()):
             _hover.clear()

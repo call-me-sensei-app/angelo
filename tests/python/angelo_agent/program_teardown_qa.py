@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import bpy
-from angelo_agent import native_programs as native, program_storage as storage, scene_queries as queries
+from angelo_agent import native_programs as native, program_cleanup as cleanup, program_storage as storage, scene_queries as queries
 from angelo_agent.program_jobs import ProgramError, PREVIEWS, WRITER
 from program_qa_helpers import args_for, move, no_stages, FullStore, spent_budget
 
@@ -32,7 +32,7 @@ def partial_teardown_regressions(window, source, settle, check):
         raise RuntimeError("injected teardown failure AFTER first ID was freed")
 
     def assert_pending(label, baseline, fingerprint):
-        check(label + '_retains_exact_main_ownership', storage.has_pending_cleanup() and
+        check(label + '_retains_exact_main_ownership', cleanup.has_pending_cleanup() and
               native.runtime_is_staging() and native._fingerprint(source) == fingerprint and
               set(native._main_ids()) != baseline)
         try:
@@ -57,7 +57,7 @@ def partial_teardown_regressions(window, source, settle, check):
                 job.poll()
             if label in {'cancel', 'suspension'}:
                 job.stage = job.backend.resume_stage(job.stage)
-        with patch.object(storage, '_bpy', return_value=fake_bpy), patch.object(native.BlenderProgramBackend, '_remove_ids', new=fail_after_first):
+        with patch.object(storage, '_bpy', return_value=fake_bpy), patch.object(cleanup, '_bpy', return_value=fake_bpy), patch.object(native.BlenderProgramBackend, '_remove_ids', new=fail_after_first):
             if label == 'cancel':
                 result = job.cancel()
                 check('partial_cancel_preserves_cleanup_warning', result['cancelled'] and result.get('cleanup_warning') and
@@ -82,7 +82,7 @@ def partial_teardown_regressions(window, source, settle, check):
                       'hydration integrity failure' in result['error'] and 'AFTER first' in result['cleanup_error'] and
                       result.get('cleanup_pending') and job.stage is None)
             assert_pending(label, baseline, fingerprint)
-        check(label + '_cleanup_retry_removes_only_owned_survivors', not storage.cleanup_pending() and
+        check(label + '_cleanup_retry_removes_only_owned_survivors', not cleanup.cleanup_pending() and
               not native.runtime_is_staging() and no_stages() and set(native._main_ids()) == baseline and
               native._fingerprint(source) == fingerprint)
         if record is not None:

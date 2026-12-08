@@ -104,11 +104,12 @@ class StartCard(kit.BaseCard):
             builder = self._build(view, size, region_w, ui)
             top = min((region_h + builder.height()) / 2, region_h - 10 * builder.s)
             return builder.place((region_w - builder.width) / 2, top, True, (region_w, region_h))
-        return kit.fit(plan, region_w, region_h, scale, minimum=0.5)
+        return kit.fit(plan, region_w, region_h, scale)
 
     def _build(self, view, s, region_w, ui):
         width = min(WIDTH * s, region_w - 32 * s)
         b = fc.Builder(view, s, width, ui, padding=28)
+        width = b.width   # A side strip over the view may narrow it (card_room).
         banner_h = width * fc.BANNER_ASPECT
         b.custom(0, 0, width, banner_h, fc.banner, fc.banner_ready())
         b.y = banner_h * 0.32

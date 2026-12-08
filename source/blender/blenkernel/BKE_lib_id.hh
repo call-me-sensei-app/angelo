@@ -30,8 +30,10 @@
  * specific cases requiring advanced (and potentially dangerous) handling.
  */
 
+#include <atomic>
 #include <optional>
 
+#include "BLI_function_ref.hh"
 #include "BLI_compiler_attrs.hh"
 #include "BLI_enum_flags.hh"
 #include "BLI_set.hh"
@@ -50,9 +52,13 @@ struct GHash;
 struct ID;
 struct ID_Readfile_Data;
 struct Library;
+struct LibraryIDLinkCallbackData;
 struct Main;
 struct PointerRNA;
 struct PropertyRNA;
+struct ReportList;
+struct Scene;
+struct ViewLayer;
 struct bContext;
 
 /**
@@ -70,6 +76,55 @@ void BKE_main_memfile_undo_id_changed_in_place(Main *bmain, const ID *id);
 void BKE_main_memfile_undo_synced(Main *bmain);
 
 namespace bke::id {
+
+enum class BakeInputEdit { Remove, Remap, Copy };
+using BakeCopyIDVisitor = FunctionRef<void(const ID &)>;
+struct BakeExportVisitor {
+  BakeCopyIDVisitor id;
+  FunctionRef<void(const ID &, int)> node;
+};
+using BakeExportIDs = FunctionRef<void(const BakeExportVisitor &)>;
+using BakeCopyRoots = FunctionRef<void(BakeCopyIDVisitor)>;
+using BakeCopyLinkFilter = FunctionRef<bool(LibraryIDLinkCallbackData *)>;
+
+/** The editor publishes these hooks while a bake or a texture set holds original IDs. The tag
+ * hook only records edits. The lifetime hooks drain on the main thread, with Main unlocked. */
+struct BakeInputHooks {
+  void (*tag)(Main *, const ID &);
+  void (*tag_rename)(Main *, const ID &);
+  bool (*holds_id)(Main *, const ID &);
+  bool (*before_id_edit)(Main *, const ID &, BakeInputEdit);
+  bool (*before_export)(BakeExportIDs, const Main *, ReportList *);
+  void (*before_layer_edit)(const ViewLayer &, BakeInputEdit);
+  void (*after_main_replacement)(const Main &);
+};
+extern std::atomic<const BakeInputHooks *> bake_input_hooks;
+
+bool bake_holds_id(Main *bmain, const ID &id);
+/** Return false if a copy cannot start from clean live data. The export visitor is lazy. */
+bool bake_before_export(BakeExportIDs visit_ids,
+                        const Main *bmain = nullptr,
+                        ReportList *reports = nullptr);
+/**
+ * Preflight an entire copy before keeping pointers into the inputs or copying any root.
+ * Roots and links are read again after restoration. With no filter, follow all copyable links.
+ * Pass `bmain` for copies in Main, where the ID copy hook also protects a changing render graph.
+ */
+bool bake_before_copy(BakeCopyRoots visit_roots,
+                      ReportList *reports,
+                      const Main *bmain = nullptr,
+                      BakeCopyLinkFilter include_link = nullptr);
+bool bake_before_scene_copy(const Main *bmain,
+                            const Scene &scene,
+                            bool settings_only,
+                            ReportList *reports = nullptr);
+void bake_foreach_export_dependency(
+    const ID &id, FunctionRef<void(LibraryIDLinkCallbackData *)> visit);
+bool partial_write_keeps_packed_links(const ID &id, bool make_local);
+bool bake_before_id_edit(Main *bmain, const ID &id, BakeInputEdit edit);
+/** Also used by the shared editor/RNA remover before it unlinks the layer from its scene. */
+void bake_before_layer_edit(const ViewLayer &layer, BakeInputEdit edit);
+void bake_after_main_replacement(const Main &bmain);
 
 /** Status used and counters created during id-remapping. */
 struct ID_Runtime_Remap {
@@ -750,6 +805,22 @@ void id_us_min(ID *id);
 void id_fake_user_set(ID *id);
 void id_fake_user_clear(ID *id);
 void BKE_id_newptr_and_tag_clear(ID *id);
+
+namespace bke::id {
+
+/**
+ * Safely/sanely set the library of an ID.
+ *
+ * Currently, it mostly ensures that its embedded IDs, if any, are in sync.
+ *
+ * \note: It _does not_ handle shapekeys. Even though these behave almost as embedded data, they
+ * are still registered in the Main database, and the various ID maps, which makes changing their
+ * libraries having various potential side-effects. Caller is responsible to ensure that the
+ * relevant shapekeys libraries are properly updated.
+ */
+void id_lib_set(ID &id, Library *lib);
+
+}  // namespace bke::id
 
 /** Flags to control make local code behavior. */
 enum {

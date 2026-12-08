@@ -971,7 +971,7 @@ class Sound(_types.ID):
         The aud.Factory object of the sound.
         """
         import aud
-        return aud._sound_from_pointer(self.as_pointer())
+        return aud._sound_from_pointer(self)
 
 
 class _RNAMeta(type):
@@ -1631,10 +1631,14 @@ class HydraRenderEngine(RenderEngine):
         self.engine_ptr = None
 
     def __del__(self):
-        if hasattr(self, 'engine_ptr'):
-            if self.engine_ptr:
-                import _bpy_hydra
-                _bpy_hydra.engine_free(self.engine_ptr)
+        try:
+            engine = getattr(self, 'engine_ptr', None)
+        except ReferenceError:
+            return  # Blender freed the render engine already: its Hydra engine was retired with it.
+        if engine:
+            import _bpy_hydra
+            self.engine_ptr = None
+            _bpy_hydra.engine_free(engine)
 
     def get_render_settings(self, engine_type):
         """

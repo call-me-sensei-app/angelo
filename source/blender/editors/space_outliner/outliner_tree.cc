@@ -608,35 +608,12 @@ static void outliner_sort_custom(Main *bmain,
                 a, b, sort_maps, collection_child_map, collection, is_parented_object);
           };
 
+      /* Sort visible tree items purely read-only: never rewrite persistent `sort_index` or
+       * `parented_sort_index` during draw (which mutates Main without an Undo step and can
+       * corrupt custom order under filtered Outliners or View Layer exclusions). Explicit
+       * manual reorders (`outliner_dragdrop.cc`) write compact ranks inside their own Undo
+       * step, and unassigned `-1` entries already sort after explicit ranks via `INT_MAX`. */
       std::stable_sort(tear, tear + totelem, treesort_custom_fn);
-      int index = 0;
-      for (tTreeSort element : tear_vec) {
-        if (element.idcode == ID_OB) {
-          Object *ob = reinterpret_cast<Object *>(element.id);
-          CollectionObject *cob = sort_maps.collection_and_object_to_cob_map.lookup_default(
-              {collection, ob}, nullptr);
-          if (cob == nullptr) {
-            cob = sort_maps.object_to_any_cob_map.lookup_default(ob, nullptr);
-          }
-          if (cob != nullptr) {
-            if (is_parented_object) {
-              cob->parented_sort_index = index++;
-            }
-            else {
-              cob->sort_index = index++;
-            }
-          }
-        }
-        else {
-          Collection *child_col = outliner_collection_from_tree_element(element.te);
-          if (child_col != nullptr) {
-            CollectionChild *cc = collection_child_map.lookup_default(child_col, nullptr);
-            if (cc != nullptr) {
-              cc->sort_index = index++;
-            }
-          }
-        }
-      }
 
       lb->clear_no_delete();
       tp = tear;

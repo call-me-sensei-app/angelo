@@ -180,7 +180,7 @@ def card_actions():
 
 
 def _region(area_pointer):
-    area = next(a for a in window().screen.areas if a.as_pointer() == area_pointer)
+    area = next(a for a in window().screen.areas if a.session_uid == area_pointer)
     return area, next(r for r in area.regions if r.type == 'WINDOW')
 
 
@@ -194,7 +194,7 @@ def card_point(action, value=None):
     from angelo_agent import card_host
     _area, region = _region(card_host._active.area)
     rect = next(r for r, a, v in reversed(card_host._active.plan.hits) if a == action and (value is None or v == value))
-    return qa_hit.ipoint(qa_hit.PIXELS, region, rect)
+    return qa_hit.ipoint(qa_hit.CARD, region, rect)
 
 
 def click_card(action, value=None):
@@ -203,8 +203,17 @@ def click_card(action, value=None):
 
 def click_welcome(action):
     from angelo_agent import intro
-    _area, region = _region(intro._open["area"])
-    rect = next(r for r, a, v in intro._open["plan"]["hits"] if a == action)
+    area, region = _region(intro._open["area"])
+    plan = intro._open["plan"]
+    rect = next((r for r, a, v in plan["hits"] if a == action), None)
+    if rect is None and (plan.get("scroll") or {}).get("most"):
+        target = next(((a, v) for _, a, v in plan.get("focus_hits", ()) if a == action), (action, None))
+        intro._open["follow"] = target
+        area.tag_redraw()
+        with bpy.context.temp_override(window=window()):
+            bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
+        rect = next((r for r, a, v in intro._open["plan"]["hits"] if a == action), None)
+    assert rect is not None, f"welcome control {action!r} not in hits"
     _press(*qa_hit.ipoint(qa_hit.PIXELS, region, rect))
 
 
@@ -219,7 +228,7 @@ def control_rect(action):
     from angelo_agent import card_host
     _area, region = _region(card_host._active.area)
     rects = [r for r, a, _ in card_host._active.plan.hits if a == action]
-    boxes = [qa_hit.rect(qa_hit.PIXELS, region, r) for r in rects]
+    boxes = [qa_hit.rect(qa_hit.CARD, region, r) for r in rects]
     return (int(min(b[0] for b in boxes)), int(min(b[1] for b in boxes)),
             int(max(b[0] + b[2] for b in boxes)), int(max(b[1] + b[3] for b in boxes)))
 

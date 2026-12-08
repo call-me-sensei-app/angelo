@@ -63,6 +63,12 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(error.context_change, "frame")
         self.assertIn("from 1 to 2 (+0.5)", str(error))
 
+    def test_changed_collider_dependency_prevents_frame_rebind(self):
+        before = binding(1)._replace(colliders="first")
+        after = binding(37)._replace(colliders="changed")
+        change = precondition_change(before, after)
+        self.assertEqual((change["kind"], change["rebindable"]), ("inputs", False))
+
     def test_failure_codes_are_closed_and_content_free(self):
         self.assertEqual(failure_code({"error": "x", "context_changed": "frame"}), "frame")
         self.assertEqual(failure_code({"error_code": "STALE_REVISION", "error": "The target changed after approval; staged work was not started"}),
@@ -420,6 +426,60 @@ class ControllerRecoveryTests(AgentRuntimeFixture, unittest.TestCase):
         self.assertFalse(result.get("restaging", False))
         self.assertEqual(len(answers), 1)
         self.assertEqual(job.backend.discards, 1)
+
+    def test_prepared_frame_restage_preserves_kept_ids_when_teardown_retains_data(self):
+        answers, call = self.enqueue_program()
+        job = self.ready()
+        real_cancel = job.cancel
+
+        def cancel_with_kept():
+            result = real_cancel()
+            result.pop("scene_changed", None)
+            result.update(document_kept=["MESH QA Keyed"], document_kept_count=1, partial_changes_possible=True)
+            return result
+        self.frame = 5
+        preparation = self.c.enter_native_preparation(call, self.executor, self.c.document)
+        self.assertTrue(preparation.restaging)
+        with patch.object(job, "cancel", side_effect=cancel_with_kept):
+            self.c.leave_native_preparation(call, preparation)
+        result = self.c.finish_native_commit(call, {"undo_published": False})
+        self.assertEqual(result["error_code"], "CLEANUP_FAILED")
+        self.assertFalse(result.get("restaging", False))
+        self.assertEqual(result["document_kept"], ["MESH QA Keyed"])
+        self.assertEqual(result["document_kept_count"], 1)
+        self.assertTrue(result["partial_changes_possible"])
+        self.assertNotIn("scene_changed", result)
+        self.assertEqual(self.counts().get("staging_restarts", 0), 0)
+        self.assertEqual(len(answers), 1)
+
+    def test_frame_restage_before_commit_preserves_kept_ids_when_teardown_retains_data(self):
+        for defer in (False, True):
+            with self.subTest(defer_finish=defer):
+                self.c = self.new_controller()
+                self.c._begin_metrics()
+                self.frame = 1
+                answers, call = self.enqueue_program()
+                job = self.ready()
+                real_cancel = job.cancel
+
+                def cancel_with_kept():
+                    result = real_cancel()
+                    result.pop("scene_changed", None)
+                    result.update(document_kept=["MESH QA Keyed"], document_kept_count=1, partial_changes_possible=True)
+                    return result
+                self.frame = 5
+                with patch.object(job, "cancel", side_effect=cancel_with_kept):
+                    result = self.c.commit_native_job(call, self.executor, self.c.document, defer_finish=defer)
+                if defer:
+                    result = self.c.finish_native_commit(call, {"undo_published": False})
+                self.assertEqual(result["error_code"], "CLEANUP_FAILED")
+                self.assertFalse(result.get("restaging", False))
+                self.assertEqual(result["document_kept"], ["MESH QA Keyed"])
+                self.assertEqual(result["document_kept_count"], 1)
+                self.assertTrue(result["partial_changes_possible"])
+                self.assertNotIn("scene_changed", result)
+                self.assertEqual(call.staging_restarts, 0)
+                self.assertEqual(len(answers), 1)
 
     def test_opaque_preconditions_keep_the_generic_message(self):
         del self.executor.rebind_program

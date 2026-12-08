@@ -480,7 +480,7 @@ class TraceExportTests(unittest.TestCase):
         output = self.root / "out"
         with patch.object(subprocess, "run", fake_run), contextlib.redirect_stdout(io.StringIO()), \
                 patch.object(eval_live_agent.addon_pin, "problem", lambda *a: None), \
-                patch.object(eval_live_agent.addon_pin, "trial_stamp", lambda *a: {}):
+                patch.object(eval_live_agent.addon_pin, "trial_stamp", lambda *a: {"imports": "checkout"}):
             eval_live_agent.main(["--authorize-billed-runs", "--connection-id", identity, "--trials", "1",
                                   "--blender", str(binary), "--output", str(output), "--codex-home", str(home),
                                   "--source-connections-dir", str(self.root / "source")])

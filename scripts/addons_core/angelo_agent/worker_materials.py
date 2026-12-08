@@ -30,8 +30,10 @@ that their own placement swaps otherwise (or not at all).
 Then each copy a swap concerns is evaluated and checked element by element, its instances included, and a placement
 that swaps nothing must not reach what another placement's swap changed (``worker_material_swaps``, break-it P2-3 and
 P2); what the check cannot read is refused by name. A refusal after the parts were appended removes every datablock
-the merge added (``added_since``): nothing was merged.
+the merge allocated: nothing was merged.
 """
+
+from .id_session import original_id, original_uid
 
 ENGINES = {"EEVEE": "EEVEE", "CYCLES": "Cycles"}
 ASSIGN = frozenset({("GeometryNodeSetMaterial", "Material"), ("GeometryNodeReplaceMaterial", "New")})
@@ -62,7 +64,7 @@ def check_names(part, names, number):
                 raise error
 
 
-def mapping(swaps, materials, variants, made):
+def mapping(swaps, materials, variants, made, own):
     """{part material datablock: the material it becomes} for one placement (``check_names`` passed). A variant is
     made once per merge per part material and values, and reused by every placement naming it."""
     import bpy
@@ -71,9 +73,9 @@ def mapping(swaps, materials, variants, made):
         if isinstance(value, str):
             found[materials[source]] = materials.get(value) or bpy.data.materials[value]
             continue
-        made_key = (materials[source], key(value))
+        made_key = (original_uid(materials[source]), key(value))
         if made_key not in variants:
-            variants[made_key], ignored = _variant(materials[source], value)
+            variants[made_key], ignored = _variant(materials[source], value, own)
             made.append({"name": value["name"], "material": variants[made_key].name, "from": source,
                          **({"not_applied": ignored} if ignored else {})})
         found[materials[source]] = variants[made_key]
@@ -123,12 +125,12 @@ def _driven(socket, depth=0):
     return False
 
 
-def _variant(base, spec):
+def _variant(base, spec, own):
     """A copy of ``base`` with ``spec``'s values on the Principled shaders each engine renders, and the values an
     engine's shaders do not read: an input another node drives ignores its own value, so that is reported, never
     claimed (E2E-1 L-1): "roughness" when no engine reads it, "roughness (Cycles)" when that engine does not."""
     from . import material_display_sync as display
-    material = base.copy()
+    material = own(base.copy())
     material.name = spec["name"]
     shown = display.derived(material)   # The base's result: the copy's display values stay where it is unchanged.
     nodes = {engine: _rendered(material.node_tree, engine) if material.node_tree else [] for engine in ENGINES}
@@ -175,23 +177,25 @@ def _into(tree, node, socket, depth):
 def _origins(tree, memo):
     """[(node name, socket identifier or "", material, kinds)]: each material value ``tree``'s own nodes give (an
     input's own value where nothing drives it, a Material node's), and where it goes."""
-    if tree.as_pointer() not in memo:
-        found = memo[tree.as_pointer()] = []
+    uid = original_uid(tree)
+    if uid not in memo:
+        found = memo[uid] = []
         for node in tree.nodes:
             if node.bl_idname == "GeometryNodeInputMaterial" and node.material is not None:
                 found.append((node.name, "", node.material, _from_output(tree, node.outputs[0], 0)))
             for socket in node.inputs:
                 if socket.type == "MATERIAL" and socket.default_value is not None and not _driven(socket):
                     found.append((node.name, socket.identifier, socket.default_value, _into(tree, node, socket, 0)))
-    return memo[tree.as_pointer()]
+    return memo[uid]
 
 
 def _trees(tree, path, seen=None):
     """``(tree, path)`` for ``tree`` and every group nested in it, each once."""
     seen = set() if seen is None else seen
-    if tree.as_pointer() in seen or len(path) > DEPTH:
+    uid = original_uid(tree)
+    if uid in seen or len(path) > DEPTH:
         return
-    seen.add(tree.as_pointer())
+    seen.add(uid)
     yield tree, path
     for node in tree.nodes:
         if node.bl_idname == "GeometryNodeGroup" and node.node_tree is not None:
@@ -242,7 +246,7 @@ def refusal(objects, owned, swap, memo, name=lambda item: item.name, swap_of=lam
                     return "its %s (%s) reads %s" % (prop.identifier, where, name(getattr(modifier, prop.identifier)))
         collection = obj.instance_collection if obj.instance_type == "COLLECTION" else None
         if collection is not None:   # Its members judged once per collection: many objects instance one.
-            key = collection.as_pointer()
+            key = original_uid(collection)
             if key not in groups:
                 groups[key] = _foreign(collection.all_objects, owned, swap, sources, swap_of)
             if groups[key] is not None:
@@ -268,7 +272,7 @@ def _foreign(objects, owned, swap, sources, swap_of):
 
 def _needs(tree, sources, memo, needs):
     """Whether ``tree`` or a group nested in it sets one of ``sources``."""
-    pointer = tree.as_pointer()
+    pointer = original_uid(tree)
     if pointer not in needs:
         needs[pointer] = False   # A group loop never recurses forever.
         needs[pointer] = (any(material in sources and "set" in kinds
@@ -282,14 +286,14 @@ def _tree_copy(tree, swap, memo, state):
     """``tree`` for ``swap``: itself when nothing in it sets a swapped material, else its copy (one per merge per tree
     and swap) with those values swapped and its nested groups so copied."""
     sources = set(swap)
-    swap_key = tuple(sorted((a.as_pointer(), b.as_pointer()) for a, b in swap.items()))
+    swap_key = tuple(sorted((original_uid(a), original_uid(b)) for a, b in swap.items()))
     needs = state.setdefault(("needs", swap_key), {})
     if not _needs(tree, sources, memo, needs):
         return tree
     copies = state.setdefault("copies", {})
-    if (tree.as_pointer(), swap_key) not in copies:
-        copy = copies[(tree.as_pointer(), swap_key)] = tree.copy()
-        state.setdefault("made", []).append(copy)
+    key = (original_uid(tree), swap_key)
+    if key not in copies:
+        copy = copies[key] = state["own"](tree.copy())
         for name, identifier, material, kinds in _origins(tree, memo):
             if material in sources and "set" in kinds:
                 node = copy.nodes[name]
@@ -300,14 +304,16 @@ def _tree_copy(tree, swap, memo, state):
         for node in copy.nodes:
             if node.bl_idname == "GeometryNodeGroup" and node.node_tree is not None:
                 node.node_tree = _tree_copy(node.node_tree, swap, memo, state)
-    return copies[(tree.as_pointer(), swap_key)]
+    return copies[key]
 
 
 def apply(objects, swap, shown, memo, state):
-    """``swap`` on ``objects`` (one placement's copies): slots by what each shows as built (``shown``: {object: the
-    material evaluated in each of its slots}, absent where Blender did not evaluate it), modifiers' own, node groups."""
+    """``swap`` on one placement's objects. ``shown`` holds evaluated materials keyed by each original object UID.
+
+    Also updates modifier materials and node groups.
+    """
     for obj in objects:
-        evaluated = shown.get(obj)
+        evaluated = shown.get(original_uid(obj))
         for index, slot in enumerate(obj.material_slots):
             material = evaluated[index] if evaluated is not None and index < len(evaluated) else slot.material
             if material in swap:
@@ -326,13 +332,14 @@ def apply(objects, swap, shown, memo, state):
 
 
 def evaluated_slots(objects, depsgraph):
-    """{object: [the material Blender evaluates in each slot]} for the objects it evaluates."""
+    """{original object UID: [original materials in its evaluated slots]} for objects evaluated by this graph."""
     found = {}
     for obj in objects:
+        obj = original_id(obj)
         copy = obj.evaluated_get(depsgraph)
-        if copy.as_pointer() != obj.as_pointer():
-            found[obj] = [slot.material.original if slot.material is not None else None   # Not its evaluated copy.
-                          for slot in copy.material_slots][:len(obj.material_slots)]
+        if copy.is_evaluated:
+            found[original_uid(obj)] = [original_id(slot.material) if slot.material is not None else None
+                                        for slot in copy.material_slots][:len(obj.material_slots)]
     return found
 
 

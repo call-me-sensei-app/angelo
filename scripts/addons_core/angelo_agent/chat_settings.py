@@ -2,17 +2,34 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Non-secret, per-conversation controls and runtime-advertised capabilities."""
 
-from . import managed_policy
+from . import managed_policy, reviewed_scripts
+from .model_profiles import migrate_model
 from .ui_text import n_
 
-
+# Ask's tooltip names Always run this exact script only while it is offered (reviewed_scripts.OFFERED; off in 2.1.0):
+# shipped text never offers a feature its flag keeps off (test_native_switched_off_claims).
+ASK_TIP = n_("Review each change to the scene. Python asks unless you explicitly trust scripts for this open chat.")
+ASK_TIP_REVIEWED = n_("Review each change to the scene. Python asks unless you trust scripts for this open chat or "
+                      "chose to always run that exact script in this project.")
 APPROVALS = {
-    "ASK": (n_("Ask before changes"), n_("Review each scene mutation. Python asks unless you trust scripts for this open chat or chose to always run that exact script in this project.")),
-    "AUTO_BOUNDED": (n_("Auto · bounded edits"), n_("Auto-approve validated object edits and native sculpt passes. Python trust is separate.")),
-    "READ_ONLY": (n_("Read only"), n_("Inspect and discuss the scene; reject every mutation, including Python.")),
+    "ASK": (n_("Ask before changes"), ASK_TIP_REVIEWED if reviewed_scripts.OFFERED else ASK_TIP),
+    # Library imports run in Auto (auto_reasons, maintainer 2026-11-09): a free Fab asset's licence is accepted then,
+    # with no card, so the mode says so (Codex review of 6a7d3ba4f72).
+    "AUTO_BOUNDED": (n_("Auto · bounded edits"), n_(
+        "Auto-approve validated object edits, native sculpt passes and library imports: a free Fab asset is added to "
+        "your Fab library and its license accepted. Python trust is separate.")),
+    "READ_ONLY": (n_("Read only"), n_("Inspect and discuss the scene; reject every change, including Python.")),
 }
 # Every reasoning effort a runtime may advertise, weakest first (the order ``default_effort`` ranks by).
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+# Adaptive per-turn reasoning effort mode (opt-in via options["effort"] = "auto" or Controller.adaptive_effort).
+# Concrete effort levels remain owned exclusively by this module (test_native_default_effort.py).
+ADAPTIVE_EFFORT = "auto"
+COMPLEXITY_EFFORTS = {
+    "simple": "low",
+    "standard": "medium",
+    "complex": "high",
+}
 # What Claude Code's --effort accepts; a chat's choice outside it is no choice there (``request_effort``).
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # The default reasoning effort (maintainer's ruling, 2026-11-12): this level wherever a model offers it, else the
@@ -40,7 +57,7 @@ APPROVAL_VERSION = 2
 PLAN_RETURNS = ("ASK", "AUTO_BOUNDED")
 
 
-def stored_options(value):
+def stored_options(value, mode=None):
     """A chat's options as the person chose them, valid and complete: what a chat keeps and saves.
 
     Only a missing approval takes the default (Auto); any other value outside
@@ -49,7 +66,8 @@ def stored_options(value):
     made none (or it is no level any runtime knows): the request then runs at
     its model's default (``chat_effort``). A build from before the default
     moved saved "low" in every chat, so a saved "low" stays "low": it cannot be
-    told from a choice.
+    told from a choice. ``mode`` scopes retired-model migration strictly to
+    Angelo's own MiniMax connections; custom endpoints keep literal wire IDs.
     """
     value = value if isinstance(value, dict) else {}
     approval = value.get("approval")
@@ -57,8 +75,9 @@ def stored_options(value):
         approval = DEFAULT_APPROVAL
     elif not isinstance(approval, str) or approval not in APPROVALS:
         approval = "ASK"
-    options = {"model": str(value.get("model") or "")[:128],
-               "effort": value.get("effort") if _level(value.get("effort")) else "",
+    chosen_effort = value.get("effort")
+    options = {"model": migrate_model(str(value.get("model") or "")[:128], mode),
+               "effort": chosen_effort if (_level(chosen_effort) or chosen_effort == ADAPTIVE_EFFORT) else "",
                "fast": value.get("fast") is True,
                "approval": approval}
     from .planning_state import clean_mark
@@ -102,14 +121,14 @@ def options_widen(arguments):
             return True
     return False
 
-def clean_options(value):
+def clean_options(value, mode=None):
     """A chat's effective options, for every reader: dispatch, views and the composer.
 
     ``RequireAskForEdits`` (managed or organization policy) reads Auto as Ask
     here, never in what the chat saves (``stored_options``), so the chat is
     back in the person's mode when the policy lifts.
     """
-    options = stored_options(value)
+    options = stored_options(value, mode)
     if options["approval"] == "AUTO_BOUNDED" and managed_policy.current().require_ask_for_edits:
         options["approval"] = "ASK"
     return options
@@ -162,16 +181,21 @@ def normalize_models(models, provider="codex"):
 
 
 def selected_model(controller, options=None):
+    from .provider_registry import is_endpoint
     displaying = options is None
-    options = clean_options(controller.state.get("options") if options is None else options)
+    mode = getattr(controller, "selection_provider", None) if displaying else None
+    if mode is None:
+        state = getattr(controller, "state", None)
+        mode = state.get("provider") if isinstance(state, dict) else None
+    options = clean_options(controller.state.get("options") if options is None else options, mode)
     settings = getattr(controller, "selection_settings", controller.settings) if displaying else controller.settings
     models = getattr(controller, "selection_models", controller.models) if displaying else controller.models
-    identity = options["model"] or settings.get("model")
+    identity = migrate_model(options["model"] or settings.get("model") or "", mode)
     if not identity:
         # The catalog's default; a connection offering exactly one model has that one, chosen for the person.
         return next((m for m in models if m["default"]), models[0] if len(models) == 1 else None)
     found = next((m for m in models if m["id"] == identity), None)
-    if found is None:
+    if found is None and not is_endpoint(mode):
         # A full model ID that this catalog lists under its alias ("claude-opus-5-5" as "opus"):
         # the chip then shows the model's name instead of the raw ID. An unknown ID is never guessed.
         from .model_profiles import catalog_ids, resolve
@@ -181,10 +205,12 @@ def selected_model(controller, options=None):
 
 
 def codex_turn_options(controller, options=None):
-    options = clean_options(controller.state.get("options") if options is None else options)
+    state = getattr(controller, "state", None)
+    mode = state.get("provider") if isinstance(state, dict) else None
+    options = clean_options(controller.state.get("options") if options is None else options, mode)
     model = selected_model(controller, options)
     parameters = {}
-    identity = options["model"] or controller.settings.get("model") or (model["id"] if model else "")
+    identity = migrate_model(options["model"] or controller.settings.get("model") or "", mode) or (model["id"] if model else "")
     if identity:
         if controller.models and not any(m["id"] == identity for m in controller.models):
             raise ValueError("The selected model is no longer available on this connection. Choose another model.")
@@ -248,10 +274,118 @@ def carried_effort(options, model):
 
     A choice the new model lacks is dropped (``""``), never replaced by a level
     written into the chat: the chat then follows its model's default, also
-    after a later model change.
+    after a later model change. Adaptive mode (``"auto"``) carries across models.
     """
     chosen = stored_options(options)["effort"]
+    if chosen == ADAPTIVE_EFFORT:
+        return ADAPTIVE_EFFORT
     return chosen if chosen and chat_effort({"effort": chosen}, model) == chosen else ""
+
+
+def adaptive_effort(complexity, model=None, accepted=EFFORTS):
+    """Resolve a turn complexity tier (``effort_routing.COMPLEXITIES``) to a concrete effort offered by ``model``."""
+    model = model if isinstance(model, dict) else {}
+    offered = [level for level in accepted if level in (model.get("efforts") or ())] or list(accepted)
+    target = COMPLEXITY_EFFORTS.get(complexity, DEFAULT_EFFORT)
+    if target in offered:
+        return target
+    # Nearest offered effort in EFFORTS rank order (preferring stronger on tie).
+    target_rank = EFFORTS.index(target)
+    return min(offered, key=lambda level: (abs(EFFORTS.index(level) - target_rank), -EFFORTS.index(level)))
+
+
+def adaptive_enabled(controller, options=None):
+    """Whether adaptive per-turn reasoning effort is active for ``controller`` and ``options``.
+
+    Default ON in v2.3.0 unless the user pinned a concrete effort level, ``controller.adaptive_effort`` is
+    explicitly ``False``, or ``ANGELO_ADAPTIVE_EFFORT=0`` is set. Both kill-switches override persisted ``"auto"``.
+    """
+    from . import product_env
+    options = clean_options(controller.state.get("options") if options is None else options)
+    chosen = options.get("effort")
+    if _level(chosen):
+        return False  # Explicit user pin always wins.
+    if getattr(controller, "adaptive_effort", None) is False:
+        return False
+    if product_env.current("ADAPTIVE_EFFORT") == "0":
+        return False
+    if chosen == ADAPTIVE_EFFORT:
+        return True
+    return True
+
+
+def turn_classification(controller, options, *, text="", attachments=(), escalated=False, observation=None):
+    """Classify turn complexity when adaptive effort is enabled, else None."""
+    opts = clean_options(options)
+    if not adaptive_enabled(controller, opts):
+        return None
+    from . import effort_routing
+    return effort_routing.classify_turn(
+        text, approval=opts.get("approval", DEFAULT_APPROVAL), attachments=attachments,
+        escalated=escalated, planning=planning(opts), observation=observation,
+    )
+
+
+def resolved_turn_effort(controller, options, runtime, *, complexity=None):
+    """Concrete effort for ``options`` on ``runtime``, honoring adaptive ``complexity`` per candidate model."""
+    opts = clean_options(options)
+    model = selected_model(controller, opts) if getattr(controller, "models", None) and hasattr(controller, "settings") else None
+    accepted = CLAUDE_EFFORTS if runtime == "claude" else EFFORTS
+    if complexity is not None and adaptive_enabled(controller, opts):
+        return adaptive_effort(complexity, model, accepted)
+    if opts.get("effort") == ADAPTIVE_EFFORT:
+        opts = dict(opts, effort="")
+    return chat_effort(opts, model, accepted)
+
+
+def apply_adaptive_effort(controller, options, runtime, *, text="", attachments=(), escalated=False, observation=None,
+                          classification=None):
+    """Return turn options with adaptive effort resolved to a concrete level when enabled, else unchanged.
+
+    Respects any concrete effort pinned by the person. Stores the last classification on
+    ``controller._last_effort_classification`` for diagnostics/telemetry.
+    """
+    options = dict(clean_options(options))
+    if not adaptive_enabled(controller, options):
+        if options.get("effort") == ADAPTIVE_EFFORT:
+            options["effort"] = ""
+        return options
+    if classification is None:
+        classification = turn_classification(
+            controller, options, text=text, attachments=attachments, escalated=escalated, observation=observation)
+    model = selected_model(controller, options) if getattr(controller, "models", None) and hasattr(controller, "settings") else None
+    accepted = CLAUDE_EFFORTS if runtime == "claude" else EFFORTS
+    resolved = adaptive_effort(classification.complexity, model, accepted)
+    controller._last_effort_classification = classification
+    options["effort"] = resolved
+    return options
+
+
+def pinned_effort(options):
+    """The person's explicitly pinned concrete effort level, or ``""`` when unpinned/adaptive."""
+    chosen = clean_options(options).get("effort")
+    return chosen if _level(chosen) else ""
+
+
+def last_turn_effort(controller):
+    """The concrete effort resolved for ``controller``'s latest turn, or ``""``."""
+    opts = getattr(controller, "turn_options", None)
+    chosen = opts.get("effort") if isinstance(opts, dict) else ""
+    return chosen if _level(chosen) else ""
+
+
+def prepare_turn_options(controller, options, runtime, *, text="", observation=None):
+    """Apply admitted Auto route effort or adaptive turn effort onto ``options``."""
+    route, escalated = getattr(controller, "_turn_route", None), getattr(controller, "_turn_escalations", 0) > 0
+    classification = getattr(controller, "_turn_classification", None)
+    if route is not None and not escalated:
+        options["effort"] = route.effort
+        if classification is not None:
+            controller._last_effort_classification = classification
+        return options
+    return apply_adaptive_effort(
+        controller, options, runtime, text=text, attachments=getattr(controller, "turn_attachments", None),
+        escalated=escalated, observation=observation, classification=None if escalated else classification)
 
 
 def request_effort(context, options, runtime):

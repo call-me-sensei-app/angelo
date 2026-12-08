@@ -17,17 +17,22 @@
 #include <utility>
 
 #include "BLI_threads.hh"
+#include "BLI_uuid.hh"
 #include "BLO_asset_source_paths.hh"
 #include "BLI_map.hh"
 #include "BLI_set.hh"
 #include "BKE_context.hh"
 #include "BKE_collection.hh"
+#include "BKE_global.hh"
 #include "BKE_idtype.hh"
 #include "BKE_main.hh"
 #include "BKE_subdiv.hh"
 #include "BKE_undo_system.hh"
+#include "BKE_wm_runtime.hh"
 #include "DNA_ID.h"
 #include "DNA_collection_types.h"
+#include "DNA_userdef_types.h"
+#include "DNA_windowmanager_types.h"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 #include "RNA_access.hh"
@@ -59,7 +64,6 @@
 #  include "BLI_set.hh"
 #  include "DNA_meshdata_types.h"
 #  include "DNA_object_types.h"
-#  include "DNA_windowmanager_types.h"
 #  include "ED_sculpt.hh"
 #  include "WM_api.hh"
 #  include "bmesh.hh"
@@ -71,8 +75,13 @@ static constexpr const char *capsule_name = "angelo.native_commit_undo";
 
 struct UndoScope {
   AngeloUndoCapture *capture = nullptr;
+  bool settings = false;
+  bool settings_restored = false;
   bool stock_asset = false;
   AngeloAssetTransactionResult asset_result;
+  std::string one_file_session;
+  std::string one_file_checkpoint;
+  char one_file_transaction[UUID_STRING_SIZE] = {};
   std::shared_ptr<const BLOAssetSourcePaths> source_paths;
   bool finishing = false;
   bool terminal = false;
@@ -208,7 +217,7 @@ static void capsule_free(PyObject *capsule)
   MEM_delete(scope);
 }
 
-static PyObject *undo_begin_impl(const bool synchronize)
+static PyObject *undo_begin_impl(const bool synchronize, const bool settings = false)
 {
   if (!require_main_thread()) {
     return nullptr;
@@ -223,13 +232,15 @@ static PyObject *undo_begin_impl(const bool synchronize)
   bContext *C = BPY_context_get();
   /* Worker drivers acquire the GIL while native evaluation waits for them. */
   Py_BEGIN_ALLOW_THREADS;
-  scope->capture = ED_angelo_undo_begin(C, &error, synchronize);
+  scope->capture = settings ? ED_angelo_undo_begin_settings(C, &error) :
+                              ED_angelo_undo_begin(C, &error, synchronize);
   Py_END_ALLOW_THREADS;
   if (!scope->capture) {
     Py_DECREF(capsule);
     PyErr_SetString(PyExc_RuntimeError, error ? error : "Could not prepare native commit Undo");
     return nullptr;
   }
+  scope->settings = settings;
   return capsule;
 }
 
@@ -265,6 +276,31 @@ static PyObject *undo_begin(PyObject * /*self*/, PyObject * /*args*/)
 static PyObject *undo_begin_synchronized(PyObject * /*self*/, PyObject * /*args*/)
 {
   return undo_begin_impl(true);
+}
+
+static PyObject *undo_begin_settings(PyObject * /*self*/, PyObject * /*args*/)
+{
+  return undo_begin_impl(false, true);
+}
+
+static PyObject *undo_history_refusal(PyObject * /*self*/, PyObject * /*args*/)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  if (!(U.uiflag & USER_GLOBALUNDO)) {
+    return PyUnicode_FromString("global_undo_off");
+  }
+  if (U.undosteps <= 0) {
+    return PyUnicode_FromString("zero_undo_steps");
+  }
+  const bContext *C = BPY_context_get();
+  const wmWindowManager *wm = C ? CTX_wm_manager(C) : nullptr;
+  const UndoStack *stack = wm && wm->runtime ? wm->runtime->undo_stack : nullptr;
+  if (!C || !CTX_data_main(C) || !stack || !stack->step_active) {
+    return PyUnicode_FromString("no_undo_history");
+  }
+  Py_RETURN_NONE;
 }
 
 static PyObject *undo_publication_result(const bool published, const char *error)
@@ -352,7 +388,8 @@ static PyObject *undo_finish_synchronized(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
   PyObject *capsule, *py_keep;
-  if (!PyArg_ParseTuple(args, "OO:finish_synchronized", &capsule, &py_keep)) {
+  int restore = false;
+  if (!PyArg_ParseTuple(args, "OO|p:finish_synchronized", &capsule, &py_keep, &restore)) {
     return nullptr;
   }
   auto *scope = static_cast<UndoScope *>(PyCapsule_GetPointer(capsule, capsule_name));
@@ -373,15 +410,47 @@ static PyObject *undo_finish_synchronized(PyObject * /*self*/, PyObject *args)
   if (keep == -1) {
     return nullptr;
   }
+  if (restore && (!scope->settings || keep)) {
+    PyErr_SetString(PyExc_ValueError, "Only an unpublished settings commit can restore Before");
+    return nullptr;
+  }
   FinishOperation finishing(capsule, *scope);
   bContext *C = BPY_context_get();
   const char *error = nullptr;
   Py_BEGIN_ALLOW_THREADS;
-  scope->published = ED_angelo_undo_finish_prepare(C, scope->capture, keep, true, &error);
+  if (scope->settings) {
+    try {
+      if (!restore) {
+        scope->published = ED_angelo_undo_finish_prepare(C, scope->capture, keep, false, &error);
+      }
+    }
+    catch (...) {
+      error = "The settings commit could not finalize its Undo step";
+    }
+    if (restore || (keep && !scope->published)) {
+      const char *restore_error = nullptr;
+      try {
+        scope->settings_restored = ED_angelo_undo_restore_settings(C, scope->capture, &restore_error);
+      }
+      catch (...) {
+        restore_error = "Settings commit Undo did not complete its restore";
+      }
+      if (restore_error) {
+        error = restore_error;
+      }
+    }
+  }
+  else {
+    scope->published = ED_angelo_undo_finish_prepare(C, scope->capture, keep, true, &error);
+  }
   Py_END_ALLOW_THREADS;
   scope->publication_known = true;
   scope->finish_error = error ? error : "";
   scope->terminal = true;
+  if (scope->settings_restored) {
+    return Py_BuildValue("{s:O,s:O,s:s}", "undo_published", Py_False,
+                         "settings_restored", Py_True, "settings_publication_error", error ? error : "");
+  }
   return undo_publication_result(scope->published, error);
 }
 
@@ -400,6 +469,10 @@ static PyObject *undo_publication(PyObject * /*self*/, PyObject *capsule)
   }
   if (!scope->publication_known) {
     return Py_BuildValue("{s:O}", "undo_published", Py_None);
+  }
+  if (scope->settings_restored) {
+    return Py_BuildValue("{s:O,s:O,s:s}", "undo_published", Py_False, "settings_restored", Py_True,
+                         "settings_publication_error", scope->finish_error.c_str());
   }
   return undo_publication_result(
       scope->published, scope->finish_error.empty() ? nullptr : scope->finish_error.c_str());
@@ -1695,12 +1768,83 @@ static PyObject *asset_pending(PyObject *, PyObject *)
   return Py_NewRef(asset_pending_owner ? asset_pending_owner : Py_None);
 }
 
+static const UndoScope *one_file_checkpoint_owner()
+{
+  if (!asset_pending_owner) { return nullptr; }
+  const UndoScope *scope = asset_scope(asset_pending_owner);
+  if (!scope || !scope->capture || !ED_angelo_undo_one_file_checkpoint_guard(
+          BPY_context_get(), scope->capture)) {
+    return nullptr;
+  }
+  return scope;
+}
+
+static PyObject *asset_checkpoint(PyObject *, PyObject *)
+{
+  if (!require_main_thread()) { return nullptr; }
+  const UndoScope *scope = one_file_checkpoint_owner();
+  return scope ? Py_BuildValue("(sss)", scope->one_file_session.c_str(),
+                              scope->one_file_checkpoint.c_str(), scope->one_file_transaction) :
+                 Py_NewRef(Py_None);
+}
+
+UndoCaptureScope *BPY_angelo_one_file_checkpoint_guard(const char *session,
+                                                      const char *checkpoint,
+                                                      const char *transaction)
+{
+  const UndoScope *scope = one_file_checkpoint_owner();
+  if (!scope || scope->one_file_session.empty() || scope->one_file_checkpoint.empty() ||
+      scope->one_file_session != session || scope->one_file_checkpoint != checkpoint ||
+      !STREQ(scope->one_file_transaction, transaction)) {
+    return nullptr;
+  }
+  return ED_angelo_undo_one_file_checkpoint_guard(BPY_context_get(), scope->capture);
+}
+
+void BPY_angelo_one_file_checkpoint_replacing()
+{
+  UndoScope *scope = asset_scope(asset_pending_owner);
+  /* The checkpoint observation already protects both Mains. Retire the import's private
+   * resources before the old Main is freed, preserving its recorded publication outcome. */
+  scope->asset_result = ED_angelo_undo_stock_asset_status(scope->capture);
+  ED_angelo_undo_discard(scope->capture);
+  scope->capture = nullptr;
+  scope->asset_result.closed = true;
+  Py_CLEAR(asset_pending_owner);
+}
+
 static PyObject *asset_begin(PyObject *, PyObject *args, PyObject *kwargs)
 {
   if (!require_main_thread()) { return nullptr; }
   PyObject *pairs = nullptr;
-  static const char *names[] = {"source_paths", nullptr};
-  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|O:asset_begin", const_cast<char **>(names), &pairs)) {
+  const char *format = nullptr, *label = nullptr, *session = nullptr, *checkpoint = nullptr;
+  static const char *names[] = {"source_paths", "one_file", "label", "checkpoint_session", "checkpoint", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|Ossss:asset_begin", const_cast<char **>(names),
+                                   &pairs, &format, &label, &session, &checkpoint)) {
+    return nullptr;
+  }
+  const char *one_file_operator = nullptr;
+  if (format) {
+    static constexpr const char *readers[][2] = {
+        {"image", ""}, {"glb", "IMPORT_SCENE_OT_gltf"}, {"fbx", "IMPORT_SCENE_OT_fbx"},
+        {"obj", "WM_OT_obj_import"}, {"usd", "WM_OT_usd_import"}, {"stl", "WM_OT_stl_import"},
+        {"ply", "WM_OT_ply_import"}};
+    for (const auto &reader : readers) {
+      if (STREQ(format, reader[0])) {
+        one_file_operator = reader[1];
+        break;
+      }
+    }
+    if (!one_file_operator || pairs || !label || !label[0] ||
+        std::strlen(label) >= sizeof(UndoStep::name))
+    {
+      PyErr_SetString(PyExc_ValueError, "Invalid one-file asset transaction");
+      return nullptr;
+    }
+  }
+  if ((session || checkpoint) &&
+      (!format || !session || !checkpoint || std::strlen(session) != 36 || std::strlen(checkpoint) != 36)) {
+    PyErr_SetString(PyExc_ValueError, "Invalid one-file request checkpoint identity");
     return nullptr;
   }
   if (asset_pending_owner) {
@@ -1729,14 +1873,25 @@ static PyObject *asset_begin(PyObject *, PyObject *args, PyObject *kwargs)
     const char *error = nullptr;
     auto route = BLO_asset_source_paths_create(paths, &error);
     if (!route) { PyErr_SetString(PyExc_ValueError, error ? error : "Invalid source paths"); return nullptr; }
+    std::string checkpoint_id = checkpoint ? checkpoint : "";
+    std::string session_id = session ? session : "";
+    const bUUID transaction = format ? BLI_uuid_generate_random() : BLI_uuid_nil();
     auto *scope = MEM_new<UndoScope>(__func__);
     scope->stock_asset = true; scope->source_paths = std::move(route);
+    scope->one_file_checkpoint = std::move(checkpoint_id);
+    scope->one_file_session = std::move(session_id);
+    if (format) {
+      BLI_uuid_format(scope->one_file_transaction, transaction);
+    }
     PyObject *capsule = PyCapsule_New(scope, capsule_name, capsule_free);
     if (!capsule) { MEM_delete(scope); return nullptr; }
     asset_pending_owner = Py_NewRef(capsule);
     bContext *C = BPY_context_get();
     Py_BEGIN_ALLOW_THREADS;
-    try { ED_angelo_undo_stock_asset_begin(C, scope->source_paths, &error, &scope->capture); }
+    try {
+      ED_angelo_undo_stock_asset_begin(
+          C, scope->source_paths, &error, &scope->capture, one_file_operator, label);
+    }
     catch (...) { error = "Native asset preparation did not complete"; }
     Py_END_ALLOW_THREADS;
     if (!scope->capture) {
@@ -1753,6 +1908,62 @@ static PyObject *asset_begin(PyObject *, PyObject *args, PyObject *kwargs)
   }
   catch (...) { PyErr_SetString(PyExc_RuntimeError, "Could not prepare asset transaction"); return nullptr; }
 }
+
+#ifdef WITH_GTESTS
+static PyObject *test_fail_next_one_file_after(PyObject *, PyObject *)
+{
+  if (!require_main_thread()) { return nullptr; }
+  ED_angelo_undo_test_fail_next_one_file_after();
+  Py_RETURN_NONE;
+}
+
+static PyObject *test_fail_next_one_file_publication(PyObject *, PyObject *after_publication)
+{
+  if (!require_main_thread()) { return nullptr; }
+  if (!PyBool_Check(after_publication)) {
+    PyErr_SetString(PyExc_TypeError, "after_publication must be bool");
+    return nullptr;
+  }
+  ED_angelo_undo_test_fail_next_one_file_publication(after_publication == Py_True);
+  Py_RETURN_NONE;
+}
+
+static PyObject *test_fail_next_one_file_rollback_delivery(PyObject *, PyObject *)
+{
+  if (!require_main_thread()) { return nullptr; }
+  ED_angelo_undo_test_fail_next_one_file_rollback(OneFileRollbackTestFault::EditorDelivery);
+  Py_RETURN_NONE;
+}
+
+static PyObject *test_fail_next_one_file_rollback_decode(PyObject *, PyObject *value)
+{
+  if (!require_main_thread()) { return nullptr; }
+  const char *stage = PyUnicode_AsUTF8(value);
+  if (!stage) { return nullptr; }
+  OneFileRollbackTestFault fault;
+  if (STREQ(stage, "BEFORE_MAIN")) {
+    fault = OneFileRollbackTestFault::BeforeMain;
+  }
+  else if (STREQ(stage, "AFTER_MAIN")) {
+    fault = OneFileRollbackTestFault::AfterMain;
+  }
+  else if (STREQ(stage, "THROW")) {
+    fault = OneFileRollbackTestFault::Throw;
+  }
+  else {
+    PyErr_SetString(PyExc_ValueError, "Expected BEFORE_MAIN, AFTER_MAIN, or THROW");
+    return nullptr;
+  }
+  ED_angelo_undo_test_fail_next_one_file_rollback(fault);
+  Py_RETURN_NONE;
+}
+
+static PyObject *test_one_file_rollback_preview_cancellations(PyObject *, PyObject *)
+{
+  if (!require_main_thread()) { return nullptr; }
+  return PyLong_FromUnsignedLong(ED_angelo_undo_test_one_file_rollback_preview_cancellations());
+}
+#endif
 
 static PyObject *asset_status(PyObject *, PyObject *value)
 {
@@ -1818,6 +2029,7 @@ static PyMethodDef methods[] = {
     {"asset_close", asset_close, METH_O, "Close a settled asset transaction."},
     {"asset_recover", asset_recover, METH_O, "Explicitly recover a retained asset Before."},
     {"asset_pending", asset_pending, METH_NOARGS, "Read the retained native asset scope."},
+    {"asset_checkpoint", asset_checkpoint, METH_NOARGS, "Read the retained terminal one-file checkpoint binding."},
     {"publication", undo_publication, METH_O,
      "Read this consumed scope publication outcome; never inspect history names or positions."},
     {"seal_approved_objects", undo_seal_approved_objects, METH_VARARGS,
@@ -1845,8 +2057,12 @@ static PyMethodDef methods[] = {
      "Delete exact empty/unlinked Collections created by this commit."},
     {"engine_prepare", undo_engine_prepare, METH_VARARGS, "Bind one exact admitted engine transition."},
     {"engine_apply", undo_engine_apply, METH_VARARGS, "Apply the bound engine transition or its inverse."},
+    {"history_refusal", undo_history_refusal, METH_NOARGS,
+     "Why the current document cannot start native commit Undo, or None."},
     {"begin_synchronized", undo_begin_synchronized, METH_NOARGS,
      "Protect typed commit owners, synchronize Sculpt graphs, and capture the exact before state."},
+    {"begin_settings", undo_begin_settings, METH_NOARGS,
+     "Protect an Object Mode commit with a fresh settings Undo Before snapshot."},
     {"finish_synchronized", undo_finish_synchronized, METH_VARARGS,
      "Publish and finalize editors, retaining ownership for a synchronous terminal readback."},
     {"close", undo_close, METH_O,
@@ -1861,6 +2077,14 @@ static PyMethodDef methods[] = {
     {"begin", undo_begin, METH_NOARGS, "Begin one synchronous main-thread native commit scope."},
     {"finish", undo_finish, METH_VARARGS, "Consume the scope and report exact Undo publication."},
 #ifdef WITH_GTESTS
+    {"_test_fail_next_one_file_after", test_fail_next_one_file_after, METH_NOARGS, nullptr},
+    {"_test_fail_next_one_file_publication", test_fail_next_one_file_publication, METH_O, nullptr},
+    {"_test_fail_next_one_file_rollback_delivery", test_fail_next_one_file_rollback_delivery,
+     METH_NOARGS, nullptr},
+    {"_test_fail_next_one_file_rollback_decode", test_fail_next_one_file_rollback_decode,
+     METH_O, nullptr},
+    {"_test_one_file_rollback_preview_cancellations", test_one_file_rollback_preview_cancellations,
+     METH_NOARGS, nullptr},
     {"_test_restore_phase", test_restore_phase, METH_NOARGS, "Observe the scoped restore phase."},
     {"_test_fail_next_checkpoint_install",
      test_fail_next_checkpoint_install,

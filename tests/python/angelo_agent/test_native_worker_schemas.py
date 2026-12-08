@@ -179,11 +179,16 @@ class JobLookupTests(unittest.TestCase):
     def test_one_name_too_large_alone_never_crowds_out_the_rest(self):
         from angelo_agent import worker_schemas
         order = [("TOOLS", "angelo_scene_program"), ("ACTIONS", "shader_nodes")]   # The first about 122 KB alone.
+        second = worker_schemas.HEADER + form("ACTIONS", ["shader_nodes"])
+        # A limit the second fits exactly and the first never does, from their sizes (Wave 4's NPR nodes took
+        # shader_nodes past the 12,000 B this used; the lookup's own cap is MAX_BYTES).
+        limit = len(second.encode())
+        self.assertGreater(len((worker_schemas.HEADER + form("TOOLS", ["angelo_scene_program"])).encode()), limit)
+        self.assertLessEqual(limit, worker_schemas.MAX_BYTES)
         with mock.patch.dict(sys.modules, {"angelo_agent.blender_tools":
                                            SimpleNamespace(agent_capabilities=capabilities)}):
-            text = worker_schemas.render(order, True, limit=12000)
-        self.assertEqual(text, worker_schemas.HEADER + form("ACTIONS", ["shader_nodes"]))
-        self.assertLessEqual(len(text.encode()), 12000)
+            text = worker_schemas.render(order, True, limit=limit)
+        self.assertEqual(text, second)
 
     def test_the_answers_come_from_the_function_the_worker_blender_runs_for_its_own_lookup(self):
         executor = (ADDON / "blender_tools.py").read_text(encoding="utf-8")

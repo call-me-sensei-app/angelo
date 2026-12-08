@@ -119,13 +119,19 @@ def refusals(other):
         refused("view_layer_of_another_scene_" + verb, lambda: bpy.context.temp_override(view_layer=layer), body,
                 'view_layer "ViewLayer" belongs to scene "Other", not to the context scene "Scene"')
     refused("window_scene_view_layer_in_one_call",
-            lambda: bpy.context.temp_override(window=window(), scene=other, view_layer=layer), select_all,
+            lambda: bpy.context.temp_override(  # override pair: flat on purpose
+                window=window(), scene=other, view_layer=layer),
+            select_all,
             'belongs to scene "Other"', "nested temp_override")
     refused("no_window_scene_view_layer_in_one_call",
-            lambda: bpy.context.temp_override(window=None, scene=other, view_layer=layer), select_all,
+            lambda: bpy.context.temp_override(  # override pair: flat on purpose
+                window=None, scene=other, view_layer=layer),
+            select_all,
             'belongs to scene "Other"', "nested temp_override")
     refused("view_layer_of_another_scene_inside_its_window",
-            lambda: bpy.context.temp_override(window=window(), view_layer=layer), evaluate, 'belongs to scene "Other"')
+            lambda: bpy.context.temp_override(  # override pair: flat on purpose
+                window=window(), view_layer=layer),
+            evaluate, 'belongs to scene "Other"')
     refused("view_layer_not_a_view_layer",
             lambda: bpy.context.temp_override(view_layer=other.objects[0]), select_all,
             "view_layer expects a ViewLayer, not Object")
@@ -155,7 +161,8 @@ def applied_pairs(other):
         select_all()
     check("pair_in_one_call_without_window", selected(other, second) == ["Other Object"])
     # A layer of the window's own scene, given with the window in one call, applies.
-    with bpy.context.temp_override(window=window(), view_layer=artist().view_layers[0]):
+    with bpy.context.temp_override(  # override pair: flat on purpose
+            window=window(), view_layer=artist().view_layers[0]):
         evaluate()
     check("window_with_its_own_scene_layer", True)
 
@@ -179,6 +186,16 @@ def inherited_pairs(other):
             pair = (graph.scene, graph.view_layer.name)
     check("inherited_layer_follows_a_nested_scene", pair == (other, "ViewLayer")
           and selected(other, layer) == ["Other Object"] and selected(artist(), artist().view_layers[0]) == [])
+    # An inherited live view_layer paired with a nested scene=None must resolve view_layer to None
+    # so operator evaluation never passes a null scene into BKE_scene_ensure_depsgraph.
+    with bpy.context.temp_override(scene=other, view_layer=layer):
+        with bpy.context.temp_override(scene=None):
+            null_scene_pair = (bpy.context.scene, bpy.context.view_layer, bpy.context.tool_settings)
+            try:
+                bpy.ops.object.mode_set(mode="OBJECT")
+            except RuntimeError:
+                pass
+    check("inherited_layer_with_null_scene_resolves_none_and_survives_op", null_scene_pair == (None, None, None))
 
 
 def run_background_cases():

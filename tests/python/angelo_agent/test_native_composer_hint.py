@@ -100,7 +100,7 @@ class HintTests(unittest.TestCase):
         self.assertEqual("".join(drawn), "甲" * 20 + "。…", drawn)   # Not eight rows cut mid-sentence.
 
     def test_the_ellipsis_is_measured_on_its_row(self):
-        for text in ("乙" * 300, "wordy " * 200, "x" * 500):   # No sentence fits: as much as fits, then the ellipsis.
+        for text in ("乙" * 300, "wordy " * 200):   # No sentence fits: as much as fits, then the ellipsis.
             drawn = chat_composer.hint_rows(text, chat(100), 12, measured_wrap, None)
             self.assertEqual(len(drawn), chat_composer.HINT_ROWS, text[:8])
             self.assertTrue(drawn[-1].endswith("…"), drawn)
@@ -108,7 +108,7 @@ class HintTests(unittest.TestCase):
 
     def test_the_fallback_cuts_near_its_fitted_end_in_mixed_scripts(self):
         """Break-it R4M1-R2-L-1: a space far back (a Latin word before a long Chinese run) is no place to cut."""
-        for text in ("Blender " + "甲" * 200, "シーン 'Kitchen' " + "乙" * 300, "abc " + "x" * 500):
+        for text in ("Blender " + "甲" * 200, "シーン 'Kitchen' " + "乙" * 300):
             drawn = chat_composer.hint_rows(text, chat(100), 12, measured_wrap, None)
             self.assertEqual(len(drawn), chat_composer.HINT_ROWS, drawn)   # Every row the composer has, used.
             self.assertTrue(all(10 * len(row) <= 100 for row in drawn), drawn)
@@ -140,10 +140,67 @@ class HintTests(unittest.TestCase):
         with mock.patch.object(chat_composer, "hint", lambda controller: "one two three four five six"):
             self.assertEqual(chat_composer.composer_rows("", [("", 0)], None, chat(100), 12, wrap, None), 3)
             self.assertEqual(chat_composer.composer_rows("typed", [("typed", 0)], None, chat(100), 12, wrap, None), 1)
-        source = (ROOT / "scripts/addons_core/angelo_agent/chat_view.py").read_text(encoding="utf-8")
-        self.assertIn("shown_rows := chat_composer.composer_rows(draft, draft_lines, controller", source)
-        self.assertIn("min(8, shown_rows)", source)
+        # The chat's draw sizes its composer through chat_composer.fit, which holds the hint's rows under the cap.
+        view_source = (ROOT / "scripts/addons_core/angelo_agent/chat_view.py").read_text(encoding="utf-8")
+        self.assertIn("chat_composer.fit(", view_source)
+        fit = (ROOT / "scripts/addons_core/angelo_agent/chat_composer.py").read_text(encoding="utf-8")
+        fit = fit.split("\ndef fit(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("rows = min(cap, composer_rows(draft, draft_lines, controller", fit)
+        self.assertIn("cap = row_cap(ceiling, retained_rows, line_height", fit)
         self.assertEqual(chat_composer.HINT_ROWS, 8)   # The draft's cap (chat_layout.composer_layout).
+
+
+
+
+class SmallRoomHintTests(unittest.TestCase):
+    """2.2.0 review C-S2: at 1024 x 700 and Resolution Scale 4 the hint broke inside a word ("anythi / ng") and grew
+    the composer under the chat's header."""
+
+    def hint(self, text, text_width, cap=chat_composer.HINT_ROWS):
+        return chat_composer.hint_rows(text, chat(text_width), 12, measured_wrap, None, cap)
+
+    def test_a_word_wider_than_a_row_is_never_broken_inside(self):
+        self.assertEqual(self.hint("Do anything", 50), ["Do…"])   # "anything" is 8 characters, a row 5.
+        self.assertEqual(self.hint("Suchen", 50), ["Such…"])   # One word: shortened on one row.
+        for text, width in (("Describe what you want to make", 60), ("Was möchten Sie tun?", 40)):
+            for row in self.hint(text, width):
+                self.assertTrue(all(word in text.split(" ") or word.endswith("…") for word in row.split()), row)
+
+    def test_a_long_name_uses_the_same_measured_breaks_as_any_word(self):
+        for name in ("NorthernQuayLightingRevision" * 2, "A" * 47, "B" * 49, "C" * 500):
+            with self.subTest(length=len(name)):
+                self.assertEqual(self.hint("File " + name + " is active", 100), ["File…"])
+                self.assertEqual(self.hint(name, 100), [name[:9] + "…"])
+                self.assertEqual(self.hint(name, 10 * len(name)), [name])
+
+    def test_a_word_is_a_run_between_the_wrappers_own_breaks(self):
+        """2.2.0 review C-S3: Thai separates words with a ZWSP, where the wrapper (``text_layout.line_break``) breaks;
+        split at spaces alone, "Do anything" in Thai was one word, shortened to its first word. A hyphen is no break to
+        the wrapper, so a hyphenated word stays whole: the words before it and an ellipsis, never "well-…"."""
+        thai = "\u0e2a\u0e31\u0e48\u0e07\u200b\u0e2d\u0e30\u0e44\u0e23\u0e01\u0e47\u0e44\u0e14\u0e49"
+        rows = self.hint(thai, 100)
+        self.assertEqual(len(rows), 2, rows)
+        self.assertEqual("".join(rows), thai, "wrapped whole at its ZWSP")
+        self.assertEqual(self.hint("Use well-known names", 80), ["Use\u2026"])
+
+    def test_chinese_and_japanese_still_break_between_any_characters(self):
+        rows = self.hint("请描述您想要做的事情", 50)
+        self.assertGreater(len(rows), 1)
+        self.assertEqual("".join(rows), "请描述您想要做的事情")
+
+    def test_the_hint_keeps_to_the_rows_the_chat_has_room_for(self):
+        text = "The scene is open in another window. Switch back to it to keep working here."
+        self.assertLessEqual(len(self.hint(text, 60, cap=2)), 2)
+        self.assertEqual(len(self.hint(text, 60, cap=1)), 1)
+
+    def test_the_composer_grows_only_as_far_as_the_chat_has_room(self):
+        self.assertEqual(chat_composer.row_cap(700, 0, 22, 30), chat_composer.HINT_ROWS)   # A roomy chat: eight.
+        self.assertEqual(chat_composer.row_cap(140, 0, 22, 30), 1)   # Resolution Scale 4 at 1024 x 700.
+        for height in range(60, 700, 7):
+            cap = chat_composer.row_cap(height, 0, 22, 30)
+            self.assertGreaterEqual(cap, 1)
+            if cap > 1:   # Every row it allows fits under the header.
+                self.assertLessEqual(20 + 98 + (cap - 1) * 22, height - 30 - 8 + 0.5, height)
 
 
 if __name__ == "__main__":

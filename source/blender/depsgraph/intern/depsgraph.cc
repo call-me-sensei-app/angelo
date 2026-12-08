@@ -22,6 +22,7 @@
 #include "BLI_threads.hh"
 #include "BLI_utildefines.hh"
 
+#include "BKE_angelo_free_watch.hh"
 #include "BKE_global.hh"
 #include "BKE_idtype.hh"
 #include "BKE_scene.hh"
@@ -61,6 +62,10 @@ Depsgraph::Depsgraph(Main *bmain, Scene *scene, ViewLayer *view_layer, eEvaluati
       need_update_nodes_visibility(true),
       need_tag_id_on_graph_visibility_update(true),
       need_tag_id_on_graph_visibility_time_update(false),
+      has_pending_off_thread_entry_tags(false),
+      has_untracked_dirty_ops(true),
+      has_untracked_recalc_ids(true),
+      flush_state_dirty(true),
       bmain(bmain),
       scene(scene),
       view_layer(view_layer),
@@ -188,10 +193,21 @@ void Depsgraph::clear_id_nodes()
   /* Clear containers. */
   id_hash.clear();
   id_nodes.clear();
+  dirty_operations.clear();
+  dirty_id_nodes.clear();
+  has_untracked_dirty_ops.store(true, std::memory_order_release);
+  has_untracked_recalc_ids.store(true, std::memory_order_release);
+  flush_state_dirty.store(true, std::memory_order_release);
+  BLI_spin_lock(&lock);
+  pending_off_thread_entry_tags.clear();
+  has_pending_off_thread_entry_tags.store(false, std::memory_order_release);
+  BLI_spin_unlock(&lock);
   /* Clear physics relation caches. */
   clear_physics_relations(this);
 
   light_linking_cache.clear();
+  camera_objects.clear();
+  has_autofocus_camera = false;
 }
 
 Relation *Depsgraph::add_new_relation(Node *from, Node *to, const char *description, int flags)
@@ -255,7 +271,82 @@ void Depsgraph::add_entry_tag(OperationNode *node)
    * from.
    * NOTE: this is necessary since we have several thousand nodes to play
    * with. */
-  entry_tags.add(node);
+  if (BLI_thread_is_main() && !is_evaluating.load(std::memory_order_acquire)) {
+    entry_tags.add(node);
+    return;
+  }
+  /* Off-main-thread callers (e.g., wmJob workers such as USD dome-light import) or tags arriving
+   * while evaluating must not mutate `entry_tags` concurrently with flush/eval/clear. Stage them
+   * under `lock` and drain them on the owning flush/eval pass. */
+  BLI_spin_lock(&lock);
+  pending_off_thread_entry_tags.append(node);
+  has_pending_off_thread_entry_tags.store(true, std::memory_order_release);
+  BLI_spin_unlock(&lock);
+}
+
+void Depsgraph::drain_pending_entry_tags()
+{
+  if (!has_pending_off_thread_entry_tags.load(std::memory_order_acquire)) {
+    return;
+  }
+  OperationNodes drained;
+  BLI_spin_lock(&lock);
+  has_pending_off_thread_entry_tags.store(false, std::memory_order_release);
+  std::swap(drained, pending_off_thread_entry_tags);
+  BLI_spin_unlock(&lock);
+  for (OperationNode *node : drained) {
+    entry_tags.add(node);
+  }
+}
+
+bool Depsgraph::has_entry_tags() const
+{
+  return !entry_tags.is_empty() ||
+         has_pending_off_thread_entry_tags.load(std::memory_order_acquire);
+}
+
+void Depsgraph::mark_operation_dirty_direct(OperationNode *node)
+{
+  if (!node->in_dirty_ops) {
+    node->in_dirty_ops = true;
+    dirty_operations.append(node);
+  }
+}
+
+void Depsgraph::mark_operation_dirty(OperationNode *node)
+{
+  if (!BLI_thread_is_main() || is_evaluating.load(std::memory_order_acquire)) {
+    has_untracked_dirty_ops.store(true, std::memory_order_release);
+    return;
+  }
+  mark_operation_dirty_direct(node);
+}
+
+void Depsgraph::mark_id_node_dirty(IDNode *id_node)
+{
+  if (!BLI_thread_is_main() || is_evaluating.load(std::memory_order_acquire)) {
+    has_untracked_recalc_ids.store(true, std::memory_order_release);
+    return;
+  }
+  if (!id_node->in_dirty_ids) {
+    id_node->in_dirty_ids = true;
+    dirty_id_nodes.append(id_node);
+  }
+}
+
+void Depsgraph::reset_sparse_tracking()
+{
+  for (OperationNode *op : dirty_operations) {
+    op->in_dirty_ops = false;
+  }
+  dirty_operations.clear();
+  for (IDNode *id_node : dirty_id_nodes) {
+    id_node->in_dirty_ids = false;
+  }
+  dirty_id_nodes.clear();
+  has_untracked_dirty_ops.store(true, std::memory_order_release);
+  has_untracked_recalc_ids.store(true, std::memory_order_release);
+  flush_state_dirty.store(true, std::memory_order_release);
 }
 
 void Depsgraph::clear_all_nodes()
@@ -327,11 +418,25 @@ void DEG_graph_replace_owners(Depsgraph *depsgraph,
   }
 }
 
+bool DEG_graph_can_preserve_relations_on_undo(const Depsgraph *depsgraph,
+                                              const Scene *scene,
+                                              const ViewLayer *view_layer)
+{
+  if (depsgraph == nullptr) {
+    return false;
+  }
+  const deg::Depsgraph *deg_graph = reinterpret_cast<const deg::Depsgraph *>(depsgraph);
+  return !deg_graph->need_update_relations && deg_graph->scene == scene &&
+         deg_graph->view_layer == view_layer && deg_graph->scene_cow != nullptr;
+}
+
 void DEG_graph_free(Depsgraph *graph)
 {
   if (graph == nullptr) {
     return;
   }
+  /* Angelo: a caller watching this graph across handlers stops instead of resuming in it. */
+  bke::angelo::free_watch_notify(graph);
   using deg::Depsgraph;
   deg::Depsgraph *deg_depsgraph = reinterpret_cast<deg::Depsgraph *>(graph);
   deg::unregister_graph(deg_depsgraph);
@@ -346,7 +451,7 @@ void **DEG_graph_py_instance(Depsgraph *graph)
 bool DEG_is_evaluating(const Depsgraph *depsgraph)
 {
   const deg::Depsgraph *deg_graph = reinterpret_cast<const deg::Depsgraph *>(depsgraph);
-  return deg_graph->is_evaluating;
+  return deg_graph->is_evaluating.load(std::memory_order_acquire);
 }
 
 bool DEG_is_active(const Depsgraph *depsgraph)
@@ -365,7 +470,10 @@ bool DEG_is_active(const Depsgraph *depsgraph)
 void DEG_make_active(Depsgraph *depsgraph)
 {
   deg::Depsgraph *deg_graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
-  deg_graph->is_active = true;
+  if (!deg_graph->is_active) {
+    deg_graph->is_active = true;
+    deg_graph->has_untracked_recalc_ids.store(true, std::memory_order_release);
+  }
   /* TODO(sergey): Copy data from evaluated state to original. */
 }
 

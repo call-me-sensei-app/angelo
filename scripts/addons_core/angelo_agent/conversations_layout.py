@@ -75,22 +75,27 @@ def stops(found):
     return [index for index, row in enumerate(found) if row["kind"] not in ("note", "heading")]
 
 
-def place(found, width, height, *, banner=False, header=False, footer=False, scroll=0):
+def panel_width(width):
+    return max(1, min(WIDTH, width - 2 * MARGIN))
+
+
+def place(found, width, height, *, banner_height=0, header=False, footer=False, scroll=0):
     """Where everything goes for a chat canvas of ``width`` x ``height``: ``rect`` (the popover), ``search``,
     ``banner``, ``header``, ``footer`` (or None), ``list_rect`` (the clipped list), ``rows`` (one rect per row, at
     the clamped ``scroll``), ``scroll`` and ``max_scroll``."""
-    w = max(1, min(WIDTH, width - 2 * MARGIN))
+    w = panel_width(width)
     content = sum(HEIGHTS[row["kind"]] for row in found)
-    chrome = 10 + SEARCH + 8 + (BANNER + 6 if banner else 0) + (HEADER if header else 0) + (FOOTER if footer else 0) + 8
+    banner_space = banner_height + 6 if banner_height else 0
+    chrome = 10 + SEARCH + 8 + banner_space + (HEADER if header else 0) + (FOOTER if footer else 0) + 8
     h = max(1, min(height - 2 * MARGIN, chrome + content))
     x, top = MARGIN, height - MARGIN
     y = top - h
     cursor = top - 10 - SEARCH
     geometry = {"rect": (x, y, w, h), "search": (x + 9, cursor, w - 18, SEARCH)}
     cursor -= 8
-    if banner:
-        geometry["banner"] = (x + 6, cursor - BANNER, w - 12, BANNER)
-        cursor -= BANNER + 6
+    if banner_height:
+        geometry["banner"] = (x + 6, cursor - banner_height, w - 12, banner_height)
+        cursor -= banner_space
     if header:
         geometry["header"] = (x + 5, cursor - HEADER, w - 10, HEADER)
         cursor -= HEADER

@@ -52,7 +52,11 @@ Module                                    Responsibility
 ``crash_report.py``                       The report document, its exact text and bytes, pending crashes.
 ``crash_state.py``                        ``crash-reports.json``: consent and which crashes were handled.
 ``crash_upload.py``                       The endpoint and the one POST.
-``crash_flow.py``                         One crash from the dialog's side: consent, send, save, outcome.
+``crash_flow.py``                         One crash from the dialog's side: consent, send, save, outcome. Save
+                                          writes the picked file; a name typed without ``.json`` claims the
+                                          ``.json`` beside it (``clip_paths.claim``): made by C, never replacing
+                                          a file of the person's (choosing that file in the browser does) or a
+                                          link or folder, never vouched by the derived name.
 ``card_kit.py``                           Notice card layout (top-down builder, controls, scroll box); the
                                           shared ``ui_kit`` components through its Builder (``ui_kit.rst``).
 ``card_draw.py``                          Drawing a card's plan; the four control states.
@@ -79,7 +83,9 @@ Module                                    Responsibility
                                           ``other_copies_windows.ps1``), copied out before they run.
 ``update_ready.py``                       The preparation worker, the card's live phase, retries, throttling.
 ``update_restart.py``                     Restart to Update: the work guard, the save prompt, the hand-over, quit;
-                                          the next launch's result.
+                                          the next launch's result (``update_restart_results.py``).
+``update_restart_phase.py``               The one owner of what the restart registers while it waits (the Save As
+                                          watch, the settle): each phase's handlers and timer end together.
 ``work_guard.py``                         What a restart would interrupt (agent turns, previews, Flow runs,
                                           generations, background jobs, Blender's jobs, a tool in use).
 ``crash_card.py``                         The "Angelo quit unexpectedly" dialog.
@@ -125,7 +131,11 @@ One card is visible at a time, by priority: crash dialog 100, the moved-chats
 notice 60, What's New 50, result notices 30, update notice 10. The crash dialog
 and What's New are modal over the 3D view (the chat stays usable); the update notice and the result
 notices sit in the 3D view's bottom-right corner and take only presses on
-themselves. A closed card's operator is woken by a timer so it ends at once
+themselves. A corner card sits above the asset shelf where one covers the view's bottom (Texture Paint's brushes,
+Director's shelf bar): ``card_host_input.bottom_inset`` measures it into ``UiState.bottom_inset`` and
+``update_card.corner_plan`` places the card that far up. It stays clear of the toolbar, sidebar, Adjust Last
+Operation and the shelf's pills too, and in the same corner in a right-to-left language (``ui_kit.rst``, "Clear of
+what is drawn over the view"). A closed card's operator is woken by a timer so it ends at once
 (the timer is removed within half a second in any case). Timers, window events,
 Blender's motionless hover refresh and the quit key always pass a card
 (``input_policy.overlay_passes``, ``refresh_move``), so it never starves another
@@ -503,13 +513,15 @@ The private key is an ``EC_SIGN_ED25519`` key in Google Cloud KMS, in the
 release's own Google Cloud project; it never leaves KMS. Once, by a project
 owner (``<project>``, ``<location>`` and ``<keyring>`` are the release's own):
 
-1. Create the key ring and key (choose ``hsm`` where Cloud KMS offers
-   Ed25519 at that protection level, otherwise ``software``, and record which)::
+1. Create the key ring and key. Cloud KMS offers ``EC_SIGN_ED25519`` at the
+   ``software`` protection level only (its algorithm reference, checked
+   2026-11-21: the ``hsm``, ``hsm-single-tenant`` and external levels list only
+   P-256, P-384 and secp256k1), so the key is ``software``; record it::
 
        gcloud kms keyrings create <keyring> --location <location> --project <project>
        gcloud kms keys create update-feed --keyring <keyring> --location <location> \
          --project <project> --purpose asymmetric-signing \
-         --default-algorithm ec-sign-ed25519 --protection-level hsm
+         --default-algorithm ec-sign-ed25519 --protection-level software
 
 2. Grant ``roles/cloudkms.signerVerifier`` on that key only to the people who
    publish releases; keep ``roles/cloudkms.admin`` with project owners; turn on
@@ -600,21 +612,26 @@ the first Linux release build (builds made before it never trust the key):
 
 1. ``gcloud kms keys create linux-release --keyring angelo-release --location
    global --project <project> --purpose asymmetric-signing
-   --default-algorithm ec-sign-ed25519 --protection-level hsm`` (``software``
-   where KMS does not offer Ed25519 in an HSM there; record which).
+   --default-algorithm ec-sign-ed25519 --protection-level software`` (Ed25519 is
+   offered at ``software`` only, as for the feed key).
 2. ``roles/cloudkms.signerVerifier`` on ``linux-release`` only, to the feed key's
    signers; ``roles/cloudkms.admin`` stays with the project owners; Cloud KMS
-   Data Access audit logs on.
+   Data Access audit logs on (signing and ``GetPublicKey`` are ``DATA_READ``, so
+   the export in step 3 is the first entry to look for).
 3. ``gcloud kms keys versions get-public-key 1 --key linux-release --keyring
    angelo-release --location global --project <project> --output-file
    linux-release-public.pem``.
 4. In a reviewed change: ``python3 scripts/angelo/sign_linux_release.py add-key
-   --key-id linux-<yyyy>-<mm> --pem linux-release-public.pem`` (it refuses the
-   feed's key, a reused id and a private key), which writes the key list entry
-   and ``doc/angelo/linux_release_keys/<id>.pub``.
-5. Rehearse first with a local key (``keygen``, then ``add-key --keys`` on a copy
-   of the list, ``manifest``, ``minisign``, ``verify-tarball`` and ``minisign
-   -V``); record the key's path, protection level and id in the handover.
+   --key-id linux-<yyyy>-<mm> --pem linux-release-public.pem`` (it refuses an
+   empty or malformed file, a private key, a key of another algorithm, the
+   feed's key and a reused id), which writes the key list entry and
+   ``doc/angelo/linux_release_keys/<id>.pub``, and prints the downloads page's
+   ``LINUX_RELEASE_KEY`` value. ``check-keys`` then proves the list and the
+   ``.pub`` files agree both ways (no ``.pub`` without its entry).
+5. Rehearse first with a local key: ``python3 scripts/angelo/rehearse_linux_release.py
+   --out <empty folder>`` signs a manifest, the tarball and ``SHA256SUMS``, checks
+   each with the updater's reader and ``minisign -V``, and records the refusals;
+   record the key's path, protection level and id in the handover.
 
 Rotation and exposure follow the feed key's rules. A stolen Linux release key
 alone installs nothing: Angelo installs only what a feed signed by the feed key
@@ -873,10 +890,16 @@ Restart to Update
    the save (its library folder can't be written) stops the restart with a
    notice. Don't Save discards them, as Blender's quit does. The save's
    own answer decides, as in Blender's quit-after-save: ``bpy.data.is_dirty``
-   reads True until Blender handles the save's notifier, after the call. An untitled file opens the File
-   Browser; the restart continues after ``save_post`` and stops on
-   ``save_post_fail`` or when the browser closes without saving. Cancel brings
-   the update card back. Every way into the hand-over (a saved file, Don't
+   reads True until Blender handles the save's notifier, after the call. An
+   untitled file opens the restart's own Save As (``update_restart_save_as``,
+   one token per restart): the restart continues only when that very save
+   succeeds (its execute saves, the catalogs written with it) and ends the
+   moment it is cancelled; no other save, File Browser or Asset Browser counts,
+   and a browser left from an ended restart still saves the file but starts
+   nothing. A restored document whose first Save still asks its question is
+   never saved by the restart: the question's answer is native and invisible to
+   it, so Save and Restart says to save the file first (File > Save asks the
+   question), then restart. Cancel brings the update card back. Every way into the hand-over (a saved file, Don't
    Save, Save, Save As) goes through ``update_restart_handoff.launch_when_settled``:
    the hand-over's document stamp is recorded only once the document reads the
    same across Blender's event-loop passes and, after a save, reads as saved,
@@ -899,7 +922,31 @@ Restart to Update
    clean file or Don't Save settled read the same twice, became the stamp the
    installer kept, and was treated as accepted and lost at the swap (the
    maintainer's audit of 2.0.1, P1; ``test_native_update_restart_settle_edits``,
-   ``test_blender_update_restart_settle``);
+   ``test_blender_update_restart_settle``). The Save As watch and the settle
+   wait are each a phase of ``update_restart_phase``, the one owner of every
+   app handler and timer the restart adds while it waits: at most one phase is
+   live, a newer decision (the save card answered again, Restart to Update
+   pressed again, refused or not) ends the live one first, and a phase ends
+   exactly once with all it registered (persistent ones included), whether by
+   its own outcome, a setup or Save As that fails part-way, an error in its
+   callbacks (the not-started notice, or the update card back), a load, or the
+   add-on's unregister (a reload, Blender's quit: the add-on's own unregister
+   ends it first, before any other teardown that could raise). The watch's poll
+   is persistent, so a Restore refused after window teardown, which drops plain
+   timers without a load, still ends it. A started
+   installer is not a phase: it keeps its own owner (``_installer``, its change
+   handler and poll), which unregister leaves alone, because Blender's quit runs
+   ``addon_utils.disable_all()`` (``wm_init_exit.cc``) during the committed
+   native quit, and a stand-down there would revoke the very quit that installs
+   the update; only its committed exit or its own stand-down ends it. Handler
+   lists are compared by identity (``handler_owner.holds``/``drop``), so no
+   other add-on's ``__eq__`` runs. Reason: an Asset Browser kept a cancelled
+   Save As watching, and the person's next File > Save installed the update and
+   quit Angelo; any later save, a restored document's included, could stand in
+   for the restart's own; a second answer doubled the watch's timer and lost the
+   catalog setting; an error left persistent handlers registered across every
+   later File > Open (the maintainer's final audit of 2.2.0, P1-13 and P2, and
+   its review; ``test_native_update_restart_phases``);
 4. the installer script is copied out of the app into the update's folder and
    started detached (``update_install.start``); Angelo waits up to 15 seconds
    for ``helper.ready``, the script's first act, and then quits
@@ -1137,6 +1184,23 @@ installer's result and log, and the driver's screenshots.
 **Windows** (``tests/python/angelo_agent/update_e2e_windows.py``): the same
 sequence with two per-user MSIs on a clean Windows machine, in the signed-in
 desktop session (``releasing.rst``, "Rehearsals").
+
+**Linux** (``tests/python/angelo_agent/update_e2e_linux.py``): ``newer`` makes
+a release of another version from a release tarball (its identity, top folder
+and a What's New entry), signs its file manifest again and packs it with its
+``.minisig`` under a rehearsal key (`Linux release signing`_); ``run`` extracts
+the older release as a person does, refuses one whose folder is not exactly its
+signed manifest, serves a feed signed with a throwaway key announcing the newer
+tarball and its ``.minisig``, and starts the old ``angelo`` with an isolated
+profile and the driver, which trusts the rehearsal key for the release key list
+only. The run then requires: the old app quit, the installer reported
+``installed``, the new version started again from the same folder, that folder
+is exactly the newer signed manifest (``release_manifest.check_tree``) and says
+the new version, What's New was shown, the saved file was reopened, the
+signature was fetched with the download, and neither the update's folder nor
+a previous folder is left beside the install. It runs on the Linux QA's GPU
+machines with a display, on the final candidate (``releasing.rst``, "Linux
+package").
 
 Crash reports
 =============

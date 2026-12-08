@@ -36,6 +36,8 @@ def _end_failed_turn(controller, error):
             text = pump_guard.redacting(redact)(str(error) or type(error).__name__)[:300]   # Never a whole traceback.
             controller.emit("message", {"role": "error", **notice(FAILED, error=text)})
             controller._tool_step_shown = turn
+            from . import turn_end
+            turn_end.closed(controller)   # Its closing row: a Stop after it adds none (#101).
         except Exception as failure:  # noqa: BLE001 - showing it is best effort; its report stands.
             pump_guard.failed("showing a failed turn", failure, redact, _session(controller))
     try:

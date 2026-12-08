@@ -10,10 +10,17 @@ the same operators the stock page used.
 
 import sys
 
-from . import managed_policy
+from . import gemini_subscription, managed_policy
 from .display_text import Text, shown
-from .provider_registry import CODING, GENAI, PROVIDER_NAMES, billing_label, plan_terms, spec_for
+from .provider_registry import (CODING, GENAI, PROVIDER_NAMES, billing_label, enabled_in_feed, is_native_signin,
+                                plan_terms, spec_for)
 from .ui_text import iface_, join, n_, plural_
+from .rna_fields import property_declarations
+
+EDIT_TIP = n_("Edit this connection")   # Its icon-only buttons' tooltips (card_tips).
+MORE_TIP = n_("More for this connection: refresh, sign in again, replace the key or remove it")
+# RequireAskForEdits' lock on the Auto row (managed_policy.off_reason: to sign in while a team sign-in is awaited).
+ASK_EVERY_CHAT = n_("Turned off by your organization. Every chat uses Ask before changes.")
 
 _was_ready = set()   # Connection ids seen ready this session: a later "Not connected" reads as an expired sign-in.
 
@@ -53,7 +60,7 @@ def readiness(ready, status, group, was_ready=False):
 
 def _fix(chip, record, ui):
     label = chip[0]
-    if label == n_("Sign-in expired") or (label == n_("Not connected") and record["method"] == "SUBSCRIPTION"):
+    if label == n_("Sign-in expired") or (label == n_("Not connected") and is_native_signin(record["mode"])):
         return iface_("Sign in again"), "reconnect", record["id"]
     if label in {n_("Key rejected"), n_("Not connected")}:
         return iface_("Replace key…"), "edit", record["id"]
@@ -82,8 +89,15 @@ def _connection_row(ui, record, group):
         facts.append(("lock", text, "amber" if "memory" in str(storage).lower() or "fail" in str(storage).lower() else "muted"))
     result = ui._api_connections.results.get(record["id"])
     if result and result.balance is not None:
-        facts.append(("coins", iface_("{balance} credits available", balance=f"{result.balance:,.0f}"
-                                      if float(result.balance).is_integer() else format(result.balance, "g")), "teal"))
+        currency = getattr(result, "currency", "")
+        if currency == "USD":
+            facts.append(("coins", iface_("${balance} available", balance=f"{result.balance:,.2f}"), "teal"))
+        elif currency:
+            facts.append(("coins", iface_("{currency} {balance} available", currency=currency,
+                                          balance=f"{result.balance:,.2f}"), "teal"))
+        else:
+            facts.append(("coins", iface_("{balance} credits available", balance=f"{result.balance:,.0f}"
+                                          if float(result.balance).is_integer() else format(result.balance, "g")), "teal"))
     terms = plan_terms(record["mode"])
     if terms:
         facts.append(("info", iface_(terms["note"]), "muted"))
@@ -92,7 +106,8 @@ def _connection_row(ui, record, group):
             "name": record["name"], "tag": iface_(billing_label(record["mode"])),
             "lines": [iface_("{provider} · {status}", provider=PROVIDER_NAMES[record["provider"]], status=status)],
             "facts": facts, "chip": chip, "fix": None if ready else _fix((label, tone), record, ui),
-            "icons": [("pencil", "edit", record["id"]), ("more", "menu", record["id"])]}
+            "icons": ([] if spec_for(record["mode"]).get("connect_only") else [("pencil", "edit", record["id"], EDIT_TIP)])
+            + [("more", "menu", record["id"], MORE_TIP)]}   # A Connect-only subscription has no form to edit.
 
 
 def connect_rows(ui, store):
@@ -110,6 +125,27 @@ def connect_rows(ui, store):
     return rows
 
 
+def visible_records(ui, store):
+    """The saved connections AI Providers shows (the canvas and its native fallback alike): a Gemini subscription only
+    while the feed offers it, which hides saved ones too."""
+    gemini_shown = enabled_in_feed(gemini_subscription.MODE, ui.state_directory())
+    return [r for r in store.records.values() if gemini_shown or r["mode"] != gemini_subscription.MODE]
+
+
+def gemini_row(ui, policy, account):
+    """The Gemini subscription's notice when it can't be connected here (``gemini_subscription.notice_reasons``):
+    why, in one translated line each. None when the feed hides it, or when it can be connected (``connect_rows``
+    offers Connect Gemini, or its connection has its own row)."""
+    if not enabled_in_feed(gemini_subscription.MODE, ui.state_directory()):
+        return None
+    reasons = gemini_subscription.notice_reasons(policy, account.view() if account is not None else None,
+                                                  gemini_subscription.installed())
+    if not reasons:
+        return None
+    return {"kind": "connection", "glyph": "lock", "name": iface_(gemini_subscription.NAME),
+            "chip": (iface_("Unavailable"), "muted", False), "lines": [iface_(reason) for reason in reasons]}
+
+
 def _attention(ui, policy):
     from . import saved_keys_ui, version_carry_over
     notices = []
@@ -117,17 +153,23 @@ def _attention(ui, policy):
         from . import policy_notes
         lines = [shown(note) for note in policy_notes.organization(policy)]
         if not policy.allow_personal_connections:
-            lines.append(shown(Text(managed_policy.PERSONAL_OFF)))
+            lines.append(shown(managed_policy.off_reason(policy, "allow_personal_connections", managed_policy.PERSONAL_OFF)))
         lines.append(shown(managed_policy.contact(policy)))
         locks = [label for flag, label in (
             (not policy.allow_auto_approval, iface_("Always allow scripts")),
             (policy.require_ask_for_edits, iface_("Auto · bounded edits")),
-            (not policy.allow_local_cli_access, iface_("External AI apps")),
+            (not (policy.allow_local_cli_access and policy.allow_external_apps and policy.allow_external_app_steering)
+             or policy.external_app_kinds is not None, iface_("External AI apps")),
+            (not policy.allow_add_on_servers, iface_("Add-ons that accept connections")),
             (not policy.allow_collaborators, iface_("Collaborators")),
             (not policy.allow_personal_connections, iface_("Personal connections")),
             (not policy.allow_voice, iface_("Voice"))) if flag]
         from . import team_account_ui
-        notices.append({"title": shown(Text(team_account_ui.MANAGED)), "lines": lines, "locks": locks, "glyph": "lock"})
+        # The policies the External AI apps card explains are buttons to it (providers_page_jump); the rest say where.
+        jumps = {iface_("External AI apps"): "jump_external_apps", iface_("Add-ons that accept connections"):
+                 "jump_external_apps"}
+        notices.append({"title": shown(Text(team_account_ui.MANAGED)), "lines": lines, "locks": locks, "glyph": "lock",
+                        "lock_actions": {label: jumps[label] for label in locks if label in jumps}})
     from . import policy_notes
     for note in policy_notes.own_file(policy):   # The person's own policy file, managed policy or not (its sentence).
         notices.append({"title": shown(note), "lines": [], "glyph": "lock"})
@@ -149,7 +191,7 @@ def _attention(ui, policy):
 
 def _permissions(prefs, policy):
     def describe(name):
-        prop = prefs.bl_rna.properties[name]
+        prop = property_declarations(prefs.bl_rna)[name]
         return iface_(prop.name), sentence(iface_(prop.description))
     rows = []
     name, text = describe("helper_standing_consent")
@@ -162,7 +204,7 @@ def _permissions(prefs, policy):
            "action": "toggle", "value": "always_allow_scripts", "enabled": not locked,
            "buttons": [(iface_(script_access.LINK), "script_limits", "", "ghost")]}
     if locked:
-        row["lock"] = shown(Text(managed_policy.AUTO_APPROVAL_OFF))
+        row["lock"] = shown(managed_policy.off_reason(policy, "allow_auto_approval", managed_policy.AUTO_APPROVAL_OFF))
     elif prefs.always_allow_scripts:   # A consent from before 2.0.1 does not cover connected apps' chats yet.
         from . import always_allow
         row["warning"] = (iface_("On: scripts in Auto chats run without asking.") if always_allow.covers_external()
@@ -178,9 +220,10 @@ def _permissions(prefs, policy):
         name, text = describe("strict_script_protection")
         rows.append({"kind": "switch", "name": name, "lines": [text], "on": prefs.strict_script_protection,
                      "action": "toggle", "value": "strict_script_protection"})
-    if policy.require_ask_for_edits:
+    if policy.require_ask_for_edits:   # Before a required team sign-in: to sign in (delta review S1).
+        lock = shown(managed_policy.off_reason(policy, "require_ask_for_edits", ASK_EVERY_CHAT))
         rows.append({"kind": "switch", "name": iface_("Auto · bounded edits"), "on": False, "enabled": False,
-                     "action": "noop", "value": "", "lock": iface_("Turned off by your organization. Every chat uses Ask before changes.")})
+                     "action": "noop", "value": "", "lock": lock})
     return {"title": iface_("Agent permissions"), "description": iface_("What the agent may do without asking you first."),
             "rows": rows}
 
@@ -268,17 +311,25 @@ def build(ui, prefs):
     from . import team_account_ui
     policy = managed_policy.current()
     store = ui.connections()
-    personal = policy.allow_personal_connections
     team = __import__(f"{__package__}.providers_page_team", fromlist=["model"]).model()
-    personal = personal and not (policy.require_team_sign_in and not (team_account_ui._account and team_account_ui._account.view().signed_in))
-    records = list(store.records.values())
+    # ONE rule for every personal coding-agent row (Connect offers, saved subscriptions and keys, the Gemini
+    # notice): shown only while personal connections are allowed here; otherwise the Attention banner says why.
+    from . import connection_access
+    refusal = connection_access.personal_refusal_now()
+    personal = refusal is None
+    records = visible_records(ui, store)
     coding = [r for r in records if spec_for(r["mode"])["group"] == CODING]
+    gemini = gemini_row(ui, policy, team_account_ui.account()) if personal else None
     sections = []
     from .providers_page_endpoints import section as endpoint_section   # The organization's own servers first.
     endpoints = endpoint_section()
     if endpoints:
         sections.append(endpoints)
-    first_run = personal and not coding and not endpoints
+    from .providers_page_personal import section as personal_section
+    from .providers_page_personal import locked as personal_locked
+    # The person's own model servers count as coding connections; while a policy keeps them off, the section says so.
+    own = personal_section() if personal else personal_locked(refusal) if refusal else None
+    first_run = personal and not coding and not endpoints and not (own and own["rows"])
     if personal:
         suggestions = connect_rows(ui, store)
         if first_run:
@@ -293,12 +344,18 @@ def build(ui, prefs):
             description = DESCRIPTIONS[group] if group == GENAI or policy.allow_collaborators else DESCRIPTION_NO_COLLABORATORS
             section = {"title": iface_(TITLES[group]), "description": iface_(description), "rows": rows,
                        "add": (iface_("Add"), "add", group)}
-            if not rows and group == CODING:
+            if not rows and group == CODING and not (own and own["rows"]):
                 section["empty"] = iface_("No coding agent yet. Connect one above, or add an API key.")
+            if gemini and group == CODING:
+                rows.append(gemini)
             if group == GENAI and not rows:
                 section["chips"] = [(iface_("Add a key for {service}", service=name), "add", GENAI)
                                     for name in ("Gemini", "Tripo", "Meshy")]
             sections.append(section)
+            if group == CODING and own:   # The person's own model servers, beside their other coding connections.
+                sections.append(own)
+    if own and not personal:
+        sections.append(own)
     sections.append(_permissions(prefs, policy))
     sections.append(_background_jobs(prefs))
     sections.append(_parallel_edit(prefs))
@@ -334,6 +391,10 @@ def show_art(window):
     page once if its first draw went without it. Only here: no dialog is open over the page before its input runs,
     and a later catch-up redraw would close one (providers_page_host.draw_panel)."""
     from . import live_windows, welcome_screen
+    ui = ui_module()
+    if ui is not None and enabled_in_feed(gemini_subscription.MODE, ui.state_directory()):
+        # Off this thread (its search and signature check take time); the page's next draw shows the answer.
+        gemini_subscription.refresh_installed_later(ui.state_directory(), ui.connection_directory())
     picture = welcome_screen.BANNER_PICTURE
     drawn = picture.ready
     picture.show(PAGE)

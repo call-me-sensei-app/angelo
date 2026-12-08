@@ -110,13 +110,17 @@ class CheckpointRetentionMixin:
                     checkpoints.os.close(fd)
         return admitted
 
-    def _remove(self, fresh):
+    def _remove(self, fresh, *, commit_guard=None):
         """Tombstone, then delete payload files of an admitted plan (transaction held).
 
         Deduplicated chunks are released by the snapshot worker's garbage
         collection once no remaining manifest references them, so the result
         separates immediately freed file bytes from pending store bytes.
+        ``commit_guard``, when given, is a context manager entered around each
+        tombstone commit yielding True to proceed or False to stop cleanly
+        before mutating the candidate.
         """
+        from contextlib import nullcontext
         from . import checkpoints as checkpoints
         checkpoints._require_safe_deletion()
         with checkpoints._transaction(self.root):
@@ -135,7 +139,7 @@ class CheckpointRetentionMixin:
                     admitted[candidate["ref"]] = owner._verify_bundle_removal(record)
                 else:
                     checkpoints.require_legacy_scene(record)
-            removed, freed, mutating = [], 0, set()
+            removed, freed, mutating, aborted = [], 0, set(), False
             try:
                 for candidate in fresh["candidates"]:
                     store = checkpoints.CheckpointStore(self.root, candidate["session_id"])
@@ -193,8 +197,12 @@ class CheckpointRetentionMixin:
                             remove = handles.enter_context(checkpoints.held_for_removal(folder, payload))
                             # Invalidate restore links durably before removing backing data. Every payload file is
                             # already held for deletion, so the tombstone never outlives a file it cannot remove.
-                            mutating.add(candidate["ref"])
-                            checkpoints._write_json(folder, "checkpoint.json", tombstone)
+                            with (commit_guard() if commit_guard is not None else nullcontext(True)) as allowed:
+                                if not allowed:
+                                    aborted = True
+                                    break
+                                mutating.add(candidate["ref"])
+                                checkpoints._write_json(folder, "checkpoint.json", tombstone)
                             # Metadata replacement/sync is an observable I/O barrier.
                             # A new name at that barrier must not become deletion authority.
                             for name in payload:
@@ -207,11 +215,13 @@ class CheckpointRetentionMixin:
                         checkpoints._write_json(folder, "checkpoint.json", tombstone)
                     checkpoints._CAPTURE_STARTS.pop(record["id"], None)
                     removed.append(candidate["ref"])
-                    try:   # Its scene map goes with it; one left behind is the snapshot worker's orphan.
+                    try:   # Its scene map and pending-pack marker go with it; leftovers are the worker's orphans.
                         from .checkpoint_scene_map import remove as remove_scene_map
                         remove_scene_map(self.root, candidate["session_id"], record["id"])
                     except (OSError, ValueError):
                         pass
+                    from . import checkpoint_pack_pending
+                    checkpoint_pack_pending.clear(self.root, candidate["session_id"], record["id"], ignore_errors=True)
             except (OSError, ValueError) as error:
                 # These are confirmed lower bounds, never foreign replacement
                 # sizes or a claim that the current tombstone finished removal.
@@ -222,5 +232,14 @@ class CheckpointRetentionMixin:
                 if mutating:
                     error.add_note("Snapshot removal may be partial; inspect retained tombstones and payloads before retrying")
                 raise
-            return {"removed": removed, "bytes_freed": freed, "tombstones_retained": True,
-                    "store_bytes_pending": sum(item.get("store_bytes", 0) for item in fresh["candidates"])}
+            finally:
+                if mutating:
+                    from . import checkpoint_inventory_cache
+                    checkpoint_inventory_cache.invalidate_directory(self.root)
+            removed_refs = set(removed)
+            result = {"removed": removed, "bytes_freed": freed, "tombstones_retained": True,
+                      "store_bytes_pending": sum(item.get("store_bytes", 0) for item in fresh["candidates"]
+                                                 if item["ref"] in removed_refs)}
+            if aborted:
+                result["aborted"] = True
+            return result

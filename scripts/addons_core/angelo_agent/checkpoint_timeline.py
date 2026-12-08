@@ -137,20 +137,33 @@ def validate_order(records, clock):
                 seen.add(effect)
 
 
-def current_kinds(records):
+def _entry_key(entry, store=None, *, recorded_at=None):
+    if store is not None:
+        try:
+            root = str(store._target_root(entry, recorded_at=recorded_at))
+        except (OSError, ValueError):
+            root = entry["root"]
+    else:
+        root = entry["root"]
+    return root, entry["path"]
+
+
+def current_kinds(records, *, store=None):
     """Latest durable effect per path authorizes only its live-output bound."""
     latest = {}
     for record in records:
+        recorded_at = record.get("created")
         for entry in record["files"]:
             if entry.get("phase", "ready") != "ready":
                 continue
             order = (1, entry["effect_sequence"]) if "sequence" in entry else (0, record["created"])
-            key = entry["root"], entry["path"]
+            key = _entry_key(entry, store, recorded_at=recorded_at)
             if key not in latest or order > latest[key][0]:
                 kind = entry.get("effect_kind", "studio_export" if entry.get("kind") in {"studio_export", "studio_export_safety"} else "file_tool")
                 latest[key] = order, kind
     return {key: value[1] for key, value in latest.items()}
 
 
-def planned_entry(entry, kinds):
-    return dict(entry, current_kind=kinds.get((entry["root"], entry["path"]), entry.get("kind", "file_tool")))
+def planned_entry(entry, kinds, *, store=None, recorded_at=None):
+    key = _entry_key(entry, store, recorded_at=recorded_at)
+    return dict(entry, current_kind=kinds.get(key, entry.get("kind", "file_tool")))

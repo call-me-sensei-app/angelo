@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from .fab_browser_process import BrowserUnavailable
 from . import fab_browser_platform as platform_owner
 from .fab_browser_account import AccountObservation
+from .fab_browser_navigation import desktop_viewport, navigate
 from .fab_browser_account_page import SCRIPT, decode_account_page, AccountPageUnavailable
 
 _CREATING_TARGET=object()
@@ -61,6 +62,9 @@ class _AccountWitness:
 class _ProbeStop:
     def __init__(self,stop,deadline):self.stop,self.deadline=stop,deadline
     def is_set(self):return (self.stop is not None and self.stop.is_set()) or time.monotonic()>=self.deadline
+    def wait(self,timeout):   # The Windows pipe pauses with it between would-block reads (review d47d4333746).
+        from .fab_browser_connection import _wait_for
+        return _wait_for(self,timeout)
 
 def _value(browser,session,script,stop,deadline,*,maximum_bytes=8192):
     remaining=deadline-time.monotonic()
@@ -102,8 +106,10 @@ def _read_current_account(connection,stop,phase):
             attached=browser.call('Target.attachToTarget',{'targetId':target,'flatten':True},stop=bounded,seconds=2)
             session=attached.get('sessionId')
             if type(session) is not str or not 1<=len(session)<=128:raise BrowserUnavailable('ACCOUNT_PROOF_UNAVAILABLE')
+            phase[0]='desktop_viewport'   # Fab's account button is visible only in its desktop layout (QA 12-01).
+            desktop_viewport(browser,session,stop=bounded,seconds=2)
             phase[0]='navigate_fab'
-            result=browser.call('Page.navigate',{'url':FAB},session=session,stop=bounded,seconds=min(15,max(.01,deadline-time.monotonic())))
+            result=navigate(browser,FAB,session=session,stop=bounded,seconds=min(15,max(.01,deadline-time.monotonic())))
             if result.get('errorText'):raise BrowserUnavailable('ACCOUNT_PROOF_UNAVAILABLE')
             while not bounded.is_set():
                 phase[0]='fab_account_menu'
@@ -114,7 +120,7 @@ def _read_current_account(connection,stop,phase):
                 time.sleep(min(.1,max(0,deadline-time.monotonic())))
             else:raise BrowserUnavailable('AUTH_REQUIRED')
             phase[0]='navigate_account'
-            result=browser.call('Page.navigate',{'url':ACCOUNT_SETTINGS},session=session,stop=bounded,seconds=min(15,max(.01,deadline-time.monotonic())))
+            result=navigate(browser,ACCOUNT_SETTINGS,session=session,stop=bounded,seconds=min(15,max(.01,deadline-time.monotonic())))
             if result.get('errorText'):raise BrowserUnavailable('ACCOUNT_PROOF_UNAVAILABLE')
             observed=None
             while not bounded.is_set():

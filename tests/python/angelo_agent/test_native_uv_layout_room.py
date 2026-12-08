@@ -164,8 +164,9 @@ class Wiring(unittest.TestCase):
         # Through uvm.fit_margin, which predicts with uvm.room (the adaptive margin, 2026-11-18).
         self.assertIn("uvm.fit_margin(", steps)
         self.assertLess(steps.index("uvm.fit_margin("), steps.index("yield {"))   # The first pack's yield.
-        receipt = _source("uv_layout.py")
-        self.assertIn('"room": room', receipt[receipt.index("def _receipt("):])
+        self.assertIn("uvm.receipt(", steps)
+        receipt = _source("uv_layout_math.py")
+        self.assertIn('"room": room', receipt[receipt.index("def receipt("):])
 
     def test_the_agent_gets_the_room(self):
         self.assertIn('"room"', _source("job_uv_layout_spec.py")[_source("job_uv_layout_spec.py").index("def receipt("):])
@@ -176,7 +177,9 @@ class Wiring(unittest.TestCase):
         self.assertIn("uvm.fit_margin(", steps)
         self.assertLess(steps.index("uvm.fit_margin("), steps.index("yield {"))
         self.assertIn("spec['mips'] = lowered['to']", steps)   # The packs use the margin it chose.
-        self.assertIn('"margin_lowered"', _source("uv_layout.py")[_source("uv_layout.py").index("def _receipt("):])
+        self.assertIn("uvm.receipt(", steps)
+        receipt = _source("uv_layout_math.py")
+        self.assertIn('"margin_lowered"', receipt[receipt.index("def receipt("):])
         spec = _source("job_uv_layout_spec.py")
         self.assertIn('"margin_lowered"', spec[spec.index("def receipt("):])
 

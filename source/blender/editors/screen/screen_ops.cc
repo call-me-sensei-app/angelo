@@ -38,6 +38,7 @@
 #include "DNA_userdef_types.h"
 #include "DNA_workspace_types.h"
 
+#include "BKE_angelo_free_watch.hh"
 #include "BKE_callbacks.hh"
 #include "BKE_context.hh"
 #include "BKE_editmesh.hh"
@@ -6976,7 +6977,15 @@ void screen_stop_playback(Main *bmain, wmWindowManager *wm, wmWindow *win, bScre
 
   ED_screen_animation_timer_remove(wm, win);
   ED_scene_fps_average_clear(scene);
+  /* Angelo: an animation_playback_post handler can remove the scene: no notifier names it then
+   * (BKE_angelo_free_watch.hh). */
+  const bke::angelo::FreeWatch watch(scene, depsgraph);
   BKE_callback_exec_id_depsgraph(bmain, &scene->id, depsgraph, BKE_CB_EVT_ANIMATION_PLAYBACK_POST);
+  if (watch.freed()) {
+    WM_event_add_mousemove(win);
+    WM_event_add_notifier_ex(wm, win, NC_SCREEN | ND_ANIMPLAY, nullptr);
+    return;
+  }
 
   /* Send a fake mouse-move event so that the active button (the one the mouse hovers over) is
    * updated for the change in playback buttons (Pause button disappearing, Reverse/Normal playback
@@ -7044,7 +7053,15 @@ static wmOperatorStatus start_playback(bContext *C, int sync, int mode)
   }
   Scene *scene_eval = DEG_get_evaluated_scene(depsgraph);
 
-  BKE_callback_exec_id_depsgraph(bmain, &scene->id, depsgraph, BKE_CB_EVT_ANIMATION_PLAYBACK_PRE);
+  {
+    /* Angelo: an animation_playback_pre handler can remove the scene or its graph: playback then
+     * does not start (BKE_angelo_free_watch.hh). */
+    const bke::angelo::FreeWatch watch(scene, depsgraph);
+    BKE_callback_exec_id_depsgraph(bmain, &scene->id, depsgraph, BKE_CB_EVT_ANIMATION_PLAYBACK_PRE);
+    if (watch.freed()) {
+      return OPERATOR_CANCELLED;
+    }
+  }
 
   /* Only play sound when playing forward. Reverse sound playback is not implemented. */
   if (mode == 1) {

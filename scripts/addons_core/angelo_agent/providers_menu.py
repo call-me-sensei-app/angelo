@@ -8,6 +8,7 @@ is no room). Remove asks in the menu itself, with the store's ``remove_descripti
 ``angelo.connection_remove``. ``items`` is the menu as data; ``layout`` is pure.
 """
 
+from . import connect_settle
 from . import card_kit as kit
 from . import ui_tokens as tk
 from .ui_text import iface_
@@ -16,13 +17,14 @@ from .ui_text import iface_
 def items(ui, record):
     """``[(label, action, value)]`` for ``record``, as the stock menu offered them."""
     from . import saved_keys_ui
+    from .provider_registry import is_native_signin, uses_key
     rows = []
     identity = record["mode"] if record["reuse_native"] else record["id"]
     if identity in ui._authentication.running:
         rows.append((iface_("Cancel connection"), "menu_cancel_signin", identity))
-    elif record["method"] == "SUBSCRIPTION":
+    elif is_native_signin(record["mode"]):
         rows.append((iface_("Sign in again"), "menu_reconnect", record["id"]))
-    if record["method"] == "API_KEY":
+    if uses_key(record["mode"]):
         rows.append((iface_("Replace key…"), "edit", record["id"]))
     if saved_keys_ui.can_load(record, bool(ui._memory_keys.get(record["id"]))):
         rows.append((iface_(saved_keys_ui.store_text().load_label), "menu_load_key", record["id"]))
@@ -36,6 +38,7 @@ def layout(view, anchor, rows, confirm, region, scale, ui):
     s = scale
     width = min(280 * s, region[0] - 16 * s)
     b = kit.Builder(view, s, width, ui, padding=10)
+    width = b.width   # A side strip over the view may narrow it (card_room).
     if confirm:
         name, description = confirm
         b.gap(4)
@@ -53,4 +56,6 @@ def layout(view, anchor, rows, confirm, region, scale, ui):
     x0 = max(8 * s, min(anchor[0] + anchor[2] - width, region[0] - width - 8 * s))
     below = anchor[1] - 6 * s
     y_top = below if below - height > 8 * s else min(region[1] - 8 * s, anchor[1] + anchor[3] + 6 * s + height)
-    return b.place(x0, y_top, False, region)
+    plan = b.place(x0, y_top, False, region)
+    connect_settle.tracker(ui, connect_settle.EVERY).drawn(plan.hits)   # Cancel can become Sign in again in place.
+    return plan

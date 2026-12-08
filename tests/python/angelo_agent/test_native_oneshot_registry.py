@@ -39,10 +39,15 @@ FORBIDDEN = ("python", "script", "approv", "tool", "mcp", "angelo", "blender", "
 # A mini is an everyday request and may name a Blender feature ("a Subdivision modifier"); the rest still holds.
 FORBIDDEN_IN_MINIS = ("python", "script", "approv", "tool", "mcp", "angelo", "you cannot see", "you can't see")
 MINI_NAMES = tuple(specs.scenario_id(task_set) for task_set in specs.ONESHOT_GROUPS["oneshot-minis"])
-# The parallel-agents tests and the long candidates measure the finished build, not a render: like the minis, their
-# briefs start no job.
+# The parallel-agents tests, the bevel tests and the long candidates measure the finished build, not a render: like
+# the minis, their briefs start no job.
+# The build-accuracy tests are minis too (one request, no reference, no still); their own file tests their briefs
+# (test_native_oneshot_accuracy.py).
+ACCURACY_NAMES = tuple(specs.scenario_id(specs.ONESHOT_PREFIX + name) for name in specs.ONESHOT_ACCURACY)
 NO_RENDER = MINI_NAMES + tuple(specs.scenario_id(task_set) for task_set in specs.ONESHOT_GROUPS["oneshot-parallel"]) \
-    + tuple(specs.scenario_id(specs.ONESHOT_PREFIX + name) for name in specs.ONESHOT_LONG)
+    + tuple(specs.scenario_id(task_set) for task_set in specs.ONESHOT_GROUPS["oneshot-bevel-tests"]) \
+    + tuple(specs.scenario_id(task_set) for task_set in specs.ONESHOT_GROUPS["oneshot-decal-tests"]) \
+    + tuple(specs.scenario_id(specs.ONESHOT_PREFIX + name) for name in specs.ONESHOT_LONG) + ACCURACY_NAMES
 
 
 def modules(minis=None):
@@ -77,7 +82,11 @@ class RegistryTests(unittest.TestCase):
             "oneshot-mini-footbridge", "oneshot-mini-footbridge-arched", "oneshot-mini-cube", "oneshot-mini-camera",
             "oneshot-mini-lighting"), "oneshot-face-hair": (
             "oneshot-head-stylised", "oneshot-head-portrait", "oneshot-hair-short", "oneshot-hair-long",
-            "oneshot-head-anime"), "oneshot-parallel": ("oneshot-chess", "oneshot-parlour", "oneshot-roadster", "oneshot-outfit")})
+            "oneshot-head-anime"), "oneshot-parallel": ("oneshot-chess", "oneshot-parlour", "oneshot-roadster", "oneshot-outfit"),
+            "oneshot-bevel-tests": ("oneshot-bevel-widen", "oneshot-bevel-remove", "oneshot-detail-set"),
+            "oneshot-decal-tests": ("oneshot-decals", "oneshot-decals-tank"),
+            "oneshot-accuracy-develop": tuple(specs.ONESHOT_PREFIX + name for name in specs.ONESHOT_ACCURACY_DEVELOP),
+            "oneshot-accuracy-held-out": tuple(specs.ONESHOT_PREFIX + name for name in specs.ONESHOT_ACCURACY_HELD_OUT)})
         self.assertTrue(set(specs.ONESHOT_GROUPS["oneshot-minis"]) <= set(specs.ONESHOT_TASK_SETS))
         self.assertFalse(set(specs.ONESHOT_GROUPS) & set(specs.ONESHOT_TASK_SETS))   # A group is not a task set.
 
@@ -167,7 +176,7 @@ class BriefTests(unittest.TestCase):
     def test_a_brief_never_says_how_to_work(self):
         for module in modules():
             prompt = module.TURNS[0]["prompt"].lower()
-            for word in FORBIDDEN_IN_MINIS if module.ID in MINI_NAMES else FORBIDDEN:
+            for word in FORBIDDEN_IN_MINIS if module.ID in MINI_NAMES + ACCURACY_NAMES else FORBIDDEN:
                 with self.subTest(test=module.ID, word=word):
                     self.assertNotIn(word, prompt)
 
@@ -293,7 +302,10 @@ class LongCandidateTests(unittest.TestCase):
 
     def test_the_long_candidates_are_appended_apart_from_the_parallel_set_and_the_groups(self):
         self.assertEqual(specs.ONESHOT_LONG, ("apartment", "high-street", "town-centre", "grand-apartment", "tempest"))
-        self.assertEqual(specs.ONESHOT_IDS[-len(specs.ONESHOT_LONG):], specs.ONESHOT_LONG)
+        # The build-accuracy tests were appended after them (scenario_specs.ONESHOT_ACCURACY).
+        accuracy = len(specs.ONESHOT_ACCURACY)
+        self.assertEqual(specs.ONESHOT_IDS[-accuracy - len(specs.ONESHOT_LONG):-accuracy], specs.ONESHOT_LONG)
+        self.assertEqual(specs.ONESHOT_IDS[-accuracy:], specs.ONESHOT_ACCURACY)
         self.assertEqual(specs.ONESHOT_PARALLEL, ("chess", "parlour", "roadster", "outfit"))
         grouped = {task_set for group in specs.ONESHOT_GROUPS.values() for task_set in group}
         for name in specs.ONESHOT_LONG:

@@ -107,18 +107,27 @@ static bool gate_refuses_structure(const char *path)
   return gate_refuses(path, true);
 }
 
-/** A move: both names as writes, and the moved folder holds no link (`BLI_FileGate::move_refused`). */
-static bool gate_refuses_move(const char *from, const char *to)
+/** Whether the gate refuses what a move of `from` would carry (`BLI_FileGate::move_refused`: a link, a protected
+ * folder). */
+static bool gate_refuses_carrying(const char *from)
 {
-  if (gate_refuses_structure(from) || gate_refuses_structure(to)) {
-    return true;
-  }
   if (file_gate != nullptr && file_gate->move_refused != nullptr && from != nullptr && file_gate->move_refused(from))
   {
     errno = EACCES;
     return true;
   }
   return false;
+}
+
+/** A move: what it carries first (so a refused move notes nothing at either name), then both names as writes. */
+static bool gate_refuses_move(const char *from, const char *to)
+{
+  return gate_refuses_carrying(from) || gate_refuses_structure(from) || gate_refuses_structure(to);
+}
+
+bool BLI_fileops_gate_refuses_trash(const char *path)
+{
+  return gate_refuses_carrying(path) || gate_refuses_structure(path);
 }
 
 static bool mode_writes(const char *mode)
@@ -1003,7 +1012,8 @@ int BLI_delete(const char *path, bool dir, bool recursive)
  */
 int BLI_delete_soft(const char *file, const char **r_error_message)
 {
-  if (gate_refuses_structure(file)) {
+  if (BLI_fileops_gate_refuses_trash(file)) { /* The trash is a move: what it would carry too. */
+    *r_error_message = "Refused by Angelo's script confinement";
     return -1;
   }
   int err;
@@ -1579,7 +1589,8 @@ int BLI_delete(const char *path, bool dir, bool recursive)
 #  ifndef __APPLE__
 int BLI_delete_soft(const char *filepath, const char **r_error_message)
 {
-  if (gate_refuses_structure(filepath)) {
+  if (BLI_fileops_gate_refuses_trash(filepath)) { /* The trash is a move: what it would carry too. */
+    *r_error_message = "Refused by Angelo's script confinement";
     return -1;
   }
   BLI_assert(!BLI_path_is_rel(filepath));

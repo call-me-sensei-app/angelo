@@ -34,6 +34,7 @@ SCRIPT_EXCLUDED = "script_excluded"        # A script naming preferences or Ange
 SCRIPT_FILE_LOAD = "script_file_load"      # A script naming an operator that replaces the open file (trusted_scripts).
 PREEXISTING = "context_folder_preexisting"  # A working folder's file Angelo didn't create: always asks (2.1.0).
 CONFIG_FILE = "context_folder_config"      # A new data or settings file in the working folder: tools read them.
+WRAPPED_KIND = "wrapped_kind"              # A scene program running a reviewed operator (wrapped_ops): it asks.
 
 LINES = {
     OUTSIDE: n_("Approve for me never runs this kind of step on its own, so it asks for your approval."),
@@ -50,6 +51,8 @@ LINES = {
                          "are allowed."),
     PREEXISTING: n_("This file was in your folder before Angelo wrote it, so changing it always asks."),
     CONFIG_FILE: n_("Tools you run can read a data or settings file like this one, so creating it always asks."),
+    WRAPPED_KIND: n_("This edit runs a rig tool (retargeting, root motion or Pose Body) inside a checked change. "
+                     "For now that always asks, even in Approve for me."),
 }
 NO_LINE = {NOT_AUTO: "only Auto explains why a card asks; Ask asks for every edit",   # i18n: for developers
            UNDECIDED: "no decision yet, so no reason to state; the card waits for the decision's own"}   # i18n: for developers
@@ -76,6 +79,9 @@ def bounded_reason(controller, call, mode=None):
     if call.name == "angelo_context_folder_write":   # A new file or Angelo's own; anything else asks (2.1.0).
         from . import context_folder_write
         return context_folder_write.auto_reason(controller, call)
+    if call.name == "angelo_attachment_file":   # The person's own attachment into the scene, one Undo step.
+        from . import attachment_file
+        return attachment_file.auto_reason(controller, call)
     if call.name == "angelo_library_import":
         return None   # One Undo step; a free Fab asset joins the library too, a paid one is refused (maintainer, 2026-11-09).
     if call.name not in BOUNDED_MUTATIONS:
@@ -88,7 +94,24 @@ def bounded_reason(controller, call, mode=None):
         return None if auto_merge_allowed(controller, call.arguments) else WORKER_MERGE_AGAIN
     if call.name == "angelo_scene_program" and render_extensions.engine_edits(call.arguments):
         return ADDON_ENGINE   # Setting one starts its code, so Auto asks first, as a render with it does.
+    if call.name == "angelo_scene_program" and _wrapped(getattr(call, "arguments", None)):
+        return WRAPPED_KIND   # Until the sealed-class lane (FrozenMap) is in this line (doc/angelo/wrapped_ops.rst).
     return None
+
+
+def _wrapped(value):
+    """Whether a program's arguments name a wrapped kind anywhere (an operation at any depth), failing closed: a
+    ``kind`` that is not a string (no kind is) reads as wrapped, and any mapping is walked, not only a dict."""
+    from collections.abc import Mapping
+    from .action_schemas import WRAPPED_KINDS
+    if isinstance(value, Mapping):
+        kind = value.get("kind")
+        if kind is not None and type(kind) is not str:
+            return True
+        return kind in WRAPPED_KINDS or any(_wrapped(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_wrapped(item) for item in value)
+    return False
 
 
 def line_fields(code):

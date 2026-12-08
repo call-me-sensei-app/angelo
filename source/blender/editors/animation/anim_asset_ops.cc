@@ -8,6 +8,7 @@
 
 #include "BLI_listbase.hh"
 
+#include "BKE_angelo_free_watch.hh"
 #include "BKE_asset.hh"
 #include "BKE_asset_edit.hh"
 #include "BKE_context.hh"
@@ -270,8 +271,20 @@ static wmOperatorStatus create_pose_asset_local(bContext *C,
   /* Extract the pose into a new action. */
   blender::animrig::Action &pose_action = extract_pose(*bmain, selected_pose_objects);
   asset::mark_id(&pose_action.id);
+  /* Angelo: a preview request's handlers or drivers can remove the new action or clear its asset
+   * data: neither is read afterwards then (BKE_angelo_free_watch.hh). */
   if (!G.background) {
+    const bke::angelo::FreeWatch watch(&pose_action.id);
     asset::generate_preview(C, &pose_action.id);
+    if (watch.freed()) {
+      BKE_report(op->reports, RPT_ERROR, "A handler removed the new pose asset");
+      return OPERATOR_CANCELLED;
+    }
+    bmain = CTX_data_main(C);
+  }
+  if (pose_action.id.asset_data == nullptr) {
+    BKE_report(op->reports, RPT_ERROR, "A handler removed the new pose asset");
+    return OPERATOR_CANCELLED;
   }
   BKE_id_rename(*bmain, pose_action.id, name);
 
@@ -337,8 +350,21 @@ static wmOperatorStatus create_pose_asset_user_library(bContext *C,
   /* Temporary action in current main that will be exported and later deleted. */
   blender::animrig::Action &pose_action = extract_pose(*bmain, selected_pose_objects);
   asset::mark_id(&pose_action.id);
+  /* Angelo: a preview request's handlers or drivers can remove the new action or clear its asset
+   * data: neither is read afterwards then (BKE_angelo_free_watch.hh). */
   if (!G.background) {
+    const bke::angelo::FreeWatch watch(&pose_action.id);
     asset::generate_preview(C, &pose_action.id);
+    if (watch.freed()) {
+      BKE_report(op->reports, RPT_ERROR, "A handler removed the new pose asset");
+      return OPERATOR_CANCELLED;
+    }
+    bmain = CTX_data_main(C);
+  }
+  if (pose_action.id.asset_data == nullptr) {
+    BKE_id_free(bmain, &pose_action.id);   /* The temporary action this export would have freed. */
+    BKE_report(op->reports, RPT_ERROR, "A handler removed the new pose asset");
+    return OPERATOR_CANCELLED;
   }
 
   /* Add asset to catalog. */
@@ -633,6 +659,15 @@ static inline void replace_pose_key(Main &bmain,
   insert_vert_fcurve(&fcurve, time_value, key_settings, INSERTKEY_NOFLAGS);
 }
 
+/** Whether `pose_action` has the shape the pose writer edits: at least one slot and one layer
+ * with a keyframe strip (a pose asset as Blender makes it). */
+static bool pose_action_is_writable(const blender::animrig::Action &pose_action)
+{
+  return pose_action.slot_array_num >= 1 && pose_action.layers().size() == 1 &&
+         !pose_action.layer(0)->strips().is_empty() &&
+         pose_action.layer(0)->strip(0)->type() == blender::animrig::Strip::Type::Keyframe;
+}
+
 static void update_pose_action_from_scene(Main *bmain,
                                           blender::animrig::Action &pose_action,
                                           Object &pose_object,
@@ -648,9 +683,15 @@ static void update_pose_action_from_scene(Main *bmain,
   }
 
   Slot &slot = blender::animrig::get_best_pose_slot_for_id(pose_object.id, pose_action);
-  BLI_assert(pose_action.strip_keyframe_data().size() == 1);
-  BLI_assert(pose_action.layers().size() == 1);
-  StripKeyframeData *strip_data = pose_action.strip_keyframe_data()[0];
+  BLI_assert(pose_action_is_writable(pose_action));
+  if (!pose_action_is_writable(pose_action)) {
+    return;
+  }
+  /* The data the pose's strip plays, resolved through the strip: an Action can hold strip data no
+   * strip uses (files written before Action::layer_remove freed it), so the first array element
+   * is not necessarily it. */
+  StripKeyframeData *strip_data = &pose_action.layer(0)->strip(0)->data<StripKeyframeData>(
+      pose_action);
   Vector<PathValue> path_values = generate_path_values(pose_object);
 
   Set<RNAPath> existing_paths;
@@ -739,6 +780,15 @@ static wmOperatorStatus pose_asset_modify_exec(bContext *C, wmOperator *op)
   Main *bmain = CTX_data_main(C);
   Object *pose_object = CTX_data_active_object(C);
   if (!pose_object || !pose_object->pose) {
+    return OPERATOR_CANCELLED;
+  }
+
+  if (!pose_action_is_writable(action->wrap())) {
+    /* Checked before anything is saved or an undo step is pushed: an Action given another layer,
+     * or left with none, is not a pose the writer can edit. */
+    BKE_report(op->reports,
+               RPT_ERROR,
+               "This pose asset has more than one layer, or none, so it cannot be modified");
     return OPERATOR_CANCELLED;
   }
 

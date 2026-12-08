@@ -32,8 +32,10 @@ set(SRC
   intern/wm_angelo_gpu_startup_record.cc
   intern/wm_angelo_gpu_startup_intern.hh
   intern/wm_angelo_input_hold.cc
+  intern/wm_angelo_key_gesture.cc
   intern/wm_angelo_pointer_region.cc
   intern/wm_angelo_pointer_region.hh
+  intern/wm_angelo_wake.cc
   intern/wm_dragdrop.cc
   intern/wm_draw.cc
   intern/wm_event_query.cc
@@ -51,6 +53,7 @@ set(SRC
   intern/wm_init_exit.cc
   intern/wm_angelo_job_reports.cc
   intern/wm_jobs.cc
+  intern/wm_jobs_document.cc  # Angelo
   intern/wm_keymap.cc
   intern/wm_keymap_utils.cc
   intern/wm_menu_type.cc
@@ -87,6 +90,8 @@ set(SRC
   WM_angelo_gpu_startup.hh
   WM_angelo_input_hold.hh
   WM_angelo_job_reports.hh
+  WM_angelo_key_gesture.hh
+  WM_angelo_wake.hh
   WM_api.hh
   WM_keymap.hh
   WM_message.hh
@@ -244,17 +249,24 @@ add_dependencies(bf_windowmanager bf_rna)
 
 if(WITH_GTESTS)
   # APPEND: never replace a definition these files carry for another reason (blenloader does the same).
-  set_property(SOURCE intern/wm_checkpoint_install.cc intern/wm_checkpoint_resources.cc intern/wm_files.cc
+  set_property(SOURCE intern/wm_angelo_wake.cc intern/wm_checkpoint_install.cc intern/wm_checkpoint_resources.cc
+    intern/wm_files.cc
     APPEND PROPERTY COMPILE_DEFINITIONS WITH_GTESTS
   )
   set(TEST_INC
-    # `GHOST_ClipboardImage.hh`, for `wm_clipboard_image_test.cc`.
+    # `GHOST_ClipboardImage.hh` and `GHOST_Win32KeyState.hh`, for WM tests.
     ../../../intern/ghost/intern
   )
   set(TEST_SRC
     intern/wm_angelo_consumed_input_test.cc
+    intern/wm_angelo_document_gate_test.cc
+    intern/wm_angelo_document_replacement_test.cc
     intern/wm_angelo_gpu_startup_test.cc
     intern/wm_angelo_job_reports_test.cc
+    intern/wm_angelo_key_gesture_test.cc
+    intern/wm_angelo_key_gesture_win32_test.cc
+    intern/wm_angelo_wake_test.cc
+    intern/wm_angelo_window_raise_test.cc
     intern/wm_checkpoint_resources_test.cc
     intern/wm_checkpoint_write_test.cc
     intern/wm_clipboard_image_test.cc

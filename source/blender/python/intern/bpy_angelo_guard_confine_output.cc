@@ -15,9 +15,10 @@
  * down, and the write is judged anyway, its name being the script's.
  */
 
-#include <cctype>
-#include <string>
+#include <map>
 
+#include "BLI_angelo_writers.hh"
+#include "BLI_fileops.hh"
 #include "BLI_utildefines.hh"
 
 #include "RNA_access.hh"
@@ -26,34 +27,72 @@
 #include "bpy_angelo_guard_confine.hh"
 #include "bpy_angelo_guard_confine_intern.hh"
 
+namespace blender::angelo_guard {
+
+/**
+ * RNA strings that name a place Angelo's own process reads, scans or fetches later, but whose type is no path
+ * subtype, so `path_subtype` can't see them (doc/angelo/script_confinement.rst, "Strings that name a place"):
+ *
+ * - an address (`url`): any value a confined script gives is the network, refused; an asset library or extension
+ *   repository is fetched from it later, unconfined;
+ * - the file browser's folder, a byte string the browser lists later: judged as a path;
+ * - an initial or replacement name passed to a writer's RNA function: judged like a property set.
+ *
+ * test_native_rna_path_parameters.py inventories path and address strings. The writer registry gtest
+ * inventories function arguments that can supply declared name parts.
+ */
+struct PlaceString {
+  const char *type;
+  const char *function; /* nullptr: a property of `type`; else a parameter of that function. */
+  const char *name;
+  RNAPlace kind;
+};
+static constexpr PlaceString PLACE_STRINGS[] = {
+    {"UserAssetLibrary", nullptr, "remote_url", RNAPlace::Network},
+    {"UserExtensionRepo", nullptr, "remote_url", RNAPlace::Network},
+    {"ProjectAssetLibraryCollection", "new", "remote_url", RNAPlace::Network},
+    {"AssetLibraryCollection", "new", "remote_url", RNAPlace::Network},
+    {"UserExtensionRepoCollection", "new", "remote_url", RNAPlace::Network},
+    {"FileSelectParams", nullptr, "directory", RNAPlace::Folder},
+    {"ID", "rename", "name", RNAPlace::NamePart},
+    {"NodeCompositorFileOutputItems", "new", "name", RNAPlace::NamePart},
+    {"StripElements", "append", "filename", RNAPlace::NamePart},
+};
+
+/** Match the actual property or parameter, including functions called on a refined type. */
+RNAPlace rna_place_kind(PropertyRNA *prop)
+{
+  static const std::map<const PropertyRNA *, RNAPlace> kinds = [] {
+    std::map<const PropertyRNA *, RNAPlace> found;
+    for (const PlaceString &entry : PLACE_STRINGS) {
+      StructRNA *type = RNA_struct_find(entry.type);
+      if (type == nullptr) {
+        continue; /* Not in this build (a disabled feature): nothing to judge. */
+      }
+      if (entry.function == nullptr) {
+        if (PropertyRNA *property = RNA_struct_type_find_property(type, entry.name)) {
+          found[property] = entry.kind;
+        }
+        continue;
+      }
+      FunctionRNA *function = RNA_struct_find_function(type, entry.function);
+      if (function != nullptr) {
+        if (PropertyRNA *parameter = RNA_function_find_parameter(nullptr, function, entry.name)) {
+          found[parameter] = entry.kind;
+        }
+      }
+    }
+    return found;
+  }();
+  const auto kind = kinds.find(prop);
+  return kind == kinds.end() ? RNAPlace::None : kind->second;
+}
+
+}  // namespace blender::angelo_guard
+
 namespace blender {
 
 using namespace angelo_guard;
-
-namespace {
-
-/** Whether `text`, joined after a folder, could name a place outside it. */
-bool leaves_its_folder(const std::string &text)
-{
-  if (text.empty()) {
-    return false;
-  }
-  if (text[0] == '/' || text[0] == '\\' || (text.size() >= 2 && isalpha((unsigned char)text[0]) && text[1] == ':')) {
-    return true; /* Absolute, root-relative, a share, a drive (`C:` alone is that drive's own current folder). */
-  }
-  size_t start = 0;
-  while (start <= text.size()) {
-    size_t end = text.find_first_of("/\\", start);
-    end = end == std::string::npos ? text.size() : end;
-    if (text.compare(start, end - start, "..") == 0) {
-      return true;
-    }
-    start = end + 1;
-  }
-  return false;
-}
-
-}  // namespace
 
 const char *BPY_angelo_guard_output_path_refusal(const PointerRNA *ptr, PropertyRNA *prop, const char *value)
 {
@@ -71,7 +110,7 @@ const char *BPY_angelo_guard_output_path_refusal(const PointerRNA *ptr, Property
   if (ELEM(RNA_property_subtype(prop), PROP_FILEPATH, PROP_DIRPATH)) {
     return nullptr; /* A path: tagged as the script's; writers judge what they write from it. */
   }
-  return leaves_its_folder(value) && confined_now() ? WRITE : nullptr;
+  return angelo_writers::leaves_its_folder(value) && confined_now() ? WRITE : nullptr;
 }
 
 }  // namespace blender

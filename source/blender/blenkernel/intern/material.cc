@@ -901,6 +901,50 @@ int BKE_object_material_count_eval(const Object &ob, const ID &data)
   return std::max(ob.totcol, len_p ? *len_p : 0);
 }
 
+void BKE_angelo_bake_mesh_used_material_slots(const Mesh *mesh,
+                                              MutableSpan<bool> shaded,
+                                              MutableSpan<bool> images)
+{
+  if (mesh == nullptr || mesh->faces_num == 0 || (shaded.is_empty() && images.is_empty())) {
+    return;
+  }
+  const VArray<int> indices = *mesh->attributes().lookup_or_default<int>(
+      "material_index", bke::AttrDomain::Face, 0);
+  const auto mark = [&](const int index) {
+    if (!shaded.is_empty()) {
+      shaded[std::clamp<int64_t>(index, 0, shaded.size() - 1)] = true;
+    }
+    if (!images.is_empty()) {
+      images[std::clamp<int64_t>(index, 0, images.size() - 1)] = true;
+    }
+  };
+  if (indices.is_single()) {
+    mark(indices.get_internal_single());
+  }
+  else {
+    for (const int index : VArraySpan<int>(indices)) {
+      mark(index);
+    }
+  }
+}
+
+Material *BKE_angelo_object_material_shaded(Object *ob_eval, const int index)
+{
+  BLI_assert(DEG_is_evaluated(ob_eval));
+  const short *len_p = BKE_object_material_len_p(ob_eval);
+  if (len_p == nullptr || *len_p == 0) {
+    return nullptr;
+  }
+  /* As #BKE_object_material_get_p, which Cycles' #find_used_shaders reaches, reading `totcol` as it clamps it. */
+  const int slot_index = std::clamp(index, 0, *len_p - 1);
+  const int totcol = std::min<int>(*len_p, ob_eval->totcol);
+  if (slot_index < totcol && ob_eval->matbits && ob_eval->matbits[slot_index]) {
+    return ob_eval->mat[slot_index];
+  }
+  Material ***materials = BKE_object_material_array_p(ob_eval);
+  return (materials && *materials) ? (*materials)[slot_index] : nullptr;
+}
+
 std::optional<int> BKE_id_material_index_max_eval(const ID &id)
 {
   switch (GS(id.name)) {

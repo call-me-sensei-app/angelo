@@ -63,6 +63,7 @@
 
 #include "RNA_access.hh"
 #include "RNA_enum_types.hh"
+#include "RNA_prototypes.hh"
 
 #ifdef WITH_PYTHON
 #  include "BPY_extern_run.hh"
@@ -3844,15 +3845,35 @@ bool button_string_eval_number(bContext *C, const Button *but, const char *str, 
 #ifdef WITH_PYTHON
 /** Angelo: a path the person set in a file or folder property by their own edit names that target for Angelo's own
  * writers, until anything else sets the property (doc/angelo/script_confinement.rst, "Angelo's own I/O"). */
-static void angelo_note_typed(PointerRNA *ptr, PropertyRNA *prop)
+static void angelo_note_typed(const bContext *C,
+                              PointerRNA *ptr,
+                              PropertyRNA *prop,
+                              const char *previous)
 {
   const PropertySubType subtype = RNA_property_subtype(prop);
   if (!ELEM(subtype, PROP_FILEPATH, PROP_DIRPATH)) {
     return;
   }
+  const bool supports_templates = (RNA_property_flag(prop) & PROP_PATH_SUPPORTS_TEMPLATES) != 0;
+  const bNode *node = nullptr;
+  if (supports_templates) {
+    if (const std::optional<AncestorPointerRNA> node_ptr =
+            RNA_struct_search_closest_ancestor_by_type(ptr, RNA_Node))
+    {
+      node = static_cast<const bNode *>(node_ptr->data);
+    }
+  }
+  const Scene *scene = (supports_templates && C != nullptr) ? CTX_data_scene(C) : nullptr;
   const std::string value = RNA_property_string_get(ptr, prop);
-  BPY_angelo_guard_note_typed(
-      value.c_str(), subtype == PROP_DIRPATH, ptr->owner_id, ptr->data, RNA_property_identifier(prop));
+  BPY_angelo_guard_note_typed(value.c_str(),
+                              subtype == PROP_DIRPATH,
+                              ptr->owner_id,
+                              ptr->data,
+                              RNA_property_identifier(prop),
+                              previous,
+                              scene,
+                              node,
+                              supports_templates);
 }
 #endif
 
@@ -3873,9 +3894,18 @@ bool button_string_set(bContext *C, Button *but, const char *str)
           text_button->rename_full_new = str;
         }
         else {
+#ifdef WITH_PYTHON
+          const PropertySubType subtype = RNA_property_subtype(but->rnaprop);
+          const bool is_path = ELEM(subtype, PROP_FILEPATH, PROP_DIRPATH);
+          const std::string previous = is_path ?
+                                           RNA_property_string_get(&but->rnapoin, but->rnaprop) :
+                                           std::string();
+#endif
           RNA_property_string_set(&but->rnapoin, but->rnaprop, str);
 #ifdef WITH_PYTHON
-          angelo_note_typed(&but->rnapoin, but->rnaprop);
+          if (is_path) {
+            angelo_note_typed(C, &but->rnapoin, but->rnaprop, previous.c_str());
+          }
 #endif
         }
         return true;
@@ -4249,10 +4279,7 @@ static void but_free(const bContext *C, Button *but)
 static void block_free_active_operator(Block *block)
 {
   if (block->ui_operator_free) {
-    /* This assumes the operator instance owns the pointer. This is not
-     * true for all operators by default, but it can be copied when needed. */
-    MEM_delete(block->ui_operator->ptr);
-    MEM_delete(block->ui_operator);
+    WM_operator_free_borrowed(block->ui_operator);
   }
 
   block->ui_operator_free = false;

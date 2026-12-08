@@ -235,7 +235,7 @@ class LaunchStateTests(StartupSplashCase):
         setup = self.load_addon_menus()
         timers = list(self.bpy.app.timers.registered)
         for cls in setup.OVERRIDES:
-            self.assertIs(self.draw(cls.bl_idname, window=SimpleNamespace(as_pointer=lambda: 1)), cls)
+            self.assertIs(self.draw(cls.bl_idname, window=SimpleNamespace(as_pointer=lambda: 1, session_uid=1)), cls)
         self.assertEqual(self.bpy.app.timers.registered, timers, "Automation keeps the art: no card is scheduled")
 
     def test_the_splash_opened_after_startup_schedules_angelos_card_and_lays_nothing_out(self):
@@ -243,7 +243,7 @@ class LaunchStateTests(StartupSplashCase):
         setup = self.load_addon_menus()
         setup.startup_settled()
         timers = len(self.bpy.app.timers.registered)
-        self.draw("WM_MT_splash_quick_setup", window=SimpleNamespace(as_pointer=lambda: 1))
+        self.draw("WM_MT_splash_quick_setup", window=SimpleNamespace(as_pointer=lambda: 1, session_uid=1))
         self.assertEqual(len(self.bpy.app.timers.registered), timers + 1, "Angelo's setup card is scheduled")
 
     def test_the_add_on_disabled_gives_the_menus_to_blenders_own_classes_which_draw_the_art_alone(self):

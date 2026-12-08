@@ -266,10 +266,12 @@ static void gpu_node_input_link(GPUNode *node, GPUNodeLink *link, const GPUType 
     case GPU_NODE_LINK_DIFFERENTIATE_FLOAT_FN:
       input->source = GPU_SOURCE_FUNCTION_CALL;
       /* NOTE(@fclem): End of function call is the return variable set during codegen. */
-      SNPRINTF(input->function_call,
+      SNPRINTF(input->function_call.call,
                "dF_branch_incomplete(%s(kg, sd), %g, ",
                link->differentiate_float.function_name,
                link->differentiate_float.filter_width);
+      STRNCPY(input->function_call.func_name, link->differentiate_float.function_name);
+      input->function_call.filter_width = link->differentiate_float.filter_width;
       break;
     default:
       break;

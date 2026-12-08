@@ -15,11 +15,11 @@ def gap():
 
 
 def rectangles(window):
-    return [AreaRect(a.as_pointer(), a.type, a.x, a.y, a.width, a.height) for a in live_windows.areas(window)]
+    return [AreaRect(a.session_uid, a.type, a.x, a.y, a.width, a.height) for a in live_windows.areas(window)]
 
 
 def area_for(window, pointer):
-    area = next((a for a in live_windows.areas(window) if a.as_pointer() == pointer), None)
+    area = next((a for a in live_windows.areas(window) if a.session_uid == pointer), None)
     if area is None:
         raise RuntimeError("The native editor layout changed while chat was moving")
     return area
@@ -31,10 +31,10 @@ def center(area):
 
 def split(window, pointer, direction, factor):
     area = area_for(window, pointer)
-    before = {a.as_pointer() for a in live_windows.areas(window)}
+    before = {a.session_uid for a in live_windows.areas(window)}
     with bpy.context.temp_override(window=window, area=area):
         result = bpy.ops.screen.area_split(direction=direction, factor=factor)
-    created = next((a.as_pointer() for a in live_windows.areas(window) if a.as_pointer() not in before), None)
+    created = next((a.session_uid for a in live_windows.areas(window) if a.session_uid not in before), None)
     if result != {'FINISHED'} or created is None:
         raise RuntimeError("Angelo could not create the outer chat column")
     return created
@@ -76,7 +76,7 @@ def slice_column(window, pointer, rows):
         created = split(window, remainder, "HORIZONTAL", (row.top - current.y) / current.height)
         pieces.add(created)
         yield 0.05
-        remainder = max((area_for(window, p) for p in (remainder, created)), key=lambda a: a.y).as_pointer()
+        remainder = max((area_for(window, p) for p in (remainder, created)), key=lambda a: a.y).session_uid
     return pieces
 
 
@@ -88,7 +88,7 @@ def fill_rows(window, pieces, rows):
                        if area_for(window, p).y <= middle < area_for(window, p).y + area_for(window, p).height), None)
         if target is None or abs(target.height - area.height) > gap():
             raise RuntimeError("The adjacent editor boundaries no longer match chat")
-        discard = target.as_pointer()
+        discard = target.session_uid
         join(window, row.key, discard)
         pieces.remove(discard)
         yield 0.05
@@ -106,7 +106,7 @@ def transfer_strip(window, sources, destinations, width, source_side):
         created = split(window, source.key, "VERTICAL", factor)
         yield 0.05
         pair = sorted((area_for(window, p) for p in (source.key, created)), key=lambda a: a.x)
-        fragments.append(pair[0 if source_side == "LEFT" else -1].as_pointer())
+        fragments.append(pair[0 if source_side == "LEFT" else -1].session_uid)
     pointer = yield from join_column(window, fragments)
     pieces = yield from slice_column(window, pointer, destinations)
     yield from fill_rows(window, pieces, destinations)
@@ -159,6 +159,6 @@ def relocate_chat(window, side, existing_pointer=None, restore_properties=False)
         created = split(window, row.key, "VERTICAL", factor)
         yield 0.05
         pair = sorted((area_for(window, p) for p in (row.key, created)), key=lambda a: a.x)
-        fragments.append(pair[-1 if side == "RIGHT" else 0].as_pointer())
+        fragments.append(pair[-1 if side == "RIGHT" else 0].session_uid)
     keep = yield from join_column(window, fragments)
     return keep, plan.expand

@@ -421,6 +421,13 @@ static void import_blend_shape_full_weights(const FbxElementMapping &mapping,
   }
 }
 
+bool mesh_size_supported(const ufbx_mesh &mesh)
+{
+  return validate::size_fits_in_int(mesh.num_vertices) &&
+         validate::size_fits_in_int(mesh.num_edges) && validate::size_fits_in_int(mesh.num_faces) &&
+         validate::size_fits_in_int(mesh.num_indices);
+}
+
 void import_meshes(Main &bmain,
                    const ufbx_scene &fbx,
                    FbxElementMapping &mapping,
@@ -435,11 +442,7 @@ void import_meshes(Main &bmain,
       return;
     }
 
-    if (!validate::size_fits_in_int(fmesh->num_vertices) ||
-        !validate::size_fits_in_int(fmesh->num_edges) ||
-        !validate::size_fits_in_int(fmesh->num_faces) ||
-        !validate::size_fits_in_int(fmesh->num_indices))
-    {
+    if (!mesh_size_supported(*fmesh)) {
       CLOG_WARN(&LOG, "Mesh '%s' too large to import, exceeds max int size", fmesh->name.data);
       meshes[index] = nullptr;
       return;

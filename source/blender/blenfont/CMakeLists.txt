@@ -66,6 +66,7 @@ add_library(bf::blenfont ALIAS bf_blenfont)
 if(WITH_GTESTS)
   set(TEST_SRC
     tests/BLF_tests.cc
+    tests/angelo_blf_load_tests.cc
   )
   set(TEST_INC
   )

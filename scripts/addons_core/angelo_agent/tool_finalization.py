@@ -55,7 +55,7 @@ def journal_tool(controller, call, phase):
                                          "automatic": call.automatic})
         while len(controller.state["results"]) > 256:
             controller.state["results"].pop(next(iter(controller.state["results"])))
-        controller.save()
+        controller.save(barrier=True)
 
 
 def journal_refusal(error):
@@ -92,6 +92,14 @@ def save_if_owed(controller, durable):
     the whole current request (up to 64 rows, 8.3 ms of UI-thread time per save measured on a Windows T4 VM),
     since every change in place is touched (``TranscriptRows._touched``). Every other save compares the window.
     """
+    poll = getattr(controller.store, "poll_async", None)
+    if callable(poll):
+        with controller.lock:
+            async_error = poll()
+        if async_error is not None:
+            controller._save_owed = True
+            if isinstance(async_error, PERSISTENCE_ERRORS):
+                controller.persistence_warning = JOURNAL_WARNING + " " + save_failure.cause(async_error)
     controller._save_owed = controller._save_owed or bool(durable)
     if controller._save_owed and time.monotonic() - controller._last_save > SAVE_THROTTLE_SECONDS:
         if not save_observed_state(controller, changes_only=True):
@@ -124,6 +132,62 @@ def save_observed_state(controller, *, compact=False, compact_if_due=False, leav
         return False
     controller.persistence_warning = ""
     return True
+
+
+def serialization_failure(controller, call, source):
+    """Build a recovery result when the tool's final read-back cannot be encoded."""
+    from .request_recovery import recovery_value
+    from .tool_specs import FILE_TOOLS, READ_ONLY_TOOLS
+
+    result = {"error_code": 'INTERNAL_ERROR', "error": "The native operation returned a non-JSON or non-finite value. Its final read-back could not be verified.",
+              "success": False, "serialization_failed": True}
+    # Read-only observations can fail encoding too. They must never become
+    # alleged scene edits simply because execute() was entered.
+    mutating = call.name not in READ_ONLY_TOOLS
+    if not mutating or not (call.mutation_started or call.preparation_effects_possible):
+        return result
+    source = source if isinstance(source, dict) else {}
+    result.update(partial_changes_possible=True,
+        request_checkpoint=controller.request_checkpoint,
+        recovery="Inspect the scene and restore the pre-request snapshot if needed. Check Undo history before undoing. Do not automatically retry; external effects may not be undoable.")
+    if isinstance(source.get("error"), str):
+        result["execution_error"] = source["error"]
+    for key in ("request_checkpoint", "recovery", "mutation_started", "mutation_stage", "mesh_revision_before", "readback_error", "file_changes", "journaled"):
+        value = recovery_value(source.get(key))
+        if ((key in {"request_checkpoint", "recovery", "mutation_stage", "mesh_revision_before", "readback_error"} and isinstance(value, str))
+                or (key in {"mutation_started", "journaled"} and isinstance(value, bool)) or (key == "file_changes" and isinstance(value, dict))):
+            result[key] = value
+    raw = recovery_value(source.get("changes"))
+    changes = raw if isinstance(raw, dict) else {}
+    # Keep valid measured changes even when another field failed encoding.
+    # Normalize the lists used by the Changes panel so malformed metadata
+    # cannot cause a second exception while displaying the recovery path.
+    for kind in ("added", "removed", "modified"):
+        records = changes.get(kind)
+        changes[kind] = [record for record in records if isinstance(record, dict)
+                         and isinstance(record.get("name"), str)] if isinstance(records, list) else []
+    for record in changes["added"]:
+        if not isinstance(record.get("type"), str):
+            record["type"] = "Unknown"
+    for record in changes["modified"]:
+        fields = record.get("fields")
+        record["fields"] = [value for value in fields if isinstance(value, str)] if isinstance(fields, list) else ["unverified changes"]
+    if not any(changes[kind] for kind in ("added", "removed", "modified")):
+        files_only = call.name in FILE_TOOLS or call.name == "angelo_studio_export"
+        changes["modified"] = [{"name": call.arguments.get("object", call.arguments.get("path", call.arguments.get("destination", "File" if files_only else "Scene"))),
+                                 "fields": ["unverified file changes" if files_only else "unverified changes"]}]
+    changes.update(uncertain=True, truncated=True,
+                   scope="Final read-back could not be serialized; inspect these possible changes before continuing")
+    result["changes"] = changes
+    files = result.get("file_changes")
+    if isinstance(files, dict):
+        for kind in ("written", "deleted"):
+            paths = files.get(kind)
+            files[kind] = [path for path in paths if isinstance(path, str)] if isinstance(paths, list) else []
+        files["uncertain"] = True
+    else:
+        result.pop("file_changes", None)
+    return result
 
 
 def complete_result(controller, call, result, *, persist=True):

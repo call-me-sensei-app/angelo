@@ -46,15 +46,24 @@ UNKNOWN = ("unknown",)   # Where the pointer was before a view saw it: a first m
 
 
 def window_state(window):
-    """``(focus epoch, returning, the last press brought the window forward)`` of ``window`` as C holds them
+    """``(focus epoch, returning, the last press brought the window forward)`` of the window whose ``session_uid`` is
+    ``window`` (the add-on's key for a window), as C holds them
     (``GUARD.window_state``, from the window manager's own notes: focus lost, activation, moves, keys, presses).
     The one record every surface reads, so two modal handlers of one press agree (the re-review of acd0d465ee9,
     SHOULD-2); only a press that arrived with the activation brought the window forward (SHOULD-1).
     ``(0, False, False)`` with no guard, no window, or while an agent script runs."""
     from . import grant_authority
     reader = getattr(grant_authority.GUARD, "window_state", None) if grant_authority.available() else None
-    state = reader(window) if reader is not None and window is not None else None
+    live = _live_window(window) if reader is not None and window is not None else None
+    # C keys its notes by the window's address: read from the live window, in this call, never kept.
+    state = reader(live.as_pointer()) if live is not None else None
     return tuple(state) if state else (0, False, False)
+
+
+def _live_window(uid):
+    import bpy
+    from . import live_windows
+    return live_windows.find(bpy.context.window_manager, live_windows.session(uid), live=False)
 
 
 def _inside(rect, point):
@@ -64,11 +73,17 @@ def _inside(rect, point):
     return x <= point[0] < x + w and y <= point[1] < y + h
 
 
-class Arming:
-    """One view's granting controls: ``{key: [since, rect, aimed, pressed_at]}`` and the pointer as the view last saw
-    it. ``pressed_at``: when a press (not a move) aimed at it, else None."""
+def _in_any(rects, point):
+    """Whether ``point`` lies inside any fragment rect of a control (a cover may split one control into strips)."""
+    return any(_inside(rect, point) for rect in rects)
 
-    def __init__(self, owner=None):   # ``owner``: the window's key (``as_pointer``), never a held window.
+
+class Arming:
+    """One view's granting controls: ``{key: [since, rects, aimed, pressed_at]}`` (``rects``: tuple of all visible
+    fragments of ``key``) and the pointer as the view last saw it. ``pressed_at``: when a press (not a move) aimed at
+    it, else None."""
+
+    def __init__(self, owner=None):   # ``owner``: the window's key (``session_uid``), never a held window.
         self.owner, self.epoch, self.controls, self.pointer = owner, None, {}, UNKNOWN
         self.held = None   # ``[key, stayed]`` while a granting press is down: whether the pointer stayed on it.
 
@@ -81,25 +96,29 @@ class Arming:
             self.pointer = UNKNOWN   # And where the pointer was: the next move (an activation's own) moves into nothing.
 
     def drawn(self, shown, now=None):
-        """``shown``: ``(key, rect)`` of every granting control drawn now. One not drawn now is forgotten (it starts
-        again when it reappears); a new one starts its shield now and needs an aim. One laid out again elsewhere
-        keeps its shield, and keeps its aim only while the pointer was on it before and is on it now; one that
-        arrives under a pointer that was not on it is a new control (break-it review M1, 2.0.1)."""
+        """``shown``: ``(key, rect)`` of every granting control drawn now (a control split by a cover may appear with
+        several rects, all kept together under ``key``). One not drawn now is forgotten (it starts again when it
+        reappears); a new one starts its shield now and needs an aim. One laid out again elsewhere keeps its shield,
+        and keeps its aim only while the pointer was on it before and is on it now; one that arrives under a pointer
+        that was not on it is a new control (break-it review M1, 2.0.1)."""
         now = clock() if now is None else now
         self._sync(now)
-        current = {}
+        grouped = {}
         for key, rect in shown:
-            rect = tuple(rect)
+            grouped.setdefault(key, []).append(tuple(rect))
+        current = {}
+        for key, raw in grouped.items():
+            rects = tuple(dict.fromkeys(raw))
             control = self.controls.get(key)
             if control is None:
-                current[key] = [now, rect, False, None]
+                current[key] = [now, rects, False, None]
                 continue
-            if control[1] != rect:
-                before_on, after_on = _inside(control[1], self.pointer), _inside(rect, self.pointer)
+            if control[1] != rects:
+                before_on, after_on = _in_any(control[1], self.pointer), _in_any(rects, self.pointer)
                 if after_on and not before_on:
-                    control = [now, rect, False, None]   # Arrived under the pointer: as newly shown.
+                    control = [now, rects, False, None]   # Arrived under the pointer: as newly shown.
                 else:
-                    control = [control[0], rect, control[2] and before_on and after_on, control[3]]
+                    control = [control[0], rects, control[2] and before_on and after_on, control[3]]
                 if self.held is not None and self.held[0] == key and not after_on:
                     self.held[1] = False   # Moved from under the held press: a release grants nothing.
             current[key] = control
@@ -124,7 +143,7 @@ class Arming:
                         self.held[1] = False
             return
         for key, control in self.controls.items():
-            inside_now, inside_before = _inside(control[1], point), _inside(control[1], before)
+            inside_now, inside_before = _in_any(control[1], point), _in_any(control[1], before)
             if inside_now and not inside_before:
                 control[2], control[3] = True, None
             elif inside_now and now - control[0] >= SHIELD_SECONDS:
@@ -227,12 +246,12 @@ def refused(window, region, rect, result):
     button, then click", as Blender's and the card host's buttons show it (grant_hints; the re-review of
     acd0d465ee9, SHOULD-3), unless it was the click that brought the window forward (that one aims). ``result``."""
     try:
-        if window is not None and not window_state(window.as_pointer())[2]:
+        if window is not None and not window_state(window.session_uid)[2]:
             from . import chat_view, grant_hints
             scale, (x, y, width, height) = chat_view.ui_scale(), rect
             left = region.width - (x + width) * scale if chat_view.is_rtl() else x * scale
             grant_hints.show((window.as_pointer(), region.x + left, region.y + y * scale, width * scale,
-                              height * scale))
+                              height * scale))   # R12's hint spot: the window by its address (grant_hints).
     except Exception as error:   # noqa: BLE001 - a hint never stops the press's own answer.
         print("Angelo: the hint could not be shown:", error)
     return result

@@ -39,9 +39,11 @@ module, so host tests exercise it without Blender.
 
 import math
 import time
+from itertools import islice
 
-from . import canvas_focus, live_windows, ui_tokens as tk
+from . import canvas_focus, live_windows, ui_tokens as tk, window_tips
 from .canvas_focus import DISABLED, INFO, INERT, focus_order, focused_hit, hover_shown, move_focus  # noqa: F401 (the API)
+from .canvas_tips import _inside, _tip_size, tip_fits, tip_rect, tip_row_limit, tip_wrap_width  # noqa: F401 (the API)
 from .ui_text import iface_, is_rtl, n_
 
 TIP_DELAY = 0.5   # Seconds the pointer rests on a labelled control before its tooltip shows.
@@ -88,10 +90,22 @@ def live(hit):
     return hit[1] != INERT or time.monotonic() <= hit[2]
 
 
+def takes(hit, x, y):
+    """Whether ``hit`` takes a pointer event at (x, y): the one test hover, press and release share. A control by the
+    half-open rule its release is checked with (``chat_hit_testing.contains``: a control drawn over [x, x + w) never
+    takes x + w); an ``INERT`` hit (a cover, a reveal's shield) with its edges, as it owns them in every test
+    (``canvas_focus.occlude``, ``chat_covers.at``), so no edge of a cover hovers or presses what lies beneath it."""
+    from .chat_hit_testing import contains
+    rect = hit[0]
+    if hit[1] == INERT:
+        return rect[0] <= x <= rect[0] + rect[2] and rect[1] <= y <= rect[1] + rect[3]
+    return contains(rect, x, y)
+
+
 def hit_at(hits, x, y):
-    """The control under the pointer: the first live hit containing it, as the click path picks."""
-    return next((hit for hit in hits if hit[0][0] <= x <= hit[0][0] + hit[0][2]
-                 and hit[0][1] <= y <= hit[0][1] + hit[0][3] and live(hit)), None)
+    """The control under the pointer: the first live hit that takes the pointer there (``takes``), so hover never
+    lights a control a click there would miss."""
+    return next((hit for hit in hits if takes(hit, x, y) and live(hit)), None)
 
 
 def style(state, action, value, kind):
@@ -115,10 +129,30 @@ def label_of(state, key):
 
 
 def hover_tip(state, now):
-    """The label to show for the hovered control at ``now`` (``time.monotonic``), once it rested ``TIP_DELAY``."""
+    """The label to show for the hovered control at ``now`` (``time.monotonic``), once it rested ``TIP_DELAY``; none
+    while Preferences > Interface > Tooltips is off, as for Blender's own (a hint a press asks for still shows)."""
+    if not tooltips_on():
+        return None
     message = label_of(state, state.get("hover"))
     since = state.get("hover_since")
     return message if message and since is not None and now - since >= TIP_DELAY else None
+
+
+def tip_message(state, now):
+    """The tooltip the chat would draw now. A disabled control explains itself right away."""
+    hover = state.get("hover")
+    if hover:
+        return hover[1] if hover[0] == DISABLED else hover_tip(state, now)
+    return None
+
+
+def tooltips_on():
+    """Preferences > Interface > Tooltips (on without Blender)."""
+    try:
+        import bpy
+        return bool(bpy.context.preferences.view.show_tooltips)
+    except (AttributeError, ImportError):
+        return True
 
 
 def _redraw_later(delay, still):
@@ -244,7 +278,7 @@ def ring(x, y, w, h, radius, thickness, color):
     batch.draw(shader)
 
 
-def key(event, state, redraw):
+def key(event, state, redraw, window=None):
     """Keyboard focus over the chat canvas's controls: ``canvas_focus.key``, the rule every Angelo surface uses.
 
     None: not a focus key (the text field takes it); False: handled; ``(action, value)``: activate that control.
@@ -253,14 +287,33 @@ def key(event, state, redraw):
     Escape or typing returns to the text field. The canvas mirrors right to left.
     """
     if _pending_reveal(state):
-        state.pop("armed", None)
+        canvas_focus.refuse(state, event)   # Its held key's repeats and key-up reach nothing either (an activation
+        canvas_focus.cancel_arm(state)      # pressed now too); when this is that key-up, the gesture ends here and
+        canvas_focus.end_swallowed(state, event)   # nothing stays swallowed.
         return False
-    return canvas_focus.key(event, state, redraw, mirrored=is_rtl(), on_release=True)
+    from . import chat_focus_reach   # Tab reaches the transcript's controls out of view too, and scrolls to them.
+    # Return or Space aimed at a focused control that went away (a call cancelled between Tab and Return, a Connect
+    # button a late row moved) does nothing through its key-up, whatever the control: never the composer's send.
+    # The pointer's controls and the stops it can't reach (a welcome's or the chip tray's controls laid out outside
+    # their room: Tab to one reveals it, never activates it unseen; chat_welcome_scroll.keep, composer_chips).
+    hits = state.get("hits", [])
+    from . import chat_welcome_scroll
+    reach = chat_welcome_scroll.tab_order(state, hits)
+    hits = chat_welcome_scroll.activation_hits(state, hits)
+    redraw = chat_welcome_scroll.focus_redraw(state, redraw)
+    return canvas_focus.key(event, state, redraw, hits=hits, mirrored=is_rtl(), on_release=True,
+                            guarded=lambda _action: True,
+                            gestures=True, window=window,   # The chat's window records its keys: an arm is one physical press's.
+                            reach=reach, drawn=reach is not None,
+                            reveal=lambda rect: chat_focus_reach.reveal(state, rect))
 
 
 def releases(event, state):
-    """The release of Return or Space that activates the control its press armed (``key``'s, on the chat)."""
-    return event.value == 'RELEASE' and event.type in canvas_focus.ACTIVATE and state.get("armed") is not None
+    """The release of Return or Space that activates the control its press armed, or any swallowed key's release."""
+    return event.value == 'RELEASE' and (
+        event.type in canvas_focus.ACTIVATE and state.get("armed") is not None
+        and state.get("armed_key", event.type) == event.type
+        or canvas_focus.swallowing(state, event.type))
 
 
 def draw_canvas(state, region_width):
@@ -274,143 +327,156 @@ def draw_canvas(state, region_width):
             state["hover_since"] = time.monotonic()
         state["hover"] = key
     state["hover"] = hover_shown(state)
-    draw(view, hits, state.get("hover"), state.get("pressed"), state.get("focus"), state.get("hit_style"),
-         region_width=region_width, clear_of=state.get("composer_card"), tip_message=hover_tip(state, time.monotonic()))
+    global last_tip_layout, last_window_request
+    last_tip_layout = last_window_request = None
+    state["tip_message"] = tip_message(state, time.monotonic())
+    draw(view, hits, state.get("hover"), state.get("pressed"), state.get("focus"),
+                               state.get("hit_style"), region_width=region_width, clear_of=state.get("composer_card"),
+                               tip_message=state["tip_message"])
     state["labels_drawn"] = True   # The next draw's labels replace these (``label``); the pointer reads them meanwhile.
+    # The accepted window request and the painted rectangle are separate values (window tooltip r7): a cached
+    # waiting frame renews the request (marble_frames), a cover takes the rectangle.
+    state["window_tip"] = last_window_request
+    state["tip_rect"] = last_tip_layout   # Where a tooltip was painted, in the canvas's layout (a cover, chat_covers).
     _radii.clear()
 
 
 def draw(view, hits, hover=None, pressed=None, focus=None, styles=None, scale=1.0, layers=True, region_width=None,
-         clear_of=None, tip_message=None):
+         clear_of=None, tip_message=None, region_height=None):
     """Draw the state layers over a canvas already drawn: call it last, before popovers.
 
     ``layers=False`` keeps only the focus ring and the pressed layer, for
     canvases that already colour their own hover (the welcome screen). ``clear_of``: a card holding text (the
     composer); a tooltip for a control inside it opens outside it (``tip_rect``). ``tip_message``: the hovered
-    control's label or explanation, due now (``hover_tip``).
+    control's label or explanation, due now (``hover_tip``). Return the painted tooltip rectangle (``tip``); the
+    window's accepted request, if it took the tip, is ``last_window_request``.
     """
     import gpu
     styles = styles or {}
-    drawn = set()
-    for rect, action, value in hits:
+    for rect, action, value in hits:   # Every visible fragment of a split control gets its hover/pressed fill.
         key = (action, value)
-        if key in drawn or action in {DISABLED, INERT, INFO} or styles.get(key) in {"link", "kit"}:   # kit: ui_kit draws its own
+        if action in {DISABLED, INERT, INFO} or styles.get(key) in {"link", "kit"}:   # kit: ui_kit draws its own
             continue
         radius = radius_for(rect, styles.get(key))
         if key == pressed and key == hover:
             gpu.state.blend_set('ALPHA')
             view.shape(*rect, tk.PRESSED_LAYER, radius)
             ring(*rect, radius, max(1, round(scale)), tk.HAIRLINE_HOVER)
-            drawn.add(key)
         elif key == hover and layers and is_light(rect):
             gpu.state.blend_set('ALPHA')
             view.shape(*rect, tk.INVERSE_HOVER, radius)
             gap = 1.5 * scale
             ring(rect[0] - gap, rect[1] - gap, rect[2] + 2 * gap, rect[3] + 2 * gap, radius + gap, max(1, round(scale)),
                  tk.alpha(tk.FOCUS, INVERSE_RING_ALPHA))
-            drawn.add(key)
         elif key == hover and layers:
             gpu.state.blend_set('ALPHA')
             view.shape(*rect, tk.veil(HOVER_ALPHA), radius)
             ring(*rect, radius, max(1, round(scale)), tk.HAIRLINE_HOVER)
-            drawn.add(key)
-    target = next((hit for hit in hits if (hit[1], hit[2]) == focus), None) if focus and styles.get(focus) != "kit" else None
-    if target:   # The one ring (canvas_focus) on every surface.
-        canvas_focus.ring_around(target[0], radius_for(target[0], styles.get(focus)) if styles.get(focus) != "link"
+    targets = [hit for hit in hits if (hit[1], hit[2]) == focus] if focus and styles.get(focus) != "kit" else []
+    target_rect = canvas_focus.control_rect(targets) if targets else None
+    if target_rect is not None:   # The one ring (canvas_focus) around the focused control (unioned only across its fragments).
+        canvas_focus.ring_around(target_rect, radius_for(target_rect, styles.get(focus)) if styles.get(focus) != "link"
                                  else 6 * scale, scale)
-    disabled = next((hit for hit in hits if hit[1] == DISABLED and (hit[1], hit[2]) == hover), None)
+    disabled = [hit for hit in hits if hit[1] == DISABLED and (hit[1], hit[2]) == hover]
+    if (disabled or tip_message) and region_height is None and region_width is not None:
+        height = getattr(view, "layout_height", None)
+        if height is not None:
+            region_height = height()
     if disabled:
-        tip(view, disabled[0], iface_(disabled[2]), scale, region_width, clear_of=clear_of)
+        return tip(view, canvas_focus.control_rect(disabled), iface_(disabled[0][2]), scale, region_width,
+                   region_height, clear_of=clear_of, keep_anchor=True)
     elif tip_message:
-        named = next((hit for hit in hits if (hit[1], hit[2]) == hover), None)
+        named = [hit for hit in hits if (hit[1], hit[2]) == hover]
         if named:
-            tip(view, named[0], iface_(tip_message), scale, region_width, clear_of=clear_of)
-
-
-def tip_rect(anchor, width, height, scale=1.0, region_width=None, region_height=None, clear_of=None):
-    """Where a ``width`` x ``height`` tooltip for the control ``anchor`` goes: centred above it; near an edge,
-    flush with the control's own outer edge (the send button's right edge, not the window's); always at least
-    ``8 * scale`` inside the region; below the control when there is no room above. A control inside ``clear_of``
-    (a card holding text, such as the composer and its placeholder) gets its tooltip above that card, so the
-    bubble never covers the card's text (1.0.5 review: the disabled-send reason sat on the placeholder)."""
-    margin = 8 * scale
-    x = anchor[0] + anchor[2] / 2 - width / 2
-    if region_width:
-        if x + width > region_width - margin:
-            x = min(anchor[0] + anchor[2] - width, region_width - margin - width)
-        elif x < margin:
-            x = max(anchor[0], margin)
-        x = max(margin, min(region_width - margin - width, x))
-    y = anchor[1] + anchor[3] + 6 * scale
-    if clear_of and _inside(anchor, clear_of) and y < clear_of[1] + clear_of[3]:
-        y = clear_of[1] + clear_of[3] + 6 * scale
-    if region_height and y + height > region_height - margin:
-        below = anchor[1] - 6 * scale - height
-        y = below if below >= margin else max(margin, region_height - margin - height)
-    return x, y, width, height
-
-
-def _inside(rect, outer):
-    cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
-    return outer[0] <= cx <= outer[0] + outer[2] and outer[1] <= cy <= outer[1] + outer[3]
-
-
-def tip_wrap_width(scale=1.0, region_width=None):
-    """The widest a tooltip's text may run: 260 px, narrower in a narrow region so the bubble fits it."""
-    limit = 260 * scale
-    if region_width:
-        limit = max(80 * scale, min(limit, region_width - 16 * scale - 16 * scale))
-    return limit
+            return tip(view, canvas_focus.control_rect(named), iface_(tip_message), scale, region_width,
+                       region_height, clear_of=clear_of, keep_anchor=True)
+    return None
 
 
 last_tip = None   # (x, y, w, h) of the last tooltip drawn, in region pixels; window fixtures read it.
+last_tip_layout = None   # The same in the caller's layout (unmirrored), for a canvas that covers it.
+last_window_request = None   # The request the window accepted from the last tip() (window_tips), else None.
 
 
-def tip(view, rect, message, scale=1.0, region_width=None, region_height=None, clear_of=None):
+def tip(view, rect, message, scale=1.0, region_width=None, region_height=None, clear_of=None, *, keep_anchor=False,
+        allow_window=True):
     """A small explanation bubble above ``rect``, kept inside the region (``tip_rect``). Drawn mirrored about the
     region (``canvas_rtl.about``): inside a surface mirrored about its own rect it still stays in view and reads from
-    the reading start; inside the region's own mirrored draw (the chat), or a caller's ``about``, it is the same."""
+    the reading start; inside the region's own mirrored draw (the chat), or a caller's ``about``, it is the same.
+    A region too small for the bubble whole and readable (``tip_fits``) gets the window's own tooltip instead
+    (``window_tips``), beside the control wherever it is. ``keep_anchor`` fits an in-region bubble to the space above
+    or below an interactive anchor. Returns the painted rectangle in the caller's layout; None when the window took
+    the tip or no row fits (nothing painted here to cover)."""
+    global last_tip, last_tip_layout, last_window_request
+    last_window_request = None
     if region_width is None or region_height is None:
-        try:
-            import bpy
-            region = bpy.context.region
-            region_width = region.width if region_width is None and region else region_width
-            region_height = region.height if region_height is None and region else region_height
-        except (AttributeError, ImportError):
-            pass
+        width, height = window_tips.layout_size()
+        region_width = width if region_width is None else region_width
+        region_height = height if region_height is None else region_height
+    if allow_window and region_width and not tip_fits(view, message, scale, region_width, region_height, rect,
+                                                       keep_anchor):
+        request = window_tips.in_window(rect, message, region_width, region_height)
+        if request is not None:
+            last_tip = last_tip_layout = None   # The window owns this tip.
+            last_window_request = request
+            return None
     if not region_width:
-        return _tip(view, rect, message, scale, region_width, region_height, clear_of)
-    from . import canvas_rtl
-    with canvas_rtl.about(region_width) as place:
-        return _tip(view, place(tuple(rect)), message, scale, region_width, region_height,
-                    place(tuple(clear_of)) if clear_of else clear_of)
+        last_tip_layout = _tip(view, rect, message, scale, region_width, region_height, clear_of, keep_anchor)
+    else:
+        from . import canvas_rtl
+        with canvas_rtl.about(region_width) as place:
+            painted = _tip(view, place(tuple(rect)), message, scale, region_width, region_height,
+                           place(tuple(clear_of)) if clear_of else clear_of, keep_anchor)
+            last_tip_layout = place(painted) if painted else None   # Mirroring is its own inverse.
+    return last_tip_layout
 
 
-def _tip(view, rect, message, scale, region_width, region_height, clear_of):
+def _tip(view, rect, message, scale, region_width, region_height, clear_of, keep_anchor):
     global last_tip
-    import gpu
+    last_tip = None
     size = round(11 * scale)
-    pad = 8 * scale
-    lines = [value.rstrip() for value, _ in view.wrap(message, tip_wrap_width(scale, region_width), size, view._font)]
+    pad, leading = 8 * scale, 4 * scale
+    pitch = size + leading
+    limit = tip_row_limit(scale, region_height, rect, keep_anchor)   # The budget tip_fits judged by.
+    if (limit is not None and limit < 1) or (region_width is not None and region_width < 5 * pad):
+        return None
+    room = tip_wrap_width(scale, region_width)
+    stream = getattr(view, "iter_wrap", None)
+    rows = (stream(message, room, size, view._font, scale=getattr(view, "_scale", 1.0)) if stream
+            else view.wrap(message, room, size, view._font))
+    lines = [value.rstrip() for value, _ in islice(rows, None if limit is None else limit + 1)]
+    if not lines:
+        return None
+    import gpu
+    from . import canvas_rtl, rtl_text, ui_text
     from .ui_kit import measure
-    width = max(measure(view, line, size) for line in lines) + 2 * pad  # As drawn.
-    height = len(lines) * (size + 4 * scale) + 2 * pad - 4 * scale
+    if limit is not None and len(lines) > limit:
+        lines = lines[:limit]
+        logical, spans = rtl_text.logical_for_cut(lines[-1])
+        lines[-1] = rtl_text.cut_visual(logical, spans, suffix="…")
+
+    def advance(line):
+        return measure(view, line, size)
+
+    lines = [canvas_rtl.elide(line, advance, room) if advance(line) > room else line for line in lines]
+    width = max(map(advance, lines)) + 2 * pad
+    height = len(lines) * pitch + 2 * pad - leading
     x, y, width, height = last_tip = tip_rect(rect, width, height, scale, region_width, region_height, clear_of)
     gpu.state.blend_set('ALPHA')
-    view.shape(x, y, width, height, tk.TIP_FILL, 8 * scale)
+    view.shape(x, y, width, height, (*tk.TIP_FILL[:3], 1.0), 8 * scale)   # Opaque: nothing under it shows (CW-11).
     ring(x, y, width, height, 8 * scale, 1, tk.TIP_LINE)
     # A right-to-left language reads each line from the right. A mirrored canvas already places text so
     # (canvas_rtl.upright); an unmirrored one (a 3D-view overlay) aligns it here.
-    from . import canvas_rtl, ui_text
     align_right = ui_text.is_rtl() and not canvas_rtl.mirrored()
     for index, line in enumerate(lines):
-        lx = x + width - pad - measure(view, line, size) if align_right else x + pad
-        view.text(line, lx, y + height - pad - size + 1 - index * (size + 4 * scale), size, tk.TIP_TEXT)
+        lx = x + width - pad - advance(line) if align_right else x + pad
+        view.text(line, lx, y + height - pad - size + 1 - index * pitch, size, tk.TIP_TEXT)
+    return last_tip
 
 
 def leave_areas(window, views, is_canvas):
     """The pointer is over none of the window's canvases: clear any hover they still show."""
     for area in live_windows.areas(window):
-        state = views.get(area.as_pointer())
+        state = views.get(area.session_uid)
         if state and is_canvas(area):
             leave(area.tag_redraw, state)

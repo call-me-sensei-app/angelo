@@ -30,6 +30,7 @@ if str(HERE) not in sys.path:
 import scenario_checks as checks  # noqa: E402
 import scenario_hygiene as hygiene  # noqa: E402
 import shader_fakes as fakes  # noqa: E402
+from read_tools_fakes import IDBlock, rna  # noqa: E402
 
 
 class FakeVector:
@@ -596,8 +597,11 @@ class Objects(list):
         return next((obj for obj in self if obj.name == name), None)
 
 
-def block(name, users=1, fake=False):
-    return NS(name=name, users=users, use_fake_user=fake)
+_BLOCK_RNA = rna("ID")
+
+
+def block(name, users=1, fake=False, *, custom_properties=None):
+    return IDBlock(_BLOCK_RNA, name=name, users=users, use_fake_user=fake, custom_properties=custom_properties)
 
 
 def scene_object(name, parent=None, scale=(1, 1, 1), slots=("Stone",), kind="MESH"):
@@ -620,7 +624,9 @@ class HygieneTests(unittest.TestCase):
                            scene_object("Cube.001"), scene_object("Helper", scale=(1, -1, 1), slots=(None,))])
         scene = NS(objects=objects, collection=NS(objects=objects))
         materials = [block("Stone"), block("Stone.001"), block("Dots Stroke", users=0)]
-        data = FakeData(materials=materials, meshes=[block("Cube", users=0), block("Kept", users=0, fake=True)])
+        template = block("Session template", users=0, custom_properties={"angelo_internal": True})
+        data = FakeData(materials=materials, meshes=[block("Cube", users=0), block("Kept", users=0, fake=True)],
+                        node_groups=[template])
         data.collections = []
         bpy = NS(data=data, context=NS(mode="OBJECT"))
         result = hygiene.report(bpy, scene, [{"name": "Valley"}, {"prefix": "Car"}], ("Cube", "Camera", "Light"),

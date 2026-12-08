@@ -196,6 +196,9 @@ class SkyTextureNode : public TextureNode {
   NODE_SOCKET_API(float, air_density)
   NODE_SOCKET_API(float, aerosol_density)
   NODE_SOCKET_API(float, ozone_density)
+  /* Angelo: the star's colour temperature (K) and the disc's linear limb-darkening coefficient. */
+  NODE_SOCKET_API(float, sun_temperature)
+  NODE_SOCKET_API(float, limb_darkening)
   NODE_SOCKET_API(float3, vector)
   ImageHandle handle;
 

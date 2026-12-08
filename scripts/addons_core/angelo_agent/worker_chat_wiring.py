@@ -150,7 +150,7 @@ def launch_chat(worker, session):
     if getattr(worker, "private", None):
         from .worker_process import references_of
         references.append(references_of(worker.private, session))
-    return LaunchChat(mode=str(pinned[0] or ""), workspace=str(mirror.workspace),
+    return LaunchChat(mode=str(pinned[0] or ""), workspace=str(mirror.runtime_folder),
                       store_directory=str(mirror.store.directory), settings=dict(mirror.settings or {}),
                       api_key=key_of(mirror), connection_id=str(pinned[1] or ""),
                       references=tuple(str(path) for path in references))
@@ -263,7 +263,7 @@ def _prewarm_shared(worker, mirror):
     runtime, pinned = getattr(worker, "runtime", None), route(mirror)
     if runtime is None or pinned is None or pinned[0] not in ELIGIBLE_MODES:
         return
-    request = {"session": mirror.state["id"], "provider_kind": "codex", "workspace": str(mirror.workspace),
+    request = {"session": mirror.state["id"], "provider_kind": "codex", "workspace": str(mirror.runtime_folder),
                "text_only": getattr(mirror, "text_only", False) is True}
 
     def run():

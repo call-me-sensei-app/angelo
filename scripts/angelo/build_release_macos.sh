@@ -128,8 +128,10 @@ BUILD="$(cd "$BUILD" && pwd)"   # absolute, as CMake records it: the linker laun
 python3 "$TOOLCHAIN" check "$BUILD"   # a cache from another Xcode, or with a vanished SDK, goes aside first
 LINK_CHECK="python3;$TOOLCHAIN;link;$BUILD;--"
 
+# A release carries no GTest seam (WITH_GTESTS sources), even from a build folder whose cache had the tests on.
 cmake -S "$SOURCE" -B "$BUILD" -G Ninja \
   -C "$SOURCE/build_files/cmake/config/blender_release.cmake" \
+  -DWITH_GTESTS=OFF \
   -DLIBDIR="$LIBDIR" \
   -DANGELO_AGENT_RUNTIME_DIR="$AGENT_RUNTIME" -DANGELO_REQUIRE_AGENT_RUNTIME=ON \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
@@ -151,6 +153,13 @@ SERIES="$(awk '$1 == "#define" && $2 == "BLENDER_VERSION" { printf "%d.%d", $3 /
   "$SOURCE/source/blender/blenkernel/BKE_blender_version.h")"
 python3 "$SOURCE/scripts/angelo/release_checks.py" tracked-scripts "$BUILD/bin/Angelo.app/Contents/Resources/$SERIES/scripts" \
   --source "$SOURCE" --libdir "$LIBDIR"
+# Blender's precompiled Python extensions search only the bundle's lib folder, so one that loads a library beside it
+# (MaterialX's renderers) loaded only after another import had loaded that one: give them @loader_path before any
+# signature but the linker's (the release signer refuses a bundle without it), then import each alone in a fresh
+# process of the app's own Python.
+python3 "$SOURCE/scripts/angelo/macos_reach_siblings.py" "$BUILD/bin/Angelo.app"
+"$BUILD/bin/Angelo.app/Contents/Resources/$SERIES/python/bin/python3.13" -I "$SOURCE/scripts/angelo/python_import_each.py" \
+  "$BUILD/bin/Angelo.app/Contents/Resources"
 # No builder path or credential may ship: every file of the bundle, binaries included (release_checks.py
 # builder-paths; doc/angelo/releasing.rst, "No builder paths"). The Windows build and publishing run it too.
 python3 "$SOURCE/scripts/angelo/release_checks.py" builder-paths "$BUILD/bin/Angelo.app" \

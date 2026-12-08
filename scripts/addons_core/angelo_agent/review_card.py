@@ -117,8 +117,25 @@ def wait(operator, context, event):
         card.decision = "cancel"
     if card.decision is None:
         return {'PASS_THROUGH'}
-    context.window_manager.event_timer_remove(operator._review_timer)
+    end(operator, context)
+    return operator.execute(context) if card.decision == "accept" else {'CANCELLED'}
+
+
+def end(operator, context):
+    """The operator's wait is over: its timer removed and its card closed, or dropped from the queue so it is never
+    shown later. Also the operator's ``cancel``: Blender ends it without ``wait`` when its window closes or a file
+    loads, which left the card queued for an operator that no longer exists (UV-cancel review 2026-12-04, S4)."""
+    from . import card_host
+    timer = getattr(operator, "_review_timer", None)
+    if timer is not None:
+        operator._review_timer = None
+        try:
+            context.window_manager.event_timer_remove(timer)
+        except (ReferenceError, RuntimeError, ValueError):   # Freed with its window already.
+            pass
+    card = getattr(operator, "_review_card", None)
+    if card is None:
+        return
     if card_host.active_card() is card:
         card_host.close("done")
     card_host._queue[:] = [item for item in card_host._queue if item[2] is not card]   # Never shown later.
-    return operator.execute(context) if card.decision == "accept" else {'CANCELLED'}

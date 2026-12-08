@@ -428,6 +428,12 @@ def set_transform_preview_pause(self, value, current_value, is_set):
     return value
 
 
+def update_denoise_early_stop(self, context):
+    # Tag the scene, so a change made from Python also reaches the next render with Persistent Data
+    # (a property without an update callback tags nothing when a script sets it).
+    self.id_data.update_tag()
+
+
 class CyclesRenderSettings(bpy.types.PropertyGroup):
     __slots__ = ()
 
@@ -643,6 +649,14 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         min=0,
         max=4096,
         default=0,
+    )
+    use_denoise_early_stop: BoolProperty(
+        name="Stop Sooner When Denoising",
+        description="Final renders with denoising and an automatic Min Samples can stop adaptive sampling sooner "
+        "and leave more noise to the denoiser. Faster when they do, at the cost of a little fine detail. Off samples "
+        "exactly as the Noise Threshold and Min Samples say",
+        default=False,
+        update=update_denoise_early_stop,
     )
 
     use_preview_adaptive_sampling: BoolProperty(
@@ -1148,8 +1162,7 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
 
     def _devices_update_callback(self, context):
         import _cycles
-        scene = context.scene.as_pointer()
-        return _cycles.debug_flags_update(scene)
+        return _cycles.debug_flags_update(context.scene)
 
     debug_use_cpu_avx2: BoolProperty(name="AVX2", default=True)
     debug_use_cpu_sse42: BoolProperty(name="SSE42", default=True)

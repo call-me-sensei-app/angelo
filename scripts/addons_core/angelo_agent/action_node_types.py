@@ -12,6 +12,7 @@ import math
 from .action_schema_types import (number, integer, enum, text, array, obj, vector, boolean, nullable,  # noqa: F401
                                   COLOR, ANGLES, SCALE, UNIT, NODE_ID, HANDLE, TYPED_NODE_ALTERNATIVES)
 from .action_world_spec import IMAGE_ID
+from .action_npr_nodes import NPR_EXTRA_SHADER_INPUTS, NPR_SHADER_NODE_TYPES
 from .node_generic import DENIED_NODES, TYPE_PATTERN as NODE_TYPE_PATTERN, SOCKET_PATTERN
 from .rna_rules import PATH_PATTERN
 
@@ -50,6 +51,7 @@ SHADER_NODE_TYPES = {
                                              'projection': enum(['FLAT', 'BOX'], 'FLAT')}, ['Color', 'Alpha']),
     'BSDF_PRINCIPLED': ('ShaderNodeBsdfPrincipled', _principled_inputs, {}, ['BSDF']),
     'OUTPUT_MATERIAL': ('ShaderNodeOutputMaterial', {}, {}, []),
+    **NPR_SHADER_NODE_TYPES,
 }
 
 GEOMETRY_NODE_TYPES = {
@@ -81,7 +83,7 @@ TYPED_NODE_ALTERNATIVES.update({kind: spec[0] for types in (SHADER_NODE_TYPES, G
                                 for kind, spec in types.items() if spec[0] not in DENIED_NODES})
 
 _extra_inputs = {
-    'SHADER': {'OUTPUT_MATERIAL': ['Surface'], 'BSDF_PRINCIPLED': ['Normal']},
+    'SHADER': {'OUTPUT_MATERIAL': ['Surface'], 'BSDF_PRINCIPLED': ['Normal'], **NPR_EXTRA_SHADER_INPUTS},
     'GEOMETRY': {'GROUP_OUTPUT': ['Geometry'], 'TRANSFORM_GEOMETRY': ['Geometry'], 'SET_POSITION': ['Geometry'],
                  'SUBDIVIDE_MESH': ['Mesh'], 'EXTRUDE_MESH': ['Mesh'], 'JOIN_GEOMETRY': ['Geometry'],
                  'SET_SHADE_SMOOTH': ['Geometry']},

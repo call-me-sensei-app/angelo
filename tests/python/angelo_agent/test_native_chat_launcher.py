@@ -123,7 +123,7 @@ class WiringTests(unittest.TestCase):
 
     def test_the_click_acts_after_its_event(self):
         opener = SOURCE.split("\ndef _open(", 1)[1].split("\n# --", 1)[0]
-        self.assertIn("bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, run",
+        self.assertIn("bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), run",
                       opener)
         self.assertIn("bpy.ops.angelo.toggle_chat()", opener)
 
@@ -243,7 +243,7 @@ class SignalTests(unittest.TestCase):
         """Run a click's deferred request on a window that has gone, with or without a move under way."""
         timers = mock.Mock()
         window = mock.Mock()
-        window.as_pointer.return_value = 7
+        window.as_pointer.return_value, window.session_uid = 0x7A0, 7   # Its session number is the add-on's key.
         context = SimpleNamespace(window_manager=SimpleNamespace(windows=[]))
         with mock.patch.object(launcher.bpy.app, "timers", timers, create=True), \
                 mock.patch.object(launcher.bpy, "context", context, create=True), \

@@ -20,6 +20,13 @@ set(SRC
   editmesh_attribute.cc
   editmesh_automerge.cc
   editmesh_bevel.cc
+  editmesh_bevel_edit.cc
+  editmesh_bevel_edit_facts.cc
+  editmesh_bevel_edit_intern.hh
+  editmesh_bevel_edit_modal.cc
+  editmesh_bevel_edit_normals.cc
+  editmesh_bevel_edit_run.cc
+  editmesh_bevel_edit_select.cc
   editmesh_bisect.cc
   editmesh_circularize.cc
   editmesh_curve_edge_loops_between_selected.cc

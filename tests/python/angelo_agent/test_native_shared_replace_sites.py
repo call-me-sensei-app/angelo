@@ -20,9 +20,9 @@ library read it stayed "generating" for good (CI 41887060350). ``test_native_sha
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import source_pins  # noqa: E402  Version-independent definition digests.
 
 import ast
-import hashlib
 import re
 import sys
 import tempfile
@@ -37,22 +37,38 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 
 # (file, call as written, without its comment) -> why it stays as it is. The count of each is pinned.
 BARE = {
+    ("headless_window_handover.py", "os.rename(temporary, target)"):
+        (1, "The hidden session's answer published exclusively where a file system has no hard links: on Windows a "
+            "rename never replaces, so the first answer wins and a second gets FileExistsError. shared_replace "
+            "replaces, which would let a later answer overwrite the first."),
+    ("headless_window_handover.py", "os.replace(temporary, target)"):
+        (1, "The app's decline record under a fresh per-card name in Angelo's own state folder: nothing holds it open "
+            "while it is written (its reader, read_decline, reads it once and removes it); a failed write is logged "
+            "and the launcher reads no outcome, so it never confirms that decline."),
     ("external_setup.py", 'os.replace(copy, path.with_name(path.name + ".angelo-backup"))'):
         (1, "The backup of an app's settings file: Angelo's own new file (owned_paths.create_beside, beside the file "
             "Connect writes, which C allows) renamed onto the backup's fixed name, never written in place there; a "
             "refusal fails the write as before. The settings file itself goes through shared_replace."),
-    ("fab_browser_profile.py", "os.replace(name,self.directory/BINDING)"):
-        (1, "Darwin-only profile metadata under its exclusive transaction; module requires fcntl and platform "
-            "dispatch selects it only on Darwin. Exact source/platform guards are pinned below."),
+    ("fab_browser_profile_allocation.py", "os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)"):
+        (1, "Darwin-only profile and retained-registry metadata under the account-store lock. Both names are "
+            "relative to the same verified directory descriptor. The source/platform guards are pinned below."),
     ("fab_browser_diagnostics.py", "os.replace(temporary, folder / NAME)"):
         (1, "Private observation written only by Darwin BrowserProcess after its platform admission; Windows "
             "uses its separate native owner. Exact producer/caller guards are pinned below."),
+    ("engine_export_files.py", "os.rename(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)"):
+        (1, "File > Export installs a verified temporary file at a checked new name in the held parent. "
+            "Windows renames the handle with replace=False. A name arriving after the final POSIX check is a "
+            "documented race. Existing picks are written through their own handles."),
     ("job_output_links.py", "os.replace(name, new_name, src_dir_fd=source, dst_dir_fd=target)"):
-        (1, "POSIX descriptor-relative fallback inside held folders, after an exclusive placeholder; Windows uses "
-            "WindowsDirectory.move_into. The shared path helper cannot preserve these directory handles. The "
-            "documented fallback residual is a replacement of that placeholder just before this rename."),
+        (1, "POSIX descriptor-relative rename inside held folders. _move replaces job publication's exclusive "
+            "placeholder. job_recovery_read._remove_posix_staging retires staging into a newly created working "
+            "directory. The shared path helper cannot preserve the directory handles. A concurrent replacement "
+            "of the placeholder just before the rename remains the documented fallback limit."),
     ("shared_replace.py", "os.replace(source, target)"):
-        (2, "The helper itself: POSIX (no reader refuses a replace there), and a folder win32_replace cannot open."),
+        (3, "The helper itself: POSIX replace (no reader refuses a replace there), POSIX no-hard-link fallback in "
+            "publish_new after re-checking target absence, and a folder win32_replace cannot open."),
+    ("shared_replace.py", "os.rename(source, target)"):
+        (1, "The helper's exclusive create-only rename on Windows (publish_new), under its retries."),
     ("shared_replace.py", "win32_replace.replace(source, target)"):
         (1, "The helper's own Windows rename (POSIX semantics), under its retries."),
     ("win32_replace.py", "os.replace(source, target)"):
@@ -64,6 +80,9 @@ BARE = {
         (1, "A capability check (``os.replace in os.supports_dir_fd``): no move."),
     ("checkpoint_filesystem.py", "os.rename"):
         (1, "A capability check (``os.rename in os.supports_dir_fd``): no move."),
+    ("script_confinement_hook.py", "shutil.move"):
+        (2, "The confinement's stand-in binding ``shutil.move`` once and installing its wrapper: no move of its own; "
+            "the wrapper calls the bound original with the caller's own paths."),
     ("carry_over_moves.py", "os.rename(long_path(temporary), long_path(target))"):
         (2, "A verified cross-volume copy renamed onto a free name: the carry-over's clash rules ran first, and "
             "a refusal stops the move, which the next launch resumes."),
@@ -88,13 +107,18 @@ BARE = {
 
 # (file, function) -> the file it reads. Each reads through the shared reader.
 READERS = {
+    ("motion_install.py", "read_manifest"): "the motion folder's installed.json (another window's install replaces it)",
+    ("motion_install.py", "run"): "a model's Hugging Face ref (refs/main), read before it is written again",
     ("endpoint_catalog.py", "write"): "a custom endpoint's Codex model catalog (a running Codex may hold it open)",
+    ("antigravity_home.py", "_raw_mark"): "a Gemini subscription's sign-in mark (a sign-in replaces it)",
+    ("antigravity_home.py", "_read_note"): "a Gemini subscription home's removal note (retire and sweep replace it)",
     ("always_allow.py", "attach"): "always-allow-scripts.json",
     ("strict_protection.py", "attach"): "strict-script-protection.json",
     ("session_page.py", "_read_stopped"): "external-live-pages.json (Stop sharing replaces it)",
     ("reference_images.py", "opened"): "a picture of the conversation's own (its reference store)",
     ("cache_affinity_secret.py", "_read"): "cache-affinity-secret",
     ("chat_pending.py", "load"): "a chat's pending messages",
+    ("checkpoint_seal.py", "_sealed_records"): "checkpoint.json records scanned for cutoff/key recovery (checkpoint_store replaces them)",
     ("codex_bases.py", "_read"): "codex_bases.json",
     ("codex_bases.py", "_failures"): "codex_bases.json",
     ("engine_link_stamps.py", "read"): "a linked asset's stamp",
@@ -114,13 +138,14 @@ READERS = {
     ("library_fetch.py", "read_local"): "the library index",
     ("library_agent.py", "_previews"): "a library thumbnail (another Angelo's fetch may replace it)",
     ("library_fetch.py", "_digests"): "a library item's cached file (another Angelo's fetch may replace it)",
-    ("private_roots.py", "retained_profiles"): "the retained native-profile lists",
-    ("runtime_launch.py", "codex_command"): "Codex's config.toml (the MCP setup replaces it)",
+    ("private_profile_registry.py", "_read_profiles"): "the retained native-profile lists",
+    ("runtime_launch.py", "_codex_command"): "Codex's config.toml (the MCP setup replaces it)",
     ("runtime_threads.py", "_read"): "worker-threads.json",
     ("session_kept.py", "preserve"): "a chat's kept copies (redact_kept rewrites them)",
     ("session_kept.py", "redact_kept"): "a chat's kept copies (rewritten here)",
     ("settings_import.py", "backup_matches"): "the settings import's manifest",
     ("settings_import.py", "_place"): "a merged list it replaces (and the earlier Blender's own)",
+    ("shape_key_audit.py", "load_preset_file"): "a shape-key preset JSON file (save_preset_file replaces it)",
     ("studio_assets.py", "unclean_record"): "assets/<id>.json (the library's records)",
     ("studio_files.py", "_read_bytes"): "blender_assets.cats.txt",
     ("studio_files.py", "read_own"): "Studio's own JSON files",
@@ -142,6 +167,8 @@ _SHARED_ITSELF = "The shared reader itself (session_journal.open_shared shares d
 # (file, function) -> why its plain open never refuses a replace. Pinned both ways: a stale entry fails too.
 PLAIN = {
     ("hidden_copy.py", "place"): _OWN_NEW,
+    ("connections.py", "metadata_lock"):
+        "Opens the lock file it flocks (created 0600 whatever the umask); the lock is never replaced, only held.",
     ("carry_over_moves.py", "_compare"):
         "Compares the bytes of two version folders' files during the carry-over, which never runs while another "
         "Angelo is open (carry_over_processes): nothing replaces them while it reads.",
@@ -343,15 +370,35 @@ class SitesTests(unittest.TestCase):
                          "A listed bare site moved or changed: update BARE (and its reason) with it")
 
     def test_fab_posix_bare_sites_keep_exact_platform_and_producer_guards(self):
-        # BrowserProcess.__init__ re-pinned for its environment line only (browser_environment, essential_environment);
-        # its guards and bare sites are unchanged.
-        # write_record re-pinned for its owned_paths check before mkstemp (guard piece 9 (ii)); its guards and bare
-        # sites are unchanged.
-        # BrowserProcess.__init__ re-pinned for owned_paths.require_runnable(program) before posix_spawn (piece 10:
-        # process starts by C's may_run); its guards and bare sites are unchanged.
-        # BrowserProcess.__init__ re-pinned for require_writable(self.profile) in its os.chmod (piece 10 item 5: a mode
-        # changed at a path from state asks C); its guards and bare sites are unchanged.
-        pins = {('fab_browser_profile.py', 'ProfileStore._write'): 'd09d152cc94bc65cb690f5c2ff208aa6743ecffbfa524c841eebcdf1228bb9eb', ('fab_browser_diagnostics.py', 'write_record'): '143f53db76d2a393b8ae887ffe1e15b62af5a9e678be47111e6547e74b79c7ef', ('fab_browser_process.py', 'BrowserProcess.__init__'): '1c70fa9de890602ae54aac10116e85cfe3078de1f53f0fed3d6eeecbbaf2b8e9', ('fab_browser_process.py', 'BrowserProcess._record'): '204bdf8a98398184aa0bd1d934a8383d14112dec2b15a6b767d35edb10cecaf5', ('fab_browser_platform.py', 'profile_types'): '2f6f951de8fe60a2bf05e42fa088ad33b89861a61b522046a4eb24fcea41d277'}
+        # Keep the platform gates, fixed metadata names and descriptor-relative rename auditable.
+        # BrowserProcess.__init__ and fab_browser_platform.profile_types re-pinned for Fab on Linux (2.2.0): the POSIX
+        # owner runs on Linux too (posix_browser, _posix); before posix_spawn it refuses an unusable display or an
+        # unadmitted program (program_refusal), adds the Linux arguments and environment, then checks the running
+        # leader on macOS (refuse_running); a failed start keeps its first failure as the cause (kept_cause), and the
+        # sign-in window opens on Fab's sign-in page; one environment snapshot is proved and launched, X11 gets a private
+        # copy of the verified cookie and the server is proved again after the spawn (review MUST 3). Re-pinned 12-01
+        # for the display relay's launch-pin gate (reviews 9586101ad4b MUST 6, 1e91e333a32 MUST 3, 5a95497f1f9
+        # MUST 4: admit after the pin, disable before the record and before any drain), and for Chrome's own sign-in
+        # off (--allow-browser-signin=false, QA 12-01), and for the sign-in window's start page (SIGN_IN_PAGE, Fab's home:
+        # fab.com/login closed itself after the sign-in, QA 12-01). Its guards and bare sites are unchanged.
+        pins = {
+            ('fab_browser_profile.py', 'ProfileStore._write'):
+                'ea06e708356b125481f3c59d138cc79567806476258353f5f5a6e249bfb22d6e',
+            ('fab_browser_profile.py', 'ProfileStore._write_metadata'):
+                'fe43a678a436759f6ee4de3e3265ac7d7b9d7a4ec081f27b707e8c5790c9a18f',
+            ('fab_browser_profile.py', 'ProfileLease._purge'):
+                '222750a9b2197798d5029c9b567bf17be025ef1ea495b74eefe2523b8418fb58',
+            ('fab_browser_profile_allocation.py', '_replace_at'):
+                'a9b2b0b91193ed6ac8d846cd2145feca5b50dbbfb2f65ebcc556efbdd71c42ac',
+            ('fab_browser_diagnostics.py', 'write_record'):
+                'a2051c6a317759a912b8ed934677426eec5035628dc7b9b8fa3fe7fdfa4ff49d',
+            ('fab_browser_process.py', 'BrowserProcess.__init__'):
+                '0d700ed48ddd43519709dccf202748855202bd905f815667b32e37aa3f283af0',
+            ('fab_browser_process.py', 'BrowserProcess._record'):
+                '6922e420a02e08a939094f9d3d44bb399459febe5c2c6e57e6732c02a83127f2',
+            ('fab_browser_platform.py', 'profile_types'):
+                'aa034f5095f532d347a8336b9993214317b375e74bde398a338ff5c5ab871b64',
+        }
         for (module, function), digest in pins.items():
             with self.subTest(module=module, function=function):
                 node = ast.parse((ADDON / module).read_text())
@@ -360,17 +407,16 @@ class SitesTests(unittest.TestCase):
                              if isinstance(child, (ast.FunctionDef, ast.ClassDef)) and child.name == component]
                     self.assertEqual(len(found), 1)
                     node = found[0]
-                self.assertEqual(hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest(), digest)
+                self.assertEqual(source_pins.digest((ADDON / module).read_text(), node), digest)
         profile = ast.parse((ADDON / 'fab_browser_profile.py').read_text())
         self.assertTrue(any(isinstance(node, ast.Import) and any(alias.name == 'fcntl' for alias in node.names)
                             for node in profile.body))
         consumers = {path.name for path in ADDON.rglob('*.py')
                      if 'fab_browser_diagnostics' in path.read_text()}
         self.assertEqual(consumers, {'fab_browser_process.py'})
-        own = {site: count for site, count in found_sites().items()
-               if site[0] in {'fab_browser_diagnostics.py', 'fab_browser_profile.py', 'fab_cache.py'}}
-        expected = {site: count for site, (count, _) in BARE.items()
-                    if site[0] in {'fab_browser_diagnostics.py', 'fab_browser_profile.py'}}
+        fab_modules = {'fab_browser_diagnostics.py', 'fab_browser_profile.py', 'fab_browser_profile_allocation.py'}
+        own = {site: count for site, count in found_sites().items() if site[0] in fab_modules | {'fab_cache.py'}}
+        expected = {site: count for site, (count, _) in BARE.items() if site[0] in fab_modules}
         self.assertEqual(own, expected)
 
     def test_the_checker_finds_each_kind_of_bare_replace(self):

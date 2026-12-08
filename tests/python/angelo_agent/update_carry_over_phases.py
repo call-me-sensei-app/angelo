@@ -52,6 +52,17 @@ def capture(name):
     report["screenshots"].append(str(path))
 
 
+def _shared_folder_now(state):
+    """Where the seed's shared working folder (``<state>/workspace``, every unsaved chat's before 2.2.0) is now: an
+    app with per-chat folders moved what it held at its first launch (``chat_workspace.migrate``), and a file journal
+    follows it there; an earlier app keeps it in place."""
+    try:
+        from angelo_agent import chat_workspace
+    except ImportError:   # An app from before per-chat folders.
+        return state / "workspace"
+    return chat_workspace.moved_root(state, state / "workspace")
+
+
 def check_everything_is_here(prefix):
     from angelo_agent import console, ui
     from angelo_agent.checkpoints import CheckpointStore
@@ -78,7 +89,7 @@ def check_everything_is_here(prefix):
             "attachment_sha256": hashlib.sha256(picture).hexdigest(),
             "snapshot_sha256": hashlib.sha256(copy.read_bytes()).hexdigest(),
             "journal_targets": [str(Path(target).resolve()) for target in targets],
-            "workspace_notes": str((state / "workspace/notes.md").resolve()),
+            "workspace_notes": str((_shared_folder_now(state) / "notes.md").resolve()),
             "store_issues": snapshots.inspect()["issues"],
             "preferences": {"%s.%s" % (group, name): getattr(getattr(prefs, group), name)
                             for group, name, _value in SEED["preferences"]},

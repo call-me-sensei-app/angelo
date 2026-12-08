@@ -26,12 +26,13 @@ import bpy
 from .refusal_codes import RefusalError
 
 from .action_context import _mesh, _face_selection, _readback
+from .program_material_slots import appended_slot
 from .material_rules import agrees, definition as _definition, names_only, not_in_program, redefined
 
 # stage.extras: material name -> {"definition": canonical JSON, "id": the staged datablock's name}.
 DEFINED = "program_materials"
 # ID property on a copy ``copy_as`` made: commit resolves the staging leftovers of its tree.
-COPY = "_angelo_material_copy"
+from .program_material_provenance import COPY_MARKER as COPY
 def staged_name(material):
     """The name commit gives a staged material: its live original's for a copy of one, else its own."""
     from .program_verification import _committed_material_name
@@ -165,7 +166,7 @@ def assign(context, obj, operation):
         material_sharing.note_assignment(context, material)
     selected = _face_selection(mesh, params)
     if params["slot"] == -1:
-        slot = held[0] if held else len(mesh.materials)
+        slot = held[0] if held else appended_slot(context, operation["target"], len(mesh.materials))
     else:
         slot = params["slot"]
     place(obj, mesh, material, slot, selected)
@@ -202,11 +203,12 @@ def also(context, operation, material, editing=False):
         held = slots_holding(other, material)
         # The held slot takes the operation's own datablock (no face moves): the object's private copy and it are one
         # live material, and commit proves the assignment by that datablock (finish_operation).
-        place(other, mesh, material, held[0] if held else len(mesh.materials), [])
+        slot = held[0] if held else appended_slot(context, reference, len(mesh.materials))
+        place(other, mesh, material, slot, [])
         if held:
             give_faces(other, mesh, held)
-        else:   # A new slot: every face (a stale index past the old last slot would read as this one).
-            all_faces_to(mesh, len(mesh.materials) - 1)
+        else:   # A new (or filled empty) slot: every face (a stale index past the old last slot would read as this one).
+            all_faces_to(mesh, slot)
         if not faces_decide(other):
             slots_only.append(other.name[:64])
         names.append((context.extras.get("renames", {}).get(reference) or _live_name(context, reference) or other.name)[:64])

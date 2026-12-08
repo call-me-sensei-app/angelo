@@ -213,6 +213,7 @@ class OBJECT_MT_modifier_add_deform(ModifierAddMenu, Menu):
             self.operator_modifier_add(layout, 'CURVE')
         if ob_type == 'MESH':
             self.operator_modifier_add(layout, 'DISPLACE')
+            self.operator_modifier_add(layout, 'FLESH')   # Angelo (alphabetical, as upstream's menu)
         if ob_type in {'MESH', 'CURVE', 'FONT', 'SURFACE', 'LATTICE'}:
             self.operator_modifier_add(layout, 'HOOK')
         if ob_type == 'MESH':

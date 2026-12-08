@@ -3,6 +3,11 @@
 """Background canvases never preempt a native modal tool or its mouse grab, and no Angelo modal handler keeps what
 is not its input (timers, window events, Blender's hover refresh, the quit key)."""
 
+try:
+    from _bpy import _angelo_texels
+except ImportError:
+    _angelo_texels = None
+
 # The not-connected showcase takes input only over its own 3D view, so the chat beside it stays usable.
 CANVAS_INPUTS = frozenset({"angelo.chat_input", "angelo.studio_input", "angelo.connect_hero",
                            "angelo.chat_launcher_input",   # Angelo in the corner: presses on its own disc only.
@@ -21,6 +26,7 @@ CANVAS_INPUTS = frozenset({"angelo.chat_input", "angelo.studio_input", "angelo.c
 # launch, with the welcome or a What's New card open, the drawn chat passed every click and key on and did nothing.
 PASSIVE_OVERLAYS = frozenset({"angelo.intro", "angelo.card_host", "angelo.providers_page_input",
                               "angelo.bake_maps_note",   # A texture set's progress report: one timer tick, nothing kept.
+                              "angelo.save_version_publish",   # Save Version's deferred report: one timer tick, nothing kept.
                               "angelo.web_export",   # Waiting for the World's picture: its timer, and Esc to cancel.
                               "angelo.markup_viewer"})   # A picture marked up over the 3D view (markup_overlay).
 # Angelo's own modal operators that hold the window's input on purpose: an approval waits for its card's buttons,
@@ -30,9 +36,18 @@ PASSIVE_OVERLAYS = frozenset({"angelo.intro", "angelo.card_host", "angelo.provid
 HOLDING_TOOLS = frozenset({"angelo.accept_native_preview",
                            "angelo.flow_menu",   # Director's Flows popup / Add step, while open: rows, arrows, Esc.
                            "angelo.render_region_draw",   # Dragging a region to render: holds the pointer until done.
+                           "angelo.auto_rig_markers",   # Rig from Markers' modal: drags, M, R, Enter and Esc until done.
                            "angelo.shape_cut",   # Drawing a Shape Cut: holds the pointer until it commits or cancels.
+                           "angelo.light_place",   # Placing a light: holds the pointer and wheel until kept or put back.
+                           "angelo.decal_place",   # Placing decals by hand: clicks place, Esc ends, navigation passes.
+                           # Scatter's paint brush: strokes hold the pointer, Esc ends, navigation passes.
+                           "angelo.scatter_paint",
+                           # The Quick Helpers wheel: open until a choice, a click in its middle, Esc or right click.
+                           "angelo.helper_wheel",
                            # UV Layout by hand: its mesh is mid-layout in Edit Mode; Esc stops, navigation passes.
-                           "angelo.uv_layout_run"})
+                           "angelo.uv_layout_run",
+                           # A Pixel Pencil stroke: holds the pointer from press to release (one native Undo step).
+                           "angelo.pixel_paint"})
 
 # Blender's auto-save waits while any modal operator runs, and the chat's input handler runs in every window that
 # shows the chat: before 1.0.6 Angelo never auto-saved with the chat open. The canvases and overlays above only
@@ -46,7 +61,8 @@ def _native_passive_option():
     overlay on the 1.0.5 app) registers as before instead of failing on an unknown option."""
     try:
         import bpy
-        items = bpy.types.Operator.bl_rna.properties["bl_options"].enum_items.keys()
+        from .rna_fields import property_declarations   # Here, not at load: the gate's decision path imports no bpy.
+        items = property_declarations(bpy.types.Operator.bl_rna)["bl_options"].enum_items.keys()
     except (ImportError, AttributeError, KeyError, TypeError):
         return frozenset()
     return frozenset({PASSIVE_MODAL_OPTION}) if PASSIVE_MODAL_OPTION in items else frozenset()
@@ -98,13 +114,14 @@ def refresh_move(event):
         getattr(event, "mouse_prev_x", None), getattr(event, "mouse_prev_y", None))
 
 
-def bound(event, window_manager, keymap_name, idnames):
+def bound(event, window_manager, keymap_name, idnames=(), *, prefix=""):
     """Whether the person's key map ``keymap_name`` runs one of ``idnames`` on this press (their own keys, never a
-    hard-coded one)."""
+    hard-coded one). A prefix can match a family of operators in the map."""
     keyconfig = getattr(getattr(window_manager, "keyconfigs", None), "user", None)
     keymap = keyconfig.keymaps.get(keymap_name) if keyconfig is not None and event.value == 'PRESS' else None
     return keymap is not None and any(
-        item.idname in idnames and item.active and item.type == event.type and item.value in {'PRESS', 'ANY'}
+        (item.idname in idnames or (prefix and item.idname.startswith(prefix)))
+        and item.active and item.type == event.type and item.value in {'PRESS', 'ANY'}
         and all(getattr(item, name) in (-1, int(getattr(event, name, False))) for name in MODIFIERS)
         for item in keymap.keymap_items)
 
@@ -117,6 +134,28 @@ def quit_shortcut(event, window_manager):
 def overlay_passes(event, window_manager):
     """What every Angelo modal handler passes on wherever the pointer is: what is not input, and the quit key."""
     return not_input(event) or quit_shortcut(event, window_manager)
+
+
+POINTER_EVENTS = frozenset({"MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "LEFTMOUSE", "RIGHTMOUSE", "MIDDLEMOUSE",
+                            "WHEELUPMOUSE", "WHEELDOWNMOUSE", "WHEELINMOUSE", "WHEELOUTMOUSE", "BUTTON4MOUSE",
+                            "BUTTON5MOUSE", "TRACKPADPAN", "TRACKPADZOOM", "MOUSEROTATE", "MOUSESMARTZOOM"})
+
+
+def over_region(event, area, region):
+    """Whether a pointer event is over ``region`` itself: inside its rectangle and not over another region of ``area``
+    drawn on top of it (a header, toolbar or sidebar with Region Overlap). A window-wide hand tool acts only on such
+    events and passes the others on, so the header, the Outliner or Properties keep working while it runs."""
+    if event.type not in POINTER_EVENTS:
+        return True   # Keys (Esc, a shortcut) are the tool's wherever the pointer is.
+    x, y = event.mouse_x, event.mouse_y
+
+    def inside(other):
+        return other.x <= x < other.x + other.width and other.y <= y < other.y + other.height
+    if area is None or region is None or not inside(region):
+        return False
+    own = region.session_uid
+    return not any(other.session_uid != own and other.width > 1 and other.height > 1 and inside(other)
+                   for other in area.regions)
 
 
 def follows_pointer(event_type):
@@ -145,11 +184,10 @@ def sent_away(operator, event, areas, is_chat):
     if abs(event.mouse_x - sent[0]) + abs(event.mouse_y - sent[1]) < SENT_AWAY_PX:
         return False
     operator.just_sent = None
-    chat = next((a for a in areas if a.as_pointer() == operator.focused_area and is_chat(a)), None)
+    chat = next((a for a in areas if a.session_uid == operator.focused_area and is_chat(a)), None)
     history = chat.spaces.active.history if chat is not None else None
     if history and history[-1].body:
         return False
-    operator.release_keyboard()
     return True
 
 
@@ -201,6 +239,8 @@ def _interactions(window, ignored):
     """``(identity, operator)`` of each running modal operator not in ``ignored``."""
     found = []
     for op in getattr(window, "modal_operators", ()):
+        if op is None:   # Its class was just unregistered: Blender cleared and flagged the handler, freed at the next
+            continue     # event (WM_operator_handlers_clear, wm.cc). Nothing runs: no operation in progress.
         identity = operator_identity(op)   # One read each: the hold reads every window once per tick.
         if identity not in ignored:
             found.append((identity or "Blender interaction", op))
@@ -283,6 +323,7 @@ def handler_running(window, identity):
 # and carries neither UNDO flag), a render or bake the person started, and view navigation (a short pause while the
 # person orbits). Never: one of Angelo's own operators, one Angelo started (``angelo_started``), a render whose job
 # has ended (``_interactions``), or the operator a file browser is open for (choosing a file is no half-made edit).
+# The Pixel Pencil's native stroke also holds independently of its Python handler, while it owns its Undo step.
 # An add-on's Python modal holds once it has consumed the person's input (the runtime ``Operator.has_consumed_input``,
 # kept for its life: one of its answers kept an input event; RUNNING_MODAL with PASS_THROUGH counts), or while no
 # input has reached it yet (``has_answered_input``, set when one reaches it at all; invoke sets neither), whatever its
@@ -293,13 +334,15 @@ def handler_running(window, identity):
 # Evidence (learn-l4, stock Blender 5.3.0): reading an object's edit
 # mesh from Python while such a tool ran dropped the person's edit when it ended; break-it reviews 2026-11-13.
 UNREADABLE_TOOL = "the tool"   # A window or operator that could not be read: a tool is assumed (fail closed).
-_OWN = {}   # as_pointer() -> (identity, window as_pointer()) of each modal operator Angelo started, while it runs.
+_OWN = {}   # Operator session number -> (identity, window session number) of each modal operator Angelo started, while it runs.
 LAST_UNREADABLE = [None]   # The last operator read that raised (``operations``).
-LAST_LIVE = [None]   # Every running modal's pointer at the last ``operations`` read.
+LAST_LIVE = [None]   # Every running modal's session number at the last ``operations`` read.
 
 
-def _pointer(op):
-    return op.as_pointer() if hasattr(op, "as_pointer") else id(op)
+def _number(op):
+    """The operator's session number (Operator.session_uid): never given to another operator in this session, so one
+    that ends and another that starts at its address before the next read is never taken for it."""
+    return getattr(op, "session_uid", None) or id(op)
 
 
 def _modals(window_manager, identities=False):
@@ -325,9 +368,9 @@ def _consuming(op):
 
 
 def _browsing(window_manager):
-    """``as_pointer()`` of each operator a file browser is open for now (its fileselect handler)."""
+    """The session number of each operator a file browser is open for now (its fileselect handler)."""
     from . import live_windows
-    return {_pointer(space.active_operator) for window in live_windows.windows(window_manager)
+    return {_number(space.active_operator) for window in live_windows.windows(window_manager)
             for area in live_windows.areas(window) if area.type == "FILE_BROWSER"
             for space in (area.spaces.active,) if getattr(space, "active_operator", None) is not None}
 
@@ -345,7 +388,7 @@ def operations(window_manager):
         except Exception as error:  # noqa: BLE001 - it holds (fail closed), as one entry (break-it review 4, S-C).
             unreadable.append((window, None, UNREADABLE_TOOL, False))
             LAST_UNREADABLE[0] = error
-    live = LAST_LIVE[0] = {_pointer(op) for _window, _identity, op in modals}   # angelo_started's "before" (S8).
+    live = LAST_LIVE[0] = {_number(op) for _window, _identity, op in modals}   # angelo_started's "before" (S8).
     for pointer in [pointer for pointer in _OWN if pointer not in live]:   # Ended: a later one may reuse it.
         _OWN.pop(pointer, None)
     found = list(unreadable)
@@ -361,18 +404,21 @@ def operations(window_manager):
             found.append((window, op, UNREADABLE_TOOL, False))
             LAST_UNREADABLE[0] = error   # edit_tool_hold reports it once.
             continue
-        own = _OWN.get(_pointer(op)) == (identity, _pointer(window))   # Its identity too: never a reused address.
+        own = _OWN.get(_number(op)) == (identity, window.session_uid)   # Its identity too: never a reused address.
         found.append((window, op, name, own))
     try:
         browsing = _browsing(window_manager) if any(not own for *_rest, own in found) else set()
     except Exception:  # noqa: BLE001 - no browser known: every operation holds (fail closed).
         browsing = set()
-    return [(window, name, own) for window, op, name, own in found if op is None or _pointer(op) not in browsing]
+    entries = [(window, name, own) for window, op, name, own in found if op is None or _number(op) not in browsing]
+    if _angelo_texels is not None and _angelo_texels.is_open():
+        entries.append((None, "Pixel Pencil", False))   # Process-wide writer, with the existing Operator label.
+    return entries
 
 
 def editing_tools(window_manager):
     """``[(window, name)]`` of each person's operation in progress (``operations``). An unreadable window manager,
-    window or operator gives ``[(None, UNREADABLE_TOOL)]`` (fail closed); one without windows (background) none."""
+    window or operator gives ``[(None, UNREADABLE_TOOL)]`` (fail closed). An open native stroke has no window."""
     try:
         return [(window, name) for window, name, own in operations(window_manager) if not own]
     except Exception:  # noqa: BLE001 - freed or unreadable RNA: wait rather than read under a running tool.
@@ -402,7 +448,7 @@ class angelo_started:
     def __enter__(self):
         if self.before is None:
             try:
-                self.before = {_pointer(op) for _window, op in _modals(self.window_manager)}
+                self.before = {_number(op) for _window, op in _modals(self.window_manager)}
             except Exception:  # noqa: BLE001 - nothing known before: nothing is claimed after.
                 self.before = None
         return self
@@ -412,13 +458,13 @@ class angelo_started:
             return False
         try:
             from . import live_windows   # Pointers only (no identity read); a modal that ended meanwhile is no claim.
-            now = {_pointer(op) for window in live_windows.every_window(self.window_manager)
+            now = {_number(op) for window in live_windows.every_window(self.window_manager)
                    for op in window.modal_operators}
             if now <= self.before:   # No modal added (the usual case): nothing more to read.
                 return False
             for window, op in _modals(self.window_manager):
-                if _pointer(op) not in self.before:
-                    _OWN[_pointer(op)] = (operator_identity(op), _pointer(window))
+                if _number(op) not in self.before:
+                    _OWN[_number(op)] = (operator_identity(op), window.session_uid)
         except Exception:  # noqa: BLE001
             pass
         return False

@@ -9,6 +9,7 @@ following the provider's queue, the download and its checks. Keys come from the 
 accounts ``FAL_DEV_KEY`` and ``BYTEPLUS_DEV_KEY``); they are held in memory only and never printed.
 
     python3.13 tests/python/angelo_agent/live_media_smoke.py --authorize-billed-runs --out DIR fal-video fal-trellis
+    python3.13 tests/python/angelo_agent/live_media_smoke.py --authorize-billed-runs --out DIR fal-hunyuan-text fal-hunyuan-image
     python3.13 tests/python/angelo_agent/live_media_smoke.py --authorize-billed-runs --out DIR byteplus-video byteplus-stop
 
 With ``--gateway ORIGIN`` the same cases run as a team connection through an Angelo gateway instead, with the
@@ -38,6 +39,8 @@ from angelo_agent.studio_generation import StopSignal  # noqa: E402
 
 PROMPT = "A red rubber ball rolls slowly across a wooden table toward the camera, soft daylight"
 VIDEO_OPTIONS = {"duration": 4, "resolution": "480p", "aspect": "16:9", "audio": False}
+HUNYUAN_OPTIONS = {"polycount": 20000, "texture": True}   # Textured with PBR: the price the person sees by default.
+HUNYUAN_PROMPT = "A small wooden treasure chest with iron bands and a round lock"
 
 
 def key(env, account, service):
@@ -81,7 +84,7 @@ class _Token:
     def __init__(self, token):
         self._token = token
 
-    def access_token(self, stale=""):
+    def access_token(self, stale="", owner=None):
         return self._token
 
     def redact(self, text):
@@ -100,6 +103,24 @@ def binding(mode, secret):
                              GATEWAY + SPECS[team]["gateway_path"], _Token(token), "smoke")
 
 
+def glb_summary(data):
+    """What a GLB holds (from its JSON chunk): meshes, triangles where indexed, materials, images and PBR maps."""
+    try:
+        length = struct.unpack_from("<I", data, 12)[0]
+        doc = json.loads(data[20:20 + length])
+    except (struct.error, ValueError):
+        return {"readable": False}
+    accessors = doc.get("accessors", [])
+    triangles = sum(accessors[p["indices"]]["count"] // 3 for m in doc.get("meshes", []) for p in m.get("primitives", [])
+                    if "indices" in p)
+    pbr = [m.get("pbrMetallicRoughness", {}) for m in doc.get("materials", [])]
+    return {"readable": True, "meshes": len(doc.get("meshes", [])), "triangles": triangles,
+            "materials": len(doc.get("materials", [])), "images": len(doc.get("images", [])),
+            "base_color_maps": sum("baseColorTexture" in m for m in pbr),
+            "metallic_roughness_maps": sum("metallicRoughnessTexture" in m for m in pbr),
+            "normal_maps": sum("normalTexture" in m for m in doc.get("materials", []))}
+
+
 def run(name, work, directory):
     directory.mkdir(parents=True, exist_ok=True)
     events, started = [], time.monotonic()
@@ -116,14 +137,16 @@ def run(name, work, directory):
     for file in result.get("files") or ():
         data = (directory / file).read_bytes()
         result[file] = {"bytes": len(data), "mp4": data[4:8] == b"ftyp", "glb": data[:4] == b"glTF",
-                        "seconds": fal_video.mp4_seconds(data) if file.endswith(".mp4") else None}
+                        "seconds": fal_video.mp4_seconds(data) if file.endswith(".mp4") else None,
+                        **({"contents": glb_summary(data)} if data[:4] == b"glTF" else {})}
     (directory / "events.json").write_text(json.dumps(events, indent=1))
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("cases", nargs="+", choices=("fal-video", "fal-trellis", "byteplus-video", "byteplus-stop"))
+    parser.add_argument("cases", nargs="+", choices=("fal-video", "fal-trellis", "fal-hunyuan-text", "fal-hunyuan-image",
+                                                               "byteplus-video", "byteplus-stop"))
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--keychain-service", default="")
     parser.add_argument("--authorize-billed-runs", action="store_true", help="required: every case is billed")
@@ -147,6 +170,10 @@ def main():
                                                      fal_model, PROMPT, fal_options, inputs, d, e, StopSignal()),
         "fal-trellis": lambda d, e: fal_video.generate_3d(binding("fal_api", key("ANGELO_SMOKE_FAL_KEY", "FAL_DEV_KEY", args.keychain_service)),
                                                           "trellis-2", {"polycount": 20000}, [{"path": str(frame), "name": "ball"}], d, e, StopSignal()),
+        "fal-hunyuan-text": lambda d, e: fal_video.generate_3d(binding("fal_api", key("ANGELO_SMOKE_FAL_KEY", "FAL_DEV_KEY", args.keychain_service)),
+                                                               "hunyuan-3d-3.6", HUNYUAN_OPTIONS, [], d, e, StopSignal(), prompt=HUNYUAN_PROMPT),
+        "fal-hunyuan-image": lambda d, e: fal_video.generate_3d(binding("fal_api", key("ANGELO_SMOKE_FAL_KEY", "FAL_DEV_KEY", args.keychain_service)),
+                                                                "hunyuan-3d-3.6", HUNYUAN_OPTIONS, [{"path": str(frame), "name": "ball"}], d, e, StopSignal()),
         "byteplus-video": lambda d, e: byteplus_video.generate(binding("seedream_api", key("ANGELO_SMOKE_BYTEPLUS_KEY", "BYTEPLUS_DEV_KEY", args.keychain_service)),
                                                                bp_model, PROMPT, bp_options, inputs, d, e, StopSignal()),
     }
@@ -166,6 +193,8 @@ def main():
     cases["byteplus-stop"] = byteplus_stop
     prices = {"fal-video": flow_prices.estimate("fal_api", fal_model, fal_options),
               "fal-trellis": flow_prices.estimate("fal_api", "trellis-2", {"polycount": 20000}, 1),
+              "fal-hunyuan-text": flow_prices.estimate("fal_api", "hunyuan-3d-3.6", HUNYUAN_OPTIONS, 0),
+              "fal-hunyuan-image": flow_prices.estimate("fal_api", "hunyuan-3d-3.6", HUNYUAN_OPTIONS, 1),
               "byteplus-video": flow_prices.estimate("seedream_api", bp_model, bp_options),
               "byteplus-stop": flow_prices.estimate("seedream_api", bp_model, bp_options)}
     for name in args.cases:

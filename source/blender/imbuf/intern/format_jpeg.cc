@@ -315,11 +315,6 @@ static ImBuf *ibJpegImageFromCinfo(jpeg_decompress_struct *cinfo,
       cinfo->dither_mode = JDITHER_ORDERED;
     }
 
-    jpeg_start_decompress(cinfo);
-
-    x = cinfo->output_width;
-    y = cinfo->output_height;
-
     ImColorMode color_mode = ImColorMode::RGBA;
     if (depth == 1) {
       color_mode = ImColorMode::BW;
@@ -329,136 +324,146 @@ static ImBuf *ibJpegImageFromCinfo(jpeg_decompress_struct *cinfo,
     }
 
     if (flag_is_set(flags, ImBufFlags::Test)) {
+      jpeg_calc_output_dimensions(cinfo);
+      x = cinfo->output_width;
+      y = cinfo->output_height;
       jpeg_abort_decompress(cinfo);
       ibuf = IMB_allocImBuf(x, y, ImBufFlags::Zero);
       if (ibuf) {
         ibuf->color_mode = color_mode;
       }
     }
-    else if ((ibuf = IMB_allocImBuf(
-                  x, y, ImBufFlags::ByteData | ImBufFlags::UninitializedPixels)) == nullptr)
-    {
-      jpeg_abort_decompress(cinfo);
-    }
     else {
-      ibuf->color_mode = color_mode;
-      row_stride = cinfo->output_width * depth;
+      jpeg_start_decompress(cinfo);
 
-      row_pointer = (*cinfo->mem->alloc_sarray)(
-          reinterpret_cast<j_common_ptr>(cinfo), JPOOL_IMAGE, row_stride, 1);
+      x = cinfo->output_width;
+      y = cinfo->output_height;
 
-      uchar *byte_data = ibuf->byte_data_for_write();
-      for (y = ibuf->y - 1; y >= 0; y--) {
-        jpeg_read_scanlines(cinfo, row_pointer, 1);
-        rect = byte_data + 4 * y * size_t(ibuf->x);
-        buffer = row_pointer[0];
-
-        switch (depth) {
-          case 1:
-            for (x = ibuf->x; x > 0; x--) {
-              rect[3] = 255;
-              rect[0] = rect[1] = rect[2] = *buffer++;
-              rect += 4;
-            }
-            break;
-          case 3:
-            for (x = ibuf->x; x > 0; x--) {
-              rect[3] = 255;
-              rect[0] = *buffer++;
-              rect[1] = *buffer++;
-              rect[2] = *buffer++;
-              rect += 4;
-            }
-            break;
-          case 4:
-            for (x = ibuf->x; x > 0; x--) {
-              r = *buffer++;
-              g = *buffer++;
-              b = *buffer++;
-              k = *buffer++;
-
-              r = (r * k) / 255;
-              g = (g * k) / 255;
-              b = (b * k) / 255;
-
-              rect[3] = 255;
-              rect[2] = b;
-              rect[1] = g;
-              rect[0] = r;
-              rect += 4;
-            }
-            break;
-        }
+      if ((ibuf = IMB_allocImBuf(
+               x, y, ImBufFlags::ByteData | ImBufFlags::UninitializedPixels)) == nullptr)
+      {
+        jpeg_abort_decompress(cinfo);
       }
+      else {
+        ibuf->color_mode = color_mode;
+        row_stride = cinfo->output_width * depth;
 
-      marker = cinfo->marker_list;
-      while (marker) {
-        if (marker->marker != JPEG_COM) {
-          goto next_stamp_marker;
+        row_pointer = (*cinfo->mem->alloc_sarray)(
+            reinterpret_cast<j_common_ptr>(cinfo), JPOOL_IMAGE, row_stride, 1);
+
+        uchar *byte_data = ibuf->byte_data_for_write();
+        for (y = ibuf->y - 1; y >= 0; y--) {
+          jpeg_read_scanlines(cinfo, row_pointer, 1);
+          rect = byte_data + 4 * y * size_t(ibuf->x);
+          buffer = row_pointer[0];
+
+          switch (depth) {
+            case 1:
+              for (x = ibuf->x; x > 0; x--) {
+                rect[3] = 255;
+                rect[0] = rect[1] = rect[2] = *buffer++;
+                rect += 4;
+              }
+              break;
+            case 3:
+              for (x = ibuf->x; x > 0; x--) {
+                rect[3] = 255;
+                rect[0] = *buffer++;
+                rect[1] = *buffer++;
+                rect[2] = *buffer++;
+                rect += 4;
+              }
+              break;
+            case 4:
+              for (x = ibuf->x; x > 0; x--) {
+                r = *buffer++;
+                g = *buffer++;
+                b = *buffer++;
+                k = *buffer++;
+
+                r = (r * k) / 255;
+                g = (g * k) / 255;
+                b = (b * k) / 255;
+
+                rect[3] = 255;
+                rect[2] = b;
+                rect[1] = g;
+                rect[0] = r;
+                rect += 4;
+              }
+              break;
+          }
         }
 
-        /*
-         * JPEG marker strings are not meant to be null-terminated,
-         * create a null-terminated copy before going further.
-         *
-         * Files saved from Blender pre v4.0 were null terminated,
-         * use `BLI_strnlen` to prevent assertion on passing in too short a string. */
-        str = BLI_strdupn(
-            reinterpret_cast<const char *>(marker->data),
-            BLI_strnlen(reinterpret_cast<const char *>(marker->data), marker->data_length));
+        marker = cinfo->marker_list;
+        while (marker) {
+          if (marker->marker != JPEG_COM) {
+            goto next_stamp_marker;
+          }
 
-        /*
-         * Because JPEG format don't support the
-         * pair "key/value" like PNG, we store the
-         * stamp-info in a single "encode" string:
-         * "Blender:key:value"
-         *
-         * That is why we need split it to the
-         * common key/value here.
-         */
-        if (!STRPREFIX(str, "Blender")) {
           /*
-           * Maybe the file have text that
-           * we don't know "what it's", in that
-           * case we keep the text (with a
-           * key "None").
-           * This is only for don't "lose"
-           * the information when we write
-           * it back to disk.
+           * JPEG marker strings are not meant to be null-terminated,
+           * create a null-terminated copy before going further.
+           *
+           * Files saved from Blender pre v4.0 were null terminated,
+           * use `BLI_strnlen` to prevent assertion on passing in too short a string. */
+          str = BLI_strdupn(
+              reinterpret_cast<const char *>(marker->data),
+              BLI_strnlen(reinterpret_cast<const char *>(marker->data), marker->data_length));
+
+          /*
+           * Because JPEG format don't support the
+           * pair "key/value" like PNG, we store the
+           * stamp-info in a single "encode" string:
+           * "Blender:key:value"
+           *
+           * That is why we need split it to the
+           * common key/value here.
            */
-          IMB_metadata_set_field(ibuf->metadata_for_write(), "None", str);
+          if (!STRPREFIX(str, "Blender")) {
+            /*
+             * Maybe the file have text that
+             * we don't know "what it's", in that
+             * case we keep the text (with a
+             * key "None").
+             * This is only for don't "lose"
+             * the information when we write
+             * it back to disk.
+             */
+            IMB_metadata_set_field(ibuf->metadata_for_write(), "None", str);
+            ibuf->flags |= ImBufFlags::Metadata;
+            MEM_delete(str);
+            goto next_stamp_marker;
+          }
+
+          key = strchr(str, ':');
+          /*
+           * A little paranoid, but the file maybe
+           * is broken... and a "extra" check is better then a segfault :)
+           */
+          if (!key) {
+            MEM_delete(str);
+            goto next_stamp_marker;
+          }
+
+          key++;
+          value = strchr(key, ':');
+          if (!value) {
+            MEM_delete(str);
+            goto next_stamp_marker;
+          }
+
+          *value = '\0'; /* need finish the key string */
+          value++;
+          IMB_metadata_set_field(ibuf->metadata_for_write(), key, value);
           ibuf->flags |= ImBufFlags::Metadata;
           MEM_delete(str);
-          goto next_stamp_marker;
+        next_stamp_marker:
+          marker = marker->next;
         }
 
-        key = strchr(str, ':');
-        /*
-         * A little paranoid, but the file maybe
-         * is broken... and a "extra" check is better then a segfault :)
-         */
-        if (!key) {
-          MEM_delete(str);
-          goto next_stamp_marker;
-        }
-
-        key++;
-        value = strchr(key, ':');
-        if (!value) {
-          MEM_delete(str);
-          goto next_stamp_marker;
-        }
-
-        *value = '\0'; /* need finish the key string */
-        value++;
-        IMB_metadata_set_field(ibuf->metadata_for_write(), key, value);
-        ibuf->flags |= ImBufFlags::Metadata;
-        MEM_delete(str);
-      next_stamp_marker:
-        marker = marker->next;
+        jpeg_finish_decompress(cinfo);
       }
-
-      jpeg_finish_decompress(cinfo);
     }
 
     if (ibuf) {
@@ -688,13 +693,10 @@ static void write_jpeg(jpeg_compress_struct *cinfo, ImBuf *ibuf)
    * Our profiles are only valid for RGB channels. */
   const ColorSpace *colorspace = ibuf->byte_buffer.colorspace;
   if (colorspace && cinfo->in_color_space == JCS_RGB) {
-    Vector<char> icc_profile = IMB_colormanagement_space_to_icc_profile(colorspace);
+    const Vector<char> icc_profile = IMB_colormanagement_space_to_icc_profile(colorspace);
     if (!icc_profile.is_empty()) {
-      icc_profile.prepend({'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0, 0, 1});
-      jpeg_write_marker(cinfo,
-                        JPEG_APP0 + 2,
-                        reinterpret_cast<const JOCTET *>(icc_profile.data()),
-                        icc_profile.size());
+      jpeg_write_icc_profile(
+          cinfo, reinterpret_cast<const JOCTET *>(icc_profile.data()), uint(icc_profile.size()));
     }
   }
 

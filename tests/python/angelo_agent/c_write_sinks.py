@@ -117,7 +117,7 @@ SITES = {
     "python/intern/bpy_angelo_clipboard.cc::write_file::fopen": ANGELO,
     "python/intern/bpy_angelo_guard_confine_beside.cc::make_below::fopen": ANGELO,
     "python/intern/bpy_angelo_guard_confine_paths.cc::open_ungated::fopen": ANGELO,
-    "python/intern/bpy_angelo_guard_confine_writable.cc::guard_create_beside::fopen": ANGELO,
+    "python/intern/bpy_angelo_guard_confine_writable_python.cc::guard_create_beside::fopen": ANGELO,
     "windowmanager/intern/wm_files.cc::WM_angelo_recovery_note_write::fopen": ANGELO,
     # Debug dumps and build tools.
     "blenkernel/intern/dynamicpaint.cc::dynamicPaint_createUVSurface::fopen": DEBUG,

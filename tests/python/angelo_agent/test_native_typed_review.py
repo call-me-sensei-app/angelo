@@ -32,10 +32,13 @@ test_blender_typed_review3.py.
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
 import copy
+import itertools
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
+
+_UIDS = itertools.count(1)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
 from angelo_agent import program_refusals  # noqa: E402
@@ -241,9 +244,12 @@ class FrameAnimatedTests(unittest.TestCase):
 
 def obj(name, parent=None, constraints=(), animated=False, kind="EMPTY", parent_type="OBJECT", data=None, pose=None,
         modifiers=()):
+    if data is not None and not hasattr(data, "session_uid"):
+        data.session_uid = next(_UIDS)
     return NS(name=name, type=kind, parent=parent, parent_type=parent_type, constraints=list(constraints),
               animation_data=channels("location") if animated else None, rigid_body=None, data=data,
-              modifiers=list(modifiers), particle_systems=[], pose=pose, matrix_world=None)
+              modifiers=list(modifiers), particle_systems=[], pose=pose, matrix_world=None,
+              session_uid=next(_UIDS))
 
 
 def rna(**fields):

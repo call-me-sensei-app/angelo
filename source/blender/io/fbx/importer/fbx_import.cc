@@ -6,6 +6,11 @@
  * \ingroup fbx
  */
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
+
 #include "BKE_camera.h"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
@@ -34,6 +39,7 @@
 #include "fbx_import_armature.hh"
 #include "fbx_import_material.hh"
 #include "fbx_import_mesh.hh"
+#include "fbx_import_texture_folder.hh"
 #include "fbx_import_util.hh"
 
 #include "CLG_log.h"
@@ -56,7 +62,7 @@ struct FbxImportContext {
   {
     char basedir[FILE_MAX];
     BLI_path_split_dir_part(params.filepath, basedir, sizeof(basedir));
-    base_dir = basedir;
+    base_dir = params.texture_base.empty() ? std::string(basedir) : params.texture_base;
 
     ufbx_transform root_tr;
     root_tr.translation = ufbx_zero_vec3;
@@ -80,8 +86,8 @@ struct FbxImportContext {
 #endif
   }
 
-  void import_globals(Scene *scene) const;
-  void import_materials();
+  double import_frame_rate(Scene *scene) const;
+  bool import_materials(const TextureFolder *held);
   void import_meshes();
   void import_cameras();
   void import_lights();
@@ -92,31 +98,27 @@ struct FbxImportContext {
   void setup_hierarchy();
 };
 
-void FbxImportContext::import_globals(Scene *scene) const
+double FbxImportContext::import_frame_rate(Scene *scene) const
 {
-  /* Set scene frame-rate to that of FBX file. */
-  double fps = this->fbx.settings.frames_per_second;
-  scene->r.frs_sec = roundf(fps);
-  scene->r.frs_sec_base = scene->r.frs_sec / fps;
+  const double fps = this->fbx.settings.frames_per_second;
+  const double rounded = std::round(fps);
+  if (!(rounded >= 1.0 && rounded <= std::numeric_limits<short>::max())) {
+    BKE_report(this->params.reports,
+               RPT_WARNING,
+               "Invalid FBX frame rate. Using the scene frame rate.");
+    return scene ? scene->frames_per_second() : 24.0;
+  }
+  if (scene) {
+    scene->r.frs_sec = short(rounded);
+    scene->r.frs_sec_base = rounded / fps;
+  }
+  return fps;
 }
 
-void FbxImportContext::import_materials()
+bool FbxImportContext::import_materials(const TextureFolder *held)
 {
-  for (const ufbx_material *fmat : this->fbx.materials) {
-    Material *mat = nullptr;
-    /* Check if a material with this name already exists in the main database */
-    if (this->params.mtl_name_collision_mode == eFBXMtlNameCollisionMode::ReferenceExisting) {
-      mat = (Material *)BKE_libblock_find_name(this->bmain, ID_MA, fmat->name.data);
-    }
-
-    if (mat == nullptr) {
-      mat = io::fbx::import_material(this->bmain, this->base_dir, *fmat);
-      if (this->params.use_custom_props) {
-        read_custom_properties(fmat->props, mat->id, this->params.props_enum_as_string);
-      }
-    }
-    this->mapping.mat_to_material.add(fmat, mat);
-  }
+  return io::fbx::import_materials(
+      this->bmain, this->base_dir, this->fbx, this->params, this->mapping, held);
 }
 
 void FbxImportContext::import_meshes()
@@ -126,7 +128,9 @@ void FbxImportContext::import_meshes()
 
 static bool should_import_camera(const ufbx_scene &fbx, const ufbx_camera *camera)
 {
-  BLI_assert(camera->instances.count > 0);
+  if (camera->instances.count == 0) {
+    return false; /* Ignore if not used by any objects. */
+  }
   const ufbx_node *node = camera->instances[0];
   /* Files produced by MotionBuilder have several cameras at the root,
    * which just map to "viewports" and should not get imported. */
@@ -149,9 +153,6 @@ static bool should_import_camera(const ufbx_scene &fbx, const ufbx_camera *camer
 void FbxImportContext::import_cameras()
 {
   for (const ufbx_camera *fcam : this->fbx.cameras) {
-    if (fcam->instances.count == 0) {
-      continue; /* Ignore if not used by any objects. */
-    }
     if (!should_import_camera(this->fbx, fcam)) {
       continue;
     }
@@ -252,20 +253,40 @@ void FbxImportContext::import_armatures()
   io::fbx::import_armatures(*this->bmain, this->fbx, this->mapping, this->params);
 }
 
+static bool can_import_as_empty(const ufbx_node &node)
+{
+  /* Root cameras and switchers with no children are not imported as empties. */
+  return !node.is_root &&
+         !(ELEM(node.attrib_type, UFBX_ELEMENT_CAMERA, UFBX_ELEMENT_CAMERA_SWITCHER) &&
+           node.node_depth == 1 && node.children.count == 0);
+}
+
+static bool has_importable_objects(const ufbx_scene &fbx)
+{
+  /* A regular node either creates an object, is used by an armature, or becomes an empty. */
+  for (const ufbx_node *node : fbx.nodes) {
+    if (can_import_as_empty(*node) || (node->bone && (!node->is_root || node->bone->is_root))) {
+      return true;
+    }
+  }
+  return std::ranges::any_of(fbx.cameras,
+                             [&](const ufbx_camera *camera) {
+                               return should_import_camera(fbx, camera);
+                             }) ||
+         std::ranges::any_of(fbx.lights, [](const ufbx_light *light) {
+           return light->instances.count > 0;
+         }) ||
+         std::ranges::any_of(fbx.meshes, [](const ufbx_mesh *mesh) {
+           return mesh->instances.count > 0 && mesh_size_supported(*mesh);
+         });
+}
+
 void FbxImportContext::import_empties()
 {
   /* Create empties for fbx nodes. */
   for (const ufbx_node *node : this->fbx.nodes) {
-    /* Ignore root, bones and nodes for which we have created objects already. */
-    if (node->is_root || this->mapping.node_is_blender_bone.contains(node) ||
+    if (!can_import_as_empty(*node) || this->mapping.node_is_blender_bone.contains(node) ||
         this->mapping.el_to_object.contains(&node->element))
-    {
-      continue;
-    }
-    /* Ignore nodes at root for cameras (normally already imported, except for ignored cameras)
-     * and camera switchers. */
-    if (ELEM(node->attrib_type, UFBX_ELEMENT_CAMERA, UFBX_ELEMENT_CAMERA_SWITCHER) &&
-        node->node_depth == 1 && node->children.count == 0)
     {
       continue;
     }
@@ -287,7 +308,7 @@ void FbxImportContext::import_animation(double fps)
 {
   if (this->params.use_anim) {
     io::fbx::import_animations(
-        *this->bmain, this->fbx, this->mapping, fps, this->params.anim_offset);
+        *this->bmain, this->fbx, this->mapping, fps, this->params.anim_offset, this->params.reports);
   }
 }
 
@@ -330,23 +351,47 @@ static void fbx_task_wait_fn(void * /* user */,
    * This means that only one fbx "task group" is effectively scheduled at once. */
 }
 
-void importer_main(Main *bmain, Scene *scene, ViewLayer *view_layer, const FBXImportParams &params)
+bool importer_main(Main *bmain, Scene *scene, ViewLayer *view_layer, const FBXImportParams &params)
 {
   FILE *file = BLI_fopen(params.filepath, "rb");
   if (!file) {
     CLOG_ERROR(&LOG, "Failed to open FBX file '%s'", params.filepath);
-    BKE_reportf(params.reports, RPT_ERROR, "FBX Import: Cannot open file '%s'", params.filepath);
-    return;
+    BKE_reportf(params.reports,
+                RPT_ERROR,
+                "FBX Import: Cannot open file '%s'",
+                BLI_path_basename(params.filepath));
+    return false;
+  }
+
+  /* Accept a UTF-8 signature on an ASCII FBX, as in the Fab header check. */
+  unsigned char prefix[3];
+  if (fread(prefix, 1, sizeof(prefix), file) != sizeof(prefix) || prefix[0] != 0xef ||
+      prefix[1] != 0xbb || prefix[2] != 0xbf)
+  {
+    rewind(file);
   }
 
   ufbx_load_opts opts = {};
+  /* This operator is the FBX importer. The content may have arrived under a different suffix. */
+  opts.file_format = UFBX_FILE_FORMAT_FBX;
   opts.filename.data = params.filepath;
   opts.filename.length = strlen(params.filepath);
   opts.evaluate_skinning = false;
   opts.evaluate_caches = false;
   opts.load_external_files = false;
+  /* Angelo's scoped texture policies read references as the file wrote them, as the Python importer
+   * does: ufbx otherwise makes up a relative filename from the absolute one and the file's
+   * DocumentUrl (Blender writes "/foobar.fbx"), turning a UNC share root "//server/name.png" into
+   * "/server/name.png", which Windows took for a foreign path and looked up beside the FBX. */
+  opts.keep_written_relative_filenames = params.texture_access != eFBXTextureAccess::All;
   opts.clean_skin_weights = true;
   opts.use_blender_pbr_material = true;
+  /* Bound the hierarchy before the recursive Blender armature walks, which share one ancestor path:
+   * measured with -fstack-usage (GCC, release flags) at 1,616 B a level for create_armature_bones
+   * and 1,024 B for find_armatures, so depth 128 needs about 210 KB, a fifth of the 1 MiB main
+   * stack macOS builds link with (Windows: 2 MiB). The background FBX suite exercises depth 128 in
+   * the bone walk and in a mix of object and bone levels; deeper files are refused, never crash. */
+  opts.node_depth_limit = 128;
 
   opts.geometry_transform_handling = UFBX_GEOMETRY_TRANSFORM_HANDLING_MODIFY_GEOMETRY;
   opts.pivot_handling = UFBX_PIVOT_HANDLING_ADJUST_TO_ROTATION_PIVOT;
@@ -374,15 +419,25 @@ void importer_main(Main *bmain, Scene *scene, ViewLayer *view_layer, const FBXIm
 
   if (!fbx) {
     CLOG_ERROR(&LOG,
-               "Failed to import FBX file '%s': '%s'\n",
+               "Failed to import FBX file '%s': '%s'",
                params.filepath,
                fbx_error.description.data);
+    if (fbx_error.type == UFBX_ERROR_NODE_DEPTH_LIMIT) {
+      BKE_report(params.reports, RPT_ERROR, "FBX hierarchy exceeds the import depth limit");
+      return false;
+    }
+    /* Blender's wording: ufbx's description is a fixed text naming the failure, never a path. */
     BKE_reportf(params.reports,
                 RPT_ERROR,
                 "FBX Import: Cannot import file '%s': '%s'",
-                params.filepath,
+                BLI_path_basename(params.filepath),
                 fbx_error.description.data);
-    return;
+    return false;
+  }
+  if (!has_importable_objects(*fbx)) {
+    ufbx_free_scene(fbx);
+    BKE_report(params.reports, RPT_WARNING, "FBX file contains no importable objects");
+    return false;
   }
 
   if (view_layer) {
@@ -396,14 +451,30 @@ void importer_main(Main *bmain, Scene *scene, ViewLayer *view_layer, const FBXIm
     }
   }
 
+  /* Angelo: with a texture folder a check found (#FBXImportParams::texture_root_identity), it is held
+   * and compared with that identity before anything in the scene changes, and textures are read
+   * through that very handle; another folder imports nothing. */
+  std::optional<TextureFolder> held_folder;
+  if (params.texture_access == eFBXTextureAccess::Folder && !params.texture_root_identity.empty()) {
+    char basedir[FILE_MAX];
+    BLI_path_split_dir_part(params.filepath, basedir, sizeof(basedir));
+    held_folder.emplace(params.texture_base.empty() ? std::string(basedir) : params.texture_base,
+                        params.texture_root,
+                        params.texture_root_identity);
+    if (held_folder->refused()) {
+      BKE_report(params.reports,
+                 RPT_ERROR,
+                 "The FBX texture folder changed since Angelo checked it; nothing was imported");
+      ufbx_free_scene(fbx);
+      return false;
+    }
+  }
+
   //@TODO: do we need to sort objects by name? (faster to create within blender)
 
   FbxImportContext ctx(bmain, fbx, params);
 
-  const double fps = fbx->settings.frames_per_second;
-  if (scene) {
-    ctx.import_globals(scene);
-  }
+  const double fps = ctx.import_frame_rate(scene);
 
 #ifdef FBX_DEBUG_PRINT
   {
@@ -433,7 +504,13 @@ void importer_main(Main *bmain, Scene *scene, ViewLayer *view_layer, const FBXIm
   }
 #endif
 
-  ctx.import_materials();
+  if (!ctx.import_materials(held_folder ? &*held_folder : nullptr)) {
+    BKE_report(params.reports,
+               RPT_ERROR,
+               "The FBX texture folder changed since Angelo checked it; nothing was imported");
+    ufbx_free_scene(fbx);
+    return false;
+  }
   ctx.import_armatures();
   ctx.import_meshes();
   ctx.import_cameras();
@@ -481,6 +558,7 @@ void importer_main(Main *bmain, Scene *scene, ViewLayer *view_layer, const FBXIm
   }
 
   DEG_relations_tag_update(bmain);
+  return true;
 }
 
 }  // namespace io::fbx

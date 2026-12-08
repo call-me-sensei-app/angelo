@@ -992,7 +992,9 @@ unique_ptr<BVHNode> BVHBuild::create_leaf_node(const BVHRange &range,
       p_type[type_index].push_back(ref.prim_type());
       p_index[type_index].push_back(ref.prim_index());
       p_object[type_index].push_back(ref.prim_object());
-      p_time[type_index].push_back(make_float2(ref.time_from(), ref.time_to()));
+      if (need_prim_time) {
+        p_time[type_index].push_back(make_float2(ref.time_from(), ref.time_to()));
+      }
 
       bounds[type_index].grow(ref.bounds());
       visibility[type_index] |= objects[ref.prim_object()]->visibility_for_tracing();
@@ -1006,25 +1008,42 @@ unique_ptr<BVHNode> BVHBuild::create_leaf_node(const BVHRange &range,
 
   /* Create leaf nodes for every existing primitive.
    *
-   * Here we write primitive types, indices and objects to a temporary array.
-   * This way we keep all the heavy memory allocation code outside of the
-   * thread lock in the case of spatial split building.
-   *
-   * TODO(sergey): With some pointer trickery we can write directly to the
-   * destination buffers for the non-spatial split BVH.
-   */
+   * For regular (non-spatial-split) BVH builds, each thread owns a disjoint range in the
+   * pre-sized packed arrays, so write directly into [range.start(), range.start() + num_new_prims)
+   * without intermediate flattening buffers or extra memcpys. For spatial split builds, stage
+   * into stack-backed local buffers outside the spin lock. */
   unique_ptr<BVHNode> leaves[PRIMITIVE_NUM + 1];
   int num_leaves = 0;
-  size_t start_index = 0;
+  size_t local_offset = 0;
   vector<int, LeafStackAllocator> local_prim_type;
   vector<int, LeafStackAllocator> local_prim_index;
   vector<int, LeafStackAllocator> local_prim_object;
   vector<float2, LeafTimeStackAllocator> local_prim_time;
-  local_prim_type.resize(num_new_prims);
-  local_prim_index.resize(num_new_prims);
-  local_prim_object.resize(num_new_prims);
-  if (need_prim_time) {
-    local_prim_time.resize(num_new_prims);
+  int *dst_prim_type = nullptr;
+  int *dst_prim_index = nullptr;
+  int *dst_prim_object = nullptr;
+  float2 *dst_prim_time = nullptr;
+  if (num_new_prims > 0) {
+    if (params.use_spatial_split) {
+      local_prim_type.resize(num_new_prims);
+      local_prim_index.resize(num_new_prims);
+      local_prim_object.resize(num_new_prims);
+      dst_prim_type = local_prim_type.data();
+      dst_prim_index = local_prim_index.data();
+      dst_prim_object = local_prim_object.data();
+      if (need_prim_time) {
+        local_prim_time.resize(num_new_prims);
+        dst_prim_time = local_prim_time.data();
+      }
+    }
+    else {
+      dst_prim_type = &prim_type[range.start()];
+      dst_prim_index = &prim_index[range.start()];
+      dst_prim_object = &prim_object[range.start()];
+      if (need_prim_time) {
+        dst_prim_time = &prim_time[range.start()];
+      }
+    }
   }
   for (int i = 0; i < PRIMITIVE_NUM; ++i) {
     const int num = (int)p_type[i].size();
@@ -1034,19 +1053,19 @@ unique_ptr<BVHNode> BVHBuild::create_leaf_node(const BVHRange &range,
       Transform aligned_space;
       bool alignment_found = false;
       for (int j = 0; j < num; ++j) {
-        const int index = start_index + j;
-        local_prim_type[index] = p_type[i][j];
-        local_prim_index[index] = p_index[i][j];
-        local_prim_object[index] = p_object[i][j];
+        const size_t index = local_offset + j;
+        dst_prim_type[index] = p_type[i][j];
+        dst_prim_index[index] = p_index[i][j];
+        dst_prim_object[index] = p_object[i][j];
         if (need_prim_time) {
-          local_prim_time[index] = p_time[i][j];
+          dst_prim_time[index] = p_time[i][j];
         }
         if (params.use_unaligned_nodes && !alignment_found) {
           alignment_found = unaligned_heuristic.compute_aligned_space(p_ref[i][j], &aligned_space);
         }
       }
       unique_ptr<LeafNode> leaf_node = make_unique<LeafNode>(
-          bounds[i], visibility[i], start_index, start_index + num);
+          bounds[i], visibility[i], local_offset, local_offset + num);
       if (true) {
         float time_from = 1.0f;
         float time_to = 0.0f;
@@ -1071,13 +1090,15 @@ unique_ptr<BVHNode> BVHBuild::create_leaf_node(const BVHRange &range,
         leaf_node->set_aligned_space(aligned_space);
       }
       leaves[num_leaves++] = std::move(leaf_node);
-      start_index += num;
+      local_offset += num;
     }
   }
   /* Get size of new data to be copied to the packed arrays. */
-  const int num_new_leaf_data = start_index;
+  const int num_new_leaf_data = local_offset;
   const size_t new_leaf_data_size = sizeof(int) * num_new_leaf_data;
-  /* Copy actual data to the packed array. */
+  size_t start_index = 0;
+  /* Copy actual data to the packed array for spatial split builds; regular builds already wrote
+   * directly into [range.start(), range.start() + num_new_leaf_data). */
   if (params.use_spatial_split) {
     spatial_spin_lock.lock();
     /* We use first free index in the packed arrays and mode pointer to the
@@ -1126,20 +1147,7 @@ unique_ptr<BVHNode> BVHBuild::create_leaf_node(const BVHRange &range,
     spatial_spin_lock.unlock();
   }
   else {
-    /* For the regular BVH builder we simply copy new data starting at the
-     * range start. This is totally thread-safe, all threads are living
-     * inside of their own range.
-     */
     start_index = range.start();
-    if (new_leaf_data_size > 0) {
-      memcpy(&prim_type[start_index], local_prim_type.data(), new_leaf_data_size);
-      memcpy(&prim_index[start_index], local_prim_index.data(), new_leaf_data_size);
-      memcpy(&prim_object[start_index], local_prim_object.data(), new_leaf_data_size);
-      if (need_prim_time) {
-        memcpy(
-            &prim_time[start_index], local_prim_time.data(), sizeof(float2) * num_new_leaf_data);
-      }
-    }
   }
 
   /* So far leaves were created with the zero-based index in an arrays,

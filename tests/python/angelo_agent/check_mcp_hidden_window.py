@@ -103,6 +103,16 @@ def angelo_pids(binary):
             if len(line.split(None, 1)) == 2 and line.split(None, 1)[1].strip() == str(binary)]
 
 
+def session_pids(binary):
+    """The Angelo processes no Angelo started: a session's own process, never its worker Blenders (the same binary,
+    started once its agent has a connection; a billed Windows run counted one as the session, 2026-11-26)."""
+    listing = subprocess.run(["/bin/ps", "-U", str(os.getuid()), "-o", "pid=,ppid=,comm="], capture_output=True,
+                             text=True)
+    rows = [line.split(None, 2) for line in listing.stdout.splitlines()]
+    every = {int(row[0]) for row in rows if len(row) == 3 and row[2].strip() == str(binary)}
+    return sorted(int(row[0]) for row in rows if len(row) == 3 and int(row[0]) in every and int(row[1]) not in every)
+
+
 def front_pid():
     asn = subprocess.run(["/usr/bin/lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
     info = subprocess.run(["/usr/bin/lsappinfo", "info", "-only", "pid", asn], capture_output=True, text=True).stdout
@@ -214,6 +224,14 @@ def end_all(binary):
     wait_for(lambda: not angelo_pids(binary), 60)
 
 
+def phase_label(state, name):
+    """A connected app of its own for one phase: an app's conversation keeps the mode it ended in as the floor of its
+    next one (``external_settings.record_end``), so a phase after one that narrowed to Ask (or Claude Code's own
+    run, which may) would wait for the person instead of editing (ab-opus, 2026-11-26)."""
+    from angelo_agent.external_clients import AppRegistry
+    return AppRegistry(state).connect("other", name)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", required=True)
@@ -252,7 +270,7 @@ def main():
     access = (out / "access.txt").read_text() if (out / "access.txt").is_file() else "not written"
     if access != "True":
         sys.exit("The test profile's copy could not turn on app access (%s); see access-on.log." % access)
-    label = AppRegistry(state).connect(CLIENT)
+    label = phase_label(state, "proof-plain")   # Its own: never the floor Claude Code's run may leave.
     launcher = resources / "scripts/angelo/angelo_mcp.py"
     python = sys.executable
     report, log = {"steps": []}, open(out / "launcher.log", "w")
@@ -271,7 +289,7 @@ def main():
     step("tools", {"angelo_show", "angelo_send", "angelo_read", "angelo_answer_approval"} <= tools, tools=sorted(tools))
     watch = Watch(binary, front)
     opened, _raw = client.call("angelo_open_file", {"file": str(source), "caps": {"usd": 2}})
-    pids = wait_for(lambda: angelo_pids(binary), 30)
+    pids = wait_for(lambda: session_pids(binary), 30)
     step("opened_hidden", opened.get("hidden") is True and len(pids) == 1, result=opened, pids=pids,
          app_type=pids and app_type(pids[0]), shot=screenshot(out, "1-hidden"))
     sent, _raw = client.call("angelo_send", {"message": SEND, "wait_seconds": 120})
@@ -320,10 +338,10 @@ def main():
     step("shown", shown.get("shown") is True and onscreen_windows(pids[0]) > 0 and "Foreground" in shown_type
          and front_pid() == pids[0], result=shown, app_type=shown_type, shot=screenshot(out, "3-shown-with-card"))
     client.end()
-    step("shown_window_outlives_the_launcher", wait_for(lambda: pids[0] in angelo_pids(binary), 5))
+    step("shown_window_outlives_the_launcher", wait_for(lambda: pids[0] in session_pids(binary), 5))
     end_all(binary)
     # 6: close saves beside the source.
-    client = Client(python, launcher, environ, log, label, state)
+    client = Client(python, launcher, environ, log, phase_label(state, "proof-close"), state)
     client.call("angelo_open_file", {"file": str(source)})
     client.call("angelo_send", {"message": SEND, "wait_seconds": 120})
     read_until(client, lambda s: s.get("turn") in ("idle", "done", "ended"), 240)
@@ -360,7 +378,7 @@ def main():
     # 8: a one-minute time cap ends the session with its edits saved.
     for leftover in out.glob("proof.angelo-*.blend"):
         leftover.unlink()
-    client = Client(python, launcher, environ, log, label, state)
+    client = Client(python, launcher, environ, log, phase_label(state, "proof-cap"), state)
     client.call("angelo_open_file", {"file": str(source), "caps": {"minutes": 1}})
     client.call("angelo_send", {"message": SEND, "wait_seconds": 50})
     gone = wait_for(lambda: not angelo_pids(binary), 150)

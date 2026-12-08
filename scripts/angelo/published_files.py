@@ -45,14 +45,16 @@ class Dropped(PublishError):
 class Item:
     """A file to publish or to check: its object key, local path, size, SHA-256 and headers. ``path`` is None for a
     file written from memory (a checksum file) or one only checked on the public domain; ``size`` is None when it
-    is only known from the published checksum."""
+    is only known from the published checksum. Bound installers carry their captured file object in ``input_file``
+    instead of a local path."""
 
-    def __init__(self, version, name, path, size, sha256, platform=None):
+    def __init__(self, version, name, path, size, sha256, platform=None, *, input_file=None):
         self.version, self.name, self.path, self.size, self.sha256, self.platform = (
             version, name, path, size, sha256, platform)
         self.key = layout.object_key(version, name)
         self.url = layout.url(version, name)
         self.headers = layout.headers(name)
+        self.input_file = input_file
         self.source = None   # A delta's older version; None for an installer and a checksum file.
         self.signs = None    # A detached signature's installer name (``<installer>.minisig``); None otherwise.
 

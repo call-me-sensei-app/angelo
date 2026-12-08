@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Blender's own jobs behind the job contract: the runner base, renders and background exports.
 
-The bake runners are in ``job_bakes``. Each runner starts one window-manager job
-with Blender's operator (INVOKE, or the exporter's background-job option), reads
-its progress and stops it through ``_bpy._angelo_jobs`` (Python has neither), and
-on the job's end restores the settings it applied for the job (``job_settings``)
-and publishes or discards its output (``job_outputs``).
+The bake runners are in ``job_bakes``. Each runner starts one window-manager job with Blender's operator (INVOKE, or the
+exporter's background-job option), reads its progress and stops it through ``_bpy._angelo_jobs`` (Python has neither),
+and on the job's end restores the settings it applied for the job (``job_settings``) and publishes or discards its
+output (``job_outputs``).
 
 Admission (``admit``, run by the constructor before approval and again at start,
 since a queued job's scene can change meanwhile) refuses what Blender would refuse
@@ -26,9 +25,8 @@ Reasons and notes are English (the model reads them); fixed ones are marked with
 """
 
 import bpy
-
-from . import job_dispatch, job_manager, job_outputs, job_recovery, live_target
-from . import job_render_outputs as render_outputs
+from . import job_dispatch, job_manager, job_outputs, job_recovery, live_target, owned_paths
+from . import job_failure_reports as failure_reports, job_render_outputs as render_outputs
 from . import job_render_child, job_render_video, render_extensions, render_reach
 from .job_manager import NOT_PUBLISHED, JobStartError
 from .job_render_keep import KeepFrames
@@ -63,9 +61,10 @@ class Runner:
     beside = ()              # Names its exporter writes beside the output, published with it (taken: the set moves).
     window = live_target.WindowAttribute()   # Live at each tick, or None once freed (a load, a closed window).
     scene = live_target.SceneAttribute()     # Live at each tick, or None once deleted.
+    layer = live_target.ViewLayerAttribute()
 
     def __init__(self, window, request, workspace):
-        self.window, self.scene = window, window.scene
+        self.window, self.scene, self.layer = window, window.scene, getattr(window, "view_layer", None)
         self.scene_uid = self.scene.session_uid
         # The manager names the job (JobManager.submit) after admission and before start.
         self.identity, self.request, self.workspace = None, request, workspace
@@ -94,7 +93,9 @@ class Runner:
         if self.window is None or self.scene is None or self.window.scene != self.scene:
             raise JobStartError("The job's scene is no longer shown in its window", code="STALE_CONTEXT")
         self.admit()  # Again: a queued job's scene may have changed since its approval.
+        failure_reports.discard(self.scene, self.job_type)   # An earlier run's reports: never this job's cause.
         render_extensions.recheck(self)  # The add-on or script Python it would run, too.
+        self.start_facts = self.describe()   # Still admission. A launch callback can change what this reads.
         self.startup_effects_possible = True  # Never reset by cleanup: callbacks may have other effects.
         try:
             self.overrides = Overrides(self.scene, self.identity)
@@ -152,7 +153,7 @@ class Runner:
 
     def finish(self, stopped):
         """Restore the job's settings, then publish or discard: ``(status, reason, receipt)``."""
-        unrestored = (self.overrides.restore() if self.overrides is not None   # Or put back early (EncodePhase).
+        unrestored = self.unrestored = (self.overrides.restore() if self.overrides is not None   # Early: EncodePhase.
                       else list(getattr(self, "restored_early", None) or []))
         if self.moved is not None:
             status, reason, receipt = self._moved(job_outputs.MOVED)
@@ -163,6 +164,8 @@ class Runner:
                 status, reason, receipt = self._moved(str(error))
         if unrestored:  # Never silent: the person hears which of their settings Blender did not take back.
             receipt = dict(receipt, unrestored=unrestored[:8])
+        if status == "failed":   # Why, in Blender's words: the job's own reports (job_failure_reports).
+            receipt = failure_reports.attach(receipt, failure_reports.take(self.scene, self.job_type))
         return status, reason, receipt
 
     def abandon(self):
@@ -171,7 +174,9 @@ class Runner:
 
     def _invoke(self, operator, override=None, **properties):
         try:
-            with bpy.context.temp_override(window=self.window, **(override or {})):
+            roots = [self.staging.path] if self.staging is not None else []   # Only its staging is Angelo's own.
+            with owned_paths.angelo_writes(*roots), bpy.context.temp_override(window=self.window), \
+                    bpy.context.temp_override(**(override or {})):
                 result = operator('INVOKE_DEFAULT', **properties)
         except RuntimeError as error:  # Blender's own refusal: its error report says what to change.
             reason = " ".join(str(error).split()).removeprefix("Error: ")

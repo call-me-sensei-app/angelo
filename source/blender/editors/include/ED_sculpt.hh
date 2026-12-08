@@ -68,6 +68,13 @@ namespace undo {
 
 void register_type(UndoType *ut);
 
+/**
+ * Reconcile completed async sculpt undo step sizes non-blockingly, and if the total undo stack
+ * size would exceed `memory_limit`, wait for any remaining pending sculpt compression tasks so
+ * memory eviction always operates on exact compressed sizes.
+ */
+void reconcile_step_sizes_for_memory_limit(UndoStack *ustack, size_t memory_limit);
+
 /** Runtime state that Main serialization omits, owned only by typed MemFile boundaries. */
 struct MainUndoState;
 MainUndoState *main_undo_state_capture(Main &bmain, const char **r_error);

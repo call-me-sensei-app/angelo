@@ -30,6 +30,7 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from . import character_layout as layout
+from . import mesh_transform
 from .flow_fanout import part_label
 
 CLOTHING = frozenset({"INNER", "OUTER", "LOWER", "FOOTWEAR"})
@@ -46,14 +47,30 @@ class ComposeError(ValueError):
 
 
 def _vertices(obj):
-    count = len(obj.data.vertices)
-    data = np.empty(count * 3)
-    obj.data.vertices.foreach_get("co", data)
-    return data.reshape(count, 3)
+    """The positions ``obj`` shows at rest: its reference shape key's when it has keys, else its vertices."""
+    keys = obj.data.shape_keys
+    points = keys.reference_key.data if keys is not None and keys.reference_key is not None else obj.data.vertices
+    data = np.empty(len(points) * 3)
+    points.foreach_get("co", data)
+    return data.reshape(-1, 3)
 
 
-def _set_vertices(obj, vertices):
-    obj.data.vertices.foreach_set("co", np.asarray(vertices, float).ravel())
+def _point_sets(mesh):
+    """Every set of positions ``mesh`` holds: its vertices and, with shape keys, each key (Blender shows a keyed mesh
+    from its keys, the reference key at rest, never from the vertices)."""
+    return [mesh.vertices] + ([key.data for key in mesh.shape_keys.key_blocks] if mesh.shape_keys else [])
+
+
+def _move(obj, scale, move):
+    """Scale, then move, every position of ``obj`` (``v * scale + move``): the vertices and each shape key alike, so a
+    key keeps its offsets in the placed size. A mirroring scale also reverses the faces, as Blender's Apply."""
+    scale, move = np.asarray(scale, float), np.asarray(move, float)
+    for points in _point_sets(obj.data):
+        data = np.empty(len(points) * 3)
+        points.foreach_get("co", data)
+        points.foreach_set("co", (data.reshape(-1, 3) * scale + move).ravel())
+    if np.prod(scale) < 0:
+        obj.data.flip_normals()
     obj.data.update()
 
 
@@ -62,17 +79,29 @@ def _one_mesh(window, objects, name):
     meshes = [o for o in objects if o.type == 'MESH']
     if not meshes:
         raise ComposeError(f"The model for '{name}' contains no mesh")
-    for obj in meshes:
-        world = obj.matrix_world.copy()
+    # Before any parent is baked or unparented: each part's world, and whether a zero scale collapsed it.
+    worlds = [(obj.matrix_world.copy(), mesh_transform.collapsed(obj)) for obj in meshes]
+    for obj, (world, flat) in zip(meshes, worlds):
         obj.parent = None
         obj.data = obj.data.copy() if obj.data.users > 1 else obj.data
-        obj.data.transform(world)
+        # Faces reversed for a mirrored part (a GLB node with a -1 scale): baked inside out, it would turn
+        # _mask_hidden's ray casts and _push_outside's Shrinkwrap (outside only) around.
+        # A collapsed part flattens as before, keeping its side. Shape keys are baked with it (Blender shows a keyed
+        # part from its keys), and its vertices then match its reference key, so every later step reads what is shown.
+        mesh_transform.bake(obj.data, world, flat=flat, shape_keys=True)
+        keys = obj.data.shape_keys
+        if keys is not None and keys.reference_key is not None:
+            rest = np.empty(len(obj.data.vertices) * 3)
+            keys.reference_key.data.foreach_get("co", rest)
+            obj.data.vertices.foreach_set("co", rest)
+            obj.data.update()
         obj.matrix_world.identity()
     for obj in objects:
         if obj.type != 'MESH':
             bpy.data.objects.remove(obj)
     target = meshes[0]
     if len(meshes) > 1:
+        _own_key_channels(meshes)
         override = dict(active_object=target, object=target, selected_objects=meshes, selected_editable_objects=meshes)
         if isinstance(window, bpy.types.Window):
             override["window"] = window
@@ -82,18 +111,106 @@ def _one_mesh(window, objects, name):
     return target
 
 
+KEY_NAME_BYTES = 63   # A shape key's name in Blender: 64 bytes with its terminator, cut (UTF-8 safe) when longer.
+
+
+def _key_state(block):   # Compared exactly: two weights a rounding would merge are still two.
+    return (block.value, block.mute, block.vertex_group, block.relative_key.name, block.slider_min, block.slider_max,
+            block.interpolation)
+
+
+def _free_name(name, taken):
+    """``name`` with the first ``.NNN`` suffix no name in ``taken`` has, the name cut (on a character boundary) so
+    the whole fits a shape key name: a suffix Blender cut off would merge the keys again."""
+    number = 1
+    while True:
+        suffix = ".%03d" % number
+        room = KEY_NAME_BYTES - len(suffix.encode())
+        stem = name.encode()[:room].decode("utf-8", errors="ignore")
+        if stem + suffix not in taken:
+            return stem + suffix
+        number += 1
+
+
+def _own_key_channels(meshes):
+    """Join merges shape keys by name into one, with one value: two glTF nodes sharing a mesh with different morph
+    weights would change shape on one side. A name parts use with different settings becomes one per part."""
+    first, taken = {}, {block.name for obj in meshes if obj.data.shape_keys for block in obj.data.shape_keys.key_blocks}
+    for obj in meshes:
+        keys = obj.data.shape_keys
+        if keys is None:
+            continue
+        for block in keys.key_blocks:
+            if block == keys.reference_key or first.setdefault(block.name, _key_state(block)) == _key_state(block):
+                continue
+            block.name = _free_name(block.name, taken)
+            taken.add(block.name)
+            first[block.name] = _key_state(block)
+
+
+def _shown(obj):
+    """``obj``'s vertex positions and normals (local) as the scene shows it: its evaluated mesh (shape keys at their
+    values) when that keeps its vertices, else its own."""
+    evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    mesh = evaluated.to_mesh()
+    try:
+        source = mesh if len(mesh.vertices) == len(obj.data.vertices) else obj.data
+        count = len(source.vertices)
+        positions, normals = np.empty(count * 3), np.empty(count * 3)
+        source.vertices.foreach_get("co", positions)
+        source.vertex_normals.foreach_get("vector", normals)
+    finally:
+        evaluated.to_mesh_clear()
+    return positions.reshape(-1, 3), normals.reshape(-1, 3)
+
+
 def _bvh(obj):
     bm = bmesh.new()
     bm.from_mesh(obj.data)
+    positions, _normals = _shown(obj)   # The pose placed: what covers is what the scene shows.
+    for vertex, position in zip(bm.verts, positions):
+        vertex.co = position
     bm.transform(obj.matrix_world)
+    # bm.transform moves the vertices only. Tessellation (BVHTree.FromBMesh, calc_loop_triangles) projects each ngon
+    # along its stored normal, so a turned or mirrored object's concave ngon can be triangulated across its notch.
+    bm.normal_update()
     tree = BVHTree.FromBMesh(bm)
     bm.free()
     return tree
 
 
-def _push_outside(obj, body, offset):
+def _shown_positions(obj):
+    evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    mesh = evaluated.to_mesh()
+    try:
+        data = np.empty(len(mesh.vertices) * 3)
+        mesh.vertices.foreach_get("co", data)
+    finally:
+        evaluated.to_mesh_clear()
+    return data.reshape(-1, 3)
+
+
+def _shrinkwrap(obj, body, offset):
     modifier = obj.modifiers.new("angelo_outside", 'SHRINKWRAP')
     modifier.target, modifier.wrap_method, modifier.wrap_mode, modifier.offset = body, 'NEAREST_SURFACEPOINT', 'OUTSIDE', offset
+    return modifier
+
+
+def _push_outside(obj, body, offset):
+    keyed = obj.data.shape_keys is not None
+    before = _shown_positions(obj) if keyed else None
+    modifier = _shrinkwrap(obj, body, offset)
+    if keyed:   # The push moves every shape key alike (a baked copy would drop the keys).
+        after = _shown_positions(obj)
+        obj.modifiers.remove(modifier)
+        if before.shape == after.shape == (len(obj.data.vertices), 3):
+            for points in _point_sets(obj.data):
+                data = np.empty(len(points) * 3)
+                points.foreach_get("co", data)
+                points.foreach_set("co", (data.reshape(-1, 3) + (after - before)).ravel())
+            obj.data.update()
+            return
+        modifier = _shrinkwrap(obj, body, offset)   # Another modifier changed the count: bake as before.
     depsgraph = bpy.context.evaluated_depsgraph_get()
     evaluated = obj.evaluated_get(depsgraph)
     mesh = bpy.data.meshes.new_from_object(evaluated, depsgraph=depsgraph)
@@ -120,17 +237,18 @@ def _mask_hidden(obj, covers, height):
     world = obj.matrix_world
     normal_matrix = world.to_3x3().inverted().transposed()
     hidden = []
-    for vertex in obj.data.vertices:
-        co = world @ vertex.co
-        normal = (normal_matrix @ vertex.normal).normalized()
+    positions, normals = _shown(obj)
+    for index, (local, local_normal) in enumerate(zip(positions, normals)):
+        co = world @ Vector(local)
+        normal = (normal_matrix @ Vector(local_normal)).normalized()
         if any(tree.ray_cast(co - normal * 1e-4, -normal, poke)[0] is not None for tree in covers):
-            hidden.append(vertex.index)
+            hidden.append(index)
             continue
         origin = co + normal * 2e-3
         seen = any(direction.dot(normal) >= 0.2 and all(tree.ray_cast(origin, direction, far)[0] is None for tree in covers)
                    for direction in directions)
         if not seen:
-            hidden.append(vertex.index)
+            hidden.append(index)
     if hidden:
         group = obj.vertex_groups.get(MASK_GROUP) or obj.vertex_groups.new(name=MASK_GROUP)
         group.add(hidden, 1.0, 'REPLACE')
@@ -192,7 +310,7 @@ def _compose(window, value, parts, body_part, height, paths, import_model, colle
         objects[part["id"]] = obj
     body = objects[body_part["id"]]
     scale, move = layout.body_transform(_vertices(body), height)
-    _set_vertices(body, _vertices(body) * np.array(scale) + np.array(move))
+    _move(body, scale, move)
     sheet_frame = layout.Frame(body_part["box"], height)
     grounding = value.get("grounding") or {}
     image_frame = layout.Frame(grounding["body"], height) if grounding.get("body") else None
@@ -212,7 +330,7 @@ def _compose(window, value, parts, body_part, height, paths, import_model, colle
         scale, move, info = layout.place(part["kind"], vertices, box, frame, body_part.get("profile"), body_vertices,
                                          sheet_frame=sheet_frame)
         info["grounded"] = float(grounded)
-        _set_vertices(obj, vertices * np.array(scale) + np.array(move))
+        _move(obj, scale, move)
         placements[part["id"]] = {k: round(v, 3) for k, v in info.items()}
         if part["kind"] in FITTED:
             _push_outside(obj, body, OUTSIDE_OFFSET_SHARE * height)

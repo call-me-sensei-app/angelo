@@ -8,6 +8,7 @@
  * Window management, wrap GHOST.
  */
 
+#include <optional>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -47,6 +48,7 @@
 
 #include "BLT_translation.hh"
 
+#include "BKE_angelo_document_resume.hh"
 #include "BKE_autoexec.hh"
 #include "BKE_blender_version.h"
 #include "BKE_context.hh"
@@ -66,6 +68,8 @@
 #include "RNA_access.hh"
 #include "RNA_enum_types.hh"
 
+#include "WM_angelo_gpu_startup.hh"
+#include "WM_angelo_wake.hh"
 #include "WM_api.hh"
 #include "WM_keymap.hh"
 #include "WM_types.hh"
@@ -201,7 +205,13 @@ enum ModSide {
  * \{ */
 
 static void wm_window_set_drawable(wmWindowManager *wm, wmWindow *win, bool activate);
-static bool wm_window_timers_process(const bContext *C, int *sleep_us_p);
+/**
+ * Angelo: how many #wm_window_timers_process loops run (a timer's callback can process events and
+ * timers again). While any runs, removed timers are only tagged: each loop's iterator already holds
+ * its next timer, so freeing one under it (a window closed by code a timer ran: a job's init
+ * evaluating a driver) would leave the loop reading freed memory. The outermost loop deletes them.
+ */
+static int wm_timers_processing = 0;
 static uint8_t wm_ghost_modifier_query(const enum ModSide side);
 
 bool wm_get_screensize(int r_size[2])
@@ -314,7 +324,10 @@ void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)
       WM_event_timer_remove(wm, win, &wt);
     }
   }
-  wm_window_timers_delete_removed(wm);
+  /* Angelo: inside the timer loop the tagged timers wait for its end (#wm_timers_processing). */
+  if (wm_timers_processing == 0) {
+    wm_window_timers_delete_removed(wm);
+  }
 
   if (win->runtime->eventstate) {
     MEM_delete(win->runtime->eventstate);
@@ -944,6 +957,7 @@ static void wm_window_update_eventstate_modifiers(wmWindowManager *wm,
     kdata.key = GHOST_kKeyUnknown;
     kdata.utf8_buf[0] = '\0';
     kdata.is_repeat = false;
+    kdata.is_state_repair = true; /* No physical key moved: no gesture changes (press serial 0). */
     for (int i = 0; i < ARRAY_SIZE(g_modifier_table); i++) {
       if (keymodifier_eventstate & g_modifier_table[i].flag) {
         if ((keymodifier & g_modifier_table[i].flag) == 0) {
@@ -1008,6 +1022,7 @@ static void wm_window_update_eventstate_modifiers_clear(wmWindowManager *wm,
     kdata.key = GHOST_kKeyUnknown;
     kdata.utf8_buf[0] = '\0';
     kdata.is_repeat = false;
+    kdata.is_state_repair = true; /* No physical key moved: no gesture changes (press serial 0). */
     for (int i = 0; i < ARRAY_SIZE(g_modifier_table); i++) {
       if (keymodifier_eventstate & g_modifier_table[i].flag) {
         for (int side = 0; side < 2; side++) {
@@ -1885,7 +1900,7 @@ static void wm_window_activated(wmWindowManager *wm, wmWindow *win, const uint64
   event.type = MOUSEMOVE;
   event.val = KM_NOTHING;
   copy_v2_v2_int(event.prev_xy, event.xy);
-  event.flag = eWM_EventFlag(0);
+  event.flag = WM_EVENT_CURSOR_REFRESH;
 
   WM_event_add(win, &event);
 }
@@ -2133,7 +2148,7 @@ static bool ghost_event_proc(const GHOST_IEvent *ghost_event, GHOST_TUserDataPtr
        * Write this into the event state. */
       copy_v2_v2_int(win->runtime->eventstate->xy, event.xy);
 
-      event.flag = eWM_EventFlag(0);
+      event.flag = WM_EVENT_CURSOR_REFRESH;
 
       /* No context change! `C->wm->runtime->windrawable` is drawable, or for area queues. */
       wm->runtime->winactive = win;
@@ -2145,6 +2160,7 @@ static bool ghost_event_proc(const GHOST_IEvent *ghost_event, GHOST_TUserDataPtr
       /* Make blender drop event with custom data pointing to wm drags. */
       event.type = EVT_DROP;
       event.val = KM_RELEASE;
+      event.flag = eWM_EventFlag(0);
       event.custom = EVT_DATA_DRAGDROP;
       event.customdata = &wm->runtime->drags;
       event.customdata_free = true;
@@ -2231,7 +2247,7 @@ static bool ghost_event_proc(const GHOST_IEvent *ghost_event, GHOST_TUserDataPtr
  * \param sleep_us_p: The number of microseconds to sleep which may be reduced by this function
  * to account for timers that would run during the anticipated sleep period.
  */
-static bool wm_window_timers_process(const bContext *C, int *sleep_us_p)
+bool wm_window_timers_process(const bContext *C, int *sleep_us_p)
 {
   Main *bmain = CTX_data_main(C);
   wmWindowManager *wm = CTX_wm_manager(C);
@@ -2242,7 +2258,12 @@ static bool wm_window_timers_process(const bContext *C, int *sleep_us_p)
   /* The nearest time an active timer is scheduled to run. */
   double ntime_min = DBL_MAX;
 
-  /* Mutable in case the timer gets removed. */
+  /* Mutable in case the timer gets removed. Angelo: a removed timer is only tagged until the
+   * outermost loop ends (#wm_timers_processing). */
+  wm_timers_processing++;
+  /* Code a timer runs (a job's update or init) never replaces the document or the manager. */
+  std::optional<bke::angelo::DocumentResumeScope> resume_scope;
+  resume_scope.emplace();
   for (wmTimer &wt : wm->runtime->timers.items_mutable()) {
     if (wt.flags & WM_TIMER_TAGGED_FOR_REMOVAL) {
       continue;
@@ -2293,6 +2314,8 @@ static bool wm_window_timers_process(const bContext *C, int *sleep_us_p)
       has_event = true;
     }
   }
+  resume_scope.reset();
+  wm_timers_processing--;
 
   if ((has_event == false) && (sleep_us != 0) && (ntime_min != DBL_MAX)) {
     /* Clamp the sleep time so next execution runs earlier (if necessary).
@@ -2308,8 +2331,10 @@ static bool wm_window_timers_process(const bContext *C, int *sleep_us_p)
     }
   }
 
-  /* Effectively delete all timers marked for removal. */
-  wm_window_timers_delete_removed(wm);
+  /* Effectively delete all timers marked for removal (Angelo: by the outermost loop only). */
+  if (wm_timers_processing == 0) {
+    wm_window_timers_delete_removed(wm);
+  }
 
   return has_event;
 }
@@ -2342,7 +2367,7 @@ void wm_window_events_process(const bContext *C)
   /* Skip sleeping when simulating events so tests don't idle unnecessarily as simulated
    * events are typically generated from a timer that runs in the main loop. */
   if ((has_event == false) && (sleep_us != 0) && !(G.f & G_FLAG_EVENT_SIMULATE)) {
-    BLI_time_sleep_precise_us(sleep_us);
+    WM_angelo_sleep_or_wake_us(sleep_us);
   }
 }
 
@@ -2387,6 +2412,31 @@ const GHOST_CSD_Layout *WM_window_csd_layout_get()
 
 #endif /* WITH_GHOST_CSD */
 
+/**
+ * The display connection is lost for good (a compositor that closed it or stopped): the windows
+ * and GPU contexts went with it and the process ends when this returns (#GHOST_TDisplayLostFn).
+ * What can be kept is the session: written as a quit writes it (the project's data, then the
+ * session), so File > Recover > Last Session restores it, and the reason is logged instead of a
+ * crash report.
+ * \a server_gone: the server ended it, rather than this process's side (#GHOST_TDisplayLostFn).
+ */
+static void wm_ghost_display_lost(const bool server_gone)
+{
+  WM_angelo_gpu_startup_display_lost(server_gone);
+  Main *bmain = G_MAIN;
+  if (bmain == nullptr) {
+    return;
+  }
+  CLOG_ERROR(&LOG_GHOST_SYSTEM,
+             "The connection to the display server was lost (%s): keeping the session for "
+             "File > Recover > Last Session",
+             server_gone ? "the server ended it" : "this process's side closed it");
+  wm_exit_project_data_store(bmain);
+  if (!wm_exit_session_recovery_write(bmain)) {
+    CLOG_ERROR(&LOG_GHOST_SYSTEM, "The session could not be kept");
+  }
+}
+
 void wm_ghost_init(bContext *C)
 {
   if (g_system) {
@@ -2399,6 +2449,7 @@ void wm_ghost_init(bContext *C)
   GHOST_CallbackEventConsumer *ghost_event_consumer = new GHOST_CallbackEventConsumer(
       ghost_event_proc, C);
   GHOST_ISystem::setBacktraceFn(BLI_system_backtrace);
+  GHOST_ISystem::setDisplayLostFn(wm_ghost_display_lost);
   GHOST_ISystem::setUseWindowFrame(wm_init_state.window_frame);
 
   GHOST_ISystem::createSystem();
@@ -2988,10 +3039,10 @@ void WM_progress_clear(wmWindow *win)
 /** \name Window Position/Size (internal)
  * \{ */
 
-void wm_window_set_size(wmWindow *win, int width, int height)
+bool wm_window_set_size(wmWindow *win, int width, int height)
 {
   GHOST_IWindow *ghost_window = static_cast<GHOST_IWindow *>(win->runtime->ghostwin);
-  ghost_window->setClientSize(width, height);
+  return ghost_window->setClientSize(width, height) == GHOST_kSuccess;
 }
 
 /** \} */
@@ -3009,11 +3060,38 @@ void wm_window_lower(wmWindow *win)
 void wm_window_raise(wmWindow *win)
 {
   GHOST_IWindow *ghost_window = static_cast<GHOST_IWindow *>(win->runtime->ghostwin);
-  /* Restore window if minimized. */
+  /* Restore window if minimized, preserving its saved native placement (e.g. maximized). */
   if (ghost_window->getState() == GHOST_kWindowStateMinimized) {
     ghost_window->setState(GHOST_kWindowStateNormal);
   }
   ghost_window->setOrder(GHOST_kWindowOrderTop);
+}
+
+bool WM_window_raise(wmWindow *win)
+{
+  if (win == nullptr || win->runtime == nullptr || win->runtime->ghostwin == nullptr) {
+    return false;
+  }
+  GHOST_IWindow *ghost_window = static_cast<GHOST_IWindow *>(win->runtime->ghostwin);
+  /* Restore window if minimized, preserving its saved native placement (e.g. maximized).
+   * Failure of setState alone must not skip setOrder(Top): on X11, setState(Normal) can
+   * translate into a maximize request after fullscreen on/off and reject while unmapped,
+   * whereas setOrder(Top) still requests deiconification and _NET_ACTIVE_WINDOW activation. */
+  if (ghost_window->getState() == GHOST_kWindowStateMinimized) {
+    ghost_window->setState(GHOST_kWindowStateNormal);
+  }
+  return ghost_window->setOrder(GHOST_kWindowOrderTop) == GHOST_kSuccess;
+}
+
+bool WM_window_is_active(const wmWindowManager *wm, const wmWindow *win)
+{
+  if (win == nullptr || win->active == 0) {
+    return false;
+  }
+  if (wm != nullptr && wm->runtime != nullptr && wm->runtime->winactive != nullptr) {
+    return wm->runtime->winactive == win;
+  }
+  return true;
 }
 
 /** \} */

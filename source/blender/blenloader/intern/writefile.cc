@@ -68,6 +68,7 @@
 #include <fcntl.h>
 #include <iomanip>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <xxhash.h>
 
@@ -80,6 +81,7 @@
 #endif
 
 #include <fmt/format.h>
+#include <limits>
 
 #include "BLI_utildefines.hh"
 
@@ -119,6 +121,7 @@
 #include "MEM_guardedalloc.h"
 
 #include "BKE_asset.hh"
+#include "BKE_blender.hh"
 #include "BKE_blender_version.h"
 #include "BKE_bpath.hh"
 #include "BKE_global.hh" /* For #Global `G`. */
@@ -195,7 +198,7 @@ class RawWriteWrap : public WriteWrap {
    * \param hold_on_close: Hold the file #close closes (#WriteWrap::take_closed_hold).
    */
   explicit RawWriteWrap(const bool durable = false, const bool hold_on_close = false)
-      : durable_(durable), hold_on_close_(hold_on_close)
+      : hold_on_close_(hold_on_close), durable_(durable)
   {
   }
   ~RawWriteWrap() override
@@ -444,8 +447,16 @@ class ZstdWriteWrap : public WriteWrap {
    */
   std::atomic<bool> write_error = false;
 
+  /** Pool of reusable ZSTD compression contexts shared across worker threads. */
+  std::mutex cctx_pool_mutex;
+  Vector<ZSTD_CCtx *> cctx_pool;
+
  public:
   ZstdWriteWrap(WriteWrap &base_wrap) : base_wrap(base_wrap) {}
+  ~ZstdWriteWrap() override
+  {
+    free_cctx_pool();
+  }
 
   bool open(const char *filepath) override;
   bool close() override;
@@ -460,6 +471,35 @@ class ZstdWriteWrap : public WriteWrap {
   }
 
  private:
+  ZSTD_CCtx *acquire_cctx()
+  {
+    {
+      std::lock_guard<std::mutex> lock(cctx_pool_mutex);
+      if (!cctx_pool.is_empty()) {
+        return cctx_pool.pop_last();
+      }
+    }
+    return ZSTD_createCCtx();
+  }
+
+  void release_cctx(ZSTD_CCtx *cctx)
+  {
+    if (cctx == nullptr) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(cctx_pool_mutex);
+    cctx_pool.append(cctx);
+  }
+
+  void free_cctx_pool()
+  {
+    std::lock_guard<std::mutex> lock(cctx_pool_mutex);
+    for (ZSTD_CCtx *cctx : cctx_pool) {
+      ZSTD_freeCCtx(cctx);
+    }
+    cctx_pool.clear();
+  }
+
   /** Multiple async tasks, compress each frame's data. */
   static void compress_task_run(TaskPool *pool, void *taskdata);
   /**
@@ -470,8 +510,6 @@ class ZstdWriteWrap : public WriteWrap {
    * compression tasks to be done, to ensure that all frames have been compressed and written.
    */
   void write_compressed_frames();
-  /** Utils to write uint32_t little endian values.  */
-  void write_u32_le(uint32_t val);
   /**
    * In order to implement efficient seeking when reading the .blend, a skippable frame that
    * encodes information about the other frames present in the file is added at the end.
@@ -493,11 +531,20 @@ void ZstdWriteWrap::compress_task_run(TaskPool *pool, void *taskdata)
 
   size_t out_buf_len = ZSTD_compressBound(frame->uncompressed_size);
   void *out_buf = MEM_new_uninitialized(out_buf_len, "Zstd out buffer");
-  const size_t out_size = ZSTD_compress(out_buf,
-                                        out_buf_len,
-                                        frame->uncompressed_data,
-                                        frame->uncompressed_size,
-                                        ZSTD_COMPRESSION_LEVEL);
+  ZSTD_CCtx *cctx = ww->acquire_cctx();
+  const size_t out_size = (cctx != nullptr) ?
+                              ZSTD_compressCCtx(cctx,
+                                                out_buf,
+                                                out_buf_len,
+                                                frame->uncompressed_data,
+                                                frame->uncompressed_size,
+                                                ZSTD_COMPRESSION_LEVEL) :
+                              ZSTD_compress(out_buf,
+                                            out_buf_len,
+                                            frame->uncompressed_data,
+                                            frame->uncompressed_size,
+                                            ZSTD_COMPRESSION_LEVEL);
+  ww->release_cctx(cctx);
   MEM_delete_void(frame->uncompressed_data);
   frame->uncompressed_data = nullptr;
 
@@ -547,16 +594,6 @@ bool ZstdWriteWrap::open(const char *filepath)
   return true;
 }
 
-void ZstdWriteWrap::write_u32_le(uint32_t val)
-{
-  /* NOTE: this is endianness-sensitive.
-   * This value must always be written as little-endian. */
-  BLI_assert(ENDIAN_ORDER == L_ENDIAN);
-  if (!base_wrap.write(&val, sizeof(uint32_t))) [[unlikely]] {
-    write_error = true;
-  }
-}
-
 void ZstdWriteWrap::write_seekable_frames()
 {
   if (write_error) [[unlikely]] {
@@ -564,28 +601,73 @@ void ZstdWriteWrap::write_seekable_frames()
     return;
   }
 
-  /* Write seek table header (magic number and frame size). */
-  write_u32_le(0x184D2A5E);
+  /* NOTE: this is endianness-sensitive.
+   * Seek table integer values must always be written as little-endian. */
+  BLI_assert(ENDIAN_ORDER == L_ENDIAN);
 
-  const uint32_t num_frames = uint32_t(frames.size());
+  /* Validate frame count and seek-table frame size in 64-bit arithmetic before narrowing to u32. */
+  const uint64_t num_frames_u64 = uint64_t(frames.size());
+  const uint64_t frame_size_u64 = num_frames_u64 * 8ULL + 9ULL;
+  if (num_frames_u64 > std::numeric_limits<uint32_t>::max() ||
+      frame_size_u64 > std::numeric_limits<uint32_t>::max())
+  {
+    write_error = true;
+    return;
+  }
+
+  constexpr size_t kSeekBufBytes = 64 * 1024;
+  const uint32_t num_frames = uint32_t(num_frames_u64);
+  const size_t total_bytes = size_t(frame_size_u64) + 8;
+  Vector<uint8_t> seek_buf;
+  seek_buf.reserve(std::min(kSeekBufBytes, total_bytes));
+
+  auto flush_seek_buf = [&]() {
+    if (seek_buf.is_empty()) {
+      return;
+    }
+    if (!write_error && !base_wrap.write(seek_buf.data(), size_t(seek_buf.size()))) [[unlikely]] {
+      write_error = true;
+    }
+    seek_buf.clear();
+  };
+
+  auto append_u32_le = [&](const uint32_t val) {
+    if (size_t(seek_buf.size()) + sizeof(uint32_t) > kSeekBufBytes) {
+      flush_seek_buf();
+    }
+    const int64_t old_size = seek_buf.size();
+    seek_buf.resize(old_size + int64_t(sizeof(uint32_t)));
+    memcpy(seek_buf.data() + old_size, &val, sizeof(uint32_t));
+  };
+
+  auto append_byte = [&](const uint8_t val) {
+    if (size_t(seek_buf.size()) + 1 > kSeekBufBytes) {
+      flush_seek_buf();
+    }
+    seek_buf.append(val);
+  };
+
+  /* Write seek table header (magic number and frame size). */
+  append_u32_le(0x184D2A5E);
+
   /* Each frame consists of two u32, so 8 bytes each.
    * After the frames, a footer containing two u32 and one byte (9 bytes total) is written. */
-  const uint32_t frame_size = num_frames * 8 + 9;
-  write_u32_le(frame_size);
+  const uint32_t frame_size = uint32_t(frame_size_u64);
+  append_u32_le(frame_size);
 
   /* Write seek table entries. */
   for (const std::unique_ptr<ZstdFrame> &frame : frames) {
-    write_u32_le(frame->compressed_size);
-    write_u32_le(frame->uncompressed_size);
+    append_u32_le(frame->compressed_size);
+    append_u32_le(frame->uncompressed_size);
   }
 
   /* Write seek table footer (number of frames, option flags and second magic number). */
-  write_u32_le(num_frames);
-  const char flags = 0; /* We don't store checksums for each frame. */
-  if (!base_wrap.write(&flags, 1)) [[unlikely]] {
-    write_error = true;
-  }
-  write_u32_le(0x8F92EAB1);
+  append_u32_le(num_frames);
+  /* We don't store checksums for each frame. */
+  append_byte(0);
+  append_u32_le(0x8F92EAB1);
+
+  flush_seek_buf();
 }
 
 bool ZstdWriteWrap::close()
@@ -593,6 +675,7 @@ bool ZstdWriteWrap::close()
   BLI_task_pool_work_and_wait(pool);
   BLI_task_pool_free(pool);
   pool = nullptr;
+  free_cctx_pool();
 
   write_compressed_frames();
   BLI_assert(next_frame == frames.size());
@@ -630,6 +713,47 @@ bool ZstdWriteWrap::write(const void *buf, const size_t buf_len)
 /** \name Write Data Type & Functions
  * \{ */
 
+namespace {
+
+struct CachedSDNAPointers {
+  std::mutex mutex;
+  const SDNA *sdna = nullptr;
+  std::shared_ptr<dna::pointers::PointersInDNA> pointers;
+  bool atexit_registered = false;
+};
+
+CachedSDNAPointers &cached_sdna_pointers_storage()
+{
+  static CachedSDNAPointers storage;
+  return storage;
+}
+
+void cached_sdna_pointers_atexit(void * /*user_data*/)
+{
+  CachedSDNAPointers &storage = cached_sdna_pointers_storage();
+  std::lock_guard<std::mutex> lock(storage.mutex);
+  storage.pointers.reset();
+  storage.sdna = nullptr;
+  storage.atexit_registered = false;
+}
+
+std::shared_ptr<dna::pointers::PointersInDNA> get_cached_sdna_pointers(const SDNA *sdna)
+{
+  CachedSDNAPointers &storage = cached_sdna_pointers_storage();
+  std::lock_guard<std::mutex> lock(storage.mutex);
+  if (storage.sdna != sdna || !storage.pointers) {
+    storage.pointers = std::make_shared<dna::pointers::PointersInDNA>(*sdna);
+    storage.sdna = sdna;
+    if (!storage.atexit_registered) {
+      BKE_blender_atexit_register(cached_sdna_pointers_atexit, nullptr);
+      storage.atexit_registered = true;
+    }
+  }
+  return storage.pointers;
+}
+
+}  // namespace
+
 static WriteData *writedata_new(WriteWrap *ww, MemFileWriteBudget *budget = nullptr)
 {
   const SDNA *sdna = DNA_sdna_current_get();
@@ -660,14 +784,13 @@ static WriteData *writedata_new(WriteWrap *ww, MemFileWriteBudget *budget = null
 
   wd->timestamp_init = BLI_time_now_seconds();
 
-  wd->sdna = DNA_sdna_current_get();
+  wd->sdna = sdna;
   if (budget) {
     wd->stable_address_ids.bounded_sdna_pointers =
         std::make_unique<dna::pointers::PointersInDNA>(*wd->sdna);
   }
   else {
-    wd->stable_address_ids.sdna_pointers =
-        std::make_unique<dna::pointers::PointersInDNA>(*wd->sdna);
+    wd->stable_address_ids.sdna_pointers = get_cached_sdna_pointers(wd->sdna);
   }
 
   wd->ww = ww;
@@ -1179,50 +1302,58 @@ static void writestruct_at_address_nr(WriteData *wd,
   const void *address_id = get_address_id(*wd, adr);
 
   const void *data_to_write;
-  if (wd->mem.budget && len_in_bytes > 16 * 1024 &&
-      !wd->mem.budget->charge(size_t(len_in_bytes)))
-  {
-    wd->validation_data.critical_error = true;
-    return;
-  }
-  DynamicStackBuffer<16 * 1024> buffer_owner(len_in_bytes, 64);
-  const dna::pointers::StructInfo &struct_info = write_data_sdna_pointers(*wd).get_for_struct(
-      struct_nr);
-
-  const bool needs_general_pointer_remap = !wd->use_memfile && !struct_info.pointers.is_empty();
+  std::optional<DynamicStackBuffer<16 * 1024>> buffer_owner;
   const bool has_custom_fn = bool(fn);
-  const bool can_write_raw_runtime_data = !needs_general_pointer_remap && !has_custom_fn;
 
-  if (can_write_raw_runtime_data) {
-    /* The passed in data contains no pointers, so it can be written without an additional copy. */
+  if (wd->use_memfile && !has_custom_fn) {
+    /* Memfile undo writes runtime pointers verbatim without remapping or copying. */
     data_to_write = data;
   }
   else {
-    void *buffer = buffer_owner.buffer();
-    data_to_write = buffer;
-    memcpy(buffer, data, len_in_bytes);
+    const dna::pointers::StructInfo &struct_info = write_data_sdna_pointers(*wd).get_for_struct(
+        struct_nr);
+    const bool needs_general_pointer_remap = !wd->use_memfile && !struct_info.pointers.is_empty();
+    const bool can_write_raw_runtime_data = !needs_general_pointer_remap && !has_custom_fn;
 
-    /* Optionally allow custom modifications to the struct data before it is written. */
-    if (has_custom_fn) {
-      for (const int64_t i : IndexRange(nr)) {
-        const int64_t offset = i * struct_info.size_in_bytes;
-        BlendStructWriterVoid struct_writer(
-            *wd,
-            struct_nr,
-            {static_cast<char *>(POINTER_OFFSET(buffer, offset)), struct_info.size_in_bytes});
-        fn(struct_writer);
-      }
+    if (can_write_raw_runtime_data) {
+      /* The passed in data contains no pointers, so it can be written without an additional copy.
+       */
+      data_to_write = data;
     }
+    else {
+      if (wd->mem.budget && len_in_bytes > 16 * 1024 &&
+          !wd->mem.budget->charge(size_t(len_in_bytes)))
+      {
+        wd->validation_data.critical_error = true;
+        return;
+      }
+      buffer_owner.emplace(len_in_bytes, 64);
+      void *buffer = buffer_owner->buffer();
+      data_to_write = buffer;
+      memcpy(buffer, data, len_in_bytes);
 
-    /* When writing to file, use stable pointers for everything. */
-    if (needs_general_pointer_remap) {
-      /* Overwrite pointers with their corresponding address identifiers. */
-      for (const int64_t i : IndexRange(nr)) {
-        for (const dna::pointers::PointerInfo &pointer_info : struct_info.pointers) {
-          const int64_t offset = i * struct_info.size_in_bytes + pointer_info.offset;
-          const void **p_ptr = reinterpret_cast<const void **>(POINTER_OFFSET(buffer, offset));
-          const void *p_ptr_address_id = get_address_id(*wd, *p_ptr);
-          *p_ptr = p_ptr_address_id;
+      /* Optionally allow custom modifications to the struct data before it is written. */
+      if (has_custom_fn) {
+        for (const int64_t i : IndexRange(nr)) {
+          const int64_t offset = i * struct_info.size_in_bytes;
+          BlendStructWriterVoid struct_writer(
+              *wd,
+              struct_nr,
+              {static_cast<char *>(POINTER_OFFSET(buffer, offset)), struct_info.size_in_bytes});
+          fn(struct_writer);
+        }
+      }
+
+      /* When writing to file, use stable pointers for everything. */
+      if (needs_general_pointer_remap) {
+        /* Overwrite pointers with their corresponding address identifiers. */
+        for (const int64_t i : IndexRange(nr)) {
+          for (const dna::pointers::PointerInfo &pointer_info : struct_info.pointers) {
+            const int64_t offset = i * struct_info.size_in_bytes + pointer_info.offset;
+            const void **p_ptr = reinterpret_cast<const void **>(POINTER_OFFSET(buffer, offset));
+            const void *p_ptr_address_id = get_address_id(*wd, *p_ptr);
+            *p_ptr = p_ptr_address_id;
+          }
         }
       }
     }
@@ -1417,6 +1548,37 @@ static void writelist_id(WriteData *wd, const int filecode, const char *structna
  * Take care using 'use_active_win', since we won't want the currently active window
  * to change which scene renders (currently only used for undo).
  */
+static thread_local const wmWindow *undo_write_window = nullptr;
+
+BLO_UndoWindowScope::BLO_UndoWindowScope(const wmWindow *window) : previous_(undo_write_window)
+{
+  if (window) {
+    undo_write_window = window;
+  }
+}
+
+BLO_UndoWindowScope::~BLO_UndoWindowScope()
+{
+  undo_write_window = previous_;
+}
+
+wmWindow *BLO_undo_write_window(wmWindowManager *wm)
+{
+  if (wm == nullptr) {
+    return nullptr;
+  }
+  wmWindow *focused = nullptr;
+  for (wmWindow *window = wm->windows.first(); window; window = window->next) {
+    if (window == undo_write_window) {
+      return window;
+    }
+    if (focused == nullptr && window->active) {
+      focused = window;
+    }
+  }
+  return focused ? focused : wm->windows.first();
+}
+
 static void current_screen_compat(Main *mainvar,
                                   const bool use_active_win,
                                   bScreen **r_screen,
@@ -1432,17 +1594,9 @@ static void current_screen_compat(Main *mainvar,
 
   if (wm) {
     if (use_active_win) {
-      /* Write the active window into the file, needed for multi-window undo #43424. */
-      for (window = wm->windows.first(); window; window = window->next) {
-        if (window->active) {
-          break;
-        }
-      }
-
-      /* Fallback. */
-      if (window == nullptr) {
-        window = wm->windows.first();
-      }
+      /* Write the active window into the file, needed for multi-window undo #43424. Angelo: the
+       * window the step was made in, when a scope names it (#BLO_UndoWindowScope). */
+      window = BLO_undo_write_window(wm);
     }
     else {
       window = wm->windows.first();
@@ -1840,6 +1994,10 @@ static void write_libraries(WriteData *wd, Main *bmain)
   if (wd->mem.budget && wd->validation_data.critical_error) {
     return;
   }
+  if (BLI_listbase_is_empty(&bmain->libraries)) {
+    mywrite_flush(wd);
+    return;
+  }
 
   /* Gather IDs coming from each library. */
   MultiValueMap<Library *, ID *> linked_ids_by_library;
@@ -2077,65 +2235,77 @@ static Vector<ID *> gather_local_ids_to_write(Main *bmain,
                                                MemFileWriteBudget *budget = nullptr)
 {
   Vector<ID *> local_ids_to_write;
-  for (ID &id : MainAllIDsIterator(*bmain)) {
-    if (id.id_type() == ID_LI) {
+  if (budget == nullptr) {
+    local_ids_to_write.reserve(256);
+  }
+  const ListBaseT<ID> *libraries_lb = reinterpret_cast<const ListBaseT<ID> *>(&bmain->libraries);
+  MainListsArray lbarray = BKE_main_lists_get(*bmain);
+  /* Iterate in reverse (`size() - 1` down to `0`) to match `MainAllIDsIterator` / `FOREACH_MAIN_ID`
+   * historical order so saved `.blend` local ID block layout remains byte-identical to upstream. */
+  for (int64_t i = lbarray.size() - 1; i >= 0; i--) {
+    ListBaseT<ID> *lb = lbarray[i];
+    if (lb == libraries_lb) {
       /* Libraries are handled separately below. */
       continue;
     }
-    if (ID_IS_LINKED(&id)) {
-      /* Linked data-blocks are handled separately below. */
-      continue;
-    }
-    const IDTypeInfo *id_type = BKE_idtype_get_info_from_id(&id);
-    UNUSED_VARS_NDEBUG(id_type);
-    /* We should never attempt to write non-regular IDs
-     * (i.e. all kind of temp/runtime ones). */
-    BLI_assert((id.tag & (ID_TAG_NO_MAIN | ID_TAG_NO_USER_REFCOUNT | ID_TAG_NOT_ALLOCATED)) == 0);
-    /* We only write unused IDs in undo case. */
-    if (!is_undo) {
-      /* NOTE: All 'never unused' local IDs (Scenes, WindowManagers, ...) should always be
-       * written to disk, so their user-count should never be zero currently. Note that
-       * libraries have already been skipped above, as they need a specific handling. */
-      if (id.us == 0) {
-        /* FIXME: #124857: Some old files seem to cause incorrect handling of their temp
-         * screens.
+    for (ID &id : *lb) {
+      if (ID_IS_LINKED(&id)) {
+        /* Linked data-blocks are handled separately below. */
+        continue;
+      }
+      /* We should never attempt to write non-regular IDs
+       * (i.e. all kind of temp/runtime ones). */
+      BLI_assert((id.tag & (ID_TAG_NO_MAIN | ID_TAG_NO_USER_REFCOUNT | ID_TAG_NOT_ALLOCATED)) ==
+                 0);
+      /* We only write unused IDs in undo case. */
+      if (!is_undo) {
+        /* NOTE: All 'never unused' local IDs (Scenes, WindowManagers, ...) should always be
+         * written to disk, so their user-count should never be zero currently. Note that
+         * libraries have already been skipped above, as they need a specific handling. */
+        if (id.us == 0) {
+          /* FIXME: #124857: Some old files seem to cause incorrect handling of their temp
+           * screens.
+           *
+           * See e.g. file attached to #124777 (from 2.79.1).
+           *
+           * For now ignore, issue is not obvious to track down (`temp` bScreen ID from read data
+           * _does_ have the proper `temp` tag), and seems anecdotal at worst. */
+#ifndef NDEBUG
+          const IDTypeInfo *id_type = BKE_idtype_get_info_from_id(&id);
+          BLI_assert((id_type->flags & IDTYPE_FLAGS_NEVER_UNUSED) == 0);
+#endif
+          continue;
+        }
+
+        /* XXX Special handling for ShapeKeys, as having unused shape-keys is not a good thing
+         * (and reported as error by e.g. `BLO_main_validate_shapekeys`), skip writing shape-keys
+         * when their 'owner' is not written.
          *
-         * See e.g. file attached to #124777 (from 2.79.1).
-         *
-         * For now ignore, issue is not obvious to track down (`temp` bScreen ID from read data
-         * _does_ have the proper `temp` tag), and seems anecdotal at worst. */
-        BLI_assert((id_type->flags & IDTYPE_FLAGS_NEVER_UNUSED) == 0);
+         * NOTE: Since ShapeKeys are conceptually embedded IDs (like root node trees e.g.), this
+         * behavior actually makes sense anyway. This remains more of a temp hack until topic of
+         * how to handle unused data on save is properly tackled. */
+        if (id.id_type() == ID_KE) {
+          Key &shape_key = id_cast<Key &>(id);
+          /* NOTE: Here we are accessing the real owner ID data, not it's 'proxy' shallow copy
+           * generated for its file-writing. This is not expected to be an issue, but is worth
+           * noting. */
+          if (shape_key.from == nullptr || shape_key.from->us == 0) {
+            continue;
+          }
+        }
+      }
+
+      if ((id.tag & ID_TAG_RUNTIME) != 0 && !is_undo) {
+        /* Runtime IDs are never written to .blend files, and they should not influence
+         * (in)direct status of linked IDs they may use. */
         continue;
       }
 
-      /* XXX Special handling for ShapeKeys, as having unused shape-keys is not a good thing
-       * (and reported as error by e.g. `BLO_main_validate_shapekeys`), skip writing shape-keys
-       * when their 'owner' is not written.
-       *
-       * NOTE: Since ShapeKeys are conceptually embedded IDs (like root node trees e.g.), this
-       * behavior actually makes sense anyway. This remains more of a temp hack until topic of
-       * how to handle unused data on save is properly tackled. */
-      if (id.id_type() == ID_KE) {
-        Key &shape_key = id_cast<Key &>(id);
-        /* NOTE: Here we are accessing the real owner ID data, not it's 'proxy' shallow copy
-         * generated for its file-writing. This is not expected to be an issue, but is worth
-         * noting. */
-        if (shape_key.from == nullptr || shape_key.from->us == 0) {
-          continue;
-        }
+      if (!BLO_memfile_budget_reserve(local_ids_to_write, budget, local_ids_to_write.size() + 1)) {
+        return local_ids_to_write;
       }
+      local_ids_to_write.append(&id);
     }
-
-    if ((id.tag & ID_TAG_RUNTIME) != 0 && !is_undo) {
-      /* Runtime IDs are never written to .blend files, and they should not influence
-       * (in)direct status of linked IDs they may use. */
-      continue;
-    }
-
-    if (!BLO_memfile_budget_reserve(local_ids_to_write, budget, local_ids_to_write.size() + 1)) {
-      break;
-    }
-    local_ids_to_write.append(&id);
   }
   return local_ids_to_write;
 }
@@ -2183,6 +2353,32 @@ static Vector<ID *> checkpoint_local_ids_to_write(Main &main,
   return result;
 }
 
+/** Fast-check whether #checkpoint_local_ids_to_write could possibly add any ID not already in
+ * ordinary local IDs (i.e. an omitted local non-runtime Object, Mesh, or Key). */
+static bool checkpoint_has_omitted_candidate_ids(Main &main)
+{
+  constexpr uint skipped_tags = ID_TAG_RUNTIME | ID_TAG_NO_MAIN | ID_TAG_NO_USER_REFCOUNT |
+                                ID_TAG_NOT_ALLOCATED;
+  for (const Object &ob : main.objects) {
+    if (!ID_IS_LINKED(&ob.id) && (ob.id.tag & skipped_tags) == 0 && ob.id.us == 0) {
+      return true;
+    }
+  }
+  for (const Mesh &mesh : main.meshes) {
+    if (!ID_IS_LINKED(&mesh.id) && (mesh.id.tag & skipped_tags) == 0 && mesh.id.us == 0) {
+      return true;
+    }
+  }
+  for (const Key &key : main.shapekeys) {
+    if (!ID_IS_LINKED(&key.id) && (key.id.tag & skipped_tags) == 0 &&
+        (key.id.us == 0 || key.from == nullptr || key.from->us == 0))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Recompute selection after each newly selected ID's override preparation. Each ID is prepared
  * at most once, and the final set includes only the current predicate's extras. */
 static void checkpoint_prepare_local_ids(Main &main,
@@ -2190,8 +2386,12 @@ static void checkpoint_prepare_local_ids(Main &main,
                                          Vector<ID *> &local_ids,
                                          const CheckpointWriteContext &checkpoint)
 {
+  if (!wd.only_ids && !checkpoint_has_omitted_candidate_ids(main)) {
+    return;
+  }
   const Vector<ID *> ordinary_ids = local_ids;
   Set<ID *> prepared_ids;
+  prepared_ids.reserve(ordinary_ids.size());
   for (ID *id : ordinary_ids) {
     prepared_ids.add(id);
   }
@@ -2199,7 +2399,9 @@ static void checkpoint_prepare_local_ids(Main &main,
   while (true) {
     Vector<ID *> final_ids = checkpoint_local_ids_to_write(
         main, ordinary_ids.as_span(), checkpoint);
-    if (final_ids.size() != ordinary_ids.size() || extended) {
+    if ((final_ids.size() != ordinary_ids.size() || extended) &&
+        !BLI_listbase_is_empty(&main.libraries))
+    {
       BKE_main_id_indirect_linked_update(main, final_ids);
     }
     bool prepared_any = false;
@@ -2233,14 +2435,28 @@ static void checkpoint_prepare_local_ids(Main &main,
  */
 static void prepare_stable_data_block_ids(WriteData &wd, Main &bmain)
 {
+  /* IDs themselves never need to get stable addresses in undo case. */
+  if (wd.use_memfile) {
+    return;
+  }
+
+  /* Pre-reserve stable address hash tables to avoid repeated rehashes on large scenes. */
+  if (!wd.mem.budget) {
+    int64_t total_ids = 0;
+    MainListsArray lbarray = BKE_main_lists_get(bmain);
+    for (ListBaseT<ID> *lb : lbarray) {
+      total_ids += BLI_listbase_count(lb);
+    }
+    if (total_ids > 0) {
+      const int64_t reserve_count = total_ids * 2;
+      wd.stable_address_ids.pointer_map.reserve(reserve_count);
+      wd.stable_address_ids.used_ids.reserve(reserve_count);
+    }
+  }
+
   for (ID &id : MainAllIDsIterator(bmain)) {
     /* Ensure no other stable pointer has been created before. */
     BLI_assert(!wd.stable_address_ids.pointer_map.contains(&id));
-
-    /* IDs themselves never need to get stable addresses in undo case. */
-    if (wd.use_memfile) {
-      continue;
-    }
 
     /* Derive the stable pointer from the id/library name which is independent of the write-order
      * of data-blocks. */
@@ -2338,7 +2554,7 @@ static bool write_file_handle(Main *mainvar,
     return mywrite_end(wd);
   }
 
-  if (!is_undo) {
+  if (!is_undo && !BLI_listbase_is_empty(&mainvar->libraries)) {
     /* Angelo: over every local ID a save writes, also when only some are written
      * (#BlendFileWriteParams::only_ids): this sets the open file's linked data's direct/indirect
      * status, which must stay what a save sets, never what the IDs asked for alone use. */
@@ -2350,7 +2566,7 @@ static bool write_file_handle(Main *mainvar,
     local_ids_to_write.remove_if([&](ID *id) { return !only_ids->contains(id); });
   }
 
-  if (!is_undo) {
+  if (!is_undo && !BLI_listbase_is_empty(&mainvar->libraries)) {
     /* Forcefully ensure we know about all needed override operations. */
     for (ID *id : local_ids_to_write) {
       if (ID_IS_OVERRIDE_LIBRARY_REAL(id) && !ID_IS_OVERRIDE_LIBRARY_VIRTUAL(id)) {

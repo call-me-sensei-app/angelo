@@ -88,9 +88,9 @@ Implementation status
      - ``runtime_environment.session_environment``, ``Controller.single_model_runs``
      - ``test_native_session_routing_receipts.py``
    * - Flat-plan terms note and benchmark refusal
-     - implemented for any spec with ``plan_terms``; no such spec yet
-     - ``provider_registry.plan_terms``, ``ui.py``, ``eval_live_agent.py``
-     - ``test_native_eval_live_agent.py``
+     - implemented (``gemini_subscription``, ``minimax_plan``, ``kimi_code_plan``)
+     - ``provider_registry.plan_terms``, ``ui.py``, ``providers_page_model.py``, ``eval_live_agent.py``
+     - ``test_native_eval_live_agent.py``, ``test_native_api_providers.py``
    * - Harness: TTL, delegation, delegation task set, API-key gate
      - implemented
      - ``eval_live_agent.py``, ``eval_live_tasks.py``, ``bench_mcp_vs_angelo.py``
@@ -100,17 +100,17 @@ Implementation status
      - ``tests/python/angelo_agent/measured_results.py``
      - ``test_native_auto_routing.py``
    * - Auto and per-model contexts for Codex
-     - design
-     - `How to continue`_
-     - –
+     - implemented (Auto **inactive** while ``MEASURED`` is empty; per-turn ``cacheAffinityKey`` awaits runtime support)
+     - ``Controller._select_model_context``, ``Controller._auto_route``, ``codex_connect.turn_affinity_key``, ``model_routing.worker_tier_model``
+     - ``test_native_codex_auto_routing.py``
    * - Host-started helper consultations
      - design
      - `Fast helpers`_
      - –
    * - Connections for flat-rate coding-plan keys
-     - design
-     - `Subscriptions and plan keys`_
-     - –
+     - implemented (``minimax_plan``, ``kimi_code_plan``)
+     - ``provider_specs.py``, ``provider_registry.py``, ``usage_view.py``
+     - ``test_native_api_providers.py``, ``test_native_eval_live_agent.py``, ``test_native_usage_meter.py``
 
 How it works now
 ================
@@ -493,15 +493,15 @@ Tiers in ``MODELS``:
    * - gpt-6.2-astra / gpt-6.2-sol (shipped), gpt-6-astra / gpt-6.1-sol, gpt-6-luna
      - strong / balanced, strong / balanced, fast
      - automatic, 1,024-token minimum, 30-minute retention
-   * - grok-4.6
-     - single
-     - automatic, keyed by conversation
-   * - MiniMax-M3
-     - single
-     - automatic from 512 tokens, no write charge
-   * - kimi-k3
-     - single
-     - automatic; 5m, or 1h on request
+   * - grok-4.7 / grok-4.6
+     - balanced / balanced
+     - automatic, keyed by conversation (2x above 200K)
+   * - MiniMax-M4
+     - balanced
+     - automatic, no write charge (flat across 1M; saved MiniMax-M3 migrates to M4)
+   * - kimi-k3.1-pro / kimi-k3
+     - balanced / balanced
+     - automatic; 5m, or 1h on request (flat across 1M; Kimi Code aliases ``k3.1-pro`` / ``k3``)
    * - gemini-4-carbon / gemini-4-neon
      - balanced / balanced
      - implicit only, from 4,096 tokens, no write charge; reuse stops up to
@@ -511,7 +511,7 @@ Price steps per request
 =======================
 
 A model with a ``price_step_tokens`` (GPT above 272K input tokens, Haiku 5.5
-above 100K, Grok 4.6 above 200K, MiniMax M3 above 512K) bills a *request*
+above 100K, Grok 4.7 and 4.6 above 200K) bills a *request*
 whose prompt is above the step at its higher rates for that whole request.
 A turn's, a request's or a chat's usage is a sum of model requests, so
 pricing the sum at one tier is wrong both ways. Each runtime reports every
@@ -537,13 +537,13 @@ Subscriptions and plan keys
 
 Angelo runs each provider's unmodified native runtime with the person's own
 sign-in: ``claude_subscription`` (Claude Code) and ``codex_subscription``
-(Codex with "Sign in with ChatGPT"). Subscription credentials are never
+(Codex with "Sign in with ChatGPT"), and supports key-authenticated flat-rate
+coding plans on the Codex Responses runtime: ``minimax_plan`` (MiniMax M Plan)
+and ``kimi_code_plan`` (Kimi Code). Subscription credentials are never
 extracted or proxied; a team connection uses the organization's API keys, not
-a subscription. Other subscription routes need work that does not exist yet:
+a subscription. Other subscription routes remain unimplemented or unsupported:
 
 * xAI's Grok Build CLI would need a new runtime adapter.
-* Flat-rate coding-plan keys (for example Kimi Code or MiniMax M Plan) would
-  need a connection spec for their endpoint and model.
 * Gemini CLI OAuth from third-party software is against its terms, so Angelo
   does not offer it.
 
@@ -632,12 +632,21 @@ OpenAI through Codex
    tiers: luna, sol and astra.
 
 Grok (xAI)
-   One admitted model, so routing is effort only. Caching is automatic and
-   keyed by conversation. Prompts above 200k tokens cost double.
+   Two admitted models, both balanced: ``grok-4.7`` (default) and ``grok-4.6``
+   ($2 / $6 per million tokens, $0.50 cache read, 500K context, 2x above 200K).
+   Caching is automatic and keyed by conversation.
 
 MiniMax
-   No cache-write charge and a low read rate, so long prefixes are cheap.
-   Effort is on or off.
+   One admitted model: ``MiniMax-M4`` ($0.80 / $3.10 per million tokens, $0.05
+   cache read, flat across its 1M context window). Saved ``MiniMax-M3`` pins
+   on Angelo's own MiniMax connections migrate transparently to ``MiniMax-M4``
+   (custom/org endpoint wire IDs are never rewritten). Automatic caching with
+   no cache-write charge keeps long prefixes cheap. M4 supports graduated
+   adaptive thinking (``low``/``medium``/``high``/``xhigh``/``max``; ``none``
+   is rejected; vendor default ``max``, Angelo default ``high``). MiniMax M
+   Plan (``minimax_plan``) serves ``MiniMax-M4`` on the same Responses endpoint
+   under the subscriber's plan quota after verifying the ``sk-cp-`` key prefix
+   and active entitlement via ``GET /v1/token_plan/remains``.
 
 Gemini 4 Carbon and Neon (agent runtime's Gemini wire)
    Two admitted models, both balanced: Google places Neon ($3 / $15) below
@@ -652,9 +661,23 @@ Gemini 4 Carbon and Neon (agent runtime's Gemini wire)
    Neon's is not measured yet.
 
 Kimi
-   A 5-minute write costs the input rate and a 1-hour write twice that. The
-   vendor's default effort is ``max``; Angelo's default is ``high``, as for
-   every model that offers it (``chat_settings.default_effort``).
+   Two admitted models, both balanced: ``kimi-k3.1-pro`` (display name *Kimi
+   K3.1*, default: $2 / $10 per million tokens, $0.20 cache read, $2 5-minute
+   write, $4 1-hour write, flat across 1,048,576 tokens) and ``kimi-k3``
+   ($3 / $15, $0.30 cache read, $3 5-minute write, $6 1-hour write, flat across
+   1,048,576 tokens). The vendor's API default effort is ``max`` (``high`` on
+   Kimi Code); Angelo's default is ``high``, as for every model that offers it
+   (``chat_settings.default_effort``). Kimi Code (``kimi_code_plan``) serves
+   the same two models as ``k3.1-pro`` and ``k3`` on ``https://api.kimi.ai/coding/v1``
+   (overseas Kimi Code accounts only; mainland-China ``api.kimi.com`` accounts
+   are not served by the built-in route) under the subscriber's Kimi Code
+   quota, using the verified plan context limit (262,144 on Plus / Moderato and
+   by default when the tier is unknown; 1,048,576 on Pro / Allegretto and
+   above). Warm turns read the latest credential-scoped verification (from
+   Check Connection or a bounded background refresh) without blocking
+   ``turn/start`` on ``/models`` or ``/usages``, keeping the last verified
+   limit on transient metadata errors and reconfiguring only on a verified
+   tier change.
 
 Local llama.cpp
    No token cost, so quality and then latency decide (``billing`` ``LOCAL`` in
@@ -776,9 +799,6 @@ Not yet implemented:
 * **Helpers from host policy.** Starting same-connection fast-tier
   consultations for reads and audits, with a stable consultation working
   directory per connection.
-* **Flat-rate keys.** Connection specs for flat-rate coding-plan endpoints in
-  ``provider_registry.py``, each with ``plan_terms`` naming its terms page, so
-  the note and the benchmark refusal apply.
 * **Receipts.** A plan-rejection count, and a refusal classification once
   Claude Code exposes one.
 

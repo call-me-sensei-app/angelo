@@ -101,6 +101,41 @@ def nla_structure(reader, obj, check):
     return not failures, observed
 
 
+def layer_structure(reader, obj, check):
+    """The ``nla`` check's layer fields: each named layer once with the settings stated, names absent, the active
+    one (the object's own Action's layers, bottom first)."""
+    animation = getattr(obj, "animation_data", None)
+    action = getattr(animation, "action", None)
+    layers = list(action.layers) if action is not None else []
+    reader.spend(1 + len(layers))
+    names = [layer.name for layer in layers]
+    active = getattr(action.layers, "active", None) if action is not None else None
+    observed, failures = {"layers": [{"name": layer.name[:64], "mix_mode": layer.mix_mode,
+                                      "influence": round(layer.influence, 4), "mute": layer.mute, "solo": layer.solo}
+                                     for layer in layers[:16]],
+                          "active_layer": active.name[:64] if active is not None else None}, []
+    for wanted in check.get("layers", ()):
+        if names.count(wanted["name"]) != 1:
+            failures.append("layer %s" % wanted["name"][:64])
+            continue
+        layer = layers[names.index(wanted["name"])]
+        for key in ("mix_mode", "mute", "solo"):
+            if key in wanted and getattr(layer, key) != wanted[key]:
+                failures.append("%s %s" % (wanted["name"][:64], key))
+        if "influence" in wanted and abs(layer.influence - wanted["influence"]) > FLOAT_TOLERANCE:
+            failures.append("%s influence" % wanted["name"][:64])
+        if "index" in wanted and names.index(wanted["name"]) != wanted["index"]:
+            failures.append("%s index %d, not %d" % (wanted["name"][:64], names.index(wanted["name"]), wanted["index"]))
+    still = [name for name in check.get("absent_layers", ()) if name in names]
+    if still:
+        failures.append("still present: " + ", ".join(still))
+    if "active_layer" in check and observed["active_layer"] != check["active_layer"]:
+        failures.append("active layer")
+    if failures:
+        observed["failed"] = failures   # What was looked for and missed (ask-why reads it).
+    return not failures, observed
+
+
 def markers(reader, scene, check):
     """Markers present by exact unique name (with frame and bound camera when stated) and names absent."""
     rows = list(getattr(scene, "timeline_markers", ()))

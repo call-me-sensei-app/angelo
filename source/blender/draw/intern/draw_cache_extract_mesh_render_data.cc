@@ -417,7 +417,10 @@ MeshRenderData mesh_render_data_create(Object &object,
 {
   MeshRenderData mr{};
   mr.toolsettings = ts;
-  mr.materials_num = BKE_object_material_used_with_fallback_eval(object);
+  /* Extraction can run on a worker without a DRWContext. The borrowed mesh identifies the batch. */
+  mr.materials_num = mesh.runtime->angelo_preview_reference ?
+                         BKE_id_material_used_with_fallback_eval(mesh.id) :
+                         BKE_object_material_used_with_fallback_eval(object);
 
   mr.use_hide = use_hide;
 

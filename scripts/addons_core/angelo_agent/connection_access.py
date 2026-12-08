@@ -41,10 +41,30 @@ def _endpoints():
     return endpoint_ui
 
 
-def personal_allowed():
-    """Whether the managed policy lets stored (personal) connections be used now."""
+def personal_refusal_now():
+    """Why the managed policy refuses stored (personal) connections now (a ``Text``), or None: THE eligibility rule.
+    Every surface that offers, shows, explains or runs a personal connection asks this (or ``personal_allowed``),
+    never ``Policy.team_only``, which stays true after a required team sign-in has succeeded (2.2.0 final audit:
+    RequireTeamSignIn with AllowPersonalConnections kept the welcome on the team alone while signed in)."""
     policy = managed_policy.current()   # The team is asked only when the policy requires its sign-in.
-    return managed_policy.personal_refusal(policy, policy.require_team_sign_in and _team().signed_in()) is None
+    return managed_policy.personal_refusal(policy, policy.require_team_sign_in and _team().signed_in())
+
+
+def report_refusal(operator):
+    """At a personal connection's sign-in, key or save, before anything changes: the one rule's refusal reported as a
+    WARNING with ``{'CANCELLED'}``, or None. Never an ERROR: ``bpy.ops`` raises on one, and a modal that called the
+    operator (AI Providers' page and sheet, the chat) loses its handler (2.2.0 final audit, review r4)."""
+    refusal = personal_refusal_now()
+    if refusal is None:
+        return None
+    from .display_text import shown
+    operator.report({'WARNING'}, shown(refusal))
+    return {'CANCELLED'}
+
+
+def personal_allowed():
+    """Whether the managed policy lets stored (personal) connections be used now (``personal_refusal_now``)."""
+    return personal_refusal_now() is None
 
 
 def personal_forbidden():
@@ -52,7 +72,10 @@ def personal_forbidden():
     the person is signed out (no account to sign in with counts so). Offline, restoring or signing in is not known
     to be signed out: ``personal_allowed`` refuses launches and consent then, but nothing running ends for it."""
     policy = managed_policy.current()
-    if not policy.allow_personal_connections:
+    # Off only until a required team sign-in (managed_policy.until_signed_in: the organization's policy not known yet)
+    # is not known to forbid: the sign-in rule below decides, so a signed-in person's running work outlives the fetch.
+    if not policy.allow_personal_connections and "allow_personal_connections" not in getattr(
+            policy, "awaiting_sign_in", ()):
         return True
     if not policy.require_team_sign_in:
         return False
@@ -77,6 +100,8 @@ def end_refused(ui):
     wherever the effective policy can change (``team_account_ui._pump``: an organization's policy arriving or
     changing, a sign-in, a sign-out); a launch or a consent is already refused (``find_connection``,
     ``mode_key_usable``)."""
+    from . import antigravity_provider   # Individuals only (gemini_subscription): a team sign-in or policy ends it.
+    antigravity_provider.end_ineligible()
     if not personal_forbidden():
         return 0
     from . import codex_runtime, runtime_bindings
@@ -95,14 +120,44 @@ def collaborators_allowed():
 
 def connection_records():
     """Stored connections the policy allows, plus the signed-in organization's virtual ones (team connections and
-    its custom endpoints, ``endpoint_ui``), which the policy never refuses as personal."""
-    return {**(_ui().connections().records if personal_allowed() else {}), **_team().records(),
-            **_endpoints().records()}
+    its custom endpoints, ``endpoint_ui``), which the policy never refuses as personal, and the person's own model
+    servers (``personal_endpoint_ui``), which it does."""
+    personal = personal_allowed()
+    return {**(_ui().connections().records if personal else {}), **_team().records(), **_endpoints().records(),
+            **(_personal_endpoints().records() if personal else {})}
 
 
 def find_connection(identity):
-    record = _ui().connections().records.get(identity) if personal_allowed() else None
-    return record or _team().find(identity) or _endpoints().find(identity)
+    personal = personal_allowed()
+    record = _ui().connections().records.get(identity) if personal else None
+    record = record or _team().find(identity) or _endpoints().find(identity)
+    return record or (_personal_endpoints().find(identity) if personal else None)
+
+
+def scope_digest(connection_id):
+    """The billing identity a generation on this connection would use now (``GenerationBinding.scope_digest``: its key,
+    or its team owner), whether or not its key's check has finished, or None (removed, no key, no usable team owner).
+    An unchanged key being checked again keeps its digest; a replaced one does not."""
+    import hashlib
+    from .api_connections import clean_key
+    record = find_connection(connection_id)
+    if not record:
+        return None
+    if is_team(record["mode"]):
+        try:
+            return _team().binding(record).scope_digest()
+        except (ValueError, RuntimeError):
+            return None
+    try:   # A stored key no request could send (empty, spaces, control characters, wrong issuer) binds nothing.
+        key = clean_key(_ui()._memory_keys.get(connection_id, ""), mode=record.get("mode"))
+    except ValueError:
+        return None
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _personal_endpoints():
+    from . import personal_endpoint_ui
+    return personal_endpoint_ui
 
 
 def generation_health():
@@ -119,6 +174,16 @@ def generation_binding(connection_id):
         return _team().binding(record)
     ui = _ui()
     return bind_generation(record, ui._memory_keys.get(connection_id, ""), ui._api_connections.results.get(connection_id))
+
+
+def scope_of(model, bind=None):
+    """The credential scope of ``model``'s account now (``bind``: the binding resolver, this module's by default),
+    kept by each paid media surface when it shows its action, or None with no usable binding (studio_ops.start_job
+    sends only on it). No Blender: a card can take it as it opens."""
+    try:
+        return (bind or generation_binding)(model["connection"]).scope_digest()
+    except (ValueError, RuntimeError, OSError, KeyError, TypeError):
+        return None
 
 
 def gemini_text_ready(record):

@@ -195,7 +195,7 @@ def warm(runtime, variant, parameters, turn_options, stored_only=False, at_conne
     (``Runtime.cache_affinity``): a keyed new thread reads the cached opening with no base,
     warm-up or fork.
     """
-    if getattr(runtime, "cache_affinity", False):
+    if getattr(runtime, "cache_affinity", False) or getattr(runtime, "mode", None) not in (None, "codex_subscription"):
         return False
     resumable = _remembered(runtime, variant) is not None  # Read before the lock: one small file.
     with runtime.lock:

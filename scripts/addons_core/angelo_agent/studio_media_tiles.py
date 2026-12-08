@@ -46,6 +46,9 @@ def _picture(path, rect):
     return True
 
 
+picture = _picture   # The chat's attachment chips, approval cards and step lines draw pictures the same way.
+
+
 def tile(state, rect, item):
     """One attachment: ``item`` {path, label, remove: (action, value), seconds (a video's length, optional)}."""
     from .studio import FIELD, LINE, MUTED, SCRIM, TEXT

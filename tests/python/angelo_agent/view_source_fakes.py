@@ -20,6 +20,8 @@ import numpy
 from pathlib import Path
 
 from picture_fakes import imbuf_module, png_bytes
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 
 class Pixels:
@@ -115,7 +117,7 @@ class Blender:
         self.scene = SimpleNamespace(name="Scene", display_settings=SimpleNamespace(display_device="sRGB"),
                                      view_settings=SimpleNamespace(view_transform="AgX", look="None", exposure=0.0,
                                                                    gamma=1.0))
-        self.window = SimpleNamespace(scene=self.scene, view_layer=SimpleNamespace(update=lambda: None),
+        self.window = SimpleNamespace(session_uid=next(_WINDOW_UIDS), scene=self.scene, view_layer=SimpleNamespace(update=lambda: None, angelo_lifetime="layer"),
                                       screen=SimpleNamespace(areas=[]), modal_operators=[])
         self.objects = {}
         self.bpy = ModuleType("bpy")
@@ -177,7 +179,7 @@ def editor_window(width, height, areas, colours, status=(255, 255, 0)):
     for editor, colour in zip(areas, colours):
         top = height - (editor.y + editor.height)
         pixels[top:top + editor.height, editor.x:editor.x + editor.width] = colour + (255,)
-    return SimpleNamespace(screen=SimpleNamespace(areas=list(areas)), pixels=pixels, modal_operators=[],
+    return SimpleNamespace(session_uid=next(_WINDOW_UIDS), screen=SimpleNamespace(areas=list(areas)), pixels=pixels, modal_operators=[],
                            scene=None, view_layer=None)
 
 

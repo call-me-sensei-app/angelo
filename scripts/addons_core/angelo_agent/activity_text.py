@@ -31,7 +31,13 @@ from .ui_text import iface_, join, n_, plural_
 KINDS = ("read", "look", "search", "create", "edit", "delete", "material", "render", "script", "generate",
          "file", "job", "consult", "memory", "sculpt", "check", "plan", "work")
 STATUSES = ("running", "queued", "needs_you", "failed", "declined", "stopped", "stopped_watching", "reverted",
-            "preview", "done", "expired")
+            "preview", "done", "problems", "warnings", "expired")
+# A finished step whose report found something: its chip says so, never a plain "Done" (2.2.0 UI/UX audit FX-1: an
+# engine export "Done" while its report said "Written, with problems the engine can't take"). The report's own verdict
+# words: engine export and preflight ("errors", "warnings"), rig checks ("fail", "warn").
+VERDICT_STATUS = {"errors": "problems", "fail": "problems", "warnings": "warnings", "warn": "warnings",
+                  "unverified": "warnings"}
+FINISHED = frozenset({"done", "problems", "warnings"})   # The step ran to its end.
 
 _KIND = {
     "angelo_inspect_scene": "read", "angelo_read_data": "read", "angelo_blend_file": "read",
@@ -45,11 +51,12 @@ _KIND = {
     "angelo_set_workspace_mode": "edit", "angelo_discard_preview": "delete", "angelo_delete_file": "delete",
     "angelo_execute_python": "script", "angelo_script": "script", "angelo_read_reference": "file", "angelo_list_files": "file",
     "angelo_read_file": "file", "angelo_write_file": "file", "angelo_context_folder_write": "file",
+    "angelo_attachment_file": "create",   # It adds a picture or a model to the scene (2.2.0 audit RA-3).
     "angelo_context_folder": "file", "angelo_job_start": "job", "angelo_web_check": "check",
     "angelo_game_ready_check": "check",
     "angelo_web_export": "file", "angelo_web_preview": "look", "angelo_app_feature": "edit",
     "angelo_engine_link_status": "check", "angelo_engine_link": "edit", "angelo_download": "edit",
-    "angelo_engine_check": "check", "angelo_engine_fix": "edit",
+    "angelo_engine_check": "check", "angelo_engine_fix": "edit", "angelo_engine_export": "file",
     "angelo_skeleton_check": "check",
     "angelo_job_cancel": "job", "angelo_delegate": "consult", "angelo_memory_update": "memory",
     "angelo_memory_read": "memory", "angelo_scene_verify": "check", "angelo_genai": "generate",
@@ -123,14 +130,17 @@ _GENERIC = {"read": (n_("Looked at the scene"), n_("Looking at the scene"), n_("
 _STATUS_LABELS = {"running": n_("Running"), "queued": n_("Queued"), "needs_you": n_("Needs you"),
                   "failed": n_("Failed"), "declined": n_("Declined"), "stopped": n_("Stopped"),
                   "stopped_watching": n_("Stopped watching"), "reverted": n_("Reverted"), "preview": n_("Preview"), "done": n_("Done"),
+                  "problems": n_("Done, with problems"), "warnings": n_("Done, with warnings"),
                   "expired": n_("Expired · nothing ran")}
 _TONES = {"running": "teal", "queued": "neutral", "needs_you": "amber", "failed": "coral", "declined": "neutral",
-          "stopped": "neutral", "stopped_watching": "amber", "reverted": "amber", "preview": "amber", "done": "teal", "expired": "neutral"}
+          "stopped": "neutral", "stopped_watching": "amber", "reverted": "amber", "preview": "amber", "done": "teal", "expired": "neutral",
+          "problems": "coral", "warnings": "amber"}
 # The row chip's kit kind and label by status (chat_rows.chip): the neutral ones read as steps that did not run.
 CHIP = {"running": ("running", None), "queued": ("preview", n_("Queued")), "planned": ("preview", n_("Planned")),
         "needs_you": ("needs_you", None), "declined": ("preview", n_("Declined")), "stopped": ("preview", n_("Stopped")),
         "failed": ("failed", None), "reverted": ("needs_you", n_("Reverted")), "preview": ("preview", None),
-        "done": ("done", None), "stopped_watching": ("needs_you", n_("Stopped watching")), "expired": ("preview", _STATUS_LABELS["expired"])}
+        "done": ("done", None), "stopped_watching": ("needs_you", n_("Stopped watching")), "expired": ("preview", _STATUS_LABELS["expired"]),
+        "problems": ("failed", _STATUS_LABELS["problems"]), "warnings": ("needs_you", _STATUS_LABELS["warnings"])}
 _NOT_RUN = NOT_RUN_STATES   # A step stopped or declined, including watching submitted paid work.
 _EDITS = {"create", "edit", "delete", "material", "script", "sculpt", "generate"}
 _JOBS = {"job", "render"}
@@ -196,6 +206,12 @@ def step_title(message):
         forms = written.TITLES
         title = iface_(forms[0 if happened(message) else 1 if in_progress(message) else 2],
                        name=written.file_name(message.get("arguments")))
+    elif name == "angelo_engine_fix" and (happened(message) or (
+            status == "failed" and result.get("applied") and result.get("failed"))) and (applied := _fixes_applied(message)):
+        title = applied
+    elif name == "angelo_attachment_file":   # "Brought in “front.png”" once it is in the scene (chat_titles).
+        from .chat_titles import attachment_title
+        title = attachment_title(message)
     elif name.startswith("angelo_studio_"):
         title = studio_title(name, message)
         if status == "running" and isinstance(result.get("progress"), (int, float)):
@@ -207,25 +223,32 @@ def step_title(message):
     return title
 
 
+def _fixes_applied(message):
+    from .engine_fix_approvals import done_title   # What the finished fix step applied (FX-5).
+    return done_title(message)
+
+
 def step_status(message):
     result = message.get("result") if isinstance(message.get("result"), dict) else {}
     status = message.get("status")
     if call_ended.status(message):   # The host ended it (call_ended): never "failed", nor a live state it left.
         return call_ended.status(message)
-    if status == "approval":
-        return "needs_you"
+    if status == "approval" or message.get("awaiting"):   # Its card waits for the person (chat_blocks, approval_wait):
+        return "needs_you"                                # never "Queued" above a card that says it needs you.
     if status in {"queued", "running"}:
         return status
     ended = not_run(message)   # A billed step whose provider may still finish: "stopped_watching" (chat_titles).
     if ended:
         return ended
+    if result.get("published") is True and result.get("phase") and tool_name(message) == "angelo_engine_export":
+        return "problems"   # The publication receipt can still open its report.
     if status == "failed" or result.get("error") or result.get("script_error"):
         return "failed"
     if message.get("reverted"):
         return "reverted"
     if result.get("status") == "preview":
         return "preview"
-    return "done"
+    return VERDICT_STATUS.get(result.get("verdict") if isinstance(result.get("verdict"), str) else None, "done")
 
 
 def status_label(status):
@@ -236,13 +259,41 @@ def status_tone(status):
     return _TONES.get(status, "neutral")
 
 
+_RAISED = re.compile(r"^(?:[A-Za-z_][\w.]*: )+")   # An exception's class names before its message.
+
+
+def _raised(text):
+    """An error's message from its start, without the exception's class name (``ScriptConfined: ``; a script's error is
+    ``Type: message (line n)``, script_errors.describe). Never a later line: a refused path may hold a newline."""
+    return _RAISED.sub("", str(text or "").lstrip(), count=1)
+
+
+def refusal(text):
+    """The person's sentence for an error that is a confinement refusal (``friendly_error``'s rule: the reason at the
+    start of the message), translated; None for any other error. The failed step's row shows it (chat_rows_under)."""
+    from .script_confinement import REASONS
+    from . import attachment_refusal
+    from . import engine_export_errors
+    from .job_manager import KEPT_PARTLY, LEFT_PARTLY
+    raised = _raised(text)
+    if raised.startswith((attachment_refusal.LEAD, attachment_refusal.FOLDER_LEAD)):
+        return iface_(attachment_refusal.PERSON)   # An attachment's copy, not settings or keys.
+    if raised in engine_export_errors.DISPLAY_REASONS or raised in (KEPT_PARTLY, LEFT_PARTLY):
+        return iface_(raised)
+    for reason in REASONS:
+        if raised.startswith(reason):
+            return iface_(reason)
+    return None
+
+
 def friendly_error(text):
     """A one-line headline for an error: its code or exception class, translated; never the code itself. A script
-    the confinement refused shows the refusal itself (script_confinement.REASONS)."""
-    from .script_confinement import REASONS
-    for reason in REASONS:
-        if reason in str(text or ""):
-            return iface_(reason)
+    the confinement refused shows the refusal itself (script_confinement.REASONS), read only from the start of its
+    message: the refused path comes after the reason and is the script's choice, so a file named like another
+    refusal never relabels it (round-1 review item 8)."""
+    found = refusal(text)
+    if found:
+        return found
     for match in _CODE.finditer(str(text or "")):
         if match.group(1) in _CODES:
             return iface_(_CODES[match.group(1)])
@@ -256,7 +307,9 @@ def group_status(messages, live):
             return status
     if live:
         return "running"
-    return "failed" if statuses and statuses[-1] == "failed" else "done"
+    if statuses and statuses[-1] == "failed":
+        return "failed"
+    return next((status for status in ("problems", "warnings") if status in statuses), "done")
 
 
 def group_title(messages, live):
@@ -323,6 +376,18 @@ def job_view(message, title=None, state=None, status=None):
 # A notice's ``open_studio`` (a Media Studio tab, studio_toggle.TABS) -> the button that opens it (chat_view).
 OPEN_LABELS = {"video": n_("Open Video tab")}
 
+def notice_details(view_text, message):
+    """A notice's Details: what its view says (None: it has none), else the row's own text; left out where it would
+    only repeat the sentence. A view that words its Details for the person never falls back to the host's text
+    (``stopped_request``: that text is copied, not shown)."""
+    if "details" in view_text:
+        details = view_text["details"] or ""
+    else:
+        from .console import display_text
+        details = display_text(message)
+    return "" if details.strip() == str(view_text.get("body") or "").strip() else details
+
+
 def notice_view(message):
     """How a host notice reads: a tone, a friendly headline and one suggested fix. None: not one of ours.
 
@@ -359,9 +424,26 @@ def notice_view(message):
         return {"tone": "teal", "headline": iface_("Done and checked in your scene"), "body": body}
     if text.startswith("Standalone verification passed"):
         return {"tone": "teal", "headline": iface_("Checked: everything matches"), "body": "", "quiet": True}
-    if text.startswith("Native plan completed"):
-        return {"tone": "teal", "headline": iface_("Changes applied"), "quiet": True,
-                "body": iface_("Undo in Angelo reverses them; anything outside Angelo can't be undone.")}
+    # What the plan's operations said they did (plan_notice): "applied" only when one changed the scene. Details are
+    # the notice's CURRENT words, never the stored text: a saved notice from before 2.2.0 said scene edits have Undo
+    # (review 9 of 8c77be0322c), and a script's pixels are outside it.
+    if text.startswith(("Native plan completed without changing the scene", "Native plan finished",
+                        "Native plan completed")):
+        from .codex_plan import NOT_CERTIFIED
+        from .plan_notice import FINISHED, NOTHING_CHANGED
+        if text.startswith("Native plan completed without changing the scene"):
+            return {"tone": "teal", "headline": iface_("Done, scene unchanged"), "quiet": True,
+                    "body": iface_("None of its steps changed the scene."), "details": iface_(NOTHING_CHANGED)}
+        # Only the current "changed" wording proves an operation changed the scene (plan_notice.completed). Any other
+        # "completed" text is a saved notice from before 2.2.0, when every plan that certification declined ended
+        # with it, a verification-only plan too (review 10 of 21b0c4ee01b): it reads as finished, never as applied.
+        # "Done" says nothing of changes, in its row or Details (review 11 of 1ca9cd9ff1f: "Done · ... show what it
+        # changed" still claimed one, and a run with no read-backs has none above).
+        changed = text == NOT_CERTIFIED
+        return {"tone": "teal", "headline": iface_("Changes applied") if changed else iface_("Done"),
+                "quiet": True,   # No Undo claim (reviews 8 and 9).
+                "body": iface_("The step results above show what it changed.") if changed else "",
+                "details": iface_(NOT_CERTIFIED if changed else FINISHED)}
     if text.startswith("The plan stopped before changing the scene"):
         return {"tone": "amber", "headline": iface_("That step couldn't be done, so nothing changed"),
                 "body": iface_("{reason}. Angelo is trying another way.", reason=friendly_error(_problem(message)))}
@@ -374,6 +456,10 @@ def notice_view(message):
         return {"tone": "coral", "headline": iface_("The script hit a problem, so your scene was put back"),
                 "body": iface_("{reason}. Images and anything outside Angelo weren't checked.",
                                reason=friendly_error(_problem(message)))}
+    stopped = message.get("stopped_request")
+    if isinstance(stopped, dict):   # A request the host ended at a failure (plan_recovery.ended_row).
+        from .stopped_request import view
+        return view(message, stopped, friendly_error(_problem(message)))
     if text.startswith("The script stopped with an error"):
         return {"tone": "coral", "headline": iface_("The script hit a problem partway through"),
                 "body": iface_("{reason}. Some changes may remain: check the scene before you continue.",

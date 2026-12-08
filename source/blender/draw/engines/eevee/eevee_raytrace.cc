@@ -72,6 +72,7 @@ void RayTraceModule::init()
   tracing_method_ = RaytraceEEVEE_Method(sce_eevee.ray_tracing_method);
   fast_gi_ray_count_ = sce_eevee.fast_gi_ray_count;
   fast_gi_step_count_ = sce_eevee.fast_gi_step_count;
+  fast_gi_resolution_scale_ = max_ii(1, power_of_2_max_i(sce_eevee.fast_gi_resolution));
   fast_gi_ao_only_ = (sce_eevee.fast_gi_method == FAST_GI_AO_ONLY);
 
   use_raytracing_ = (sce_eevee.flag & SCE_EEVEE_SSR_ENABLED) != 0;
@@ -110,6 +111,7 @@ void RayTraceModule::sync()
     pass.bind_image("tile_raytrace_tracing_img", &tile_raytrace_tracing_tx_);
     pass.bind_image("tile_fast_gi_denoise_img", &tile_fast_gi_denoise_tx_);
     pass.bind_image("tile_fast_gi_tracing_img", &tile_fast_gi_tracing_tx_);
+    pass.bind_ssbo("adaptive_tile_buf", &inst_.film.adaptive_tile_read_ssbo_ptr());
     pass.bind_resources(inst_.uniform_data);
     pass.bind_resources(inst_.gbuffer);
     pass.dispatch(&tile_classify_dispatch_size_);
@@ -481,6 +483,7 @@ void RayTraceModule::thickness_parameters_setup(const float4x4 &winmat, const in
 RayTraceResult RayTraceModule::render(RayTraceBuffer &rt_buffer,
                                       gpu::Texture *screen_radiance_back_tx,
                                       eClosureBits active_closures,
+                                      int max_closure_count,
                                       View &render_view)
 {
   using namespace blender::math;
@@ -519,12 +522,12 @@ RayTraceResult RayTraceModule::render(RayTraceBuffer &rt_buffer,
   tracing_dispatch_size_ = int3(raytrace_tiles, 1);
   fast_gi_tracing_dispatch_size_ = int3(raytrace_tiles_fast_gi, 1);
 
-  /* TODO(fclem): Use real max closure count from shader. */
-  const int closure_count = 3;
+  const int closure_count = min_ii(max_ii(max_closure_count, 0), 3);
+  const int tile_layer_count = max_ii(1, closure_count);
   gpu::TextureFormat format = gpu::TextureFormat::RAYTRACE_TILEMASK_FORMAT;
   eGPUTextureUsage usage_rw = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE;
-  tile_raytrace_denoise_tx_.ensure_2d_array(format, denoise_tiles, closure_count, usage_rw);
-  tile_raytrace_tracing_tx_.ensure_2d_array(format, raytrace_tiles, closure_count, usage_rw);
+  tile_raytrace_denoise_tx_.ensure_2d_array(format, denoise_tiles, tile_layer_count, usage_rw);
+  tile_raytrace_tracing_tx_.ensure_2d_array(format, raytrace_tiles, tile_layer_count, usage_rw);
   /* Kept as 2D array for compatibility with the tile compaction shader. */
   tile_fast_gi_denoise_tx_.ensure_2d_array(format, denoise_tiles, 1, usage_rw);
   tile_fast_gi_tracing_tx_.ensure_2d_array(format, raytrace_tiles_fast_gi, 1, usage_rw);
@@ -577,8 +580,16 @@ RayTraceResult RayTraceModule::render(RayTraceBuffer &rt_buffer,
 
   data_.trace_refraction = screen_radiance_back_tx != nullptr;
 
+  /* Diffuse, subsurface, and translucent closures all have apparent roughness == 1.0f.
+   * When Fast GI handles roughness 1.0f completely (mix_fac >= 1.0f) and no specular/refraction
+   * closure exists, zero tiles trace rays and `fast_gi_resolve` overwrites the output directly. */
+  const bool has_variable_roughness_closure =
+      (active_closures & (CLOSURE_REFLECTION | CLOSURE_REFRACTION | CLOSURE_CLEARCOAT)) != 0;
+  const bool do_trace = !use_fast_gi_scan || has_variable_roughness_closure ||
+                        (1.0f * data_.roughness_mask_scale - data_.roughness_mask_bias < 1.001f);
+
   for (int i = 0; i < 3; i++) {
-    result.closures[i] = trace(i, (closure_count > i), options, rt_buffer, render_view);
+    result.closures[i] = trace(i, (closure_count > i), do_trace, options, rt_buffer, render_view);
   }
 
   if (has_active_closure) {
@@ -639,6 +650,7 @@ RayTraceResult RayTraceModule::render(RayTraceBuffer &rt_buffer,
 
 RayTraceResultTexture RayTraceModule::trace(int closure_index,
                                             bool active_layer,
+                                            bool do_trace,
                                             RaytraceEEVEE options,
                                             RayTraceBuffer &rt_buffer,
                                             View &render_view)
@@ -652,12 +664,27 @@ RayTraceResultTexture RayTraceModule::trace(int closure_index,
     denoise_buf->radiance_history_tx.release();
     denoise_buf->variance_history_tx.release();
     denoise_buf->tilemask_history_tx.free();
+    denoise_buf->valid_history = false;
+    return {denoise_buf->denoised_spatial_tx};
+  }
+
+  const int2 extent = inst_.film.render_extent_get();
+  eGPUTextureUsage usage_rw = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE;
+
+  if (!do_trace) {
+    /* Fast GI exclusively handles this layer; allocate full-res target for `fast_gi_resolve`
+     * without dispatching empty ray-trace/denoise passes. */
+    denoise_buf->denoised_spatial_tx.acquire_2d(
+        extent, gpu::TextureFormat::RAYTRACE_RADIANCE_FORMAT, usage_rw);
+    denoise_buf->radiance_history_tx.release();
+    denoise_buf->variance_history_tx.release();
+    denoise_buf->tilemask_history_tx.free();
+    denoise_buf->valid_history = false;
     return {denoise_buf->denoised_spatial_tx};
   }
 
   const int resolution_scale = max_ii(1, power_of_2_max_i(options.resolution_scale));
 
-  const int2 extent = inst_.film.render_extent_get();
   const int2 tracing_res = math::divide_ceil(extent, int2(resolution_scale));
 
   renderbuf_depth_view_ = inst_.render_buffers.depth_tx;
@@ -669,8 +696,6 @@ RayTraceResultTexture RayTraceModule::trace(int closure_index,
                                     use_spatial_denoise;
   const bool use_bilateral_denoise = (options.denoise_stages & RAYTRACE_EEVEE_DENOISE_BILATERAL) &&
                                      use_temporal_denoise;
-
-  eGPUTextureUsage usage_rw = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE;
 
   GPU_debug_group_begin("Raytracing");
 
@@ -745,16 +770,17 @@ RayTraceResultTexture RayTraceModule::trace(int closure_index,
     denoise_variance_tx_.acquire_2d(variance_size, variance_format, usage_rw);
     denoise_buf->variance_history_tx.acquire_2d(variance_size, variance_format, usage_rw);
 
-    denoise_buf->tilemask_history_tx.ensure_2d_array(gpu::TextureFormat::RAYTRACE_TILEMASK_FORMAT,
-                                                     tile_raytrace_denoise_tx_.size().xy(),
-                                                     tile_raytrace_denoise_tx_.size().z,
-                                                     usage_rw);
+    const bool tilemask_resized = denoise_buf->tilemask_history_tx.ensure_2d_array(
+        gpu::TextureFormat::RAYTRACE_TILEMASK_FORMAT,
+        tile_raytrace_denoise_tx_.size().xy(),
+        tile_raytrace_denoise_tx_.size().z,
+        usage_rw);
 
     if (denoise_buf->radiance_history_tx.acquire_2d(
             extent, gpu::TextureFormat::RAYTRACE_RADIANCE_FORMAT, usage_rw) ||
-        denoise_buf->valid_history == false)
+        tilemask_resized || denoise_buf->valid_history == false)
     {
-      /* If viewport resolution changes, do not try to use history. */
+      /* If viewport resolution or closure bin count changes, do not try to use history. */
       denoise_buf->tilemask_history_tx.clear(uint4(0u));
     }
 
@@ -812,16 +838,19 @@ RayTraceResultTexture RayTraceModule::trace(int closure_index,
   return result;
 }
 
-RayTraceResult RayTraceModule::alloc_only(RayTraceBuffer &rt_buffer)
+RayTraceResult RayTraceModule::alloc_only(RayTraceBuffer &rt_buffer, int max_closure_count)
 {
   const int2 extent = inst_.film.render_extent_get();
+  const int closure_count = min_ii(max_ii(max_closure_count, 0), 3);
   eGPUTextureUsage usage_rw = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE;
 
   RayTraceResult result;
   for (int i = 0; i < 3; i++) {
     RayTraceBuffer::DenoiseBuffer *denoise_buf = &rt_buffer.closures[i];
     denoise_buf->denoised_bilateral_tx.acquire_2d(
-        extent, gpu::TextureFormat::RAYTRACE_RADIANCE_FORMAT, usage_rw);
+        (i < closure_count) ? extent : int2(1),
+        gpu::TextureFormat::RAYTRACE_RADIANCE_FORMAT,
+        usage_rw);
     result.closures[i] = {denoise_buf->denoised_bilateral_tx};
   }
   return result;

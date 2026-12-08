@@ -327,7 +327,9 @@ def start_playback(window):
 
 
 def later(function):
-    bpy.app.timers.register(lambda: function() and None, first_interval=0.0)
+    def run():   # Once, whatever ``function`` returns: a falsy return re-ran the timer at once (timer_once).
+        function()
+    bpy.app.timers.register(run, first_interval=0.0)
 
 
 PLAYBACK = PlaybackInjections(lambda: start_playback(STRESS.window()), lambda: stop_playback(STRESS.window()),

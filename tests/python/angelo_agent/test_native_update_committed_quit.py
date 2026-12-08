@@ -199,11 +199,21 @@ class CommittedQuitTests(unittest.TestCase):
              mock.patch.object(self.m, '_launcher', return_value=''), \
              mock.patch.object(self.m.update_install, 'start',
                                side_effect=lambda request: (start_callback() if start_callback else None) or self.process), \
-             mock.patch.object(self.m.bpy.app.timers, 'register', side_effect=RuntimeError('timer') if timer_error else None), \
+             mock.patch.object(self.m.bpy.app.timers, 'register',
+                               side_effect=RuntimeError('timer') if timer_error else None) as register, \
              mock.patch.object(self.m.card_host, 'is_active', return_value=False), \
              mock.patch.object(self.m.card_host, 'request', side_effect=RuntimeError('card') if card_error else None):
+            self.registered = register
             self.m.launch(object(), ready)
         return self.m._installer
+
+    def test_a_file_open_while_the_installer_runs_keeps_its_poll_and_change_watch(self):
+        """Blender drops non-persistent timers and app handlers when a file opens: the restart's poll and its change
+        handler must survive one, or a File > Open leaves the update card restarting with the installer unowned."""
+        self._launch_with()
+        polls = [c for c in self.registered.call_args_list if c.args and c.args[0] is self.m._poll_installer]
+        self.assertTrue(polls and all(c.kwargs.get('persistent') is True for c in polls), polls)
+        self.assertIs(getattr(self.m._installer_document_changed, '_bpy_persistent', False), True)
 
     def test_timer_registration_failure_retains_and_revokes_exact_helper(self):
         try:
@@ -270,7 +280,7 @@ class OneWayIntoTheHandOver(unittest.TestCase):
 
     def test_the_hand_over_launches_only_once_settled(self):
         self.assertEqual(sorted(set(self.calls('update_restart_handoff.py', 'restart.launch'))),
-                         ['launch_when_settled', 'settled'])
+                         ['launch_when_settled', 'settle_step'])   # settled's body, behind its error guard.
 
 
 class InstallerChannelTests(unittest.TestCase):

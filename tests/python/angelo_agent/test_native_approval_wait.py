@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import always_allow, approval_wait, auto_reasons, call_status, live_progress, managed_policy  # noqa: E402
 from angelo_agent import canvas_controls, worker_sessions  # noqa: E402
 from angelo_agent import session_rail  # noqa: E402
+from angelo_agent import chat_card_draw  # noqa: E402
 from angelo_agent.chat_titles import LIVE  # noqa: E402
 from angelo_agent.claude_stream import STATUS_THINKING  # noqa: E402
 from angelo_agent.controller import Controller, ToolDispatchBudget  # noqa: E402
@@ -48,6 +49,9 @@ def function(name, module, owner=None):
     return ast.get_source_segment(source(module), next(
         node for node in ast.walk(scope) if isinstance(node, ast.FunctionDef) and node.name == name))
 
+
+# chat_view's call: the pill is judged on the transcript's painted clip (its viewport height, the scissor's).
+PLACE = "approval_wait.place(state, controller, blocks, scroll, visible, viewport_height)"
 
 class NoStatusClaimsApproval(unittest.TestCase):
     """The class, not the case: no status anywhere says the chat waits for the person; only a card does."""
@@ -328,6 +332,8 @@ class AutoReasons(unittest.TestCase):
                 return True
             if mode == "AUTO_BOUNDED" and call.name == "angelo_library_import":
                 return True   # The one ruled change since 1.0.10 (the maintainer, 2026-11-09).
+            if mode == "AUTO_BOUNDED" and call.name == "angelo_attachment_file":
+                return True   # 2.2.0's new tool: a copy of the person's own file into Angelo's folder (attachment_file).
             if mode != "AUTO_BOUNDED" or call.name not in BOUNDED_MUTATIONS:
                 return mode == "ASK" and call.name == "angelo_workers_merge" and worker_resume.event_merge(
                     self, call.arguments)
@@ -388,10 +394,71 @@ class Pointer(unittest.TestCase):
         self.addCleanup(title.stop)
         self.addCleanup(approval_wait._reveal.clear)
 
-    def place(self, scroll, visible=400, blocks=None):
+    def place(self, scroll, visible=400, blocks=None, clip=None):
         state = {}
         return approval_wait.place(state, self.controller, self.blocks if blocks is None else blocks, scroll,
-                                   visible), state.get("approval_pointer")
+                                   visible, clip), state.get("approval_pointer")
+
+    def test_a_card_cut_only_under_its_action_row_is_not_pointed_to(self):
+        # The card's bottom 100 px above the transcript's bottom (the job card under it): scrolled 100 + UNDER, only
+        # its padding under the buttons is cut and the row is whole, so no pill; a point more, and the row is cut.
+        self.assertIsNone(self.place(100 + approval_wait.UNDER)[1])
+        self.assertIsNotNone(self.place(100 + approval_wait.UNDER + 1)[1])
+        # Exactly the row's own offset (Codex b54b5e18e7b MUST 7): the pill, a cover, holds every grant, so it shows
+        # only once the row is cut; at 22 a row scrolled 25 points down was whole and its Approve held.
+        self.assertEqual(approval_wait.UNDER, chat_card_draw.BUTTON_Y)
+        self.assertIsNone(self.place(100 + 25)[1], "Codex's case: the row whole, no pill")
+
+    def test_each_card_type_is_judged_by_its_own_painted_row(self):
+        """Codex 5c943aa4dd4 MUST 7: a Generation Flow card's row starts where its layout put it (24 above its block's
+        bottom with no refusal below), so 25 points of scroll cut it and the pill shows; the top edge is the view's
+        own, no padding: a row wholly in view at the very top is never pointed to."""
+        flow = [("reply", {}, (), 300, "r1", 0), ("flow_approval", {"action_under": 24}, (), 200, "chat/c1", 0),
+                ("native_job", {}, (), 100, "j1", 0)]
+        self.assertIsNone(self.place(100 + 24, blocks=flow)[1], "its row whole at the view's bottom")
+        self.assertIsNotNone(self.place(100 + 25, blocks=flow)[1], "a point more: cut, pointed to")
+        row = 100 + approval_wait.UNDER   # The standard card's row bottom above the transcript's newest row.
+        top = row + approval_wait.ROW_H - 100   # A 100-point view scrolled so the row's top is its top edge.
+        self.assertIsNone(self.place(top, visible=100)[1], "whole, at the very top: no pill")
+        self.assertIsNotNone(self.place(top - 1, visible=100)[1], "a point lower: its top is cut")
+        self.assertEqual(approval_wait.ROW_H, chat_card_draw.BUTTON_H)
+        blocks = (ADDON / "chat_blocks.py").read_text(encoding="utf-8")
+        self.assertIn('"action_under": None if row is None else 12 + row + card_height', blocks)
+        view = (ADDON / "chat_view.py").read_text(encoding="utf-8")
+        self.assertLess(view.index("chat_focus_reach.scrolled(state, scroll)"),
+                        view.index(PLACE),
+                        "the pill is judged at the scroll the row is painted at")
+
+    def test_the_row_is_judged_against_the_painted_clip_not_the_scroll_padding(self):
+        """Codex 3cacfe467e4 MUST 7: chat_view's layout height is its scissor less 20 points of scroll padding; a row
+        76-106 points up in a 120-point scissor is painted whole, so no pill holds its Approve."""
+        blocks = [("reply", {}, (), 300, "r1", 0), ("approval", {}, (), 200, "chat/c1", 0),
+                  ("native_job", {}, (), 50, "j1", 0)]
+        self.assertIsNone(self.place(0, visible=100, blocks=blocks, clip=120)[1], "whole in the painted clip")
+        self.assertIsNotNone(self.place(0, visible=100, blocks=blocks)[1], "judged on the padded height it was cut")
+        view = (ADDON / "chat_view.py").read_text(encoding="utf-8")
+        # Judged on the height the transcript is clipped to: the viewport's own, which the scissor paints.
+        self.assertIn(PLACE, view)
+        self.assertIn("message_viewport = (0, message_bottom, width, viewport_height)", view)
+        self.assertIn("scissor_rect.clip(*_scissor(*message_viewport))", view)
+
+    def test_while_the_pill_holds_the_grants_they_are_drawn_held(self):
+        """MUST 7's second half: wherever the pill suspends a visible grant, it is drawn disabled, never live-looking.
+        The card's Approve comes from approval_disclosure.footer only while no pill shows, and the standing consents
+        (chat_cards.draw_always_allow) draw their label disabled while it does."""
+        draw = (ADDON / "chat_card_draw.py").read_text(encoding="utf-8")
+        self.assertRegex(draw, r"approval_disclosure\.footer\([^\n]*\) and not state\.get\(\"approval_pointer\"\)")
+        from angelo_agent import chat_cards
+        drawn = []
+        stub = SimpleNamespace(shape=lambda *a, **k: None, text=lambda value, x, y, size, color: drawn.append(color))
+        with patch.dict(sys.modules, {"angelo_agent.chat_view": stub}), patch("angelo_agent.chat_view", stub, create=True), \
+                patch.object(chat_cards, "button_width", return_value=100):
+            for pointer in (None, ("chat/c1", "Waiting", True)):
+                state = {"hits": [], "approval_pointer": pointer}
+                chat_cards.draw_always_allow("chat/c1", state, 0, 0)
+                self.assertEqual(state["hits"][0][1], "script_always_allow")
+        from angelo_agent import ui_tokens as tk
+        self.assertEqual(drawn, [tk.TEXT, tk.DISABLED_TEXT])
 
     def test_in_view_no_pointer_out_of_view_a_pointer_naming_the_card(self):
         self.assertEqual(self.place(0), (0, None))
@@ -404,6 +471,201 @@ class Pointer(unittest.TestCase):
         self.assertEqual(self.place(500), (100, None), "the card's bottom edge at the view's bottom")
         approval_wait.request_reveal("chat", self.call)
         self.assertEqual(self.place(0, visible=120), (100, None))
+
+    def test_opening_the_chat_at_a_card_taller_than_the_view_shows_its_top(self):
+        """2.2.0 audit MW-6: a hidden session's reveal opened its chat with the card's title under the header."""
+        self.addCleanup(approval_wait._reveal_start.clear)
+        approval_wait.request_reveal("chat", self.call, start=True)
+        pointer = ("chat/c1", "Waiting for your approval: Write notes.txt", True)   # Its buttons below.
+        self.assertEqual(self.place(0, visible=120), (180 + approval_wait.POINTER_ROOM, pointer),
+                         "its top just under the pill (100 below it + 200 tall - 120 shown, plus the pill's room); "
+                         "the pill leads down")
+        self.assertGreaterEqual(approval_wait.POINTER_ROOM, approval_wait.POINTER_TOP,
+                                "the pill (drawn POINTER_TOP down from the top) never covers the card's first row")
+        approval_wait.request_reveal("chat", self.call, start=True)
+        self.assertEqual(self.place(500), (100, None), "a card that fits shows whole, its buttons in view")
+        self.assertNotIn("chat", approval_wait._reveal_start, "used once")
+        approval_wait.request_reveal("chat", self.call, start=True)
+        approval_wait.reveal({}, self.controller)   # A pointer's click after it asks for the buttons.
+        self.assertEqual(self.place(0, visible=120), (100, None))
+
+    def test_a_short_transcript_opens_the_card_on_screen_and_an_empty_one_waits(self):
+        """Review of 69b27d9a1cc MUST: judged on the painted clip, the pill's room is kept only when the pill and an
+        action row of the card both fit; below that the card's top is the transcript's top, and a transcript that
+        paints nothing keeps the reveal for the draw that has room."""
+        self.addCleanup(approval_wait._reveal_start.clear)
+        self.addCleanup(approval_wait._reveal.clear)
+        room = approval_wait.POINTER_ROOM + approval_wait.ROW_H
+        self.assertEqual((approval_wait.pointer_room(room), approval_wait.pointer_room(room - 1)),
+                         (approval_wait.POINTER_ROOM, 0))
+        for clip in (45, room - 1):
+            with self.subTest(clip=clip):
+                approval_wait.request_reveal("chat", self.call, start=True)
+                state = {}
+                scroll = approval_wait.place(state, self.controller, self.blocks, 0, 40, clip)
+                self.assertEqual(scroll, 100 + 200 - clip, "the card's top at the transcript's top: on screen")
+                self.assertEqual(approval_wait.top_room(state, 400, 40, clip), 0, "no room for a pill to keep")
+        approval_wait.request_reveal("chat", self.call, start=True)   # Too short to draw the pill (POINTER_TOP):
+        scroll = approval_wait.place({}, self.controller, self.blocks, 0, 40, 40)   # its action row, whole.
+        self.assertEqual(scroll, 100 + approval_wait.UNDER)
+        approval_wait.request_reveal("chat", self.call, start=True)
+        self.assertEqual(self.place(0, visible=0, clip=0)[0], 0, "nothing painted: the scroll stays")
+        self.assertIn("chat", approval_wait._reveal, "and the reveal waits")
+        self.assertIn("chat", approval_wait._reveal_start)
+        self.assertEqual(self.place(0, visible=120)[0], 180 + approval_wait.POINTER_ROOM, "taken once there is room")
+        self.assertNotIn("chat", approval_wait._reveal)
+
+    def test_a_card_that_fits_opens_whole_and_the_shield_waits_for_a_painted_draw(self):
+        """Review of 1848bf65da7: MUST 1, a card that fits the painted clip (20 points to spare) opens as R12 placed
+        it, its bottom at the transcript's bottom, no pill; SHOULD, an opening shield starts on the first draw that
+        paints the transcript, never on one that paints nothing (the reveal waits there too)."""
+        self.addCleanup(approval_wait._reveal_start.clear)
+        self.addCleanup(approval_wait._reveal.clear)
+        self.addCleanup(approval_wait._shield_pending.clear)
+        approval_wait.request_reveal("chat", self.call, start=True)
+        self.assertEqual(self.place(0, visible=200, clip=220), (100, None), "whole, its buttons in view")
+        approval_wait._shield_pending["chat"] = self.call.id
+        state = {"message_viewport": (0, 0, 300, 0)}
+        approval_wait.place(state, self.controller, self.blocks, 0, 0, 0)
+        self.assertNotIn("approval_shield", state, "nothing painted: no shield yet")
+        self.assertIn("chat", approval_wait._shield_pending)
+        state["message_viewport"] = (0, 0, 300, 120)
+        approval_wait.place(state, self.controller, self.blocks, 0, 120, 120)
+        self.assertEqual(state["approval_shield"], ((0, 0, 300, 120), None), "the first painted draw starts it")
+
+    def test_the_layout_rule_holds_over_a_sweep(self):
+        """Review of e804fc77642: the transcript's geometry as one rule (``geometry``), swept through chat_view's own
+        order (its pre-place clamp, ``place``, its final clamp, ``layout_height``; three draws so the pill settles):
+        rows 0-600 points, painted clips 20-400, another chat's pill on and off, this chat's card absent, fitting or
+        taller than the clip. Invariants: (1) at scroll 0 the newest row lies whole in the clip; (2) at the scroll's
+        end, while a pill is drawn with its room, the oldest row lies wholly under the pill's band; (3) the limit is 0
+        whenever the rows fit under the room; (4) with no pill, layout and limit are R12's; (5) a card opened from
+        the rail or the pill shows its action row whole, or the pill to it (a clip under a row's height excepted)."""
+        from angelo_agent import launcher_waiting
+        wait = approval_wait
+        self.addCleanup(wait._reveal_start.clear)
+        newest = 26   # A "Worked for..." row under everything.
+
+        def visible_of(clip):   # chat_view's layout height for a painted clip (line height 20).
+            return max(min(max(40, 20), clip), clip - 20)
+
+        def blocks_of(total, card):
+            rows = [("reply", {}, (), newest, "new", 0)]
+            if card:
+                rows.insert(0, ("approval", {}, (), card, "chat/c1", 0))
+            rest = total - sum(block[3] for block in rows)
+            return ([("reply", {}, (), rest, "old", 0)] if rest > 0 else []) + rows
+
+        def draws(blocks, clip, scroll, other, reveal=None):
+            """Three draws; ``scroll`` is asked for again on each (a wheel held at the end, the person at rest)."""
+            state, total, visible = {}, sum(block[3] for block in blocks), visible_of(clip)
+            asked = scroll
+            controller = SimpleNamespace(state={"id": "chat"},
+                                         pending={"chat/c1": self.call} if any(b[4] == "chat/c1" for b in blocks) else {})
+            with patch.object(launcher_waiting, "first", return_value=other):
+                for draw in range(3):
+                    scroll = max(0, min(asked if reveal is None else scroll, wait.max_scroll(state, total, visible, clip)))
+                    if draw == 0 and reveal is not None:
+                        wait.request_reveal("chat", self.call, start=reveal == "start")
+                    scroll = wait.place(state, controller, blocks, scroll, visible, clip)
+                    scroll = max(0, min(scroll, wait.max_scroll(state, total, visible, clip)))
+            layout = wait.layout_height(state, total, visible, clip)
+            spans, top = {}, layout - scroll
+            for block in blocks:
+                spans[block[4]] = (top - block[3], top)
+                top -= block[3]
+            pill = bool(state.get("approval_pointer")) and clip >= wait.POINTER_TOP
+            return state, scroll, spans, pill, total, visible
+
+        other = ("chat-b", None, "Waiting for your approval: Move Cube")
+        checked = 0
+        for clip in range(20, 401, 5):
+            visible = visible_of(clip)
+            room = wait.pointer_room(clip)
+            for total in range(0, 601, 10):
+                for card in (None, "fits", "tall"):
+                    height = {None: 0, "fits": clip - 10, "tall": clip + 60}[card]
+                    if card == "fits" and height < wait.UNDER + wait.ROW_H:
+                        continue
+                    blocks = blocks_of(max(total, height + newest), height)
+                    for pill_other in ((None, other) if card is None else (None,)):
+                        where = dict(clip=clip, total=total, card=card, other=bool(pill_other))
+                        state, scroll, spans, pill, size, _ = draws(blocks, clip, 0, pill_other)
+                        low, high = spans["new"]
+                        if newest <= clip:   # A row taller than the clip can't lie whole in it.
+                            self.assertTrue(0 <= low and high <= clip, ("(1) newest whole at scroll 0", where, spans))
+                        if not state.get("approval_pointer"):
+                            self.assertEqual((wait.layout_height(state, size, visible, clip),
+                                              wait.max_scroll(state, size, visible, clip)),
+                                             (max(size, visible), max(0, size - visible)), ("(4) R12's", where))
+                        elif room and size <= clip - room:
+                            self.assertEqual(wait.max_scroll(state, size, visible, clip), 0, ("(3) fits", where))
+                        state, scroll, spans, pill, size, _ = draws(blocks, clip, 10 ** 6, pill_other)
+                        if pill and room:
+                            oldest = spans[blocks[0][4]]
+                            self.assertLessEqual(oldest[1], clip - wait.POINTER_TOP, ("(2) oldest clear", where))
+                        if card and clip >= wait.ROW_H:
+                            for how in ("start", "pointer"):
+                                state, scroll, spans, pill, size, _ = draws(blocks, clip, 0, None, how)
+                                bottom = spans["chat/c1"][0]
+                                row = (bottom + wait.UNDER, bottom + wait.UNDER + wait.ROW_H)
+                                whole = 0 <= row[0] and row[1] <= clip
+                                self.assertTrue(whole or pill, ("(5) row or pill", how, where, row))
+                        checked += 1
+        self.assertGreater(checked, 10000)
+
+    def test_a_tall_card_with_nothing_above_it_still_opens_under_the_pill(self):
+        """Break-it delta3 NIT-6: with no history above the card, chat_view's clamp put its top under the pill; while
+        the pill shows it allows POINTER_ROOM past the top (top_room), so the start scroll stands."""
+        self.addCleanup(approval_wait._reveal_start.clear)
+        blocks = self.blocks[1:]   # The card (200) is the oldest block; 100 below it; 120 shown.
+        approval_wait.request_reveal("chat", self.call, start=True)
+        state = {}
+        scroll = approval_wait.place(state, self.controller, blocks, 0, 120)
+        total, room = 300, approval_wait.top_room(state, 300, 120)
+        self.assertEqual(room, approval_wait.POINTER_ROOM, "the pill shows: room above the first row")
+        self.assertEqual(scroll, total - 120 + room, "its top just under the pill")
+        self.assertEqual(max(0, min(scroll, total + room - 120)), scroll, "chat_view's clamp keeps it")
+        self.assertEqual(approval_wait.top_room({}, 300, 120), 0, "no pill: no room")
+        self.assertEqual(approval_wait.top_room({"approval_pointer": ("x",)}, 100, 120), approval_wait.POINTER_ROOM,
+                         "a history that fits keeps the room too (review of 88fd0b3ec49)")
+        fits = {"approval_pointer": ("x",)}   # 50 of rows in a 140-point clip (120 of layout): under the pill's room.
+        self.assertEqual(approval_wait.layout_height(fits, 50, 120, 140), 140 - approval_wait.POINTER_ROOM)
+        self.assertEqual(approval_wait.layout_height({}, 50, 120, 140), 120, "no pill: R12's layout")
+        self.assertEqual(approval_wait.layout_height(fits, 300, 120, 140), 300, "rows that overflow lie as before")
+
+    def test_the_draws_after_the_open_keep_the_card_under_the_pill(self):
+        """approval_title@narrow (uifix4, 98e8a06eb0c): the first draw opened the card POINTER_ROOM under the top, and
+        every draw after it clamped the stored scroll to ``total - visible`` before ``place`` ran (chat_history), so the
+        card's first row went back under the pill. chat_view clamps with the last draw's room on both sides of place."""
+        self.addCleanup(approval_wait._reveal_start.clear)
+        blocks = self.blocks[1:]
+        approval_wait.request_reveal("chat", self.call, start=True)
+        state = {}
+        total, visible = 300, 120
+        scroll = approval_wait.place(state, self.controller, blocks, 0, visible)
+        for _draw in range(3):   # chat_view's next draws: its pre-place clamp, place (no reveal), its final clamp.
+            scroll = max(0, min(scroll, approval_wait.max_scroll(state, total, visible)))
+            scroll = approval_wait.place(state, self.controller, blocks, scroll, visible)
+            scroll = max(0, min(scroll, approval_wait.max_scroll(state, total, visible)))
+            self.assertEqual(scroll, total - visible + approval_wait.POINTER_ROOM, "still just under the pill")
+        self.assertEqual(approval_wait.max_scroll({}, total, visible), total - visible, "no pill: the plain limit")
+        view = (ADDON / "chat_view.py").read_text(encoding="utf-8")
+        before, after = view.index("approval_wait.max_scroll"), view.rindex("approval_wait.max_scroll")
+        placed = view.index("approval_wait.place(state, controller, blocks, scroll, visible, ")
+        self.assertLess(before, placed, "the pre-place clamp allows the last draw's room")
+        self.assertLess(placed, after, "the final clamp allows this draw's room")
+        self.assertIn("chat_history.scroll(state, blocks, scroll, approval_wait.max_scroll(state, total, visible, "
+                      "viewport_height)", view)
+
+    def test_every_route_that_opens_a_chat_at_its_card_starts_there(self):
+        root = Path(approval_wait.__file__).parent
+        for name in ("external_ui.py", "launcher_waiting.py", "session_rail_input.py"):
+            source = (root / name).read_text(encoding="utf-8")
+            calls = source.split("approval_wait.request_reveal(")[1:]
+            with self.subTest(name=name):
+                self.assertTrue(calls)
+                self.assertTrue(all("start=True" in call.split(")\n")[0] for call in calls))
 
     def test_a_reveal_waits_for_its_card_and_lapses_with_it(self):
         approval_wait.request_reveal("chat", self.call)

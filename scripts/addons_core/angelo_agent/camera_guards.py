@@ -50,6 +50,8 @@ any frame change, and are outside this check.
 
 import math
 
+from .id_session import original_uid
+
 FIELD = "measured_from"
 ULPS = 4 * 2.0 ** -23  # Four float32 steps of a coordinate's magnitude: what re-evaluating the same state may differ by.
 ABSOLUTE = 1e-6
@@ -119,11 +121,6 @@ def location(obj, depsgraph):
     return [float(value) for value in evaluated.matrix_world.translation]
 
 
-def _key(value):
-    pointer = getattr(value, "as_pointer", None)
-    return pointer() if callable(pointer) else id(value)
-
-
 def _near(first, second):
     return all(abs(a - b) <= max(ABSOLUTE, ULPS * max(abs(a), abs(b))) for a, b in zip(first, second))
 
@@ -169,11 +166,11 @@ class _Check:
             obj = None if entry["camera"].startswith("$") else self.resolve(entry["camera"])
             if obj is not None:
                 self.stood[entry["camera"]] = location(obj, depsgraph)
-        from .animated_values import Channels, animated_ids, at_frame, _key
+        from .animated_values import Channels, animated_ids, at_frame
         owners = list(self.program_owners())
         self.channels = Channels((animated_ids(depsgraph) if self.frame_written else []) + owners)  # Before any write.
         # Written IDs the channel list had to leave out: what an animation replaces of their writes is not measured.
-        self.unlisted = any(owner is not None and _key(owner) in self.channels.skipped for owner in owners)
+        self.unlisted = any(owner is not None and original_uid(owner) in self.channels.skipped for owner in owners)
         self.after_writes = self.frame_report = self.writes_report = self.rolled_report = None
         self.pending = []  # Stored values their animation does not give now: an artist's unkeyed edits.
         if self.frame_written and self.channels.entries and not self.channels.partial:
@@ -241,14 +238,14 @@ class _Check:
         if before is not None and not _near(before, entry["location"]):
             return ("it was moved after it was measured, outside this program (it stood at %s before this program's "
                     "writes)" % _shown(before), AGAIN)
-        written = {_key(original) for handle, original in self.stage.originals.items()
+        written = {original_uid(original) for handle, original in self.stage.originals.items()
                    if handle in self.stage.binding.get("writes", ())}
         movers, item, seen = [], obj, set()
-        while item is not None and _key(item) not in seen:  # Its parent chain and their constraints' Objects.
-            seen.add(_key(item))
+        while item is not None and original_uid(item) not in seen:  # Its parent chain and their constraints' Objects.
+            seen.add(original_uid(item))
             parent = getattr(item, "parent", None)
             for other in [parent] + [getattr(c, "target", None) for c in getattr(item, "constraints", ())]:
-                if other is not None and _key(other) in written:
+                if other is not None and original_uid(other) in written:
                     movers.append(str(other.name)[:64])
             item = parent
         if movers:
@@ -365,9 +362,9 @@ def measure(check):
             _tag(backend)  # The update Blender runs for the frame setting, once.
         check.frame_report = _lost(check)
         return
-    created = {_key(obj) for obj in check.created.values()}
+    created = {original_uid(obj) for obj in check.created.values()}
     changed = set(channels.changes(channels.values, stored)) | {
-        (slot, index) for slot, (owner, _path) in enumerate(channels.entries) if _key(owner) in created
+        (slot, index) for slot, (owner, _path) in enumerate(channels.entries) if original_uid(owner) in created
         for index in range(len((stored[slot] or (False, ()))[1]))}
     if not changed:
         check.writes_report = unmeasured() if check.unlisted else None

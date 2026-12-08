@@ -82,7 +82,7 @@ class ANGELO_OT_voice(Operator):
             ui.prepare_controller()
             controller = ui.get_controller()
             document_scene.refuse(controller)   # Its scene not shown: no voice (R5-M-1 M-5).
-            turn = worker_routing.prepare_turn(controller, ui.main_window(), "")   # The worker's, for a worker's chat.
+            turn = worker_routing.prepare_turn(controller, ui.main_window(), "", fresh_context=True)   # Voice starts a fresh thread.
             controller.start_voice(turn.observation, self.microphone, recovery_evidence=turn.recovery_evidence)
             turn.commit()
         except Exception as error:

@@ -6,56 +6,60 @@
  * \ingroup gpu
  */
 
-#include "BLI_time.hh"
-
 #include "mtl_work_in_flight.hh"
 
 namespace blender::gpu {
 
 MTLWorkInFlight::MTLWorkInFlight(unsigned int max_in_flight)
 {
-  MTLContext *ctx = MTLContext::get();
-  BLI_assert(ctx);
-  gpu_fence_ = [ctx->device newSharedEvent];
-  async_timeline_values_.resize(max_in_flight);
-  async_timeline_values_.fill(0);
+  BLI_assert(max_in_flight > 0);
+  in_flight_cmd_bufs_.resize(std::max(1u, max_in_flight), nil);
 }
 
 MTLWorkInFlight::~MTLWorkInFlight()
 {
-  if (gpu_fence_ != nil) {
-    [gpu_fence_ release];
-    gpu_fence_ = nil;
-  }
+  this->reset();
 }
 
 void MTLWorkInFlight::reset()
 {
-  async_timeline_values_.fill(0);
+  for (id<MTLCommandBuffer> &cmd_buf : in_flight_cmd_bufs_) {
+    if (cmd_buf != nil) {
+      [cmd_buf release];
+      cmd_buf = nil;
+    }
+  }
   work_index_ = 0;
 }
 
 void MTLWorkInFlight::begin_work()
 {
-  uint64_t async_timeline_prev = async_timeline_values_[work_index_];
-  if (async_timeline_prev > 0) {
-    if (gpu_fence_ != nil) {
-      while (gpu_fence_.signaledValue < async_timeline_prev) {
-        BLI_time_sleep_ms(1);
-      }
-    }
+  id<MTLCommandBuffer> prev_cmd_buf = in_flight_cmd_bufs_[work_index_];
+  if (prev_cmd_buf != nil) {
+    /* Wait directly on the committed command buffer instead of polling a shared event with
+     * 1ms sleep intervals. */
+    [prev_cmd_buf waitUntilCompleted];
+    [prev_cmd_buf release];
+    in_flight_cmd_bufs_[work_index_] = nil;
   }
 }
 
 void MTLWorkInFlight::end_work()
 {
-  /* Perform render step between samples to allow flushing of freed GPUBackend resources. */
+  /* Flush the sample's command buffer and retain a reference to pace in-flight work without
+   * encoding MTLSharedEvent signals (avoids encoder breaks and AGXMetalG17X event hazards). */
   MTLContext *ctx = MTLContext::get();
   BLI_assert(ctx);
-  ctx->main_command_buffer.encode_signal_event(gpu_fence_, ++current_signal_value_);
   ctx->flush();
-  async_timeline_values_[work_index_] = current_signal_value_;
-  work_index_ = (work_index_ + 1) % async_timeline_values_.size();
+  id<MTLCommandBuffer> cmd_buf = ctx->main_command_buffer.get_last_submitted_command_buffer();
+  if (cmd_buf != nil) {
+    [cmd_buf retain];
+  }
+  if (in_flight_cmd_bufs_[work_index_] != nil) {
+    [in_flight_cmd_bufs_[work_index_] release];
+  }
+  in_flight_cmd_bufs_[work_index_] = cmd_buf;
+  work_index_ = (work_index_ + 1) % in_flight_cmd_bufs_.size();
 }
 
 }  // namespace blender::gpu

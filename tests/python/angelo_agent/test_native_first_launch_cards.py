@@ -64,6 +64,19 @@ class Recorder:
         return self.previous, self.reason
 
 
+class MenuRecorder(Recorder):
+    """A Linux install that is not in the apps menu yet: the setup card offers to add it."""
+    def __init__(self, previous=None, reason=None):
+        super().__init__(previous, reason)
+        self.added = 0
+
+    def apps_menu_offer(self):
+        return True
+
+    def add_to_apps_menu(self):
+        self.added += 1
+
+
 class Host:
     def __init__(self):
         self.closed = None
@@ -114,6 +127,35 @@ class SetupCardTests(unittest.TestCase):
             self.assertIn(expected, shown)
         self.assertNotIn(("import", None), shown, "No earlier settings: the toggle row explains instead of acting")
         self.assertIn(("import", None), actions(self.plan(self.card(source()))))
+
+    def test_the_apps_menu_row_shows_only_when_offered_and_starts_on(self):
+        self.assertNotIn(("apps_menu", None), actions(self.plan(self.card())), "macOS, Windows, or already in the menu")
+        self.outcomes = []
+        card = setup_card.SetupCard(MenuRecorder(), self.outcomes.append)
+        plan = self.plan(card)
+        self.assertIn(("apps_menu", None), actions(plan))
+        self.assertIn(setup_card.APPS_MENU, " ".join(texts(plan)))
+        self.assertTrue(card.add_menu, "on by default: switching it off is the Not now")
+        for w, h, scale in ((1300, 1200, 1.0), (520, 700, 1.0), (1300, 1200, 2.0), (420, 480, 1.0)):
+            for options in (False, True):
+                card.options_open = options
+                plan = self.plan(card, w, h, scale)
+                for rect, action, value in plan.hits:
+                    self.assertTrue(kit.inside(plan.card, rect[0] + 1, rect[1] + 1), (action, w, h, scale, options))
+
+    def test_continue_adds_to_the_apps_menu_only_while_switched_on(self):
+        for switched_off, added in ((False, 1), (True, 0)):
+            effects = MenuRecorder()
+            card = setup_card.SetupCard(effects, lambda outcome: None)
+            if switched_off:
+                card.act("apps_menu", None, Host())
+                self.assertFalse(card.add_menu)
+            card.act("continue", None, Host())
+            self.assertEqual(effects.added, added)
+        effects = MenuRecorder()
+        card = setup_card.SetupCard(effects, lambda outcome: None)
+        card.act("escape", None, Host())   # Skipping setup changes nothing, the apps menu included.
+        self.assertEqual(effects.added, 0)
 
     def test_light_says_angelos_own_surfaces_stay_dark_and_only_while_chosen(self):
         card = self.card()

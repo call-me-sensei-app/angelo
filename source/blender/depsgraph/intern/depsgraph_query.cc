@@ -219,6 +219,13 @@ Scene *DEG_get_evaluated_scene(const Depsgraph *graph)
   return scene_cow;
 }
 
+bool DEG_evaluated_scene_is_available(const Depsgraph *graph)
+{
+  const deg::Depsgraph *deg_graph = reinterpret_cast<const deg::Depsgraph *>(graph);
+  const Scene *scene_cow = deg_graph->scene_cow;
+  return scene_cow != nullptr && deg::deg_eval_copy_is_expanded(&scene_cow->id);
+}
+
 ViewLayer *DEG_get_evaluated_view_layer(const Depsgraph *graph)
 {
   const deg::Depsgraph *deg_graph = reinterpret_cast<const deg::Depsgraph *>(graph);
@@ -348,7 +355,7 @@ bool DEG_is_fully_evaluated(const Depsgraph *depsgraph)
     return false;
   }
   /* Check whether IDs are up to date. */
-  if (!deg_graph->entry_tags.is_empty()) {
+  if (deg_graph->has_entry_tags()) {
     return false;
   }
   return true;

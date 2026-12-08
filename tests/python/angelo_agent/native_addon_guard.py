@@ -21,7 +21,8 @@ A Git LFS pointer is never the file it stands for, on either side. In the checko
 ``GIT_LFS_SKIP_SMUDGE=1``) the modules a suite imports read pointer text where their images and .blend files belong:
 2.0.0's ``chosen_tools`` drew no base-mesh picture ("not a PNG") from such a checkout while the app held the real
 files. ``check`` lists those files as ``pointers`` ("a Git LFS pointer in the checkout, not the file"), and
-``refusal`` names them with ``FETCH``, the operator's one-line fetch (LFS is metered: nothing here fetches). In the
+``refusal`` names them with ``LOCAL`` (``git lfs checkout`` from the local store) and then ``FETCH``, the operator's
+one-line fetch for files the store lacks (LFS is metered: nothing here fetches). In the
 app a pointer is only its text: an app overlaid from such a checkout cannot load those files either ("a Git LFS
 pointer in the app, not the file").
 
@@ -37,6 +38,7 @@ IGNORED_DIRS = frozenset({"__pycache__"})
 IGNORED_NAMES = frozenset({".DS_Store"})
 LISTED = 8   # Differing files named in a message; the report keeps every one.
 OVERRIDE = "--allow-addon-mismatch"
+LOCAL = "git lfs checkout %s" % ADDON.as_posix()   # Run in the checkout: fills pointers from the local store, no download.
 FETCH = 'git lfs pull --include "%s/**"' % ADDON.as_posix()   # Run in the checkout: its add-on's LFS files only.
 
 
@@ -112,15 +114,16 @@ def pointers(source_root):
     return ["addon/" + key for key, path in _paths(Path(source_root) / ADDON).items() if _pointer(path)]
 
 
-def check(binary, source_root):
-    """The comparison of ``binary``'s bundled add-on and startup modules with ``source_root``'s, as a dict.
+def check(binary, source_root, scripts=None):
+    """The comparison of ``binary``'s bundled add-on and startup modules with ``source_root``'s, as a dict: those of the
+    ``scripts`` folder when one is named (the folder a process actually imported from), else the bundle's newest.
 
     ``matches`` is True only when every compared file is the same and no side holds a Git LFS pointer in its place;
     ``differing`` names each one that is not (``path: reason``), ``pointers`` the checkout's add-on files that are
     pointers, ``source`` and ``app`` give each side's folder and combined digest.
     """
     source_root = Path(source_root)
-    scripts = bundled_scripts(binary)
+    scripts = bundled_scripts(binary) if scripts is None else Path(scripts)
     source = source_files(source_root)
     in_checkout = pointers(source_root)
     result = {"source": {"folder": str(source_root), "digest": _combined(source), "files": len(source)},
@@ -171,19 +174,30 @@ def pointer_refusal(result):
         return None
     return ("Refused: %d file(s) of this checkout's add-on are Git LFS pointers, not the files, so no suite ran.\n"
             "The suites import this checkout's modules, which would read the pointer text (%s).\n%s"
-            "Fetch them in the checkout, then run again:\n  %s\n" % (
-                len(found), result["source"]["folder"], _listed(found), FETCH))
+            "Fill them from the local LFS store in the checkout (no download), then run again:\n  %s\n"
+            "Only files that are not in the local store need a fetch (LFS is metered):\n  %s\n" % (
+                len(found), result["source"]["folder"], _listed(found), LOCAL, FETCH))
 
 
-def refusal(result):
-    """The message a mismatch is refused with: both sides, what differs, and the ways on."""
+SUITES_OVERRIDE = ("to run this checkout's add-on on that app's binary anyway (with ANGELO_EVAL_ADDON=app as well, the "
+                   "app's own add-on: the app as it ships)")
+
+
+def refusal(result, override=None):
+    """The message a mismatch is refused with: both sides, what differs, and the ways on (``override``: what the
+    caller's ``OVERRIDE`` does; default, test the app as it is, which a live trial does)."""
     return pointer_refusal(result) or (
         "Refused: the app would test another add-on than this checkout's, so no suite ran.\n" + _sides(result)
         + "Install this checkout into the app first (cmake --build <build folder> --target install, then remove "
-          "any module the checkout deleted), or pass %s to test the app as it is.\n" % OVERRIDE)
+          "any module the checkout deleted), or pass %s %s.\n" % (OVERRIDE, override or "to test the app as it is"))
 
 
-def warning(result):
-    """The line (and the differences) printed when a run goes ahead on a mismatch with ``OVERRIDE``."""
-    return ("WARNING: %s: these suites test the app's bundled add-on, not this checkout's; their results are the "
-            "app's.\n" % OVERRIDE + _sides(result))
+def warning(result, imports="app"):
+    """The line (and the differences) printed when a run goes ahead on a mismatch with ``OVERRIDE``; ``imports`` is
+    the add-on its processes import (``eval_addon_source``: ``app`` or ``checkout``)."""
+    if imports == "checkout":
+        return ("WARNING: %s: this checkout's add-on runs on that app's binary and bundled startup modules, which are "
+                "not its own; the results are neither the app's as it ships nor a build of this checkout "
+                "(ANGELO_EVAL_ADDON=app tests the app as it ships).\n" % OVERRIDE + _sides(result))
+    return ("WARNING: %s: the app's own bundled add-on runs, not this checkout's; the results are the app's.\n"
+            % OVERRIDE + _sides(result))

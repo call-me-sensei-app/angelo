@@ -100,16 +100,22 @@ def claude_session(executable, context, native_id=None, default_model=None):
     # direct-tools text, which describe scenes, sculpting and views it can't touch (test_native_studio_editor_prompt).
     base = getattr(context, "base_instructions", None)
     web = "" if "WebSearch" in native_tools.split(",") else NO_WEB_SEARCH
-    from . import claude_direct_text, claude_plan_guidance
+    from . import claude_direct_text, claude_plan_guidance, plan_schema
+    lean = plan_schema.lean_schema_enabled()
     allowed = getattr(context, "allowed_tools", None)   # Each block only where the chat has its tools (tool_guidance).
-    agent = ("" if base is not None else claude_direct_text.for_tools(allowed) if direct
-             else claude_plan_guidance.for_tools(allowed))
+    if base is not None:
+        agent, plan_tail = "", ""
+    elif direct:
+        agent, plan_tail = claude_direct_text.for_tools(allowed), ""
+    else:
+        agent, plan_tail = claude_plan_guidance.plan_parts(allowed, lean=lean)
     from .agent_guidance import lead_guidance   # A lead chat's parallel workers, only while they are on.
     from .claude_text import claude_base, claude_tail   # A worker lacks the tail's tools: after what all share.
+    tail = "" if base is not None else claude_tail(allowed) + plan_tail
     instructions = ((claude_base(allowed) + web if base is None else base) + getattr(context, "instructions", "") + agent
-                    + (claude_tail(allowed) + lead_guidance(context) if base is None else ""))
+                    + (tail + lead_guidance(context) if base is None else ""))
     initialize = (claude_direct.initialization_request(instructions) if direct else
-                  initialization_request(native_plan_schema(getattr(context, "allowed_tools", None)), instructions))
+                  initialization_request(native_plan_schema(getattr(context, "allowed_tools", None), lean=lean), instructions))
     model = options["model"] or default_model
     if not model:   # A catalog with exactly one model has it chosen (chat_settings.selected_model): run that one.
         from .chat_settings import selected_model
@@ -162,21 +168,28 @@ def check_access(mode, api_key, executable, env, local=False):
         raise RpcError(team_runtime.SIGN_IN)
     from .provider_registry import is_endpoint, spec_for
     if is_endpoint(mode):
-        from .endpoint_connections import REMOVED, needs_key
+        from .endpoint_connections import is_personal, needs_key, removed_message
         spec = spec_for(mode)
         if spec["removed"]:
-            raise RpcError(REMOVED)
+            raise RpcError(removed_message(mode))
         if needs_key(spec["credential"]) and not api_key:
-            raise RpcError(team_runtime.ENDPOINT_KEY)
+            raise RpcError(team_runtime.PERSONAL_ENDPOINT_KEY if is_personal(mode) else team_runtime.ENDPOINT_KEY)
     if mode == "claude_subscription":
         check = run_cli([executable, "auth", "status"], env=dict(env), capture_output=True, text=True, timeout=30)
         try:
             authentication = json.loads(check.stdout)
         except ValueError:
             authentication = {}
-        if (not authentication.get("loggedIn") or not authentication.get("subscriptionType")
-                or authentication.get("authMethod") not in {"claude.ai", "oauth", "oauth_token"}):
+        if not subscription_signed_in(authentication):
             raise RpcError("Claude Code is not signed into a subscription. Run: claude auth login --claudeai, then reconnect")
+
+
+def subscription_signed_in(authentication):
+    """Whether ``claude auth status``'s JSON says a working subscription sign-in: the rule a chat starts by, and the
+    bench's sign-in check (final_runs_report.probe_sign_in)."""
+    return bool(isinstance(authentication, dict) and authentication.get("loggedIn")
+                and authentication.get("subscriptionType")
+                and authentication.get("authMethod") in {"claude.ai", "oauth", "oauth_token"})
 
 
 def claude_arguments(executable, values):

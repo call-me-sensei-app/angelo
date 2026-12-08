@@ -488,6 +488,7 @@ void LookdevModule::rotate_world()
                             inst_.sphere_probes.spherical_harmonics_buf(),
                             inst_.world.sunlight,
                             rotation);
+    inst_.sphere_probes.invalidate_view();
   }
 }
 

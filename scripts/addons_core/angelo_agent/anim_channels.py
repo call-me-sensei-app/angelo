@@ -34,7 +34,8 @@ ASSIGNED = "action_assigned"  # extras: handle -> live Action uid an ASSIGN keep
 # STRIP_OVERLAP) stay unknown unless their underlying error supplied a policy.
 _REFUSAL_CODES = {
     **dict.fromkeys((
-        "ACTION_ASSIGNED", "ACTION_ID", "ACTION_NOT_SHARED", "ACTION_ORPHANED", "ACTION_SHARED", "ALREADY_ASSIGNED",
+        "ACTION_ASSIGNED", "ACTION_ID", "ACTION_LAYERED", "CURVE_SAMPLED", "ACTION_NOT_SHARED", "ACTION_ORPHANED", "ACTION_SHARED",
+        "ALREADY_ASSIGNED",
         "CHANNEL_MISMATCH", "CHANNEL_NOT_FOUND", "FMODIFIER_NOT_FOUND", "KEYS_NOT_FOUND", "KEY_NOT_FOUND",
         "MARKER_AMBIGUOUS", "MARKER_CAMERA_UNDECLARED", "MARKER_NOT_FOUND", "NAME_TAKEN", "NOTHING_TO_STASH",
         "NOT_A_CAMERA", "NO_ACTION", "NO_DATA", "NO_NLA", "OWNER_TYPE_MISMATCH", "RNA_ARRAY_LENGTH",
@@ -69,23 +70,191 @@ def owner_and_path(obj, path):
     return obj, path
 
 
-def channelbag(owner, ensure=False):
-    """The channelbag of ``owner``'s assigned Action slot, or None (created on the first strip when ensure)."""
+def active_layer(action):
+    """The Action's active animation layer (``layers.active``; the first layer where the collection has none, as in
+    stock Blender), or None without layers."""
+    layers = action.layers
+    active = getattr(layers, "active", None)
+    if active is None and len(layers):
+        active = layers[0]
+    return active
+
+
+def channelbag(owner, ensure=False, slot=None):
+    """The channelbag of ``owner``'s assigned Action slot (or ``slot``) on the active layer, or None (created when
+    ensure)."""
     animation = getattr(owner, "animation_data", None)
     action = getattr(animation, "action", None)
-    slot = getattr(animation, "action_slot", None)
+    slot = slot if slot is not None else getattr(animation, "action_slot", None)
     if action is None or slot is None:
         return None
-    for layer in action.layers:
-        for strip in layer.strips:
-            bag = strip.channelbag(slot)
-            if bag is not None:
-                return bag
+    # The active animation layer's (the one keys go into and the editors show; doc/angelo/animation_layers.rst).
+    layer = active_layer(action)
+    for strip in (layer.strips if layer is not None else ()):
+        bag = strip.channelbag(slot)
+        if bag is not None:
+            return bag
     if not ensure:
         return None
-    layer = action.layers[0] if len(action.layers) else action.layers.new("Layer")
+    if layer is None:
+        layer = action.layers.new("Layer")
     strip = layer.strips[0] if len(layer.strips) else layer.strips.new(type="KEYFRAME")
     return strip.channelbag(slot, ensure=True)
+
+
+def layer_bag(layer, slot):
+    """``layer``'s channelbag for ``slot`` (its first strip that has one), or None."""
+    return next((found for found in (strip.channelbag(slot) for strip in layer.strips) if found is not None), None)
+
+
+def solo_set(layers):
+    """Whether a layer is soloed and plays: a muted layer's solo is ignored (native action_has_solo_layer)."""
+    return any(getattr(layer, "solo", False) and not getattr(layer, "mute", False) for layer in layers)
+
+
+def layer_plays(layer, soloed):
+    """Whether a layer contributes: not muted, influence above 0, and soloed or no playing layer soloed (``soloed``:
+    ``solo_set``), as the native layer stack evaluates (layer_is_evaluated and the influence-0 skip)."""
+    return (not getattr(layer, "mute", False) and getattr(layer, "influence", 1.0) > 0.0
+            and (getattr(layer, "solo", False) or not soloed))
+
+
+def curve_plays(curve):
+    """Whether an F-Curve is evaluated (native is_fcurve_evaluatable): a path, not muted, and not empty by Blender's
+    own test (``FCurve.is_empty``: no keys, no sampled points, no modifier that generates values)."""
+    empty = getattr(curve, "is_empty", None)
+    if empty is None:   # A stand-in without Blender's test.
+        empty = not (len(curve.keyframe_points) or len(getattr(curve, "modifiers", ())))
+    return bool(curve.data_path) and not getattr(curve, "mute", False) and not empty
+
+
+def every_curve(action, slot):
+    """Every F-Curve of ``action`` for ``slot`` on every layer, bottom first: what "the Action animates" means to a
+    reader asking whether something is animated at all (the active layer's channelbag is only the one keys go into
+    and the editors show)."""
+    if action is None or slot is None:
+        return []
+    return [curve for layer in action.layers for bag in (layer_bag(layer, slot),) if bag is not None
+            for curve in bag.fcurves]
+
+
+def owner_curves(owner):
+    """``every_curve`` for ``owner``'s assigned Action and slot."""
+    animation = getattr(owner, "animation_data", None)
+    return every_curve(getattr(animation, "action", None), getattr(animation, "action_slot", None))
+
+
+def action_editable(action):
+    """Whether edits to ``action`` stay in this file: local and not a library override (upstream's keying rule,
+    ``!ID_IS_EDITABLE || ID_IS_OVERRIDE_LIBRARY`` refuses)."""
+    return bool(getattr(action, "is_editable", True)) and getattr(action, "override_library", None) is None
+
+
+SILENT = "the bottom layer does not play"   # layered_refusal's answer when only the bottom layer is wrong.
+
+
+def layered_refusal(action, slot):
+    """Why absolute values written into ``action``'s bottom layer for ``slot`` would not play as written, or None when
+    they would: the bottom layer plays and no other playing layer has an evaluated F-Curve for the slot. The bottom
+    layer is taken whole (its mix mode and influence aside), so with nothing above it playing its values are the
+    pose. Any number of layers, one included (a muted single layer plays nothing). No layer: None."""
+    layers = list(getattr(action, "layers", ())) if action is not None else []
+    if not layers:
+        return None
+    soloed = solo_set(layers)
+    others = [layer.name for layer in layers[1:] if slot is not None and layer_plays(layer, soloed) and any(
+        curve_plays(curve) for curve in getattr(layer_bag(layer, slot), "fcurves", ()))]
+    if layer_plays(layers[0], soloed) and not others:
+        return None
+    if not layer_plays(layers[0], soloed) and not others:
+        return SILENT
+    return ", ".join(others[:4])
+
+
+def absolute_refusal(owner):
+    """``layered_refusal`` for ``owner``'s assigned Action and slot (None without an Action)."""
+    animation = getattr(owner, "animation_data", None)
+    action = getattr(animation, "action", None)
+    return layered_refusal(action, getattr(animation, "action_slot", None)) if action is not None else None
+
+
+def absolute_check(action, slot):
+    """Refuse writing absolute values into ``action`` for ``slot`` (a bake, a held pose, constant rest keys): a
+    linked or overridden Action (``ACTION_LINKED``: the keys would be lost on reload), or one whose bottom layer is not
+    all that plays (``ACTION_LAYERED``). A writer of several Actions checks them all before its first write."""
+    if action is None:
+        return
+    if not action_editable(action):
+        raise AnimationError("ACTION_LINKED", "%s is linked or overridden, so keys written into it would be lost "
+                             "on reload; make it local first" % action.name[:64], details={"action": action.name[:64]})
+    reason = layered_refusal(action, slot)
+    if reason == SILENT:
+        raise AnimationError("ACTION_LAYERED", "%s's bottom layer is muted or has no influence, so absolute keys "
+                             "written into it would not play; unmute it or raise its influence first"
+                             % action.name[:64], details={"action": action.name[:64], "bottom": "silent"})
+    if reason is not None:
+        raise AnimationError("ACTION_LAYERED", "%s plays from more than its bottom layer (%s), and absolute keys "
+                             "would mix with the other layers; merge them first (Merge All)"
+                             % (action.name[:64], reason), details={"action": action.name[:64], "bottom": "covered"})
+    layers = list(action.layers)
+    bag = layer_bag(layers[0], slot) if layers and slot is not None else None
+    sampled = [curve.data_path for curve in (bag.fcurves if bag is not None else ())
+               if len(getattr(curve, "sampled_points", ())) and not len(curve.keyframe_points)]
+    if sampled:   # Keys need a keyframe array: a curve baked to samples (Keys to Samples) has none.
+        raise AnimationError("CURVE_SAMPLED", "%s has a curve baked to samples (%s); convert it to keyframes first "
+                             "(Graph Editor: Key > Samples to Keys)" % (action.name[:64], sampled[0][:80]),
+                             details={"action": action.name[:64]})
+
+
+def bottom_channelbag(owner, ensure=False, slot=None):
+    """The bottom layer's channelbag of ``owner``'s Action slot (or ``slot``, one a writer is about to assign; made,
+    with a first layer, when ``ensure``), or None. Whether absolute values written there play as written is
+    ``absolute_refusal``'s question."""
+    animation = getattr(owner, "animation_data", None)
+    action = getattr(animation, "action", None)
+    slot = slot if slot is not None else getattr(animation, "action_slot", None)
+    if action is None or slot is None:
+        return None
+    if not len(action.layers):
+        if not ensure:
+            return None
+        action.layers.new("Layer")
+    bottom = action.layers[0]
+    found = layer_bag(bottom, slot)
+    if found is not None or not ensure:
+        return found
+    strip = bottom.strips[0] if len(bottom.strips) else bottom.strips.new(type="KEYFRAME")
+    return strip.channelbag(slot, ensure=True)
+
+
+def absolute_channelbag(owner, ensure=False, slot=None):
+    """The channelbag a writer of absolute values writes: the bottom layer's, after ``absolute_check`` (refused for a
+    linked or overridden Action, or while another layer plays for the slot). The one rule for every such writer; AI
+    in-betweens read it through motion_layers (doc/angelo/animation_layers.rst, "RNA and Python"). ``slot``: the slot
+    a writer is about to assign (its admission checked before anything is written), else the assigned one."""
+    animation = getattr(owner, "animation_data", None)
+    slot = slot if slot is not None else getattr(animation, "action_slot", None)
+    absolute_check(getattr(animation, "action", None), slot)
+    return bottom_channelbag(owner, ensure, slot)
+
+
+def staged_source(context, obj):
+    """The live Action that ``obj``'s staged Action stands for (the stage's ``action_sources``), or None: an Action
+    the program made itself stands for none."""
+    from .anim_stage import find_action
+    animation = getattr(obj, "animation_data", None)
+    staged = getattr(animation, "action", None)
+    uid = context.extras.get("action_sources", {}).get(staged.name) if staged is not None else None
+    return find_action(uid) if uid is not None else None
+
+
+def require_editable_source(context, obj, label):
+    """Refuse a typed write into a staged copy of a linked or overridden Action (``ACTION_LINKED``): the copy is
+    local, so it would pass every check on it and replace the linked Action at commit, breaking its library link."""
+    live = staged_source(context, obj)
+    if live is not None and not action_editable(live):
+        raise AnimationError("ACTION_LINKED", "%s's Action %s is linked or overridden; make it local first"
+                             % (label, live.name[:64]), details={"action": live.name[:64]})
 
 
 def guard(context, target, family):
@@ -179,3 +348,33 @@ def remove_empty(owner, curves):
             bag.fcurves.remove(curve)
             removed += 1
     return removed
+
+
+def _slot_paths(action, slot):
+    """Every layer's curve paths of ``slot`` in ``action`` (animation layers, anchors on lower layers included)."""
+    paths = set()
+    for layer in getattr(action, "layers", ()):
+        for strip in layer.strips:
+            bag = strip.channelbag(slot)
+            paths |= {curve.data_path for curve in (bag.fcurves if bag is not None else ())}
+    return paths
+
+
+def own_animated_paths(owner):
+    """The data paths ``owner``'s own animation writes: its drivers, the curves of its assigned Action slot and those
+    of each NLA strip's own slot (an Action shared between IDs holds other slots too, never these ID's); ``*`` for a
+    strip it cannot read through (a meta strip, a strip with no slot)."""
+    animation = getattr(owner, "animation_data", None)
+    if animation is None:
+        return set()
+    paths = {driver.data_path for driver in animation.drivers}
+    action, slot = getattr(animation, "action", None), getattr(animation, "action_slot", None)
+    if action is not None and slot is not None:
+        paths |= _slot_paths(action, slot)
+    for track in animation.nla_tracks:
+        for strip in track.strips:
+            strip_action, strip_slot = getattr(strip, "action", None), getattr(strip, "action_slot", None)
+            if strip_action is None or strip_slot is None:
+                return paths | {"*"}
+            paths |= _slot_paths(strip_action, strip_slot)
+    return paths

@@ -220,7 +220,7 @@ void clean_fcurve(bAnimListElem *ale,
   /* final step, if there is just one key in fcurve, check if it's
    * the default value and if is, remove fcurve completely. */
   if (cleardefault && fcu->totvert == 1) {
-    float default_value = 0.0f;
+    std::optional<float> default_value = 0.0f;
     PointerRNA ptr;
     PropertyRNA *prop;
     PointerRNA id_ptr = RNA_id_pointer_create(ale->id);
@@ -228,11 +228,12 @@ void clean_fcurve(bAnimListElem *ale,
     /* get property to read from, and get value as appropriate */
     if (RNA_path_resolve_property(&id_ptr, fcu->rna_path_parsed(), &ptr, &prop)) {
       if (RNA_property_type(prop) == PROP_FLOAT) {
-        default_value = RNA_property_float_get_default_index(&ptr, prop, fcu->array_index);
+        default_value = get_default_rna_value(fcu, prop, &ptr);
       }
     }
 
-    if (fcu->bezt->vec[1][1] == default_value) {
+    /* No default for a component the property does not have: the key is kept. */
+    if (default_value.has_value() && fcu->bezt->vec[1][1] == *default_value) {
       BKE_fcurve_delete_keys_all(*fcu);
 
       /* check if curve is really unused and if it is, return signal for deletion */
@@ -343,9 +344,12 @@ void blend_to_neighbor_fcurve_segment(FCurve *fcu, FCurveSegment *segment, const
 
 /* ---------------- */
 
-float get_default_rna_value(const FCurve *fcu, PropertyRNA *prop, PointerRNA *ptr)
+std::optional<float> get_default_rna_value(const FCurve *fcu, PropertyRNA *prop, PointerRNA *ptr)
 {
-  const int len = RNA_property_array_length(ptr, prop);
+  const int len = RNA_property_array_check(prop) ? RNA_property_array_length(ptr, prop) : 0;
+  if (RNA_property_array_check(prop) && (fcu->array_index < 0 || fcu->array_index >= len)) {
+    return std::nullopt;
+  }
 
   float default_value = 0;
   /* Find the default value of that property. */
@@ -391,14 +395,17 @@ void blend_to_default_fcurve(PointerRNA *id_ptr, FCurve *fcu, const float factor
     return;
   }
 
-  const float default_value = get_default_rna_value(fcu, prop, &ptr);
+  const std::optional<float> default_value = get_default_rna_value(fcu, prop, &ptr);
+  if (!default_value.has_value()) {
+    return; /* A component the property does not have: no default to blend to. */
+  }
 
   /* Blend selected keys to default. */
   for (int i = 0; i < fcu->totvert; i++) {
     if (!(fcu->bezt[i].f2 & SELECT)) {
       continue;
     }
-    const float key_y_value = interpf(default_value, fcu->bezt[i].vec[1][1], factor);
+    const float key_y_value = interpf(*default_value, fcu->bezt[i].vec[1][1], factor);
     BKE_fcurve_keyframe_move_value_with_handles(&fcu->bezt[i], key_y_value);
   }
 }

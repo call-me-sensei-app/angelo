@@ -26,8 +26,12 @@ rather than the scene:
   script listed about 400 objects there: a 12.2k-token result that Codex cut.
   The chat and journal keep every row.
 
-A failed result keeps every field but timing: what became of a failed edit
-is what the model must read. In a recorded heavy-castle warm run this left out
+A failed result keeps every field but timing and a script's execution
+authority: what became of a failed edit is what the model must read. The
+authority receipt (``SCRIPT_AUTHORITY``: ``execution_mode``, ``confined``,
+``consent``, ``stop_interruptible``, ``consent_app``) describes how the host let it run, never
+what happened, and leaves every script's copy: a refused script's copy read
+``confined: false`` beside the confinement refusal it had just met (2.2.0). In a recorded heavy-castle warm run this left out
 3,227 B of five script results and 1,465 B of two lookups, each written to the
 prompt cache once and read in every later request (doc/angelo/performance.rst,
 "Heavy-scene payloads").
@@ -56,9 +60,10 @@ QUERY_TOOLS = frozenset({"angelo_scene_search", "angelo_scene_object", "angelo_s
                          "angelo_scene_delta"})
 SCRIPT_TOOL = "angelo_execute_python"
 MERGE_TOOL = "angelo_workers_merge"   # Its model copy names what it added, as before the chat's {name, type} records.
+# A script's execution authority (trusted_scripts.script_result): the host's receipt, out of every script's copy.
+SCRIPT_AUTHORITY = ("execution_mode", "confined", "consent", "stop_interruptible", "consent_app")
 SCRIPT_BOOKKEEPING = ("undoable", "main_data_undoable", "undo_scope", "image_pixels_undoable", "undo_available",
-                      "external_effects_undoable", "execution_mode", "confined", "consent", "stop_interruptible",
-                      "self_checks_passed", "self_checks_failed")
+                      "external_effects_undoable", "self_checks_passed", "self_checks_failed") + SCRIPT_AUTHORITY
 OBSERVED = ("verified",)  # What a following turn-context observation states (observation_follows).
 CHANGE_LISTS = ("added", "removed", "modified")
 MAX_CHANGED = 24   # Rows per change list in a model's copy: as a script's after (script_after.MAX_OBJECTS).
@@ -88,6 +93,8 @@ def model_result(tool, result, *, observation_follows=False):
     failed = bool(result.get("error")) or result.get("success") is False
     if tool in QUERY_TOOLS and not failed:
         dropped.update(QUERY_DIAGNOSTICS)
+    if tool == SCRIPT_TOOL:
+        dropped.update(SCRIPT_AUTHORITY)   # Failed or not: how the host let it run is never what happened.
     script = tool == SCRIPT_TOOL and not failed and result.get("success") is True
     if script:
         dropped.update(SCRIPT_BOOKKEEPING)

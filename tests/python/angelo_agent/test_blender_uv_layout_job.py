@@ -49,10 +49,11 @@ import qa_boot  # noqa: E402  (Angelo's start-up is over: the shared boot gate)
 bpy.context.preferences.view.show_splash = False
 bpy.context.preferences.use_preferences_save = False
 
-from angelo_agent import job_host, job_ui  # noqa: E402
+from angelo_agent import grant_authority, job_host, job_ui, uv_layout_snapshot  # noqa: E402
 from angelo_agent.blender_tools import BlenderExecutor  # noqa: E402
 from angelo_agent.files import FileWorkspace  # noqa: E402
 from angelo_agent.scene_queries import object_handle  # noqa: E402
+from confinement_attacks_admit import admit  # noqa: E402
 
 REPORT = OUT / "uv-layout-job.json"
 MAX_STOP_SECONDS = 5.0   # Pack Islands stops at its next island.
@@ -96,6 +97,14 @@ def refused(arguments):
     except Exception as error:
         return str(error)
     return None
+
+
+def run_script(code, *, call="script-1"):
+    """Run an agent script through the real confined angelo_execute_python executor."""
+    controller.executing_call = SimpleNamespace(
+        id=call, name="angelo_execute_python", automatic=False, arguments={"code": code})
+    admit(grant_authority.call_key(controller.state["id"], call), code)
+    return executor().execute("angelo_execute_python", {"description": "UV Layout script check", "code": code})
 
 
 def ended(record):
@@ -275,6 +284,239 @@ def step():
                               "note": (record.get("receipt") or {}).get("note")}
         check("cancel_ends_within_bound", record["status"] == "cancelled" and took < MAX_STOP_SECONDS)
         check("a_cancelled_layout_leaves_the_uvs_as_they_were", big.mode == "OBJECT" and uvs(big) == ctx["big_before"])
+        other_layer = scene.view_layers.new("Other Edit Layer")
+        other_edit = plates("OtherEdit", 6, 9)
+        area = max((a for a in window().screen.areas if a.type == "VIEW_3D"), key=lambda a: a.width * a.height)
+        with bpy.context.temp_override(window=window(), area=area):
+            bpy.ops.wm.window_new_main()
+        win2 = bpy.context.window_manager.windows[-1]
+        win2.scene = scene
+        win2.view_layer = other_layer
+        ctx.update(win2=win2, other_layer=other_layer, other_edit=other_edit)
+        go("two_layers_prep")
+    elif phase == "two_layers_prep":
+        win2, other_layer, other_edit = ctx["win2"], ctx["other_layer"], ctx["other_edit"]
+        for obj in other_layer.objects:
+            obj.select_set(obj == other_edit, view_layer=other_layer)
+        other_layer.objects.active = other_edit
+        with bpy.context.temp_override(window=win2):
+            bpy.ops.object.mode_set(mode="EDIT")
+        bm = bmesh.from_edit_mesh(other_edit.data)
+        for idx, face in enumerate(bm.faces):
+            face.select_set(idx % 2 == 0)
+            face.uv_select = idx == 0
+            for loop in face.loops:
+                loop.uv_select_vert = loop.uv_select_edge = idx == 0
+        bm.uv_select_sync_valid = False
+        bmesh.update_edit_mesh(other_edit.data, loop_triangles=False, destructive=False)
+        ctx["other_before_uvs"] = uvs(other_edit)
+        ctx["other_before_sel"] = (
+            tuple(tuple(e.select for e in seq) for seq in (bm.verts, bm.edges, bm.faces)),
+            tuple((f.uv_select, tuple((l.uv_select_vert, l.uv_select_edge) for l in f.loops)) for f in bm.faces),
+        )
+        kit = bpy.data.objects["Plates"]
+        # MUST 1: OtherEdit is visible and unselected in window 1 while already in Edit Mode in window 2.
+        refusal = refused({"kind": "UV_LAYOUT", "target": object_handle(kit)}) or ""
+        check("refuses_mixed_visible_edit_mesh_in_layer",
+              "edit session" in refusal.lower() or "edit mode" in refusal.lower())
+        # MUST 2: Hide OtherEdit in window 1 (still a base in window 1's layer, editing in window 2).
+        other_edit.hide_set(True, view_layer=window().view_layer)
+        ctx["isolated_job"], _, _ = start_job(
+            {"kind": "UV_LAYOUT", "target": object_handle(kit),
+             "layout": {"texture_size": "1024", "search": 0}}, call="call-3")
+        go("two_layers_run")
+    elif phase == "two_layers_run":
+        record = ctx["isolated_job"]
+        if not ended(record):
+            return 0.05
+        kit, other_edit, win2 = bpy.data.objects["Plates"], ctx["other_edit"], ctx["win2"]
+        if other_edit.mode == "EDIT":
+            bm = bmesh.from_edit_mesh(other_edit.data)
+            after_sel = (
+                tuple(tuple(e.select for e in seq) for seq in (bm.verts, bm.edges, bm.faces)),
+                tuple((f.uv_select, tuple((l.uv_select_vert, l.uv_select_edge) for l in f.loops)) for f in bm.faces),
+            )
+        else:
+            after_sel = None
+        observed["two_layers_job"] = {
+            "status": record["status"], "kit_mode": kit.mode, "other_mode": other_edit.mode,
+            "other_uvs_kept": uvs(other_edit) == ctx["other_before_uvs"],
+            "other_sel_kept": after_sel == ctx["other_before_sel"],
+        }
+        check("isolated_job_preserves_hidden_edit_session_in_layer",
+              record["status"] == "done" and kit.mode == "OBJECT" and other_edit.mode == "EDIT"
+              and uvs(other_edit) == ctx["other_before_uvs"] and after_sel == ctx["other_before_sel"])
+        # MUST 1 (confined executor): while OtherEdit is hidden in window 1 and editing in window 2,
+        # confined Fast layout refuses before entering Edit Mode (stock mode_set would exit OtherEdit).
+        hidden_script = (
+            "import bpy\n"
+            "obj = bpy.data.objects['Plates']\n"
+            "with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):\n"
+            "    try:\n"
+            "        res = sorted(bpy.ops.angelo.uv_layout(texture_size='1024', packer='FAST'))\n"
+            "        err = None\n"
+            "    except RuntimeError as error:\n"
+            "        res, err = None, str(error)\n"
+            "result = {'res': res, 'err': err, 'mode': obj.mode}\n"
+        )
+        hidden_res = run_script(hidden_script, call="script-hidden")
+        hidden_out = hidden_res.get("result") or {}
+        check("confined_fast_refuses_when_hidden_other_editing_in_layer",
+              hidden_res.get("success") is True and hidden_out.get("mode") == "OBJECT"
+              and (hidden_out.get("res") == ["CANCELLED"] or "edit session" in (hidden_out.get("err") or ""))
+              and other_edit.mode == "EDIT" and uvs(other_edit) == ctx["other_before_uvs"])
+        # Direct call to private native leave_edit_mode under confinement must stay refused.
+        guard_script = (
+            "import bpy\nfrom _bpy import _angelo_uv_inspect\n"
+            "try:\n"
+            "    _angelo_uv_inspect.leave_edit_mode(bpy.context.view_layer, bpy.data.objects['OtherEdit'])\n"
+            "    refused = False\n"
+            "except PermissionError:\n"
+            "    refused = True\n"
+            "result = {'refused': refused}\n"
+        )
+        guard_res = run_script(guard_script, call="script-guard")
+        check("confined_direct_leave_edit_mode_still_refused",
+              guard_res.get("success") is True and (guard_res.get("result") or {}).get("refused") is True
+              and other_edit.mode == "EDIT")
+        # MUST 1 (linked duplicate under confinement): B edited in view layer 2 and excluded from layer 1,
+        # unselected Alt+D duplicate of B in Object Mode in layer 1, confined Fast layout on separate mesh A.
+        link_col = bpy.data.collections.new("LinkEditCol")
+        scene.collection.children.link(link_col)
+        link_b = plates("LinkEditB", 6, 15)
+        scene.collection.objects.unlink(link_b)
+        link_col.objects.link(link_b)
+        window().view_layer.layer_collection.children[link_col.name].exclude = True
+        link_b_dup = bpy.data.objects.new("LinkEditB_Dup", link_b.data)
+        scene.collection.objects.link(link_b_dup)
+        link_a = plates("LinkLayoutA", 12, 17)
+        # Switch win2 to edit LinkEditB with distinct mesh & UV selection.
+        with bpy.context.temp_override(window=win2):
+            if bpy.context.mode != "OBJECT":
+                bpy.ops.object.mode_set(mode="OBJECT")
+        other_layer = ctx["other_layer"]
+        for obj in other_layer.objects:
+            obj.select_set(obj == link_b, view_layer=other_layer)
+        other_layer.objects.active = link_b
+        with bpy.context.temp_override(window=win2):
+            bpy.ops.object.mode_set(mode="EDIT")
+        bm_lb = bmesh.from_edit_mesh(link_b.data)
+        for idx, face in enumerate(bm_lb.faces):
+            face.select_set(idx % 2 == 0)
+            face.uv_select = idx == 0
+            for loop in face.loops:
+                loop.uv_select_vert = loop.uv_select_edge = idx == 0
+        bm_lb.uv_select_sync_valid = False
+        bmesh.update_edit_mesh(link_b.data, loop_triangles=False, destructive=False)
+        lb_life = uv_layout_snapshot.edit_lifetime(link_b)
+        lb_uvs = uvs(link_b)
+        lb_sel = (
+            tuple(tuple(e.select for e in seq) for seq in (bm_lb.verts, bm_lb.edges, bm_lb.faces)),
+            tuple((f.uv_select, tuple((l.uv_select_vert, l.uv_select_edge) for l in f.loops)) for f in bm_lb.faces),
+        )
+        for obj in window().view_layer.objects:
+            obj.select_set(obj == link_a, view_layer=window().view_layer)
+        window().view_layer.objects.active = link_a
+        assert link_b not in tuple(window().view_layer.objects)
+        assert link_b_dup in tuple(window().view_layer.objects) and link_b_dup.mode == "OBJECT"
+        assert not link_b_dup.select_get(view_layer=window().view_layer) and link_b_dup.data is link_b.data
+        assert link_b.mode == "EDIT" and link_b.data.is_editmode and lb_life is not None
+        linked_script = (
+            "import bpy\n"
+            "obj = bpy.data.objects['LinkLayoutA']\n"
+            "with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):\n"
+            "    try:\n"
+            "        res = sorted(bpy.ops.angelo.uv_layout(texture_size='1024', packer='FAST'))\n"
+            "        err = None\n"
+            "    except RuntimeError as error:\n"
+            "        res, err = None, str(error)\n"
+            "result = {'res': res, 'err': err, 'mode': obj.mode}\n"
+        )
+        linked_res = run_script(linked_script, call="script-linked-dup")
+        linked_out = linked_res.get("result") or {}
+        if link_b.data.is_editmode:
+            bm_lb_after = bmesh.from_edit_mesh(link_b.data)
+            lb_sel_after = (
+                tuple(tuple(e.select for e in seq) for seq in (bm_lb_after.verts, bm_lb_after.edges, bm_lb_after.faces)),
+                tuple((f.uv_select, tuple((l.uv_select_vert, l.uv_select_edge) for l in f.loops))
+                      for f in bm_lb_after.faces),
+            )
+            lb_uvs_after = uvs(link_b)
+        else:
+            lb_sel_after = None
+            lb_uvs_after = None
+        lb_life_after = uv_layout_snapshot.edit_lifetime(link_b)
+        observed["confined_linked_duplicate"] = {
+            "success": linked_res.get("success"), "out": linked_out, "error": linked_res.get("error"),
+            "b_mode": link_b.mode, "b_is_editmode": link_b.data.is_editmode,
+            "b_life_kept": lb_life_after == lb_life, "b_uvs_kept": lb_uvs_after == lb_uvs,
+            "b_sel_kept": lb_sel_after == lb_sel, "a_mode": link_a.mode,
+        }
+        check("confined_fast_linked_duplicate_keeps_other_edit_session",
+              linked_res.get("success") is True and link_a.mode == "OBJECT"
+              and link_b.mode == "EDIT" and link_b.data.is_editmode is True
+              and lb_life_after == lb_life and lb_uvs_after == lb_uvs and lb_sel_after == lb_sel)
+        if win2 in list(bpy.context.window_manager.windows):
+            with bpy.context.temp_override(window=win2):
+                if bpy.context.mode != "OBJECT":
+                    bpy.ops.object.mode_set(mode="OBJECT")
+                bpy.ops.wm.window_close()
+        # MUST 1: Documented feature-guide Fast agent layout through confined angelo_execute_python.
+        crate = plates("Crate", 12, 11)
+        for obj in window().view_layer.objects:
+            obj.select_set(obj == crate, view_layer=window().view_layer)
+        window().view_layer.objects.active = crate
+        crate_before = uvs(crate)
+        fast_script = (
+            "import bpy\n"
+            "obj = bpy.data.objects['Crate']\n"
+            "with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):\n"
+            "    op_res = bpy.ops.angelo.uv_layout(texture_size='2048', packer='FAST')\n"
+            "mode_after = obj.mode\n"
+            "flushed = [tuple(round(c, 6) for c in l.uv) for l in obj.data.uv_layers.active.data]\n"
+            "with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):\n"
+            "    apply_res = bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)\n"
+            "result = {'op_res': sorted(op_res), 'mode': mode_after, 'apply_res': sorted(apply_res),\n"
+            "          'uv_maps': [m.name for m in obj.data.uv_layers],\n"
+            "          'inside': all(-1e-4 <= c <= 1 + 1e-4 for uv in flushed for c in uv),\n"
+            "          'flushed_len': len(flushed)}\n"
+        )
+        fast_res = run_script(fast_script, call="script-fast")
+        fast_out = fast_res.get("result") or {}
+        observed["confined_fast_layout"] = {"success": fast_res.get("success"), "out": fast_out,
+                                            "crate_mode_after": crate.mode, "error": fast_res.get("error")}
+        check("confined_fast_agent_layout_returns_to_object_mode_with_flushed_uvs",
+              fast_res.get("success") is True and fast_out.get("op_res") == ["FINISHED"]
+              and fast_out.get("mode") == "OBJECT" and crate.mode == "OBJECT"
+              and fast_out.get("apply_res") == ["FINISHED"] and fast_out.get("inside") is True
+              and uvs(crate) != crate_before)
+        # Owned Alt+D linked duplicate in Object Mode (no foreign edit session) still packs & exits cleanly confined.
+        owned_a = plates("OwnedDupA", 12, 19)
+        owned_dup = bpy.data.objects.new("OwnedDupA_Dup", owned_a.data)
+        scene.collection.objects.link(owned_dup)
+        for obj in window().view_layer.objects:
+            obj.select_set(obj == owned_a, view_layer=window().view_layer)
+        window().view_layer.objects.active = owned_a
+        owned_before = uvs(owned_a)
+        owned_script = (
+            "import bpy\n"
+            "obj = bpy.data.objects['OwnedDupA']\n"
+            "with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):\n"
+            "    op_res = bpy.ops.angelo.uv_layout(texture_size='1024', packer='FAST')\n"
+            "flushed = [tuple(round(c, 6) for c in l.uv) for l in obj.data.uv_layers.active.data]\n"
+            "result = {'op_res': sorted(op_res), 'mode': obj.mode,\n"
+            "          'inside': all(-1e-4 <= c <= 1 + 1e-4 for uv in flushed for c in uv)}\n"
+        )
+        owned_res = run_script(owned_script, call="script-owned-dup")
+        owned_out = owned_res.get("result") or {}
+        observed["confined_owned_duplicate"] = {
+            "success": owned_res.get("success"), "out": owned_out, "error": owned_res.get("error"),
+            "a_mode": owned_a.mode, "dup_mode": owned_dup.mode,
+        }
+        check("confined_fast_owned_linked_duplicate_succeeds_cleanly",
+              owned_res.get("success") is True and owned_out.get("op_res") == ["FINISHED"]
+              and owned_out.get("mode") == "OBJECT" and owned_a.mode == "OBJECT" and owned_dup.mode == "OBJECT"
+              and owned_out.get("inside") is True and uvs(owned_a) != owned_before)
         finish()
         return None
     return 0.05

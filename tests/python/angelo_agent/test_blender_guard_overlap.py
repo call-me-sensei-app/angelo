@@ -66,7 +66,7 @@ def send(kind, at, value='NOTHING'):
 
 
 def routed(at):
-    return J.pointer_region(window().as_pointer(), int(at[0]), int(at[1]))
+    return J.pointer_region(window(), int(at[0]), int(at[1]))
 
 
 def register(controls):

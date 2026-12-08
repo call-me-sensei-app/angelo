@@ -104,6 +104,7 @@ struct IdentityMinimumFloat {};
 struct IdentityMaximumFloat {};
 struct IdentityLowerBound {};
 struct IdentityUpperBound {};
+struct IdentityMinMaxBounds {};
 
 template<typename T, typename IdentityValue> T identity()
 {
@@ -155,6 +156,12 @@ template<> float identity<float, IdentityUpperBound>()
   return push_constant_get(compositor_minimum_float_in_range, upper_bound);
 }
 
+template<> float2 identity<float2, IdentityMinMaxBounds>()
+{
+  return float2(push_constant_get(compositor_min_max_float_in_range, upper_bound),
+                push_constant_get(compositor_min_max_float_in_range, lower_bound));
+}
+
 /* Initialize Functions.
  *
  * This should compute the value that should be reduced from the loaded value. For instance, a sum
@@ -164,6 +171,7 @@ struct InitializeDefault {};
 struct InitializeSquaredDifference {};
 struct InitializeMinimumInRange {};
 struct InitializeMaximumInRange {};
+struct InitializeMinMaxInRange {};
 struct InitializeLuminance {};
 struct InitializeLogLuminance {};
 
@@ -207,6 +215,14 @@ template<> float initialize<float, InitializeMaximumInRange>(float4 value)
   return ((value.x <= max) && (value.x >= min)) ? value.x : min;
 }
 
+template<> float2 initialize<float2, InitializeMinMaxInRange>(float4 value)
+{
+  const float upper = push_constant_get(compositor_min_max_float_in_range, upper_bound);
+  const float lower = push_constant_get(compositor_min_max_float_in_range, lower_bound);
+  return ((value.x <= upper) && (value.x >= lower)) ? float2(value.x, value.x) :
+                                                      float2(upper, lower);
+}
+
 template<> float initialize<float, InitializeLuminance>(float4 value)
 {
   float3 coefficients = push_constant_get(compositor_parallel_reduction_luminance_shared,
@@ -229,6 +245,7 @@ struct ReduceMinimum {};
 struct ReduceMaximum {};
 struct ReduceMinimumInRange {};
 struct ReduceMaximumInRange {};
+struct ReduceMinMaxInRange {};
 struct ReduceMaximumVelocity {};
 
 template<typename T, typename ReduceFunction> T reduce(T lhs, T rhs)
@@ -281,6 +298,15 @@ template<> float reduce<float, ReduceMaximumInRange>(float lhs, float rhs)
 {
   float max = push_constant_get(compositor_maximum_float_in_range, upper_bound);
   return ((rhs > lhs) && (rhs <= max)) ? rhs : lhs;
+}
+
+template<> float2 reduce<float2, ReduceMinMaxInRange>(float2 lhs, float2 rhs)
+{
+  const float upper = push_constant_get(compositor_min_max_float_in_range, upper_bound);
+  const float lower = push_constant_get(compositor_min_max_float_in_range, lower_bound);
+  const float min_val = ((rhs.x < lhs.x) && (rhs.x >= lower)) ? rhs.x : lhs.x;
+  const float max_val = ((rhs.y > lhs.y) && (rhs.y <= upper)) ? rhs.y : lhs.y;
+  return float2(min_val, max_val);
 }
 
 template<> float4 reduce<float4, ReduceMaximumVelocity>(float4 lhs, float4 rhs)
@@ -467,6 +493,15 @@ template void reduction<float,
 void reduce_maximum_float_in_range()
 {
   reduction<float, IdentityLowerBound, InitializeMaximumInRange, ReduceMaximumInRange>();
+}
+
+template void reduction<float2,
+                        IdentityMinMaxBounds,
+                        InitializeMinMaxInRange,
+                        ReduceMinMaxInRange>();
+void reduce_min_max_float_in_range()
+{
+  reduction<float2, IdentityMinMaxBounds, InitializeMinMaxInRange, ReduceMinMaxInRange>();
 }
 
 template void reduction<float4, IdentityZero, InitializeDefault, ReduceMaximumVelocity>();

@@ -96,11 +96,13 @@ def basis(task):
     """What grades a task, or None when nothing does and the task gives no reason (the guard's failure).
 
     ``answer``/``includes`` for a question, ``checks``/``result_checks``/
-    ``scenario_checks`` for an edit, or ``ungraded`` with a stated reason.
+    ``scenario_checks`` for an edit (``firsthour_checks``, ``job_checks``, ``plan_checks``: a set's own grader,
+    stamped by the session), or ``ungraded`` with a stated reason.
     """
     if task.get("kind") == "read_only":
         return answer_check(task) or ("ungraded" if legacy_question(task) else None)
-    for key in ("checks", "result_checks", "scenario_checks", "firsthour_checks"):
+    for key in ("checks", "result_checks", "scenario_checks", "firsthour_checks", "case_checks", "job_checks",
+                "plan_checks", "attachment_checks", "feature_checks"):
         if task.get(key):
             return key
     return "ungraded" if isinstance(task.get("ungraded"), str) and task["ungraded"].strip() else None

@@ -45,7 +45,7 @@ from angelo_agent import native_programs as native, rna_rules, scene_queries as 
 from angelo_agent.action_world_spec import world_graph  # noqa: E402
 from angelo_agent.claude_outcomes import certified_completion, compact_receipt, terse_receipt  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 from python_property_audit import python_callbacks  # noqa: E402
 
 report = {"checks": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path, "version": bpy.app.version_string}
@@ -67,7 +67,7 @@ def settle(job):
 
 
 def commit(job):
-    result = bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    result = commit_qa_job(job)
     return "FINISHED" in result and job.result.get("status") == "committed"
 
 
@@ -196,7 +196,7 @@ def physical_sky():
 
     job, _ = run(program([op("world_configure", sky={"sun_elevation": 1.2, "air_density": 3.0})]))
     with patch.object(native.BlenderProgramBackend, "_apply_collection_intents", fail_after):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
     queries.invalidate()
     check("sky_rollback_restores_the_world", job.result.get("status") == "failed"
           and not job.result.get("partial_changes_possible") and near(sky().sun_elevation, 0.5)
@@ -333,7 +333,7 @@ def cycles_settings():
     job, _ = run(program([op("property_set", values={"cycles.samples": 9, "cycles.device": "GPU",
                                                     "cycles.use_denoising": False, "cycles.dicing_rate": 8.0})]))
     with patch.object(native.BlenderProgramBackend, "_apply_collection_intents", fail_after):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
     queries.invalidate()
     check("cycles_rollback_restores_every_setting", job.result.get("status") == "failed"
           and not job.result.get("partial_changes_possible") and live_values() == before_failure and no_stages())

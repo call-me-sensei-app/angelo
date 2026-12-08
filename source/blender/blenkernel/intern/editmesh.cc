@@ -38,6 +38,7 @@ BMEditMesh *BKE_editmesh_copy(BMEditMesh *em)
 {
   BMEditMesh *em_copy = MEM_new<BMEditMesh>(__func__);
   *em_copy = *em;
+  em_copy->lifetime = BLI_session_uid_generate();
 
   em_copy->bm = BM_mesh_copy(em->bm);
 

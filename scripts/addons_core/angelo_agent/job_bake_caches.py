@@ -27,7 +27,7 @@ from pathlib import Path, PurePosixPath
 
 import bpy
 
-from . import job_render_outputs
+from . import job_render_outputs, live_target, owned_paths
 from .job_spec import JobRequestError
 
 
@@ -100,7 +100,7 @@ def missing_frames(entries, staged):
     return missing
 
 
-def forget_partial(window, target, entries):
+def forget_partial(window, target, entries, folder=None, *, scene=None, view_layer=None):
     """Make Blender forget what a stopped bake cached, without Blender deleting anything by path.
 
     Blender keeps a stopped bake's frames as the simulation's bake. Its own
@@ -110,15 +110,40 @@ def forget_partial(window, target, entries):
     (``job_outputs.Staging.discard``). The cleared directory is one of the
     job's recorded settings, so the restore that follows puts the person's back.
     """
-    with bpy.context.temp_override(window=window, active_object=target, object=target):
+    scene = scene if scene is not None else getattr(window, "scene", None)
+    if scene is None:
+        return
+    layer = view_layer if view_layer is not None else (
+        getattr(window, "view_layer", None) if getattr(window, "scene", None) == scene else None)
+    with live_target.scene_override(bpy.context, window, scene, view_layer=layer,
+                                    active_object=target, object=target):
         for entry in entries:
             modifier = target.modifiers.get(entry["modifier"])
             if modifier is None:
                 continue  # Removed meanwhile: nothing of it is left to reset.
             modifier.bake_directory = ""
             for bake in entry["bakes"]:
-                bpy.ops.object.geometry_node_bake_delete_single(session_uid=target.session_uid,
-                                                                modifier_name=entry["modifier"], bake_id=bake["id"])
+                # The bakes this job made, in its own folder (none named: nothing here is Angelo's own).
+                with owned_paths.angelo_writes(*([folder] if folder is not None else [])):
+                    bpy.ops.object.geometry_node_bake_delete_single(
+                        session_uid=target.session_uid, modifier_name=entry["modifier"], bake_id=bake["id"])
+
+
+def free_point_caches(window, point_caches, staging, *, scene, view_layer=None):
+    """Delete the point-cache bakes a job made, in its own scene; others are untouched. Angelo's own writes on where
+    the job's caches are: its staging, and once published the folder they were published to. The window binds
+    outside the scene (``live_target.scene_override``), so a closed window never strips the owning scene."""
+    if scene is None:
+        return
+    roots = [path for path in (getattr(staging, "path", None), getattr(staging, "published", None)) if path is not None]
+    for cache in point_caches:
+        try:
+            if cache.is_baked:
+                with owned_paths.angelo_writes(*roots), live_target.scene_override(
+                        bpy.context, window, scene, view_layer=view_layer, point_cache=cache):
+                    bpy.ops.ptcache.free_bake()
+        except ReferenceError:
+            pass  # Its object was removed meanwhile.
 
 
 def point_at(target, entries, published):

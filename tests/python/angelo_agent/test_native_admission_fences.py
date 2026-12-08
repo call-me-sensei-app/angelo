@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-from angelo_agent import codex_delivery, controller as module
+from angelo_agent import codex_delivery, controller as module, pending_delivery
 from angelo_agent.controller import Controller, ToolDispatchBudget
 from angelo_agent.providers import CodexProvider
 
@@ -76,8 +76,12 @@ class AdmissionFenceTests(unittest.TestCase):
                 return original_journal(call, marker)
             if phase == "guard":
                 blocker = patch.object(module, "check_invocation", side_effect=pause(module.check_invocation))
+            elif phase == "validation":
+                # Admission has captured its fence and will take host.lock again after validation.
+                blocker = patch.object(module, "validate_call", side_effect=pause(module.validate_call))
             elif phase == "reserve":
-                blocker = patch.object(module, "reserve_invocation", side_effect=pause(module.reserve_invocation))
+                blocker = patch.object(pending_delivery, "reserve_invocation",
+                                       side_effect=pause(pending_delivery.reserve_invocation))
             else:
                 blocker = patch.object(c.store, "save", side_effect=pause(c.store.save))
             def late_request():
@@ -145,7 +149,7 @@ class AdmissionFenceTests(unittest.TestCase):
                         self.assertEqual(original_rpc.responses, [], "Closed native delivery sends no stale reply")
                     self.assertFalse(c.media_jobs or c.delegate_jobs)
                     key = c.state["id"] + "/codex_subscription/same-warm-thread/unseen-old-call"
-                    if phase == "guard":
+                    if phase in {"guard", "validation"}:
                         self.assertNotIn(key, c.state["invocations"]["entries"])
                         self.assertNotIn(key, c.state["results"])
                         self.assertFalse(captured)
@@ -158,8 +162,8 @@ class AdmissionFenceTests(unittest.TestCase):
                         persisted = c.store.load()
                         self.assertEqual(persisted["results"][key]["result"], result)
                     self.assertNotIn("tool_invocations", c._request_metrics.snapshot()["counts"])
-                    self.assertTrue(all(generation == old.request_fence.generation and metrics is old_metrics
-                                        for _, generation, metrics in captured))
+                    self.assertTrue(all(epoch == old.request_fence.epoch and generation == old.request_fence.generation
+                                        and metrics is old_metrics for epoch, generation, metrics in captured))
             finally:
                 release.set()
                 finish_new.set()
@@ -171,8 +175,8 @@ class AdmissionFenceTests(unittest.TestCase):
     def test_idle_completion_suppresses_before_guard_lookup_on_same_warm_provider(self):
         self.race("guard")
 
-    def test_stop_new_send_guard_lookup_race_rejects_old_call_on_same_warm_provider(self):
-        self.race("guard", stop=True)
+    def test_stop_new_send_during_validation_rejects_old_call_on_same_warm_provider(self):
+        self.race("validation", stop=True)
 
     def test_reservation_yield_never_relabels_published_call_or_metrics(self):
         self.race("reserve")

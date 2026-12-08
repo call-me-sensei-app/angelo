@@ -20,6 +20,7 @@ whose ``success`` is the verdict.
 import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+import file_times  # noqa: E402  A stamp put back exactly, or an error (file_times.py).
 
 import json
 import os
@@ -124,7 +125,7 @@ def replace_keeping_time(path, colour):
     """Replace ``path`` by a rename with a same-size file carrying the old modification time (an atomic save)."""
     old = os.stat(path)
     file_image(Path(str(path) + ".next.bmp"), colour)
-    os.utime(str(path) + ".next.bmp", ns=(old.st_atime_ns, old.st_mtime_ns))
+    file_times.set_path_times(str(path) + ".next.bmp", ns=(old.st_atime_ns, old.st_mtime_ns))
     os.replace(str(path) + ".next.bmp", path)
 
 

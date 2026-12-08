@@ -27,6 +27,7 @@ import os
 
 RIG = "Eval Hand Rig"
 BODY = "Eval Hand Body"
+SCENE_OBJECTS = (RIG, BODY)   # Named in no shipped text the model reads (eval_leaks).
 SLACK = 3.0
 DEPTH = 0.25
 TIP_DEPTH = 0.5

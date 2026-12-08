@@ -157,13 +157,17 @@ def validate_sculpt(name, args):
         if type(args['face_set']) is not int or not 0 <= args['face_set'] <= 2147483647:
             raise ValueError('Use an existing nonnegative face-set ID')
     elif name == 'angelo_sculpt_resolution':
-        if args['mode'] not in ('AUTO','EXPLICIT') or args['stage'] not in ('FORMS','SECONDARY','DETAIL'):
+        if (type(args['mode']) is not str or args['mode'] not in ('AUTO', 'EXPLICIT')
+                or type(args['stage']) is not str or args['stage'] not in ('FORMS', 'SECONDARY', 'DETAIL')):
             raise ValueError('Choose a working resolution mode and sculpt stage')
         if type(args['level']) is not int or not 0 <= args['level'] <= 12:
             raise ValueError('Working level must be an integer from 0 to 12')
         result['radius'] = number(args['radius'],1e-6,1000)
     elif name == 'angelo_sculpt_review':
-        result['baseline'] = str(uuid.UUID(args['baseline']))
+        try:
+            result['baseline'] = str(uuid.UUID(args['baseline']))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('Choose an exact native sculpt view reference ID') from None
         if not isinstance(args['outline'],list) or len(args['outline']) > 128 or 0 < len(args['outline']) < 3:
             raise ValueError('Provide no outline or a polygon of 3-128 points')
         result['outline'] = [validated_pixel(v) for v in args['outline']]
@@ -217,7 +221,7 @@ def validate_sculpt(name, args):
         if type(args["front_faces_only"]) is not bool:
             raise ValueError("Front face protection must be a boolean")
         result['falloff'] = args.get('falloff','SMOOTH')
-        if result['falloff'] not in FALLOFFS:
+        if type(result['falloff']) is not str or result['falloff'] not in FALLOFFS:
             raise ValueError('Unknown sculpt falloff')
         masks = args.get('automasking',[])
         if not isinstance(masks,list) or len(masks)>5 or any(type(v) is not str or v not in AUTOMASKING for v in masks) or len(set(masks)) != len(masks):

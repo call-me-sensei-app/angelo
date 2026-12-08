@@ -14,15 +14,20 @@ model-facing English; the person sees the fix card's own translated text (``engi
 doc/angelo/engine_preflight.rst is the contract.
 """
 
+import math
 import re
 
 from . import color_spaces
+# Collision names and rules live in their own module (500-line rule); their names stay importable from here.
+from .engine_collision_rules import (GODOT_TOKENS, UNREAL_PREFIXES, collision_rules as _collision_rules,  # noqa: F401
+                                     godot_token, unreal_body_matches, unreal_prefix)
 
 ERROR, WARN, INFO = "error", "warn", "info"
+
 SEVERITIES = (ERROR, WARN, INFO)
 TARGETS = ("GODOT", "UNITY", "UNREAL", "WEB")
 FORMATS = ("GLB", "FBX")
-TARGET_FORMATS = {"GODOT": ("GLB",), "UNITY": ("FBX", "GLB"), "UNREAL": ("GLB", "FBX"), "WEB": ("GLB",)}
+TARGET_FORMATS = {"GODOT": ("GLB", "FBX"), "UNITY": ("FBX", "GLB"), "UNREAL": ("GLB", "FBX"), "WEB": ("GLB",)}
 DISPLAY = {"GODOT": "Godot", "UNITY": "Unity", "UNREAL": "Unreal Engine", "WEB": "Three.js"}
 
 # The engine versions each target's sources were read from (three.js: its revision number).
@@ -37,7 +42,10 @@ SOURCES = {
     "rest_transform": "Godot docs, Retargeting 3D skeletons: Rest Fixer > Apply Node Transforms (4.0+); glTF 2.0 "
                       "spec 3.7.3 (joint matrices are relative to the skeleton's parent nodes)",
     "godot_shapes": "Godot docs, CollisionShape3D: non-uniform scaling of a shape is not supported",
-    "fbx_leaf": "io_scene_fbx 5.2 add_leaf_bones (default True); Unity's Unity-BlenderToFBX.py (6000.5) leaves it on",
+    "fbx_leaf": "io_scene_fbx 5.2 add_leaf_bones (default True); Unity's Unity-BlenderToFBX.py (6000.5) leaves it on; "
+                "Godot 4.5 modules/fbx/fbx_document.cpp makes every node of the skeleton a joint",
+    "godot_fbx": "Godot 4.5 modules/fbx/fbx_document.cpp (ufbx, Godot 4.3 and later): 4 or 8 weights per vertex, "
+                 "empties as plain Node3D (no draw type), scene import rules as for glTF",
     "ue_armature": "UE 5.8 Interchange Parsers/Fbx FbxScene.cpp and Ufbx/UfbxScene.cpp: only a root node named "
                    "'armature' (any case) with one child is dropped; any other armature node becomes a bone",
     "ue_root": "UE 5.8 skeletal mesh import: a reference skeleton has exactly one root bone",
@@ -47,7 +55,7 @@ SOURCES = {
                    "so the FBX holds one take",
     "blender_orphans": "Blender manual, Data-blocks (Life Time): a data-block with no users is not saved",
     "godot_loop": "Godot 4.7.2 editor/import/3d/resource_importer_scene.cpp (_teststr, loop_strings): an animation "
-                  "name ending in -loop, _loop or -cycle imports with Loop Linear",
+                  "name ending in -loop, _loop or -cycle imports with Loop Linear, from every scene format",
     "godot_numbered": "Godot 4.0.4 resource_importer_scene.cpp _teststr strips trailing digits and dots, but Godot "
                       "names Blender's .001 _001; 4.1 strips underscores too",
     "gltf_apply": "io_scene_gltf2 5.2 export_apply (default False) and its viewport evaluation; Godot import "
@@ -57,11 +65,19 @@ SOURCES = {
                   "UE 5.8 Interchange UidsOfInstancingNodes; three.js r185 GLTFLoader EXT_mesh_gpu_instancing",
     "visibility": "io_scene_gltf2 5.2 use_visible (default False: hidden and excluded objects are written); "
                   "io_scene_fbx 5.2 writes hidden objects; Godot's Blender import option blender/nodes/visible",
-    "fbx_paths": "io_scene_fbx 5.2 fbx_data_texture_file_elements writes FileName (absolute) and RelativeFilename",
+    "fbx_paths": "io_scene_fbx 5.2 fbx_data_texture_file_elements writes FileName (absolute) and RelativeFilename "
+                 "(Angelo 2.2.0: file names only with path_mode STRIP)",
+    "fbx_scene_take": "io_scene_fbx 5.2 fbx_animations: with bake_anim_use_nla_strips and bake_anim_use_all_actions "
+                      "off, one take of the scene's frame range (frame_start to frame_end)",
     "gltf_extras": "io_scene_gltf2 5.2 export_extras and io_scene_fbx use_custom_props write custom properties "
                    "(on in Godot's and Unity's Blender profiles)",
     "godot_collision": "Godot 4.7.2 resource_importer_scene.cpp: -col/-colonly/-convcolonly on meshes; an empty "
                        "needs the empty_draw_type meta, which only COLLADA sets (gltf_document.cpp keeps extras)",
+    "ue_morphs": "UE 5.8 docs, FBX Morph Target Pipeline: morph targets belong to skeletal meshes; Angelo's engine "
+                 "proof (UE 5.8.2 Interchange, 2026-11-27): 4 of 4 meshes with shape keys and no armature arrived as "
+                 "static meshes without them",
+    "ue_rigid": "Angelo's engine proof (UE 5.8.2 Interchange, 2026-11-27): 2 of 2 FBX files whose takes animate objects "
+                "without an armature arrived as one animation sequence",
     "ue_collision": "UE 5.8 Interchange InterchangeMeshHelper.cpp GetMeshCollisionFromName (UBX_, UCX_, MCDCX_, "
                     "USP_, UCP_) and InterchangeLODDataParser.cpp: the rest of the name must match a render mesh",
     "no_collision_names": "Godot 4.7.2 suffixes and UE 5.8 prefixes are each read by one engine only; Unity Manual "
@@ -88,7 +104,7 @@ RULES = {
                              "a shape unevenly", "Apply its scale", "godot_shapes", ("GODOT",), None),
     "leaf_bones": (INFO, "The FBX gains a leaf bone at the end of each of {count} bone chains (\"_end\")",
                    "Export with add_leaf_bones off where you control the exporter", "fbx_leaf",
-                   ("UNITY", "UNREAL"), ("FBX",)),
+                   ("GODOT", "UNITY", "UNREAL"), ("FBX",)),
     "armature_extra_root": (WARN, "Armature {subject}: Unreal reads this armature object as an extra root bone",
                             "Rename the armature object to Armature (it needs one root bone at the top of the "
                             "scene)", "ue_armature", ("UNREAL",), ("FBX",)),
@@ -100,10 +116,21 @@ RULES = {
                          "constraints", TARGETS, None),
     "actions_one_take": (WARN, "{subject} uses {count} actions ({actions}), but Unity's FBX profile writes one take",
                          "Use a .glb for this model, or one file per action", "unity_takes", ("UNITY",), ("FBX",)),
+    "clip_outside_range": (WARN, "{subject} animates frames {low} to {high}, but this FBX profile writes one take "
+                                 "of the scene's frames {start} to {end}, so the engine gets it cut",
+                           "Widen the scene's frame range to {wanted}", "fbx_scene_take",
+                           ("GODOT", "UNITY", "UNREAL"), ("FBX",)),
+    "unreal_static_shape_keys": (WARN, "{subject} has {count} shape keys but no armature, so Unreal imports it as a "
+                                       "static mesh and drops them", "Deform it with an armature (one bone is "
+                                       "enough), or import it in Unreal as a skeletal mesh", "ue_morphs",
+                                 ("UNREAL",), ("FBX",)),
+    "unreal_rigid_clips": (WARN, "{count} clips ({actions}) animate objects without an armature, but Unreal imports "
+                                 "one animation of them", "Parent the moving objects to an armature (a bone each), or "
+                                 "export one file per clip", "ue_rigid", ("UNREAL",), ("FBX",)),
     "action_unsaved": (WARN, "Action {subject} has no user, so saving drops it before the engine sees it",
                        "Stash it in a muted NLA track of {owner}", "blender_orphans", TARGETS, None),
     "loop_name": (INFO, "Action {subject} ends where it starts, but its name has no loop suffix: Godot imports it "
-                        "without looping", "Rename it {name}-loop", "godot_loop", ("GODOT",), ("GLB",)),
+                        "without looping", "Rename it {name}-loop", "godot_loop", ("GODOT",), ("GLB", "FBX")),
     "smooth_modifier": (WARN, "{subject}: the {modifier} modifier sets its smooth shading, but {why}, so the "
                               "engine shows it faceted", "Apply the modifier", "gltf_apply", TARGETS, None),
     "curve_no_surface": (WARN, "{kind} {subject} has no faces (no bevel, extrusion or fill), so the engine gets "
@@ -117,13 +144,14 @@ RULES = {
                         ("GODOT", "UNITY", "UNREAL"), None),
     "absolute_paths": (WARN, "The FBX records the full path on this computer of {count} images ({images})",
                        "Pack the images, or expect the engine to relink them by file name", "fbx_paths",
-                       ("UNITY", "UNREAL"), ("FBX",)),
+                       ("GODOT", "UNITY", "UNREAL"), ("FBX",)),
     "path_properties": (WARN, "{subject}: custom properties ({properties}) hold paths on this computer, and the "
                               "export writes them", "Remove them, or export without custom properties",
                         "gltf_extras", TARGETS, None),
     "collision_empty": (WARN, "Empty {subject} is named for Godot collision, but Godot reads that from COLLADA "
-                              "only: from glTF it imports a plain Node3D", "Replace it with a {shape} mesh of the "
-                              "same name", "godot_collision", ("GODOT",), ("GLB",)),
+                              "only: from glTF or FBX it imports a plain Node3D",
+                        "Replace it with a {shape} mesh of the same name", "godot_collision", ("GODOT",),
+                        ("GLB", "FBX")),
     "collision_unmatched": (WARN, "{subject} has a collision prefix but no mesh is named {body}: Unreal imports it "
                                   "as a visible mesh", "Name it after its render mesh (UCX_<mesh> or UCX_<mesh>_01)",
                             "ue_collision", ("UNREAL",), None),
@@ -145,45 +173,11 @@ NARROWER = {"suffix_numbered": {"GODOT": ("4.0", "4.0")}}
 
 # The typed fix (engine_fixes) per code; the facts still say per subject whether it is safe there.
 FIXES = {"transform_unapplied": "apply_transform", "collider_scale": "apply_scale",
-         "armature_extra_root": "rename_armature", "action_unsaved": "stash_action", "loop_name": "loop_name",
+         "clip_outside_range": "fit_scene_range", "armature_extra_root": "rename_armature", "action_unsaved": "stash_action", "loop_name": "loop_name",
          "smooth_modifier": "apply_modifier", "instancing_lost": "link_data", "collision_empty": "collision_mesh",
          "collision_foreign": "hide_collider", "influences": "limit_influences", "colour_space": "colour_space"}
 
-GODOT_TOKENS = ("colonly", "convcolonly", "col", "convcol", "rigid")
-UNREAL_PREFIXES = ("UBX_", "UCX_", "MCDCX_", "USP_", "UCP_")
 LOOP_TOKENS = ("loop_mode", "loop", "cycle")
-
-
-def _strip_godot(name, numbered=True):
-    """The name as Godot's _teststr reads it: Godot names Blender's ".001" "_001", and drops trailing digits, spaces
-    and (4.1 and later, ``numbered``) underscores; Godot 4.0 dropped dots instead, so the number's "_" stays."""
-    return re.sub(r"[\d\s_]+$" if numbered else r"[\d\s.]+$", "", name.replace(".", "_"))
-
-
-def godot_token(name, tokens=GODOT_TOKENS, numbered=True):
-    """The Godot import suffix ``name`` carries ("colonly"), or None (resource_importer_scene.cpp _teststr);
-    ``numbered`` False reads it as Godot 4.0 did."""
-    lower = _strip_godot(name, numbered).lower()
-    for token in sorted(tokens, key=len, reverse=True):   # "convcolonly" before "colonly" before "col".
-        if ("$" + token) in lower or lower.endswith("-" + token) or lower.endswith("_" + token):
-            return token
-    return None
-
-
-def unreal_prefix(name):
-    """The collision prefix ``name`` starts with, in any case (FString::StartsWith ignores case by default)."""
-    folded = name.casefold()
-    return next((prefix for prefix in UNREAL_PREFIXES if folded.startswith(prefix.casefold())), None)
-
-
-def unreal_body_matches(name, meshes):
-    """Whether a UCX_-style ``name`` names a render mesh: the rest of the name, or it without its last _suffix,
-    equals a mesh name in any case (FString ==), as InterchangeLODDataParser.cpp matches them."""
-    rest = name.split("_", 1)[1] if "_" in name else ""
-    candidates = {rest.casefold()}
-    if "_" in rest:
-        candidates.add(rest.rsplit("_", 1)[0].casefold())
-    return bool(candidates & {mesh.casefold() for mesh in meshes})
 
 
 def _version_tuple(text):
@@ -245,7 +239,7 @@ def _scene_rules(rules, facts):
                   factor="%g" % (1.0 / scale))
 
 
-def _armature_rules(rules, facts, exported):
+def _armature_rules(rules, facts, exported, options):
     for arm in facts["armatures"]:
         name = arm["name"]
         if name not in exported:
@@ -271,7 +265,7 @@ def _armature_rules(rules, facts, exported):
             rules.add("root_bones", name, "one root bone", "%d root bones" % len(arm["roots"]), fixable=False,
                       count=len(arm["roots"]), bones=_names(arm["roots"]))
     leaves = sum(arm["leaves"] for arm in facts["armatures"] if arm["name"] in exported)
-    if leaves and rules.applies("leaf_bones"):
+    if leaves and rules.applies("leaf_bones") and options.get("add_leaf_bones", True):   # The exporter's default.
         rules.add("leaf_bones", "", "add_leaf_bones off", "add_leaf_bones on, %d chains" % leaves, fixable=False,
                   count=leaves)
 
@@ -291,9 +285,11 @@ def _animation_rules(rules, facts, exported, options):
                                                 "" if moving else ", nothing animated"),
                       fixable=False, severity=WARN if moving and not sampled else INFO,
                       constraints=_names(constraints))
-        if rules.applies("actions_one_take") and len(obj["actions"]) > 1:
+        if (rules.applies("actions_one_take") and len(obj["actions"]) > 1
+                and not options.get("bake_anim_use_all_actions")):   # A take per action: every one is written.
             rules.add("actions_one_take", obj["name"], "one action per FBX file", "%d actions" % len(obj["actions"]),
                       fixable=False, count=len(obj["actions"]), actions=_names(obj["actions"]))
+    _scene_take_rules(rules, facts, exported, options)
     for action in facts["actions"]:
         owners = [owner for owner in action["owners"] if owner in exported]
         if not owners:
@@ -305,6 +301,65 @@ def _animation_rules(rules, facts, exported, options):
                 "loop_name"):
             rules.add("loop_name", action["name"], "a loop suffix (-loop, _loop, -cycle)",
                       "first and last keys equal, no suffix", fixable=action.get("editable", True), name=action["name"])
+
+
+def one_take(fmt, options):
+    """True when the FBX export writes one take of the scene's frame range: animation on, and neither a take per
+    NLA strip nor one per action (both default on in io_scene_fbx)."""
+    return (fmt == "FBX" and options.get("bake_anim", True) and not options.get("bake_anim_use_nla_strips", True)
+            and not options.get("bake_anim_use_all_actions", True))
+
+
+def wanted_range(facts, exported):
+    """The scene frame range that holds every exported object's animation, never narrower than the current one."""
+    start, end = facts["scene"]["frame_start"], facts["scene"]["frame_end"]
+    ranges = [obj["play_range"] for obj in facts["objects"] if obj["name"] in exported and obj.get("play_range")]
+    return (min([start] + [math.floor(low + 1e-6) for low, _ in ranges]),
+            max([end] + [math.ceil(high - 1e-6) for _, high in ranges]))
+
+
+def _scene_take_rules(rules, facts, exported, options):
+    played = [obj for obj in facts["objects"] if obj["name"] in exported and obj.get("play_range")]
+    if not (played and one_take(rules.fmt, options) and rules.applies("clip_outside_range")):
+        return
+    start, end = facts["scene"]["frame_start"], facts["scene"]["frame_end"]
+    low_wanted, high_wanted = wanted_range(facts, exported)
+    for obj in played:
+        low, high = obj["play_range"]
+        if low < start - 1e-6 or high > end + 1e-6:
+            rules.add("clip_outside_range", obj["name"], "animation inside frames %d to %d" % (start, end),
+                      "frames %g to %g" % (low, high), low="%g" % low, high="%g" % high, start=start, end=end,
+                      wanted="%d to %d" % (low_wanted, high_wanted))
+
+
+def _under_armature(obj, by_name):
+    """True when ``obj`` is an armature or has one above it: its animation reaches the engine as bones'."""
+    seen = set()
+    while obj is not None and obj["name"] not in seen:
+        if obj["type"] == "ARMATURE":
+            return True
+        seen.add(obj["name"])
+        obj = by_name.get(obj["parent"])
+    return False
+
+
+def _unreal_rules(rules, facts, exported, options):
+    shown = [obj for obj in facts["objects"] if obj["name"] in exported]
+    if rules.applies("unreal_static_shape_keys"):
+        for obj in shown:
+            if obj["type"] == "MESH" and obj.get("shape_keys") and not obj.get("deformed"):
+                rules.add("unreal_static_shape_keys", obj["name"], "an armature deforming a mesh with shape keys",
+                          "%d shape keys, no armature" % obj["shape_keys"], fixable=False, count=obj["shape_keys"])
+    if not rules.applies("unreal_rigid_clips") or not (options.get("bake_anim", True) and (
+            options.get("bake_anim_use_all_actions", True) or options.get("bake_anim_use_nla_strips", True))):
+        return   # One take of the scene: there is one clip to import.
+    rigid = {obj["name"] for obj in shown if not _under_armature(obj, facts["by_name"])}
+    clips = sorted({action["name"] for action in facts["actions"] if set(action["owners"]) & rigid})
+    if len(clips) > 1:
+        first = sorted(owner for action in facts["actions"] if action["name"] in clips
+                       for owner in action["owners"] if owner in rigid)[0]
+        rules.add("unreal_rigid_clips", first, "one clip on objects without an armature, or an armature",
+                  "%d clips" % len(clips), fixable=False, count=len(clips), actions=_names(clips))
 
 
 def _mesh_rules(rules, facts, exported, options):
@@ -345,7 +400,7 @@ def _file_rules(rules, facts, exported, options):
             rules.add("hidden_exported", hidden[0], "only objects the viewport shows",
                       "%d hidden or excluded objects written" % len(hidden), fixable=False, count=len(hidden),
                       objects=_names(hidden))
-    if rules.applies("absolute_paths"):
+    if rules.applies("absolute_paths") and options.get("path_mode") != "STRIP":   # STRIP writes file names only.
         images = sorted(image["name"] for image in facts["images"]
                         if image["used_by_export"] and not image["packed"] and image["file"])
         if images:
@@ -357,43 +412,6 @@ def _file_rules(rules, facts, exported, options):
                 rules.add("path_properties", obj["name"], "no paths on this computer in exported custom properties",
                           "%d properties" % len(obj["path_properties"]), fixable=False,
                           properties=_names(obj["path_properties"]))
-
-
-def _collision_rules(rules, facts, exported):
-    meshes = [obj["name"] for obj in facts["objects"] if obj["type"] == "MESH" and obj["name"] in exported]
-    for obj in facts["objects"]:
-        name = obj["name"]
-        if name not in exported:
-            continue
-        token, prefix = godot_token(name, numbered=rules.numbered), unreal_prefix(name)
-        if token is None and rules.applies("suffix_numbered"):
-            later = godot_token(name)
-            if later:
-                rules.add("suffix_numbered", name, "the -%s suffix at the end of the name" % later,
-                          "a number after it", fixable=False, version=rules.engine_version, token=later)
-        foreign = ("Godot" if token and token != "rigid" and rules.target != "GODOT" else
-                   "Unreal" if prefix and obj["type"] == "MESH" and rules.target != "UNREAL" else None)
-        if foreign and rules.applies("collision_foreign"):
-            web = rules.target == "WEB"
-            remedy = ("Hide it in the viewport: the web export writes visible objects only" if web
-                      else "Add the collider in %s instead" % DISPLAY[rules.target])
-            rules.add("collision_foreign", name, "a collision convention %s reads" % DISPLAY[rules.target],
-                      "%s naming" % foreign, fixable=web, convention=foreign, engine=DISPLAY[rules.target],
-                      remedy=remedy)
-        elif (token and obj["type"] == "EMPTY" and token != "rigid" and not obj.get("omi_physics")
-              and rules.applies("collision_empty")):   # An OMI collider reaches Godot 4.4+ with its shape.
-            shape = {"CUBE": "box", "SPHERE": "sphere"}.get(obj["empty_display"])
-            rules.add("collision_empty", name, "a mesh carrying the -%s suffix" % token, "an empty",
-                      fixable=shape is not None and obj.get("replace_safe", False), shape=shape or "box or sphere")
-        elif token and obj["type"] == "MESH" and token != "rigid" and rules.applies("collider_scale"):
-            if max(obj["scale"]) - min(obj["scale"]) > 1e-4:
-                rules.add("collider_scale", name, "uniform scale on a collision mesh", _vector(obj["scale"]),
-                          fixable=obj["apply_scale_safe"], scale=_vector(obj["scale"]))
-        elif prefix and obj["type"] == "MESH" and rules.applies("collision_unmatched"):
-            if not unreal_body_matches(name, [mesh for mesh in meshes if mesh != name]):
-                body = name[len(prefix):]
-                rules.add("collision_unmatched", name, "a render mesh named %s" % body, "none", fixable=False,
-                          body=body)
 
 
 def influence_cap(target, fmt, options):
@@ -445,9 +463,10 @@ def evaluate(facts, target, fmt, options, engine_version=None):
     facts = dict(facts, by_name={obj["name"]: obj for obj in facts["objects"]})
     exported = frozenset(facts["exported"])
     _scene_rules(rules, facts)
-    _armature_rules(rules, facts, exported)
+    _armature_rules(rules, facts, exported, options)
     _animation_rules(rules, facts, exported, options)
     _mesh_rules(rules, facts, exported, options)
+    _unreal_rules(rules, facts, exported, options)
     _file_rules(rules, facts, exported, options)
     _collision_rules(rules, facts, exported)
     _skin_rules(rules, facts, exported, options)

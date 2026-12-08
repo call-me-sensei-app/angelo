@@ -397,15 +397,23 @@ def deliver(controller, window, message, send, on_error, stops=None):
     def run(window):
         _check_stop(controller, stops)
         controller._delivery_stops = stops
+        has_ledger = hasattr(controller, "_commit_ledger") and not hosted(controller)
         try:
             turn = prepare_turn(controller, window, message)
             _check_stop(controller, stops)
             from . import worker_facts
             worker_facts.turn_started(controller)   # A worker chat's turn clock and request count (E2E-20 L-6).
+            if has_ledger:
+                controller._pending_turn = turn
             send(turn)
+        except Exception:
+            if has_ledger:
+                controller._pending_turn = None
+            raise
         finally:
             controller._delivery_stops = None
-        turn.commit()   # Only a delivered observation is a planning boundary for the change feed.
+        if not has_ledger:
+            turn.commit()   # Non-ledger callers (hosted/test sinks) acknowledge immediately.
     if hosted(controller):   # The worker observes its own document and sends the message itself (A′, C2).
         try:
             return run(None)
@@ -425,7 +433,7 @@ def deliver(controller, window, message, send, on_error, stops=None):
     worker_dispatch.submit(controller, lambda: run(None), on_error)
 
 
-def prepare_turn(controller, window, message):
+def prepare_turn(controller, window, message, *, fresh_context=False):
     """``turn_context.prepare`` for a message to ``controller``: on the worker's document when it is bound."""
     if hosted(controller):
         from .worker_mirror import HostedTurn
@@ -433,5 +441,20 @@ def prepare_turn(controller, window, message):
     executor = bound(controller) or ended_worker(controller)   # An ended worker chat refuses: nothing to observe.
     if executor is not None:
         return executor.prepare_turn(None, controller.state["id"], message=message)
-    from . import turn_context
-    return turn_context.prepare(window, controller.state["id"], message=message)
+    from . import context_ledger, context_rebase, routing, turn_context
+    state = getattr(controller, "state", None)
+    chat_id = state["id"] if isinstance(state, dict) else None
+    if fresh_context:
+        return turn_context.prepare(window, chat_id, message=message, capture_delta=False)
+    native_id = state.get("native_id") if isinstance(state, dict) else None
+    toolset_ok = isinstance(state, dict) and state.get("toolset_version", 1) >= routing.TOOLSET_VERSION
+    pending_switch = getattr(controller, "_pending_connection", None) is not None
+    if isinstance(native_id, str) and native_id and toolset_ok and not pending_switch:
+        rebased = hasattr(controller, "context_key") and context_rebase.controller_due(controller)
+        ledger_ok = True
+        if hasattr(controller, "context_key"):
+            saved = state.get("runtime_sessions", {}).get(controller.context_key(), {})
+            ledger_ok = context_ledger.usable(saved.get("received"), native_id) is not None
+        if ledger_ok and not rebased:
+            return turn_context.prepare(window, chat_id, message=message, native_id=native_id, rebased=False)
+    return turn_context.prepare(window, chat_id, message=message, rebased=True)

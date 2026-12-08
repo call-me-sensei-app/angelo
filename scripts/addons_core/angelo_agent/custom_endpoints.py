@@ -42,6 +42,12 @@ that it left something out so the person sees it (``problems``).
   there is no shared key, and any other value (``org_key`` included) leaves the
   entry out.
 
+A **personal** endpoint (source ``personal``: doc/angelo/ai_providers.rst,
+"Personal model servers") has the same shape, written by ``personal_endpoints``
+for a server the person added themself: its host is on their own network
+(``own_network``), where plain ``http://`` is allowed, and its credential is
+``member_key`` (their own key) or ``none``.
+
 Standard library only; no bpy.
 """
 
@@ -62,6 +68,10 @@ RUNTIMES = {"openai-responses": "codex", "gemini": "codex", "anthropic-messages"
 SCHEMES = ("bearer", "none")   # How the key is written into its header: "Bearer <key>", or the key alone.
 CREDENTIALS = ("member_key", "none", "command")
 POLICY_ONLY_CREDENTIALS = frozenset({"command"})   # A program a member's computer runs: the machine policy's call.
+# Where an endpoint's description comes from. "personal": one the person added in AI Providers
+# (``personal_endpoints``), on their own network, with their own key or none.
+SOURCES = ("console", "policy", "personal")
+PERSONAL_CREDENTIALS = frozenset({"member_key", "none"})
 MAX_COMMAND_ARGS = 16
 REFRESH_SECONDS = (60, 86400, 3600)   # A command's key lifetime: minimum, maximum, default.
 MAX_ENDPOINTS = 8
@@ -127,6 +137,7 @@ class Endpoint:
     models: tuple        # (Model, …)
     command: tuple = ()  # A ``command`` credential's absolute path and arguments.
     refresh_seconds: int = 0  # How long a ``command`` credential's key lasts.
+    personal: bool = False    # Added by the person in AI Providers (source "personal"), not by an organization.
 
     @property
     def origin(self):
@@ -188,8 +199,34 @@ def hostname(host):
             and all(_LABEL.fullmatch(label) for label in labels))
 
 
-def base_url(value):
-    """``value`` as a usable base URL (no trailing slash), or None."""
+# A personal endpoint's host (doc/angelo/ai_providers.rst, "Personal model servers"): the person's own computer or
+# a network of their own, never a server on the internet. The address ranges no internet host has: loopback, the
+# private ranges (RFC 1918, IPv6 unique local), link-local, and the shared range 100.64.0.0/10 (RFC 6598) that
+# overlay networks such as Tailscale give each computer. Names: ``localhost`` and the special-use names for one
+# computer or one home network (RFC 6761 ``.localhost``, RFC 6762 mDNS ``.local``, RFC 8375 ``.home.arpa``). A
+# name an organization's DNS gives a server (``llm.corp``) is not one: the organization offers it as its own endpoint.
+# A name is judged here by what it is; what it resolves to is checked on every connection (``endpoint_pin``).
+OWN_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10",
+    "::1/128", "fc00::/7", "fe80::/10"))
+OWN_NAME_SUFFIXES = (".localhost", ".local", ".home.arpa")
+
+
+def own_network(host):
+    """Whether ``host`` (lower case, already ``hostname``-valid) is this computer or an address of the person's own
+    network (``OWN_NETWORKS``, ``OWN_NAME_SUFFIXES``)."""
+    if host == "localhost" or host.endswith(OWN_NAME_SUFFIXES):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(address in network for network in OWN_NETWORKS if network.version == address.version)
+
+
+def base_url(value, personal=False):
+    """``value`` as a usable base URL (no trailing slash), or None. ``personal``: a personal endpoint's, whose host
+    must be on the person's own network (``own_network``) and which may then use plain ``http://``."""
     text = _text(value, 2048)
     if not text:
         return None
@@ -203,7 +240,9 @@ def base_url(value):
     if (not host or not hostname(host) or parts.username is not None or parts.password is not None or "?" in text
             or "#" in text or port == 0 or "@" in parts.netloc):
         return None
-    if parts.scheme != "https" and not (parts.scheme == "http" and _loopback(host)):
+    if personal and not own_network(host):
+        return None
+    if parts.scheme != "https" and not (parts.scheme == "http" and (_loopback(host) or personal)):
         return None
     path = parts.path.rstrip("/")
     if not _PATH.fullmatch(path) or "/../" in path + "/" or "/./" in path + "/":
@@ -265,10 +304,11 @@ def model_name(value):
 
 
 def _profile(value, format_id):
-    from .model_profiles import MODELS   # Pure data; imported late so this module stays import-light.
-    if not isinstance(value, str) or value not in MODELS or MODELS[value].get("runtime") != RUNTIMES[format_id]:
+    from .model_profiles import MODELS, REPLACED_MODELS   # Pure data; imported late so this module stays import-light.
+    canonical = REPLACED_MODELS.get(value, value) if isinstance(value, str) else value
+    if not isinstance(canonical, str) or canonical not in MODELS or MODELS[canonical].get("runtime") != RUNTIMES[format_id]:
         return None   # Only a model the format's own runtime runs (a Claude model for anthropic-messages).
-    return value
+    return canonical
 
 
 def _command(value):
@@ -289,18 +329,21 @@ def _refresh(value):
 
 
 def endpoint(value, source="console"):
-    """One endpoint from its JSON object, or None when any part of it is unusable. ``source``: "console" or
-    "policy"; only the policy may name a ``command`` credential."""
-    if not isinstance(value, dict):
+    """One endpoint from its JSON object, or None when any part of it is unusable. ``source`` (``SOURCES``): only the
+    policy may name a ``command`` credential; a personal endpoint is on the person's own network (``base_url``) and
+    takes their own key or none."""
+    if not isinstance(value, dict) or source not in SOURCES:
         return None
+    personal = source == "personal"
     identity = value.get("id")
     name = _text(value.get("name"), 64)
-    url = base_url(value.get("baseUrl"))
+    url = base_url(value.get("baseUrl"), personal=personal)
     raw_formats = value.get("formats")
     credential = value.get("credential", "member_key")
     if (not isinstance(identity, str) or not _ID.fullmatch(identity) or not name or not url
             or not isinstance(raw_formats, dict) or credential not in CREDENTIALS
-            or (credential in POLICY_ONLY_CREDENTIALS and source != "policy")):
+            or (credential in POLICY_ONLY_CREDENTIALS and source != "policy")
+            or (personal and credential not in PERSONAL_CREDENTIALS)):
         return None
     command, refresh = (), 0
     if credential == "command":
@@ -337,7 +380,7 @@ def endpoint(value, source="console"):
         return None
     server = value.get("server") if isinstance(value.get("server"), str) and _HEADER.fullmatch(value["server"]) else "other"
     return Endpoint(identity.replace("-", "").lower(), name, url, server, tuple(formats), extra, credential,
-                    tuple(models), command, refresh)
+                    tuple(models), command, refresh, personal)
 
 
 def endpoints(value, source="console"):

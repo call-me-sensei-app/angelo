@@ -128,12 +128,13 @@ class ScopeTests(Document):
         self.cube.parent = None
         self.assertEqual((self.checked(relink, deep=True)["changes"], updates), (["object Cube"], ["update"]))
 
-    def test_an_array_without_a_fixed_length_and_add_on_settings_are_never_read(self):
+    def test_deep_plan_omits_dynamic_arrays_and_buffer_backed_image_settings(self):
         def prop(name, kind, **extra):
             return SimpleNamespace(identifier=name, type=kind, is_readonly=False, is_runtime=False, **extra)
-        rna = SimpleNamespace(identifier="StandInImage", properties=[
+        rna = SimpleNamespace(identifier="Image", properties=[
             prop("pixels", "FLOAT", is_array=True, array_length=0), prop("generated_color", "FLOAT", is_array=True,
                                                                             array_length=4),
+            prop("resolution", "FLOAT", is_array=True, array_length=2), prop("file_format", "ENUM"),
             prop("alpha_mode", "ENUM"), prop("filepath", "STRING"),
             prop("addon_settings", "POINTER", fixed_type=SimpleNamespace(identifier="AddonGroup", base=None)),
             SimpleNamespace(identifier="addon_flag", type="BOOLEAN", is_readonly=False, is_runtime=True)])

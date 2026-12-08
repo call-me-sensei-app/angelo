@@ -21,7 +21,8 @@ Where to find it
 
 * **Properties > Mesh > Remesh > Retopology** (under QuadriFlow): ``object.retopology`` on the active mesh in Object Mode. It asks for the face count and options, then runs as a background job with progress and
   Cancel in the status bar; the interface is locked meanwhile, as for QuadriFlow. One Undo step, pushed when the
-  result is in place, however the job was started (this button, the chat bar's + menu, the agent's job).
+  result is in place, however the job was started (this button, chat bar :menuselection:`+ --> Model -->
+  Retopology`, the agent's job).
 * **The agent**: ``angelo_job_start`` with ``kind: RETOPOLOGY`` (`The agent's job`_).
 * **Scripts**: ``bpy.ops.object.retopology(target_faces=8000)`` runs at once and returns when done; as with any
   operator a script runs, the script's caller owns the Undo step.

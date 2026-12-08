@@ -27,8 +27,8 @@ class PaintTests(unittest.TestCase):
         self.bpy.types = SimpleNamespace(SpaceConsole=SimpleNamespace(draw_handler_add=mock.Mock(return_value="h"),
                                                                     draw_handler_remove=mock.Mock()))
         self.bpy.app = SimpleNamespace(timers=mock.Mock())
-        self.chat = SimpleNamespace(as_pointer=lambda: 7, tag_redraw=mock.Mock())
-        self.window = SimpleNamespace(as_pointer=lambda: 1, screen=SimpleNamespace(areas=[self.chat]))
+        self.chat = SimpleNamespace(as_pointer=lambda: 7, session_uid=7, tag_redraw=mock.Mock())
+        self.window = SimpleNamespace(as_pointer=lambda: 1, session_uid=1, screen=SimpleNamespace(areas=[self.chat]))
         self.bpy.context = SimpleNamespace(area=self.chat, window_manager=SimpleNamespace(windows=[self.window]))
         self.ui = SimpleNamespace(_layout_timer=None)
         self.launcher = SimpleNamespace(settled=mock.Mock())

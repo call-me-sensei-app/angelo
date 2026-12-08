@@ -13,8 +13,9 @@ is), with a rehearsal key trusted only in a copy of the key list:
 Without ``--tree`` it builds a small stand-in release; with one (lane A's staged tree) it rehearses on a copy,
 whose key list gains the rehearsal key: the tree itself is never changed. Steps: keygen, add-key (a copy of the
 list), check-keys, manifest --unsigned-out, sign-manifest, the pair placed in the tree, check-tree, pack, minisign,
-verify-tarball (and ``minisign -V`` when the program is installed), then the refusals that must happen: a changed
-file in the tree, a changed byte in the tarball, another key's manifest. ``EVIDENCE/rehearsal.json`` records every
+verify-tarball (and ``minisign -V`` when the program is installed), SHA256SUMS signed and checked by the updater's
+reader and ``minisign -V``, then the refusals that must happen: a changed file in the tree, a changed byte in the
+tarball or in SHA256SUMS, another key's manifest. ``EVIDENCE/rehearsal.json`` records every
 step's result line; the last line printed is ``PASS rehearsal <evidence>`` or the first step that failed.
 Nothing here is ever a release: the key is generated here and the tarball is named ``rehearsal-<name>``.
 Standard library only.
@@ -98,10 +99,14 @@ def rehearse(out, version, tree=None, runner=subprocess.run):
 
     key, public, keys = out / "rehearsal.pem", out / "rehearsal-public.pem", out / "linux_release_keys.json"
     shutil.copyfile(release_manifest.KEYS_FILE, keys)
+    # The copy keeps every key the release trusts, so its minisign forms come along: check-keys requires each.
+    (out / "public-keys").mkdir(parents=True, exist_ok=True)
+    for entry in json.loads(keys.read_text(encoding="utf-8"))["keys"]:
+        shutil.copyfile(tool.PUBLIC_KEYS_DIR / (entry["id"] + ".pub"), out / "public-keys" / (entry["id"] + ".pub"))
     step("keygen", ["keygen", "--out", str(key), "--public-out", str(public)])
     step("add-key", ["add-key", "--key-id", "rehearsal", "--pem", str(public), "--keys", str(keys),
                      "--public-dir", str(out / "public-keys")])
-    step("check-keys", ["check-keys", "--keys", str(keys)])
+    step("check-keys", ["check-keys", "--keys", str(keys), "--public-dir", str(out / "public-keys")])
     stage = out / "stage"
     if tree is None:
         root = stand_in(stage, version)
@@ -136,6 +141,26 @@ def rehearse(out, version, tree=None, runner=subprocess.run):
                       "line": (done.stdout or "").strip().splitlines()[0] if done.stdout else "", "error": done.stderr[:300]})
         if done.returncode:
             raise RehearsalError("minisign -V refused the tarball: %s" % done.stderr.strip())
+    # SHA256SUMS, the published checksum list, signed the same way and checked by the updater's own reader
+    # (release_manifest.verify_minisig) and by the minisign program.
+    sums = dist / "SHA256SUMS"
+    sums.write_text("".join("%s  %s\n" % (tool.file_sha256(path), path.name) for path in sorted(dist.iterdir())
+                            if path.is_file()), encoding="ascii")
+    step("minisign SHA256SUMS", ["minisign", str(sums), "--key-id", "rehearsal", "--key-file", str(key),
+                                 "--keys", str(keys)])
+    sums_sig = Path(str(sums) + tool.MINISIGN_SUFFIX)
+    trusted = release_manifest.load_keys(keys)
+    steps.append({"step": "updater check SHA256SUMS", "ok": True, "expected_ok": True, "error": "",
+                  "line": "key %s" % release_manifest.verify_minisig(sums, sums_sig.read_text(encoding="utf-8"),
+                                                                    trusted, name=sums.name)})
+    if program:
+        done = runner([program, "-Vm", str(sums), "-p", str(out / "public-keys/rehearsal.pub")],
+                      capture_output=True, text=True)
+        steps.append({"step": "minisign -V SHA256SUMS (program)", "ok": done.returncode == 0, "expected_ok": True,
+                      "line": (done.stdout or "").strip().splitlines()[0] if done.stdout else "",
+                      "error": done.stderr[:300]})
+        if done.returncode:
+            raise RehearsalError("minisign -V refused SHA256SUMS: %s" % done.stderr.strip())
     # The refusals: each on its own copy, the signed release left as it is.
     changed = out / "refusals/changed-tree" / root.name
     shutil.copytree(root, changed, symlinks=True)
@@ -164,6 +189,23 @@ def rehearse(out, version, tree=None, runner=subprocess.run):
         tool.minisign_signature(topless, "rehearsal", tool.feed_tool.LocalSigner(key)), encoding="utf-8")
     step("refused: a tarball without its top folder's entry", ["verify-tarball", str(topless), "--version", version,
                                                                "--keys", str(keys)], expect_ok=False)
+    changed_sums = out / "refusals" / sums.name
+    changed_sums.write_bytes(sums.read_bytes().replace(b"  ", b"  x", 1))
+    try:
+        release_manifest.verify_minisig(changed_sums, sums_sig.read_text(encoding="utf-8"), trusted, name=sums.name)
+    except release_manifest.ManifestError as error:
+        steps.append({"step": "refused: a changed SHA256SUMS (updater check)", "ok": False, "expected_ok": False,
+                      "line": "", "error": str(error)[:300]})
+    else:
+        raise RehearsalError("the updater's check accepted a changed SHA256SUMS")
+    if program:
+        shutil.copyfile(sums_sig, str(changed_sums) + tool.MINISIGN_SUFFIX)
+        done = runner([program, "-Vm", str(changed_sums), "-p", str(out / "public-keys/rehearsal.pub")],
+                      capture_output=True, text=True)
+        steps.append({"step": "refused: a changed SHA256SUMS (minisign -V)", "ok": done.returncode == 0,
+                      "expected_ok": False, "line": "", "error": (done.stderr or "")[:300]})
+        if done.returncode == 0:
+            raise RehearsalError("minisign -V accepted a changed SHA256SUMS")
     other = out / "refusals/other.pem"
     step("keygen (another key)", ["keygen", "--out", str(other), "--public-out", str(out / "refusals/other.pub.pem")])
     step("refused: another key signs", ["sign-manifest", str(manifest), "--key-id", "rehearsal", "--key-file",

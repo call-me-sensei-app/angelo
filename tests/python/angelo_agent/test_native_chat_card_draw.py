@@ -26,7 +26,10 @@ class FakeView(types.SimpleNamespace):
     def shape(self, x, y, w, h, color, radius=0):
         self.shapes.append((x, y, w, h, color))
 
-    def text(self, value, x, y, size=14, color=None, font=None):
+    def measure(self, value, size, font=None, scale=None, shaped=True):
+        return 7 * len(value)
+
+    def text(self, value, x, y, size=14, color=None, font=None, shaped=True):
         self.texts.append((value, x, y, size))
 
     def elide(self, value, width, size=14):
@@ -184,6 +187,37 @@ class CardActionsReachTheirHandlerTests(unittest.TestCase):
                 continue
             self.assertIn(action, _handled(_function("chat_cards", "dispatch")))
             self.assertTrue(_routed_to_cards(action))
+
+
+class ChipRowTests(unittest.TestCase):
+    """2.2.0 audit RA-8: a card's chips never run under its picture or past its edge (chat_card_chips.rows)."""
+
+    def layout(self, widths, width, reserve=0):
+        from angelo_agent import chat_card_chips
+        chips = [("c%d" % index, None, None) for index in range(len(widths))]
+        sizes = dict(zip((chip[0] for chip in chips), widths))
+        laid = chat_card_chips.rows(chips, width, reserve, lambda chip: sizes[chip[0]])
+        for row in laid:
+            self.assertTrue(row, "never an empty row")
+            right = chat_card_chips.LEFT + sum(sizes[c[0]] for c in row) + chat_card_chips.CHIP_GAP * (len(row) - 1)
+            if len(row) > 1:
+                self.assertLessEqual(right, width - chat_card_chips.LEFT - reserve)
+        return [[chip[0] for chip in row] for row in laid]
+
+    def test_chips_that_fit_stay_on_one_row(self):
+        self.assertEqual(self.layout([120, 90], 400), [["c0", "c1"]])
+
+    def test_a_chip_that_would_reach_the_picture_starts_the_next_row(self):
+        # The narrow chat of RA-8: a 340 px card, a 68 px picture reserve, "Needs your approval" and "Scene changes".
+        self.assertEqual(self.layout([150, 100], 340, reserve=68), [["c0"], ["c1"]])
+        self.assertEqual(self.layout([150, 100], 340), [["c0", "c1"]], "without the picture the row fits")
+
+    def test_a_chip_wider_than_the_room_has_a_row_of_its_own(self):
+        self.assertEqual(self.layout([60, 500, 60], 300), [["c0"], ["c1"], ["c2"]])
+
+    def test_the_card_grows_by_each_extra_row(self):
+        with patch.object(cards, "chip_rows", lambda chips, width, reserve=0: [[1], [2], [3]]):
+            self.assertEqual(cards.chips_extra((), 300), 2 * (cards.CHIP_H + cards.CHIP_GAP))
 
 
 if __name__ == "__main__":

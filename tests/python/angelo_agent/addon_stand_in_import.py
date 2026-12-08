@@ -20,26 +20,48 @@ test_native_engine_link_state (a Windows shard, 2026-11-11; the same order fails
 import importlib
 import sys
 import types
-from unittest import mock
+
+_MISSING = object()
 
 
-def import_against_stand_ins(bpy, names):
+def import_against_stand_ins(bpy, names, extra_modules=None):
     """The modules ``angelo_agent.<name>`` for each of ``names``, imported against ``bpy`` (a module with ``types``
-    and ``props`` submodules), as a tuple."""
+    and ``props`` submodules) and any ``extra_modules`` stand-in mapping (e.g. ``{"mathutils": ..., "bmesh": ...}``),
+    as a tuple.
+
+    Only stand-in entries and ``angelo_agent.*`` modules are swapped and restored (always in ``finally``); real
+    stdlib and third-party modules first imported during the call (such as ``numpy``) stay in ``sys.modules`` so C
+    extensions are never evicted and reloaded with inconsistent internal singletons.
+    """
     package = importlib.import_module("angelo_agent")
     before = {name: value for name, value in vars(package).items() if isinstance(value, types.ModuleType)}
-    with mock.patch.dict(sys.modules, {"bpy": bpy, "bpy.types": bpy.types, "bpy.props": bpy.props}):
-        for name in [name for name in sys.modules if name.startswith("angelo_agent.")]:
-            del sys.modules[name]   # Fresh, never an earlier test's module bound to its own stand-ins.
+    stand_ins = {"bpy": bpy, "bpy.types": bpy.types, "bpy.props": bpy.props}
+    if extra_modules:
+        stand_ins.update(extra_modules)
+    saved_stand_ins = {name: sys.modules.get(name, _MISSING) for name in stand_ins}
+    saved_addon = {name: value for name, value in list(sys.modules.items()) if name.startswith("angelo_agent.")}
+    try:
+        for name, value in stand_ins.items():
+            sys.modules[name] = value
+        for name in list(saved_addon):
+            sys.modules.pop(name, None)   # Fresh, never an earlier test's module bound to its own stand-ins.
         for name in before:
             delattr(package, name)
-        imported = tuple(importlib.import_module("angelo_agent." + name) for name in names)
-    for name, value in list(vars(package).items()):
-        if isinstance(value, types.ModuleType) and before.get(name) is not value:
-            delattr(package, name)
-    for name, value in before.items():
-        setattr(package, name, value)
-    return imported
+        return tuple(importlib.import_module("angelo_agent." + name) for name in names)
+    finally:
+        for name in [name for name in list(sys.modules) if name.startswith("angelo_agent.")]:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved_addon)
+        for name, previous in saved_stand_ins.items():
+            if previous is _MISSING:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = previous
+        for name, value in list(vars(package).items()):
+            if isinstance(value, types.ModuleType) and before.get(name) is not value:
+                delattr(package, name)
+        for name, value in before.items():
+            setattr(package, name, value)
 
 
 def snapshot():

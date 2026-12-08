@@ -15,6 +15,7 @@ benchmark sides, recorded as ``harness_fixture``; the agent never makes them.
 TEXT_OBJECT = "Eval Text"
 STROKES_OBJECT = "Eval Strokes"
 HAIR_OBJECT = "Eval Hair Curves"
+SCENE_OBJECTS = (TEXT_OBJECT, STROKES_OBJECT, HAIR_OBJECT)   # Named in no shipped text the model reads (eval_leaks).
 
 
 def _count(value):
@@ -62,6 +63,12 @@ def prepare_fixture(bpy, scene, task):
     'Ink' at the current frame; ``hair``: hair curves with three four-point
     curves. ``bpy`` is passed in so this module stays importable without Blender.
     """
+    if task.get("fixture") == "pieces":   # Two high-to-low pieces (eval_bake_tasks), made once.
+        if scene.objects.get("Crate_low") is not None:
+            return []
+        import bake_maps_fixtures
+        bake_maps_fixtures.pieces()
+        return ["fixture:pieces"]
     name = {"strokes": STROKES_OBJECT, "hair": HAIR_OBJECT}.get(task.get("fixture"))
     if name is None or scene.objects.get(name) is not None:
         return []

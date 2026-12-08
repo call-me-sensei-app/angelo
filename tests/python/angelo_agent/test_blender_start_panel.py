@@ -109,7 +109,7 @@ def card_actions():
 def click_card(action, value=None):
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in reversed(active.plan.hits) if a == action and (value is None or v == value))
     x, y = qa_hit.ipoint(qa_hit.PIXELS, region, rect)
@@ -262,7 +262,7 @@ def tick():
         if phase == "narrow":
             capture("start-panel-0-narrow.png")
             plan = card_host._active.plan
-            area = next(a for a in window().screen.areas if a.as_pointer() == card_host._active.area)
+            area = next(a for a in window().screen.areas if a.session_uid == card_host._active.area)
             region = next(r for r in area.regions if r.type == 'WINDOW')
             checks["narrow_card_fits_its_view"] = (plan.card[0] >= 0 and plan.card[0] + plan.card[2] <= region.width
                                                    and plan.card[1] >= 0 and plan.card[1] + plan.card[3] <= region.height)

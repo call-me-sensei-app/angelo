@@ -51,10 +51,18 @@ Main *BKE_copybuffer_read(Main &reference_bmain,
  * \note Ignores #FILE_LINK flag, since it always appends IDs.
  * \param id_types_mask: Only directly link IDs of those types from the given .blend file buffer.
  *
- * \return Number of IDs directly pasted from the buffer (does not includes indirectly linked
- * ones).
+ * \param r_placed_objects: Angelo: when given, the number of directly pasted objects a collection
+ * of a scene holds (an object nowhere could take without a dependency cycle is not one), so a
+ * caller can report what it placed.
+ *
+ * \return Number of IDs of the requested types in the buffer, enumerated before linking (does not
+ * include indirectly linked ones; Angelo: not what was placed, see `r_placed_objects`).
  */
-int BKE_copybuffer_paste(
-    bContext *C, const char *libname, int flag, ReportList *reports, uint64_t id_types_mask);
+int BKE_copybuffer_paste(bContext *C,
+                         const char *libname,
+                         int flag,
+                         ReportList *reports,
+                         uint64_t id_types_mask,
+                         int *r_placed_objects = nullptr);
 
 }  // namespace blender

@@ -7,6 +7,7 @@ is read once more (break-it reviews of 4afc19981c3, 09db060, 404eface611 and 6da
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 import re
 import sys
@@ -145,13 +146,13 @@ class PendingTests(unittest.TestCase):
                 waiting = pending.Pending(lambda: self.clock[0])
                 site.pictures.clear()
                 self.file("a", broken)
-                os.utime(path, ns=(stamp, stamp))
+                file_times.set_path_times(path, ns=(stamp, stamp))
                 with mock.patch.object(change_clock, "settled", lambda witness, *a, **k: settled):
                     waiting.failed("a")
                     self.clock[0] += pending.GIVE_UP
                     pending.serve(site, waiting, ["a"], store(lambda identity: path))   # Given up, marked.
                     self.file("a", WHOLE)   # Filled in place: the same size, and the same stamp in its tick.
-                    os.utime(path, ns=(stamp, stamp))
+                    file_times.set_path_times(path, ns=(stamp, stamp))
                     at_once = pending.serve(site, waiting, ["a"], store(lambda identity: path), look_again=True)
                     self.clock[0] += pending.SETTLE_S
                     after = pending.serve(site, waiting, ["a"], store(lambda identity: path), look_again=True)
@@ -175,7 +176,7 @@ class PendingTests(unittest.TestCase):
             self.clock[0] += pending.GIVE_UP
             pending.serve(site, self.waiting, ["a"], store(lambda identity: path))   # Read unsettled, given up.
             self.file("a", WHOLE)   # Finished in place within the step: the same size and stamp.
-            os.utime(path, ns=(stamp, stamp))
+            file_times.set_path_times(path, ns=(stamp, stamp))
             verdict[0] = True   # A step later the stamp has settled; no SETTLE_S has passed.
             self.clock[0] += 0.1
             first = pending.serve(site, self.waiting, ["a"], store(lambda identity: path), look_again=True)

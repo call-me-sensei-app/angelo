@@ -24,6 +24,7 @@ namespace blender {
 
 struct ID;
 struct Main;
+struct MemFileChunkPool;
 struct Scene;
 struct WriteData;
 struct WriteDataStableAddressIDs;
@@ -151,6 +152,8 @@ struct MemFile {
   MemFileSharedStorage *shared_storage;
   /** Angelo: filled by the writer (#BLO_memfile_stored_id_add); null until an ID is written. */
   MemFileStoredIDs *stored_ids;
+  /** Slab pool owning #MemFileChunk structs for this memfile (null for budgeted writes). */
+  MemFileChunkPool *chunk_pool;
 };
 
 struct MemFileWriteData {
@@ -179,6 +182,11 @@ struct UndoReader {
   int undo_direction;
 
   bool memchunk_identical;
+
+  /** Per-reader cursor cache for sequential reads (re-entrant across readers). */
+  size_t cached_seek;
+  size_t cached_offset;
+  MemFileChunk *cached_chunk;
 };
 
 /* Actually only used `writefile.cc`. */

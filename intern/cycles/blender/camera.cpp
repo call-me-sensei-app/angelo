@@ -14,6 +14,7 @@
 
 #include "BKE_action.hh"
 #include "BKE_camera.h"
+#include "BKE_camera_autofocus.hh"
 #include "BKE_scene.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_camera_types.h"
@@ -126,6 +127,11 @@ static float blender_camera_focal_distance(blender::RenderEngine &b_engine,
                                            blender::Camera &b_camera,
                                            BlenderCamera *bcam)
 {
+  /* Angelo autofocus and rack time: the distance the evaluation chose, shared with EEVEE. */
+  if (blender::bke::camera_autofocus::is_active(b_camera)) {
+    return BKE_camera_object_dof_distance(&b_ob);
+  }
+
   blender::Object *b_dof_object = b_camera.dof.focus_object;
 
   if (!b_dof_object) {
@@ -941,7 +947,8 @@ static void blender_camera_view_subset(blender::RenderEngine &b_engine,
                                        const int height,
                                        BoundBox2D &view_box,
                                        BoundBox2D &cam_box,
-                                       float &view_aspect);
+                                       float &view_aspect,
+                                       const blender::Depsgraph *b_depsgraph);
 
 static void blender_camera_from_view(BlenderCamera *bcam,
                                      blender::RenderEngine &b_engine,
@@ -952,7 +959,8 @@ static void blender_camera_from_view(BlenderCamera *bcam,
                                      blender::RegionView3D *b_rv3d,
                                      const int width,
                                      const int height,
-                                     bool skip_panorama = false)
+                                     bool skip_panorama = false,
+                                     const blender::Depsgraph *b_depsgraph = nullptr)
 {
   /* 3d view parameters */
   bcam->nearclip = b_v3d->clip_start;
@@ -966,6 +974,12 @@ static void blender_camera_from_view(BlenderCamera *bcam,
   if (b_rv3d->persp == blender::RV3D_CAMOB) {
     /* camera view */
     blender::Object *b_ob = (b_v3d->scenelock) ? b_scene.camera : b_v3d->camera;
+    /* Angelo: the view's camera as this graph evaluated it, for every setting (an unlocked view
+     * names the original object; its data and the autofocus result are the graph's). A camera the
+     * graph does not hold stays as named. */
+    if (b_ob && b_depsgraph) {
+      b_ob = blender::DEG_get_evaluated(b_depsgraph, b_ob);
+    }
 
     if (b_ob) {
       blender_camera_from_object(
@@ -994,7 +1008,8 @@ static void blender_camera_from_view(BlenderCamera *bcam,
                                    height,
                                    view_box,
                                    cam_box,
-                                   view_aspect);
+                                   view_aspect,
+                                   b_depsgraph);
 
         bcam->pano_viewplane = view_box.make_relative_to(cam_box);
         bcam->pano_aspectratio = view_aspect;
@@ -1056,7 +1071,8 @@ static void blender_camera_view_subset(blender::RenderEngine &b_engine,
                                        const int height,
                                        BoundBox2D &view_box,
                                        BoundBox2D &cam_box,
-                                       float &view_aspect)
+                                       float &view_aspect,
+                                       const blender::Depsgraph *b_depsgraph)
 {
   BoundBox2D cam;
   BoundBox2D view;
@@ -1066,7 +1082,7 @@ static void blender_camera_view_subset(blender::RenderEngine &b_engine,
   /* Get viewport viewplane. */
   BlenderCamera view_bcam(b_render);
   blender_camera_from_view(
-      &view_bcam, b_engine, b_render, b_scene, b_data, b_v3d, b_rv3d, width, height, true);
+      &view_bcam, b_engine, b_render, b_scene, b_data, b_v3d, b_rv3d, width, height, true, b_depsgraph);
 
   blender_camera_viewplane(&view_bcam, width, height, view, view_aspect, sensor_size);
 
@@ -1134,8 +1150,17 @@ void BlenderSync::sync_view(const blender::Depsgraph *b_depsgraph,
 {
   const blender::RenderData &b_render_settings = b_scene->r;
   BlenderCamera bcam(b_render_settings);
-  blender_camera_from_view(
-      &bcam, *b_engine, b_render_settings, *b_scene, *b_data, b_v3d, b_rv3d, width, height);
+  blender_camera_from_view(&bcam,
+                           *b_engine,
+                           b_render_settings,
+                           *b_scene,
+                           *b_data,
+                           b_v3d,
+                           b_rv3d,
+                           width,
+                           height,
+                           false,
+                           b_depsgraph);
   blender_camera_border(&bcam, b_depsgraph, *b_scene, b_v3d, b_rv3d, width, height);
   bcam.motion_steps = scene->need_motion() == Scene::MOTION_PASS_INTERACTIVE ? 2 : 0;
   blender::PointerRNA scene_rna_ptr = RNA_id_pointer_create(&b_scene->id);

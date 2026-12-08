@@ -128,6 +128,16 @@ class EveryCodingModel(unittest.TestCase):
         self.assertEqual(codex_turn_options(chat([entry]))["effort"], "high")
         self.assertEqual(request_effort(chat([entry]), stored_options({}), "codex"), "high")
 
+    def test_minimax_m4_takes_the_common_default_and_never_offers_none(self):
+        """MiniMax-M4 offers low..max (always-on adaptive thinking; API rejects none) and runs at Angelo's high default."""
+        entry = next(entry for _mode, entry in coding_models() if entry["id"] == "MiniMax-M4")
+        self.assertEqual(entry["efforts"], ["low", "medium", "high", "xhigh", "max"])
+        self.assertNotIn("none", entry["efforts"])
+        self.assertNotIn("MiniMax-M4", chat_settings.DEFAULT_EFFORT_EXCEPTIONS)
+        self.assertEqual(default_effort(entry["efforts"], entry["id"]), "high")
+        self.assertEqual(codex_turn_options(chat([entry]))["effort"], "high")
+        self.assertEqual(request_effort(chat([entry]), stored_options({}), "codex"), "high")
+
     def test_a_custom_provider_s_launch_starts_at_its_model_s_default(self):
         self.assertTrue(provider_registry.EXTERNAL_CODEX_MODES)
         for mode in sorted(provider_registry.EXTERNAL_CODEX_MODES):

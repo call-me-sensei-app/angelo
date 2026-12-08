@@ -26,6 +26,18 @@ ENDPOINTS = {
     "tripo_api": {"text_to_3d": "/generation/text-to-model", "image_to_3d": "/generation/image-to-model"},
     "meshy_api": {"text_to_3d": "/openapi/v2/text-to-3d", "image_to_3d": "/openapi/v1/image-to-3d"},
 }
+# What each provider's binding runs, by the job's kind (a team binding's service is its personal counterpart's): a
+# job on any other pair is refused before anything is sent, never run on another provider's API (which bills that one).
+ROUTES = frozenset({("IMAGE", "openai_images_api"), ("IMAGE", "gemini_images_api"), ("IMAGE", "seedream_api"),
+                    ("IMAGE", "fal_api"),
+                    ("3D", "tripo_api"), ("3D", "meshy_api"), ("3D", "fal_api"),
+                    ("VIDEO", "seedream_api"), ("VIDEO", "fal_api")})
+
+
+def require_route(kind, binding):
+    """Raise ``ValueError`` unless ``binding``'s own provider runs ``kind`` jobs (``ROUTES``)."""
+    if (kind, binding.service) not in ROUTES:
+        raise ValueError(n_("This operation isn't supported by that generation provider"))
 
 
 @dataclass(frozen=True)
@@ -69,7 +81,8 @@ class GenerationBinding:
         """Headers for ONE request; a team binding renews the token when ``stale`` holds refused headers."""
         if self.team:
             refused = (stale or {}).get("Authorization", "").removeprefix("Bearer ")
-            return {"Authorization": "Bearer " + self._tokens.access_token(stale=refused)}
+            # Only a token of the account this binding was made for (its scope): never another organization's.
+            return {"Authorization": "Bearer " + self._tokens.access_token(stale=refused, owner=self.scope)}
         spec = spec_for(self.mode)
         header = spec.get("auth_header", "Authorization")
         return {header: self._credential if header != "Authorization" else spec.get("auth_scheme", "Bearer") + " " + self._credential}
@@ -89,7 +102,7 @@ def bind_generation(record, api_key, health):
     spec = spec_for(record["mode"])
     if spec["group"] != GENAI or spec["method"] == TEAM:
         raise ValueError(n_("Choose a media generation connection, not a coding account"))
-    credential = clean_key(api_key)
+    credential = clean_key(api_key, mode=record["mode"])
     if not health or health.state not in {"verified", "configured"} or not health.models:
         raise ValueError(n_("Check this API connection in AI Providers before using it"))
     # A Seedream binding is explicitly unverified until the first user-requested
@@ -116,4 +129,4 @@ def gemini_text_binding(record, api_key):
     """A personal Gemini key for AI Enhance text (no model catalog check)."""
     if service_mode(record["mode"]) != "gemini_images_api" or spec_for(record["mode"])["method"] == TEAM:
         raise ValueError(n_("Choose a Gemini connection for AI Enhance"))
-    return GenerationBinding(record["id"], record["mode"], (), False, clean_key(api_key))
+    return GenerationBinding(record["id"], record["mode"], (), False, clean_key(api_key, mode=record["mode"]))

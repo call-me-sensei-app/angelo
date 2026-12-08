@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_addon_pin as pin  # noqa: E402
@@ -66,13 +67,20 @@ class PinTests(Fixture):
         self.assertEqual(stamp["app_addon_digest"], stamp["addon_digest"])
         self.assertTrue(stamp["matches_app"])
         self.assertEqual(set(stamp), {"addon_digest", "app_addon_digest", "matches_app", "commit",
-                                      "uncommitted_addon_changes", "checkout"})
+                                      "uncommitted_addon_changes", "checkout", "imports"})
+        self.assertEqual(stamp["imports"], "checkout")   # The checkout's add-on is the app's: the trial imports it.
         write(self.source / "scripts/startup", {"angelo_default_layout.py": "LAYOUT = 2\n"})   # A merge mid-run.
         ended = pin.trial_stamp(binary, False, root=self.source)
         self.assertEqual((ended["tasks"], ended["success"]), ([], False))
         self.assertIn("startup/angelo_default_layout.py: differs", ended["aborted"])
         self.assertFalse(ended["addon"]["matches_app"])
-        self.assertNotIn("aborted", pin.trial_stamp(binary, True, root=self.source))
+        allowed = pin.trial_stamp(binary, True, root=self.source)
+        self.assertNotIn("aborted", allowed)
+        self.assertEqual(allowed["imports"], "app")   # --allow-addon-mismatch: the trial imports the app's own add-on.
+        with unittest.mock.patch.dict(pin.os.environ, {"ANGELO_EVAL_ADDON": "checkout"}):   # Named: that one.
+            self.assertEqual(pin.trial_stamp(binary, True, root=self.source)["imports"], "checkout")
+        with unittest.mock.patch.dict(pin.os.environ, {"ANGELO_EVAL_ADDON": "both"}), self.assertRaises(SystemExit):
+            pin.trial_stamp(binary, True, root=self.source)
 
     def test_an_mcp_only_stamp_needs_no_app(self):
         stamp = pin.stamp(None, root=self.source)

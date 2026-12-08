@@ -103,6 +103,7 @@ class BackToTheEarlierVersion(ReturnCase):
         fresh = str(uuid.uuid4())
         chat.update(native_id=fresh, updated=time.time())
         state.save(chat)
+        del state   # The next launch: this one's stores are gone (a live one's lease refuses the move).
         self.chat_in(self.old)
         self.assertEqual(self.carry().status, carry.RETURNED)
         self.assertEqual(SessionStore(self.new, self.session).load()["native_id"], fresh)

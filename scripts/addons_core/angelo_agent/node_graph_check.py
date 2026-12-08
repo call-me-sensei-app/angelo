@@ -21,6 +21,7 @@ anything; an unknown tree fails with its reason.
 """
 
 from .scene_read_values import hash_value, label
+from .id_session import original_uid
 
 _SKIP = frozenset({"select", "location_absolute"})  # Editor state; writable_settings leaves out a node's place.
 MAX_DEPTH = 4
@@ -74,11 +75,11 @@ def node_values(node):
 
 
 def _tree_state(tree, work, unsupported, depth, seen):
-    pointer = tree.as_pointer() if hasattr(tree, "as_pointer") else id(tree)
-    if pointer in seen or depth > MAX_DEPTH:
+    uid = original_uid(tree)
+    if uid in seen or depth > MAX_DEPTH:
         unsupported.append("node_group_cycle_or_depth")
         return None
-    seen = seen | {pointer}
+    seen = seen | {uid}
     work.take(items=1 + len(tree.nodes))
     nodes = []
     for node in tree.nodes:
@@ -108,10 +109,12 @@ def trees_revision(obj, work, unsupported):
               if getattr(modifier, "node_group", None) is not None]
     if not trees:
         return None
-    from .scene_shared_reads import shared_read  # A material many objects share is read once per pass.
-    return hash_value([shared_read(work, ("tree_state", tree.as_pointer()) if hasattr(tree, "as_pointer") else None,
-                                   lambda budget, limits, _resource, tree=tree: _tree_state(tree, budget, limits, 0, frozenset()),
-                                   unsupported) for tree in trees])
+    from .scene_shared_reads import shared_read  # A material many objects share is read & hashed once per pass.
+    digests = [shared_read(
+        work, ("tree_digest", original_uid(tree)),
+        lambda budget, limits, _resource, tree=tree: hash_value(_tree_state(tree, budget, limits, 0, frozenset())),
+        unsupported) for tree in trees]
+    return hash_value(digests)
 
 
 def resolve_tree(owner, check, name_of=None):

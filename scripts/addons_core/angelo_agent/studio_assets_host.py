@@ -28,7 +28,7 @@ from pathlib import Path
 import bpy
 from bpy.app.handlers import persistent
 
-from . import edit_tool_hold, owned_paths, private_roots
+from . import app_launch, edit_tool_hold, owned_paths, private_roots
 from . import change_clock, live_windows, pump_guard, studio_assets, studio_assets_space
 from .ui_text import iface_, language
 
@@ -349,8 +349,8 @@ def convert_batch(binary, batch, stop, yield_to=lambda: False):
     with private_roots.TemporaryDirectory("angelo-assets-") as scratch:
         batch_path, results_path = Path(scratch) / "batch.json", Path(scratch) / "results.json"
         batch_path.write_text(json.dumps(batch), encoding="utf-8")
-        command = [binary, "-b", "--factory-startup", "--python-exit-code", "1", "--python", str(script),
-                   "--", str(batch_path), str(results_path)]
+        command = [str(binary), "-b", "--factory-startup", "--python-exit-code", "1", "--python",
+                   str(script), "--", str(batch_path), str(results_path)]
         log_path = Path(scratch) / "writer.log"
         log = open(log_path, "wb")   # The child's own output: why an item it stopped on failed.
         options = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": subprocess.STDOUT, "cwd": scratch}
@@ -359,7 +359,7 @@ def convert_batch(binary, batch, stop, yield_to=lambda: False):
         else:
             options["start_new_session"] = True
         owned_paths.require_runnable(command[0])
-        process = _process = subprocess.Popen(command, **options)
+        process = _process = subprocess.Popen(command, env=app_launch.child_environment(None, command[0]), **options)
         if sys.platform != "win32":
             try:
                 os.setpriority(os.PRIO_PROCESS, process.pid, 10)

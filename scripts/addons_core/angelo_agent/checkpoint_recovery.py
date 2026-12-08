@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Anchored working copies lent only to the private native Sculpt reader.
+"""Anchored working copies lent only to the private native checkpoint reader.
 
-Metadata and hashes admit bytes, never runtime fidelity. Native preparation
-must decode and resolve the complete pair before mandatory safety and Restore.
+Native preparation decodes the verified BASE and any Sculpt companion.
+Only a terminal one-file request recovery can borrow a sealed BASE without a companion.
 """
 
 from contextlib import ExitStack
@@ -20,7 +20,7 @@ from .checkpoint_capture_state import decode_record, require_capture_idle
 from .checkpoint_filesystem import (_open_file, _private_directory, _read_json, _unlink_file,
     assert_directory_identity, directory_info, require_anchored_files, descriptor_witness, file_witness, same_file, sync_directory)
 from .checkpoint_policy import _identity
-from .checkpoint_seal import verify as verify_seal
+from .checkpoint_seal import FIELD as SEAL_FIELD, _HashingWriter, verify as verify_seal
 from .checkpoint_transactions import _transaction
 
 
@@ -31,6 +31,7 @@ class _RecoveryBinding:
     runtime_name: str
     metadata: str
     directory: tuple
+    one_file_session: str | None
 
 
 class _RecoveryResource:
@@ -74,7 +75,7 @@ def _copy_verified(folder, name, destination, expected_size, expected_hash):
 
 
 class CheckpointRecovery:
-    """One private working pair; never a public path/descriptor recovery API."""
+    """One private working copy with its borrowed descriptors."""
 
     __slots__ = ("_binding", "_resource")
 
@@ -83,7 +84,7 @@ class CheckpointRecovery:
 
     @classmethod
     @checkpoint_store_text.awaited()   # The person waits for a Restore: a coarse step is waited out, not refused.
-    def prepare(cls, store, identity):
+    def prepare(cls, store, identity, *, one_file=False):
         from .checkpoints import CheckpointStore
         if cls is not CheckpointRecovery or type(store) is not CheckpointStore:
             raise TypeError("Recovery needs the exact private checkpoint store")
@@ -98,12 +99,16 @@ class CheckpointRecovery:
                 require_capture_idle(frozen_store, identity)
                 with _private_directory(frozen_store.folder(identity)) as source:
                     record = decode_record(_read_json(source, "checkpoint.json"), identity)
-                    if (record.get("version") != 4 or record["state"] != "READY"
-                            or record["capture_validation"] not in {"VALIDATED", "INTERRUPTED_VALID"}
-                            or record.get("storage", "full") != "full"):
+                    bundle = record.get("version") == 4
+                    base_only = one_file and record.get("version") == 3 and bool(record.get(SEAL_FIELD))
+                    verified_pair = (bundle and record["capture_validation"] in {"VALIDATED", "INTERRUPTED_VALID"}
+                                     and record.get("storage", "full") == "full")
+                    if (record["state"] != "READY" or (one_file and record.get("purpose") != "request")
+                            or not (base_only or verified_pair)):
                         raise ValueError("The complete full-storage Sculpt checkpoint is unavailable")
-                    # Declared hashes alone cannot tell a component of another capture apart.
-                    verify_seal(frozen_store.root, record, record["scene_hash"])
+                    if bundle:
+                        # Declared hashes alone cannot tell a component of another capture apart.
+                        verify_seal(frozen_store.root, record, record["scene_hash"])
                     directory = frozen_store.directory / "recoveries"
                     resource.folder = resource.stack.enter_context(_private_directory(directory, create=True))
                     unique = "recovered-" + str(uuid.uuid4())
@@ -111,26 +116,36 @@ class CheckpointRecovery:
                     runtime_name = unique + ".runtime"
                     info = directory_info(resource.folder)
                     owner._binding = _RecoveryBinding(identity, path, runtime_name,
-                        json.dumps(record, ensure_ascii=False, allow_nan=False), (info.st_dev, info.st_ino))
-                    sculpt = record["sculpt"]
-                    pair = (("BASE", "scene.blend", path.name, record["scene_bytes"], record["scene_hash"]),
-                            ("RUNTIME", "sculpt.runtime", runtime_name, sculpt["bytes"], sculpt["hash"]))
-                    for role, original, name, size, digest in pair:
+                        json.dumps(record, ensure_ascii=False, allow_nan=False), (info.st_dev, info.st_ino),
+                        frozen_store.session_id if one_file else None)
+                    parts = [("BASE", "scene.blend", path.name, record["scene_bytes"], record.get("scene_hash"))]
+                    if bundle:
+                        sculpt = record["sculpt"]
+                        parts.append(("RUNTIME", "sculpt.runtime", runtime_name, sculpt["bytes"], sculpt["hash"]))
+                    digests = {}
+                    for role, original, name, size, digest in parts:
                         output = resource.outputs[role] = _OutputResource()
                         output.descriptor = _open_file(resource.folder, name, os.O_RDWR | os.O_CREAT | os.O_EXCL)
                         output.opened = os.fstat(output.descriptor)
                         os.set_inheritable(output.descriptor, False)
                         owner._matching(role)
-                        _copy_verified(source, original, output.descriptor, size, digest)
+                        if base_only:
+                            with os.fdopen(os.dup(output.descriptor), "wb", buffering=8 * 1024 * 1024) as stream:
+                                hashing = _HashingWriter(stream)
+                                frozen_store._copy_legacy_scene(record, source, hashing)
+                            digest = hashing.digest.hexdigest()
+                        else:
+                            _copy_verified(source, original, output.descriptor, size, digest)
+                        digests[role] = digest
                         os.fsync(output.descriptor)
                     # Our own writers, still open: never trusted where closing restamps (FAT, exFAT, measured). One
                     # wait for both copies, before either is hashed (a coarse step is waited out once, not twice).
                     from .checkpoint_store_text import settle_writers
-                    settled = dict(zip((role for role, *_rest in pair), settle_writers(change_clock, (
-                        descriptor_witness(resource.outputs[role].descriptor) for role, *_rest in pair))))
-                    for role, _original, name, size, digest in pair:
+                    settled = dict(zip(digests, settle_writers(change_clock, (
+                        descriptor_witness(resource.outputs[role].descriptor) for role in digests))))
+                    for role, _original, name, size, _digest in parts:
                         output, verified = resource.outputs[role], settled[role]
-                        if _hash_descriptor(output.descriptor, size) != digest:
+                        if _hash_descriptor(output.descriptor, size) != digests[role]:
                             raise ValueError("The actual recovery working copy failed verification")
                         os.lseek(output.descriptor, 0, os.SEEK_SET)
                         owner._matching(role)
@@ -208,10 +223,14 @@ class CheckpointRecovery:
         try:
             self._validate()
             resource.active = True
+            runtime = resource.outputs.get("RUNTIME")
             return (self._binding.capture_id, str(self.path),
-                    resource.outputs["BASE"].descriptor, resource.outputs["RUNTIME"].descriptor)
+                    resource.outputs["BASE"].descriptor, runtime.descriptor if runtime else -1)
         finally:
             resource.busy = False
+
+    def _native_one_file_session(self):
+        return self._binding.one_file_session
 
     def _native_end(self):
         resource = self._resource

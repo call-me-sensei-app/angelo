@@ -4,7 +4,9 @@
 
 This tests native branch and context ownership decisions, not Blender's runtime
 handler lifecycle. The GUI suite and the unchanged shared sculpt fixture cover
-that separately. Requires a host C++ compiler; does not build or launch Blender.
+that separately. Requires a host C++ compiler (``host_cxx``: one that compiles its own standard library here; when
+every compiler mismatches its standard library the test skips as an environment problem); does not build or launch
+Blender.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
@@ -12,10 +14,14 @@ import suite_isolation  # noqa: F401  First: this test never sees a real provide
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_cxx  # noqa: E402
+from host_test_policy import environment_skip  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 CALLBACKS = ("rna_Space_bool_from_region_flag_get_by_type", "rna_Space_bool_from_region_flag_set_by_type",
@@ -43,7 +49,9 @@ def callback(source, name):
 
 class RegionVisibilityOwnerTests(unittest.TestCase):
     def test_actual_callbacks_keep_flags_and_owner_context(self):
-        compiler = shutil.which(os.environ.get("CXX", "c++"))
+        compiler, failures = host_cxx.find()
+        if compiler is None and failures:
+            self.skipTest(environment_skip(host_cxx.mismatch_reason(failures)))
         self.assertIsNotNone(compiler, "A C++ compiler is required for the extracted native callback test")
         source_path = Path(os.environ.get("ANGELO_QA_RNA_SPACE_SOURCE") or
                            ROOT / "source/blender/makesrna/intern/rna_space.cc")
@@ -51,12 +59,12 @@ class RegionVisibilityOwnerTests(unittest.TestCase):
         fixture = Path(__file__).with_name("region_visibility_owner_host.cc").read_text()
         combined = fixture.replace("// ACTUAL_RNA_CALLBACKS", "\n\n".join(callback(source, name) for name in CALLBACKS))
         with tempfile.TemporaryDirectory(prefix="angelo-region-owner-") as directory:
-            cpp, executable = Path(directory, "test.cc"), Path(directory, "test")
+            cpp, executable = Path(directory, "test.cc"), Path(directory, "test.exe" if os.name == "nt" else "test")
             cpp.write_text(combined)
             for python_enabled in (False, True):
                 with self.subTest(with_python=python_enabled):
                     flags = ["-DWITH_PYTHON"] if python_enabled else []
-                    compiled = subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", *flags,
+                    compiled = subprocess.run([*compiler, "-std=c++17", "-Wall", "-Wextra", *flags,
                                                str(cpp), "-o", str(executable)],
                                               text=True, capture_output=True, timeout=300)   # A hung compiler, not a slow runner.
                     self.assertEqual(compiled.returncode, 0, compiled.stderr)

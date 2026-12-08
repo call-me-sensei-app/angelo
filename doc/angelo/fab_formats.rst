@@ -47,8 +47,8 @@ listing, file name or seller is special-cased.
   ``.blend`` (also gzip and Zstandard compressed), USDC, USDA, USDZ, zip, glTF JSON, OBJ
   and MTL text, and PNG, JPEG, WebP, EXR, TIFF, Radiance HDR, BMP and TGA images (TGA has
   no magic, so every header field must be a legal image description). A name only says
-  which row a person picked. ASCII FBX is refused with its reason, since Blender cannot
-  read it.
+  which row a person picked. ASCII FBX is an FBX: Blender's native importer reads it
+  (``fbx_import``).
 * **Choice order.** The choices put the cheapest path first: a converted GLB (imported
   directly), then the table's order. Within a format, Fab's own order is kept.
 * **Model files in an archive.** Every file of the format's model kinds is imported. Level
@@ -132,33 +132,38 @@ allows exactly the shapes of a local file path:
 
 Any other path refuses the download before anything opens or resolves it. The check
 applies to FBX texture paths and OBJ ``mtllib`` and MTL map paths, which the app checks
-before the child starts (``fab_convert.prescan``); the Team Library's FBX check uses the
-same rule. The FBX check follows the importer's own choice of path
-(``import_fbx.blen_read_texture_image``): ``RelativeFilename``, else ``FileName``, else
-``Filename``, and with none of them non-empty the Texture or Video element's name, which the
-importer then opens as the path. OBJ lines are read as Blender's OBJ reader reads them: a
-backslash followed only by blanks (bytes up to space) to the end of the line becomes one
-space and the next line continues the statement; any other backslash stays. It applies to every USD asset path as written, read unresolved with
+before the child starts (``fab_convert.prescan``). The Team Library shares the binary FBX
+walk. Both Fab scans check ``FileName``, ``Filename``, ``RelativeFileName`` and
+``RelativeFilename``, as well as filename values on file-backed shader properties. For
+little-endian binary FBX 7.1 and later, the prescan also checks the Texture or Video element's
+name when the first field of each filename spelling is empty or absent. A later field of
+the same spelling cannot hide the Python importer's fallback. The native importer uses
+those element names as labels. The ASCII scan uses the native parser's token boundaries
+to read inline fields, comments between tokens and quoted strings. OBJ lines are read as
+Blender's OBJ reader reads them: a backslash followed only by blanks (bytes up to space)
+to the end of the line becomes one space and the next line continues the statement;
+any other backslash stays. It applies to every USD asset path as written, read unresolved with
 ``UsdUtils.ModifyAssetPaths`` layer by layer (sublayers, references, payloads, variants,
 clips, shader inputs, UDIM patterns, MaterialX documents) before
 ``ComputeAllDependencies`` resolves anything. It covers glTF URIs, which
 ``gltf_checks`` refuses lexically when they leave the model's folder. It also covers
-every path the child itself examines, such as a ``.blend``'s images and fonts. Where an
-allowed path leads is checked afterwards: a crafted file can make an importer open only a
-local file the person can read. An FBX or OBJ texture path outside the download is only
-checked for existence by its importer, is never decoded or packed, and the image is
-dropped before the result is written. The child has no channel to send anything
+every path the child itself examines, such as a ``.blend``'s images and fonts. FBX folder
+textures are read through held entries under the download, and the importer packs the
+bytes from the checked handle. A parent step, link, reparse point or mount below the
+held root leaves that reference unresolved. OBJ texture paths still go through the child's source check and
+cleanup before the result is written. The child has no channel to send anything
 anywhere. The child's own bugs (a crash, a hang) end the child, not
 the app.
 
 The child (``fab_convert_child``, ``fab_convert_clean``, ``fab_convert_material``; nothing
 in the add-on imports them):
 
-* imports with Blender's own importer: FBX (image search off; only binary FBX 7.1 to 7.7
-  reaches it, since ASCII FBX is refused when the file is recognised, as Blender cannot read
-  it; the app's path-only walk uses the same record layout as Blender's FBX parser and
-  checks every ``FileName``, ``Filename`` and ``RelativeFilename`` node at any depth, so
-  where the two would disagree the walk refuses the file), OBJ, glTF (every URI must
+* imports with Blender's own importer. FBX goes through ``fbx_import`` with ``FOLDER`` texture access.
+  The Python importer reads little-endian binary 7.1 and later with image search off. The native importer
+  reads ASCII and other supported binary versions. Archive detection, the prescan and importer selection
+  share the header classification in ``fbx_file``. The binary walk checks FBX 3.0 to 7.7 using the file's
+  declared byte order and record size. The conversion cache version advances when this policy changes,
+  so the next import regenerates older conversions. The child also imports OBJ, glTF (every URI must
   stay inside its folder, as ``gltf_checks`` reads it; a file with morph targets is welded,
   as every Angelo glTF import is, ``gltf_morph.import_options``), USD (cameras off; every
   dependency ``UsdUtils.ComputeAllDependencies`` finds, including sublayers, references,
@@ -187,9 +192,10 @@ in the add-on imports them):
   reader copies a USDZ package's textures). Any other source, absolute, ``..`` or a link
   leading out, is dropped and counted (``outside_removed``) and logged. Packed data an
   importer took from the downloaded file itself is kept whatever author path it records:
-  the FBX importer's embedded ``Content`` (it never packs a file from disk) and a
+  the FBX importer's embedded ``Content`` and a
   ``.blend``'s own packed images (appending reads no other file: linked libraries are
-  refused before it, and appended images that are not packed are only paths). A ``.blend``'s
+  refused before it, and appended images that are not packed are only paths). FBX also keeps pathless images
+  packed from files read through the held download directory. A ``.blend``'s
   packed fonts are kept the same way, and its sounds, volumes, movie clips and cache files
   are removed. The USD and glTF importers get no such allowance. This source check comes
   first for every image holding any packed data, before its source or layout is looked
@@ -296,7 +302,7 @@ Validation boundaries
 ---------------------
 
 Host tests (``test_native_fab_formats``, ``_fab_archive``, ``_fab_surface``,
-``_fab_convert``, ``_fab_listing_formats``) use generated bytes only. The texture-set
+``_fab_convert``, ``_fab_convert_guard``, ``_fab_listing_formats``) use generated bytes only. The texture-set
 rules are checked on naming conventions they were not developed on (Poly Haven,
 Substance, ambientCG, Unreal letters). The in-app fixture uses samples written by
 Blender's own exporters, plus real Fab downloads when ``ANGELO_QA_FAB_SAMPLES`` lists

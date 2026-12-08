@@ -380,6 +380,33 @@ void BM_normals_loops_edges_tag(BMesh *bm, const bool do_edges)
   bm->elem_index_dirty &= ~(BM_FACE | BM_LOOP);
 }
 
+struct BMEdgesSharpTagData {
+  Span<float3> fnos;
+  float split_angle_cos;
+};
+
+static void bm_edge_sharp_tag_set_sharp_cb(void *userdata,
+                                           MempoolIterData *mp_e,
+                                           const TaskParallelTLS *__restrict /*tls*/)
+{
+  const BMEdgesSharpTagData *data = static_cast<const BMEdgesSharpTagData *>(userdata);
+  BMEdge *e = reinterpret_cast<BMEdge *>(mp_e);
+  if (e->l != nullptr) {
+    bm_edge_tag_from_smooth_and_set_sharp(data->fnos, e, data->split_angle_cos);
+  }
+}
+
+static void bm_edge_sharp_tag_cb(void *userdata,
+                                 MempoolIterData *mp_e,
+                                 const TaskParallelTLS *__restrict /*tls*/)
+{
+  const BMEdgesSharpTagData *data = static_cast<const BMEdgesSharpTagData *>(userdata);
+  BMEdge *e = reinterpret_cast<BMEdge *>(mp_e);
+  if (e->l != nullptr) {
+    bm_edge_tag_from_smooth(data->fnos, e, data->split_angle_cos);
+  }
+}
+
 /**
  * Helpers for #BM_mesh_loop_normals_update and #BM_loops_calc_normal_vcos
  */
@@ -388,32 +415,49 @@ static void bm_mesh_edges_sharp_tag(BMesh *bm,
                                     float split_angle_cos,
                                     const bool do_sharp_edges_tag)
 {
-  BMIter eiter;
-  BMEdge *e;
-  int i;
-
   if (!fnos.is_empty()) {
     BM_mesh_elem_index_ensure(bm, BM_FACE);
   }
 
-  if (do_sharp_edges_tag) {
-    BM_ITER_MESH_INDEX (e, &eiter, bm, BM_EDGES_OF_MESH, i) {
-      BM_elem_index_set(e, i); /* set_inline */
-      if (e->l != nullptr) {
-        bm_edge_tag_from_smooth_and_set_sharp(fnos, e, split_angle_cos);
+  if (bm->totedge < BM_THREAD_LIMIT) {
+    BMIter eiter;
+    BMEdge *e;
+    int i;
+
+    if (do_sharp_edges_tag) {
+      BM_ITER_MESH_INDEX (e, &eiter, bm, BM_EDGES_OF_MESH, i) {
+        BM_elem_index_set(e, i); /* set_inline */
+        if (e->l != nullptr) {
+          bm_edge_tag_from_smooth_and_set_sharp(fnos, e, split_angle_cos);
+        }
       }
     }
+    else {
+      BM_ITER_MESH_INDEX (e, &eiter, bm, BM_EDGES_OF_MESH, i) {
+        BM_elem_index_set(e, i); /* set_inline */
+        if (e->l != nullptr) {
+          bm_edge_tag_from_smooth(fnos, e, split_angle_cos);
+        }
+      }
+    }
+
+    bm->elem_index_dirty &= ~BM_EDGE;
   }
   else {
-    BM_ITER_MESH_INDEX (e, &eiter, bm, BM_EDGES_OF_MESH, i) {
-      BM_elem_index_set(e, i); /* set_inline */
-      if (e->l != nullptr) {
-        bm_edge_tag_from_smooth(fnos, e, split_angle_cos);
-      }
-    }
-  }
+    TaskParallelSettings settings;
+    BLI_parallel_mempool_settings_defaults(&settings);
+    settings.use_threading = true;
 
-  bm->elem_index_dirty &= ~BM_EDGE;
+    BMEdgesSharpTagData data{};
+    data.fnos = fnos;
+    data.split_angle_cos = split_angle_cos;
+
+    BM_iter_parallel(bm,
+                     BM_EDGES_OF_MESH,
+                     do_sharp_edges_tag ? bm_edge_sharp_tag_set_sharp_cb : bm_edge_sharp_tag_cb,
+                     &data,
+                     &settings);
+  }
 }
 
 void BM_edges_sharp_from_angle_set(BMesh *bm, const float split_angle)
@@ -1317,6 +1361,12 @@ static void bm_mesh_loops_calc_normals__multi_threaded(BMesh *bm,
     BKE_lnor_spacearr_init(r_lnors_spacearr, bm->totloop, MLNOR_SPACEARR_BMLOOP_PTR);
   }
 
+  /* Tag smooth/hard edges once in an edge-owned pass before launching vertex workers so two
+   * endpoint threads never race on the same BMEdge::head.hflag byte while fans read it. */
+  if (split_angle_cos != EDGE_TAG_FROM_SPLIT_ANGLE_BYPASS) {
+    bm_mesh_edges_sharp_tag(bm, fnos, has_clnors ? -1.0f : split_angle_cos, false);
+  }
+
   /* We now know edges that can be smoothed (they are tagged),
    * and edges that will be hard (they aren't).
    * Now, time to generate the normals.
@@ -1343,7 +1393,7 @@ static void bm_mesh_loops_calc_normals__multi_threaded(BMesh *bm,
   data.clnors_data = clnors_data;
   data.cd_loop_clnors_offset = cd_loop_clnors_offset;
   data.do_rebuild = do_rebuild;
-  data.split_angle_cos = split_angle_cos;
+  data.split_angle_cos = EDGE_TAG_FROM_SPLIT_ANGLE_BYPASS;
 
   BM_iter_parallel(bm,
                    BM_VERTS_OF_MESH,

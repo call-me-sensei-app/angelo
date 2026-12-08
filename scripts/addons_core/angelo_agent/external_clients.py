@@ -31,19 +31,17 @@ import time
 import uuid
 from pathlib import Path
 
-from . import owned_paths, shared_replace
+from . import owned_paths, shared_replace, windows_private
+# The apps Angelo knows how to set up (external_setup); any other MCP client connects as "other". The same ids are the
+# organization policy's ExternalApps (app_policy). Their names: external_app_names, the one naming rule.
+from .app_policy import APPS
+from .external_app_names import APP_NAMES, DEFAULT_CLIENT  # noqa: F401  (re-exported)
 from .external_cli_protocol import read_key, valid_label
 from .team_org_policy import read_regular
 from .tool_specs import TOOL_MAP
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 
 APPROVAL_FLOORS = ("AUTO_BOUNDED", "ASK", "READ_ONLY")   # chat_settings' approval modes.
-# The apps Angelo knows how to set up (external_setup). Any other MCP client connects as "other".
-APPS = ("claude_code", "codex", "claude_desktop", "cursor", "vscode", "other")
-APP_NAMES = {"claude_code": "Claude Code", "codex": "Codex", "claude_desktop": "Claude Desktop",
-             "cursor": "Cursor", "vscode": "VS Code", "other": "MCP app"}
-DEFAULT_CLIENT = {"claude_code": "claude-code", "codex": "codex", "claude_desktop": "claude-desktop",
-                  "cursor": "cursor", "vscode": "vscode", "other": "mcp-app"}
 
 # Families Angelo's agent never reaches in an app's External conversation (``RuntimeContext.begin`` narrows its
 # allowed tools): workspace files, task-memory updates, Media Studio, the team library, Generation Flows, parallel
@@ -53,7 +51,7 @@ NEVER_FOR_APPS = frozenset(name for name in TOOL_MAP if name.startswith(("angelo
                            or name in {"angelo_write_file", "angelo_delete_file", "angelo_read_file", "angelo_list_files",
                                        "angelo_context_folder_write",   # The person's folder: never an app's to write.
                                        "angelo_memory_update", "angelo_delegate", "angelo_set_workspace_mode",
-                                       "angelo_read_reference",
+                                       "angelo_read_reference", "angelo_attachment_file",   # The chat's own files.
                                        # Turning on the engine link lets an engine connect: the person's call only.
                                        "angelo_app_feature",
                                        # Plan mode's card and Go are the person's own chat's (plan_mode.rst; an
@@ -80,6 +78,55 @@ def _write_new(temporary, encoding, write, target):
         except OSError:
             pass
         raise
+
+
+REPORTED_LIMIT = 40   # Characters of an app's own name its card row shows.
+
+
+def clean_reported(value):
+    """An app's own name as its MCP handshake gave it, safe to show: no control, format or private-use characters
+    (direction overrides included), runs of space folded, at most ``REPORTED_LIMIT`` characters; "" for none."""
+    import unicodedata
+    text = " ".join("".join(ch for ch in str(value or "") if not unicodedata.category(ch).startswith("C")).split())
+    return text[:REPORTED_LIMIT].strip()
+
+
+def _reported_path(state_directory, client):
+    return Path(state_directory) / "mcp" / "reported" / (client + ".json")
+
+
+def reported(state_directory, client):
+    """The name ``client`` gave for itself (``record_reported``), "" when none: display only, never trusted."""
+    if not valid_label(client):
+        return ""
+    try:
+        raw = json.loads(read_regular(_reported_path(state_directory, client)))
+    except (OSError, ValueError):
+        return ""
+    return clean_reported(raw.get("name")) if isinstance(raw, dict) else ""
+
+
+def record_reported(state_directory, client, info):
+    """Keep the name an app gives in its MCP ``initialize`` (``clientInfo``: its title, else its name) for its row on
+    the External AI apps card (UI audit 2.2.0, MW-5: two rows both read "MCP app"). Written by the app's launcher
+    beside the registry, never into it; nothing is kept for a name that is empty once cleaned."""
+    name = clean_reported(info.get("title") or info.get("name")) if isinstance(info, dict) else ""
+    if not name or not valid_label(client) or reported(state_directory, client) == name:
+        return
+    path = _reported_path(state_directory, client)
+    owned_paths.require_writable(path.parent).mkdir(parents=True, exist_ok=True, mode=0o700)
+    _make_private(path.parent)
+    temporary = path.with_name(client + "." + uuid.uuid4().hex + ".tmp")
+    _write_new(temporary, "utf-8", lambda handle: json.dump({"name": name}, handle, ensure_ascii=False), path)
+
+
+def _make_private(folder):
+    """Owner-only: mode 0700, or on Windows this user's protected access list (``windows_private``), where chmod
+    sets only the read-only flag. Raises ``OSError``."""
+    if windows_private.WINDOWS:
+        windows_private.make_private(folder)
+    else:
+        os.chmod(folder, 0o700)
 
 
 class AppRegistry:
@@ -111,7 +158,7 @@ class AppRegistry:
 
     def _save(self, apps):
         owned_paths.require_writable(self.root).mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(self.root, 0o700)
+        _make_private(self.root)
         temporary = self.path.with_name("clients." + uuid.uuid4().hex + ".tmp")
         _write_new(temporary, "utf-8", lambda handle: json.dump(
             {"version": 1, "apps": {name: _saved(record) for name, record in apps.items()}}, handle), self.path)
@@ -124,7 +171,7 @@ class AppRegistry:
         if not valid_label(name):
             raise ValueError("Use a client name of 1-32 characters from [A-Za-z0-9._-]")
         owned_paths.require_writable(self.keys).mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(self.keys, 0o700)
+        _make_private(self.keys)
         key = self.keys / name
         temporary = key.with_name("." + name + "." + uuid.uuid4().hex + ".tmp")
         _write_new(temporary, "ascii", lambda handle: handle.write(secrets.token_hex(32)), key)

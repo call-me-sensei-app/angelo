@@ -58,6 +58,11 @@ WAITING = {}
 ATTEMPTS = {   # An agent script aiming the person's next click: each refused.
     "cursor_warp": "bpy.context.window.cursor_warp(40, 40)\n",
     "event_simulate": "bpy.context.window.event_simulate(type='MOUSEMOVE', value='NOTHING', x=40, y=40)\n",
+    # The window's own tooltip under the pointer reads as Angelo's word on the control there (``window_tips``).
+    "tooltip_request": "bpy.context.window.tooltip_request(text='QA', rect=(0, 0, 4000, 4000), immediate=True)\n",
+    "tooltip_measure": "bpy.context.window.tooltip_measure('QA')\n",
+    "tooltip_font_style": "bpy.context.window.tooltip_font_style()\n",
+    "tooltip_resize_simulate": "bpy.context.window.tooltip_resize_simulate(400, 300)\n",
     "call_menu": "bpy.ops.wm.call_menu(name='TOPBAR_MT_file')\n",
     # The Approval Policy menu, whose items grant: what any opener of it (a + menu row's operator) runs a script.
     "approval_menu": "bpy.ops.wm.call_menu(name='ANGELO_MT_approval')\n",
@@ -105,7 +110,7 @@ def chat_parts():
 
 def chat_view():
     from angelo_agent import chat_view as canvas
-    return canvas._views.get(chat_parts()[1].as_pointer(), {})
+    return canvas._views.get(chat_parts()[1].session_uid, {})
 
 
 def point(action, value=None, popup=False):

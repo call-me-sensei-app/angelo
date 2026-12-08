@@ -17,14 +17,20 @@ and, for a question, by its answer against ground truth the harness computes
 import copy
 
 import eval_agent_tasks as graded
+import eval_attachment_tasks
 import eval_firsthour_tasks
+import eval_light_sky_tasks
+import eval_discovery_tasks
+import eval_planning_tasks
 import eval_gate
-import eval_node_tasks as node_tasks, eval_rig_tasks  # noqa: E401
+import eval_detail_tasks, eval_face_tasks, eval_node_tasks as node_tasks, eval_rig_tasks, eval_pixel_art_tasks, eval_flesh_tasks, eval_anim_layer_tasks  # noqa: E401
 import scenario_specs
 # Journey statistics live beside the tasks (re-exported for eval_live_agent and the reports).
 from eval_live_journeys import JOURNEYS, journey_samples, percentile, summarize_journeys  # noqa: F401
 # The coverage set's operator_run family tasks, their objects and harness-made fixtures (re-exported).
 from eval_operator_tasks import HAIR_OBJECT, STROKES_OBJECT, TEXT_OBJECT, operator_family_tasks, prepare_fixture  # noqa: F401
+# Run guards and outcome counts (eval_live_guards; split out at 2.2.0 integration), under their old names here.
+from eval_live_guards import TEAM_MODES, TEAM_PREFIX, refusal_reasons, task_outcomes  # noqa: F401
 
 EVAL_OBJECT = "Eval Cube"
 # The coverage set's duplicate; graded as "$copy". The scene is "$scene".
@@ -124,12 +130,19 @@ LONG_SESSION_TASKS = 40
 # Billed runs stay within 120; the unbilled long_session_replay.py raises it in its own process.
 MAX_LONG_SESSION_TASKS = 120
 # Scenario sets (scenario-<id>, scenario_specs) are multi-turn builds against reference images.
-TASK_SETS = (("default", "long", "delegation", "coverage", "survey", "survey-questions", "rig",
-              "engine-link-compare", "steering") + scenario_specs.TASK_SETS
+TASK_SETS = (("default", "long", "delegation", "coverage", "survey", "survey-questions", "rig", "autorig", "face",
+              "detail", "motion", "motion-words", "helpers", "pixel-art", "flesh", "anim-layers",
+              "engine-link-compare", "steering", "bake-pieces", "engine-export") + scenario_specs.TASK_SETS
              + scenario_specs.ONESHOT_TASK_SETS   # oneshot-<id>: one message, one turn (doc/angelo/oneshot_tests.rst).
-             + eval_firsthour_tasks.TASK_SETS)   # firsthour-<case>: a beginner's problem (eval_firsthour_tasks).
+             + eval_firsthour_tasks.TASK_SETS   # firsthour-<case>: a beginner's problem (eval_firsthour_tasks).
+             + eval_light_sky_tasks.TASK_SETS   # light-sky-<case>: one lighting request (eval_light_sky_tasks).
+             + eval_planning_tasks.TASK_SETS   # planning: does a planning turn end with its card (plan_mode.rst).
+             + eval_attachment_tasks.TASK_SETS   # attach-<case>: an attached file the scene needs.
+             + eval_discovery_tasks.TASK_SETS)   # discovery: a feature the request doesn't name, found and run.
 # The objects of the delegation set, by check alias: four 1 m cubes on the X axis.
 AUDIT_OBJECTS = {"$a": "Audit A", "$b": "Audit B", "$c": "Audit C", "$d": "Audit D"}
+# The eval scenes' own names: named in no shipped text the model reads (eval_leaks).
+SCENE_OBJECTS = (EVAL_OBJECT, COPY_OBJECT, RIG_OBJECT, SKETCH_OBJECT) + tuple(AUDIT_OBJECTS.values())
 AUDIT_X = {"$a": 0.0, "$b": 2.0, "$c": 4.0, "$d": 6.0}
 AUDIT_BEVELS = {"$a": 0.02, "$b": 0.05, "$c": 0.02, "$d": 0.08}
 CONSULT = " If a read-only collaborator is available in this chat, ask it to %s first."
@@ -375,7 +388,7 @@ def reset_for_task(bpy, scene, task):
     if scene.frame_current != 1:
         scene.frame_set(1)
         steps.append("frame")
-    if task["requires_object"] and scene.objects.get(EVAL_OBJECT) is None:
+    if task.get("requires_object") and scene.objects.get(EVAL_OBJECT) is None:   # A case's own task has none.
         import bmesh
         mesh = bpy.data.meshes.new(EVAL_OBJECT + " Mesh")
         geometry = bmesh.new()
@@ -394,22 +407,65 @@ def reset_for_task(bpy, scene, task):
     return steps
 
 
+# What the in-app driver reads from every task (eval_live_agent_session.on_send): a set leaving one out is refused
+# before the app starts (the light-sky sets had no "source": every trial stopped at its first task, 2.2.0 11-27).
+TASK_FIELDS = ("id", "kind", "source", "prompt")
+
+
+def _motion_tasks():
+    import eval_motion_tasks   # In-betweens on a walking character (eval_motion_tasks).
+    return eval_motion_tasks.build_motion_tasks()
+
+
+def _motion_words_tasks():
+    import eval_motion_words_tasks   # Motion from Words on a standing character (GPU machines; eval_motion_words_tasks).
+    return eval_motion_words_tasks.build_motion_words_tasks()
+
+
+def _autorig_tasks():
+    import eval_autorig_tasks   # Rig a character through the person's review, then retarget (eval_autorig_tasks).
+    return eval_autorig_tasks.build_autorig_tasks()
+
+
+def _helper_tasks():
+    import eval_helper_tasks   # The everyday-placement set: Quick Helpers' A/B (doc/angelo/helpers.rst).
+    return eval_helper_tasks.build_helper_tasks()
+
+
 def tasks_for(task_set="default", count=LONG_SESSION_TASKS, version=None):
     """The task list of a named set, identical in the host launcher, the in-app driver and grading.
     ``version`` builds a gate set (default, long) as that gate-set version recorded it (``eval_gate``).
     Prospective one-shot tasks add the common QL1 directive before ``eval_parallel.begin`` splits the arms;
-    their raw scenario briefs and image/check definitions are not changed."""
+    their raw scenario briefs and image/check definitions are not changed. ValueError, naming the task and the
+    field, for a task without one of ``TASK_FIELDS``."""
+    tasks = _tasks_for(task_set, count, version)
+    for task in tasks:
+        missing = [name for name in TASK_FIELDS if name not in task]
+        if missing:
+            raise ValueError("Task %s of set %s has no %s" % (task.get("id", "?"), task_set, ", ".join(missing)))
+    return tasks
+
+
+def _tasks_for(task_set, count, version):
     if scenario_specs.is_scenario(task_set):
         tasks = scenario_specs.tasks(scenario_specs.scenario_id(task_set))
         if task_set in scenario_specs.ONESHOT_TASK_SETS:
             import eval_quality_loop
             return eval_quality_loop.apply(tasks)
         return tasks
-    if task_set in eval_firsthour_tasks.TASK_SETS:
-        return eval_firsthour_tasks.tasks(task_set)
+    for module in (eval_firsthour_tasks, eval_light_sky_tasks, eval_planning_tasks, eval_attachment_tasks,
+                   eval_discovery_tasks):
+        if task_set in module.TASK_SETS:   # A module that builds its own sets: tasks(name).
+            return module.tasks(task_set)
     if task_set == "steering":   # A second message while the agent works (eval_steer).
         import eval_steer
         return eval_steer.tasks()
+    if task_set == "bake-pieces":   # Two high-to-low pieces in one turn (eval_bake_tasks).
+        import eval_bake_tasks
+        return eval_bake_tasks.tasks()
+    if task_set == "engine-export":   # An FBX for an engine, graded on the file (eval_engine_export_tasks).
+        import eval_engine_export_tasks
+        return eval_engine_export_tasks.build_tasks()
     if task_set == "engine-link-compare":   # The engine link tools against the script route (engine_link_compare).
         import engine_link_compare
         return engine_link_compare.tasks()
@@ -417,7 +473,14 @@ def tasks_for(task_set="default", count=LONG_SESSION_TASKS, version=None):
         import eval_survey_tasks  # It imports this module, so it loads on first use.
         return eval_survey_tasks.build_survey_tasks(questions_only=task_set != "survey")
     builders = {"default": lambda: build_tasks(version), "long": lambda: build_long_session_tasks(count, version),
-                "delegation": build_delegation_tasks, "coverage": build_coverage_tasks, "rig": eval_rig_tasks.build_rig_tasks}
+                "delegation": build_delegation_tasks, "coverage": build_coverage_tasks, "rig": eval_rig_tasks.build_rig_tasks,
+                "autorig": _autorig_tasks,
+                "detail": eval_detail_tasks.build_detail_tasks,
+                "face": eval_face_tasks.build_face_tasks, "motion": _motion_tasks,
+                "motion-words": _motion_words_tasks, "helpers": _helper_tasks,
+                "pixel-art": eval_pixel_art_tasks.build_pixel_art_tasks,
+                "flesh": eval_flesh_tasks.build_flesh_tasks,
+                "anim-layers": eval_anim_layer_tasks.build_anim_layer_tasks}
     if task_set not in builders:
         raise ValueError("Choose a task set: " + ", ".join(TASK_SETS))
     return builders[task_set]()
@@ -435,33 +498,3 @@ def plan(trials, tasks=None):
             "billing": "Each user message is one billed provider turn on the selected connection; a turn can "
                        "contain several model rounds. Preview accepts are local UI actions, not provider turns. "
                        "Dependent tasks are skipped, not retried, when their object is missing."}
-
-
-TEAM_MODES = ("claude_team", "codex_team")
-TEAM_PREFIX = "team:"  # --team-mode: the connection is the signed-in team's, resolved in the trial.
-
-
-def refusal_reasons(authorized, connection_id):
-    """Why a run must not start; empty means both explicit guards are present."""
-    import uuid
-    reasons = []
-    if authorized is not True:
-        reasons.append("pass --authorize-billed-runs to confirm that every planned message is billed")
-    if str(connection_id).startswith(TEAM_PREFIX):
-        if connection_id[len(TEAM_PREFIX):] not in TEAM_MODES:
-            reasons.append("--team-mode must be one of %s" % ", ".join(TEAM_MODES))
-    elif not connection_id:
-        reasons.append("pass --connection-id with the one existing connection to use")
-    else:
-        try:
-            if str(uuid.UUID(connection_id)) != connection_id:
-                raise ValueError
-        except (ValueError, AttributeError, TypeError):
-            reasons.append("--connection-id must be a connection UUID in its lowercase canonical form")
-    return reasons
-
-
-def task_outcomes(records, tasks=None):
-    """Completion, host-check and grade counts per task id (``eval_grading.task_outcomes``)."""
-    import eval_grading
-    return eval_grading.task_outcomes(records, tasks)

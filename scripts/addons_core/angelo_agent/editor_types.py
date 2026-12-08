@@ -103,7 +103,7 @@ def select_console(window, area, coding=False, generative=False):
         language = previous.language or "python"
         if language != target:
             if not native:
-                _buffers.setdefault(previous.as_pointer(), {})[language] = _snapshot(previous)
+                _buffers.setdefault(previous.session_uid, {})[language] = _snapshot(previous)
             if language == console.language_id:
                 controller = open_chat(ui)
                 if controller is not None:
@@ -119,7 +119,7 @@ def select_console(window, area, coding=False, generative=False):
             with bpy.context.temp_override(window=window, area=area, region=region):
                 bpy.ops.console.clear(scrollback=True, history=True)
                 space.language = target
-                saved = _buffers.get(space.as_pointer(), {}).get(target)
+                saved = _buffers.get(space.session_uid, {}).get(target)
                 if saved:
                     for body, kind in saved["scrollback"]:
                         bpy.ops.console.scrollback_append(text=body, type=kind)
@@ -133,16 +133,16 @@ def select_console(window, area, coding=False, generative=False):
                     bpy.ops.console.history_append(text="", current_character=0, remove_duplicates=False)
     if not native:
         space.language = target
-    view = chat_view._views.get(area.as_pointer())
+    view = chat_view._views.get(area.session_uid)
     if view:
         view.pop("popover", None)
         view["focused"] = False
         chat_view.composer_input.rejoin(view)   # Shown again later, the chat's composer is the chat's as last drawn.
     from . import studio
-    if area.as_pointer() in studio._views:
-        studio._views[area.as_pointer()]["field_focus"] = None
-    console._versions.pop(area.as_pointer(), None)
-    console._states.pop(area.as_pointer(), None)
+    if area.session_uid in studio._views:
+        studio._views[area.session_uid]["field_focus"] = None
+    console._versions.pop(area.session_uid, None)
+    console._states.pop(area.session_uid, None)
     area.tag_redraw()
 
 
@@ -158,8 +158,8 @@ class ANGELO_OT_editor_type(Operator):
             return {'CANCELLED'}
         try:
             if self.ui_type == CODING_AGENT:
-                if ui._main_window_pointer is None:
-                    ui._main_window_pointer = context.window.as_pointer()
+                if ui._main_window_uid is None:
+                    ui._main_window_uid = context.window.session_uid
                 ui.setup_chat_area(context.window, context.area)
             elif self.ui_type == "CONSOLE":
                 select_console(context.window, context.area, coding=False)

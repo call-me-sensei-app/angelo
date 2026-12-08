@@ -134,6 +134,9 @@ static ImBuf *load_pixels(
 
   /* No need to load actual pixel data during the test phase. */
   if (flag_is_set(flags, ImBufFlags::Test)) {
+    if (is_float) {
+      ibuf->flags |= ImBufFlags::FloatData;
+    }
     return ibuf;
   }
 

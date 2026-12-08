@@ -9,22 +9,19 @@ fork distinct tokens. This module never reads Blender or accepts public authorit
 
 import copy
 
-from . import batch_spec, material_rules, node_edit_spec
+from . import action_pbr_spec, action_placement_spec, batch_spec, material_rules, node_edit_spec
 from .refusal_codes import RefusalError
 from .program_material_sharing_replay import SharingReplay
 from .derived_checks import DEFAULT_MATERIAL_NAME, DEFAULT_SHADER_NAME
 
 GUARD = "__host_material"
 _MATERIAL_KINDS = material_rules.KINDS
-_DEFAULT_NAMES = {"material_principled": DEFAULT_MATERIAL_NAME, "shader_nodes": DEFAULT_SHADER_NAME}
+_DEFAULT_NAMES = {"material_principled": DEFAULT_MATERIAL_NAME, "shader_nodes": DEFAULT_SHADER_NAME, "material_pbr_preset": None}
 _MATERIAL_CHECKS = frozenset({"material_assignment", "material_values", "node_graph"})
 
 
 class NeedsMaterialBinding(RefusalError):
-    """The public program cannot determine an existing material's identity.
-
-    Control flow at admission (``initial_obligations`` binds natively first); escaping anywhere else it is an
-    internal fault, classified so (it still raises the recovery barrier)."""
+    """The public program cannot determine an existing material's identity."""
 
     def __init__(self, message):
         super().__init__(message, code="INTERNAL_ERROR")
@@ -38,10 +35,11 @@ def needs_material_binding(program):
         if params.get("alias"):
             source = params.get("source") if kind in {"object_duplicate", "object_convert"} else None
             dependent[_name_token(params["alias"])] = bool(source and (not source.startswith("$") or dependent.get(source)))
-        if kind == "batch":
+        if kind == "batch" or (kind == "object_arrange" and action_placement_spec.arrange_instance_count(params) > 1):
             batches += 1
+            total = batch_spec.instance_count(params) if kind == "batch" else action_placement_spec.arrange_instance_count(params)
             for part, source in enumerate(params["sources"]):
-                for alias in batch_spec.copy_aliases(source, batches, part, batch_spec.instance_count(params)):
+                for alias in batch_spec.copy_aliases(source, batches, part, total):
                     dependent[alias] = not source.startswith("$") or dependent.get(source, False)
         if kind in _MATERIAL_KINDS or kind == "node_edit" and params["material"] is not None:
             references = [operation["target"], params.get("source"), *params.get("also", [])]
@@ -262,17 +260,18 @@ class _Replay(SharingReplay):
                 slot = self.place(target, token, params["slot"])
             else:
                 token, mode = "created:%d" % index, "create"
-                self.resources[token] = {"name": params["name"], "uid": None, "sharing": {}, "groups": {},
+                res_name = params["name"] if params["name"] is not None else action_pbr_spec.default_preset_name(params["preset"])
+                self.resources[token] = {"name": res_name, "uid": None, "sharing": {}, "groups": {},
                                          "history": [], "values": False, "edited": False}
                 slot = self.place(target, token, params["slot"])
             resource = self.resources[token]
             if mode != "reuse" and existing and kind == "material_principled":
                 self.edit_principled(resource, operation)
             elif mode != "reuse":
+                bsdf_info = ({"count": 1, "name": "Principled BSDF", "linked": [], "shown": True} if kind == "material_principled"
+                             else (material_rules.graph_bsdf(params) if kind == "shader_nodes" else action_pbr_spec.pbr_bsdf_facts(params)))
                 resource.update(history=[], values=kind == "material_principled", groups={}, edited=existing,
-                                principled="Principled BSDF" if kind == "material_principled" else None,
-                                bsdf={"count": 1, "name": "Principled BSDF", "linked": [], "shown": True}
-                                if kind == "material_principled" else material_rules.graph_bsdf(params), bsdf_at=0)
+                                principled="Principled BSDF" if kind == "material_principled" else None, bsdf=bsdf_info, bsdf_at=0)
                 if kind == "material_principled":
                     resource["history"] = material_rules.principled_history(params)
                     resource["bsdf_at"] = len(resource["history"])  # Its facts hold after these steps.
@@ -368,17 +367,18 @@ class _Replay(SharingReplay):
                 self.other_graphs = {key: value for key, value in self.other_graphs.items()
                                      if key[0] != operation["target"]}
             return
-        alias = params.get("alias")
+        alias = params.get("alias") or (params.get("camera_alias") if kind == "scene_studio_setup" else None)
         if alias:
             reference = _name_token(alias)
             source = params.get("source") if kind in {"object_duplicate", "object_convert"} else None
             self.owners[reference] = self.copy_owner(source)
             if kind == "object_duplicate" and params.get("linked"):
                 self.linked[reference] = source
-        if kind == "batch":
+        if kind == "batch" or (kind == "object_arrange" and action_placement_spec.arrange_instance_count(params) > 1):
             self.batches += 1
+            total = batch_spec.instance_count(params) if kind == "batch" else action_placement_spec.arrange_instance_count(params)
             for part, source in enumerate(params["sources"]):
-                for reference in batch_spec.copy_aliases(source, self.batches, part, batch_spec.instance_count(params)):
+                for reference in batch_spec.copy_aliases(source, self.batches, part, total):
                     self.owners[reference] = self.copy_owner(source)
                     if params.get("linked"):
                         self.linked[reference] = source

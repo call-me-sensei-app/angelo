@@ -97,10 +97,10 @@ def shared_data(data):
 def scene_users(material, scene, owned):
     """``(objects, outside)``: the bound scene's objects that show ``material``, and the first user it cannot name.
 
-    ``owned``: pointers of the stage's own datablocks, which are not users.
+    ``owned``: session numbers of the stage's own datablocks, which are not users.
     """
     bpy = _bpy()
-    users = [user for user in affected(bpy.data.user_map(subset={material}).get(material, ())) if user.as_pointer() not in owned]
+    users = [user for user in affected(bpy.data.user_map(subset={material}).get(material, ())) if int(user.session_uid) not in owned]
     holders = [user for user in users if not isinstance(user, bpy.types.Object) and hasattr(user, "materials")]
     through = bpy.data.user_map(subset=set(holders)) if holders else {}
     return _scene_users(users, through, scene, owned)
@@ -109,20 +109,20 @@ def scene_users(material, scene, owned):
 def _scene_users(users, through, scene, owned):
     """``scene_users`` from user maps already read: ``users`` of one material, ``through`` its holders' users."""
     bpy = _bpy()
-    local = {obj.as_pointer() for obj in scene.objects}
+    local = {int(obj.session_uid) for obj in scene.objects}
     objects, outside = {}, None
     for user in users:
         if isinstance(user, bpy.types.Object):
             candidates = [user]
         elif hasattr(user, "materials"):
             candidates = [item for item in affected(through.get(user, ())) if isinstance(item, bpy.types.Object)
-                          and item.as_pointer() not in owned]
+                          and int(item.session_uid) not in owned]
         else:
             outside = outside or "%s %r" % (user.bl_rna.name, user.name[:48])
             continue
         for obj in candidates:
-            if obj.as_pointer() in local:
-                objects[obj.as_pointer()] = obj
+            if int(obj.session_uid) in local:
+                objects[int(obj.session_uid)] = obj
             else:
                 outside = outside or "object %r outside this scene" % obj.name[:48]
     return sorted(objects.values(), key=lambda obj: obj.name), outside
@@ -133,14 +133,14 @@ def _unplaced(users, through, owned):
     bpy = _bpy()
     return sorted(user.name[:64] for user in affected(users)
                   if not isinstance(user, bpy.types.Object) and hasattr(user, "materials")
-                  and user.as_pointer() not in owned
+                  and int(user.session_uid) not in owned
                   and not any(isinstance(item, bpy.types.Object) for item in affected(through.get(user, ()))))[:MAX_NAMED_USERS]
 
 
 def unplaced_holders(material, owned):
     """``_unplaced`` for one live material: the data an edit for all its users also changes, with no object."""
     bpy = _bpy()
-    users = [user for user in affected(bpy.data.user_map(subset={material}).get(material, ())) if user.as_pointer() not in owned]
+    users = [user for user in affected(bpy.data.user_map(subset={material}).get(material, ())) if int(user.session_uid) not in owned]
     holders = [user for user in users if not isinstance(user, bpy.types.Object) and hasattr(user, "materials")]
     return _unplaced(users, bpy.data.user_map(subset=set(holders)) if holders else {}, owned)
 
@@ -230,8 +230,8 @@ def shared_objects(stage, backend, listed):
     names = {name for row in getattr(stage, "extras", {}).get(EDITS, ()) for name in row["users"]}
     if not names:
         return []
-    known = {obj.as_pointer() for obj in listed}
-    return [obj for obj in backend.scene.objects if obj.name[:64] in names and obj.as_pointer() not in known]
+    known = {int(obj.session_uid) for obj in listed}
+    return [obj for obj in backend.scene.objects if obj.name[:64] in names and int(obj.session_uid) not in known]
 
 
 def property_operations(program):
@@ -248,7 +248,7 @@ def property_operations(program):
     made, found = set(), []
     for index, operation in enumerate(program["operations"]):
         kind, params = operation["kind"], operation["parameters"]
-        if kind in ("material_principled", "shader_nodes") or (kind == "material_assign" and params.get("copy_as")):
+        if kind in ("material_principled", "shader_nodes", "material_pbr_preset") or (kind == "material_assign" and params.get("copy_as")):
             made.update([operation["target"]] + list(params.get("also") or ()))
         elif (kind == "property_set" and operation["target"] not in made
               and any(family(path) == "material" for path in params["values"])):
@@ -384,7 +384,7 @@ def refuse_overrides(binding):
     binding (otherwise the advised copy route reached staging).
     """
     from .action_properties import family
-    kinds = {"material_assign", "material_principled", "shader_nodes", "node_edit"}
+    kinds = {"material_assign", "material_principled", "shader_nodes", "material_pbr_preset", "node_edit"}
     for operation in binding["program"]["operations"]:
         params = operation["parameters"]
         if operation["kind"] not in kinds and not (operation["kind"] == "property_set" and any(

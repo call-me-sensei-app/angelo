@@ -24,7 +24,7 @@ from . import pump_guard, edit_tool_hold
 STUDIO_IMAGE = "angelo_studio_asset"   # Set by studio_assets_convert on each picture of an image asset: not yet packed.
 STUDIO_PACKED = "angelo_studio_packed"   # The item id, once packed here: only finds an unchanged copy to share.
 _to_free = []   # Duplicate pictures, freed later from a timer and only if nothing uses them.
-_before = set()   # Image pointers present when the current import started (blend_import_pre).
+_before = set()   # Image session numbers present when the current import started (blend_import_pre).
 
 
 def unmodified(packed, source):
@@ -136,7 +136,7 @@ def _free_unused():
 def _importing(*_args):
     """Right before Blender appends or links: what is already here is not this import's."""
     _before.clear()
-    _before.update(image.as_pointer() for image in bpy.data.images)
+    _before.update(int(image.session_uid) for image in bpy.data.images)
 
 
 @persistent
@@ -144,7 +144,7 @@ def _imported(*_args):
     """Right after Blender appends (a drop, File > Append, a script): pack the pictures this import brought, inside
     the same step, so the drop's undo takes them back with it."""
     try:
-        pack_landed_images(arrived=lambda image: image.as_pointer() not in _before)
+        pack_landed_images(arrived=lambda image: int(image.session_uid) not in _before)
     except Exception as error:  # noqa: BLE001 - an append never fails on this; saving tries again.
         pump_guard.report("studio_assets_landing.imported", error)
     finally:

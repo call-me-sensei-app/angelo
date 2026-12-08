@@ -269,8 +269,10 @@ ccl_device_inline bool subsurface_random_walk(KernelGlobals kg,
     return false;
   }
 
-  /* Precompute term for phase sampling. */
+  /* Precompute loop-invariant terms for phase and stretching evaluation. */
+  const float inv_diffusion_length = 1.0f / diffusion_length;
   const float phase_log = logf((diffusion_length + 1.0f) / (diffusion_length - 1.0f));
+  const float inv_phase_log_2pi = M_1_2PI_F / phase_log;
 
   /* Modify state for RNGs, decorrelated from other paths. */
   path_state_rng_scramble(&rng_state, 0xdeadbeef);
@@ -349,7 +351,7 @@ ccl_device_inline bool subsurface_random_walk(KernelGlobals kg,
          * found in our ray query for the opposite side). */
         const float x = clamp(dot(ray.P - P, -N), 0.0f, opposite_distance);
         backward_fraction = 1.0f /
-                            (1.0f + expf((opposite_distance - 2.0f * x) / diffusion_length));
+                            (1.0f + expf((opposite_distance - 2.0f * x) * inv_diffusion_length));
         guide_backward = path_state_rng_1D(kg, &rng_state, PRNG_SUBSURFACE_GUIDE_DIRECTION) <
                          backward_fraction;
       }
@@ -382,16 +384,18 @@ ccl_device_inline bool subsurface_random_walk(KernelGlobals kg,
        * it cancel with an equivalent term in the numerator of the full estimator.
        * For the backward PDF, we again reuse the same probability distribution with a sign swap.
        */
-      forward_pdf_factor = M_1_2PI_F * eval_phase_dwivedi(diffusion_length, phase_log, cos_theta) /
-                           hg_pdf;
-      backward_pdf_factor = M_1_2PI_F *
-                            eval_phase_dwivedi(diffusion_length, phase_log, -cos_theta) / hg_pdf;
+      const float inv_phase_hg = inv_phase_log_2pi / hg_pdf;
+      forward_pdf_factor = inv_phase_hg / (diffusion_length - cos_theta);
+      if (have_opposite_interface) {
+        backward_pdf_factor = inv_phase_hg / (diffusion_length + cos_theta);
+      }
 
       /* Prepare distance sampling.
        * For the backwards case, this also needs the sign swapped since now directions against
        * `sd->N` (and therefore with negative cos_theta) are preferred. */
-      forward_stretching = (1.0f - cos_theta / diffusion_length);
-      backward_stretching = (1.0f + cos_theta / diffusion_length);
+      const float cos_scaled = cos_theta * inv_diffusion_length;
+      forward_stretching = 1.0f - cos_scaled;
+      backward_stretching = 1.0f + cos_scaled;
       if (guided) {
         sample_sigma_t *= guide_backward ? backward_stretching : forward_stretching;
       }

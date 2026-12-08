@@ -912,7 +912,8 @@ static void rna_NlaTrack_remove(
     return;
   }
 
-  BKE_nlatrack_remove_and_free(&adt->nla_tracks, track, true);
+  /* Angelo: keep the AnimData's solo state true to its remaining tracks (see the BKE function). */
+  BKE_nlatrack_remove_and_free_from_animdata(*adt, track, true);
   track_ptr->invalidate();
 
   WM_event_add_notifier(C, NC_ANIMATION | ND_NLA | NA_REMOVED, nullptr);

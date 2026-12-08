@@ -29,6 +29,7 @@
 #include "BKE_global.hh"
 #include "BKE_idtype.hh"
 #include "BKE_image.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_lib_override.hh"
 #include "BKE_node.hh"
 #include "BKE_scene.hh"
@@ -706,7 +707,8 @@ void graph_id_tag_update(
                               DEG_debug_flags_get(
                                   reinterpret_cast<::blender::Depsgraph *>(graph)) :
                               G.debug;
-  if (graph != nullptr && graph->is_evaluating) {
+  if (graph != nullptr && graph->is_evaluating.load(std::memory_order_acquire)) {
+    graph->has_untracked_recalc_ids.store(true, std::memory_order_release);
     if (debug_flags & G_DEBUG_DEPSGRAPH_TAG) {
       printf("ID tagged for update during dependency graph evaluation.\n");
     }
@@ -760,6 +762,23 @@ void graph_id_tag_update(
         bmain, graph, id, id_node, ID_RECALC_POINT_CACHE, update_source);
   }
   deg_graph_tag_parameters_if_needed(bmain, graph, id, id_node, flags, update_source);
+
+  /* Mark dirty AFTER all recalc writes so off-main-thread callers establish release-acquire
+   * visibility with `DEG_ids_clear_recalc`'s `exchange(false, acq_rel)`. */
+  if (graph != nullptr) {
+    if (id_node != nullptr) {
+      graph->mark_id_node_dirty(id_node);
+    }
+    else if ((id->flag & ID_FLAG_EMBEDDED_DATA) != 0 && GS(id->name) == ID_NT) {
+      /* Embedded node trees have their recalc flags cleared through their owner IDNode. */
+      bNodeTree *ntree = reinterpret_cast<bNodeTree *>(id);
+      if (ntree->owner_id != nullptr) {
+        if (IDNode *owner_node = graph->find_id_node(ntree->owner_id)) {
+          graph->mark_id_node_dirty(owner_node);
+        }
+      }
+    }
+  }
 }
 
 }  // namespace deg
@@ -841,6 +860,19 @@ const char *DEG_update_tag_as_string(IDRecalcFlag flag)
 
 /* Data-Based Tagging. */
 
+static void bake_tag_input(Main *bmain, const ID &id, const uint flags)
+{
+  /* One load and branch with no held bake inputs. Pure editor/selection/Undo bookkeeping does
+   * not change the evaluated input. A zero mask means all components. */
+  if (const bke::id::BakeInputHooks *hooks =
+          bke::id::bake_input_hooks.load(std::memory_order_acquire))
+  {
+    if (flags == 0 || (flags & ~(ID_RECALC_EDITORS | ID_RECALC_SELECT | ID_RECALC_TAG_FOR_UNDO))) {
+      hooks->tag(bmain, id);
+    }
+  }
+}
+
 void DEG_id_tag_update(ID *id, uint flags)
 {
   DEG_id_tag_update_ex(G.main, id, flags);
@@ -851,6 +883,34 @@ void DEG_id_tag_update_ex(Main *bmain, ID *id, uint flags)
   if (id == nullptr) {
     /* Ideally should not happen, but old depsgraph allowed this. */
     return;
+  }
+  bake_tag_input(bmain, *id, flags);
+  deg::id_tag_update(bmain, id, flags, deg::DEG_UPDATE_SOURCE_USER_EDIT);
+}
+
+static void bake_tag_rename_input(Main *bmain, const ID &id, const uint flags)
+{
+  if (const bke::id::BakeInputHooks *hooks =
+          bke::id::bake_input_hooks.load(std::memory_order_acquire))
+  {
+    if (flags == 0 || (flags & ~(ID_RECALC_EDITORS | ID_RECALC_SELECT | ID_RECALC_TAG_FOR_UNDO))) {
+      hooks->tag_rename(bmain, id);
+    }
+  }
+}
+
+void DEG_id_tag_update_for_rename(ID *id, uint flags, const bool notify_bake)
+{
+  DEG_id_tag_update_ex_for_rename(G.main, id, flags, notify_bake);
+}
+
+void DEG_id_tag_update_ex_for_rename(Main *bmain, ID *id, uint flags, const bool notify_bake)
+{
+  if (id == nullptr) {
+    return;
+  }
+  if (notify_bake) {
+    bake_tag_rename_input(bmain, *id, flags);
   }
   deg::id_tag_update(bmain, id, flags, deg::DEG_UPDATE_SOURCE_USER_EDIT);
 }
@@ -866,6 +926,7 @@ void DEG_id_tag_update_for_side_effect_request(Depsgraph *depsgraph, ID *id, uin
 
 void DEG_graph_id_tag_update(Main *bmain, Depsgraph *depsgraph, ID *id, uint flags)
 {
+  bake_tag_input(bmain, *id, flags);
   deg::Depsgraph *graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
   deg::graph_id_tag_update(bmain, graph, id, flags, deg::DEG_UPDATE_SOURCE_USER_EDIT);
 }
@@ -962,16 +1023,28 @@ static void deg_graph_clear_id_recalc_flags(ID *id)
   /* XXX And what about scene's master collection here? */
 }
 
+void DEG_ids_mark_untracked_recalc(Depsgraph *depsgraph)
+{
+  if (depsgraph == nullptr) {
+    return;
+  }
+  deg::Depsgraph *deg_graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
+  deg_graph->has_untracked_recalc_ids.store(true, std::memory_order_release);
+}
+
 void DEG_ids_clear_recalc(Depsgraph *depsgraph, const bool backup)
 {
   deg::Depsgraph *deg_graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
   /* TODO(sergey): Re-implement POST_UPDATE_HANDLER_WORKAROUND using entry_tags
    * and id_tags storage from the new dependency graph. */
-  if (!DEG_id_type_any_updated(depsgraph)) {
+  if (!DEG_id_type_any_updated(depsgraph) &&
+      !deg_graph->has_untracked_recalc_ids.load(std::memory_order_acquire) &&
+      deg_graph->dirty_id_nodes.is_empty())
+  {
     return;
   }
-  /* Go over all ID nodes, clearing tags. */
-  for (deg::IDNode *id_node : deg_graph->id_nodes) {
+
+  auto clear_id_node = [&](deg::IDNode *id_node) {
     if (backup) {
       id_node->id_cow_recalc_backup |= id_node->id_cow->recalc;
     }
@@ -987,6 +1060,22 @@ void DEG_ids_clear_recalc(Depsgraph *depsgraph, const bool backup)
     if (deg_graph->is_active) {
       deg_graph_clear_id_recalc_flags(id_node->id_orig);
     }
+    id_node->in_dirty_ids = false;
+  };
+
+  /* Exchange BEFORE scanning `id_nodes` so any concurrent off-main-thread
+   * `has_untracked_recalc_ids.store(true, release)` during the scan is never lost. */
+  if (deg_graph->has_untracked_recalc_ids.exchange(false, std::memory_order_acq_rel)) {
+    for (deg::IDNode *id_node : deg_graph->id_nodes) {
+      clear_id_node(id_node);
+    }
+    deg_graph->dirty_id_nodes.clear();
+  }
+  else {
+    for (deg::IDNode *id_node : deg_graph->dirty_id_nodes) {
+      clear_id_node(id_node);
+    }
+    deg_graph->dirty_id_nodes.clear();
   }
 
   if (backup) {
@@ -1004,8 +1093,11 @@ void DEG_ids_restore_recalc(Depsgraph *depsgraph)
   deg::Depsgraph *deg_graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
 
   for (deg::IDNode *id_node : deg_graph->id_nodes) {
-    id_node->id_cow->recalc |= id_node->id_cow_recalc_backup;
-    id_node->id_cow_recalc_backup = 0;
+    if (id_node->id_cow_recalc_backup != 0) {
+      id_node->id_cow->recalc |= id_node->id_cow_recalc_backup;
+      id_node->id_cow_recalc_backup = 0;
+      deg_graph->mark_id_node_dirty(id_node);
+    }
   }
 
   for (const int64_t i : IndexRange(INDEX_ID_MAX)) {

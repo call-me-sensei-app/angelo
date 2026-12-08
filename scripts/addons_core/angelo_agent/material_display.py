@@ -102,13 +102,6 @@ def _as_scalar(value):
     return _luminance(colour)
 
 
-def identity(item):
-    """A stable key for a Blender struct (its pointer: bpy makes a new Python wrapper on every access, so ``id`` of
-    one names nothing), or ``id`` for a stand-in without one."""
-    pointer = getattr(item, "as_pointer", None)
-    return pointer() if callable(pointer) else id(item)
-
-
 def _socket(sockets, *keys):
     """The first enabled socket whose identifier, then name, is one of ``keys``, or None."""
     items = [s for s in sockets if getattr(s, "enabled", True)]
@@ -269,7 +262,8 @@ class _Walk:
             value = getattr(where[1], "default_value", None)
             return _as_colour(value) if kind == "colour" else _as_scalar(value)
         _out, node, out, inner_scope = where
-        key = (identity(out), tuple(identity(n) for n in inner_scope), kind)
+        # Node names are unique within a tree. The group path distinguishes nested instances.
+        key = (tuple(n.name for n in inner_scope), node.name, out.identifier, kind)
         if key in self.path or len(self.path) > MAX_DEPTH:
             return None   # A cycle, or a path too deep: unknown.
         self.path.add(key)
@@ -440,6 +434,10 @@ class _Walk:
             return None if colour is None else colour[0]
         if kind in TEXTURES and getattr(out, "type", "VALUE") == "VALUE":
             return TEXTURE_MEAN
+        if kind == "AMBIENT_OCCLUSION" and getattr(out, "identifier", "AO") == "AO":
+            return 0.8
+        if kind == "NEW_GEOMETRY" and getattr(out, "identifier", "") == "Pointiness":
+            return 0.5
         if (kind in COLOUR_NODES or (kind == "MIX" and getattr(node, "data_type", "RGBA") == "RGBA")
                 or (kind in TEXTURES and getattr(out, "type", "VALUE") == "RGBA")):
             return _luminance(self._colour(node, out, scope))   # Never back here: _colour answers these itself.

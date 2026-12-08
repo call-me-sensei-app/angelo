@@ -172,7 +172,7 @@ void BasicParticleSystem::writeParticlesText(const string name) const
     errMsg("can't open file!");
   ofs << this->size() << ", pdata: " << mPartData.size() << " (" << mPdataInt.size() << ","
       << mPdataReal.size() << "," << mPdataVec3.size() << ") \n";
-  for (IndexInt i = 0; i < this->size(); ++i) {
+  for (IndexInt i = 0; i < this->size() && ofs.good(); ++i) {
     ofs << i << ": " << this->getPos(i) << " , " << this->getStatus(i) << ". ";
     for (IndexInt pd = 0; pd < (IndexInt)mPdataInt.size(); ++pd)
       ofs << mPdataInt[pd]->get(i) << " ";
@@ -182,7 +182,8 @@ void BasicParticleSystem::writeParticlesText(const string name) const
       ofs << mPdataVec3[pd]->get(i) << " ";
     ofs << "\n";
   }
-  ofs.close();
+  if (!safeOfstreamFinish(ofs))
+    errMsg("writeParticlesText: failed writing file " << name);
 }
 
 void BasicParticleSystem::writeParticlesRawPositionsGz(const string name) const
@@ -191,11 +192,13 @@ void BasicParticleSystem::writeParticlesRawPositionsGz(const string name) const
   gzFile gzf = (gzFile)safeGzopen(name.c_str(), "wb1");
   if (!gzf)
     errMsg("can't open file " << name);
-  for (IndexInt i = 0; i < this->size(); ++i) {
+  bool ok = true;
+  for (IndexInt i = 0; i < this->size() && ok; ++i) {
     Vector3D<float> p = toVec3f(this->getPos(i));
-    gzwrite(gzf, &p, sizeof(float) * 3);
+    ok = safeGzwrite(gzf, &p, sizeof(float) * 3);
   }
-  gzclose(gzf);
+  if (!safeGzfinish(gzf, ok))
+    errMsg("writeParticlesRawPositionsGz: failed writing file " << name);
 #else
   cout << "file format not supported without zlib" << endl;
 #endif
@@ -207,14 +210,18 @@ void BasicParticleSystem::writeParticlesRawVelocityGz(const string name) const
   gzFile gzf = (gzFile)safeGzopen(name.c_str(), "wb1");
   if (!gzf)
     errMsg("can't open file " << name);
-  if (mPdataVec3.size() < 1)
+  if (mPdataVec3.size() < 1) {
+    gzclose(gzf);
     errMsg("no vec3 particle data channel found!");
-  // note , assuming particle data vec3 0 is velocity! make optional...
-  for (IndexInt i = 0; i < this->size(); ++i) {
-    Vector3D<float> p = toVec3f(mPdataVec3[0]->get(i));
-    gzwrite(gzf, &p, sizeof(float) * 3);
   }
-  gzclose(gzf);
+  // note , assuming particle data vec3 0 is velocity! make optional...
+  bool ok = true;
+  for (IndexInt i = 0; i < this->size() && ok; ++i) {
+    Vector3D<float> p = toVec3f(mPdataVec3[0]->get(i));
+    ok = safeGzwrite(gzf, &p, sizeof(float) * 3);
+  }
+  if (!safeGzfinish(gzf, ok))
+    errMsg("writeParticlesRawVelocityGz: failed writing file " << name);
 #else
   cout << "file format not supported without zlib" << endl;
 #endif
@@ -244,8 +251,10 @@ int BasicParticleSystem::save(const string name)
   if (name.find_last_of('.') == string::npos)
     errMsg("file '" + name + "' does not have an extension");
   string ext = name.substr(name.find_last_of('.'));
-  if (ext == ".txt")
+  if (ext == ".txt") {
     this->writeParticlesText(name);
+    return 1;
+  }
   else if (ext == ".uni")
     return writeParticlesUni(name, this);
   else if (ext == ".raw")  // raw = uni for now
@@ -256,10 +265,14 @@ int BasicParticleSystem::save(const string name)
     return writeObjectsVDB(name, &parts);
     // raw data formats, very basic for simple data transfer to other programs
   }
-  else if (ext == ".posgz")
+  else if (ext == ".posgz") {
     this->writeParticlesRawPositionsGz(name);
-  else if (ext == ".velgz")
+    return 1;
+  }
+  else if (ext == ".velgz") {
     this->writeParticlesRawVelocityGz(name);
+    return 1;
+  }
   else
     errMsg("particle '" + name + "' filetype not supported for saving");
   return 0;

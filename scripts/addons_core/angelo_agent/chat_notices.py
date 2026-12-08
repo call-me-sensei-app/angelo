@@ -27,8 +27,10 @@ never changed; everything here is display only.
 import re
 
 from . import canvas_controls, chat_resend, chat_welcome, document_offer, document_scene, drafts, first_run
-from . import context_folder_host, crash_resume_ui, notice_kinds, project_rules_host, session_page, share_refusal_notice
-from . import turn_tail, ui_kit_status
+from . import chat_workspace_notice, context_folder_host, crash_resume_ui, notice_kinds, project_rules_host, session_page
+from . import share_refusal_notice
+from . import stopped_request
+from . import tool_text_notice, turn_tail, ui_kit_status
 from .ui_text import display_notice, iface_, n_, plural_
 
 MARGIN = 16       # The card's inset from the transcript's edges.
@@ -65,9 +67,20 @@ _OWN = {document_scene.CHANGED: ("warn", ((n_("New chat"), NEW_CHAT),),
         # A folder this chat has as context (context_folder): its pills are its own (_folder_card), while attached.
         context_folder_host.ATTACHED: ("info", (), None),
         context_folder_host.ATTACHED_BEFORE: ("info", (), None),
+        # Where the files every chat shared before 2.2.0 went (chat_workspace): Open Folder, while it is there.
+        chat_workspace_notice.CARD: ("info", ((chat_workspace_notice.LABEL, chat_workspace_notice.ACTION),),
+                                     chat_workspace_notice.stands),
         # A network share an agent script was refused, named to the person only (share_refusal_notice).
-        share_refusal_notice.ONE: ("warn", (), None)}
+        share_refusal_notice.ONE: ("warn", (), None),
+        # A reply that was only a tool call written as text, named to the person only (tool_text_notice).
+        tool_text_notice.WROTE_CALL: ("warn", (), None)}
 _FOLDER_CARDS = (context_folder_host.ATTACHED, context_folder_host.ATTACHED_BEFORE)
+# Own cards whose sentence is a title with one line under it: template -> the line (translated where drawn).
+_BODIES = {chat_workspace_notice.CARD: chat_workspace_notice.BODY}
+# Own cards the person may close: template -> (action, whether it was closed for this controller). A closed card is
+# not drawn; its stored row stays as it was.
+_CLOSABLE = {chat_workspace_notice.CARD: (chat_workspace_notice.CLOSE, chat_workspace_notice.closed)}
+CLOSE_TIP = n_("Dismiss")
 # Exception names, stack lines, JSON, addresses, enum capitals, raw ids: such text goes under Details.
 _TECHNICAL = re.compile(r"Traceback|\b[A-Z]\w*(?:Error|Exception)\b|[{}\[\]<>]|\bline \d+|0x[0-9a-fA-F]+|\b[A-Z0-9_]{6,}\b"
                         r"|[0-9a-f]{8}-[0-9a-f]{4}-")
@@ -114,7 +127,8 @@ def _content(message):
     if own:   # An offer (document_identity.OFFER) is a question, not an error; a state with a way out (_OWN) is drawn
         # with the mark it declares (a folder this chat reads is information, never an error).
         mark = "warn" if _offer(message) else (_own_actions(message)[0] or "error")
-        return kind, mark, console.display_text(message), "", None
+        body = _BODIES.get(_template(message))
+        return kind, mark, console.display_text(message), iface_(body) if body else "", None
     if not technical(raw):  # The provider's own plain sentence (never translated: it is not Angelo's text).
         return kind, "error", iface_("Something went wrong"), raw.strip(), None
     return kind, "error", iface_("Something went wrong"), iface_("This turn stopped before it finished. Try again."), raw
@@ -141,13 +155,31 @@ def is_own_card(message):
     return _own_actions(message)[0] is not None
 
 
+def _template(message):
+    """An own sentence's template (its ``i18n`` recipe's first item), else None."""
+    recipe = message.get("i18n")
+    template = recipe[0] if isinstance(recipe, (list, tuple)) and recipe else None
+    return template if isinstance(template, str) else None
+
+
+def closed(message, controller):
+    """Whether the person closed this own card (``_CLOSABLE``): then it is not drawn at all (``chat_blocks``)."""
+    entry = _CLOSABLE.get(_template(message))
+    return entry is not None and bool(entry[1](controller, message))
+
+
 def _own_actions(message, controller=None):
     """(mark, ((label, action), ...)) for an own sentence that names a way out (``_OWN``), else (None, ()); with
     ``controller``, its pills only while what the sentence says still holds for it."""
     recipe = message.get("i18n")
     template = recipe[0] if isinstance(recipe, (list, tuple)) and recipe else None
     mark, actions, stands = _OWN.get(template, (None, (), None)) if isinstance(template, str) else (None, (), None)
-    return mark, (actions if controller is None or (stands is not None and stands(controller)) else ())
+    if controller is None:
+        return mark, actions
+    if stands is None:
+        return mark, ()
+    alive = stands(controller, message) if template == chat_workspace_notice.CARD else stands(controller)
+    return mark, (actions if alive else ())
 
 
 def _refused(controller, message, body, details):
@@ -183,11 +215,14 @@ def _card(message, key, latest, ui, controller, expanded):
         items += chat_welcome.notice_items(ui, controller)
     elif _offer(message) and _offer_stands(message, controller):
         items.append((iface_("Continue"), "welcome_continue_file", None))   # Only the person's click rebinds the chat.
-    items += [(iface_(label), action, None) for label, action in _own_actions(message, controller)[1]]
+    own_value = chat_workspace_notice.card_moves(message) if _template(message) == chat_workspace_notice.CARD else None
+    items += [(iface_(label), action, own_value) for label, action in _own_actions(message, controller)[1]]
     body = _folder_card(message, controller, items, body)
     actions = tuple((action, value, label, "secondary") for label, action, value in items)
+    closable = _CLOSABLE.get(_template(message))
     return dict(kind=mark, title=title, body=body, actions=actions, details=details or None,
-                expanded=("notice", key) in expanded, details_action=_DETAILS if details else None)
+                expanded=("notice", key) in expanded, details_action=_DETAILS if details else None,
+                close=(closable[0], own_value) if closable else None)
 
 
 def _folder_card(message, controller, items, body):
@@ -222,6 +257,8 @@ def draw(state, ui, controller, message, key, top, bottom, width, size, line_hei
         state["hits"].append((rect, "expand", ("notice", key)) if action == _DETAILS else (rect, action, value))
         if action == RESEND:   # What one click does, and that it may cost again.
             canvas_controls.label(state, RESEND, value, chat_resend.TIP)
+        elif card.get("close") and action == card["close"][0]:   # The x draws no words: its name for the pointer.
+            canvas_controls.label(state, action, value, CLOSE_TIP)
 
 
 def dispatch(context, controller, state, action, value):
@@ -242,6 +279,15 @@ def dispatch(context, controller, state, action, value):
     elif action == RESEND:
         if own:
             chat_resend.resend(controller, latest)
+    elif action in (stopped_request.TRY_AGAIN, stopped_request.SHOW_CHANGES):   # A stopped request's notice.
+        try:
+            if action == stopped_request.TRY_AGAIN:
+                stopped_request.try_again(controller, value)
+            else:
+                stopped_request.show_changes(controller, context.window)
+        except (ValueError, OSError, RuntimeError) as error:   # A refused send: said in the chat, as Enter's is.
+            from .display_text import error_notice
+            controller.emit("message", {"role": "error", **error_notice(error)})
     elif action == PUT_BACK:
         from . import ui
         from .editor_types import read_chat_draft, write_chat_draft
@@ -254,6 +300,10 @@ def dispatch(context, controller, state, action, value):
         context_folder_host.remove(controller, value if isinstance(value, str) else None)
     elif action == context_folder_host.WORKING_ACTION and isinstance(value, str):
         context_folder_host.make_working(controller, value)   # In this press's own C scope (grant_guard.by_click).
+    elif action == chat_workspace_notice.ACTION:
+        chat_workspace_notice.show(controller, value)
+    elif action == chat_workspace_notice.CLOSE:
+        chat_workspace_notice.close(controller, value)
     elif action == crash_resume_ui.ACTION:
         from . import ui
         crash_resume_ui.continue_request(controller, ui)

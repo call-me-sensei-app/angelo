@@ -241,7 +241,7 @@ class UsageLedger:
             self._damaged = True   # Larger than any build writes.
             return {}
         try:
-            fd = shared_replace.open_shared(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))   # Shares delete.
+            fd = shared_replace.open_shared(self.path, os.O_RDONLY, nofollow=True)   # Shares delete.
             with os.fdopen(fd, "rb") as handle:
                 data = handle.read(LEGACY_FILE_BYTES + 1)
         except FileNotFoundError:

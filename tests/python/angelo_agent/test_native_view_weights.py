@@ -72,7 +72,7 @@ def weighted_object(memberships, *, evaluated_positions=None, edit=False, groups
     return obj
 
 
-WINDOW = SimpleNamespace(view_layer=SimpleNamespace(depsgraph=None))
+WINDOW = SimpleNamespace(view_layer=SimpleNamespace(depsgraph=None, angelo_lifetime="layer"))
 
 
 class WeightDataTests(unittest.TestCase):

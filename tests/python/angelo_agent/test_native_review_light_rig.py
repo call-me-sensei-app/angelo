@@ -294,7 +294,8 @@ class Fixed(ControllerCase):
         Every Object a constraint points at counts, read from its RNA (object_dependencies): a custom space too,
         and a vertex parent's modifiers' Objects."""
         def thing(name, parent=None, constraints=(), parent_type="OBJECT", modifiers=()):
-            return NS(name=name, parent=parent, constraints=list(constraints), matrix_world=None, type="EMPTY",
+            return NS(name=name, session_uid=suite_isolation.next_session_uid(), parent=parent,
+                      constraints=list(constraints), matrix_world=None, type="EMPTY",
                       parent_type=parent_type, modifiers=list(modifiers), animation_data=None, data=None)
 
         def struct(kind="COPY_LOCATION", **fields):  # Object pointers, collections and strings, as RNA lists them.

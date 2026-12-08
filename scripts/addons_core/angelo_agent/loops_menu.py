@@ -10,8 +10,11 @@ long names, and not in the edit-mode context menu where LoopTools put its menu. 
 
 This module adds one menu, **Loops**, holding those operators and Bridge under the names LoopTools used, and shows it
 
-* at the top of the edit-mode context menu (prepended, where LoopTools' own menu sat), and
-* in the Edge menu (appended), a header menu, so F3's menu search finds every item as Edge › Loops › Relax.
+* at the top of the edit-mode context menu (where LoopTools' own menu sat), and
+* as the Edge menu's last entry, a header menu, so F3's menu search finds every item as Edge › Loops › Relax.
+
+Both places are ``menu_sections`` ranks (FIRST, LAST), so another Angelo section added to either menu draws inside them
+whatever order the modules register in.
 
 Both are added from here, so ``bl_ui`` stays stock and the labels reach Angelo's catalogues (``locale/angelo``).
 Nothing is removed from Mesh › Transform: stock Blender's places keep working. No operator is new; each runs as it
@@ -20,6 +23,7 @@ does from Blender's own menus. LoopTools' Loft has no native operator and is not
 
 import bpy
 
+from . import menu_sections
 from .ui_text import iface_, n_
 
 
@@ -66,11 +70,11 @@ def _draw_edge_menu(self, _context):
 
 def register():
     bpy.utils.register_class(ANGELO_MT_loops)
-    bpy.types.VIEW3D_MT_edit_mesh_context_menu.prepend(_draw_context_menu)
-    bpy.types.VIEW3D_MT_edit_mesh_edges.append(_draw_edge_menu)
+    menu_sections.add("VIEW3D_MT_edit_mesh_context_menu", _draw_context_menu, menu_sections.FIRST, end="top")
+    menu_sections.add("VIEW3D_MT_edit_mesh_edges", _draw_edge_menu, menu_sections.LAST)
 
 
 def unregister():
-    bpy.types.VIEW3D_MT_edit_mesh_edges.remove(_draw_edge_menu)
-    bpy.types.VIEW3D_MT_edit_mesh_context_menu.remove(_draw_context_menu)
+    menu_sections.remove("VIEW3D_MT_edit_mesh_edges", _draw_edge_menu)
+    menu_sections.remove("VIEW3D_MT_edit_mesh_context_menu", _draw_context_menu, end="top")
     bpy.utils.unregister_class(ANGELO_MT_loops)

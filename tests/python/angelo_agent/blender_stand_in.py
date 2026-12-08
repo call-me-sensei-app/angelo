@@ -6,7 +6,8 @@
 ``angelo_agent`` modules afresh against it, and on exit puts back exactly what ``sys.modules`` and the package held
 before (other host tests keep the modules and stand-ins they imported). ``bpy.types.*`` are plain classes, so an
 operator subclass is a real class whose methods run; ``bpy.props.*`` return markers; ``bpy.app`` says it is not in
-background mode; anything else is a ``MagicMock``. Behaviour inside Blender is proven by the GUI suites.
+background mode; anything else is a ``MagicMock`` (one a class may also derive from, as from a ``bl_ui`` mix-in).
+Behaviour inside Blender is proven by the GUI suites.
 """
 
 import importlib
@@ -34,6 +35,11 @@ class _Loose(types.ModuleType):
         if name.startswith("__") or name in ABSENT.get(self.__name__, ()):
             raise AttributeError(name)
         value = MagicMock(name="%s.%s" % (self.__name__, name))
+        # Usable as a base class too (``class P(CenterAlignMixIn, Panel)``, ``class E(Operator, ExportHelper)``): a
+        # MagicMock instance as a base is a metaclass conflict, so it stands for a plain class of its name (PEP 560).
+        # Calls and attributes stay the mock's.
+        base = type(name, (), {})
+        value.__mro_entries__ = lambda _bases: (base,)
         setattr(self, name, value)
         return value
 

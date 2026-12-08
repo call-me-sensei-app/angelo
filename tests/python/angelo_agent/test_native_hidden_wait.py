@@ -8,8 +8,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-from angelo_agent import approval_wait
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[2] / "scripts/addons_core"))
+import module_namespace  # noqa: E402
+from angelo_agent import approval_wait  # noqa: E402
 
 
 def chat(identity, **flags):
@@ -24,22 +27,33 @@ class HiddenWait(unittest.TestCase):
                     if isinstance(node, ast.FunctionDef) and node.name == "_draw_chat")
         statements = []
         for node in ast.walk(draw):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) \
+                    and ast.unparse(node.value.func) == "chat_overlays_ahead.viewport":
+                statements.append(node)   # Stores the viewport (below), then the covers drawn over it.
+                continue
             if not isinstance(node, ast.Assign):
                 continue
             targets = [ast.unparse(target) for target in node.targets]
-            viewport = "message_viewport" in targets or "state['message_viewport']" in targets
+            viewport = any(name in targets for name in ("viewport_height", "message_viewport",
+                                                        "state['message_viewport']"))
             place = isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == "approval_wait.place"
             if viewport or place:
                 statements.append(node)
         statements.sort(key=lambda node: node.lineno)
-        self.assertEqual(len(statements), 3)
+        self.assertEqual(len(statements), 4)
         controller = chat("a")
         approval_wait.request_reveal("a", next(iter(controller.pending.values())), shield=True, controller=controller)
         state = {"message_viewport": (0, 100, 300, 200)}
         namespace = {"approval_wait": approval_wait, "state": state, "controller": controller,
-                     "message_bottom": 10, "width": 300, "height": 500, "bar": 0,
-                     "blocks": [], "scroll": 0, "visible": 490}
-        exec(compile(ast.Module(body=statements, type_ignores=[]), str(path), "exec"), namespace)
+                     "message_bottom": 10, "width": 300, "ceiling": 500,
+                     "blocks": [], "scroll": 0, "visible": 490, "_this_module": lambda: None,
+                     "composer_top": 0,
+                     "chat_overlays_ahead": NS(viewport=lambda view, state, controller, rect, top:
+                                               state.__setitem__("message_viewport", rect))}
+        ahead = (Path(__file__).resolve().parents[3] / "scripts/addons_core/angelo_agent/chat_overlays_ahead.py")
+        body = ahead.read_text(encoding="utf-8").split("def viewport(", 1)[1]
+        self.assertLess(body.index('state["message_viewport"] = rect'), body.index("ahead(state,"))   # Stored first.
+        module_namespace.exec_slice(path, statements, namespace)
         self.assertEqual(state["approval_shield"], ((0, 10, 300, 490), None))
         self.assertFalse(approval_wait.pending_shield("a"))
 
@@ -187,7 +201,7 @@ class HiddenSurfaces(unittest.TestCase):
                    "angelo_agent.chat_view": NS(measure=measure, elide=lambda text, room, size: text)}
         launcher_waiting._items = (("a", "call", "waiting"),)
         launcher_waiting._size = None
-        window = NS(as_pointer=lambda: 7)
+        window = NS(as_pointer=lambda: 7, session_uid=7)
         region = NS(x=20, y=30, width=1000)
         with patch.dict(sys.modules, modules):
             launcher_waiting.draw(window, region, 940, 100, 30, 1.0)

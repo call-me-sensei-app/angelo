@@ -59,6 +59,8 @@
 #  include "BLI_threads.hh"
 #  include "BLI_voxel.hh"
 
+#  include "BLT_translation.hh"
+
 #  include "BKE_bvhutils.hh"
 #  include "BKE_collision.h"
 #  include "BKE_customdata.hh"
@@ -317,91 +319,105 @@ void BKE_fluid_reallocate_copy_fluid(FluidDomainSettings *fds,
   manta_free(fluid_old);
 }
 
-void BKE_fluid_cache_free_all(FluidDomainSettings *fds, Object *ob)
+/* The cache writer and cache cleanup can both run on the evaluated domain. */
+static const char *angelo_fluid_cache_refusal(const char *path,
+                                               const Object *object,
+                                               const FluidDomainSettings *domain)
 {
-  int cache_map = (FLUID_DOMAIN_OUTDATED_DATA | FLUID_DOMAIN_OUTDATED_NOISE |
-                   FLUID_DOMAIN_OUTDATED_MESH | FLUID_DOMAIN_OUTDATED_PARTICLES |
-                   FLUID_DOMAIN_OUTDATED_GUIDE);
-  BKE_fluid_cache_free(fds, ob, cache_map);
+  return angelo_writers::refusal_folder(
+      path, BKE_fluid_angelo_cache_inputs(object, domain), [&]() -> const void * {
+        const Object *original = DEG_get_original(object);
+        if (original == object) {
+          return domain;
+        }
+        if (original == nullptr || domain->fmd == nullptr) {
+          return nullptr;
+        }
+        const ModifierData *modifier = BKE_modifiers_findby_persistent_uid(
+            original, domain->fmd->modifier.persistent_uid);
+        if (modifier == nullptr || modifier->type != eModifierType_Fluid) {
+          return nullptr;
+        }
+        return reinterpret_cast<const FluidModifierData *>(modifier)->domain;
+      });
 }
 
-void BKE_fluid_cache_free(FluidDomainSettings *fds, Object *ob, int cache_map)
-{
-  char temp_dir[FILE_MAX];
-  eFluidDomain_CacheFlag flags = fds->cache_flag;
-  const char *relbase = BKE_modifier_path_relbase_from_global(ob);
+static constexpr int all_fluid_caches = FLUID_DOMAIN_OUTDATED_DATA | FLUID_DOMAIN_OUTDATED_NOISE |
+                                        FLUID_DOMAIN_OUTDATED_MESH | FLUID_DOMAIN_OUTDATED_PARTICLES |
+                                        FLUID_DOMAIN_OUTDATED_GUIDE;
 
+static bool fluid_cache_free(FluidDomainSettings *fds, Object *ob, const int cache_map)
+{
+  const char *relbase = BKE_modifier_path_relbase_from_global(ob);
+  const struct {
+    const char *name;
+    eFluidDomain_CacheFlag outdated;
+  } directories[] = {{FLUID_DOMAIN_DIR_CONFIG, FLUID_DOMAIN_OUTDATED_DATA},
+                     {FLUID_DOMAIN_DIR_DATA, FLUID_DOMAIN_OUTDATED_DATA},
+                     {FLUID_DOMAIN_DIR_SCRIPT, FLUID_DOMAIN_OUTDATED_DATA},
+                     {FLUID_DOMAIN_DIR_NOISE, FLUID_DOMAIN_OUTDATED_NOISE},
+                     {FLUID_DOMAIN_DIR_MESH, FLUID_DOMAIN_OUTDATED_MESH},
+                     {FLUID_DOMAIN_DIR_PARTICLES, FLUID_DOMAIN_OUTDATED_PARTICLES},
+                     {FLUID_DOMAIN_DIR_GUIDE, FLUID_DOMAIN_OUTDATED_GUIDE}};
+  char paths[ARRAY_SIZE(directories)][FILE_MAX];
+  int count = 0;
+  for (const auto &directory : directories) {
+    if (!(cache_map & directory.outdated)) {
+      continue;
+    }
+    char *path = paths[count];
+    BLI_path_join(path, FILE_MAX, fds->cache_directory, directory.name);
+    BLI_path_abs(path, relbase);
+    if (!BLI_exists(path)) {
+      continue;
+    }
+    if (const char *refusal = angelo_fluid_cache_refusal(path, ob, fds)) {
+      CLOG_ERROR(&LOG, "%s: '%s'", refusal, path);
+      return false;
+    }
+    count++;
+  }
+  for (int i = 0; i < count; i++) {
+    if (BLI_delete(paths[i], true, true) != 0) {
+      angelo_writers::record_failure(N_("Could not clear the fluid cache"), paths[i]);
+      return false;
+    }
+  }
+
+  eFluidDomain_CacheFlag flags = fds->cache_flag;
   if (cache_map & FLUID_DOMAIN_OUTDATED_DATA) {
     flags &= ~(FLUID_DOMAIN_BAKING_DATA | FLUID_DOMAIN_BAKED_DATA | FLUID_DOMAIN_OUTDATED_DATA);
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_CONFIG);
-    BLI_path_abs(temp_dir, relbase);
-    if (BLI_exists(temp_dir)) {
-      if (!angelo_writers::refusal_folder(temp_dir, BKE_fluid_angelo_cache_inputs(ob, fds))) { /* Angelo. */
-        BLI_delete(temp_dir, true, true);
-      }
-    }
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_DATA);
-    BLI_path_abs(temp_dir, relbase);
-    if (BLI_exists(temp_dir)) {
-      if (!angelo_writers::refusal_folder(temp_dir, BKE_fluid_angelo_cache_inputs(ob, fds))) { /* Angelo. */
-        BLI_delete(temp_dir, true, true);
-      }
-    }
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_SCRIPT);
-    BLI_path_abs(temp_dir, relbase);
-    if (BLI_exists(temp_dir)) {
-      if (!angelo_writers::refusal_folder(temp_dir, BKE_fluid_angelo_cache_inputs(ob, fds))) { /* Angelo. */
-        BLI_delete(temp_dir, true, true);
-      }
-    }
     fds->cache_frame_pause_data = 0;
   }
   if (cache_map & FLUID_DOMAIN_OUTDATED_NOISE) {
     flags &= ~(FLUID_DOMAIN_BAKING_NOISE | FLUID_DOMAIN_BAKED_NOISE | FLUID_DOMAIN_OUTDATED_NOISE);
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_NOISE);
-    BLI_path_abs(temp_dir, relbase);
-    if (BLI_exists(temp_dir)) {
-      if (!angelo_writers::refusal_folder(temp_dir, BKE_fluid_angelo_cache_inputs(ob, fds))) { /* Angelo. */
-        BLI_delete(temp_dir, true, true);
-      }
-    }
     fds->cache_frame_pause_noise = 0;
   }
   if (cache_map & FLUID_DOMAIN_OUTDATED_MESH) {
     flags &= ~(FLUID_DOMAIN_BAKING_MESH | FLUID_DOMAIN_BAKED_MESH | FLUID_DOMAIN_OUTDATED_MESH);
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_MESH);
-    BLI_path_abs(temp_dir, relbase);
-    if (BLI_exists(temp_dir)) {
-      if (!angelo_writers::refusal_folder(temp_dir, BKE_fluid_angelo_cache_inputs(ob, fds))) { /* Angelo. */
-        BLI_delete(temp_dir, true, true);
-      }
-    }
     fds->cache_frame_pause_mesh = 0;
   }
   if (cache_map & FLUID_DOMAIN_OUTDATED_PARTICLES) {
     flags &= ~(FLUID_DOMAIN_BAKING_PARTICLES | FLUID_DOMAIN_BAKED_PARTICLES |
                FLUID_DOMAIN_OUTDATED_PARTICLES);
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_PARTICLES);
-    BLI_path_abs(temp_dir, relbase);
-    if (BLI_exists(temp_dir)) {
-      if (!angelo_writers::refusal_folder(temp_dir, BKE_fluid_angelo_cache_inputs(ob, fds))) { /* Angelo. */
-        BLI_delete(temp_dir, true, true);
-      }
-    }
     fds->cache_frame_pause_particles = 0;
   }
   if (cache_map & FLUID_DOMAIN_OUTDATED_GUIDE) {
     flags &= ~(FLUID_DOMAIN_BAKING_GUIDE | FLUID_DOMAIN_BAKED_GUIDE | FLUID_DOMAIN_OUTDATED_GUIDE);
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, FLUID_DOMAIN_DIR_GUIDE);
-    BLI_path_abs(temp_dir, relbase);
-    if (BLI_exists(temp_dir)) {
-      if (!angelo_writers::refusal_folder(temp_dir, BKE_fluid_angelo_cache_inputs(ob, fds))) { /* Angelo. */
-        BLI_delete(temp_dir, true, true);
-      }
-    }
     fds->cache_frame_pause_guide = 0;
   }
   fds->cache_flag = flags;
+  return true;
+}
+
+void BKE_fluid_cache_free(FluidDomainSettings *fds, Object *ob, int cache_map)
+{
+  fluid_cache_free(fds, ob, cache_map);
+}
+
+void BKE_fluid_cache_free_all(FluidDomainSettings *fds, Object *ob)
+{
+  fluid_cache_free(fds, ob, all_fluid_caches);
 }
 
 /* convert global position to domain cell space */
@@ -3519,7 +3535,14 @@ static int manta_step(
     /* Only bake if the domain is bigger than one cell (important for adaptive domain). */
     if (fds->total_cells > 1) {
       update_effectors(depsgraph, scene, ob, fds, dt);
-      manta_bake_data(fds->fluid, fmd, frame);
+      if (!manta_bake_data(fds->fluid, fmd, frame)) {
+        const char *failed_path = manta_last_failed_file(fds->fluid);
+        angelo_writers::record_failure(
+            N_("Could not write the fluid cache"),
+            failed_path && failed_path[0] ? failed_path : fds->cache_directory);
+        result = 0;
+        break;
+      }
     }
 
     /* Count for how long this while loop is running. */
@@ -3544,7 +3567,7 @@ static int manta_step(
   return result;
 }
 
-static void manta_guiding(
+static bool manta_guiding(
     Depsgraph *depsgraph, Scene *scene, Object *ob, FluidModifierData *fmd, int frame)
 {
   FluidDomainSettings *fds = fmd->domain;
@@ -3553,7 +3576,7 @@ static void manta_guiding(
   std::scoped_lock lock(object_update_lock);
 
   update_obstacles(depsgraph, scene, ob, fds, dt, dt, frame, dt);
-  manta_bake_guiding(fds->fluid, fmd, frame);
+  return manta_bake_guiding(fds->fluid, fmd, frame);
 }
 
 static void fluid_modifier_processFlow(FluidModifierData *fmd,
@@ -3675,8 +3698,10 @@ static void fluid_modifier_processDomain(FluidModifierData *fmd,
     PTCacheID pid;
     BKE_ptcache_id_from_smoke(&pid, ob, fmd);
     if (pid.cache->flag & PTCACHE_OUTDATED) {
+      if (!fluid_cache_free(fds, ob, all_fluid_caches)) {
+        return;
+      }
       BKE_ptcache_id_reset(scene, &pid, PTCACHE_RESET_OUTDATED);
-      BKE_fluid_cache_free_all(fds, ob);
       fluid_modifier_reset_ex(fmd, false);
     }
   }
@@ -3784,27 +3809,6 @@ static void fluid_modifier_processDomain(FluidModifierData *fmd,
   bool read_cache, bake_cache;
   read_cache = false;
   bake_cache = baking_data || baking_noise || baking_mesh || baking_particles || baking_guide;
-
-  /* Angelo: a bake writes this frame's files under the cache folder its data names now, judged before any of them is
-   * written by what that folder is built from (BLI_angelo_writers.hh). */
-  if (bake_cache) {
-    if (const char *refusal = angelo_writers::refusal_folder(
-            fds->cache_directory, BKE_fluid_angelo_cache_inputs(ob, fds), [&]() -> const void * {
-              /* The domain as the person edits it (their typed folder): this runs on the evaluated copy. */
-              const Object *original = DEG_get_original(ob);
-              const ModifierData *md = original ? BKE_modifiers_findby_name(original, fmd->modifier.name) :
-                                                  nullptr;
-              return (md && md->type == eModifierType_Fluid) ?
-                         static_cast<const void *>(reinterpret_cast<const FluidModifierData *>(md)->domain) :
-                         fds;
-            }))
-    {
-      CLOG_ERROR(&LOG, "%s: '%s'", refusal, fds->cache_directory);
-      G.is_break = true;
-      baking_data = baking_noise = baking_mesh = baking_particles = baking_guide = false;
-      bake_cache = false;
-    }
-  }
 
   bool next_data, next_noise, next_mesh, next_particles, next_guide;
   next_data = manta_has_data(fds->fluid, fmd, next_frame);
@@ -4008,43 +4012,60 @@ static void fluid_modifier_processDomain(FluidModifierData *fmd,
 
   /* Trigger bake calls individually */
   if (bake_cache) {
+    /* Replay also decides to write above. Ask on the evaluated destination before calling Manta. */
+    if (const char *refusal = angelo_fluid_cache_refusal(fds->cache_directory, ob, fds)) {
+      CLOG_ERROR(&LOG, "%s: '%s'", refusal, fds->cache_directory);
+      manta_update_pointers(fds->fluid, fmd, false);
+      return;
+    }
     /* Ensure fresh variables at every animation step */
     manta_update_variables(fds->fluid, fmd);
 
+    bool ok = true;
     /* Export mantaflow python script on first frame (once only) and for any bake type */
     if (with_script && is_startframe) {
       if (with_smoke) {
-        manta_smoke_export_script(fmd->domain->fluid, fmd);
+        ok = manta_smoke_export_script(fds->fluid, fmd);
       }
       if (with_liquid) {
-        manta_liquid_export_script(fmd->domain->fluid, fmd);
+        ok = ok && manta_liquid_export_script(fds->fluid, fmd);
       }
     }
 
-    if (baking_guide && with_guide) {
-      manta_guiding(depsgraph, scene, ob, fmd, scene_framenr);
+    if (ok && baking_guide && with_guide) {
+      ok = manta_guiding(depsgraph, scene, ob, fmd, scene_framenr);
     }
-    if (baking_data) {
+    if (ok && baking_data) {
       /* Only save baked data if all of it completed successfully. */
-      if (manta_step(depsgraph, scene, ob, mesh, fmd, scene_framenr)) {
-        manta_write_config(fds->fluid, fmd, scene_framenr);
-        manta_write_data(fds->fluid, fmd, scene_framenr);
+      if (!manta_step(depsgraph, scene, ob, mesh, fmd, scene_framenr)) {
+        manta_update_pointers(fds->fluid, fmd, false);
+        return;
       }
+      ok = manta_write_config(fds->fluid, fmd, scene_framenr) &&
+           manta_write_data(fds->fluid, fmd, scene_framenr);
     }
     if (has_data || baking_data) {
       if (baking_noise && with_smoke && with_noise) {
         /* Ensure that no bake occurs if domain was minimized by adaptive domain. */
         if (fds->total_cells > 1) {
-          manta_bake_noise(fds->fluid, fmd, scene_framenr);
+          ok = ok && manta_bake_noise(fds->fluid, fmd, scene_framenr);
         }
-        manta_write_noise(fds->fluid, fmd, scene_framenr);
+        ok = ok && manta_write_noise(fds->fluid, fmd, scene_framenr);
       }
       if (baking_mesh && with_liquid && with_mesh) {
-        manta_bake_mesh(fds->fluid, fmd, scene_framenr);
+        ok = ok && manta_bake_mesh(fds->fluid, fmd, scene_framenr);
       }
       if (baking_particles && with_liquid && with_particles) {
-        manta_bake_particles(fds->fluid, fmd, scene_framenr);
+        ok = ok && manta_bake_particles(fds->fluid, fmd, scene_framenr);
       }
+    }
+    if (!ok) {
+      const char *failed_path = manta_last_failed_file(fds->fluid);
+      angelo_writers::record_failure(
+          N_("Could not write the fluid cache"),
+          failed_path && failed_path[0] ? failed_path : fds->cache_directory);
+      manta_update_pointers(fds->fluid, fmd, false);
+      return;
     }
   }
 
@@ -4514,13 +4535,17 @@ void BKE_fluid_particle_system_destroy(Object *ob, const int particle_type)
 Vector<angelo_writers::Input, 8> BKE_fluid_angelo_cache_inputs(const Object *ob,
                                                                const FluidDomainSettings *fds)
 {
+  using angelo_writers::InputKind;
+  using angelo_writers::Property;
   Vector<angelo_writers::Input, 8> inputs;
   const ID *owner = ob ? &ob->id : nullptr;
-  inputs.append({owner, fds, "FluidDomainSettings", "cache_directory"});
-  for (const char *prop :
-       {"cache_data_format", "cache_mesh_format", "cache_particle_format", "cache_noise_format"})
+  inputs.append({InputKind::Location, owner, fds, Property::FluidDomainSettings_cache_directory});
+  for (const Property property : {Property::FluidDomainSettings_cache_data_format,
+                                  Property::FluidDomainSettings_cache_mesh_format,
+                                  Property::FluidDomainSettings_cache_particle_format,
+                                  Property::FluidDomainSettings_cache_noise_format})
   {
-    inputs.append({owner, nullptr, "FluidDomainSettings", prop});
+    inputs.append({InputKind::Refinement, owner, fds, property});
   }
   return inputs;
 }

@@ -24,22 +24,27 @@ the benchmark grader's ``world_background`` (tests/python/angelo_agent):
 * ``{"shows": "NOTHING"}``: nothing reaches the Surface (the background renders black), or there is no World.
 
 ``strength`` is added when the Background's Strength is a plain value. With the scene, ``shows`` adds its Sun
-lights and the World's brightness (``world_light``). ``fingerprint`` is a cheap digest of the graph's
-structure and input values, the Sky's settings, the Sun lights and the view transform, for telling whether a
-script changed what the World shows. Duck-typed bpy reads, no Blender imports: the module works on any object
+lights and the World's brightness (``world_light``). ``fingerprint`` is a digest of every node's settings and
+exact input values, which links the renderer follows, node groups' graphs, the Sun lights and the view transform, for
+telling whether a script changed what the World shows. Duck-typed bpy reads, no Blender imports: the module works on any object
 with Blender's node attributes.
 """
 
 import colorsys
 import math
+import struct
 
 ENGINE_TARGETS = {"CYCLES": "CYCLES", "BLENDER_EEVEE": "EEVEE"}
 SHADERS = frozenset({"BACKGROUND", "EMISSION"})
 MAX_NODES = 256
 MAX_LABELS = 6
-# A Sky texture's settings (properties, not sockets), so a script that changes only its sun is noticed.
-SKY_PROPERTIES = ("sun_elevation", "sun_rotation", "sun_size", "sun_intensity", "sun_disc", "altitude", "air_density",
+# A Sky texture's settings (properties, not sockets), digested by name too: the module reads any object with Blender's
+# node attributes, and one without RNA (``_settings`` reads nothing of it) still has its sun noticed.
+SKY_PROPERTIES = ("sky_type", "sun_elevation", "sun_rotation", "sun_size", "sun_intensity", "sun_disc", "altitude", "air_density",
                   "aerosol_density", "ozone_density", "sun_direction", "turbidity", "ground_albedo")
+SKY_AND_SUN_SKY = "Angelo Sky"   # sky_nodes.SKY_NODE (Blender-side; test_blender_sky_star_keys checks they agree).
+SKY_AND_SUN_OWNER = "_angelo_sky_owner"   # sky_system.OWNER: on a World Sky and Sun made (checked there too).
+SKY_AND_SUN_WORLD = "_angelo_sky_world"   # sky_system.WORLD_REF: on its scene, the World its sky is (checked too).
 
 
 def colour_family(rgb):
@@ -74,11 +79,15 @@ def _feeds(tree):
     """The link feeding each input, keyed by (node name, socket identifier), as the renderer follows them."""
     feeds = {}
     for link in tree.links:
-        if (getattr(link, "is_muted", False) or not getattr(link, "is_valid", True)
-                or getattr(link.to_socket, "is_unavailable", False)):
-            continue
-        feeds.setdefault((link.to_node.name, link.to_socket.identifier), link)
+        if _follows(link):
+            feeds.setdefault((link.to_node.name, link.to_socket.identifier), link)
     return feeds
+
+
+def _follows(link):
+    """Whether the renderer follows ``link``: not muted, valid, and into an available socket."""
+    return not (getattr(link, "is_muted", False) or not getattr(link, "is_valid", True)
+                or _native(link.to_socket, "is_unavailable"))
 
 
 def _passed_inputs(node):
@@ -120,7 +129,7 @@ def _source(node, feeds, socket):
 
 
 def _value(socket):
-    value = getattr(socket, "default_value", None)
+    value = _native(socket, "default_value")
     try:
         return [round(float(v), 4) for v in value][:3]
     except TypeError:
@@ -138,7 +147,7 @@ def shows(world, engine=None, scene=None):
     needs the live scene (``world_light``): the Sun lights that render beside it and, for a flat colour or a Sky
     the Background shows directly, the scene-linear colour and what the scene's view transform shows of it.
     """
-    result, sky_node, direct = _shows(world, engine)
+    result, sky_node, direct = _shows(world, engine, scene)
     toward = None
     if sky_node is not None:
         from . import world_light
@@ -183,13 +192,35 @@ def lighting(scene, view_layer=None):
         return None
 
 
+def _rendered_worlds(scene, view_layer):
+    """The Worlds the render draws, one per distinct World: each rendered layer's World Override, else the scene's
+    World (``view_layer`` alone when the scene renders it alone, else every used layer)."""
+    if view_layer is not None and getattr(scene.render, "use_single_layer", False):
+        layers = [view_layer]
+    else:
+        layers = [layer for layer in getattr(scene, "view_layers", ()) if getattr(layer, "use", True)]
+    worlds = []
+    for layer in layers or [None]:
+        world = getattr(layer, "world_override", None) or getattr(scene, "world", None)
+        if not any(world == other for other in worlds):
+            worlds.append(world)
+    return worlds
+
+
 def _lighting(scene, view_layer):
     from . import world_light
     engine = getattr(getattr(scene, "render", None), "engine", None)
     if engine == "BLENDER_WORKBENCH":  # Its own studio, matcap or flat light: no scene light or World lights it.
         return {"workbench_light": str(scene.display.shading.light)}
-    shown, sky_node, _direct = _shows(getattr(scene, "world", None), engine)
-    result = {key: shown[key] for key in ("shows", "strength", "color") if key in shown}
+    worlds = _rendered_worlds(scene, view_layer)
+    if len(worlds) > 1:
+        # Rendered layers with different World Overrides each draw their own World, so no one World's facts (what it
+        # shows, its sky's sun, a Sun's angle from it) hold; the scene's lights still light every layer.
+        result = {"shows": "PER_LAYER", "worlds": [None if world is None else str(world.name)[:64] for world in worlds]}
+        sky_node = None
+    else:
+        shown, sky_node, _direct = _shows(worlds[0], engine, scene)
+        result = {key: shown[key] for key in ("shows", "strength", "color") if key in shown}
     toward = None
     if sky_node is not None:
         sky, toward = world_light.sky(sky_node)
@@ -213,7 +244,7 @@ def _lighting(scene, view_layer):
     return result
 
 
-def _shows(world, engine):
+def _shows(world, engine, scene=None):
     """``(shows, sky node or None, whether the Background's Color is that sky directly)``."""
     if world is None:
         return {"world": None, "shows": "NOTHING"}, None, False
@@ -229,7 +260,17 @@ def _shows(world, engine):
     used = used_nodes(tree, output, feeds)
     if not used:
         return dict(result, shows="NOTHING"), None, False
-    sky = next((node for node in used if node.type == "TEX_SKY"), None)
+    # Sky and Sun's own World (it marks the Worlds it makes) holds other Sky Textures (its clouds' lighting probes, a
+    # disc-less copy): its sky is the one it names. Any other World, whatever its nodes are called: the first Sky
+    # Texture reached, as neither a stored flag nor a name says what is seen.
+    skies = [node for node in used if node.type == "TEX_SKY"]
+    getter = getattr(world, "get", None)
+    owner = getter(SKY_AND_SUN_OWNER) if callable(getter) else None
+    # A sky's World: its owner's, or the scene's own (a linked copy shows the sky World it shares while the source
+    # moves on). A copy of it keeps the mark but is the person's World: Sky and Sun lets it go.
+    made = any(callable(getattr(holder, "get", None)) and holder.get(SKY_AND_SUN_WORLD) == world
+               for holder in (owner, scene) if holder is not None)   # The source deleted: the observer's own.
+    sky = next((node for node in skies if made and node.name == SKY_AND_SUN_SKY), skies[0] if skies else None)
     shader = _source(output, feeds, output.inputs["Surface"])
     if shader is not None and shader.type in SHADERS and not feeds.get((shader.name, shader.inputs["Strength"].identifier)):
         result["strength"] = _value(shader.inputs["Strength"])
@@ -247,28 +288,177 @@ def _shows(world, engine):
 
 
 def fingerprint(scene):
-    """A digest of what the scene's World can show: its identity, colour, graph structure and input values."""
+    """What the scene's World can show, as plain values compared exactly (``changed``): its identity and colour, every
+    node with its settings and input values, every link with whether the renderer follows it (``_follows``, as
+    traversal reads it), node groups' graphs, the view transform and the Sun lights. Exact values, every node: a change
+    anywhere in the graph counts. Never hashed: Python's numeric hash equates distinct floats (2**-61 and 1.0)."""
     world = getattr(scene, "world", None)
     engine = getattr(getattr(scene, "render", None), "engine", None)
     if world is None:
         return (engine, None)
-    parts = [engine, world.name, tuple(round(float(v), 6) for v in list(world.color)[:3])]
+    parts = [engine, world.name, tuple(_number(float(v)) for v in list(world.color)[:3])]
     tree = getattr(world, "node_tree", None)
     if tree is not None:
-        for node in list(tree.nodes)[:MAX_NODES]:
-            parts.append((node.name, node.bl_idname, bool(getattr(node, "mute", False)),
-                          bool(getattr(node, "is_active_output", False)), str(getattr(node, "target", "")),
-                          tuple(repr(_value(socket)) for socket in node.inputs)))
-            if node.type == "TEX_SKY":  # Its settings are properties, not inputs: every one a script can set.
-                parts.append((str(node.sky_type), *(repr(getattr(node, name, None)) for name in SKY_PROPERTIES)))
-        parts.extend((link.from_node.name, link.from_socket.identifier, link.to_node.name, link.to_socket.identifier,
-                      bool(getattr(link, "is_muted", False))) for link in list(tree.links)[:MAX_NODES])
+        parts.append(_graph(tree, set()))
     view = getattr(scene, "view_settings", None)  # How bright the World shows (world_light.brightness).
-    parts.append(tuple(repr(getattr(view, name, None)) for name in ("view_transform", "look", "exposure", "gamma")))
-    parts.extend((obj.name, tuple(tuple(round(float(v), 6) for v in row) for row in obj.matrix_world),
-                  float(getattr(obj.data, "energy", 0.0)), bool(getattr(obj, "hide_render", False)))
+    parts.append(tuple(_plain(getattr(view, name, None), set(), 0)   # Floats by their bits, as everywhere.
+                       for name in ("view_transform", "look", "exposure", "gamma")))
+    parts.extend((obj.name, tuple(tuple(_number(float(v)) for v in row) for row in obj.matrix_world),
+                  _number(float(getattr(obj.data, "energy", 0.0))), bool(getattr(obj, "hide_render", False)))
                  for obj in getattr(scene, "objects", ()) if obj.type == "LIGHT" and getattr(obj.data, "type", "") == "SUN")
-    return hash(tuple(parts))
+    return tuple(parts)
+
+
+def _number(value):
+    """A float compared exactly: as itself, but a NaN (never equal to itself, and its sign and payload unseen by ``==``)
+    and a signed zero (equal to the other) by their bits, so equality tells every stored value apart."""
+    return ("bits", struct.pack("<d", value)) if value != value or value == 0.0 else value
+
+
+def _graph(tree, seen):
+    """``tree``'s nodes (name, type, mute, output flags, own settings, sockets with availability and exact values) and
+    links (ends, and whether followed); ``seen``: node groups already digested (a group used twice, or itself)."""
+    nodes = tuple((node.name, node.bl_idname, bool(_native(node, "mute")),
+                   _native(node, "is_active_output"), _native(node, "target"), _settings(node, seen),
+                   _plain(_native(node, "node_tree"), seen, 0),   # A group's graph, a custom group's inherited one too.
+                   tuple(_plain(_native(node, name), seen, 0) for name in SKY_PROPERTIES) if node.type == "TEX_SKY"
+                   else (),
+                   _sockets(node.inputs, seen),
+                   _sockets(getattr(node, "outputs", ()), seen))   # A Value or RGB node's value is its output's.
+                  for node in tree.nodes)
+    links = tuple((link.from_node.name, link.from_socket.identifier, link.to_node.name, link.to_socket.identifier,
+                   bool(_native(link.from_socket, "is_unavailable")), _follows(link)) for link in tree.links)
+    return nodes, links
+
+
+_RNA = {}   # An RNA type (its Python class, or an object's own bl_rna) -> (native names, own settings, the key's owner).
+_GENERATION = [None]   # The runtime RNA declaration epoch _RNA was read at.
+
+
+def _settle_generation():
+    """Forget every type's facts when an add-on has (un)registered a property or class since they were read
+    (``_bpy._rna_declaration_generation``, the process-wide epoch: a removal and an addition that keep a type's
+    property count are a change too), so a name the cache allowed before is never trusted after (reviews r6/r7 of
+    the sky star). One call, no walk of a type's properties."""
+    try:
+        import _bpy
+        generation = _bpy._rna_declaration_generation()
+    except (ImportError, AttributeError):
+        return   # A stand-in without the epoch: the property count decides (_rna_facts).
+    if generation != _GENERATION[0]:
+        _RNA.clear()
+        _GENERATION[0] = generation
+
+
+def _rna_facts(obj):
+    """``(native, own, rna, count)`` for ``obj``'s RNA type, or None without RNA: ``native``, the property names whose
+    definition Blender reads is its own (one an add-on re-registers over Blender's is the add-on's: reading it runs
+    add-on code); ``own``, the native settings its type adds to its bases'. Kept per Python class, which is the RNA
+    type's (an add-on reloaded and registered again defines new classes); other objects with Blender's attributes are
+    told apart by their own bl_rna."""
+    kind = type(obj)
+    rna = getattr(obj, "bl_rna", None)
+    if rna is None:
+        return None
+    key = kind if "bl_rna" in kind.__dict__ else id(rna)
+    _settle_generation()
+    facts = _RNA.get(key)
+    count = len(rna.properties) if _GENERATION[0] is None else None   # Without the epoch (stand-ins): the count.
+    if facts is None or facts[3] != count:
+        props = list(rna.properties)
+        # Blender reads the definition it finds first, the type's own before its bases' (RNA_struct_find_property),
+        # and Struct.properties lists bases first: the last entry of a name is the one read. An add-on's property
+        # on a base (NodeSocket.default_value) leaves a float socket's own definition, and its value, Blender's.
+        found = {}
+        for prop in props:
+            found[prop.identifier] = bool(getattr(prop, "is_runtime", False))
+        native = frozenset(name for name, runtime in found.items() if not runtime)
+        # A setting the bases already have natively (a Node's name, mute) is shared, not the type's own; one an add-on
+        # defines on a base (Node.clamp_result) leaves a Mix's own Clamp Result its own. Bases from the root down, so
+        # the definition the nearest base reads is the one kept.
+        chain, base = [], getattr(rna, "base", None)
+        while base is not None:
+            chain.append(base)
+            base = getattr(base, "base", None)
+        shared = {}
+        for level in reversed(chain):
+            for prop in level.properties:
+                shared[prop.identifier] = bool(getattr(prop, "is_runtime", False))
+        inherited = {name for name, runtime in shared.items() if not runtime}
+        own = tuple(dict.fromkeys(prop.identifier for prop in props
+                                  if prop.identifier in native and prop.identifier not in inherited))
+        facts = _RNA[key] = (native, own, rna, count)   # The rna kept: an id is never reused while it is a key.
+    return facts
+
+
+def _native(obj, name):
+    """``obj.name`` when only Blender defines it (never a property an add-on defines in Python, whose getter is add-on
+    code, run outside the script's Undo step), else None; an object without RNA (the module's duck-typed contract) is
+    read plainly."""
+    facts = _rna_facts(obj)
+    if facts is None:
+        return _read(obj, name)
+    return _read(obj, name) if name in facts[0] else None
+
+
+def _sockets(sockets, seen):
+    return tuple((socket.identifier, bool(_native(socket, "is_unavailable")),
+                  _plain(_native(socket, "default_value"), seen, 0)) for socket in sockets)
+
+
+STRUCT_DEPTH = 3     # Nested settings read: a Color Ramp's elements, a curve's points (every one).
+
+
+def _settings(node, seen):
+    """The values of every setting ``node``'s type adds to the shared Node ones (a Mix's ``data_type``,
+    ``factor_mode``, ``blend_type`` and ``clamp_result``, MixRGB's ``use_clamp``, a Sky's sun, an image, a ramp):
+    read from its RNA, so no node type's list is kept here. Settings an add-on defines in Python (``is_runtime``) are
+    never read: their getters are add-on code, and the digest runs outside the script's Undo step."""
+    facts = _rna_facts(node)
+    if facts is None:
+        return ()
+    return tuple((name, _plain(_read(node, name), seen, STRUCT_DEPTH)) for name in facts[1])
+
+
+def _read(owner, name):
+    try:
+        return getattr(owner, name, None)
+    except (AttributeError, RuntimeError, ReferenceError, TypeError, ValueError):
+        return None
+
+
+def _plain(value, seen, depth):
+    """``value`` as plain, hashable data: numbers exactly as stored (a threshold can turn the smallest change into a
+    visible one), an ID by name and identity (a node group's graph too, each once), a struct's settings, every item
+    of a collection."""
+    if isinstance(value, float):
+        return _number(value)
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted(str(item) for item in value))
+    rna = None if hasattr(value, "foreach_get") else getattr(value, "bl_rna", None)   # A collection: its items.
+    if rna is not None:
+        name = getattr(value, "name_full", None)
+        if isinstance(name, str):   # An ID: by name; a node group's graph is part of what the World shows.
+            # Its identity, not its name: a linked "Glow" from a library "LookDev" and a local "Glow [LookDev]" share
+            # a full name.
+            key = getattr(value, "session_uid", None) or name
+            if hasattr(value, "nodes") and hasattr(value, "links") and key not in seen:
+                seen.add(key)
+                return ("ID", name, key, _graph(value, seen))
+            return ("ID", name, key)
+        if depth <= 0:
+            return type(value).__name__
+        native = _rna_facts(value)[0]
+        return tuple((name, _plain(_read(value, name), seen, depth - 1))
+                     for name in dict.fromkeys(prop.identifier for prop in rna.properties)
+                     if name != "rna_type" and name in native)
+    try:
+        items = list(value)
+    except TypeError:
+        return type(value).__name__
+    return tuple(_plain(item, seen, depth) for item in items)
 
 
 def changed(scene, before):

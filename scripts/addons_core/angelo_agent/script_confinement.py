@@ -51,8 +51,21 @@ PREFERENCES = n_("An agent script can't change Preferences. Ask the person to ch
 DRIVER_CODE = n_("An agent script can't write a driver expression that runs Python. A simple expression (math on the "
                  "driver's variables) works.")
 STYLE_MODULE = n_("An agent script can't set a style module: its Python runs when the scene renders.")
+COLOR_LIBRARY = n_("An agent script can't give OpenImageIO a colour configuration, context or option of its own, or "
+                   "have OpenColorIO merge or pack configurations. OpenImageIO's colour work uses the default "
+                   "configuration; for a configuration of your own, apply a PyOpenColorIO processor to the pixels.")
+COLOR_UNCHECKED = n_("An agent script can't make this OpenColorIO or OpenImageIO call: Angelo couldn't check which files "
+                     "it would read.")
+UNREADABLE_PATH = n_("An agent script can't name a file with a value Angelo can't read as a path, such as a "
+                     "bytearray or text with a null character. Use a plain string.")
+LIBRARY_CRASH = n_("An agent script can't call this OpenImageIO function: in the version Angelo bundles it crashes the "
+                   "app. To read an image's details, use ImageInput.open(path).spec() or "
+                   "ImageCache.get_imagespec(path).")
+LIBRARY_SUBCLASS = n_("An agent script can't make an object of its own subclass of this library class: in the version "
+                      "Angelo bundles, such an object crashes the app when it is freed. Use the library's class itself.")
 REASONS = (PRIVATE, PROGRAMS, NATIVE, GUARD, STARTUP, TOOL_OUTPUT, AUTORUN, OPERATOR, GRANT, NETWORK, PROCESS,
-           PREFERENCES, DRIVER_CODE, STYLE_MODULE)
+           PREFERENCES, DRIVER_CODE, STYLE_MODULE, COLOR_LIBRARY, COLOR_UNCHECKED,
+           UNREADABLE_PATH, LIBRARY_CRASH, LIBRARY_SUBCLASS)
 
 
 def _native():
@@ -92,11 +105,12 @@ def reason_of(error):
 
 # What each judged event is. Files: (argument index, role, dir_fd argument index or None).
 #   role "open": read or write by the open mode; "r": reads; "w": writes; "src": an alias's source (a private file
-#   may not get another name); "target": a link's target (may not reach into or above a private folder);
-#   "fd": a descriptor; "pattern": a glob pattern's folder; "db": an sqlite database name.
+#   may not get another name); "target": a link's target (may not reach into or above a private folder); "move": a
+#   moved path, a write that may carry no protected folder (C: ``Folders::move_refusal``); "fd": a descriptor;
+#   "pattern": a glob pattern's folder; "db": an sqlite database name.
 FILE_EVENTS = {
     "open": ((0, "open", None),),
-    "os.rename": ((0, "w", 2), (1, "w", 3)),
+    "os.rename": ((0, "move", 2), (1, "w", 3)),
     "os.remove": ((0, "w", 1),), "os.rmdir": ((0, "w", 1),), "os.mkdir": ((0, "w", 2),),
     "os.chmod": ((0, "w", 2),), "os.chown": ((0, "w", 3),), "os.utime": ((0, "w", 3),),
     "os.truncate": ((0, "w", None),), "os.chflags": ((0, "w", None),), "os.lchflags": ((0, "w", None),),
@@ -106,7 +120,7 @@ FILE_EVENTS = {
     "os.setxattr": ((0, "w", None),), "os.removexattr": ((0, "w", None),),
     "shutil.copyfile": ((0, "r", None), (1, "w", None)), "shutil.copymode": ((0, "r", None), (1, "w", None)),
     "shutil.copystat": ((0, "r", None), (1, "w", None)), "shutil.copytree": ((0, "r", None), (1, "w", None)),
-    "shutil.move": ((0, "w", None), (1, "w", None)), "shutil.rmtree": ((0, "w", 1),),
+    "shutil.move": ((0, "move", None), (1, "w", None)), "shutil.rmtree": ((0, "w", 1),),
     "shutil.chown": ((0, "w", None),), "shutil.make_archive": ((0, "w", None), (2, "r", None)),
     "shutil.unpack_archive": ((0, "r", None), (1, "w", None)),
     "sqlite3.connect": ((0, "db", None),), "glob.glob": ((0, "pattern", None),),
@@ -145,6 +159,16 @@ def confined():
     return check() if check is not None else False
 
 
+def agent_modal():
+    """Whether this thread is inside the modal of an operator an agent script started. Such a modal runs unconfined
+    (C tags its handler), yet what it does is the agent's: a tool that commits on the person's key refuses then. False
+    without the C module (a host test's stand-in may answer through ``_hook["agent_modal"]``)."""
+    if _guard is not None:
+        return bool(_guard.in_agent_modal())
+    check = _hook.get("agent_modal")
+    return bool(check()) if check is not None else False
+
+
 def defer(function):
     """``function`` wrapped to run confined wherever it runs later (a timer, a handler, a thread)."""
     return _guard.defer(function) if _guard is not None else _hook["defer"](function)
@@ -174,13 +198,30 @@ def run_confined(source, namespace, compiler=None, call_id="", finish=None):
     runs scripts without the add-on registered): through the same ``install_app`` the add-on calls, once. It can't
     be installed while confined, and a run it can't install for is refused (the C side fails closed)."""
     from . import share_refusal_notice
+    _ensure_sealed()   # No agent code before the wrapped operators' seal exists (AUD-PB-01).
     with share_refusal_notice.attributed(call_id):   # A share it is refused is named in its chat, to the person.
         if _guard is not None:
             _ensure_installed()
             return _guard.run_confined(source, MARK, namespace, call_id, compiler, finish)
         code = (compiler(source, namespace=namespace) if compiler is not None
                 else compile(source, MARK, "exec", dont_inherit=True))
-        return _run_python(code, namespace, finish)
+        return _run_python(code, namespace, finish, call_id.split("/", 1)[0] if "/" in call_id else "")
+
+
+def _ensure_sealed():
+    """The agent's wrapped operators registered and sealed before the first agent code (``wrapped_op_seal``), in a
+    window and in a worker alike; nothing when Blender is not here (a host test)."""
+    try:
+        import bpy  # noqa: F401
+    except ImportError:
+        return
+    if confined():   # Agent code never seals (a script's nested run): the seal is already there or never will be.
+        return
+    from . import wrapped_op_seal
+    try:
+        wrapped_op_seal.ensure_sealed()
+    except Exception as error:   # noqa: BLE001  A seal failure refuses only the wrapped operations, never a script.
+        print("Angelo: the agent's wrapped operations could not be sealed: %s" % error)
 
 
 def _ensure_installed():
@@ -204,9 +245,12 @@ def _ensure_installed():
 _tls_prepared = []
 
 
-def _run_python(code, namespace, finish=None):
-    """``exec`` then ``end``, raise or not (the Python hook's runner: what runs here is agent code)."""
+def _run_python(code, namespace, finish=None, chat=""):
+    """``exec`` then ``end``, raise or not (the Python hook's runner: what runs here is agent code), for the chat
+    ``chat`` (its own folder open to it, as in C: ``open_chat_workspaces``)."""
     findings, finished = [], None
+    if _hook:
+        _hook["run_chat"](chat)
     try:
         exec(code, namespace)
         if finish is not None:
@@ -216,14 +260,27 @@ def _run_python(code, namespace, finish=None):
     return findings if finish is None else (findings, finished)
 
 
-def open_folder(folder, private_names=()):
-    """Let a confined script use ``folder`` freely though it lies inside a private folder: the chat's default
-    workspace, opened as the file tools open it (``files.FileWorkspace(own=)``). Below it, a private folder at or
-    inside it and a folder named one of ``private_names`` stay private. Add-only; refused while confined."""
+_chat_parents = []   # What ``open_chat_workspaces`` was given before the Python hook was built (applied at install).
+
+
+def open_chat_workspaces(parent, private_names=()):
+    """``parent`` holds one folder per chat (``chat_workspace``): a confined script uses the folder of the chat it runs
+    for (``run_confined``'s ``<chat id>/<call id>``) freely, though it lies inside a private folder, and no other
+    chat's. Below it, a folder named one of ``private_names`` stays private. Add-only; refused while confined."""
     if _guard is not None:
-        _guard.add_open_roots([str(folder)], list(private_names))
+        _guard.add_chat_workspaces([str(parent)], list(private_names))
     elif _hook:
-        _hook["add_open_roots"]([str(folder)], list(private_names))
+        _hook["add_chat_workspaces"]([str(parent)], list(private_names))
+    else:
+        _chat_parents.append((str(parent), tuple(private_names)))
+
+
+def retire_chat(chat_id):
+    """The chat ``chat_id`` was deleted: what its scripts left (a timer, a thread, a job) runs for no chat from now on,
+    so it opens no chat's folder; a restore runs the chat under a new handle (C, ``chat_retire``). Refused while
+    confined. Outside the app there is nothing to retire."""
+    retire = getattr(_guard, "retire_chat", None) if _guard is not None else None
+    return bool(retire(str(chat_id))) if retire is not None else False
 
 
 def set_sweep(begin, end):
@@ -260,5 +317,7 @@ def install(private=(), write_only=(), families=(), trusted=(), platform=None, t
     from . import script_confinement_hook
     script_confinement_hook.build(checks, parts)
     parts["add_roots"](private, write_only, families, trusted, tool_output)
+    for parent, names in _chat_parents:
+        parts["add_chat_workspaces"]([parent], list(names))
     _hook = MappingProxyType(parts)   # Read-only: a script cannot swap what Angelo's own callers reach here.
     return True

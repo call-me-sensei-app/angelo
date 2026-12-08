@@ -9,15 +9,17 @@ held-out rigs. These pin the pure parts on stand-ins. No Blender.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+from suite_isolation import next_session_uid  # Stub session ids: never reused (suite_isolation).
 
 import sys
 import unittest
 from array import array
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-from angelo_agent import change_feed, motion_facts, motion_guards, motion_scope  # noqa: E402
+from angelo_agent import change_feed, motion_facts, motion_frames, motion_guards, motion_scope  # noqa: E402
 from angelo_agent.program_completion import commit_facts  # noqa: E402
 from angelo_agent.scene_spec import validate_scene  # noqa: E402
 
@@ -39,7 +41,7 @@ def keyed(*frames):
     strip = SimpleNamespace(channelbag=lambda slot: bag)
     action = SimpleNamespace(layers=[SimpleNamespace(strips=[strip])])
     animation = SimpleNamespace(action=action, action_slot=object(), drivers=[], nla_tracks=[])
-    return SimpleNamespace(animation_data=animation, parent=None, as_pointer=lambda value=id(points): value)
+    return SimpleNamespace(animation_data=animation, parent=None, session_uid=next_session_uid())
 
 
 class ChangedNames(unittest.TestCase):
@@ -76,7 +78,7 @@ def thing(name, parent=None, keys=False, constraints=(), modifiers=(), kind="MES
     obj = SimpleNamespace(name=name, parent=parent, parent_type=parent_type, animation_data=animation,
                           constraints=list(constraints), modifiers=list(modifiers), type=kind, data=data,
                           instance_type="NONE", rigid_body=None)
-    obj.as_pointer = lambda value=id(obj): value
+    obj.session_uid = next_session_uid()   # As a real ID: a never-reused number (motion_facts keys by it).
     return obj
 
 
@@ -278,6 +280,256 @@ class Feed(unittest.TestCase):
         change_feed.collect(graph(20, "Scrubbed rig"))  # frame_current set by the script: every animated object.
         change_feed.collect(graph(20, "Edited after"))  # Same frame: an edit.
         self.assertEqual(set(found), {"Edited after"})
+
+
+class Removable:
+    """Stand-in Blender Object whose RNA reads raise ReferenceError once removed."""
+
+    def __init__(self, name, uid, *, parent=None, keys=False, kind="MESH"):
+        self._name, self._uid, self._dead = name, uid, False
+        self._parent = parent
+        self._animation = keyed(1, 120).animation_data if keys else None
+        self._type = kind
+
+    def remove(self):
+        self._dead = True
+
+    def _live(self):
+        if self._dead:
+            raise ReferenceError("StructRNA of type Object has been removed")
+
+    @property
+    def name(self):
+        self._live()
+        return self._name
+
+    @property
+    def session_uid(self):
+        self._live()
+        return self._uid
+
+    @property
+    def parent(self):
+        self._live()
+        return self._parent
+
+    @property
+    def parent_type(self):
+        self._live()
+        return "OBJECT"
+
+    @property
+    def animation_data(self):
+        self._live()
+        return self._animation
+
+    @property
+    def constraints(self):
+        self._live()
+        return []
+
+    @property
+    def modifiers(self):
+        self._live()
+        return []
+
+    @property
+    def type(self):
+        self._live()
+        return self._type
+
+    @property
+    def data(self):
+        self._live()
+        return None
+
+    @property
+    def instance_type(self):
+        self._live()
+        return "NONE"
+
+    @property
+    def is_instancer(self):
+        self._live()
+        return False
+
+    @property
+    def rigid_body(self):
+        self._live()
+        return None
+
+    def evaluated_get(self, _depsgraph):
+        self._live()
+        return SimpleNamespace(is_evaluated=True)
+
+
+class RemovalAndRestoration(unittest.TestCase):
+    def _window(self, objects):
+        scene = SimpleNamespace(frame_start=1, frame_end=120,
+                                objects=SimpleNamespace(get=lambda n: next((o for o in objects if o.name == n), None)))
+        return SimpleNamespace(scene=scene, view_layer=SimpleNamespace(depsgraph=SimpleNamespace()))
+
+    def test_removed_names_are_deduplicated_and_overflow_count_sits_beside_the_names(self):
+        items = [Removable(label, idx + 1) for idx, label in enumerate(("Alpha", "Beta", "Gamma", "Delta", "Epsilon"))]
+        tracked = {}
+        motion_facts._track(tracked, items)
+        motion_facts._track(tracked, items)  # Duplicate tracking (top + held + parts) never repeats a name.
+        self.assertIsNone(motion_facts._removed(tracked))
+        items[0].remove()
+        one = motion_facts._removed(tracked)
+        self.assertEqual(
+            str(one), "'Alpha' was removed while the scene was read or put back (a handler of the scene's): read it again")
+        self.assertTrue(one.restored)
+        items[1].remove()
+        self.assertTrue(str(motion_facts._removed(tracked)).startswith("'Alpha', 'Beta' were removed "))
+        items[2].remove()
+        self.assertTrue(str(motion_facts._removed(tracked)).startswith("'Alpha', 'Beta', 'Gamma' were removed "))
+        items[3].remove()
+        four = motion_facts._removed(tracked, restored=False)
+        self.assertEqual(
+            str(four),
+            "'Alpha', 'Beta', 'Gamma' and 1 more were removed while the scene was read or put back "
+            "(a handler of the scene's): read it again")
+        self.assertFalse(four.restored)
+        items[4].remove()
+        self.assertTrue(str(motion_facts._removed(tracked)).startswith(
+            "'Alpha', 'Beta', 'Gamma' and 2 more were removed "))
+
+    def test_opening_update_removal_stops_before_planning_for_at_frames_and_after_edit(self):
+        top = Removable("QA Top", 10, keys=True)
+        child = Removable("QA Child", 11, parent=top)
+        window = self._window([top, child])
+
+        def fake_sampler(on_open):
+            class FakeSampler:
+                def __init__(self, *_a, **_kw):
+                    self.restored, self.value = True, None
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_exc):
+                    return False
+
+                def open(self):
+                    on_open()
+                    return None
+            return FakeSampler
+
+        # Removing the requested top during Sampler.open() returns a named reason without running plan().
+        with mock.patch.object(motion_frames, "Sampler", fake_sampler(top.remove)), \
+             mock.patch.object(motion_facts, "parts", side_effect=AssertionError("plan must not run")):
+            result = motion_facts.at_frames(window, top, [1, 120])
+        self.assertEqual(result["frames"], [1, 120])
+        self.assertIn("'QA Top' was removed", result["not_measured"])
+        self.assertIs(type(result["not_measured"]), str)
+
+        # Already-dead object passed to at_frames returns a clean not_measured without crashing.
+        already_gone = motion_facts.at_frames(window, top, [1, 120])
+        self.assertIn("not_measured", already_gone)
+
+        # Removing an edited child during Sampler.open() while its top survives never passes the dead child to frames_for.
+        top2 = Removable("QA Top", 20, keys=True)
+        child2 = Removable("QA Child", 21, parent=top2)
+        window2 = self._window([top2, child2])
+        with mock.patch.object(motion_frames, "Sampler", fake_sampler(child2.remove)), \
+             mock.patch.object(motion_facts, "frames_for", side_effect=AssertionError("frames_for must not run")):
+            edited = motion_facts.after_edit(window2, objects=[child2])
+        self.assertIn("'QA Child' was removed", edited["not_measured"])
+        self.assertTrue(motion_facts._alive(top2))
+
+    def test_unread_removal_and_frame_not_restored_are_preserved_across_all_paths(self):
+        for kind in ("at_frames", "after_edit", "zero_frames", "one_frame"):
+            with self.subTest(kind=kind):
+                top = Removable("QA Top", 30, keys=True)
+                unread = Removable("QA Unread", 31, parent=top)
+                groups = {top.session_uid: {"parts": [top], "unread": [unread], "more": False}}
+                sample = {top.session_uid: {"origin": [0.0, 0.0, 0.0], "own": None, "bounds": None,
+                                            "matrix": None, "center": None, "space": None, "parent": None}}
+                frame_calls = []
+
+                def frame_set(frame, subframe=0.0):
+                    frame_calls.append((frame, subframe))
+                    # Restoration sets the playhead back to 30; simulate a handler displacing it to 99.
+                    scene.frame_current = 99 if frame == 30 else frame
+
+                scene = SimpleNamespace(
+                    frame_start=1, frame_end=120, frame_current=30, frame_subframe=0.0, camera=None, session_uid=1,
+                    view_layers=[], frame_set=frame_set,
+                    objects=SimpleNamespace(get=lambda n: next((o for o in (top, unread) if o.name == n), None)))
+
+                def on_restore_update():
+                    if kind in ("at_frames", "after_edit"):
+                        unread.remove()
+
+                layer = SimpleNamespace(depsgraph=SimpleNamespace(), update=on_restore_update)
+                window = SimpleNamespace(scene=scene, view_layer=layer)
+                ticks = iter([0.0, 0.0, 0.2, 0.2, 0.4, 0.6]) if kind == "one_frame" else iter([0.0] * 16)
+
+                class StepSampler(motion_frames.Sampler):
+                    def open(self):
+                        self.started = self.clock()
+                        self.frame, self.subframe, self.camera = scene.frame_current, scene.frame_subframe, scene.camera
+                        self.channels = SimpleNamespace(read=lambda: [], values=[], entries=[])
+                        self.opened = True
+                        return None
+
+                def measure(*_args):
+                    if kind == "zero_frames":
+                        raise ReferenceError("vanished during first measurement after frame_set")
+                    return sample
+
+                with mock.patch.object(motion_frames, "Sampler", StepSampler), \
+                     mock.patch.object(motion_frames, "_changed") as changed, \
+                     mock.patch.object(motion_facts, "parts", return_value=groups), \
+                     mock.patch.object(motion_facts, "_measure", side_effect=measure):
+                    if kind == "at_frames":
+                        result = motion_facts.at_frames(window, top, [1, 120], clock=lambda: next(ticks))
+                    else:
+                        result = motion_facts.after_edit(window, objects=[top], clock=lambda: next(ticks))
+                self.assertTrue(result.get("frame_not_restored"), result)
+                self.assertIn("not_measured", result)
+                changed.assert_called_once_with(scene)
+                if kind in ("at_frames", "after_edit"):
+                    self.assertIn("'QA Unread' was removed", result["not_measured"])
+                    self.assertEqual(result["not_measured"].count("QA Unread"), 1)
+                elif kind == "zero_frames":
+                    self.assertEqual(frame_calls, [(1, 0.0), (30, 0.0)])
+                    self.assertEqual(result["not_measured"], "a frame's evaluation would take longer than a read may")
+                elif kind == "one_frame":
+                    self.assertEqual(result["frames"], [1])
+                    self.assertIn("only frame 1", result["not_measured"])
+
+    def test_sampler_close_skips_restore_when_unmoved_and_handles_removed_camera(self):
+        frame_calls, update_calls = [], []
+
+        class FreedCamera:
+            def __ne__(self, _other):
+                raise ReferenceError("StructRNA of type Object has been removed")
+
+        scene = SimpleNamespace(
+            frame_current=10, frame_subframe=0.0, camera=None, session_uid=1, view_layers=[],
+            frame_set=lambda frame, subframe=0.0: frame_calls.append((frame, subframe)))
+        layer = SimpleNamespace(depsgraph=SimpleNamespace(), update=lambda: update_calls.append(1))
+        window = SimpleNamespace(scene=scene, view_layer=layer)
+
+        # Unmoved sampler: close() must not run frame_set or layer.update().
+        sampler = motion_frames.Sampler(window)
+        sampler.opened, sampler.frame, sampler.subframe, sampler.camera = True, 10, 0.0, None
+        sampler.close()
+        self.assertEqual(frame_calls, [])
+        self.assertEqual(update_calls, [])
+        self.assertTrue(sampler.restored)
+
+        # Moved sampler whose captured camera was removed: close() finishes restoration without ReferenceError.
+        sampler2 = motion_frames.Sampler(window)
+        sampler2.opened, sampler2._moved = True, True
+        sampler2.frame, sampler2.subframe, sampler2.camera = 10, 0.0, FreedCamera()
+        sampler2.channels = SimpleNamespace(read=lambda: [], values=[], entries=[])
+        sampler2.close()
+        self.assertEqual(frame_calls, [(10, 0.0)])
+        self.assertEqual(update_calls, [1])
+        self.assertTrue(sampler2.restored)
 
 
 if __name__ == "__main__":

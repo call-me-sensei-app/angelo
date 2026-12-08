@@ -61,7 +61,7 @@ class TableLayoutTests(unittest.TestCase):
         return self.fake.dimensions(0, visual(value))[0]
 
     def wrap(self, value, width):
-        return list(self.canvas_wrap.iter_wrap(value, width, SIZE, 0))
+        return list(self.canvas_wrap.selectable(value, width, SIZE, 0))
 
     def lay(self, markdown, width):
         table = next(block for block in self.blocks.parse(markdown) if block.kind == "table")
@@ -93,7 +93,7 @@ class TableLayoutTests(unittest.TestCase):
                     self.assertEqual(frame[4], height)
                     edges = (0,) + frame[5] + (frame[3],)
                     for op in runs:
-                        _kind, x, dy, row, _size, _role = op
+                        _kind, x, dy, row, _size, _role, _prefix, _mapping = op
                         drawn = sum(self.measure(value) for value, _k, _u in row)
                         column = max(i for i, edge in enumerate(edges[:-1]) if edge <= x)
                         self.assertLessEqual(x + drawn, edges[column + 1] + 0.5,
@@ -183,6 +183,21 @@ class TableLayoutTests(unittest.TestCase):
         url = next(url for op in runs for _value, kind, url in op[3] if kind == "link")
         self.assertTrue(url.startswith("https://docs.blender.org/"))
 
+    def test_ltr_isolates_keep_inline_spans_in_grids_and_stacked_cells(self):
+        from angelo_agent import rtl_text
+        url = "https://example.invalid/rotate"
+        label, code = rtl_text.isolate("Rotate"), rtl_text.isolate("turn(45)")
+        prefix = rtl_text.isolate("Use")
+        markdown = f"| Step | Value |\n|---|---|\n| {prefix} [{label}]({url}) | `{code}` |"
+        for width in (114, 500):
+            with self.subTest(width=width):
+                _, _, rows, _ = self.lay(markdown, width)
+                runs = [run for row in rows for run in row[3]]
+                self.assertEqual("".join(value for value, kind, target in runs if (kind, target) == ("link", url)),
+                                 "Rotate")
+                self.assertEqual("".join(value for value, kind, _ in runs if kind == "code"), "turn(45)")
+                self.assertTrue(all(value == rtl_text.strip_isolates(value) for value, _, _ in runs))
+
     def test_right_to_left_cells_are_drawn_whole(self):
         _table, _frame, runs, _height = self.lay("| الاسم | القيمة |\n|---|---|\n| **زجاج** | `1.45` |", 700)
         self.assertEqual(len(runs), 4, "nothing wraps at this width")
@@ -207,22 +222,12 @@ class ReplyLayoutTests(unittest.TestCase):
             fake.size(0, size)
             return fake.dimensions(0, value)[0]
 
-        def wrap(value, width, size, font, ordered=True):
-            rows, words = [], value.split(" ")
-            line = ""
-            for word in words:
-                candidate = (line + " " + word).strip()
-                if line and measure(candidate, size) > width:
-                    rows.append((line, 0))
-                    line = word
-                else:
-                    line = candidate
-            return rows + [(line, 0)]
-
-        view = types.SimpleNamespace(measure=measure, wrap=wrap)
+        view = types.SimpleNamespace(measure=measure)
         text = "Before.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter."
-        with mock.patch.object(chat_replies, "_view", lambda: view):
-            ops, height = chat_replies._layout(text, 400, SIZE, LINE, 0, 0, 1.0)
+        with mock.patch.dict(sys.modules, {"blf": fake}):
+            from angelo_agent import canvas_wrap
+            with mock.patch.object(canvas_wrap, "blf", fake), mock.patch.object(chat_replies, "_view", lambda: view):
+                ops, height = chat_replies._layout(text, 400, SIZE, LINE, 0, 0, 1.0)
         kinds = [op[0] for op in ops]
         self.assertEqual(kinds[0], "runs")
         table = kinds.index("table")

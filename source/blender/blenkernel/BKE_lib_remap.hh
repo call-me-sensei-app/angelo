@@ -141,6 +141,12 @@ enum {
    * clear the pointer.
    */
   ID_REMAP_SKIP_LIB_LINKED_POINTERS = 1 << 21,
+  /**
+   * Do not remap loop-back pointers (#IDWALK_CB_LOOPBACK, e.g. `Collection::runtime::parents`) or
+   * runtime-only handles ignored by file I/O (#IDWALK_CB_READFILE_IGNORE |
+   * #IDWALK_CB_WRITEFILE_IGNORE, e.g. `CollectionImport::runtime::archive_library`).
+   */
+  ID_REMAP_SKIP_LOOPBACK_AND_RUNTIME_IO_IGNORE = 1 << 22,
 };
 
 enum eIDRemapType {
@@ -173,6 +179,12 @@ void BKE_libblock_remap_multiple(Main *bmain,
  * case e.g. in read-file process.
  *
  * WARNING: This call will likely leave the given BMain in invalid state in many aspects.
+ *
+ * Angelo: it counts no users and repairs no collection, so a remap that leaves a duplicate leaves
+ * its collection tagged dirty. The caller recomputes user counts
+ * (#BKE_main_id_refcount_recompute) before anything relies on them; a counting remap that repairs
+ * the collection first would give back users this call never counted (file reading's
+ * setup_app_data relinks before its recompute in blendfile.cc, which the recompute then corrects).
  */
 void BKE_libblock_remap_multiple_raw(Main *bmain,
                                      bke::id::IDRemapper &mappings,
@@ -228,9 +240,23 @@ void BKE_libblock_relink_multiple(Main *bmain,
 void BKE_libblock_relink_to_newid(Main *bmain, ID *id, int remap_flag) ATTR_NONNULL();
 
 using BKE_library_free_notifier_reference_cb = void (*)(const void *);
+/** Angelo: clears the notifiers of many references in one pass over the queue (see
+ * #BKE_library_callback_free_notifier_references_set). */
+using BKE_library_free_notifier_references_cb = void (*)(const Set<const void *> &references);
 using BKE_library_remap_editor_id_reference_cb = void (*)(const bke::id::IDRemapper &mappings);
 
 void BKE_library_callback_free_notifier_reference_set(BKE_library_free_notifier_reference_cb func);
+/**
+ * Angelo: when set, a remap that deletes every ID it maps (#BKE_libblock_remap_multiple_locked,
+ * which batch deletion uses) clears their notifiers with one call after all of them are processed,
+ * instead of one call per ID: each call scans the whole notifier queue, so deleting N IDs while
+ * the queue holds M notifiers cost N * M, and with this N + M (measured on the stacked scatter
+ * branch at 12e3b9c2f32, Linux, deleting 80,000 objects a script linked: 11.75 s without, 0.30 s
+ * with; median of 3). A remap that replaces IDs clears per ID as before. Only the notifier cleanup
+ * is batched: other per-ID post-processing is unchanged, so deleting many objects while many
+ * others survive can still scan the survivors once per deleted object.
+ */
+void BKE_library_callback_free_notifier_references_set(BKE_library_free_notifier_references_cb func);
 void BKE_library_callback_remap_editor_id_reference_set(
     BKE_library_remap_editor_id_reference_cb func);
 

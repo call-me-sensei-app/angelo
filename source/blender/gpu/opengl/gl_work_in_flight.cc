@@ -41,16 +41,24 @@ void GLWorkInFlight::begin_work()
 {
   GLsync async_fence_prev = async_fences_[work_index_];
   if (async_fence_prev != 0) {
-    while (glClientWaitSync(async_fence_prev, GL_SYNC_FLUSH_COMMANDS_BIT, 1000) ==
-           GL_TIMEOUT_EXPIRED)
-    {
-      /* Repeat until the work has finished. */
+    /* Flush once on the initial wait and block with a 1s timeout instead of busy-spinning every
+     * microsecond with repeated GL command-stream flushes. */
+    GLenum status = glClientWaitSync(async_fence_prev, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+    while (status == GL_TIMEOUT_EXPIRED) {
+      status = glClientWaitSync(async_fence_prev, 0, 1000000000ULL);
+    }
+    if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED) {
+      glDeleteSync(async_fence_prev);
+      async_fences_[work_index_] = 0;
     }
   }
 }
 
 void GLWorkInFlight::end_work()
 {
+  if (async_fences_[work_index_] != 0) {
+    glDeleteSync(async_fences_[work_index_]);
+  }
   async_fences_[work_index_] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
   work_index_ = (work_index_ + 1) % async_fences_.size();
 }

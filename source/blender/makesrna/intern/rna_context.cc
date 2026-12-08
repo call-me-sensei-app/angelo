@@ -168,8 +168,12 @@ static PointerRNA rna_Context_scene_get(PointerRNA *ptr)
 static PointerRNA rna_Context_view_layer_get(PointerRNA *ptr)
 {
   bContext *C = static_cast<bContext *>(ptr->data);
-  return RNA_pointer_create_id_subdata(
-      *reinterpret_cast<ID *>(CTX_data_scene(C)), RNA_ViewLayer, CTX_data_view_layer(C));
+  Scene *scene = CTX_data_scene(C);
+  ViewLayer *view_layer = CTX_data_view_layer(C);
+  if (scene == nullptr || view_layer == nullptr) {
+    return {};
+  }
+  return RNA_pointer_create_id_subdata(scene->id, RNA_ViewLayer, view_layer);
 }
 
 static void rna_Context_engine_get(PointerRNA *ptr, char *value)
@@ -212,8 +216,12 @@ static PointerRNA rna_Context_tool_settings_get(PointerRNA *ptr)
           *reinterpret_cast<ID *>(scene), RNA_ToolSettings, toolsettings);
     }
   }
-  return RNA_pointer_create_id_subdata(
-      *reinterpret_cast<ID *>(CTX_data_scene(C)), RNA_ToolSettings, CTX_data_tool_settings(C));
+  Scene *scene = CTX_data_scene(C);
+  ToolSettings *toolsettings = CTX_data_tool_settings(C);
+  if (scene == nullptr || toolsettings == nullptr) {
+    return {};
+  }
+  return RNA_pointer_create_id_subdata(scene->id, RNA_ToolSettings, toolsettings);
 }
 
 static PointerRNA rna_Context_preferences_get(PointerRNA * /*ptr*/)

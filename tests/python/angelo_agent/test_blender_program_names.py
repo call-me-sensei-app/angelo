@@ -62,7 +62,7 @@ from angelo_agent.blender_tools import BlenderExecutor  # noqa: E402
 from angelo_agent.controller import Controller, ToolCall, ToolDispatchBudget  # noqa: E402
 from angelo_agent.program_names import private_name  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import commit_operator, no_stages  # noqa: E402
+from program_qa_helpers import commit_operator, commit_qa_job, no_stages  # noqa: E402
 
 REPORT = {"checks": {}, "cases": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path,
           "version": bpy.app.version_string}
@@ -149,7 +149,7 @@ def qa_commit(arguments, before_commit=None):
         return dict(staged, ok=False)
     if before_commit is not None:
         before_commit()
-    bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    commit_qa_job(job)
     return dict(job.result, ok=job.result.get("status") == "committed")
 
 
@@ -343,7 +343,7 @@ def s5_preview_accept_qa(storage):
               and abs(objects()["Camera"].location.x - OLD_CAMERA_X) < 1e-4 and clean())
         accepted = native.begin(window(), "angelo_accept_preview", {"preview_id": result["preview_id"]})
         check(label + "_accepted_ready", settle(accepted).get("ready_to_commit"))
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=accepted.id)
+        commit_qa_job(accepted)
     record(label, dict(accepted.result, ok=accepted.result.get("status") == "committed"))
     check(label + "_commits", accepted.result.get("status") == "committed")
     replaced(label + "_names_after_accept")

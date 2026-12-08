@@ -102,7 +102,34 @@ def main():
         else:
             check('rejected_'+name+'_'+member,False)
     check('no_scene_changes',before==(len(bpy.data.objects),len(bpy.data.meshes),tuple(tuple(v.co) for v in bpy.data.objects['Cube'].data.vertices)))
+    operator_lifecycle(lookup,refusal_code)
     report['success']=True
+
+
+def operator_lifecycle(lookup,refusal_code):
+    """An operator looked up, then unregistered and registered again under the same id with another property (an
+    add-on reload), reads as the new registration; once gone it is a VALIDATION miss. The lookup once kept the first
+    registration's RNA, a wrapper of memory the reload freed (Mac 2 audit AUD-W4-02)."""
+    def make(prop_name):
+        cls=type('ANGELO_OT_api_lookup_probe',(bpy.types.Operator,),{
+            'bl_idname':'angelo.api_lookup_probe','bl_label':'Probe','execute':lambda self,context:{'FINISHED'},
+            '__annotations__':{prop_name:bpy.props.FloatProperty(name=prop_name)}})
+        bpy.utils.register_class(cls)
+        return cls
+    first=make('first_size')
+    names=lambda: {item['name'] for item in lookup(name='angelo.api_lookup_probe',limit=64)['items']}
+    check('lifecycle_first_registration','first_size' in names())
+    bpy.utils.unregister_class(first)
+    second=make('second_size')
+    check('lifecycle_reregistered_reads_the_new_one',names()=={'second_size'} or ('second_size' in names()
+          and 'first_size' not in names()))
+    bpy.utils.unregister_class(second)
+    try:
+        lookup(name='angelo.api_lookup_probe')
+    except ValueError as error:
+        check('lifecycle_gone_is_a_validation_miss',refusal_code(error)=='VALIDATION')
+    else:
+        check('lifecycle_gone_is_a_validation_miss',False)
 
 
 try:

@@ -37,6 +37,7 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "BKE_angelo_id_ownership.hh"
 #include "BKE_context.hh"
 #include "BKE_layer.hh"
 #include "BKE_main.hh"
@@ -85,6 +86,9 @@ static const char *opname_as_py(const char *opname, char opname_buf[OP_MAX_TYPEN
 static void bpy_op_view_layer_update(bContext *C)
 {
   Main *bmain = CTX_data_main(C);
+  if (bmain == nullptr) {
+    return;
+  }
   ViewLayer *view_layer = CTX_data_view_layer(C);
 
   BKE_main_view_layers_synced_ensure(bmain);
@@ -268,6 +272,15 @@ static std::optional<wmOperatorStatus> bpy_op_fn_call_impl(const char *opname,
                  opname_as_py(opname, opname_buf));
     return std::nullopt;
   }
+  /* Angelo: an operator run from inside a class's read-only function (an `update=` a draw triggered re-enables
+   * writes) could load a file or disable an add-on while Blender still draws with what it frees. */
+  if (const char *refusal = pyrna_class_lifetime_refusal()) {
+    PyErr_Format(PyExc_RuntimeError,
+                 "Calling operator \"bpy.ops.%s\" error, %s",
+                 opname_as_py(opname, opname_buf),
+                 refusal);
+    return std::nullopt;
+  }
 
   if (context_str) {
     int context_int = int(context);
@@ -447,6 +460,76 @@ static PyObject *bpy_op_fn_call(BPyOpFunction *self, PyObject *args, PyObject *k
   }
 
   /* Return `retval` flag as a set. */
+  return pyrna_enum_bitfield_as_set(rna_enum_operator_return_items, int(*result));
+}
+
+PyDoc_STRVAR(
+    /* Wrap. */
+    bpy_op_fn_angelo_call_sealed_doc,
+    ".. method:: _angelo_call_sealed(expected_class, context='EXEC_DEFAULT', undo=False, /, **kwargs)\n"
+    "\n"
+    "Angelo: call the operator only when the one registered under its name now is ``expected_class``.\n"
+    "Unlike a plain call it runs no view-layer update first (the caller updated and checked the class), so no\n"
+    "Python runs between this check and Blender finding the operator: a class registered under the name since\n"
+    "the caller's check never gets its ``poll`` or ``execute`` run (doc/angelo/wrapped_ops.rst, \"The runner\").\n"
+    "\n"
+    ":raises RuntimeError: ``ANGELO_SEALED_MISMATCH`` when another class (or none) is registered under the name.\n");
+static PyObject *bpy_op_fn_angelo_call_sealed(BPyOpFunction *self, PyObject *args, PyObject *kwargs)
+{
+  bContext *C = BPY_context_get();
+  if (C == nullptr) [[unlikely]] {
+    PyErr_SetString(PyExc_RuntimeError, "Context is None, cannot call an operator");
+    return nullptr;
+  }
+  if (kwargs && !PyC_Dict_CheckKeysAreStrings(kwargs)) {
+    PyErr_SetString(PyExc_TypeError, "keywords must be strings");
+    return nullptr;
+  }
+  if (PyTuple_GET_SIZE(args) < 1) {
+    PyErr_SetString(PyExc_TypeError, "_angelo_call_sealed() takes the expected operator class first");
+    return nullptr;
+  }
+  if (BPY_angelo_guard_confined()) {
+    BPY_angelo_guard_raise("The sealed call is the runner's, not agent scripts'", "_angelo_call_sealed");
+    return nullptr;
+  }
+  PyObject *expected = PyTuple_GET_ITEM(args, 0);
+  PyObject *rest = PyTuple_GetSlice(args, 1, PyTuple_GET_SIZE(args));
+  if (rest == nullptr) {
+    return nullptr;
+  }
+  const char *context_str;
+  bool is_undo;
+  const bool parsed = bpy_op_parse_args(rest, &context_str, &is_undo);
+  Py_DECREF(rest);
+  if (!parsed) {
+    return nullptr;
+  }
+
+  /* The registration under this name, checked with no Python run since the caller's own check: the class is the
+   * one the caller holds (a held object's address is never another's). */
+  wmOperatorType *ot = WM_operatortype_find(self->idname, true);
+  if (ot == nullptr || ot->rna_ext.data != static_cast<void *>(expected)) {
+    PyErr_Format(PyExc_RuntimeError,
+                 "ANGELO_SEALED_MISMATCH: the operator registered as \"%s\" is not the one expected",
+                 self->idname);
+    return nullptr;
+  }
+
+  wmWindowManager *wm = CTX_wm_manager(C);
+  std::optional<wmOperatorStatus> result;
+  {
+    /* Angelo: the sealed class's own methods are the ownership span's own code; every other Python entry during the
+     * call is a callback (BKE_angelo_id_ownership.hh). */
+    const blender::bke::angelo::ScopedIDOwnershipOwnClass own_class(expected);
+    result = bpy_op_fn_call_impl(self->idname, kwargs, context_str, is_undo);
+  }
+  if (!result) {
+    return nullptr;
+  }
+  if ((*result & OPERATOR_FINISHED) && CTX_wm_manager(C) == wm) {
+    bpy_op_view_layer_update(C);
+  }
   return pyrna_enum_bitfield_as_set(rna_enum_operator_return_items, int(*result));
 }
 
@@ -726,6 +809,10 @@ static PyMethodDef bpy_op_fn_methods[] = {
      METH_NOARGS,
      bpy_op_fn_get_rna_type_doc},
     {"idname", reinterpret_cast<PyCFunction>(bpy_op_fn_idname), METH_NOARGS, bpy_op_fn_idname_doc},
+    {"_angelo_call_sealed",
+     reinterpret_cast<PyCFunction>(bpy_op_fn_angelo_call_sealed),
+     METH_VARARGS | METH_KEYWORDS,
+     bpy_op_fn_angelo_call_sealed_doc},
     {"idname_py",
      reinterpret_cast<PyCFunction>(bpy_op_fn_idname_py),
      METH_NOARGS,

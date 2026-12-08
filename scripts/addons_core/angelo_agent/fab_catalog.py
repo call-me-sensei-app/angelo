@@ -16,7 +16,9 @@ from urllib.parse import urlsplit
 from .fab_formats import BY_CODE, MAX_DOWNLOAD
 
 QUALITIES = ('low', 'medium', 'high', 'raw')
-MAX_RESULTS, MAX_VARIANTS = 20, 16
+# A listing's files: the same bound as the listing page's row reader (fab_browser_listing_page.MAX_ROWS), so every
+# listing the reader admits also converts (QA 12-02: a 20-file listing read fine, then failed the old cap of 16).
+MAX_RESULTS, MAX_VARIANTS = 20, 24
 TOKEN = re.compile(r'[a-zA-Z0-9_-]{1,128}\Z')
 
 

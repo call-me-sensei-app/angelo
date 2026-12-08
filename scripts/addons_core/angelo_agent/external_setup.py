@@ -14,9 +14,17 @@ gets the snippet to paste instead.
   settings file while it runs.
 * Codex: ``$CODEX_HOME/config.toml`` (``~/.codex``), table ``[mcp_servers.angelo]``
   with a tool timeout long enough for a person deciding on an approval card.
-* Claude Desktop: ``claude_desktop_config.json`` ``mcpServers.angelo``.
+* Claude Desktop: ``claude_desktop_config.json`` ``mcpServers.angelo``. On Windows the Microsoft Store / WinGet
+  (MSIX) build reads it from its package's virtualized folder
+  (``%LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude``), not ``%APPDATA%\\Claude``, so
+  that file is the one written whenever that package is installed.
 * Cursor: ``~/.cursor/mcp.json`` ``mcpServers.angelo``.
 * VS Code: the user ``mcp.json`` ``servers.angelo`` (``type: stdio``).
+
+On Windows an app's CLI (Claude Code's ``claude``) is also found in the folders
+installers use and the PATH saved in the registry, and an npm ``.cmd`` shim is
+started as ``node.exe <script>`` (``cli_windows.launch_command``), never through
+cmd.exe, which would parse the paths in its arguments again.
 
 Angelo never connects on its own: these run only from a button whose label
 says which app it adds Angelo to. Standard library only; no ``bpy``.
@@ -32,7 +40,9 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from . import owned_paths, shared_replace
+from . import cli_windows, nofollow, owned_paths, shared_replace
+from . import external_setup_text as said
+from .display_text import DETAILS, Text, console_detail, os_reason
 from .external_clients import APP_NAMES, DEFAULT_CLIENT
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 
@@ -72,12 +82,27 @@ def _home(home):
     return Path(home) if home is not None else Path.home()
 
 
-def _app_support(home, platform):
+def _local_app_data(home, environ):
+    return Path(environ.get("LOCALAPPDATA") or _home(home) / "AppData" / "Local")
+
+
+def _claude_desktop_package(home, environ):
+    """Claude Desktop's MSIX package folder (``Claude_<publisher id>``) when that build is installed, else None."""
+    packages = _local_app_data(home, environ) / "Packages"
+    try:
+        found = sorted(entry for entry in packages.glob("Claude_*") if entry.is_dir())
+    except OSError:
+        return None
+    return found[0] if found else None
+
+
+def _app_support(home, platform, environ):
+    """The folder apps keep their settings in, from the environment given (Angelo's own, or a test's)."""
     if platform == "darwin":
         return _home(home) / "Library" / "Application Support"
     if platform == "win32":
-        return Path(os.environ.get("APPDATA") or _home(home) / "AppData" / "Roaming")
-    return Path(os.environ.get("XDG_CONFIG_HOME") or _home(home) / ".config")
+        return Path(environ.get("APPDATA") or _home(home) / "AppData" / "Roaming")
+    return Path(environ.get("XDG_CONFIG_HOME") or _home(home) / ".config")
 
 
 def settings_file(app, home=None, environ=None, platform=None):
@@ -97,24 +122,58 @@ def settings_file(app, home=None, environ=None, platform=None):
     if app == "codex":
         return Path(environ.get("CODEX_HOME") or _home(home) / ".codex") / "config.toml"
     if app == "claude_desktop":
-        return _app_support(home, platform) / "Claude" / "claude_desktop_config.json"
+        package = _claude_desktop_package(home, environ) if platform == "win32" else None
+        if package is not None:   # The MSIX build reads only its virtualized copy of %APPDATA%.
+            return package / "LocalCache" / "Roaming" / "Claude" / "claude_desktop_config.json"
+        return _app_support(home, platform, environ) / "Claude" / "claude_desktop_config.json"
     if app == "cursor":
         return _home(home) / ".cursor" / "mcp.json"
     if app == "vscode":
-        return _app_support(home, platform) / "Code" / "User" / "mcp.json"
+        return _app_support(home, platform, environ) / "Code" / "User" / "mcp.json"
     return None
 
 
-def installed(app, home=None, environ=None, platform=None, which=shutil.which):
-    """Whether the app looks installed: its settings folder exists, or its CLI is on the path."""
+def _windows_programs(app, home, environ):
+    """Where each app's Windows installer puts it (per user first, then per machine)."""
+    local = _local_app_data(home, environ)
+    places = {"claude_desktop": [local / "AnthropicClaude"],
+              "cursor": [local / "Programs" / "cursor"],
+              "vscode": [local / "Programs" / "Microsoft VS Code"]}.get(app, [])
+    if app == "vscode":
+        places += [Path(environ[name]) / "Microsoft VS Code" for name in ("ProgramFiles", "ProgramW6432")
+                   if environ.get(name)]
+    if app == "claude_desktop" and _claude_desktop_package(home, environ) is not None:
+        places.append(_claude_desktop_package(home, environ))
+    return places
+
+
+def find_cli(name, which=None, environ=None, platform=None, skipped=None, changed=None):
+    """An app's CLI: on the PATH, and on Windows also in installers' folders and the registry's saved PATH (an
+    install made after Angelo started). None when not found; on Windows each copy refused because another account
+    could change it is appended to ``skipped``, and each an agent script changed to ``changed`` (never resolved)."""
+    if (sys.platform if platform is None else platform) != "win32":
+        return (which or shutil.which)(name)
+    # A place nobody else can change, PATH too; a name a script changed is never resolved (cli_windows).
+    return cli_windows.find_trusted(name, which, os.environ if environ is None else environ, skipped, changed)
+
+
+def installed(app, home=None, environ=None, platform=None, which=None):
+    """Whether the app looks installed: its settings folder exists, its program is where its installer puts it, or
+    its CLI is found."""
+    platform = sys.platform if platform is None else platform
+    environ = os.environ if environ is None else environ
     if app == "claude_code":
-        return bool(which("claude")) or (_home(home) / ".claude").is_dir()
+        return bool(find_cli("claude", which, environ, platform)) or (_home(home) / ".claude").is_dir()
     if app == "other":
         return True
     path = settings_file(app, home, environ, platform)
-    applications = {"claude_desktop": "Claude.app", "cursor": "Cursor.app", "vscode": "Visual Studio Code.app"}
-    bundle = Path("/Applications") / applications[app] if app in applications else None
-    return path.parent.is_dir() or bool(bundle and bundle.exists()) or (app == "codex" and bool(which("codex")))
+    if platform == "win32":
+        programs = _windows_programs(app, home, environ)
+    else:
+        applications = {"claude_desktop": "Claude.app", "cursor": "Cursor.app", "vscode": "Visual Studio Code.app"}
+        programs = [Path("/Applications") / applications[app]] if app in applications else []
+    return (path.parent.is_dir() or any(place.exists() for place in programs)
+            or (app == "codex" and bool(find_cli("codex", which, environ, platform))))
 
 
 def _entry(app, home=None, environ=None, platform=None):
@@ -174,18 +233,34 @@ def elsewhere(app, python, state_directory, name=None, home=None, environ=None, 
     return str(bundle) if bundle is not None else launcher
 
 
+def failure_line(app, error, not_changed):
+    """``(False, template, fields)``, the card's line for a Connect that failed: a ``Text`` reason (a sentence of its
+    own, translated where shown, such as a CLI refused as changeable by others) is the whole line; any other error
+    fills ``not_changed`` (external_ui.NOT_CHANGED) with a translated reason (``os_reason``), its own words in the
+    system console, never on the card (UI audit 2.2.0, MW-4b)."""
+    reason = error.args[0] if error.args else None
+    if isinstance(reason, Text):
+        return False, reason.template, dict(reason.fields, app=APP_NAMES[app])
+    return False, not_changed, {"app": APP_NAMES[app], "reason": os_reason(error)}
+
+
 # Writing --------------------------------------------------------------------------------------------
 
 def connect(app, python, state_directory, *, name=None, home=None, environ=None, platform=None, run=subprocess.run,
-            which=shutil.which):
+            which=None):
     """Add (or replace) the ``angelo`` entry in the app's settings; returns a short English result line."""
     command, args = server_command(app, python, state_directory, name)
     if app == "claude_code":
-        claude = which("claude")
+        skipped, changed = [], []
+        claude = find_cli("claude", which, environ, platform, skipped, changed)
+        if not claude and changed:
+            raise SetupError(said.refused_start(owned_paths.agent_change_refusal(changed[0]), changed[0]))
         if not claude:
-            raise SetupError("Claude Code's command (claude) was not found")
-        _run(run, [claude, "mcp", "remove", "--scope", "user", SERVER], check=False, environ=environ)
-        _run(run, [claude, "mcp", "add", "--scope", "user", SERVER, "--", command, *args], environ=environ)
+            raise SetupError(cli_windows.skipped_text("Claude Code", skipped[0]) if skipped
+                             else Text(said.CLI_MISSING))
+        _run(run, [claude, "mcp", "remove", "--scope", "user", SERVER], check=False, environ=environ, platform=platform)
+        _run(run, [claude, "mcp", "add", "--scope", "user", SERVER, "--", command, *args], environ=environ,
+             platform=platform)
         return "Added Angelo to Claude Code (user scope). Start a new Claude Code session to use it."
     path = settings_file(app, home, environ, platform)
     if app == "codex":
@@ -196,7 +271,7 @@ def connect(app, python, state_directory, *, name=None, home=None, environ=None,
     entry = {"type": "stdio", "command": command, "args": args} if app == "vscode" else {"command": command, "args": args}
     data = _read_json(path, missing={})
     if not isinstance(data, dict) or (key in data and not isinstance(data[key], dict)):
-        raise SetupError("%s's settings file is not in a form Angelo can edit safely" % APP_NAMES[app])
+        raise SetupError(Text(said.SETTINGS_FORM, app=APP_NAMES[app]))
     data = dict(data)
     data[key] = dict(data.get(key) or {}, **{SERVER: entry})
     _write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
@@ -206,13 +281,14 @@ def connect(app, python, state_directory, *, name=None, home=None, environ=None,
 connect = _grant_guard.entry(connect)
 
 
-def disconnect(app, *, home=None, environ=None, platform=None, run=subprocess.run, which=shutil.which):
+def disconnect(app, *, home=None, environ=None, platform=None, run=subprocess.run, which=None):
     """Remove only the ``angelo`` entry; True when one was removed."""
     if app == "claude_code":
-        claude = which("claude")
+        claude = find_cli("claude", which, environ, platform)
         if not claude:
             return False
-        return _run(run, [claude, "mcp", "remove", "--scope", "user", SERVER], check=False, environ=environ) == 0
+        return _run(run, [claude, "mcp", "remove", "--scope", "user", SERVER], check=False, environ=environ,
+                    platform=platform) == 0
     path = settings_file(app, home, environ, platform)
     if path is None or not path.exists():
         return False
@@ -235,11 +311,43 @@ def disconnect(app, *, home=None, environ=None, platform=None, run=subprocess.ru
 disconnect = _grant_guard.entry(disconnect)   # Never a script's: ACCOUNT_OPERATORS.
 
 
-def _run(run, argv, *, check=True, environ=None):
-    completed = run(argv, capture_output=True, text=True, timeout=CLI_TIMEOUT, env=dict(environ) if environ else None)
+def _find_node(environ):
+    skipped = []
+    found = cli_windows.which_trusted("node.exe", [*(environ.get("PATH") or environ.get("Path") or "").split(os.pathsep),
+                                                   *cli_windows.known_directories(environ, Path.home()),
+                                                   *(cli_windows.registry_path() if os.name == "nt" else ())],
+                                      skipped=skipped)
+    if not found and skipped:
+        raise SetupError(cli_windows.skipped_text("Node.js", skipped[0]))
+    if not found:
+        raise SetupError(Text(said.NODE_MISSING))
+    return found
+
+
+def _run(run, argv, *, check=True, environ=None, platform=None):
+    env, extra = dict(environ) if environ else None, {}
+    options, program = {}, Path(argv[0]).name   # Named as found, also when a shim starts node.exe.
+    try:   # Found by find_cli's fixed rules: vouched as cli_runtime's are, started only as C allows (review 4, 1).
+        cli_windows.vouch_found(argv[0])
+        owned_paths.require_runnable(argv[0])
+        if (sys.platform if platform is None else platform) == "win32":
+            base = dict(environ) if environ else dict(os.environ)
+            argv, extra = cli_windows.launch_command(argv, lambda: _find_node(base), base)   # Shim: node.exe <script>.
+            owned_paths.runnable_argv(argv)   # What the rewrite starts (node.exe, a shim's .exe, cmd.exe).
+    except (cli_windows.UnsafeBatchArguments, PermissionError) as error:   # A Text names a refused part's folder.
+        if error.args and isinstance(error.args[0], Text):
+            raise SetupError(error.args[0]) from None
+        raise SetupError(said.refused_start(error, argv[0]) or os_reason(error)) from None
+    if (sys.platform if platform is None else platform) == "win32":
+        if extra:
+            env = dict(base, **extra)
+        options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # No console window flashes up.
+    completed = run(argv, capture_output=True, text=True, timeout=CLI_TIMEOUT, env=env, **options)
     if check and completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip().splitlines()
-        raise SetupError("%s failed: %s" % (Path(argv[0]).name, detail[-1][:200] if detail else completed.returncode))
+        console_detail(RuntimeError("%s exited %s: %s" % (program, completed.returncode, detail[-1][:200] if detail
+                                                                                    else "")))
+        raise SetupError(Text(said.PROGRAM_FAILED, program=program, details=Text(DETAILS)))
     return completed.returncode
 
 
@@ -248,8 +356,11 @@ def _read_text(path):
         return shared_replace.read_text(path)   # Sharing delete: never refuses a save of the app's settings.
     except FileNotFoundError:
         return ""
-    except (OSError, UnicodeError) as error:
-        raise SetupError("Cannot read %s: %s" % (path.name, error)) from error
+    except OSError as error:
+        raise SetupError(os_reason(error)) from error
+    except UnicodeError as error:
+        console_detail(error)
+        raise SetupError(Text(said.FILE_FORM, file=path.name)) from error
 
 
 def _unique(pairs):
@@ -302,7 +413,7 @@ def _write(path, text):
             copy.unlink(missing_ok=True)
     temporary = Path(owned_paths.create_beside(path, "." + path.name + "." + uuid.uuid4().hex + ".tmp"))
     os.chmod(temporary, previous)
-    descriptor = os.open(temporary, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    descriptor = nofollow.open(temporary, os.O_WRONLY | getattr(os, "O_BINARY", 0))
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
@@ -367,11 +478,12 @@ def _checked_toml(text, command, before):
     try:
         data, old = tomllib.loads(text), tomllib.loads(before)
     except tomllib.TOMLDecodeError as error:
-        raise SetupError("Codex's config.toml is not in a form Angelo can edit safely (%s)" % error) from error
+        console_detail(error)
+        raise SetupError(Text(said.SETTINGS_FORM, app=APP_NAMES["codex"])) from error
     entry = (data.get("mcp_servers") or {}).get(SERVER)
     if ((command is None) != (entry is None) or (command is not None and entry.get("command") != command)
             or _without_ours(data) != _without_ours(old)):
-        raise SetupError("Codex's config.toml defines Angelo's entry in a form Angelo can't edit safely")
+        raise SetupError(Text(said.SETTINGS_FORM, app=APP_NAMES["codex"]))
     return text
 
 

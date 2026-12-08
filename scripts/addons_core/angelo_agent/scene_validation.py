@@ -54,6 +54,8 @@ class VerificationContext:
     # ID -> the name a check reads for it: the name commit gives a staged copy (never its private name, which
     # would not fit a check's 64-character name fields). None: an ID's own name (validation_reader.name_of).
     shown_name: object = None
+    # Bound handle -> original live Object (populated on stages so driver checks can match reference copies).
+    originals: dict = field(default_factory=dict)
 
     def resolve_target(self, target):
         return self.targets.get(target)
@@ -90,6 +92,8 @@ def verify(context, checks):
             item.update(status="unobservable", passed=False, reason=str(error)[:240])
         except (Inconclusive, AttributeError, TypeError, ValueError, ReferenceError, RuntimeError) as error:
             item.update(status="inconclusive", passed=False, reason=str(error)[:240] or "Unsupported read-only observation")
+        if "other" in check and item["status"] != "pass":   # What a failed clearance measured against: named if gone.
+            item["other"] = check["other"]
         results.append(item)
     statuses = {r["status"] for r in results}
     status = ("fail" if "fail" in statuses else "inconclusive" if "inconclusive" in statuses

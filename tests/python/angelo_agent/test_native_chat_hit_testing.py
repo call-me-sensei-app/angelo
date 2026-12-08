@@ -13,6 +13,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts/addons_cor
 from angelo_agent.chat_hit_testing import clip_rect, clipped_hits, contains, release_active
 
 
+def _clips_the_drawn_hits(module):
+    """Whether the transcript's hits are clipped to what shows before the shown-approvals sweep, read by structure:
+    ``state["hits"] = chat_guard.shown_approvals(controller, clipped_hits(H, shown))`` where ``H`` is ``state["hits"]``
+    or a name bound to it by the statement just before (``transcript = state["hits"]``: Tab still reaches the
+    transcript's controls out of view)."""
+    for node in ast.walk(module):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        for before, stmt in zip([None] + body[:-1], body):
+            if not (isinstance(stmt, ast.Assign) and [ast.unparse(t) for t in stmt.targets] == ["state['hits']"]
+                    and isinstance(stmt.value, ast.Call)
+                    and ast.unparse(stmt.value.func) == "chat_guard.shown_approvals"):
+                continue
+            inner = [a for a in stmt.value.args if isinstance(a, ast.Call) and ast.unparse(a.func) == "clipped_hits"]
+            if not inner or [ast.unparse(a) for a in inner[0].args][1:] != ["shown"]:
+                continue
+            hits = inner[0].args[0]
+            if ast.unparse(hits) == "state['hits']":
+                return True
+            if (isinstance(hits, ast.Name) and isinstance(before, ast.Assign)
+                    and [ast.unparse(t) for t in before.targets] == [hits.id]
+                    and ast.unparse(before.value) == "state['hits']"):
+                return True
+    return False
+
+
 class ChatHitTestingTests(unittest.TestCase):
     def test_hidden_and_zero_area_hits_are_not_registered(self):
         viewport = (0, 140, 593, 760)
@@ -55,14 +82,37 @@ class ChatHitTestingTests(unittest.TestCase):
         self.assertFalse(release_active(pressed, moved, 40, 160, stayed=False), "dragged off, then laid out under it")
         self.assertFalse(release_active(pressed, moved, 40, 180), "any other control: both rectangles, as before")
 
+    def test_a_one_pixel_clip_keeps_its_hits(self):
+        """At 4x a band from y 40 to 40.25 is one device pixel (160..161). Read back without rounding again, the hit
+        across it stays; rounded again in layout units (the old read-back) it became empty and the visible strip took
+        no click (2.2.0 empty-clip review r1). Both reading directions."""
+        from angelo_agent import canvas_rtl
+        from angelo_agent.chat_hit_testing import clip_rect
+        hit = (10, 39, 100, 2)
+        from unittest import mock
+        for width in (None, 400):   # The mirror axis a right-to-left draw sets (canvas_rtl.begin).
+            with self.subTest(mirrored=width is not None), mock.patch.object(canvas_rtl, "_width", width):
+                device = canvas_rtl.scissor(0, 40, 300, 0.25, scale=4)
+                self.assertEqual(device[3], 1)
+                read_back = canvas_rtl.drawn(tuple(value / 4 for value in device))
+                self.assertIsNotNone(clip_rect(hit, read_back))
+                rounded_again = canvas_rtl.scissor(*(value / 4 for value in device))
+                self.assertIsNone(clip_rect(hit, rounded_again))   # Negative control: the old read-back.
+
     def test_native_source_clips_transcript_popup_and_hover_before_input(self):
         root = Path(__file__).resolve().parents[3] / 'scripts/addons_core/angelo_agent'
         source = (root / 'chat_view.py').read_text()
-        self.assertIn('clipped_hits(state["hits"], message_viewport)', source)   # Then the shown-approvals sweep.
-        self.assertIn('clip_rect(rect, message_viewport)', source)
-        # The popover clips a hit to its scissor, read back in layout coordinates (mirrored in Arabic: canvas_rtl).
-        # The canvas lays out unscaled (chat_view.ui_scale), so the window-pixel scissor is scaled back first.
-        self.assertIn('clip_rect(rect, canvas_rtl.scissor(*(value / _scale for value in gpu.state.scissor_get())))', source)
+        # The transcript and the popover keep a hit only where their clip shows it: the clip as drawn, in whole
+        # device pixels, read back in layout coordinates (scaled back, then mirrored in Arabic) without rounding
+        # again (test_a_one_pixel_clip_keeps_its_hits).
+        self.assertTrue(_clips_the_drawn_hits(ast.parse(source)),   # Then the shown-approvals sweep.
+                        'state["hits"] = chat_guard.shown_approvals(controller, clipped_hits(<the drawn hits>, shown))')
+        self.assertIn('clip_rect(rect, shown)', source)
+        self.assertIn('shown = canvas_rtl.drawn(tuple(value / _scale for value in band.rect))', source)
+        # The popover's clip moved into chat_picker_draw (the picker's draw): the same read-back, the same keep rule.
+        picker = (root / 'chat_picker_draw.py').read_text()
+        self.assertIn('shown = canvas_rtl.drawn(tuple(value / view._scale for value in clipping.rect))', picker)
+        self.assertIn('visible = clip_rect(rect, shown)', picker)
         module = ast.parse(source)
         modal = next(node for node in ast.walk(module) if isinstance(node, ast.FunctionDef) and node.name == 'modal')
         text = ast.unparse(modal)

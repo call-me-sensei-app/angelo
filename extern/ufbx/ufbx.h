@@ -4707,6 +4707,12 @@ typedef struct ufbx_load_opts {
 	// Don't fail loading if external files are not found.
 	bool ignore_missing_external_files;
 
+	// Angelo: keep every relative filename (`relative_filename`, `raw_relative_filename` of textures, videos, audio
+	// clips and caches) exactly as the file wrote it. By default an empty one is derived from the absolute filename
+	// and the file's `DocumentUrl`, which can make up a path the author never wrote (a UNC share root
+	// `//server/name.png` becomes `/server/name.png`). `filename` then resolves from the written relative filename only.
+	bool keep_written_relative_filenames;
+
 	// Don't compute `ufbx_skin_deformer` `vertices` and `weights` arrays saving
 	// a bit of memory and time if not needed
 	bool skip_skin_vertices;

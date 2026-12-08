@@ -4243,21 +4243,12 @@ static void adjust_the_cycle_or_chain(BoundVert *vstart, bool iscycle)
  * It turns out that the dependent offsets either form chains or
  * cycles, and we can process each of those separately.
  */
-static void adjust_offsets(BevelParams *bp, BMesh *bm)
+static void adjust_offsets(BevelParams *bp, const Span<BevVert *> bev_verts)
 {
   /* Find and process chains and cycles of unvisited BoundVerts that have eon set. */
-  /* NOTE: for repeatability, iterate over all verts of mesh rather than over ghash'ed BMVerts. */
-  BMIter iter;
-  BMVert *bmv;
-  BM_ITER_MESH (bmv, &iter, bm, BM_VERTS_OF_MESH) {
-    if (!BM_elem_flag_test(bmv, BM_ELEM_TAG)) {
-      continue;
-    }
-    BevVert *bv = find_bevvert(bp, bmv);
+  /* NOTE: for repeatability, iterate in original BM_VERTS_OF_MESH order via bev_verts. */
+  for (BevVert *bv : bev_verts) {
     BevVert *bvcur = bv;
-    if (!bv) {
-      continue;
-    }
     BoundVert *vanchor = bv->vmesh->boundstart;
     do {
       if (vanchor->visited || !vanchor->eon) {
@@ -4331,13 +4322,8 @@ static void adjust_offsets(BevelParams *bp, BMesh *bm)
   }
 
   /* Rebuild boundaries with new width specs. */
-  BM_ITER_MESH (bmv, &iter, bm, BM_VERTS_OF_MESH) {
-    if (BM_elem_flag_test(bmv, BM_ELEM_TAG)) {
-      BevVert *bv = find_bevvert(bp, bmv);
-      if (bv) {
-        build_boundary(bp, bv, false);
-      }
-    }
+  for (BevVert *bv : bev_verts) {
+    build_boundary(bp, bv, false);
   }
 }
 
@@ -7348,12 +7334,12 @@ static void bevel_rebuild_existing_polygons(BMesh *bm,
 }
 
 /* If there were any wire edges, they need to be reattached somewhere. */
-static void bevel_reattach_wires(BMesh *bm, BevelParams *bp, BMVert *v)
+static void bevel_reattach_wires(BMesh *bm, BevelParams *bp, BevVert *bv)
 {
-  BevVert *bv = find_bevvert(bp, v);
   if (!bv || bv->wirecount == 0 || !bv->vmesh) {
     return;
   }
+  BMVert *v = bv->v;
 
   for (int i = 0; i < bv->wirecount; i++) {
     BMEdge *e = bv->wire_edges[i];
@@ -8189,19 +8175,10 @@ static float vertex_collide_offset(BevelParams *bp, EdgeHalf *ea)
  * before geometry collisions happen. If the offset changes as a result of this, adjust the current
  * edge offset specs to reflect this clamping, and store the new offset in bp.offset.
  */
-static void bevel_limit_offset(BevelParams *bp, BMesh *bm)
+static void bevel_limit_offset(BevelParams *bp, const Span<BevVert *> bev_verts)
 {
   float limited_offset = bp->offset;
-  BMIter iter;
-  BMVert *bmv;
-  BM_ITER_MESH (bmv, &iter, bm, BM_VERTS_OF_MESH) {
-    if (!BM_elem_flag_test(bmv, BM_ELEM_TAG)) {
-      continue;
-    }
-    BevVert *bv = find_bevvert(bp, bmv);
-    if (!bv) {
-      continue;
-    }
+  for (BevVert *bv : bev_verts) {
     for (int i = 0; i < bv->edgecount; i++) {
       EdgeHalf *eh = &bv->edges[i];
       if (bp->affect_type == BEVEL_AFFECT_VERTICES) {
@@ -8222,14 +8199,7 @@ static void bevel_limit_offset(BevelParams *bp, BMesh *bm)
      * with the new limited_offset.
      */
     float offset_factor = limited_offset / bp->offset;
-    BM_ITER_MESH (bmv, &iter, bm, BM_VERTS_OF_MESH) {
-      if (!BM_elem_flag_test(bmv, BM_ELEM_TAG)) {
-        continue;
-      }
-      BevVert *bv = find_bevvert(bp, bmv);
-      if (!bv) {
-        continue;
-      }
+    for (BevVert *bv : bev_verts) {
       for (int i = 0; i < bv->edgecount; i++) {
         EdgeHalf *eh = &bv->edges[i];
         eh->offset_l_spec *= offset_factor;
@@ -8268,9 +8238,8 @@ void BM_mesh_bevel(BMesh *bm,
                    const int bweight_offset_edge)
 {
   BMIter iter, liter;
-  BMVert *v, *v_next;
+  BMVert *v;
   BMEdge *e;
-  BMFace *f;
   BMLoop *l;
   BevVert *bv;
   BevelParams bp{};
@@ -8354,26 +8323,16 @@ void BM_mesh_bevel(BMesh *bm,
   math_layer_info_init(&bp, bm);
   uv_vert_map_init(&bp, bm);
 
-  /* Analyze input vertices, sorting edges and assigning initial new vertex positions. */
+  /* Analyze input vertices, sorting edges and assigning initial new vertex positions.
+   * Cache beveled vertices and edges in exact mesh iteration order to avoid repeated full-mesh
+   * scans and hash lookups across subsequent bevel phases. */
+  Vector<BevVert *> bev_verts;
   BM_ITER_MESH (v, &iter, bm, BM_VERTS_OF_MESH) {
     if (BM_elem_flag_test(v, BM_ELEM_TAG)) {
       bv = bevel_vert_construct(bm, &bp, v);
-      if (!limit_offset && bv) {
-        build_boundary(&bp, bv, true);
-        determine_uv_vert_connectivity(&bp, bm, v);
-      }
-    }
-  }
-
-  /* Perhaps clamp offset to avoid geometry collisions. */
-  if (limit_offset) {
-    bevel_limit_offset(&bp, bm);
-
-    /* Assign initial new vertex positions. */
-    BM_ITER_MESH (v, &iter, bm, BM_VERTS_OF_MESH) {
-      if (BM_elem_flag_test(v, BM_ELEM_TAG)) {
-        bv = find_bevvert(&bp, v);
-        if (bv) {
+      if (bv) {
+        bev_verts.append(bv);
+        if (!limit_offset) {
           build_boundary(&bp, bv, true);
           determine_uv_vert_connectivity(&bp, bm, v);
         }
@@ -8381,47 +8340,53 @@ void BM_mesh_bevel(BMesh *bm,
     }
   }
 
+  /* Perhaps clamp offset to avoid geometry collisions. */
+  if (limit_offset) {
+    bevel_limit_offset(&bp, bev_verts);
+
+    /* Assign initial new vertex positions. */
+    for (BevVert *bv_iter : bev_verts) {
+      build_boundary(&bp, bv_iter, true);
+      determine_uv_vert_connectivity(&bp, bm, bv_iter->v);
+    }
+  }
+
   /* Perhaps do a pass to try to even out widths. */
   if (bp.offset_adjust) {
-    adjust_offsets(&bp, bm);
+    adjust_offsets(&bp, bev_verts);
+  }
+
+  Vector<BMEdge *> bev_edges;
+  if (bp.profile_type == BEVEL_PROFILE_CUSTOM || bp.affect_type != BEVEL_AFFECT_VERTICES) {
+    BM_ITER_MESH (e, &iter, bm, BM_EDGES_OF_MESH) {
+      if (BM_elem_flag_test(e, BM_ELEM_TAG)) {
+        bev_edges.append(e);
+      }
+    }
   }
 
   /* Maintain consistent orientations for the asymmetrical custom profiles. */
   if (bp.profile_type == BEVEL_PROFILE_CUSTOM) {
-    BM_ITER_MESH (e, &iter, bm, BM_EDGES_OF_MESH) {
-      if (BM_elem_flag_test(e, BM_ELEM_TAG)) {
-        regularize_profile_orientation(&bp, e);
-      }
+    for (BMEdge *be : bev_edges) {
+      regularize_profile_orientation(&bp, be);
     }
   }
 
   /* Build the meshes around vertices, now that positions are final. */
-  BM_ITER_MESH (v, &iter, bm, BM_VERTS_OF_MESH) {
-    if (BM_elem_flag_test(v, BM_ELEM_TAG)) {
-      bv = find_bevvert(&bp, v);
-      if (bv) {
-        build_vmesh(&bp, bm, bv);
-      }
-    }
+  for (BevVert *bv_iter : bev_verts) {
+    build_vmesh(&bp, bm, bv_iter);
   }
 
   /* Build polygons for edges. */
   if (bp.affect_type != BEVEL_AFFECT_VERTICES) {
-    BM_ITER_MESH (e, &iter, bm, BM_EDGES_OF_MESH) {
-      if (BM_elem_flag_test(e, BM_ELEM_TAG)) {
-        bevel_build_edge_polygons(bm, &bp, e);
-      }
+    for (BMEdge *be : bev_edges) {
+      bevel_build_edge_polygons(bm, &bp, be);
     }
   }
 
   /* Extend edge data like sharp edges and precompute normals for harden. */
-  BM_ITER_MESH (v, &iter, bm, BM_VERTS_OF_MESH) {
-    if (BM_elem_flag_test(v, BM_ELEM_TAG)) {
-      bv = find_bevvert(&bp, v);
-      if (bv) {
-        bevel_extend_edge_data(bv);
-      }
-    }
+  for (BevVert *bv_iter : bev_verts) {
+    bevel_extend_edge_data(bv_iter);
   }
 
   /* Rebuild face polygons around affected vertices.
@@ -8430,23 +8395,21 @@ void BM_mesh_bevel(BMesh *bm,
    * operation adds; a pointer-hashed set's order followed heap addresses, which differ between
    * processes (a grid's beveled vertices, then a triangulate, came out in another order). */
   VectorSet<BMFace *> rebuilt_orig_faces;
-  BM_ITER_MESH (v, &iter, bm, BM_VERTS_OF_MESH) {
-    if (BM_elem_flag_test(v, BM_ELEM_TAG)) {
-      bevel_rebuild_existing_polygons(bm, &bp, v, rebuilt_orig_faces);
-      bevel_reattach_wires(bm, &bp, v);
-    }
+  for (BevVert *bv_iter : bev_verts) {
+    bevel_rebuild_existing_polygons(bm, &bp, bv_iter->v, rebuilt_orig_faces);
+    bevel_reattach_wires(bm, &bp, bv_iter);
   }
 
-  for (BMFace *f : rebuilt_orig_faces) {
-    BM_face_kill(bm, f);
+  for (BMFace *f_orig : rebuilt_orig_faces) {
+    BM_face_kill(bm, f_orig);
   }
 
-  BM_ITER_MESH_MUTABLE (v, v_next, &iter, bm, BM_VERTS_OF_MESH) {
-    if (BM_elem_flag_test(v, BM_ELEM_TAG)) {
-      BLI_assert(find_bevvert(&bp, v) != nullptr);
-      uv_vert_map_pop(&bp, v);
-      BM_vert_kill(bm, v);
-    }
+  for (BevVert *bv_iter : bev_verts) {
+    BMVert *bv_v = bv_iter->v;
+    BLI_assert(BM_elem_flag_test(bv_v, BM_ELEM_TAG));
+    BLI_assert(find_bevvert(&bp, bv_v) == bv_iter);
+    uv_vert_map_pop(&bp, bv_v);
+    BM_vert_kill(bm, bv_v);
   }
 
   bevel_merge_uvs(&bp, bm);
@@ -8474,11 +8437,11 @@ void BM_mesh_bevel(BMesh *bm,
   }
 
   /* Clear the BM_ELEM_LONG_TAG tags, which were only set on some edges in F_EDGE faces. */
-  BM_ITER_MESH (f, &iter, bm, BM_FACES_OF_MESH) {
-    if (get_face_kind(&bp, f) != F_EDGE) {
+  for (const auto item : bp.face_hash->items()) {
+    if (item.value != F_EDGE) {
       continue;
     }
-    BM_ITER_ELEM (l, &liter, f, BM_LOOPS_OF_FACE) {
+    BM_ITER_ELEM (l, &liter, item.key, BM_LOOPS_OF_FACE) {
       BM_elem_flag_disable(l, BM_ELEM_LONG_TAG);
     }
   }

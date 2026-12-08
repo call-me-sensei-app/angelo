@@ -208,6 +208,22 @@ class ConstraintButtonsPanel:
         layout.use_property_split = True
         layout.use_property_decorate = True
 
+        layout.prop(con, "use_swing_twist_y")
+        if con.use_swing_twist_y:
+            # Only the twist about Y is limited: X, Z, the order and the legacy behavior do not apply.
+            row = layout.row(heading="Y", align=True)
+            row.use_property_decorate = False
+            row.prop(con, "use_limit_y", text="")
+            sub = row.column(align=True)
+            sub.active = con.use_limit_y
+            sub.prop(con, "min_y", text="Min")
+            sub.prop(con, "max_y", text="Max")
+            row.label(icon='BLANK1')
+            # Affect Transform does not apply: the twist is measured on the evaluated pose, which holds it.
+            self.space_template(layout, con, target=False, owner=True)
+            self.draw_influence(layout, con)
+            return
+
         # Decorators and property split are really buggy with these properties
         row = layout.row(heading="Limit X", align=True)
         row.use_property_decorate = False

@@ -69,7 +69,7 @@ def chat():
 def view():
     from angelo_agent import chat_view
     area, _ = chat()
-    return chat_view._views.get(area.as_pointer(), {}) if area else {}
+    return chat_view._views.get(area.session_uid, {}) if area else {}
 
 
 def capture(name):
@@ -173,7 +173,9 @@ def tick():
                 assert time.monotonic() - state["at"] < 10, "no + button drawn"
                 return .3
             current["chat_scale"] = round(chat_view.ui_scale(), 4)
-            checks["the_chat_is_at_the_scale_asked_" + tag] = abs(chat_view.ui_scale() - current["scale"]) < 0.01
+            # Blender keeps the interface scale as a whole DPI, so it moves in steps of 1/72: on a display whose
+            # factor is not whole (Xvfb at 100 dpi: 1.0417) x1.5 is 109/72 = 1.5139. Within one step is the scale asked.
+            checks["the_chat_is_at_the_scale_asked_" + tag] = abs(chat_view.ui_scale() - current["scale"]) <= 1 / 72 + 1e-3
             x, y = qa_hit.ipoint(qa_hit.LAYOUT, region, plus)
             current["plus"] = [x, y]
             window().event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)

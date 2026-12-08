@@ -4,10 +4,11 @@
 
 Real default (Director) startup and a real turn: the stand-in signed-in ``claude`` CLI (``fake_provider_cli.py``)
 plays the model, whose first round calls ``angelo_engine_fix`` and whose second replies; no account, network or
-inference. A rig rotated 90 degrees with a skinned child and two identical meshes in separate data blocks give
-Unreal two fixable findings (``transform_unapplied``, ``instancing_lost``). Under Ask the card for both is drawn in
-the chat (title and one line per fix, ``engine_fix_approvals``), the person's Approve click applies them, and one
-Ctrl+Z over the 3D view restores every one, as the person's own last step returns; Ctrl+Shift+Z applies them again.
+inference. A rig rotated 90 degrees with a skinned child, two identical meshes in separate data blocks and a fan whose
+clip runs past the scene's frame range give Unity's FBX profile three fixable findings (``transform_unapplied``,
+``instancing_lost``, ``clip_outside_range``). Under Ask the card for all three is drawn in the chat (title and one
+line per fix, ``engine_fix_approvals``), the person's Approve click applies them, and one Ctrl+Z over the 3D view
+restores every one, as the person's own last step returns; Ctrl+Shift+Z applies them again.
 doc/angelo/engine_preflight.rst ("Fixes"). Run through ``run_native_suites.py --gui --include
 test_blender_engine_fix_gui``; check ``engine-fix-gui.json`` for ``success`` and ``phase == "complete"``.
 """
@@ -64,7 +65,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def actions():
@@ -157,7 +158,7 @@ def build():
     """The person's scene: a rig rotated 90 degrees with its skinned body, and two identical crates in separate
     meshes. Built as a person would, then one Undo step for it."""
     scene = window().scene
-    for name in ("FixRig", "FixBody", "FixCrate", "FixCrate.001"):
+    for name in ("FixRig", "FixBody", "FixCrate", "FixCrate.001", "FixFan"):
         if name in bpy.data.objects:
             bpy.data.objects.remove(bpy.data.objects[name])
     armature = bpy.data.armatures.new("FixRig")
@@ -187,6 +188,16 @@ def build():
         crate = bpy.data.objects.new(name, mesh)
         crate.location = (3 + 2 * index, 0, 0)
         scene.collection.objects.link(crate)
+    fan_mesh = bpy.data.meshes.new("FixFan")
+    fan_mesh.from_pydata([(0, 0, 0), (.5, 0, 0), (0, .5, 0)], [], [(0, 1, 2)])
+    fan = bpy.data.objects.new("FixFan", fan_mesh)
+    fan.location = (0, 3, 0)
+    scene.collection.objects.link(fan)
+    fan.animation_data_create().action = bpy.data.actions.new("FixSpin")
+    for frame, angle in ((1, 0.0), (40, 6.283)):   # A 40-frame clip in a scene that ends at frame 24.
+        fan.rotation_euler.z = angle
+        fan.keyframe_insert("rotation_euler", index=2, frame=frame)
+    scene.frame_start, scene.frame_end = 1, 24
     window().view_layer.update()
     with bpy.context.temp_override(window=window()):
         bpy.ops.ed.undo_push(message="Build the fixture")
@@ -195,7 +206,8 @@ def build():
 def fixed():
     rig, crates = bpy.data.objects["FixRig"], [bpy.data.objects["FixCrate"], bpy.data.objects["FixCrate.001"]]
     return {"rig_rotation_x": round(math.degrees(rig.rotation_euler.x), 3), "crates_share": crates[0].data == crates[1].data,
-            "body_world_z": round(bpy.data.objects["FixBody"].matrix_world.translation.z, 4)}
+            "body_world_z": round(bpy.data.objects["FixBody"].matrix_world.translation.z, 4),
+            "frame_range": [window().scene.frame_start, window().scene.frame_end]}
 
 
 def tick():
@@ -219,17 +231,16 @@ def tick():
             build()
             state["before"] = fixed()
             from angelo_agent import engine_preflight
-            report = engine_preflight.check(window(), "UNREAL", "GLB")
-            wanted = [item for item in report["findings"] if item["fixable"]
-                      and item["code"] in {"transform_unapplied", "instancing_lost"}]
-            checks["both_findings_are_offered_a_fix"] = {item["code"] for item in wanted} == {
-                "transform_unapplied", "instancing_lost"}
+            report = engine_preflight.check(window(), "UNITY", "FBX")
+            codes = {"transform_unapplied", "instancing_lost", "clip_outside_range"}
+            wanted = [item for item in report["findings"] if item["fixable"] and item["code"] in codes]
+            checks["every_finding_is_offered_a_fix"] = {item["code"] for item in wanted} == codes
             script(0, {"reply": "", "operations": [{"tool": "angelo_engine_fix", "arguments": {
-                "target": "UNREAL", "format": "GLB",
+                "target": "UNITY", "format": "FBX",
                 "fixes": [{"code": item["code"], "subject": item["subject"]} for item in wanted]}}]})
-            script(1, {"reply": "Fixed both for Unreal.", "operations": []})
+            script(1, {"reply": "Fixed all three for Unity.", "operations": []})
             controller.set_options(approval="ASK")   # The card, whichever lane a fix would take.
-            send("Get this ready for Unreal")
+            send("Get this ready for Unity")
             state["phase"] = "card"
             return .4
         if phase == "card":
@@ -243,10 +254,12 @@ def tick():
             message = approval_message(call.name, review_arguments(call), target_labels=getattr(call, "target_labels", None))
             state["card"] = message
             shown = message["title"] + message["body"] + message.get("warning", "")
-            checks["card_names_the_engine"] = "Unreal Engine" in message["title"]
-            checks["card_has_a_line_per_fix_with_its_subject"] = "FixRig" in shown and "FixCrate" in shown
-            checks["card_shows_no_codes"] = not any(word in shown for word in ("transform_unapplied", "instancing_lost",
-                                                                              "link_data", "apply_transform"))
+            checks["card_names_the_engine"] = "Unity" in message["title"]
+            checks["card_has_a_line_per_fix_with_its_subject"] = all(name in shown for name in
+                                                                     ("FixRig", "FixCrate", "FixFan"))
+            checks["card_shows_no_codes"] = not any(word in shown for word in (
+                "transform_unapplied", "instancing_lost", "clip_outside_range", "link_data", "apply_transform",
+                "fit_scene_range"))
             checks["nothing_changed_before_approve"] = fixed() == state["before"]
             click("approve", state["call"])
             state["phase"] = "applied"
@@ -260,8 +273,9 @@ def tick():
             state["last_messages"] = [{key: str(message.get(key))[:300] for key in ("role", "text", "status")}
                                       for message in controller.state["messages"][-4:]]
             checks["the_turn_completed"] = controller.status == "Completed"
-            checks["approve_applied_both_fixes"] = (state["after"]["rig_rotation_x"] == 0.0
-                                                    and state["after"]["crates_share"])
+            checks["approve_applied_every_fix"] = (state["after"]["rig_rotation_x"] == 0.0
+                                                   and state["after"]["crates_share"]
+                                                   and state["after"]["frame_range"] == [1, 40])
             checks["the_body_kept_its_place"] = abs(state["after"]["body_world_z"] - state["before"]["body_world_z"]) < 1e-3
             key_over_view()
             state["phase"] = "undone"

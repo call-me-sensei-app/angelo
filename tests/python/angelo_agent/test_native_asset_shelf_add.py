@@ -41,7 +41,7 @@ def fake_bpy():
 
 
 with mock.patch.dict(sys.modules, fake_bpy()):
-    from angelo_agent import asset_shelf_add, input_policy, media_shelf, studio_toggle
+    from angelo_agent import asset_shelf_add, input_policy, live_windows, media_shelf, shelf_empty, studio_toggle
 
 
 class KindTests(unittest.TestCase):
@@ -84,11 +84,19 @@ class KindTests(unittest.TestCase):
 
 
 class Window:
-    def __init__(self, pointer, areas):
-        self.pointer, self.screen = pointer, SimpleNamespace(areas=areas)
+    def __init__(self, pointer, areas, raised=None):
+        self.pointer, self.screen, self._raised = pointer, SimpleNamespace(areas=areas), raised
 
     def as_pointer(self):
         return self.pointer
+    @property
+    def session_uid(self):   # A session number, as Blender's own.
+        return self.pointer
+
+    def angelo_raise(self):
+        if self._raised is not None:
+            self._raised.append(self.pointer)
+        return True
 
 
 class Area:
@@ -96,6 +104,9 @@ class Area:
         self.pointer, self.studio, self.redraws = pointer, studio, 0
 
     def as_pointer(self):
+        return self.pointer
+    @property
+    def session_uid(self):   # A session number, as Blender's own.
         return self.pointer
 
     def tag_redraw(self):
@@ -107,12 +118,13 @@ class OpenerTests(unittest.TestCase):
         self.views = {}
         studio = types.ModuleType("angelo_agent.studio")
         studio.is_studio = lambda area: area.studio
-        studio.view = lambda area: self.views.setdefault(area.as_pointer(), {"kind": "IMAGE", "prompt": ""})
+        studio.view = lambda area: self.views.setdefault(area.session_uid, {"kind": "IMAGE", "prompt": ""})
         studio.click = lambda context, state, action, value, rect: state.update(kind=value, focus=None)
         studio.select_tab = lambda state, kind: state.update(kind=kind, focus=None)   # studio_toggle's.
         chat_toggle = types.ModuleType("angelo_agent.chat_toggle")
         chat_toggle.redraw_top_bars = lambda: None
-        self.main = Window(1, [Area(10)])
+        self.raised = []
+        self.main = Window(1, [Area(10)], self.raised)
         self.windows = [self.main]
         self.closed = []
         context = SimpleNamespace(window=self.main, window_manager=SimpleNamespace(windows=self.windows))
@@ -145,16 +157,16 @@ class OpenerTests(unittest.TestCase):
 
     def open_studio(self, window):
         self.made = getattr(self, "made", 0) + 1
-        created = Window(100 + self.made, [Area(1000 + self.made, studio=True)])
+        created = Window(100 + self.made, [Area(1000 + self.made, studio=True)], self.raised)
         self.windows.append(created)
-        studio_toggle._opened.add(created.as_pointer())
+        studio_toggle._opened.add(live_windows.uid(created))
         self.opened_from = window
         return created
 
     def close_studio(self, window):
         self.windows.remove(window)
-        studio_toggle._opened.discard(window.as_pointer())
-        self.closed.append(window.as_pointer())
+        studio_toggle._opened.discard(live_windows.uid(window))
+        self.closed.append(window.session_uid)
 
     def test_opens_a_window_on_the_asked_tab(self):
         for kind, tab in (("3d", "3D"), ("image", "IMAGE")):
@@ -164,25 +176,30 @@ class OpenerTests(unittest.TestCase):
 
     def test_a_studio_it_opened_comes_forward_with_what_it_held(self):
         first = studio_toggle.open_media_studio("image")
-        self.views[first.screen.areas[0].as_pointer()].update(prompt="a mossy rock", hits=[1])
+        self.views[first.screen.areas[0].as_pointer()].update(prompt="a mossy rock", popover={"action": "model"},
+                                                              popup_hits=[((0, 0, 10, 10), ("c", "m"))])
         second = studio_toggle.open_media_studio("3d")
-        self.assertEqual(self.closed, [first.as_pointer()])
-        self.assertEqual([w.as_pointer() for w in self.windows], [1, second.as_pointer()])
+        self.assertIs(second, first)
+        self.assertEqual(self.closed, [])
+        self.assertEqual(self.raised, [first.as_pointer()])
+        self.assertEqual([w.as_pointer() for w in self.windows], [1, first.as_pointer()])
         state = self.views[second.screen.areas[0].as_pointer()]
         self.assertEqual((state["kind"], state["prompt"]), ("3D", "a mossy rock"))
-        self.assertNotIn("hits", state, "Hit areas belong to the old window's draw")
 
     def test_asked_from_the_studio_window_switches_its_tab_in_place(self):
         first = studio_toggle.open_media_studio("image")
         again = studio_toggle.open_media_studio("3d", first)
         self.assertIs(again, first)
         self.assertEqual(self.closed, [])
+        self.assertEqual(self.raised, [])
         self.assertEqual(self.views[first.screen.areas[0].as_pointer()]["kind"], "3D")
 
     def test_none_keeps_the_open_studios_tab(self):
         first = studio_toggle.open_media_studio("3d")
         again = studio_toggle.open_media_studio(None)
-        self.assertEqual(self.closed, [first.as_pointer()], "Brought forward")
+        self.assertIs(again, first)
+        self.assertEqual(self.closed, [])
+        self.assertEqual(self.raised, [first.as_pointer()], "Brought forward in place")
         self.assertEqual(self.views[again.screen.areas[0].as_pointer()]["kind"], "3D")
 
     def test_auto_reads_the_context_only_before_studio_first_shows(self):
@@ -236,8 +253,8 @@ class OpenerTests(unittest.TestCase):
         mine, theirs = Area(20, studio=True), Area(30, studio=True)
         other = Window(2, [theirs])
         self.windows.append(other)
-        self.workspace = SimpleNamespace(screens=[SimpleNamespace(areas=[mine], as_pointer=lambda: 200),
-                                                  SimpleNamespace(areas=[theirs], as_pointer=lambda: 300)])
+        self.workspace = SimpleNamespace(screens=[SimpleNamespace(areas=[mine], as_pointer=lambda: 200, session_uid=200),
+                                                  SimpleNamespace(areas=[theirs], as_pointer=lambda: 300, session_uid=300)])
         other.screen = self.workspace.screens[1]
         self.manual = True
         tabs, at_switch = sys.modules["angelo_agent.studio_workspaces"], []
@@ -295,14 +312,162 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(rects[0][1][2], (asset_shelf_add.PAD * 2 + asset_shelf_add.ICON))
         self.assertIsNone(asset_shelf_add.layout((0, 100, 60, 30), self.VIEW, [], widths, 1.0))
 
+    def live(self, views):
+        """``views``: area pointer -> (window pointer, (x, y, width, height)) or with optional rows/header rects."""
+        def area(pointer):
+            if pointer not in views:
+                return None, None
+            entry = views[pointer]
+            window, (x, y, w, h) = entry[0], entry[1]
+            rows_h = entry[2] if len(entry) > 2 else 80
+            header_y = y + rows_h if rows_h > 1 else y
+            regions = [SimpleNamespace(type='ASSET_SHELF', x=x, y=y, width=w if rows_h > 1 else 1, height=rows_h),
+                       SimpleNamespace(type='ASSET_SHELF_HEADER', x=x, y=header_y, width=w, height=28),
+                       SimpleNamespace(type='WINDOW', x=x, y=y, width=w, height=h, tag_redraw=lambda: None)]
+            return SimpleNamespace(as_pointer=lambda: window, session_uid=window), SimpleNamespace(x=x, y=y, width=w, height=h, regions=regions)
+        patch = mock.patch.object(asset_shelf_add, "_area", area)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for registry in (asset_shelf_add.places, asset_shelf_add._drawn_in, asset_shelf_add._drawn_header,
+                         shelf_empty.places, shelf_empty._generation, shelf_empty._painted):
+            registry.clear()
+            self.addCleanup(registry.clear)
+
     def test_pill_hit_testing_is_per_window_and_pill(self):
-        asset_shelf_add.places.clear()
-        self.addCleanup(asset_shelf_add.places.clear)
+        self.live({7: (1, (0, 0, 400, 300))})
         asset_shelf_add.places[7] = (1, (("studio", (10, 20, 100, 28)), ("flows", (116, 20, 120, 28))), True, "3d")
+        asset_shelf_add._drawn_in[7] = (0, 0, 400, 300)
+        asset_shelf_add._drawn_header[7] = (0, 80, 400, 28)
         self.assertEqual(asset_shelf_add.pill_at(1, 50, 30), (7, "studio"))
         self.assertEqual(asset_shelf_add.pill_at(1, 200, 30), (7, "flows"))
         self.assertIsNone(asset_shelf_add.pill_at(1, 113, 30), "The gap between them is nobody's")
         self.assertIsNone(asset_shelf_add.pill_at(2, 50, 30))
+
+    def test_only_views_as_they_stand_take_the_pointer(self):
+        """A closed view never draws again and a moved one has not redrawn: their recorded pills and empty-state
+        button are elsewhere's. In a narrow view at 2x a closed view's pill held the new view's button (uiux CW-5's
+        shelf tooltip)."""
+        self.live({8: (1, (0, 0, 250, 300)), 9: (1, (250, 0, 250, 300))})
+        stale = (("studio", (10, 20, 100, 28)),)
+        asset_shelf_add.places[5] = (1, stale, True, "3d")              # Closed: no view at 5 now.
+        asset_shelf_add._drawn_in[5] = (0, 0, 500, 300)
+        asset_shelf_add._drawn_header[5] = (0, 80, 500, 28)
+        asset_shelf_add.places[9] = (1, stale, True, "3d")              # Moved since it drew.
+        asset_shelf_add._drawn_in[9] = (0, 0, 500, 300)
+        asset_shelf_add._drawn_header[9] = (0, 80, 500, 28)
+        asset_shelf_add.places[8] = (1, (), False, "3d")                # No room for pills: its button still counts.
+        asset_shelf_add._drawn_in[8] = (0, 0, 250, 300)
+        asset_shelf_add._drawn_header[8] = (0, 80, 250, 28)
+        shelf_empty.places[5] = (1, (5, 10, 200, 40))
+        shelf_empty._generation[5], shelf_empty._painted[5] = 1, (1, (0, 0, 500, 80))
+        shelf_empty.places[8] = (1, (5, 10, 200, 40))
+        shelf_empty._generation[8], shelf_empty._painted[8] = 1, (1, (0, 0, 250, 80))
+        self.assertEqual(asset_shelf_add.pill_at(1, 50, 30), (8, "empty"))
+        self.assertNotIn(5, asset_shelf_add.places)
+        self.assertNotIn(9, asset_shelf_add.places)
+        self.assertNotIn(5, shelf_empty.places)
+        asset_shelf_add._drawn_in[8] = (0, 0, 300, 300)                 # Resized, neither region redrawn yet: nobody's.
+        shelf_empty._painted[8] = (1, (0, 0, 300, 80))
+        self.assertIsNone(asset_shelf_add.pill_at(1, 50, 30))
+
+    def test_rows_geometry_change_keeps_fresh_empty_button_and_evicts_stale_viewport_pill(self):
+        """E11 r4/r5: when rows geometry changes and rows repaint before WINDOW redraws (native Size notifier and
+        viewport invalidation are covered by ``test_blender_asset_shelf_add``), the fresh row button stays clickable
+        against its own paint stamp + live rows geometry, and sweeping a stale viewport pill evicts only the pill."""
+        vp_redraws = []
+        rows_h = [160]   # Grew from 80 -> 160 without WINDOW redrawing.
+        def area(pointer):
+            if pointer != 7:
+                return None, None
+            h = rows_h[0]
+            regions = [
+                SimpleNamespace(type='ASSET_SHELF', x=0, y=0, width=600, height=h, angelo_is_visible=True),
+                SimpleNamespace(type='ASSET_SHELF_HEADER', x=0, y=h, width=600, height=28, angelo_is_visible=True),
+                SimpleNamespace(type='WINDOW', x=0, y=0, width=600, height=400, angelo_is_visible=True,
+                                tag_redraw=lambda: vp_redraws.append(pointer)),
+            ]
+            return SimpleNamespace(as_pointer=lambda: 1, session_uid=1), SimpleNamespace(
+                x=0, y=0, width=600, height=400, regions=regions, as_pointer=lambda: 7)
+        for registry in (asset_shelf_add.places, asset_shelf_add._drawn_in, asset_shelf_add._drawn_header,
+                         shelf_empty.places, shelf_empty._generation, shelf_empty._painted):
+            registry.clear()
+            self.addCleanup(registry.clear)
+        with mock.patch.object(asset_shelf_add, "_area", area):
+            asset_shelf_add.places[7] = (1, (("studio", (10, 114, 100, 28)),), True, "3d")
+            asset_shelf_add._drawn_in[7] = (0, 0, 600, 400)
+            asset_shelf_add._drawn_header[7] = (0, 80, 600, 28)          # Old header before rows grew.
+            shelf_empty.places[7] = (1, (220, 65, 180, 28))              # Freshly repainted at rows height 160.
+            shelf_empty._generation[7], shelf_empty._painted[7] = 1, (1, (0, 0, 600, 160))
+            # Passing over the old viewport pill drops only the stale pill and tags WINDOW; row button stays live.
+            self.assertIsNone(asset_shelf_add.pill_at(1, 50, 125))
+            self.assertEqual(vp_redraws, [7])
+            self.assertIn(7, shelf_empty.places)
+            # Clicking the fresh row button hits even while WINDOW has not redrawn yet.
+            self.assertEqual(asset_shelf_add.pill_at(1, 300, 75), (7, "empty"))
+            # Same when area width also changed and rows already painted at the new width before WINDOW redrew.
+            asset_shelf_add.places[7] = (1, (("studio", (10, 114, 100, 28)),), True, "3d")
+            asset_shelf_add._drawn_in[7] = (0, 0, 500, 400)
+            asset_shelf_add._drawn_header[7] = (0, 80, 500, 28)
+            self.assertEqual(asset_shelf_add.pill_at(1, 300, 75), (7, "empty"))
+
+    def test_evaluated_region_visibility_overrides_positive_rna_dimensions(self):
+        """E11 r5 MUST: shown()/shelf_header()/shelf_rows()/pill_at() trust Region.angelo_is_visible over positive
+        width/height so a hidden dependent header never paints or accepts clicks."""
+        hidden_header = SimpleNamespace(type='ASSET_SHELF_HEADER', x=0, y=0, width=600, height=28,
+                                        angelo_is_visible=False)
+        hidden_rows = SimpleNamespace(type='ASSET_SHELF', x=0, y=0, width=600, height=80, angelo_is_visible=False)
+        self.assertFalse(asset_shelf_add.shown(hidden_header))
+        self.assertFalse(asset_shelf_add.shown(hidden_rows))
+        visible_header = SimpleNamespace(type='ASSET_SHELF_HEADER', x=0, y=0, width=600, height=28,
+                                         angelo_is_visible=True)
+        self.assertTrue(asset_shelf_add.shown(visible_header))
+
+        vp_redraws = []
+        regions = [
+            hidden_rows,
+            hidden_header,
+            SimpleNamespace(type='WINDOW', x=0, y=0, width=600, height=220, angelo_is_visible=True,
+                            tag_redraw=lambda: vp_redraws.append(7)),
+        ]
+        area = SimpleNamespace(x=0, y=0, width=600, height=220, regions=regions, as_pointer=lambda: 7)
+        for registry in (asset_shelf_add.places, asset_shelf_add._drawn_in, asset_shelf_add._drawn_header,
+                         shelf_empty.places, shelf_empty._generation, shelf_empty._painted):
+            registry.clear()
+            self.addCleanup(registry.clear)
+        self.assertIsNone(asset_shelf_add.shelf_header(area))
+        self.assertIsNone(asset_shelf_add.shelf_rows(area))
+        with mock.patch.object(asset_shelf_add, "_area",
+                               lambda p: (SimpleNamespace(as_pointer=lambda: 1, session_uid=1), area) if p == 7 else (None, None)):
+            asset_shelf_add.places[7] = (1, (("studio", (10, 34, 100, 28)),), True, "3d")
+            asset_shelf_add._drawn_in[7] = (0, 0, 600, 220)
+            asset_shelf_add._drawn_header[7] = (0, 0, 600, 28)
+            shelf_empty.places[7] = (1, (220, 26, 180, 28))
+            shelf_empty._generation[7], shelf_empty._painted[7] = 1, (1, (0, 0, 600, 80))
+            self.assertIsNone(asset_shelf_add.pill_at(1, 50, 45))
+            self.assertEqual(vp_redraws, [7], "overflow hit cleanup must immediately redraw WINDOW to clear stale pills")
+            self.assertNotIn(7, asset_shelf_add.places)
+            self.assertNotIn(7, shelf_empty.places)
+
+            # MUST 3: rows visible + header hidden -> empty button stays live and hit-testable without places/header.
+            hidden_rows.angelo_is_visible = True
+            shelf_empty.places[7] = (1, (220, 26, 180, 28))
+            shelf_empty._generation[7], shelf_empty._painted[7] = 2, (2, (0, 0, 600, 80))
+            self.assertIsNone(asset_shelf_add.shelf_header(area))
+            self.assertIs(asset_shelf_add.shelf_rows(area), hidden_rows)
+            self.assertEqual(asset_shelf_add.pill_at(1, 300, 40), (7, "empty"))
+
+    def test_collapsed_shelf_rejects_cached_empty_button_while_keeping_header_pills(self):
+        """Collapsing hides the rows while keeping header and area size; stale empty rects must never hit."""
+        self.live({7: (1, (0, 0, 600, 400), 1)})                        # Rows height 1 (collapsed), header at y=0.
+        asset_shelf_add.places[7] = (1, (("fold", (8, 34, 28, 28)), ("studio", (42, 34, 100, 28))), True, "3d")
+        asset_shelf_add._drawn_in[7] = (0, 0, 600, 400)
+        asset_shelf_add._drawn_header[7] = (0, 0, 600, 28)
+        shelf_empty.places[7] = (1, (220, 26, 180, 28))                 # Leftover box from before collapse.
+        shelf_empty._generation[7], shelf_empty._painted[7] = 1, (1, (0, 0, 600, 80))
+        self.assertIsNone(asset_shelf_add.pill_at(1, 300, 40), "former empty-button spot must not hit when collapsed")
+        self.assertNotIn(7, shelf_empty.places)
+        self.assertEqual(asset_shelf_add.pill_at(1, 20, 45), (7, "fold"), "header chevron stays live")
+        self.assertEqual(asset_shelf_add.pill_at(1, 80, 45), (7, "studio"), "header pill stays live")
 
 
 class SpecTests(unittest.TestCase):

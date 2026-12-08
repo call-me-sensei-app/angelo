@@ -10,7 +10,7 @@ API:
         ``chat_view.wrap`` does. ``ops`` use the reply's op format (``chat_replies``): one ``("table", 0, dy,
         width, height, columns, rows, header)`` frame first (``columns`` are the inner column edges' x, ``rows``
         the inner row edges' dy, ``header`` the header row's height, 0 when there is none), then a ``("runs", x,
-        dy, runs, size, role)`` per text row, ``dy`` being its baseline below the table's top.
+        dy, runs, size, role, prefix, row)`` per text row, ``dy`` being its baseline below the table's top.
     row_runs(value, offset, spans) -> runs
         A wrapped row's text split into (text, kind, url) runs by its source's inline spans.
 
@@ -26,7 +26,7 @@ canvas mirrors the grid.
 
 import re
 
-from . import canvas_rtl, text_layout
+from . import canvas_rtl, rtl_text, text_layout
 from .markdown_blocks import inline
 
 PAD_X = 10        # A cell's text inset from its column edges.
@@ -35,6 +35,22 @@ MIN_COLUMN = 56   # The narrowest readable column of text: below it per column, 
 CODE_WRAP = 0.86  # A cell with inline code wraps a little narrower: mono chips are wider (as chat_replies).
 LONG_TOKEN = 180  # A token wider than this (a URL, a hash) may break inside a column rather than stack the table.
 _BREAKS = re.compile("[\\s" + text_layout.BREAK + "]+")   # Where a row may break: spaces and Thai word marks.
+
+
+def inline_styled(value):
+    """Give the styled renderer offsets in visible text where the reading order is already left to right."""
+    plain, spans = inline(value)
+    visible = rtl_text.strip_isolates(plain)
+    if visible == plain or canvas_rtl.has_rtl(plain):
+        return plain, spans
+    remapped, original, offset = [], 0, 0
+    for start, end, kind, url in spans:
+        offset += len(rtl_text.strip_isolates(plain[original:start]))
+        length = len(rtl_text.strip_isolates(plain[start:end]))
+        if length:
+            remapped.append((offset, offset + length, kind, url))
+        original, offset = end, offset + length
+    return visible, remapped
 
 
 def row_runs(value, offset, spans):
@@ -60,8 +76,8 @@ def _text_rows(plain, spans, width, wrap):
     rtl = canvas_rtl.has_rtl(plain)
     narrow = any(span[2] == "code" for span in spans)
     rows = wrap(plain, max(1, width * (CODE_WRAP if narrow else 1)))
-    return tuple(((value.rstrip(), "", ""),) if rtl else row_runs(value.rstrip(), offset, spans)
-                 for value, offset in rows)
+    return tuple((((row.value, "", ""),) if rtl else row_runs(row.value, row.offset, spans),
+                  row.prefix, row if rtl else None) for row in rows)
 
 
 def _longest_word(plain, measure):
@@ -120,7 +136,7 @@ def _aligned(x, column, runs, align, measure):
 
 def layout(cells, aligns, width, size, line_height, measure, wrap):
     """Draw ops for a table ``width`` wide at most, and its height (see the module notes)."""
-    parsed = [[inline(cell) for cell in row] for row in cells]
+    parsed = [[inline_styled(cell) for cell in row] for row in cells]
     widths = column_widths(parsed, width, measure)
     if widths is None:
         return _stacked(parsed, width, size, line_height, wrap)
@@ -131,11 +147,14 @@ def layout(cells, aligns, width, size, line_height, measure, wrap):
     for index, row in enumerate(parsed):
         laid = [_text_rows(plain, spans, widths[j], wrap) for j, (plain, spans) in enumerate(row)]
         height = max(1, max(len(rows) for rows in laid)) * line_height + 2 * PAD_Y
+        separator = "\n"
         for j, rows in enumerate(laid):
-            for k, runs in enumerate(rows):
+            # An empty cell still contributes its column separator to transcript copy.
+            for k, (runs, prefix, mapped) in enumerate(rows or (((("", "", ""),), "", None),)):
                 x = _aligned(lefts[j] + PAD_X, widths[j], runs, aligns[j] if j < len(aligns) else "", measure)
                 ops.append(("runs", x, dy + PAD_Y + (k + 1) * line_height - 6, runs, size,
-                            "heading" if index == 0 else "body"))
+                            "heading" if index == 0 else "body", prefix if k else separator, mapped))
+                separator = "\t"
         dy += height
         if index == 0:
             header = height
@@ -160,9 +179,9 @@ def _stacked(parsed, width, size, line_height, wrap):
                 text, spans = name, [(0, len(name), "label", "")]
             else:
                 text = plain
-            for runs in _text_rows(text, spans, width - 2 * PAD_X, wrap):
+            for k, (runs, prefix, mapped) in enumerate(_text_rows(text, spans, width - 2 * PAD_X, wrap)):
                 dy += line_height
-                ops.append(("runs", PAD_X, dy - 6, runs, size, "body"))
+                ops.append(("runs", PAD_X, dy - 6, runs, size, "body", prefix if k else "\n", mapped))
         dy += PAD_Y
         if index < len(records) - 1:
             edges.append(dy)

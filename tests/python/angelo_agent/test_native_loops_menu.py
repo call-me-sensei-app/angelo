@@ -103,7 +103,8 @@ def offered(tree, classdef):
 
 def shows_menu(trees, host, idname):
     """Whether Blender's menu ``host`` shows the menu ``idname`` under its own title: in the host's own draw, or in a
-    function appended or prepended to it whose body draws ``layout.menu(idname)`` (or ``Class.bl_idname``) with no
+    function appended or prepended to it, or added to it through ``menu_sections.add("<host>", function, ...)``
+    (Angelo's ordered sections), whose body draws ``layout.menu(idname)`` (or ``Class.bl_idname``) with no
     ``text=``."""
     def draws(function_node):
         for node in ast.walk(function_node):
@@ -125,6 +126,12 @@ def shows_menu(trees, host, idname):
                     and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == host and node.args
                     and isinstance(node.args[0], ast.Name) and node.args[0].id in functions):
                 if draws(functions[node.args[0].id]):
+                    return True
+            if (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "add"
+                    and getattr(node.func.value, "id", None) == "menu_sections" and len(node.args) >= 2
+                    and text_of(node.args[0]) == host
+                    and isinstance(node.args[1], ast.Name) and node.args[1].id in functions):
+                if draws(functions[node.args[1].id]):
                     return True
     return False
 

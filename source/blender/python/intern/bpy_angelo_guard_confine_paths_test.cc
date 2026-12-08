@@ -29,6 +29,7 @@
 #include "BLI_tempfile.hh"
 
 #include "bpy_angelo_guard_confine_paths.hh"
+#include "bpy_angelo_guard_confine_test_names.hh"
 
 namespace blender::angelo_guard {
 /* `bpy_angelo_guard_confine_writable.cc` (declared in the internal header, which needs Python's). */
@@ -50,7 +51,7 @@ class ConfinementPathsTest : public testing::Test {
     if (!base.empty() && base.back() != '/' && base.back() != '\\') {
       base += '/';
     }
-    root_ = base + "angelo-confine-paths-" + std::to_string(std::rand());
+    root_ = base + "angelo-confine-paths-" + unique_test_name();
     secret_ = root_ + "/State Folder";
     plain_ = root_ + "/plain";
     startup_ = root_ + "/startup";
@@ -110,33 +111,38 @@ TEST_F(ConfinementPathsTest, tool_output_folders_are_read_never_changed_or_trust
   EXPECT_FALSE(folders_.trusted(tool_ + "/evil.py"));
 }
 
-TEST_F(ConfinementPathsTest, an_open_folder_inside_a_private_one_is_used_freely_but_not_below)
+TEST_F(ConfinementPathsTest, a_chats_folder_inside_a_private_one_is_used_freely_but_not_below)
 {
-  const std::string chat = secret_ + "/chats/c1";
-  const std::string workspace = chat + "/workspace";
+  const std::string chats = secret_ + "/workspaces";
+  const std::string chat_id = "3c1d2e4f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
+  const std::string workspace = chats + "/" + chat_id;
   BLI_dir_create_recursive((workspace + "/claude-profile").c_str());
   BLI_dir_create_recursive((workspace + "/inner").c_str());
   std::ofstream(workspace + "/notes.json") << "{}";
   folders_.open_private_names.add("claude-profile");
-  folders_.open_roots.add(workspace);
+  folders_.chat_parents.add(chats);
   folders_.private_roots.add(workspace + "/inner"); /* A private folder registered inside it. */
+  const RunChat scope(chat_handle(chat_id));        /* A region that runs for that chat (run_confined). */
   EXPECT_EQ(judge(workspace + "/notes.json"), Refusal::None);
   EXPECT_EQ(judge(workspace + "/notes.json", true), Refusal::None);
   EXPECT_EQ(judge(workspace + "/new/deeper/file.txt", true), Refusal::None);
   EXPECT_EQ(judge(workspace), Refusal::None);
   EXPECT_EQ(judge(workspace + "/claude-profile/auth.json"), Refusal::Private);
   EXPECT_EQ(judge(workspace + "/inner/x"), Refusal::Private);
-  EXPECT_EQ(judge(chat + "/session.json"), Refusal::Private);   /* Beside it: still the private folder. */
+  EXPECT_EQ(judge(chats + "/session.json"), Refusal::Private); /* Beside it: still the private folder. */
   EXPECT_EQ(judge(workspace + "/../session.json"), Refusal::Private);
   EXPECT_EQ(judge(secret_ + "/keys/provider.key", false, -1, true), Refusal::Private); /* A link out of it. */
 }
 
-TEST_F(ConfinementPathsTest, a_private_folder_that_is_the_open_folder_stays_private)
+TEST_F(ConfinementPathsTest, a_private_folder_that_is_the_chats_folder_stays_private)
 {
-  const std::string workspace = secret_ + "/chats/c2/workspace";
+  const std::string chats = secret_ + "/workspaces";
+  const std::string chat_id = "7d6c5b4a-3f2e-4d1c-8b0a-9f8e7d6c5b4a";
+  const std::string workspace = chats + "/" + chat_id;
   BLI_dir_create_recursive(workspace.c_str());
-  folders_.open_roots.add(workspace);
+  folders_.chat_parents.add(chats);
   folders_.private_roots.add(workspace);
+  const RunChat scope(chat_handle(chat_id));
   EXPECT_EQ(judge(workspace + "/x.json"), Refusal::Private);
 }
 

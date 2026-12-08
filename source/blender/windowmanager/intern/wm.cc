@@ -28,6 +28,7 @@
 
 #include "BLT_translation.hh"
 
+#include "BKE_angelo_struct_lifetime.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_idprop.hh"
@@ -275,9 +276,8 @@ IDTypeInfo IDType_ID_WM = {
 
 #define MAX_OP_REGISTERED 32
 
-void WM_operator_free(wmOperator *op)
+static void wm_operator_free(wmOperator *op, const bool owns_properties)
 {
-
 #ifdef WITH_PYTHON
   if (op->py_instance) {
     /* Do this first in case there are any __del__ functions or similar that use properties. */
@@ -286,31 +286,49 @@ void WM_operator_free(wmOperator *op)
 #endif
 
   if (op->ptr) {
-    op->properties = static_cast<IDProperty *>(op->ptr->data);
+    if (owns_properties) {
+      op->properties = static_cast<IDProperty *>(op->ptr->data);
+    }
     MEM_delete(op->ptr);
   }
 
-  if (op->properties) {
-    IDP_FreeProperty(op->properties);
-  }
+  if (owns_properties) {
+    if (op->properties) {
+      IDP_FreeProperty(op->properties);
+    }
 
-  /* Angelo: no job reads this list at its end once its operator is gone, whoever frees the list
-   * (#WM_jobs_reports_attach). */
-  wm_jobs_angelo_reports_detach(op->reports);
-  if (op->reports && (op->reports->flag & RPT_FREE)) {
-    BKE_reports_free(op->reports);
-    MEM_delete(op->reports);
-  }
+    /* Angelo: no job reads this list at its end once its operator is gone, whoever frees the list
+     * (#WM_jobs_reports_attach). */
+    wm_jobs_angelo_reports_detach(op->reports);
+    if (op->reports && (op->reports->flag & RPT_FREE)) {
+      BKE_reports_free(op->reports);
+      MEM_delete(op->reports);
+    }
 
-  if (op->macro.first()) {
-    wmOperator *opm, *opmnext;
-    for (opm = op->macro.first(); opm; opm = opmnext) {
-      opmnext = opm->next;
-      WM_operator_free(opm);
+    if (op->macro.first()) {
+      wmOperator *opm, *opmnext;
+      for (opm = op->macro.first(); opm; opm = opmnext) {
+        opmnext = opm->next;
+        WM_operator_free(opm);
+      }
     }
   }
+  else {
+    BLI_assert(op->reports == nullptr && op->macro.is_empty());
+  }
 
+  bke::struct_lifetime_forget(op); /* Angelo: BKE_angelo_struct_lifetime.hh. */
   MEM_delete(op);
+}
+
+void WM_operator_free(wmOperator *op)
+{
+  wm_operator_free(op, true);
+}
+
+void WM_operator_free_borrowed(wmOperator *op)
+{
+  wm_operator_free(op, false);
 }
 
 void WM_operator_free_all_after(wmWindowManager *wm, wmOperator *op)

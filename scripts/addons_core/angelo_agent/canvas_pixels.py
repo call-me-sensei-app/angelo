@@ -37,3 +37,21 @@ def thick(thickness, matrix):
     """A stroke's ``thickness`` in layout units, at least one device pixel under ``matrix``."""
     scale = math.hypot(matrix[0][0], matrix[1][0])
     return max(thickness, 1 / scale) if scale else thickness
+
+
+_RECT_INDICES = ((0, 1, 2), (0, 2, 3))
+_ROUND_INDICES = tuple((0, i, i + 1) for i in range(1, 29))
+_CORNER_UNIT = tuple(
+    tuple((math.cos(math.radians(start + step * 15)), math.sin(math.radians(start + step * 15))) for step in range(7))
+    for start in (180, 270, 0, 90)
+)
+
+
+def rounded_rect_mesh(width, height, radius=0.0):
+    """Local-space ``(vertices, indices)`` for an origin-anchored ``width × height`` rounded rectangle."""
+    if radius <= 0:
+        return ((0.0, 0.0, 0.0), (width, 0.0, 0.0), (width, height, 0.0), (0.0, height, 0.0)), _RECT_INDICES
+    corners = ((radius, radius), (width - radius, radius), (width - radius, height - radius), (radius, height - radius))
+    points = [(cx + radius * ux, cy + radius * uy, 0.0)
+              for (cx, cy), arc in zip(corners, _CORNER_UNIT) for ux, uy in arc]
+    return [(width * 0.5, height * 0.5, 0.0)] + points + [points[0]], _ROUND_INDICES

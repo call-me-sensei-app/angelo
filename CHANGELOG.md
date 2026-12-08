@@ -9,6 +9,262 @@ The format is checked by `scripts/angelo/changelog.py` and described in
 [the updates and reports contract](doc/angelo/updates_and_reports.rst). Add the new release at the
 top; run `python3 scripts/angelo/changelog.py export` after editing.
 
+## 2.3.0 — 2026-12-06
+Based on Blender 5.3.0.
+
+Angelo 2.3 brings character work forward with Rig from Markers, Flesh, Hand Grab and animation layers, adds an Anime & Stylized toolkit, bakes every map in one job and runs the agent on your own model servers. Linux arrives as a beta.
+
+### Highlights
+- Anime & Stylized adds cel shading, ink outlines for EEVEE and Cycles, anime face normals, line art, hair strands and anime lighting.
+- Bake every map bakes many low-poly pieces from their high-poly sources in one job, pairing them by name and measuring how far rays reach.
+- Rig from Markers finds a standing character's joints as markers you check, then builds a Rigify rig with IK and FK and skins the mesh.
+- Flesh squashes knees and elbows as they bend, and a collider you pick, such as a chair, a hand or a body, dents it with a bulge around it.
+- Run Angelo's agent on Ollama, LM Studio, vLLM or llama.cpp from Your model servers: no Angelo account, sent straight to your server.
+
+### New
+- Motion from Words… animates your character from plain sentences on this computer's NVIDIA graphics card; it can follow a curve, walk to an object and keep your own key poses.
+- In-between… fills the motion between two key poses of your character on the computer's processor, with no graphics card needed, and leaves every other key as it was.
+- Animation layers stack motion on an object's own action; when you key a pose in the 3D view, Angelo solves it for the active layer, so the pose shows wherever the playing layers allow it.
+- In-between… also works on characters moved by their controls, such as IK or a Rigify rig, and checks the result through the rig itself before anything changes.
+- Test connection asks your model server how much of Angelo's request it keeps, and says what to set in Ollama, LM Studio or vLLM when that is too short.
+- When a model writes a tool call as text instead of using the tool, the chat says that nothing was done and suggests a larger model.
+- Scatter wind sways a scatter's instances in a seeded wind with no keyframes, and EEVEE and Cycles render the same pose.
+- Make Editable turns a scatter into objects you can move, rotate, scale or delete one by one; Bring Back Scatter returns the scatter.
+- Linux (beta): an x86-64 tar.xz for distributions with glibc 2.28 or newer, signed with minisign; the key is on the downloads page.
+- On Linux, the first window offers to add Angelo to your apps menu, with its icon, a search for Angelo or Blender that finds it, and .blend files that open in it; angelo -r does the same from a terminal and angelo --unregister removes it.
+- On Linux, API keys you save are kept in your desktop's keyring (GNOME Keyring, KWallet 5.97 or later, KeePassXC).
+- On Linux, if the connection to the display server is lost, Angelo keeps your session for File › Recover › Last Session and closes instead of crashing.
+- On Linux, Fab signs in and downloads in its own private Chrome profile, kept apart from your everyday browser and your desktop keyring.
+- On macOS, Fab can use Chromium when Google Chrome isn't installed. Chromium is used only as it was when Angelo started: after an update, restart Angelo.
+- Rig from Markers finds a standing character's joints as markers you check, then builds a Rigify rig with IK and FK and skins the mesh.
+- The agent can propose the markers for Rig from Markers, including where it sees joints in a picture of the character; you check every marker before anything is built.
+- Fingertip markers place each finger: drag a fingertip, or press F to frame a hand first; fingers you leave follow the hand.
+- Face Expressions fits the 52 standard expression shape keys (ARKit names) to a head from markers you check, and checks each.
+- Face Controls drives a face's expressions from a board; Face Capture keys a recorded face-tracking take onto them by ARKit name.
+- Live Face Capture streams a phone's face tracking onto a face and records it to keys; it has not yet been tested with a phone.
+- Twist limits keep the arms', legs', spine's and head's turn about their own length within a body's range when Angelo retargets or poses a rig, and name any joint the rig still turns further; Limit While Posing holds them as you pose by hand, except on a Rigify rig's controls.
+- Flesh squashes knees and elbows as they bend, and a collider you pick, such as a chair, a hand or a body, dents it with a bulge around it.
+- Flesh in the Rig group of the + menu sets up a posed character in one click, from the pose alone, with no simulation or bake.
+- Strength takes Flesh further, contacts can press in deeper, and the agent sets it up when you ask.
+- Hand Grab wraps a character's fingers around a prop, Rig from Markers' rigs included, aiming for the clearance you choose on the mesh Angelo shows; if a part would go in too far or a modifier can't be checked, the pose stays as it was and Angelo names the parts or the modifier.
+- Shape Key Toolkit links or copies values between matching body and clothing shape keys, removes empty and duplicate keys while keeping locked keys and, by default, driven ones, removes broken drivers, sorts keys by kind and saves presets.
+- Bake every map bakes many low-poly pieces from their high-poly sources in one job, pairing them by name and measuring how far rays reach.
+- One Texture Set for All bakes several objects into the same maps, so a game engine can use one material for all of them.
+- Mesh maps for texturing bakes curvature, thickness, material ID and object-space normal maps to paint and mask with.
+- Custom Packed Map writes one file with your own channel layout, such as metallic, occlusion and smoothness together.
+- Bake every map also bakes transmission, coat, sheen, specular and subsurface where a material uses them; the baked material keeps them.
+- Lighting and Node Maps bakes Cycles' lighting (combined, shadow, diffuse, glossy and transmission) and the output of the node active in the Shader Editor, each as a file of its own.
+- Sky and Sun puts the sun where it really is for the place and time you choose, adds clouds, haze or fog, the moon and stars at night, and can run the sun through the day.
+- Place Light moves a light by pointing at a surface, so its highlight, its light or a shadow lands there; Lights lists every light to solo, turn off or change its power, color, pattern or IES profile, and adds key, fill and rim lights placed for the camera.
+- Camera Autofocus keeps the surface under a point of the camera's frame in focus on every frame, with no keyframes; a panoramic camera focuses along its view axis.
+- Bake Autofocus turns the focus Camera Autofocus follows into Focus Distance keys you can edit, and Rack Time sets how quickly the baked focus moves from one subject to the next.
+- Anime & Stylized adds cel shading, ink outlines for EEVEE and Cycles, anime face normals, line art, hair strands and anime lighting.
+- The agent can build an original anime character: head and body, eyes, brows and mouth, hair and clothes fitted to the body, a face shadow that follows the light in EEVEE and Cycles, and check the result.
+- AI apps work with Angelo's agent on Windows: connect Claude Code or Codex in AI Providers, and your approvals stay in Angelo.
+- On Windows, apps reach Angelo through a private connection only your Windows account can open, with no network port.
+- Organizations choose which AI apps (Claude Code, Codex, Cursor and others) may use Angelo, or let them only look.
+- Organizations can stop add-ons from opening servers in Angelo, as Blender MCP add-ons do.
+- Decals: pick one of 23 original decals and click surfaces to place it, or ask the agent, such as “add warning stickers to this crate”.
+- Your own pictures make decals too: drop PNG, JPEG or OpenEXR files on a model and choose Use as decals; Angelo works out which part of each picture to show and keeps their sizes true to each other.
+- A picture or model in a folder you attached with Folder as context… can go into the scene the same way.
+- Detail Kit splits the faces you choose into seeded panels with greebles, hangs cables or runs pipes between objects, and adds its node groups to the file as modifiers you can reuse.
+- In Arabic, the Angelo Library reads right to left like the chat: search, results, sources and the docked browser.
+- Detail Kit also adds seeded screws, bolts or rivets along the edges of the faces you choose, grilles of holes, slots or wire mesh, and quilted cloth with stitches.
+- Quick Helpers (Shift+Q) set objects down on what is below them, line them up, space them evenly and mirror them across another object.
+- Tidy Mesh merges doubled points, removes duplicate faces, recalculates face normals and says what each step fixed; turn on Remove Loose Parts to also remove loose edges and lone points from meshes with faces.
+- Chat with Gemini 4 Carbon on your own Google plan: Connect Gemini in AI Providers signs in with Google's Antigravity CLI. For individual accounts only.
+- Edit Bevels works on the bevels it recognizes, whoever made them: drag to change the width, scroll for segments and press P for the profile. Remove Bevels turns them back into sharp edges, Select Bevels selects them, and the agent can do the same; a mesh with shape keys is measured but not changed.
+- Insert Detail joins a vent, bolt or panel to an undeformed mesh surface. Follow Surface bends compatible details along one sheet, and the seam keeps the surface's shading.
+- Takes by Action Slot in the FBX exporter writes one clip per action with every object it animates, instead of a clip per object.
+- File › Import › FBX turns bones to point at their children (Bone Orientation: Point at Children, the new default), so characters from Maya, 3ds Max, MotionBuilder and game engines import with their bones along the limbs.
+- Fab and the engine link import ASCII FBX files and FBX files older than version 7.1.
+- Hunyuan 3D v3.6 makes a 3D model from a description or one front-view picture, with PBR textures or as bare geometry, through your fal key; the estimated price shows on Generate before you pay.
+- Media Studio adds Seedream 5.5, the new BytePlus default, and Seedream 5.0 Flash, Seedance 2.5 Flash, and on fal Seedream, Seedance 2.0 Mini, Tripo P2, Tripo H3.1, Meshy 7.1 and Meshy T2.5; Meshy 7.1 is now Meshy's default.
+- Media Studio's model list names the connection each model runs on, such as fal or BytePlus, and its estimated price or rate when one is known.
+- The agent builds with new steps: lathes, sweeps, pipes, linear and radial patterns, bridged and cleaned-up meshes, PBR material presets and a studio backdrop with lights; it places objects on surfaces, aligns and arranges them.
+- The agent checks its work with a cross-section through a mesh and the gap or overlap between two parts.
+- UV Inspection, in the UV editor's Overlays, marks overlapping faces, islands too close for your texture's padding, mirrored faces and islands outside their tile, with a count and a button that selects each kind.
+- On Windows, a connected app can open a file in Angelo with its window hidden and work with Angelo's agent; the window appears when the app brings it up, or you bring it up by opening Angelo again from the Start menu, or with unsaved work if Angelo can't save when the session ends.
+- Stop Sooner When Denoising, a new Cycles sampling setting, can make final renders with denoising stop sampling sooner when their sampling settings allow it: faster, at the cost of a little fine detail. It is off by default, so by default Cycles decides when to stop sampling as stock Blender does.
+- Pixel Art, under Model in the chat bar's + menu, bakes a model's look into a palette; the Pixel Pencil paints, erases and fills whole pixels.
+- Ask the agent, such as “give this model an 8-bit look with a 24-color palette”; Export Pixel Art Texture saves the picture and a palette for Aseprite, Krita or GIMP.
+- MiniMax M3 is replaced by MiniMax M4 with image input and adjustable thinking from low to max (high by default); saved MiniMax M3 choices switch to MiniMax M4 automatically, and MiniMax M Plan subscriptions now connect with their own key in AI Providers.
+- Grok 4.7 is now the default model on Grok connections with a 500K context window and image input, while Grok 4.6 stays selectable.
+- Kimi K3.1 is now the default model on Kimi connections while Kimi K3 stays selectable, and Kimi Code subscriptions now connect with their own key in AI Providers.
+
+- Animation Layers, under Rig in the chat bar's + menu, opens the Animation Layers panel: add, reorder, Merge Down or Merge All.
+- Ask the agent in your own words to add, mute or merge a layer; an animation with only one layer still plays directly, without layer blending.
+### Improved
+- Fab tells you before you search when Google Chrome is missing, and signing in opens Fab's sign-in page with clear next steps.
+- After you buy an asset on Fab, Angelo no longer adds it to your scene by itself, so you see which version you add; choose it and press Add to scene.
+- On Windows, Angelo won't run Claude Code, Codex or Node.js from a folder any account on the computer can change, and says where it found it and what to do.
+- A scatter made in Angelo 2.1 looks as it did until you rebuild it: select it and choose Scatter in the chat bar's + menu, and its card offers Rebuild Scatter, which brings it up to this release's fixes and keeps its settings.
+- Deleting thousands of objects is much faster.
+- Saving a multilayer OpenEXR now converts its half-float channels in bands, so large saves need much less temporary memory.
+
+### Fixed
+- Media Studio no longer shows Turn into a flow on its Video tab, where clicking it stopped Media Studio from responding.
+- Flow cards in the chat no longer show an error after a click that worked.
+- Plan first no longer ends with a plan written only in the chat, without its card of approaches to choose from.
+- Each chat on an unsaved document keeps its working files in its own folder, which scripts in other chats and connected apps can't open.
+- Motion from Words and In-between… never change an action linked from another file, and say what to change when a rig's pole controls, constraints or drivers would make the motion play differently.
+- Camera Look's contrast no longer turns dark or night shots red or black; middle grey stays where it is.
+- Cards that change your scene, such as Camera Look's Apply and Take Off, now act only on the scene they were opened for.
+- Camera Look's Take Off deleted a focal-length driver of yours, or a compositor node you named "Angelo Look", even when no look was on; it now removes only what the look added and puts back only what the look changed.
+- Camera Look's Take Off now removes a look saved by Angelo 2.1, also after you renamed, replaced or deleted its camera, instead of saying the look has your edits; a look you changed in the compositor stays yours.
+- Sheets such as Add connection, long dropdown lists and the Welcome to Angelo screen scroll when they don't fit the window, and Tab now reaches every button, including Connect.
+- Return on a button you moved to from the keyboard now works the first time; a button that has only just appeared asks you to press again in a moment, and one that lost the keyboard's focus, for example while you were in another app, asks you to press Tab to reach it again.
+- A panel or menu whose drawing code no longer matches what Angelo passes it no longer leaks memory on every redraw.
+- Cards that open on their own (a region render or AI render finishing, notices) now appear for the scene they belong to, and closing a window that shows a card no longer blocks every later card.
+- Fab's license and acquisition notice is now always shown in full before Add to scene can be pressed, at any panel width and in every language; where it can't fit, Add to scene waits with a hint to make room.
+- Add to scene and the Library's direct add wait while an Angelo card or the Asset Shelf covers the Library panel, and the panel says what to move.
+- A Fab listing whose title or publisher has no visible characters is refused with a reason, and a Library item whose license has none is never added directly.
+- A second Add to scene on the same Fab listing no longer hangs, a batch of Fab items that need license terms no longer stops, and Buy on Fab no longer leaves the panel stuck adding.
+- Bake Maps: after you renamed a baked object, Use Baked Material could put the material on another object that took the old name, or on every object sharing its mesh.
+- Use Baked Material now follows the baked object through renames, changes only that object, and names it if it was deleted or is no longer in the card's scene.
+- AI Render: if the scene camera changed after the card opened, the card kept naming the old camera while rendering the new one. It now shows the current camera and price, and a Render click made for another camera starts nothing and asks you to check the card.
+- Face Expressions: Stop and Key and Stop Live failed after you switched the window to another scene; they now key into the face's own scene. Bake Maps' Unwrap no longer fails restoring your selection with two windows open.
+- Motion from Words, Face Expressions, Scatter, Detail Kit and Lights now keep following an object you renamed after opening them, never act on another object that took its old name, and say so when the object was deleted.
+- Detail Kit panels you add now stay on faces that aren't rectangles, such as tapered sides, trapezoids and skewed quads, instead of sticking out of them.
+- Detail Kit Greebles you add now stay on panels that aren't rectangles, and panels on faces whose corners lie on one line no longer stick out sideways.
+- Scatter: a Library model that finished downloading after you switched the window to another scene, or after you closed the card, was added there anyway. It is now added only to the card's own scene, and nothing is added after the card closes.
+- Bake Maps: renaming a material while it bakes no longer leaves the bake's temporary nodes behind in it.
+- Bake Maps keeps using the material you chose for node maps, also in bakes the agent starts after your approval, through renames and name conflicts with linked materials. If several materials already share the name, it refuses to start and says how to resolve it.
+- A Generation Flow or AI render now refuses to start a paid generation when its connection's API key or team account changed after you approved it, and says why, instead of billing the new key or account. Generations already sent may still finish.
+- With an organization policy that requires the Angelo team sign-in and allows personal connections, the chat's welcome and AI Providers now offer your personal connections once you are signed in to your team.
+- While Angelo can't reach your team, the Angelo team section in AI Providers now says whether personal connections keep working or wait until Angelo reaches your team again.
+- Camera Autofocus now reports the Focus Distance it uses when no surface is under the frame point.
+- Under a policy that requires the Angelo team sign-in, signing in to or adding a personal connection now waits for the team sign-in and says why, instead of going ahead.
+- Cancelling the file browser that Save and Restart opens for an unsaved file now ends the restart: before, with an Asset Browser open, your next ordinary save could install the update and quit Angelo.
+- Baking a texture set no longer keeps finished image data in memory while the bake's writer threads wait for more work.
+- Angelo's bakes, such as Bake Maps, no longer write stale results into an image you resize, reload or paint while they bake: your change stays, nothing from that bake is written, and Bake Maps offers Try Again.
+- Show Decals Again could leave a material slot empty after the file was saved and reopened: the bake let the original material be discarded. Originals are now kept, even if renamed, and come back; if one was deleted, Show Decals Again names it and changes nothing.
+- Bake into Textures could overwrite a material or image whose name matched the bake's, even another mesh's earlier bake. It now writes only its own images and material and never touches yours, also for a duplicated or renamed mesh.
+- On the Decals card, Bake into Textures could change another scene's render engine and samples, and Cancel could undo a samples change made during the bake. The bake now runs only in the scene the card was opened for and keeps your render settings.
+- Undo and Redo of Bake into Textures and Show Decals Again now bring back the mesh's materials and the baked textures exactly.
+- Editing a decal's picture no longer replaces or deletes a relief you painted on: decals keep it, and new decals get a fresh one.
+- Fit Collision Hulls on a mirrored mesh (a negative scale) made hulls that rendered and exported inside out; they now face out. On a mesh scaled to nothing along an axis the button is unavailable and its tooltip says why, instead of the fit failing.
+- Place Character with a mirrored part (a model whose node has a -1 scale) turned that part inside out, so hiding covered body and fitting clothing went wrong; mirrored parts now keep facing out.
+- Joining a mirrored object, adding a mirrored model from Media Studio, a decal mirrored by its own scale, the hand pose tools on a mirrored hand mesh, and volume checks under a mirrored transform no longer turn faces inside out or flip the volume's sign.
+- When the agent views an OpenEXR render pass that needs Angelo's external decoder and its channels don't fit in memory, Angelo now says so and stops that decoder before waiting for it.
+- Opening an FBX from a Unity, Godot, Unreal or web project through a linked folder inside the project left out its textures; they are imported again.
+- A texture set whose saving fails partway is no longer saved a second time under a new name and reported as done: the bake fails, says why, and keeps its maps for you to open.
+- Hidden staging folders that a stopped or interrupted Bake Maps job could leave next to its output when Angelo quit before the bake's files were written are now removed the next time Angelo starts.
+- Quitting during Bake Maps no longer waits on maps that had not started writing, and a stopped, failed or closed Bake Maps job, or one whose scene you delete, now waits for its writers instead of leaving a hidden folder behind.
+- When publishing a job's output fails partway, the message now names the files that stayed published instead of saying nothing was published.
+- Publishing a job's output to an exFAT or FAT drive on macOS no longer leaves hidden .angelo-cleanup folders behind.
+- The agent's UV check no longer reports cameras, lights and empties as objects without a UV map, and closing the UV Editor with Inspect UVs on no longer freezes Angelo for seconds on very large meshes or on an edge shared by thousands of faces.
+- Camera Look's film grain now scales with the image, so brightening a dark shot no longer turns it to grain; darker parts of the image get less grain and brighter parts more. To update a look applied in 2.1, apply it again with the same settings.
+- Warm Portrait, Vintage and Anamorphic now warm the picture as intended; they cooled it before.
+- Engine preflight warns when Unreal would drop a mesh's shape keys or keep only one clip of objects animated without an armature.
+- Approval cards name what they do, such as a file export or a file write, instead of calling everything Scene changes.
+- Retargeted feet stay flat on the floor when the two rigs' feet are shaped differently, instead of lifting their toes.
+- An FBX file you export now names the .blend file it came from without that file's folder.
+- Summaries that count layers, islands or tiles read correctly in every language, instead of writing “layer(s)”.
+- The approval tooltips say change to the scene instead of an engineering word.
+- The Ask before changes tooltip no longer offers to always run an exact script, which this version can't do.
+- In Arabic, the Angelo Library's docked browser opens on the right, never under the sidebar, and clicks land on what is drawn.
+- On a small window, the setup card no longer cuts the Explore the empty scene link or the line pointing to the chat in half; they show again when the card closes.
+- Save Crash Report no longer replaces a file, folder or link that is already there when it adds .json to the name you typed.
+- The ambient occlusion and bevel shader nodes no longer give neighbouring pixels the same noise, in renders and bakes, so denoising removes it.
+- Renders with a bevel node, or an ambient occlusion node above 1 sample, have a different noise pattern than in 2.1; brightness is unchanged on average.
+- A bake that cannot run on its device, for example a GPU that cannot load its kernels, now fails and says why, instead of reporting success.
+- With Persistent Data on, a bake after a render now bakes; it used to write a blank image and report success.
+- Fab no longer gets stuck when it can't open: it tidies up at once, says why, and keeps your sign-in if its browser never started.
+- On macOS, Fab can close its browser even after the browser stops responding.
+- Fab works when your home folder is reached through a system link.
+- In Arabic, the Sessions panel reads right to left: it stands on the right, its sessions run from the right, and clicks land on what is drawn.
+- In Arabic, reports with several numbers, such as Retopology's result, show each number in its own place, on Windows too.
+- In a narrow window, the Sessions panel moves below the navigation gizmo instead of covering it, wherever it fits there.
+- A bake from an object that Cycles does not render now says why; it used to bake nothing and report success.
+- A bake no longer depends on where the scene camera points: Simplify's culling never leaves out the object being baked.
+- A bake from an object that is also instanced elsewhere, for example by a collection instance, now bakes the object itself instead of one of its instances.
+- Tightened what agent scripts can open through the colour-management libraries.
+- Tightened what agent scripts can reach inside Cycles' and Hydra's render engines, and what they can write through Cycles' denoise, merge and texture tools.
+- Bake every map now bakes an object whose UV tiles start after 1001; it used to fail in the app.
+- A Python loop that applies or removes each of an object's modifiers in turn goes through all of them, instead of stopping with an error after the first.
+- A Boolean modifier or Mesh Boolean node with the Exact solver keeps each object's vertex groups and other point attributes; the second object's points used to take the first object's.
+- A .blend file whose animation has a malformed curve on a single value no longer writes outside its memory when that animation plays in the NLA, which could crash Angelo; the value now animates.
+- Removing an animation layer from Python no longer leaves its keyframes behind in the saved file.
+- Final renders with the compositor's frame cache on now always run the compositor, instead of reusing a frame cached while you worked.
+- Adjusting a compositor node tree no longer crashes Angelo.
+- The compositor's viewer image no longer flickers when a compositing run is cancelled.
+- Retarget, Pose Body, Rig from Markers and the other rigging tools act on the rig you selected, never on one an earlier button or the agent named.
+- Fit Collision Hulls no longer fills in the inside corner of an L-shaped or other notched part when the object is rotated or mirrored, so its colliders no longer block the gap; character assembly and the agent's cut checks no longer misjudge such parts either.
+- Fab: when Fab asks you to accept its license agreement first, the Library now says right away that the license hasn't been confirmed, instead of failing after a long wait.
+- Fab: assets that offer 17 to 24 files, such as Quixel Megascans 3D assets, can now be added.
+- When you browse Fab in the Library, Add to scene adds the version highlighted in the list and works only while that version is shown; the mouse wheel now reaches every version.
+- Quitting Angelo while a Bake Maps job runs or stops no longer hangs.
+- Retargeting animation now moves Rigify rigs and other rigs that drive their own bones, by keying their controls.
+- Pose Body now moves the limbs of rigs whose IK controls are on and of rigs that drive their own bones, such as a generated Rigify rig, through their controls; before, the limbs those controls held stayed where they were.
+- The rig check no longer loses a Rigify rig's upper body when its pelvis bones start exactly where its spine does.
+- Cards over the 3D Viewport no longer cover the Toolbar, the Sidebar, Adjust Last Operation or the Asset Shelf's buttons wherever the view leaves them room, and keep their corner in Arabic.
+- Cards over the viewport now follow the Resolution Scale and scroll when they don't fit, and a card that would hide what it works on opens folded.
+- When a bake can't start, Bake every map now names the object and what to do, such as unwrapping a piece without a UV map.
+- Bake every map stops and says why when Cycles can't bake on the graphics card, instead of saving blank maps.
+- The 3D view says when its material preview is still getting ready, instead of going blank without a word.
+- A script the agent wrote no longer fails on a file you attached with a message about private settings and keys: Angelo brings the picture or model into the scene itself, and the agent tells you when it can't see or use one.
+- A failing property callback in a script the agent ran no longer crashes Angelo when it reports the error.
+- Buttons, panels and menus that Angelo's agent adds keep working after its script finishes.
+- A callback an agent script defined can no longer crash Angelo by removing a panel or another interface class while Angelo is drawing it.
+- When you import an FBX from Team Library or an attachment, its embedded textures come with it. Textures it references elsewhere on your computer are left out.
+- If your saved Fab session expires, the Sign in to Fab button in the desktop library now reopens the sign-in window.
+- On macOS, Angelo checks that the saved Fab browser profile is private before reusing it and closes only the browser it opened.
+- You can select and copy text from sent messages and replies in the chat with Ctrl+C on Windows and Linux or Cmd+C on macOS.
+- Includes fixes from the upcoming Blender 5.3.1 for crashes when opening damaged .blend files, in video editing and after deleting a World with an animated node tree, and for Cycles with volumes and on Apple GPUs.
+- A Scatter layer with several assets places one of them at each point, chosen by weight, instead of all of them at once.
+- Scatter keeps seeds above 16 million distinct instead of rounding them together, and culling to the camera no longer removes what the camera can see.
+- Scatter spaces assets that lean, by tilt or by following the ground, by how far they lean, so leaning posts on rolling ground no longer cross; a layer that follows the ground with no slope limit now spaces more widely.
+- Alembic files, and FBX texture references written with Strip Path, no longer record the folders of the computer they were made on.
+- Engine preflight finds a clip that Unity's FBX conversion would cut at the scene's frame range, and its fix widens the range.
+- Blender's FBX importer keeps a bone's animated offset from its parent, such as a fingertip that moves.
+- Chat steps say Needs you while their card waits, say Done, with problems or with warnings when their report found some, no longer say Changes applied after an export, and approval cards name the folder a file goes to.
+- When Fab or the engine link imports an FBX, it reads textures only from inside the model's own folder. Textures it names elsewhere on your computer are left out.
+- Blender's native FBX importer refuses a file nested more than 128 levels deep with a message, instead of closing Angelo.
+- The chat bar's + menu keeps every feature within reach at large interface scales and in small windows: it no longer shrinks to a sliver, and page titles wrap instead of being cut.
+- In a narrow chat, the composer's approval control, voice, model chip and the send arrow shown during a turn move into the + menu, under This chat, instead of covering + and Send; while you talk, End voice takes Send's place.
+- In Manual, workspace tabs that don't fit go behind a +N button instead of being cut off, and Studio and Flows keep their labels whenever they fit.
+- The welcome screen keeps your interface scale in every window: where it doesn't fit, it scrolls instead of shrinking.
+- When you decline a step and Angelo stops the request there, the chat now says in your language that it and anything after it didn't run, instead of an English message meant for the agent.
+- A first launch no longer says you were signed out of a team you never had. It happened on computers whose key store couldn't be read, such as Linux without a keyring.
+- If Cycles' denoiser fails during a render that can still go on, such as when the denoiser runs out of memory, the render now falls back to the noisy image instead of an empty or out-of-date denoised one, as long as the noisy pixels can still be delivered.
+- A decal placed on a mirrored object, or on the mirrored half of a mesh, now sits on the outside of the surface and faces the way the face under it does; it could end up inside the surface or with no faces.
+- Place Character keeps the shape keys of a part placed with a rotation and an uneven scale; they used to come out in the wrong pose.
+- Opening an asset linked from a Unity, Godot, Unreal or web project now checks it again just before reading it and reads only the checked file inside the project.
+- A bake from or onto an object with a zero or invalid scale on some axis now stops before any image is cleared and names the object; it used to bake empty or flat maps.
+
+- Making a game rig no longer adds a slot to an action linked from another file; one with no slot for the rig is refused by name, and the library stays as it is.
+- An API key you type stays with the provider or model server address you typed it for: changing the provider, the way you connect or the address clears it, and a key that clearly belongs to another provider is refused before anything is sent.
+- When an update that moves your chats and snapshots into a newer Blender version's folder finds another Angelo open, they now open and save where they are, and Angelo says so; quit every Angelo and open the new version again to finish the move.
+- Bake Maps' Unwrap now prefers a 3D view that shows the object, including one in a split view or Local View, and UV Layout leaves your UVs as they were when it has nothing to pack.
+- Card actions keep to the scene and view layer they were opened for: new face markers, a scatter system, a decal or a bake cage go only into that scene, even when it shares collections with another scene, as a Linked Copy does.
+### For IT administrators
+- On Windows, the AllowLocalCLIAccess registry policy turns off app access to Angelo, as it does on macOS.
+- New policy keys decide which AI apps may use Angelo (AllowExternalApps, ExternalApps), whether they may only look (AllowExternalAppSteering) and whether add-ons may accept connections (AllowAddOnServers), from the registry, a macOS profile, /etc/angelo/policy.json on Linux or the Teams console.
+
+### Known issues
+- Linux (beta): voice input is not available yet.
+- Linux (beta): on X11, Chinese, Japanese and Korean input methods don't type into Angelo, as in Blender.
+- Linux (beta): graphics cards and distributions are still being tested with this release.
+- On Linux, Fab needs Google Chrome or your distribution's Chromium package, not a Snap or Flatpak, and signing in needs X11 or XWayland.
+- On Windows, start Angelo and the app the same way: both as administrator, or both normally.
+- Right after you open a list, switch a setting or scroll in AI Providers, the first click on a connection button may need to be repeated.
+- In Media Studio docked at a short height, a notice can cover the bottom of the columns, and a click on it can reach a control underneath; drag Media Studio taller or close the notice.
+- If Angelo quits or your computer loses power while Fab's sign-in window is starting or closing, Fab may then say "Fab needs help recovering this browser profile. Contact support."; report it at angelo.studio/support/report-a-bug and we'll help you clear it.
+- Shutting down, restarting or logging out while Angelo is connected to Fab may sign you out of Fab, so you'll need to sign in again (seen on Linux). Quit Angelo first to stay signed in.
+- Fab: assets that offer more than 24 files can't be added yet; the Library reports that it couldn't finish.
+- If Fab changes an item's license in the few seconds between Angelo showing it and adding it to your Fab library, Angelo may add it under the new license; check the license on Fab if an item's terms matter to you.
+- Angelo's texture bake can restore images after a stop, or a failure after it wrote its pixels, only if all its ordinary images fit one 4096 × 4096 pixel budget and every UDIM image's tiles are saved or packed and unchanged; otherwise baked pixels can stay in any of them.
+- When baking Cycles image textures, the built-in Bake button also refuses an image that changed while it baked, but writes image by image, so an initial clear or writes to other images can stay; with Bake from Multires it writes without that check.
+- Connect Gemini has been tested end to end on macOS; on Windows and Linux it uses the same sign-in steps, but signing in there has not been tested end to end yet.
+- In Cycles with Denoise on, a Sky and Sun night sky brightened by several stops of exposure loses its faintest stars and can smear others into short streaks, most at low sample counts; for starry skies, turn Denoise off and raise Max Samples, or render in EEVEE.
+- Baking to an exFAT or network drive that keeps failing can leave an empty file at the output name, and a material bake may then save its maps beside it under a numbered name.
+- A bake from other objects onto a target whose source is a card duplicated in place with a different triangulation (the same quad split along the other diagonal) can read that card as solid. Remove the duplicate layer before baking.
+- Where a mesh's UV map gives a face no direction (all of its UVs on one point), its baked tangent normal map holds no normal there. Unwrap the face before baking a normal map.
+- Bake Maps doesn't measure how much of a tangent normal map baked from other objects was covered: Angelo fills missed texels with the flat normal. If the rays reach none of the sources, the normal map comes out flat; the receipt says the coverage was not measured.
+- After the update, Angelo asks you to enter an older saved API key again when it can't verify where that key was meant to go, and holds the key back until you do.
+- In one agent program, changing material slots can make a later indexed edit replace the wrong material, or cause a placement to be refused. Run the slot changes first, then inspect the updated slots.
+
 ## 2.1.0 — 2026-11-24
 Based on Blender 5.3.0.
 
@@ -30,7 +286,6 @@ Angelo 2.1 plans with you before it builds, adds Retopology, UV Layout, Shape Cu
 - Rules… holds instructions Angelo follows in every request, for this project (saved in the file) or for all projects. Rules that come with someone else's file wait for your review.
 - Type @ in the message box to pick an object, collection or material by name; it is still the one you meant if you rename it before sending.
 - A request cut off when Angelo closed, by a crash, a forced quit or a restart to update, can be continued: Angelo says what was done and what may have applied, and runs nothing twice.
-- Always run this exact script in this project lets a script you have read run again without asking. One changed character asks again, and a downloaded project brings no approval.
 - Root motion moves the hips' travel onto the root bone or keeps a clip in place, and Export clips writes one clip per action, the way each engine imports them.
 - Pose Body poses the whole body from where the hands, feet, head or hips should be, within a human range of motion and balanced over the planted feet.
 - A Loops menu in edit mode's right-click menu holds the built-in loop tools under the names LoopTools users know.

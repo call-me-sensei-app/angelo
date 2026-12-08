@@ -6,6 +6,8 @@ The original module retains shared state and patchable dependencies.
 Methods resolve those named dependencies at call time; this base owns no resources.
 """
 
+from .id_session import original_uid
+
 
 # What a committed result says about data the edit left without users. Blender keeps such data in the session
 # and never writes it to the file; models spent reviewed scripts deleting it (recorded one-shots). Data
@@ -177,7 +179,7 @@ class ProgramCommitReportMixin:
         if not (hasattr(identities, "object_handle") and hasattr(identities, "document_epoch")):
             from . import scene_queries as identities  # The production store; also when none was resolved.
         query_error = getattr(identities, "SceneQueryError", commit.SceneQueryError)
-        aliases = {obj.as_pointer(): "$" + str(alias).lstrip("$")
+        aliases = {original_uid(obj): "$" + str(alias).lstrip("$")
                    for alias, obj in getattr(stage.context, "aliases", {}).items()}
         deleted = set(getattr(stage, "extras", {}).get("deleted", ()))
         targets = [(stage.originals[handle], "WRITTEN") for handle in stage.binding["writes"] if handle not in deleted]
@@ -188,8 +190,9 @@ class ProgramCommitReportMixin:
         for obj, role in targets[:commit.MAX_LIVE_REVISIONS]:
             handle = identities.object_handle(obj)
             entry = {"handle": handle, "name": commit.label(obj.name), "type": obj.type, "role": role}
-            if obj.as_pointer() in aliases:
-                entry["alias"] = aliases[obj.as_pointer()]
+            uid = original_uid(obj)
+            if uid in aliases:
+                entry["alias"] = aliases[uid]
             if entries and left_out(clock, started, commit.POST_COMMIT_REVISION_SECONDS, obj):
                 entry["revision_omitted"] = {"reason": "BUDGET", "detail": "cooperative_post_commit_budget"}
             else:

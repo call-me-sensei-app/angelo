@@ -25,7 +25,6 @@ struct wmWindowManager;
 /* `wm_files.cc`. */
 
 void wm_history_file_read();
-
 struct wmHomeFileRead_Params {
   /** Load data, disable when only loading user preferences. */
   unsigned int use_data : 1;

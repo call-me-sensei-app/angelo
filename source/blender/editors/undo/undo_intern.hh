@@ -24,6 +24,26 @@ namespace ed::sculpt_paint::undo {
 struct MainUndoState;
 }
 
+#ifdef WITH_GTESTS
+enum class OneFileRollbackTestFault;
+void test_set_one_file_rollback_decode(const UndoStep *step, OneFileRollbackTestFault fault);
+void test_queue_one_file_rollback_preview(bContext *C);
+struct MemFileUndoStep;
+struct wmWindow;
+struct wmWindowManager;
+/** Angelo's own snapshot capture (angelo_undo.cc ``capture_memfile``), made in ``window``; free it with
+ * ``test_free_capture``. */
+MemFileUndoStep *test_capture_memfile(Main *bmain, const wmWindow *window, const char **r_error);
+/** A transaction's snapshot (angelo_undo.cc ``capture_transaction_memfile``): the Before (``previous``
+ * null) or the After of a transaction that began in ``began_in``; free it with ``test_free_capture``. */
+MemFileUndoStep *test_capture_transaction_memfile(Main *bmain,
+                                                 wmWindowManager *wm,
+                                                 wmWindow *began_in,
+                                                 MemFileUndoStep *previous,
+                                                 const char **r_error);
+void test_free_capture(MemFileUndoStep *step);
+#endif
+
 struct MemFileUndoStep {
   UndoStep step;
   MemFileUndoData *data;

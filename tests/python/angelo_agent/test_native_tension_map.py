@@ -164,6 +164,27 @@ class CardTests(unittest.TestCase):
         card.act("key_pick", "Smile", host)
         self.assertEqual((card.picking, self.source.calls[-1]), (False, ("shape_key", "Smile")))
 
+    def test_scene_writes_are_refused_away_from_its_scene_and_say_why(self):
+        """The rest shape, a shape key pick, Capture and Remove change the measured meshes (scene data): refused
+        while the card's window shows another scene, with the reason on the card; the overlay is the view's."""
+        from angelo_agent import card_scene
+        card = self.card(rest_sources=("SHAPE_KEY",))
+        self.assertEqual(card.scene_actions, {"rest", "key_pick", "capture", "remove"})
+        shot, other = SimpleNamespace(name="Shot"), SimpleNamespace(name="Other")
+        window = SimpleNamespace(scene=other, as_pointer=lambda: 1)
+        card.opened_scene, card.opened_window = (lambda: shot), 1
+        host = SimpleNamespace(window=lambda: window, close=lambda how="done": None)
+        for action in ("rest", "key_pick", "capture", "remove"):
+            self.assertTrue(card_scene.refused(card, action, host), action)
+        for action in ("show", "stretch", "compress", "opacity", "key_open", "done"):
+            self.assertFalse(card_scene.refused(card, action, host), action)
+        self.assertIn("Shot", card.error)
+        self.assertIn(card.error, card.version())   # Laid out again with the reason (a notice on the card).
+        self.actions(card)
+        window.scene = shot
+        card.act("rest", "ORIGINAL", self.host())   # Back in its scene: it runs, and the reason goes.
+        self.assertEqual((self.source.calls[-1], card.error), (("rest", "ORIGINAL"), ""))
+
     def test_remove_and_done_close_it(self):
         card, host = self.card(), self.host()
         card.act("remove", None, host)
@@ -190,8 +211,8 @@ class AddonWiringTests(unittest.TestCase):
 
     def test_registered_with_the_addon(self):
         source = read(ADDON / "__init__.py")
-        self.assertIn("tension_map.register()", source)
-        self.assertIn("tension_map.unregister()", source)
+        self.assertTrue("tension_map.register()" in source or '_mod_pair("tension_map")' in source)
+        self.assertTrue("tension_map.unregister()" in source or '_mod_pair("tension_map")' in source)
 
     def test_translated_ui_modules(self):
         sys.path.insert(0, str(ROOT / "scripts/angelo/i18n"))
@@ -223,10 +244,11 @@ class AddonWiringTests(unittest.TestCase):
 class NativeWiringTests(unittest.TestCase):
     def test_the_modifier_number_stays_clear_of_upstream(self):
         dna = read(SOURCE / "makesdna/DNA_modifier_types.h")
-        self.assertIn("eModifierType_Tension = 120,\n  NUM_MODIFIER_TYPES,", dna)
+        self.assertIn("eModifierType_Tension = 120,\n", dna)
         numbers = [int(n) for n in re.findall(r"eModifierType_\w+ = (\d+),", dna)]
         self.assertEqual(numbers.count(120), 1)
-        self.assertLess(max(n for n in numbers if n != 120), 100)
+        angelo = {120, 121}   # Tension, Flesh (doc/angelo/flesh.rst): clear of upstream's sequential numbers.
+        self.assertLess(max(n for n in numbers if n not in angelo), 100)
         for field in ("attribute_name", "edge_attribute_name", "shape_key", "rest_attribute", "rest_source",
                       "smooth_iterations"):
             self.assertIn(field, dna)
@@ -242,7 +264,7 @@ class NativeWiringTests(unittest.TestCase):
 
     def test_it_is_placed_after_the_deform_only_modifiers(self):
         bke = read(SOURCE / "blenkernel/intern/modifier.cc")
-        self.assertIn("else if (mt == eModifierType_Tension) {", bke)
+        self.assertIn("else if (ELEM(mt, eModifierType_Tension, eModifierType_Flesh)) {", bke)
         self.assertIn("ModifierTypeType::OnlyDeform", bke[bke.index("eModifierType_Tension"):])
         ed = read(SOURCE / "editors/object/object_modifier.cc")
         block = ed[ed.index("else if (type == eModifierType_Tension) {"):][:700]

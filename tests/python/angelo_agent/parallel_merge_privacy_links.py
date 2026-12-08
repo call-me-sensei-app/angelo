@@ -50,7 +50,7 @@ def _link(part, library, kind, name, secret):
     return scene, linked
 
 
-def write(parts, quad, secret, library_folder):
+def write(parts, quad, secret, library_folder, workspace):
     """Each part of ``parts`` (``{number: part path}`` for ``PARTS``) written; whether each packs its linked data."""
     by_name = {name: parts[number] for number, name in PARTS.items()}
     packed = {}
@@ -92,7 +92,6 @@ def write(parts, quad, secret, library_folder):
     bpy.ops.wm.save_mainfile(compress=False)
     packed.update(_write_theirs(by_name, quad, secret, library_folder))
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    workspace = Path(secret).parent.parent / "workspace"   # The chat's default workspace (``Controller.workspace``).
     library = _library(workspace, "named-kit.blend", [quad(str(secret))])
     scene = _start(by_name["named"])
     with bpy.data.libraries.load(str(library), link=True) as (_source, target):

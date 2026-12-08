@@ -17,6 +17,8 @@
 
 #include "GHOST_System.hh"
 
+#include <bitset>
+
 class GHOST_EventCursor;
 class GHOST_EventKey;
 class GHOST_EventWindow;
@@ -360,6 +362,11 @@ class GHOST_SystemCocoa : public GHOST_System {
 
   /** State of the modifiers. */
   uint32_t modifier_mask_;
+
+  /** Physical key codes down when the application last got the keyboard, with no event since, and
+   * the modifiers down then with no edge since (#handleApplicationBecomeActiveEvent). */
+  std::bitset<128> keys_inherited_;
+  uint32_t modifiers_inherited_ = 0;
 
   /** Ignores window size messages (when window is dragged). */
   bool ignore_window_sized_messages_;

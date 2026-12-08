@@ -142,7 +142,7 @@ def describe_exit(code):
     return "failed", "exit status %d" % code
 
 
-def validate_report(spec, path, started_at):
+def validate_report(spec, path, started_at, *, env=None):
     """Reasons a suite's JSON receipt does not prove success (empty when it does)."""
     path = Path(path)
     if not path.is_file():
@@ -163,7 +163,24 @@ def validate_report(spec, path, started_at):
         reasons.append("report %s=%r, expected true" % (spec.success_key, data.get(spec.success_key)))
     if spec.require_complete_phase and data.get("phase") != "complete":
         reasons.append("report phase=%r, expected 'complete'" % data.get("phase"))
-    reasons += _check_reasons(data.get("checks"), named_checks_required=spec.success_key is None)
+    reasons += _expected_field_reasons(data, spec.expected_fields)
+    observed = data.get("checks")
+    reasons += _check_reasons(observed, named_checks_required=spec.success_key is None)
+    required = spec.required_checks
+    if spec.opt_in_checks:
+        option, extra = spec.opt_in_checks
+        mode = env.get(option, "0") if env is not None else "0"
+        if mode == "1":
+            required += extra
+        if spec.one_file_fault_hooks:
+            if mode not in ("0", "1"):
+                reasons.append("%s=%r, expected '0' or '1'" % (option, mode))
+            else:
+                reasons += _one_file_fault_reasons(
+                    data.get("one_file_fault_injection"), mode, spec.one_file_fault_hooks)
+    missing = [name for name in required if not isinstance(observed, dict) or name not in observed]
+    if missing:
+        reasons.append("missing required checks (%d): %s" % (len(missing), ", ".join(missing[:MAX_EVIDENCE])))
     for key in ("paid_requests", "billable_requests"):
         if key in data and (type(data[key]) is not int or data[key] != 0):
             reasons.append("report %s=%r, expected 0" % (key, data[key]))
@@ -173,6 +190,33 @@ def validate_report(spec, path, started_at):
         reasons.append("report failures: " + ", ".join(sorted(data["failures"])[:MAX_EVIDENCE]))
     if data.get("error"):
         reasons.append("report error: " + _last_line(str(data["error"])))
+    return reasons
+
+
+def _expected_field_reasons(data, expected_fields, prefix="report "):
+    return ["%s%s=%r, expected %r" % (prefix, key, data.get(key), expected)
+            for key, expected in expected_fields if data.get(key) != expected]
+
+
+def _one_file_fault_reasons(faults, mode, hook_names):
+    field = "report one_file_fault_injection"
+    if not isinstance(faults, dict):
+        return [field + " must be a JSON object"]
+    status = "executed" if mode == "1" else "not_requested"
+    reasons = _expected_field_reasons(faults, (("mode", mode), ("status", status)), prefix=field + ".")
+    hooks = faults.get("hooks")
+    if not isinstance(hooks, dict):
+        return reasons + [field + ".hooks must be a JSON object"]
+    invalid = [name for name in hook_names if type(hooks.get(name)) is not bool]
+    if invalid:
+        reasons.append(field + ".hooks missing or non-boolean: " + ", ".join(invalid))
+    unexpected = sorted(hooks.keys() - hook_names)
+    if unexpected:
+        reasons.append(field + ".hooks unexpected: " + ", ".join(unexpected[:MAX_EVIDENCE]))
+    if mode == "1":
+        unavailable = [name for name in hook_names if hooks.get(name) is False]
+        if unavailable:
+            reasons.append(field + ".hooks unavailable: " + ", ".join(unavailable))
     return reasons
 
 

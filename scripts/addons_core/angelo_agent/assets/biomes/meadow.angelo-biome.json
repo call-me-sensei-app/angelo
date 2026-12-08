@@ -29,7 +29,8 @@
      "max": 30,
      "soft": 5
     }
-   }
+   },
+   "wind": 0.0
   },
   {
    "name": "Grass",
@@ -61,7 +62,8 @@
      "scale": 5,
      "amount": 0.3
     }
-   }
+   },
+   "wind": 1.0
   },
   {
    "name": "Flowers",
@@ -93,7 +95,8 @@
      "scale": 10,
      "amount": 0.7
     }
-   }
+   },
+   "wind": 1.0
   }
  ]
 }

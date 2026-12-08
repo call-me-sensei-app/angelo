@@ -1343,8 +1343,9 @@ def recovery_failure_case(*, full_reread=False, second_object=False):
     window = bpy.context.window_manager.windows[0]
     area = next(area for area in window.screen.areas if area.type == 'VIEW_3D')
     region = next(region for region in area.regions if region.type == 'WINDOW')
-    with bpy.context.temp_override(window=window, area=area, region=region, scene=window.scene,
-                                   view_layer=window.view_layer, active_object=actor, object=actor):
+    with bpy.context.temp_override(window=window, area=area, region=region), \
+            bpy.context.temp_override(scene=window.scene, view_layer=window.view_layer, active_object=actor,
+                                      object=actor):
         if actor.mode != 'OBJECT':
             bpy.ops.object.mode_set('EXEC_DEFAULT', True, mode='OBJECT')
         bpy.ops.ed.undo_push(message='Recovered document baseline')

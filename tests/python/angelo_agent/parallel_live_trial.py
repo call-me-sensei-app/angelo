@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path[:0] = [str(ROOT / "scripts/addons_core"), str(HERE)]
 import gui_launch  # noqa: E402
+import eval_addon_source as addon_source  # noqa: E402  (the add-on the session imports: the checkout's or the app's)
 import parallel_live_cases as cases  # noqa: E402
 import eval_diagnostics as diagnostics  # noqa: E402
 import provider_isolation as isolation  # noqa: E402
@@ -77,7 +78,8 @@ def main(argv=None):
         started = time.monotonic()
         with (folder / "run.log").open("w") as log:
             try:
-                code = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+                code = subprocess.run(command, cwd=ROOT, env=addon_source.child_env(env, args.binary), stdout=log,
+                                      stderr=subprocess.STDOUT,
                                       timeout=args.timeout + 180).returncode
             except subprocess.TimeoutExpired:
                 code = "timeout"

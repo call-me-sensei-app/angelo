@@ -206,22 +206,29 @@ class ANGELO_OT_toggle_fast(Operator):
         if not model or not model["fast_tier"]:
             self.report({'INFO'}, rpt_("Choose a model with an available Fast tier in the model selector first"))
             return bpy.ops.angelo.model_picker('INVOKE_DEFAULT')
+        self._fast_presented = True   # Confirmed in its own dialog: execute then requires that dialog's whole pass.
         return context.window_manager.invoke_props_dialog(self, width=420, confirm_text=iface_("Enable Fast"))
 
     def draw(self, context):
-        from . import ui
-        paragraph(self.layout, iface_("Fast mode uses the provider's lower-latency service tier."), 370)
-        paragraph(self.layout, iface_("It may consume additional quota or incur higher charges."), 370)
+        from . import dialog_disclosure, ui
+        dialog = dialog_disclosure.Dialog('enable_fast_dialog', 420)   # Its charges whole, in a dialog that fits.
+        dialog.add(iface_("Fast mode uses the provider's lower-latency service tier."))
+        dialog.add(iface_("It may consume additional quota or incur higher charges."))
         if ui.get_controller().selection_provider.startswith("claude_"):
-            paragraph(self.layout, iface_("Claude subscriptions: paid usage credits, not included usage."), 370)
-        paragraph(self.layout, iface_("The provider controls eligibility and actual latency."), 370)
+            dialog.add(iface_("Claude subscriptions: paid usage credits, not included usage."))
+        dialog.add(iface_("The provider controls eligibility and actual latency."))
+        self._offered = dialog.draw(self.layout, context)
 
     def execute(self, context):
-        from . import ui
+        from . import dialog_disclosure, ui
         controller = ui.get_controller()
         options = clean_options(controller.state.get("options"))
         model = selected_model(controller)
         if not options["fast"] and (not model or not model["fast_tier"]):
+            return {'CANCELLED'}
+        if (not options["fast"] and getattr(self, "_fast_presented", False)
+                and not dialog_disclosure.still_fits(context, getattr(self, "_offered", False))):
+            self.report({'WARNING'}, rpt_(dialog_disclosure.WITHHELD))   # Its dialog never showed the charges whole.
             return {'CANCELLED'}
         try:
             controller.set_options(fast=not options["fast"])

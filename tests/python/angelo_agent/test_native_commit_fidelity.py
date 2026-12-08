@@ -30,6 +30,10 @@ class _Data(SimpleNamespace):
     def as_pointer(self):
         return self.pointer
 
+    @property
+    def session_uid(self):   # A data-block's session number: unique, and never its pointer (a lookup on the wrong
+        return self.pointer + 1000   # key must miss).
+
 
 class _Object(SimpleNamespace):
     def __init__(self, data, bounds=(0, 0, 0, 1, 1, 1), modifiers=(), matrix=None):
@@ -77,7 +81,7 @@ class FidelityGuardTests(unittest.TestCase):
     def test_a_re_pointed_new_object_is_compared_with_its_captured_stage(self):
         staged_data, live_data = _Data(pointer=2), _Data(vertices=12, edges=20, faces=10, loops=40, pointer=1)
         duplicate = _Object(live_data)  # After commit: pointed at its source's live data.
-        captured = {2: commit_fidelity._counts(staged_data)}
+        captured = {staged_data.session_uid: commit_fidelity._counts(staged_data)}
         with self.assertRaisesRegex(ProgramError, "COMMIT_FIDELITY: the committed geometry of 'Cube.001'"):
             commit_fidelity.verify(([("Cube.001", duplicate, staged_data, None, None)], captured))
         unknown = ([("Cube.002", _Object(live_data), staged_data, None, None)], {})

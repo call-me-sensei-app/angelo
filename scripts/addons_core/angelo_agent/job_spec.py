@@ -15,7 +15,7 @@ with the bound and its limit, so the agent can ask the person instead of guessin
 import math
 import re
 
-from . import bake_maps_spec, job_retopology_spec, job_uv_layout_spec
+from . import bake_maps_spec, job_motion_spec, job_retopology_spec, job_uv_layout_spec
 from .action_world_spec import IMAGE_ID_PATTERN
 from .refusal_codes import RefusalError
 from .scene_spec import HANDLE
@@ -23,7 +23,7 @@ from . import read_only
 
 KINDS = ("RENDER_STILL", "RENDER_ANIMATION", "RENDER_REGION", "BAKE_TEXTURE", "BAKE_MAPS", "BAKE_PHYSICS",
          "BAKE_SIMULATION",
-         "EXPORT_USD", "EXPORT_ALEMBIC", "RETOPOLOGY", "UV_LAYOUT")
+         "EXPORT_USD", "EXPORT_ALEMBIC", "RETOPOLOGY", "UV_LAYOUT", job_motion_spec.KIND)
 RENDERS = frozenset({"RENDER_STILL", "RENDER_ANIMATION", "RENDER_REGION"})
 # A region of the last render rendered again in Blender's Render Result (doc/angelo/render_region.rst): no file, every
 # other pixel of the last render kept.
@@ -72,18 +72,22 @@ FIELDS = {
     "RETOPOLOGY": set(job_retopology_spec.SCHEMA) | {"target"},
     # The uv_layout operation's layout on the target, one pack at a time (job_uv_layout_spec).
     "UV_LAYOUT": {"target", *job_uv_layout_spec.SCHEMA},
+    # Motion from Words onto a character (job_motion_spec; doc/angelo/ai_motion.rst).
+    job_motion_spec.KIND: set(job_motion_spec.FIELDS),
 }
 # A simulation bake names its object: Blender bakes the selected objects, never the agent's guess.
 REQUIRED = {"RENDER_STILL": {"output"}, "RENDER_ANIMATION": {"output"}, "RENDER_REGION": {"region"},
             "BAKE_TEXTURE": {"target"}, "BAKE_MAPS": {"output", "target"},
             "BAKE_SIMULATION": {"target"}, "EXPORT_USD": {"output"}, "EXPORT_ALEMBIC": {"output"},
             "RETOPOLOGY": {"target"},
-            "UV_LAYOUT": {"target"}}
+            "UV_LAYOUT": {"target"}, job_motion_spec.KIND: {"target"}}   # MOTION: segments or between.
+
 DEFAULT_MINUTES = {"RENDER_STILL": 30, "RENDER_ANIMATION": 240, "RENDER_REGION": 30, "BAKE_TEXTURE": 60,
                    "BAKE_MAPS": bake_maps_spec.DEFAULT_MINUTES, "BAKE_PHYSICS": 120,
                    "BAKE_SIMULATION": 120, "EXPORT_USD": 60, "EXPORT_ALEMBIC": 60,
                    "RETOPOLOGY": job_retopology_spec.DEFAULT_MINUTES,
-                   "UV_LAYOUT": job_uv_layout_spec.DEFAULT_MINUTES}
+                   "UV_LAYOUT": job_uv_layout_spec.DEFAULT_MINUTES,
+                   job_motion_spec.KIND: job_motion_spec.DEFAULT_MINUTES}
 MAX_MINUTES = 720
 MAX_FRAMES = 10000
 MAX_SIDE = 16384
@@ -103,7 +107,8 @@ SHARED_FIELDS = ("minutes", "queue")
 # The schema's property order, which the kinds' field lists follow.
 _ORDER = ("output", "frame_start", "frame_end", "name", "resolution", "samples", "format", "target", "bake_type",
           "sources", "cage", "extrusion", "ray_distance", "image", "region", "packing", "for_engine", "for_link",
-          "material", "faces", "symmetry", "layout")
+          "material", "mesh_maps", "light_maps", "node_maps", "pairs", "targets", "atlas", "pack_files", "faces",
+          "symmetry", "layout", "segments", "path", "reach", "poses", "between", "root_motion", "seed")
 
 
 def fields_by_kind():
@@ -143,7 +148,8 @@ JOB_TOOLS = [
             "settings; name is the frame pattern (sh010.####). RENDER_REGION re-renders region (as angelo_view's) over the last "
             "render in the Render Result, keeping every pass outside it. BAKE_TEXTURE with sources bakes those objects "
             "onto target; image is the image to bake into, or resolution makes a new one. " + bake_maps_spec.DESCRIPTION
-            + job_retopology_spec.DESCRIPTION + job_uv_layout_spec.DESCRIPTION + fields_by_kind()),
+            + job_retopology_spec.DESCRIPTION + job_uv_layout_spec.DESCRIPTION + job_motion_spec.DESCRIPTION
+            + fields_by_kind()),
         "inputSchema": {"type": "object", "properties": {
             "kind": {"type": "string", "enum": list(KINDS)},
             "output": {"type": "string", "minLength": 1, "maxLength": MAX_OUTPUT},
@@ -164,8 +170,11 @@ JOB_TOOLS = [
             "region": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1},
                        "minItems": 4, "maxItems": 4},
             **bake_maps_spec.SCHEMA,
+            "pairs": bake_maps_spec.pairs_schema(HANDLE),
+            "targets": {"type": "array", "items": dict(HANDLE), "minItems": 2, "maxItems": bake_maps_spec.MAX_TARGETS},
             **job_retopology_spec.SCHEMA,
             **job_uv_layout_spec.SCHEMA,
+            **job_motion_spec.schema(HANDLE),
             "minutes": {"type": "number", "minimum": 0.1, "maximum": MAX_MINUTES},
             "queue": {"type": "boolean"},
         }, "required": ["kind"], "additionalProperties": False},
@@ -234,6 +243,10 @@ def _bake_sources(args, request):
         if len(set(request["sources"])) != len(sources) or set(aimed) & set(request["sources"]):
             raise JobRequestError("sources are other objects than target, each named once", code="VALIDATION")
     for field in ("cage", "extrusion", "ray_distance"):
+        if field in args and "sources" not in args and "pairs" in args:   # Each pair names its own sources.
+            raise JobRequestError(f"{field} is not taken with pairs: Angelo measures each pair's own distances, or "
+                                  "every pair uses the scene's bake extrusion and ray distance when they are set",
+                                  code="VALIDATION")
         if field in args and "sources" not in args:
             raise JobRequestError(f"{field} applies to a bake from sources; name the objects to bake from", code="VALIDATION")
     if "cage" in args:
@@ -322,8 +335,12 @@ def validate_job(name, args, person=False):
         takers = [other for other in KINDS if other != kind and extra <= FIELDS[other]]
         raise JobRequestError(f"{kind} does not take: " + ", ".join(sorted(extra))
                               + ("; kinds that take them: " + ", ".join(takers) if takers else ""), code="VALIDATION")
+    if kind == bake_maps_spec.KIND and not person and "targets" in args and args.get("atlas") is not True:
+        # The agent's targets make one shared set (the card's own several separate sets in one job are not offered).
+        raise JobRequestError("targets bakes several objects from their own surfaces into one texture set: set atlas "
+                              "true; for separate sets start one BAKE_MAPS job per object", code="VALIDATION")
     missing = set(REQUIRED.get(kind, ())) - set(args)   # A set of its own: REQUIRED's are sealed frozensets.
-    if kind == bake_maps_spec.KIND and "targets" in args:   # The Bake Maps card's several objects in one job.
+    if kind == bake_maps_spec.KIND and ("targets" in args or "pairs" in args):   # Several objects in one job.
         missing.discard("target")
     if missing:
         raise JobRequestError(f"{kind} needs: " + ", ".join(sorted(missing)), code="VALIDATION")
@@ -396,6 +413,10 @@ def validate_job(name, args, person=False):
         def refuse(message):
             raise JobRequestError(message, code="VALIDATION")
         job_uv_layout_spec.validate(args, request, refuse)
+    if kind == job_motion_spec.KIND:
+        def refuse(message):
+            raise JobRequestError(message, code="VALIDATION")
+        job_motion_spec.validate(args, request, _handle, refuse)
     if "region" in args:
         from .view_spec import check_region   # angelo_view's own region convention, one check for both.
         try:

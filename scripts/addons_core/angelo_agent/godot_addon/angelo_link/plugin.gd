@@ -35,6 +35,8 @@ var client: LinkClient = null
 var preview: LivePreview = null
 var linked: String = ""          # res:// path of the asset linked to Angelo, or "".
 var waiting: String = ""         # res:// path of a request Angelo hasn't answered yet.
+var _waiting_id: String = ""     # That request's id: only its own answer ends the wait (an earlier one may come first).
+var _closing: String = ""        # The asset this editor stopped: its saves still re-import until Angelo's "ended".
 var lost: String = ""            # res:// path that was live when the connection dropped, until relinked or dismissed.
 var saving: int = -1             # The "save" of Angelo's newest "saved" for the linked asset, until it's re-imported.
 ## Saved assets this plugin's own reimport_files() has not run for yet (_try_reimport), each with its own clock:
@@ -201,7 +203,8 @@ func edit_asset(asset: String, node_name: String) -> void:
 		_notify(client.last_error, true)
 		return
 	waiting = asset
-	client.request({"type": "open", "id": _new_id(), "project": _project_root(), "project_name": _project_name(),
+	_waiting_id = _new_id()
+	client.request({"type": "open", "id": _waiting_id, "project": _project_root(), "project_name": _project_name(),
 			"asset": asset, "node": node_name})
 	_update_button()
 
@@ -209,6 +212,7 @@ func edit_asset(asset: String, node_name: String) -> void:
 func stop_link() -> void:
 	if linked != "" and client.is_ready():
 		client.request({"type": "close", "id": _new_id(), "project": _project_root(), "asset": linked})
+		_closing = linked   # A save Angelo is still writing reaches here before its "ended" (engine_link.rst).
 	linked = ""
 	waiting = ""
 	preview.clear()
@@ -246,14 +250,17 @@ func _on_message(header: Dictionary, payload: PackedByteArray) -> void:
 			_bring_angelo_forward()
 		"opened":
 			linked = asset
-			waiting = ""
+			var answer: String = LinkClient.text_of(header.get("id"))   # None: the agent's request, by asset.
+			if answer == _waiting_id if answer != "" else waiting == asset:   # Not an earlier request's late answer.
+				waiting = ""
 			lost = ""
 			_notify("%s is open in Angelo. Changes made there show here live." % asset.get_file(), false)
 		"refused":
 			if LinkClient.text_of(header.get("code")) != "superseded":
 				var reason: String = LinkClient.text_of(header.get("message"))
 				_notify(reason if reason != "" else "Angelo didn't open the asset.", true)
-			waiting = ""
+			if LinkClient.text_of(header.get("id")) == _waiting_id:
+				waiting = ""
 		"scene":
 			if asset == linked and linked != "":
 				var version: int = LinkClient.int_of(header.get("version"))
@@ -264,10 +271,15 @@ func _on_message(header: Dictionary, payload: PackedByteArray) -> void:
 				else:
 					_report(asset, "previewed", {"version": version, "instances": shown})
 		"saved":
-			if asset == linked and linked != "":
+			if asset != "" and (asset == linked or asset == _closing):
 				saving = LinkClient.int_of(header.get("save")) if header.has("save") else -1
 				_reimport(asset)
+		"closed":
+			if asset == _closing:
+				_closing = ""
 		"ended":
+			if asset == _closing:
+				_closing = ""
 			if asset == linked and linked != "":
 				linked = ""
 				preview.clear()

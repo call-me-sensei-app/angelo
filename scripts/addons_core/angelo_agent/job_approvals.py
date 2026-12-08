@@ -10,6 +10,7 @@ claim. No Blender dependency; all text is translatable.
 
 from .job_chat import BAKE_LABELS, ENGINE_NAMES, duration
 from .job_spec import DEFAULT_MINUTES, LOCKING
+from . import file_place
 from .ui_text import iface_, join, plural_
 
 MAX_LISTED = 12  # Files an approval names one by one; the rest are counted.
@@ -174,12 +175,11 @@ def message(name, args, usage_label=""):
     if args.get("output") and facts.get("writes") and facts.get("taken"):   # Never overwritten (job_host).
         lines.append(iface_("{path} already exists and is never overwritten; this job writes {written} instead",
                             path=facts.get("requested") or args["output"], written=facts["writes"]))
-    elif args.get("output") and facts.get("writes"):   # A name its export writes beside it is taken: the set moves.
-        lines.append(iface_("Writes {path} in this chat's file workspace (new; nothing is overwritten)",
-                            path=facts["writes"]))
-    elif args.get("output"):
-        lines.append(iface_("Writes {path} in this chat's file workspace (new; nothing is overwritten)",
-                            path=facts.get("requested") or facts.get("output") or args["output"]))
+    elif args.get("output"):   # A name its export writes beside it may be taken: the set moves (``writes``).
+        path = facts.get("writes") or facts.get("requested") or facts.get("output") or args["output"]
+        lines.append(iface_("Writes {path} in your .blend file's folder (new; nothing is overwritten)", path=path)
+                     if file_place.in_blend_folder() else
+                     iface_("Writes {path} in this chat's own folder (new; nothing is overwritten)", path=path))
     if args.get("output"):
         lines += _output_lines(facts.get("outputs") or [])
     if facts.get("open_checks"):   # The agent's own checks of the scene this job uses fail now: a fact, no verdict.

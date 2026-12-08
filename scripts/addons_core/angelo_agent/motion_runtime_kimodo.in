@@ -1,0 +1,16 @@
+# The packages Kimodo's inference imports (kimodo pyproject @e1c219c9 minus its demo/export extras: gradio, trimesh,
+# scenepic, av, bvhio, boto3 are not on the generate path), for Angelo's private motion runtime.
+torch==2.9.1
+numpy>=1.23,<3
+scipy>=1.10
+transformers==5.1.0
+peft>=0.18
+hydra-core>=1.3
+omegaconf>=2.3
+einops>=0.7
+tqdm>=4.0
+packaging>=21.0
+pydantic>=2.0
+filelock>=3.20.3
+safetensors
+huggingface_hub

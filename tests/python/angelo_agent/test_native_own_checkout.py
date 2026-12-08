@@ -197,8 +197,9 @@ class ThisSuite(unittest.TestCase):
     def test_no_test_goes_on_silently_without_the_repository_it_asks_about(self):
         """A test that asks git about the tree and finds no repository is skipped under the counted reason: it
         never passes with that part left out (two did: "A source archive without Git has nothing to list")."""
-        for name in ("test_native_sign_windows.py", "test_native_windows_send_preconditions.py",
-                     "test_native_source_release.py", "test_native_sign_windows_esigner.py"):
+        # test_native_sign_windows.py no longer asks git about the tree (its Git LFS folder list is gone, 2.3.0).
+        for name in ("test_native_windows_send_preconditions.py", "test_native_source_release.py",
+                     "test_native_sign_windows_esigner.py"):
             text = (HERE / name).read_text(encoding="utf-8")
             with self.subTest(file=name):
                 self.assertIn("own_checkout.needed(self, ROOT)", text)

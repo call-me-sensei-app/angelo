@@ -215,10 +215,10 @@ static wmOperatorStatus ptcache_bake_exec(bContext *C, wmOperator *op)
   bool all = STREQ(op->type->idname, "PTCACHE_OT_bake_all");
 
   PTCacheBaker *baker = ptcache_baker_create(C, op, all);
-  BKE_ptcache_bake(baker);
+  const bool success = BKE_ptcache_bake(baker, op->reports);
   MEM_delete(baker);
 
-  return OPERATOR_FINISHED;
+  return success ? OPERATOR_FINISHED : OPERATOR_CANCELLED;
 }
 
 static wmOperatorStatus ptcache_bake_invoke(bContext *C, wmOperator *op, const wmEvent * /*event*/)

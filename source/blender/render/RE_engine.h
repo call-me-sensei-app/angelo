@@ -73,6 +73,15 @@ enum RenderEngineFlag {
   RE_ENGINE_VIEW_PAUSED_AUTO = (1 << 8),
   /** Pause state the engine was last notified about. */
   RE_ENGINE_VIEW_PAUSED_NOTIFIED = (1 << 9),
+  /** The engine could not bake (its device failed, for example): #RE_bake_engine fails, so the
+   * bake reports the error and writes nothing instead of empty images. */
+  RE_ENGINE_BAKE_ERROR = (1 << 10),
+  /** Angelo: a bake engine kept for the next pass of the same bake (#RE_bake_engine's `keep_engine`), set before its
+   * #RenderEngineType.render_frame_finish so the renderer keeps its session's sync and device for that pass. */
+  RE_ENGINE_BAKE_KEPT = (1 << 11),
+  /** Angelo: the engine's #RenderEngineType.update ran for a bake (its session exists): a kept engine's next
+   * pass bakes in that session, without another update. */
+  RE_ENGINE_BAKE_SYNCED = (1 << 12),
 };
 
 extern ListBaseT<RenderEngineType> R_engines;
@@ -159,6 +168,9 @@ struct RenderEngine {
     float *result;
     int image_id;
     int object_id;
+    /* Angelo: per texel of the targets, whether a result was copied into it (#RE_bake_engine fails a bake that left
+     * a texel of the baked object without one). */
+    bool *delivered;
   } bake;
 
   /* Depsgraph */
@@ -177,10 +189,31 @@ struct RenderEngine {
   struct GPUContext *blender_gpu_context;
   /* Whether to restore DRWState after RenderEngine display pass. */
   bool gpu_restore_context;
+  /**
+   * Angelo: a viewport render has not drawn its first result yet (Cycles: loading its kernels, syncing the scene,
+   * building the BVH). Set and cleared on the main thread by the engine's viewport display; the external draw engine
+   * reads it after `view_draw` (#DrawEngine::angelo_preparing, `Region.angelo_engine_preparing`). An engine that never
+   * sets it is never "preparing".
+   */
+  bool angelo_first_result_pending;
+  /** Angelo: #RE_engine_free has begun (read and written atomically: #RE_engine_freeing). */
+  int angelo_freeing;
 };
 
 RenderEngine *RE_engine_create(RenderEngineType *type);
 void RE_engine_free(RenderEngine *engine);
+/**
+ * Angelo: a renderer's native work for an engine (a Cycles session, a Hydra engine) is retired while Blender still
+ * owns the engine: each function registered here runs at the start of #RE_engine_free, before the engine's Python
+ * instance is released, whoever still holds that instance. Registering the same function again does nothing.
+ */
+using RE_EngineTeardownFn = void (*)(RenderEngine *engine);
+void RE_engine_teardown_register(RE_EngineTeardownFn fn);
+/**
+ * Angelo: whether #RE_engine_free has begun for `engine` (set before the teardown functions run, never cleared): a
+ * renderer makes no new native work for it then. Any thread.
+ */
+bool RE_engine_freeing(const RenderEngine *engine);
 
 /**
  * Loads in image into a result, size must match

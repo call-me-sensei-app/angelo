@@ -8,6 +8,13 @@ so ``install_app`` ran at registration; agent code runs through the executor's o
 * What a script leaves for later is marked: a ``bpy.app.timers`` callable is registered in its confined form (and
   ``is_registered``/``unregister`` still find it), a draw handler's callable too, a handler and a
   ``driver_namespace`` function it added are confined at its end, and setting a text to run at load is refused.
+* What Blender reads of them is read through the trampoline (confinement_persistence_cases): a persistent handler
+  survives File > Open and runs confined there, a one-argument handler gets one argument, a persistent timer survives
+  and is found and unregistered by the script's function, a key equal to the mark only by its own ``__eq__`` never
+  counts or runs, and a mark in a dict subclass counts without its overrides running.
+* A script's own callables keep working after it ends (confinement_identity_cases): its operator runs (execute and
+  poll), a class it defined registers later with its property callbacks, a fresh binding removes its handler, and a
+  later message-bus subscription takes its function; each still runs confined.
 * Angelo's own code keeps its access once the script has ended.
 * A script may not register an operator that runs while a job locks the interface (``LOCK_BYPASS``); the app may.
 * Once registered, an operator type's options and strings never change, through its own instance or the person's
@@ -127,18 +134,18 @@ def main():
     startup = Path(bpy.utils.user_resource("SCRIPTS", path="startup"))
     network_refusals = []   # (text, what) of every network refusal any case meets, checked after the network cases.
 
-    def run(source, _keep_namespace=False, **names):
+    def run(source, _keep_namespace=False, _call_id="suite", **names):
         namespace = {"__name__": "__angelo_script__", "bpy": bpy, "functools": functools, "os": os,
                      "KEY": str(key), "STATE": str(state), "STARTUP": str(startup), "MARKER": str(MARKER), **names}
         from confinement_attacks_admit import admit
-        admit("suite", source)
+        admit(_call_id, source)
         try:
             # What the checks inspect is read while confined (the namespace is cleared there). The namespace is
             # returned only to a check that asks (the leftovers case, which clears it before the final check): a
             # result a check keeps (``plain = run(...)``) would otherwise keep the script's code alive, and the
             # hot-path "free" checks would read the suite's own reference as a leak (it happened three times:
             # ``attempt``, ``outcome``, and the integrator's ``plain`` holding ``Suite.execute``).
-            findings, kept = script_confinement.run_confined(source, namespace, None, "suite", finish=dict)
+            findings, kept = script_confinement.run_confined(source, namespace, None, _call_id, finish=dict)
             result = {"refused": None, "findings": findings}
             if _keep_namespace:
                 result["namespace"] = kept
@@ -395,9 +402,12 @@ def main():
     namespace = leftovers.get("namespace", {})
     timer = namespace.get("timer")
     check("leftovers_ran", "error" not in leftovers and leftovers.get("refused") is None, leftovers)
-    # Blender kept the timer's confined form (bpy_app_timers.cc), not the callable the script passed. (A background
-    # app runs no timers: that the confined form refuses is the attack suite's, with the same trampoline.)
-    check("timer_kept_confined", timer is not None and not bpy.app.timers.is_registered(timer))
+    # Blender holds the timer's confined form (bpy_app_timers.cc), keyed by the callable the script passed, so
+    # ``is_registered`` and ``unregister`` find it as in stock Blender. (A background app runs no timers: that the
+    # confined form refuses is the attack suite's, with the same trampoline.)
+    check("timer_found_by_its_callable", timer is not None and bpy.app.timers.is_registered(timer))
+    if timer is not None and bpy.app.timers.is_registered(timer):
+        bpy.app.timers.unregister(timer)
     import _bpy
     deferred = _bpy._angelo_guard.is_deferred
     handlers = [item for item in bpy.app.handlers.depsgraph_update_post
@@ -449,6 +459,9 @@ def main():
     # No confined move carries a link to a new path; ordinary moves don't wait (head-7 M6, confinement_move_cases.py).
     from confinement_move_cases import run_move_cases
     run_move_cases(run, check, skip, REPORT["numbers"])
+    # No confined move carries a protected folder to a new path (confinement_protected_move_cases.py).
+    from confinement_protected_move_cases import run_in_suite
+    run_in_suite(run, check, skip, script_confinement, str(OUT))
     # No program started through a sound server (JACK's ~/.jackdrc, PulseAudio's autospawn).
     from confinement_sound_server_cases import run_sound_server_cases
     run_sound_server_cases(run, check, script_confinement.PROGRAMS, STARTUP)
@@ -477,6 +490,15 @@ def main():
     # A loader the script built, claiming an installed file (break-it-confine-fixes-b31e34840ca MUST-1).
     from confinement_loader_cases import run_loader_cases
     run_loader_cases(run, check, PRIVATE, script_confinement.GUARD, script_confinement.ScriptConfined, gc)
+    # A script's own callables keep working after it ends: its operator (execute, poll), a class it defined and is
+    # registered later (an operator, property callbacks), a handler removed by a fresh binding, a later msgbus
+    # subscription: checked on the callable the trampoline runs, called through it, confined.
+    from confinement_identity_cases import run_identity_cases
+    run_identity_cases(run, check, _bpy._angelo_guard.is_deferred)
+    # What Blender reads of a handler or timer a script left (its persistence across File > Open, its argument
+    # count, its identity): read through the trampoline, the call still confined. Last: it opens a file.
+    from confinement_persistence_cases import run_persistence_cases
+    run_persistence_cases(run, check, _bpy._angelo_guard.is_deferred, OUT)
 
 
 try:

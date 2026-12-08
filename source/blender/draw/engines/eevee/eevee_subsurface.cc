@@ -47,6 +47,10 @@ void SubsurfaceModule::end_sync()
     pass.bind_image("radiance_img", &radiance_tx_);
     pass.bind_ssbo("convolve_tile_buf", &convolve_tile_buf_);
     pass.bind_ssbo("convolve_dispatch_buf", &convolve_dispatch_buf_);
+    pass.bind_ssbo("adaptive_sss_tile_buf", &inst_.film.adaptive_tile_sss_ssbo_ptr());
+    pass.push_constant("adaptive_tile_extent", &inst_.film.adaptive_tile_extent_ref());
+    pass.push_constant("adaptive_overscan", &inst_.film.adaptive_overscan_ref());
+    pass.push_constant("adaptive_mark_sss", &adaptive_mark_sss_);
     pass.barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS);
     pass.dispatch(&setup_dispatch_size_);
   }
@@ -111,6 +115,9 @@ void SubsurfaceModule::render(gpu::Texture *direct_diffuse_light_tx,
                                 usage);
 
   convolve_dispatch_buf_.clear_to_zero();
+  /* Keep SSS tile marking active across all samples so late-discovered SSS pixels immediately
+   * mark their tile + halo and revoke any stale skip state in Film. */
+  adaptive_mark_sss_ = inst_.film.adaptive_enabled() ? 1 : 0;
 
   inst_.manager->submit(setup_ps_, view);
   inst_.manager->submit(convolve_ps_, view);

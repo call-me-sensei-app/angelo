@@ -1,10 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Private pixels of an isolated staged scene, never a mutation authorization."""
+"""Private opaque RGB pixels of an isolated staged scene, never a mutation authorization."""
 
-import os
-
-from . import color_spaces, live_windows, owned_paths
+from . import live_windows
+from .view_png import encode_png
 
 
 def capture(window, scene, references, *, resolution=512):
@@ -12,6 +11,12 @@ def capture(window, scene, references, *, resolution=512):
 
     The caller owns the isolated scene and must keep it alive during this call.
     These PNGs are ordinary chat references, not admitted sculpt target cameras.
+    ``draw_view3d`` runs with default ``draw_background=True`` over an opaque
+    viewport background (forcing final alpha=1.0 in ``draw_context.cc``), so
+    previews are encoded as opaque RGB (PNG color type 2) rather than RGBA.
+    Pixels are written directly through ``ReferenceStore.new_observation``'s
+    original exclusive descriptor (0600 on POSIX; Windows inherits the private
+    profile directory ACL and has no ``O_NOFOLLOW`` on path opens).
     """
     import bpy
     import gpu
@@ -62,7 +67,7 @@ def capture(window, scene, references, *, resolution=512):
     view_regions = tuple(space.region_quadviews) or (space.region_3d,)
     clipping = [(view_region,view_region.use_clip_planes) for view_region in view_regions]
     front = [obj for obj in scene.objects if obj.show_in_front]
-    offscreen = image = reference = None
+    offscreen = reference = None
     try:
         for key,value in settings.items():
             setattr(space.shading,key,value)
@@ -73,29 +78,20 @@ def capture(window, scene, references, *, resolution=512):
             obj.show_in_front = False
         layer.update()
         offscreen = gpu.types.GPUOffScreen(resolution,resolution)
+        # draw_background defaults to True, forcing final alpha=1.0 (draw_context.cc);
+        # keep RGB (color type 2) to avoid 33% unnecessary uncompressed alpha bytes.
         offscreen.draw_view3d(scene,layer,space,region,camera.inverted(),projection,do_color_management=True)
         with offscreen.bind():
             pixels = offscreen.texture_color.read()
             pixels.dimensions = resolution*resolution*4
-            rgba = np.frombuffer(bytes(pixels),dtype=np.uint8).astype(np.float32)/255
-        reference = references.new_observation('Staged program preview · not applied')
-        image = bpy.data.images.new('Angelo private program preview',width=resolution,height=resolution,alpha=True)
-        color_spaces.mark_stored(image.colorspace_settings)
-        image.pixels.foreach_set(rgba)
-        image.filepath_raw = reference['path']
-        image.file_format = 'PNG'
-        owned_paths.require_writable(reference['path'])
-        image.save()
-        os.chmod(reference['path'],0o600)
-        reference['bytes'] = os.path.getsize(reference['path'])
+            png_bytes = encode_png(pixels, resolution, resolution, bottom_up=True)
+        reference = references.new_observation('Staged program preview · not applied', data=png_bytes)
         return {'views':[reference], 'preview_note':'Native solid-shaded staged geometry, not final material rendering. No live scene change; not an image-space targeting camera.'}
     except Exception:
         if reference is not None:
             references.discard_observation(reference)
         raise
     finally:
-        if image is not None:
-            bpy.data.images.remove(image)
         if offscreen is not None:
             offscreen.free()
         for key,value in old.items():

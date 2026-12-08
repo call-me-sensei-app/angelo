@@ -124,8 +124,13 @@ class GpuSubdivisionStatusSources(unittest.TestCase):
                        "Using both CPU and GPU subdivision"}
         msgids = [("", message) for message in messages if message not in blender_own]
         self.assertEqual(len(msgids), 2)
+        # Its own RNA text, as the Subsurf definition spells it (other modifiers' text, Flesh's since 2.2.0, comes from
+        # the same file): the status property's name and description and its states'.
+        subsurf = body(read("source/blender/makesrna/intern/rna_modifier.cc"), "static void rna_def_modifier_subsurf(")
+        status = subsurf[subsurf.index("gpu_subdivision_status_items[]"):]
+        literal = "".join(LITERAL.findall(status)).encode().decode("unicode_escape")
         rna = [(ctxt, msgid) for ctxt, msgid, origin in sources.EXTRA_MSGIDS
-               if origin.endswith("rna_modifier.cc")]
+               if origin.endswith("rna_modifier.cc") and msgid in literal]
         self.assertEqual(len(rna), 14)
         self.assertIn("source/blender/modifiers/intern/MOD_subsurf.cc",
                       {path.relative_to(ROOT).as_posix() for path in sources.CPP_FILES})

@@ -82,10 +82,10 @@ class ProvenanceTests(unittest.TestCase):
         source, private, unrelated = Block("Paint", 1), Block("Paint.001", 2), Block("Other", 3)
         ctx = context([source, private, unrelated], [source])
         facts.record_copy(ctx, source, private, "Paint")
-        self.assertTrue(provenance._from_source(ctx, private, (source.as_pointer(), source.session_uid)))
-        self.assertFalse(provenance._from_source(ctx, private, (unrelated.as_pointer(), unrelated.session_uid)))
+        self.assertTrue(provenance._from_source(ctx, private, source.session_uid))
+        self.assertFalse(provenance._from_source(ctx, private, unrelated.session_uid))
         unrelated[facts.MARKER] = private[facts.MARKER]
-        self.assertFalse(provenance._from_source(ctx, unrelated, (source.as_pointer(), source.session_uid)))
+        self.assertFalse(provenance._from_source(ctx, unrelated, source.session_uid))
 
     def test_registered_created_id_cannot_gain_live_transfer_authority(self):
         from angelo_agent.node_edit_spec import SOURCE

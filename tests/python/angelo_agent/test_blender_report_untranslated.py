@@ -15,6 +15,11 @@ and needs text that does not change with the locale (it is also part of a prompt
   ``"%s: %.*s"``): ``message_untranslated`` stays empty rather than holding mixed text;
 * with report translation off nothing is stored (the field is empty and ``message`` is English).
 
+In Arabic, removing a reference background from a linked camera override exercises the numbered
+``BKE_reportf`` path with a real camera name from a mutable ID buffer. An Action Slot identifier change exercises
+``WM_global_reportf`` and retains the numbered Arabic output and the filled English diagnostic in one report.
+Each probe contributes its own verdict to the receipt, including when the other fails.
+
 Run headless: ``run_native_suites.py --include test_blender_report_untranslated.py``; check
 ``report-untranslated.json`` for ``success``.
 """
@@ -39,6 +44,11 @@ LANGUAGE = "ja_JP"
 PLAIN = "No valid driver data to create copy of"
 ENGINE_FORMAT = "Engine '%s' not available for scene '%s' (an add-on may need to be installed or enabled)"
 ENGINE = "ANGELO_REPORT_PROBE"
+CAMERA_FORMAT = ("Cannot remove background image %d from camera '%s', as it is from the linked "
+                 "reference data")
+SLOT_FORMAT = ('Attempted to set slot identifier to "%s", but the type prefix does not match the '
+               "slot's 'target_id_type' "
+               '"%s". Setting to "%s" instead.\n')
 
 report = {"checks": {}, "details": {}}
 
@@ -101,6 +111,125 @@ def plain_report():
     obj.animation_data.drivers.from_existing(src_driver=None)
     check("plain_report_reaches_the_window_manager", len(bpy.context.window_manager.reports) == count + 1)
     return newest()
+
+
+def id_identity(datablock):
+    if datablock is None:
+        return None
+    library = datablock.library
+    return {"name": datablock.name, "session_uid": datablock.session_uid,
+            "library": library.filepath if library else None}
+
+
+def camera_state(camera):
+    return {"identity": id_identity(camera), "background_count": len(camera.background_images),
+            "backgrounds": [{"index": index, "source": background.source, "image": id_identity(background.image),
+                             "is_override_data": background.is_override_data}
+                            for index, background in enumerate(camera.background_images)]}
+
+
+def camera_report():
+    path = (OUT / "camera-reference.blend").resolve()
+    witness = report["details"]["camera_setup"] = {"phase": "create_source", "library_path": str(path)}
+    source = bpy.data.cameras.new("Storyboard Camera")
+    for name in ("Wide Frame", "Close Frame"):
+        source.background_images.new().image = bpy.data.images.new(name, width=16, height=16)
+    witness["source"] = camera_state(source)
+    witness["phase"] = "write_library"
+    bpy.data.libraries.write(str(path), {source})
+    name = source.name
+    bpy.data.cameras.remove(source)
+
+    witness["phase"] = "link_camera_with_override"
+    with bpy.data.libraries.load(str(path), link=True, create_liboverrides=True) as (data_from, data_to):
+        witness["library_cameras"] = list(data_from.cameras)
+        data_to.cameras = [name]
+    witness["override_results"] = [id_identity(item) for item in data_to.cameras]
+    check("camera_override_created", len(data_to.cameras) == 1 and data_to.cameras[0] is not None,
+          results=witness["override_results"], available=witness["library_cameras"])
+    camera = data_to.cameras[0]
+    witness["override"] = camera_state(camera)
+    witness["phase"] = "inspect_override_reference"
+    metadata = camera.override_library
+    reference = metadata.reference if metadata is not None else None
+    witness["has_override_metadata"] = metadata is not None
+    witness["reference"] = camera_state(reference) if reference is not None else None
+    check("camera_override_has_metadata", metadata is not None, override=witness["override"])
+    check("camera_override_references_the_linked_camera",
+          camera.library is None and reference is not None and reference.library is not None,
+          override=witness["override"], reference=witness["reference"])
+    check("linked_camera_comes_from_the_written_library", reference.name == name
+          and Path(bpy.path.abspath(reference.library.filepath)).resolve() == path, reference=witness["reference"])
+
+    witness["phase"] = "inspect_override_backgrounds"
+    check("camera_override_has_two_backgrounds", witness["override"]["background_count"] == 2,
+          override=witness["override"], reference=witness["reference"])
+    check("camera_override_backgrounds_belong_to_the_linked_reference",
+          all(row["is_override_data"] for row in witness["override"]["backgrounds"]),
+          override=witness["override"], reference=witness["reference"])
+    witness["phase"] = "complete"
+
+    language("ar_EG", True)
+    translated = bpy.app.translations.pgettext_rpt(CAMERA_FORMAT)
+    check("camera_report_uses_the_numbered_arabic_catalogue",
+          translated.count("%1$d") == translated.count("%2$s") == 1, format=translated)
+    index = 1
+    expected = translated.replace("%1$d", str(index)).replace("%2$s", camera.name)
+    stdout = io.StringIO()
+    removal = report["details"]["camera_removal"] = {"index": index, "expected": expected}
+    try:
+        with bpy.context.temp_override(camera=camera), contextlib.redirect_stdout(stdout):
+            status = bpy.ops.view3d.camera_background_image_remove(index=index)
+    finally:
+        removal["lines"] = stdout.getvalue().splitlines()
+    removal["status"] = sorted(status)
+    removal["camera_after"] = camera_state(camera)
+    lines = removal["lines"]
+    check("native_camera_report_formats_the_index_and_name",
+          len(lines) == 1 and lines[0].endswith(": " + expected), expected=expected, lines=lines)
+    check("reference_background_stays_in_place",
+          status == {"CANCELLED"} and len(camera.background_images) == 2, status=sorted(status))
+
+
+def slot_report():
+    language("ar_EG", True)
+    translated = bpy.app.translations.pgettext_rpt(SLOT_FORMAT)
+    values = ("MELighting", "OB", "OBLighting")
+    expected = translated
+    for index, value in enumerate(values, 1):
+        directive = f"%{index}$s"
+        check(f"slot_report_arabic_argument_{index}_is_numbered", translated.count(directive) == 1, format=translated)
+        expected = expected.replace(directive, value)
+    english = SLOT_FORMAT % values
+
+    action = bpy.data.actions.new("Numbered Report Probe")
+    slot = action.slots.new(id_type="OBJECT", name="Original")
+    count = len(bpy.context.window_manager.reports)
+    slot.identifier = values[0]
+    reports = bpy.context.window_manager.reports
+    check("slot_report_reaches_the_window_manager", len(reports) == count + 1, before=count, after=len(reports),
+          added=[(r.type, r.message, r.message_untranslated) for r in list(reports)[count:]])
+    kind, message, untranslated = newest()
+    check("numbered_slot_report",
+          kind == "WARNING" and message == expected and untranslated == english,
+          type=kind, message=message, message_untranslated=untranslated, expected=expected, expected_english=english)
+    check("slot_identifier_has_the_object_prefix", slot.identifier == values[2], identifier=slot.identifier)
+
+
+def numbered_reports():
+    outcomes = report["numbered_probes"] = {}
+    errors = []
+    for probe in (camera_report, slot_report):
+        try:
+            probe()
+        except Exception:
+            error = traceback.format_exc()
+            outcomes[probe.__name__] = {"success": False, "error": error}
+            errors.append(f"{probe.__name__}:\n{error}")
+        else:
+            outcomes[probe.__name__] = {"success": True}
+    if errors:
+        raise AssertionError("\n".join(errors))
 
 
 def main():
@@ -168,6 +297,7 @@ def main():
     kind, message, untranslated = plain_report()
     check("english_interface_stores_nothing", message == PLAIN and untranslated == "", message=message,
           untranslated=untranslated)
+    numbered_reports()
     report["success"] = True
 
 

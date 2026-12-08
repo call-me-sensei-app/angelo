@@ -121,6 +121,29 @@ class DevCases(Case):
                    fx.reference(target, "ROUGHNESS"), mean=NATIVE_MEAN, p99=NATIVE_P99)
         self.check_file(result[1], "BaseColor", self.channel(result, "BASE_COLOR"), colour=True)
 
+    def test_a_bake_that_wrote_nothing_publishes_nothing(self):
+        # Blender reports some failed bakes as finished with the scratch image untouched (Cycles' GPU kernels that
+        # did not load). A step whose image is marked written but covers no texel is a failure, never blank maps.
+        from angelo_agent import bake_maps_plan, bake_maps_steps
+        from angelo_agent.bake_maps_spec import BakeMapsError
+        target = fx.plane("Untouched")
+        tree = Tree("UntouchedMat")
+        texture = tree.texture(fx.image_of("Untouched", fx.blocks(self.rng)))
+        target.data.materials.append(tree.surface(principled(tree, **{"Base Color": texture})))
+        request = dict(REQUEST)
+        plan = bake_maps_plan.plan(target, [], None, request)
+        notes = bake_maps_steps.new_notes()
+        run = bake_maps_steps.StepRun(plan, plan.steps[0], tuple(request["resolution"]), notes)
+        try:
+            run.prepare()
+            run.image.pixels[0] = 0.0   # Marked written, as Blender leaves it, with no texel baked.
+            run.image.update()
+            self.assertTrue(run.wrote())
+            with self.assertRaisesRegex(BakeMapsError, "Untouched wrote no texel"):
+                run.read()
+        finally:
+            run.undo()
+
     def test_mix_shader_by_mask(self):
         a, metal = fx.blocks(self.rng), fx.blocks(self.rng, 1)
         rough, mask = fx.blocks(self.rng, 1), fx.blocks(self.rng, 1)
@@ -143,8 +166,44 @@ class DevCases(Case):
         self.check_file(result[1], "ORM", orm)
 
 
+    def test_principled_layers(self):
+        """Transmission and coat from textures, specular and sheen constants: each layer read from the material."""
+        transmission, coat = fx.blocks(self.rng, 1), fx.blocks(self.rng, 1)
+        target = fx.plane("Layered")
+        tree = Tree("LayeredMat")
+        target.data.materials.append(tree.surface(principled(tree, **{
+            "Transmission Weight": tree.texture(fx.image_of("T", transmission)),
+            "Coat Weight": tree.texture(fx.image_of("C", coat)), "Coat Roughness": 0.25,
+            "Specular IOR Level": 0.8, "Sheen Weight": 0.4})))
+        result, = self.run_set([target])
+        channels = result[0].channels
+        for layer in ("TRANSMISSION", "COAT", "COAT_ROUGHNESS", "SPECULAR", "SHEEN"):
+            self.assertIn(layer, channels)
+        self.assertNotIn("SUBSURFACE", channels)   # Zero everywhere: no map.
+        inside = fx.interior()
+        self.check("transmission", self.channel(result, "TRANSMISSION"), transmission, inside)
+        self.check("coat", self.channel(result, "COAT"), coat, inside)
+        self.check("coat_roughness", self.channel(result, "COAT_ROUGHNESS"), numpy.full((N, N, 1), 0.25), inside)
+        self.check("specular", self.channel(result, "SPECULAR"), numpy.full((N, N, 1), 0.8), inside)
+        self.check_file(result[1], "Transmission", self.channel(result, "TRANSMISSION"))
+
+
 class HeldOutCases(Case):
     group = "HELD_OUT"
+
+    def test_glass_and_sheen_closures(self):
+        """A Glass BSDF is all transmission and a Sheen BSDF all sheen, mixed with a Principled by a mask."""
+        mask = fx.blocks(self.rng, 1)
+        for kind, layer in (("ShaderNodeBsdfGlass", "TRANSMISSION"), ("ShaderNodeBsdfSheen", "SHEEN")):
+            with self.subTest(kind=kind):
+                target = fx.plane("Layer " + layer)
+                tree = Tree("LayerMat " + layer)
+                closure = tree.node(kind).outputs[0]
+                target.data.materials.append(tree.surface(fx.mix_shader(
+                    tree, tree.texture(fx.image_of("K" + layer, mask)), principled(tree), closure)))
+                result, = self.run_set([target])
+                self.assertIn(layer, result[0].channels)
+                self.check(layer.lower(), self.channel(result, layer), mask, fx.interior())
 
     def test_node_group_with_procedurals(self):
         group = bpy.data.node_groups.new("Rusty", "ShaderNodeTree")

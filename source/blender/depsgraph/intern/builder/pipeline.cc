@@ -169,6 +169,8 @@ void AbstractBuilderPipeline::build_step_finalize()
 #endif
   /* Relations are up to date. */
   deg_graph_->need_update_relations = false;
+  /* Freshly built graph performs one full pass to establish sparse dirty-tracking invariants. */
+  deg_graph_->reset_sparse_tracking();
 }
 
 std::unique_ptr<DepsgraphNodeBuilder> AbstractBuilderPipeline::construct_node_builder()

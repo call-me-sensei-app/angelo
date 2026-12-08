@@ -31,6 +31,11 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Whether the camera is using orthographic projection");
   b.add_output<decl::Float>("Orthographic Scale"_ustr)
       .description("Orthographic camera scale (similar to zoom)");
+  /* Angelo: a panoramic camera sees all around it, which the projection matrix cannot express
+   * (it is computed as a perspective one), so frustum tests need to know. Last, so existing
+   * sockets keep their order. Upstream candidate. */
+  b.add_output<decl::Bool>("Is Panoramic"_ustr)
+      .description("Whether the camera is panoramic");
 
   b.add_input<decl::Object>("Camera"_ustr).optional_label();
 }
@@ -120,7 +125,10 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   const CameraParams camera_params = get_camera_parameters(*scene, *camera_obj);
   const float4x4 projection_matrix(camera_params.winmat);
-  const float focus_distance = BKE_camera_object_dof_distance(camera_obj);
+  /* Angelo: inside the evaluation the camera's own focus (object or distance), never the autofocus
+   * result, which the pass computes after evaluation from geometry this node may produce
+   * (doc/angelo/camera_look.rst, "Autofocus"). */
+  const float focus_distance = BKE_camera_object_dof_target_distance(camera_obj);
   const float2 sensor_size = compute_sensor_size(*scene, camera_params);
   const float2 lens_shift = compute_lens_shift(*scene, camera_params);
 
@@ -133,6 +141,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   params.set_output("Focus Distance"_ustr, focus_distance);
   params.set_output("Is Orthographic"_ustr, camera_params.is_ortho);
   params.set_output("Orthographic Scale"_ustr, camera_params.ortho_scale);
+  params.set_output("Is Panoramic"_ustr, camera->type == CAM_PANO);
 }
 
 using namespace blender::compositor;
@@ -219,6 +228,12 @@ class CameraInfoOperation : public NodeOperation {
     if (orthographic_scale_result.should_compute()) {
       orthographic_scale_result.allocate_single_value();
       orthographic_scale_result.set_single_value(camera_parameters.ortho_scale);
+    }
+
+    Result &is_panoramic_result = this->get_result("Is Panoramic");
+    if (is_panoramic_result.should_compute()) {
+      is_panoramic_result.allocate_single_value();
+      is_panoramic_result.set_single_value(camera->type == CAM_PANO);
     }
   }
 };

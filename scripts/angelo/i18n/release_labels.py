@@ -3,7 +3,9 @@
 """Release notes quote every interface label exactly as the app shows it, in every language.
 
 ``locale/angelo/release_labels.json`` declares, for each English release-note line, the names it quotes:
-``{line: [[label, context], ...]}``. The context says how the app looks the label up: ``null`` is Angelo's
+``{line: [[label, context], ...]}``, or ``[label, context, msgid]`` when the app draws the label through another
+message, a template such as ``"Unwrap {name}"`` (a button naming its object): the translation of that message,
+without its ``{fields}``, is what the line must quote. The context says how the app looks the label up: ``null`` is Angelo's
 ``ui_text.iface_`` (the ``"Angelo"`` context first, then the default context), a string is that context as
 a native widget asks for it (``"*"`` the default context, as menus and ``layout.label`` do; ``"Operator"``
 an operator button). ``false`` declares a name the line mentions in running prose, which a translation may
@@ -95,6 +97,13 @@ class Catalogues:
         """``{(context, msgid): translation}`` of Angelo's own compiled catalogue for ``code``."""
         return {(key[0], key[1]) if isinstance(key, tuple) else ("", key): text for key, text in self.angelo[code].items()}
 
+    def known_msgids(self):
+        """Every message of Angelo's template and of both domains in every language, in any context."""
+        ids = {entry.id for entry in self.template}
+        for domain in [*self.blender.values(), *self.angelo.values()]:
+            ids.update(key[1] if isinstance(key, tuple) else key for key in domain)
+        return ids
+
     def label_msgids(self):
         """Every message shaped like an interface label, from Angelo's template and Blender's catalogues."""
         ids = {entry.id for entry in self.template if not entry.ctxt.startswith("plural:")
@@ -161,16 +170,19 @@ def _quoted_as_label(line, start, end):
     return bool(not _capitalized(words[0]) and following and following.group(1) in WIDGET_NOUNS)
 
 
-def undeclared_labels(line, declared, candidates, translated_anywhere):
+def undeclared_labels(line, declared, candidates, translated_anywhere, products=()):
     """Labels the English ``line`` quotes that ``declared`` leaves out.
 
     Only the longest quote counts: "Video" inside "Make Video from This Shot" is part of that label, and
-    anything inside a declared label's text is declared with it.
+    anything inside a declared label's text, or a product name's, is declared with it.
     """
     found = [(start, end, msgid) for msgid in candidates
              if msgid in line and msgid not in declared and msgid not in languages.PRODUCT_NAMES
              for start, end in _spans(line, msgid)]
     declared_spans = [span for label in declared for span in _spans(line, label)]
+    # A word inside a product name the line quotes ("Studio" in "LM Studio") is part of that name, not a label.
+    declared_spans += [span for name in set(languages.PRODUCT_NAMES) | set(products) if name in line
+                       for span in _spans(line, name)]
     missing = set()
     for start, end, msgid in found:
         if any(a <= start and end <= b for a, b in declared_spans):
@@ -182,15 +194,160 @@ def undeclared_labels(line, declared, candidates, translated_anywhere):
     return sorted(missing)
 
 
+ARTICLES = frozenset("The A An This That These Those Your Its Our Every Each".split())
+
+
+def shortened_labels(line, candidates, known, products=()):
+    """``(name, label)`` for each Title Case name in ``line`` that is not itself a known message but the first words of
+    a longer interface label (``"Fit Collision"`` for "Fit Collision Hulls"): the line names a control the app doesn't
+    have, and a ``false`` declaration would wave it through (2.2.0 F5 notes, caught by review). A name that opens with
+    an article or a product ("The 3D", "Claude Code"), or a label that only adds punctuation ("Export Splats (.ply)"),
+    is not one."""
+    product_words = set(languages.PRODUCT_NAMES) | set(products)
+    found = {}
+    for label in candidates:
+        words = label.split()
+        for k in range(2, len(words)):
+            name, following = " ".join(words[:k]), words[k]
+            if (name in known or not following[:1].isalnum() or words[0] in ARTICLES or words[0] in product_words
+                    or any(name in product or product.startswith(name) for product in product_words)
+                    or not all(word[:1].isupper() or word[:1].isdigit() for word in words[:k]) or name not in line):
+                continue
+            for start, end in _spans(line, name):
+                if not any(line.startswith(other, start) for other in candidates if other.startswith(name + " ")):
+                    found.setdefault(name, set()).add(label)
+    return sorted((name, sorted(labels)[0]) for name, labels in found.items())
+
+
+_CONNECT = frozenset("of for and to the from a an in on by with as".split())
+# A word of a name: letters, digits, inner apostrophes, hyphens, plus signs and dots between characters ("H.264",
+# "5.3"); sentence punctuation, brackets and a trailing "..." or "…" are not part of it.
+_NAME_WORD = re.compile(r"[\w'’+-]+(?:\.[\w'’+-]+)*")
+_ELLIPSIS = re.compile(r"(?:\.\.\.|…)$")
+
+
+def _norm(word):
+    """A word's identity for near misses: case folded; a regular plural ("Presets", "Meshes", "Properties", "UVs")
+    made singular. Irregular plurals ("Axes"/"Axis") are not related; such a pair is simply not reported."""
+    if len(word) > 1 and word.endswith("s") and word[:-1].isupper():          # acronyms: UVs, GPUs
+        return word[:-1].lower()
+    lower = word.lower()
+    if len(lower) > 4 and lower.endswith("ies"):
+        return lower[:-3] + "y"
+    if len(lower) > 4 and lower.endswith("es") and lower[:-2].endswith(("s", "x", "ch", "sh", "z")):
+        return lower[:-2]
+    if len(lower) > 3 and lower.endswith("s") and not lower.endswith(("ss", "us", "is")):
+        return lower[:-1]
+    return lower
+
+
+def _key(words):
+    return tuple(_norm(word) for word in words)
+
+
+class NearMissIndex:
+    """The catalogue's multi-word labels, indexed once per check: by their word set (a "variant": another order,
+    number or case) and by every form with one inner word left out (a "dropped" word)."""
+
+    def __init__(self, candidates):
+        self.variants, self.dropped = {}, {}
+        for label in candidates:
+            words = _NAME_WORD.findall(_ELLIPSIS.sub("", label))
+            if len(words) < 2:
+                continue
+            self.variants.setdefault(tuple(sorted(_key(words))), set()).add(label)
+            for i in range(1, len(words) - 1):
+                self.dropped.setdefault(_key(words[:i] + words[i + 1:]), set()).add(label)
+
+
+def _touches(start, end, spans):
+    """Whether ``start:end`` lies inside or crosses an exact occurrence: a name cut across two quoted labels ("Key and
+    Stop" in "Stop and Key and Stop Live") is the prose between them, not a name."""
+    return any(a < end and start < b for a, b in spans)
+
+
+def near_miss_labels(line, candidates, known, products=(), declared=(), index=None):
+    """``(name, label, kind)`` for each Title Case name in ``line`` that is no interface message but a near miss of a
+    multi-word label: the same words in another order, number or case (``kind`` "variant": "Baked Material" for
+    "Baked Materials", "Godot Project" for "Godot project") or the label with one inner word left out ("dropped": "Fit
+    Hulls" for "Fit Collision Hulls"). Every contiguous run of two or more name words is a candidate name, so a name
+    inside a longer phrase ("Choose Fit Hulls") is found. A name is exempt where the line covers or crosses it with a
+    whole-word occurrence of a multi-word label: a label-shaped known message or catalogue label (never a note line,
+    which is a message too, nor a one-word label such as "Link", which almost any capitalized word is) or a declared
+    label; so "Fit Hulls, then Fit Collision Hulls" still reports the first, and "Key and Stop" in "Stop and Key and
+    Stop Live" is the prose between two labels. A name inside a product's name, or opening with one, is exempt too; a
+    product inside a name ("Add Angelo Link…") is not. Advisory (a warning of `check`), newest release only. Measured
+    on every release's notes (1.0.0-2.3.0, 625 lines) and the separate 2.2.0 draft (478 lines): one real near miss,
+    in 1.0.7 ("Add Angelo Link to a Godot Project…" for the menu item "...Godot project…"), none in 2.3.0.
+
+    Stated limits of the advisory (review r2): an exact label inside a longer one ("Face Capture" in "Face Capture
+    Live") exempts the reordered form of the longer one; a span starting inside a multi-word product ("Studio Models"
+    in "LM Studio Models") is checked; labels ending in an ASCII "..." are not label-shaped, so they are not indexed;
+    irregular and stem-changing plurals ("Movies", "Lenses") are not related; a name in single quotes keeps them."""
+    index = index or NearMissIndex(candidates)
+    product_words = set(languages.PRODUCT_NAMES) | set(products)
+    exact = [span for text in (*[c for c in candidates if " " in c and c in line],
+                               *[k for k in known if " " in k and label_shaped(k) and k in line],
+                               *declared) for span in _spans(line, text)]
+    product_spans = [span for name in product_words for span in _spans(line, name)]
+    product_starts = {a for name in product_words for a, _ in _spans(line, name)}
+    words = [(m.group(0), m.start(), m.end()) for m in _NAME_WORD.finditer(line)]
+    runs, run = [], []
+    for word in words:
+        if run and line[run[-1][2]:word[1]].strip():   # punctuation between two words ends a name
+            runs.append(run)
+            run = []
+        if word[0][:1].isupper() or word[0][:1].isdigit() or (run and word[0] in _CONNECT):
+            run.append(word)
+            continue
+        runs.append(run)
+        run = []
+    runs.append(run)
+    found = set()
+    for run in runs:
+        for i in range(len(run)):
+            if run[i][0] in _CONNECT:
+                continue
+            for j in range(i + 1, len(run)):
+                if run[j][0] in _CONNECT:
+                    continue
+                part = run[i:j + 1]
+                start, end = part[0][1], part[-1][2]
+                name = line[start:end]
+                if (name in known or name in candidates or start in product_starts
+                        or _touches(start, end, exact)
+                        or any(a <= start and end <= b for a, b in product_spans)):
+                    continue
+                names = [w for w, _, _ in part]
+                for label in index.variants.get(tuple(sorted(_key(names))), ()):
+                    if label != name:
+                        found.add((name, label, "variant"))
+                for label in index.dropped.get(_key(names), ()):
+                    found.add((name, label, "dropped"))
+    return sorted(found)
+
+
 def _malformed(labels):
-    """Why a table value is not ``[[label, context], ...]`` with a context of null, a string or false; else None."""
+    """Why a table value is not ``[[label, context(, msgid)], ...]`` with a context of null, a string or false, and an
+    optional drawn message that holds the label and at least one ``{field}``; else None."""
     if not isinstance(labels, list):
         return "not a list"
     for item in labels:
-        if not (isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and item[0]
+        if not (isinstance(item, list) and len(item) in (2, 3) and isinstance(item[0], str) and item[0]
                 and (item[1] is None or item[1] is False or isinstance(item[1], str))):
-            return "%r is not [label, null | context | false]" % (item,)
+            return "%r is not [label, null | context | false(, msgid)]" % (item,)
+        if len(item) == 3 and not (isinstance(item[2], str) and item[0] in item[2] and _FIELD.search(item[2])
+                                   and item[1] is not False):
+            return "%r: the drawn message must be a template holding the label, with a context" % (item,)
     return None
+
+
+_FIELD = re.compile(r"\{[^{}]*\}")
+
+
+def drawn_parts(text):
+    """The fixed words of a drawn template's translation (``"{name} を展開"`` -> ``["を展開"]``)."""
+    return [part.strip() for part in _FIELD.split(text) if part.strip()]
 
 
 def load_table(root):
@@ -216,6 +373,11 @@ def check(root, angelo_root=None, table=None, codes=None):
         if line not in every_line:
             findings.append(Finding("*", line, "", "stale line", "not a release-note line any more"))
     candidates = cats.label_msgids()
+    known = cats.known_msgids()
+    newest = set(releases[0][1]) if releases else set()
+    products = product_names(root)
+    near_index = NearMissIndex(candidates)
+    ui_known = known - every_line   # a note line is a message too (release-note extraction): it names no control
     translated = {}
 
     def translated_anywhere(msgid):
@@ -231,10 +393,17 @@ def check(root, angelo_root=None, table=None, codes=None):
             continue
         if line not in every_line:
             continue
-        declared = [label for label, _ in labels]
-        for label in undeclared_labels(line, declared, candidates, translated_anywhere):
+        declared = [item[0] for item in labels]
+        for label in undeclared_labels(line, declared, candidates, translated_anywhere, products):
             findings.append(Finding("*", line, label, "undeclared label", "the line quotes it; declare it in %s" % TABLE))
-        for label, context in labels:
+        if line in newest:
+            for name, label in shortened_labels(line, candidates, known, products):
+                findings.append(Finding("*", line, name, "shortened label",
+                                        "no control is called %r; the app's label is %r" % (name, label)))
+            for name, label, kind in near_miss_labels(line, candidates, ui_known, products, declared, near_index):
+                warnings.append(Finding("*", line, name, "near-miss label",
+                                        "no control is called %r; the app's label is %r (%s)" % (name, label, kind)))
+        for label, context, *drawn in labels:
             if not _spans(line, label):
                 findings.append(Finding("*", line, label, "label not in line", "the English line does not quote it"))
                 continue
@@ -245,15 +414,17 @@ def check(root, angelo_root=None, table=None, codes=None):
                 if note.source is None:
                     findings.append(Finding(code, line, label, "missing translation", "the line has no translation"))
                     continue
-                shown = cats.resolve(code, label, context)
+                shown = cats.resolve(code, drawn[0] if drawn else label, context)
                 if shown.source is None:
                     warnings.append(Finding(code, line, label, "untranslated label",
                                             "the app shows English %r; the note is not required to" % label))
                     continue
-                want, text = readable(shown.text), readable(note.text)
-                if want not in text:
-                    findings.append(Finding(code, line, label, "label mismatch",
-                                            "the app shows %r (%s)" % (want, shown.source)))
+                text = readable(note.text)
+                wants = drawn_parts(readable(shown.text)) if drawn else [readable(shown.text)]
+                for want in wants:
+                    if want not in text:
+                        findings.append(Finding(code, line, label, "label mismatch",
+                                                "the app shows %r (%s)" % (want, shown.source)))
     return findings, warnings
 
 

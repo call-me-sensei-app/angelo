@@ -8,14 +8,17 @@ Only a name that is not there (``FileNotFoundError``) or a link (never followed)
 """
 
 import errno
+import logging
 import os
 import stat
 import sys
+import uuid
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 
 from . import checkpoint_filesystem as cf
-from . import job_frame_check, job_outputs
+from . import anchored_windows, exclusive_rename, job_frame_check, job_output_links, job_outputs
+from .owned_paths import writer_staging
 
 # In a render's staging folder: the relative path of each file its publication moved out (a volume without hard links),
 # written before the move. Only these count as moved by an earlier attempt (``moved_earlier``).
@@ -52,6 +55,114 @@ def marker_is(folder, identity):
         return False
     with os.fdopen(descriptor, "rb") as handle:
         return handle.read(64) == identity.encode("utf-8", "replace")
+
+
+def protect_staging(path, folder):
+    """Adopt the held, marked directory for recovery without giving its writer another grant."""
+    descriptor = folder.fd if isinstance(folder, anchored_windows.WindowsDirectory) else folder
+    return writer_staging(path, descriptor, True, adopt=True)
+
+
+def _same_directory(parent, name, held):
+    named = cf.entry_info(parent, name)
+    if not stat.S_ISDIR(named.st_mode) or not os.path.samestat(held, named):
+        raise ValueError("The staging directory changed during cleanup")
+
+
+def _remove_posix_staging(parent, name, held, metadata):
+    # POSIX cannot rmdir an fd. Move the entry into an empty working directory before checking its
+    # identity for removal. A concurrent replacement is moved intact and is never removed here.
+    temporary = ".angelo-cleanup-" + uuid.uuid4().hex
+    with job_output_links.private_sibling(parent, temporary) as retirement:
+        job_output_links.require_owned_partner(parent, name, metadata)
+        try:
+            exclusive_rename.rename(parent, name, retirement, name)
+        except exclusive_rename.Unsupported:
+            # This slot is in our new, empty directory, including on volumes without exclusive rename.
+            job_output_links.replace_in_held_folder(parent, name, retirement, name)
+        try:
+            _same_directory(retirement, name, held)
+            job_output_links.remove_entry(retirement, name, metadata)
+            return True   # Angelo's own identity-checked removal (removal_proven).
+        except (OSError, ValueError):
+            try:
+                job_output_links._destination_free(parent, name)
+                exclusive_rename.rename(retirement, name, parent, name)
+            except (OSError, ValueError):
+                pass  # Anything still in the working directory is kept.
+            raise
+
+
+_DARWIN = sys.platform == "darwin"
+
+
+def removal_proven(folder, removed_here):
+    """Whether the held staging directory is proven to have no name left (the guard's retire applies the same rule,
+    bpy_angelo_guard_confine_writable.cc ``directory_removed``). A link count of 0 proves it (Linux and Windows,
+    unchanged). APFS keeps reporting 2 for a removed directory held open, so on macOS it also takes Angelo's own
+    identity-checked removal (``removed_here``) AND a probe that a removed directory refuses with ENOENT: an exclusive
+    create in it. A probe that
+    succeeds is removed at once and the answer is no; any other error, or a probe that can't be removed, is no as well
+    (the denial stays) and is logged. Never on the probe alone: a network share can answer ENOENT for a directory
+    another client renamed (guard-gaps-220's review of 6d66cd99235)."""
+    if cf.directory_info(folder).st_nlink == 0:
+        return True
+    if not (_DARWIN and removed_here) or isinstance(folder, anchored_windows.WindowsDirectory):
+        return False
+    probe = ".angelo-removed-" + uuid.uuid4().hex
+    try:
+        descriptor = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                             dir_fd=folder)
+    except FileNotFoundError:
+        return True
+    except OSError as error:
+        logging.getLogger(__name__).warning("Staging removal unproven: the probe was refused (%s)", error)
+        return False
+    os.close(descriptor)
+    try:
+        os.unlink(probe, dir_fd=folder)
+    except OSError as error:
+        logging.getLogger(__name__).warning("Staging removal probe %s could not be removed (%s)", probe, error)
+    return False
+
+
+def dispose_staging(path, parent, folder, metadata):
+    """Remove the registered directory and retire its denial only with proof from the held descriptor."""
+    if folder is None:
+        raise ValueError("The created staging directory could not be held for cleanup")
+    name, held, removed_here = path.name, cf.directory_info(folder), False
+    if held.st_nlink:
+        _same_directory(parent, name, held)
+        job_output_links.require_owned_partner(parent, name, metadata)
+        for child in sorted(job_output_links.names(folder), key=lambda name: name == job_outputs.MARKER):
+            try:
+                job_output_links.remove_staged_entry(folder, child, job_outputs._Budget(job_outputs.REMOVE_ALL))
+            except FileNotFoundError:
+                pass  # The directory removal still checks that it is empty.
+        _same_directory(parent, name, held)
+        if isinstance(parent, anchored_windows.WindowsDirectory):
+            parent.remove_entry(name, expected=held)
+            removed_here = True
+        else:
+            removed_here = _remove_posix_staging(parent, name, held, metadata)
+    if not removal_proven(folder, removed_here):
+        raise ValueError("The staging directory changed during cleanup")
+    descriptor = folder.fd if isinstance(folder, anchored_windows.WindowsDirectory) else folder
+    if not writer_staging(path, descriptor, False, retire=True):
+        raise job_outputs.OutputMoved(job_outputs.MOVED)
+
+
+def discard_path(path, identity):
+    if path.name != job_outputs.STAGING_PREFIX + identity:
+        return False
+    try:
+        with cf._private_directory(path.parent) as parent, cf._private_child(parent, path.name) as folder:
+            if not marker_is(folder, identity) or not protect_staging(path, folder):
+                return False
+            dispose_staging(path, parent, folder, set())  # No legacy companion ownership.
+        return True
+    except (ValueError, OSError, job_outputs.OutputMoved):
+        return False
 
 
 def _why(error):

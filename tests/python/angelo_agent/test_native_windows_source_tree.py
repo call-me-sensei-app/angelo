@@ -291,7 +291,8 @@ class SendContractTests(unittest.TestCase):
         self.assertIn('Receive-Send \\$folder "C:\\angelo\\src"', sync)
         receive = (SCRIPTS / "source_send.py").read_text(encoding="utf-8")
         self.assertIn("source_tree.extract(tree,", receive)
-        self.assertIn('"${SOURCE_TOOLS[@]}" "$prefix/"', sending, "the tools travel in every send's folder")
+        self.assertIn('snapshot_windows_inputs "$work/helpers" "$head" source', sending)
+        self.assertIn('"${tools[@]}" "$prefix/"', sending, "the staged blobs travel in every send's folder")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@
  * \ingroup edobj
  */
 
+#include "BKE_collection.hh"
 #include "BKE_context.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_set.hh"
@@ -312,6 +313,8 @@ class GeometryToObjectsBuilder {
           &bmain_, OB_EMPTY, BKE_id_name(instance.collection->id));
       instance_object->transflag = OB_DUPLICOLLECTION;
       instance_object->instance_collection = instance.collection;
+      /* Angelo: #CollectionRuntime::shown. */
+      BKE_collection_object_instancing_changed(&bmain_, instance_object);
       id_us_plus(&instance.collection->id);
 
       const float4x4 &transform = transforms[instance_i];
@@ -441,7 +444,7 @@ static Vector<Collection *> find_collections_containing_object(Main &bmain,
   return collections.extract_vector();
 }
 
-static wmOperatorStatus visual_geometry_to_objects_exec(bContext *C, wmOperator * /*op*/)
+static wmOperatorStatus visual_geometry_to_objects_exec(bContext *C, wmOperator *oper)
 {
   Main &bmain = *CTX_data_main(C);
   Scene &scene = *CTX_data_scene(C);
@@ -453,6 +456,11 @@ static wmOperatorStatus visual_geometry_to_objects_exec(bContext *C, wmOperator 
     selected_objects_orig.append(src_ob_orig);
   }
   CTX_DATA_END;
+
+  /* Angelo: Native frame. Pending panels are placed before their output is copied, or nothing is made. */
+  if (!modifier_angelo_frame_place_pending(&bmain, &depsgraph, selected_objects_orig, nullptr, oper->reports)) {
+    return OPERATOR_CANCELLED;
+  }
 
   /* Create all required objects and collections and add them to bmain. However, so far nothing is
    * linked to the scene or view layer. That happens below. */
@@ -478,6 +486,11 @@ static wmOperatorStatus visual_geometry_to_objects_exec(bContext *C, wmOperator 
       for (Collection *collection_to_add_to : collections_to_add_to) {
         BKE_collection_object_add(&bmain, collection_to_add_to, object);
       }
+      /* Angelo: an instancer whose new collection shows every destination is refused there for a
+       * dependency cycle; it goes to the scene collection, which no instancer reaches. */
+      if (BKE_collection_object_find(&bmain, &scene, nullptr, object) == nullptr) {
+        BKE_collection_object_add(&bmain, scene.master_collection, object);
+      }
       /* Transform and parent the objects so that they align with the source object. */
       float4x4 old_transform;
       BKE_object_to_mat4(object, old_transform.ptr());
@@ -500,14 +513,19 @@ static wmOperatorStatus visual_geometry_to_objects_exec(bContext *C, wmOperator 
   BKE_view_layer_base_deselect_all(bmain, &scene, &active_view_layer);
   /* Select the new objects. */
   for (Object *object : all_new_top_level_objects) {
-    Base *base = BKE_view_layer_base_find(&active_view_layer, object);
-    base->flag |= BASE_SELECTED;
+    /* Angelo: an object in a collection this view layer excludes has no base to select. */
+    if (Base *base = BKE_view_layer_base_find(&active_view_layer, object)) {
+      base->flag |= BASE_SELECTED;
+    }
   }
   /* Make one of the new objects active. */
   if (!all_new_top_level_objects.is_empty()) {
-    Base *first_base = BKE_view_layer_base_find(&active_view_layer, all_new_top_level_objects[0]);
-    BKE_view_layer_base_select_and_set_active(&active_view_layer, first_base);
-    base_active_refresh(&bmain, &scene, &active_view_layer);
+    if (Base *first_base = BKE_view_layer_base_find(&active_view_layer,
+                                                    all_new_top_level_objects[0]))
+    {
+      BKE_view_layer_base_select_and_set_active(&active_view_layer, first_base);
+      base_active_refresh(&bmain, &scene, &active_view_layer);
+    }
   }
   /* Exclude the new collections. This is done because they are only instanced by other objects but
    * should not be visible by themselves. */

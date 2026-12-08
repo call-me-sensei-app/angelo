@@ -412,6 +412,30 @@ static ImBuf *imb_load_jp2_stream(opj_stream_t *stream,
     goto finally;
   }
 
+  if (flag_is_set(flags, ImBufFlags::Test)) {
+    if ((image->numcomps * image->x1 * image->y1) == 0) {
+      goto finally;
+    }
+    used_comps = std::min<uint>(image->numcomps, 4);
+    w = 0;
+    h = 0;
+    for (i = 0; i < used_comps; i++) {
+      w = std::max(w, uint(image->comps[i].w));
+      h = std::max(h, uint(image->comps[i].h));
+      if (image->comps[i].prec > 8) {
+        use_float = true;
+      }
+    }
+    ibuf = IMB_allocImBuf(w, h, ImBufFlags::Zero);
+    if (ibuf != nullptr) {
+      ibuf->ftype = IMB_FTYPE_JP2;
+      if (use_float) {
+        ibuf->flags |= ImBufFlags::FloatData;
+      }
+    }
+    goto finally;
+  }
+
   /* decode the stream and fill the image structure */
   if (opj_decode(codec, stream, image) == false) {
     CLOG_ERROR(&LOG, "Failed to decode image!");

@@ -73,10 +73,16 @@ class WindowsIntegrationTests(unittest.TestCase):
         # fixtures replace native API boundaries. A fake class cannot satisfy this.
         directory=Path(backend.__file__).resolve().parent
         pinned={
-            'fab_browser_profile_session_windows.py':'0c70e92be4f1306d6e317c917d3ad69c6bad9039a47a5912746391fd7e87ee4a',
-            'fab_browser_profile_metadata_windows.py':'f52459c0af9950d1ed5e5508260c9c812f2c45a9ff5823133df1d7c82c298bd7',
+            'fab_browser_profile_session_windows.py':'678d09c8e4b33822adadec45cdf7c2225e8ef8c6f216015bbd2357e3dc9d1c2e',
+            'fab_browser_profile_metadata_windows.py':'3d2591d41454050db5dac6c85888dac3299e3bf3bb44d94562a27f97957e3ce3',
+            'fab_browser_profile_finish_windows.py':'dd580972fdec1910ccc47919c2f8351b3c7251a6e9c80b57bb5157dbbdfcf865',
+            # Re-pinned 2.2.0 (fab-linux-220): the manual sign-in window opens Fab's home page (SIGN_IN_PAGE), as on
+            # macOS/Linux, since fab.com/login closed as the sign-in finished (QA 12-01); and Chrome's own sign-in is
+            # off in the private browser (--allow-browser-signin=false, QA 12-01).
+            'fab_browser_process_windows.py':'854d3a36e749a6176ee6abf26f6d22006afe645080b64745d55662bbf6c1b927',
             'fab_browser_profile_windows.py':'52a4a71c2c31a6370a1acbd9ef1e9849efd7aad59630db352331d8154b2cff42',
-            'fab_browser_download_file_windows.py':'b87209a45aadf2d5890b39751dc71e47e23086ec98e5e7048768e76a5ffda6b1',
+            'fab_browser_download_file_windows.py':'53f5132e273d7788521b9788f703f47cf87af09636322d6aa6d9d9af7f3bc349',
+            'fab_browser_windows_store_setup.py':'50f02db8e80a78981b4fbca09ce678caebf6146f7c8429a4d53c71bad7199553',
         }
         for name,digest in pinned.items():
             with self.subTest(module=name):
@@ -114,7 +120,7 @@ class WindowsIntegrationTests(unittest.TestCase):
         proof_attribute.start()
         self.addCleanup(proof_attribute.stop)
 
-    def create(self,*,manual=False,child=None,pipes=None):
+    def create(self,*,manual=False,child=None,pipes=None,startup_stop=None):
         def spawn(arguments,**kwargs):
             self.arguments=(arguments,kwargs)
             self.assertTrue(self.lease._browser._spawn_attempted)
@@ -123,14 +129,14 @@ class WindowsIntegrationTests(unittest.TestCase):
             self.assertIs(type(self.lease._browser._runtime_generation),object)
             return self.child
         return backend.WindowsBrowserProcess(program=str(self.program),profile_lease=self.lease,
-            manual_login=manual,_pipes=pipes or (lambda:self.pipes),_child=child or spawn)
+            manual_login=manual,startup_stop=startup_stop,_pipes=pipes or (lambda:self.pipes),_child=child or spawn)
 
     def test_manual_has_no_cdp_flags_or_pipe_construction(self):
         pipes=mock.Mock(side_effect=AssertionError('manual constructed CDP pipes'))
         owner=self.create(manual=True,pipes=pipes)
         args,kwargs=self.arguments
         self.assertFalse(any('remote-debugging' in arg for arg in args))
-        self.assertEqual(args[-1],'https://www.fab.com/')
+        self.assertEqual(args[-1],'https://www.fab.com/')   # Fab's home: its own Sign in survives the sign-in (QA 12-01).
         self.assertIs(kwargs['retain_job'],True)
         with self.assertRaises(backend.BrowserUnavailable) as error:owner.call('Browser.getVersion')
         self.assertEqual(error.exception.code,'MANUAL_BROWSER_NO_RPC')
@@ -175,6 +181,14 @@ class WindowsIntegrationTests(unittest.TestCase):
         def broken():raise ValueError('fixture pipe preparation')
         with self.assertRaises(backend.BrowserUnavailable):self.create(pipes=broken)
         self.assertIn('abort',self.events)
+        self.assertIsNone(self.arguments)
+
+    def test_cancelled_startup_aborts_claim_before_native_spawn(self):
+        stop = threading.Event()
+        stop.set()
+        with self.assertRaisesRegex(backend.BrowserUnavailable, 'CANCELLED'):
+            self.create(manual=True, startup_stop=stop)
+        self.assertIn('abort', self.events)
         self.assertIsNone(self.arguments)
 
     def test_lost_native_return_retains_claim_instead_of_pre_spawn_abort(self):

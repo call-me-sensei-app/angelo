@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "kernel/film/data_passes.h"
+#include "kernel/film/denoising_passes.h"
 #include "kernel/film/light_passes.h"
 
 #include "kernel/integrator/guiding.h"
@@ -212,6 +214,77 @@ ccl_device_forceinline void integrator_intersect_next_kernel_after_shadow_catche
 }
 #endif
 
+/* Fuse constant-background emission directly into intersect kernels when there are no distant
+ * (sun) lights and background MIS is disabled. Matches integrator_shade_background() exactly
+ * while avoiding queueing and dispatching SHADE_BACKGROUND on missed rays. */
+template<DeviceKernel current_kernel>
+ccl_device_forceinline bool integrator_try_fuse_constant_background(
+    KernelGlobals kg, IntegratorState state, ccl_global float *ccl_restrict render_buffer)
+{
+  if (kernel_data.integrator.num_distant_lights != 0 || kernel_data.background.use_mis) {
+    return false;
+  }
+
+  const int shader = kernel_data.background.surface_shader;
+  const int shader_index = shader & SHADER_MASK;
+  const int shader_flag = kernel_data_fetch(shaders, shader_index).flags;
+  if ((shader_flag & SD_HAS_CONSTANT_EMISSION) == 0) {
+    return false;
+  }
+
+  const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+#ifdef __SHADOW_CATCHER__
+  if (path_flag & PATH_RAY_SHADOW_CATCHER_BACKGROUND) {
+    return false;
+  }
+#endif
+
+  bool eval_background = true;
+  float transparent = 0.0f;
+
+  const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
+  const bool is_transparent_background_ray = kernel_data.background.transparent &&
+                                             (path_flag & PATH_RAY_TRANSPARENT_BACKGROUND);
+
+  if (is_transparent_background_ray) {
+    transparent = average(INTEGRATOR_STATE(state, path, throughput));
+#ifdef __PASSES__
+    eval_background = (kernel_data.film.light_pass_flag & PASSMASK(BACKGROUND));
+#else
+    eval_background = false;
+#endif
+  }
+
+  Spectrum L = zero_spectrum();
+
+  if (eval_background) {
+    if (is_light_shader_visible_to_path(shader, path_visibility, path_flag)) {
+      const float3 emission_rgb = make_float3(
+          kernel_data_fetch(shaders, shader_index).constant_emission[0],
+          kernel_data_fetch(shaders, shader_index).constant_emission[1],
+          kernel_data_fetch(shaders, shader_index).constant_emission[2]);
+      L = rgb_to_spectrum(emission_rgb);
+    }
+
+    if (path_state_ao_bounce(kg, state)) {
+      L *= kernel_data.integrator.ao_bounces_factor;
+    }
+
+    /* Background MIS is disabled here, so mis_weight == 1.0f. */
+    guiding_record_background(kg, state, L, 1.0f);
+  }
+
+  film_write_background(kg, state, L, transparent, is_transparent_background_ray, render_buffer);
+  film_write_data_passes_background(kg, state, path_flag, render_buffer);
+
+#ifdef __DENOISING_FEATURES__
+  film_write_denoising_features_background(kg, state, path_flag, render_buffer);
+#endif
+
+  integrator_path_terminate(kg, state, render_buffer, current_kernel);
+  return true;
+}
+
 /* Schedule next kernel to be executed after intersect closest.
  *
  * Note that current_kernel is a template value since making this a variable
@@ -285,11 +358,11 @@ ccl_device_forceinline void integrator_intersect_next_kernel(
     }
   }
   else {
-    /* Nothing hit, continue with background kernel. */
+    /* Nothing hit, continue with background kernel (or fuse constant background directly). */
     if (integrator_intersect_skip_lights(kg, state)) {
       integrator_path_terminate(kg, state, render_buffer, current_kernel);
     }
-    else {
+    else if (!integrator_try_fuse_constant_background<current_kernel>(kg, state, render_buffer)) {
       integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
     }
   }
@@ -339,11 +412,11 @@ ccl_device_forceinline void integrator_intersect_next_kernel_after_volume(
 #endif
     return;
   }
-  /* Nothing hit, continue with background kernel. */
+  /* Nothing hit, continue with background kernel (or fuse constant background directly). */
   if (integrator_intersect_skip_lights(kg, state)) {
     integrator_path_terminate(kg, state, render_buffer, current_kernel);
   }
-  else {
+  else if (!integrator_try_fuse_constant_background<current_kernel>(kg, state, render_buffer)) {
     integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
   }
 }

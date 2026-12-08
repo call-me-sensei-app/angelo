@@ -103,6 +103,7 @@ extern ModifierTypeInfo modifierType_GreasePencilBuild;
 extern ModifierTypeInfo modifierType_GreasePencilTexture;
 /* Angelo. */
 extern ModifierTypeInfo modifierType_Tension;
+extern ModifierTypeInfo modifierType_Flesh;
 
 /* MOD_util.cc */
 

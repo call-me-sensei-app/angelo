@@ -199,7 +199,11 @@ class DecisionTests(unittest.TestCase):
         self.assertTrue(due(0, None, native_id="t", runtime="codex", forked=True, context_window=WINDOW, context_full=True))
         self.assertFalse(due(0, None, native_id="t", runtime="codex", forked=False, context_window=WINDOW, context_full=True))
         self.assertFalse(due(1000, 99_000, native_id="t", runtime="codex"), "The Claude setting is Claude's")
-        self.assertFalse(due(0, 10 ** 6, native_id="t", runtime="claude", forked=True, context_window=WINDOW))
+        # Claude never uses Codex's fork_limit(100_000)=80_000; under default 400K cap it stays below 352K,
+        # and with 1M opt-in it ignores fork_limit even at 1M tokens.
+        self.assertFalse(due(0, 99_000, native_id="t", runtime="claude", forked=True, context_window=WINDOW))
+        self.assertFalse(due(0, 10 ** 6, native_id="t", runtime="claude", forked=True, context_window=WINDOW,
+                             extended_context_1m=True))
         self.assertEqual(context_rebase.fork_limit(1_000_000), 800_000)
         for window in (None, 0, -5, "100000", 1.5):
             self.assertIsNone(context_rebase.fork_limit(window))

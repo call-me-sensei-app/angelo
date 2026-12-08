@@ -23,6 +23,7 @@ READS = frozenset({
 # Typed, bounded scene edits, each one Undo step. Generation Flows are Media Studio work (paid generation), and a
 # merge of parallel workers' parts is the lead chat's own (worker_merge).
 WINDOW_ONLY = frozenset({"angelo_job_start", "angelo_web_export", "angelo_web_preview", "angelo_engine_fix",
+                         "angelo_engine_export",
                          "angelo_engine_link", "angelo_library_import", "angelo_download", "angelo_accept_preview"})
 EDITS = frozenset(BOUNDED_MUTATIONS - {"angelo_flow_build", "angelo_flow_choose", "angelo_workers_start",
                                        "angelo_workers_merge"} - WINDOW_ONLY)

@@ -49,6 +49,7 @@
 #include "DNA_vfont_types.h"
 #include "DNA_world_types.h"
 
+#include "ANIM_action_legacy.hh"
 #include "BKE_action.hh"
 #include "BKE_anim_data.hh"
 #include "BKE_animsys.hh"
@@ -58,6 +59,7 @@
 #include "BKE_collection.hh"
 #include "BKE_constraint.h"
 #include "BKE_curve.hh"
+#include "BKE_fcurve.hh"
 #include "BKE_fcurve_driver.h"
 #include "BKE_grease_pencil.hh"
 #include "BKE_grease_pencil_modifiers.h"
@@ -94,6 +96,7 @@
 
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_build.hh"
+#include "DEG_depsgraph_query.hh"
 
 #include "SEQ_iterator.hh"
 #include "SEQ_sequencer.hh"
@@ -403,6 +406,7 @@ void DepsgraphNodeBuilder::begin_build()
     id_node->id_cow = nullptr;
   }
 
+  graph_->drain_pending_entry_tags();
   for (const OperationNode *op_node : graph_->entry_tags) {
     saved_entry_tags_.append_as(op_node);
   }
@@ -1044,10 +1048,110 @@ void DepsgraphNodeBuilder::build_object_data(Object *object)
   }
 }
 
+static bool is_identifier_char(const char c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+/** Whether an animation path can write a camera's `dof.use_autofocus`: a path reaches an RNA
+ * property only through its identifier as written, a whole token outside a quoted lookup key, so
+ * a path without that token cannot (the camera data's `dof.use_autofocus` with any array index or
+ * spelling, an object's `data.dof...`; `use_autofocus_weights` is another identifier and
+ * `["use_autofocus"]` a custom property). The same conservative text test as Off's
+ * (look_autofocus_anim.py). */
+static bool path_may_set_autofocus(const StringRef rna_path)
+{
+  constexpr StringRef name = "use_autofocus";
+  bool quoted = false;
+  for (int64_t i = 0; i < rna_path.size(); i++) {
+    const char c = rna_path[i];
+    if (quoted) {
+      if (c == '\\') {
+        i++; /* An escaped character inside the key. */
+      }
+      else if (c == '"') {
+        quoted = false;
+      }
+      continue;
+    }
+    /* A quoted key as the path parser reads one (rna_path_token_in_brackets): `"` right after `[`.
+     */
+    if (c == '"' && i > 0 && rna_path[i - 1] == '[') {
+      quoted = true;
+      continue;
+    }
+    const int64_t end = i + name.size();
+    if (rna_path.substr(i).startswith(name) && (i == 0 || !is_identifier_char(rna_path[i - 1])) &&
+        (end == rna_path.size() || !is_identifier_char(rna_path[end])))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether an action (any of its slots: a superset, so the test never misses one) has a curve
+ * whose path may set autofocus, muted or not. */
+static bool action_may_set_autofocus(bAction *action)
+{
+  if (action == nullptr) {
+    return false;
+  }
+  for (const FCurve *fcurve : animrig::legacy::fcurves_all(action)) {
+    if (path_may_set_autofocus(fcurve->rna_path())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool strips_may_set_autofocus(const ListBaseT<NlaStrip> &strips)
+{
+  for (const NlaStrip &strip : strips) {
+    if (action_may_set_autofocus(strip.act) || strips_may_set_autofocus(strip.strips)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether animation data can switch autofocus on: a driver, or a curve of its action, of the one
+ * NLA Tweak Mode set aside or of any NLA strip's action (meta strips included), in any state
+ * (muted, soloed or not), whose path may set it. Animated lens or focus distance alone leaves the
+ * gate closed. Adding such a curve, driver or strip tags relations, so the graph is rebuilt with
+ * it; removing the last one may leave the gate open until the next rebuild (only the cost of a
+ * scan, never a wrong focus). */
+static bool animdata_may_set_autofocus(const AnimData *adt)
+{
+  if (adt == nullptr) {
+    return false;
+  }
+  for (const FCurve &driver : adt->drivers) {
+    if (path_may_set_autofocus(driver.rna_path())) {
+      return true;
+    }
+  }
+  if (action_may_set_autofocus(adt->action) || action_may_set_autofocus(adt->tmpact)) {
+    return true;
+  }
+  for (const NlaTrack &track : adt->nla_tracks) {
+    if (strips_may_set_autofocus(track.strips)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void DepsgraphNodeBuilder::build_object_data_camera(Object *object)
 {
   Camera *camera = id_cast<Camera *>(object->data);
   build_camera(camera);
+  graph_->camera_objects.add(object);
+  if ((camera->dof.flag & CAM_DOF_AUTOFOCUS) || animdata_may_set_autofocus(camera->adt) ||
+      animdata_may_set_autofocus(object->adt))
+  {
+    graph_->has_autofocus_camera = true;
+  }
 }
 
 void DepsgraphNodeBuilder::build_object_data_light(Object *object)
@@ -2248,8 +2352,8 @@ void DepsgraphNodeBuilder::build_cachefile(CacheFile *cache_file)
   add_operation_node(cache_file_id,
                      NodeType::CACHE,
                      OperationCode::FILE_CACHE_UPDATE,
-                     [bmain = bmain_, cache_file_cow](blender::Depsgraph *depsgraph) {
-                       BKE_cachefile_eval(bmain, depsgraph, cache_file_cow);
+                     [cache_file_cow](blender::Depsgraph *depsgraph) {
+                       BKE_cachefile_eval(DEG_get_bmain(depsgraph), depsgraph, cache_file_cow);
                      });
 }
 
@@ -2322,8 +2426,8 @@ void DepsgraphNodeBuilder::build_movieclip(MovieClip *clip)
   add_operation_node(clip_id,
                      NodeType::PARAMETERS,
                      OperationCode::MOVIECLIP_EVAL,
-                     [bmain = bmain_, clip_cow](blender::Depsgraph *depsgraph) {
-                       BKE_movieclip_eval_update(depsgraph, bmain, clip_cow);
+                     [clip_cow](blender::Depsgraph *depsgraph) {
+                       BKE_movieclip_eval_update(depsgraph, DEG_get_bmain(depsgraph), clip_cow);
                      });
 }
 
@@ -2366,8 +2470,8 @@ void DepsgraphNodeBuilder::build_sound(bSound *sound)
   add_operation_node(&sound->id,
                      NodeType::AUDIO,
                      OperationCode::SOUND_EVAL,
-                     [bmain = bmain_, sound_cow](blender::Depsgraph *depsgraph) {
-                       BKE_sound_evaluate(depsgraph, bmain, sound_cow);
+                     [sound_cow](blender::Depsgraph *depsgraph) {
+                       BKE_sound_evaluate(depsgraph, DEG_get_bmain(depsgraph), sound_cow);
                      });
   build_idproperties(sound->id.properties);
   build_idproperties(sound->id.system_properties);

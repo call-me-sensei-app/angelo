@@ -408,7 +408,12 @@ class CardTests(unittest.TestCase):
                     self.assertTrue(x >= 0 and x + cw <= w and y >= 0, plan.card)
                     for rect, action, value in plan.hits:
                         self.assertTrue(kit.inside(plan.card, rect[0] + 1, rect[1] + 1), action)
-                    self.assertEqual({a for _, a, _ in plan.hits}, {"confirm", "cancel"})
+                    seen = {a for _, a, _ in plan.hits}
+                    for key, box in plan.scroll.items():   # Too short for it: it scrolls, never smaller (FR-12).
+                        end = self.make(mode, []).layout(FakeView(), w, h, scale,
+                                                         kit.UiState(scroll={key: box["content"]}))
+                        seen |= {a for _, a, _ in end.hits}
+                    self.assertEqual(seen, {"confirm", "cancel"})
 
     def test_says_where_from_what_it_replaces_and_the_backup(self):
         plan = self.make("import", []).layout(FakeView(), 1300, 1200, 1.0, kit.UiState())

@@ -72,7 +72,8 @@ struct FragOut {
   /* Normal and Incident vector are in view-space. Lighting is evaluated in view-space. */
   float3 P = view.point_screen_to_view(float3(uv, 0.5f));
   float3 V = view.view_incident_vector(P);
-  float3 N = workbench::normal_decode(texture(srt.normal_tx, uv));
+  float3 raw_N = workbench::normal_decode(texture(srt.normal_tx, uv));
+  float3 N = raw_N;
   float4 mat_data = texture(srt.material_tx, uv);
 
   float3 base_color = mat_data.rgb;
@@ -95,7 +96,7 @@ struct FragOut {
   float cavity = 0.0f, edges = 0.0f, curvature = 0.0f;
   if (srt.consts.use_cavity) [[static_branch]] {
     workbench::cavity_compute(
-        srt.cavity, srt.world, view, srt.depth_tx, srt.normal_tx, uv, cavity, edges);
+        srt.cavity, srt.world, view, srt.depth_tx, depth, raw_N, uv, cavity, edges);
   }
 
   if (srt.consts.use_curvature) [[static_branch]] {

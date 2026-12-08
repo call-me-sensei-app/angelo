@@ -50,7 +50,7 @@ from .job_output_links import publish_entry
 from .job_output_names import candidates
 from .job_recovery_facts import _legacy, _usable, facts  # noqa: F401  (named here for callers)
 from .job_recovery_read import (MOVED_NOTE, MoveNote, _folder_state, _regular, _why, current_path,  # noqa: F401
-                                marker_is, moved_earlier, moved_names, published_names, staged_whole)
+                                marker_is, moved_earlier, moved_names, protect_staging, published_names, staged_whole)
 from .ui_text import n_
 
 KIND = "RENDER_ANIMATION"
@@ -102,8 +102,10 @@ class _Reopened(job_outputs.Staging):
             return None
         try:
             marked = marker_is(self.folder, self.identity)
+            if marked and not protect_staging(self.path, self.folder):
+                raise OSError(errno.ESTALE, "The retained staging directory changed")
         except OSError:
-            self.unreachable = True   # Its marker can't be read now: kept, never taken for another job's folder.
+            self.unreachable = True   # Ownership could not be established. Keep it for a later attempt.
             self.release()
             return None
         if not marked:
@@ -117,7 +119,7 @@ class _Reopened(job_outputs.Staging):
 
 
 def release(staging):
-    """Let a staging folder's held folders go without removing anything: it is kept for the next attempt."""
+    """Release the handles and writer grant. The staging folder keeps its script-write denial for recovery."""
     staging.folder = staging.parent = None
     staging._created = False
     staging._made, staging._target, staging.published = [], None, None
@@ -174,12 +176,6 @@ def unlisted(staging, plan, start, end, present, step=1):
 def discard(staging):
     """Remove a staging folder whose kept files are published, its marker last, so a crash midway leaves a folder
     the next start still knows as this job's."""
-    try:
-        for name in job_outputs._names(staging.folder):
-            if name != job_outputs.MARKER:
-                job_outputs._remove(staging.folder, name, job_outputs._Budget(job_outputs.REMOVE_ALL))
-    except (OSError, ValueError, job_outputs.OutputMoved):
-        pass
     staging.discard()
 
 
@@ -322,7 +318,7 @@ def recover(record, save):
     detail = record["detail"]
     if record["kind"] != KIND or not isinstance(detail.get("staging"), str):
         return False
-    saved = _usable(detail.get("recovery")) or _usable(_legacy(record))
+    saved = _usable(detail.get("recovery"), record) or _usable(_legacy(record), record)
     if saved is None:
         return False
     root, output = Path(saved["root"]), Path(saved["output"])

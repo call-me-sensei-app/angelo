@@ -37,6 +37,8 @@ global:
   realpath*;
   sched_*;
   valloc*;
+  /* AllowAddOnServers: every library's listen() finds Angelo's first (bpy_angelo_listen_install.cc). */
+  listen;
   /* Needed on FreeBSD. Uses wildcard to avoid linker error when symbols are not found. */
   __progname*;
   environ*;

@@ -11,9 +11,9 @@ helper that yields only windows with a screen, and the source rule below that fa
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import source_pins  # noqa: E402  Version-independent definition digests.
 
 import ast
-import hashlib
 import sys
 import types
 import unittest
@@ -44,9 +44,10 @@ def angelo_sources():
 
 
 # These three accesses describe native HWND integers, never Blender WindowManager.windows.
-# Pin the actual EnumWindows/GetWindowThreadProcessId producer AND each exact consumer body.
+# Pin the actual EnumWindows/GetWindowThreadProcessId producer AND each exact consumer body (source_pins:
+# normalized source, the same digest on every Python version).
 # Any body change or new access loses the classification and is caught by the ordinary rule.
-_NATIVE_HWND_PINS = {'_Native.__init__': 'cc926094333695a41cca33b5257851b60ff9c14ccd945c013fec07147c11b51f', '_handle': '62a50c5ebeaf347b2bfac7a795de4d666dddf74a8e09caa4ded272ed4095e44c', '_Native.windows': '6ecae069dc244606c4588c504495788b8ec3dca9e9a1ba47f466eafad09bfbb5', '_CloseRequest.__init__': '3812b7f1f8319ccb99bf1faccb5e14fbe65d5e87327c2ea382e8e9cff99572ca', 'prove': '4f407be540db5c4a6b948d3c63ca1c17ae924660a08f2a281c4e76c1b4da767b', 'request_normal_close': 'dec8a7e800263f4d8f4877b32da81b4c41fe39a821c55fe61b932d6e02cc97e5'}
+_NATIVE_HWND_PINS = {'_Native.__init__': '705f9ee28e80adb08ec63fbd13f4dd0b1cf0af1a51bbbee8def20a792029acaa', '_handle': 'ae9332a2eb386c985e4727e4a03ba774b6b4d16bbbf140272b53107595417bb3', '_Native.windows': 'cb327cd8daf0b42be719090a12b969c50a149479adfcdc018bd93bb5524a3988', '_CloseRequest.__init__': '9cd19ca08c1b1a492225a5cf125d450af3aed6e5de0daf8e59062e5ce49d13c5', 'prove': '4ba877e323ddae433a183f846c1ba1f6bcd6df9a92fae90a4833bf79cbb954e2', 'request_normal_close': '30e0856b4ba93c28bf7c3583bd782496df73e106e3781114cb1db453f2248cfa'}
 _NATIVE_HWND_SITES = {'_CloseRequest.__init__': 'self.windows',
                       'prove': 'native.windows', 'request_normal_close': 'native.windows'}
 
@@ -62,8 +63,8 @@ def native_hwnd_sites(source, relative):
                              if isinstance(method, ast.FunctionDef))
         elif isinstance(node, ast.FunctionDef):
             functions[node.name] = node
-    if any(name not in functions or hashlib.sha256(ast.dump(functions[name], include_attributes=False).encode()).hexdigest()
-           != digest for name, digest in _NATIVE_HWND_PINS.items()):
+    if any(name not in functions or source_pins.digest(source, functions[name]) != digest
+           for name, digest in _NATIVE_HWND_PINS.items()):
         return frozenset()
     sites = []
     for name, expression in _NATIVE_HWND_SITES.items():
@@ -190,12 +191,12 @@ def unsettled_openers(source):
 
 
 def area(kind="VIEW_3D", pointer=0):
-    return SimpleNamespace(type=kind, as_pointer=lambda: pointer)
+    return SimpleNamespace(type=kind, as_pointer=lambda: pointer, session_uid=pointer)
 
 
 def window(pointer, *areas, temporary=False, screen=True):
     shown = SimpleNamespace(areas=list(areas), is_temporary=temporary) if screen else None
-    return SimpleNamespace(screen=shown, as_pointer=lambda: pointer, workspace=None)
+    return SimpleNamespace(screen=shown, as_pointer=lambda: pointer, session_uid=pointer, workspace=None)
 
 
 def opening(pointer=99):
@@ -371,9 +372,9 @@ class HelperTests(unittest.TestCase):
     def test_find_skips_a_window_without_a_screen(self):
         main = window(1, area())
         manager = self.manager(opening(5), main)
-        self.assertIs(live.find(manager, 1), main)
-        self.assertIsNone(live.find(manager, 5), "the opening window is not usable yet")
-        self.assertIsNone(live.find(manager, 7))
+        self.assertIs(live.find(manager, live.Session(1)), main)
+        self.assertIsNone(live.find(manager, live.Session(5)), "the opening window is not usable yet")
+        self.assertIsNone(live.find(manager, live.Session(7)))
         self.assertIsNone(live.find(manager, 0))
         self.assertIsNone(live.find(manager, None))
 
@@ -389,8 +390,8 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(live.every_window(None), [])
         self.assertTrue(live.settled(None))
         self.assertIsNone(live.first(None))
-        self.assertIsNone(live.find(None, 1))
-        self.assertFalse(live.between_screens(None, 1))
+        self.assertIsNone(live.find(None, live.Session(1)))
+        self.assertFalse(live.between_screens(None, live.Session(1)))
         self.assertEqual(live.window_areas(None), [])
 
     def test_gone_and_between_screens_are_told_apart(self):
@@ -399,10 +400,10 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(live.every_window(manager), [main, changing], "guards and cursors see every window")
         self.assertFalse(live.settled(manager))
         self.assertTrue(live.settled(self.manager(main)))
-        self.assertIs(live.find(manager, 5, live=False), changing)
-        self.assertTrue(live.between_screens(manager, 5), "deferred work for it waits")
-        self.assertFalse(live.between_screens(manager, 1), "live: no wait")
-        self.assertFalse(live.between_screens(manager, 7), "gone: give up")
+        self.assertIs(live.find(manager, live.Session(5), live=False), changing)
+        self.assertTrue(live.between_screens(manager, live.Session(5)), "deferred work for it waits")
+        self.assertFalse(live.between_screens(manager, live.Session(1)), "live: no wait")
+        self.assertFalse(live.between_screens(manager, live.Session(7)), "gone: give up")
         self.assertTrue(live.screenless(changing))
         self.assertFalse(live.screenless(main))
         self.assertFalse(live.screenless(None))
@@ -429,7 +430,7 @@ class HelperTests(unittest.TestCase):
         now, seen = [0.0], []
         changing = opening(5)
         manager = self.manager(changing)
-        step = live.deferred(lambda: manager, 5, lambda w: seen.append(w) or "next", clock=lambda: now[0])
+        step = live.deferred(lambda: manager, live.Session(5), lambda w: seen.append(w) or "next", clock=lambda: now[0])
         self.assertEqual(step(), live.RETRY_S)
         self.assertEqual(seen, [])
         changing.screen = SimpleNamespace(areas=[], is_temporary=False)
@@ -442,7 +443,7 @@ class HelperTests(unittest.TestCase):
     def test_a_deferred_step_never_waits_for_good(self):
         now, seen = [0.0], []
         manager = self.manager(opening(5))
-        step = live.deferred(lambda: manager, 5, seen.append, clock=lambda: now[0])
+        step = live.deferred(lambda: manager, live.Session(5), seen.append, clock=lambda: now[0])
         while now[0] < live.WAIT_S:   # Looked at every RETRY_S, as the timer does.
             self.assertEqual(step(), live.RETRY_S)
             now[0] += live.RETRY_S
@@ -462,19 +463,19 @@ class HelperTests(unittest.TestCase):
         studio, other = window(1, area("CONSOLE")), window(2, area())
         changing = opening(3)
         manager = self.manager(studio, other, changing)
-        tracked = {1, 2, 3, 4}
+        tracked = {live.Session(n) for n in (1, 2, 3, 4)}
         first = live.prune(live.every_window(manager), tracked, lambda w: any(a.type == "CONSOLE" for a in live.areas(w)))
-        self.assertEqual(tracked, {1, 3}, "gone (4) and repurposed (2) are forgotten; between screens (3) is kept")
+        self.assertEqual(tracked, {live.Session(1), live.Session(3)}, "gone (4) and repurposed (2) are forgotten; between screens (3) is kept")
         self.assertIn(first, (studio, changing))
         changing.screen = SimpleNamespace(areas=[area("CONSOLE")], is_temporary=False)
-        self.assertEqual(live.prune(manager.windows, tracked, lambda w: True) and tracked, {1, 3},
+        self.assertEqual(live.prune(manager.windows, tracked, lambda w: True) and tracked, {live.Session(1), live.Session(3)},
                          "still tracked once settled (window_manager.windows works too)")
 
     def test_settle_waits_for_every_window(self):
         now, seen = [0.0], []
         main = window(1, area())
         manager = self.manager(main, opening(5))
-        step = live.deferred(lambda: manager, 1, seen.append, settle=True, clock=lambda: now[0])
+        step = live.deferred(lambda: manager, live.Session(1), seen.append, settle=True, clock=lambda: now[0])
         self.assertEqual(step(), live.RETRY_S, "another window between screens could hold the chat")
         manager.windows.pop()
         step()
@@ -512,13 +513,15 @@ class CallSiteTests(unittest.TestCase):
         self.assertIn("held = _tools_wait(not live_windows.settled(bpy.context.window_manager)) or "
                       "live_windows.screenless(main_window())", pump[:dispatch], "fed every tick; never a screen-less main window")
         self.assertIn("if window and controllers and not held and not tools_wait():", pump[:dispatch])
-        self.assertIn("return live_windows.RETRY_S if held else 0.001", pump)
+        # Wave 4's event wakeup (7e307d38546) also holds while an edit tool runs: never a spin while a window is
+        # between screens or an edit tool runs. (A Studio tab build's tools_wait() still returns 1 ms, as in 2.2.0.)
+        self.assertIn("return live_windows.RETRY_S if (held or edit_tool_hold.running()) else 0.001", pump)
         self.assertIn("live=False", source.split("\ndef main_window(", 1)[1].split("\ndef ", 1)[0],
                       "the docked window, never a substitute")
 
     def test_the_web_preview_keeps_its_window_and_waits_out_its_screen(self):
         source = (SCRIPTS / "addons_core/angelo_agent/web_preview.py").read_text()
-        self.assertIn('live_windows.find(wm, _state["window"], live=False)', source)
+        self.assertIn('live_windows.find(wm, live_windows.session(_state["window"]), live=False)', source)
         tick = source.split("\ndef _tick(", 1)[1].split("\ndef ", 1)[0]
         self.assertLess(tick.index("window.screen is None"), tick.index("refresh(window)"))
 
@@ -535,7 +538,7 @@ class CallSiteTests(unittest.TestCase):
 
     def test_a_tool_running_in_a_window_between_screens_is_still_work(self):
         from angelo_agent import input_policy, work_guard
-        busy = SimpleNamespace(screen=None, as_pointer=lambda: 5, modal_operators=["TRANSFORM_OT_translate"])
+        busy = SimpleNamespace(screen=None, as_pointer=lambda: 5, session_uid=5, modal_operators=["TRANSFORM_OT_translate"])
         bpy = SimpleNamespace(context=SimpleNamespace(window_manager=SimpleNamespace(windows=[busy])))
         with mock.patch.object(input_policy, "active_interactions", lambda w: list(w.modal_operators)):
             self.assertTrue(work_guard._interaction(bpy), "a guard never reads a window between screens as idle")

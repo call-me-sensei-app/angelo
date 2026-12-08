@@ -39,7 +39,7 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.types import Operator
 
-from . import input_policy, live_windows, round_button
+from . import handler_owner, input_policy, live_windows, round_button
 
 IDENTITY = "angelo.chat_launcher_input"
 MARK = 56.0             # marble_wait.HERO_COMPACT: the marble's compact hero size (pixels at a UI scale of 1).
@@ -53,15 +53,15 @@ MAX_VIEW_COST = 0.006   # Seconds: a 3D view that draws slower keeps Angelo stil
 OPENING_SECONDS = 3.0   # A click hides Angelo until the chat shows, or this long if it could not.
 BOTTOM_REGIONS = frozenset({'ASSET_SHELF', 'ASSET_SHELF_HEADER', 'HEADER', 'TOOL_HEADER', 'FOOTER'})
 
-_shown = {}       # window pointer -> area pointer of the 3D view Angelo stands in.
-_places = {}      # window pointer -> (area pointer, centre x, centre y, radius) in window pixels, as last drawn.
+_shown = {}       # window session number -> area session number of the 3D view Angelo stands in.
+_places = {}      # window number -> (area number, centre x, centre y, radius) in window pixels, as last drawn.
 _hover = set()    # Window pointers whose Angelo the pointer is over.
 _pressed = set()
-_opening = {}     # window pointer -> when a click asked for the chat.
-_started = {}     # area pointer -> perf_counter at its PRE_VIEW callback.
-_cost = {}        # area pointer -> its last full draw, seconds (PRE_VIEW to POST_PIXEL).
+_opening = {}     # window session number -> when a click asked for the chat.
+_started = {}     # area session number -> perf_counter at its PRE_VIEW callback.
+_cost = {}        # area session number -> its last full draw, seconds (PRE_VIEW to POST_PIXEL).
 _blink = None     # When the current blink started (time.monotonic), or None.
-drawn_at = {}     # area pointer -> when any 3D view last drew (time.monotonic): chat_toggle docks a follow after it.
+drawn_at = {}     # area number -> when any 3D view last drew (time.monotonic): chat_toggle docks a follow after it.
 _handlers = []
 _owner = object()   # The message bus subscriptions' owner (``_subscribe``).
 _view = None
@@ -92,7 +92,7 @@ def target(window, windows):
     from . import chat_toggle
     if window.screen is None or window.screen.is_temporary or moving():
         return None
-    if chat_toggle.chat_state(window, windows)[0] != "hidden" or window.as_pointer() in chat_toggle._pending:
+    if chat_toggle.chat_state(window, windows)[0] != "hidden" or window.session_uid in chat_toggle._pending:
         return None   # Shown, or about to be: a follow docks it once the tab has drawn.
     views = [a for a in live_windows.areas(window) if a.type == 'VIEW_3D']
     return max(views, key=lambda a: a.width * a.height, default=None)
@@ -153,7 +153,7 @@ def inside(place, x, y):
 # -- state ----------------------------------------------------------------------------------------------------
 def _areas(pointers):
     for _window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.as_pointer() in pointers:
+        if area.session_uid in pointers:
             yield area
 
 
@@ -182,16 +182,16 @@ def update():
     for window in windows:
         area = target(window, every)
         if area is not None:
-            shown[window.as_pointer()] = area.as_pointer()
+            shown[window.session_uid] = area.session_uid
         else:
-            _opening.pop(window.as_pointer(), None)   # The chat is shown: the click did what it asked.
+            _opening.pop(window.session_uid, None)   # The chat is shown: the click did what it asked.
     if shown != _shown or waiting_changed:
         _redraw(set(_shown.values()) | set(shown.values()))
         for pointer in set(_shown) - set(shown):
             _leave(pointer)
         _shown = shown
     for window in windows:
-        if window.as_pointer() in _shown and not input_policy.handler_running(window, IDENTITY):
+        if window.session_uid in _shown and not input_policy.handler_running(window, IDENTITY):
             try:
                 with bpy.context.temp_override(window=window):
                     bpy.ops.angelo.chat_launcher_input('INVOKE_DEFAULT')
@@ -230,7 +230,7 @@ def _subscribe():
 def _leave(pointer):
     if pointer in _hover:
         _hover.discard(pointer)
-        window = live_windows.find(bpy.context.window_manager, pointer, live=False)   # The cursor needs no screen.
+        window = live_windows.find(bpy.context.window_manager, live_windows.session(pointer), live=False)   # The cursor needs no screen.
         if window is not None:
             try:
                 window.cursor_modal_restore()
@@ -268,7 +268,7 @@ def _open(window):
     from . import launcher_waiting
     launcher_waiting.clear_hidden_hits()
     launcher_waiting.select()
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     _opening[pointer] = time.monotonic()
     _leave(pointer)
     _redraw([_shown.get(pointer)])
@@ -287,7 +287,7 @@ def _open(window):
             update()
         return None
     # settle: a chat in a window between screens would read as hidden and a second one would open.
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, run, settle=True),
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), run, settle=True),
                             first_interval=0.01)
 
 
@@ -295,18 +295,18 @@ def _open(window):
 def _pre_view():
     area = bpy.context.area
     if area is not None:
-        _started[area.as_pointer()] = time.perf_counter()
+        _started[area.session_uid] = time.perf_counter()
 
 
 def _covered(area):
     """The welcome screen, a modal card or the picture viewer is over this view: Angelo's chrome waits under each."""
     from . import card_host, intro, markup_overlay
-    if intro.is_open() and intro._open.get("area") == area.as_pointer():
+    if intro.is_open() and intro._open.get("area") == area.session_uid:
         return True
-    if markup_overlay.covers(area.as_pointer()):
+    if markup_overlay.covers(area.session_uid):
         return True
     card = card_host.active_card()
-    return card is not None and getattr(card, "modal", False) and card_host.shown_on(area.as_pointer())
+    return card is not None and getattr(card, "modal", False) and card_host.shown_on(area.session_uid)
 
 
 def _draw():
@@ -314,12 +314,12 @@ def _draw():
     area, region, window = bpy.context.area, bpy.context.region, bpy.context.window
     if area is None or region is None or window is None:
         return
-    drawn_at[area.as_pointer()] = time.monotonic()
-    began = _started.pop(area.as_pointer(), None)
+    drawn_at[area.session_uid] = time.monotonic()
+    began = _started.pop(area.session_uid, None)
     if began is not None:
-        _cost[area.as_pointer()] = time.perf_counter() - began
-    pointer = window.as_pointer()
-    if _shown.get(pointer) != area.as_pointer() or pointer in _opening or _covered(area) or moving():
+        _cost[area.session_uid] = time.perf_counter() - began
+    pointer = window.session_uid
+    if _shown.get(pointer) != area.session_uid or pointer in _opening or _covered(area) or moving():
         return
     from . import chat_toggle
     if chat_toggle.chat_state(window, live_windows.every_window(bpy.context.window_manager))[0] != "hidden":
@@ -330,7 +330,7 @@ def _draw():
     from .marble_wait import Pose
     scale = chat_view.ui_scale()
     cx, cy, radius = corner((region.width, region.height), insets(area.regions, region), scale, side(window))
-    _places[pointer] = (area.as_pointer(), region.x + cx, region.y + cy, radius)
+    _places[pointer] = (area.session_uid, region.x + cx, region.y + cy, radius)
     hover, pressed = pointer in _hover, pointer in _pressed
     diameter = 2 * radius
     gpu.state.blend_set('ALPHA')
@@ -367,13 +367,13 @@ class ANGELO_OT_chat_launcher_input(Operator):
     bl_options = {'INTERNAL'} | input_policy.modal_options(bl_idname)   # Auto-save never waits for it (input_policy).
 
     def invoke(self, context, event):
-        self.window = context.window.as_pointer()
+        self.window = context.window.session_uid
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
         window = context.window
-        if window is None or window.as_pointer() != self.window:
+        if window is None or window.session_uid != self.window:
             return {'PASS_THROUGH'}
         if self.window not in _shown:
             _leave(self.window)
@@ -450,8 +450,7 @@ def unregister():
     global _view
     if bpy.app.timers.is_registered(_idle):
         bpy.app.timers.unregister(_idle)
-    if _load_post in bpy.app.handlers.load_post:
-        bpy.app.handlers.load_post.remove(_load_post)
+    handler_owner.drop(bpy.app.handlers.load_post, _load_post)   # By identity: no other add-on's __eq__ runs.
     msgbus = getattr(bpy, "msgbus", None)
     if msgbus is not None:
         msgbus.clear_by_owner(_owner)

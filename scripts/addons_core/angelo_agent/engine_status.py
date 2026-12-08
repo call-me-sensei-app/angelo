@@ -271,15 +271,20 @@ class EngineStatusCard(kit.BaseCard):
         return changed
 
     def _set_up(self, host):
-        from . import engine_setup, render_engines
+        from . import card_scene, engine_setup, render_engines
+        if getattr(self, "opened_scene", None) is not None and card_scene.scene_of(self) is None:   # Its scene is
+            # gone: no add-on is turned on for it (W-20 r1). An unbound card sets up for the context's, as before.
+            self.pending = None
+            return
         row, self.pending = self.pending, None
         try:
             added = engine_setup.set_up(row["module"], row["name"], row["source"])
         except engine_setup.SetupError as error:
             self.error = iface_(error.template, **error.fields)
             return
-        window = host.window() if host is not None else bpy.context.window
-        scene = window.scene if window is not None else bpy.context.scene
+        scene = card_scene.scene_of(self)   # The scene it was opened for, wherever it shows (a poll, not a click).
+        if scene is None:
+            return   # That scene is gone: the engine is set up, and no other scene's engine changes.
         render_engines.apply(scene, added[0])
         self.engine, self.started = render_engines.current_label(scene), time.monotonic()
 
@@ -377,39 +382,43 @@ def _poll(card, host):
     return 0.25 if card.pending is not None else 1.0   # A held set-up goes on soon after its service answers.
 
 
-def show(module, engine, pending=None):
-    """Open the card for ``engine`` (from add-on ``module``) when its vendor needs anything; True when shown."""
-    from . import card_host
+def show(module, engine, pending=None, *, scope):
+    """Open the card for ``engine`` (from add-on ``module``) when its vendor needs anything; True when shown.
+    ``scope``: the launch's one scene (``card_scene.resolve``), which a held set-up then renders with."""
+    from . import card_host, card_scene
+    if not isinstance(scope, card_scene.Scope):   # Its set-up writes the launch's scene, never the context's.
+        raise TypeError("engine_status.show takes the launch's card_scene.Scope, not %s" % type(scope).__name__)
     if module not in VENDORS or card_host.is_active(EngineStatusCard.kind):
         return False
     card = EngineStatusCard(module, engine, pending)
+    card_scene.bind(card, None, scope)   # Bound before its first check: a service answering then sets up in this scene.
     card.refresh()
     if card.shown[0] is None or (card.shown[0] == READY and pending is None and card.shown[1] is None):
         return False
-    card_host.request(card)
+    card_host.request(card, scope=scope)
     card_host.pump(lambda: True)
     return True
 
 
-def hold_set_up(row):
+def hold_set_up(row, scope):
     """Before a set-up: unless the vendor's sign-in service answered within ``FRESH`` s (the switcher's rows check it
     as the menu draws), hold it in the card (True), which checks it again and sets it up once it answers, instead of
     turning the add-on on, whose own error dialog would appear."""
     if answered_now(row["module"]):
         return False
     service_answers(row["module"], fresh=True)
-    return show(row["module"], row["name"], pending=row)
+    return show(row["module"], row["name"], pending=row, scope=scope)
 
 
-def after_set_up(window, module, engine):
+def after_set_up(window, module, engine, scope):
     """After the switcher set an engine up: its vendor's status, when it has one."""
-    return show(module, engine)
+    return show(module, engine, scope=scope)
 
 
-def after_choice(scene):
+def after_choice(scene, scope):
     """After the switcher chose an installed engine: the card only while that engine is not ready."""
     module = module_of(scene.render.engine)
     if module is None or module not in VENDORS or state(module, time.monotonic() - GRACE)[0] in (READY, None):
         return False
     from .render_engines import current_label
-    return show(module, current_label(scene))
+    return show(module, current_label(scene), scope=scope)

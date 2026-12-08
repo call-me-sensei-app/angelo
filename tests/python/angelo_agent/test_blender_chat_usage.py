@@ -72,7 +72,7 @@ def receipt(mode, prompt, cached, write, output, model="claude-opus-5-5", ttl="5
 
 def capture_drawn():
     request = capture_request
-    if request is None or bpy.context.area.as_pointer() != request["area"]:
+    if request is None or bpy.context.area.session_uid != request["area"]:
         return
     source = chat_view._views.get(request["area"], {})
     region = bpy.context.region
@@ -110,7 +110,7 @@ def capture(name, full=False):
     if "capture" in SKIP:
         return
     area, _ = area_region()
-    capture_request = {"area": area.as_pointer(), "full": full}
+    capture_request = {"area": area.session_uid, "full": full}
     redraw()
     request, capture_request = capture_request, None
     assert "pixels" in request, "The chat's draw callback did not capture this frame"
@@ -137,7 +137,7 @@ def event(kind, value='PRESS', x=None, y=None):
 
 
 def source():
-    return chat_view._views[area_region()[0].as_pointer()]
+    return chat_view._views[area_region()[0].session_uid]
 
 
 def click(action, value=None, popup=True):
@@ -257,8 +257,8 @@ def tick():
             controller.version += 1
             with bpy.context.temp_override(window=window, area=area, region=region):
                 console.render(bpy.context, force=True)
-            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.as_pointer(),
-                                           focused_area=area.as_pointer(), session=controller.state["id"],
+            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.session_uid,
+                                           focused_area=area.session_uid, session=controller.state["id"],
                                            selected_all=False, anchor=None, dragging=False, pending_click=None)
             redraw()
             full_viewport = source()["message_viewport"]

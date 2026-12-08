@@ -20,10 +20,13 @@
 
 #include "RNA_types.hh"
 
+#include "BKE_angelo_id_ownership.hh"
+
 #include "BLI_array.hh"
 #include "BLI_listbase.hh"
 #include "BLI_utildefines.hh"
 
+#include "bpy_angelo_fingerprint.hh"
 #include "bpy_capi_utils.hh"
 #include "bpy_angelo_guard_confine.hh"
 #include "bpy_props.hh"
@@ -505,6 +508,8 @@ static BPyPropGIL_RNAWritable_State bpy_prop_gil_rna_writable_begin()
 {
   /* It's important to acquire the lock before reading other state information, see: #127767. */
   const PyGILState_STATE gilstate = PyGILState_Ensure();
+  /* Angelo: what a property callback allocates is a callback's (BKE_angelo_id_ownership.hh). */
+  blender::bke::angelo::id_ownership_callback_enter();
   const bool is_write_ok = pyrna_write_check();
   return {
       /*gilstate*/ gilstate,
@@ -517,6 +522,7 @@ static void bpy_prop_gil_rna_writable_end(const BPyPropGIL_RNAWritable_State &pr
   if (!prop_state.is_write_ok) {
     pyrna_write_set(false);
   }
+  blender::bke::angelo::id_ownership_callback_exit();
   PyGILState_Release(prop_state.gilstate);
 }
 
@@ -739,8 +745,11 @@ static void bpy_prop_array_matrix_swap_row_column_vn(float *values,
 /* callbacks */
 static void bpy_prop_update_fn(bContext *C, PointerRNA *ptr, PropertyRNA *prop)
 {
+  /* Angelo: what a property callback allocates is a callback's (BKE_angelo_id_ownership.hh). */
+  blender::bke::angelo::ScopedIDOwnershipCallback owned_by_callback;
   PyGILState_STATE gilstate;
   bpy_context_set(C, &gilstate);
+  const ScopedAngeloProgramReadPause program_reads;
   const bool is_write_ok = pyrna_write_check();
   if (!is_write_ok) {
     pyrna_write_set(true);
@@ -886,6 +895,7 @@ static bool bpy_prop_boolean_get_transform_fn(PointerRNA *ptr,
 static void bpy_prop_boolean_set_fn(PointerRNA *ptr, PropertyRNA *prop, bool value)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -924,6 +934,7 @@ static bool bpy_prop_boolean_set_transform_fn(
     PointerRNA *ptr, PropertyRNA *prop, bool new_value, bool curr_value, bool is_set)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1065,6 +1076,7 @@ static void bpy_prop_boolean_array_get_transform_fn(
 static void bpy_prop_boolean_array_set_fn(PointerRNA *ptr, PropertyRNA *prop, const bool *values)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1110,6 +1122,7 @@ static void bpy_prop_boolean_array_set_transform_fn(PointerRNA *ptr,
                                                     bool *r_final_values)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1238,6 +1251,7 @@ static int bpy_prop_int_get_transform_fn(PointerRNA *ptr,
 static void bpy_prop_int_set_fn(PointerRNA *ptr, PropertyRNA *prop, int value)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1276,6 +1290,7 @@ static int bpy_prop_int_set_transform_fn(
     PointerRNA *ptr, PropertyRNA *prop, int new_value, int curr_value, bool is_set)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1415,6 +1430,7 @@ static void bpy_prop_int_array_get_transform_fn(
 static void bpy_prop_int_array_set_fn(PointerRNA *ptr, PropertyRNA *prop, const int *values)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1460,6 +1476,7 @@ static void bpy_prop_int_array_set_transform_fn(PointerRNA *ptr,
                                                 int *r_final_values)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1588,6 +1605,7 @@ static float bpy_prop_float_get_transform_fn(PointerRNA *ptr,
 static void bpy_prop_float_set_fn(PointerRNA *ptr, PropertyRNA *prop, float value)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1626,6 +1644,7 @@ static float bpy_prop_float_set_transform_fn(
     PointerRNA *ptr, PropertyRNA *prop, float new_value, float curr_value, bool is_set)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1777,6 +1796,7 @@ static void bpy_prop_float_array_get_transform_fn(
 static void bpy_prop_float_array_set_fn(PointerRNA *ptr, PropertyRNA *prop, const float *values)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1822,6 +1842,7 @@ static void bpy_prop_float_array_set_transform_fn(PointerRNA *ptr,
                                                   float *r_final_values)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -1994,6 +2015,7 @@ static int bpy_prop_string_length_fn(PointerRNA *ptr, PropertyRNA *prop)
 static void bpy_prop_string_set_fn(PointerRNA *ptr, PropertyRNA *prop, const std::string &value)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -2053,6 +2075,7 @@ static std::string bpy_prop_string_set_transform_fn(PointerRNA *ptr,
                                                     bool is_set)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -2137,6 +2160,8 @@ static void bpy_prop_string_visit_for_search_fn(
     const char *edit_text,
     FunctionRef<void(StringPropertySearchVisitParams)> visit_fn)
 {
+  /* Angelo: what a property callback allocates is a callback's (BKE_angelo_id_ownership.hh). */
+  blender::bke::angelo::ScopedIDOwnershipCallback owned_by_callback;
   PyGILState_STATE gilstate;
   if (C) {
     bpy_context_set(const_cast<bContext *>(C), &gilstate);
@@ -2244,6 +2269,7 @@ static void bpy_prop_string_visit_for_search_fn(
 static bool bpy_prop_pointer_poll_fn(PointerRNA *self, PointerRNA candidate, PropertyRNA *prop)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -2376,6 +2402,7 @@ static int bpy_prop_enum_get_transform_fn(PointerRNA *ptr,
 static void bpy_prop_enum_set_fn(PointerRNA *ptr, PropertyRNA *prop, int value)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -2414,6 +2441,7 @@ static int bpy_prop_enum_set_transform_fn(
     PointerRNA *ptr, PropertyRNA *prop, int new_value, int curr_value, bool is_set)
 {
   const BPyPropGIL_RNAWritable_State bpy_state = bpy_prop_gil_rna_writable_begin();
+  const ScopedAngeloProgramReadPause program_reads;
 
   BPyPropStore *prop_store = static_cast<BPyPropStore *>(RNA_property_py_data_get(prop));
   PyObject *py_func;
@@ -2681,6 +2709,8 @@ static const EnumPropertyItem *bpy_prop_enum_itemf_fn(bContext *C,
                                                       PropertyRNA *prop,
                                                       bool *r_free)
 {
+  /* Angelo: what a property callback allocates is a callback's (BKE_angelo_id_ownership.hh). */
+  blender::bke::angelo::ScopedIDOwnershipCallback owned_by_callback;
   PyGILState_STATE gilstate;
   if (C) {
     bpy_context_set(C, &gilstate);
@@ -2756,8 +2786,19 @@ static const EnumPropertyItem *bpy_prop_enum_itemf_fn(bContext *C,
   return eitems;
 }
 
+/** The function a callback runs, for its type and argument count: a confined agent script's callback may already be
+ * held in its confined form (the region's end confined what its property declarations hold, and a class is often
+ * registered later); the check reads the function it runs, and the callback is stored as given, still confined
+ * (doc/angelo/script_confinement.rst). Borrowed. */
+static PyObject *bpy_prop_callback_function(PyObject *py_func)
+{
+  PyObject *inner = py_func ? BPY_angelo_guard_deferred_function(py_func) : nullptr;
+  return inner ? inner : py_func;
+}
+
 static int bpy_prop_callback_check(PyObject *py_func, const char *keyword, int argcount)
 {
+  py_func = bpy_prop_callback_function(py_func);
   if (py_func && py_func != Py_None) {
     if (!PyFunction_Check(py_func)) {
       PyErr_Format(PyExc_TypeError,
@@ -5318,8 +5359,9 @@ static PyObject *BPy_EnumProperty(PyObject *self, PyObject *args, PyObject *kw)
 
   /* Items can be a list or a callable.
    * NOTE: Don't use #PyCallable_Check because we need the function code for errors. */
-  if (PyFunction_Check(items)) {
-    PyCodeObject *f_code = reinterpret_cast<PyCodeObject *>(PyFunction_GET_CODE(items));
+  PyObject *items_function = bpy_prop_callback_function(items);
+  if (PyFunction_Check(items_function)) {
+    PyCodeObject *f_code = reinterpret_cast<PyCodeObject *>(PyFunction_GET_CODE(items_function));
     if (f_code->co_argcount != 2) {
       PyErr_Format(PyExc_ValueError,
                    "EnumProperty(...): expected 'items' function to take 2 arguments, not %d",

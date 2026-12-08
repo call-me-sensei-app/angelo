@@ -16,6 +16,7 @@
 
 #include "BLI_array.hh"
 #include "BLI_math_vector_types.hh"
+#include "BLI_session_uid.hh"
 
 #include "bmesh.hh"
 
@@ -67,6 +68,9 @@ struct BMEditMesh {
    * Set #Main.is_memfile_undo_flush_needed when enabling.
    */
   char needs_flush_to_id;
+
+  /** Unique runtime identity for this edit-mesh allocation (not persisted). */
+  SessionUID lifetime = BLI_session_uid_generate();
 };
 
 /* editmesh.cc */

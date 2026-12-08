@@ -13,6 +13,7 @@ script asks for. An image whose layout never matches is refused, not shipped.
 Standard library only; macOS only (hdiutil, osascript, Finder).
 """
 
+import contextlib
 import os
 import plistlib
 import re
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -157,14 +159,45 @@ def image_megabytes(content):
     return megabytes + megabytes // 10 + 128
 
 
-def build(app, out, work, identity, styled, runner):
-    """The compressed disk image of the signed ``app``, checked mounted; returns (path, layout or None)."""
+PARTIAL = ".partial-"   # A disk image being made or checked: never a published name (``promote``).
+
+
+def promote(partial):
+    """Give a fully checked image (``build(promote_image=False)``) its published name; returns that path."""
+    if not Path(partial).name.startswith(PARTIAL):
+        raise ReleaseError("%s is not a temporary image (%s…)" % (partial, PARTIAL))
+    final = Path(partial).with_name(Path(partial).name[len(PARTIAL):])
+    Path(partial).replace(final)
+    return final
+
+
+@contextlib.contextmanager
+def promoted(partial):
+    """Run a caller's last checks on a temporary image: it is promoted when the block ends without an error (the
+    published path is then ``.final``) and removed on any error."""
+    done = SimpleNamespace(final=None)
+    try:
+        yield done
+        done.final = promote(partial)
+    except BaseException:
+        Path(partial).unlink(missing_ok=True)
+        raise
+
+
+def build(app, out, work, identity, styled, runner, promote_image=True):
+    """The compressed disk image of the signed ``app``, checked mounted; returns (path, layout or None).
+
+    The image is made and checked under a temporary name beside its published one. With ``promote_image`` it takes
+    that name once these checks pass; without, the caller runs its own later checks (signing, notarization,
+    Gatekeeper) on the temporary image and calls ``promote`` after the last one."""
     if not styled:
         print("warning: building the disk image without its styled window (--unstyled-dmg)", file=sys.stderr)
     volume = identity["bundle"]["macos_dmg_volume_name"]
     final = out / ("%s-%s-macos-arm64.dmg" % (identity["product"]["name"], identity["version"]["label"]))
     if final.exists():
         raise ReleaseError("%s exists" % final)
+    for stale in out.glob(PARTIAL + final.name):   # a killed run's image: never left beside the release
+        stale.unlink()
     if Path("/Volumes", volume).exists():
         raise ReleaseError("a volume named %s is mounted; eject it first (Finder addresses the image by name)"
                            % volume)
@@ -188,10 +221,17 @@ def build(app, out, work, identity, styled, runner):
         runner(["sync"])
     finally:
         detach(device, runner)
-    runner(["hdiutil", "convert", str(writable), "-format", "UDZO", "-imagekey", "zlib-level=9", "-o", str(final)])
-    runner(["hdiutil", "verify", str(final)])
-    check_contents(final, app.name, styled, work, runner)
-    return final, layout
+    # Made and verified under a temporary name (2026-11-28 audit: never verify a file already at its published name).
+    partial = out / (PARTIAL + final.name)
+    try:
+        runner(["hdiutil", "convert", str(writable), "-format", "UDZO", "-imagekey", "zlib-level=9",
+                "-o", str(partial)])
+        runner(["hdiutil", "verify", str(partial)])
+        check_contents(partial, app.name, styled, work, runner)
+        return (promote(partial) if promote_image else partial), layout
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 def check_contents(image, app_name, styled, work, runner, gatekeeper=False):

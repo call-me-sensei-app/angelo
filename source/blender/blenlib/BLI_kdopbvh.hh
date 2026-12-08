@@ -160,6 +160,24 @@ BVHTree *BLI_bvhtree_new(int maxsize, float epsilon, char tree_type, char axis);
  * Construct: first insert points, then call balance.
  */
 void BLI_bvhtree_insert(BVHTree *tree, int index, const float co[3], int numpoints);
+/**
+ * Prepare a freshly constructed 6-axis AABB tree for parallel leaf writes via
+ * #BLI_bvhtree_insert_aabb_range before calling #BLI_bvhtree_balance.
+ * \return true if the tree was validly prepared for `leafs_num` leaves, false otherwise.
+ */
+bool BLI_bvhtree_prepare_aabb_leafs(BVHTree *tree, int leafs_num);
+/**
+ * Write `count` axis-aligned leaf bounding volumes starting at `leaf_start`.
+ * Thread-safe for disjoint `[leaf_start, leaf_start + count)` ranges after
+ * #BLI_bvhtree_prepare_aabb_leafs and before #BLI_bvhtree_balance.
+ * Each entry in `bvs` stores `{min_x, max_x, min_y, max_y, min_z, max_z}`.
+ * If `elem_indices` is null, each leaf's element index is set to `leaf_start + i`.
+ */
+void BLI_bvhtree_insert_aabb_range(BVHTree *tree,
+                                   int leaf_start,
+                                   int count,
+                                   const int *elem_indices,
+                                   const float (*bvs)[6]);
 void BLI_bvhtree_balance(BVHTree *tree);
 
 /**

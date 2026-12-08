@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The live eval's approval settings: the product default, or Ask, and the person's Always allow scripts.
+"""The live eval's approval settings and the tester's answers to pending cards.
 
 By default each trial's chats keep the product's default approval, Auto bounded
 edits (``chat_settings.DEFAULT_APPROVAL``), so a benchmark measures what a
@@ -73,3 +73,48 @@ def apply(ui, controller):
     approval = clean_options(controller.state.get("options"))["approval"]
     return {"approval": approval, "approval_policy": approval + " with test-only typed allowlist for what still asks",
             "always_allow_scripts": bool(controller.always_allow_scripts)}
+
+
+def offer_collaborators(controller, connection_id, delegation_model, task_set):
+    """Only the approved model on this connection, or none in the delegation set's other arm."""
+    if delegation_model:
+        offered = [dict(entry, models=[m for m in entry["models"] if m["id"] == delegation_model])
+                   for entry in controller.collaborators if entry["connection_id"] == connection_id]
+        offered = [entry for entry in offered if entry["models"]]
+        if not offered:
+            raise RuntimeError("--approve-delegation %s is not in this connection's model catalog" % delegation_model)
+        controller.collaborators = offered
+    elif task_set == "delegation":
+        controller.collaborators = []
+
+
+def answer_pending(bpy, ui, trial, *, delegation):
+    """Answer the lead's and workers' cards that still ask, and record each decision in the trial."""
+    import eval_live_tasks as live
+    import eval_parallel
+
+    for chat, call in eval_parallel.cards(ui, trial.controller):
+        lead = chat is trial.controller
+        key = call.id if lead else (chat.state["id"], call.id)
+        if not call.approval or call.executing or call.authorized or key in trial.decided:
+            continue
+        if chat._automatic_script(call) or chat._auto_bounded(call):
+            continue  # Trusted, always-allowed or Auto-bounded: the chat runs it itself (Controller.pump_tools).
+        trial.decided.add(key)
+        task = trial.tasks[trial.index] if trial.index < len(trial.tasks) else {}
+        decision = (eval_parallel.decide(call.name) if lead else None) or (
+            trial.scenario.decide(call.name) if trial.scenario is not None
+            else "approve" if call.name in task.get("approvable", ())   # A task's own (eval_bake_tasks).
+            else live.approval_decision(call.name, call.arguments, delegation=delegation))
+        if decision == "approve":
+            from angelo_agent import grant_guard
+            with bpy.context.temp_override(window=trial.window):
+                result = grant_guard.stand_in().approve('EXEC_DEFAULT', True, call_id=call.id,
+                                                       session_id=chat.state["id"])
+                if 'CANCELLED' in result and call.id in chat.reviewed_calls:
+                    # Reviewed Python takes two clicks: the first opens the script, the second runs it.
+                    grant_guard.stand_in().approve('EXEC_DEFAULT', True, call_id=call.id, session_id=chat.state["id"])
+            trial.record["approved"].append(call.name if lead else "worker:" + call.name)
+        else:
+            chat.decline_tool(call.id)
+            trial.record["declined"].append(call.name if lead else "worker:" + call.name)

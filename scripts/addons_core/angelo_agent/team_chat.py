@@ -20,19 +20,30 @@ import bpy
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard)
 from . import managed_policy, team_access, team_account_ui
 from .provider_registry import is_coding
-from .team_view import OFFLINE, RESTORING, SIGNED_OUT, SIGNING_IN
+from .display_text import Verbatim
+from .team_view import (END_CONSOLE, END_EXPIRED, END_NONE, END_REFUSED, END_REMOVED, END_SIGNED_OUT,
+                        END_UNFINISHED, LOST_ENDS, OFFLINE, RESTORING, SIGNED_OUT, SIGNING_IN)
 from .ui_text import n_
 
 CHAT_SIGNING_IN = n_("Finish signing in to your Angelo team in the browser.")
 RECHECK_AFTER = 30.0  # Seconds: the shortest time between re-checks a focus change or a new chat asks for.
 CODING_ORDER = ("claude_team", "codex_team")  # A chat starts on Claude Code when the team offers both.
 _away = False        # A window lost focus; the next event in it re-checks the team's providers.
-WELCOME_LABEL = n_("Your team")
+WELCOME_LABEL = n_("Angelo Team")   # The feature's one name (TS-2), in Title Case as a choice of the card's.
 WELCOME_NOTES = {"signed_out": n_("Sign in with your organization account"),
                  "signing_in": n_("Finish signing in in your browser"),
                  "restoring": n_("Restoring your team sign-in…"),
                  "offline": n_("Couldn't reach Angelo · retrying every minute"),
                  "ended": n_("Signed out of your team · sign in again")}
+# A signed-out row's note by why it is signed out (``AccountView.ended``): nothing to report (a first launch, a
+# canceled sign-in) reads as the plain invitation; every other kind says what happened, in its own words.
+ENDED_NOTES = {END_NONE: "signed_out", END_SIGNED_OUT: "ended", END_CONSOLE: "ended",
+               END_EXPIRED: "expired", END_REMOVED: "removed", END_UNFINISHED: "unfinished", END_REFUSED: "refused"}
+# A sign-in that was lost (``team_view.LOST_ENDS``) is titled with its team's name and flagged (``attention``).
+WELCOME_NOTES.update(expired=n_("Sign-in expired · sign in again"),
+                     removed=n_("No longer a member · ask your admin"),
+                     unfinished=n_("Sign-in didn't finish · try again"),
+                     refused=n_("This account isn't allowed on this computer · sign in with another"))
 
 
 def coding_ready():
@@ -81,16 +92,22 @@ def welcome_row():
     elif view.status == OFFLINE:
         note = "offline"
     else:
-        note = "ended" if view.status == SIGNED_OUT and view.message else "signed_out"
-    row = {"label": WELCOME_LABEL, "note": WELCOME_NOTES[note], "action": "welcome_team", "value": ""}
+        note = ENDED_NOTES.get(view.ended, "signed_out")
+    lost = view.status == SIGNED_OUT and view.ended in LOST_ENDS
+    label = Verbatim(view.ended_org) if lost and view.ended_org else WELCOME_LABEL   # Which team, when known.
+    row = {"label": label, "note": WELCOME_NOTES[note], "action": "welcome_team", "value": ""}
+    if lost:
+        row["attention"] = True   # The card draws its note in the attention colour: unlike the invitation.
     if note in {"signing_in", "restoring"}:  # In progress: the card shows a spinner, and Cancel while signing in.
         row.update(busy=True, cancel="welcome_team_cancel" if note == "signing_in" else None)
     return row
 
 
 def team_only_options(rows):
-    """The card's rows the managed policy allows: only the team's when personal connections are off."""
-    return [row for row in rows if row.get("id") == "team"] if managed_policy.current().team_only else rows
+    """The card's rows the managed policy allows now: only the team's while personal connections may not be used
+    (``connection_access.personal_allowed``: off, or a required team sign-in not made yet)."""
+    from . import connection_access
+    return rows if connection_access.personal_allowed() else [row for row in rows if row.get("id") == "team"]
 
 
 def welcome_action(page=""):

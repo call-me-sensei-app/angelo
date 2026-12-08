@@ -335,7 +335,7 @@ class TaggedUnionTests(unittest.TestCase):
         from angelo_agent.tool_specs import native_plan_schema
         from angelo_agent.validation_spec import CHECK_VARIANTS
         from test_native_tagged_unions import corpus, one_of_plan, program
-        before, after = Draft202012Validator(one_of_plan()), Draft202012Validator(native_plan_schema())
+        before, after = Draft202012Validator(one_of_plan()), Draft202012Validator(native_plan_schema(lean=False))
         plans = corpus()
         ops = [o for p in plans for c in p["operations"] if c["tool"] == "angelo_scene_program"
                for o in c["arguments"]["operations"]]
@@ -362,7 +362,7 @@ class TaggedUnionTests(unittest.TestCase):
         from angelo_agent.tool_specs import native_plan_schema
         from claude_code_errors import GRACE, KEEP, mismatch, shown
         from test_native_tagged_unions import program
-        plan = native_plan_schema()
+        plan = native_plan_schema(lean=False)   # The exact typed form (ANGELO_LEAN_PLAN_SCHEMA=0).
         for value, line in ((program({"type": "transform", "target": "o3", "parameters": {"location": [0, 0, 1]}}),
                              "/operations/0/arguments/operations/0: must have required property 'kind'"),
                             ({"operations": [{"name": "angelo_scene_program", "arguments": {"mode": "APPLY"}}]},

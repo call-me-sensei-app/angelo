@@ -364,6 +364,13 @@ static int rna_Struct_translation_context_length(PointerRNA *ptr)
   return strlen((static_cast<StructRNA *>(ptr->data))->translation_context);
 }
 
+/* Angelo: defined at run time (a registered class, a Geometry Nodes interface), so freed when it is unregistered or
+ * redefined; a struct makesrna defines is static for the process. */
+static bool rna_Struct_is_runtime_get(PointerRNA *ptr)
+{
+  return (static_cast<StructRNA *>(ptr->data)->flag & STRUCT_RUNTIME) != 0;
+}
+
 static PointerRNA rna_Struct_base_get(PointerRNA *ptr)
 {
   return RNA_pointer_create_discrete(
@@ -889,6 +896,42 @@ static bool rna_Property_is_runtime_get(PointerRNA *ptr)
 {
   PropertyRNA *prop = static_cast<PropertyRNA *>(ptr->data);
   return RNA_property_is_runtime(prop);
+}
+
+/* Angelo: reading the property runs Python: a Python-defined property (it has Python data) with any read callback
+ * filled, a getter, a transform of the stored value, or an enum's dynamic items. Read from the callback slots
+ * themselves: a transform-only getter or dynamic items keep the value in ID properties (PROP_IDPROPERTY), so that
+ * flag does not tell. Properties defined in C have no Python data; an update callback runs only on a write. */
+static bool rna_Property_is_python_callback_get(PointerRNA *ptr)
+{
+  PropertyRNA *prop = static_cast<PropertyRNA *>(ptr->data);
+  if (RNA_property_py_data_get(prop) == nullptr) {
+    return false;
+  }
+  switch (prop->type) {
+    case PROP_BOOLEAN: {
+      const BoolPropertyRNA *p = reinterpret_cast<const BoolPropertyRNA *>(prop);
+      return p->get_ex || p->getarray_ex || p->get_transform || p->getarray_transform;
+    }
+    case PROP_INT: {
+      const IntPropertyRNA *p = reinterpret_cast<const IntPropertyRNA *>(prop);
+      return p->get_ex || p->getarray_ex || p->get_transform || p->getarray_transform;
+    }
+    case PROP_FLOAT: {
+      const FloatPropertyRNA *p = reinterpret_cast<const FloatPropertyRNA *>(prop);
+      return p->get_ex || p->getarray_ex || p->get_transform || p->getarray_transform;
+    }
+    case PROP_STRING: {
+      const StringPropertyRNA *p = reinterpret_cast<const StringPropertyRNA *>(prop);
+      return p->get_ex || p->length_ex || p->get_transform;
+    }
+    case PROP_ENUM: {
+      const EnumPropertyRNA *p = reinterpret_cast<const EnumPropertyRNA *>(prop);
+      return p->get_ex || p->get_transform || p->item_fn;
+    }
+    default:
+      return false;
+  }
 }
 
 static bool rna_Property_is_deprecated_get(PointerRNA *ptr)
@@ -3187,6 +3230,13 @@ static void rna_def_struct(BlenderRNA *brna)
   RNA_def_property_string_funcs(prop, "rna_Struct_name_get", "rna_Struct_name_length", nullptr);
   RNA_def_property_ui_text(prop, "Name", "Human readable name");
 
+  /* Angelo: caches keyed by a struct type's address keep only static (compiled) types. */
+  prop = RNA_def_property(srna, "is_runtime", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_boolean_funcs(prop, "rna_Struct_is_runtime_get", nullptr);
+  RNA_def_property_ui_text(
+      prop, "Runtime", "Struct type was defined at run time (a registered class), not compiled in");
+
   prop = RNA_def_property(srna, "identifier", PROP_STRING, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_string_funcs(
@@ -3421,6 +3471,15 @@ static void rna_def_property(BlenderRNA *brna)
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_boolean_funcs(prop, "rna_Property_is_runtime_get", nullptr);
   RNA_def_property_ui_text(prop, "Runtime", "Property has been dynamically created at runtime");
+
+  /* Angelo: walks that must not run Python between reads (exact fences) refuse such a property. */
+  prop = RNA_def_property(srna, "is_python_callback", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_boolean_funcs(prop, "rna_Property_is_python_callback_get", nullptr);
+  RNA_def_property_ui_text(prop,
+                           "Python Callback",
+                           "Reading this property runs Python code (a getter, a transform of its "
+                           "value or dynamic enum items it was defined with)");
 
   prop = RNA_def_property(srna, "is_enum_flag", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);

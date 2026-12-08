@@ -26,8 +26,8 @@ NO_MATCHES = n_("No matches for “{query}”")
 GENERATE = n_("Generate in Media Studio")
 CLEAR = n_("Clear search")
 MAX_WIDTH, SIDE, GLYPH, GAP, PAD = 360, 16, 32, 12, 16
-drawn = {}        # area pointer -> {"state", "lines", "buttons": [label, ...]} as last drawn.
-pointer = {}      # area pointer -> (x, y) in its list region, from the input handler (hover).
+drawn = {}        # area session number -> {"state", "lines", "buttons": [label, ...]} as last drawn.
+pointer = {}      # area session number -> (x, y) in its list region, from the input handler (hover).
 _glyph = []       # Media Studio's spark-frame glyph as a GPU texture, built once at its design size.
 
 
@@ -111,7 +111,7 @@ def draw(area, region, space, scale):
     """Draw the state over the list region (region pixels), and return its clickable rects [(rect, action)]."""
     which, query = state(space)
     if which is None:
-        drawn.pop(area.as_pointer(), None)
+        drawn.pop(area.session_uid, None)
         return []
     from .flow_window import chat_view_view
     view = chat_view_view()
@@ -143,14 +143,14 @@ def draw(area, region, space, scale):
         y -= heading * 1.3
         view.text(row, cx - view.measure(row, heading, font) / 2, y + heading * 0.2, heading, kit.TEXT)
     hits = []
-    hover_at = pointer.get(area.as_pointer())
+    hover_at = pointer.get(area.session_uid)
     for action, rows, style, w, h, base in laid:
         y -= GAP * scale + h
         rect = (cx - w / 2, y, w, h)
         hover = bool(hover_at) and rect[0] <= hover_at[0] < rect[0] + w and y <= hover_at[1] < y + h
         _button(view, rect, rows, body, style, hover, base)
         hits.append((rect, action))
-    drawn[area.as_pointer()] = {"state": which, "lines": title_rows, "buttons": [rows for _, rows, *_ in laid],
+    drawn[area.session_uid] = {"state": which, "lines": title_rows, "buttons": [rows for _, rows, *_ in laid],
                                 "rects": [rect for rect, _ in hits]}
     return hits
 

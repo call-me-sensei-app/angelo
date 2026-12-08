@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include <limits>
+#include <optional>
+
 #include "BLI_map.hh"
 #include "BLI_set.hh"
 
@@ -49,7 +52,11 @@ struct FbxElementMapping {
    * space to world space. This records bone pose or skin cluster bind matrix (skin cluster taking
    * precedence if it exists). */
   Map<const ufbx_node *, ufbx_matrix> bone_to_bind_matrix;
+  Set<const ufbx_node *> bones_with_unusable_bind;
   Map<const ufbx_node *, ufbx_real> bone_to_length;
+  /* Rotation from the Blender bone's frame to the FBX node's frame (a 90 or 180 degree turn), for bones
+   * turned to point at their children (#eFBXBoneOrientation::Children). Absent: identity. */
+  Map<const ufbx_node *, ufbx_matrix> bone_to_axis_correction;
   Set<const ufbx_node *> bone_is_skinned;
   ufbx_matrix global_conv_matrix;
 
@@ -75,6 +82,13 @@ struct FbxElementMapping {
   }
 };
 
+inline bool fits_float(double value)
+{
+  constexpr double limit = std::numeric_limits<float>::max();
+  return -limit <= value && value <= limit;
+}
+
+bool matrix_fits_float(const ufbx_matrix &matrix);
 void matrix_to_m44(const ufbx_matrix &src, float dst[4][4]);
 void ufbx_matrix_to_obj(const ufbx_matrix &mtx, Object *obj);
 void node_matrix_to_obj(const ufbx_node *node, Object *obj, const FbxElementMapping &mapping);
@@ -83,7 +97,15 @@ void read_custom_properties(const ufbx_props &props, bPoseChannel &pchan, bool e
 
 ufbx_matrix calc_bone_pose_matrix(const ufbx_transform &local_xform,
                                   const ufbx_node &node,
-                                  const ufbx_matrix &local_bind_inv_matrix);
+                                  const ufbx_matrix &local_bind_inv_matrix,
+                                  const ufbx_matrix *axis_correction = nullptr);
+
+/**
+ * The rotation that turns a bone's +Y to point along \a direction (in the joint's frame), or null to keep +Y:
+ * +Y already points within 45 degrees of it, or no signed axis points within 37 degrees of it. One of five
+ * constant turns (90 degrees about Z or X, 180 about Z), so a chain keeps a consistent roll.
+ */
+std::optional<ufbx_matrix> bone_axis_correction_for(const ufbx_vec3 &direction);
 
 //@TODO remove debug file print once things are working properly
 // #define FBX_DEBUG_PRINT

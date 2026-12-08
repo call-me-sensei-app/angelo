@@ -57,9 +57,11 @@ const EnumPropertyItem rna_enum_region_panel_category_items[] = {
 #ifdef RNA_RUNTIME
 
 #  include "BLI_listbase.hh"
+#  include "BLI_rect.hh"
 
 #  include "RNA_access.hh"
 
+#  include "BKE_angelo_ui_session_uid.hh"
 #  include "BKE_global.hh"
 #  include "BKE_main.hh"
 #  include "BKE_screen.hh"
@@ -118,6 +120,17 @@ static int rna_Region_alignment_get(PointerRNA *ptr)
 {
   ARegion *region = static_cast<ARegion *>(ptr->data);
   return RGN_ALIGN_ENUM_FROM_MASK(region->alignment);
+}
+
+static bool rna_Region_angelo_engine_preparing_get(PointerRNA *ptr)
+{
+  const ARegion *region = static_cast<ARegion *>(ptr->data);
+  return region->runtime && (region->runtime->flag & bke::ARegionRuntimeFlag::ANGELO_ENGINE_PREPARING);
+}
+
+static bool rna_Region_angelo_is_visible_get(PointerRNA *ptr)
+{
+  return ED_region_is_visible(static_cast<const ARegion *>(ptr->data));
 }
 
 static bool rna_Screen_fullscreen_get(PointerRNA *ptr)
@@ -187,6 +200,18 @@ static void rna_Area_angelo_owned_update(bContext *C, PointerRNA *ptr)
       break;
     }
   }
+}
+
+/* Angelo: the region Blender gives a press at window point (x, y) in this area, as its event routing and the grant
+ * guard decide (ED_area_find_region_xy_visual: an overlapping region owns only its drawn content, so a transparent
+ * header's empty middle or a toolbar's column below its tools is the main region's), or None outside the area. */
+static ARegion *rna_Area_region_at(ScrArea *area, int x, int y)
+{
+  const int xy[2] = {x, y};
+  if (!BLI_rcti_isect_pt_v(&area->totrct, xy)) {
+    return nullptr;
+  }
+  return ED_area_find_region_xy_visual(area, RGN_TYPE_ANY, xy);
 }
 
 static void rna_Area_type_update(bContext *C, PointerRNA *ptr)
@@ -510,6 +535,20 @@ static void rna_Region_search_filter_update(Main * /*bmain*/, Scene * /*scene*/,
   ED_region_search_filter_update(nullptr, region);
 }
 
+/* Angelo: BKE_angelo_ui_session_uid.hh. */
+static int rna_Area_session_uid_get(PointerRNA *ptr)
+{
+  ScrArea *area = static_cast<ScrArea *>(ptr->data);
+  return int(bke::ui_session_uid_ensure(area->runtime.session_uid, area->runtime.session_uid_owner, area));
+}
+
+static int rna_Region_session_uid_get(PointerRNA *ptr)
+{
+  ARegion *region = static_cast<ARegion *>(ptr->data);
+  return int(bke::ui_session_uid_ensure(
+      region->runtime->session_uid, region->runtime->session_uid_owner, region));
+}
+
 }  // namespace blender
 
 #else
@@ -546,6 +585,17 @@ static void rna_def_area_api(StructRNA *srna)
       func, "text", nullptr, 0, "Text", "New string for the header, None clears the text");
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   RNA_def_property_clear_flag(parm, PROP_NEVER_NULL);
+
+  /* Angelo: Blender's own answer to "which region takes a press here" (rna_Area_region_at). */
+  func = RNA_def_function(srna, "region_at", "rna_Area_region_at");
+  RNA_def_function_ui_description(
+      func, "The region that takes a press at a window point, or None");
+  parm = RNA_def_int(func, "x", 0, INT_MIN, INT_MAX, "X", "Window x in pixels", INT_MIN, INT_MAX);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_int(func, "y", 0, INT_MIN, INT_MAX, "Y", "Window y in pixels", INT_MIN, INT_MAX);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_pointer(func, "region", "Region", "", "The region, or None");
+  RNA_def_function_return(func, parm);
 }
 
 static void rna_def_area(BlenderRNA *brna)
@@ -567,6 +617,16 @@ static void rna_def_area(BlenderRNA *brna)
                            "(NOTE: Useful for example to restore a previously used 3D view space "
                            "in a certain area to get the old view orientation)");
   rna_def_area_spaces(brna, prop);
+
+  /* Angelo: an identity that outlives a free, for Python code that finds this area again later. */
+  prop = RNA_def_property(srna, "session_uid", PROP_INT, PROP_NONE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_int_funcs(prop, "rna_Area_session_uid_get", nullptr, nullptr);
+  RNA_def_property_range(prop, 1, INT_MAX);
+  RNA_def_property_ui_text(prop,
+                           "Session UID",
+                           "A number for this window, area or region that is never 0 and never given to another one "
+                           "in this session, unlike its address (not saved in files)");
 
   prop = RNA_def_property(srna, "regions", PROP_COLLECTION, PROP_NONE);
   RNA_def_property_collection_sdna(prop, nullptr, "regionbase", nullptr);
@@ -747,6 +807,16 @@ static void rna_def_region(BlenderRNA *brna)
   RNA_def_struct_ui_text(srna, "Region", "Region in a subdivided screen area");
   RNA_def_struct_sdna(srna, "ARegion");
 
+  /* Angelo: an identity that outlives a free, for Python code that finds this region again later. */
+  prop = RNA_def_property(srna, "session_uid", PROP_INT, PROP_NONE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_int_funcs(prop, "rna_Region_session_uid_get", nullptr, nullptr);
+  RNA_def_property_range(prop, 1, INT_MAX);
+  RNA_def_property_ui_text(prop,
+                           "Session UID",
+                           "A number for this window, area or region that is never 0 and never given to another one "
+                           "in this session, unlike its address (not saved in files)");
+
   prop = RNA_def_property(srna, "type", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "regiontype");
   RNA_def_property_enum_items(prop, rna_enum_region_type_items);
@@ -787,6 +857,15 @@ static void rna_def_region(BlenderRNA *brna)
   RNA_def_property_enum_funcs(prop, "rna_Region_alignment_get", nullptr, nullptr);
   RNA_def_property_ui_text(prop, "Alignment", "Alignment of the region within the area");
 
+  /* Angelo: whether Blender draws this region over its area's main region (ED_region_is_overlap, set at each area
+   * init), so a press over it is its own: what Angelo's cards keep clear of (view_overlap.py). */
+  prop = RNA_def_property(srna, "is_overlapping", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "overlap", 1);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_ui_text(prop,
+                           "Is Overlapping",
+                           "Drawn over its area's main region (Region Overlap)");
+
   prop = RNA_def_property(srna, "data", PROP_POINTER, PROP_NONE);
   RNA_def_property_clear_flag(prop, PROP_EDITABLE);
   RNA_def_property_ui_text(
@@ -819,6 +898,24 @@ static void rna_def_region(BlenderRNA *brna)
   RNA_def_property_ui_text(prop, "Display Filter", "Live search filtering string");
   RNA_def_property_flag(prop, PROP_TEXTEDIT_UPDATE);
   RNA_def_property_update(prop, 0, "rna_Region_search_filter_update");
+
+  /* Angelo: what a 3D view's last draw showed (BKE_screen.hh, ARegionRuntimeFlag::ANGELO_ENGINE_PREPARING). */
+  prop = RNA_def_property(srna, "angelo_engine_preparing", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_funcs(prop, "rna_Region_angelo_engine_preparing_get", nullptr);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop,
+                           "Engine Preparing",
+                           "The last draw of this 3D view did not show the finished scene yet: EEVEE was compiling "
+                           "the shaders it needs, or Cycles had no first result");
+
+  /* Angelo: Blender's evaluated region visibility (area.cc: ED_region_is_visible). */
+  prop = RNA_def_property(srna, "angelo_is_visible", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_funcs(prop, "rna_Region_angelo_is_visible_get", nullptr);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop,
+      "Is Visible",
+      "Whether this region is evaluated as visible for drawing and input");
 
   rna_def_region_api(srna);
 }

@@ -24,7 +24,7 @@ from .ui_text import n_
 from .provider_errors import MAX_ERROR_BODY, credential_values, error_detail
 from .provider_registry import GENAI, SPECS
 from .team_endpoints import PROVIDER_NAMES, gateway_for_url, gateway_provider
-from .team_errors import TeamError, gateway_error
+from .team_errors import OwnerChanged, TeamError, gateway_error
 from .team_http import tls_context
 
 MAX_JSON = 64 * 1024 * 1024
@@ -41,6 +41,11 @@ class GenerationError(Templated, RuntimeError):
 
 class GenerationCancelled(GenerationError):
     pass
+
+
+class BindingRefused(GenerationError):
+    """The request's account is no longer the approved one (a team owner changed): its job records ``refused``, so a
+    Generation Flow stops on it (flow_runner) rather than reading it as an ordinary failure."""
 
 
 class StopSignal(threading.Event):
@@ -203,6 +208,8 @@ def service_json(url, headers, body=None, content_type="application/json", trans
 def _headers(binding, stale=None):
     try:
         return binding.request_headers(stale)
+    except OwnerChanged as error:   # Another account than approved: this request is not sent.
+        raise BindingRefused(error.message) from None
     except TeamError as error:  # Signed out, no seat or the console unreachable: nothing was sent.
         raise GenerationError(error.message) from None
 

@@ -61,6 +61,7 @@
 #include "BLI_linklist.hh"
 #include "BLI_listbase.hh"
 #include "BLI_map.hh"
+#include "BLI_threads.hh"
 #include "BLI_memarena.hh"
 #include "BLI_set.hh"
 #include "BLI_string.hh"
@@ -678,13 +679,14 @@ bool BKE_lib_override_library_create_from_tag(Main *bmain,
       /* In case we created new overrides as 'no main', they are not accessible directly in this
        * loop, but we can get to them through their reference's `newid` pointer. */
       if (do_no_main && id->lib == id_root_reference->lib && id->newid != nullptr) {
+        BLI_assert(id != id->newid);
         other_id = id->newid;
         /* Otherwise we cannot properly distinguish between IDs that are actually from the
          * linked library (and should not be remapped), and IDs that are overrides re-generated
          * from the reference from the linked library, and must therefore be remapped.
          *
          * This is reset afterwards at the end of this loop. */
-        other_id->lib = nullptr;
+        bke::id::id_lib_set(*other_id, nullptr);
       }
       else {
         other_id = id;
@@ -716,7 +718,7 @@ bool BKE_lib_override_library_create_from_tag(Main *bmain,
         }
       }
       if (other_id != id) {
-        other_id->lib = id_root_reference->lib;
+        bke::id::id_lib_set(*other_id, id_root_reference->lib);
       }
     }
     FOREACH_MAIN_ID_END;
@@ -2552,7 +2554,7 @@ static bool lib_override_library_resync(Main *bmain,
       BLI_assert(/* `!ID_IS_LINKED(id_override_new) ||` */ id_override_new->lib ==
                  id_reference_iter->lib);
       BLI_assert(id_override_old == nullptr || id_override_old->lib == id_root->lib);
-      id_override_new->lib = id_root->lib;
+      bke::id::id_lib_set(*id_override_new, id_root->lib);
 
       /* The old override may have been created as linked data and then referenced by local data
        * during a previous Blender session, in which case it became directly linked and a reference
@@ -2930,6 +2932,9 @@ static bool lib_override_library_resync(Main *bmain,
 /** Cleanup: Remove unused 'place holder' linked IDs. */
 static void lib_override_cleanup_after_resync(Main *bmain)
 {
+  /* Angelo: a resync rebuilds overrides from their references, whose collection and instance links
+   * no reachability check saw: the final graph is checked here, before anything evaluates it. */
+  BKE_main_collections_instancing_cycles_fix(bmain, true);
   /* Deletions during the resync itself skip the invariants update. Ensure it happened before
    * searching for unused IDs, since obsolete node sockets kept alive by an outdated node tree
    * still count as users of the IDs they reference. */
@@ -4741,6 +4746,7 @@ bool BKE_lib_override_library_property_operation_operands_validate(
 
 static bool override_library_is_valid(const ID &id,
                                       const IDOverrideLibrary &liboverride,
+                                      const bool local_reference_is_possible,
                                       ReportList *reports)
 {
   if (liboverride.reference == nullptr) {
@@ -4763,14 +4769,25 @@ static bool override_library_is_valid(const ID &id,
     return false;
   }
   if (!ID_IS_LINKED(liboverride.reference)) {
-    /* Very serious data corruption, cannot do much about it besides removing the liboverride data.
-     */
-    BKE_reportf(reports,
-                RPT_ERROR,
-                "Data corruption: data-block '%s' is using another local data-block ('%s') as "
-                "library override reference, removing all override data",
-                id.name,
-                liboverride.reference->name);
+    if (local_reference_is_possible) {
+      /* Might happen when using `BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES` (i.e. copy/paste context
+       * currently). */
+      BKE_reportf(reports,
+                  RPT_WARNING,
+                  "Library override '%s' referencing data in current Blendfile, removing all "
+                  "override data",
+                  id.name);
+    }
+    else {
+      /* Very serious data corruption, cannot do much about it besides removing the liboverride
+       * data. */
+      BKE_reportf(reports,
+                  RPT_ERROR,
+                  "Data corruption: data-block '%s' is using another local data-block ('%s') as "
+                  "library override reference, removing all override data",
+                  id.name,
+                  liboverride.reference->name);
+    }
     return false;
   }
   return true;
@@ -4796,7 +4813,10 @@ static void override_library_properties_validate(const ID &id,
   }
 }
 
-void BKE_lib_override_library_validate(Main *bmain, ID *id, ReportList *reports)
+void BKE_lib_override_library_validate(Main *bmain,
+                                       ID *id,
+                                       const bool local_reference_is_possible,
+                                       ReportList *reports)
 {
   /* Do NOT use `ID_IS_OVERRIDE_LIBRARY` here, since this code also needs to fix broken cases (like
    * null reference pointer), which would be skipped by that macro. */
@@ -4808,7 +4828,9 @@ void BKE_lib_override_library_validate(Main *bmain, ID *id, ReportList *reports)
   IDOverrideLibrary *liboverride = id->override_library;
   if (ID_IS_OVERRIDE_LIBRARY_VIRTUAL(id)) {
     liboverride = BKE_lib_override_library_get(bmain, id, nullptr, &liboverride_id);
-    if (!liboverride || !override_library_is_valid(*liboverride_id, *liboverride, reports)) {
+    if (!liboverride || !override_library_is_valid(
+                            *liboverride_id, *liboverride, local_reference_is_possible, reports))
+    {
       /* Happens in case the given ID is a liboverride-embedded one (actual embedded ID like
        * NodeTree or master collection, or shape-keys), used by a totally not-liboverride owner ID.
        * Just clear the relevant ID flag.
@@ -4822,7 +4844,9 @@ void BKE_lib_override_library_validate(Main *bmain, ID *id, ReportList *reports)
   /* NOTE: In code deleting liboverride data below, #BKE_lib_override_library_make_local is used
    * instead of directly calling #BKE_lib_override_library_free, because the former also handles
    * properly 'liboverride embedded' IDs, like root node-trees, or shape-keys. */
-  if (!override_library_is_valid(*liboverride_id, *liboverride, reports)) {
+  if (!override_library_is_valid(
+          *liboverride_id, *liboverride, local_reference_is_possible, reports))
+  {
     BKE_lib_override_library_make_local(nullptr, liboverride_id);
     return;
   }
@@ -4830,12 +4854,14 @@ void BKE_lib_override_library_validate(Main *bmain, ID *id, ReportList *reports)
   override_library_properties_validate(*liboverride_id, *liboverride, reports);
 }
 
-void BKE_lib_override_library_main_validate(Main *bmain, ReportList *reports)
+void BKE_lib_override_library_main_validate(Main *bmain,
+                                            const bool local_reference_is_possible,
+                                            ReportList *reports)
 {
   ID *id;
 
   FOREACH_MAIN_ID_BEGIN (bmain, id) {
-    BKE_lib_override_library_validate(bmain, id, reports);
+    BKE_lib_override_library_validate(bmain, id, local_reference_is_possible, reports);
   }
   FOREACH_MAIN_ID_END;
 }
@@ -5358,6 +5384,8 @@ void BKE_lib_override_library_id_hierarchy_reset(Main *bmain,
 
   BKE_main_relations_free(bmain);
 
+  /* Angelo: one dependency-cycle check for every override this reset updates. */
+  LibOverrideUpdateCycleCheckScope cycle_check(bmain);
   ID *id;
   FOREACH_MAIN_ID_BEGIN (bmain, id) {
     if (!ID_IS_OVERRIDE_LIBRARY_REAL(id) || id->override_library->runtime == nullptr ||
@@ -5471,10 +5499,43 @@ static void lib_override_id_swap(Main *bmain, ID *id_local, ID *id_temp)
   BKE_layer_collection_resync_allow(*bmain);
 }
 
+/* Angelo: open #LibOverrideUpdateCycleCheckScope count, and whether an update inside them swapped
+ * in data the dependency-cycle check must see. Main thread only, as override updates are. */
+static int override_update_cycle_scopes = 0;
+static bool override_update_cycle_check_pending = false;
+
+LibOverrideUpdateCycleCheckScope::LibOverrideUpdateCycleCheckScope(Main *bmain) : bmain_(bmain)
+{
+  override_update_cycle_scopes++;
+}
+
+bool BKE_lib_override_library_update_cycle_check_defer()
+{
+  if (override_update_cycle_scopes == 0 || !BLI_thread_is_main()) {
+    return false;
+  }
+  override_update_cycle_check_pending = true;
+  return true;
+}
+
+LibOverrideUpdateCycleCheckScope::~LibOverrideUpdateCycleCheckScope()
+{
+  if (--override_update_cycle_scopes == 0 && override_update_cycle_check_pending) {
+    override_update_cycle_check_pending = false;
+    BKE_main_collections_instancing_cycles_fix(bmain_, true);
+  }
+}
+
 void BKE_lib_override_library_update(Main *bmain, ID *local)
 {
   if (!ID_IS_OVERRIDE_LIBRARY_REAL(local)) {
     return;
+  }
+  /* Angelo: the swap below publishes collection members and instance collections (a scene's own
+   * collection included) no reachability check saw; the scope checks the graph once they are. */
+  LibOverrideUpdateCycleCheckScope cycle_check(bmain);
+  if (ELEM(local->id_type(), ID_GR, ID_OB, ID_SCE)) {
+    override_update_cycle_check_pending = true;
   }
 
   /* Do not attempt to apply overriding rules over an empty place-holder generated by link code
@@ -5524,7 +5585,7 @@ void BKE_lib_override_library_update(Main *bmain, ID *local)
   /* Remove the pair (idname, lib) of this temp id from the name map. */
   BKE_main_namemap_remove_id(*bmain, *tmp_id);
 
-  tmp_id->lib = local->lib;
+  bke::id::id_lib_set(*tmp_id, local->lib);
 
   /* This ID name is problematic, since it is an 'rna name property' it should not be editable or
    * different from reference linked ID. But local ID names need to be unique in a given type
@@ -5539,7 +5600,7 @@ void BKE_lib_override_library_update(Main *bmain, ID *local)
   if (local_key != nullptr && tmp_key != nullptr) {
     tmp_key->id.flag |= (local_key->id.flag & ID_FLAG_EMBEDDED_DATA_LIB_OVERRIDE);
     BKE_main_namemap_remove_id(*bmain, tmp_key->id);
-    tmp_key->id.lib = local_key->id.lib;
+    bke::id::id_lib_set(tmp_key->id, local_key->id.lib);
     STRNCPY(tmp_key->id.name, local_key->id.name);
   }
 
@@ -5620,12 +5681,18 @@ void BKE_lib_override_library_main_update(Main *bmain)
 
   BLI_assert(BKE_main_namemap_validate(*bmain));
 
-  FOREACH_MAIN_ID_BEGIN (bmain, id) {
-    if (id->override_library != nullptr) {
-      BKE_lib_override_library_update(bmain, id);
+  {
+    /* Angelo: an update swaps each override with a copy made from its reference (collection
+     * members and instance collections included), which no reachability check saw: the final
+     * graph is checked once, as this scope ends, before anything evaluates it. */
+    LibOverrideUpdateCycleCheckScope cycle_check(bmain);
+    FOREACH_MAIN_ID_BEGIN (bmain, id) {
+      if (id->override_library != nullptr) {
+        BKE_lib_override_library_update(bmain, id);
+      }
     }
+    FOREACH_MAIN_ID_END;
   }
-  FOREACH_MAIN_ID_END;
 
   BLI_assert(BKE_main_namemap_validate(*bmain));
 

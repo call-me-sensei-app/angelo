@@ -23,6 +23,7 @@
 #include "BLI_hash_c.hh"
 #include "DNA_curve_types.h"
 #include "DNA_layer_types.h"
+#include "DNA_mesh_types.h"
 #include "DNA_meta_types.h"
 #include "DNA_object_types.h"
 
@@ -213,7 +214,9 @@ inline void ObjectBounds::sync()
 
 inline void ObjectBounds::sync(const Object &ob, float inflate_bounds)
 {
-  const std::optional<Bounds<float3>> bounds = BKE_object_boundbox_get(&ob);
+  const Mesh *preview = DRW_angelo_preview_mesh_get(ob);
+  const std::optional<Bounds<float3>> bounds = preview ? preview->bounds_min_max() :
+                                                       BKE_object_boundbox_get(&ob);
   if (!bounds) {
 #ifndef NDEBUG
     /* Initialize to NaN for easier debugging of uninitialized data usage. */

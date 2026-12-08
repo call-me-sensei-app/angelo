@@ -26,7 +26,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-from angelo_agent import generic_settings, rna_rules  # noqa: E402
+from angelo_agent import exact_fence, generic_settings, rna_rules  # noqa: E402
 from angelo_agent.scene_read_values import BudgetExceeded, ReadBudget  # noqa: E402
 from angelo_agent.scene_shared_reads import shared_read  # noqa: E402
 
@@ -125,8 +125,8 @@ class SharedReadTests(unittest.TestCase):
 
 
 class StructRNA:
-    def __init__(self, identifier, properties):
-        self.identifier, self.properties = identifier, properties
+    def __init__(self, identifier, properties, *, is_runtime=False):
+        self.identifier, self.properties, self.is_runtime = identifier, properties, is_runtime
 
 
 def prop(identifier, kind="FLOAT", **extra):
@@ -138,6 +138,10 @@ def prop(identifier, kind="FLOAT", **extra):
 class WritablePathTests(unittest.TestCase):
     def setUp(self):
         generic_settings._PATHS.clear()
+        self.generation = [1]
+        generation_patch = patch.object(exact_fence, "declaration_generation", lambda: self.generation[0])
+        generation_patch.start()
+        self.addCleanup(generation_patch.stop)
 
     def test_paths_match_writable_settings_and_are_cached_per_type(self):
         rna = StructRNA("FakeNode", [prop("factor"), prop("use_clamp", "BOOLEAN"), prop("filepath", "STRING")])
@@ -151,14 +155,20 @@ class WritablePathTests(unittest.TestCase):
         rna = StructRNA("FakeNode", [prop("factor")])
         self.assertEqual(generic_settings.writable_paths(rna, 256), ("factor",))
         rna.properties.append(prop("strength"))
+        self.generation[0] += 1  # Runtime RNA registration advances Blender's declaration generation.
         self.assertEqual(generic_settings.writable_paths(rna, 256), ("factor", "strength"))
         self.assertEqual(generic_settings.writable_paths(rna, 1), ("factor",))
+        runtime = StructRNA("RuntimeNode", [prop("factor")], is_runtime=True)
+        self.assertEqual(generic_settings.writable_paths(runtime, 256), ("factor",))
+        runtime.properties.append(prop("strength"))
+        self.assertEqual(generic_settings.writable_paths(runtime, 256), ("factor", "strength"))
 
     def test_the_cache_is_bounded(self):
         with patch.object(generic_settings, "MAX_CACHED_TYPES", 2):
             for index in range(5):
                 generic_settings.writable_paths(StructRNA("Fake%d" % index, [prop("factor")]), 256)
                 self.assertLessEqual(len(generic_settings._PATHS), 2)
+            self.assertEqual(len(generic_settings._PATHS), 1)
 
 
 def recursive_limitations(value):

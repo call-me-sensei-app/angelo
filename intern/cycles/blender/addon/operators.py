@@ -97,9 +97,9 @@ class CYCLES_OT_denoise_animation(Operator):
         # TODO: support cancel and progress reports.
         import _cycles
         try:
-            _cycles.denoise(preferences.as_pointer(),
-                            scene.as_pointer(),
-                            view_layer.as_pointer(),
+            _cycles.denoise(preferences,
+                            scene,
+                            view_layer,
                             input=in_filepaths,
                             output=out_filepaths)
         except Exception as e:

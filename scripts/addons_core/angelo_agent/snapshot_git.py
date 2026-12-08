@@ -29,7 +29,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from . import change_clock, child_process
+from . import change_clock, child_process, owned_paths
 
 GIT_TIMEOUT_SECONDS = 10
 LFS_POINTER_MAX_BYTES = 1024
@@ -146,9 +146,25 @@ def project_commit_time(path, *, git, timeout=GIT_TIMEOUT_SECONDS, cache=None):
     return result
 
 
+def find_git(windows=None, environ=None):
+    """The ``git`` Angelo runs: on Windows found and judged as a CLI is (``cli_windows.find_git``: a copy another
+    account could have put on PATH is skipped; the break-it delta review of c3d6a15188e, SHOULD-R2-3), else PATH's."""
+    if os.name == "nt" if windows is None else windows:
+        from . import cli_windows
+        return cli_windows.find_git(environ)
+    return shutil.which("git")
+
+
 def committed_project_times(paths, *, git=None, timeout=GIT_TIMEOUT_SECONDS, cache=None):
-    """Map each project path whose saved file equals HEAD to its commit time."""
-    git = git or shutil.which("git")
+    """Map each project path whose saved file equals HEAD to its commit time. A ``git`` it finds itself starts only
+    as C allows (``require_runnable``), as the snapshot worker's does."""
+    if not git:
+        git = find_git()
+        try:
+            if git:
+                owned_paths.require_runnable(git)
+        except PermissionError:
+            return {}
     if not git:
         return {}
     result = {}

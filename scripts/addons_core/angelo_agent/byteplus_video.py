@@ -183,5 +183,5 @@ def follow(binding, identity, directory, emit, cancel, transport=request_bytes, 
         raise MonitoringPaused("The video couldn't be downloaded yet; monitoring paused") from None
     if len(data) < 12 or data[4:8] != b"ftyp":
         raise GenerationError(n_("BytePlus returned a file that isn't an MP4 video"))
-    _write(directory, VIDEO_FILE, data)
+    _write(directory, VIDEO_FILE, data, identity)   # The task it installs for (fal_video.publish).
     return {"status": "ready", "progress": 100, "files": [VIDEO_FILE], "thumbnail": ""}

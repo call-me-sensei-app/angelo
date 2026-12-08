@@ -9,6 +9,7 @@ compiled app (test_blender_node_edit.py, test_blender_program_commit_effects.py)
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import itertools
 import sys
 import unittest
 from pathlib import Path
@@ -213,9 +214,12 @@ def link(source, output, target, input_name, valid=True, muted=False):
                            is_valid=valid, is_muted=muted)
 
 
+TREE_UIDS = itertools.count(1)
+
+
 def tree(nodes, links, name="Tree"):
-    return SimpleNamespace(name=name, nodes=nodes, links=links, interface=SimpleNamespace(items_tree=[]),
-                           as_pointer=lambda: id(nodes))
+    return SimpleNamespace(name=name, session_uid=next(TREE_UIDS), nodes=nodes, links=links,
+                           interface=SimpleNamespace(items_tree=[]), as_pointer=lambda: id(nodes))
 
 
 class PredicateTests(unittest.TestCase):
@@ -288,7 +292,7 @@ class RevisionTests(unittest.TestCase):
         self.assertIsNone(node_graph_check.trees_revision(SimpleNamespace(material_slots=[], modifiers=[]), Work(), []))
 
     def test_cycles_and_depth_are_limitations(self):
-        group = SimpleNamespace(name="G", nodes=[], links=[], interface=SimpleNamespace(items_tree=[]))
+        group = tree([], [], name="G")
         node = Node("Group", "ShaderNodeGroup", node_tree=group)
         group.nodes.append(node)  # The group contains itself.
         group.as_pointer = lambda: 99
@@ -435,15 +439,12 @@ class SharingTests(unittest.TestCase):
     def test_other_users_exclude_the_target_and_the_stage_and_count_fake_users(self):
         class User:
             def __init__(self, name):
-                self.name = name
-
-            def as_pointer(self):
-                return id(self)
+                self.name, self.session_uid = name, id(self)
 
         target, data, stage_copy, other = (User(name) for name in ("Cube", "Mesh", "__angelo_copy", "Sphere"))
         block = SimpleNamespace(use_fake_user=False)
         users = {target, data, stage_copy, other}
-        count, who = node_edit_commit.other_users(block, [target, data], {stage_copy.as_pointer()}, users)
+        count, who = node_edit_commit.other_users(block, [target, data], {stage_copy.session_uid}, users)
         self.assertEqual((count, who), (1, "Sphere"))
         block.use_fake_user = True
         self.assertEqual(node_edit_commit.other_users(block, [target, data, other], set(), {target, data, other}),

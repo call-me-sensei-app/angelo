@@ -147,7 +147,7 @@ def click(context, state, action, value_, rect):
         elif action in {"wf_pick_image", "wf_clear_image"} and tree is not None and current(state)[2]["stage"] != wv.FILL:
             return   # The run's input is its own once its sheet is being made.
         elif action == "wf_pick_image":
-            bpy.ops.angelo.studio_workflow_image('INVOKE_DEFAULT', area_pointer=str(context.area.as_pointer()))
+            bpy.ops.angelo.studio_workflow_image('INVOKE_DEFAULT', area_pointer=str(context.area.session_uid))
         elif action == "wf_clear_image":
             value.update(image=None, image_name="")
         elif action == "wf_height" and (tree is None or current(state)[2]["stage"] == wv.FILL):
@@ -180,9 +180,9 @@ def click(context, state, action, value_, rect):
             # would then go back past this run's last step and take the run with the placed character.
             bpy.ops.angelo.flow_place_character('EXEC_DEFAULT', True, tree=tree.name, node=flow_templates.CHARACTER_STEP)
         elif action == "wf_check" and tree is not None:
-            bpy.ops.angelo.studio_workflow_check('INVOKE_DEFAULT', area_pointer=str(context.area.as_pointer()))
+            bpy.ops.angelo.studio_workflow_check('INVOKE_DEFAULT', area_pointer=str(context.area.session_uid))
         elif action == "wf_fit" and tree is not None:
-            bpy.ops.angelo.studio_workflow_fit('INVOKE_DEFAULT', area_pointer=str(context.area.as_pointer()))
+            bpy.ops.angelo.studio_workflow_fit('INVOKE_DEFAULT', area_pointer=str(context.area.session_uid))
         elif action == "wf_new":
             value.update(tree=None, skip=[], synced=None)
         elif action == "wf_open":

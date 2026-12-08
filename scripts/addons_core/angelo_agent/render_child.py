@@ -177,4 +177,5 @@ def main():
     say(done=True)
 
 
-main()
+if __name__ == "__main__":   # Run with --python by its parent; importing it runs nothing.
+    main()

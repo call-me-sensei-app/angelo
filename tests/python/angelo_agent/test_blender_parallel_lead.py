@@ -168,7 +168,7 @@ def run_checks():
     # operators build their executor from the window shown now (a held one faulted on Windows, C2 2026-10-25).
     window = bpy.context.window_manager.windows[0]
     check("a_held_executor_never_reads_the_freed_window", executor.window is None
-          or executor.window.as_pointer() == window.as_pointer())
+          or executor.window.session_uid == window.session_uid)
     executor = BlenderExecutor(window)
     executor.studio_context = lead
     os.environ["ANGELO_ENABLE_PARALLEL_AGENTS"] = "0"

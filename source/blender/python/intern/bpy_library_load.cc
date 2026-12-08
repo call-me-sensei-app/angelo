@@ -415,6 +415,7 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
     BoolFlagPair reuse_local_id = {false, BLO_LIBLINK_APPEND_LOCAL_ID_REUSE};
     BoolFlagPair assets_only = {false, FILE_ASSETS_ONLY};
     BoolFlagPair clear_asset_data = {false, BLO_LIBLINK_APPEND_ASSET_DATA_CLEAR};
+    BoolFlagPair preserve_nla_tweakmode = {false, BLO_LIBLINK_APPEND_PRESERVE_NLA_TWEAKMODE};
   } flag_vars;
 
   bool create_liboverrides = false;
@@ -439,6 +440,7 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
       "reuse_liboverrides",
       "create_liboverrides_runtime",
       "_angelo_capture",
+      "_angelo_preserve_nla_tweakmode",
       nullptr,
   };
   static _PyArg_Parser _parser = {
@@ -457,6 +459,7 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
       "O&" /* `reuse_liboverrides` */
       "O&" /* `create_liboverrides_runtime` */
       "O"  /* `_angelo_capture`, private exact native commit scope. */
+      "O&" /* `_angelo_preserve_nla_tweakmode`, private stage bundle NLA tweak preservation. */
       ":load",
       _keywords,
       nullptr,
@@ -488,7 +491,9 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
                                         &liboverride_flag_vars.reuse_liboverrides,
                                         PyC_ParseBool,
                                         &liboverride_flag_vars.create_liboverrides_runtime,
-                                        &angelo_capture))
+                                        &angelo_capture,
+                                        PyC_ParseBool,
+                                        &flag_vars.preserve_nla_tweakmode))
   {
     return nullptr;
   }
@@ -543,6 +548,11 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
     }
     if (flag_vars.clear_asset_data.value) {
       PyErr_SetString(PyExc_ValueError, "`link` must be False if `clear_asset_data` is True");
+      return nullptr;
+    }
+    if (flag_vars.preserve_nla_tweakmode.value) {
+      PyErr_SetString(
+          PyExc_ValueError, "`link` must be False if `_angelo_preserve_nla_tweakmode` is True");
       return nullptr;
     }
   }

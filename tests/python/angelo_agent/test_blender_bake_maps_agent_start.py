@@ -8,7 +8,9 @@ wrote them): the executor and the job host each validate what the one before ret
 form must be one the agent's schema takes (from 1.0.10 to the 2.0.0 candidate it was not, and every agent start was
 refused as an unexpected tool argument; test_native_job_request_canonical guards every kind). The job ends done with
 the ORM packing's files and a baked material; the person's materials are unchanged and the main thread never stalled
-half a second. Writes bake-maps-agent-start.json under ANGELO_QA_DIR.
+half a second. A second sequence uses the real Controller, job queue and Approve operator on linked namesakes,
+nested outputs, bake callbacks and stale starts. Run with ``--log angelo.bake.guard --log-level info`` to log guarded
+bake lock holds. Writes bake-maps-agent-start.json under ANGELO_QA_DIR.
 """
 
 import os, sys  # noqa: E401  The suite's own folder, for its first import:
@@ -132,8 +134,23 @@ def step():
         crate = bpy.data.objects[ctx["crate"]]
         check("persons_materials_unchanged", [slot.material.name for slot in crate.material_slots] == ctx["materials"])
         check("main_thread_never_stalled_half_a_second", ticks["longest"] < 0.5)
-        finish()
-        return None
+        from bake_identity_fixtures import run_cases
+        ctx["identity_cases"] = run_cases(OUT, WS, check, state["measured"])
+        state["phase"] = "identity"
+    if state["phase"] == "identity":
+        try:
+            next(ctx["identity_cases"])
+        except StopIteration:
+            from bake_launch_fixtures import clean_copy
+            facts = state["measured"].get("copy_after_bake_drain")
+            if facts is not None:
+                saved = OUT / "copy-after-bake-drain.blend"
+                assert bpy.ops.wm.save_as_mainfile(filepath=str(saved), copy=True) == {'FINISHED'}
+                assert bpy.ops.wm.open_mainfile(filepath=str(saved)) == {'FINISHED'}
+                check("full_copy_reopens_without_staged_bake_data", clean_copy(bpy.data.scenes[facts["scene"]], facts))
+            finish()
+            return None
+        return 0.05
     return 0.1
 
 
@@ -141,6 +158,8 @@ def tick():
     try:
         return step()
     except Exception as error:
+        if "identity_cases" in ctx:
+            ctx["identity_cases"].close()
         finish(error)
         return None
 

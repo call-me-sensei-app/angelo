@@ -151,6 +151,14 @@ void BKE_nlatrack_remove(ListBaseT<NlaTrack> *tracks, NlaTrack *nlt);
 void BKE_nlatrack_remove_and_free(ListBaseT<NlaTrack> *tracks, NlaTrack *nlt, bool do_id_user);
 
 /**
+ * Angelo: remove and free an NLA track of \a adt, keeping the AnimData's solo state true to its
+ * tracks: removing a soloed track clears #ADT_NLA_SOLO_TRACK only when no remaining track is
+ * soloed (joining armatures can leave several), so the flag never outlives every soloed track
+ * (which would hide the active Action with no track showing Solo) nor drops while one remains.
+ */
+void BKE_nlatrack_remove_and_free_from_animdata(AnimData &adt, NlaTrack *nlt, bool do_id_user);
+
+/**
  * Return whether this NLA track is enabled.
  *
  * If any track is solo'ed: returns true when this is the solo'ed one.

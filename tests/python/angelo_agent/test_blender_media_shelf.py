@@ -133,7 +133,7 @@ def press(x, y):
 def press_fold():
     """A real click on the shelf's collapse chevron, where its pills recorded it."""
     from angelo_agent import asset_shelf_add
-    x, y, w, h = dict(asset_shelf_add.places[view3d().as_pointer()][1])[asset_shelf_add.FOLD]
+    x, y, w, h = dict(asset_shelf_add.places[view3d().session_uid][1])[asset_shelf_add.FOLD]
     press(x + w / 2, y + h / 2)
 
 
@@ -246,16 +246,16 @@ def tick():
         if phase == "shown":   # 1.0.5: collapsed to its tab strip by default; the 1.0.4 overlay: expanded.
             first = "collapsed" if collapses() else "expanded"
             if not wait(phase, lambda: media_shelf.state(view3d()) == first
-                        and asset_shelf_add.places.get(view3d().as_pointer()) is not None):
+                        and asset_shelf_add.places.get(view3d().session_uid) is not None):
                 return .2
             after = capture("media-shelf-1-after-%s-by-default.png" % first)
             state["first_state"] = str(after)
             header = region('ASSET_SHELF_HEADER')
             checks["shown_by_default_in_object_mode"] = True
             checks["its_tab_strip_is_drawn"] = changed(state["before"], after, rect(header)) > 0.05
-            checks["media_studio_opens_the_3d_tab_here"] = asset_shelf_add.places[view3d().as_pointer()][3] == "3d"
+            checks["media_studio_opens_the_3d_tab_here"] = asset_shelf_add.places[view3d().session_uid][3] == "3d"
             if collapses():
-                actions = [a for a, _r in asset_shelf_add.places[view3d().as_pointer()][1]]
+                actions = [a for a, _r in asset_shelf_add.places[view3d().session_uid][1]]
                 checks["starts_collapsed_with_only_its_tab_strip"] = not media_shelf._shown(view3d())
                 checks["the_collapse_chevron_comes_first"] = actions[:1] == [asset_shelf_add.FOLD]
                 press_fold()

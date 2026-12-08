@@ -317,8 +317,33 @@ class KeyTests(unittest.TestCase):
                                    "default": True}]
         self.assertEqual(key, codex_connect.affinity_key(runtime, start, fast.controller),
                          "An unoffered Fast tier (the turn reports it) still keys the thread")
-        runtime.mode = "codex_api"
+        runtime.mode = "team_codex"
         self.assertIsNone(codex_connect.affinity_key(runtime, start, provider.controller), "Outside ELIGIBLE_MODES")
+
+    def test_codex_api_keyed_by_hmac_of_connection_and_api_key_digest_without_leaking_key(self):
+        raw_key = "sk-proj-super-secret-live-key-987654321"
+        other_key = "sk-proj-another-secret-key-123456789"
+        start = {"model": "gpt-6.1-sol", "baseInstructions": "a", "dynamicTools": [{"name": "t"}]}
+        r1 = codex_runtime.Runtime(("k1",), "conn-a", app_server()[0], mode="codex_api")
+        p1 = Provider(None)
+        p1.controller.api_key = raw_key
+        key1 = codex_connect.affinity_key(r1, start, p1.controller)
+        self.assertRegex(key1, KEY)
+        self.assertNotIn(raw_key, key1)
+        self.assertNotIn("super-secret", key1)
+        # Same connection + same key -> identical cacheAffinityKey.
+        self.assertEqual(key1, codex_connect.affinity_key(r1, dict(start, cwd="/other/dir"), p1.controller))
+        # Different API key -> different cacheAffinityKey.
+        p2 = Provider(None)
+        p2.controller.api_key = other_key
+        self.assertNotEqual(key1, codex_connect.affinity_key(r1, start, p2.controller))
+        # Different connection_id with same API key (e.g. key_from) -> shares cacheAffinityKey cleanly.
+        r2 = codex_runtime.Runtime(("k2",), "conn-b", app_server()[0], mode="codex_api")
+        self.assertEqual(key1, codex_connect.affinity_key(r2, start, p1.controller))
+        # Anonymous codex_api without an API key fails closed.
+        p_empty = Provider(None)
+        p_empty.controller.api_key = ""
+        self.assertIsNone(codex_connect.affinity_key(r1, start, p_empty.controller))
 
 
 class ProbeTests(unittest.TestCase):
@@ -550,8 +575,7 @@ class KeyedProviderTests(PoolCase):
         process = self.processes[0]
         self.assertEqual(len(self.processes), 1)
         self.assertEqual(process.methods(), ["initialize", "thread/fork", "thread/fork", "account/read", "config/read",
-                                             "model/list", "thread/start", "account/read", "config/read", "model/list",
-                                             "thread/start"])
+                                             "model/list", "thread/start", "account/read", "config/read", "thread/start"])
         keys = [params["cacheAffinityKey"] for method, params in process.calls if method == "thread/start"]
         self.assertEqual(len(set(keys)), 1)
         self.assertRegex(keys[0], KEY)
@@ -580,6 +604,42 @@ class KeyedProviderTests(PoolCase):
         self.assertEqual(chat.connect(), "chat-1")
         self.assertEqual(len(self.processes), 1, "The first chat leases the prepared process")
         self.assertIn("cacheAffinityKey", process.calls[-1][1])
+
+    def test_codex_api_chats_share_warm_process_key_threads_and_cache_checks(self):
+        raw_key = "sk-proj-warm-pool-secret-key-0001"
+        self.answers["account/login/start"] = {}
+        self.answers["account/read"] = {"account": {"type": "apiKey"}}
+
+        def api_chat(api_key=raw_key, connection="conn-api"):
+            controller = self.controller(connection=connection)
+            controller.state["provider"] = "codex_api"
+            controller.api_key = api_key
+            context = controller.runtime_context()
+            provider = providers.CodexProvider(context, context.settings)
+            self.addCleanup(provider.close)
+            return provider
+
+        first, second = api_chat(), api_chat()
+        self.assertEqual(first.connect(), "chat-1")
+        self.assertEqual(second.connect(), "chat-2")
+        self.assertEqual(len(self.processes), 1, "codex_api chats share one warm app-server")
+        process = self.processes[0]
+        self.assertEqual(process.methods(), [
+            "initialize", "thread/fork", "thread/fork", "account/login/start", "account/read",
+            "config/read", "model/list", "thread/start", "config/read", "thread/start",
+        ])
+        keys = [params["cacheAffinityKey"] for method, params in process.calls if method == "thread/start"]
+        self.assertEqual(len(set(keys)), 1)
+        self.assertRegex(keys[0], KEY)
+        self.assertNotIn(raw_key, keys[0])
+        self.assertNotIn(raw_key, str(first.rpc.runtime.key))
+        self.assertNotIn(raw_key, str(first.rpc.runtime.account))
+        # Rotating the API key starts a fresh pooled process with a distinct affinity key.
+        rotated = api_chat(api_key="sk-proj-rotated-secret-key-0002")
+        self.assertEqual(rotated.connect(), "chat-3")
+        self.assertEqual(len(self.processes), 2)
+        rotated_key = [p["cacheAffinityKey"] for m, p in self.processes[1].calls if m == "thread/start"][0]
+        self.assertNotEqual(rotated_key, keys[0])
 
     def test_another_version_in_the_agent_runtimes_place_is_refused_before_any_request(self):
         self.answers["initialize"] = {"userAgent": "angelo_blender/0.162.0-alpha.2 (Mac OS; arm64)"}

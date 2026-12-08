@@ -496,12 +496,23 @@ void BKE_lib_override_library_property_operation_ui_info_set(
 
 /**
  * Check against potential \a bmain.
+ *
+ * \param local_reference_is_possible to be used together with
+ * `BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES` when validating linked data.
  */
-void BKE_lib_override_library_validate(Main *bmain, ID *id, ReportList *reports);
+void BKE_lib_override_library_validate(Main *bmain,
+                                       ID *id,
+                                       bool local_reference_is_possible,
+                                       ReportList *reports);
 /**
  * Check against potential \a bmain.
+ *
+ * \param local_reference_is_possible to be used together with
+ * `BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES` when validating linked data.
  */
-void BKE_lib_override_library_main_validate(Main *bmain, ReportList *reports);
+void BKE_lib_override_library_main_validate(Main *bmain,
+                                            bool local_reference_is_possible,
+                                            ReportList *reports);
 
 /**
  * Check that status of local data-block is still valid against current reference one.
@@ -618,8 +629,33 @@ void BKE_lib_override_library_main_unused_cleanup(Main *bmain);
 
 /**
  * Update given override from its reference (re-applying overridden properties).
+ * Angelo: an update of an object, collection or scene swaps in collection members and instance
+ * collections no reachability check saw, so it ends with the dependency-cycle check of
+ * #BKE_main_collections_instancing_cycles_fix, once per outermost
+ * #LibOverrideUpdateCycleCheckScope (each update opens one).
  */
 void BKE_lib_override_library_update(Main *bmain, ID *local);
+/**
+ * Angelo: while alive, #BKE_lib_override_library_update defers its dependency-cycle check; the
+ * outermost scope runs it once on exit when any update needed it. Callers updating many overrides
+ * open one so the check runs once, not per override.
+ */
+class LibOverrideUpdateCycleCheckScope {
+  Main *bmain_;
+
+ public:
+  explicit LibOverrideUpdateCycleCheckScope(Main *bmain);
+  ~LibOverrideUpdateCycleCheckScope();
+  LibOverrideUpdateCycleCheckScope(const LibOverrideUpdateCycleCheckScope &) = delete;
+  LibOverrideUpdateCycleCheckScope &operator=(const LibOverrideUpdateCycleCheckScope &) = delete;
+};
+/**
+ * Angelo: true while a #LibOverrideUpdateCycleCheckScope is open (on the main thread): a remap or
+ * relink inside an override update (its swap relinks, a scene's embedded collection) leaves the
+ * dependency-cycle check to the scope's exit, so no intermediate graph is repaired. False
+ * otherwise: the caller checks now.
+ */
+bool BKE_lib_override_library_update_cycle_check_defer();
 /**
  * Update all overrides from given \a bmain.
  */

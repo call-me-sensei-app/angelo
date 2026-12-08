@@ -61,3 +61,10 @@ def icon(name, x, y, color=None):
         _shader.bind()
         _shader.uniform_float("color", color)
         batch.draw(_shader)
+    elif name == "model":   # An AI model: a four-point spark (no provider's mark: none is Angelo's to draw).
+        points = [(x, y + 7, 0), (x + 1.8, y + 1.8, 0), (x + 7, y, 0), (x + 1.8, y - 1.8, 0), (x, y - 7, 0),
+                  (x - 1.8, y - 1.8, 0), (x - 7, y, 0), (x - 1.8, y + 1.8, 0), (x, y, 0)]
+        batch = batch_for_shader(_shader, 'TRIS', {"pos": points}, indices=[(8, i, (i + 1) % 8) for i in range(8)])
+        _shader.bind()
+        _shader.uniform_float("color", color)
+        batch.draw(_shader)

@@ -491,7 +491,12 @@ bool searchbox_event(
 
   if (handled && (tooltip_timer_started == false)) {
     wmWindow *win = CTX_wm_window(C);
-    WM_tooltip_clear(C, win);
+    if (event->type == MOUSEMOVE) {
+      WM_tooltip_clear_on_motion(C, win);
+    }
+    else {
+      WM_tooltip_clear(C, win);
+    }
   }
 
   return handled;

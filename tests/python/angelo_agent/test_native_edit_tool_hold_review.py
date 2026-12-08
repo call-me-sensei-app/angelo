@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
@@ -25,7 +27,7 @@ class Walks(unittest.TestCase):
 
     def test_a_guarded_call_reads_the_windows_once(self):
         walks = []
-        window = NS(modal_operators=[op("ANGELO_OT_chat_input", {"MODAL_PASSIVE"})], screen=None, as_pointer=lambda: 7)
+        window = NS(session_uid=next(_WINDOW_UIDS), modal_operators=[op("ANGELO_OT_chat_input", {"MODAL_PASSIVE"})], screen=None, as_pointer=lambda: 7)
         wm = NS(windows=[window])
         real = input_policy._interactions   # The one read of a window's modal operators (operations, angelo_started).
 
@@ -43,7 +45,7 @@ class Walks(unittest.TestCase):
             @property
             def modal_operators(self):
                 raise ReferenceError("freed")
-        wm = NS(windows=[Broken(), NS(modal_operators=[op("TRANSFORM_OT_translate", TRANSFORM, "Move")], screen=None)])
+        wm = NS(windows=[Broken(), NS(session_uid=next(_WINDOW_UIDS), modal_operators=[op("TRANSFORM_OT_translate", TRANSFORM, "Move")], screen=None)])
         names = [name for _window, name, _own in input_policy.operations(wm)]
         self.assertEqual(names, [input_policy.UNREADABLE_TOOL, "Move"])
         with patch.object(edit_tool_hold, "_window_manager", return_value=wm), \
@@ -161,7 +163,7 @@ class Review7(unittest.TestCase):
 
     def test_a_fresh_add_on_modal_holds_and_is_named_with_nothing_sent_to_it(self):   # M1
         moves = []
-        window = NS(modal_operators=[], screen=None, as_pointer=lambda: 7, event_add_mousemove=lambda: moves.append(1))
+        window = NS(session_uid=next(_WINDOW_UIDS), modal_operators=[], screen=None, as_pointer=lambda: 7, event_add_mousemove=lambda: moves.append(1))
         fresh = AddonModal({"REGISTER"})
         fresh.has_consumed_input, fresh.has_answered_input = False, False
         window.modal_operators.append(fresh)

@@ -16,7 +16,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from .fab_browser_process import BrowserUnavailable
-from .fab_catalog import thumb_url
+from .fab_catalog import MAX_VARIANTS, thumb_url
 from .fab_formats import FORMATS, for_label
 
 # Every row label the format table answers to: a format group's name ("FBX", "Blender", "Texture Set") or, in the
@@ -155,13 +155,13 @@ def _search_script(limit, query):
 })()""".replace('LIMIT', str(limit)).replace('QUERY', json.dumps(query, ensure_ascii=True))
 
 
-MAX_ROWS = 24
+MAX_ROWS = MAX_VARIANTS   # The page script below spells it as 24; a test holds them equal.
 MAX_LABEL = 240
 CONVERTED = 'converted files'
 BUTTON_ARIA = 'Download Converted Files asset'   # A converted file's row button (its group is Converted Files).
 NOT_READY_REASONS = frozenset({'LISTING_BODY_MISSING', 'LISTING_DIALOG_MISSING', 'LISTING_ROWS_MISSING',
                                'LISTING_GLB_MISSING', 'LISTING_LICENSE_MISSING'})
-LISTING_PAGE_REASONS = frozenset({'LISTING_LABEL_RELATION', 'LISTING_MODAL_HEADING', 'LISTING_TITLE_COUNT',
+LISTING_PAGE_REASONS = frozenset({'LISTING_PERSON_PROMPT', 'LISTING_LABEL_RELATION', 'LISTING_MODAL_HEADING', 'LISTING_TITLE_COUNT',
     'LISTING_TITLE_SCOPE', 'LISTING_SELLER_COUNT', 'LISTING_MODAL_TITLE', 'LISTING_NO_GLB', 'LISTING_CONVERTED_GROUP',
     'LISTING_CONVERTED_REGION', 'LISTING_ROW_BADGE', 'LISTING_ROW_FILE_SIZE', 'LISTING_ROW_QUALITY',
     'LISTING_ROW_DOWNLOAD_CONTROL', 'LISTING_LICENSE_AMBIGUOUS', 'LISTING_LIBRARY_AMBIGUOUS'})
@@ -192,7 +192,7 @@ OBSERVE_LISTING_JS = r"""(() => {
    return true;};
  const text=(n,max=240)=>{spend();const s=(n.innerText||'').trim().replace(/\s+/g,' ');
    chars-=s.length;if(s.length>max||chars<0)throw 'scan_limit';return s;};
- let labelFailure=null;
+ let labelFailure=null, promptFacts=null;
  const failLabel=(n,owner,kind,a)=>{
   const facts={kind,attribute_present:a!==null,id_count:0,resolved_count:0,unique_count:0,
    unambiguous_id_count:0,inside_owner_count:0,visible_count:0,tag:'NONE',expected_label_match:false,audit_complete:true};
@@ -245,9 +245,21 @@ OBSERVE_LISTING_JS = r"""(() => {
    if(hidden)render.hidden_dialogs++;if(zero)render.opacity_zero_dialogs++;
   }
   if(dialogs.length!==1)return waiting('LISTING_DIALOG_MISSING',dialogs.length,0,render);
-  const modal=dialogs[0], mh=labelled(modal,modal,'modal');
+  const modal=dialogs[0], h1s=all.filter(n=>{spend();return n.tagName==='H1'&&visible(n);});
+  // Not Fab's Download dialog but one that asks the person something first, such as Fab's licence agreement for a
+  // listing they have not licensed (12-02): it has its own H1 title inside it. The Download dialog has none (the
+  // page's one H1 is the listing title, outside it). Refused at once, closed, with the dialog's title STRUCTURE (tag
+  // and heading counts, never text), so another H1-titled dialog read this way shows in the diagnostics.
+  if(h1s.some(n=>modal.contains(n))){
+   const count=sel=>Math.min(2,all.filter(n=>{spend();return modal.contains(n)&&sel(n)&&visible(n);}).length);
+   promptFacts={modal_tag:['DIV','SECTION','DIALOG'].includes(modal.tagName)?modal.tagName:'OTHER',
+     h1:count(n=>n.tagName==='H1'),h2:count(n=>n.tagName==='H2'),h3:count(n=>n.tagName==='H3'),
+     role_headings:count(n=>n.getAttribute('role')==='heading'),
+     labelled:modal.hasAttribute('aria-labelledby')||modal.hasAttribute('aria-label')};
+   throw 'LISTING_PERSON_PROMPT';}
+  const mh=labelled(modal,modal,'modal');
   if(mh.tagName!=='H2'||text(mh)!=='Download')throw 'LISTING_MODAL_HEADING';
-  const headings=all.filter(n=>{spend();return n.tagName==='H1'&&visible(n);});
+  const headings=h1s;
   if(headings.length!==1)throw 'LISTING_TITLE_COUNT';
   const title=text(headings[0]);if(!title)throw 'LISTING_TITLE_COUNT';
   const asides=all.filter(n=>{spend();return n.tagName==='ASIDE'&&n.contains(headings[0])&&visible(n);});
@@ -303,8 +315,9 @@ OBSERVE_LISTING_JS = r"""(() => {
     library_state_label:saved.length?'Saved in My Library':null,rows};
  }catch(e){
   if(e==='scan_limit')return reject('scan_limit');
-  const reasons=["LISTING_LABEL_RELATION", "LISTING_MODAL_HEADING", "LISTING_TITLE_COUNT", "LISTING_TITLE_SCOPE", "LISTING_SELLER_COUNT", "LISTING_MODAL_TITLE", "LISTING_NO_GLB", "LISTING_CONVERTED_GROUP", "LISTING_CONVERTED_REGION", "LISTING_ROW_BADGE", "LISTING_ROW_FILE_SIZE", "LISTING_ROW_QUALITY", "LISTING_ROW_DOWNLOAD_CONTROL", "LISTING_LICENSE_AMBIGUOUS", "LISTING_LIBRARY_AMBIGUOUS"];
+  const reasons=["LISTING_PERSON_PROMPT", "LISTING_LABEL_RELATION", "LISTING_MODAL_HEADING", "LISTING_TITLE_COUNT", "LISTING_TITLE_SCOPE", "LISTING_SELLER_COUNT", "LISTING_MODAL_TITLE", "LISTING_NO_GLB", "LISTING_CONVERTED_GROUP", "LISTING_CONVERTED_REGION", "LISTING_ROW_BADGE", "LISTING_ROW_FILE_SIZE", "LISTING_ROW_QUALITY", "LISTING_ROW_DOWNLOAD_CONTROL", "LISTING_LICENSE_AMBIGUOUS", "LISTING_LIBRARY_AMBIGUOUS"];
   if(e==='LISTING_LABEL_RELATION'&&labelFailure)return {state:'site_changed',reason:e,relation:labelFailure};
+  if(e==='LISTING_PERSON_PROMPT'&&promptFacts)return {state:'site_changed',reason:e,prompt:promptFacts};
   return reasons.includes(e)?{state:'site_changed',reason:e}:reject('site_changed');
  }
 })()""".replace('SUPPORTED_LABELS', json.dumps(sorted(SUPPORTED_LABELS)))
@@ -388,6 +401,13 @@ def parse_listing_observation(value, *, expected_listing_id):
             if state!='site_changed' or value['reason']!='LISTING_LABEL_RELATION' or facts is None:
                 raise ListingObservationUnavailable('OBSERVATION_SHAPE')
             refused=ListingObservationUnavailable('LISTING_LABEL_RELATION');refused.listing_relation=facts
+            raise refused
+        if set(value) == {'state','reason','prompt'}:
+            from .fab_browser_failure import prompt_details
+            facts=prompt_details(value['prompt'])
+            if state!='site_changed' or value['reason']!='LISTING_PERSON_PROMPT' or facts is None:
+                raise ListingObservationUnavailable('OBSERVATION_SHAPE')
+            refused=ListingObservationUnavailable('LISTING_PERSON_PROMPT');refused.listing_prompt=facts
             raise refused
         if set(value) == {'state', 'reason'}:
             if state != 'site_changed' or type(value['reason']) is not str or value['reason'] not in LISTING_PAGE_REASONS:

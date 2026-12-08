@@ -19,6 +19,7 @@ scene data run, because the job's thread drives the scene's own depsgraph.
 import json
 import os
 
+from . import job_failure_reports as failure_reports
 from .job_spec import JOB_NAMES, LOCKING, JobRequestError, validate_job
 from .refusal_codes import error_result, refusal_code
 from .ui_text import n_
@@ -90,7 +91,7 @@ def refuse_turn_while_locked():
         raise RuntimeError(Text(LOCKED_TURN, job=record["id"]))
 
 
-def _admit(controller, window, arguments, person=False):
+def _admit(controller, window, arguments, person=False, *, bake_outputs=None):
     """Validate one start request and build its runner (raises JobRequestError). ``person``: from the person's own
     card, which may use fields no agent is offered (``job_spec.validate_job``)."""
     if controller is None or window is None:
@@ -101,6 +102,8 @@ def _admit(controller, window, arguments, person=False):
         raise JobRequestError("A staged change is still in progress; finish or stop it before starting a job", code="WRITER_BUSY")
     request = validate_job("angelo_job_start", arguments, person=person)
     target, resolved = None, {}
+    if request["kind"] == "BAKE_MAPS" and bake_outputs is not None:
+        resolved["approved_outputs"] = bake_outputs
     from .scene_queries import resolve_object, SceneQueryError
     try:
         if "target" in request:
@@ -111,6 +114,15 @@ def _admit(controller, window, arguments, person=False):
             resolved["sources"] = [resolve_object(window, handle) for handle in request["sources"]]
         if "cage" in request:
             resolved["cage"] = resolve_object(window, request["cage"])
+        if "path" in request:   # MOTION: a curve the hips follow.
+            resolved["path"] = resolve_object(window, request["path"])
+        if "reach" in request:   # MOTION: the objects arrived at, in segment order.
+            resolved["reach"] = [resolve_object(window, entry["to"]) for entry in request["reach"]]
+        if "pairs" in request:   # BAKE_MAPS: each target with its own sources (and cage).
+            resolved["pairs"] = [(resolve_object(window, pair["target"]),
+                                  [resolve_object(window, handle) for handle in pair["sources"]],
+                                  resolve_object(window, pair["cage"]) if "cage" in pair else None)
+                                 for pair in request["pairs"]]
     except SceneQueryError as error:
         raise JobRequestError(str(error), code=refusal_code(error)) from None
     if "image" in request:
@@ -135,11 +147,14 @@ def _admit(controller, window, arguments, person=False):
 
 
 class Precondition(tuple):
-    """What an approval's click compares (the scene, the request, the admission facts), and ``shown``: what the card
-    also says that may change by the click without changing what was approved. Where a taken name's output goes
-    depends on the next job ID and on the disk at dispatch; the job never overwrites, and its result names the path
-    (``_execute``), so a moved ID or a name taken meanwhile never refuses the approval."""
+    """Compare the scene, request (with any private bake binding), and admission facts. ``shown`` holds extra
+    display facts such as the fallback folder for a taken name, which may change at dispatch."""
     shown = None
+
+    @property
+    def bake_outputs(self):
+        bound_request = self[1]
+        return bound_request[1] if isinstance(bound_request, tuple) else None
 
 
 def output_location(controller, output, identity, publishes, skip_requested=False):
@@ -197,15 +212,29 @@ def _reservation(controller, request, take=False):
 def precondition(controller, window, name, arguments):
     if name == "angelo_job_cancel":
         return None
-    request, runner = _admit(controller, window, arguments)
+    # The controller hands its executor the pending call's own arguments, before and after approval. Match that
+    # object, so even two pending calls with equal JSON cannot borrow each other's binding.
+    pending = getattr(controller, "pending", {}).copy() if arguments.get("kind") == "BAKE_MAPS" else {}
+    call = next((call for call in pending.values() if call.name == name and call.arguments is arguments), None)
+    approved = getattr(getattr(call, "precondition", None), "bake_outputs", None)
+    request, runner = _admit(controller, window, arguments, **({"bake_outputs": approved} if approved is not None else {}))
     from . import job_ui, render_extensions
     job_ui.manager().admit(request)  # Never offer an approval the queue would refuse.
     # The extension code it would run, with its fingerprint: a change before dispatch is a changed precondition. Where
     # a taken name's output goes is shown only (Precondition.shown).
     facts = dict(runner.describe(), **render_extensions.facts(runner))
-    shown, name = None, getattr(runner, "output_name", None) or request.get("output")
+    shown, name = {}, getattr(runner, "output_name", None) or request.get("output")
+    if node_maps := facts.get("node_maps"):
+        shown["node_maps"] = node_maps
+        facts["node_maps"] = [{key: value for key, value in row.items() if key != "material"} for row in node_maps]
+    if material_ids := facts.get("material_ids"):
+        shown["material_ids"] = material_ids
+        facts["material_ids"] = sorted(row["material_uid"] for row in material_ids)
+    if request["kind"] == "BAKE_MAPS" and (extensions := facts.get("extensions")):
+        shown["extensions"] = extensions
+        facts["extensions"] = {"fingerprint": extensions["fingerprint"]}
     if getattr(runner, "output", None) is not None:   # The admitted name, as the job writes it.
-        shown = {"requested": name}
+        shown["requested"] = name
     if getattr(runner, "skip_requested", False):
         identity = _reservation(controller, request)
         shown.update(job=identity, taken=os.path.lexists(runner.output), writes=output_location(
@@ -213,9 +242,12 @@ def precondition(controller, window, name, arguments):
     checks = list(getattr(controller, "open_self_checks", None) or ())[:8]
     if checks:   # A build whose own checks fail now: the approval states it, as a fact (self_checks).
         facts["open_checks"] = checks
-    result = Precondition((window.scene.session_uid, json.dumps(request, sort_keys=True),
-                           json.dumps(facts, sort_keys=True)))
-    result.shown = shown
+    bound_request = json.dumps(request, sort_keys=True)
+    if request["kind"] == "BAKE_MAPS":
+        # Approval details read the facts JSON, while dispatch compares the full tuple.
+        bound_request = bound_request, (runner.node_bindings, runner.output_files)
+    result = Precondition((window.scene.session_uid, bound_request, json.dumps(facts, sort_keys=True)))
+    result.shown = shown or None
     return result
 
 
@@ -233,9 +265,11 @@ def _execute(controller, window, name, arguments):
     if name == "angelo_job_cancel":
         record = manager.cancel(validate_job(name, arguments)["job"], by="agent", session=controller.state["id"])
         return {"job": record["id"], "status": record["status"], "scene_changed": False}
-    request, runner = _admit(controller, window, arguments)
     call = getattr(controller, "executing_call", None)
-    shown = getattr(getattr(call, "precondition", None), "shown", None) or {}
+    approved = getattr(call, "precondition", None)
+    outputs = getattr(approved, "bake_outputs", None)
+    request, runner = _admit(controller, window, arguments, **({"bake_outputs": outputs} if outputs is not None else {}))
+    shown = getattr(approved, "shown", None) or {}
     if shown.get("writes") and getattr(runner, "output", None) is not None:
         runner.skip_requested = True   # A name the approval said is taken is never written, even if freed since.
     reserved = _reservation(controller, request, take=True) if shown.get("job") else None
@@ -255,12 +289,16 @@ def _execute(controller, window, name, arguments):
                 result[key] = record["detail"][key]
     if record["status"] in ("queued", "starting", "running"):
         result["cancel"] = "angelo_job_cancel with job %s stops it" % record["id"]
+    if request["kind"] in ("BAKE_MAPS", "BAKE_TEXTURE") and record["status"] == "running":
+        result["scene_changed"] = True
     if record["status"] == "failed":
         # This is the new submission's actual startup receipt, not a replayed
         # history record. Unclassified native/cleanup failures remain uncertain.
         receipt = record["receipt"]
         result = {"job": record["id"], "status": "failed", "error": record["reason"],
                   "error_code": refusal_code(receipt), "note": receipt.get("note", "")}
+        if said := failure_reports.for_agent(receipt):   # Why, in Blender's words (job_failure_reports).
+            result["reports"] = said
         if (result["error_code"] not in {"UNKNOWN", "INTERNAL_ERROR", "CLEANUP_FAILED", "RECOVERY_REQUIRED"}
                 and receipt.get("scene_changed") is False and not receipt.get("partial_changes_possible")):
             result["scene_changed"] = False

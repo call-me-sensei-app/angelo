@@ -12,9 +12,9 @@
  *   gated reader, and the options' own attribute gives it to a confined script.
  * - OpenColorIO reads LUTs when a processor is made, found through a configuration's search paths: a confined
  *   call's configurations are copies that read every LUT through a judging IO proxy (OpenColorIO's own hook for
- *   archived configurations), so the path OpenColorIO resolved is judged. OpenImageIO's color operations use
- *   OpenColorIO without the proxy: their configuration is first made in OpenColorIO's Python module with the proxy,
- *   and every transform it holds (or the LUT named) is made once, judged.
+ *   archived configurations), so the path OpenColorIO resolved is judged (pipeline_ocio.cc). OpenImageIO's color
+ *   operations use OpenColorIO without the proxy, so a confined one uses only the default configuration
+ *   (pipeline_oiio.cc).
  */
 
 #include <Python.h>
@@ -35,29 +35,6 @@ static PyObject *loaded(const char *module_name)
 {
   PyObject *module = PyDict_GetItemString(PyImport_GetModuleDict(), module_name); /* Borrowed. */
   return module;
-}
-
-/** A new argument tuple (or keyword dict) with `value` where `arg` is given (or as its keyword). */
-static void put_argument(PyObject **args, PyObject **kwargs, Py_ssize_t shift, const Arg &arg, PyObject *value)
-{
-  if (arg.position >= 0 && arg.position + shift < PyTuple_GET_SIZE(*args)) {
-    PyObject *copy = PyTuple_GetSlice(*args, 0, PyTuple_GET_SIZE(*args));
-    if (copy != nullptr) {
-      PyObject *old = PyTuple_GET_ITEM(copy, arg.position + shift);
-      PyTuple_SET_ITEM(copy, arg.position + shift, Py_NewRef(value));
-      Py_DECREF(old);
-      Py_SETREF(*args, copy);
-    }
-    return;
-  }
-  if (arg.keyword == nullptr) {
-    return;
-  }
-  PyObject *copy = *kwargs ? PyDict_Copy(*kwargs) : PyDict_New();
-  if (copy != nullptr) {
-    PyDict_SetItemString(copy, arg.keyword, value);
-    Py_XSETREF(*kwargs, copy);
-  }
 }
 
 /* -------------------------------------------------------------------- */
@@ -122,9 +99,23 @@ static PyObject *xinclude_set(PyObject * /*self*/, PyObject *args)
 static PyMethodDef xinclude_get_definition = {"readXIncludeFunction", xinclude_get, METH_O, nullptr};
 static PyMethodDef xinclude_set_definition = {"readXIncludeFunction", xinclude_set, METH_VARARGS, nullptr};
 
+bool special_entry(PyObject *value)
+{
+  return value != nullptr && PyCFunction_Check(value) &&
+         (((PyCFunctionObject *)value)->m_ml == &xinclude_get_definition ||
+          ((PyCFunctionObject *)value)->m_ml == &xinclude_set_definition);
+}
+
+bool special_xinclude_installed()
+{
+  return xinclude_property != nullptr;
+}
+
 static void install_xinclude_property(PyObject *module)
 {
-  PyObject *type = PyObject_GetAttrString(module, "XmlReadOptions");
+  /* MaterialX's own class, as its module made it (captured before the gates: pipeline_ocio_originals.cc). */
+  PyObject *type = mx_originals.ready ? Py_NewRef(mx_originals.read_options) :
+                                        Py_XNewRef(PyDict_GetItemString(PyModule_GetDict(module), "XmlReadOptions"));
   PyObject *names = type && PyType_Check(type) ? ((PyTypeObject *)type)->tp_dict : nullptr;
   PyObject *raw = names ? PyDict_GetItemString(names, "readXIncludeFunction") : nullptr;
   if (raw != nullptr && xinclude_property == nullptr && Py_TYPE(raw)->tp_descr_get && Py_TYPE(raw)->tp_descr_set) {
@@ -158,19 +149,29 @@ static int gate_xincludes(const Gate &gate, PyObject **args, PyObject **kwargs)
   }
   PyObject *made = nullptr;
   if (options == nullptr || options == Py_None) {
-    made = PyObject_CallMethod(module, "XmlReadOptions", nullptr);
+    /* MaterialX's own read options class, held in C, made without its metaclass's `__call__`. */
+    PyObject *empty = mx_originals.ready ? PyTuple_New(0) : nullptr;
+    made = empty ? construct(mx_originals.read_options, empty) : nullptr;
+    Py_XDECREF(empty);
+    if (made == nullptr) {
+      PyErr_Clear();
+      Py_XDECREF(reader);
+      return refuse(COLOR_UNCHECKED, gate.name);
+    }
     options = made;
   }
   int result = -1;
   if (options != nullptr) {
     descrgetfunc get = Py_TYPE(xinclude_property)->tp_descr_get;
     PyObject *current = get(xinclude_property, options, (PyObject *)Py_TYPE(options));
+    int set = current != nullptr ? 0 : -1;
     if (current != nullptr && !kept_reader(current)) {
-      Py_TYPE(xinclude_property)->tp_descr_set(xinclude_property, options, reader);
+      set = Py_TYPE(xinclude_property)->tp_descr_set(xinclude_property, options, reader);
     }
     Py_XDECREF(current);
-    if (!PyErr_Occurred()) {
-      put_argument(args, kwargs, 0, arg, options);
+    /* The options the read runs with, in the call's own argument or as its keyword (MaterialX's default when the call
+     * gives none): refused, never dispatched, when either step fails. */
+    if (set == 0 && !PyErr_Occurred() && put_argument(args, kwargs, 0, arg, options, true) == 0) {
       result = 0;
     }
   }
@@ -180,59 +181,6 @@ static int gate_xincludes(const Gate &gate, PyObject **args, PyObject **kwargs)
 }
 
 /** \} */
-
-/* -------------------------------------------------------------------- */
-/** \name OpenImageIO
- * \{ */
-
-/** `attribute(name, value)` or `attribute(name, type, value)`: a search path names folders read; a plugin search path
- * loads native code from its folders. */
-static int judge_attribute(const Gate &gate, PyObject *args, Py_ssize_t shift)
-{
-  const Py_ssize_t count = PyTuple_GET_SIZE(args) - shift;
-  if (count < 2) {
-    return 0;
-  }
-  const std::string name = text_of(PyTuple_GET_ITEM(args, shift));
-  PyObject *value = PyTuple_GET_ITEM(args, PyTuple_GET_SIZE(args) - 1);
-  if (name.find("plugin_searchpath") != std::string::npos) {
-    return folder_list(value).empty() ? 0 : refuse(NATIVE, gate.name);
-  }
-  if (name.size() >= 10 && name.compare(name.size() - 10, 10, "searchpath") == 0) {
-    for (const std::string &folder : folder_list(value)) {
-      if (judge_text(folder, false, gate.name) != 0) {
-        return -1;
-      }
-    }
-  }
-  return 0;
-}
-
-/** The search path of an ImageCache or TextureSystem (`holder`), or of the shared ImageCache. */
-static std::vector<std::string> cache_folders(PyObject *holder)
-{
-  PyObject *made = nullptr;
-  if (holder == nullptr) {
-    PyObject *module = loaded("OpenImageIO.OpenImageIO");
-    made = module ? PyObject_CallMethod(module, "ImageCache", "O", Py_True) : nullptr;
-    holder = made;
-  }
-  PyObject *value = holder ? PyObject_CallMethod(holder, "getattribute", "s", "searchpath") : nullptr;
-  std::vector<std::string> folders = folder_list(value);
-  Py_XDECREF(value);
-  Py_XDECREF(made);
-  PyErr_Clear();
-  return folders;
-}
-
-/** \} */
-
-static int judge_named(const Gate &gate, PyObject *args, PyObject *kwargs, const std::vector<std::string> &folders)
-{
-  const Py_ssize_t shift = gate.kind == Kind::Function || gate.kind == Kind::Static ? 0 : 1;
-  const std::string name = path_text(gate_argument(args, kwargs, shift, gate.args[0]));
-  return judge_search(name, folders, gate.name);
-}
 
 int special_before(Gate &gate, PyObject **args, PyObject **kwargs)
 {
@@ -247,9 +195,21 @@ int special_before(Gate &gate, PyObject **args, PyObject **kwargs)
       return refuse(GUARD, gate.name);
     case Special::RefuseProgram:
       return refuse(PROGRAMS, gate.name);
+    case Special::RefuseProcess:
+      return refuse(PROCESS, gate.name);
+    case Special::RefuseCrash:
+      return refuse(LIBRARY_CRASH, gate.name);
+    case Special::RefuseUnchecked:
+    case Special::RefuseUnclassified:
+      return refuse(COLOR_UNCHECKED, gate.name);
     case Special::SearchName: {
-      const std::vector<std::string> folders = folder_list(gate_argument(*args, *kwargs, shift, gate.args[1]));
-      std::string name = path_text(gate_argument(*args, *kwargs, shift, gate.args[0]));
+      std::vector<std::string> folders;
+      std::string name;
+      if (!folder_list_checked(gate_argument(*args, *kwargs, shift, gate.args[1]), folders) ||
+          !gate_text(gate_argument(*args, *kwargs, shift, gate.args[0]), name))
+      {
+        return refuse(UNREADABLE_PATH, gate.name);
+      }
       if (judge_search(name, folders, gate.name) != 0) {
         return -1;
       }
@@ -258,12 +218,48 @@ int special_before(Gate &gate, PyObject **args, PyObject **kwargs)
                  judge_search(name + ".oso", folders, gate.name);
     }
     case Special::MxRead: {
-      const std::vector<std::string> search = folder_list(gate_argument(*args, *kwargs, 0, gate.args[1]));
+      std::vector<std::string> search, names(1);
       PyObject *files = gate_argument(*args, *kwargs, 0, gate.args[0]);
-      std::vector<std::string> names = gate.args[0].role == Role::Folders ? folder_list(files) :
-                                                                             std::vector<std::string>{path_text(files)};
+      const bool folders = gate.args[0].role == Role::Folders;
+      bool recognised = folders; /* A folder list read is a list of names; a single name, whether gate_text read one. */
+      if (!folder_list_checked(gate_argument(*args, *kwargs, 0, gate.args[1]), search) ||
+          !(folders ? folder_list_checked(files, names) : gate_text(files, names[0], recognised)))
+      {
+        return refuse(UNREADABLE_PATH, gate.name);
+      }
       for (const std::string &name : names) {
         if (judge_search(name, search, gate.name) != 0) {
+          return -1;
+        }
+      }
+      /* The names just judged, in place of the script's object: the argument check after this and the binding read
+       * them, never the object again (a path object could answer another name the search never judged). A MaterialX
+       * path or search path stays: read with MaterialX's own asString, as its binding reads it. */
+      const bool materialx = files != nullptr && mx_originals.ready &&
+                             (PyObject_TypeCheck(files, (PyTypeObject *)mx_originals.search_path) ||
+                              PyObject_TypeCheck(files, (PyTypeObject *)mx_originals.file_path));
+      if (recognised && files != nullptr && files != Py_None && !PyUnicode_CheckExact(files) &&
+          !PyBytes_CheckExact(files) && !materialx)
+      {
+        PyObject *judged = nullptr;
+        if (folders) {
+          judged = PyList_New(0);
+          for (const std::string &name : names) {
+            PyObject *item = judged ? PyUnicode_DecodeFSDefaultAndSize(name.data(), Py_ssize_t(name.size())) : nullptr;
+            if (item == nullptr || PyList_Append(judged, item) != 0) {
+              Py_XDECREF(item);
+              Py_CLEAR(judged);
+              break;
+            }
+            Py_DECREF(item);
+          }
+        }
+        else {
+          judged = PyUnicode_DecodeFSDefaultAndSize(names[0].data(), Py_ssize_t(names[0].size()));
+        }
+        const int put = judged ? put_argument(args, kwargs, 0, gate.args[0], judged, false) : -1;
+        Py_XDECREF(judged);
+        if (put != 0) {
           return -1;
         }
       }
@@ -271,34 +267,32 @@ int special_before(Gate &gate, PyObject **args, PyObject **kwargs)
     }
     case Special::MxXInclude:
       return gate_xincludes(gate, args, kwargs);
-    case Special::MxSelf:
-      return judge_text(path_text(self), gate.args[0].role == Role::Write, gate.name);
+    case Special::MxSelf: {
+      std::string text;
+      if (!gate_text(self, text)) {
+        return refuse(UNREADABLE_PATH, gate.name);
+      }
+      return judge_text(text, gate.args[0].role == Role::Write, gate.name);
+    }
     case Special::OiioAttribute:
     case Special::OiioCacheAttribute:
-      return judge_attribute(gate, *args, shift);
     case Special::OiioCacheName:
-      return judge_named(gate, *args, *kwargs, cache_folders(self));
     case Special::OiioSharedName:
-      return judge_named(gate, *args, *kwargs, cache_folders(nullptr));
-    case Special::OiioColorConfig: {
-      std::string file = path_text(gate_argument(*args, *kwargs, shift, gate.args[0]));
-      if (gate.kind != Kind::Init) {
-        /* A color operation: its `colorconfig` (a ColorConfig, judged when made) or the default. */
-        PyObject *given = *kwargs ? PyDict_GetItemString(*kwargs, "colorconfig") : nullptr;
-        if (given != nullptr && given != Py_None) {
-          return 0;
-        }
+    case Special::OiioCrashAttribute:
+    case Special::OiioColorConfig:
+    case Special::OiioDefaultConfig:
+    case Special::OiioColorOp:
+    case Special::OiioLut:
+    case Special::OiioMakeTexture:
+      return oiio_before(gate, args, kwargs, self, shift);
+    case Special::RefuseColor:
+      return refuse(COLOR_LIBRARY, gate.name);
+    case Special::OcioFile: {
+      std::string text;
+      if (!gate_text(gate_argument(*args, *kwargs, 0, gate.args[0]), text)) {
+        return refuse(UNREADABLE_PATH, gate.name);
       }
-      return judge_color_config(gate, file, nullptr);
-    }
-    case Special::OiioLut: {
-      const std::string lut = path_text(gate_argument(*args, *kwargs, shift, gate.args[0]));
-      PyObject *given = *kwargs ? PyDict_GetItemString(*kwargs, "colorconfig") : nullptr;
-      PyObject *name = given && given != Py_None ? PyObject_CallMethod(given, "configname", nullptr) : nullptr;
-      const std::string config = text_of(name);
-      Py_XDECREF(name);
-      PyErr_Clear();
-      return lut.empty() ? 0 : judge_color_config(gate, config, lut.c_str());
+      return builtin_config(text) ? 0 : judge_text(text, false, gate.name);
     }
     case Special::OcioEnv: {
       const std::string config = environment_config();

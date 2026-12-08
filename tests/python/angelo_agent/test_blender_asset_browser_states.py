@@ -74,7 +74,7 @@ def window():
 
 
 def area():
-    return next(a for a in window().screen.areas if a.as_pointer() == ctx["area"])
+    return next(a for a in window().screen.areas if a.session_uid == ctx["area"])
 
 
 def region(kind='WINDOW'):
@@ -148,7 +148,7 @@ def fits():
     """Every drawn line and button label, measured here, fits the block (and each label its button)."""
     from angelo_agent.flow_window import chat_view_view
     from angelo_agent import chat_view
-    record = states.drawn.get(area().as_pointer())
+    record = states.drawn.get(area().session_uid)
     if not record:
         return False
     view, scale = chat_view_view(), chat_view.ui_scale()
@@ -210,7 +210,7 @@ def look(key, expected):
     """Capture the list and check it: the counts, the drawn state, teal pixels and fit."""
     shot = capture("asset-states-%s.png" % key)
     teal = teal_in_list(shot)
-    record = states.drawn.get(area().as_pointer()) or {}
+    record = states.drawn.get(area().session_uid) or {}
     seen = {"counts": counts(), "state": record.get("state"), "teal": teal, "lines": record.get("lines"),
             "buttons": record.get("buttons")}
     state["observed"][key] = seen
@@ -231,7 +231,7 @@ def tick():
                 return .2
             from angelo_agent.editor_types import set_editor
             target = max((a for a in window().screen.areas if a.type == 'VIEW_3D'), key=lambda a: a.width * a.height)
-            ctx["area"] = target.as_pointer()
+            ctx["area"] = target.session_uid
             set_editor(window(), target, ui_type='ASSETS')
             state["phase"] = "library"
             return .6
@@ -316,7 +316,7 @@ def tick():
             # Nothing listed is what makes it empty: the library's folder also holds its catalogue, registration and
             # lock files, which Blender's list counts in its total but never lists (d-merged on the stage: 0 of 3).
             if not wait(key, lambda: counts()["ready"] and counts()["listed"] == 0
-                        and (states.drawn.get(area().as_pointer()) or {}).get("state") == "empty"):
+                        and (states.drawn.get(area().session_uid) or {}).get("state") == "empty"):
                 return .2
             seen = look(key, "empty")
             from angelo_agent.ui_text import iface_
@@ -328,11 +328,11 @@ def tick():
             return .3
         if phase == "clicks":   # English, scale 1, the asset marked and the search typed: no results.
             if not wait("clicks", lambda: counts()["ready"] and counts()["listed"] == 0 and counts()["total"] == 1
-                        and (states.drawn.get(area().as_pointer()) or {}).get("state") == "no_results"):
+                        and (states.drawn.get(area().session_uid) or {}).get("state") == "no_results"):
                 area().tag_redraw()
                 return .2
             r = region()
-            hits = dict((action, rect) for rect, action in entry._hits.get((area().as_pointer(), 'WINDOW'), ()))
+            hits = dict((action, rect) for rect, action in entry._hits.get((area().session_uid, 'WINDOW'), ()))
             press(*qa_hit.point(qa_hit.RAW, r, hits["clear_search"]))
             state["phase"] = "cleared"
             return .6
@@ -344,18 +344,18 @@ def tick():
             checks["clear_search_clears_only_the_search"] = (space().params.filter_search == ""
                                                              and space().params.asset_library_reference == 'LOCAL'
                                                              and "clear_search" in acted)
-            checks["after_clearing_no_state_is_drawn"] = (states.drawn.get(area().as_pointer()) or {}).get("state") is None
+            checks["after_clearing_no_state_is_drawn"] = (states.drawn.get(area().session_uid) or {}).get("state") is None
             ctx["material"].asset_clear()
             refresh()
             state["phase"] = "generate"
             return .6
         if phase == "generate":
             if not wait("generate", lambda: counts()["ready"] and counts()["total"] == 0
-                        and (states.drawn.get(area().as_pointer()) or {}).get("state") == "empty"):
+                        and (states.drawn.get(area().session_uid) or {}).get("state") == "empty"):
                 area().tag_redraw()
                 return .2
             r = region()
-            hits = dict((action, rect) for rect, action in entry._hits.get((area().as_pointer(), 'WINDOW'), ()))
+            hits = dict((action, rect) for rect, action in entry._hits.get((area().session_uid, 'WINDOW'), ()))
             windows_before = len(bpy.context.window_manager.windows)
             ctx["workspace"] = window().workspace.name
             press(*qa_hit.point(qa_hit.RAW, r, hits["studio"]))

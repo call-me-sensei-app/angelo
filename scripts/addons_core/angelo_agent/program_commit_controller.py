@@ -11,7 +11,7 @@ import copy
 import time
 from dataclasses import dataclass
 
-from . import exact_fence, grant_authority
+from . import grant_authority, program_context, stage_recheck
 from .chat_settings import clean_options
 from .refusal_codes import RefusalError, error_result
 from .stale_binding import same as same_binding
@@ -163,11 +163,12 @@ class ProgramCommitController:
             job.retain_native_preparation(preparation)
             preparation.writer_retained = True
             self.native_preparation_callbacks_started(call, preparation)
-            if call.name == "angelo_accept_preview" and hasattr(job, "backend"):
-                self._measure(call.metrics, "precondition_ms", lambda: job.backend.verify(job.binding))
-                current, failure = preparation.precondition, None
-            else:
-                current, failure = self._fresh_precondition(call, executor)
+            with program_context.paired_fence(getattr(executor, "window", None)):   # Settled before the span.
+                if call.name == "angelo_accept_preview" and hasattr(job, "backend"):
+                    self._measure(call.metrics, "precondition_ms", lambda: job.backend.verify(job.binding))
+                    current, failure = preparation.precondition, None
+                else:
+                    current, failure = self._fresh_precondition(call, executor)
             self._check_native_preparation(call, preparation, document)
             if failure is not None or not same_binding(current, preparation.precondition):
                 outcome = self._frame_rebind(call, executor)
@@ -209,12 +210,11 @@ class ProgramCommitController:
         try:
             if job is not None:
                 result = job.result if job.closed else job.cancel()
-                if isinstance(result, dict):
-                    cleanup = {name: result[name] for name in ("cleanup_error", "cleanup_warning", "cleanup_pending",
-                                                               "temporary_ids_remaining") if name in result}
+                cleanup = stage_recheck.prepared_cleanup(result)
         except Exception as error:
             cleanup = {"cleanup_error": _preparation_error_result(error)["error"][:1000],
-                       "cleanup_warning": True, "cleanup_pending": True}
+                       "cleanup_warning": True, "cleanup_pending": True,
+                       **stage_recheck.stage_facts(getattr(job, "stage", None))}
             if job is not None and job not in self._native_cleanup:
                 self._native_cleanup.append(job)
         self.record_native_residue(call, preparation, cleanup)
@@ -234,6 +234,7 @@ class ProgramCommitController:
             previous, incoming = raw.get("temporary_ids_remaining"), cleanup.get("temporary_ids_remaining")
             if type(previous) is int and type(incoming) is int:
                 cleanup["temporary_ids_remaining"] = max(previous, incoming)
+            cleanup.update(stage_recheck.merge_kept(raw, cleanup))
             if preparation.restaging:
                 preparation.restaging = False
                 raw.pop("restaging", None)
@@ -293,6 +294,8 @@ class ProgramCommitController:
                 if call.revoked or isinstance(preparation.result, dict) and preparation.result.get("error"):
                     preparation.restaging = False
                     call.commit_result = self._preparation_result(call, preparation.result)
+                if not preparation.restaging and getattr(call, "staging_cleanup", None) and isinstance(call.commit_result, dict):
+                    call.commit_result = stage_recheck.apply_cleanup(call.commit_result, call.staging_cleanup, self.request_checkpoint)
         finally:
             preparation.leaving = False
             call.id, call.name = preparation.invocation_id, preparation.name
@@ -376,7 +379,7 @@ class ProgramCommitController:
                     return raw  # The same approved call restages; this is not its terminal result.
                 raw = {"error": "Native Undo cleanup failed before restaging; inspect the scene",
                        "error_code": "INTERNAL_ERROR", "partial_changes_possible": True}
-            if preparation is not None and not call.mutation_started and isinstance(raw, dict):
+            if (preparation is not None or call.staging_cleanup) and not call.mutation_started and isinstance(raw, dict):
                 # Possible preparation callback effects are distinct from typed
                 # apply. Keep the actual refusal and publication as separate facts.
                 result = dict(raw, undo_published=published, undoable=False)
@@ -421,8 +424,8 @@ class ProgramCommitController:
             return result
         # From the fresh precondition through the journal write to the job's own first
         # verification nothing can change the document: one exact fence (exact_fence),
-        # which the job's hydration ends.
-        with exact_fence.fence():
+        # which the job's hydration ends. The live window is evaluated first, outside it.
+        with program_context.paired_fence(getattr(executor, "window", None)):
             try:
                 if call.name == "angelo_accept_preview" and hasattr(job, "backend"):
                     # begin() has consumed the PreviewStore record. Its immutable
@@ -445,6 +448,8 @@ class ProgramCommitController:
                         # Nothing was written: the stage is discarded and the same
                         # approved program stages again at the current frame.
                         return {"restaging": True, "final": False, "scene_changed": False}
+                    if getattr(call, "staging_cleanup", None):
+                        raise RefusalError("The staged program could not be discarded safely before restaging", code="CLEANUP_FAILED")
                     moment = ("during native preparation; the typed edit was not applied" if preparation is not None
                               else "before commit; the staged result was discarded, nothing changed")
                     if isinstance(outcome, dict):
@@ -478,6 +483,8 @@ class ProgramCommitController:
                 make_error = _preparation_error_result if preparation is not None else error_result
                 result = make_error(error, partial_changes_possible=bool(call.mutation_started),
                                     **({"scene_changed": False} if not call.mutation_started else {}))
+        if isinstance(result, dict) and getattr(call, "staging_cleanup", None):
+            result = stage_recheck.apply_cleanup(result, call.staging_cleanup, self.request_checkpoint)
         if isinstance(result, dict) and result.get("partial_changes_possible"):
             result["request_checkpoint"] = self.request_checkpoint
             if result.get("scene_changed") is False:

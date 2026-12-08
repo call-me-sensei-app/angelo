@@ -12,7 +12,6 @@ import bpy
 from .download_spec import MAX_BYTES
 from .ui_text import iface_, n_
 
-CHIP = n_("File download")   # The card's chip (approval_families.approval_kind): a download changes no scene.
 TITLE = n_("Download a file from {host}")
 KINDS = {"texture": n_("Texture"), "model": n_("3D model"), "hdri": n_("HDRI environment"), "image": n_("Image"),
          "audio": n_("Sound"), "other": n_("File")}

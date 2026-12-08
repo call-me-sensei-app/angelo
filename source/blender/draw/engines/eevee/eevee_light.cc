@@ -8,6 +8,9 @@
  * The light module manages light data buffers and light culling system.
  */
 
+#include "GPU_state.hh"
+#include "GPU_storage_buffer.hh"
+
 #include "draw_debug.hh"
 
 #include "eevee_instance.hh"
@@ -179,6 +182,7 @@ void Light::shape_parameters_set(const blender::Light *la,
   using namespace blender::math;
 
   /* Compute influence radius first. Can be amended by shape later. */
+  this->custom_attenuation = (la->mode & LA_CUSTOM_ATTENUATION) != 0;
   if (is_local_light(this->type)) {
     LightLocalData &l_local = this->local;
     const float max_power = reduce_max(BKE_light_color(*la)) *
@@ -395,6 +399,7 @@ void LightModule::add_world_sun_light(const ObjectKey &key, bool use_diffuse, bo
 void LightModule::begin_sync()
 {
   if (assign_if_different(use_scene_lights_, inst_.use_scene_lights())) {
+    inst_.shadows.mark_viewport_lights_dirty();
     if (inst_.is_viewport()) {
       /* Catch lookdev viewport properties updates. */
       inst_.sampling.reset();
@@ -403,10 +408,13 @@ void LightModule::begin_sync()
 
   /* Disable sunlight if world has a volume shader as we consider the light cannot go through an
    * infinite opaque medium. */
-  use_sun_lights_ = (inst_.world.has_volume_absorption() == false);
+  if (assign_if_different(use_sun_lights_, (inst_.world.has_volume_absorption() == false))) {
+    inst_.shadows.mark_viewport_lights_dirty();
+  }
 
   /* In begin_sync so it can be animated. */
   if (assign_if_different(light_threshold_, max_ff(1e-16f, inst_.scene->eevee.light_threshold))) {
+    inst_.shadows.mark_viewport_lights_dirty();
     /* All local lights need to be re-sync. */
     for (Light &light : light_map_.values()) {
       if (!ELEM(light.type, LIGHT_SUN, LIGHT_SUN_ORTHO)) {
@@ -446,8 +454,15 @@ void LightModule::sync_light(const ObjectRef &ob_ref)
   light.used = true;
   ResourceHandleRange handle = inst_.manager->unique_handle(ob_ref);
   inst_.manager->extract_all_object_attributes(handle, ob_ref);
-  light.resource_id = handle.index();
+  const uint new_resource_id = handle.index();
+  if (light.initialized && light.resource_id != new_resource_id) {
+    /* Draw-manager resource handle indices can shift when other objects are added/removed;
+     * invalidate the viewport culled-light cache so light_buf_ / culling_light_buf_ refresh. */
+    inst_.shadows.mark_viewport_lights_dirty();
+  }
+  light.resource_id = new_resource_id;
   if (inst_.get_recalc_flags(ob_ref) != 0 || !light.initialized) {
+    inst_.shadows.mark_viewport_lights_dirty();
     light.initialized = true;
     light.sync(inst_.shadows,
                ob_ref.object_to_world(),
@@ -477,12 +492,14 @@ void LightModule::end_sync()
   int local_lights_idx = sun_lights_len_;
 
   /* Fill GPU data with scene data. */
+  bool light_removed = false;
   auto it_end = light_map_.items().end();
   for (auto it = light_map_.items().begin(); it != it_end; ++it) {
     Light &light = (*it).value;
     /* Do not discard casters in baking mode. See WORKAROUND in `surfels_create`. */
     if (!light.used && !inst_.is_baking()) {
       light_map_.remove(it);
+      light_removed = true;
       continue;
     }
 
@@ -503,6 +520,13 @@ void LightModule::end_sync()
     inst_.info_append_i18n("Error: Too many lights in the scene.");
   }
   lights_len_ = sun_lights_len_ + local_lights_len_;
+  if (light_removed || sun_lights_len_ != prev_sun_lights_len_ ||
+      local_lights_len_ != prev_local_lights_len_)
+  {
+    prev_sun_lights_len_ = sun_lights_len_;
+    prev_local_lights_len_ = local_lights_len_;
+    inst_.shadows.mark_viewport_lights_dirty();
+  }
 
   /* Resize to the actual number of lights after pruning. */
   lights_allocated = ceil_to_multiple_u(max_ii(lights_len_, 1), LIGHT_CHUNK);
@@ -570,6 +594,7 @@ void LightModule::shape_display_pass_sync()
 
 void LightModule::culling_pass_sync()
 {
+  const bool is_debug = (inst_.debug_mode == eDebugMode::DEBUG_LIGHT_CULLING);
   uint safe_lights_len = max_ii(lights_len_, 1);
   uint culling_select_dispatch_size = divide_ceil_u(safe_lights_len, CULLING_SELECT_GROUP_SIZE);
   uint culling_sort_dispatch_size = divide_ceil_u(safe_lights_len, CULLING_SORT_GROUP_SIZE);
@@ -578,6 +603,9 @@ void LightModule::culling_pass_sync()
   /* NOTE: We reference the buffers that may be resized or updated later. */
 
   culling_ps_.init();
+  if (lights_len_ == 0 && !is_debug) {
+    return;
+  }
   {
     auto &sub = culling_ps_.sub("Select");
     sub.shader_set(inst_.shaders.static_shader_get(LIGHT_CULLING_SELECT));
@@ -589,6 +617,11 @@ void LightModule::culling_pass_sync()
     sub.bind_ssbo("out_key_buf", culling_key_buf_);
     sub.dispatch(int3(culling_select_dispatch_size, 1, 1));
     sub.barrier(GPU_BARRIER_SHADER_STORAGE);
+  }
+  if (local_lights_len_ == 0 && !is_debug) {
+    /* No local lights exist: `visible_count` is guaranteed 0, so Sort is a no-op and
+     * `culling_zbin_buf_` is cleared once to the empty sentinel (0x0000FFFFu) in `set_view()`. */
+    return;
   }
   {
     auto &sub = culling_ps_.sub("Sort");
@@ -623,13 +656,17 @@ void LightModule::culling_pass_sync()
 
 void LightModule::update_pass_sync()
 {
+  auto &pass = update_ps_;
+  pass.init();
+  if (lights_len_ == 0) {
+    return;
+  }
+
   /* TODO(fclem): This dispatch for all light before culling. This could be made better by
    * only running on lights that survive culling using an indirect dispatch. */
   uint safe_lights_len = max_ii(lights_len_, 1);
   uint shadow_setup_dispatch_size = divide_ceil_u(safe_lights_len, CULLING_SELECT_GROUP_SIZE);
 
-  auto &pass = update_ps_;
-  pass.init();
   pass.shader_set(inst_.shaders.static_shader_get(LIGHT_SHADOW_SETUP));
   pass.bind_ssbo("light_buf", &culling_light_buf_);
   pass.bind_ssbo("light_cull_buf", &culling_data_buf_);
@@ -660,6 +697,13 @@ void LightModule::debug_pass_sync()
 
 void LightModule::set_view(View &view, const int2 extent)
 {
+  const bool is_debug = (inst_.debug_mode == eDebugMode::DEBUG_LIGHT_CULLING);
+  if (inst_.shadows.is_static_reusing() && !is_debug) {
+    /* Preserve culled light list, z-bins, tiles, and jittered shadow transforms matching
+     * the reused virtual shadow maps. */
+    return;
+  }
+
   float far_z = view.far_clip();
   float near_z = view.near_clip();
 
@@ -670,8 +714,24 @@ void LightModule::set_view(View &view, const int2 extent)
   culling_data_buf_.view_is_flipped = view.is_inverted();
   culling_data_buf_.push_update();
 
-  inst_.manager->submit(culling_ps_, view);
-  inst_.manager->submit(update_ps_, view);
+  if (local_lights_len_ == 0 && !is_debug) {
+    if (!zbin_cleared_empty_) {
+      /* Match `zbin_main` output for `visible_count == 0` (min_index = 0xFFFF, max_index = 0). */
+      GPU_storagebuf_clear(culling_zbin_buf_, 0x0000FFFFu);
+      GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+      zbin_cleared_empty_ = true;
+    }
+  }
+  else {
+    zbin_cleared_empty_ = false;
+  }
+
+  if (lights_len_ > 0 || is_debug) {
+    inst_.manager->submit(culling_ps_, view);
+  }
+  if (lights_len_ > 0) {
+    inst_.manager->submit(update_ps_, view);
+  }
 }
 
 void LightModule::debug_draw(View &view, gpu::FrameBuffer *view_fb)

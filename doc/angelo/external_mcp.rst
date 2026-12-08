@@ -24,8 +24,9 @@ So the server offers two kinds of tools and nothing else:
   act, cost no model call and leave nothing in the file.
 
 The person stays in charge in Angelo's window: approvals, a goal's Start and Resume, widening the approval mode,
-consent and Undo are theirs. An app can stop its own conversation's turn, as the person's Stop does. macOS (and
-Linux) only for now: Windows needs the named-pipe transport (``external_cli.rst``, "Known gaps").
+consent and Undo are theirs. An app can stop its own conversation's turn, as the person's Stop does. macOS and
+Linux (``test_blender_external_mcp`` runs on both) and, since 2.2.0, Windows, where the local connection is a
+named pipe only the person's account can open (``external_cli.rst``, "Windows named pipe"); see `On Windows`_.
 
 .. contents::
    :local:
@@ -53,11 +54,24 @@ loop, and open a ``.blend`` headless. 2.0.1 removes every direct path, with no c
 Unchanged: the launcher command an app's settings hold (``<bundled python> -I <scripts>/angelo/angelo_mcp.py
 --client <name> --state-dir <state>``), so an existing Codex ``config.toml`` entry or Claude Code ``claude mcp add``
 entry keeps working and simply sees the new tools; the per-app key and its proof; the private local socket; Connect,
-Copy setup and Disconnect. 2.0.1 also removes the per-app script consent: an app's conversation offers the same script
+Copy Setup and Disconnect. 2.0.1 also removes the per-app script consent: an app's conversation offers the same script
 choices as any chat (`Script approvals`_).
 
 Other MCP servers: Angelo offers, installs and manages none, and blocks none. It writes only its own ``angelo``
 entry in an app's settings and keeps every other entry as it is (`Connecting an app`_).
+
+Using Angelo MCP vs. third-party Blender MCPs
+---------------------------------------------
+
+Connect external agents to Angelo through **Angelo's own MCP server** rather than installing a generic third-party
+Blender MCP add-on inside Angelo. A generic Blender MCP bypasses Angelo's agent runtime and runs unverified raw
+``bpy`` snippets, losing Angelo's closed typed modeling/rigging/anime/shape-key operations, staged verification and
+Undo guarantees, compact scene observations, warm prompt-cache optimization, and Team/Enterprise governance.
+
+External creative MCP servers (such as Fal, Higgsfield, Scenario, or Magnific) compose cleanly alongside Angelo MCP:
+external agents can keep using their own media-generation MCPs and pass resulting images, textures, or 3D assets into
+Angelo via chat attachments or Media Studio, or configure the provider directly in **Preferences > AI Providers** so
+Angelo's agent can invoke it natively.
 
 Architecture
 ============
@@ -107,7 +121,7 @@ Module                          Responsibility
 ``external_mcp_visibility.py``  The launcher's visibility tools
 ``external_clients.py``         Connected apps: registry and per-app keys
 ``external_setup.py``           Adding Angelo to an app's MCP settings
-``external_ui.py``              Connect, Disconnect, Copy setup, the status-bar
+``external_ui.py``              Connect, Disconnect, Copy Setup, the status-bar
                                 notice of an app's conversation waiting for the
                                 person
 ``providers_page_external.py``  The Preferences card, as data
@@ -317,7 +331,12 @@ The External conversation
 
 Each app has one ``External: <app>`` conversation per open document, created like a new chat; its first row says
 *MCP app '<app>' works with Angelo's agent here. Approve or decline what the agent asks, press Stop to end its work
-and Undo or restore as in any chat. The app can never approve.* Its approval mode is **Approve for me** (bounded typed
+and Undo or restore as in any chat. The app can never approve.* ``<app>`` is the app's name (*Claude Code*), never its
+connection label (``claude-code``); a connection the person named keeps that name, and one named like another app
+says what it is (*codex (MCP app)*), so no two read alike. The same name (``external_app_names.display_name`` of the
+label and its registry app) is used everywhere the person or Angelo's agent reads it: the conversation's title and
+notice, what the agent is told to point to, the session page and the person's own launch while a hidden session
+runs. Its approval mode is **Approve for me** (bounded typed
 edits run, anything else asks), Ask when ``RequireAskForEdits`` holds; the person may change it there. A
 conversation follows what the window shows: after a file is opened or the window shows another scene, the app's next
 ``angelo_send`` moves to a fresh conversation on it and says so (``moved``), keeping the stricter approval mode as a
@@ -369,8 +388,8 @@ Connecting an app
 =================
 
 Preferences > AI Providers > **External AI apps (MCP)** lists Claude Code, Codex, Claude Desktop, Cursor and VS Code,
-each MCP app connected by Copy setup, and *MCP app* for any other MCP client, each with a button that names what it
-does ("Connect Claude Code", "Connect Codex"; "Copy setup" for the others and for an app not found). The card says
+each MCP app connected by Copy Setup, and *MCP app* for any other MCP client, each with a button that names what it
+does ("Connect Claude Code", "Connect Codex"; "Copy Setup" for the others and for an app not found). The card says
 what an app gets: *Works through Angelo's agent: sends it messages, follows its progress and sees what it sees.* Every
 button that grants takes only the person's click (``grant_operators.rst``). A click on Connect:
 
@@ -388,35 +407,44 @@ Codex           ``$CODEX_HOME/config.toml`` (``~/.codex``), ``[mcp_servers.angel
 =============== ======================================================================
 
 ``external_setup`` also knows Claude Desktop, Cursor and VS Code settings (tested), but the card writes settings only
-for the two apps above. Any MCP client can use Angelo with the snippet **Copy setup** gives: the click is the person's
+for the two apps above. Any MCP client can use Angelo with the snippet **Copy Setup** gives: the click is the person's
 act in the window, as Connect is, so it connects the app in Angelo (steps 1 and 3; ``external_copy``) and copies the
 snippet to paste into the app's MCP settings; it never writes the app's own settings.
 
 * **Connected** means a record with a key Angelo can read: a record whose key is missing or unusable shows as not
-  connected, and Copy setup registers it again. Copying again otherwise keeps the key.
+  connected, and Copy Setup registers it again. Copying again otherwise keeps the key.
 * **One client per app**, so attribution, consent and revocation stay per app: Claude Desktop, Cursor and VS Code
-  have their own clients (``claude-desktop``, ``cursor``, ``vscode``), and each Copy setup on the *MCP app* row
+  have their own clients (``claude-desktop``, ``cursor``, ``vscode``), and each Copy Setup on the *MCP app* row
   connects a new one (``mcp-app``, ``mcp-app-2``, ...), shown as its own row with its own Disconnect.
 * **The snippet takes the app's form**: a ``[mcp_servers.angelo]`` table for Codex's ``config.toml``, ``servers``
   with ``"type": "stdio"`` for VS Code, and ``mcpServers`` JSON for the others. It holds no key or token (the
   launcher reads the key from Angelo's private store). It does hold the absolute paths of Angelo's bundled Python and
   state folder, which name the account: clipboard managers and sync tools keep what is copied (accepted; nothing
   secret is in it).
-* A connected Claude Code or Codex that is installed without Angelo's entry offers **Connect** again, on the card and
-  in the chat bar's menu.
+* A connected Claude Code or Codex that is installed without Angelo's entry offers **Connect** again, on the card and in
+  the chat bar (:menuselection:`+ --> Apps and settings --> Connect Claude Code` or
+  :menuselection:`+ --> Apps and settings --> Connect Codex`).
 * An entry that starts another Angelo build's server offers **Connect** too ("Two Angelo builds" below).
 * **Disconnect** says what it did: "Removed Angelo from <app>" when it removed the app's entry, or that it
   disconnected in Angelo and the entry, if the person pasted one, is theirs to remove. It deletes the key and the
   registry record; a client still configured with the old entry then gets "This app was disconnected in Angelo", and
   a reconnect rotates the key.
-* On Windows, Connect and Copy setup refuse alike until the named pipe ships.
 
 Only the ``angelo`` entry is ever written or removed; every other server and setting is kept. An edited file is
 replaced atomically with its previous content kept as ``<file>.angelo-backup``. A file Angelo cannot write back
 exactly (JSON with comments, duplicate keys or numbers out of range, a Codex ``angelo`` entry in inline-table form, or
 any Codex edit that would change anything but Angelo's entry once parsed) is never rewritten; a settings file that is
-a link is written through it: the card says so and offers **Copy setup** to paste by hand. The key never goes into an
+a link is written through it: the card says so and offers **Copy Setup** to paste by hand. The key never goes into an
 app's settings, which an editor may sync or a dotfile repository may hold.
+
+**Why something failed is said in Angelo's own words**, translated where shown: a Connect that failed is an alert in
+the error colour on its row, with Copy setup first as the way out (``external_setup_text``; an operating-system error
+by its number, ``display_text.os_reason``). The operating system's and other programs' own words ("Access is
+denied.", a CLI's stderr, a parser's message) go to the system console only (UI audit 2.2.0, MW-4b). A state that
+keeps every app out is a warning notice above the card's rows, saying why and what to do (MW-9): another Angelo holds
+the connection (quit it), the connection is unavailable (Angelo retries by itself; quit another Angelo if one is
+open), it stopped after an internal error (turn access off and on), or the environment turned it off (remove the
+setting, restart). A managed policy that turns access off is the card's lock line instead.
 
 **Codex loads Angelo's tools on demand.** Claude Code gives its model every tool and the server's instructions with
 the first request. Codex 0.163 decides by model: GPT-6 models run in code mode (one JavaScript ``exec`` tool, other
@@ -426,6 +454,42 @@ description, so they stay short (under 2 KB: who Angelo is, that its agent does 
 approves). With Codex a request should mention Angelo ("in my Angelo scene ..."), or the model may not look for
 Angelo's tools at all. Measured unbilled against a stand-in model on 2026-10-21 (Codex 0.163.0); the same holds for
 any MCP server.
+
+On Windows
+----------
+
+The same card, buttons, keys and launcher; what differs is where things live (``external_setup``):
+
+=============== ======================================================================
+App             Windows settings file (``%APPDATA%`` = ``AppData\Roaming``)
+=============== ======================================================================
+Claude Code     its own CLI, as on macOS
+Codex           ``%USERPROFILE%\.codex\config.toml`` (``CODEX_HOME`` wins)
+Claude Desktop  ``%APPDATA%\Claude\claude_desktop_config.json``; the Microsoft
+                Store / WinGet (MSIX) build reads only its virtualized copy,
+                ``%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\...``,
+                which is written whenever that package is installed
+Cursor          ``%USERPROFILE%\.cursor\mcp.json``
+VS Code         ``%APPDATA%\Code\User\mcp.json``
+=============== ======================================================================
+
+* **Finding apps.** Besides its settings folder, an app counts as installed where its Windows installer puts it
+  (``%LOCALAPPDATA%\AnthropicClaude``, ``%LOCALAPPDATA%\Programs\cursor``, ``...\Microsoft VS Code`` per user or
+  per machine, the Claude MSIX package), and a CLI (``claude``, ``codex``) is also looked for in the folders npm,
+  pnpm, Volta, Scoop, WinGet and Chocolatey use and in the PATH Windows saved in the registry (an install made after
+  Angelo started), as Angelo's own connections find them (``cli_windows``); a folder or program another account could
+  change is never used (``ai_providers.rst``, "Only folders nobody else can change").
+* **Claude Code's CLI.** npm installs ``claude`` as a ``.cmd`` shim, and a batch file runs through cmd.exe, which
+  parses its arguments again (the launcher's paths have spaces). Connect starts the shim's ``node.exe`` and script
+  directly; a batch file that is no recognised shim is refused unless its arguments are plain, and the card offers
+  Copy Setup. No console window appears.
+* **The command** an app's settings hold is ``<install>\5.3\python\bin\python.exe -I
+  <install>\5.3\scripts\angelo\angelo_mcp.py --client <name> --state-dir <state>``, as on macOS.
+* **Stdio is UTF-8** on every platform (``external_mcp.utf8_stdio``): under ``-I`` Python ignores ``PYTHONUTF8``, and
+  Windows gives pipes the ANSI code page, which garbled a prompt's non-ASCII text and ended the launcher on a reply
+  character outside it.
+* **Keys** live in ``<state>\mcp\keys`` with this user's protected access list (``external_cli.rst``, "Windows
+  named pipe", "Private files").
 
 Two Angelo builds
 -----------------
@@ -500,6 +564,24 @@ Organization policy
 computer too). ``RequireAskForEdits`` and ``AllowAutoApproval`` apply to External conversations as to chats. A Team's
 model and spend policy applies to the team connection the conversation runs on.
 
+Since 2.2.0 an organization also decides which apps may work here and what they may do (``enterprise_policy.rst``,
+"External AI apps"; managed policy and the console's desktop app policy, the stricter winning, app lists meeting):
+``AllowExternalApps``, ``ExternalApps`` (the app kind of the row the person connected from, ``app_policy.APPS``; not a
+verified program) and ``AllowExternalAppSteering`` (only looking: ``app_policy.LOOKING``). ``ExternalHost.drain``
+checks every app command against the tick's effective policy (``app_policy.refusal``) where it already re-authorizes
+the key; a refusal is ``code: refused`` with ``result.reason: organization_policy`` and an English ``message`` (all of
+it reaches the app's model, so nothing in it is translated), which the launcher turns into the tool's ``isError``
+result with ``code: organization_policy``. A policy change takes the revoke path on the first tick after it reaches
+the window (``ExternalHost.follow_policy``; ``external_access.revoke(looking=True)`` when only steering ended), and a
+conversation's waiting app messages follow the policy itself, so one loaded again never sends them
+(``external_access.revoked``). An app that may only look never starts a conversation by looking. Inside a hidden
+Angelo only ``angelo_close_file`` stays open to an app the policy refuses outright. The card locks a refused row (``app_policy.lock_rows``), Connect and Copy Setup refuse it
+(``external_ui._refused``, ``external_copy.copy_setup``), and ``angelo_open_file`` refuses before a hidden Angelo
+starts (``external_mcp_hidden.policy_refusal``; inside the hidden app every command goes through ``drain`` too).
+``AllowAddOnServers`` covers the other way in: while it refuses, only Angelo's own servers accept connections in
+Angelo (``addon_servers``; Angelo's listeners, the CLI socket included, authorize their sockets with
+``addon_servers.permit``).
+
 Revoking access
 ===============
 
@@ -539,13 +621,13 @@ first time, they also connect a model there (a subscription, an API key or their
 so instead.
 
 **Headless (hidden window).** Maintainer: "Headless to me just means don't open the window, but it should still
-interact with Angelo." The headless form is Angelo itself with its window kept off screen (macOS), so the connection,
+interact with Angelo." The headless form is Angelo itself with its window kept off screen (macOS, Windows), so the connection,
 model, routing and policy are the window's and no new credential path exists. ``angelo_open_file {"file", "caps"}``
 starts it on a working copy beside the file (refused while Angelo is already open), ``angelo_file_status`` and
 ``angelo_close_file`` follow and end it, and every other agent tool reaches it as it reaches a window. While it is
 hidden a waiting approval is relayed read-only in ``state.approval``: the app may decline it
 (``angelo_answer_approval``), approve answers ``needs_person``, and ``angelo_show`` brings the window up so the person
-answers there. Design, lifecycle and its break-it reviews: ``mcp_headless_window.rst``.
+answers there (or you bring it up by opening Angelo again from the Start menu on Windows). Design, lifecycle and its break-it reviews: ``mcp_headless_window.rst``.
 
 Live session page
 =================
@@ -657,6 +739,22 @@ model round on the app's side per settled moment, not per streamed token. ``ange
 turn does; observation tools start no request. ``check_external_agent_live.py`` reports every agent call's
 p50/p75/max (idle reads, status, scene, viewport, sends, long polls); ``bench_external_mcp_latency.py`` the launcher's
 own round trip.
+
+**The local connection itself** (``tests/python/angelo_agent/measure_cli_round_trip.py``: connect, the token
+handshake, one request and its answer, close, against a handler that answers at once; 500 requests after 50 warm-up,
+every one counted; Python 3.13 from Angelo 2.1.0's bundle on both; 2026-11-26):
+
+========================================== ================= ============ ============ =====================
+Machine                                    Transport         Status p50   Status p95   256 KiB answer p50
+========================================== ================= ============ ============ =====================
+Mac 1, Apple M4 Pro, macOS 26              Unix socket       0.26 ms      0.39 ms      1.19 ms
+GCP n1-standard-16 (T4 vWS), Windows       Named pipe        2.82 ms      3.36 ms      5.18 ms
+========================================== ================= ============ ============ =====================
+
+The two machines differ (a laptop against a cloud VM), so the table states each one's own number, not a ratio of
+the transports. On the Windows VM a request took 4.0–4.2 ms (p50) before two changes measured there: the Win32
+API objects built once instead of per call (to 2.82 ms; without the pipe's per-process caches, 3.10 ms). Either way
+it is a small part of an agent call, whose model round takes seconds.
 
 Looks
 =====
@@ -775,7 +873,10 @@ Validation
   updates and long-poll wake; picture ids; scene and viewport add no row; settings choose a connected model and only
   narrow the approval; new chat; goals from the app's words; no connection answers ``needs_connection`` and sets the
   prompt; untrusted framing; rate limits; moves; not open), ``test_native_external_mcp.py`` (registry and keys, the
-  handshake's proof and revocation, no tool call reaches Angelo's tools) and ``test_native_external_setup.py``.
+  handshake's proof and revocation, no tool call reaches Angelo's tools), ``test_native_external_setup.py`` and
+  ``test_native_external_setup_windows.py`` (Windows settings files including Claude Desktop's MSIX folder, installed
+  apps, CLIs beyond PATH, Claude Code's npm shim started as ``node.exe`` and its script, UTF-8 stdio on a cp1252
+  locale).
 * Visibility: ``test_native_external_window.py`` (the window picture's layout and composition, every look result,
   the budget, the bounded facts, the Rendered refusal); ``test_native_external_visibility.py`` (the real launcher and
   host: a read that raises answers alone, a compiling look answers busy and is cancelled, the budget across apps,

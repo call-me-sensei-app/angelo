@@ -241,10 +241,11 @@ def hold(chat, shown_key):
         chat._held_at = chat._writer_wanted = None   # Shown: nothing to yield (``yield_writer``).
         return False
     import time
+    from .tool_deadlines import folder_import
     now, last = time.monotonic(), getattr(chat, "_held_at", None)
     chat._held_at = now
     for call in list(getattr(chat, "pending", {}).values()) if last is not None else ():
-        if getattr(call, "expires", None) is not None:   # Its lifetime does not run while it waits (R2-M-1).
+        if getattr(call, "expires", None) is not None and not folder_import(call):
             call.expires += now - last
     voice = getattr(chat, "voice", None)
     if voice is not None and not getattr(voice, "_ended_away", False):

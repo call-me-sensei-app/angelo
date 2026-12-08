@@ -6,23 +6,31 @@ Shared by the agent (``studio_agent``), Generation Flows and the Studio editor; 
 controls are its fal or BytePlus capability table (``studio_agent_video``); a fal 3D model's are ``fal_3d``'s.
 """
 
-from .provider_registry import GEMINI_IMAGE_CONTROLS
+from .provider_registry import GEMINI_IMAGE_CONTROLS, SEEDREAM_IMAGE_CONTROLS, SPECS, service_mode
 from .studio_agent_video import kind_of, video_capabilities
 from .studio_state import ASPECTS
 from .refusal_codes import coded
 
 
 def capabilities(mode, model=""):
-    if kind_of(mode, model) == "VIDEO":
+    mode = service_mode(mode) if mode in SPECS else mode
+    kind = kind_of(mode, model)
+    if kind == "VIDEO":
         return video_capabilities(mode, model)
     if mode == "fal_api":
+        if kind == "IMAGE":
+            from .fal_image import controls
+            return controls(model)
         from .fal_3d import controls
         return controls(model)
     if mode in {"tripo_api", "meshy_api"}:
         return {"polycount": {"minimum": 48 if mode == "tripo_api" else 100,
             "maximum": (50000 if model.startswith("P2-") else 1500000) if mode == "tripo_api" else 300000},
             "texture": [False, True], "references_max": 1}
-    controls = {"aspect": list(ASPECTS), "resolution": ["2K", "4K"] if mode == "seedream_api" else ["1K", "2K", "4K"], "references_max": 4}
+    resolutions = (list(SEEDREAM_IMAGE_CONTROLS[model]["resolution"])
+                   if mode == "seedream_api" and model in SEEDREAM_IMAGE_CONTROLS
+                   else ["2K", "4K"] if mode == "seedream_api" else ["1K", "2K", "4K"])
+    controls = {"aspect": list(ASPECTS), "resolution": resolutions, "references_max": 4}
     if mode == "gemini_images_api" and model in GEMINI_IMAGE_CONTROLS:
         # Studio's offered values, limited to what this exact model documents.
         documented = GEMINI_IMAGE_CONTROLS[model]
@@ -35,13 +43,19 @@ def capabilities(mode, model=""):
 
 
 def generation_options(mode, model, supplied):
+    mode = service_mode(mode) if mode in SPECS else mode
     controls = capabilities(mode, model)
     if set(supplied) - (set(controls) - {"references_max", "references_min"}):
         raise coded(ValueError("This model does not support the requested Studio controls; inspect the catalog"),
                     "VALIDATION")
-    defaults = {"polycount": 10000, "texture": True} if mode in {"tripo_api", "meshy_api", "fal_api"} else {"aspect": "1:1", "resolution": "2K"}
+    kind = kind_of(mode, model)
+    defaults = {"polycount": 10000, "texture": True} if kind == "3D" else {"aspect": "1:1", "resolution": "2K"}
     if mode == "openai_images_api":
         defaults.update(quality="auto", background="auto", size="")
+    elif mode == "fal_api" and kind == "IMAGE":
+        defaults["size"] = ""
+        if "background" in controls:
+            defaults["background"] = "auto"
     options = dict(defaults, **supplied)
     for key, value in options.items():
         constraint = controls[key]

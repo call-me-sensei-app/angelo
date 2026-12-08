@@ -67,6 +67,10 @@ def run(provider, context, native_id, turns, params, attempt):
     emit("Thinking")
     if recorded:  # Codex holds the message in the thread already: the model must not see it twice.
         params = dict(params, input=[{"type": "text", "text": note}])
+    from . import codex_connect
+    retry_key = codex_connect.turn_affinity_key(provider, native_id, params, retry_attempt=1)
+    if retry_key:
+        params = dict(params, cacheAffinityKey=retry_key)
     try:
         status, fence, _ = send(provider, context, params, attempt)
     except TurnStartAbandoned:

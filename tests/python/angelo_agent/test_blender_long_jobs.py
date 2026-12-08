@@ -55,7 +55,7 @@ bpy.context.preferences.use_preferences_save = False
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import long_jobs_fixtures as fx  # noqa: E402
-from angelo_agent import job_host, job_outputs, job_runners, job_settings, job_ui  # noqa: E402
+from angelo_agent import job_bakes, job_host, job_outputs, job_runners, job_settings, job_ui  # noqa: E402
 from angelo_agent.blender_tools import BlenderExecutor  # noqa: E402
 from angelo_agent.files import FileWorkspace  # noqa: E402
 from angelo_agent.scene_queries import object_handle  # noqa: E402
@@ -133,6 +133,17 @@ def running_with_progress(key):
     if ended(record):
         raise AssertionError("%s (%s) ended before it could be cancelled: %s" % (key, record["id"], record["status"]))
     return record["status"] == "running" and record["progress"] > 0.0
+
+
+def frames_left(key):
+    """Frames of an animation job Blender has not finished, counted now from the job's own staging (its runner), while
+    Blender's render job still runs; 0 once it ended. The file load waits for two: a whole frame not yet started is
+    then left when the load stops the render, however fast the machine renders (a 56-core VM rendered six 160 px
+    frames between two polls and the job published them)."""
+    runner = job_ui.manager().runners.get(ctx[key]["id"])
+    if runner is None or not bpy.app.is_job_running('RENDER'):
+        return 0
+    return runner.total - runner._frames_done()
 
 
 def hidden_left():
@@ -265,13 +276,17 @@ def step():
         go("bake")
     elif phase == "bake" and running_with_progress("bake"):
         check("texture_bake_runs_on_cycles", scene.render.engine == 'CYCLES')
+        from _bpy import _angelo_jobs   # A plain bake is not quiet: the status bar draws its progress (the control
+        check("a_plain_bake_shows_its_progress_in_the_status_bar",   # for the texture set's quiet bake, maps_job).
+              _angelo_jobs.progress_shown(scene, "OBJECT_BAKE") is True)
         cancel(ctx["bake"])
         go("bake_end")
     elif phase == "bake_end" and ended(ctx["bake"]):
         stopped(ctx["bake"], "texture_bake")
         progress_ok(ctx["bake"], "texture_bake")
-        check("cancelled_bake_puts_the_image_back", ctx["bake"]["status"] == "cancelled"
-              and fx.pixels(ctx["image"]) == ctx["pixels"] and "put back" in ctx["bake"]["receipt"]["note"])
+        check("cancelled_bake_preserves_original_pixels", ctx["bake"]["status"] == "cancelled"
+              and fx.pixels(ctx["image"]) == ctx["pixels"]
+              and ctx["bake"]["receipt"]["note"] in {job_bakes.PUT_BACK, job_bakes.NOT_PUBLISHED})
         check("bake_restores_the_engine", scene.render.engine == 'BLENDER_EEVEE' and scene.cycles.samples == 16)
         ctx["bake2"], _ = start_job({"kind": "BAKE_TEXTURE", "target": object_handle(ctx["plane"]), "samples": 4,
                                      "output": "baked"})
@@ -392,10 +407,13 @@ def step():
         check("simulation_bake_done_and_packed", ctx["sim2"]["status"] == "done" and fx.has_bake(ctx["sim_object"]))
         check("crash_keeps_whole_frames_and_removes_other_staging", fx.crash_reconciliation(OUT / "crash-state", WS))
         scene.frame_end = 40
+        # Frames that take a while, so the file load (which waits for two frames left, frames_left) finds them on a
+        # fast machine too: a 56-core Linux VM rendered six 160 x 160 frames between two polls.
         ctx["closing"], _ = start_job({"kind": "RENDER_ANIMATION", "output": "renders/closing", "samples": 2048,
-                                       "resolution": [160, 160], "frame_start": 1, "frame_end": 6})
+                                       "resolution": [640, 640], "frame_start": 1, "frame_end": 6})
         go("closing")
-    elif phase == "closing" and running_with_progress("closing"):
+    elif phase == "closing" and running_with_progress("closing") and frames_left("closing") >= 2:
+        state["frames_left_at_load"] = frames_left("closing")
         bpy.ops.wm.open_mainfile(filepath=str(OUT / "saved-during-job.blend"))
         ctx["reopened_at"] = time.monotonic()
         go("reopened")

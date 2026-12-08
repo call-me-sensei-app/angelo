@@ -10,6 +10,8 @@ import time
 
 import bpy
 
+from .id_session import original_uid
+
 SIZE = (64, 64)
 TICK_SECONDS = 0.03      # A tick of first draws starts no further draw once this much of it is spent.
 CHUNK_MAX = 8            # At most this many objects in one first draw (one of them bringing new pipelines).
@@ -31,11 +33,6 @@ class _World:
     object (``only=[]``, the world alone), first-drawn by a draw of the whole scene, since a new world can give every
     object passes it did not draw before (a sun it lights the scene with casts shadows)."""
     name = "World"
-
-    @staticmethod
-    def as_pointer():
-        return 0
-
 
 WORLD = _World()
 
@@ -188,11 +185,13 @@ def _alive(obj):
         return False
 
 
-def _pointer(obj):
+def _draw_uid(obj):
+    if obj is WORLD:
+        return 0
     try:
-        return obj.as_pointer()
-    except (AttributeError, ReferenceError):
-        return id(obj)
+        return original_uid(obj)
+    except ReferenceError:
+        return None
 
 
 def book(pace):
@@ -211,7 +210,7 @@ def _batch(objects, pace):
     done, drawn = book(pace)
     while objects:
         obj, keys = objects.pop(0)
-        if (_pointer(obj), keys) not in done and _alive(obj):
+        if _alive(obj) and (_draw_uid(obj), keys) not in done:
             break
     else:
         return [], None
@@ -221,7 +220,7 @@ def _batch(objects, pace):
     while len(batch) < limit and index < len(objects) and index < 64:
         other, other_keys = objects[index]
         fits = (other_keys is None) if keys is None else (other_keys is not None and other_keys <= drawn | seen)
-        if fits and (_pointer(other), other_keys) not in done and _alive(other):
+        if fits and _alive(other) and (_draw_uid(other), other_keys) not in done:
             batch.append((other, other_keys))
             seen |= other_keys or set()
             del objects[index]
@@ -256,6 +255,7 @@ def first_draws(window, objects, area=None, pace=None):
             continue
         first = False
         only = [obj for obj, _keys in batch]
+        drawn_objects = [(_draw_uid(obj), entry) for obj, entry in batch]
         if WORLD in only:
             only = None   # The world's first draw: the whole scene (_World).
         try:
@@ -264,7 +264,7 @@ def first_draws(window, objects, area=None, pace=None):
             objects[:0] = batch   # Never done by failing (VW9-M-1): kept, and the view answers BROKE.
             raise
         done, drawn = book(pace)
-        done.update((_pointer(obj), entry) for obj, entry in batch)   # Its keys too: changed, drawn again.
+        done.update(drawn_objects)   # Its keys too: changed, drawn again.
         drawn |= keys or set()
         pace["solo"] = spent > SLOW
         if keys is None:

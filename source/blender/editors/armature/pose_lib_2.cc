@@ -122,6 +122,12 @@ static void poselib_backup_posecopy(PoseBlendData *pbd)
 /* Auto-key/tag bones affected by the pose Action. */
 static void poselib_keytag_pose(bContext *C, Scene *scene, PoseBlendData *pbd)
 {
+  /* Angelo: mirror `animrig::pose_apply_action`'s effective per-rig selection rule (raw selection
+   * decides whether selection restricts the blend, and `BKE_pose_channel_find_selected_names`
+   * applies visibility per rig). Checking `BKE_pose_backup_is_selection_relevant` bypassed
+   * visibility when every bone kept its raw `POSE_SELECTED` flag after hiding a bone collection. */
+  const bool restrict_to_selected = animrig::any_bone_selected(pbd->objects.as_span());
+
   for (Object *ob : pbd->objects) {
     if (!animrig::autokeyframe_cfra_can_key(scene, &ob->id)) {
       return;
@@ -137,14 +143,25 @@ static void poselib_keytag_pose(bContext *C, Scene *scene, PoseBlendData *pbd)
 
     bPose *pose = ob->pose;
     bAction *act = poselib_action_to_blend(pbd);
-    const bArmature *armature = id_cast<const bArmature *>(ob->data);
+    const bke::BoneNameSet selected_bone_names =
+        restrict_to_selected ? bke::BKE_pose_channel_find_selected_names(ob) : bke::BoneNameSet{};
 
     animrig::Slot &slot = animrig::get_best_pose_slot_for_id(ob->id, act->wrap());
 
     /* Storing which pose bones were already keyed since multiple FCurves will probably exist per
      * pose bone. */
     Set<bPoseChannel *> keyed_pose_bones;
-    auto autokey_pose_bones = [&](FCurve * /* fcu */, const char *bone_name) {
+    PointerRNA ob_ptr = RNA_id_pointer_create(&ob->id);
+    auto autokey_pose_bones = [&](FCurve *fcu, const char *bone_name) {
+      /* Angelo: skip curves the blend skipped (muted, disabled, in a muted group, or empty) and
+       * bones outside the blend's effective per-rig selection before resolving paths, because
+       * resolving lazily allocates registered PointerProperty groups. */
+      if (!animrig::pose_fcurve_is_evaluatable(*fcu)) {
+        return;
+      }
+      if (restrict_to_selected && !selected_bone_names.contains(bone_name)) {
+        return;
+      }
       bPoseChannel *pchan = BKE_pose_channel_find_name(pose, bone_name);
       if (!pchan) {
         /* This bone cannot be found any more. This is fine, this can happen
@@ -152,12 +169,13 @@ static void poselib_keytag_pose(bContext *C, Scene *scene, PoseBlendData *pbd)
          * bone itself was renamed or removed. */
         return;
       }
-      if (BKE_pose_backup_is_selection_relevant(pbd->pose_backup) &&
-          !animrig::bone_is_selected(armature, {pchan, pchan->bone_get(*ob)}))
-      {
+      if (keyed_pose_bones.contains(pchan)) {
         return;
       }
-      if (keyed_pose_bones.contains(pchan)) {
+      /* Angelo: only a curve that writes a component of this rig's property (as evaluation
+       * decides it) makes its bone affected; a malformed array index keys nothing. */
+      PathResolvedRNA resolved;
+      if (!BKE_animsys_rna_path_resolve(&ob_ptr, fcu->rna_path_parsed(), fcu->array_index, &resolved)) {
         return;
       }
       /* This mimics the Whole Character Keying Set that was used here previously. In the future we

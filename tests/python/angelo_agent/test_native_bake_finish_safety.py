@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 from types import ModuleType
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
 
@@ -32,12 +32,15 @@ class Pixels(list):
 
 class Image:
     def __init__(self, name, changed=False):
-        self.name, self.is_dirty = name, changed
+        self.name = name
+        self.session_uid = suite_isolation.next_session_uid()
+        self.angelo_pixel_revision, self.angelo_source_revision = int(changed), 0
         self.pixels = Pixels(AFTER if changed else BEFORE)
         self.updates = 0
 
     def update(self):
         self.updates += 1
+        self.angelo_pixel_revision += 1
 
 
 class BakeFinishTests(unittest.TestCase):
@@ -47,26 +50,51 @@ class BakeFinishTests(unittest.TestCase):
             cls.bakes = importlib.import_module("angelo_agent.job_bakes")
             cls.targets = importlib.import_module("angelo_agent.job_bake_targets")
 
-    def runner(self, changed, *, clean=True, restorable=True):
+    def runner(self, changed, *, restorable=True):
         runner = self.bakes.TextureBakeRunner.__new__(self.bakes.TextureBakeRunner)
         runner.images = [Image("Material%d" % index, wrote) for index, wrote in enumerate(changed)]
-        runner.clean = [clean] * len(changed)
         runner.snapshots = [(image, BEFORE[:]) for image in runner.images] if restorable else []
-        runner.created = runner.staging = runner.output = None
-        runner.outcome, runner.restorable, runner.reload = "complete", restorable, []
+        runner.destination_evidence = {   # Keyed as the native handoff is: destination_uid (32-bit session UID).
+            self.targets.destination_uid(image): self.targets.DestinationWrite(
+                self.targets.destination_revisions(image), wrote, False)
+            for image, wrote in zip(runner.images, changed)
+        }
         runner._outputs = lambda: []  # File naming is independent of the pixels under test.
         return runner
 
+    def test_cleanup_before_a_runner_has_allocated_any_state(self):
+        runner = self.bakes.TextureBakeRunner.__new__(self.bakes.TextureBakeRunner)
+        runner.abandon()
+        self.assertEqual(runner._finish(True), ("cancelled", "", {"note": self.bakes.NOT_PUBLISHED}))
+
+    def evidence(self, runner):
+        return self.targets.destination_results(runner.images, runner.destination_evidence)[0]
+
+    def test_a_refused_image_keeps_the_change_and_every_other_image_goes_back(self):
+        """A destination edited before a write belongs to the artist. Another job-owned write goes back."""
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                runner = self.runner([False, True])
+                edited = runner.images[0]
+                edited.pixels.foreach_set(AFTER)
+                edited.update()
+                runner.destination_evidence[self.targets.destination_uid(edited)] = self.targets.DestinationWrite((0, 0), False, True)
+                status, reason, receipt = runner._finish(stopped)
+                self.assertEqual(runner.images[0].pixels, list(AFTER), "the refused image keeps the person's change")
+                self.assertEqual(runner.images[1].pixels, list(BEFORE), "what the bake wrote goes back")
+                self.assertEqual(receipt["note"], self.bakes.PUT_BACK)
+                self.assertEqual(status, "cancelled" if stopped else "failed")
+                if not stopped:
+                    self.assertEqual(reason, self.bakes.DESTINATION_CHANGED)
+
     def test_mixed_result_restores_every_image_before_discarding_backups(self):
-        for clean in (True, False):
-            with self.subTest(clean=clean):
-                runner = self.runner([True, False], clean=clean)
-                self.assertEqual(runner._evidence(), [True, False])
-                status, reason, receipt = runner._finish(False)
-                self.assertEqual((status, reason, receipt["note"]),
-                                 ("failed", self.bakes.NOT_ALL_BAKED, self.bakes.PUT_BACK))
-                self.assertTrue(all(image.pixels == list(BEFORE) for image in runner.images))
-                self.assertEqual(runner.snapshots, [])
+        runner = self.runner([True, False])
+        self.assertEqual(self.evidence(runner), [True, False])
+        status, reason, receipt = runner._finish(False)
+        self.assertEqual((status, reason, receipt["note"]),
+                         ("failed", self.bakes.NOT_ALL_BAKED, self.bakes.PUT_BACK))
+        self.assertTrue(all(image.pixels == list(BEFORE) for image in runner.images))
+        self.assertEqual(runner.snapshots, [])
 
     def test_mixed_result_without_backups_reports_partial(self):
         runner = self.runner([True, False], restorable=False)
@@ -74,18 +102,16 @@ class BakeFinishTests(unittest.TestCase):
                          ("failed", self.bakes.NOT_ALL_BAKED, {"note": self.bakes.PARTIAL}))
         self.assertEqual(runner.images[0].pixels, list(AFTER))
 
-    def test_unknown_and_untouched_result_does_not_claim_recovery(self):
-        runner = self.runner([True, False], restorable=False)
-        runner.clean[0] = False
-        self.assertEqual(runner._evidence(), [None, False])
+    def test_missing_evidence_never_overwrites_pixels(self):
+        runner = self.runner([True, False])
+        runner.destination_evidence = None
         self.assertEqual(runner._finish(False)[2]["note"], self.bakes.PARTIAL)
+        self.assertEqual(runner.images[0].pixels, list(AFTER))
 
     def test_wholly_untouched_images_are_not_written_back(self):
-        for clean, reason in ((True, self.bakes.NOT_BAKED), (False, self.bakes.UNCHANGED)):
-            with self.subTest(clean=clean):
-                runner = self.runner([False, False], clean=clean)
-                self.assertEqual(runner._finish(False), ("failed", reason, {"note": self.bakes.PUT_BACK}))
-                self.assertEqual([image.updates for image in runner.images], [0, 0])
+        runner = self.runner([False, False])
+        self.assertEqual(runner._finish(False), ("failed", self.bakes.NOT_BAKED, {"note": self.bakes.NOT_PUBLISHED}))
+        self.assertEqual([image.updates for image in runner.images], [0, 0])
 
     def test_success_retains_baked_pixels_and_releases_backups(self):
         runner = self.runner([True, True])
@@ -94,14 +120,25 @@ class BakeFinishTests(unittest.TestCase):
         self.assertEqual(runner.snapshots, [])
 
     def test_cancel_and_native_failure_restore_pixels(self):
-        for stopped, outcome, status in ((True, "complete", "cancelled"), (False, "cancel", "cancelled"),
-                                         (False, None, "failed")):
-            with self.subTest(stopped=stopped, outcome=outcome):
+        for stopped, status in ((True, "cancelled"), (False, "failed")):
+            with self.subTest(stopped=stopped):
                 runner = self.runner([True, False])
-                runner.outcome = outcome
                 result = runner._finish(stopped)
                 self.assertEqual((result[0], result[2]["note"]), (status, self.bakes.PUT_BACK))
                 self.assertTrue(all(image.pixels == list(BEFORE) for image in runner.images))
+
+    def test_native_input_refusal_survives_cancel_callback_and_preserves_edited_pixels(self):
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                runner = self.runner([True, True])
+                runner.input_refusal = "Native input refusal"
+                runner.images[0].update()  # A destination changed after a proven write.
+                status, reason, receipt = runner._finish(stopped)
+                self.assertEqual(status, "cancelled" if stopped else "failed")
+                self.assertEqual(reason, "" if stopped else runner.input_refusal)
+                self.assertEqual(receipt.get("error_code"), None if stopped else "STALE_REVISION")
+                self.assertEqual(runner.images[0].pixels, list(AFTER))
+                self.assertEqual(runner.images[1].pixels, list(BEFORE))
 
     def test_a_silent_write_failure_is_partial_on_failure_and_cancel(self):
         for stopped in (False, True):
@@ -128,6 +165,46 @@ class BakeFinishTests(unittest.TestCase):
         runner.images[0].pixels.extend(AFTER)
         self.assertEqual(runner._finish(False)[2]["note"], self.bakes.PARTIAL)
         self.assertEqual(len(runner.images[0].pixels), 8)
+
+    def test_stop_during_sampling_does_not_restore_a_destination_only_edit(self):
+        runner = self.runner([False, False])
+        edited = runner.images[0]
+        edited.pixels.foreach_set(AFTER)
+        edited.update()
+        self.assertEqual(runner._finish(True)[0], "cancelled")
+        self.assertEqual(edited.pixels, list(AFTER))
+        self.assertEqual([image.updates for image in runner.images], [1, 0])
+
+    def test_rollback_checks_source_revision_even_when_pixels_still_match(self):
+        runner = self.runner([True, True])
+        runner.images[0].angelo_source_revision += 1
+        self.assertEqual(runner._finish(True)[2]["note"], self.bakes.PARTIAL)
+        self.assertEqual(runner.images[0].pixels, list(AFTER))
+        self.assertEqual(runner.images[1].pixels, list(BEFORE))
+
+    def test_abandon_restores_live_pixels_and_closes_the_watch_even_if_cleanup_raises(self):
+        # The stand-in bpy stays installed: abandon() imports the lifecycle module itself, and leaving patch.dict
+        # removes every module imported inside it.
+        with patch.dict(sys.modules, {"bpy": ModuleType("bpy")}):
+            self.abandon_case(importlib.import_module("angelo_agent.bake_maps_lifecycle"))
+
+    def abandon_case(self, lifecycle):
+        runner = self.runner([True, True])
+        runner.scene, runner.identity, runner.watching_inputs = {}, "abandoned", True
+        runner.overrides = Mock()
+        runner._release = Mock(side_effect=RuntimeError("staging cleanup failed"))
+        runner.images[0].update()
+        evidence = runner.destination_evidence
+        with patch.object(lifecycle, "destination_evidence", return_value=evidence), \
+                patch.object(lifecycle, "_input_control", return_value=True) as native, \
+                patch.dict(lifecycle._copy_restorers, {runner.identity: Mock()}):
+            with self.assertRaisesRegex(RuntimeError, "staging cleanup failed"):
+                runner.abandon()
+            self.assertNotIn(runner.identity, lifecycle._copy_restorers)
+            native.assert_called_with(runner.identity, "CLOSE")
+        self.assertEqual(runner.images[0].pixels, list(AFTER))
+        self.assertEqual(runner.images[1].pixels, list(BEFORE))
+        runner.overrides.restore.assert_called_once()
 
 
 class BakeOutputsTests(unittest.TestCase):

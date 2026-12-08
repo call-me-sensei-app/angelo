@@ -17,6 +17,7 @@
 #include "BLI_utildefines.hh"
 
 #include "GPU_state.hh"
+#include "GPU_state_snapshot.hh"
 
 #include "gpu_backend.hh"
 #include "gpu_context_private.hh"
@@ -253,6 +254,49 @@ bool GPU_line_smooth_get()
 void GPU_scissor_get(int coords[4])
 {
   Context::get()->active_fb->scissor_get(coords);
+}
+
+bool GPU_scissor_test_get()
+{
+  return Context::get()->active_fb->scissor_test_get();
+}
+
+GPUDrawState GPU_draw_state_capture()
+{
+  GPUDrawState state;
+  Context *ctx = Context::get();
+  if (ctx == nullptr || ctx->active_fb == nullptr) {
+    return state;
+  }
+  state.valid = true;
+  state.framebuffer = ctx->active_fb;
+  ctx->active_fb->scissor_get(state.scissor);
+  ctx->active_fb->viewport_get(state.viewport);
+  state.scissor_test = ctx->active_fb->scissor_test_get();
+  static_assert(sizeof(GPUState) == sizeof(state.pipeline));
+  static_assert(sizeof(GPUStateMutable) == sizeof(state.pipeline_mutable));
+  state.pipeline = ctx->state_manager->state.data;
+  state.pipeline_mutable[0] = ctx->state_manager->mutable_state.data[0];
+  state.pipeline_mutable[1] = ctx->state_manager->mutable_state.data[1];
+  return state;
+}
+
+void GPU_draw_state_restore(const GPUDrawState &state)
+{
+  Context *ctx = Context::get();
+  if (!state.valid || ctx == nullptr) {
+    return;
+  }
+  /* Assigned whole: the state manager applies it at the next draw (GL diffs it against what it last set; Vulkan and
+   * Metal build their pipeline state from it). */
+  ctx->state_manager->state.data = state.pipeline;
+  ctx->state_manager->mutable_state.data[0] = state.pipeline_mutable[0];
+  ctx->state_manager->mutable_state.data[1] = state.pipeline_mutable[1];
+  if (ctx->active_fb == state.framebuffer) {
+    GPU_viewport(UNPACK4(state.viewport));
+    GPU_scissor(UNPACK4(state.scissor));
+    GPU_scissor_test(state.scissor_test);
+  }
 }
 
 void GPU_viewport_size_get_f(float coords[4])

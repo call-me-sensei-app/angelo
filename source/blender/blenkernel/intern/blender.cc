@@ -26,6 +26,7 @@
 
 #include "MOV_util.hh"
 
+#include "BKE_angelo_document_replacement.hh"
 #include "BKE_addon.h"
 #include "BKE_appdir.hh"
 #include "BKE_asset.hh"
@@ -34,6 +35,7 @@
 #include "BKE_blender_version.h"    /* own include */
 #include "BKE_brush.hh"
 #include "BKE_callbacks.hh"
+#include "BKE_camera_autofocus.hh"
 #include "BKE_global.hh"
 #include "BKE_idprop.hh"
 #include "BKE_main.hh"
@@ -63,6 +65,9 @@ UserDef U;
 
 void BKE_blender_free()
 {
+  /* Angelo camera autofocus: staged Bake keys a script never published or discarded. */
+  blender::bke::camera_autofocus::discard_all();
+
   /* samples are in a global list..., also sets G_MAIN->sound->sample nullptr */
 
   /* Needs to run before main free as window-manager is still referenced for icons preview jobs. */
@@ -226,6 +231,8 @@ void BKE_blender_globals_clear()
 void BKE_blender_globals_main_replace(Main *bmain)
 {
   BLI_assert(!bmain->is_global_main);
+  /* Angelo: every replacement asked the gate first (BKE_angelo_document_replacement.hh). */
+  BLI_assert(blender::bke::document_replacement_refusal() == nullptr);
   BKE_blender_globals_clear();
   bmain->is_global_main = true;
   G_MAIN = bmain;
@@ -359,9 +366,9 @@ void BKE_blender_userdef_data_free(UserDef *userdef, bool clear_fonts)
   userdef_free_addons(userdef);
 
   if (clear_fonts) {
-    for (uiFont &font : userdef->uifonts) {
-      BLF_unload_id(font.blf_id);
-    }
+    /* Angelo: the interface's fonts are unique and owned by its style runtime (style_init), which
+     * releases them on its next reload; releasing their IDs here too freed them twice, the second
+     * time possibly a font another thread had loaded into the freed slot in between. */
     BLF_default_set(-1);
   }
 

@@ -84,6 +84,27 @@ class RecoveryResourceTests(unittest.TestCase):
         self.metadata.write_text(json.dumps(record))
         return record
 
+    def test_sealed_base_only_request_keeps_a_verified_descriptor_for_one_file_recovery(self):
+        record, source = self.store.reserve()
+        source.write_bytes(self.base)
+        record.update(version=3, state="READY", scene_bytes=len(self.base))
+        digest = hashlib.blake2b(self.base, digest_size=32).hexdigest()
+        record["component_seal"] = checkpoint_seal.seal(self.root, record, digest)
+        self.store.save(record)
+
+        with self.assertRaises(ValueError):
+            recovery.CheckpointRecovery.prepare(self.store, record["id"])
+        owner = recovery.CheckpointRecovery.prepare(self.store, record["id"], one_file=True)
+        self.resources.append(owner)
+        identity, _path, base, runtime = owner._native_begin()
+        self.assertEqual((owner._native_one_file_session(), identity), (SESSION, record["id"]))
+        self.assertEqual(runtime, -1)
+        self.assertEqual(os.read(base, len(self.base)), self.base)
+        owner._native_end()
+        source.write_bytes(b"x" * len(self.base))
+        with self.assertRaises(ValueError):
+            recovery.CheckpointRecovery.prepare(self.store, record["id"], one_file=True)
+
     def test_unsealed_or_wrongly_sealed_pair_is_refused_before_any_copy(self):
         record = json.loads(self.metadata.read_text())
         record.pop("component_seal")

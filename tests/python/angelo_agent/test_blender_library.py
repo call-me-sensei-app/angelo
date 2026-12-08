@@ -13,7 +13,8 @@ drop of it on a warm cache, timed from the release to the object drawn in the vi
 "brick" and a drag onto the cube gives it the library material; "studio hdri" and Return makes the HDRI the world
 and the view shows it (Material Preview with the scene world); Undo takes the world back; the Credits button copies
 the credits; the docked browser through the chat bar's + menu operator; and, while 60 thumbnails stream in, the
-longest gap between 8 ms timer ticks on the main thread (the editor stays smooth: target under 50 ms).
+longest gap between 8 ms timer ticks on the main thread (the editor stays smooth: under 50 ms on the reference Mac,
+qa_waits.machine_limit on this one; the longest gap's main-thread CPU time is recorded beside it).
 
 Run through ``run_native_suites.py --gui --include test_blender_library``; check ``library.json`` for ``success``
 and ``phase == "complete"``; the timings are in ``measurements``.
@@ -42,6 +43,7 @@ from angelo_agent import product_env  # noqa: E402  (bundled add-on path)
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # qa_boot, inside the app.
 import qa_boot  # noqa: E402
 import qa_input  # noqa: E402
+import qa_waits  # noqa: E402  (absolute timing limits scaled to this machine: machine_limit)
 import qa_hit
 
 product_env.clear('DISABLE_DEFAULT_CHAT')
@@ -146,6 +148,8 @@ class Mirror:
                                                   "size": len(packed), "sha256": hashlib.sha256(packed).hexdigest()}).encode()
 
 
+import library_pictures_qa  # noqa: E402
+from library_pictures_qa import PAINTED, SCISSORS, watch as _watch_pictures  # noqa: E402  (thumbnails really drawn)
 mirror = Mirror()
 mirror.publish()
 os.environ["ANGELO_LIBRARY_URL"] = mirror.base + "/latest.json"
@@ -179,7 +183,9 @@ def capture(name):
 
 
 def centre(rect):
-    return qa_hit.point(qa_hit.RAW, region(), rect)   # The overlay's input reads region pixels, never mirrored.
+    """The window point of a hit rect's centre where the overlay drew it: mirrored about the axis its last draw kept
+    in a right-to-left language (``canvas_rtl``), so a real click lands on the control drawn there."""
+    return qa_hit.point(qa_hit.mirrored_about(overlay().get("mirror")), region(), rect)
 
 
 def type_text(text):
@@ -243,11 +249,16 @@ def finish(error=None):
     bpy.ops.wm.quit_blender()
 
 
-ticks = []
+ticks, cpu = [], []   # Wall time and the main thread's own CPU time at each sample.
+# The main thread's own CPU clock (qa_waits.thread_cpu_clock: time.thread_time, or the C library's thread clock where
+# Blender's Python lacks it, as on macOS). None where neither can be set up or its probe fails, and a reading that
+# fails is None: the CPU time is then unrecorded, never the check undone.
+THREAD_CPU = qa_waits.thread_cpu_clock()
 
 
 def sampler():
     ticks.append(time.perf_counter())
+    cpu.append(THREAD_CPU() if THREAD_CPU else None)
     mirror.gate.set()   # Thumbnails arrive only while the main thread is being sampled.
     return 0.008 if state.get("sampling") else None
 
@@ -330,8 +341,12 @@ def tick():
                 return .01
             view3d().tag_redraw()
             bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
-            measured["drop_to_visible_warm_ms"] = round((time.perf_counter() - state["released_at"]) * 1000, 1)
-            checks["warm_drop_visible_under_2s"] = measured["drop_to_visible_warm_ms"] < 2000
+            warm_drop = time.perf_counter() - state["released_at"]   # One reading: judged raw, reported rounded.
+            measured["drop_to_visible_warm_ms"] = round(warm_drop * 1000, 1)
+            # Absolute limits are calibrated on the reference Mac and scaled to this machine (agent_execution.rst,
+            # "Absolute timing limits"): a loaded or slower machine is judged against what it can do.
+            measured["warm_drop_limit_ms"] = round(qa_waits.machine_limit(2.0) * 1000, 1)   # Rounded for the report.
+            checks["warm_drop_visible_under_2s"] = warm_drop < qa_waits.machine_limit(2.0)
             qa_input.press(window(), lambda: centre(overlay()["rects"]["pill"]))
             state["phase"] = "brick"
             return .5
@@ -399,22 +414,83 @@ def tick():
                 bpy.ops.angelo.library_open(mode='BROWSE', query="filler")
             state["phase"] = "stream"
             state["sampling"] = True
+            state["restore_picture"] = _watch_pictures()
             ticks.clear()
+            cpu.clear()
             bpy.app.timers.register(sampler, first_interval=0.008)
             state["stream_started"] = time.perf_counter()
             return .2
         if phase == "stream":   # The filler thumbnails arrive in one burst while the main thread is sampled.
+            # The tiles the grid draws (its "tile" hits, whatever the window holds: about 35 in the b6edc4dae33 Mac 1
+            # run's 2294 x 1408 window) each show their thumbnail; judged from the grid, never from what the library
+            # asked to download (the review of a8e4be4adc2, MUST 3). The main thread is sampled while they stream,
+            # through the moment the last arrives or the cap, that last interval included.
             view3d().tag_redraw()
-            loaded = sum(1 for url, tex in library_host.library()._textures.items() if tex and "filler" in url)
-            if loaded < 40 and time.perf_counter() - state["stream_started"] < 20:
+            host = library_host.library()
+            drawn = state.setdefault("drawn_tiles", set())
+            tiles = {value: rect for rect, action, value in overlay().get("hits", ())
+                     if action == "tile" and str(value).startswith("qa:filler-")}
+            drawn.update(tiles)
+
+            from angelo_agent import library_overlay_draw
+            full_height = max((rect[3] for rect in tiles.values()), default=0.0)   # A whole tile, not cut by the grid.
+
+            def painted_in_tile(identity):
+                """Its thumbnail's texture drawn in the last frame with some area inside the scissor
+                (``_watch_pictures``), as drawn (through the outer mirror), where its whole tile lays it out, wherever
+                that keeps a visible pixel in the grid (``library_pictures_qa.in_tile``): not only cached (the review
+                of f4a849770ff), nor only entered (bcf643173f3), nor moved (3ebfb6d2fba, review 7 of 556aedb8eaa)."""
+                texture = host._textures.get(mirror.base + "/thumbs/%s.png" % identity)
+                spots, tile = PAINTED.get(id(texture)) if texture else None, tiles.get(identity)
+                if tile is None:
+                    return bool(spots) and identity in state.get("shown_tiles", ())   # Scrolled since: kept.
+                return library_pictures_qa.in_tile(spots, tile, full_height, overlay()["rects"]["grid"],
+                                                   id(texture) if texture else None, library_overlay_draw.TITLE_H)
+            shown = {identity for identity in drawn if painted_in_tile(identity)}
+            state["shown_tiles"] = shown
+            settled = bool(drawn) and shown == drawn
+            if settled and state.get("settled_at") is None:
+                state["settled_at"] = time.perf_counter()   # Looked at again a moment later: no tile still to come.
+            elif not settled:
+                state["settled_at"] = None
+            waited = time.perf_counter() - state["stream_started"]
+            if waited < 20 and (state["settled_at"] is None or time.perf_counter() - state["settled_at"] < 0.3):
                 return .05
             state["sampling"] = False
+            ticks.append(time.perf_counter())   # The interval since the sampler's last tick counts too.
+            cpu.append(THREAD_CPU() if THREAD_CPU else None)
+            # The longest gap's main-thread CPU time, recorded beside it and never judged: high means the main thread
+            # was running (Blender, a driver, the fixture or Angelo); low means it was not (descheduled, or waiting on
+            # the GPU or a lock). It does not say which; the wall-clock gap alone decides the check.
+            spans = [(b - a, d - c if c is not None and d is not None else None)
+                     for a, b, c, d in zip(ticks, ticks[1:], cpu, cpu[1:])]
+            longest, held = max(spans, key=lambda span: span[0]) if spans else (None, None)
+            if spans:
+                measured["main_thread_longest_gap_cpu_ms"] = round(held * 1000, 1) if held is not None else None
+            state.pop("restore_picture")()
             gaps = sorted(b - a for a, b in zip(ticks, ticks[1:]))
-            measured["thumbnails_loaded"] = loaded
-            measured["main_thread_tick_gap_max_ms"] = round(gaps[-1] * 1000, 1) if gaps else None
+            measured["thumbnail_tiles_drawn"] = len(drawn)
+            measured["thumbnail_tiles_without_picture"] = sorted(drawn - shown)
+            measured["thumbnails_asked"] = sum(1 for url in list(host._textures) + list(host._thumb_wanted)
+                                               if "filler" in url)
+            measured["stream_seconds"] = round(waited, 2)
+            measured["main_thread_tick_gap_max_ms"] = round(longest * 1000, 1) if longest is not None else None
             measured["main_thread_tick_gap_p95_ms"] = round(gaps[int(len(gaps) * .95)] * 1000, 1) if gaps else None
-            checks["thumbnails_stream_in"] = loaded >= 40
-            checks["editor_stays_smooth"] = bool(gaps) and gaps[-1] < 0.05
+            # A row of tiles at least, each with its picture.
+            checks["thumbnails_stream_in"] = len(drawn) >= 8 and shown == drawn
+            # Every picture drawn under its grid's own scissor, region-local, in a view whose region is not at the
+            # window's corner (the 3D view stands above the timeline and status bar): a scissor offset by the
+            # region's place in the window, as Painter.clip did, slid off the tiles (the review of aa21d6542bd).
+            measured["picture_scissors"] = {"checked": SCISSORS["checked"], "wrong": SCISSORS["wrong"],
+                                            "origins": sorted(map(list, filter(None, SCISSORS["origins"])))}
+            last = SCISSORS["last_frame"] or {}   # The frame the tiles were accepted in: every picture checked.
+            measured["picture_scissors"]["last_frame"] = last
+            whole_frame = last.get("pictures", 0) > 0 and last.get("checked") == last.get("pictures")
+            checks["pictures_draw_under_their_grids_own_scissor"] = SCISSORS["checked"] > 0 and not SCISSORS["wrong"] \
+                and whole_frame and not last.get("wrong")
+            checks["the_view_stands_off_the_windows_corner"] = last.get("origin") not in (None, (0, 0))   # That frame.
+            measured["main_thread_tick_gap_limit_ms"] = round(qa_waits.machine_limit(0.05) * 1000, 1)
+            checks["editor_stays_smooth"] = longest is not None and longest < qa_waits.machine_limit(0.05)
             capture("library-6-browser-docked.png")
             state["phase"] = "complete"
             finish()

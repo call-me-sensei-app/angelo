@@ -21,7 +21,7 @@ chat's kept copies, and the next save rewrites the journal.
 import json
 from collections.abc import Mapping
 
-from . import share_refusal_notice
+from . import chat_changes, share_refusal_notice
 from .owned_values import owned
 
 # The fields an ``activity`` event may set on its row (Controller._pump_events).
@@ -121,4 +121,5 @@ def bind_key(controller, api_key):
                     held = True
             if held or not controller.store.current(controller.state):
                 controller.store.invalidate()  # Earlier records may hold the key: the next save rewrites the file.
+        chat_changes.dispose(controller)  # Drop cached detail text & report counts that may hold pre-redaction text.
         controller.store.redact_kept(api_key)  # File work, outside the chat's lock.

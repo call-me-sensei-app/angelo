@@ -13,7 +13,8 @@ doc/angelo/releasing.rst, "Linux package". Three steps, so the release's file ma
 
 ``stage`` copies a portable install (``WITH_INSTALL_PORTABLE``: ``blender``, the ``angelo`` launcher, the desktop
 file and icons, ``lib/`` and the version folder) into one top folder named after the package, leaving out bytecode
-Python wrote at run time (the build's own hash-based bytecode stays: ``release_checks.is_build_bytecode``). The tree is
+Python wrote at run time (the build's own hash-based bytecode stays: ``release_checks.is_build_bytecode``), and gives
+every bundled ELF file that needs a library beside it ``$ORIGIN`` on its search path (:func:`reach_siblings`). The tree is
 final from then on: ``sign_linux_release.py manifest`` (the updater's own format, signed in Cloud KMS) lists every file,
 and an update is accepted only when every file matches it, so nothing may change inside the tree after signing.
 
@@ -41,6 +42,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
+import elf_info  # noqa: E402  (beside this file; one ELF reader for every Linux check)
 import release_checks  # noqa: E402  (beside this file; standard library only)
 
 IDENTITY = ROOT / "scripts/modules/angelo_identity.json"
@@ -156,6 +158,53 @@ def commit_info(source=ROOT):
     return commit, int(epoch)
 
 
+def _is_elf(path):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def reach_siblings(top, patchelf="patchelf"):
+    """Give every ELF file under ``top`` that needs a library in its own folder ``$ORIGIN`` first on its search path,
+    keeping its other entries; returns the files changed (relative paths).
+
+    Blender's precompiled libraries set each Python extension's RUNPATH to only the package's ``lib`` folder
+    (``build_files/build_environment/cmake/harvest.cmake``, ``harvest_rpath_python``), dropping the ``$ORIGIN`` an
+    extension needs for a sibling: MaterialX's ``PyMaterialXRender`` needs ``PyMaterialXGenShader`` beside it, so a
+    plain ``import MaterialX.PyMaterialXRender`` failed unless the sibling happened to be imported first (2.2.0, the OCIO
+    walker; upstream's 5.3 libraries are the same). Which files need it is read from each file's own dependencies,
+    never from a list of names. ``patchelf`` is in Blender's Rocky Linux 8 build environment (its setup script)."""
+    top = Path(top)
+    changed = []
+    for folder, _dirs, files in os.walk(top):
+        for name in sorted(files):
+            path = Path(folder) / name
+            if path.is_symlink() or not _is_elf(path):
+                continue
+            info = elf_info.read(path)
+            if info is None or not any((path.parent / needed).exists() for needed in info.needed):
+                continue
+            if any(entry in elf_info.ORIGIN for entry in info.runpaths):
+                continue
+            search = ":".join(("$ORIGIN",) + tuple(info.runpaths))
+            if shutil.which(patchelf) is None:
+                raise PackageError("%s needs a library beside it, and patchelf is not installed to give it $ORIGIN "
+                                   "(build in Blender's Rocky Linux 8 environment)" % path.relative_to(top))
+            mode = path.stat().st_mode
+            path.chmod(mode | 0o200)
+            try:
+                subprocess.run([patchelf, "--set-rpath", search, str(path)], check=True, capture_output=True)
+            except subprocess.CalledProcessError as error:
+                raise PackageError("patchelf could not set %s's search path: %s"
+                                   % (path.relative_to(top), error.stderr.decode(errors="replace").strip()))
+            finally:
+                path.chmod(mode)
+            changed.append(path.relative_to(top).as_posix())
+    return changed
+
+
 def stage(install, out, name=None, commit=None, epoch=None):
     """Copy the portable install ``install`` into ``out/<name>``; returns the receipt."""
     problems = install_problems(install)
@@ -169,6 +218,7 @@ def stage(install, out, name=None, commit=None, epoch=None):
     out.mkdir(parents=True, exist_ok=True)
     shutil.copytree(install, top, symlinks=True, ignore=_ignore_runtime_bytecode)
     _drop_empty_caches(top)
+    reached = reach_siblings(top)
     normalise_modes(top)
     if commit is None or epoch is None:
         found_commit, found_epoch = commit_info()
@@ -179,6 +229,7 @@ def stage(install, out, name=None, commit=None, epoch=None):
         "commit": commit,
         "source_date_epoch": epoch,
         "files": sum(len(files) for _folder, _dirs, files in os.walk(top)),
+        "search_paths_given_origin": reached,
     }
     (out / STAGE_RECEIPT).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return receipt
@@ -232,14 +283,18 @@ def write_tar(top, stream, epoch):
 def _xz_tar(top, tarball, epoch):
     """Write the reproducible ``tarball`` (.tar.xz) of the folder ``top``; returns its SHA-256."""
     partial = tarball.with_name(tarball.name + ".partial")
-    with open(partial, "wb") as handle:
-        xz = subprocess.Popen(XZ_ARGS, stdin=subprocess.PIPE, stdout=handle)
-        try:
-            write_tar(top, xz.stdin, epoch)
-        finally:
-            xz.stdin.close()
-        if xz.wait() != 0:
-            raise PackageError("xz failed with exit code %d" % xz.returncode)
+    try:
+        with open(partial, "wb") as handle:
+            xz = subprocess.Popen(XZ_ARGS, stdin=subprocess.PIPE, stdout=handle)
+            try:
+                write_tar(top, xz.stdin, epoch)
+            finally:
+                xz.stdin.close()
+            if xz.wait() != 0:
+                raise PackageError("xz failed with exit code %d" % xz.returncode)
+    except BaseException:
+        partial.unlink(missing_ok=True)   # a failed tarball is never left beside the release
+        raise
     os.replace(partial, tarball)
     digest = _sha256(tarball)
     tarball.with_name(tarball.name + ".sha256").write_text("%s  %s\n" % (digest, tarball.name), encoding="utf-8")
@@ -294,6 +349,9 @@ def main(argv=None):
     packing.add_argument("--unsigned", action="store_true", help="a development or CI package (the receipt says so)")
     packing.add_argument("--debug-symbols", help="the build's debug-symbols folder: also pack <package>.debug.tar.xz")
     packing.add_argument("--keys", help="a rehearsal's copy of linux_release_keys.json holding its own key")
+    reaching = commands.add_parser("reach-siblings", help="give every ELF file that needs a library beside it $ORIGIN "
+                                                          "(the build runs it where patchelf is: Rocky Linux 8)")
+    reaching.add_argument("install", help="the build's portable install (<build>/install)")
     commands.add_parser("check", add_help=False, help="the package's release checks (linux_package_checks.py)")
     commands.add_parser("name", help="print the package name this source builds")
     argv = sys.argv[1:] if argv is None else list(argv)
@@ -304,6 +362,10 @@ def main(argv=None):
     try:
         if arguments.command == "name":
             print(package_name())
+        elif arguments.command == "reach-siblings":
+            changed = reach_siblings(arguments.install)
+            print("gave $ORIGIN to %d file(s) needing a library beside them%s"
+                  % (len(changed), "".join("\n  " + name for name in changed)))
         elif arguments.command == "stage":
             receipt = stage(arguments.install, arguments.out)
             print("staged %s (%d files); sign it with sign_linux_release.py manifest --tree %s"

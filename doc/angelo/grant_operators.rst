@@ -62,7 +62,9 @@ finding (2026-11-14): a click and script check only in the operator's
 
 So each such function is wrapped too (``grant_guard.entry``, at the end of the
 module that defines it, so every caller gets the guard). It refuses while agent
-code runs on that thread (``grant_guard.inside_agent_code``), with
+code runs on that thread (``grant_guard.inside_agent_code``: confined code, a marked
+agent script, or the modal callback of an operator an agent script started, which C
+runs unconfined but tags, read as ``script_confinement.agent_modal``), with
 ``grant_guard.Refused``, which a caller reports as itself and never as a
 policy's or a file's refusal. A conditional one (``widens``) refuses only when
 it widens:
@@ -121,7 +123,8 @@ Blender's own button, or, for Approve, Angelo's automatic token, are taken. It a
    * - An outside app's access
      - ``external_app_connect``, ``external_app_copy_setup``; setting ``allow_local_cli``
    * - AI provider keys, accounts, programs, and where the chat goes
-     - ``new_connection``, ``api_key``, ``endpoint_key``, ``connection_load_key``, ``connection_use``,
+     - ``new_connection``, ``api_key``, ``endpoint_key``, ``personal_endpoint`` (2.2.0: a model server the
+       person adds, ``personal_endpoint_ui.add`` and ``set_key``), ``connection_load_key``, ``connection_use``,
        ``use_connection``, ``connection_signin``, ``native_signin``, ``quick_connect``, ``team_sign_in``,
        ``fab_connection``; settings ``codex_path``, ``claude_path``, ``reuse_codex_login``
    * - Spending
@@ -132,12 +135,18 @@ Blender's own button, or, for Approve, Angelo's automatic token, are taken. It a
      - ``trusted_scripts``, ``set_approval`` (Auto), ``approve`` and ``apply_approved_tool`` (also Angelo's
        automatic decision), ``forget_agent_changes`` (code agent scripts wrote in a folder loads as the person's
        own again; its C door, ``forget_changes``, also refuses any caller outside the person's own grant scope;
-       reached from the add-on's preferences, the AI Providers page's Agent permissions and the + menu's Apps and
-       settings, each in the person's own click)
+       reached from the add-on's preferences, the AI Providers page's Agent permissions and chat bar
+       :menuselection:`+ --> Apps and settings --> Forget Agent Changes in a Folder…`, each in the person's own click)
    * - Code from elsewhere
      - ``import_blender_settings`` (add-ons), ``godot_link_install``, ``godot_link`` (on), ``render_engine_setup``
    * - Reading the person's files (2.1.0)
      - ``context_folder`` (Folder as context; its entry ``context_folder_host.attach``)
+   * - Listening on the local network (2.2.0)
+     - ``face_live`` (Start: a UDP port for a phone's face tracking; its entry ``face_rig_live.start``, which the
+       Face Expressions card's Go Live calls)
+   * - The person's own vouching (2.2.0)
+     - ``face_markers_confirm`` (Markers Look Right: the face's markers are the person's, so the landmark check trusts
+       them; its entry ``face_rig_confirm.confirm_markers``, which the Face Expressions card's button calls)
 
 2.1.0 grants made from the chat's own cards and pages rather than an operator have their entries guarded the same
 way (``grant_guard.entry``; each module's tests run them under ``agent_script``): writing standing rules and letting a
@@ -171,7 +180,14 @@ outside the project has a reason of its own, saying what goes where.
   operator whose class is Angelo's, and every one whose idname names Angelo, C's included. The host test
   (``InventoryTests``) reads the source as a fast check: classes anywhere in a file and in subfolders, subclasses of
   Angelo operators, annotated idnames, ``type()`` classes (one with a computed idname must be named in ``DYNAMIC``),
-  and C's ``ot->idname``. Two classes with one idname fail.
+  and C's ``ot->idname``. Two classes with one idname fail. Pure ``bpy.types.WorkSpaceTool`` toolbar entries (which
+  register through ``bpy.utils.register_tool``, never ``bpy.ops``, and inherit no ``Operator`` base or
+  ``execute``/``invoke``/``modal``) are excluded by the source scan. Known limits of the toolbar exemption: it applies
+  only to ``class`` statements resolving static class definitions, explicit imports, and unambiguous module-level
+  aliases—class-attribute imports (such as ``from bpy.types import WorkSpaceTool as Base`` inside a namespace class),
+  shadowed or function-local rebound base names, and conditional base definitions with unresolved or cyclic
+  alternatives are outside the exemption, and ``type()`` class factories remain subject to the existing inventory
+  check.
 * C's denied-operator list must hold every guarded operator, a sibling included, and every operator in
   ``ACCOUNT_OPERATORS``: the confinement's operator gate and the refusal to draw a grant button for a script read it.
 * An operator outside ``AUDIT`` whose body, or a function one level down, writes the ledger, takes Angelo's automatic
@@ -234,7 +250,9 @@ control that grants is drawn (``consent_regions``: window, rectangle, the
 operator's idname and a digest of its arguments). Only controls are regions: a hit
 that takes no press (a reveal's shield, a disabled control, an info row) is never
 one, since a press on a control under it would land in two regions, which C refuses
-as ambiguous (``test_native_consent_regions``). The window manager reports
+as ambiguous (``test_native_consent_regions``). Registering regions is refused
+while an agent script runs; clearing a surface's (an empty list) only narrows and is
+taken then too, so a card a script's file load closes leaves nothing armed. The window manager reports
 the operating system's pointer moves, presses and focus changes straight to C
 (``BPY_angelo_guard_note_input``); no Python call can. A press on an approval's
 own control (Approve, Always allow scripts, Allow this file, Accept) mints a ticket
@@ -321,7 +339,9 @@ move onto the control since, is answered quietly (the coordinator's ruling on th
 operator it reaches, a surface's click or Blender's own button, refuses with no
 report, toast or "Only your own click"; the control shows "Move onto the button, then
 click" for three seconds (``grant_hints``), and a guarded setting's refused change
-does the same. A refusal met by an agent (a script or an agent's tool call,
+does the same. The hint resolves the press to a live window's ``session_uid``
+before dispatch, then looks up that UID again to draw. A window closed during
+dispatch receives no hint. A refusal met by an agent (a script or an agent's tool call,
 ``agent_tool_scope.agent_acting``) never takes the person's record: it reports as before,
 and the person's own press keeps its hint. Any small move inside the control afterwards arms it, a hand's jitter
 included, so the next click works without leaving it (``test_blender_fast_press``). A real move has a non-zero delta; simulated events count only in
@@ -350,7 +370,11 @@ its pie, panel and asset-shelf kin, ``WindowManager.popup_menu`` and the
 ``invoke_*`` popups: ``test_blender_pointer_warp``). Any popup that opens while an
 agent script runs, whatever opened it (a C operator's invoke too), mints nothing for
 its buttons, before or after it rebuilds (``PopupBlockHandle::angelo_from_agent``),
-and so does one a modal operator the script started opens later. An operator an agent
+and so does one a modal operator the script started opens later. A holding tool (a modal
+that takes the window's input ahead of the chat, ``input_policy.HOLDING_TOOLS``) never
+commits on a key an agent's opening could send: it commits on the pointer only, is a
+grant, commits only what the person drew, or refuses agent code and arms its Return on
+the person's own pointer (``test_native_holding_tool_confirms``). An operator an agent
 script ran never enters repeat-last or redo (Shift+R, F3, F9), where it would run
 again unconfined.
 
@@ -362,19 +386,139 @@ after that Tab or press voids it, with any focus it gave (the Fusion break-it re
 2026-11-15, N4): the script could change the draw state the surface reports focus from,
 so a report after it needs the person's own Tab or press again (``note_agent_run``, when
 a script's outermost confined region begins). A real Return, Space or
-keypad Enter then mints the focused control's ticket once the arm delay has passed
-since focus arrived. Losing window focus clears it; another surface drawn with nothing
-focused does not. Inside a popover or list the
-person opened (the coordinator's keyboard ruling, 2026-11-16, so keyboard-only use
+keypad Enter then mints the focused control's ticket once that control has been on
+screen for the arm delay (``ARM_SECONDS`` for a control without a shield, such as a
+menu's choice, as a click there needs a move into it that long after it was shown; a
+frame not presented yet never counts), or once the arm delay has passed since focus
+arrived; never while a temporary region covers it; never for a control not drawn now. The
+shortcut by shown time is for focus the person's own Tab, key or press moved, and each Tab
+or movement key explains one focus change only; a cursor row an opened popover's rebuild
+moved waits the shield from when it arrived or was shown, whichever is later. A Tab counts
+only for the surface whose key handler takes it while the window manager dispatches it
+(``take_tab``, between ``tab_dispatch`` on and off around a modal's call): the 3D view's
+Edit Mode Tab, or one a surface passes on, moves no canvas's focus. A surface reports only focus the
+person's own key or press moved: focus a draw handed on because its control went away
+(``canvas_focus.follow``) is shown but not reported (``canvas_focus.reported_focus``),
+and only the first Return there shows the ring; the next acts, and a grant it reaches
+refuses quietly with the hint "Press Tab to reach this button, then Return"
+(``grant_hints.answer_at`` takes the Studio window's session number and the
+control's rectangle in window pixels). A control's digest binds what it acts on: the
+card host's include the card shown (``card_host_input.ident``), the plan chip's its plan. A key sooner (a card that just streamed in, a Tab that scrolled the
+control into view) lands on nothing and C records it as the person's unarmed press on
+that control, so the surface answers it quietly with the hint "Just shown: press again in
+a moment" (``grant_hints.KEY_HINT``), never "Only your own click…". Until 2.2.0 the delay
+ran from the Tab alone, so Tab then Return on a control long on screen needed a second
+Return. Losing window focus clears it; another surface drawn with nothing
+focused does not.
+
+C can drop a focus that a surface still rings: its control scrolled off screen,
+an agent's script or tool started, the window lost focus, or the person's popover
+closed. Each surface keeps the focus it last reported and where that control is
+(``grant_focus.report``). A key on that control asks C again, at the key, whether
+it still holds it (``grant_focus.spot``: the same report, which takes nothing a
+Tab or press did not give). If C does not, the key acts on nothing, or a grant it
+reaches refuses quietly with "Press Tab to reach this button, then Return"; a
+text field's Return gets the click hint instead. Never "Only your own click…".
+Every surface that reports a focus routes its keys this way
+(``grant_hints.key_answer``, ``key_refused`` and ``focus_lost``): the chat, a
+modal card, the AI Providers page and its sheets, Media Studio and the Flows
+menu, where the menu stays open with the click hint because Tab does nothing
+there. A focus C holds, another control, or an agent's call: as before (Claude
+reviews of R1's first-key fix, SHOULD-1, and of 05bcc65efe9).
+
+The hint's advice is true with one Tab. When a key is answered with "Press Tab to
+reach this button", that control is promised (``grant_focus.promise``): the
+person's next Tab on that surface, with its ring still on that control, takes it
+back where it is instead of moving on, and the next Tab moves on whatever C then
+admits (``canvas_focus.tab_retakes`` / ``take_tab``, asked before the surface takes
+the Tab). The promise is spent (and any visible Tab hint for that surface is dismissed at
+once) by that Tab, by the surface's next activation key (a new question to C), by
+a key or click the surface sees (the chat, Studio, an arrow or press in the ⋯
+menu, a non-modifier key or click on a sheet, page, or card), once C holds that
+control again (a click, a Tab), when its overlay (sheet, ⋯ menu or card) closes or
+is replaced, or when its window closes. A focus C merely dropped (an agent's tool
+call, the window left, a slow frame) never holds Tab back, and a field being typed
+in has no ring, so its Tab always moves on. The chat, Studio, a card, the AI
+Providers page, its sheet and its ⋯ menu all step Tab through it. The ⋯ menu is
+the person's popover (``grant_guard.opened`` in their press's scope); its mark
+closes the moment the menu closes, also when a sheet replaces it on the same
+surface; any sheet that opens closes the menu (an operator's sheet too), and every
+page draw tells C the menu is the open popover only while no sheet covers it. Its
+Return goes through ``grant_hints.key_answer``; the chat's popovers (the + menu,
+the model list, the effort slider) answer a key on a focus C no longer holds with
+the click hint (``chat_popovers.by_key``). Known limit (review ag1-0301, inherited from grant-focus): the Approvals,
+model and controls popovers have Tab stops (``chat_popovers.tab``), yet a Return on a Tab-focused granting row whose
+focus C dropped (switch apps and come back with the ring still drawn) still gets that click hint, not the Tab hint,
+and makes no Tab promise: the next Tab moves on to the following row, so press Tab back to the row (or click it).
+In Preferences, a sheet's
+Return with nothing focused runs the sheet's default through
+``grant_hints.answer_at``: the sheet's own checks still speak (an empty key says so
+and takes the caret to its field), and a grant the default reaches refuses quietly
+while keeping any unsaved key (cleared only once the save finishes, with no save
+error alongside the hint) and showing "Press Tab to reach this button, then
+Return" on its button; the sheet's next Tab takes that button, so the advice is
+true with one Tab. Over the 3D view (``card_host``, opened from the chat's "Use an
+API key"), ``ConnectionSheet.grants`` keeps ``submit`` shielded and never runs it
+as a default (Claude reviews of 50c4356acce, MUST-1, MUST-2, SHOULD-A, of
+72ebe387242, SHOULD-1, NIT-1..3, of bbbb8729d75, NIT-2, NIT-3, and of 0ee8f161297,
+MUST-1, MUST-2, SHOULD-1). Known limit (r14, review-mac2-0121): with two
+Preferences windows open, a hint or scroll in one can apply to the other; use one
+Preferences window while adding a key.
+
+``test_native_grant_focus_surfaces.py`` reads every add-on module's syntax tree, at
+any depth. It finds every way to report a focus (``canvas_regions`` given a focus
+by keyword, by position or through ``**``; ``grant_focus.report``;
+``GUARD.focus``) and fails when the reporting module is not listed. A surface's
+key modules are its reporting module plus those listed; every ``key_answer``,
+``key_refused`` and ``focus_lost`` call there (through any import alias;
+``answer_at`` takes a prebuilt spot and is skipped by this check) must name the
+surface and a prefix its report uses, and a surface without Tab must pass
+``hint=None``. Names are resolved through
+each module's imports and ``getattr`` with a constant; local names shadow module
+functions. The acts are found by closure (``grant_focus_flow``): every function, a
+module-level lambda included, that reaches ``grant_guard.ticketed`` directly,
+through another act or through a name that carries one; a function an act-reaching
+decorator wraps; a module-level, class-level or ``self`` name bound to one.
+Parameters that carry an act are found by flow, from what the add-on's calls pass
+them (a function handed on is taken to be called with the arguments after it, as
+``grant_hints.key_answer`` calls it), never by their names; inside a function, a
+name bound to one, a container given one and a loop over it carry it too. The
+route itself (``grant_hints``) is never an act. In a key module every use of an act
+is judged, in its functions and in its module's and classes' own statements: a
+call (of an act, a carrying parameter or free variable, a local, a container's
+item), a load that hands one on (a dict, ``partial``, a callback argument, a
+binding, an attribute named like an act on a receiver the test cannot name), and a
+name built at run time on an add-on module (``getattr`` with a computed name,
+``vars``, ``__dict__``, ``methodcaller``, ``eval``); an argument of a
+``grant_hints`` call or of an act call judged itself, and a load in a test, a
+comparison or a loop's iterable, is not a use. A use passes only as a call on the
+branch where C still holds the focus on that control as the route's own
+``focus_lost`` answer decides (the answer bound once; read from the tree, an early
+way out when lost included; same-control matching checks that an argument has the
+same value expression with each name in it bound at most once, and checks the
+control ID only when both sides are string literals, leaving computed control IDs
+outside this static bound), on a branch
+every key it admits is a pointer button or Escape (the event's own type; never a
+wheel, never under ``not``, ``not in`` or an ``or`` with other keys), or when the
+test's ``EXEMPT`` registry counts it with its reason. A comment never counts, a
+new use in an exempt function fails, and every evasion the reviews of
+72ebe387242 (SHOULD-2) and bbbb8729d75 (SHOULD-1, NIT-1) named has a fixture. The
+add-on's modules are read once per process and parsed only when they can refer to
+an act (about 140 of 2,000): the test takes about 4 s on the lane VM.
+
+Inside a popover or list the person opened (the coordinator's keyboard ruling,
+2026-11-16, so keyboard-only use
 keeps what 1.x could do): the surface tells C it opened (``open_surface``, taken only
 in the scope of the person's own ticketed press or key; a popover code opens is never
 theirs) and reports the control a key acts on as its focus (the effort slider, the
 cursor row: ``chat_popovers.key_focus``); while it is open that focus is the person's,
 and Return acts on it. An arrow, Home or End mints a ticket only where moving is the
 action, a slider (``focus(..., moves=True)``); on a list's row it moves the cursor and
-Return picks. Focus the person's own movement key just moved inside their popover is
-theirs at once (Down, Down, Return), where focus that arrives any other way waits the
-arm delay. Another surface's control with the same digest is a new focus. A field the person pressed
+Return picks. Focus the person's own movement key just moved inside their popover grants at once
+on a presented unshielded row (Down, Down, Return in Select model), while a shielded row (Revise
+plan, Stop planning) still waits ``SHIELD_SECONDS`` from when it was shown on screen and an
+unpresented frame never passes; focus that arrives any other way waits the shield from when it
+arrived or was shown, whichever is later. Another surface's control with the same digest is a new focus. A field the person pressed
 into is focused by them: Return there runs the field's primary action (Media Studio's
 Generate, the AI Providers sheet's Save) in that field's ticket; a field code focused
 takes none. Closing the popover, or an agent script running, ends it. A keymap item never takes these
@@ -387,6 +531,81 @@ path) now needs a real press on its checkbox or field, where any change made whi
 the Preferences editor was the active space used to count. Blender 5.3
 exposes no accessibility actions (VoiceOver, Narrator), so no screen-reader path
 grants either way.
+
+**One physical key gesture.** The window manager gives every keyboard event a press
+serial (``wmEvent::press_serial``, Python ``Event.press_serial``;
+``WM_angelo_key_gesture.hh``): the press, its auto-repeats and its key-up share it. It is
+metadata only (the event's repeat flag, keymaps, queue coalescing and click/drag are
+unchanged). It is assigned in ``wm_event_add_ghostevent`` (and for simulated events)
+before any handler can take the event, across every window, keyed by the physical source:
+the platform's number for the physical key where GHOST has it (``physical_key``: X11 keycode;
+Wayland's XKB key code, evdev code + 8, with its 6-bit allocated seat id, never reused while held
+until 64 seat allocations wrap the counter; Win32 make code with its E0 and E1
+prefixes, a key without a scan code keeping GHOST's key; Cocoa key code), so a layout change
+during a hold names the same gesture; else GHOST's own key, before the window manager maps it
+and before numpad emulation (left and right Super, main and keypad Enter, an NDOF Enter and the
+keyboard's Return are separate gestures). A press the platform does not flag as a repeat (nor as the continuation of one
+press: an input method's later characters, ``GHOST_TEventKeyData::is_continuation``) starts a
+new serial even while a hold of that key is remembered; a flagged one continues the hold, or
+starts a serial marked held when none is remembered. A gesture never spans a keyboard focus
+boundary: on X11 and Wayland every keyboard focus change of a window, on Win32 and Cocoa an
+application activation (switching Blender's own windows is seen whole there). GHOST marks a key
+already down at the boundary inherited (``is_inherited``) at its first event since, and sets the
+repeat flag on such a press; the window manager keeps the repeat flag it receives and assigns the
+serials: an inherited press
+starts a new serial marked held, replacing any hold remembered from before (its own press went
+elsewhere, or the key may have gone up and down elsewhere since), and an inherited key-up has
+serial 0, so nothing armed before the boundary can match it. An event that only repairs a window's
+modifier state (``is_state_repair``: the window manager's activation and deactivation sync,
+Wayland's keyboard enter, X11's focus workaround, Cocoa's activation sync) touches no gesture and
+has serial 0. So no focus change has to clear anything (another window's hold is never erased)
+and no timer decides that a key went up. Per backend: X11 marks the keys down in the KeymapNotify
+the server sends after every FocusIn (a pointer crossing's only forgets released keys), never a
+round trip; it folds a core auto-repeat's KeyRelease/KeyPress pair (no detectable auto-repeat, as
+the server negotiated it) into one repeat before the input method sees it, and an event the input
+method takes leaves no repeat marker and ends a key's inheritance at its release. Wayland marks
+every key of a keyboard enter; the press it sends for a held repeating key, and that key's
+repeat, wait for the enter's modifiers event, so the key is named under the layout group the
+enter brings and no repeat runs before. A surface that goes stops its key repeat,
+and no repeat starts without a keyboard surface. Win32 keeps its own down set by physical
+source (main and keypad Enter apart, though both are ``VK_RETURN``) and, at application
+activation (``WM_ACTIVATEAPP``; switching Blender's windows sends none), takes the keys down then
+as inherited by physical source (each down virtual key's scan code under the active layout — plus
+an approximate E0 twin only for virtual keys two physical keys share, ``VK_RETURN`` and the
+keypad-shared navigation/editing keys, matched on both scan code and virtual key so Num Lock keeps
+keypad digits distinct, with exact entries taking precedence — as well as the down virtual key
+itself so scanless ``MakeCode == 0`` packets match even when the layout maps a scan code, and
+unmapped keyboard virtual keys also match scanned hardware packets): each source until Blender delivers an event of
+it (a repeat filter or an input method that takes the event leaves it inherited), and until its
+virtual key is up with no raw input still queued (checked at its break and whenever the message
+queue drains). Cocoa reads which physical keys
+are down when the application becomes active (``CGEventSourceKeyState``, by key code) and which
+modifiers (the activating event's ``modifierFlags``, the source of its repair); a modifier key's
+own flags event ends its family's inheritance once the family's flag is up, even when the
+aggregate flags did not change. An NDOF
+key's release goes to the window that got its press, wherever the pointer is, unless a window was
+activated or deactivated since the press or that window closed: then it goes nowhere and the
+device's next press of the key is a new gesture. Known limits: an X11 core repeat pair whose press
+is not yet read when its release is (split across reads) is not folded, so its release ends the
+hold, and a release and re-press within one server millisecond read as a repeat (Blender's own
+timestamp guard drops such a press); Windows keeps one state per virtual key, so with one of two
+keys sharing a virtual key held at activation, a fresh press of the other is taken as held (it
+acts on nothing; pressed again, it does), a gap no Windows API closes without reading every
+keystroke typed into other applications; a key pressed in the instant between an activation and
+its snapshot is taken as inherited; an input method that withdraws an already queued key-down
+(``WM_IME_ENDCOMPOSITION``) after Blender marked the source delivered leaves it not inherited; on
+Win32, a scanless break (``MakeCode == 0``) can recover a scanned make only when it can identify
+that make by its GHOST key (a layout switch that changes the key's GHOST name between a scanned
+make and a scanless break leaves the scanned make tracked); on
+Wayland, whose keyboard leave can be read by its input thread between the main thread's window
+pass and its NDOF poll, an NDOF key released in that interval still reaches the window it left,
+a key edge the input thread queues (including an inherited enter press that consumes its marker)
+can reach the window manager after a release the main thread dispatched directly, and the 6-bit
+allocated seat id wraps after 64 seat allocations (so a new seat can then share a surviving seat's
+id and hold). A surface that arms a control on a press fires it only
+on a key-up with the same serial, and takes a press as the key's own only when its serial is
+new and the platform does not flag it as a repeat. Cost: a hash-map lookup per keyboard
+event (``wm_angelo_key_gesture_test`` prints the measured figure).
 
 **Scopes.** A ticket opens the person's scope, in which any guarded operator may
 run. Angelo's own automatic decision (Auto, a headless session, a worker's approval

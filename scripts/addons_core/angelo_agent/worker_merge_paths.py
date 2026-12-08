@@ -8,8 +8,9 @@ state and data folders, the account store, retained and native profiles, earlier
 creator registered, each declared family's members, the parts' own folders, and any folder holding Angelo's owner
 file (an allocated folder wherever it was moved). A path is in one when one of its folders is that folder by identity
 (device and inode, as ``files.FileWorkspace``), so a case, Unicode or link spelling of a private folder is still it,
-or by its spelled path where no folder exists to compare. The chat's default workspace is the one exception, as for
-the file tools: a file there is a working file of the person's chats, kept where it is.
+or by its spelled path where no folder exists to compare. The own folders of the chats in the merge (the lead's and
+its workers', ``chat_workspace``) are the one exception, as for the file tools: a file there is a working file of
+those chats, kept where it is. Every other chat's folder is private here too.
 
 ``clean`` cuts each private path in a string to its file name: a whole string that is one path by where it resolves,
 and in text each path found by a spelling of its folder (``worker_merge_spellings``: every spelling, through a variable
@@ -30,6 +31,7 @@ from .worker_merge_spellings import (CACHED, DETOUR, Components, Detours, cached
                                      expanded as _expanded,
                                      fold, folded_path as _folded, looks_absolute as _looks_absolute,
                                      needles as _needles, reversed_alternation as _alternation, within as _within)
+from .rna_fields import property_declarations
 
 FILL = "_" * 4095   # Longer than any path buffer: Blender's copy cuts it to the buffer's size, filling it whole.
 ENDS = re.compile(r"[\s\"'`,;()<>|]")   # Where a path in text ends, after its folder's spelling.
@@ -41,9 +43,15 @@ _UP = re.compile(r"(?:^|[\\/]|%2[fF]|%5[cC])\.\.(?=[\\/]|%2[fF]|%5[cC]|[\s\"'`,;
 
 
 class PrivateFolders:
-    """Angelo's own folders now, read once per merge: ``part_paths`` are its parts' files."""
+    """Angelo's own folders now, read once per merge: ``part_paths`` are its parts' files, ``chats`` the merge's
+    chats (the lead and its workers), whose own folders are not private here."""
 
-    def __init__(self, part_paths):
+    @classmethod
+    def of(cls, lead, parts):
+        """For a merge into ``lead``'s scene of ``parts`` (``(worker chat or None, part file)`` each)."""
+        return cls([path for _chat, path in parts], [lead] + [chat for chat, _path in parts])
+
+    def __init__(self, part_paths, chats=()):
         from . import private_roots
         parts = [Path(path).parent for path in part_paths]
         self.parts = [os.path.abspath(part) for part in parts]   # Where Blender's "//" in a part's text resolves.
@@ -66,8 +74,7 @@ class PrivateFolders:
         self.lexical = {_folded(Path(root).absolute()) for root in roots}
         self.families = [(self._identity(parent), _folded(Path(parent).absolute()), _folded(prefix))
                          for parent, prefix in families]
-        workspace = _workspace()
-        self.workspace = (self._identity(workspace), _folded(workspace)) if workspace is not None else None
+        self.workspaces = [(self._identity(folder), _folded(folder)) for folder in _workspaces(chats)]
         # The registry remembers every state folder ever used: one gone from the disk holds nothing to find, and each
         # adds its spellings to every search (BREAKIT-C7A-3 H3), so only folders here now are searched for.
         self.needles = _needles([base for base in bases if os.path.isdir(base)], families)
@@ -135,11 +142,10 @@ class PrivateFolders:
         return found
 
     def _decides(self, folder):
-        """True when ``folder`` (a normal absolute path) itself is private, False when it is the default workspace,
-        else None."""
+        """True when ``folder`` (a normal absolute path) itself is private, False when it is one of the merge's chats'
+        own folders, else None."""
         identity, folded = self._identity(folder), _folded(folder)
-        if self.workspace is not None and ((identity is not None and identity == self.workspace[0])
-                                           or folded == self.workspace[1]):
+        if any((identity is not None and identity == own[0]) or folded == own[1] for own in self.workspaces):
             return False
         if (identity is not None and identity in self.identities) or folded in self.lexical or (
                 identity is not None and self._owner(folder)):
@@ -344,13 +350,14 @@ def _registry():
         return found
 
 
-def _workspace():
-    """The chat's default workspace (``Controller.workspace``), which the file tools grant."""
-    from . import ui
-    try:
-        return Path(ui.state_directory()).absolute() / "workspace"
-    except Exception:
-        return None
+def _workspaces(chats):
+    """The own folders (``Controller.workspace``) of ``chats``, which their file tools grant."""
+    found = []
+    for chat in chats:
+        folder = getattr(chat, "workspace", None) if chat is not None else None
+        if folder is not None:
+            found.append(Path(folder).absolute())
+    return found
 
 
 def _basename(path):
@@ -364,7 +371,7 @@ def type_name(item):
 def overwrite(owner, name, value):
     """``owner.name = value`` with the whole fixed-size buffer written first: Blender saves a string's buffer whole,
     bytes after its terminator included, so a shorter value alone leaves the end of the old one in every save."""
-    size = owner.bl_rna.properties[name].length_max
+    size = property_declarations(owner.bl_rna)[name].length_max
     if size > 1:
         setattr(owner, name, FILL[:size - 1])
     setattr(owner, name, value)

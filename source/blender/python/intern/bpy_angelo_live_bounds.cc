@@ -20,6 +20,7 @@
  * and a curve leaving only instances its control points padded by their radius (break-it REVIEW-BOUNDS M3).
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 
@@ -436,6 +437,189 @@ bool live_depsgraph_sees(Depsgraph *depsgraph, const float persmat[4][4])
     return true;
   }
   return !any && merge_shown(depsgraph, Skip::Undrawn, min, max, planes, &any);
+}
+
+PyObject *live_framing_points(PyObject * /*self*/, PyObject *args)
+{
+  if (!live_require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *py_depsgraph = nullptr;
+  PyObject *py_view_layer = Py_None;
+  PyObject *py_target_uids = Py_None;
+  long long max_instances = 50000;
+  if (!PyArg_ParseTuple(args,
+                        "O|OOL:framing_points",
+                        &py_depsgraph,
+                        &py_view_layer,
+                        &py_target_uids,
+                        &max_instances))
+  {
+    return nullptr;
+  }
+  Depsgraph *depsgraph = static_cast<Depsgraph *>(PyC_RNA_AsPointer(py_depsgraph, "Depsgraph"));
+  if (depsgraph == nullptr) {
+    return nullptr;
+  }
+  ViewLayer *view_layer = nullptr;
+  if (py_view_layer != nullptr && py_view_layer != Py_None) {
+    view_layer = static_cast<ViewLayer *>(PyC_RNA_AsPointer(py_view_layer, "ViewLayer"));
+    if (view_layer == nullptr) {
+      return nullptr;
+    }
+  }
+  else {
+    view_layer = DEG_get_input_view_layer(depsgraph);
+  }
+
+  Set<uint32_t> wanted;
+  if (py_target_uids != nullptr && py_target_uids != Py_None) {
+    PyObject *iter = PyObject_GetIter(py_target_uids);
+    if (iter == nullptr) {
+      return nullptr;
+    }
+    while (PyObject *item = PyIter_Next(iter)) {
+      const unsigned long uid = PyLong_AsUnsignedLong(item);
+      Py_DECREF(item);
+      if (uid == static_cast<unsigned long>(-1) && PyErr_Occurred()) {
+        Py_DECREF(iter);
+        return nullptr;
+      }
+      wanted.add(uint32_t(uid));
+    }
+    Py_DECREF(iter);
+    if (PyErr_Occurred()) {
+      return nullptr;
+    }
+  }
+
+  Vector<double> coords;
+  Set<uint32_t> contributed;
+  bool truncated = false;
+  int64_t index = 0;
+  const eEvaluationMode mode = DEG_get_mode(depsgraph);
+  DEGObjectIterSettings settings = visible_with_instances(depsgraph);
+
+  DEG_OBJECT_ITER_BEGIN (&settings, ob) {
+    if (max_instances >= 0 && index >= max_instances) {
+      truncated = true;
+      break;
+    }
+    index++;
+    const bool is_instance = (ob->base_flag & BASE_FROM_DUPLI) != 0;
+    const Object *owner_eval = is_instance ? data_.dupli_parent : ob;
+    const Object *owner_orig = owner_eval ? DEG_get_original(owner_eval) : nullptr;
+    if (owner_orig == nullptr) {
+      continue;
+    }
+    const uint32_t owner_uid = owner_orig->id.session_uid;
+    if (!wanted.is_empty() && !wanted.contains(owner_uid)) {
+      continue;
+    }
+    if (!(BKE_object_visibility(ob, mode) & OB_VISIBLE_SELF) || !live_is_geometry(ob)) {
+      continue;
+    }
+    if (!is_instance && view_layer != nullptr &&
+        !live_shown_here(view_layer, const_cast<Object *>(owner_orig), int(mode)))
+    {
+      continue;
+    }
+    const std::optional<Bounds<float3>> bounds = ob->runtime->geometry_set_eval ?
+                                                     BKE_object_evaluated_geometry_bounds(ob) :
+                                                     BKE_object_boundbox_get(ob);
+    if (!bounds) {
+      continue;
+    }
+
+    const float4x4 &matrix = ob->object_to_world();
+    double corners[8][3];
+    for (int c = 0; c < 8; c++) {
+      const float3 local((c & 1) ? bounds->max.x : bounds->min.x,
+                         (c & 2) ? bounds->max.y : bounds->min.y,
+                         (c & 4) ? bounds->max.z : bounds->min.z);
+      const float3 world = math::transform_point(matrix, local);
+      corners[c][0] = double(world.x);
+      corners[c][1] = double(world.y);
+      corners[c][2] = double(world.z);
+    }
+
+    if (!is_instance) {
+      double max_hair = 0.0;
+      for (const ParticleSystem &psys : ob->particlesystem) {
+        if (psys.part != nullptr && psys.part->type == PART_HAIR) {
+          const double hlen = double(psys.part->normfac) * 4.0;
+          if (hlen > max_hair) {
+            max_hair = hlen;
+          }
+        }
+      }
+      if (max_hair > 0.0) {
+        const double sx = double(math::length(float3(matrix[0][0], matrix[0][1], matrix[0][2])));
+        const double sy = double(math::length(float3(matrix[1][0], matrix[1][1], matrix[1][2])));
+        const double sz = double(math::length(float3(matrix[2][0], matrix[2][1], matrix[2][2])));
+        const double reach = max_hair * std::max(sx, std::max(sy, sz)) * 1.25;
+        double lo[3] = {corners[0][0], corners[0][1], corners[0][2]};
+        double hi[3] = {corners[0][0], corners[0][1], corners[0][2]};
+        for (int c = 1; c < 8; c++) {
+          for (int a = 0; a < 3; a++) {
+            lo[a] = std::min(lo[a], corners[c][a]);
+            hi[a] = std::max(hi[a], corners[c][a]);
+          }
+        }
+        for (int a = 0; a < 3; a++) {
+          lo[a] -= reach;
+          hi[a] += reach;
+        }
+        for (int c = 0; c < 8; c++) {
+          corners[c][0] = (c & 1) ? hi[0] : lo[0];
+          corners[c][1] = (c & 2) ? hi[1] : lo[1];
+          corners[c][2] = (c & 4) ? hi[2] : lo[2];
+        }
+      }
+    }
+
+    const int64_t base = coords.size();
+    coords.resize(base + 24);
+    for (int c = 0; c < 8; c++) {
+      coords[base + c * 3 + 0] = corners[c][0];
+      coords[base + c * 3 + 1] = corners[c][1];
+      coords[base + c * 3 + 2] = corners[c][2];
+    }
+    contributed.add(owner_uid);
+  }
+  DEG_OBJECT_ITER_END;
+
+  PyObject *py_bytes = PyBytes_FromStringAndSize(
+      coords.is_empty() ? "" : reinterpret_cast<const char *>(coords.data()),
+      Py_ssize_t(coords.size() * sizeof(double)));
+  if (py_bytes == nullptr) {
+    return nullptr;
+  }
+  PyObject *py_contributed = PySet_New(nullptr);
+  if (py_contributed == nullptr) {
+    Py_DECREF(py_bytes);
+    return nullptr;
+  }
+  for (const uint32_t uid : contributed) {
+    PyObject *py_uid = PyLong_FromUnsignedLong(uid);
+    if (py_uid == nullptr) {
+      Py_DECREF(py_contributed);
+      Py_DECREF(py_bytes);
+      return nullptr;
+    }
+    const int rc = PySet_Add(py_contributed, py_uid);
+    Py_DECREF(py_uid);
+    if (rc == -1) {
+      Py_DECREF(py_contributed);
+      Py_DECREF(py_bytes);
+      return nullptr;
+    }
+  }
+  return Py_BuildValue("(NLON)",
+                       py_bytes,
+                       static_cast<long long>(coords.size() / 3),
+                       truncated ? Py_True : Py_False,
+                       py_contributed);
 }
 
 }  // namespace blender

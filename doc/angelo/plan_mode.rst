@@ -61,7 +61,7 @@ Principles
 Flow
 ====
 
-1. **Start.** Either the + menu's **Plan first** row (``chat_destinations`` feature ``plan``, beside Attach and Goal),
+1. **Start.** Either chat bar :menuselection:`+ --> Plan first` (``chat_destinations`` feature ``plan``, in the bar),
    or the person's words ("let's plan first", in any language: recognising it is the model's), on which the model
    calls ``angelo_plan`` ``START``. Both run ``planning_controls.start``: the chat becomes Read only with
    ``planning`` set, and the approval it had (Auto only as C holds it for the chat, else Ask) is kept as the plan's
@@ -143,7 +143,14 @@ What the model sees
 * The instructions' clause, both runtimes (``agent_guidance.PLAN_SENTENCE``): *angelo_plan: plan mode, when the
   person asks to plan or discuss first.*
 * While planning, the observation's state field ``plan_mode: "PLANNING"`` (``planning_controls.observed_id``).
-  The tool's deferred description says what planning means: read only, research and inspect, end with ``PROPOSE``.
+* While planning, the request's approval line (``approval_note``, said where it changed) is *Approval mode now:
+  Planning, read only*, followed by ``planning_spec.PLANNING_NOTE``: the person chose to plan first, research and
+  ask as needed, and end the planning turn with ``angelo_plan`` ``PROPOSE``, which Angelo shows as a card whose Go
+  switches to building. ``START``'s result says the same sentence. Every route into planning says it, not only the
+  model's own ``START``: in 2.1.0 the + menu's Plan first (and Revise plan) started planning in the host, the
+  request said only *Read only*, and nothing the model read without a lookup named ``PROPOSE``, so models wrote
+  their plans as prose and no card appeared (found in the 2.1.0 release film run, 2026-11-25).
+* The tool's deferred description has the fields and limits.
 * Go's request (model-facing, English, facts only; the person's notes and the plan's own text quoted as data)::
 
      The person chose approach 2 of the plan (angelo_plan call <id>) and pressed Go; approvals are now Auto · bounded.
@@ -203,9 +210,11 @@ Goals
 
 Read only holds no goal (goal_mode.rst), so planning would end one, and a goal is the person's: an agent's ``START``
 is refused while the chat holds a goal (active, paused or proposed) or has one chosen for its next message, with a
-message saying the person can start planning from the + menu. Only the person's own press (the + menu's Plan first,
-or Revise plan) ends the goal to plan (``goal_controls.stop``, as the chip's Stop goal), and the notice row and the
-Planning chip say the goal ended (coordinator's ruling, 2026-11-18). A goal can follow a plan: the person chooses *Keep going until it's done* in the + menu before Go, and Go's send (the
+message saying the person can start planning from the chat bar (:menuselection:`+ --> Plan first`). Only the person's
+own press (:menuselection:`+ --> Plan first`, or Revise plan) ends the goal to plan (``goal_controls.stop``, as the
+chip's Stop goal), and the notice row and the
+Planning chip say the goal ended (coordinator's ruling, 2026-11-18). A goal can follow a plan: the person chooses
+:menuselection:`+ --> Goal` before Go, and Go's send (the
 person's) starts it with the request as its objective, as any Send of a chosen goal does. Go never chooses a goal by
 itself.
 
@@ -215,9 +224,9 @@ The card and chips
 
 The plan card is drawn below the ``PROPOSE`` activity row on the chat canvas (``chat_cards``), with the kit's tokens
 and controls (`ui_kit.rst <ui_kit.rst>`_): card_kit's navy-charcoal panel, a teal *Recommended* chip on the
-recommended approach, each approach a section with its title, numbered steps, risks (amber dot) and estimate (muted);
-the summary above, open questions below. Each approach has **Go with this · Ask** or **· Auto** (teal primary,
-naming the setting it switches to) and **Edit**
+recommended approach (none on a plan of one approach: there is nothing to choose between), each approach a section
+with its title, numbered steps, risks (amber dot) and estimate (muted); the summary above, open questions below.
+Each approach has **Go with this · Ask** or **· Auto** (teal primary, naming the setting it switches to) and **Edit**
 (secondary). The footer holds *Then:* and its segmented control, and one line: *Changes you type in the message box go
 with your choice. Send a message to discuss or revise.* Approaches longer than the canvas width wrap; a narrow chat
 stacks the buttons. States: live (planning, newest plan), chosen (*You went with approach 2*, buttons gone), superseded
@@ -340,9 +349,16 @@ Validation
   the + menu row starts planning; a stand-in runtime's ``PROPOSE`` draws the card; a scripted call of ``angelo.plan_go``
   and of ``planning_controls.go`` is refused; the person's press (the harness's real click) leaves planning in the
   setting shown and sends the request; the chip and its Revise; screenshots in English, Japanese and Arabic.
+* **Card captures** for the UI/UX audit (``test_blender_plan_card_states_gui``, the same stand-in flow, in the default
+  and a small window): the card in each state (minimal, typical, long, after Edit, chosen, superseded, ended, Tab and
+  Return to Go), the long and chosen cards in German and Arabic, the long card and Edit in a narrow chat, each at the
+  end of the transcript and scrolled to the card's top. A card taller than the chat is scrolled to as a person does
+  before a press on it.
 * **Live check** on Opus 5.5 and GPT 6.2 Sol with the bench accounts the kit names (no new sign-in): "let's plan first"
   in English and one other language starts planning, the turn ends with a plan, a Go builds it; a held-out brief that
-  must not plan does not call the tool.
+  must not plan does not call the tool. 2.1.0's check covered only the model's own ``START``; the + menu route is
+  checked too since 2.2.0: ``eval_live_agent.py --task-set planning`` (``eval_planning_tasks``) starts planning the
+  way the + menu does and grades whether each turn ends with a ``PROPOSE`` card, on every launch model.
 * **Break-it review** of the two safety claims (no mutation while planning; the press can't be scripted), arranged by
   the coordinator.
   The live check runs on the 2.1.0 integration installer on the gate machines, alongside the candidate's other checks

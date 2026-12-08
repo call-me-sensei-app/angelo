@@ -413,6 +413,7 @@ static void unlink_collection_fn(bContext *C,
     if (tsep->id->id_type() == ID_OB) {
       Object *ob = id_cast<Object *>(tsep->id);
       ob->instance_collection = nullptr;
+      BKE_collection_object_instancing_changed(bmain, ob); /* Angelo: #CollectionRuntime::shown. */
       DEG_id_tag_update(&ob->id, ID_RECALC_TRANSFORM | ID_RECALC_HIERARCHY);
       DEG_relations_tag_update(bmain);
     }
@@ -2574,6 +2575,8 @@ static void constraint_fn(int event, TreeElement *te, TreeStoreElem * /*tselem*/
 struct ModifierFnArgs {
   bContext *C;
   ReportList *reports;
+  /* Angelo: whether any element changed (an Apply that refuses changes nothing). */
+  bool changed = false;
 };
 
 static void modifier_fn(int event, TreeElement *te, TreeStoreElem * /*tselem*/, void *arg)
@@ -2586,6 +2589,9 @@ static void modifier_fn(int event, TreeElement *te, TreeStoreElem * /*tselem*/, 
   ModifierData *md = static_cast<ModifierData *>(te->directdata);
   Object *ob = id_cast<Object *>(outliner_search_back(te, ID_OB));
 
+  if (event != OL_MODIFIER_OP_APPLY) {
+    data->changed = true;
+  }
   if (event == OL_MODIFIER_OP_TOGVIS) {
     md->mode ^= eModifierMode_Realtime;
     DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
@@ -2602,8 +2608,19 @@ static void modifier_fn(int event, TreeElement *te, TreeStoreElem * /*tselem*/, 
     te->store_elem->flag &= ~TSE_SELECTED;
   }
   else if (event == OL_MODIFIER_OP_APPLY) {
-    object::modifier_apply(
-        bmain, data->reports, depsgraph, scene, ob, md, object::MODIFIER_APPLY_DATA, false, false);
+    if (!object::modifier_apply(bmain,
+                                data->reports,
+                                depsgraph,
+                                scene,
+                                ob,
+                                md,
+                                object::MODIFIER_APPLY_DATA,
+                                false,
+                                false))
+    {
+      return; /* Angelo: refused (a Flesh not first or whose bake refuses): nothing changed. */
+    }
+    data->changed = true;
     DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
     DEG_relations_tag_update(bmain);
     WM_event_add_notifier(C, NC_OBJECT | ND_MODIFIER, ob);
@@ -3795,6 +3812,9 @@ static wmOperatorStatus outliner_modifier_operation_exec(bContext *C, wmOperator
     outliner_cleanup_tree(space_outliner);
   }
 
+  if (!args.changed) {
+    return OPERATOR_CANCELLED; /* Angelo: no step to undo for nothing. */
+  }
   ED_undo_push(C, "Modifier operation");
 
   return OPERATOR_FINISHED;

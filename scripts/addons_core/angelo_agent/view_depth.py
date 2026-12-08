@@ -69,14 +69,20 @@ def capture(window, plans, objects, checked):
     from . import view_silhouette
     started = time.perf_counter()
     shapes, totals = view_silhouette.geometry(window, objects)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(plans) or 1, thread_name_prefix="AngeloViewPNG") as pool:
-        futures = {}
-        for index, plan in enumerate(plans):
-            _mask, depth, plan["depth"] = view_silhouette.draw(shapes, plan["camera"], plan["width"], plan["height"])
-            plan["depth"].pop("strands", None)
-            futures[index] = pool.submit(_encoded, plan, depth)
-        drawn = time.perf_counter()
-        encoded = {index: future.result() for index, future in futures.items()}
+    offscreens = {}
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(plans) or 1, thread_name_prefix="AngeloViewPNG") as pool:
+            futures = {}
+            for index, plan in enumerate(plans):
+                _mask, depth, plan["depth"] = view_silhouette.draw(
+                    shapes, plan["camera"], plan["width"], plan["height"], need_mask=False, offscreens=offscreens)
+                plan["depth"].pop("strands", None)
+                futures[index] = pool.submit(_encoded, plan, depth)
+            drawn = time.perf_counter()
+            encoded = {index: future.result() for index, future in futures.items()}
+    finally:
+        for offscreen in offscreens.values():
+            offscreen.free()
     uncertainty = []
     if totals["not_drawn"]:
         uncertainty.append({"code": "depth_targets_not_drawn", "detail": (

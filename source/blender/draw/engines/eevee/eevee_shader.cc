@@ -119,6 +119,8 @@ ShaderGroups ShaderModule::static_shaders_load(const ShaderGroups request_bits,
         DEFERRED_LIGHT_DOUBLE,
         DEFERRED_COMBINE,
         DEFERRED_AOV_CLEAR,
+        DEFERRED_FEEDBACK_COPY,
+        DEFERRED_ADAPTIVE_GBUF_MASK,
         GPU_stencil_export_support() ? DEFERRED_TILE_CLASSIFY : DEFERRED_TILE_CLASSIFY_FALLBACK};
     request(DEFERRED_LIGHTING_SHADERS, AS_SPAN(shader_list));
   }
@@ -307,9 +309,8 @@ bool ShaderModule::request_specializations(bool block_until_ready,
             set_value("use_transmission", use_transmission);
             set_value("shadow_ray_count", shadow_ray_count);
             set_value("shadow_ray_step_count", shadow_ray_step_count);
+            handles.append(GPU_shader_async_specialization(specialization));
           }
-
-          handles.append(GPU_shader_async_specialization(specialization));
         }
 
         return handles;
@@ -374,6 +375,10 @@ const char *ShaderModule::static_shader_create_info_name_get(eShaderType shader_
       return "eevee_deferred_tile_classify";
     case DEFERRED_TILE_CLASSIFY_FALLBACK:
       return "eevee_deferred_tile_classify_fallback";
+    case DEFERRED_FEEDBACK_COPY:
+      return "eevee_deferred_feedback_copy";
+    case DEFERRED_ADAPTIVE_GBUF_MASK:
+      return "eevee_deferred_adaptive_gbuf_mask";
     case HIZ_DEBUG:
       return "eevee_hiz_debug";
     case HIZ_UPDATE:

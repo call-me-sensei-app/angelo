@@ -66,9 +66,16 @@ void GLStorageBuf::init()
   BLI_assert(GLContext::get());
 
   alloc_size_in_bytes_ = ceil_to_multiple_ul(size_in_bytes_, 16);
-  glGenBuffers(1, &ssbo_id_);
-  glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo_id_);
-  glBufferData(GL_SHADER_STORAGE_BUFFER, alloc_size_in_bytes_, nullptr, to_gl(this->usage_));
+  if (GLContext::direct_state_access_support) {
+    glCreateBuffers(1, &ssbo_id_);
+    glNamedBufferData(ssbo_id_, alloc_size_in_bytes_, nullptr, to_gl(this->usage_));
+  }
+  else {
+    glGenBuffers(1, &ssbo_id_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo_id_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, alloc_size_in_bytes_, nullptr, to_gl(this->usage_));
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  }
 
   debug::object_label(GL_SHADER_STORAGE_BUFFER, ssbo_id_, name_);
 }
@@ -79,9 +86,14 @@ void GLStorageBuf::update(const void *data)
     this->init();
   }
 
-  glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo_id_);
-  glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, size_in_bytes_, data);
-  glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  if (GLContext::direct_state_access_support) {
+    glNamedBufferSubData(ssbo_id_, 0, size_in_bytes_, data);
+  }
+  else {
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo_id_);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, size_in_bytes_, data);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  }
 }
 
 /** \} */
@@ -189,18 +201,30 @@ void GLStorageBuf::async_flush_to_host()
   if (read_ssbo_id_ == 0) {
     glGenBuffers(1, &read_ssbo_id_);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, read_ssbo_id_);
-    glBufferStorage(GL_SHADER_STORAGE_BUFFER,
-                    alloc_size_in_bytes_,
-                    nullptr,
-                    GL_MAP_PERSISTENT_BIT | GL_MAP_READ_BIT);
-    persistent_ptr_ = glMapBufferRange(GL_SHADER_STORAGE_BUFFER,
-                                       0,
-                                       alloc_size_in_bytes_,
-                                       GL_MAP_PERSISTENT_BIT | GL_MAP_READ_BIT);
-    BLI_assert(persistent_ptr_);
+    if (GLContext::buffer_storage_support) {
+      const GLbitfield read_flags = GL_MAP_PERSISTENT_BIT | GL_MAP_READ_BIT | GL_MAP_COHERENT_BIT;
+      glBufferStorage(GL_SHADER_STORAGE_BUFFER, alloc_size_in_bytes_, nullptr, read_flags);
+      persistent_ptr_ = glMapBufferRange(
+          GL_SHADER_STORAGE_BUFFER, 0, alloc_size_in_bytes_, read_flags);
+      if (persistent_ptr_ == nullptr) {
+        /* Fall back to ordinary staging storage if persistent mapping fails. */
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        GLContext::buffer_free(read_ssbo_id_);
+        read_ssbo_id_ = 0;
+        glGenBuffers(1, &read_ssbo_id_);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, read_ssbo_id_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, alloc_size_in_bytes_, nullptr, GL_STREAM_READ);
+      }
+    }
+    else {
+      glBufferData(GL_SHADER_STORAGE_BUFFER, alloc_size_in_bytes_, nullptr, GL_STREAM_READ);
+    }
     debug::object_label(GL_SHADER_STORAGE_BUFFER, read_ssbo_id_, name_);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
   }
+
+  /* Ensure prior shader writes to `ssbo_id_` are visible before copying into staging. */
+  glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
   if (GLContext::direct_state_access_support) {
     glCopyNamedBufferSubData(ssbo_id_, read_ssbo_id_, 0, 0, alloc_size_in_bytes_);
@@ -213,7 +237,9 @@ void GLStorageBuf::async_flush_to_host()
     glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
   }
 
-  glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
+  if (persistent_ptr_ != nullptr) {
+    glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
+  }
 
   if (read_fence_) {
     glDeleteSync(read_fence_);
@@ -228,6 +254,11 @@ void GLStorageBuf::read(void *data)
   }
 
   if (!read_fence_) {
+    if (ssbo_id_ == 0) {
+      this->init();
+    }
+    /* Ensure prior shader writes are visible before synchronous host readback. */
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
     /* Synchronous path. */
     if (GLContext::direct_state_access_support) {
       glGetNamedBufferSubData(ssbo_id_, 0, size_in_bytes_, data);
@@ -240,14 +271,31 @@ void GLStorageBuf::read(void *data)
     return;
   }
 
-  while (glClientWaitSync(read_fence_, GL_SYNC_FLUSH_COMMANDS_BIT, 1000) == GL_TIMEOUT_EXPIRED) {
-    /* Repeat until the data is ready. */
+  GLenum status = glClientWaitSync(read_fence_, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+  while (status == GL_TIMEOUT_EXPIRED) {
+    status = glClientWaitSync(read_fence_, 0, 1000000000ULL);
   }
   glDeleteSync(read_fence_);
   read_fence_ = nullptr;
 
-  BLI_assert(persistent_ptr_);
-  memcpy(data, persistent_ptr_, size_in_bytes_);
+  if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) {
+    /* Wait failed (e.g. context lost): leave destination untouched. */
+    return;
+  }
+
+  if (persistent_ptr_ != nullptr) {
+    memcpy(data, persistent_ptr_, size_in_bytes_);
+  }
+  else if (read_ssbo_id_ != 0) {
+    if (GLContext::direct_state_access_support) {
+      glGetNamedBufferSubData(read_ssbo_id_, 0, size_in_bytes_, data);
+    }
+    else {
+      glBindBuffer(GL_COPY_READ_BUFFER, read_ssbo_id_);
+      glGetBufferSubData(GL_COPY_READ_BUFFER, 0, size_in_bytes_, data);
+      glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    }
+  }
 }
 
 void GLStorageBuf::sync_as_indirect_buffer()

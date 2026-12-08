@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/angelo"))
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 
-from i18n import pseudo, sources  # noqa: E402
+from i18n import po, pseudo, sources, validate  # noqa: E402
 from angelo_agent import context_rebase, display_text, session_validation, studio_state, ui_text  # noqa: E402
 from angelo_agent.routing import handoff  # noqa: E402
 
@@ -77,6 +77,16 @@ def pseudo_locale():
     for kind in ("iface", "tip", "rpt"):
         ui_text._pgettext[kind] = lambda message, context=None: pseudo.pseudo(message)
     return lambda: (ui_text._pgettext.clear(), ui_text._pgettext.update(saved))
+
+
+def pseudo_format(message):
+    """Translate ``message`` through the active pseudo-locale and fill its brace fields as a caller does."""
+    if not validate._brace_template(message):
+        return ui_text.iface_(message)
+    positional, named = validate.format_arguments(message)
+    if positional:
+        return ui_text.iface_(message).format(*positional, **named)
+    return ui_text.iface_(message, **named)
 
 
 class ModelPayloadTests(unittest.TestCase):
@@ -138,12 +148,43 @@ class StoredTextTests(unittest.TestCase):
         self.assertIn(pseudo.OPEN, display_text.shown(text))
 
     def test_every_template_message_is_pseudo_translatable_without_breaking_its_fields(self):
-        from i18n import po
         _, template = po.read(str(sources.POT))
         for entry in template:
-            fields = [name for _, name, _, _ in __import__("string").Formatter().parse(entry.id) if name]
-            marked = ui_text.iface_(entry.id, **{name.split(".")[0].split("[")[0]: 1 for name in fields})
+            self.assertIsNone(validate.format_problem(entry.id, pseudo.pseudo(entry.id)), entry.id)
+            marked = pseudo_format(entry.id)
             self.assertIn(pseudo.OPEN, marked, entry.id)
+
+    def test_pseudo_format_covers_every_brace_and_printf_field_class(self):
+        cases = (
+            "Based on {product:s} {version:s}",
+            "Name {name:>10.4s} ({raw!r}) and {value!s:>6s}",
+            "Saved {count:,} ({pct:.1%}, {code:04d}, {secs:.2f}s)",
+            "Value {value!s:.{precision:d}s} and {value:>{width}}",
+            "Item {row.name:s} at {items[0]:d} ({items[key]!s})",
+            'Add "{}"',
+            "Angelo sub-process exited with error code {:d}",
+            "Moved '{0}' to '{1:s}'",
+            "Moved '{}' to {target:s}",
+            "Retopology: %d faces, %.0f%% quads",
+            "Could not open {%s}",
+            "Could not open {read-only}: %s",
+            "50% done",
+        )
+        for message in cases:
+            with self.subTest(message=message):
+                self.assertIsNone(validate.format_problem(message, pseudo.pseudo(message)))
+                self.assertIn(pseudo.OPEN, pseudo_format(message))
+        self.assertIsNotNone(validate.format_problem("Based on {product:s}", "⟦Ƀàšéð öñ {product:š}⟧"))
+        self.assertIsNotNone(validate.format_problem("Code {:d}", "⟦Çöðé {:ð}⟧"))
+        self.assertIsNotNone(validate.format_problem("Faces: %d", "⟦Ƒàçéš: %ð⟧"))
+        with self.assertRaises(ValueError):
+            pseudo_format("Count {count}}")
+        saved = ui_text._pgettext["iface"]
+        try:
+            ui_text._pgettext["iface"] = lambda _message, _context=None: "⟦Ƀàšéð öñ {þŕöðûçţ:s}⟧"
+            self.assertNotIn(pseudo.OPEN, pseudo_format("Based on {product:s}"))
+        finally:
+            ui_text._pgettext["iface"] = saved
 
 
 if __name__ == "__main__":

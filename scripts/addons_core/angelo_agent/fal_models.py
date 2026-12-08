@@ -24,7 +24,7 @@ follows the frame's own shape by default.
 
 from .ui_text import n_
 
-SCHEMAS_READ = "2026-10-30"
+SCHEMAS_READ = "2026-12-03"
 
 TEXT, IMAGE, REFERENCE = "text", "image", "reference"
 MODES = (TEXT, IMAGE, REFERENCE)
@@ -48,13 +48,13 @@ def _seconds(low, high):
     return tuple(range(low, high + 1))
 
 
-def _seedance(app, resolutions, longest, images):
+def _seedance(app, resolutions, longest, images, videos=None):
     return {"app": app, "durations": _seconds(4, longest), "duration_format": "string", "resolutions": resolutions,
             "audio_field": "generate_audio", "endpoints": {TEXT: app + "/text-to-video", IMAGE: app + "/image-to-video",
                                                            REFERENCE: app + "/reference-to-video"},
             "aspects": {TEXT: _SEEDANCE_ASPECTS, REFERENCE: _SEEDANCE_ASPECTS},
             "frames": ("image_url", "end_image_url"), "references": ("image_urls", images),
-            "reference_videos": ("video_urls", 10 if images > 9 else 3),
+            "reference_videos": ("video_urls", (10 if images > 9 else 3) if videos is None else videos),
             "prompt_required": {TEXT: True, IMAGE: True, REFERENCE: True}}
 
 
@@ -99,8 +99,13 @@ MODELS = {
     "seedance-2.0": dict(_seedance("bytedance/seedance-2.0", ("480p", "720p", "1080p", "4k"), 15, 9), name="Seedance 2.0"),
     "seedance-2.0-fast": dict(_seedance("bytedance/seedance-2.0/fast", ("480p", "720p"), 15, 9), name="Seedance 2.0 Fast",
                               app="bytedance/seedance-2.0"),
-    "seedance-2.5": dict(_seedance("bytedance/seedance-2.5", ("480p", "720p", "1080p"), 30, 30), name="Seedance 2.5",
-                         prompt_required={TEXT: True, IMAGE: False, REFERENCE: False}),
+    "seedance-2.0-mini": dict(_seedance("bytedance/seedance-2.0/mini", ("480p", "720p"), 15, 9, videos=3),
+                              name="Seedance 2.0 Mini", app="bytedance/seedance-2.0"),
+    "seedance-2.5": dict(_seedance("bytedance/seedance-2.5", ("480p", "720p", "1080p", "4k"), 30, 30),
+                         name="Seedance 2.5", prompt_required={TEXT: True, IMAGE: False, REFERENCE: False}),
+    "seedance-2.5-flash": dict(_seedance("bytedance/seedance-2.5/flash", ("480p", "720p"), 30, 10, videos=5),
+                               name="Seedance 2.5 Flash", app="bytedance/seedance-2.5",
+                               prompt_required={TEXT: True, IMAGE: False, REFERENCE: False}),
     "h3-max": dict(_h3("minimax/h3-max"), name="MiniMax H3 Max"),
     "h3-max-turbo": dict(_h3("minimax/h3-max-turbo"), name="MiniMax H3 Max Turbo"),
     "veo-3.1": dict(_veo("fal-ai/veo3.1"), name="Veo 3.1"),

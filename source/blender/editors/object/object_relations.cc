@@ -32,8 +32,10 @@
 #include "BLI_listbase.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_vector_c.hh"
+#include "BLI_set.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_utildefines.hh"
+#include "BLI_vector.hh"
 #include "BLI_vector_set.hh"
 
 #include "BLT_translation.hh"
@@ -1584,9 +1586,14 @@ static wmOperatorStatus make_links_data_exec(bContext *C, wmOperator *op)
   /* collection */
   LinkNode *ob_collections = nullptr;
   bool is_cycle = false;
+  bool is_instance_cycle = false; /* Angelo: a refused Link Instance Collection. */
   bool is_lib = false;
 
   ob_src = context_active_object(C);
+  /* Angelo: Native frame. Every Copy Modifiers destination is placed from one evaluation, before the first copy. */
+  int modifiers_linked = 0, modifiers_refused = 0;
+  Depsgraph *angelo_depsgraph = type == MAKE_LINKS_MODIFIERS ? CTX_data_ensure_evaluated_depsgraph(C) :
+                                                              nullptr;
 
   /* avoid searching all collections in source object each time */
   if (type == MAKE_LINKS_GROUP) {
@@ -1640,41 +1647,92 @@ static wmOperatorStatus make_links_data_exec(bContext *C, wmOperator *op)
                               ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY | ID_RECALC_ANIMATION);
             break;
           case MAKE_LINKS_GROUP: {
-            LinkNode *collection_node;
-
-            /* first clear collections */
-            BKE_object_groups_clear(bmain, scene, ob_dst);
-
-            /* now add in the collections from the link nodes */
-            for (collection_node = ob_collections; collection_node;
-                 collection_node = collection_node->next)
+            /* Angelo: into the source's collections first, and out of the object's others only
+             * once one of the source's holds it: an add refused (a dependency cycle, nowhere
+             * editable to put it) never leaves the object in no collection. */
+            Vector<Collection *> before;
+            for (Collection *found = nullptr;
+                 (found = BKE_collection_object_find(bmain, scene, found, ob_dst));)
             {
-              if (ob_dst->instance_collection != collection_node->link) {
-                BKE_collection_object_add(
-                    bmain, static_cast<Collection *>(collection_node->link), ob_dst);
+              before.append(found);
+            }
+            /* Where each of the source's collections puts an object: itself, or its editable
+             * parent when it is linked (as #BKE_collection_object_add places it). Those are the
+             * memberships to keep, so one already there (an editable parent of a linked
+             * collection) is neither a refusal nor removed afterwards, as before. */
+            Set<Collection *> links;
+            for (LinkNode *node = ob_collections; node; node = node->next) {
+              if (Collection *effective = BKE_collection_parent_editable_find_recursive(
+                      nullptr, static_cast<Collection *>(node->link)))
+              {
+                links.add(effective);
               }
-              else {
+            }
+            for (Collection *collection : links) {
+              /* The add makes the cycle check itself (one walk); a refusal leaves it out. */
+              if (!BKE_collection_object_add_notest(bmain, collection, ob_dst) &&
+                  !BKE_collection_has_object(collection, ob_dst))
+              {
                 is_cycle = true;
+              }
+            }
+            /* A source in no collection takes the object out of its own (as stock Blender); one
+             * whose collections have nowhere editable to put it leaves it where it is. */
+            bool placed = ob_collections == nullptr;
+            for (Collection *found = nullptr;
+                 !placed && (found = BKE_collection_object_find(bmain, scene, found, ob_dst));)
+            {
+              placed = links.contains(found) || !before.contains(found);
+            }
+            if (!placed) {
+              is_cycle = true;
+              break;
+            }
+            for (Collection *collection : before) {
+              if (!links.contains(collection)) {
+                BKE_collection_object_remove(bmain, collection, ob_dst, false);
+                DEG_id_tag_update(&collection->id, ID_RECALC_SYNC_TO_EVAL);
               }
             }
             break;
           }
           case MAKE_LINKS_DUPLICOLLECTION:
-            ob_dst->instance_collection = ob_src->instance_collection;
+            /* Angelo: never an instance collection that shows a collection the destination is in
+             * (a dependency cycle), and the previous instance collection's user goes with it. */
+            if (BKE_object_instance_collection_cycle_check(ob_dst, ob_src->instance_collection)) {
+              is_instance_cycle = true;
+              break;
+            }
+            if (ob_dst->instance_collection != ob_src->instance_collection) {
+              id_us_min(id_cast<ID *>(ob_dst->instance_collection));
+              ob_dst->instance_collection = ob_src->instance_collection;
+              /* Angelo: one O(1) bump per change in this loop over the selection, never a scan
+               * of the collections per object (#CollectionRuntime::shown). */
+              BKE_collection_instancing_changed();
+              if (ob_dst->instance_collection) {
+                id_us_plus(&ob_dst->instance_collection->id);
+              }
+            }
             if (ob_dst->instance_collection) {
-              id_us_plus(&ob_dst->instance_collection->id);
               ob_dst->transflag |= OB_DUPLICOLLECTION;
             }
             DEG_id_tag_update(&ob_dst->id, ID_RECALC_SYNC_TO_EVAL);
             break;
           case MAKE_LINKS_MODIFIERS:
-            BKE_object_link_modifiers(ob_dst, ob_src);
-            DEG_id_tag_update(&ob_dst->id,
-                              ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY | ID_RECALC_ANIMATION);
+            /* Angelo: Native frame. A panels modifier's frame is placed for the destination, or the copy
+             * to it refused before its stack is replaced. */
+            if (modifier_link(C, op->reports, ob_dst, ob_src, angelo_depsgraph)) {
+              modifiers_linked++;
+            }
+            else {
+              modifiers_refused++;
+            }
             break;
           case MAKE_LINKS_CONSTRAINTS:
+            BKE_constraints_retire_feature_drivers(&ob_dst->id, nullptr, &ob_dst->constraints);
             BKE_constraints_free(&ob_dst->constraints);
             BKE_constraints_copy(&ob_dst->constraints, &ob_src->constraints, true);
+            BKE_constraints_clear_feature_marks(&ob_dst->constraints); /* Angelo: no drivers. */
             DEG_id_tag_update(&ob_dst->id, ID_RECALC_GEOMETRY | ID_RECALC_TRANSFORM);
             WM_event_add_notifier(C, NC_OBJECT | ND_CONSTRAINT, nullptr);
             break;
@@ -1734,9 +1792,21 @@ static wmOperatorStatus make_links_data_exec(bContext *C, wmOperator *op)
       BKE_report(op->reports, RPT_WARNING, "Skipped some collections because of cycle detected");
     }
   }
+  /* Angelo: Link Instance Collection's refusal is reported too (it was inside the block above). */
+  if (is_instance_cycle) {
+    BKE_report(op->reports,
+               RPT_WARNING,
+               "Skipped some objects: the instance collection shows a collection they are in, a "
+               "dependency cycle");
+  }
 
   if (is_lib) {
     BKE_report(op->reports, RPT_WARNING, "Skipped editing library object data");
+  }
+
+  /* Angelo: every Copy Modifiers destination refused (reported) changed nothing: no edit, no Undo step. */
+  if (type == MAKE_LINKS_MODIFIERS && modifiers_linked == 0 && modifiers_refused > 0) {
+    return OPERATOR_CANCELLED;
   }
 
   DEG_relations_tag_update(bmain);
@@ -2262,6 +2332,12 @@ static bool make_local_all__instance_indirect_unused(Main *bmain,
   for (ob = bmain->objects.first(); ob; ob = static_cast<Object *>(ob->id.next)) {
     if (ID_IS_LINKED(ob) && (ob->id.us == 0)) {
       Base *base;
+
+      if (BKE_collection_object_cyclic_check(bmain, ob, collection)) {
+        /* Angelo: it instances what shows `collection`; adding it would be refused (no base to
+         * select) and the extra user would keep it forever. */
+        continue;
+      }
 
       id_us_plus(&ob->id);
 

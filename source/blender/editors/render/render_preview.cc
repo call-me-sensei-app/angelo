@@ -44,6 +44,7 @@
 #include "DNA_space_types.h"
 #include "DNA_world_types.h"
 
+#include "BKE_angelo_stage_links.hh"
 #include "BKE_animsys.hh"
 #include "BKE_armature.hh"
 #include "BKE_brush.hh"
@@ -92,6 +93,7 @@
 
 #include "ED_datafiles.h"
 #include "ED_render.hh"
+#include "ED_util.hh"
 #include "ED_screen.hh"
 #include "ED_view3d.hh"
 #include "ED_view3d_offscreen.hh"
@@ -160,9 +162,32 @@ struct IconPreview {
 
   /* Sizes the job was stopped before it finished rendering. */
   bool cancelled[NUM_ICON_SIZES];
+
+  /** Angelo: counted in #document_depsgraph_previews from its job's set-up until it is freed. */
+  bool borrows_document_depsgraph;
+  /** Angelo: a scene's preview, whose graph the job's init takes (#icon_preview_initjob). */
+  bool scene_preview;
 };
 
 static bool preview_kill_jobs_for_undo = false;
+
+/**
+ * Angelo: icon preview jobs, running or waiting to run, whose thread draws or evaluates a document
+ * depsgraph (#ED_preview_document_depsgraph_jobs). Changed and read on the main thread only (a
+ * job's data is set up and freed there).
+ */
+static int document_depsgraph_previews = 0;
+
+/**
+ * Angelo: whether an icon preview of `id` draws (a scene's) or evaluates (a pose's) a document
+ * depsgraph on its job's thread: `scene_preview_render` and `action_preview_render` use the
+ * #IconPreview's `depsgraph`, the scene's default render view layer's or the context's. Every
+ * other type renders copies in a Main of its own (#icon_preview_startjob_all_sizes).
+ */
+static bool preview_borrows_document_depsgraph(const ID *id)
+{
+  return id != nullptr && ELEM(GS(id->name), ID_SCE, ID_AC);
+}
 
 /** \} */
 
@@ -442,6 +467,7 @@ static ID *duplicate_ids(ID *id, const bool allow_failure)
       BLI_assert(BKE_previewimg_id_supports_jobs(id));
       Object *instance_empty = BKE_object_add_only_object(nullptr, OB_EMPTY, nullptr);
       instance_empty->instance_collection = id_cast<Collection *>(id);
+      BKE_collection_instancing_changed(); /* Angelo: #CollectionRuntime::shown. */
       instance_empty->transflag |= OB_DUPLICOLLECTION;
       return &instance_empty->id;
     }
@@ -1093,18 +1119,113 @@ static bool scene_preview_is_supported(const Scene *scene)
   return scene->camera != nullptr;
 }
 
+/**
+ * Angelo: the depsgraph a scene preview draws: the scene's own graph for its default render view
+ * layer, evaluated if it never was (a scene no window or script has shown: its evaluated scene was
+ * null and drawing it crashed). A graph that was evaluated is left as it is, so a preview worker
+ * still drawing it is never raced. The evaluation runs no handler (one could free the preview or
+ * start a job: #BKE_scene_graph_evaluate_for_preview) and syncs every scene's view layers, so it
+ * runs only on the main thread while no job evaluates or writes the document: in the preview job's
+ * init, which the window manager holds until such jobs end (#WM_JOB_AFTER_DOCUMENT_WRITERS), or in
+ * the synchronous render after checking. Null for an agent's stage scene, which is never evaluated
+ * unchecked.
+ */
+static Depsgraph *scene_preview_depsgraph(Main *bmain, Scene *scene)
+{
+  ViewLayer *view_layer = BKE_view_layer_default_render(scene);
+  Depsgraph *depsgraph = BKE_scene_get_depsgraph(scene, view_layer);
+  if (depsgraph != nullptr && DEG_evaluated_scene_is_available(depsgraph)) {
+    return depsgraph;
+  }
+  if (BKE_angelo_is_stage_scene(*scene)) {
+    return nullptr; /* Nothing allocated for a stage nothing checked. */
+  }
+  depsgraph = BKE_scene_ensure_depsgraph(bmain, scene, view_layer);
+  return BKE_scene_graph_evaluate_for_preview(depsgraph, bmain) ? depsgraph : nullptr;
+}
+
+/** Angelo: whether the scene's preview graph exists and was evaluated (nothing is allocated). */
+static bool scene_preview_graph_evaluated(Scene *scene)
+{
+  const Depsgraph *depsgraph = BKE_scene_get_depsgraph(scene,
+                                                       BKE_view_layer_default_render(scene));
+  return depsgraph != nullptr && DEG_evaluated_scene_is_available(depsgraph);
+}
+
+/**
+ * Angelo: the synchronous render cannot wait for a job that evaluates or writes the document:
+ * leave the preview of this size unrendered and its image freed, so the next request for it (the
+ * icon's next draw, Refresh Preview, `ID.asset_generate_preview`) asks again
+ * (`id_preview_image_render_size` re-requests a preview without an image).
+ */
+static void scene_preview_defer(PreviewImage *prv_img, const eIconSizes icon_size)
+{
+  BKE_previewimg_clear_single(prv_img, icon_size);
+}
+
+/** Angelo: the preview job's init, on the main thread when the job really starts (see above). */
+static void icon_preview_initjob(void *customdata)
+{
+  IconPreview *ip = static_cast<IconPreview *>(customdata);
+  if (!ip->scene_preview || ip->depsgraph != nullptr) {
+    return;
+  }
+  /* The scene may have been deleted while the job waited: its preview then outlives it, tagged
+   * for deletion (#BKE_previewimg_id_free), and the scene is not touched (the worker skips it). */
+  const PreviewImage *prv = static_cast<const PreviewImage *>(ip->owner);
+  for (int size = 0; size < NUM_ICON_SIZES; size++) {
+    if (prv->runtime->tag[size] & PRV_TAG_DEFERRED_DELETE) {
+      return;
+    }
+  }
+  ip->depsgraph = scene_preview_depsgraph(ip->bmain, ip->scene);
+  /* A driver the evaluation ran may have deleted the scene: its graph went with it. */
+  for (int size = 0; size < NUM_ICON_SIZES; size++) {
+    if (prv->runtime->tag[size] & PRV_TAG_DEFERRED_DELETE) {
+      ip->depsgraph = nullptr;
+      return;
+    }
+  }
+}
+
+/**
+ * Angelo: run \a evaluate, an evaluation that runs handlers or drivers, with \a prv_img held
+ * (#BKE_previewimg_angelo_hold): code it runs can free the preview, the ID owning it, or \a id,
+ * the ID rendered into it, which need not own it (Generate Preview from Object renders the active
+ * object into an asset's preview). Returns \a id found again by its session UID (never read
+ * through a pointer that may be stale), or null when it or the preview is gone: the preview must
+ * then not be touched.
+ */
+template<typename EvaluateFn>
+static ID *preview_evaluate_held(const bContext *C,
+                                 PreviewImage *prv_img,
+                                 const ID *id,
+                                 const EvaluateFn &evaluate)
+{
+  const ID_Type id_type = GS(id->name);
+  const uint session_uid = id->session_uid;
+  BKE_previewimg_angelo_hold(prv_img);
+  evaluate();
+  if (!BKE_previewimg_angelo_release(prv_img)) {
+    return nullptr;
+  }
+  /* In the current Main, never one read before the evaluation. */
+  return BKE_libblock_find_session_uid(CTX_data_main(C), id_type, session_uid);
+}
+
 static void scene_preview_render(const PreviewImage *prv_img,
                                  IconPreview *preview,
                                  const eIconSizes icon_size,
                                  ReportList *reports)
 {
   Depsgraph *depsgraph = preview->depsgraph;
-  /* Not all code paths that lead to this function actually provide a depsgraph.
-   * The "Refresh Asset Preview" button (#ED_OT_lib_id_generate_preview) does,
-   * but #WM_OT_previews_ensure does not. */
-  BLI_assert(depsgraph != nullptr);
   BLI_assert(preview->id != nullptr);
 
+  /* Angelo: no graph to draw (an agent's stage scene, never evaluated unchecked:
+   * #scene_preview_depsgraph): the preview stays empty instead of reading a null scene. */
+  if (depsgraph == nullptr || !DEG_evaluated_scene_is_available(depsgraph)) {
+    return;
+  }
   Scene *scene_eval = DEG_get_evaluated_scene(depsgraph);
   Object *camera_eval = scene_eval->camera;
   if (camera_eval == nullptr) {
@@ -2237,7 +2358,17 @@ static void icon_preview_free(void *customdata)
     preview_id_copy_free(ip->id_copy);
   }
 
+  if (ip->borrows_document_depsgraph) {
+    BLI_assert(document_depsgraph_previews > 0);
+    document_depsgraph_previews--;
+  }
   MEM_delete(ip);
+}
+
+bool ED_preview_document_depsgraph_jobs()
+{
+  BLI_assert(BLI_thread_is_main());
+  return document_depsgraph_previews > 0;
 }
 
 bool ED_preview_use_image_size(const PreviewImage *preview, eIconSizes size)
@@ -2297,23 +2428,23 @@ bool ED_preview_id_render_is_supported(const ID *id, const char **r_disabled_hin
   return result;
 }
 
-void ED_preview_icon_render(
+bool ED_preview_icon_render(
     const bContext *C, Scene *scene, PreviewImage *prv_img, ID *id, eIconSizes icon_size)
 {
   /* Deferred loading of previews from the file system. */
   if (prv_img->runtime->deferred_loading_data) {
     if (BKE_previewimg_is_rendering(prv_img, icon_size)) {
       /* Already in the queue, don't add it again. */
-      return;
+      return true;
     }
 
     PreviewLoadJob::load_jobless(prv_img, icon_size);
-    return;
+    return true;
   }
 
   /* Check if the ID supports the auto-generated previews at all. */
   if (!ED_preview_id_render_is_supported(id)) {
-    return;
+    return true;
   }
 
   IconPreview ip = {nullptr};
@@ -2324,24 +2455,53 @@ void ED_preview_icon_render(
   if (GS(id->name) == ID_SCE) {
     Scene *icon_scene = reinterpret_cast<Scene *>(id);
     ip.scene = icon_scene;
-    ip.depsgraph = BKE_scene_ensure_depsgraph(
-        ip.bmain, ip.scene, BKE_view_layer_default_render(ip.scene));
+    if (!scene_preview_graph_evaluated(icon_scene) &&
+        WM_jobs_document_evaluating_running(CTX_wm_manager(C)))
+    {
+      scene_preview_defer(prv_img, icon_size);
+      return true;
+    }
+    /* Angelo: the evaluation runs drivers, which may free the preview, or the scene with its
+     * graph. */
+    id = preview_evaluate_held(C, prv_img, id, [&]() {
+      ip.depsgraph = scene_preview_depsgraph(ip.bmain, icon_scene);
+    });
+    if (id == nullptr) {
+      return false;
+    }
+    ip.scene = reinterpret_cast<Scene *>(id);
     ip.active_object = nullptr;
   }
   else {
-    ip.scene = scene;
-    ip.depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+    /* Angelo: the evaluation runs handlers and drivers, which may free the preview, the ID, or the
+     * scene the preview reads: that one is found again after it too (as the job's is derived
+     * from its graph after the evaluation). */
+    const uint scene_session_uid = scene->id.session_uid;
+    id = preview_evaluate_held(
+        C, prv_img, id, [&]() { ip.depsgraph = CTX_data_ensure_evaluated_depsgraph(C); });
+    if (id == nullptr) {
+      return false;
+    }
+    ip.scene = reinterpret_cast<Scene *>(
+        BKE_libblock_find_session_uid(CTX_data_main(C), ID_SCE, scene_session_uid));
+    if (ip.scene == nullptr) {
+      return false;
+    }
     /* Control isn't given back to the caller until the preview is done. So we don't need to copy
      * the ID to avoid thread races. */
     ip.id_copy = duplicate_ids(id, true);
     ip.active_object = CTX_data_active_object(C);
   }
-  ip.owner = BKE_previewimg_id_ensure(id);
+  /* Angelo: the preview rendered into, as the job's (#ED_preview_icon_job), which need not be
+   * \a id's own (Generate Preview from Object). */
+  ip.owner = prv_img;
   ip.id = id;
 
   BKE_previewimg_render_start(prv_img, icon_size, false);
   ip.render_size[icon_size] = true;
 
+  /* Angelo: held while it renders (a material preview evaluates its own scene) and ends. */
+  BKE_previewimg_angelo_hold(prv_img);
   wmJobWorkerStatus worker_status = {};
   icon_preview_startjob_all_sizes(&ip, &worker_status);
 
@@ -2350,38 +2510,65 @@ void ED_preview_icon_render(
   if (ip.id_copy != nullptr) {
     preview_id_copy_free(ip.id_copy);
   }
+  return BKE_previewimg_angelo_release(prv_img);
 }
 
-void ED_preview_icon_job(
+bool ED_preview_icon_job(
     const bContext *C, PreviewImage *prv_img, ID *id, eIconSizes icon_size, const bool delay)
 {
   /* Deferred loading of previews from the file system. */
   if (prv_img->runtime->deferred_loading_data) {
     if (BKE_previewimg_is_rendering(prv_img, icon_size)) {
       /* Already in the queue, don't add it again. */
-      return;
+      return true;
     }
     PreviewLoadJob &load_job = PreviewLoadJob::ensure_job(CTX_wm_manager(C), CTX_wm_window(C));
     load_job.push_load_request(prv_img, icon_size);
 
-    return;
+    return true;
   }
 
   /* Check if the ID supports the auto-generated previews at all. */
   if (!ED_preview_id_render_is_supported(id)) {
-    return;
+    return true;
   }
 
   IconPreview *ip, *old_ip;
 
   ED_preview_ensure_dbase(true);
 
+  /* Angelo: the depsgraph the preview uses. Another ID's is the document's, evaluated before the
+   * job is fetched: an evaluation runs the depsgraph handlers, and one that kills preview jobs
+   * would free the job held here. A scene's is its own, set and evaluated by the job's init when
+   * no job evaluates or writes the document (#icon_preview_initjob,
+   * #WM_JOB_AFTER_DOCUMENT_WRITERS). */
+  const bool scene_preview = GS(id->name) == ID_SCE;
+  Depsgraph *depsgraph = nullptr;
+  if (!scene_preview && preview_borrows_document_depsgraph(id)) {
+    /* The evaluation runs handlers and drivers, which may free the preview or the ID. */
+    id = preview_evaluate_held(C, prv_img, id, [&]() {
+      depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+    });
+    if (id == nullptr) {
+      return false;
+    }
+  }
+  else if (!scene_preview) {
+    /* Angelo: a material, texture, light, world, image, brush, object or collection preview reads
+     * only the document's input scene (an object's or collection's builds its own graph in the
+     * job): nothing is evaluated here, so a request from a draw or a search list runs no handler
+     * or driver that could free what the caller walks. */
+    depsgraph = CTX_data_depsgraph_pointer(C);
+  }
+
   /* suspended start means it starts after 1 timer step, see WM_jobs_timer below */
   wmJob *wm_job = WM_jobs_get(CTX_wm_manager(C),
                               CTX_wm_window(C),
                               prv_img,
                               "Generating icon preview...",
-                              WM_JOB_EXCL_RENDER | WM_JOB_BACKGROUND,
+                              WM_JOB_EXCL_RENDER | WM_JOB_BACKGROUND |
+                                  (scene_preview ? WM_JOB_AFTER_DOCUMENT_WRITERS :
+                                                   eWM_JobFlag(0)),
                               WM_JOB_TYPE_RENDER_PREVIEW);
 
   ip = MEM_new_zeroed<IconPreview>("icon preview");
@@ -2397,21 +2584,25 @@ void ED_preview_icon_job(
 
   /* customdata for preview thread */
   ip->bmain = CTX_data_main(C);
+  ip->depsgraph = depsgraph;
   if (GS(id->name) == ID_SCE) {
     Scene *icon_scene = reinterpret_cast<Scene *>(id);
     ip->scene = icon_scene;
-    ip->depsgraph = BKE_scene_ensure_depsgraph(
-        ip->bmain, ip->scene, BKE_view_layer_default_render(ip->scene));
     ip->active_object = nullptr;
   }
   else {
-    ip->depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
     ip->scene = DEG_get_input_scene(ip->depsgraph);
     ip->id_copy = duplicate_ids(id, false);
     ip->active_object = CTX_data_active_object(C);
   }
   ip->owner = prv_img;
   ip->id = id;
+  ip->scene_preview = scene_preview;
+  /* Angelo: counted until #icon_preview_free, whichever way the job ends or is replaced. */
+  ip->borrows_document_depsgraph = preview_borrows_document_depsgraph(id);
+  if (ip->borrows_document_depsgraph) {
+    document_depsgraph_previews++;
+  }
 
   BKE_previewimg_render_start(prv_img, icon_size, true);
   ip->render_size[icon_size] = true;
@@ -2424,9 +2615,13 @@ void ED_preview_icon_job(
    * the user interface drawing. */
   WM_jobs_delay_start(wm_job, (delay) ? 2.0 : 0.0);
   WM_jobs_callbacks(
-      wm_job, icon_preview_startjob_all_sizes, nullptr, nullptr, icon_preview_endjob);
+      wm_job, icon_preview_startjob_all_sizes, icon_preview_initjob, nullptr, icon_preview_endjob);
 
+  /* Angelo: the job's init may run drivers (a scene's evaluation) that free the preview, and may
+   * end the job before the start returns: held across it. */
+  BKE_previewimg_angelo_hold(prv_img);
   WM_jobs_start(CTX_wm_manager(C), wm_job);
+  return BKE_previewimg_angelo_release(prv_img);
 }
 
 void ED_preview_shader_job(const bContext *C,
@@ -2550,6 +2745,15 @@ void ED_preview_restart_work(const bContext *C)
     return;
   }
 
+  /* Angelo: the sizes to restart are gathered first (their restart tags cleared), then each ID is
+   * found again by session UID before its request: code a request runs (a handler, a driver) can
+   * free any ID or preview, so none is requested from inside the walk. One pass: it ends. */
+  struct Restart {
+    ID_Type id_type;
+    uint32_t session_uid;
+    eIconSizes size;
+  };
+  Vector<Restart> restarts;
   ID *id = nullptr;
   FOREACH_MAIN_ID_BEGIN (bmain, id) {
     PreviewImage *preview = BKE_previewimg_id_get(id);
@@ -2560,13 +2764,20 @@ void ED_preview_restart_work(const bContext *C)
     for (int i = 0; i < NUM_ICON_SIZES; i++) {
       if (BKE_previewimg_render_restart(preview, i)) {
         BKE_previewimg_clear_single(preview, eIconSizes(i));
-        ui::icon_render_id(C, nullptr, id, eIconSizes(i), true);
+        restarts.append({GS(id->name), id->session_uid, eIconSizes(i)});
       }
     }
   }
   FOREACH_MAIN_ID_END;
+  /* In the current Main each time (never one read before a request), one map for the pass. */
+  ED_IDsFoundAgain finder;
+  for (const Restart &restart : restarts) {
+    if (ID *found = finder.find(C, restart.id_type, restart.session_uid)) {
+      ui::icon_render_id(C, nullptr, found, restart.size, true);
+    }
+  }
 
-  bmain->need_preview_render_restart = false;
+  CTX_data_main(C)->need_preview_render_restart = false;
 }
 
 /** \} */

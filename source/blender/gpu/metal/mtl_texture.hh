@@ -267,6 +267,10 @@ class MTLTexture : public Texture {
   /* Whether the texture's properties or state has changed (e.g. mipmap range), and re-baking of
    * GPU resource is required. */
   bool is_dirty_;
+  /* True when this texture (or the root backing texture of a view chain) comes from an external
+   * MTLTexture handle and requires a full GPU_finish() before readback. Stored directly on the
+   * texture so views never dereference source_texture_, which may have been destroyed. */
+  bool requires_readback_sync_ = false;
 
  public:
   MTLTexture(const char *name);

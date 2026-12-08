@@ -25,6 +25,7 @@ import json
 from .display_text import Text
 from .provider_errors import sanitize
 from .team_endpoints import PROVIDER_NAMES
+from .team_view import END_CONSOLE, END_EXPIRED, END_REMOVED
 from .ui_text import n_
 
 SIGN_IN_AGAIN = n_("Sign in to your Angelo team again in Preferences > AI Providers.")
@@ -82,10 +83,33 @@ NO_RECORD = n_("Angelo couldn't read or write its sign-in record in its settings
                "team sign-in yet; it tries again every minute. If your disk is full, free some space.")
 BAD_RECORD = n_("Angelo's sign-in record in its settings folder is damaged or from another Angelo version, so it "
                 "won't renew your team sign-in. Sign out, then sign in again in Preferences > AI Providers.")
+# The same messages on the page that fixes them. AI Providers (both its drawers) shows the account's messages
+# beside its own Sign in and Sign out buttons, where "in Preferences > AI Providers" sends the person to the page
+# they are on, so ``at_fix`` swaps in the wording without it. Every message above that names the page has one
+# (pinned by test_native_team_signed_out_reasons); the chat and other surfaces keep the pointer.
+_AT_FIX = {
+    SIGN_IN_AGAIN: n_("Sign in to your Angelo team again."),
+    SIGN_IN: n_("Sign in to your Angelo team."),
+    EXPIRED: n_("Your Angelo sign-in has expired. Sign in to your Angelo team again."),
+    ENDED: n_("This computer was signed out of your Angelo team (from the console, or the sign-in expired). "
+              "Sign in again."),
+    LAPSED: n_("Your Angelo sign-in expired after a long time unused. Sign in again."),
+    REUSED: n_("This computer was signed out of your Angelo team for safety: its sign-in was used twice. "
+               "Sign in again."),
+    DROPPED: n_("The connection dropped while renewing your Angelo sign-in. Sign in to your Angelo team again."),
+    HELD_ELSEWHERE: n_("Another Angelo window renewed your team sign-in but couldn't save it yet. This window waits "
+                       "for it and tries again every minute; if you closed that window, sign in again."),
+    LOST: n_("Your team sign-in is no longer saved on this computer: it was signed out in another Angelo window, "
+             "or the window that renewed it closed before saving it. Sign in again."),
+    BAD_RECORD: n_("Angelo's sign-in record in its settings folder is damaged or from another Angelo version, so "
+                   "it won't renew your team sign-in. Sign out, then sign in again."),
+}
 NOT_ACCEPTED = n_("The console didn't accept this sign-in (it may have taken longer than a minute). "
                   "Choose Sign in to try again.")
 REFUSED_BROWSER = n_("The console refused the sign-in; choose Sign in to try again.")
 BAD_GRANT_KEY = n_("The Angelo console returned an invalid coding-agent key.")
+OTHER_ACCOUNT = n_("Angelo stopped this request because your signed-in Angelo team account changed after you "
+                  "approved it. Sign in to that account again, or review and approve the request again.")
 NOT_A_MEMBER = n_("You're no longer a member of {org}. Contact your admin for access.")
 BROWSER_ANSWERS = {"access_denied": n_("Sign-in was canceled in the browser."), "cancelled": n_("Sign-in canceled."),
                    "timeout": n_("No answer from the browser within 10 minutes. Choose Sign in to try again.")}
@@ -98,6 +122,7 @@ BROWSER_ANSWERS = {"access_denied": n_("Sign-in was canceled in the browser."), 
 _REMOVED_DESCRIPTION = "You're no longer a member of this organization."  # i18n: console error_description matched exactly, never shown
 _REASONS = {"signed_out": ENDED, "member_removed": REMOVED, "expired": LAPSED, "reuse_detected": REUSED,
             "code_reused": REUSED}
+_ENDS = {"member_removed": END_REMOVED, "expired": END_EXPIRED}   # Every other reason: the console ended it.
 
 GATEWAY_CODES = frozenset({"UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "NO_PROVIDER_KEY", "PAYLOAD_TOO_LARGE",
                            "RATE_LIMITED", "UPSTREAM_UNAVAILABLE", "UPSTREAM_TIMEOUT", "UNAVAILABLE"})
@@ -117,8 +142,31 @@ class TeamError(RuntimeError):
         self.retry_after, self.provider = retry_after, provider
 
 
+class OwnerChanged(TeamError):
+    """The signed-in account is not the one a request was approved for (``access_token``'s ``owner``)."""
+
+
 class SignInRequired(TeamError):
-    """The sign-in ended or can't be renewed; the person must sign in again."""
+    """The sign-in ended or can't be renewed; the person must sign in again.
+
+    ``ended`` is why, as the account view's kind (``team_view.ENDS``): what every surface words the state from.
+    ``erase=False``: nothing is known to have ended (a store this window can't read): this window signs out and leaves
+    the stored sign-in, the shared access token and the grant keys to the windows that can read them.
+    """
+
+    def __init__(self, message, *, ended=END_CONSOLE, erase=True, **fields):
+        super().__init__(message, **fields)
+        self.ended, self.erase = ended, erase
+
+
+class BearerStale(Exception):
+    """A request made under the team lock found its access token refused or about to expire (``token``: the refused
+    one, else ""). No refresh may start there (a refresh takes the refresh lock, then the team lock: one order across
+    every caller), so the caller releases the team lock, refreshes and tries again (``team_account_keys``)."""
+
+    def __init__(self, token=""):
+        super().__init__("access token needs a refresh")  # i18n: internal signal, caught before anyone reads it
+        self.token = token
 
 
 class NotSent(OSError):
@@ -128,6 +176,13 @@ class NotSent(OSError):
 
 class Unanswered(OSError):
     """The request may have reached the server, but no complete answer arrived."""
+
+
+def at_fix(message):
+    """``message`` as AI Providers shows it: without the pointer to that page (``_AT_FIX``); any other unchanged."""
+    if isinstance(message, Text) and message.template in _AT_FIX:
+        return Text(_AT_FIX[message.template], **message.fields)
+    return message
 
 
 def provider_name(provider):
@@ -189,9 +244,11 @@ def gateway_error(status, body, retry_after=None, console=False):
         return None
     provider = error.get("provider") if isinstance(error.get("provider"), str) else ""
     seconds = retry_after_seconds(retry_after) if code == "RATE_LIMITED" else None
-    error_type = SignInRequired if code == "UNAUTHENTICATED" else TeamError
-    return error_type(gateway_message(code, provider, seconds), code=code, status=status,
-                      retry_after=seconds, provider=provider)
+    if code == "UNAUTHENTICATED":   # The gateway's "expired", as a bare 401 says it (``END_EXPIRED``): one kind.
+        return SignInRequired(gateway_message(code, provider, seconds), code=code, status=status,
+                              retry_after=seconds, provider=provider, ended=END_EXPIRED)
+    return TeamError(gateway_message(code, provider, seconds), code=code, status=status,
+                     retry_after=seconds, provider=provider)
 
 
 def oauth_error(status, body):
@@ -204,7 +261,8 @@ def oauth_error(status, body):
         reason = reason if isinstance(reason, str) and reason in _REASONS else ""
         if not reason and description == _REMOVED_DESCRIPTION:
             reason = "member_removed"
-        error = SignInRequired(Text(_REASONS.get(reason, ENDED)), code=code or "invalid_grant", status=status)
+        error = SignInRequired(Text(_REASONS.get(reason, ENDED)), code=code or "invalid_grant", status=status,
+                               ended=_ENDS.get(reason, END_CONSOLE))
         error.reason = reason  # The console's reason, or the one its description names; "" when neither says.
         return error
     detail = sanitize(description)
@@ -219,7 +277,7 @@ def api_error(status, body, retry_after=None):
     if known is not None and known.code != "NOT_FOUND":  # A console 404 is not a gateway route.
         return known
     if status == 401:
-        return SignInRequired(Text(EXPIRED), status=status)
+        return SignInRequired(Text(EXPIRED), status=status, ended=END_EXPIRED)
     if status == 403:
         return TeamError(Text(NO_SEAT), status=status, code="FORBIDDEN")
     if status == 429:

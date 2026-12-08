@@ -110,16 +110,23 @@ def host_mismatch(version, pid, theirs):
             f"in Angelo {mine}.")
 
 
-def launcher_mismatch(theirs):
+def launcher_mismatch(theirs, mine=None):
     """The host's answer to a launcher that speaks another command set (``theirs``: None for 2.0.0's launcher)."""
-    mine = app_version.current()
+    mine = app_version.current() if mine is None else mine
     which = "a newer" if theirs is not None and theirs > AGENT_PROTOCOL else "an older"
     return (f"This app's MCP entry starts {which} Angelo's MCP server, which cannot work with Angelo {mine}. Ask the "
             f"person to press Connect for this app in Angelo {mine} ({OFF_THERE}), then start a new session in "
             "this app.")
 
 
-def holder_note(version, pid):
-    """The host's own status line when another build holds the endpoint (English; the panel shows it translated)."""
-    return (f"{_capitalized(name(version))} (PID {pid}) has access for external apps for your user. Quit it, or turn "
-            "off access there; this Angelo takes over once it is free.")
+_VERSION = r"[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}"
+
+
+def launcher_mismatch_shaped(text):
+    """Whether ``text`` is exactly ``launcher_mismatch``'s sentence, its version the only part that varies: what a
+    launcher relays from a host that has not proven the token yet (``cli_client``), so an impostor can't put words of
+    its own into the app's tool result (break-it review 1, finding 1)."""
+    import re
+    pattern = re.escape(launcher_mismatch(None, "\0")).replace(re.escape("\0"), _VERSION)
+    pattern = pattern.replace(re.escape("an older"), "(?:an\\ older|a\\ newer)", 1)
+    return isinstance(text, str) and re.fullmatch(pattern, text) is not None

@@ -150,7 +150,9 @@ def setup():
     area = next(a for a in window.screen.areas if a.type == "VIEW_3D")
     ctx.update(window=window, area=area, region=next(r for r in area.regions if r.type == "WINDOW"), calls=[])
     report["module"] = scene_queries.__file__
-    check("checkout_modules_loaded", str(ROOT) in scene_queries.__file__)
+    from eval_addon_source import verified_module_origin
+    check("checkout_modules_loaded",
+          bool(verified_module_origin(scene_queries, require_checkout_match=True)))
     bpy.app.handlers.depsgraph_update_post.append(track_scene_changes)  # As ui.register() does.
     (OUT / "recovery").mkdir(exist_ok=True)
     bpy.context.preferences.filepaths.temporary_directory = str(OUT / "recovery")
@@ -198,7 +200,7 @@ def solid_three_views():
     ctx["solid"] = result
     for item in result["views"]:
         pixels = decode(item["path"])
-        check("solid_pixels_nonempty_" + item["view"], pixels.shape == (512, 512, 3) and foreground(pixels) > 2000)
+        check("solid_pixels_nonempty_" + item["view"], pixels.shape == (384, 384, 3) and foreground(pixels) > 2000)
     check("solid_targets_have_exact_revisions", all(t["revision_exact"] for t in result["targets"]))
     check("solid_artist_state_unchanged", artist_state() == ctx["before"])
     check("solid_no_new_main_ids", id_counts() == ctx["ids"])
@@ -219,7 +221,7 @@ def repeat_hits_cache():
 def wireframe_and_material():
     result = yield from view({"targets": [ctx["hero"]], "views": ["FRONT"], "shading": "WIREFRAME"})
     pixels = decode(result["views"][0]["path"])
-    check("wireframe_pixels_nonempty", 500 < foreground(pixels) < 512 * 512 // 2)
+    check("wireframe_pixels_nonempty", 500 < foreground(pixels) < pixels.shape[0] * pixels.shape[1] // 2)
     check("wireframe_artist_state_unchanged", artist_state() == ctx["before"])
     jobs_before = bpy.app.is_job_running("SHADER_COMPILATION")
     result = yield from view({"targets": [ctx["hero"]], "views": ["FRONT"], "shading": "MATERIAL"})

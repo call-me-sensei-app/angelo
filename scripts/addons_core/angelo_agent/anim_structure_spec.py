@@ -15,6 +15,11 @@
   (unique) name: add, remove and set tracks (name, mute, solo, lock, position),
   add strips of existing Actions, remove them, and set their timing, blending,
   extrapolation, repeat, scale, influence and mute, or move one to another track.
+* ``anim_layer`` edits the target's animation layers (its Action's layers, doc/angelo/animation_layers.rst):
+  ``ADD`` a layer on top (it becomes active; Offset unless ``mix_mode`` says otherwise), ``SET`` one's name, mix mode,
+  influence, mute and solo, ``ACTIVATE``, ``MOVE`` (``to_index``, 0 = bottom), ``REMOVE``, ``MERGE_DOWN`` (into the
+  layer below, sampled over ``frame_range``, default the scene's) and ``FLATTEN``; ``ADD`` and ``SET`` take ``keys``
+  in the layer's own values (``cyclic`` repeats them). ``layer`` names the layer, null for the active one.
 * ``marker_edit`` edits the bound scene's timeline markers (target: the scene
   handle), by exact unique name: add, remove, rename and move them, and bind a
   declared camera (or none) to one.
@@ -26,7 +31,9 @@ and, for the scene, ``markers`` (the marker list, rebuilt the same way).
 
 from .refusal_codes import RefusalError
 from . import read_only
-from .action_schema_types import NULLABLE_POINTER, text, number, integer, enum, boolean, nullable, obj
+from .anim_spec import CHANNEL_PATTERN
+from .anim_layers_spec import MIX_MODES as LAYER_MIX_MODES, NAME_MAX as LAYER_NAME_MAX
+from .action_schema_types import NULLABLE_POINTER, text, number, integer, enum, boolean, nullable, obj, array
 
 ACTION_ID_PATTERN = r'^dat:[a-f0-9]{32}:ACTION:[1-9][0-9]{0,19}$'
 ACTION_ID = text(80, pattern=ACTION_ID_PATTERN)
@@ -81,14 +88,41 @@ MARKER_FIELDS = {'ADD': (('name', 'frame'), ('camera',)), 'REMOVE': (('marker',)
 MARKER_EDIT_SCHEMA = obj({'operation': enum(tuple(MARKER_FIELDS)), 'marker': nullable(NAME), 'name': nullable(NAME),
                           'frame': nullable(MARKER_FRAME), 'camera': NULLABLE_POINTER}, ['operation'])
 
-STRUCTURE_SCHEMAS = {'action_set': ACTION_SET_SCHEMA, 'nla_edit': NLA_EDIT_SCHEMA, 'marker_edit': MARKER_EDIT_SCHEMA}
+# anim_layer: the operations of anim_layers_spec, typed; each operation's fields (required, optional).
+LAYER_FIELDS = {'ADD': (('layer',), ('mix_mode', 'influence', 'mute', 'solo', 'keys', 'cyclic')),
+                'SET': ((), ('layer', 'name', 'mix_mode', 'influence', 'mute', 'solo', 'keys', 'cyclic')),
+                'ACTIVATE': (('layer',), ()), 'MOVE': (('to_index',), ('layer',)), 'REMOVE': ((), ('layer',)),
+                'MERGE_DOWN': ((), ('layer', 'frame_range', 'step')), 'FLATTEN': ((), ('frame_range', 'step'))}
+_LAYER_KEY = obj({'frame': FRAME, 'value': {'oneOf': [number(-1000000, 1000000),
+                                                      array(number(-1000000, 1000000), 1, 4)]}}, ['frame', 'value'])
+_LAYER_CHANNEL = obj({'property': text(256, pattern=CHANNEL_PATTERN), 'index': integer(-1, 63, -1),
+                      'frames': array(_LAYER_KEY, 1, 512)}, ['property', 'frames'])
+# The nla check's layers (validation_spec): each named layer is present with the settings stated (index: its place
+# in the stack, 0 at the bottom).
+LAYER_CHECK_ROWS = {"type": "array", "maxItems": 32, "items": {
+    "type": "object", "additionalProperties": False, "required": ["name"], "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": LAYER_NAME_MAX},
+        "mix_mode": {"enum": list(LAYER_MIX_MODES)},
+        "influence": {"type": "number", "minimum": 0, "maximum": 1},
+        "mute": {"type": "boolean"}, "solo": {"type": "boolean"}, "index": {"type": "integer", "minimum": 0,
+                                                                           "maximum": 31}}}}
+LAYER_NAME = text(LAYER_NAME_MAX)
+ANIM_LAYER_SCHEMA = obj({
+    'operation': enum(tuple(LAYER_FIELDS)), 'layer': nullable(LAYER_NAME), 'name': nullable(LAYER_NAME),
+    'mix_mode': nullable(enum(list(LAYER_MIX_MODES))),
+    'influence': nullable(number(0, 1)), 'mute': nullable({'type': 'boolean'}), 'solo': nullable({'type': 'boolean'}),
+    'to_index': nullable(integer(0, 31)), 'keys': array(_LAYER_CHANNEL, 0, 64, []), 'cyclic': boolean(False),
+    'frame_range': nullable(array(FRAME, 2, 2)), 'step': number(0.1, 100, 1)}, ['operation'])
+
+STRUCTURE_SCHEMAS = {'action_set': ACTION_SET_SCHEMA, 'nla_edit': NLA_EDIT_SCHEMA, 'marker_edit': MARKER_EDIT_SCHEMA,
+                     'anim_layer': ANIM_LAYER_SCHEMA}
 STRUCTURE_KINDS = frozenset(STRUCTURE_SCHEMAS)
 VALIDATED_STRUCTURES = read_only.frozen(STRUCTURE_SCHEMAS)   # What validation reads: as registered, read only.
 
 
 # Each kind's mode key and table; the model reads the same tables (kind_notes, mode_fields.statement).
 TABLES = {'action_set': ('mode', ACTION_FIELDS), 'nla_edit': ('operation', NLA_FIELDS),
-          'marker_edit': ('operation', MARKER_FIELDS)}
+          'marker_edit': ('operation', MARKER_FIELDS), 'anim_layer': ('operation', LAYER_FIELDS)}
 
 
 def _fields(kind, params, raw):
@@ -126,6 +160,13 @@ def canonical(result, raw):
         if (settings.get('action_frame_end') is not None and settings.get('action_frame_start') is not None
                 and settings['action_frame_end'] <= settings['action_frame_start']):
             raise RefusalError('A strip\'s action range ends after it starts', code="VALIDATION")
+    elif kind == 'anim_layer':
+        from .anim_layers_spec import canonical as layer_rules, typed_to_run
+        if params['operation'] == 'SET' and all(params[key] is None for key in (
+                'name', 'mix_mode', 'influence', 'mute', 'solo')) and not params['keys']:
+            raise RefusalError('SET changes at least one of name, mix_mode, influence, mute, solo or keys',
+                               code="VALIDATION")
+        layer_rules(typed_to_run(params))   # The keys' and frame range's own rules, shared with angelo.anim_layer.
     elif kind == 'marker_edit':
         if params['operation'] == 'SET' and params['name'] is None and params['frame'] is None:
             raise RefusalError('Set the marker\'s name, frame or both', code="VALIDATION")
@@ -146,6 +187,8 @@ def families(operation):
         return ['scene', 'markers']
     if kind == 'nla_edit':
         return ['object', 'nla_stack']
+    if kind == 'anim_layer':
+        return ['object', 'animation']
     if params['mode'] == 'RENAME':
         return ['object']  # An intent on the live Action at commit; nothing staged transfers.
     stash = params.get('stash_previous', False)
@@ -167,6 +210,8 @@ def derived_checks(target, operation):
             absent = [params['marker']] if params['name'] not in (None, params['marker']) else []
             return [{'kind': 'markers', 'target': target, 'present': [row], 'absent': absent}]
         return [{'kind': 'markers', 'target': target, 'present': [{'name': params['marker'], 'camera': params['camera']}]}]
+    if kind == 'anim_layer':
+        return _layer_checks(target, params)
     if kind == 'nla_edit':
         operation_name = params['operation']
         if operation_name in {'TRACK_ADD', 'TRACK_SET'}:
@@ -186,6 +231,30 @@ def derived_checks(target, operation):
         return [{'kind': 'nla', 'target': target, 'action': params['name']}]
     if params['mode'] == 'UNLINK':
         return [{'kind': 'nla', 'target': target, 'active_action': False}]
+    return []
+
+
+def _layer_checks(target, params):
+    """What an anim_layer operation states exactly, read back through the ``nla`` check's layer fields."""
+    operation, layer = params['operation'], params['layer']
+    if operation in {'ADD', 'SET'}:
+        name = params['name'] or layer
+        row = {key: params[key] for key in ('mix_mode', 'influence', 'mute', 'solo') if params[key] is not None}
+        if name is None:
+            return []
+        check = {'kind': 'nla', 'target': target, 'layers': [dict(row, name=name)]}
+        if operation == 'ADD':
+            check['active_layer'] = name
+        if operation == 'SET' and params['name'] not in (None, layer) and layer is not None:
+            check['absent_layers'] = [layer]
+        return [check]
+    if operation == 'ACTIVATE':
+        return [{'kind': 'nla', 'target': target, 'active_layer': layer}]
+    if operation in {'REMOVE', 'MERGE_DOWN'} and layer is not None:
+        return [{'kind': 'nla', 'target': target, 'absent_layers': [layer]}]
+    if operation == 'MOVE' and layer is not None:
+        return [{'kind': 'nla', 'target': target, 'layers': [{'name': layer, 'index': params['to_index']}]}]
+    # The active layer (layer null) is unnamed until the program runs: its receipt reports the stack instead.
     return []
 
 

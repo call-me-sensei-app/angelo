@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import commit_orphans, native_programs as native, program_commit, scene_queries as queries  # noqa: E402
 from angelo_agent.action_animation import channelbag  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator, spent_budget  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job, spent_budget  # noqa: E402
 
 report = {"checks": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path, "version": bpy.app.version_string}
 window = bpy.context.window_manager.windows[0]
@@ -57,7 +57,7 @@ def settle(job):
 
 
 def commit(job):
-    result = bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+    result = commit_qa_job(job)
     report.setdefault("results", []).append({key: job.result.get(key) for key in ("status", "error")})
     return "FINISHED" in result and job.result.get("status") == "committed"
 
@@ -184,7 +184,7 @@ def push_down():
 
     job, _ = run(program([op("nla_push_down", cube())], cube()))
     with patch.object(program_commit, "_append_tracks", fail_after):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
     check("push_down_rollback", job.result.get("status") == "failed" and not job.result.get("partial_changes_possible")
           and cube().animation_data.action is not None and not len(cube().animation_data.nla_tracks) and no_stages())
 
@@ -237,7 +237,7 @@ def failing_commit(operations):
 
     job, _ = run(program(operations, cube()))
     with patch.object(program_commit, "_restore_source_identities", fail_after):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
     queries.invalidate()
     return job.result
 

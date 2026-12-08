@@ -18,6 +18,9 @@ set(SRC
   uvedit_clipboard.cc
   uvedit_clipboard_graph_iso.cc
   uvedit_draw.cc
+  uvedit_inspect.cc
+  uvedit_inspect_cache.cc
+  uvedit_inspect_ops.cc
   uvedit_islands.cc
   uvedit_ops.cc
   uvedit_path.cc
@@ -27,6 +30,7 @@ set(SRC
   uvedit_unwrap_ops.cc
 
   uvedit_clipboard_graph_iso.hh
+  uvedit_inspect_intern.hh
   uvedit_intern.hh
 )
 

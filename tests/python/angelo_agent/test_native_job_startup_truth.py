@@ -78,6 +78,8 @@ class StartupTruthTests(unittest.TestCase):
         from angelo_agent import live_target   # Holds the stand-in window and scene as they are (not Blender's).
         namespace = {"JobRequestError": JobRequestError, "JobStartError": JobStartError, "live_target": live_target,
                      "native": lambda: None, "Overrides": Overrides,
+                     # An earlier run's Blender reports are let go at start (job_failure_reports.discard).
+                     "failure_reports": types.SimpleNamespace(discard=lambda *args: events.append("discard reports")),
                      "render_extensions": types.SimpleNamespace(recheck=lambda runner: None),
                      "job_outputs": types.SimpleNamespace(admit_output=lambda *args: output, Staging=Staging)}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), str(source), "exec"), namespace)
@@ -120,7 +122,8 @@ class StartupTruthTests(unittest.TestCase):
                     self.assertEqual(answer["error_code"], "VALIDATION")
                     self.assertEqual(scene.callback_effect, 1)
                     self.assertEqual(scene.setting, int(bool(restore)))
-                    self.assertEqual(events, ["create", "verify", "apply", "restore", "discard"])
+                    # An earlier run's reports go first (failure_reports.discard), before anything is staged.
+                    self.assertEqual(events, ["discard reports", "create", "verify", "apply", "restore", "discard"])
                     if restore:
                         self.assertEqual(receipt["unrestored"], list(restore))
 

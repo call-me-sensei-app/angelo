@@ -15,6 +15,8 @@ import math
 import sys
 
 from .program_jobs import ProgramError
+from .rna_fields import PropertyGroup, property_declarations, require_callback_free, skips_fingerprint_read
+from .scene_geometry import mesh_array
 from .scene_read_values import all_finite
 
 
@@ -36,6 +38,31 @@ def packed_bytes_value(value, *, budget):
     digest.update(json.dumps(['rna_bytes_v1', len(value)], separators=(',', ':')).encode())
     digest.update(value)
     return {'packed_rna_bytes_v1': {'length': len(value), 'digest': digest.hexdigest()}}
+
+
+def hash_mesh_storage(digest, mesh, budget):
+    """Add the mesh's topology and vertex group weights to its exact digest."""
+    for domain, collection, prop, kind, width in (("POINT", mesh.vertices, "co", "f", 3),
+                                                  ("EDGE", mesh.edges, "vertices", "i", 2),
+                                                  ("CORNER", mesh.loops, "vertex_index", "i", 1),
+                                                  ("FACE", mesh.polygons, "loop_total", "i", 1)):
+        digest.update(mesh_array(mesh, domain, collection, prop, kind, width)[0].tobytes())
+    from .rna_fields import read_declared
+    native = read_declared(mesh, "angelo_vertex_group_weights")
+    if isinstance(native, bytes):
+        if len(native) % 12:
+            raise ProgramError("Exact vertex-group preconditions exceed the bounded budget", code='INTERNAL_ERROR')
+        budget[0] -= len(native) // 12  # One native (vertex, group, weight) record per assignment.
+        if budget[0] < 0:
+            raise ProgramError("Exact vertex-group preconditions exceed the bounded budget", code='LIMIT_EXCEEDED')
+        digest.update(b"native_vertex_group_weights_v1")
+        digest.update(native)
+    else:
+        groups = [[(group.group, float(group.weight)) for group in vertex.groups] for vertex in mesh.vertices]
+        budget[0] -= sum(len(items) for items in groups)
+        if budget[0] < 0:
+            raise ProgramError("Exact vertex-group preconditions exceed the bounded budget", code='LIMIT_EXCEEDED')
+        digest.update(json.dumps(groups, allow_nan=False, separators=(",", ":")).encode())
 
 
 def _field_layout(prop):
@@ -70,11 +97,16 @@ def packed_attribute_values(attribute, collection, *, budget, skip_names, child_
     if count == 0:
         return None  # Parent metadata already binds the empty attribute's type/domain.
     first = collection[0]
-    child_type = first.bl_rna.identifier
+    if isinstance(first, PropertyGroup):
+        return None  # Group rows can also carry raw custom keys and nested registered settings.
+    rna = first.bl_rna
+    child_type = rna.identifier
     fields = []
-    for prop in first.bl_rna.properties:
-        if prop.identifier in skip_names or (prop.is_readonly and prop.identifier.startswith('is_')):
+    for prop in property_declarations(rna).values():
+        if (prop.identifier in skip_names or (prop.is_readonly and prop.identifier.startswith('is_'))
+                or skips_fingerprint_read(prop)):
             continue
+        require_callback_free(rna, prop)  # foreach_get can invoke the getter for every element.
         field = _field_layout(prop)
         if field is None:
             return None
@@ -88,7 +120,13 @@ def packed_attribute_values(attribute, collection, *, budget, skip_names, child_
         work = count * sum(field['width'] * {'b': 1, 'i': 4, 'f': 4}[field['array_code']] for field in fields)
     if work > budget[1 if len(budget) > 1 else 0]:
         raise ProgramError('Exact numeric attribute preconditions exceed the bounded fingerprint budget', code='LIMIT_EXCEEDED')
-    attribute_tag = [child_type, attribute.name, attribute.data_type, attribute.domain, count]
+    tag_fields = ("name", "data_type", "domain")
+    attribute_rna = getattr(attribute, "bl_rna", None)
+    if attribute_rna is not None:
+        declarations = property_declarations(attribute_rna)
+        if any(skips_fingerprint_read(declarations.get(name)) for name in tag_fields):
+            return None  # The recursive path has no need to read a computed tag.
+    attribute_tag = [child_type, *(getattr(attribute, name) for name in tag_fields), count]
     del first  # Bulk access may materialize storage; do not retain a value RNA pointer.
     fields_digest = []
     for field in fields:

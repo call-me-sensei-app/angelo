@@ -3,6 +3,7 @@
 """Real v4 working-pair/file-journal joins; native scene fidelity tested separately."""
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 import json
 from contextlib import contextmanager
 import os
@@ -264,7 +265,7 @@ class BundleConsumerTests(unittest.TestCase):
                     changed = True
                     stamp = path.stat()
                     path.write_bytes(b'X' * len(fixture.base))
-                    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                    file_times.set_path_times(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
                 return digest
             with patch.object(capture, '_hash_descriptor', side_effect=hash_then_change), self.assertRaises(ValueError):
                 store.prune(plan, user_confirmed=True)

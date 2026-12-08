@@ -26,6 +26,7 @@ import bpy
 from . import edit_tool_hold, owned_paths, private_roots
 from . import live_windows, scene_changes, web_compat, web_environment, web_export, web_facts, web_world_key
 from .web_shader_spec import ANGELO_DECLARATIONS
+from .render_extensions import frame_change_contract
 from .ui_text import iface_, is_rtl, n_
 
 POLL_SECONDS = 0.25
@@ -117,7 +118,7 @@ def _window():
     wm = bpy.context.window_manager
     # The start window even between screens (``scene_changes.busy`` reads its tools without one), never a
     # substitute for it.
-    return live_windows.find(wm, _state["window"], live=False) or live_windows.first(wm, temporary=False)
+    return live_windows.find(wm, live_windows.session(_state["window"]), live=False) or live_windows.first(wm, temporary=False)
 
 
 def scene_key(scene, view_layer):
@@ -127,6 +128,7 @@ def scene_key(scene, view_layer):
     return scene_changes.scene_key(scene, view_layer) + (web_facts.scene_settings(scene),)
 
 
+@frame_change_contract()   # On a frame change it only marks the preview's export due: the scene is not touched.
 @bpy.app.handlers.persistent
 def _on_depsgraph(scene, depsgraph):
     if _state["server"] is None or _state["exporting"] or threading.current_thread() is not threading.main_thread():
@@ -312,7 +314,7 @@ def _open(window, request):
         if not bpy.app.timers.is_registered(_tick):
             bpy.app.timers.register(_tick, first_interval=POLL_SECONDS, persistent=True)
     if _state["window"] is None or PERSON not in _holders:   # The person's start follows its own window.
-        _state["window"] = window.as_pointer()
+        _state["window"] = window.session_uid
         _state["request"] = dict(request)
 
 
@@ -324,7 +326,7 @@ def start(window, request, open_browser=True):
     if _state["server"].closed:   # The person stopped it while pages held the exporter: a new tab, a new token.
         _state["server"].reopen()
     _holders.add(PERSON)
-    _state["window"] = window.as_pointer()
+    _state["window"] = window.session_uid
     _state["request"] = dict(request)
     report = refresh(window)
     if open_browser and not opened:

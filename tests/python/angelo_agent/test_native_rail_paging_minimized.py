@@ -107,7 +107,7 @@ class MinimizedTests(unittest.TestCase):
             for sidebar in (True, False):
                 regions = minimized_host.area_regions(0, 0, 1600, 900, s, sidebar=sidebar)
                 main, host = regions[-1], minimized_host.area(regions)
-                window = SimpleNamespace(as_pointer=lambda: 3)
+                window = SimpleNamespace(as_pointer=lambda: 3, session_uid=3)
                 launcher = SimpleNamespace(_places={}, _shown={})
                 fake = minimized_host.fake_bpy(s, 1.0 if s < 2 else 2.0, minimized_host.view())
                 with mock.patch.dict(sys.modules, {"bpy": fake, "angelo_agent.chat_launcher": launcher}), \
@@ -145,9 +145,9 @@ class MinimizedTests(unittest.TestCase):
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
-        window = SimpleNamespace(as_pointer=lambda: 5, cursor_modal_set=lambda kind: None,
+        window = SimpleNamespace(as_pointer=lambda: 5, session_uid=5, cursor_modal_set=lambda kind: None,
                                  cursor_modal_restore=lambda: None, screen=None)
-        area = SimpleNamespace(as_pointer=lambda: 6)
+        area = SimpleNamespace(as_pointer=lambda: 6, session_uid=6)
         region = SimpleNamespace(x=0, y=0, width=800, height=600)
 
         def event(kind, value="NOTHING", x=100, y=100):
@@ -520,7 +520,7 @@ class CrampedTests(unittest.TestCase):
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
-        window = SimpleNamespace(as_pointer=lambda: 9, cursor_modal_set=lambda kind: None,
+        window = SimpleNamespace(as_pointer=lambda: 9, session_uid=9, cursor_modal_set=lambda kind: None,
                                  cursor_modal_restore=lambda: None, screen=None)
         rm._places[9] = (11, 100.0, 100.0, 38.0)
         event = lambda kind, value: SimpleNamespace(type=kind, value=value, mouse_x=100, mouse_y=100)

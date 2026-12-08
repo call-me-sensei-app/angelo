@@ -935,7 +935,14 @@ Check ``director-qa.json`` for ``success=true`` and ``phase=complete``.
 input, the first-launch welcome screen, the one-step Connect flow and the
 plain-language cards against stand-in
 ``claude``/``codex`` executables (``fake_provider_cli.py``); none signs in,
-opens a browser or runs inference. This covers
+opens a browser or runs inference. On macOS and Linux no suite finds the
+machine's own provider CLI: before Angelo starts, the runner puts a folder first
+on every non-LIVE suite's PATH holding every CLI Angelo registers (``cli_runtime.RUNTIMES``) as an
+absent file (``cli_stubs.py``) that reads as "not installed" and starts no
+program, and a suite's own stand-ins go before it, completed the same way; so a
+CLI the machine has installed (Google's Antigravity CLI in ``~/.local/bin`` on a
+Mac) never answers a suite. Windows' search (a saved registry PATH,
+Authenticode) is not covered yet. ``test_native_cli_stub_registry.py`` fails when a registered CLI has no stub. This covers
 native layout, chat billing approvals, outputs/previews, enhancement, library
 organization, export, GLB import/Undo and a healthy preview after Undo. It is not
 proof of live provider access or natural-language model reliability.

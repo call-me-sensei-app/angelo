@@ -31,6 +31,7 @@ from .provider_errors import sanitize
 from .team_errors import (NotSent, SIGN_IN_AGAIN, SignInRequired, TeamError, Unanswered, retry_after_seconds,
                           untrusted_text)
 from .team_http import http_transport, json_object
+from .team_view import END_EXPIRED
 
 ADMIN = "Ask a team admin if you need access."
 LOCAL_CURSOR = "local:"  # A page of an answer the console sent whole (an earlier console); the offset follows.
@@ -61,7 +62,8 @@ def refusal(status, body, retry_after=None, secrets=()):
                                                              if isinstance(m, str)]
     seconds = retry_after_seconds(retry_after)
     if status == 401 or code == "UNAUTHENTICATED":
-        return SignInRequired("Your Angelo sign-in has expired. " + SIGN_IN_AGAIN, code=code, status=status)
+        return SignInRequired("Your Angelo sign-in has expired. " + SIGN_IN_AGAIN, code=code, status=status,
+                              ended=END_EXPIRED)
     if status == 403:
         text = reason or "The Angelo console refused this for your account."
         return TeamLibraryError("%s %s" % (text, ADMIN), code=code or "FORBIDDEN", status=status)
@@ -96,8 +98,21 @@ class TeamLibraryClient:
 
     def __init__(self, account, transport=http_transport):
         self.account, self._transport = account, transport
+        bound = account.binding() if hasattr(account, "binding") else None   # Sign-in and account in one read.
         view = account.view()
-        self.org_id, self.org_name, self.user_id = view.org_id, view.org_name, view.user_id
+        self.org_name = view.org_name
+        self.org_id, self.user_id = (bound["org"], bound["user"]) if bound else (view.org_id, view.user_id)
+        self.sign_in = (bound["epoch"], bound["sid"]) if bound else None
+
+    def _bearer(self, stale=""):
+        """A bearer of the account this client was made for: its paths name that organization, so another account's
+        bearer (a sign-in that changed meanwhile) is never sent with them."""
+        bound = {}
+        token = self.account.access_token(stale=stale, context=bound)
+        if (bound.get("org"), bound.get("user")) != (self.org_id, self.user_id) or (
+                self.sign_in is not None and (bound.get("epoch"), bound.get("sid")) != self.sign_in):
+            raise TeamError("You are signed in to another account now; open the library again.")
+        return token
 
     def _org(self, *parts):
         return "/api/orgs/%s/%s" % (quote(self.org_id, safe=""), "/".join(quote(p, safe="") for p in parts))
@@ -107,7 +122,7 @@ class TeamLibraryClient:
         if query:
             path += "?" + urlencode({k: v for k, v in query.items() if v is not None})
         body = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
-        token = self.account.access_token()
+        token = self._bearer()
         for attempt in (0, 1):
             headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
             if body is not None:
@@ -122,7 +137,7 @@ class TeamLibraryClient:
                 raise TeamError("The Angelo console didn't answer completely (the network dropped, or the answer "
                                 "was larger than Angelo reads at once). Try again, or ask for less.") from None
             if status == 401 and attempt == 0:
-                token = self.account.access_token(stale=token)
+                token = self._bearer(stale=token)
                 continue
             if 200 <= status < 300:
                 value = json_object(data)
@@ -130,7 +145,7 @@ class TeamLibraryClient:
                     raise TeamError("The Angelo console returned an invalid answer; try again later.")
                 return value["data"], value.get("meta") if isinstance(value.get("meta"), dict) else {}
             raise refusal(status, data, answer.get("retry-after"), secrets=(token,))
-        raise SignInRequired("Your Angelo sign-in has expired. " + SIGN_IN_AGAIN)
+        raise SignInRequired("Your Angelo sign-in has expired. " + SIGN_IN_AGAIN, ended=END_EXPIRED)
 
     # Library ----------------------------------------------------------------
 

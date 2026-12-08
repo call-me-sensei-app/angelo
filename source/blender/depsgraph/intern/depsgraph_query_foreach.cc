@@ -684,7 +684,7 @@ bool DEG_foreach_registered_graph(Main *bmain,
     info.use_editors_update = graph->use_editors_update;
     info.need_update_relations = graph->need_update_relations;
     info.need_update_nodes_visibility = graph->need_update_nodes_visibility;
-    info.has_pending_updates = !graph->entry_tags.is_empty();
+    info.has_pending_updates = graph->has_entry_tags();
     info.sync_writeback = graph->sync_writeback;
     info.debug_flags = graph->debug.flags;
     info.update_count = graph->update_count;

@@ -25,6 +25,7 @@ ADDON = ROOT / "scripts/addons_core/angelo_agent"
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import job_start_wait, refusal_codes  # noqa: E402
 from angelo_agent import wrapped_op_budget as budget  # noqa: E402
+from angelo_agent.wrapped_op_cost import MIN_MARGIN as MARGIN  # noqa: E402
 
 KINDS = ("RENDER_STILL", "UV_LAYOUT")
 PARAMETERS = {"type": "object", "properties": {"columns": {"type": "integer"}, "rows": {"type": "integer"},
@@ -87,11 +88,18 @@ class BoundFromTimings(unittest.TestCase):
         self.assertEqual(found["budget_s"], limit)
         self.assertEqual(found["p95"][10000], {"mac1": limit, "windows": limit + .5})
 
-    def test_exactly_the_budget_fits(self):
-        limit = budget.TURN_BUDGET_S
+    def test_exactly_the_budget_over_the_margin_fits(self):
+        limit = budget.TURN_BUDGET_S / MARGIN
         found = budget.bound_from_timings({"mac1": {5: trials(limit)}, "windows": {5: trials(limit)}})
         self.assertEqual(found["bound"], 5)
         self.assertIsNone(found["first_over"])
+        self.assertEqual(found["margin"], MARGIN)
+
+    def test_a_p95_within_the_budget_but_not_its_margin_does_not_fit(self):
+        """N2: a size whose p95 is 9.99 s of a 10 s turn is not a bound; the margin is in the rule."""
+        limit = budget.TURN_BUDGET_S
+        found = budget.bound_from_timings({"mac1": {5: trials(limit * 0.999)}, "windows": {5: trials(1)}})
+        self.assertIsNone(found["bound"])
 
     def test_a_larger_size_that_happened_to_fit_never_raises_the_bound(self):
         limit = budget.TURN_BUDGET_S

@@ -246,6 +246,28 @@ class GHOST_ContextVK : public GHOST_Context {
    */
   static bool is_device_extension_enabled(blender::StringRefNull extension_name);
 
+  /**
+   * The extent of the image the last #swapBufferRelease presented, or nothing when it presented
+   * none (no swap-chain, an out of date swap-chain or an error): the window system then still
+   * shows the image presented before it.
+   */
+  std::optional<VkExtent2D> presentExtentLastGet() const
+  {
+    return present_extent_last_;
+  }
+
+  /**
+   * The extent of the swap-chain image the next #swapBufferRelease presents (the image acquired
+   * for the frame being drawn), or nothing when no image is acquired.
+   */
+  std::optional<VkExtent2D> presentExtentNextGet() const
+  {
+    if (swapchain_ == VK_NULL_HANDLE || !acquired_swapchain_image_index_.has_value()) {
+      return std::nullopt;
+    }
+    return render_extent_;
+  }
+
  private:
 #if defined(WITH_GHOST_SDL)
   /* SDL */
@@ -284,9 +306,19 @@ class GHOST_ContextVK : public GHOST_Context {
   VkExtent2D render_extent_;
   VkExtent2D render_extent_min_;
   VkSurfaceFormatKHR surface_format_;
+  /** The last swap-chain re-creation found no usable surface format (logged once per episode). */
+  bool surface_format_failing_ = false;
   bool use_hdr_swapchain_;
 
+  /* Image usages the surface supports on its swapchain images.
+   *
+   * HDR capable swapchains require support of storage usage.
+   */
+  VkImageUsageFlags supported_swapchain_usage_ = 0;
+
   std::optional<uint32_t> acquired_swapchain_image_index_;
+  /** See #presentExtentLastGet. */
+  std::optional<VkExtent2D> present_extent_last_;
 
   std::function<void(const GHOST_VulkanSwapChainData *, bool)> swap_buffer_draw_callback_;
   std::function<void(void)> swap_buffer_acquired_callback_;

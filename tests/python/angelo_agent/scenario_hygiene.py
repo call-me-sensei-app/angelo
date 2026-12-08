@@ -90,11 +90,12 @@ def check_targets(turns):
 
 
 def orphans(bpy):
-    """``{collection: [names]}`` of data-blocks with no users (fake users excluded)."""
+    """``{collection: [names]}`` of data-blocks with no users (fake users excluded, and Angelo's own session data
+    tagged ``blend_file.INTERNAL``, whichever side's run made it)."""
     found = {}
     for collection in ORPHAN_COLLECTIONS:
         names = sorted(block.name for block in getattr(bpy.data, collection)
-                       if block.users == 0 and not block.use_fake_user)
+                       if block.users == 0 and not block.use_fake_user and not block.get("angelo_internal"))
         if names:
             found[collection] = names
     return found

@@ -3,8 +3,148 @@
 """Which RNA declarations the exact walkers read: the fields they skip, and the pointers and collections a
 dependency link walk follows (``program_dependencies._walk_links``, custom-link admission).
 
-Standard library only; the declarations come from the ``bl_rna`` passed in.
+The declarations come from the ``bl_rna`` passed in. Host tests use plain declarations.
 """
+
+from functools import partial
+from types import BuiltinFunctionType
+
+from . import exact_fence
+from .display_text import Text
+from .program_job_state import ProgramError
+
+try:
+    from bpy.types import _angelo_walk_pointer
+except ImportError:  # Host tests have no native pointer storage.
+    _angelo_walk_pointer = getattr
+
+try:
+    from bpy.types import PropertyGroup, _angelo_registered_group
+except ImportError:  # Host tests have no native PropertyGroup declarations.
+    PropertyGroup = ()
+
+try:
+    from _bpy import _angelo_fingerprint
+    _validate_storage = getattr(_angelo_fingerprint, "validate_runtime_storage", None)
+except ImportError:
+    _validate_storage = None
+
+
+def _effective_declarations(rna):
+    props = rna.properties
+    # Blender enumerates base declarations first, but attribute lookup prefers
+    # the most derived one. Replace shadowed declarations before filtering any field.
+    return props if isinstance(props, dict) else {prop.identifier: prop for prop in props}
+
+
+def property_declarations(rna, *, group=False):
+    """Declarations by effective identifier, in RNA order, shared within an exact fence."""
+    return exact_fence.table("declarations", rna, _effective_declarations, registered=group)
+
+
+def registered_group(rna):
+    key = (rna.as_pointer(), exact_fence.declaration_generation())
+    return exact_fence.check("registered_group", key, lambda: _angelo_registered_group(rna))
+
+
+def group_pointer_type(prop):
+    """The declared group type owned by a runtime pointer, if any."""
+    if not PropertyGroup or not getattr(prop, "is_runtime", False):
+        return None
+    fixed = prop.fixed_type
+    return fixed if fixed is not None and registered_group(fixed) else None
+
+
+def python_read_refusal(owner, name):
+    """The shared refusal from a declaration check or the native RNA dispatch boundary."""
+    details = {"rna_type": owner, "rna_property": name}
+    if name is None:
+        return ProgramError(Text("Reading {owner} can run a Python wrapper callback. Use reviewed Python to work "
+                                 "with this type.", owner=owner), code="UNSUPPORTED", details=details)
+    return ProgramError(Text("{owner}.{name} is a type-level declaration whose read runs Python for every instance "
+                             "of {owner}. Use reviewed Python to work with this property.", owner=owner, name=name),
+                        code="UNSUPPORTED", details=details)
+
+
+def storage_refusal(owner, name, reason="incompatible_storage"):
+    return ProgramError(Text("{name} could not be read", name=f"{owner}.{name}"), code="UNSUPPORTED",
+                        details={"rna_type": owner, "rna_property": name, "reason": reason})
+
+
+def native_field_refusal(error):
+    """Translate a native failure at the declared field without retrying its owner."""
+    if len(error.args) != 3:
+        return None
+    reason, owner, name = error.args
+    if reason == "rna_storage":
+        return storage_refusal(owner, name)
+    # rna_dynamic_array (no known storage reader): None, so the caller uses the guarded Python walk,
+    # which reads the value; refusing would stop exact programs on ordinary scenes.
+    if reason == "rna_python_read":
+        return python_read_refusal(owner, name)
+    return None
+
+
+def read_walk_field(prop, holder, name):
+    """Read one field after checking its backing type. A pointer read never allocates a group."""
+    if not getattr(prop, "is_runtime", False):
+        return getattr(holder, name)
+    try:
+        if isinstance(_validate_storage, BuiltinFunctionType):
+            _validate_storage(holder, prop)
+        return _angelo_walk_pointer(holder, name) if prop.type == "POINTER" else getattr(holder, name)
+    except ValueError as error:
+        refusal = native_field_refusal(error)
+        if refusal is None:
+            raise
+        raise refusal from error
+    except TypeError as error:
+        raise storage_refusal(holder.bl_rna.identifier, name) from error
+
+
+def refuses_exact_read(prop):
+    if not getattr(prop, "is_python_callback", False):
+        return False
+    if getattr(prop, "type", None) == "ENUM":
+        # Metadata also marks dynamic items. Only the native fence can distinguish
+        # those from computed values and return the stored integer at dispatch.
+        fence = exact_fence.current()
+        return fence is None or fence.native_scope is None
+    return True
+
+
+def skips_fingerprint_read(prop):
+    """A Python-computed field with no RNA storage to include in the fingerprint."""
+    if not getattr(prop, "is_python_callback", False):
+        return False
+    try:
+        from bpy.types import _angelo_storage_less_getter
+    except ImportError:  # Host tests and older Blender builds cannot prove storage provenance.
+        return False
+    return isinstance(_angelo_storage_less_getter, BuiltinFunctionType) and _angelo_storage_less_getter(prop)
+
+
+def require_callback_free(rna, prop):
+    if refuses_exact_read(prop):
+        raise python_read_refusal(rna.identifier, prop.identifier)
+
+
+def read_declared(holder, name, default=None):
+    """Read an optional RNA field only after checking its declaration. Host stand-ins can be plain objects."""
+    rna = getattr(holder, "bl_rna", None)
+    if rna is None:
+        return getattr(holder, name, default)
+    prop = property_declarations(rna).get(name)
+    if prop is None:
+        return default
+    require_callback_free(rna, prop)
+    return read_walk_field(prop, holder, name)
+
+
+def read_optional(holder, name, default=None):
+    """Keep descriptive reads available outside a fence. Exact reads use declarations for optional fields."""
+    return read_declared(holder, name, default) if exact_fence.current() is not None else getattr(holder, name, default)
+
 
 _RNA_SKIP = frozenset({"rna_type", "users", "users_collection", "users_scene", "original", "id_data", "library",
                        "override_library", "asset_data", "preview", "is_evaluated", "is_runtime_data",
@@ -18,6 +158,29 @@ _RNA_SKIP = frozenset({"rna_type", "users", "users_collection", "users_scene", "
                        "gpu_subdivision_status",
                        # Hashed explicitly by _fingerprint with its per-assignment charge.
                        "angelo_vertex_group_weights"})
+
+
+def value_fields(rna, *, group=False):
+    """Stored declarations in RNA order. The native fence reads stored dynamic enums as numbers."""
+    fields = []
+    for name, prop in property_declarations(rna, group=group).items():
+        ignored = name in _RNA_SKIP or (prop.is_readonly and name.startswith("is_"))
+        # Add-on settings on a registered group can share a name with a built-in view.
+        if (ignored and not (group and prop.is_runtime)) or skips_fingerprint_read(prop):
+            continue
+        kind = "PYTHON" if refuses_exact_read(prop) else prop.type
+        group_type = group_pointer_type(prop) if kind == "POINTER" else None
+        reader = partial(read_walk_field, prop) if getattr(prop, "is_runtime", False) else getattr
+        fields.append((name, kind, reader, group_type))
+    return tuple(fields)
+
+
+def _group_value_fields(rna):
+    return value_fields(rna, group=True)
+
+
+def group_value_fields(rna):
+    return exact_fence.table("group_values", rna, _group_value_fields, registered=True)
 
 
 # Per-element views whose items declare no pointer or collection (so hold no ID link and no ID property),
@@ -53,7 +216,7 @@ def _collection_kind(prop):
     return "COLLECTION" if base is None else "IDS"
 
 
-def link_fields(rna):
+def link_fields(rna, *, group=False):
     """(identifier, kind, property) of every pointer and collection a link walk reads, in RNA order.
 
     Only these declarations can contain dependency edges. Scalar/array values
@@ -62,16 +225,25 @@ def link_fields(rna):
     (``test_blender_borrowed_materials_closure`` proves their item types are leaves).
     """
     fields = []
-    for prop in rna.properties:
-        name, kind = prop.identifier, prop.type
-        if name in _RNA_SKIP or kind not in ("POINTER", "COLLECTION"):
+    for name, prop in property_declarations(rna, group=group).items():
+        kind = prop.type
+        if (kind not in ("POINTER", "COLLECTION") or (name in _RNA_SKIP and not (group and prop.is_runtime))
+                or skips_fingerprint_read(prop)):
             continue
         if kind == "COLLECTION":
-            if name in _VIEW_NAMES and _element_view(rna, name):
+            if not group and name in _VIEW_NAMES and _element_view(rna, name):
                 continue
             kind = _collection_kind(prop)
         fields.append((name, kind, prop))
     return tuple(fields)
+
+
+def _group_link_fields(rna):
+    return link_fields(rna, group=True)
+
+
+def group_link_fields(rna):
+    return exact_fence.table("group_links", rna, _group_link_fields, registered=True)
 
 
 _PLACEHOLDER_TYPES = frozenset({"UnknownType", "AnyType"})
@@ -111,10 +283,11 @@ def link_free_classifier(types, subtyped=None):
         if identifier not in memo:
             memo[identifier] = False  # In progress: a cycle is not proven free.
             memo[identifier] = not subtyped(identifier) and all(
-                prop.identifier in _RNA_SKIP or prop.type not in ("POINTER", "COLLECTION")
+                (prop.identifier in _RNA_SKIP and not getattr(prop, "is_runtime", False))
+                or prop.type not in ("POINTER", "COLLECTION") or skips_fingerprint_read(prop)
                 or (prop.type == "COLLECTION" and getattr(prop, "fixed_type", None) is not None
                     and _collection_kind(prop) == "COLLECTION" and free_type(prop.fixed_type))
-                for prop in rna.properties)
+                for prop in property_declarations(rna).values())
         return memo[identifier]
 
     def free(prop):

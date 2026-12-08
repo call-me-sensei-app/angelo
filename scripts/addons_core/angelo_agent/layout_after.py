@@ -35,7 +35,7 @@ def run_after(window, action, label=""):
         action(window)
         return False
     import bpy
-    pointer, started = window.as_pointer(), time.monotonic()
+    pointer, started = window.session_uid, time.monotonic()
     deferred.append(label)
 
     def wait(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
@@ -51,7 +51,7 @@ def run_after(window, action, label=""):
         finally:
             _running[0] = False
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, wait), first_interval=0.05)
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), wait), first_interval=0.05)
     return True
 
 

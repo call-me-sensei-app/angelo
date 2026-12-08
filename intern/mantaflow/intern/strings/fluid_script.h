@@ -566,8 +566,7 @@ def bake_mesh_process_$ID$(framenr, format_data, format_mesh, path_mesh):\n\
         # TODO(sebbas): Future update could include smoke mesh (vortex sheets)\n\
     if using_liquid_s$ID$:\n\
         liquid_step_mesh_$ID$()\n\
-        liquid_save_mesh_$ID$(path_mesh, framenr, format_mesh)\n\
-        if using_speedvectors_s$ID$:\n\
+        if liquid_save_mesh_$ID$(path_mesh, framenr, format_mesh) and using_speedvectors_s$ID$:\n\
             liquid_save_meshvel_$ID$(path_mesh, framenr, format_data)\n\
 \n\
 def bake_mesh_$ID$(path_mesh, framenr, format_data, format_mesh):\n\
@@ -682,10 +681,15 @@ def fluid_load_vel_$ID$(path, framenr, file_format):\n\
 
 const std::string fluid_file_export =
     "\n\
+fluid_export_failed_s$ID$ = False\n\
+fluid_export_failed_file_s$ID$ = ''\n\
+\n\
 def fluid_file_export_s$ID$(framenr, file_format, path, dict, file_name=None, mode_override=True, skip_subframes=True, clipGrid=None):\n\
+    global fluid_export_failed_s$ID$, fluid_export_failed_file_s$ID$\n\
     if skip_subframes and ((timePerFrame_s$ID$ + dt0_s$ID$) < frameLength_s$ID$):\n\
-        return\n\
+        return True\n\
     mantaMsg('Fluid file export, frame: ' + str(framenr))\n\
+    file = path\n\
     try:\n\
         framenr = fluid_cache_get_framenr_formatted_$ID$(framenr)\n\
         if not os.path.exists(path):\n\
@@ -695,23 +699,44 @@ def fluid_file_export_s$ID$(framenr, file_format, path, dict, file_name=None, mo
         saveCombined = 0\n\
         if file_name is not None:\n\
             file = os.path.join(path, file_name + '_' + framenr + file_format)\n\
-            if not os.path.isfile(file) or mode_override:\n\
-                if file_format == '.vdb':\n\
+            if file_format == '.vdb':\n\
+                if not os.path.isfile(file) or mode_override:\n\
                     saveCombined = save(name=file, objects=list(dict.values()), worldSize=domainSize_s$ID$, skipDeletedParts=True, compression=vdbCompression_s$ID$, precision=vdbPrecision_s$ID$, clip=vdbClip_s$ID$, clipGrid=clipGrid, meta=True)\n\
-                elif file_format == '.bobj.gz' or file_format == '.obj':\n\
-                    for name, object in dict.items():\n\
-                        if not os.path.isfile(file) or mode_override:\n\
-                            saveCombined = object.save(file)\n\
+                    if not saveCombined:\n\
+                        if not fluid_export_failed_s$ID$:\n\
+                            fluid_export_failed_s$ID$ = True\n\
+                            fluid_export_failed_file_s$ID$ = file\n\
+                        return False\n\
+                else:\n\
+                    saveCombined = 1\n\
+            elif file_format == '.bobj.gz' or file_format == '.obj':\n\
+                saveCombined = 1\n\
+                for name, object in dict.items():\n\
+                    if not os.path.isfile(file) or mode_override:\n\
+                        if not object.save(file):\n\
+                            if not fluid_export_failed_s$ID$:\n\
+                                fluid_export_failed_s$ID$ = True\n\
+                                fluid_export_failed_file_s$ID$ = file\n\
+                            return False\n\
         \n\
         # Old cache: Try to save the data to separate files, i.e. per object with the object based save() function\n\
         if not saveCombined:\n\
             for name, object in dict.items():\n\
                 file = os.path.join(path, name + '_' + framenr + file_format)\n\
-                if not os.path.isfile(file) or mode_override: object.save(file)\n\
+                if not os.path.isfile(file) or mode_override:\n\
+                    if not object.save(file):\n\
+                        if not fluid_export_failed_s$ID$:\n\
+                            fluid_export_failed_s$ID$ = True\n\
+                            fluid_export_failed_file_s$ID$ = file\n\
+                        return False\n\
+        return True\n\
     \n\
     except Exception as e:\n\
         mantaMsg('Exception in Python fluid file export: ' + str(e))\n\
-        pass # Just skip file save errors for now\n";
+        if not fluid_export_failed_s$ID$:\n\
+            fluid_export_failed_s$ID$ = True\n\
+            fluid_export_failed_file_s$ID$ = file\n\
+        return False\n";
 
 const std::string fluid_save_guiding =
     "\n\
@@ -719,9 +744,10 @@ def fluid_save_guiding_$ID$(path, framenr, file_format, resumable):\n\
     mantaMsg('Fluid save guiding, frame ' + str(framenr))\n\
     dict = fluid_guiding_dict_s$ID$\n\
     if not withMPSave or isWindows:\n\
-        fluid_file_export_s$ID$(dict=dict, framenr=framenr, file_format=file_format, path=path, file_name=file_guiding_s$ID$)\n\
+        return fluid_file_export_s$ID$(dict=dict, framenr=framenr, file_format=file_format, path=path, file_name=file_guiding_s$ID$)\n\
     else:\n\
-        fluid_cache_multiprocessing_start_$ID$(function=fluid_file_export_s$ID$, file_name=file_guiding_s$ID$, framenr=framenr, format_data=file_format, path_data=path, dict=dict, do_join=False)\n";
+        fluid_cache_multiprocessing_start_$ID$(function=fluid_file_export_s$ID$, file_name=file_guiding_s$ID$, framenr=framenr, format_data=file_format, path_data=path, dict=dict, do_join=False)\n\
+        return True\n";
 
 //////////////////////////////////////////////////////////////////////
 // STANDALONE MODE

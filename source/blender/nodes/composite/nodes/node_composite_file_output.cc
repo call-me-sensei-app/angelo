@@ -2,7 +2,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include <cstring>
+#include <optional>
+#include <string>
+#include <utility>
 
 #include "BLI_assert.hh"
 #include "BLI_cpp_type.hh"
@@ -11,6 +13,8 @@
 #include "BLI_listbase.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_string.hh"
+#include "BLI_string_ref.hh"
+#include "BLI_vector.hh"
 
 #include "BLT_translation.hh"
 
@@ -22,11 +26,13 @@
 #include "BLO_read_write.hh"
 
 #include "BKE_angelo_writer_inputs.hh"
+#include "BKE_blender_project.hh"
 #include "BKE_context.hh"
 #include "BKE_cryptomatte.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
 #include "BKE_main.hh"
+#include "BKE_path_templates.hh"
 #include "BKE_scene.hh"
 
 #include "RNA_access.hh"
@@ -172,7 +178,8 @@ static Vector<bke::path_templates::Error> compute_image_path(const StringRefNull
                                                              const Scene &scene,
                                                              const bNode &node,
                                                              const bool is_animation_render,
-                                                             char *r_image_path)
+                                                             char *r_image_path,
+                                                             int *r_directory_prefix = nullptr)
 {
   char base_path[FILE_MAX] = "";
   STRNCPY(base_path, directory.c_str());
@@ -192,15 +199,23 @@ static Vector<bke::path_templates::Error> compute_image_path(const StringRefNull
     BLI_path_frame(base_path, FILE_MAX, frame_number, 0);
   }
 
-  return BKE_image_path_from_imformat(r_image_path,
-                                      base_path,
-                                      BKE_main_blendfile_path_from_global(),
-                                      &template_variables,
-                                      frame_number,
-                                      &format,
-                                      bool(node_storage(node).use_file_extension),
-                                      is_animation_render,
-                                      BKE_scene_multiview_view_suffix_get(&scene.r, view));
+  char blendfile_path[FILE_MAX];
+  STRNCPY(blendfile_path, BKE_main_blendfile_path_from_global());
+  Vector<bke::path_templates::Error> errors = BKE_image_path_from_imformat(
+      r_image_path,
+      base_path,
+      blendfile_path,
+      &template_variables,
+      frame_number,
+      &format,
+      bool(node_storage(node).use_file_extension),
+      is_animation_render,
+      BKE_scene_multiview_view_suffix_get(&scene.r, view));
+  if (r_directory_prefix && errors.is_empty()) {
+    *r_directory_prefix = BKE_angelo_file_output_directory_prefix(
+        directory, blendfile_path, template_variables, r_image_path);
+  }
+  return errors;
 }
 
 static void node_draw_buttons(ui::Layout &layout, bContext * /*context*/, PointerRNA *node_pointer)
@@ -486,13 +501,14 @@ class FileOutputOperation : public NodeOperation {
       const int views_count = BKE_scene_multiview_num_views_get(
           &this->context().get_render_data());
       if (is_exr && !(format.views_format == R_IMF_VIEWS_STEREO_3D && views_count == 2)) {
-        this->execute_single_layer_multi_view_exr(result, format, item.name);
+        this->execute_single_layer_multi_view_exr(result, format, item, i);
         continue;
       }
 
       char image_path[FILE_MAX];
+      int directory_prefix = -1;
       Vector<bke::path_templates::Error> path_errors = this->get_image_path(
-          format, item.name, "", image_path);
+          format, item.name, "", image_path, directory_prefix);
       if (!path_errors.is_empty()) {
         continue;
       }
@@ -500,7 +516,10 @@ class FileOutputOperation : public NodeOperation {
       const int2 size = result.domain().data_size;
       FileOutput &file_output = this->context().render_context()->get_file_output(
           image_path, format, size, save_as_render);
-      file_output.set_angelo_inputs(this->angelo_inputs());
+      file_output.set_angelo_inputs(
+          this->angelo_inputs(i, item.identifier, nullptr, directory_prefix < 0),
+          this->get_directory().c_str(),
+          directory_prefix);
 
       this->add_view_for_result(file_output, result, context().get_view_name().data());
 
@@ -514,7 +533,8 @@ class FileOutputOperation : public NodeOperation {
 
   void execute_single_layer_multi_view_exr(const Result &result,
                                            const ImageFormatData &format,
-                                           const char *layer_name)
+                                           const NodeCompositorFileOutputItem &item,
+                                           const int item_index)
   {
     const bool has_views = format.views_format != R_IMF_VIEWS_INDIVIDUAL;
 
@@ -523,8 +543,9 @@ class FileOutputOperation : public NodeOperation {
     const char *path_view = has_views ? "" : this->context().get_view_name().data();
 
     char image_path[FILE_MAX];
+    int directory_prefix = -1;
     Vector<bke::path_templates::Error> path_errors = this->get_image_path(
-        format, layer_name, path_view, image_path);
+        format, item.name, path_view, image_path, directory_prefix);
     if (!path_errors.is_empty()) {
       return;
     }
@@ -532,7 +553,10 @@ class FileOutputOperation : public NodeOperation {
     const int2 size = result.domain().data_size;
     FileOutput &file_output = this->context().render_context()->get_file_output(
         image_path, format, size, true);
-    file_output.set_angelo_inputs(this->angelo_inputs());
+    file_output.set_angelo_inputs(
+        this->angelo_inputs(item_index, item.identifier, path_view, directory_prefix < 0),
+        this->get_directory().c_str(),
+        directory_prefix);
 
     /* The EXR stores all views in the same file, so we add the actual render view. Otherwise, we
      * add a default unnamed view. */
@@ -540,7 +564,7 @@ class FileOutputOperation : public NodeOperation {
     file_output.add_view(view_name);
     this->add_pass_for_result(file_output, result, "", view_name);
 
-    this->add_meta_data_for_result(file_output, result, layer_name);
+    this->add_meta_data_for_result(file_output, result, item.name);
   }
 
   /* -----------------------
@@ -562,16 +586,19 @@ class FileOutputOperation : public NodeOperation {
     /* If we are saving all views in a single multi-layer file, we supply an empty view to make
      * sure the file name does not contain a view suffix. */
     char image_path[FILE_MAX];
+    int directory_prefix = -1;
     const char *write_view = store_views_in_single_file ? "" : view;
     Vector<bke::path_templates::Error> path_errors = this->get_image_path(
-        format, "", write_view, image_path);
+        format, "", write_view, image_path, directory_prefix);
     if (!path_errors.is_empty()) {
       return;
     }
 
     FileOutput &file_output = this->context().render_context()->get_file_output(
         image_path, format, size, true);
-    file_output.set_angelo_inputs(this->angelo_inputs());
+    file_output.set_angelo_inputs(this->angelo_inputs(-1, -1, write_view, directory_prefix < 0),
+                                  this->get_directory().c_str(),
+                                  directory_prefix);
 
     /* If we are saving views in separate files, we needn't store the view in the channel names, so
      * we add an unnamed view. */
@@ -754,7 +781,8 @@ class FileOutputOperation : public NodeOperation {
   Vector<bke::path_templates::Error> get_image_path(const ImageFormatData &format,
                                                     const char *file_name_suffix,
                                                     const char *view,
-                                                    char *r_image_path)
+                                                    char *r_image_path,
+                                                    int &r_directory_prefix)
   {
     const Vector<bke::path_templates::Error> path_errors = compute_image_path(
         this->get_directory(),
@@ -767,7 +795,8 @@ class FileOutputOperation : public NodeOperation {
         this->context().get_scene(),
         this->node(),
         this->is_animation_render(),
-        r_image_path);
+        r_image_path,
+        &r_directory_prefix);
 
     if (!path_errors.is_empty()) {
       BKE_report(
@@ -779,7 +808,10 @@ class FileOutputOperation : public NodeOperation {
 
   /* Angelo: what this node's paths are built from (BLI_angelo_writers.hh), named by the original data (the person's
    * typed values and a script's sets are recorded there; the compositor runs an evaluated copy). */
-  AngeloWriterInputs angelo_inputs()
+  AngeloWriterInputs angelo_inputs(const int item_index,
+                                    const int item_identifier,
+                                    const char *path_view,
+                                    const bool name_leaves_directory)
   {
     const bNodeTree &tree = this->node().owner_tree();
     const bNodeTree *original = DEG_get_original(&tree);
@@ -788,7 +820,11 @@ class FileOutputOperation : public NodeOperation {
     const Scene *original_scene = DEG_get_original(&scene);
     return BKE_angelo_file_output_inputs(original_scene ? *original_scene : scene,
                                          original ? *original : tree,
-                                         node ? *node : this->node());
+                                         node ? *node : this->node(),
+                                         item_index,
+                                         item_identifier,
+                                         path_view,
+                                         name_leaves_directory);
   }
 
   bool is_multi_layer()

@@ -9,7 +9,11 @@ failed-load finding); a driver that holds a layout lock and gives its job no rel
 cleanup across a ``yield`` that calls anything or reads ``bpy`` before asking ``timer_jobs.leaving()``. A job is
 resumed by ``next(x)``, ``x.send``, ``x.throw`` or a ``for`` loop, where ``x`` is a name, an item or an attribute of a
 closure or module variable. The review found the first scans saw only ``next(<name>)`` and accepted a ``leaving()``
-asked after a read; ``test_the_scans_find_what_they_look_for`` pins each case.
+asked after a read; ``test_the_scans_find_what_they_look_for`` pins each case. Known scanner limits for lazy forms: a
+bare generator expression calling no add-on generator function is flagged only when resumed via ``next(...)`` on a
+closure variable (not ``send``/``throw``/``for``), and eager builtin materializers (``list(...)``, etc.) or
+comprehensions whose input iterable or filter itself produces live generator objects kept in the container (such as
+``list(steps() for _ in xs)`` or ``[g for _ in xs if (g := steps())]``) are not tracked as jobs.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
@@ -62,10 +66,6 @@ def assignments(nodes):
     return found
 
 
-def callee(call):
-    return call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", None)
-
-
 def tracked(value):
     return (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "track"
             and isinstance(value.func.value, ast.Name) and value.func.value.id == "timer_jobs")
@@ -74,42 +74,93 @@ def tracked(value):
 BUILTINS = frozenset(dir(builtins))
 
 
-def names_addon_code(call, modules):
-    """Whether ``call`` can name add-on code: a bare name, a method of ``self`` or ``cls``, or a function of an add-on
-    module imported relatively (``modules``: ``from . import studio_workspaces``). A method of any other object (a
-    file's ``read``, a string's ``count``) or a library module's function (``itertools.count``) shares a name with
-    add-on code only by chance."""
-    func = call.func
-    if isinstance(func, ast.Name):
-        return func.id not in BUILTINS   # A builtin (``list(...)``) never makes a job, whatever add-on code it names.
-    return (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-            and (func.value.id in ("self", "cls") or func.value.id in modules))
+class Names:
+    """What a call in one add-on module can name, keyed by module: a job maker is ``(module, function)``, never a bare
+    name, so a generator with a common name (``studio_claims._read``) makes no other module's ``_read`` or ``count`` a
+    job maker (2.2.0: nine unrelated resumptions flagged). ``module`` is the module's dotted name in the add-on
+    (``studio_workspaces``, ``sub.part``; a package's ``__init__.py`` is the package itself, ``sub``); relative imports
+    name sibling modules and their functions. Stated limit (review r1): a relative import inside a function binds its
+    name for the whole module, so a sibling function calling a module-level function of that name is read as the
+    import's; and a package that re-exports a function (``from .impl import steps`` in ``ui/__init__.py``) is not
+    followed, so ``from .ui import steps`` names ``("ui", "steps")`` (no shipped timer factory does either)."""
+
+    def __init__(self, tree, module, is_package=False):
+        self.module = module
+        package = module if is_package else module.rpartition(".")[0]
+        self.modules, self.functions = {}, {}   # Local name -> module; local name -> (module, function).
+        # The module's own top-level functions: one named like a builtin (``filter``) is the module's (review r3).
+        self.defined = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level:
+                base = package
+                for _ in range(node.level - 1):
+                    base = base.rpartition(".")[0]
+                where = ".".join(part for part in (base, node.module or "") if part)
+                for alias in node.names:
+                    local = alias.asname or alias.name
+                    if node.module:   # from .x import f: a function (or a submodule) of x.
+                        self.functions[local] = (where, alias.name)
+                        self.modules[local] = ".".join(part for part in (where, alias.name) if part)
+                    else:             # from . import x: a sibling module, or a function of the package.
+                        self.modules[local] = ".".join(part for part in (where, alias.name) if part)
+                        self.functions[local] = (where, alias.name)
+
+    def key(self, call):
+        """``(module, function)`` ``call`` names in the add-on, or None: a bare name is this module's (or what a
+        relative import binds), a method of ``self`` or ``cls`` this module's, ``x.f`` a relatively imported module's.
+        A method of any other object (a file's ``read``) or a library function (``itertools.count``) names none."""
+        func = call.func
+        if isinstance(func, ast.Name):
+            if func.id in self.functions:
+                return self.functions[func.id]
+            return None if func.id in BUILTINS and func.id not in self.defined else (self.module, func.id)
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            if func.value.id in ("self", "cls"):
+                return self.module, func.attr
+            if func.value.id in self.modules:
+                return self.modules[func.value.id], func.attr
+        return None
 
 
-def relative_modules(tree):
-    return {alias.asname or alias.name for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.level for alias in node.names}
+TEST_MODULE = "<test>"
+
+
+def module_name(relative):
+    """``(module, is_package)``: ``studio_workspaces.py`` -> ``studio_workspaces``; ``sub/part.py`` -> ``sub.part``;
+    a package's ``__init__.py`` is the package (``sub/__init__.py`` -> ``sub``; the add-on's own: ``""``), so
+    ``from .sub import f`` and ``sub.f()`` name what it defines (review r1)."""
+    parts = relative[:-3].split("/")
+    if parts[-1] == "__init__":
+        return ".".join(parts[:-1]), True
+    return ".".join(parts), False
 
 
 def generator_functions(sources, known=frozenset()):
-    """The names of every function in ``sources`` (and ``known``) a call to which makes a job: a generator function,
-    or one that returns a call naming one (``studio_workspaces.build`` returns ``_build(...)``; ``names_addon_code``)."""
-    names, returns = set(known), []
-    for source in sources:
+    """``(module, function)`` of every function in ``sources`` ({module: source}; a list holds at most one source,
+    read as one test module, and several raise ValueError)
+    and ``known`` a call to which makes a job: a generator function, or one that returns a call naming one
+    (``studio_workspaces.build`` returns ``_build(...)``), each call resolved in its own module (``Names``)."""
+    if not isinstance(sources, dict):
+        sources = list(sources)
+        if len(sources) > 1:
+            raise ValueError("several sources are a mapping {module: source}: a list is one test module's")
+        sources = {TEST_MODULE: source for source in sources}
+    keys, returns = set(known), []
+    for module, source in sources.items():
+        module, is_package = module if isinstance(module, tuple) else (module, False)
         tree = parse(source)
-        modules = relative_modules(tree)
+        names = Names(tree, module, is_package)
         for function in (f for f in ast.walk(tree) if isinstance(f, FUNCTIONS)):
             nodes = list(own_nodes(function))
             if any(isinstance(n, YIELDS) for n in nodes):
-                names.add(function.name)
-            returns += [(function.name, callee(n.value)) for n in nodes
-                        if isinstance(n, ast.Return) and isinstance(n.value, ast.Call)
-                        and names_addon_code(n.value, modules)]
+                keys.add((module, function.name))
+            returns += [((module, function.name), names.key(n.value)) for n in nodes
+                        if isinstance(n, ast.Return) and isinstance(n.value, ast.Call) and names.key(n.value)]
     while True:
-        more = {name for name, called in returns if called in names} - names
+        more = {maker for maker, called in returns if called in keys} - keys
         if not more:
-            return names
-        names |= more
+            return keys
+        keys |= more
 
 
 def root(expression):
@@ -140,18 +191,24 @@ def guards(call, parents):
     return False
 
 
-def job_calls(value, generators):
-    """Calls leaving a generator alive; builtin materializers exhaust their arguments now."""
+def job_calls(value, generators, names=None):
+    """Calls leaving a generator alive (``generators``: ``(module, function)`` keys, each call resolved by ``names``,
+    the calling module's ``Names``); builtin materializers and eager comprehensions exhaust their inputs now."""
     eager = {"tuple", "list", "dict", "set", "frozenset", "sorted"}
+    names = names or Names(ast.Module(body=[], type_ignores=[]), TEST_MODULE)
     if isinstance(value, ast.Call):
         if isinstance(value.func, ast.Name) and value.func.id in eager:
             return False
-        if callee(value) in generators:
+        if names.key(value) in generators:
             return True
-    return any(job_calls(child, generators) for child in ast.iter_child_nodes(value))
+    if isinstance(value, (ast.ListComp, ast.SetComp)):
+        return job_calls(value.elt, generators, names)
+    if isinstance(value, ast.DictComp):
+        return job_calls(value.key, generators, names) or job_calls(value.value, generators, names)
+    return any(job_calls(child, generators, names) for child in ast.iter_child_nodes(value))
 
 
-def resumed(source, generators=frozenset()):
+def resumed(source, generators=frozenset(), module=TEST_MODULE, is_package=False):
     """``(function, resumed, tracked, asked)`` for each job a function resumes that it did not make itself (a timer
     step's closure variable, or a module variable): ``tracked`` if every value assigned to it is made with
     ``timer_jobs.track``, ``asked`` if the function asks ``timer_jobs.aborted(<it>)`` first. A value is a job when it
@@ -159,7 +216,8 @@ def resumed(source, generators=frozenset()):
     one; a step's ``next`` of any closure variable counts as a job's. Not covered: a job resumed through a helper that
     takes it as a parameter, or held on ``self``."""
     tree = parse(source)
-    generators = generators or generator_functions([source])
+    generators = generators or generator_functions({(module, is_package): source})
+    names_in = Names(tree, module, is_package)
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     names, assigned = {}, {}   # Per scope (None: the module): its local names; its assignments.
     local = lambda scope: names.setdefault(scope, bound(scope))   # noqa: E731
@@ -177,7 +235,7 @@ def resumed(source, generators=frozenset()):
             values = list(assigned[outer].get(ast.unparse(expression), []))
             if not isinstance(expression, ast.Name):   # An item or attribute: whatever its container was made with.
                 values += assigned[outer].get(name, [])
-            jobs = [v for v in values if tracked(v) or job_calls(v, generators)]
+            jobs = [v for v in values if tracked(v) or job_calls(v, generators, names_in)]
             is_next = isinstance(node, ast.Call) and getattr(node.func, "id", None) == "next"
             if not jobs and not (is_next and values and outer is not None):   # A step's ``next`` of its closure.
                 continue
@@ -265,10 +323,10 @@ class SourceTests(unittest.TestCase):
 
     def test_every_job_a_timer_resumes_is_tracked_and_its_step_asks_whether_it_was_aborted(self):
         sources = dict(self.modules())
-        generators = generator_functions(sources.values())
+        generators = generator_functions({module_name(name): source for name, source in sources.items()})
         untracked, unasked, jobs = [], [], set()
         for name, source in sources.items():
-            for function, job, ok, asked in resumed(source, generators):
+            for function, job, ok, asked in resumed(source, generators, *module_name(name)):
                 jobs.add((name, function))
                 if (name, function, job) == ("blender_assets_agent.py", "poll", "state['files']"):
                     # A worker's completed list of metadata, not a generator holding Blender state.
@@ -305,14 +363,34 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(found, [], "ask timer_jobs.leaving() before touching Blender's data; no with across a yield")
 
     def test_eager_sequences_do_not_leave_a_timer_job_alive(self):
+        work = {(TEST_MODULE, "work")}
         for name in ("tuple", "list", "dict", "set", "frozenset", "sorted"):
             with self.subTest(container=name):
-                self.assertFalse(job_calls(ast.parse(name + "(values.items())", mode="eval").body, {"items"}))
-        self.assertTrue(job_calls(ast.parse("iter(work())", mode="eval").body, {"work"}))
-        self.assertTrue(job_calls(ast.parse("work()", mode="eval").body, {"work"}))
+                # work() makes a job (below): materialized at once, it leaves none (review r1: the call must be one
+                # the resolver recognizes, or the case passes without the materializer branch).
+                self.assertFalse(job_calls(ast.parse(name + "(work())", mode="eval").body, work))
+        for expr in ("[k for k, _ in work()]", "{k for k, _ in work()}", "{k: v for k, v in work()}"):
+            with self.subTest(comprehension=expr):
+                self.assertFalse(job_calls(ast.parse(expr, mode="eval").body, work))
+        for expr in ("(k for k, _ in work())", "[work() for _ in xs]", "{work() for _ in xs}",
+                     "{k: work() for k in xs}", "{work(): v for v in xs}", "iter(work())", "work()"):
+            with self.subTest(live=expr):
+                self.assertTrue(job_calls(ast.parse(expr, mode="eval").body, work))
+        # Comprehensions pass ``names`` through so relatively imported generators are resolved in elt/key/value.
+        imported = Names(ast.parse("from . import studio\n"), "desk")
+        studio_steps = {("studio", "steps")}
+        for expr in ("[k for k in studio.steps()]", "{k for k in studio.steps()}",
+                     "{k: v for k, v in studio.steps()}"):
+            with self.subTest(imported_comprehension=expr):
+                self.assertFalse(job_calls(ast.parse(expr, mode="eval").body, studio_steps, imported))
+        for expr in ("(k for k in studio.steps())", "[studio.steps() for _ in xs]", "{studio.steps() for _ in xs}",
+                     "{k: studio.steps() for k in xs}", "{studio.steps(): v for v in xs}"):
+            with self.subTest(imported_live=expr):
+                self.assertTrue(job_calls(ast.parse(expr, mode="eval").body, studio_steps, imported))
 
     def test_the_scans_find_what_they_look_for(self):
-        gens = {"steps", "read"}   # Names of generators elsewhere in the add-on: any may be called read.
+        # Generators elsewhere: this module's steps (as if imported), studio's, and a read/items in this module.
+        gens = {(TEST_MODULE, "steps"), ("studio", "steps"), (TEST_MODULE, "read"), (TEST_MODULE, "items")}
         cases = {
             "def f():\n    job = steps()\n    def step():\n        return next(job)\n": [("step", "job", False, False)],
             "def f():\n    job = timer_jobs.track(steps())\n    step = lambda: next(job)\n": [
@@ -346,10 +424,60 @@ class SourceTests(unittest.TestCase):
             "class A:\n    def make(self):\n        return self.steps()\n    def run(self):\n        self.g = 1\n"
             "_job = {}\ndef run():\n    _job['g'] = make()\ndef step():\n    return next(_job['g'])\n": [
                 ("step", "_job['g']", False, False)],   # A method returning its own class's generator.
+            # An eager comprehension over dict.items() or a generator exhausts its input (not a live generator), while a
+            # lazy generator expression or a comprehension storing live generators is still caught.
+            "def f(ops):\n    signouts = [k for k, v in ops.items() if v]\n"
+            "    def after():\n        for k in signouts:\n            pass\n": [],
+            "def f():\n    done = [x for x in steps()]\n"
+            "    def after():\n        for x in done:\n            pass\n": [],
+            "def f():\n    job = (x for x in steps())\n"
+            "    def step():\n        for x in job:\n            return x\n": [("step", "job", False, False)],
+            "def f(xs):\n    jobs = [steps() for _ in xs]\n"
+            "    def step():\n        return jobs[0].send(None)\n": [("step", "jobs[0]", False, False)],
+            "from . import studio\ndef f(xs):\n    jobs = [studio.steps() for _ in xs]\n"
+            "    def step():\n        return jobs[0].send(None)\n": [("step", "jobs[0]", False, False)],
         }
         for source, expected in cases.items():
             with self.subTest(source=source):
                 self.assertEqual(resumed(source, generator_functions([source], gens)), expected)
+        # #112: a generator is its own module's. studio_claims._read made desktop's _read and count (and every
+        # resumption of what they return) job makers when generators were keyed by bare name.
+        claims = "def _read(path):\n    yield path\n"
+        desktop = ("def _read(path):\n    return open(path).read()\ndef count(path):\n    return _read(path)\n"
+                   "_job = {}\ndef run():\n    _job['g'] = count('x')\ndef step():\n    return next(_job['g'])\n")
+        keys = generator_functions({"studio_claims": claims, "desktop": desktop})
+        self.assertIn(("studio_claims", "_read"), keys)
+        self.assertFalse({("desktop", "_read"), ("desktop", "count")} & keys)
+        self.assertEqual(resumed(desktop, keys, "desktop"), [])
+        # The same generator reached through a relative import, a module alias, or from a sub-package, is a job.
+        holder = "_job = {}\ndef run():\n    _job['g'] = count('x')\ndef step():\n    return next(_job['g'])\n"
+        for module, source in (
+                ("desktop", "from .studio_claims import _read\ndef count(path):\n    return _read(path)\n"),
+                ("desktop",
+                 "from . import studio_claims as claims\ndef count(path):\n    return claims._read(path)\n"),
+                ("ui.desktop",
+                 "from .. import studio_claims\ndef count(path):\n    return studio_claims._read(path)\n")):
+            with self.subTest(module=module, source=source):
+                found = generator_functions({"studio_claims": claims, module: source})
+                self.assertIn((module, "count"), found)
+                held = source + holder
+                keys = generator_functions({"studio_claims": claims, module: held})
+                self.assertEqual(resumed(held, keys, module), [("step", "_job['g']", False, False)])   # Untracked.
+        # A package's own __init__.py is the package: its generator, named through the package, is a job.
+        package_keys = generator_functions({module_name("ui/__init__.py"): "def steps():\n    yield 1\n",
+                                            "desk": "from .ui import steps\ndef make():\n    return steps()\n"})
+        self.assertIn(("ui", "steps"), package_keys)
+        self.assertIn(("desk", "make"), package_keys)
+        # Review r3: the package flag itself, by a wrapper in ui/__init__.py calling a generator of ui.impl (read as
+        # a plain module, ``from .impl`` would name a sibling ``impl`` and miss it).
+        wrapper_keys = generator_functions({"ui.impl": "def steps():\n    yield 1\n",
+                                            module_name("ui/__init__.py"): "from .impl import steps\n"
+                                            "def make():\n    return steps()\n"})
+        self.assertIn(("ui", "make"), wrapper_keys)
+        with self.assertRaises(ValueError):   # Several sources need a mapping.
+            generator_functions(["def a():\n    yield 1\n", "def b():\n    yield 1\n"])
+        # Review r3: a module's own generator named like a builtin is a job maker.
+        self.assertIn((TEST_MODULE, "filter"), generator_functions(["def filter():\n    yield 1\n"]))
         holds = "def f():\n    global _timer\n    _timer = t\n    job = timer_jobs.track(steps())\n"
         self.assertEqual(held_without_release(holds), ["f:4"])
         self.assertEqual(held_without_release(holds.replace("steps())", "steps(), release)")), [])

@@ -343,6 +343,7 @@ class GPUShaderCreator : public OCIO::GpuShaderCreator {
       return nullptr;
     }
 
+    BLI_assert(uniform_buffers_.is_empty());
     GPU_shader_bind(shader_);
 
     for (auto item : float_uniforms_.items()) {
@@ -387,6 +388,7 @@ class GPUShaderCreator : public OCIO::GpuShaderCreator {
       GPU_uniformbuf_unbind(buffer);
       GPU_uniformbuf_free(buffer);
     }
+    uniform_buffers_.clear();
 
     for (gpu::Texture *texture : textures_.values()) {
       GPU_texture_unbind(texture);
@@ -407,6 +409,11 @@ class GPUShaderCreator : public OCIO::GpuShaderCreator {
 
   ~GPUShaderCreator() override
   {
+    for (gpu::UniformBuf *buffer : uniform_buffers_) {
+      GPU_uniformbuf_free(buffer);
+    }
+    uniform_buffers_.clear();
+
     for (gpu::Texture *texture : textures_.values()) {
       GPU_texture_free(texture);
     }
@@ -533,16 +540,18 @@ const char *OCIOColorSpaceConversionShader::output_image_name()
  * OCIO Color Space Conversion Shader Container.
  */
 
+static constexpr int kMaxUnusedOCIOShaderEvaluations = 16;
+
 void OCIOColorSpaceConversionShaderContainer::reset()
 {
-  /* First, delete all resources that are no longer needed. */
-  map_.remove_if([](auto item) { return !item.value->needed; });
+  map_.remove_if([](auto item) {
+    return item.value->advance_and_should_evict(kMaxUnusedOCIOShaderEvaluations);
+  });
+}
 
-  /* Second, reset the needed status of the remaining resources to false to ready them to track
-   * their needed status for the next evaluation. */
-  for (auto &value : map_.values()) {
-    value->needed = false;
-  }
+void OCIOColorSpaceConversionShaderContainer::free()
+{
+  map_.clear();
 }
 
 OCIOColorSpaceConversionShader &OCIOColorSpaceConversionShaderContainer::get(Context &context,
@@ -558,7 +567,7 @@ OCIOColorSpaceConversionShader &OCIOColorSpaceConversionShaderContainer::get(Con
     return std::make_unique<OCIOColorSpaceConversionShader>(context, source, target);
   });
 
-  shader.needed = true;
+  shader.mark_needed();
   return shader;
 }
 
@@ -657,14 +666,14 @@ const char *OCIOToDisplayShader::output_image_name()
 
 void OCIOToDisplayShaderContainer::reset()
 {
-  /* First, delete all resources that are no longer needed. */
-  map_.remove_if([](auto item) { return !item.value->needed; });
+  map_.remove_if([](auto item) {
+    return item.value->advance_and_should_evict(kMaxUnusedOCIOShaderEvaluations);
+  });
+}
 
-  /* Second, reset the needed status of the remaining resources to false to ready them to
-   * track their needed status for the next evaluation. */
-  for (auto &value : map_.values()) {
-    value->needed = false;
-  }
+void OCIOToDisplayShaderContainer::free()
+{
+  map_.clear();
 }
 
 OCIOToDisplayShader &OCIOToDisplayShaderContainer::get(
@@ -683,7 +692,7 @@ OCIOToDisplayShader &OCIOToDisplayShaderContainer::get(
         context, display_settings, view_settings, inverse);
   });
 
-  shader.needed = true;
+  shader.mark_needed();
   return shader;
 }
 

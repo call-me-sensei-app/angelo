@@ -108,7 +108,7 @@ class Recorder:
         """The 3D viewport looks from the demo view, in Material Preview without overlays."""
         import scenario_build_kit as kit
         from mathutils import Vector
-        self.framed = area.as_pointer()
+        self.framed = area.session_uid
         spec = demo_view(self.scenario)
         space = area.spaces.active
         view = space.region_3d
@@ -151,7 +151,7 @@ class Recorder:
         bpy = self.bpy
         try:
             area, region = self.view_area()
-            if area is not None and area.as_pointer() != self.framed:
+            if area is not None and area.session_uid != self.framed:
                 self.frame_view(area)   # The first grab, or a layout change replaced the viewport.
             self.follow_lighting()
             path = self.folder / "frames" / ("frame-%06d.png" % (len(self.frames) + 1))

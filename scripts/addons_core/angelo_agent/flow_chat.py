@@ -9,8 +9,9 @@ Studio's bounded texture cache. Clicking a thumbnail chooses that output;
 its + adds the image to the message being written, like an attachment.
 """
 
-from . import card_kit as kit
-from .flow_approvals import price_text, run_lines
+from . import card_kit as kit, disclosure_gate
+from .flow_approvals import price_text, run_lines, step_error, step_transfer
+from .media_disclosure import amount
 from .flow_setup import step_label
 from .flow_templates import flow_label
 from .ui_text import iface_, join, n_, plural_
@@ -25,19 +26,85 @@ RUN_STATES = {"RUNNING": n_("Running"), "DONE": n_("Done"), "PARTIAL": n_("Partl
 STEP_STATES = {"QUEUED": n_("Queued"), "RUNNING": n_("Running"), "DONE": n_("Done"), "FAILED": n_("Failed"),
                "SKIPPED": n_("Skipped"), "STOPPED": n_("Stopped")}
 NOTHING_SELECTED = n_("Select at least one step above to run")
+SCROLL_TO_RUN = n_("Scroll, or make the chat taller, until this whole card shows to run it")
 _AMBER_CHIP = (0.317, 0.250, 0.170, 1)  # card_kit.AMBER_SOFT composited over PANEL (the canvas draws unblended).
 
 
 def is_run_review(call):
+    if call.name != "angelo_flow_run":   # Every other approval: no flow_tools import (it needs Blender).
+        return False
     from .flow_tools import FlowReview
-    return call.name == "angelo_flow_run" and isinstance(call.precondition, FlowReview)
+    return isinstance(call.precondition, FlowReview)
 
 
-def choices(call):
-    """The card's mutable choices, kept on the pending call until it is approved."""
-    if not hasattr(call, "flow_selection"):
-        call.flow_selection = {"excluded": set(), "stops": {}}
-    return call.flow_selection
+def choices(call, view=None):
+    """The card's mutable choices as one chat view shows them (``view``: that view's state, chat_view._views): each
+    view of a chat keeps its own, so a choice in one never changes what another view's Run runs (2.2.0 final audit).
+    Without a view (no chat drew it): the call's own, what its approval runs."""
+    if view is None:
+        if not hasattr(call, "flow_selection"):
+            call.flow_selection = {"excluded": set(), "stops": {}}
+        return call.flow_selection
+    return view.setdefault("flow_choices", {}).setdefault(call.id, {"excluded": set(), "stops": {}})
+
+
+# Why a Run press ran nothing, said on that view's card until its next press.
+NOT_SHOWN = n_("Nothing ran: the card changed or moved after it was drawn. Check it, then press Run again.")
+
+
+def _frozen(picked):
+    return tuple(sorted(picked["excluded"])), tuple(sorted(picked["stops"].items()))
+
+
+def geometry(view, region, scrolls, scale):
+    """What a run card's Run press must still see from its draw: the view's scroll, the region's size, the UI scale and
+    the language (``chat_view``'s ``_scroll`` and ``ui_scale``)."""
+    from .ui_text import language
+    return scrolls.get(view.get("scroll_key")), region.width, region.height, scale, language()
+
+
+def painted(call, view, geometry):
+    """Record what ``view`` just drew of a pending run card whose Run it offered (``disclosure_gate``): its choices,
+    its plan and the ``geometry`` it was drawn at (scroll, region size, scale, language)."""
+    review = call.precondition
+    view.setdefault("flow_painted", {})[call.id] = {
+        "choice": _frozen(choices(call, view)), "plan": (review.disclosure_token, review.plan.get("digest")),
+        "geometry": geometry}
+
+
+def offered(call, view, ops, region, scrolls, scale):
+    """After ``view`` drew a pending run card: record it when its gate offered Run (an ``approve`` hit)."""
+    if any(op[0] == "hit" and op[2] == "approve" for op in ops):
+        painted(call, view, geometry(view, region, scrolls, scale))
+
+
+def refused(call, view, context):
+    """Whether a Run press in ``view`` (a click or a key) on ``call`` runs nothing: a Flow card whose last offering
+    draw doesn't bind (``bind_view``). The card then says why at once (a key press draws nothing by itself)."""
+    if call is None or not is_run_review(call):
+        return False
+    from . import chat_view   # The chat's own scroll and scale (read only for a Flow card's press).
+    if bind_view(call, view, geometry(view, context.region, chat_view._scroll, chat_view.ui_scale())) is None:
+        return False
+    context.area.tag_redraw()
+    return True
+
+
+def bind_view(call, view, geometry):
+    """Run in ``view`` (a click or a key): the call gets exactly the choices that view last drew with Run offered,
+    once, while the press still sees the ``geometry`` of that draw. None when bound, else why not (said on the card):
+    a tick, or a scroll, resize, scale or language change, since the draw, or a second press on one draw. A copy:
+    later clicks change nothing in the bound run."""
+    record = view.get("flow_painted", {}).pop(call.id, None)
+    picked = choices(call, view)
+    review = call.precondition
+    if (record is None or record["plan"] != (review.disclosure_token, review.plan.get("digest"))
+            or record["choice"] != _frozen(picked) or record["geometry"] != geometry):
+        view.setdefault("flow_refused", {})[call.id] = NOT_SHOWN
+        return NOT_SHOWN
+    view.get("flow_refused", {}).pop(call.id, None)
+    call.flow_selection = {"excluded": set(picked["excluded"]), "stops": dict(picked["stops"])}
+    return None
 
 
 def _inputs(review):
@@ -50,10 +117,33 @@ def _inputs(review):
     return seen[:6]
 
 
-def approval_layout(call, x, top, width, wrap, line_height, details=False, note=""):
+def wrapped(wrap, value, width, size):
+    """``value``'s rows within ``width`` at ``size``, each drawn whole (the transcript's measured ``wrap``)."""
+    return [row.rstrip() for row, _ in wrap(value, max(40, width), size)] or [""]
+
+
+def detail_text(line):
+    """A generating step's Details line: its exact request, its inputs by what they are (a video step's are frames,
+    ``flow_graph.plan``) and who receives them, as its row says (``media_disclosure``)."""
+    import json
+    request = line["approval"]
+    fields = dict(node=line['node'], model=request['model'], prompt=request['prompt'],
+                  options=json.dumps(request['options'], sort_keys=True))
+    text = (plural_(len(request['references']), "{node}: {model} · options {options} · {count} frame · prompt: {prompt}",
+                    "{node}: {model} · options {options} · {count} frames · prompt: {prompt}", **fields)
+            if line.get("type") == "GENERATE_VIDEO" else
+            plural_(len(request['references']), "{node}: {model} · options {options} · {count} reference · prompt: {prompt}",
+                    "{node}: {model} · options {options} · {count} references · prompt: {prompt}", **fields))
+    return " · ".join((text, *step_transfer(line)))
+
+
+def approval_layout(call, x, top, width, wrap, line_height, details=False, note="", band=None, covers=(), view=None):
     """(ops, height) for a pending angelo_flow_run approval. ``details`` adds each step's exact request; ``note`` is
-    the muted line saying why it asks in Auto (``approval_wait.reason_text``), under the warning."""
-    review, picked = call.precondition, choices(call)
+    the muted line saying why it asks in Auto (``approval_wait.reason_text``), under the warning. ``band``: the
+    transcript's visible (bottom, top) where the card is drawn; None lays it out alone (its height). ``covers``: what
+    is drawn over the transcript after it (the Rules page, the @ list: chat_view's transcript covers). ``view``: the
+    chat view drawing it (chat_view._views), whose own choices it shows (``choices``)."""
+    review, picked = call.precondition, choices(call, view)
     rows, selection = run_lines(review, picked)
     # The decision-card language (chat_card_draw): amber rail, a Needs your approval chip, the action as the title.
     ops, y = [], top - PAD - 22
@@ -73,52 +163,69 @@ def approval_layout(call, x, top, width, wrap, line_height, details=False, note=
         ops.append(("text", iface_("Inputs"), x + PAD, y + SMALL / 2 - 4, 11, MUTED, 60))
         for index, identity in enumerate(inputs):
             ops.append(("thumb", identity, x + PAD + 52 + index * (SMALL + GAP), y, SMALL, SMALL, False))
+    # Each step's account and cost, the totals and the warning wrap whole (``wrapped``): Run is never offered beside a
+    # row cut short (2.2.0 audit of F5final16: the card elided them). A row of several lines grows the card.
     for row in rows:
         y -= ROW
         if row["state"] in {"NOW", "LATER", "LEFT_OUT"}:
+            room = width - 2 * PAD - 150
+            lines = wrapped(wrap, row["text"], room, 12)
             box = (x + PAD, y - 3, 16, 16)
             ops.append(("rect",) + box + (BUTTON, 4))
             if row["state"] != "LEFT_OUT":
                 ops.append(("text", "✓", box[0] + 3, box[1] + 3, 12, ACCENT if row["state"] == "NOW" else MUTED, 14))
-            ops.append(("hit", (x + PAD - 4, y - 8, width - 2 * PAD - 120, ROW), "flow_toggle", (call.id, row["node"])))
-            ops.append(("text", row["text"], x + PAD + 24, y, 12, TEXT if row["state"] == "NOW" else MUTED, width - 2 * PAD - 150))
+            tall = (len(lines) - 1) * (line_height - 4)
+            ops.append(("hit", (x + PAD - 4, y - 8 - tall, width - 2 * PAD - 120, ROW + tall), "flow_toggle",
+                        (call.id, row["node"])))
             stop = (x + width - PAD - 112, y - 6, 112, 20)
             ops.append(("rect",) + stop + (BUTTON if row["stop"] else PANEL, 6))
             ops.append(("text", iface_("Stop for review") if row["stop"] else iface_("No review stop"), stop[0] + 8, stop[1] + 5, 11,
                         TEXT if row["stop"] else MUTED, stop[2] - 12))
             ops.append(("hit", stop, "flow_stop", (call.id, row["node"])))
+            for index, value in enumerate(lines):
+                y -= line_height - 4 if index else 0
+                ops.append(("text", value, x + PAD + 24, y, 12, TEXT if row["state"] == "NOW" else MUTED, room))
         else:
-            ops.append(("text", "· " + row["text"], x + PAD + 4, y, 12, MUTED, width - 2 * PAD - 8))
+            for index, value in enumerate(wrapped(wrap, "· " + row["text"], width - 2 * PAD - 8, 12)):
+                y -= line_height - 4 if index else 0
+                ops.append(("text", value, x + PAD + 4, y, 12, MUTED, width - 2 * PAD - 8))
     if details:
-        import json
         for line in review.plan["lines"]:
-            request = line.get("approval")
-            if not request:
+            if not line.get("approval"):
                 continue
-            text = plural_(len(request['references']),
-                           "{node}: {model} · options {options} · {count} reference · prompt: {prompt}",
-                           "{node}: {model} · options {options} · {count} references · prompt: {prompt}", node=line['node'],
-                           model=request['model'], options=json.dumps(request['options'], sort_keys=True), prompt=request['prompt'])
-            for value, _ in wrap(text, max(40, width - 2 * PAD), 11)[:6]:
+            for value, _ in wrap(detail_text(line), max(40, width - 2 * PAD), 11)[:6]:
                 y -= line_height - 4
                 ops.append(("text", value.rstrip(), x + PAD, y, 11, MUTED, width - 2 * PAD))
     y -= ROW + 4
-    total = price_text(selection["total"], selection["unknown_prices"])
-    ops.append(("text", plural_(selection["count"], "Runs {count} paid generation now · {total}",
-                                "Runs {count} paid generations now · {total}", total=total), x + PAD, y, 13, TEXT, width - 2 * PAD))
+    total = price_text(selection["total"], selection["unknown_prices"], selection["now"])
+    for index, value in enumerate(wrapped(wrap, plural_(selection["count"], "Runs {count} paid generation now · {total}",
+                                                        "Runs {count} paid generations now · {total}", total=total),
+                                          width - 2 * PAD, 13)):
+        y -= line_height if index else 0
+        ops.append(("text", value, x + PAD, y, 13, TEXT, width - 2 * PAD))
     if selection["later"]:
-        y -= line_height
-        ops.append(("text", plural_(len(selection["later"]), "After review: {count} more step, ≈ ${total}, on a new card",
-                                    "After review: {count} more steps, ≈ ${total}, on a new card",
-                                    total=f"{selection['later_total']:.2f}"), x + PAD, y, 12, MUTED, width - 2 * PAD))
+        from .flow_approvals import later_text   # Unknown prices said as such, never ≈ $0.00 (2.2.0 final audit).
+        for value in wrapped(wrap, later_text(selection), width - 2 * PAD, 12):
+            y -= line_height
+            ops.append(("text", value, x + PAD, y, 12, MUTED, width - 2 * PAD))
     from .flow_approvals import message
     warning = message("angelo_flow_run", dict(call.arguments, _review=review, _choices=picked), getattr(call, "usage_label", ""))["warning"]
     for value, _ in [*wrap(warning, max(40, width - 2 * PAD), 11), *(wrap(note, max(40, width - 2 * PAD), 11) if note else ())]:
         y -= line_height - 4
         ops.append(("text", value.rstrip(), x + PAD, y, 11, MUTED, width - 2 * PAD))
+    # Run is offered only while everything above it is in the transcript's visible ``band`` (bottom, top), drawn whole
+    # (``wrapped``): scrolled partly out of view, Run is drawn off and says why (disclosure_gate).
+    # The card down to its Run row must be in the band, and each step's column wide enough for the transcript's wrap,
+    # whose narrowest row is 40 (``wrapped``): narrower, ``draw`` would elide its account or cost (Codex MUST 4).
+    gate = disclosure_gate.Gate('flow_run_chat')
+    gate.part(not rows or width - 2 * PAD - 150 >= 40)
     y -= 14 + 28
+    span = (x, y, width, top - y)
+    gate.part(disclosure_gate.uncovered(span, covers), rect=span,
+              clip=None if band is None else (x, band[0], width, band[1] - band[0]))
     runnable = selection["count"] > 0
-    buttons = ((iface_("Run {count}", count=selection["count"]) if runnable else iface_("Nothing selected"), "approve" if runnable else None),
+    offered = runnable and gate.offered()
+    buttons = ((iface_("Run {count}", count=selection["count"]) if runnable else iface_("Nothing selected"), "approve" if offered else None),
                (iface_("Decline"), "decline"), (iface_("Hide details") if details else iface_("Details"), "flow_details"))
     for index, (label, action) in enumerate(buttons):
         rect = (x + PAD + 4 + index * 112, y, 104, 30)
@@ -129,7 +236,12 @@ def approval_layout(call, x, top, width, wrap, line_height, details=False, note=
         ops.append(("text", label, rect[0] + 12, rect[1] + 10, 12.5, kit.INK if action == "approve" else
                     TEXT if action == "decline" else MUTED, rect[2] - 14))
         # A disabled button still answers the pointer: the not-allowed cursor and why (canvas_controls).
-        ops.append(("hit", rect, action, call.id) if action else ("hit", rect, "disabled", NOTHING_SELECTED))
+        ops.append(("hit", rect, action, call.id) if action else
+                   ("hit", rect, "disabled", NOTHING_SELECTED if not runnable or index else SCROLL_TO_RUN))
+    refusal = (view or {}).get("flow_refused", {}).get(call.id)
+    for value in wrapped(wrap, iface_(refusal), width - 2 * PAD, 12) if refusal else ():   # Why the last press here
+        y -= line_height   # ran nothing: under Run, outside the span its gate measures (Codex r2 SHOULD).
+        ops.append(("text", value, x + PAD, y, 12, kit.AMBER, width - 2 * PAD))
     height = top - y + PAD
     card = [("rect", x, top - height, width, height, kit.LINE, 13),
             ("rect", x + 1, top - height + 1, width - 2, height - 2, kit.PANEL, 12),
@@ -178,7 +290,7 @@ def run_layout(message, x, top, width, wrap, line_height):
         label = iface_("{node} · {state}", node=step_label(step["node"]),
                        state=iface_(STEP_STATES[step["state"]]) if step["state"] in STEP_STATES else step["state"].title())
         if step.get("error"):
-            label = join([label, step["error"]])
+            label = join([label, step_error(step["error"], short=True)])
         ops.append(("text", label, x + PAD, y, 12, WARN if step["state"] in {"FAILED", "SKIPPED"} else TEXT, width - 2 * PAD))
         outputs = step.get("outputs", [])[:4]
         if not outputs:
@@ -193,13 +305,19 @@ def run_layout(message, x, top, width, wrap, line_height):
                 ops.append(("text", "…" if asset.get("status") not in {"failed", "stopped"} else iface_("failed"),
                             rect[0] + 26, rect[1] + 30, 12, MUTED, THUMB - 8))
                 continue
-            if tree is not None and current and identity in current.get("outputs", []):
-                ops.append(("hit", rect, "flow_choose", (flow, step["node"], identity)))
+            # The chat gives a click to the first hit that holds it (chat_view's mouse handler), so the inset "+" is
+            # registered before the thumbnail's Choose it sits on: a click on "+" attaches, anywhere else chooses.
             if asset.get("kind") == "IMAGE":
                 plus = (rect[0] + THUMB - 22, rect[1] + THUMB - 22, 20, 20)
                 ops.append(("rect",) + plus + (PANEL, 5))
                 ops.append(("text", "+", plus[0] + 6, plus[1] + 4, 13, TEXT, 14))
                 ops.append(("hit", plus, "flow_attach", identity))
+            if tree is not None and current and identity in current.get("outputs", []):
+                ops.append(("hit", rect, "flow_choose", (flow, step["node"], identity)))
+    if data.get("stopped_because"):   # The run's own refusal, whole: what was and wasn't sent, and what to do.
+        for value, _ in wrap(step_error(data["stopped_because"]), max(40, width - 2 * PAD), 11):
+            y -= line_height - 4
+            ops.append(("text", value.rstrip(), x + PAD, y, 11, WARN, width - 2 * PAD))
     if data.get("review_stop"):
         note = iface_("Click the variant to continue with, then ask Angelo to continue, or use “From here” on that node "
                       "in the Node Editor. The next steps need a new approval.")
@@ -234,27 +352,34 @@ def draw(ops, hits, elide, shape, text, thumbnail):
 
 
 def dispatch(context, controller, action, value):
-    """Handle a flow card click on the main thread."""
+    """Handle a flow card click on the main thread. Returns whether it did what its button says: the chat runs the
+    tick, review stop, Choose, Attach and Stop through ``chat_cards.perform``, which says a falsy result as a refusal
+    (``chat_cards.REFUSED``); Details, Run and Decline have their own routes."""
     import bpy
     if action in {"flow_toggle", "flow_stop"}:
         call = controller.pending.get(value[0])
         if call is None or not call.approval or not is_run_review(call):
-            return
-        picked, node = choices(call), value[1]
+            return False
+        from .chat_view import _views
+        picked, node = choices(call, _views.setdefault(context.area.session_uid, {})), value[1]   # This view's.
         if action == "flow_toggle":
             picked["excluded"].symmetric_difference_update({node})
         else:
             line = next(l for l in call.precondition.plan["lines"] if l["node"] == node)
             picked["stops"][node] = not picked["stops"].get(node, line["review"])
-    elif action == "flow_choose":
-        bpy.ops.angelo.flow_choose(tree=value[0], node=value[1], asset_id=value[2])
-    elif action == "flow_attach":
+        return True
+    if action == "flow_choose":
+        return 'FINISHED' in bpy.ops.angelo.flow_choose(tree=value[0], node=value[1], asset_id=value[2])
+    if action == "flow_attach":
         from . import flow_host
         asset = flow_host.library().assets.get(value)
         if not asset or asset.get("status") != "ready" or asset.get("kind") != "IMAGE":
-            return
+            return False
         path = flow_host.library().checked_file(asset, asset["files"][0])
-        controller.attachments.extend(controller.references.import_images([str(path)], controller.attachments))
-    elif action == "flow_stop_run":
+        added = controller.references.import_images([str(path)], controller.attachments)
+        controller.attachments.extend(added)
+        return bool(added)
+    if action == "flow_stop_run":
         from . import flow_host
-        flow_host.stop_run(value)
+        return flow_host.stop_run(value)
+    return False

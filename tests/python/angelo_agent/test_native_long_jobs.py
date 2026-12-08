@@ -244,6 +244,10 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(entry["materials"], ["Crate Baked", {"target": "Lid", "error": job_store.NOT_MADE}])
         self.assertNotIn("/abs", json.dumps(entry))
         self.assertNotIn("materials", context_entry(record("j2", status="done", ended=1.0, receipt={"files": 1})))
+        # A set of lighting or node maps alone makes no material, and says why rather than "could not be made".
+        skipped = {"target": "Lid", "error": "No material channels were baked.", "skipped": True}
+        entry = context_entry(record("j3", kind="BAKE_MAPS", status="done", ended=1.0, receipt={"materials": [skipped]}))
+        self.assertEqual(entry["materials"], [{"target": "Lid", "error": "No material channels were baked."}])
 
     def test_a_finished_job_lists_each_output_with_its_identity(self):
         outputs = [{"file": "NormalMap.png", "image": IMAGE, "name": "NormalMap", "map": "NORMAL"}]
@@ -306,6 +310,7 @@ class FakeRunner:
 
     def start(self):
         self.events.append("start")
+        self.start_facts = self.describe()   # As Runner.start: measured again at admission (job_runners.py).
         if self.fail_start:
             self.startup_effects_possible = False  # This fixture refuses before its staging/mutable work.
             raise self.fail_start
@@ -455,6 +460,28 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual((running["reason"], running["receipt"]["note"]), ("file_closed", FILE_CLOSED))
         self.assertIn("abandon", runner.events)
         self.assertFalse(self.manager.has_work())
+
+    def test_queue_waits_for_live_scratch_cleanup_after_the_running_job_ends(self):
+        from angelo_agent.job_manager import deferred_scenes
+        active, successor = FakeRunner(), FakeRunner()
+        successor.scene_uid = suite_isolation.next_session_uid()
+        self.submit(active)
+        queued = self.submit(successor, queue=True)
+        active.ended = True
+        deferred_scenes.add(successor.scene_uid)
+        try:
+            self.manager.poll()
+            self.assertEqual(queued["status"], "queued")
+            self.assertEqual(successor.events, [])
+            self.assertIsNone(self.manager.running)
+            arriving = self.submit()
+            self.assertEqual(arriving["status"], "queued")
+            self.assertEqual(self.manager.queue, [queued["id"], arriving["id"]])
+        finally:
+            deferred_scenes.discard(successor.scene_uid)
+        self.manager.poll()
+        self.assertEqual(queued["status"], "running")
+        self.assertEqual(successor.events, ["start"])
 
     def test_records_survive_in_the_file(self):
         self.submit()

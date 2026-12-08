@@ -62,6 +62,13 @@ class TemplateTests(unittest.TestCase):
         sheet = node(flow, "Parts sheet")
         self.assertEqual((sheet["model"], sheet["options"]), ("gemini-nano-banana-2.1", {"aspect": "16:9", "resolution": "4K"}))
         self.assertEqual(node(flow, "Parts 3D")["model"], "P2-20260801", "a user's only 3D account still runs")
+        # Models capped at 2K (Seedream 5.0 Pro/Flash) clamp SHEET_ROLE's 4K preset to 2K (AUD-W3-03a).
+        for mode, model_id in (("seedream_api", "dola-seedream-5-0-pro-260628"),
+                               ("seedream_team", "dola-seedream-5-0-flash-260915"),
+                               ("fal_api", "seedream-5.0-pro")):
+            with self.subTest(mode=mode, model_id=model_id):
+                clamped, _ = instantiate("character-in-parts", [entry(GEMINI, model_id, mode, "IMAGE"), TRIPO_P2])
+                self.assertEqual(node(clamped, "Parts sheet")["options"]["resolution"], "2K")
 
     def test_missing_accounts_leave_steps_to_choose(self):
         flow, unresolved = instantiate("character-in-parts", [entry(OPENAI, "gpt-image-2.5-sunburst", "openai_images_api", "IMAGE", ready=False)])

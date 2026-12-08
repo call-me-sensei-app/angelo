@@ -31,6 +31,7 @@ from .ui_text import n_
 
 MAX_VIDEO = 512 * 1024 * 1024
 VIDEO_FILE = "video.mp4"
+PUBLISHED_FILE = ".published.json"   # What _write installed (name, size, sha256): recovery trusts only those bytes.
 POLL_SECONDS = 5
 TIMEOUT_SECONDS = 2 * 60 * 60   # Long queues happen; past this the request id stays saved and the next session resumes.
 STATUS_FAILURES = 8              # Consecutive failed status reads before monitoring pauses (free reads; no resubmit).
@@ -89,9 +90,13 @@ def validate_any(model, prompt, options, inputs):
     return validate(model, prompt, options, inputs)
 
 
+def _load_all(references, transport, cancel=None):
+    from .studio_generation import load_references   # Single 20 MiB aggregate budget + cancel between reads.
+    return load_references(list(references), transport, cancel=cancel)
+
+
 def _load(reference, transport):
-    from .studio_generation import load_references   # Same checks as image references: size, type, dimensions.
-    return load_references([reference], transport)[0]
+    return _load_all([reference], transport)[0]
 
 
 def generate(binding, model, prompt, options, inputs, directory, emit, cancel, transport=request_bytes,
@@ -106,17 +111,38 @@ def generate(binding, model, prompt, options, inputs, directory, emit, cancel, t
         raise GenerationCancelled(n_("Stopped before anything was sent to fal"))
     if inputs.get("first") or inputs.get("references") or inputs.get("videos"):
         emit({"status": "uploading", "progress": 2})
-    urls = {}
+    image_refs = []
     for name in ("first", "last"):
         if inputs.get(name):
-            urls[name] = fal_queue.upload(binding, *_load(inputs[name], transport), transport=transport)
-    urls["references"] = [fal_queue.upload(binding, *_load(r, transport), transport=transport)
-                          for r in inputs.get("references") or ()]
-    urls["videos"] = [fal_queue.upload(binding, *load_video(v), transport=transport) for v in inputs.get("videos") or ()]
+            image_refs.append((name, inputs[name]))
+    for ref in inputs.get("references") or ():
+        image_refs.append(("ref", ref))
+    loaded_images = _load_all([item[1] for item in image_refs], transport, cancel=cancel) if image_refs else []
+    loaded_videos = []
+    for video in inputs.get("videos") or ():
+        if cancel.is_set():
+            raise GenerationCancelled(n_("Stopped before anything was sent to fal"))
+        loaded_videos.append(load_video(video))
+    if cancel.is_set():
+        raise GenerationCancelled(n_("Stopped before anything was sent to fal"))
+    urls = {"references": [], "videos": []}
+    for (slot, _ref), data in zip(image_refs, loaded_images):
+        if cancel.is_set():
+            raise GenerationCancelled(n_("Stopped locally before submission"))
+        uploaded = fal_queue.upload(binding, *data, transport=transport)
+        if slot == "ref":
+            urls["references"].append(uploaded)
+        else:
+            urls[slot] = uploaded
+    for data in loaded_videos:
+        if cancel.is_set():
+            raise GenerationCancelled(n_("Stopped locally before submission"))
+        urls["videos"].append(fal_queue.upload(binding, *data, transport=transport))
     endpoint, body = fal_models.request(model, prompt, options, urls.get("first", ""), urls.get("last", ""),
                                         urls["references"], urls["videos"])
     if cancel.is_set():
-        raise GenerationCancelled(n_("Stopped before anything was sent to fal"))
+        raise GenerationCancelled(n_("Stopped locally before submission") if (image_refs or loaded_videos)
+                                  else n_("Stopped before anything was sent to fal"))
     # Marked first: an app that closes while the submit is in flight finds this, not a silent loss (video_resume).
     emit({"status": "submitting"})
     handle = fal_queue.submit(binding, endpoint, body, transport)
@@ -207,25 +233,83 @@ def follow(binding, handle, directory, emit, cancel, transport=request_bytes, po
         if status is not None and 400 <= status < 500:
             raise   # The model's own refusal (its input, its policy): final.
         raise MonitoringPaused("The result couldn't be read yet; monitoring paused") from None
-    return (save or save_video)(output, directory, transport)
+    return (save or save_video)(output, directory, transport, request=handle.request_id)
 
 
-def _write(directory, name, data):
-    """``data`` as ``directory/name``, atomically (a resumed job may finish a download an earlier session began)."""
+def _resolve_request(directory, request):
+    from .studio_state import read_json, request_of
+    for saved in () if request else (directory / "job-state.json",
+                                     directory.parent.parent / "assets" / (directory.name + ".json")):
+        value = read_json(saved, {})   # The job's state; its save refused (a reader held it), the asset's record.
+        request = request or request_of(value if isinstance(value, dict) else {})
+    return request
+
+
+def publish(directory, name, data, request=""):
+    """Keep what is about to be installed as ``directory/name`` (``PUBLISHED_FILE``) before it is, for ``request``."""
+    import hashlib
+    from .studio_state import atomic_json
+    request = _resolve_request(directory, request)
+    atomic_json(directory / PUBLISHED_FILE, {"request": request, "file": name, "size": len(data),
+                                            "sha256": hashlib.sha256(data).hexdigest()})
+
+
+def publish_images(directory, entries, thumbnail, request=""):
+    """Publish a bounded multi-image manifest to ``PUBLISHED_FILE`` before installing the final filenames."""
+    import hashlib
+    from .studio_state import atomic_json
+    request = _resolve_request(directory, request)
+    records = [item if isinstance(item, dict) else {"file": item[0], "size": len(item[1]),
+               "sha256": hashlib.sha256(item[1]).hexdigest()} for item in entries]
+    atomic_json(directory / PUBLISHED_FILE, {
+        "request": request, "kind": "IMAGE", "files": records, "thumbnail": thumbnail,
+    })
+
+
+def _stale_part(entry, name, expected_len):
+    middle = entry[len(name) + 2:-5]
+    return (len(entry) == expected_len and entry.startswith(f".{name}.") and entry.endswith(".part")
+            and all(c in "0123456789abcdef" for c in middle))
+
+
+def _write(directory, name, data, request=""):
+    """``data`` as ``directory/name``, atomically (a resumed job may finish a download an earlier session began), for
+    ``request`` (``publish``)."""
     owned_paths.require_writable(directory / name)   # C first: no temporary is made beside a target it refuses.
-    temporary = directory / f".{name}.{uuid.uuid4().hex}.part"
+    temporary, installed = directory / f".{name}.{uuid.uuid4().hex}.part", False
+    try:   # A folder Angelo may write but not list (its ACL) never stops a paid result's install.
+        entries = os.listdir(directory)
+    except OSError:
+        entries = []
+    for entry in entries:   # An earlier attempt's copy a holder kept (best effort): only names this function makes.
+        if _stale_part(entry, name, len(temporary.name)):
+            try:
+                (directory / entry).unlink()
+            except OSError:
+                pass
     try:
         fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "wb") as handle_file:
             handle_file.write(data)
         try:
+            publish(directory, name, data, request)   # The evidence first, then the file it names.
             shared_replace.replace(temporary, directory / name)
+            installed = True
         except PermissionError:   # Windows: held open past its retries; never a paid result failed for good.
             if not shared_replace._WINDOWS:
                 raise   # Elsewhere a permission error is the folder's own: the job fails, said.
             raise MonitoringPaused("The result couldn't be saved yet (its file is in use); monitoring paused") from None
     finally:
-        temporary.unlink(missing_ok=True)
+        if not installed:   # No evidence is left for bytes that were never installed (best effort: a held receipt
+            try:            # names a file that is not there, which never matches, and never hides the pause).
+                if temporary.exists():
+                    (directory / PUBLISHED_FILE).unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:   # A held staged file stays behind (never installed, never matched); it never hides the pause.
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _download(url, limit, timeout, transport):
@@ -235,42 +319,140 @@ def _download(url, limit, timeout, transport):
         raise MonitoringPaused("The result couldn't be downloaded yet; monitoring paused") from None
 
 
-def save_video(output, directory, transport=request_bytes):
+def save_video(output, directory, transport=request_bytes, request=""):
     """A video model's output (``{"video": {"url"}}``) as ``video.mp4``."""
     data = _download(fal_queue.output_video(output), MAX_VIDEO, 600, transport)
     if len(data) < 12 or data[4:8] != b"ftyp":
         raise GenerationError(n_("fal returned a file that isn't an MP4 video"))
-    _write(directory, VIDEO_FILE, data)
+    _write(directory, VIDEO_FILE, data, request)
     return {"status": "ready", "progress": 100, "files": [VIDEO_FILE], "thumbnail": ""}
 
 
-def save_model(output, directory, transport=request_bytes):
-    """A 3D model's output (``{"model_glb": {"url"}}``) as ``model.glb``, checked as Tripo's and Meshy's are."""
+def save_model(output, directory, transport=request_bytes, request=""):
+    """A 3D model's output (``model_glb``, ``model_mesh``, or ``model_urls.glb``) as ``model.glb``."""
     from .studio_generation import MAX_MODEL, checked_glb
-    data = checked_glb(_download(fal_queue.output_file(output, "model_glb"), MAX_MODEL, 180, transport))
-    _write(directory, "model.glb", data)
+    data = checked_glb(_download(fal_queue.output_model(output), MAX_MODEL, 180, transport))
+    _write(directory, "model.glb", data, request)
     return {"status": "ready", "progress": 100, "files": ["model.glb"], "thumbnail": ""}
+
+
+def save_image(output, directory, transport=request_bytes, request=""):
+    """An image model's output (``{"images": [{"url"}]}``) as ``image-1.<ext>``..``image-4.<ext>`` with manifest."""
+    import hashlib
+    from .studio_generation import MAX_IMAGE, validated_image
+    staged, published, installed = [], False, False
+    try:
+        for index, url in enumerate(fal_queue.output_images(output)[:4], start=1):
+            data = _download(url, MAX_IMAGE, 180, transport)
+            name = f"image-{index}{validated_image(data)}"
+            owned_paths.require_writable(directory / name)   # C first: no temporary beside a target it refuses.
+            temp_name = f".{name}.{uuid.uuid4().hex}.part"
+            try:
+                entries = os.listdir(directory)
+            except OSError:
+                entries = []
+            for entry in entries:
+                if _stale_part(entry, name, len(temp_name)):
+                    try:
+                        (directory / entry).unlink()
+                    except OSError:
+                        pass
+            fd = os.open(directory / temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            staged.append((name, temp_name, {"file": name, "size": len(data),
+                                             "sha256": hashlib.sha256(data).hexdigest()}))
+            with os.fdopen(fd, "wb") as handle_file:
+                handle_file.write(data)
+        files = [name for name, _temp, _rec in staged]
+        try:
+            # Publish the manifest before final renames so a quit right after the last rename recovers offline.
+            publish_images(directory, [rec for _n, _t, rec in staged], files[0], request)
+            published = True
+            for name, temp_name, _rec in staged:
+                shared_replace.replace(directory / temp_name, directory / name)
+            installed = True
+        except PermissionError:
+            if not shared_replace._WINDOWS:
+                raise
+            raise MonitoringPaused("The result couldn't be saved yet (its file is in use); monitoring paused") from None
+    finally:
+        if published and not installed:   # Remove manifest only when at least one staged file was not renamed.
+            try:
+                remaining = any((directory / temp_name).exists() for _n, temp_name, _r in staged)
+            except OSError:
+                remaining = False
+            if remaining:
+                try:
+                    (directory / PUBLISHED_FILE).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for _name, temp_name, _rec in staged:
+            try:
+                (directory / temp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+    return {"status": "ready", "progress": 100, "files": files, "thumbnail": files[0]}
 
 
 def saver(kind):
     """How a fal job of an asset ``kind`` keeps its result (the resume path picks it from the asset)."""
-    return save_model if kind == "3D" else save_video
+    if kind == "3D":
+        return save_model
+    return save_image if kind == "IMAGE" else save_video
 
 
-def generate_3d(binding, model, options, references, directory, emit, cancel, transport=request_bytes,
-                poll_interval=None, timeout=TIMEOUT_SECONDS):
-    """Run ONE confirmed fal 3D generation (``fal_3d``): upload the images, submit once, follow, save the GLB."""
-    from . import fal_3d
-    fal_3d.validate(model, options, references)
+def generate_image(binding, model, prompt, options, references, directory, emit, cancel, transport=request_bytes,
+                   poll_interval=None, timeout=TIMEOUT_SECONDS):
+    """Run ONE confirmed fal image generation (``fal_image``): upload any references, submit once, follow, save."""
+    from . import fal_image
+    fal_image.validate(model, prompt, options, references)
     if model not in binding.model_ids:
         raise GenerationError(n_("This model is not available on the selected generation connection"))
     if cancel.is_set():
         raise GenerationCancelled(n_("Stopped before anything was sent to fal"))
-    emit({"status": "uploading", "progress": 2})
-    urls = [fal_queue.upload(binding, *_load(r, transport), transport=transport) for r in references]
-    endpoint, body = fal_3d.request(model, options, urls)
+    if references:
+        emit({"status": "uploading", "progress": 2})
+    loaded = _load_all(references, transport, cancel=cancel) if references else []
     if cancel.is_set():
         raise GenerationCancelled(n_("Stopped before anything was sent to fal"))
+    urls = []
+    for data in loaded:
+        if cancel.is_set():
+            raise GenerationCancelled(n_("Stopped locally before submission"))
+        urls.append(fal_queue.upload(binding, *data, transport=transport))
+    endpoint, body = fal_image.request(model, prompt, options, urls)
+    if cancel.is_set():
+        raise GenerationCancelled(n_("Stopped locally before submission") if urls
+                                  else n_("Stopped before anything was sent to fal"))
+    emit({"status": "submitting"})
+    handle = fal_queue.submit(binding, endpoint, body, transport)
+    emit({"fal": handle.saved(), "task_id": handle.request_id, "status": "queued", "progress": 5})
+    return follow(binding, handle, directory, emit, cancel, transport, poll_interval, timeout, save=save_image)
+
+
+def generate_3d(binding, model, options, references, directory, emit, cancel, transport=request_bytes,
+                poll_interval=None, timeout=TIMEOUT_SECONDS, prompt=""):
+    """Run ONE confirmed fal 3D generation (``fal_3d``): upload the images (or send the prompt of a model that takes
+    one when there are none), submit once, follow, save the GLB."""
+    from . import fal_3d
+    fal_3d.validate(model, options, references, prompt)
+    if model not in binding.model_ids:
+        raise GenerationError(n_("This model is not available on the selected generation connection"))
+    if cancel.is_set():
+        raise GenerationCancelled(n_("Stopped before anything was sent to fal"))
+    if references:   # Saved first: a crash while reading says nothing was submitted.
+        emit({"status": "uploading", "progress": 2})
+    loaded = _load_all(references, transport, cancel=cancel) if references else []   # Aggregate budget before upload.
+    if cancel.is_set():
+        raise GenerationCancelled(n_("Stopped before anything was sent to fal"))
+    urls = []
+    for data in loaded:
+        if cancel.is_set():   # An image already uploaded is unlisted and billed nothing; nothing is submitted.
+            raise GenerationCancelled(n_("Stopped locally before submission"))
+        urls.append(fal_queue.upload(binding, *data, transport=transport))
+    endpoint, body = fal_3d.request(model, options, urls, prompt)
+    if cancel.is_set():   # An image may be on fal's storage by now (unlisted, unbilled); nothing was submitted.
+        raise GenerationCancelled(n_("Stopped locally before submission") if urls
+                                  else n_("Stopped before anything was sent to fal"))
     emit({"status": "submitting"})
     handle = fal_queue.submit(binding, endpoint, body, transport)
     emit({"fal": handle.saved(), "task_id": handle.request_id, "status": "queued", "progress": 5})

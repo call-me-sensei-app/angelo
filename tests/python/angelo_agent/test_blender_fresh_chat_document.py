@@ -59,7 +59,7 @@ def chat():
 def view():
     from angelo_agent import chat_view
     area, _ = chat()
-    return chat_view._views.get(area.as_pointer(), {}) if area else {}
+    return chat_view._views.get(area.session_uid, {}) if area else {}
 
 
 def drawn_texts():

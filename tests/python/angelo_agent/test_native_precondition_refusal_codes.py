@@ -47,6 +47,7 @@ NOT_SCENE = {("files", "FileWorkspace.precondition"): "FILE_TOOLS", ("memory_hos
 HELPERS = {
     "anchored_windows": "descriptor-anchored Windows paths", "checkpoint_filesystem": "snapshot storage",
     "job_recovery": "a finished job's recovery", "live_target": "the window survey (main thread only)",
+    "nofollow": "no-follow file opens (refuses a symbolic link or reparse point)",
     "provider_registry": "an unknown connection type", "refusal_codes": "an unknown refusal code",
     "session_journal": "journal file reads", "shared_replace": "a file replaced or read while another program holds it",
     "storage": "data directory configuration",
@@ -56,7 +57,6 @@ HELPERS = {
 }
 # next() over a sequence that holds the item by construction (no StopIteration can escape).
 INVARIANT_NEXT = {
-    ("change_keys", "key"): "eviction runs only while forms exceed their nonnegative default bound",
     ("action_node_graphs", "_audit_geometry_tree"): "a node of the tree built from these parameters",
     ("job_bake_caches", "plan"): "the bake of the modifier it was read from",
     ("job_host", "_reservation"): "a dict that holds 32 entries",
@@ -88,10 +88,6 @@ VALIDATORS = {
 EXEMPT = {
     ("fab_host", "_main"): {
         "RuntimeError": "Main-thread UI/Session ownership invariant; not a deliberate user refusal; keep UNKNOWN/hold",
-    },
-    ("change_keys", "_digest"): {
-        "Deferred": "a detector budget yield, unreachable from preconditions whose key calls use budget=None; "
-                    "the dedicated read-path test pins these callers and the eviction bound",
     },
     ("remote_executor", "RemoteExecutor.ask"): {
         "WorkerUnavailable": "re-raised only for an edit that was sent (effects), never for a precondition",
@@ -214,7 +210,10 @@ class PreconditionRaisesAreCoded(unittest.TestCase):
                                          for k in node.keywords), "a precondition now supplies a deferral budget")
                 if target == ("func", "change_keys", "_digest"):
                     self.assertEqual(key, ("change_keys", "key"), "re-audit a new direct digest caller")
-        self.assertTrue(callers)
+        # No precondition reaches change_keys.key (it was only previously reached via a unique-method collision
+        # between hashlib.blake2b().digest() and export_baked_reads.Reader.digest). If one ever does, the loop above
+        # ensures it supplies no deferral budget and never calls _digest directly.
+        self.assertEqual(callers, [])
         # All application instances use the nonnegative default; no model argument supplies the bound.
         constructors = []
         for module, tree in package.trees.items():
@@ -247,6 +246,56 @@ class PreconditionRaisesAreCoded(unittest.TestCase):
         self.assertEqual(sorted(set(EXEMPT) - seen), [], "an exemption the walk no longer reaches")
         self.assertEqual(sorted(set(VALIDATORS) - called), [], "a validator the walk no longer reaches: remove it")
 
+    def test_a_lambda_bound_to_a_name_is_walked_where_it_is_called(self):
+        """W-25: Wave 4 wrapped object_revision's fingerprint call in ``compute = lambda: ...`` (exact_fence), and the
+        walk lost about a hundred functions under it. A bound lambda the function calls is its code; one only stored
+        (a callback for later) is not."""
+        source = textwrap.dedent("""
+            def precondition(a):
+                compute = lambda: deep(a)
+                later = lambda: stored(a)
+                register(later)
+                return compute()
+        """)
+        function = ast.parse(source).body[0]
+        called = {ast.unparse(node.func) for node, _handlers in walk.body(function) if isinstance(node, ast.Call)}
+        self.assertIn("deep", called)
+        self.assertNotIn("stored", called)
+        # Review of e56e5521b25: walked at every call site under its own handlers, and only this scope's binding.
+        source = textwrap.dedent("""
+            def precondition(a):
+                compute = lambda: deep(a)
+                def unused():
+                    compute = lambda: other(a)
+                try:
+                    compute()
+                except KeyError:
+                    log(a)
+                return compute()
+        """)
+        sites = [handlers for node, handlers in walk.body(ast.parse(source).body[0])
+                 if isinstance(node, ast.Call) and ast.unparse(node.func) == "deep"]
+        self.assertIn([], sites)   # The second, unhandled call is walked too.
+        self.assertFalse(any(isinstance(node, ast.Call) and ast.unparse(node.func) == "other"
+                             for node, _handlers in walk.body(ast.parse(source).body[0])))
+        # Review of 66220d0dae4: a local helper that binds and calls its own lambda is walked into it (its scope
+        # first, then the function's), and a recursive helper is expanded once per path.
+        source = textwrap.dedent("""
+            def precondition(a):
+                compute = lambda: outer(a)
+                def helper(n):
+                    compute = lambda: inner(a)
+                    if n:
+                        helper(n - 1)
+                    return compute()
+                return helper(2)
+        """)
+        called = [ast.unparse(node.func) for node, _handlers in walk.body(ast.parse(source).body[0])
+                  if isinstance(node, ast.Call)]
+        self.assertIn("inner", called)
+        self.assertNotIn("outer", called)   # Shadowed in the helper: Python calls the helper's own.
+        self.assertEqual(called.count("inner"), 1)
+
     def test_the_walk_finds_an_uncoded_raise_wherever_a_precondition_reaches_it(self):
         sources = {
             "refusal_codes.py": "class RefusalError(ValueError):\n    pass\n",
@@ -263,6 +312,8 @@ class PreconditionRaisesAreCoded(unittest.TestCase):
                         super().__init__(detail, code=_POLICY.get(code, "UNKNOWN"))
             """,
             "helpers.py": """
+                import numpy
+                import numpy as np
                 from .kinds import Plain
                 def deep():
                     raise RuntimeError("found through two calls")
@@ -279,9 +330,14 @@ class PreconditionRaisesAreCoded(unittest.TestCase):
                 class Writer:
                     def revise(self):
                         pass
+                class Painter:
+                    def clip(self):
+                        raise RuntimeError("an add-on method another package's function shares a name with")
                 _reader = Reader()
                 def through_an_instance():
                     _reader.revise()
+                    numpy.clip(1, 0, 2)   # Another package's functions: never Painter's methods.
+                    np.clip(1, 0, 2)
                 def cleanup():
                     pass
                 def cleaned_up_then_raised():
@@ -331,6 +387,21 @@ class PreconditionRaisesAreCoded(unittest.TestCase):
                 _fingerprints = Fingerprinter(_geometry)
                 def through_a_collaborator():
                     _fingerprints.capture()
+                def lambda_target():
+                    raise KeyError("reached through a local helper's own lambda")
+                def via_a_local_helper():
+                    def helper():
+                        compute = lambda: lambda_target()
+                        return compute()
+                    return helper()
+                def rebound_target():
+                    raise IndexError("reached through the helper bound second")
+                def via_a_rebound_helper():
+                    def check():
+                        pass
+                    def check():
+                        rebound_target()
+                    return check()
             """,
             "owner.py": """
                 from . import helpers
@@ -354,6 +425,8 @@ class PreconditionRaisesAreCoded(unittest.TestCase):
                         helpers.built_by_a_helper_of_marked_text()
                         helpers.Owner().go()
                         helpers.through_a_collaborator()
+                        helpers.via_a_local_helper()
+                        helpers.via_a_rebound_helper()
                         if name == "d":
                             raise helpers.passed_on(RuntimeError("handed to a helper that returns it"))
                         if name == "e":
@@ -398,7 +471,8 @@ class PreconditionRaisesAreCoded(unittest.TestCase):
             "Store.checked_entry: ValueError", "built_by_a_helper: _refusal() returning Plain",
             "built_by_a_helper_of_marked_text: _refusal() returning Plain", "cleaned_up_then_raised: RuntimeError",
             "deep: RuntimeError", "plain_class: Plain", "Nodes.materials: ValueError", "Local.run: ValueError",
-            "Kept.check: ValueError", "Owner.go: RuntimeError", "Geometry.mesh: ValueError"]))
+            "Kept.check: ValueError", "Owner.go: RuntimeError", "Geometry.mesh: ValueError",
+            "lambda_target: KeyError", "rebound_target: IndexError"]))
 
 
 def held(name, arguments, result):

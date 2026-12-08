@@ -25,6 +25,7 @@
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
 #include "BKE_modifier.hh"
+#include "BKE_object_angelo_frame.hh"
 #include "BKE_report.hh"
 #include "BKE_screen.hh"
 
@@ -312,6 +313,9 @@ static wmOperatorStatus modifier_add_asset_exec(bContext *C, wmOperator *op)
     nmd->node_group = node_group;
     id_us_plus(&node_group->id);
     MOD_nodes_update_interface(*bmain, object, nmd);
+    /* Angelo: Native frame. A panels group installed this way enrolls as an assignment does. */
+    BKE_object_angelo_frame_group_changed(*object, nmd->modifier, false);
+    BKE_object_angelo_frame_group_assigned(*object, nmd->modifier);
 
     /* Don't show the data-block selector since it's not usually necessary for assets. */
     nmd->flag |= NODES_MODIFIER_HIDE_DATABLOCK_SELECTOR;

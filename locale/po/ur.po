@@ -107533,11 +107533,11 @@ msgstr "‬{}‪ ﮯﺴﯿﺟ ﮟﯿﮨ ﮟﯿﮩﻧ ﮯﮐ ﻢﺴﻗ ﯽﮨ ﮏ
 
 
 msgid "Successfully copied attributes from {} to {}"
-msgstr "ﮯﺌﮔ ﻮﮨ ﯽﭘﺎﮐ ﻑﺎﺻﻭﺍ ﮫﺗﺎﺳ ﮯﮐ ﯽﺑﺎﯿﻣﺎﮐ ﮟﯿﻣ {}‬‪ ﮯﺳ {}‬‪"
+msgstr "ﮯﺌﮔ ﻮﮨ ﯽﭘﺎﮐ ﻑﺎﺻﻭﺍ ﮫﺗﺎﺳ ﮯﮐ ﯽﺑﺎﯿﻣﺎﮐ ﮟﯿﻣ {1}‬‪ ﮯﺳ {0}‬‪"
 
 
 msgid "Ignored {} (not of the same type as {})"
-msgstr "({}‬‪ ﮧﮐ ﺎﺴﯿﺟ ﮟﯿﮩﻧ ﺎﮐ ﻢﺴﻗ ﯽﺳﺍ) {}‬‪ ﺎﯿﮔ ﺎﯿﮐ ﺯﺍﺪﻧﺍ ﺮﻈﻧ"
+msgstr "({1}‬‪ ﮧﮐ ﺎﺴﯿﺟ ﮟﯿﮩﻧ ﺎﮐ ﻢﺴﻗ ﯽﺳﺍ) {0}‬‪ ﺎﯿﮔ ﺎﯿﮐ ﺯﺍﺪﻧﺍ ﺮﻈﻧ"
 
 
 msgid "Node {} deleted"
@@ -107894,7 +107894,7 @@ msgstr "‪{:d}‬ ﺯﺮﭩﯿﻣﺍﺮﯿﭘ ﺭﺍﺩ ﮧﻨﯿﺋﺁ ﮯﮐ 
 
 
 msgid "Copied {:s} parameters to {:d} bones"
-msgstr "‪{:s}‬ ﻮﮐ ﺯﺮﭩﯿﻣﺍﺮﯿﭘ ‪{:d}‬ ﺎﯿﮔ ﺎﯿﮐ ﯽﭘﺎﮐ ﮟﯿﻣ ﮞﻮﯾﮉﮨ"
+msgstr ""
 
 
 msgid "Copied the value to {:d} bones"
@@ -108258,11 +108258,11 @@ msgstr "ﮟﯾﺮﮐ ﻝﺎﻤﻌﺘﺳﺍ ﺎﮐ ﻦﭩﺑ ﺲﻠﭘ ﮯﯿﻟ 
 
 
 msgid "Collection {:s} has the same uid {:d} as {:s}"
-msgstr "‬{:s}‪ ﮧﮐ ﺎﺴﯿﺟ ﮯﮨ uid ‪{:d}‬ ﯽﮨﻭ ﮟﯿﻣ {:s}‬‪ ﮧﻋﻮﻤﺠﻣ"
+msgstr "‬{2:s}‪ ﮧﮐ ﺎﺴﯿﺟ ﮯﮨ uid ‪{1:d}‬ ﯽﮨﻭ ﮟﯿﻣ {0:s}‬‪ ﮧﻋﻮﻤﺠﻣ"
 
 
 msgid "Bone {:s} has a broken reference to {:s} collection '{:s}'"
-msgstr "ﮯﮨ ﮧﻟﺍﻮﺣ ﺍﻮﮨ ﺎﭨﻮﭨ ﺎﮐ '{:s}'‬‪ ﮧﻋﻮﻤﺠﻣ {:s}‬‪ ﮟﯿﻣ {:s}‬‪ ﯼﮉﮨ"
+msgstr "ﮯﮨ ﮧﻟﺍﻮﺣ ﺍﻮﮨ ﺎﭨﻮﭨ ﺎﮐ '{2:s}'‬‪ ﮧﻋﻮﻤﺠﻣ {1:s}‬‪ ﮟﯿﻣ {0:s}‬‪ ﯼﮉﮨ"
 
 
 msgid "WARNING: preferences are lost when add-on is disabled, be sure to use \"Save Persistent\" if you want to keep your settings!"
@@ -108544,7 +108544,7 @@ msgstr "ﮟﯿﺋﺎﺟ ﺮﭘ ﮈﻮﻣ ﺯﻮﭘ ﮯﯿﻟ ﮯﮐ ﮯﻧﺮﮐ
 
 
 msgid "Cannot do anything in mode {!r}"
-msgstr "{r!} ﺎﺘﮑﺳ ﺮﮐ ﮟﯿﮩﻧ ﮫﭽﮐ ﮟﯿﻣ ﮈﻮﻣ"
+msgstr "{!r} ﺎﺘﮑﺳ ﺮﮐ ﮟﯿﮩﻧ ﮫﭽﮐ ﮟﯿﻣ ﮈﻮﻣ"
 
 
 msgid "Could not find material or light using Shader Node Tree - {:s}"
@@ -108692,7 +108692,7 @@ msgstr "ﮯﮨ ﮟﯿﮩﻧ ﭧﯿﺳ ﮧﺘﺳﺍﺭ ﺎﮐ ﺮﯾﻮﺼﺗ"
 
 
 msgid "Image path {!r} not found, image may be packed or unsaved"
-msgstr "ﮯﮨ ﯽﺘﮑﺳ ﻮﮨ ﻅﻮﻔﺤﻣ ﺮﯿﻏ ﺎﯾ ﮏﯿﭘ ﺮﯾﻮﺼﺗ ،ﻼ﻿ﻣ ﮟﯿﮩﻧ {r!} ﮧﺘﺳﺍﺭ ﺎﮐ ﺮﯾﻮﺼﺗ"
+msgstr "ﮯﮨ ﯽﺘﮑﺳ ﻮﮨ ﻅﻮﻔﺤﻣ ﺮﯿﻏ ﺎﯾ ﮏﯿﭘ ﺮﯾﻮﺼﺗ ،ﻼ﻿ﻣ ﮟﯿﮩﻧ {!r} ﮧﺘﺳﺍﺭ ﺎﮐ ﺮﯾﻮﺼﺗ"
 
 
 msgid "Image is packed, unpack before editing"
@@ -108772,7 +108772,7 @@ msgstr "ﮯﮨ ﮟﯿﮩﻧ ﺪﯿﻠﮐ ﻞﮑﺷ ﯽﺋﻮﮐ ﯽﮐ ﮯﺷ �
 
 
 msgid "Object: {:s}, Mesh: '{:s}' has no UVs"
-msgstr "ﮯﮨ ﮟﯿﮩﻧ UVs ﯽﺋﻮﮐ ﮟﯿﻣ '{:s}'‬‪ :ﺶﯿﻣ ،{:s}‬‪ :ﭧﮑﯿﺠﺑﺁ"
+msgstr "ﮯﮨ ﮟﯿﮩﻧ UVs ﯽﺋﻮﮐ ﮟﯿﻣ '{1:s}'‬‪ :ﺶﯿﻣ ،{0:s}‬‪ :ﭧﮑﯿﺠﺑﺁ"
 
 
 msgid "Active camera is not in this scene"
@@ -108788,19 +108788,19 @@ msgstr "‪{:s}‬' ﮯﮨ ﯽﺗﻮﮨ ﻒﻠﺘﺨﻣ ﯽﺘﻨﮔ ﯽﮐ ﺲ�
 
 
 msgid "No animation data to convert on object: {!r}"
-msgstr "{r!} :ﮟﯿﮩﻧ ﺎﭩﯾﮈ ﺕﺎﯿﮐﺮﺣ  ﯽﺋﻮﮐ ﮯﯿﻟ ﮯﮐ ﮯﻧﺮﮐ ﻞﯾﺪﺒﺗ ﺮﭘ ﭧﮑﯿﺠﺑﺁ"
+msgstr "{!r} :ﮟﯿﮩﻧ ﺎﭩﯾﮈ ﺕﺎﯿﮐﺮﺣ  ﯽﺋﻮﮐ ﮯﯿﻟ ﮯﮐ ﮯﻧﺮﮐ ﻞﯾﺪﺒﺗ ﺮﭘ ﭧﮑﯿﺠﺑﺁ"
 
 
 msgid "Object: {:s}, Mesh: '{:s}' has {:d} loops (for {:d} faces), expected {:d}"
-msgstr "‬{:d}‪ ﻊﻗﻮﺘﻣ ،(ﮯﯿﻟ ﮯﮐ ﮞﻭﺮﮩﭼ {:d}‬‪) ﮟﯿﮨ ﺲﭘﻮﻟ {:d}‬‪ ﮟﯿﻣ '{:s}'‬‪ :ﺶﯿﻣ ،{:s}‬‪ :ﭧﮑﯿﺠﺑﺁ"
+msgstr "‬{4:d}‪ ﻊﻗﻮﺘﻣ ،(ﮯﯿﻟ ﮯﮐ ﮞﻭﺮﮩﭼ {3:d}‬‪) ﮟﯿﮨ ﺲﭘﻮﻟ {2:d}‬‪ ﮟﯿﻣ '{1:s}'‬‪ :ﺶﯿﻣ ،{0:s}‬‪ :ﭧﮑﯿﺠﺑﺁ"
 
 
 msgid "Object {!r} already has {!r} F-Curve(s). Remove these before trying again"
-msgstr "ﮟﯾﺩ ﺎﭩﮨ ﻮﮐ ﻥﺍ ﮯﻠﮩﭘ ﮯﺳ ﮯﻧﺮﮐ ﺶﺷﻮﮐ ﮦﺭﺎﺑﻭﺩ ﮟﯿﮨ ﺩﻮﺟﻮﻣ (r} F-Curve(s!} ﯽﮨ ﮯﺳ ﮯﻠﮩﭘ ﮟﯿﻣ {r!} ﭧﮑﯿﺠﺑﺁ"
+msgstr ""
 
 
 msgid "Could not add a new UV map to object '{:s}' (Mesh '{:s}')"
-msgstr "('{:s}'‬‪ ﺶﯿﻣ) ﺎﮑﺳ ﺎﺟ ﺎﯿﮐ ﮟﯿﮩﻧ ﻞﻣﺎﺷ ﮧﺸﻘﻧ UV ﺎﯿﻧ ﮟﯿﻣ '{:s}'‬‪ ﭧﮑﯿﺠﺑﺁ"
+msgstr "('{1:s}'‬‪ ﺶﯿﻣ) ﺎﮑﺳ ﺎﺟ ﺎﯿﮐ ﮟﯿﮩﻧ ﻞﻣﺎﺷ ﮧﺸﻘﻧ UV ﺎﯿﻧ ﮟﯿﻣ '{0:s}'‬‪ ﭧﮑﯿﺠﺑﺁ"
 
 
 msgid "No objects with bound-box selected"
@@ -108836,7 +108836,7 @@ msgstr "ﮯﮨ ﺎﯿﮔ ﺎﯾﺎﻨﺑ ﺮﯿﻐﺑ ﮯﮐ ﺮﺋﺎﻔﯾﮈ�
 
 
 msgid "Object {!r} already has a particle system"
-msgstr "ﮯﮨ ﻢﭩﺴﺳ ﻞﮑﯿﭨﺭﺎﭘ ﮏﯾﺍ ﯽﮨ ﮯﺳ ﮯﻠﮩﭘ ﮟﯿﻣ {r!} ﭧﮑﯿﺠﺑﺁ"
+msgstr "ﮯﮨ ﻢﭩﺴﺳ ﻞﮑﯿﭨﺭﺎﭘ ﮏﯾﺍ ﯽﮨ ﮯﺳ ﮯﻠﮩﭘ ﮟﯿﻣ {!r} ﭧﮑﯿﺠﺑﺁ"
 
 
 msgid "Set Hair Curve Profile"
@@ -108860,7 +108860,7 @@ msgstr "ﭧﯿﺳ ﺶﯿﭘ ﺎﯿﻧ"
 
 
 msgid "Unknown file type: {!r}"
-msgstr "{r!} :ﻢﺴﻗ ﻞﺋﺎﻓ ﻡﻮﻠﻌﻣﺎﻧ"
+msgstr "{!r} :ﻢﺴﻗ ﻞﺋﺎﻓ ﻡﻮﻠﻌﻣﺎﻧ"
 
 
 msgid "Built-in themes cannot be removed"
@@ -108888,7 +108888,7 @@ msgstr "‬{:s}‪ :ﺮﺻﺎﻗ ﮯﺳ ﮯﻧﺮﮐ ﭧﺋﺍﺭ ﺭﻭﻭﺍ �
 
 
 msgid "Unable to remove preset: {!r}"
-msgstr "{r!} :ﺮﺻﺎﻗ ﮯﺳ ﮯﻧﺎﭩﮨ ﻮﮐ ﭧﯿﺳ ﺶﯿﭘ"
+msgstr "{!r} :ﺮﺻﺎﻗ ﮯﺳ ﮯﻧﺎﭩﮨ ﻮﮐ ﭧﯿﺳ ﺶﯿﭘ"
 
 
 msgid "No other objects selected"
@@ -108896,7 +108896,7 @@ msgstr "ﮟﯿﺌﮔ ﯽﮐ ﮟﯿﮩﻧ ﺐﺨﺘﻨﻣ ءﺎﯿﺷﺍ ﯼﺮ�
 
 
 msgid "File {!r} not found"
-msgstr "ﯽﻠﻣ ﮟﯿﮩﻧ {r!} ﻞﺋﺎﻓ"
+msgstr "ﯽﻠﻣ ﮟﯿﮩﻧ {!r} ﻞﺋﺎﻓ"
 
 
 msgid "The selected strips don't overlap"
@@ -108932,11 +108932,11 @@ msgstr "ﻡﺎﮐﺎﻧ ﮟﯿﻣ ﮯﻧﺮﮐ ﻞﺻﺎﺣ ﮧﺘﺳﺍﺭ ﺰ�
 
 
 msgid "Add-on path {!r} could not be found"
-msgstr "ﺎﮑﺳ ﻞﻣ ﮟﯿﮩﻧ {r!}ﮧﺘﺳﺍﺮﻧﺁ ﮉﯾﺍ"
+msgstr "ﺎﮑﺳ ﻞﻣ ﮟﯿﮩﻧ {!r}ﮧﺘﺳﺍﺮﻧﺁ ﮉﯾﺍ"
 
 
 msgid "Expected a zip-file {!r}"
-msgstr "{r!} ﮯﮨ ﻊﻗﻮﺗ ﯽﮐ ﻞﺋﺎﻓ ﭖﺯ ﮏﯾﺍ"
+msgstr "{!r} ﮯﮨ ﻊﻗﻮﺗ ﯽﮐ ﻞﺋﺎﻓ ﭖﺯ ﮏﯾﺍ"
 
 
 msgid "Failed to create Studio Light path"
@@ -108956,11 +108956,11 @@ msgstr "‬{:s}‪ :ﺎﯿﮔ ﻮﮨ ﻡﺎﮐﺎﻧ ﺎﻧﺮﮐ ﻝﺎﭩﺴ�
 
 
 msgid "File already installed to {!r}"
-msgstr "ﮯﮨ ﻝﺎﭩﺴﻧﺍ ﺮﭘ {r!} ﮯﺳ ﮯﻠﮩﭘ ﻞﺋﺎﻓ"
+msgstr "ﮯﮨ ﻝﺎﭩﺴﻧﺍ ﺮﭘ {!r} ﮯﺳ ﮯﻠﮩﭘ ﻞﺋﺎﻓ"
 
 
 msgid "Source file is in the add-on search path: {!r}"
-msgstr "{r!} :ﮟﯾﺮﮐ ﺵﻼ﻿ﺗ ﮦﺍﺭ ﻥﺁ ﮉﯾﺍ is in the ﻞﺋﺎﻓ ﺬﺧﺎﻣ"
+msgstr "{!r} :ﮟﯾﺮﮐ ﺵﻼ﻿ﺗ ﮦﺍﺭ ﻥﺁ ﮉﯾﺍ is in the ﻞﺋﺎﻓ ﺬﺧﺎﻣ"
 
 
 msgid "ZIP packaged incorrectly; __init__.py should be in a directory, not at top-level"
@@ -108968,23 +108968,23 @@ msgstr "ﮟﯿﮩﻧ ﺮﭘ ﺢﻄﺳ ﯽﻠﻋﺍ ،ﮯﺌﮨﺎﭼ ﺎﻧﻮ�
 
 
 msgid "Modules Installed ({:s}) from {!r} into {!r}"
-msgstr "{!r} ﮯﺳ {!r} ﺰﻟﻮﯾﮈﺎﻣ ﮦﺩﺮﮐ ﻝﺎﭩﺴﻧﺍ ﮟﯿﻣ (‪{:s}‬)"
+msgstr ""
 
 
 msgid "Template Installed ({:s}) from {!r} into {!r}"
-msgstr "ﮟﯿﻣ {r!} ﮯﺳ {{:s}‬) {!r‪) ﺍﻮﮨ ﻝﺎﭩﺴﻧﺍ ﮧﭽﻧﺎﺳ"
+msgstr ""
 
 
 msgid "StudioLight Installed {!r} into {!r}"
-msgstr "ﺎﯿﮔ ﺎﯿﮐ ﻝﺎﭩﺴﻧﺍ ﮟﯿﻣ {r!} ﻮﮐ {r!} ﭧﺋﻻ﻿ ﻮﯾﮈﻮﭩﺳﺍ"
+msgstr "ﺎﯿﮔ ﺎﯿﮐ ﻝﺎﭩﺴﻧﺍ ﮟﯿﻣ {1!r} ﻮﮐ {0!r} ﭧﺋﻻ﻿ ﻮﯾﮈﻮﭩﺳﺍ"
 
 
 msgid "Remove Add-on: {!r}?"
-msgstr "?{r!} :ﮟﯾﺩ ﺎﭩﮨ ﻮﮐ ﻥﺁ ﮉﯾﺍ"
+msgstr "?{!r} :ﮟﯾﺩ ﺎﭩﮨ ﻮﮐ ﻥﺁ ﮉﯾﺍ"
 
 
 msgid "Path: {!r}"
-msgstr "{r!} :ﮧﺘﺳﺍﺭ"
+msgstr "{!r} :ﮧﺘﺳﺍﺭ"
 
 
 msgid "Active face must be a quad"
@@ -109085,7 +109085,7 @@ msgstr "ﺎﺘﮑﺳ ﺎﭩﮨ ﮟﯿﮩﻧ ﻮﮐ ﺰﯿﭨﺮﭘﺍﺮﭘ ﮯ�
 
 
 msgid "Tool {!r} not found for space {!r}"
-msgstr "{r!} ﻼ﻿ﻣ ﮟﯿﮩﻧ ﮯﯿﻟ ﮯﮐ ﮧﮕﺟ {r!} ﻝﻮﭨ"
+msgstr "{1!r} ﻼ﻿ﻣ ﮟﯿﮩﻧ ﮯﯿﻟ ﮯﮐ ﮧﮕﺟ {0!r} ﻝﻮﭨ"
 
 
 msgid "Import Preferences From Previous Version"
@@ -110118,7 +110118,7 @@ msgstr "ﮓﻧﺭ ﺎﮐ ﮎﻭﺮﭩﺳﺍ"
 
 
 msgid "Frame: {:d} ({:s})"
-msgstr "({:d}‬ (‪{:s}‬‪ :ﻢﯾﺮﻓ"
+msgstr "({1:s}‬) ‪{0:d}‬‪ :ﻢﯾﺮﻓ"
 
 
 msgctxt "Operator"
@@ -111238,7 +111238,7 @@ msgstr "ﻞﻨﯿﭼ ﺬﺧﺎﻣ"
 
 
 msgid "Original frame range: {:d}-{:d} ({:d})"
-msgstr "({:d}‬-‪{:d}‬ (‪{:d}‬‪ :ﺞﻨﯾﺭ ﻢﯾﺮﻓ ﻞﺻﺍ"
+msgstr ""
 
 
 msgid "Cut To"
@@ -118877,7 +118877,7 @@ msgstr "ﮧﻟﺍﻮﺣ ﺎﮐPython ﻦﺋﻻ﻿ ﻥﺁ"
 
 
 msgid "Drop {} on slot {} (replacing {}) of {}"
-msgstr "(ﮧﮕﺟ ﯽﮐ {}‬‪) ﮟﯿﺋﺍﺮﮔ ﺮﭘ {}‬‪ ﭦﻼ﻿ﺳ ﯽﮐ {}‬‪ ﻮﮐ {}‬‪"
+msgstr "(ﮧﮕﺟ ﯽﮐ {2}‬‪) ﮟﯿﺋﺍﺮﮔ ﺮﭘ {1}‬‪ ﭦﻼ﻿ﺳ ﯽﮐ {3}‬‪ ﻮﮐ {0}‬‪"
 
 
 msgid "Drop {} on slot {} (active slot) of {}"
@@ -119057,8 +119057,8 @@ msgid ""
 "Source library: {}\n"
 "{}"
 msgstr ""
-"\n"
-"‬{}‪ :ﯼﺮﯾﺮﺒﺋﻻ﻿ ﺬﺧﺎﻣ‪{}‬"
+"‬{}‪ :ﯼﺮﯾﺮﺒﺋﻻ﻿ ﺬﺧﺎﻣ\n"
+"‪{}‬"
 
 
 msgctxt "Operator"
@@ -119080,11 +119080,11 @@ msgstr "‬{}‬ into ‪{}‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
 
 
 msgid "Move {} above {}"
-msgstr "‬{}‪ ﺮﭘﻭﺍ {}‬‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
+msgstr "‬{1}‪ ﺮﭘﻭﺍ {0}‬‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
 
 
 msgid "Move {} below {}"
-msgstr "‬{}‪ ﮯﭽﯿﻧ {}‬‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
+msgstr "‬{1}‪ ﮯﭽﯿﻧ {0}‬‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
 
 
 msgid "Manual Scale"
@@ -119245,11 +119245,11 @@ msgstr "‬{}‬ ‪{}‬ into ‪{}‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
 
 
 msgid "Move {} {} above {}"
-msgstr "‬{}‪ ﺮﭘﻭﺍ {}‬ ‪{}‬‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
+msgstr "‬{2}‪ ﺮﭘﻭﺍ {0}‬ ‪{1}‬‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
 
 
 msgid "Move {} {} below {}"
-msgstr "‬{}‪ ﮯﭽﯿﻧ {}‬ ‪{}‬‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
+msgstr "‬{2}‪ ﮯﭽﯿﻧ {0}‬ ‪{1}‬‪ ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ"
 
 
 msgid "Layer is locked or not visible"
@@ -120940,11 +120940,11 @@ msgstr "ﻞﮕﻨﺳ ﮟﯿﺋﺎﻨﺑ"
 
 
 msgid "Drop {} on {} (slot {}, replacing {})"
-msgstr "(ﮧﮕﺟ ﯽﮐ {}‬، ‪{}‬‪ ﭦﻼ﻿ﺳ) ﮟﯿﺋﺍﺮﮔ ﺮﭘ {}‬‪ ﻮﮐ {}‬‪"
+msgstr "(ﮧﮕﺟ ﯽﮐ {3}‬، ‪{2}‬‪ ﭦﻼ﻿ﺳ) ﮟﯿﺋﺍﺮﮔ ﺮﭘ {1}‬‪ ﻮﮐ {0}‬‪"
 
 
 msgid "Drop {} on {} (slot {})"
-msgstr "({}‬‪ ﭦﻼ﻿ﺳ) ﮟﯾﺩ ﺍﺮﮔ ﺮﭘ {}‬‪ ﻮﮐ {}‬‪"
+msgstr "({2}‬‪ ﭦﻼ﻿ﺳ) ﮟﯾﺩ ﺍﺮﮔ ﺮﭘ {1}‬‪ ﻮﮐ {0}‬‪"
 
 
 msgid "Add modifier with node group \"{}\" on object \"{}\""
@@ -122528,7 +122528,7 @@ msgstr "ﮒﻼ﻿ﭩﯿﮐ ﮟﯾﺮﮐ ﻑﺬﺣ"
 
 
 msgid "Move catalog {} into {}"
-msgstr "ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ ﮟﯿﻣ {}‬‪ ﻮﮐ {}‬‪ ﮒﻼ﻿ﭩﯿﮐ"
+msgstr "ﮟﯾﺮﮐ ﻞﻘﺘﻨﻣ ﮟﯿﻣ {1}‬‪ ﻮﮐ {0}‬‪ ﮒﻼ﻿ﭩﯿﮐ"
 
 
 msgid "Move assets to catalog"
@@ -123129,7 +123129,7 @@ msgstr "ﯽﮔ ﮟﯿﺋﺎﺟ ﻮﮨ ﻢﺘﺧ ﮞﺎﯿﻠﯾﺪﺒﺗ ﮧﯾ 
 
 
 msgid "Unpack - Files: {}, Bakes: {}"
-msgstr "‬{}‪ :ﺲﮑﯿﺑ ،{}‬‪ :ﮟﯿﻠﺋﺎﻓ - ﮟﯿﻟﻮﮭﮐ ﮏﯿﭘ"
+msgstr "‬{1}‪ :ﺲﮑﯿﺑ ،{0}‬‪ :ﮟﯿﻠﺋﺎﻓ - ﮟﯿﻟﻮﮭﮐ ﮏﯿﭘ"
 
 
 msgid "No packed files to unpack"
@@ -128450,7 +128450,7 @@ msgstr "‬{}‬ - ‪{}‪ ﺍﻮﮨ ﺎﮑﻨﯿﺳ"
 
 
 msgid "{} ({} on disk)"
-msgstr "(ﺮﭘ ﮏﺳﮈ {}‬ (‪{}‬‪"
+msgstr "(ﺮﭘ ﮏﺳﮈ {1}‬) ‪{0}‬‪"
 
 
 msgid "Frames {} - {}"
@@ -130119,7 +130119,7 @@ msgstr "ﺮﭘ ﺭﻮﻃ ﮯﮐ ﻝﺎﺜﻣ ﮓﻟﺍ ﻮﮐ ﺲﭘﻭﺮﮔ �
 
 
 msgid "Failed to write to attribute \"{}\" with domain \"{}\" and type \"{}\""
-msgstr "‬{}‬‪\\‪ ﻡﺎﮐﺎﻧ ﮟﯿﻣ ﮯﻧﺮﮐ ﭗﺋﺎﭨ ﺭﻭﺍ {}‬‪ ﮫﺗﺎﺳ ﮯﮐ ﻦﯿﻣﻭﮈ {}‬‪ ﺏﺎﺴﺘﻧﺍ"
+msgstr "‬{2}‬‪‪ ﻡﺎﮐﺎﻧ ﮟﯿﻣ ﮯﻧﺮﮐ ﭗﺋﺎﭨ ﺭﻭﺍ {1}‬‪ ﮫﺗﺎﺳ ﮯﮐ ﻦﯿﻣﻭﮈ {0}‬‪ ﺏﺎﺴﺘﻧﺍ"
 
 
 msgid "Strings"

@@ -54,33 +54,43 @@ typedef struct {
 #if NO_ZLIB != 1
 
 template<class T>
-void mdataConvertWrite(gzFile &gzf, MeshDataImpl<T> &mdata, void *ptr, UniMeshHeader &head)
+bool mdataConvertWrite(gzFile &gzf, MeshDataImpl<T> &mdata, void *ptr, UniMeshHeader &head)
 {
   errMsg("mdataConvertWrite: unknown type, not yet supported");
+  return false;
 }
 
 template<>
-void mdataConvertWrite(gzFile &gzf, MeshDataImpl<int> &mdata, void *ptr, UniMeshHeader &head)
+bool mdataConvertWrite(gzFile &gzf, MeshDataImpl<int> &mdata, void *ptr, UniMeshHeader &head)
 {
-  gzwrite(gzf, &head, sizeof(UniMeshHeader));
-  gzwrite(gzf, &mdata[0], sizeof(int) * head.dim);
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniMeshHeader));
+  if (ok && head.dim > 0) {
+    ok = safeGzwrite(gzf, &mdata[0], sizeof(int) * size_t(head.dim));
+  }
+  return ok;
 }
 template<>
-void mdataConvertWrite(gzFile &gzf, MeshDataImpl<double> &mdata, void *ptr, UniMeshHeader &head)
+bool mdataConvertWrite(gzFile &gzf, MeshDataImpl<double> &mdata, void *ptr, UniMeshHeader &head)
 {
   head.bytesPerElement = sizeof(float);
-  gzwrite(gzf, &head, sizeof(UniMeshHeader));
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniMeshHeader));
+  if (!ok || head.dim <= 0) {
+    return ok;
+  }
   float *ptrf = (float *)ptr;
   for (int i = 0; i < mdata.size(); ++i, ++ptrf) {
     *ptrf = (float)mdata[i];
   }
-  gzwrite(gzf, ptr, sizeof(float) * head.dim);
+  return safeGzwrite(gzf, ptr, sizeof(float) * size_t(head.dim));
 }
 template<>
-void mdataConvertWrite(gzFile &gzf, MeshDataImpl<Vec3> &mdata, void *ptr, UniMeshHeader &head)
+bool mdataConvertWrite(gzFile &gzf, MeshDataImpl<Vec3> &mdata, void *ptr, UniMeshHeader &head)
 {
   head.bytesPerElement = sizeof(Vector3D<float>);
-  gzwrite(gzf, &head, sizeof(UniMeshHeader));
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniMeshHeader));
+  if (!ok || head.dim <= 0) {
+    return ok;
+  }
   float *ptrf = (float *)ptr;
   for (int i = 0; i < mdata.size(); ++i) {
     for (int c = 0; c < 3; ++c) {
@@ -88,7 +98,7 @@ void mdataConvertWrite(gzFile &gzf, MeshDataImpl<Vec3> &mdata, void *ptr, UniMes
       ptrf++;
     }
   }
-  gzwrite(gzf, ptr, sizeof(Vector3D<float>) * head.dim);
+  return safeGzwrite(gzf, ptr, sizeof(Vector3D<float>) * size_t(head.dim));
 }
 
 template<class T>
@@ -225,39 +235,42 @@ int writeBobjFile(const string &name, Mesh *mesh)
   }
 
   // write vertices
+  bool ok = true;
   int numVerts = mesh->numNodes();
-  gzwrite(gzf, &numVerts, sizeof(int));
-  for (int i = 0; i < numVerts; i++) {
+  ok = ok && safeGzwrite(gzf, &numVerts, sizeof(int));
+  for (int i = 0; i < numVerts && ok; i++) {
     Vector3D<float> pos = toVec3f(mesh->nodes(i).pos);
     // normalize to unit cube around 0
     pos -= toVec3f(gs) * 0.5;
     pos *= dx;
-    gzwrite(gzf, &pos.value[0], sizeof(float) * 3);
+    ok = ok && safeGzwrite(gzf, &pos.value[0], sizeof(float) * 3);
   }
 
   // normals
-  mesh->computeVertexNormals();
-  gzwrite(gzf, &numVerts, sizeof(int));
-  for (int i = 0; i < numVerts; i++) {
-    Vector3D<float> pos = toVec3f(mesh->nodes(i).normal);
-    gzwrite(gzf, &pos.value[0], sizeof(float) * 3);
+  if (ok) {
+    mesh->computeVertexNormals();
+    ok = safeGzwrite(gzf, &numVerts, sizeof(int));
+    for (int i = 0; i < numVerts && ok; i++) {
+      Vector3D<float> pos = toVec3f(mesh->nodes(i).normal);
+      ok = ok && safeGzwrite(gzf, &pos.value[0], sizeof(float) * 3);
+    }
   }
 
   // write tris
   int numTris = mesh->numTris();
-  gzwrite(gzf, &numTris, sizeof(int));
-  for (int t = 0; t < numTris; t++) {
-    for (int j = 0; j < 3; j++) {
+  ok = ok && safeGzwrite(gzf, &numTris, sizeof(int));
+  for (int t = 0; t < numTris && ok; t++) {
+    for (int j = 0; j < 3 && ok; j++) {
       int trip = mesh->tris(t).c[j];
-      gzwrite(gzf, &trip, sizeof(int));
+      ok = ok && safeGzwrite(gzf, &trip, sizeof(int));
     }
   }
 
   // per vertex smoke densities
-  if (mesh->getType() == Mesh::TypeVortexSheet) {
+  if (ok && mesh->getType() == Mesh::TypeVortexSheet) {
     VortexSheetMesh *vmesh = (VortexSheetMesh *)mesh;
     int densId[4] = {0, 'v', 'd', 'e'};
-    gzwrite(gzf, &densId[0], sizeof(int) * 4);
+    ok = ok && safeGzwrite(gzf, &densId[0], sizeof(int) * 4);
 
     // compute densities
     vector<float> triDensity(numTris);
@@ -279,27 +292,27 @@ int writeBobjFile(const string &name, Mesh *mesh)
     }
 
     // averaged smoke densities
-    for (int point = 0; point < numVerts; point++) {
+    for (int point = 0; point < numVerts && ok; point++) {
       float dens = 0;
       if (triPerVertex[point] > 0)
         dens = density[point] / triPerVertex[point];
-      gzwrite(gzf, &dens, sizeof(float));
+      ok = ok && safeGzwrite(gzf, &dens, sizeof(float));
     }
   }
 
   // vertex flags
-  if (mesh->getType() == Mesh::TypeVortexSheet) {
+  if (ok && mesh->getType() == Mesh::TypeVortexSheet) {
     int Id[4] = {0, 'v', 'x', 'f'};
-    gzwrite(gzf, &Id[0], sizeof(int) * 4);
+    ok = ok && safeGzwrite(gzf, &Id[0], sizeof(int) * 4);
 
     // averaged smoke densities
-    for (int point = 0; point < numVerts; point++) {
+    for (int point = 0; point < numVerts && ok; point++) {
       float alpha = (mesh->nodes(point).flags & Mesh::NfMarked) ? 1 : 0;
-      gzwrite(gzf, &alpha, sizeof(float));
+      ok = ok && safeGzwrite(gzf, &alpha, sizeof(float));
     }
   }
 
-  return (gzclose(gzf) == Z_OK);
+  return safeGzfinish(gzf, ok) ? 1 : 0;
 #else
   debMsg("file format not supported without zlib", 1);
   return 0;
@@ -404,7 +417,7 @@ int writeObjFile(const string &name, Mesh *mesh)
 
   // write vertices
   int numVerts = mesh->numNodes();
-  for (int i = 0; i < numVerts; i++) {
+  for (int i = 0; i < numVerts && ofs.good(); i++) {
     Vector3D<float> pos = toVec3f(mesh->nodes(i).pos);
     // normalize to unit cube around 0
     pos -= toVec3f(gs) * 0.5;
@@ -414,7 +427,7 @@ int writeObjFile(const string &name, Mesh *mesh)
   }
 
   // write normals
-  for (int i = 0; i < numVerts; i++) {
+  for (int i = 0; i < numVerts && ofs.good(); i++) {
     Vector3D<float> n = toVec3f(mesh->nodes(i).normal);
     ofs << "vn " << n.value[0] << " " << n.value[1] << " " << n.value[2] << " "
         << "\n";
@@ -422,14 +435,13 @@ int writeObjFile(const string &name, Mesh *mesh)
 
   // write tris
   int numTris = mesh->numTris();
-  for (int t = 0; t < numTris; t++) {
+  for (int t = 0; t < numTris && ofs.good(); t++) {
     ofs << "f " << (mesh->tris(t).c[0] + 1) << " " << (mesh->tris(t).c[1] + 1) << " "
         << (mesh->tris(t).c[2] + 1) << " "
         << "\n";
   }
 
-  ofs.close();
-  return 1;
+  return safeOfstreamFinish(ofs) ? 1 : 0;
 }
 
 template<class T> int readMdataUni(const std::string &name, MeshDataImpl<T> *mdata)
@@ -493,18 +505,20 @@ template<class T> int writeMdataUni(const std::string &name, MeshDataImpl<T> *md
     errMsg("can't open file " << name);
     return 0;
   }
-  gzwrite(gzf, ID, 4);
+  bool ok = safeGzwrite(gzf, ID, 4);
 
 #  if FLOATINGPOINT_PRECISION != 1
   // always write float values, even if compiled with double precision (as for grids)
   MeshDataImpl<T> temp(mdata->getParent());
   temp.resize(mdata->size());
-  mdataConvertWrite(gzf, *mdata, &(temp[0]), head);
+  ok = ok && mdataConvertWrite(gzf, *mdata, head.dim > 0 ? &(temp[0]) : nullptr, head);
 #  else
-  gzwrite(gzf, &head, sizeof(UniMeshHeader));
-  gzwrite(gzf, &(mdata->get(0)), sizeof(T) * head.dim);
+  ok = ok && safeGzwrite(gzf, &head, sizeof(UniMeshHeader));
+  if (ok && head.dim > 0) {
+    ok = safeGzwrite(gzf, &(mdata->get(0)), sizeof(T) * size_t(head.dim));
+  }
 #  endif
-  return (gzclose(gzf) == Z_OK);
+  return safeGzfinish(gzf, ok) ? 1 : 0;
 
 #else
   debMsg("file format not supported without zlib", 1);

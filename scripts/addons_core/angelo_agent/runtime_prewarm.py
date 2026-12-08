@@ -285,17 +285,15 @@ def key(controller):
     except ValueError:
         return None
     options, native_id = next_options(controller), controller.state.get("native_id")
-    if runtime == "claude":
+    if runtime in ("claude", "codex"):
         model = options["model"] or controller.settings.get("model") or ""
         if controller._model_context_slot(model) != controller.state.get("context_slot"):
             return None
-        entry = controller.state["runtime_sessions"].get(controller.context_key(), {})
-        if context_rebase.due(controller.context_rebase_tokens, entry.get("context_tokens"), native_id=native_id,
-                              runtime=runtime):
+        if context_rebase.controller_due(controller, options):
             return None
     return (controller._epoch, controller.state["provider"], controller.state.get("connection_id"), native_id,
             controller.state.get("context_slot"), tuple(sorted(launch_options(options).items())),
-            controller.session_cache_ttl(),
+            controller.session_cache_ttl(), controller.settings.get("extended_context_1m") is True,
             controller.single_model_runs, controller.debug_thinking is True, team_library_access.enabled())
 
 
@@ -317,7 +315,8 @@ def start(controller, launch_key, now):
         from . import worker_mirror_prewarm
         return worker_mirror_prewarm.start(controller, launch_key, now)
     request = context(controller)
-    default = CodexProvider if runtime_kind(request.state["provider"]) == "codex" else ClaudeProvider
+    from .providers import provider_type
+    default = provider_type(request.state["provider"], CodexProvider, ClaudeProvider)
     # The chat's own factory where it has one (a worker's chat: its providers start through Angelo, C5).
     provider = getattr(controller, "provider_factory", default)(request, request.settings)
     owner = PrewarmOwner(request)

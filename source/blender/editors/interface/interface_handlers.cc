@@ -582,9 +582,16 @@ static void button_activate_init(bContext *C,
                                  ARegion *region,
                                  Button *but,
                                  ButtonActivateType type);
-static void button_activate_state(bContext *C, Button *but, HandleButtonState state);
-static void button_activate_exit(
-    bContext *C, Button *but, HandleButtonData *data, const bool mousemove, const bool onfree);
+static void button_activate_state(bContext *C,
+                                  Button *but,
+                                  HandleButtonState state,
+                                  bool hover_exit = false);
+static void button_activate_exit(bContext *C,
+                                 Button *but,
+                                 HandleButtonData *data,
+                                 const bool mousemove,
+                                 const bool onfree,
+                                 bool hover_exit = false);
 static int handler_region_menu(bContext *C, const wmEvent *event, void *userdata);
 static void handle_button_activate(bContext *C,
                                    ARegion *region,
@@ -5054,7 +5061,7 @@ static void block_open_begin(bContext *C, Button *but, HandleButtonData *data)
   //}
 }
 
-static void block_open_end(bContext *C, Button *but, HandleButtonData *data)
+static void block_open_end(bContext *C, Button *but, HandleButtonData *data, const bool hover_exit)
 {
   if (but) {
     but->editval = nullptr;
@@ -5066,6 +5073,7 @@ static void block_open_end(bContext *C, Button *but, HandleButtonData *data)
   ED_workspace_status_text(C, nullptr);
 
   if (data->menu) {
+    data->menu->tooltip_hover_exit = hover_exit;
     popup_block_free(C, data->menu);
     data->menu = nullptr;
   }
@@ -9493,7 +9501,7 @@ void button_tooltip_refresh(bContext *C, Button *but)
   }
 }
 
-void button_tooltip_timer_remove(bContext *C, Button *but)
+static void button_tooltip_timer_remove(bContext *C, Button *but, const bool hover_exit)
 {
   HandleButtonData *data = but->active;
   if (data) {
@@ -9503,9 +9511,19 @@ void button_tooltip_timer_remove(bContext *C, Button *but)
     }
 
     if (data->window) {
-      WM_tooltip_clear(C, data->window);
+      if (hover_exit) {
+        WM_tooltip_clear_on_motion(C, data->window);
+      }
+      else {
+        WM_tooltip_clear(C, data->window);
+      }
     }
   }
+}
+
+void button_tooltip_timer_remove(bContext *C, Button *but)
+{
+  button_tooltip_timer_remove(C, but, false);
 }
 
 static ARegion *but_tooltip_init(
@@ -9574,7 +9592,10 @@ static bool button_modal_state(HandleButtonState state)
               BUTTON_STATE_MENU_OPEN);
 }
 
-static void button_activate_state(bContext *C, Button *but, HandleButtonState state)
+static void button_activate_state(bContext *C,
+                                  Button *but,
+                                  HandleButtonState state,
+                                  const bool hover_exit)
 {
   HandleButtonData *data = but->active;
   if (data->state == state) {
@@ -9621,7 +9642,7 @@ static void button_activate_state(bContext *C, Button *but, HandleButtonState st
   }
   else {
     but->flag |= UI_SELECT;
-    button_tooltip_timer_remove(C, but);
+    button_tooltip_timer_remove(C, but, hover_exit);
   }
 
   if (state == BUTTON_STATE_TEXT_SELECTING && but->type == ButtonType::TextBox) {
@@ -9722,7 +9743,7 @@ static void button_activate_state(bContext *C, Button *but, HandleButtonState st
     block_open_begin(C, but, data);
   }
   else if (data->state == BUTTON_STATE_MENU_OPEN) {
-    block_open_end(C, but, data);
+    block_open_end(C, but, data, hover_exit);
   }
 
   /* add a short delay before exiting, to ensure there is some feedback */
@@ -9911,8 +9932,12 @@ static void button_activate_init(bContext *C,
 static int popup_handler(bContext *C, const wmEvent *event, void *userdata);
 static void popup_handler_remove(bContext *C, void *userdata);
 
-static void button_activate_exit(
-    bContext *C, Button *but, HandleButtonData *data, const bool mousemove, const bool onfree)
+static void button_activate_exit(bContext *C,
+                                 Button *but,
+                                 HandleButtonData *data,
+                                 const bool mousemove,
+                                 const bool onfree,
+                                 const bool hover_exit)
 {
   wmWindow *win = data->window;
   Block *block = but->block;
@@ -9923,7 +9948,7 @@ static void button_activate_exit(
 
   /* ensure we are in the exit state */
   if (data->state != BUTTON_STATE_EXIT) {
-    button_activate_state(C, but, BUTTON_STATE_EXIT);
+    button_activate_state(C, but, BUTTON_STATE_EXIT, hover_exit);
   }
 
   /* apply the button action or value */
@@ -10057,7 +10082,7 @@ static void button_activate_exit(
   }
 }
 
-void button_active_free(const bContext *C, Button *but)
+static void button_active_free(const bContext *C, Button *but, const bool hover_exit)
 {
   /* this gets called when the button somehow disappears while it is still
    * active, this is bad for user interaction, but we need to handle this
@@ -10065,8 +10090,19 @@ void button_active_free(const bContext *C, Button *but)
   if (but->active) {
     HandleButtonData *data = but->active;
     data->cancel = true;
-    button_activate_exit(const_cast<bContext *>(C), but, data, false, true);
+    const PopupBlockHandle *popup = but->block->handle;
+    button_activate_exit(const_cast<bContext *>(C),
+                         but,
+                         data,
+                         false,
+                         true,
+                         hover_exit || (popup && popup->tooltip_hover_exit));
   }
+}
+
+void button_active_free(const bContext *C, Button *but)
+{
+  button_active_free(C, but, false);
 }
 
 void button_semi_modal_state_free(const bContext *C, Button *but)
@@ -10666,7 +10702,7 @@ static int handle_button_event(bContext *C, const wmEvent *event, Button *but)
         if (exit) {
           but->angelo_armed = false; /* Angelo: left it; only a move back in arms it again. */
           data->cancel = true;
-          button_activate_state(C, but, BUTTON_STATE_EXIT);
+          button_activate_state(C, but, BUTTON_STATE_EXIT, /*hover_exit=*/true);
         }
         else {
           angelo_note_hover(C, region, but, event);
@@ -11187,6 +11223,13 @@ static int handle_view_item_event(bContext *C,
   return WM_UI_HANDLER_CONTINUE;
 }
 
+static bool popup_confirms_on_hover_exit(const PopupBlockHandle &menu)
+{
+  /* A picker keeps its normal OK result on leaving. Applied or deferred edits still clear the
+   * whole tooltip request, as does acceptance from an input other than pointer motion. */
+  return menu.tooltip_hover_exit && menu.menuretval == RETURN_OK && !menu.tooltip_had_value_update;
+}
+
 static void handle_button_return_submenu(bContext *C, const wmEvent *event, Button *but)
 {
   HandleButtonData *data = but->active;
@@ -11203,6 +11246,7 @@ static void handle_button_return_submenu(bContext *C, const wmEvent *event, Butt
   }
 
   if (menu->menuretval & RETURN_UPDATE) {
+    menu->tooltip_had_value_update = true;
     if (data->interactive) {
       apply_but(C, but->block, but, data, true);
     }
@@ -11219,11 +11263,12 @@ static void handle_button_return_submenu(bContext *C, const wmEvent *event, Butt
       data->cancel = true;
     }
 
-    button_activate_exit(C, but, data, true, false);
+    button_activate_exit(C, but, data, true, false, popup_confirms_on_hover_exit(*menu));
   }
   else if (menu->menuretval & RETURN_OUT) {
+    const bool hover_exit = ISMOUSE_MOTION(event->type);
     if (event->type == MOUSEMOVE && button_contains_point_px(but, data->region, event->xy)) {
-      button_activate_state(C, but, BUTTON_STATE_HIGHLIGHT);
+      button_activate_state(C, but, BUTTON_STATE_HIGHLIGHT, hover_exit);
     }
     else {
       if (ISKEYBOARD(event->type)) {
@@ -11233,7 +11278,7 @@ static void handle_button_return_submenu(bContext *C, const wmEvent *event, Butt
       }
       else {
         data->cancel = true;
-        button_activate_exit(C, but, data, true, false);
+        button_activate_exit(C, but, data, true, false, hover_exit);
       }
     }
   }
@@ -12287,7 +12332,7 @@ static int handle_menu_event(bContext *C,
         SafetyRect *saferct = block->saferct.first();
 
         if (event->type == MOUSEMOVE) {
-          WM_tooltip_clear(C, win);
+          WM_tooltip_clear_on_motion(C, win);
         }
 
         if (ELEM(event->type, LEFTMOUSE, MIDDLEMOUSE, RIGHTMOUSE)) {
@@ -12414,6 +12459,7 @@ static int handle_menu_event(bContext *C,
               !(menu->mmb_panning || menu->keep_open_timer))
           {
             if (block->flag & BLOCK_OUT_1) {
+              menu->tooltip_hover_exit = ISMOUSE_MOTION(event->type);
               menu->menuretval = RETURN_OK;
             }
             else {
@@ -12487,6 +12533,7 @@ static int handle_menu_return_submenu(bContext *C, const wmEvent *event, PopupBl
     if ((submenu->menuretval & RETURN_OK) || (submenu->menuretval & RETURN_CANCEL)) {
       if (!(block->flag & BLOCK_KEEP_OPEN)) {
         menu->menuretval = submenu->menuretval;
+        menu->tooltip_hover_exit = popup_confirms_on_hover_exit(*submenu);
       }
     }
 
@@ -13315,6 +13362,10 @@ static int popup_handler(bContext *C, const wmEvent *event, void *userdata)
       reset_pie = true;
     }
 
+    const int close_result = temp.menuretval &
+                             (RETURN_OK | RETURN_CANCEL | RETURN_OUT | RETURN_POPUP_OK);
+    menu->tooltip_hover_exit = ISMOUSE_MOTION(event->type) &&
+                              (close_result == RETURN_OUT || popup_confirms_on_hover_exit(temp));
     popup_block_free(C, menu);
     popup_handlers_remove(&win->runtime->modalhandlers, menu);
     CTX_wm_region_popup_set(C, nullptr);
@@ -13754,7 +13805,7 @@ void UI_screen_free_active_but_highlight(const bContext *C, bScreen *screen)
 
         if (data->menu == nullptr && data->searchbox == nullptr) {
           if (data->state == BUTTON_STATE_HIGHLIGHT) {
-            button_active_free(C, but);
+            button_active_free(C, but, true);
           }
         }
       }

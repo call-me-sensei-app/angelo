@@ -345,6 +345,11 @@ class CYCLES_RENDER_PT_sampling_render(CyclesButtonsPanel, Panel):
             col.prop(cscene, "samples", text="Samples")
         col.prop(cscene, "time_limit")
 
+        if cscene.use_adaptive_sampling:
+            sub = layout.column()
+            sub.active = cscene.use_denoising
+            sub.prop(cscene, "use_denoise_early_stop")
+
 
 class CYCLES_RENDER_PT_sampling_render_denoise(CyclesButtonsPanel, Panel):
     bl_label = "Denoise"
@@ -1246,17 +1251,40 @@ class CYCLES_CAMERA_PT_dof(CyclesButtonsPanel, Panel):
         split = layout.split()
 
         col = split.column()
-        col.prop(dof, "focus_object", text="Focus on Object")
+        sub = col.column()
+        sub.active = not dof.use_autofocus   # Angelo: autofocus takes the focus object's place while on.
+        sub.prop(dof, "focus_object", text="Focus on Object")
         if dof.focus_object and dof.focus_object.type == 'ARMATURE':
-            col.prop_search(dof, "focus_subtarget", dof.focus_object.data, "bones", text="Focus Bone")
+            sub.prop_search(dof, "focus_subtarget", dof.focus_object.data, "bones", text="Focus Bone")
 
         sub = col.row()
-        sub.active = dof.focus_object is None
+        # Angelo: with autofocus on, Focus Distance is what a frame with no surface under the point uses.
+        sub.active = dof.focus_object is None or dof.use_autofocus
         sub.prop(dof, "focus_distance", text="Focus Distance")
-        sub.operator(
-            "ui.eyedropper_depth",
-            icon='EYEDROPPER',
-            text="").prop_data_path = "scene.camera.data.dof.focus_distance"
+        # Angelo: the picker sets the scene camera's distance, so it is offered only on that camera.
+        if context.scene.camera is not None and context.scene.camera.data == cam:
+            sub.operator(
+                "ui.eyedropper_depth",
+                icon='EYEDROPPER',
+                text="").prop_data_path = "scene.camera.data.dof.focus_distance"
+
+
+class CYCLES_CAMERA_PT_dof_autofocus(CyclesButtonsPanel, Panel):
+    bl_label = "Autofocus"
+    bl_parent_id = "CYCLES_CAMERA_PT_dof"
+
+    @classmethod
+    def poll(cls, context):
+        return context.camera and CyclesButtonsPanel.poll(context)
+
+    def draw_header(self, context):
+        dof = context.camera.dof
+        self.layout.active = dof.use_dof
+        self.layout.prop(dof, "use_autofocus", text="")
+
+    def draw(self, context):
+        from bl_ui.properties_data_camera import draw_camera_autofocus
+        draw_camera_autofocus(self.layout, context)
 
 
 class CYCLES_CAMERA_PT_dof_aperture(CyclesButtonsPanel, Panel):
@@ -2656,6 +2684,7 @@ classes = (
     CYCLES_RENDER_PT_filter,
     CYCLES_PT_post_processing,
     CYCLES_CAMERA_PT_dof,
+    CYCLES_CAMERA_PT_dof_autofocus,
     CYCLES_CAMERA_PT_dof_aperture,
     CYCLES_CAMERA_PT_lens_custom_parameters,
     CYCLES_PT_context_material,

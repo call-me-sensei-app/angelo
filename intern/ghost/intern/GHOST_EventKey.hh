@@ -32,6 +32,11 @@ class GHOST_EventKey : public GHOST_Event {
     key_event_data_.key = key;
     key_event_data_.utf8_buf[0] = '\0';
     key_event_data_.is_repeat = is_repeat;
+    key_event_data_.from_ndof = false;
+    key_event_data_.is_continuation = false;
+    key_event_data_.is_inherited = false;
+    key_event_data_.is_state_repair = false;
+    key_event_data_.physical_key = 0;
     data_ = &key_event_data_;
   }
 
@@ -59,7 +64,46 @@ class GHOST_EventKey : public GHOST_Event {
       key_event_data_.utf8_buf[0] = '\0';
     }
     key_event_data_.is_repeat = is_repeat;
+    key_event_data_.from_ndof = false;
+    key_event_data_.is_continuation = false;
+    key_event_data_.is_inherited = false;
+    key_event_data_.is_state_repair = false;
+    key_event_data_.physical_key = 0;
     data_ = &key_event_data_;
+  }
+
+  /** The key comes from an NDOF device's button, not the keyboard (#GHOST_TEventKeyData::from_ndof). */
+  void setFromNDOF()
+  {
+    key_event_data_.from_ndof = true;
+  }
+
+  /** It continues the previous key event's press (#GHOST_TEventKeyData::is_continuation). */
+  void setContinuation()
+  {
+    key_event_data_.is_continuation = true;
+  }
+
+  /** A key down before the keyboard came (#GHOST_TEventKeyData::is_inherited): its press is a repeat
+   * too; its release ends a gesture Blender never saw begin. */
+  void setInherited()
+  {
+    key_event_data_.is_inherited = true;
+    if (type_ == GHOST_kEventKeyDown) {
+      key_event_data_.is_repeat = true;
+    }
+  }
+
+  /** The platform's number for the physical key (#GHOST_TEventKeyData::physical_key). */
+  void setPhysicalKey(const unsigned int code)
+  {
+    key_event_data_.physical_key = code + 1;
+  }
+
+  /** A modifier-state repair, no physical key (#GHOST_TEventKeyData::is_state_repair). */
+  void setStateRepair()
+  {
+    key_event_data_.is_state_repair = true;
   }
 
  protected:

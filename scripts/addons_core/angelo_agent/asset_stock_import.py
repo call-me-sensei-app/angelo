@@ -84,7 +84,7 @@ def apply_glb(context, row, *, point=None, targets=()):
             raise RuntimeError('Blender did not finish importing the selected GLB.')
         created = {p: block for p, block in blend.ids(bpy.data).items() if p not in before}
         objects = list(collection.all_objects)
-        if not objects or any(obj.as_pointer() not in created for obj in objects):
+        if not objects or any(int(obj.session_uid) not in created for obj in objects):
             raise RuntimeError('Blender did not create the selected model objects.')
         # Validate actual output rather than accepting FINISHED alone. All images must be
         # packed; a malformed/unpacked dependency fails the WHOLE native transaction.

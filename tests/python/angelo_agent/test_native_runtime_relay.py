@@ -288,9 +288,10 @@ class RelayTests(unittest.TestCase):
         account = rpc.request("account/read", {})["account"]   # The child names its account to Angelo, too (S7).
         with patch("angelo_agent.cache_affinity_secret.secret", return_value=b"s" * 32):
             answer = self.launcher.probe("cache_affinity", identity="digest-of-the-account")
-            expected = cache_affinity.account_digest(self.mode, runtime_filter.account_identity(account), b"s" * 32)
+            api_id = cache_affinity.api_key_identity(KEY, secret=b"s" * 32)
+            expected = cache_affinity.account_digest(self.mode, api_id, b"s" * 32)
         self.assertTrue(answer["ok"])
-        self.assertEqual(answer["account"], expected)   # Keyed by what the child said, never the worker's identity.
+        self.assertEqual(answer["account"], expected)   # Keyed by Angelo's connection/key, never the worker's identity.
         self.assertNotIn(KEY, json.dumps(answer))
         with self.assertRaises(RpcError):
             self.launcher.probe("read_the_key")
@@ -382,6 +383,254 @@ class JsonRpcShim:
     def close(self):
         from angelo_agent.claude_transport import close_process
         close_process(self.process)
+
+
+_KIMI_WORKER_CHILD = '''
+import json, os, sys, tomllib
+from pathlib import Path
+
+args = sys.argv[1:]
+cfg = dict(v.split("=", 1) for i, v in enumerate(args) if i > 0 and args[i - 1] == "-c")
+catalog_path = Path(tomllib.loads("p = " + cfg["model_catalog_json"])["p"])
+catalog_windows = {
+    m["slug"]: (m["context_window"], m["max_context_window"])
+    for m in json.loads(catalog_path.read_text(encoding="utf-8"))["models"]
+}
+log_path = Path(os.environ["ANGELO_TEST_LAUNCH_LOG"])
+with log_path.open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps({
+        "pid": os.getpid(),
+        "model_context_window": int(cfg["model_context_window"]),
+        "catalog_windows": catalog_windows,
+        "has_key": bool(os.environ.get("ANGELO_KIMI_CODE_KEY")),
+    }) + "\\n")
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\\n")
+    sys.stdout.flush()
+
+turns = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"id": msg["id"], "result": {"userAgent": "angelo_blender/0.171.0 (worker-test)"}})
+    elif method == "config/read":
+        send({"id": msg["id"], "result": {"config": {"mcp_servers": {}}}})
+    elif method in ("thread/start", "thread/resume"):
+        tid = params.get("threadId") or "thr-kimi-worker"
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"event": method, "pid": os.getpid(), "threadId": params.get("threadId")}) + "\\n")
+        send({"id": msg["id"], "result": {"thread": {"id": tid}, "model": params.get("model")}})
+    elif method == "turn/start":
+        turns += 1
+        tid = params["threadId"]
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"event": method, "pid": os.getpid(), "threadId": tid}) + "\\n")
+        turn_id = f"turn-{os.getpid()}-{turns}"
+        send({"id": msg["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
+        send({"method": "turn/started", "params": {"threadId": tid, "turn": {"id": turn_id}}})
+        send({"method": "item/completed", "params": {
+            "threadId": tid, "turnId": turn_id,
+            "item": {"type": "agentMessage", "id": f"msg-{os.getpid()}-{turns}", "text": "ok"},
+        }})
+        send({"method": "turn/completed", "params": {
+            "threadId": tid, "turn": {"id": turn_id, "status": "completed", "durationMs": 5},
+        }})
+    else:
+        send({"id": msg["id"], "result": {}})
+'''
+
+
+@POSIX_ONLY
+class KimiCodeHostedWorkerTierChangeTests(unittest.TestCase):
+    """r4 MUST (hosted worker) + NIT: RuntimeService launches Kimi Code from the credential-scoped probe result;
+    warm hosted turns never block turn/start on /models or /usages; /models 429 and /usages 503 keep the last
+    verified limit and never close a usable child; only a verified downgrade/upgrade reconfigures the warm child
+    while resuming and running turns on the saved thread ID."""
+
+    def test_hosted_worker_launches_from_probe_and_reconfigures_warm_runtime_on_tier_change(self):
+        from types import SimpleNamespace
+        from angelo_agent import agent_runtime, api_connections, provider_registry
+        from angelo_agent.controller import Controller
+
+        api_connections.clear_verified_limits()
+        self.addCleanup(api_connections.clear_verified_limits)
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            folder = Path(raw_dir)
+            workspace = folder / "workspace"
+            workspace.mkdir()
+            launch_log = folder / "launches.jsonl"
+            fake = folder / "fake-kimi-codex"
+            fake.write_text("#!%s\n" % sys.executable + _KIMI_WORKER_CHILD, encoding="utf-8")
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+
+            conn_id = str(uuid.uuid4())
+            worker_key = KEY + "-" + conn_id
+            chat = runtime_service.LaunchChat(
+                mode="kimi_code_plan", workspace=str(workspace), store_directory=str(folder),
+                api_key=worker_key, connection_id=conn_id,
+                settings={"auth_directory": str(folder), "connection_id": conn_id, "reuse_codex_login": False},
+            )
+            state = {"level": "LEVEL_PRO", "models_error": None, "usages_error": None,
+                     "gate": None, "gate_entered": threading.Event()}
+            models_payload = {"data": [
+                {"id": "k3.1-pro", "context_length": 1048576},
+                {"id": "k3", "context_length": 1048576},
+            ]}
+
+            def fake_probe(req):
+                gate = state["gate"]
+                if gate is not None:
+                    state["gate_entered"].set()
+                    gate.wait(CAP_S)
+                if req.full_url.endswith("/usages"):
+                    if state["usages_error"] is not None:
+                        raise state["usages_error"]
+                    return {"user": {"membership": {"level": state["level"]}}}
+                if state["models_error"] is not None:
+                    raise state["models_error"]
+                return models_payload
+
+            def spawn_with_log(command, env, cwd):
+                env = dict(env, ANGELO_TEST_LAUNCH_LOG=str(launch_log))
+                return runtime_service._spawn(command, env, cwd)
+
+            service = runtime_service.RuntimeService(
+                lambda session: chat if session == SESSION else None,
+                executable=lambda kind, settings: str(fake),
+                spawn=spawn_with_log,
+            )
+            listener = worker_channel.SocketPairListener()
+            worker_end = worker_channel.connect("fd:%d" % os.dup(listener.pass_fds()[0]))
+            listener.started()
+            client = worker_channel.Client(listener.accept(None), on_reverse=service.handle)
+            runtime_relay.install(worker_end, lambda: [SESSION])
+            threading.Thread(target=lambda: _drain_worker(worker_end), daemon=True).start()
+
+            def cleanup():
+                runtime_relay.uninstall()
+                service.close()
+                client.close()
+                worker_end.close()
+                listener.close()
+
+            self.addCleanup(cleanup)
+
+            stale_plus = [dict(m, context_window=262144) for m in provider_registry.SPECS["kimi_code_plan"]["models"]]
+            fake_ui = SimpleNamespace(catalogs=lambda: SimpleNamespace(entries={conn_id: list(stale_plus)}))
+
+            def wait_refresh_idle():
+                self.assertTrue(wait_for(lambda: not api_connections._refresh_flights),
+                                "hosted background refresh did not finish")
+
+            with patch.dict(sys.modules, {"angelo_agent.ui": fake_ui}), \
+                    patch("angelo_agent.api_connections.read_probe", side_effect=fake_probe), \
+                    patch("angelo_agent.api_connections.REFRESH_MIN_INTERVAL", 0.0), \
+                    patch.object(agent_runtime, "launched", return_value={"kind": "bundled", "version": "0.171.0"}), \
+                    patch("angelo_agent.providers.find_executable", return_value=str(fake)):
+                # 1. Direct plan() ignores stale 262K ui.catalogs() and launches from credential-scoped Pro probe (1M).
+                planned = service.plan(
+                    {"op": "runtime.launch", "session": SESSION, "provider_kind": "codex", "workspace": str(workspace)},
+                    chat,
+                )
+                planned_cfg = dict(v.split("=", 1) for i, v in enumerate(planned["command"])
+                                   if i > 0 and planned["command"][i - 1] == "-c")
+                self.assertEqual(int(planned_cfg["model_context_window"]), 1048576)
+
+                # 2. Ordinary hosted-worker Controller.send() flow (worker holds NO api_key!).
+                ctrl = Controller(str(folder))
+                self.addCleanup(ctrl.close)
+                ctrl.select("kimi_code_plan", {"connection_id": conn_id, "auth_directory": str(folder)},
+                            "", conn_id, stale_plus)
+
+                def send_and_wait(prompt):
+                    ctrl.send(prompt)
+                    self.assertTrue(wait_for(lambda: (ctrl.pump_events(), not ctrl.busy
+                                                      and not (ctrl._worker and ctrl._worker.is_alive()))[1]),
+                                    f"hosted worker turn did not finish: {prompt}")
+                    ctrl.pump_events()
+                    self.assertEqual([m for m in ctrl.state["messages"] if m.get("role") == "error"], [])
+
+                def read_log():
+                    return [json.loads(line) for line in launch_log.read_text(encoding="utf-8").splitlines() if line]
+
+                def read_launches():
+                    return [entry for entry in read_log() if "model_context_window" in entry]
+
+                # Turn 1: Pro -> Angelo launches child #1 at 1,048,576 with key kept in Angelo.
+                send_and_wait("Hosted Turn 1 on Pro")
+                records = read_launches()
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0]["model_context_window"], 1048576)
+                self.assertEqual(records[0]["catalog_windows"], {"k3.1-pro": [1048576, 1048576], "k3": [1048576, 1048576]})
+                self.assertTrue(records[0]["has_key"])
+                first_pid = records[0]["pid"]
+
+                # Turn 2: NEVER blocks turn/start on /models or /usages + /models HTTP 429 keeps child #1 alive at 1M!
+                gate = threading.Event()
+                state["gate"] = gate
+                state["gate_entered"].clear()
+                state["models_error"] = api_connections.ConnectionCheckError(
+                    "Provider rate limit reached; try the check again later")
+                send_and_wait("Hosted Turn 2 non-blocking under /models 429")
+                self.assertEqual(len(read_launches()), 1)
+                self.assertTrue(alive(first_pid))
+                self.assertTrue(state["gate_entered"].wait(CAP_S))
+                gate.set()
+                wait_refresh_idle()
+                state["gate"] = None
+
+                # Turn 3 after /models 429: warm child #1 stays alive at 1M.
+                send_and_wait("Hosted Turn 3 after /models 429")
+                wait_refresh_idle()
+                self.assertEqual(len(read_launches()), 1)
+                self.assertTrue(alive(first_pid))
+
+                # Turn 4 under /usages HTTP 503: "unknown, keep last verified" -> stays warm at 1M, never downgraded!
+                state["models_error"] = None
+                state["usages_error"] = api_connections.ConnectionCheckError("Provider connection check failed (HTTP 503)")
+                send_and_wait("Hosted Turn 4 under /usages 503")
+                wait_refresh_idle()
+                self.assertEqual(len(read_launches()), 1)
+                self.assertTrue(alive(first_pid))
+                self.assertEqual([m["context_window"] for m in ctrl.models], [1048576, 1048576])
+
+                # Turn 5 -> 6: REAL VERIFIED downgrade (Pro -> Moderato 262,144) via background refresh -> Turn 6
+                # closes child #1, launches child #2 at 262,144, and sends saved threadId on resume + turn/start!
+                state["usages_error"] = None
+                state["level"] = "LEVEL_MODERATO"
+                send_and_wait("Hosted Turn 5 triggers background Moderato refresh")
+                wait_refresh_idle()
+                self.assertEqual(len(read_launches()), 1)
+                send_and_wait("Hosted Turn 6 after verified downgrade to Moderato")
+                records = read_launches()
+                self.assertEqual(len(records), 2)
+                self.assertEqual(records[1]["model_context_window"], 262144)
+                self.assertEqual(records[1]["catalog_windows"], {"k3.1-pro": [262144, 262144], "k3": [262144, 262144]})
+                self.assertTrue(wait_for(lambda: not alive(first_pid)), "stale 1M child must end on verified downgrade")
+                second_pid = records[1]["pid"]
+                child2_events = [e for e in read_log() if e.get("pid") == second_pid and "event" in e]
+                self.assertIn({"event": "thread/resume", "pid": second_pid, "threadId": "thr-kimi-worker"}, child2_events)
+                self.assertIn({"event": "turn/start", "pid": second_pid, "threadId": "thr-kimi-worker"}, child2_events)
+                self.assertEqual([m["context_window"] for m in ctrl.models], [262144, 262144])
+
+                # Turn 7: unchanged Moderato -> warm child #2 stays running (no 3rd spawn).
+                send_and_wait("Hosted Turn 7 still Moderato")
+                self.assertEqual(len(read_launches()), 2)
+
+
+def _drain_worker(endpoint):
+    try:
+        while True:
+            frame = endpoint.receive()
+            endpoint.send({"seq": frame["seq"], "response": {"ok": True}})
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

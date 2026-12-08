@@ -392,7 +392,7 @@ def add_studio_references(area, items, event=None):
                                                            and create[1] <= event.mouse_region_y < create[1] + create[3])
         if not inside:
             return 0
-    state = state_for(area.as_pointer())
+    state = state_for(area.session_uid)
     pictures = [item.picture for item in items if item.picture]
     attach(state, pictures)
     return len(pictures)

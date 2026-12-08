@@ -108,6 +108,18 @@ static float3 geographical_to_direction(float lat, float lon)
   return make_float3(cosf(lat) * cosf(lon), cosf(lat) * sinf(lon), sinf(lat));
 }
 
+/* Angelo: the sun's spectrum scaled for a star of `temperature` (sky_nishita.h), per sampled wavelength. */
+static void star_weights(const float temperature, float *r_weights)
+{
+  float wavelengths[NUM_WAVELENGTHS];
+  float y_bar[NUM_WAVELENGTHS];
+  for (int i = 0; i < NUM_WAVELENGTHS; i++) {
+    wavelengths[i] = MIN_WAVELENGTH + i * STEP_LAMBDA;
+    y_bar[i] = CMF_XYZ[i][1];
+  }
+  SKY_star_weights(temperature, NUM_WAVELENGTHS, wavelengths, IRRADIANCE, y_bar, r_weights);
+}
+
 static float3 spec_to_xyz(const float *spectrum)
 {
   float3 xyz = make_float3(0.0f, 0.0f, 0.0f);
@@ -296,10 +308,14 @@ void SKY_single_scattering_precompute_texture(float *pixels,
                                               float altitude,
                                               float air_density,
                                               float aerosol_density,
-                                              float ozone_density)
+                                              float ozone_density,
+                                              float sun_temperature)
 {
   /* Clamp altitude to avoid numerical issues. */
   altitude = clamp(altitude, 1.0f, 59999.0f);
+  /* The single-scattered light is linear in the source spectrum, wavelength by wavelength. */
+  float star[NUM_WAVELENGTHS];
+  star_weights(sun_temperature, star);
   /* Calculate texture pixels. */
   const int half_width = width / 2;
   const int half_height = height / 2;
@@ -321,6 +337,9 @@ void SKY_single_scattering_precompute_texture(float *pixels,
         float spectrum[NUM_WAVELENGTHS];
         single_scattering(
             dir, sun_dir, cam_pos, air_density, aerosol_density, ozone_density, spectrum);
+        for (int i = 0; i < NUM_WAVELENGTHS; i++) {
+          spectrum[i] *= star[i];
+        }
         const float3 xyz = spec_to_xyz(spectrum);
 
         /* Store pixels. */
@@ -384,12 +403,24 @@ void SKY_single_scattering_precompute_sun(float sun_elevation,
                                           float air_density,
                                           float aerosol_density,
                                           float r_pixel_bottom[3],
-                                          float r_pixel_top[3])
+                                          float r_pixel_top[3],
+                                          float sun_temperature)
 {
+  float star[NUM_WAVELENGTHS];
+  star_weights(sun_temperature, star);
+  auto weighted_xyz = [&](float *spectrum) {
+    for (int i = 0; i < NUM_WAVELENGTHS; i++) {
+      spectrum[i] *= star[i];
+    }
+    return spec_to_xyz(spectrum);
+  };
   /* Clamp altitude to avoid numerical issues. */
   altitude = clamp(altitude, 1.0f, 59999.0f);
   float half_angular = angular_diameter / 2.0f;
-  float solid_angle = M_2PI_F * (1.0f - cosf(half_angular));
+  /* Angelo: 4 pi sin^2(d / 4), equal to 2 pi (1 - cos(d / 2)) without its cancellation in float: at the smallest
+   * diameter (0.0005 rad) 1 - cos rounds up to about 1.91 times its value, and the disc drew half its energy
+   * (audit #306). */
+  float solid_angle = M_4PI_F * sqr(sinf(angular_diameter / 4.0f));
   float spectrum[NUM_WAVELENGTHS];
   float bottom = sun_elevation - half_angular;
   float top = sun_elevation + half_angular;
@@ -403,10 +434,10 @@ void SKY_single_scattering_precompute_sun(float sun_elevation,
   if (elevation_top > 0.0f) {
     sun_dir = geographical_to_direction(elevation_bottom, 0.0f);
     sun_radiation(sun_dir, altitude, air_density, aerosol_density, solid_angle, spectrum);
-    pix_bottom = spec_to_xyz(spectrum);
+    pix_bottom = weighted_xyz(spectrum);
     sun_dir = geographical_to_direction(elevation_top, 0.0f);
     sun_radiation(sun_dir, altitude, air_density, aerosol_density, solid_angle, spectrum);
-    pix_top = spec_to_xyz(spectrum);
+    pix_top = weighted_xyz(spectrum);
   }
   else {
     pix_bottom = make_float3(0.0f, 0.0f, 0.0f);

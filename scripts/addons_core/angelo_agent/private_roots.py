@@ -21,8 +21,7 @@ folder a crashed child left is private until its sweep removes it (round 3 M-1).
 every check (``registered``, ``families``), so a folder made after a workspace was set up is refused too.
 """
 
-import errno
-import json
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import sys
@@ -30,7 +29,10 @@ import tempfile
 import threading
 import uuid
 
-from . import change_clock, owned_paths, shared_replace, state_paths, storage
+from . import change_clock, owned_paths, private_io, state_paths, storage
+from .private_io import unleased_directory_gone as _handle_gone
+from .private_profile_registry import (LAST_GOOD, RETAINED_LIMIT, RETAINED_PROFILES, RetainedUnknown,
+                                       _last_name, _merge, _profile_lists, _read_profiles, prepare_profile_prune)
 
 
 # Every family of folders Angelo's own processes keep private state in, one prefix per line in ``private_families``:
@@ -40,14 +42,9 @@ from .private_families import (FAB_BROWSER_PREFIX, FAMILIES, HEADLESS_PREFIX,  #
 # Native CLI homes an inherited environment can point anywhere (a reused sign-in: round 7 M-1), as runtime_launch and
 # codex_runtime read them.
 RUNTIME_HOME_VARIABLES = ("CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR")
-# Every native CLI profile folder a connection ever named, in the account store: private while it exists on disk,
-# whatever the connections say now (a removed connection leaves its retained profile: round 5 M-2).
-RETAINED_PROFILES = "retained-native-profiles.json"
 # Every state folder and account store Angelo has used, in the per-user data folder (fixed, whatever the overrides
 # say now): a former custom ANGELO_STATE_DIR or ANGELO_CONNECTIONS_DIR stays private (round 8 M-2).
 USED_STORES = "used-private-stores.json"
-LAST_GOOD = "retained-native-profiles.last-good.json"   # Written with it, under the same lock: a fresh process whose
-                                                        # list is unreadable still refuses what it held.
 
 
 def _profiles(records):
@@ -59,14 +56,9 @@ def _profiles(records):
     return found
 
 
-class RetainedUnknown(OSError):
-    """The retained-profile list exists but cannot be read or understood now: which folders are private is unknown."""
-
-
 class Roots(list):
     """``private_roots``' folders. ``complete`` is False when the retained-profile list could not be read: its last
-    good entries are kept, so they stay refused, and nothing else is blocked; ``refresh()`` reads again, so recovery
-    is automatic (round 7). Convention locations (``private_conventions``) are refused regardless."""
+    good entries stay refused; ``refresh()`` reads again (round 7). Convention locations are refused regardless."""
     complete = True
     arguments = None
 
@@ -85,84 +77,40 @@ class Roots(list):
         return fresh
 
 
-def retained_profiles(connection_directory, name=None):
+def retained_profiles(connection_directory, name=None, *, reader=None):
     """The native profile folders recorded in the account store (``remember_profiles``): [] when there is no list yet;
     ``RetainedUnknown`` when it exists but cannot be read, or is not a list of absolute folder paths (fail closed)."""
-    try:
-        text = shared_replace.read_text(Path(connection_directory) / (name or RETAINED_PROFILES))   # Shares delete.
-    except FileNotFoundError:
-        return []
-    except OSError as error:
-        raise RetainedUnknown(error.errno, "The retained native-profile list can't be read") from error
-    try:
-        value = json.loads(text)
-    except ValueError:
-        value = None
-    if type(value) is not list or any(type(item) is not str or not Path(item).is_absolute() for item in value):
-        raise RetainedUnknown(errno.EINVAL, "The retained native-profile list is damaged")
-    return value
+    return _read_profiles(Path(connection_directory), name or RETAINED_PROFILES, reader) or []
 
 
-def _gone(folder):
-    """Whether ``folder`` is positively absent (the system says no such entry); any other answer keeps it."""
-    try:
-        os.lstat(folder)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    return False
-
-
-def _last_name(name):
-    return LAST_GOOD if name == RETAINED_PROFILES else name.replace(".json", ".last-good.json")
-
-
-def remember_profiles(connection_directory, records, locked=False, name=RETAINED_PROFILES):
-    """Record the native profile folders ``records`` name, keeping each earlier one until it is positively gone.
-
-    A merge under the account store's own lock (``connections.metadata_lock``; ``locked``: the caller holds it), so
-    two writers never drop each other's entries (round 6 M-1): the list is read only after the lock is taken. A list
-    that cannot be read is never rewritten (its entries would be lost). Atomic (temporary file, rename). Returns
-    whether every named folder is recorded; never raises."""
+def remember_profiles(connection_directory, records, locked=False, name=RETAINED_PROFILES, *, reader=None, writer=None):
+    """Record the native profile folders ``records`` name, keeping each earlier one until it is positively gone: a
+    merge under the account store's own lock (``connections.metadata_lock``; ``locked``: the caller holds it), the list
+    read only after it is taken (round 6 M-1); an unreadable list is never rewritten. Atomic. True when every named
+    folder is recorded. Fab supplies a bounded reader under its held store and lock, and may supply a writer."""
     named = _profiles(records)
     folder = Path(connection_directory)
-    if not named and not (folder / name).exists() and not (folder / _last_name(name)).exists():
+    if reader is None and not named and not (folder / name).exists() and not (folder / _last_name(name)).exists():
         return True
     try:
         if locked:
-            return _remember(folder, named, name)
+            return _remember(folder, named, name, reader, writer)
         from .connections import metadata_lock
         with metadata_lock(folder, name + ".lock" if name != RETAINED_PROFILES else "connections.lock"):
-            return _remember(folder, named, name)
+            return _remember(folder, named, name, reader, writer)
     except (OSError, ValueError, TypeError):
         return False
 
 
-def _write_list(folder, name, entries):
-    descriptor, temporary = tempfile.mkstemp(prefix=".retained-", suffix=".tmp", dir=folder)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(entries, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        shared_replace.replace(temporary, Path(folder) / name)   # Every Angelo reads it: retried, else raised.
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-
-def _remember(folder, named, name=RETAINED_PROFILES):
-    known = retained_profiles(folder, name)   # RetainedUnknown: nothing is rewritten.
-    if not (folder / name).exists():
-        known = _last_good(folder, name)   # A missing list beside its last good copy was lost, not new (R9-M-5).
-    kept = [item for item in known if item in named or not _gone(item)]
-    merged = kept + [item for item in named if item not in kept]
-    if merged != known:
-        _write_list(folder, name, merged)
-    if merged != _last_good(folder, name):
-        _write_list(folder, _last_name(name), merged)   # The copy a fresh process falls back to (round 8 M-3).
-    return True
+def _remember(folder, named, name, reader, writer):
+    if reader is None:
+        known = retained_profiles(folder, name)
+        backup = _last_good(folder, name)
+        if not (folder / name).exists():
+            known = backup
+    else:
+        known, backup = _profile_lists(folder, name, reader)
+    return _merge(folder, name, named, known, backup, bounded=reader is not None, writer=writer)
 
 
 def _last_good(folder, name=RETAINED_PROFILES):
@@ -299,25 +247,41 @@ def private_roots(state_directory, connection_directory, records=(), environ=Non
 
 _lock = threading.Lock()
 _folders = []    # Each private folder a creator made in this process.
-_owned = {}   # Each one's (device, inode / file index) -> the token in its owner file: a rename keeps it private,
-              # and a freed identity the system gives another folder (Linux reuses inode numbers) does not.
+_owned = {}   # (device, inode / file index) -> owner token, surviving rename and distinguishing inode reuse.
 OWNER = ".angelo-private-owner"   # Hidden, so no file tool can name it; written when the folder is made.
 _families = [(parent, prefix) for prefix, parent in FAMILIES]   # (parent or None for the temporary folder, prefix).
+_FAB_TMP = "/private/tmp" if sys.platform == "darwin" else "/tmp"   # The system's own, never TMPDIR.
+if sys.platform == "darwin" or sys.platform.startswith("linux"):
+    # The fallback root itself matches this family, protecting its contents after a restart as well.
+    _families.append((_FAB_TMP, FAB_BROWSER_PREFIX))
 
 
 SCRATCH = "scratch"
 
 
-def scratch_root(environ=None):
+def scratch_root(environ=None, *, fab=False):
     """Where Angelo's own process and scratch folders are made: ``<per-user data folder>/scratch``, a stable folder
     inside a private root, so a leftover is private by where it is, after a restart or a change of the temporary
     folder too (R9-M-2). The system temporary folder only when the data folder cannot be made."""
-    try:
-        root = storage.data_directory(environ) / SCRATCH
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        return root
+    if fab:
+        if os.name == "nt" or not (sys.platform == "darwin" or sys.platform.startswith("linux")):
+            raise private_io.PrivatePathRefused("PLATFORM", SCRATCH)
+        return _fab_scratch(environ, os.getuid())
+    try:   # The path is proved before anything is made (private_io: never through a link another account planted).
+        return private_io.make_private_dir(storage.data_directory(environ) / SCRATCH)
     except (OSError, ValueError):
         return Path(tempfile.gettempdir())
+
+
+def _fab_scratch(environ, uid):
+    try:
+        primary = storage.data_directory(environ) / SCRATCH
+        with private_io.fab_directory(primary, create=True):
+            return primary
+    except (OSError, ValueError):
+        fallback = Path(_FAB_TMP) / (FAB_BROWSER_PREFIX + "scratch-" + str(uid))
+        with private_io.fab_directory(fallback, create=True):
+            return fallback
 
 
 def declare(prefix, parent=None):
@@ -327,50 +291,61 @@ def declare(prefix, parent=None):
             _families.append((parent, prefix))
 
 
-def allocate(prefix, parent=None):
+def allocate(prefix, parent=None, *, fab=False, parent_identity=None):
     """Make a private folder (``tempfile.mkdtemp``) and register it and its family before anything is written there.
     ``prefix`` must be one of ``FAMILIES``: a crashed process's folder is then private from a fresh start."""
     if prefix not in {name for name, _ in FAMILIES}:
         raise ValueError("Add the private folder's prefix to private_families (FAMILIES)")
     declare(prefix, parent)
-    where = parent if parent is not None else scratch_root()
-    made = owned_paths.make_dir(where, prefix)   # Made and recorded by C at once: no birth time needed (C's record).
-    folder = Path(made) if made is not None else Path(tempfile.mkdtemp(prefix=prefix, dir=where))
+    where = parent if parent is not None else scratch_root(fab=fab)
+    if fab:
+        with private_io.fab_directory(where, identity=parent_identity):
+            folder = _make_scratch(where, prefix)
+            # Prove the new leaf before writing its owner token.
+            with private_io.fab_directory(folder):
+                _own(folder)
+        return folder
+    folder = _make_scratch(where, prefix)
     _own(folder)
     return folder
 
 
-HANDLES = os.name != "nt"   # Whether folders are held open; Windows' file IDs are not reused soon, so it needs none.
-_held = {}   # identity -> a descriptor held open on the folder (POSIX): while it is held the system cannot give the
-             # folder's number to another one, and the folder is found wherever it was moved (R9-M-1, R9-M-6).
+def _make_scratch(where, prefix):
+    made = owned_paths.make_dir(where, prefix)   # Made and recorded by C at once: no birth time needed (C's record).
+    return Path(made) if made is not None else Path(tempfile.mkdtemp(prefix=prefix, dir=where))
 
 
-def _handle_gone(descriptor, identity):
-    """True only on positive evidence that the held folder was removed; any uncertain lookup keeps it (R10-M-2).
-    Linux: its link count is 0 (``fstat``). macOS (APFS keeps a removed folder's count): the path the system has for
-    the handle no longer names it. Elsewhere: never."""
+def adopt_fab_profile(folder, fd, identity):
+    """The allocation owner keeps the descriptor reachable until this hold retires it."""
+    with _lock:
+        held = _held.get(identity)
+        if held is not None:
+            return held.descriptor == fd and held.fab_profile
+        _folders.append(folder)
+        _held[identity] = _DirectoryHold(fd, True)
+        return True
+
+
+def mark_fab_profile(identity, token):
+    prune()
+    with _lock:
+        _owned[identity] = token
+
+
+@dataclass
+class _DirectoryHold:
+    descriptor: int | None
+    fab_profile: bool
+
+
+HANDLES = os.name != "nt"   # Windows file IDs carry a reuse sequence.
+_held = {}   # identity -> _DirectoryHold (POSIX); the descriptor pins a folder across moves.
+
+
+def hold(path, *, fab_profile=False, directory_fd=None):
+    """Pin the checked descriptor or path identity on POSIX. Windows uses its file ID as is."""
     try:
-        if sys.platform.startswith("linux"):
-            return os.fstat(descriptor).st_nlink == 0
-        if sys.platform == "darwin":
-            import fcntl
-            where = os.fsdecode(fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
-            try:
-                info = os.stat(where)
-            except FileNotFoundError:
-                return True
-            return (info.st_dev, info.st_ino) != identity
-    except (OSError, ValueError, AttributeError):
-        return False
-    return False
-
-
-def hold(path):
-    """The identity of the folder at ``path``, held open so it keeps naming that folder (POSIX), or as is where the
-    platform has no handles (Windows: NTFS file IDs carry a reuse sequence). None when absent or when the handle
-    cannot be taken: an identity that is not held is never trusted (R10-M-1)."""
-    try:
-        info = os.stat(path)
+        info = os.stat(path) if directory_fd is None else os.fstat(directory_fd)
     except (OSError, ValueError):
         return None
     if not info.st_ino:
@@ -379,60 +354,88 @@ def hold(path):
     if not HANDLES:
         return identity
     with _lock:
-        if identity in _held:
+        held = _held.get(identity)
+        if held is not None:
+            held.fab_profile |= fab_profile
+            if held.descriptor is None:   # A close was unproved. The number may already have been reused.
+                return None
             return identity
         try:
-            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            descriptor = (os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                          if directory_fd is None else os.dup(directory_fd))
         except OSError:
             return None
         opened = os.fstat(descriptor)
         if (opened.st_dev, opened.st_ino) != identity:
             os.close(descriptor)
             return None
-        _held[identity] = descriptor
+        _held[identity] = _DirectoryHold(descriptor, fab_profile)
     return identity
 
 
+def _release_hold(identity, held):
+    descriptor, held.descriptor = held.descriptor, None
+    try:
+        os.close(descriptor)
+    except OSError:
+        return False
+    del _held[identity]
+    _owned.pop(identity, None)
+    return True
+
+
+def drop_fab_hold(identity):
+    """A resume that failed under its lock leaves no hold behind; False when the close was unproved."""
+    with _lock:
+        return identity not in _held or (_held[identity].descriptor is not None
+                                         and _release_hold(identity, _held[identity]))
+
+
+def retire_fab_profile(path, identity):
+    """Release the exact privacy hold after the leased macOS tree was removed."""
+    with _lock:
+        held = _held.get(identity)
+        return (held is not None and held.fab_profile and held.descriptor is not None
+                and owned_paths.retire_removed_directory(path, identity, held.descriptor)
+                and _release_hold(identity, held))
+
+
 def alive(identity):
-    """True while the held folder exists (moved or not); False when it is gone (its handle released, its ownership
-    retired for good) or was never held; None where the platform has no handles."""
+    """Whether the identity is still held or retirement is unproved. None without holds."""
     if not HANDLES:
         return None
     with _lock:
-        descriptor = _held.get(identity)
-    if descriptor is None:
-        return False
-    if not _handle_gone(descriptor, identity):
-        return True
-    with _lock:
-        if _held.pop(identity, None) is not None:
-            os.close(descriptor)
-        _owned.pop(identity, None)
-    return False
+        held = _held.get(identity)
+        if held is None:
+            return False
+        # A leased Fab profile retires through its purge, including when the workspace prunes.
+        return (held.fab_profile or held.descriptor is None or not _handle_gone(held.descriptor, identity)
+                or not _release_hold(identity, held))
 
 
 def prune():
-    """Release the handles of folders that are gone."""
     with _lock:
         identities_now = list(_held)
     for identity in identities_now:
         alive(identity)
 
 
-def _own(folder):
+def _own(folder, *, directory_fd=None, identity=None):
     """Register ``folder`` with an owner token written inside it (its identity counts only while the token is there)."""
     token = uuid.uuid4().hex
     try:
         owned_paths.require_writable(folder)   # Refused (OSError): no token; its path and family still protect it.
-        descriptor = os.open(Path(folder) / OWNER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-                             0o600)
+        marker = Path(folder) / OWNER if directory_fd is None else OWNER
+        descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                             0o600, dir_fd=directory_fd)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(token)
     except OSError:
         token = None   # Unwritable: its path and family name still protect it.
     prune()
-    owned_paths.own(folder)   # C's record: what Angelo's cleanups may remove (owned_paths).
-    identity = hold(folder)
+    if directory_fd is None:
+        owned_paths.own(folder)   # C's record: what Angelo's cleanups may remove (owned_paths).
+        identity = hold(folder)
     with _lock:
         _folders.append(Path(folder))
         if identity is not None:
@@ -440,10 +443,7 @@ def _own(folder):
 
 
 def identities():
-    """The identity of every private folder a creator made in this process, wherever it is now (renamed or moved:
-    break-it r2m4c round 4 M-2). An identity names that folder only while its owner token is in it
-    (``owner_token``): a removed folder's number, which Linux gives the next new folder, never makes that one
-    private (C2 CI, Linux /tmp)."""
+    """Every private folder's identity made here, wherever it is now; it counts only while its owner token is in it."""
     with _lock:
         return set(_owned)
 

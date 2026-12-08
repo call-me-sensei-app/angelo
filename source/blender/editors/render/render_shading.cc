@@ -1084,13 +1084,13 @@ static bool view_layer_remove_poll(bContext *C)
   return (scene->view_layers.first() != scene->view_layers.last());
 }
 
-static wmOperatorStatus view_layer_remove_exec(bContext *C, wmOperator * /*op*/)
+static wmOperatorStatus view_layer_remove_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
   Scene *scene = CTX_data_scene(C);
   ViewLayer *view_layer = CTX_data_view_layer(C);
 
-  if (!ED_scene_view_layer_delete(bmain, scene, view_layer, nullptr)) {
+  if (!ED_scene_view_layer_delete(bmain, scene, view_layer, op->reports)) {
     return OPERATOR_CANCELLED;
   }
 
@@ -2769,20 +2769,30 @@ static wmOperatorStatus copy_material_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
+  if (!bke::id::bake_before_copy(
+          [&](bke::id::BakeCopyIDVisitor visit) { visit(ma->id); }, op->reports))
+  {
+    return OPERATOR_CANCELLED;
+  }
+
   Main *bmain = CTX_data_main(C);
   PartialWriteContext copybuffer{*bmain};
 
   /* Add the material to the copybuffer (and all of its dependencies). */
-  copybuffer.id_add(
-      &ma->id,
-      PartialWriteContext::IDAddOptions{(PartialWriteContext::IDAddOperations::SET_FAKE_USER |
-                                         PartialWriteContext::IDAddOperations::SET_CLIPBOARD_MARK |
-                                         PartialWriteContext::IDAddOperations::ADD_DEPENDENCIES)},
-      nullptr);
+  if (!copybuffer.id_add(&ma->id,
+                         {(PartialWriteContext::SET_FAKE_USER |
+                           PartialWriteContext::SET_CLIPBOARD_MARK |
+                           PartialWriteContext::ADD_DEPENDENCIES)}))
+  {
+    BKE_report(op->reports, RPT_ERROR, "Unable to write to copy buffer on disk.");
+    return OPERATOR_CANCELLED;
+  }
 
   char filepath[FILE_MAX];
   material_copybuffer_filepath_get(filepath, sizeof(filepath));
-  copybuffer.write_as_copypaste_buffer(filepath, *op->reports);
+  if (!copybuffer.write_as_copypaste_buffer(filepath, *op->reports)) {
+    return OPERATOR_CANCELLED;
+  }
 
   /* We are all done! */
   BKE_report(op->reports, RPT_INFO, "Copied material to internal clipboard");

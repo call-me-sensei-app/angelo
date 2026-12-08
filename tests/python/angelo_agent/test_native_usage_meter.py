@@ -346,6 +346,19 @@ class WordingTests(unittest.TestCase):
         detail = usage_view.card(plan_totals, windows=windows)
         self.assertEqual(detail["badge_text"], "Included in your Claude plan")
         self.assertNotIn("$", detail["headline"] + "".join(value for _, value in detail["rows"]))
+        for mode, model_id, expected_plan in (
+            ("minimax_plan", "MiniMax-M4", "Included in your MiniMax M plan"),
+            ("kimi_code_plan", "k3.1-pro", "Included in your Kimi Code plan"),
+        ):
+            with self.subTest(mode=mode):
+                self.assertEqual(usage_view.billing(mode), usage_view.PLAN)
+                totals = self.totals(receipt(mode=mode, model=model_id))
+                plan_bar = usage_view.bar(totals, mode)
+                self.assertIsNone(plan_bar["money"])
+                self.assertEqual(plan_bar["plan"], expected_plan)
+                plan_card = usage_view.card(totals)
+                self.assertEqual((plan_card["badge"], plan_card["badge_text"]), ("plan", expected_plan))
+                self.assertNotIn("$", plan_card["headline"] + "".join(value for _, value in plan_card["rows"]))
         self.assertEqual(usage_view.turn_label(562), "562 tokens")
         self.assertEqual(usage_view.turn_label(1), "1 token")
         self.assertEqual(usage_view.turn_label(8400), "8.4k tokens")

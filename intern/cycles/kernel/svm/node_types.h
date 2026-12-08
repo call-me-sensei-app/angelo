@@ -829,6 +829,7 @@ struct SVMNodeTexSkyNishitaData {
   float angular_diameter;
   float sun_intensity;
   float earth_intersection_angle;
+  float limb_darkening; /* Angelo: the disc's linear limb-darkening coefficient (the sun's 0.6). */
   uint texture_id;
 };
 static_assert(alignof(SVMNodeTexSkyNishitaData) <= alignof(uint));

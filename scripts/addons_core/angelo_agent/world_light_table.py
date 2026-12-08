@@ -83,8 +83,11 @@ SKY_TABLE = {
 # The atmosphere SKY_TABLE was measured with: a new Sky node's values in Blender 5.2.2, per sky type. Anything else
 # (a hazier, thinner or ozone-free sky) renders other colours, so it is not read from the table.
 ATMOSPHERE = {
-    "SINGLE_SCATTERING": {"altitude": 100.0, "air_density": 1.0, "aerosol_density": 1.0, "ozone_density": 1.0},
-    "MULTIPLE_SCATTERING": {"altitude": 100.0, "air_density": 1.0, "aerosol_density": 1.0, "ozone_density": 1.0},
+    # The star's colour temperature (the Sky Texture's native star, sky_atmosphere.rst) changes the sky's spectrum.
+    "SINGLE_SCATTERING": {"altitude": 100.0, "air_density": 1.0, "aerosol_density": 1.0, "ozone_density": 1.0,
+                          "sun_temperature": 5772.0},
+    "MULTIPLE_SCATTERING": {"altitude": 100.0, "air_density": 1.0, "aerosol_density": 1.0, "ozone_density": 1.0,
+                            "sun_temperature": 5772.0},
     "PREETHAM": {"turbidity": 2.2},
     "HOSEK_WILKIE": {"turbidity": 2.2, "ground_albedo": 0.3},
 }

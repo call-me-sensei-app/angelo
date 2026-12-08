@@ -15,10 +15,28 @@
 #include "BLI_assert.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_threads.hh"
+#include "BLI_utildefines.hh"
 
 #include "WM_angelo_job_reports.hh"
+#include "WM_api.hh"
 
 namespace blender::wm::angelo {
+
+bool job_keeps_reports(const int job_type)
+{
+  /* Every type is made with a Scene as its owner (the store's key), and each is in `job_types` of
+   * `bpy_angelo_jobs.cc`. */
+  return ELEM(job_type,
+              WM_JOB_TYPE_RENDER,
+              WM_JOB_TYPE_OBJECT_BAKE,
+              WM_JOB_TYPE_POINTCACHE,
+              WM_JOB_TYPE_BAKE_GEOMETRY_NODES,
+              WM_JOB_TYPE_USD_EXPORT,
+              WM_JOB_TYPE_ALEMBIC_EXPORT,
+              WM_JOB_TYPE_RETOPOLOGY,
+              WM_JOB_TYPE_OBJECT_SIM_FLUID,
+              WM_JOB_TYPE_UV_PACK);
+}
 
 struct JobReportsRecord {
   int job_type;
@@ -72,7 +90,7 @@ void JobReportsCapture::add(const Report &report)
     reports_.remove(drop);
   }
   const char *text = report.message_untranslated ? report.message_untranslated : report.message;
-  reports_.append({type, clipped(text ? text : "")});
+  reports_.append({type, clipped(text ? text : ""), clipped(report.message ? report.message : "")});
 }
 
 static int64_t record_find(const int job_type, const uint32_t owner_session_uid)

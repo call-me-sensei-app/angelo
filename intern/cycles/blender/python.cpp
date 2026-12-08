@@ -4,6 +4,16 @@
 
 #include <Python.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <thread>
+#include <new>
+#include <utility>
+#include <vector>
+#include <unordered_map>
+
 #include "blender/CCL_api.h"
 
 #include "blender/device.h"
@@ -22,6 +32,7 @@
 #include "util/log.h"
 #include "util/openimagedenoise.h"
 #include "util/path.h"
+#include "util/scoped_defer.h"
 #include "util/string.h"
 #include "util/task.h"
 #include "util/types.h"
@@ -29,6 +40,11 @@
 #include "GPU_state.hh"
 
 #include "DNA_screen_types.h"
+
+#include "RE_engine.h"
+#include "RNA_prototypes.hh"
+#include "bpy_angelo_guard_confine.hh"
+#include "bpy_rna.hh"
 
 #include "scene/osl.h"
 
@@ -43,12 +59,222 @@ namespace {
 /* Flag describing whether debug flags were synchronized from scene. */
 bool debug_flags_set = false;
 
-void *pylong_as_voidptr_typesafe(PyObject *object)
+/** Read RNA data and check its owner when specified. An optional None gives null data. */
+template<typename T>
+bool rna_arg(PyObject *object,
+             const blender::StructRNA *type,
+             T **r_data,
+             const bool optional = false,
+             const blender::ID *owner = nullptr)
 {
-  if (object == Py_None) {
+  *r_data = nullptr;
+  if (optional && object == Py_None) {
+    return true;
+  }
+  const blender::PointerRNA *ptr = blender::pyrna_struct_as_ptr(object, type);
+  if (ptr == nullptr) {
+    return false;
+  }
+  *r_data = static_cast<T *>(ptr->data);
+  if (*r_data == nullptr) {
+    PyErr_Format(
+        PyExc_TypeError, "Expected a \"bpy.types.%.200s\" with data", blender::RNA_struct_identifier(type));
+    return false;
+  }
+  if (owner && ptr->owner_id != owner) {
+    PyErr_Format(PyExc_ValueError,
+                 "Expected a \"bpy.types.%.200s\" from the given screen",
+                 blender::RNA_struct_identifier(type));
+    return false;
+  }
+  return true;
+}
+
+constexpr char session_capsule_name[] = "_cycles.Session";
+
+/* Sessions deleted so far (for the suites: `sessions_destroyed`). */
+long sessions_destroyed_count = 0;
+
+/** The capsule owns the record. A session is retired once, whichever comes first: an explicit free, Blender freeing
+ * its render engine (`engine_torn_down`, while Blender still owns the engine), or the capsule going (nobody can use
+ * it then). Retired, it admits no new call, and it is deleted once all native calls using it have returned; a
+ * teardown waits for them first and deletes it itself, so the engine (and the thread Blender frees it on, with its GPU
+ * context) outlives every use, as in stock Blender. All under the GIL. */
+struct SessionHandle {
+  BlenderSession *session = nullptr;
+  blender::RenderEngine *engine = nullptr; /* Whose session it is (`engine_torn_down`); Blender's while not freed. */
+  int busy_count = 0;
+  bool freed = false;
+  /* A teardown is waiting for the calls in flight: it deletes the session, and the record when its capsule went. */
+  bool teardown_holds = false;
+  bool orphaned = false;
+
+  void retire()
+  {
+    freed = true;
+    delete_if_idle();
+  }
+
+  void delete_if_idle()
+  {
+    if (freed && busy_count == 0 && !teardown_holds && session != nullptr) {
+      delete std::exchange(session, nullptr);
+      sessions_destroyed_count++;
+    }
+  }
+
+  /* Under the interpreter lock, before the lock is released for native work and after it is taken back. */
+  void begin_use();
+  void end_use();
+};
+
+/* The render engines whose sessions this thread is inside a native call for, innermost last (a teardown of one of
+ * them on this thread cannot wait for its own call; one of another engine's can). */
+thread_local std::vector<const blender::RenderEngine *> engines_here;
+
+bool in_use_here(const blender::RenderEngine *engine)
+{
+  return std::find(engines_here.begin(), engines_here.end(), engine) != engines_here.end();
+}
+
+/* Sessions being made now (under the GIL): a teardown that sees none and no records needs no lock. */
+std::atomic<int> sessions_being_made{0};
+
+void SessionHandle::begin_use()
+{
+  ++busy_count;
+  engines_here.push_back(engine);
+}
+
+void SessionHandle::end_use()
+{
+  engines_here.pop_back();
+  --busy_count;
+  delete_if_idle();
+}
+
+/* Every session record whose session may still live, by its render engine. Under the GIL. */
+std::unordered_multimap<blender::RenderEngine *, SessionHandle *> sessions_by_engine;
+/* How many records the map holds, readable without the GIL: a teardown of an engine with none takes no lock. */
+std::atomic<size_t> sessions_live{0};
+
+void forget_session(SessionHandle *handle)
+{
+  const auto [first, last] = sessions_by_engine.equal_range(handle->engine);
+  for (auto each = first; each != last; ++each) {
+    if (each->second == handle) {
+      sessions_by_engine.erase(each);
+      sessions_live = sessions_by_engine.size();
+      return;
+    }
+  }
+}
+
+/** The record is no one's (its capsule went, or it never got one): retired, and deleted unless a teardown waiting on
+ * it deletes it when done. */
+void drop_session(SessionHandle *handle)
+{
+  handle->retire(); /* No call can be using it: each holds the capsule. */
+  forget_session(handle);
+  if (handle->teardown_holds) {
+    handle->orphaned = true;
+    return;
+  }
+  delete handle;
+}
+
+void session_capsule_destroy(PyObject *capsule)
+{
+  auto *handle = static_cast<SessionHandle *>(PyCapsule_GetPointer(capsule, session_capsule_name));
+  if (handle == nullptr) {
+    PyErr_Clear();
+    return;
+  }
+  drop_session(handle);
+}
+
+/** Blender frees `engine` (RE_engine_free, before its Python instance goes): its sessions admit no new call now; the
+ * calls in flight on other threads are waited for (the interpreter lock let go meanwhile), then each session is
+ * deleted here, while the engine they point at is still Blender's, whoever still holds their Python objects. Blender
+ * frees an engine only once its render is over, so a wait is the exception; a call on this very thread (it cannot
+ * be waited for) leaves the deletion to that call's end, as in stock Blender. */
+void engine_torn_down(blender::RenderEngine *engine)
+{
+  /* Blender marked the engine freeing before this (RE_engine_freeing): a session made from now on is refused, one
+   * being made is waited for under the GIL, so seeing neither here means there is none. */
+  /* The count of work being made first, the records second: a maker counts itself before it reads the freeing flag
+   * and publishes its record before it uncounts itself, so a teardown that reads both as zero in this order has
+   * nothing to retire, and a maker that counted itself after this read sees the flag and makes nothing. */
+  if ((sessions_being_made.load() == 0 && sessions_live.load() == 0) || !Py_IsInitialized()) {
+    return; /* None to retire, or Python has ended: no session record is left (each capsule retired its own). */
+  }
+  const PyGILState_STATE state = PyGILState_Ensure();
+  const auto [first, last] = sessions_by_engine.equal_range(engine);
+  std::vector<SessionHandle *> handles;
+  for (auto each = first; each != last; ++each) {
+    handles.push_back(each->second);
+  }
+  sessions_by_engine.erase(engine);
+  sessions_live = sessions_by_engine.size();
+  for (SessionHandle *handle : handles) {
+    handle->freed = true; /* Admission closed. */
+    handle->teardown_holds = !in_use_here(engine);
+  }
+  /* Bounded: code a render's own worker runs (a statistics handler) that frees the engine would otherwise wait for the
+   * very render waiting on it. After the bound the teardown goes on as in stock Blender (the call in flight deletes
+   * the backend when it returns; script_confinement.rst, "A render engine freed by code its own render runs"). */
+  const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  for (SessionHandle *handle : handles) {
+    while (handle->teardown_holds && handle->busy_count > 0) {
+      if (std::chrono::steady_clock::now() > give_up) {
+        handle->teardown_holds = false; /* Deleted by the last call using it, as below for a call on this thread. */
+        break;
+      }
+      Py_BEGIN_ALLOW_THREADS;
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+      Py_END_ALLOW_THREADS;
+    }
+  }
+  for (SessionHandle *handle : handles) {
+    handle->teardown_holds = false;
+    handle->delete_if_idle();
+    if (handle->orphaned) {
+      delete handle;
+    }
+  }
+  PyGILState_Release(state);
+}
+
+SessionHandle *session_handle_arg(PyObject *object)
+{
+  auto *handle = static_cast<SessionHandle *>(PyCapsule_GetPointer(object, session_capsule_name));
+  if (handle == nullptr || handle->freed) {
+    PyErr_Clear();
+    PyErr_SetString(PyExc_ValueError, "Not a live Cycles session");
     return nullptr;
   }
-  return PyLong_AsVoidPtr(object);
+  /* Not freed: its render engine is still Blender's (its teardown retires it first). A confined thread uses only the
+   * session of the engine Blender dispatched to. */
+  if (!blender::BPY_angelo_guard_render_owner_ok(handle->engine)) {
+    return nullptr;
+  }
+  return handle;
+}
+
+/** The live session `object` holds (calls may overlap as Blender makes them: a render and its image editor draw). */
+SessionHandle *session_for_use(PyObject *object)
+{
+  return session_handle_arg(object);
+}
+
+/** Whether the session has what `what` reads (Blender's own order makes it: `reset` first); a Python error if not. */
+bool session_ready(const BlenderSession &session, const bool needs_scene, const char *what)
+{
+  if (session.session && (!needs_scene || (session.scene && session.b_scene))) {
+    return true;
+  }
+  PyErr_Format(PyExc_ValueError, "%s needs a Cycles session that has been reset first", what);
+  return false;
 }
 
 PyObject *pyunicode_from_string(const char *str)
@@ -191,45 +417,95 @@ static PyObject *create_func(PyObject * /*self*/, PyObject *args)
   }
 
   /* RNA */
-  blender::ID *bScreen = (blender::ID *)PyLong_AsVoidPtr(pyscreen);
+  blender::ID *screen;
+  blender::RenderEngine *engine;
+  blender::UserDef *preferences;
+  blender::Main *data;
+  blender::View3D *v3d;
+  blender::ARegion *region;
+  blender::RegionView3D *rv3d;
+  if (!rna_arg(pyscreen, blender::RNA_Screen, &screen, true) ||
+      !rna_arg(pyengine, blender::RNA_RenderEngine, &engine) ||
+      !rna_arg(pypreferences, blender::RNA_Preferences, &preferences) ||
+      !rna_arg(pydata, blender::RNA_BlendData, &data) ||
+      !rna_arg(pyv3d, blender::RNA_SpaceView3D, &v3d, true, screen) ||
+      !rna_arg(pyregion, blender::RNA_Region, &region, true, screen) ||
+      !rna_arg(pyrv3d, blender::RNA_RegionView3D, &rv3d, true, screen))
+  {
+    return nullptr;
+  }
+  if (!blender::BPY_angelo_guard_render_owner_ok(engine)) {
+    return nullptr; /* A confined thread makes a session only for the engine Blender dispatched to. */
+  }
+  sessions_being_made++;
+  SCOPED_DEFER(sessions_being_made--);
+  if (blender::RE_engine_freeing(engine)) {
+    PyErr_SetString(PyExc_ValueError, "The render engine is being freed: no new Cycles session");
+    return nullptr;
+  }
+  const bool viewport = screen || region || v3d || rv3d;
+  if (viewport && !(screen && region && v3d && rv3d)) {
+    PyErr_SetString(PyExc_TypeError,
+                    "A Cycles viewport session needs a screen, region, view and region data");
+    return nullptr;
+  }
+  if (viewport && (region->regiontype != blender::RGN_TYPE_WINDOW || region->regiondata != rv3d)) {
+    PyErr_SetString(PyExc_ValueError, "The Cycles viewport region must own the given region data");
+    return nullptr;
+  }
+  if (!viewport && engine->re == nullptr) {
+    PyErr_SetString(PyExc_ValueError, "An offline Cycles session needs an active render engine");
+    return nullptr;
+  }
 
-  blender::RenderEngine *engine = static_cast<blender::RenderEngine *>(PyLong_AsVoidPtr(pyengine));
-  blender::UserDef *preferences = static_cast<blender::UserDef *>(PyLong_AsVoidPtr(pypreferences));
-  blender::Main *data = static_cast<blender::Main *>(PyLong_AsVoidPtr(pydata));
-  blender::View3D *v3d = static_cast<blender::View3D *>(pylong_as_voidptr_typesafe(pyv3d));
-  blender::ARegion *region = static_cast<blender::ARegion *>(pylong_as_voidptr_typesafe(pyregion));
+  std::unique_ptr<SessionHandle> handle(new (std::nothrow) SessionHandle);
+  if (!handle) {
+    return PyErr_NoMemory();
+  }
+  handle->engine = engine;
 
   /* create session */
-  BlenderSession *session;
-
-  if (region) {
-    blender::RegionView3D *rv3d = static_cast<blender::RegionView3D *>(region->regiondata);
-    /* interactive viewport session */
-    const int width = region->winx;
-    const int height = region->winy;
-
-    session = new BlenderSession(*engine,
-                                 *preferences,
-                                 *data,
-                                 blender::id_cast<blender::bScreen *>(bScreen),
-                                 v3d,
-                                 rv3d,
-                                 width,
-                                 height);
+  if (viewport) {
+    handle->session = new BlenderSession(*engine,
+                                         *preferences,
+                                         *data,
+                                         blender::id_cast<blender::bScreen *>(screen),
+                                         v3d,
+                                         rv3d,
+                                         region->winx,
+                                         region->winy);
   }
   else {
     /* offline session or preview render */
-    session = new BlenderSession(*engine, *preferences, *data, preview_osl);
+    handle->session = new BlenderSession(*engine, *preferences, *data, preview_osl);
   }
 
-  return PyLong_FromVoidPtr(session);
+  PyObject *capsule = PyCapsule_New(handle.get(), session_capsule_name, session_capsule_destroy);
+  if (capsule == nullptr) {
+    handle->retire();
+    return nullptr;
+  }
+  sessions_by_engine.emplace(engine, handle.release());
+  sessions_live = sessions_by_engine.size();
+  return capsule;
 }
 
+/** Releasing needs only the session object: retired once, whether or not its engine is still Blender's (a session
+ * retired already, by its engine's teardown, releases nothing again). */
 static PyObject *free_func(PyObject * /*self*/, PyObject *value)
 {
-  delete (BlenderSession *)PyLong_AsVoidPtr(value);
+  auto *handle = static_cast<SessionHandle *>(PyCapsule_GetPointer(value, session_capsule_name));
+  if (handle == nullptr) {
+    return nullptr;
+  }
+  handle->retire();
 
   Py_RETURN_NONE;
+}
+
+static PyObject *sessions_destroyed_func(PyObject * /*self*/, PyObject * /*args*/)
+{
+  return PyLong_FromLong(sessions_destroyed_count);
 }
 
 static PyObject *render_func(PyObject * /*self*/, PyObject *args)
@@ -246,13 +522,20 @@ static PyObject *render_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
-  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
-      PyLong_AsVoidPtr(pydepsgraph));
+  SessionHandle *handle = session_for_use(pysession);
+  blender::Depsgraph *b_depsgraph;
+  if (handle == nullptr || !rna_arg(pydepsgraph, blender::RNA_Depsgraph, &b_depsgraph) ||
+      !session_ready(*handle->session, false, "Rendering"))
+  {
+    return nullptr;
+  }
+
+  handle->begin_use();
+  SCOPED_DEFER(handle->end_use());
 
   /* Allow Blender to execute other Python scripts. */
   Py_BEGIN_ALLOW_THREADS;
-  session->render(*b_depsgraph);
+  handle->session->render(*b_depsgraph);
   Py_END_ALLOW_THREADS;
 
   Py_RETURN_NONE;
@@ -266,7 +549,20 @@ static PyObject *render_frame_finish_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
+  SessionHandle *handle = session_for_use(pysession);
+  if (handle == nullptr) {
+    return nullptr;
+  }
+  BlenderSession *session = handle->session;
+  if (!session_ready(*session, false, "Finishing a frame") || !session->b_render) {
+    if (!PyErr_Occurred()) {
+      PyErr_SetString(PyExc_ValueError, "Finishing a frame needs an offline Cycles session");
+    }
+    return nullptr;
+  }
+
+  handle->begin_use();
+  SCOPED_DEFER(handle->end_use());
 
   /* Allow Blender to execute other Python scripts. */
   Py_BEGIN_ALLOW_THREADS;
@@ -296,12 +592,20 @@ static PyObject *draw_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(py_session);
+  SessionHandle *handle = session_for_use(py_session);
+  blender::ID *b_screen;
+  blender::SpaceImage *b_space_image;
+  blender::Depsgraph *b_graph_unused;
+  if (handle == nullptr || !rna_arg(py_graph, blender::RNA_Depsgraph, &b_graph_unused) ||
+      !rna_arg(py_screen, blender::RNA_Screen, &b_screen) ||
+      !rna_arg(py_space_image, blender::RNA_SpaceImageEditor, &b_space_image))
+  {
+    return nullptr;
+  }
+  BlenderSession *session = handle->session; /* Its draw returns at once while it has no scene yet. */
 
-  blender::ID *b_screen = (blender::ID *)PyLong_AsVoidPtr(py_screen);
-
-  blender::SpaceImage *b_space_image = static_cast<blender::SpaceImage *>(
-      pylong_as_voidptr_typesafe(py_space_image));
+  handle->begin_use();
+  SCOPED_DEFER(handle->end_use());
 
   /* Release GIL, this is required because draw() can indirectly cause
    * a Python render_stats handler to be run, which can deadlock otherwise. */
@@ -312,7 +616,6 @@ static PyObject *draw_func(PyObject * /*self*/, PyObject *args)
   Py_RETURN_NONE;
 }
 
-/* pixel_array and result passed as pointers */
 static PyObject *bake_func(PyObject * /*self*/, PyObject *args)
 {
   PyObject *pysession;
@@ -342,14 +645,26 @@ static PyObject *bake_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
+  SessionHandle *handle = session_for_use(pysession);
+  blender::Depsgraph *b_depsgraph;
+  blender::Object *b_object;
+  if (handle == nullptr || !rna_arg(pydepsgraph, blender::RNA_Depsgraph, &b_depsgraph) ||
+      !rna_arg(pyobject, blender::RNA_Object, &b_object) ||
+      !session_ready(*handle->session, true, "Baking"))
+  {
+    return nullptr;
+  }
+  const auto &bake = handle->session->b_engine.bake;
+  if (!bake.targets || !bake.pixels || !bake.result) {
+    PyErr_SetString(PyExc_ValueError, "Baking with Cycles needs initialized Blender bake targets");
+    return nullptr;
+  }
 
-  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
-      PyLong_AsVoidPtr(pydepsgraph));
-  blender::Object *b_object = static_cast<blender::Object *>(PyLong_AsVoidPtr(pyobject));
+  handle->begin_use();
+  SCOPED_DEFER(handle->end_use());
 
   Py_BEGIN_ALLOW_THREADS;
-  session->bake(*b_depsgraph, *b_object, pass_type, pass_filter, width, height);
+  handle->session->bake(*b_depsgraph, *b_object, pass_type, pass_filter, width, height);
   Py_END_ALLOW_THREADS;
 
   Py_RETURN_NONE;
@@ -375,17 +690,33 @@ static PyObject *view_draw_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
-
-  if (PyLong_AsVoidPtr(pyrv3d)) {
-    /* 3d view drawing */
-    int viewport[4];
-    blender::GPU_viewport_size_get_i(viewport);
-
-    Py_BEGIN_ALLOW_THREADS;
-    session->view_draw(viewport[2], viewport[3]);
-    Py_END_ALLOW_THREADS;
+  SessionHandle *handle = session_for_use(pysession);
+  blender::Depsgraph *b_graph_unused;
+  blender::View3D *b_v3d;
+  blender::RegionView3D *b_rv3d;
+  if (handle == nullptr || !rna_arg(pygraph, blender::RNA_Depsgraph, &b_graph_unused) ||
+      !rna_arg(pyv3d, blender::RNA_SpaceView3D, &b_v3d) ||
+      !rna_arg(pyrv3d, blender::RNA_RegionView3D, &b_rv3d))
+  {
+    return nullptr;
   }
+  BlenderSession *session = handle->session;
+  if (!session_ready(*session, false, "Drawing a viewport") || !session->b_rv3d) {
+    if (!PyErr_Occurred()) {
+      PyErr_SetString(PyExc_ValueError, "Drawing a viewport needs a Cycles viewport session");
+    }
+    return nullptr;
+  }
+
+  int viewport[4];
+  blender::GPU_viewport_size_get_i(viewport);
+
+  handle->begin_use();
+  SCOPED_DEFER(handle->end_use());
+
+  Py_BEGIN_ALLOW_THREADS;
+  session->view_draw(viewport[2], viewport[3]);
+  Py_END_ALLOW_THREADS;
 
   Py_RETURN_NONE;
 }
@@ -399,7 +730,18 @@ static PyObject *view_pause_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
+  SessionHandle *handle = session_for_use(pysession);
+  if (handle == nullptr) {
+    return nullptr;
+  }
+  BlenderSession *session = handle->session;
+  if (!session_ready(*session, false, "Pausing a viewport")) {
+    return nullptr;
+  }
+
+  handle->begin_use();
+  SCOPED_DEFER(handle->end_use());
+
   Py_BEGIN_ALLOW_THREADS;
   session->view_pause(pause);
   Py_END_ALLOW_THREADS;
@@ -424,11 +766,22 @@ static PyObject *reset_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
+  SessionHandle *handle = session_for_use(pysession);
+  blender::Main *b_data;
+  blender::Depsgraph *b_depsgraph;
+  if (handle == nullptr || !rna_arg(pydata, blender::RNA_BlendData, &b_data) ||
+      !rna_arg(pydepsgraph, blender::RNA_Depsgraph, &b_depsgraph))
+  {
+    return nullptr;
+  }
+  BlenderSession *session = handle->session;
+  if (session->background && session->b_engine.re == nullptr) {
+    PyErr_SetString(PyExc_ValueError, "Resetting an offline Cycles session needs an active render engine");
+    return nullptr;
+  }
 
-  blender::Main *b_data = static_cast<blender::Main *>(PyLong_AsVoidPtr(pydata));
-  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
-      PyLong_AsVoidPtr(pydepsgraph));
+  handle->begin_use();
+  SCOPED_DEFER(handle->end_use());
 
   Py_BEGIN_ALLOW_THREADS;
   session->reset_session(*b_data, *b_depsgraph);
@@ -451,10 +804,18 @@ static PyObject *sync_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BlenderSession *session = (BlenderSession *)PyLong_AsVoidPtr(pysession);
+  SessionHandle *handle = session_for_use(pysession);
+  blender::Depsgraph *b_depsgraph;
+  if (handle == nullptr || !rna_arg(pydepsgraph, blender::RNA_Depsgraph, &b_depsgraph)) {
+    return nullptr;
+  }
+  BlenderSession *session = handle->session;
+  if (session->b_v3d && !session_ready(*session, true, "Synchronizing a viewport")) {
+    return nullptr; /* Offline, it does nothing. */
+  }
 
-  blender::Depsgraph *b_depsgraph = static_cast<blender::Depsgraph *>(
-      PyLong_AsVoidPtr(pydepsgraph));
+  handle->begin_use();
+  SCOPED_DEFER(handle->end_use());
 
   Py_BEGIN_ALLOW_THREADS;
   session->synchronize(*b_depsgraph);
@@ -593,17 +954,21 @@ static PyObject *denoise_func(PyObject * /*self*/, PyObject *args, PyObject *key
   }
 
   /* Get device specification from preferences and scene. */
-  blender::UserDef *b_preferences = static_cast<blender::UserDef *>(
-      PyLong_AsVoidPtr(pypreferences));
-  blender::Scene *b_scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(pyscene));
+  blender::UserDef *b_preferences;
+  blender::Scene *b_scene;
+  blender::ViewLayer *b_view_layer;
+  if (!rna_arg(pypreferences, blender::RNA_Preferences, &b_preferences) ||
+      !rna_arg(pyscene, blender::RNA_Scene, &b_scene) ||
+      !rna_arg(pyviewlayer, blender::RNA_ViewLayer, &b_view_layer))
+  {
+    return nullptr;
+  }
 
   DeviceInfo preferences_device;
   const DeviceInfo pathtrace_device = blender_device_info(
       *b_preferences, *b_scene, true, true, preferences_device);
 
-  /* Get denoising parameters from view layer. */
-  blender::ViewLayer *b_view_layer = static_cast<blender::ViewLayer *>(
-      PyLong_AsVoidPtr(pyviewlayer));
+  /* Get denoising parameters from view layer (`b_view_layer`, above). */
 
   DenoiseParams params = BlenderSync::get_denoise_params(
       *b_scene, b_view_layer, true, preferences_device);
@@ -702,7 +1067,10 @@ static PyObject *debug_flags_update_func(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  blender::Scene *b_scene = static_cast<blender::Scene *>(PyLong_AsVoidPtr(pyscene));
+  blender::Scene *b_scene;
+  if (!rna_arg(pyscene, blender::RNA_Scene, &b_scene)) {
+    return nullptr;
+  }
 
   debug_flags_sync_from_scene(*b_scene);
 
@@ -898,6 +1266,7 @@ static PyMethodDef methods[] = {
     {"exit", exit_func, METH_VARARGS, ""},
     {"create", create_func, METH_VARARGS, ""},
     {"free", free_func, METH_O, ""},
+    {"sessions_destroyed", sessions_destroyed_func, METH_NOARGS, ""},
     {"render", render_func, METH_VARARGS, ""},
     {"render_frame_finish", render_frame_finish_func, METH_VARARGS, ""},
     {"draw", draw_func, METH_VARARGS, ""},
@@ -955,8 +1324,14 @@ static struct PyModuleDef module = {
 
 CCL_NAMESPACE_END
 
+void *blender::CCL_python_module_def()
+{
+  return &ccl::module;
+}
+
 void *blender::CCL_python_module_init()
 {
+  blender::RE_engine_teardown_register(ccl::engine_torn_down);
   PyObject *mod = PyModule_Create(&ccl::module);
 
 #ifdef WITH_OSL

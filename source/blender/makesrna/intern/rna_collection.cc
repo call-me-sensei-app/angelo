@@ -140,11 +140,20 @@ static void rna_Collection_objects_link(Collection *collection,
     return;
   }
   if (!BKE_collection_object_add(bmain, collection, object)) {
-    BKE_reportf(reports,
-                RPT_ERROR,
-                "Object '%s' already in collection '%s'",
-                object->id.name + 2,
-                collection->id.name + 2);
+    if (BKE_collection_has_object(collection, object)) {
+      BKE_reportf(reports,
+                  RPT_ERROR,
+                  "Object '%s' already in collection '%s'",
+                  object->id.name + 2,
+                  collection->id.name + 2);
+    }
+    else { /* Angelo: refused for a dependency cycle (collection.cc), not a duplicate. */
+      BKE_reportf(reports,
+                  RPT_ERROR,
+                  "Object '%s' instances what shows collection '%s', a dependency cycle",
+                  object->id.name + 2,
+                  collection->id.name + 2);
+    }
     return;
   }
 
@@ -261,11 +270,20 @@ static void rna_Collection_children_link(Collection *collection,
     return;
   }
   if (!BKE_collection_child_add(bmain, collection, child)) {
-    BKE_reportf(reports,
-                RPT_ERROR,
-                "Collection '%s' already in collection '%s'",
-                child->id.name + 2,
-                collection->id.name + 2);
+    if (BKE_collection_child_find(collection, child)) {
+      BKE_reportf(reports,
+                  RPT_ERROR,
+                  "Collection '%s' already in collection '%s'",
+                  child->id.name + 2,
+                  collection->id.name + 2);
+    }
+    else { /* Angelo: refused for a dependency cycle (collection.cc), not a duplicate. */
+      BKE_reportf(reports,
+                  RPT_ERROR,
+                  "Collection '%s' shows collection '%s', a dependency cycle",
+                  child->id.name + 2,
+                  collection->id.name + 2);
+    }
     return;
   }
 

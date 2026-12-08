@@ -2278,6 +2278,11 @@ static wmOperatorStatus move_to_collection_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
+  int refused = 0;
+  const int count = BLI_listbase_count(&objects);
+  /* Angelo: where the add puts an object: `collection` or its nearest editable parent (a library
+   * importer's), as #BKE_collection_object_add resolves it. */
+  Collection *placed = BKE_collection_parent_editable_find_recursive(nullptr, collection);
   for (LinkData &link : objects) {
     Object *ob = static_cast<Object *>(link.data);
 
@@ -2287,8 +2292,57 @@ static wmOperatorStatus move_to_collection_exec(bContext *C, wmOperator *op)
     else {
       BKE_collection_object_add(bmain, collection, ob);
     }
+    /* Angelo: refused for a dependency cycle (the object instances what shows the collection); a
+     * move then leaves it where it was. */
+    if (placed == nullptr || !BKE_collection_has_object(placed, ob)) {
+      refused++;
+    }
   }
   objects.free_no_destruct();
+
+  if (refused) {
+    /* A partial refusal is a warning: the rest moved and the operator finishes (one Undo step).
+     * When nothing moved it is an error and nothing is left behind, a new collection included. */
+    const eReportType type = refused == count ? RPT_ERROR : RPT_WARNING;
+    const char *name = BKE_collection_ui_name_get(collection);
+    if (is_link) {
+      if (refused == 1) {
+        BKE_reportf(op->reports,
+                    type,
+                    "1 object not linked: it instances what shows %s, a dependency cycle",
+                    name);
+      }
+      else {
+        BKE_reportf(op->reports,
+                    type,
+                    "%d objects not linked: each instances what shows %s, a dependency cycle",
+                    refused,
+                    name);
+      }
+    }
+    else {
+      if (refused == 1) {
+        BKE_reportf(op->reports,
+                    type,
+                    "1 object not moved: it instances what shows %s, a dependency cycle",
+                    name);
+      }
+      else {
+        BKE_reportf(op->reports,
+                    type,
+                    "%d objects not moved: each instances what shows %s, a dependency cycle",
+                    refused,
+                    name);
+      }
+    }
+    if (refused == count) {
+      if (is_new) {
+        BKE_id_delete(bmain, collection);
+        BKE_main_collection_sync(bmain);
+      }
+      return OPERATOR_CANCELLED;
+    }
+  }
 
   if (is_link) {
     if (single_object != nullptr) {

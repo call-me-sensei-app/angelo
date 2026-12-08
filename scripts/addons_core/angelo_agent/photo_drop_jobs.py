@@ -41,8 +41,8 @@ _handler = None
 @dataclass
 class Placement:
     asset_id: str
-    scene_name: str            # For reading only; the scene is found by its pointer.
-    scene: int                 # The scene's pointer when the photo landed.
+    scene_name: str            # For reading only; the scene is found by its session uid.
+    scene_uid: int             # The scene's session uid when the photo landed (an address changes with Undo).
     point: tuple
     across: tuple
     name: str                  # The photo's file name, for notices.
@@ -98,13 +98,13 @@ def _step(identity, placement, asset):
 
 
 def _window_for(placement):
-    """A window showing the placement's scene, found by its pointer (a scene renamed meanwhile is still it; a file
-    load, which can reuse the address, is ``decide``'s document check), or None."""
+    """A window showing the placement's scene, found by its session uid (a scene renamed meanwhile is still it, and
+    so is the scene after an Undo; a file load is ``decide``'s document check), or None."""
     from . import live_windows
-    if not any(scene.as_pointer() == placement.scene for scene in bpy.data.scenes):
+    if not any(scene.session_uid == placement.scene_uid for scene in bpy.data.scenes):
         return None
     return next((w for w in live_windows.windows(bpy.context.window_manager, temporary=False)
-                 if w.scene.as_pointer() == placement.scene), None)
+                 if w.scene.session_uid == placement.scene_uid), None)
 
 
 def _can_place(window):
@@ -179,7 +179,7 @@ def _draw():
         return
     library, scale = studio.library(), context.preferences.system.ui_scale
     for placement in list(_pending.values()):
-        if placement.scene != scene.as_pointer():
+        if placement.scene_uid != scene.session_uid:
             continue
         text = label(placement, library.assets.get(placement.asset_id))
         spot = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(placement.point))

@@ -150,8 +150,10 @@ def validate_parameters(recipe, parameters):
         raise RefusalError("Choose a documented native recipe", code="VALIDATION")
     if type(parameters) is not dict:
         raise RefusalError("Recipe parameters must be a closed object", code="VALIDATION")
-    result = validate_value({**copy.deepcopy(DEFAULTS[recipe]), **parameters}, read_only.thawed(VALIDATED_RECIPES[recipe]),
-                            "recipe.parameters")
+    from .action_ergonomics import canonicalize_recipe_parameters
+    schema = read_only.thawed(VALIDATED_RECIPES[recipe])
+    parameters = canonicalize_recipe_parameters(parameters, schema)
+    result = validate_value({**copy.deepcopy(DEFAULTS[recipe]), **parameters}, schema, "recipe.parameters")
     if recipe == "fit-dimensions" and result["minimum_scale"] > result["maximum_scale"]:
         raise RefusalError("Approved minimum scale cannot exceed maximum scale", code="VALIDATION")
     if recipe == "simple-animation" and result["start_frame"] >= result["end_frame"]:
@@ -264,12 +266,11 @@ def _outside_scale(obj):
 
 def scale_facts(obj):
     """What ``_scale_operations`` decides by, read from ``obj`` (main thread; attribute reads only)."""
-    from .anim_channels import channelbag
+    from .anim_channels import owner_curves
     animation = getattr(obj, "animation_data", None)
     keyed = False
-    if animation is not None:
-        bag = channelbag(obj)
-        paths = [curve.data_path for curve in (bag.fcurves if bag is not None else ())]
+    if animation is not None:   # Every layer's curves: a keyed scale below an empty active layer still plays.
+        paths = [curve.data_path for curve in owner_curves(obj)]
         paths += [driver.data_path for driver in animation.drivers]
         keyed = any(path in ("scale", "delta_scale") for path in paths) or len(animation.nla_tracks) > 0
     deltas = (list(obj.delta_location), list(obj.delta_rotation_euler), list(obj.delta_scale),

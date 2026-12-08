@@ -79,6 +79,8 @@ def migrate_legacy_data(environ=None, platform=None, home=None):
             f"Both {legacy} and {current} contain data ({describe(found)}). Angelo uses {current} and moved "
             f"nothing. Quit any running Sensei, then merge the remaining items from {legacy} into "
             f"{current} yourself (or rename {legacy}) and restart Angelo."))
+    from . import session_lease
+    session_lease.release_for_migration()
     try:
         moved = move_all(moves, current)
     except OSError as error:

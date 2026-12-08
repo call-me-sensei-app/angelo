@@ -2,10 +2,16 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <cmath>
+#include <numeric>
+
 #include "BKE_attribute_math.hh"
 
 #include "BLI_array.hh"
+#include "BLI_array_utils.hh"
 #include "BLI_generic_virtual_array.hh"
+#include "BLI_math_vector_types.hh"
+#include "BLI_task.hh"
 #include "BLI_virtual_array.hh"
 
 #include "NOD_rna_define.hh"
@@ -17,8 +23,6 @@
 
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
-
-#include <numeric>
 
 namespace blender::nodes::node_geo_field_variance_cc {
 
@@ -159,84 +163,97 @@ class FieldVarianceInput final : public bke::GeometryFieldInput {
     GVArray g_outputs;
 
     g_values.type().to_static_type<int, float, float3>([&]<typename T>() {
-      const VArraySpan<T> values = g_values.typed<T>();
+      const VArray<T> values_varray = g_values.typed<T>();
+      /* Avoid materializing a domain-sized buffer for constant (Single) fields. */
+      if (values_varray.is_single()) {
+        const T single = values_varray.get_internal_single();
+        const T diff = single - single;
+        const T var = diff * diff;
+        g_outputs = VArray<T>::from_single(
+            operation_ == Operation::StdDev ? math::sqrt(var) : var, domain_size);
+        return;
+      }
 
-      if (operation_ == Operation::StdDev) {
-        if (group_indices.is_single()) {
-          const T mean = std::reduce(values.begin(), values.end(), T()) / domain_size;
-          const T sum_of_squared_diffs = std::accumulate(
-              values.begin(), values.end(), T(), [mean](T accumulator, const T &value) {
-                T difference = mean - value;
-                return accumulator + difference * difference;
-              });
-          g_outputs = VArray<T>::from_single(math::sqrt(sum_of_squared_diffs / domain_size),
-                                             domain_size);
-        }
-        else {
-          Map<int, std::pair<T, int>> sum_and_counts;
-          Map<int, T> deviations;
+      const VArraySpan<T> values(values_varray);
+      using AccumType = std::conditional_t<std::is_same_v<T, float3>, double3, double>;
 
-          for (const int i : values.index_range()) {
-            auto &pair = sum_and_counts.lookup_or_add(group_indices[i], std::make_pair(T(), 0));
-            pair.first = pair.first + values[i];
-            pair.second = pair.second + 1;
-          }
-
-          for (const int i : values.index_range()) {
-            const auto &pair = sum_and_counts.lookup(group_indices[i]);
-            T mean = pair.first / pair.second;
-            T deviation = (mean - values[i]);
-            deviation = deviation * deviation;
-
-            T &dev_sum = deviations.lookup_or_add(group_indices[i], T());
-            dev_sum = dev_sum + deviation;
-          }
-
-          Array<T> outputs(domain_size);
-          for (const int i : values.index_range()) {
-            const auto &pair = sum_and_counts.lookup(group_indices[i]);
-            outputs[i] = math::sqrt(deviations.lookup(group_indices[i]) / pair.second);
-          }
-          g_outputs = VArray<T>::from_container(std::move(outputs));
-        }
+      if (group_indices.is_single()) {
+        const AccumType sum = threading::parallel_deterministic_reduce(
+            values.index_range(),
+            4096,
+            AccumType(0),
+            [&](const IndexRange range, AccumType acc) {
+              for (const int64_t i : range) {
+                acc = acc + AccumType(values[i]);
+              }
+              return acc;
+            },
+            [](const AccumType &a, const AccumType &b) { return a + b; });
+        const AccumType mean = sum / double(domain_size);
+        const AccumType sum_of_squared_diffs = threading::parallel_deterministic_reduce(
+            values.index_range(),
+            4096,
+            AccumType(0),
+            [&](const IndexRange range, AccumType acc) {
+              for (const int64_t i : range) {
+                const AccumType difference = mean - AccumType(values[i]);
+                acc = acc + difference * difference;
+              }
+              return acc;
+            },
+            [](const AccumType &a, const AccumType &b) { return a + b; });
+        const AccumType variance = sum_of_squared_diffs / double(domain_size);
+        const AccumType result = operation_ == Operation::StdDev ? math::sqrt(variance) : variance;
+        g_outputs = VArray<T>::from_single(T(result), domain_size);
       }
       else {
-        if (group_indices.is_single()) {
-          const T mean = std::reduce(values.begin(), values.end(), T()) / domain_size;
-          const T sum_of_squared_diffs = std::accumulate(
-              values.begin(), values.end(), T(), [mean](T accumulator, const T &value) {
-                T difference = mean - value;
-                return accumulator + difference * difference;
-              });
-          g_outputs = VArray<T>::from_single(sum_of_squared_diffs / domain_size, domain_size);
+        const VArraySpan<int> group_ids_span(group_indices);
+        Array<int> dense_groups(domain_size, NoInitialization());
+        const int groups_num = array_utils::group_ids_to_indices(
+            group_ids_span, IndexMask(domain_size), dense_groups);
+
+        Array<AccumType> means(groups_num, AccumType(0));
+        Array<int> counts(groups_num, 0);
+        for (const int64_t i : values.index_range()) {
+          const int group = dense_groups[i];
+          means[group] = means[group] + AccumType(values[i]);
+          counts[group]++;
         }
-        else {
-          Map<int, std::pair<T, int>> sum_and_counts;
-          Map<int, T> deviations;
 
-          for (const int i : values.index_range()) {
-            auto &pair = sum_and_counts.lookup_or_add(group_indices[i], std::make_pair(T(), 0));
-            pair.first = pair.first + values[i];
-            pair.second = pair.second + 1;
+        threading::parallel_for(IndexRange(groups_num), 4096, [&](const IndexRange range) {
+          for (const int64_t group : range) {
+            means[group] = means[group] / double(counts[group]);
           }
+        });
 
-          for (const int i : values.index_range()) {
-            const auto &pair = sum_and_counts.lookup(group_indices[i]);
-            T mean = pair.first / pair.second;
-            T deviation = (mean - values[i]);
-            deviation = deviation * deviation;
-
-            T &dev_sum = deviations.lookup_or_add(group_indices[i], T());
-            dev_sum = dev_sum + deviation;
-          }
-
-          Array<T> outputs(domain_size);
-          for (const int i : values.index_range()) {
-            const auto &pair = sum_and_counts.lookup(group_indices[i]);
-            outputs[i] = deviations.lookup(group_indices[i]) / pair.second;
-          }
-          g_outputs = VArray<T>::from_container(std::move(outputs));
+        Array<AccumType> deviations(groups_num, AccumType(0));
+        for (const int64_t i : values.index_range()) {
+          const int group = dense_groups[i];
+          const AccumType difference = means[group] - AccumType(values[i]);
+          deviations[group] = deviations[group] + difference * difference;
         }
+
+        Array<T> results(groups_num, NoInitialization());
+        threading::parallel_for(IndexRange(groups_num), 4096, [&](const IndexRange range) {
+          if (operation_ == Operation::StdDev) {
+            for (const int64_t group : range) {
+              results[group] = T(math::sqrt(deviations[group] / double(counts[group])));
+            }
+          }
+          else {
+            for (const int64_t group : range) {
+              results[group] = T(deviations[group] / double(counts[group]));
+            }
+          }
+        });
+
+        Array<T> outputs(domain_size, NoInitialization());
+        threading::parallel_for(IndexRange(domain_size), 4096, [&](const IndexRange range) {
+          for (const int64_t i : range) {
+            outputs[i] = results[dense_groups[i]];
+          }
+        });
+        g_outputs = VArray<T>::from_container(std::move(outputs));
       }
     });
 

@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Private held-relative Windows metadata I/O; no browser engine or registration."""
 import ctypes
-from .fab_browser_download_file_windows import _WindowsDownloadAPI
+import json
+from pathlib import Path
+import re
+from .fab_browser_download_file_windows import CHUNK, _WindowsDownloadAPI
 
 _LIMIT = 8192
 
@@ -11,6 +14,158 @@ class ProfileUnavailable(RuntimeError):
     def __init__(self, code, *, owner=None):
         self.code, self.owner = code, owner
         super().__init__(code)
+
+
+def _retain(error, owner):
+    try:
+        error.owner = owner
+    except BaseException:
+        raise ProfileUnavailable('PROFILE_OWNER_RETAINED', owner=owner) from error
+
+
+def read_registry_copy(api, handle, limit):
+    """Read a bounded registry copy from its already held native file."""
+    before = api.file_information(handle)
+    if before[1] > limit:
+        raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
+    raw = bytearray()
+    while len(raw) < before[1]:
+        requested = min(CHUNK, before[1] - len(raw))
+        chunk = api.read(handle, requested)
+        if not chunk or len(chunk) > requested:
+            raise ProfileUnavailable('PROFILE_METADATA_CHANGED')
+        raw.extend(chunk)
+    if api.file_information(handle) != before:
+        raise ProfileUnavailable('PROFILE_METADATA_CHANGED')
+    return bytes(raw)
+
+
+def _unique_keys(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError('Duplicate binding field')
+    return row
+
+
+def encode_record(row, *, canonical=True):
+    return json.dumps(row, separators=(',', ':'), ensure_ascii=True, sort_keys=canonical).encode('ascii')
+
+
+def read_record(api, handle):
+    before = api.file_information(handle)
+    if not 0 < before[1] <= _LIMIT:
+        raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
+    api.rewind(handle)
+    raw = api.read(handle, _LIMIT + 1)
+    if len(raw) != before[1] or api.file_information(handle) != before:
+        raise ProfileUnavailable('PROFILE_METADATA_CHANGED')
+    return raw
+
+
+def check_binding_shape(row):
+    keys = {'version', 'sid', 'path', 'volume', 'file_id', 'token', 'state'}
+    if (type(row) is not dict or any(type(key) is not str for key in row) or
+            type(row.get('version')) is not int):
+        raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
+    if row['version'] == 2:
+        keys.add('finish_attempt')
+    if (set(row) != keys or
+            type(row['volume']) is not int or not 0 <= row['volume'] < 2**64 or
+            any(type(row[key]) is not str for key in keys - {'version', 'volume'}) or
+            not re.fullmatch('[0-9a-f]{32}', row['file_id']) or
+            not re.fullmatch('[0-9a-f]{32}', row['token']) or
+            row['state'] not in ('pending', 'retained', 'cleanup_required') or
+            (row['version'] != 1 and (row['version'] != 2 or row['state'] != 'retained' or
+                                     not re.fullmatch('[0-9a-f]{32}', row['finish_attempt'])))):
+        raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
+
+
+def read_binding(root, scratch, handle, prefix):
+    raw = read_record(root._api, handle)
+    try:
+        row = json.loads(raw, object_pairs_hook=_unique_keys)
+    except (ValueError, UnicodeError, RecursionError):
+        raise ProfileUnavailable('PROFILE_METADATA_SHAPE') from None
+    check_binding_shape(row)
+    if row['sid'] != root._sid or (row['version'] == 2 and raw != encode_record(row)):
+        raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
+    path = Path(row['path'])
+    if path.parent != scratch or path.name != prefix + row['token']:
+        raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
+    return row
+
+
+class _ProfileBinding:
+    """A published binding's write/delete handle, held even when the transaction unwinds."""
+    def __init__(self, store, name):
+        self.store, self.name = store, name
+        self.handle = ctypes.c_void_p()
+        self.identity = self._handoff = None
+        self._invalid = False
+
+    def publish(self, row):
+        self.store._current()
+        root = self.store._metadata
+        api = root._api
+        # FILE_CREATE reserves the canonical name itself. A competing entry is
+        # never replaced, and a crash before flush leaves a recovery hold.
+        if not api.file_into(root._handles[-1], self.name, root._sid, self.handle, create=True, write=True):
+            raise ProfileUnavailable('PROFILE_METADATA_COLLISION')
+        self.identity = api.file_identity(self.handle, root._sid)
+        api.write(self.handle, encode_record(row, canonical=row['version'] == 2))
+        self.check(row)
+
+    def acquire(self, row):
+        self.store._current()
+        root = self.store._metadata
+        api = root._api
+        if not api.file_into(root._handles[-1], self.name, root._sid, self.handle, write=True):
+            raise ProfileUnavailable('PROFILE_RECOVERY_REQUIRED')
+        self.identity = api.file_identity(self.handle, root._sid)
+        self.check(row)
+
+    def check(self, row):
+        self.store._current()
+        root = self.store._metadata
+        if self.handle.value is None or self.identity is None:
+            raise ProfileUnavailable('PROFILE_METADATA_OWNER_REQUIRED')
+        if self._invalid:
+            raise ProfileUnavailable('PROFILE_METADATA_CHANGED')
+        try:
+            if root._api.file_identity(self.handle, root._sid) != self.identity:
+                raise ProfileUnavailable('PROFILE_METADATA_CHANGED')
+            # Compare IDs while BOTH objects are held. The observer requests read
+            # only and shares the owner's existing read/write/delete access.
+            with self.store._file(root, self.name, observe=True) as observed:
+                if (observed is None or root._api.file_identity(observed, root._sid) != self.identity or
+                        self.store._binding(self.handle) != row):
+                    raise ProfileUnavailable('PROFILE_METADATA_CHANGED')
+        except ProfileUnavailable as error:
+            if error.code in ('PROFILE_METADATA_CHANGED', 'PROFILE_METADATA_SHAPE'):
+                self._invalid = True
+            raise
+
+    def transition(self, old, new):
+        self.check(old)
+        self.store._metadata._api.write(self.handle, encode_record(new, canonical=new['version'] == 2), rewrite=True)
+
+    def retain(self):
+        # A duplicate keeps the same file object and share reservation across
+        # the checked transition-writer close and same-Store handoff.
+        api = self.store._metadata._api
+        self._handoff = ctypes.c_void_p()
+        api.duplicate_into(self.handle, self._handoff)
+        self.close()
+        self.handle, self._handoff = self._handoff, None
+
+    def close(self):
+        api = self.store._metadata._api
+        try:
+            api.known()
+            api.close(self.handle)
+        except BaseException:
+            self.store._uncertain = True
+            raise
 
 
 class _SessionAPI(_WindowsDownloadAPI):
@@ -24,7 +179,10 @@ class _SessionAPI(_WindowsDownloadAPI):
         self.user.FindWindowExW.restype = w.HWND
         for name, args in (
             ('WriteFile', (w.HANDLE, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p)),
+            ('SetEndOfFile', (w.HANDLE,)),
             ('FlushFileBuffers', (w.HANDLE,)),
+            ('DuplicateHandle', (w.HANDLE, w.HANDLE, w.HANDLE, ctypes.POINTER(w.HANDLE),
+                                 w.DWORD, w.BOOL, w.DWORD)),
             ('LockFileEx', (w.HANDLE, w.DWORD, w.DWORD, w.DWORD, w.DWORD, ctypes.c_void_p)),
         ):
             function = getattr(self.k, name)
@@ -33,6 +191,12 @@ class _SessionAPI(_WindowsDownloadAPI):
         self.k.GetFinalPathNameByHandleW.restype = w.DWORD
         self.k.GetDriveTypeW.argtypes = (w.LPCWSTR,)
         self.k.GetDriveTypeW.restype = w.UINT
+        self.k.GetVolumeInformationByHandleW.argtypes = (
+            w.HANDLE, w.LPWSTR, w.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, w.LPWSTR, w.DWORD)
+        self.k.GetVolumeInformationByHandleW.restype = w.BOOL
+        self.n.NtSetInformationFile.argtypes = (w.HANDLE, ctypes.POINTER(self.IOStatus), ctypes.c_void_p,
+                                               w.DWORD, ctypes.c_int)
+        self.n.NtSetInformationFile.restype = ctypes.c_int32
 
     def known(self):
         if (self._session_pending is not None or getattr(self, '_pending_open', None) is not None or
@@ -83,7 +247,8 @@ class _SessionAPI(_WindowsDownloadAPI):
             if self._pending_create is None:
                 self._release_temporary(2)
 
-    def file_into(self, parent, name, sid, output, *, create=False, write=False, shared=False, delete=True):
+    def file_into(self, parent, name, sid, output, *, create=False, write=False, shared=False, delete=True,
+                  share_delete=False):
         self.known()
         if (type(name) is not str or not name or name in ('.', '..') or
                 any(c in name for c in ('\\', '/', ':', '\0'))):
@@ -107,9 +272,10 @@ class _SessionAPI(_WindowsDownloadAPI):
         self._session_pending = arena  # Publish every output/buffer BEFORE native acquisition.
         access = 0x00020000 | 0x80 | 0x00100000 | 0x1 | (0x00010000 if delete else 0)
         if write:
-            access |= 0x2
+            # Byte locks keep FILE_WRITE_DATA. Metadata writers use FILE_GENERIC_WRITE for flushing.
+            access |= 0x2 if shared else 0x00120116
         status = self.n.NtCreateFile(ctypes.byref(output), access, ctypes.byref(attributes),
-            ctypes.byref(ios), None, 0x80, 3 if shared else 1, 2 if create else 1,
+            ctypes.byref(ios), None, 0x80, 7 if share_delete else (3 if shared else 1), 2 if create else 1,
             0x40 | 0x20 | 0x00200000, None, 0)  # NON_DIRECTORY/SYNCHRONOUS/OPEN_REPARSE_POINT.
         unsigned = status & 0xffffffff
         if status == 0 and output.value and ios.value.status == 0 and ios.information == (2 if create else 1):
@@ -152,31 +318,69 @@ class _SessionAPI(_WindowsDownloadAPI):
             raise ProfileUnavailable('PROFILE_BUSY')
         raise ProfileUnavailable('PROFILE_LOCK_UNPROVED', owner=self)
 
-    def write(self, handle, payload):
+    def write(self, handle, payload, *, rewrite=False):
         self.known()
         if type(payload) is not bytes or len(payload) > _LIMIT:
             raise ProfileUnavailable('PROFILE_METADATA_SHAPE')
         buffer, count = ctypes.create_string_buffer(payload), self.w.DWORD()
+        if rewrite:
+            self.rewind(handle)
         self._session_pending = (handle, buffer, count)
         if not self.k.WriteFile(handle, buffer, len(payload), ctypes.byref(count), None) or count.value != len(payload):
             raise ProfileUnavailable('PROFILE_METADATA_WRITE_UNPROVED', owner=self)
         self._session_pending = (handle,)
+        if rewrite and not self.k.SetEndOfFile(handle):
+            raise ProfileUnavailable('PROFILE_METADATA_TRUNCATE_UNPROVED', owner=self)
         if not self.k.FlushFileBuffers(handle):
             raise ProfileUnavailable('PROFILE_METADATA_FLUSH_UNPROVED', owner=self)
         self._session_pending = None
 
-    def replace(self, handle, parent, name):
+    def duplicate_into(self, handle, output):
         self.known()
+        process = self.k.GetCurrentProcess()
+        self._session_pending = (handle, output)
+        if not self.k.DuplicateHandle(process, handle, process, ctypes.byref(output), 0, False, 2) or not output.value:
+            raise ProfileUnavailable('PROFILE_METADATA_DUPLICATE_UNPROVED', owner=self)
+        self._session_pending = None
+
+    def mark_binding_delete(self, handle):
+        self.known()
+        flag = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile.
+        self._session_pending = (handle, flag)
+        if not self.k.SetFileInformationByHandle(handle, 4, ctypes.byref(flag), ctypes.sizeof(flag)):
+            if ctypes.get_last_error() in (5, 32):  # Definite access/share refusal.
+                self._session_pending = None
+                raise ProfileUnavailable('PROFILE_METADATA_DELETE_REFUSED', owner=self)
+            raise ProfileUnavailable('PROFILE_METADATA_DELETE_UNPROVED', owner=self)
+        self._session_pending = None
+
+    def require_finish_volume(self, parent, drive):
+        self.known()
+        fs = ctypes.create_unicode_buffer(16)
+        if (self.k.GetDriveTypeW(drive) != 3 or  # DRIVE_FIXED
+                not self.k.GetVolumeInformationByHandleW(parent, None, 0, None, None, None, fs, len(fs)) or
+                fs.value != 'NTFS'):
+            raise ProfileUnavailable('PROFILE_FINISH_VOLUME_UNPROVED', owner=self)
+
+    def rename_finish(self, handle, parent, name):
+        """Publish a prepared file relative to the held root using FileRenameInformation."""
+        self.known()
+        if not re.fullmatch(r'[a-z-]+\.json', name):
+            raise ProfileUnavailable('PROFILE_METADATA_NAME')
         raw = name.encode('utf-16-le')
+
         class Rename(ctypes.Structure):
             _fields_ = [('replace', ctypes.c_ubyte), ('root', ctypes.c_void_p),
-                        ('length', ctypes.c_uint32), ('name', ctypes.c_uint16 * (len(raw) // 2))]
-        value = Rename()
-        value.replace, value.root, value.length = 1, parent.value, len(raw)
-        ctypes.memmove(ctypes.addressof(value) + Rename.name.offset, raw, len(raw))
-        self._session_pending = (handle, parent, value)
-        if not self.k.SetFileInformationByHandle(handle, 3, ctypes.byref(value), ctypes.sizeof(value)):
-            raise ProfileUnavailable('PROFILE_METADATA_RENAME_UNPROVED', owner=self)
+                        ('length', ctypes.c_uint32), ('name', ctypes.c_ubyte * len(raw))]
+
+        value = Rename(0, parent.value, len(raw))  # ReplaceIfExists is false, including on collision.
+        value.name[:] = raw
+        ios = self.IOStatus()
+        ios.value.status = 0x103
+        self._session_pending = (handle, parent, value, ios)
+        status = self.n.NtSetInformationFile(handle, ctypes.byref(ios), ctypes.byref(value), ctypes.sizeof(value), 10)
+        if status != 0 or ios.value.status != 0:
+            raise ProfileUnavailable('PROFILE_FINISH_PUBLICATION_UNPROVED', owner=self)
         self._session_pending = None
 
     def observed_busy(self, path):

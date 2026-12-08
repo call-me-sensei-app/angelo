@@ -85,6 +85,10 @@ TEST_F(JobReportsTest, PrefersTheUntranslatedText)
   EXPECT_EQ(capture.reports()[0].text, "No camera found in scene");
   EXPECT_EQ(capture.reports()[1].text, "Same text");
   EXPECT_EQ(capture.reports()[2].text, "Only a message");
+  /* And what the person read, in their language, for their own view of the failure. */
+  EXPECT_EQ(capture.reports()[0].shown, "カメラがありません");
+  EXPECT_EQ(capture.reports()[1].shown, "Same text");
+  EXPECT_EQ(capture.reports()[2].shown, "Only a message");
 }
 
 TEST_F(JobReportsTest, AFullRunDropsItsOldestWarningFirst)

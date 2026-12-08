@@ -4,7 +4,8 @@
 
 Contract and the administrator's guide: doc/angelo/enterprise_policy.rst.
 
-Sources, highest precedence first (a key set by an earlier source wins):
+Sources, highest precedence first (a key set by an earlier source wins; a
+switch or the app list several sources set takes the strictest of them):
 
 * macOS: managed preferences for the domain ``studio.hyperbond.angelo``,
   delivered by an MDM configuration profile. The device-level file
@@ -34,17 +35,17 @@ Standard library only; no bpy. ``current()`` caches the policy for the
 session; nothing a person does in the app changes it.
 """
 
-import json
 import os
-import plistlib
-import re
 import sys
-import uuid
 from dataclasses import dataclass, replace
 
-from . import product_env
+from . import policy_cache, product_env
+from .policy_files import MAX_FILE, _read, _read_json, _read_plist  # noqa: F401  (their home)
+from .policy_cache import begin_read, check_reads_with, machine, machine_checked, publish, reload_checked  # noqa: F401
 from .display_text import Text
-from .team_view import UNSAFE_TEXT
+from .managed_organization import (ORG_FIELDS, ORG_LISTS, ORG_REQUIREMENTS, strictest as _strictest,  # noqa: F401
+                                  until_signed_in, with_kept_organization, with_organization)
+from .policy_values import _boolean, _domains, _feed_url, _file, _organization, _text, _url
 from .ui_text import n_
 
 DOMAIN = "studio.hyperbond.angelo"  # The bundle identifier (doc/angelo/app_identity.rst).
@@ -52,8 +53,9 @@ MAC_DIRECTORY = "/Library/Managed Preferences"  # i18n: filesystem path
 WINDOWS_KEY = r"SOFTWARE\Policies\Hyperbond\Angelo"  # i18n: registry key path
 LINUX_FILE = "/etc/angelo/policy.json"
 TEST_FILE_VARIABLE = "POLICY_FILE"  # ANGELO_POLICY_FILE
-MAX_FILE = 64 * 1024
 
+NARROW = {"allow": False, "require": True, "disable": True}   # The one value of a kind that only takes access away.
+NARROWS = frozenset(NARROW) | {"apps"}   # Kinds every source can only narrow (``combine``: the stricter value wins).
 # Policy key -> (Policy field, kind).
 KEYS = {
     "ConsoleURL": ("console_url", "url"),
@@ -63,6 +65,10 @@ KEYS = {
     "EmailDomains": ("email_domains", "domains"),
     "AllowPersonalConnections": ("allow_personal_connections", "allow"),
     "AllowLocalCLIAccess": ("allow_local_cli_access", "allow"),
+    "AllowExternalApps": ("allow_external_apps", "allow"),
+    "ExternalApps": ("external_app_kinds", "apps"),
+    "AllowExternalAppSteering": ("allow_external_app_steering", "allow"),
+    "AllowAddOnServers": ("allow_add_on_servers", "allow"),
     "AllowVoice": ("allow_voice", "allow"),
     "AllowAutoApproval": ("allow_auto_approval", "allow"),
     "RequireAskForEdits": ("require_ask_for_edits", "require"),
@@ -77,8 +83,6 @@ KEYS = {
 # A key that applies only beside another: an organization's own model servers run on that organization's seats only.
 REQUIRES = {"CustomEndpoints": ("Organization",)}
 INVALID = "invalid"  # console_url / gateway_url / organization when the managed value can't be used.
-_TRUE, _FALSE = {"1", "true", "yes", "on"}, {"0", "false", "no", "off"}
-_DOMAIN = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 
 
 @dataclass(frozen=True)
@@ -92,6 +96,10 @@ class Policy:
     email_domains: tuple = ()
     allow_personal_connections: bool = True
     allow_local_cli_access: bool = True
+    allow_external_apps: bool = True      # False: no app connected over Angelo's MCP may use it (app_policy).
+    external_app_kinds: tuple | None = None    # The app kinds that may (app_policy.APPS); None: any.
+    allow_external_app_steering: bool = True   # False: apps may only look and stop.
+    allow_add_on_servers: bool = True     # False: add-ons Angelo doesn't ship can't accept connections (addon_servers).
     allow_voice: bool = True
     allow_collaborators: bool = True
     allow_auto_approval: bool = True      # False: no script runs unreviewed (chat trust, Always allow scripts).
@@ -109,7 +117,10 @@ class Policy:
     problems: tuple = ()            # Managed keys whose values were unusable and applied restrictively.
     ignored: tuple = ()             # Keys of the person's own file (ANGELO_POLICY_FILE) left out: they only narrow.
     file_problems: tuple = ()       # Keys of the person's own file whose values were unusable (applied restrictively).
-    organization_keys: frozenset = frozenset()  # The organization's app-policy switches that restrict (off, or required).
+    organization_keys: frozenset = frozenset()  # The organization's app-policy switches that restrict (off or required).
+    # Fields the strictest turned off (or on) only because a required team sign-in has no organization policy known
+    # yet (``until_signed_in``): what refuses them says to sign in, not that the organization refused (delta S3).
+    awaiting_sign_in: frozenset = frozenset()
 
     @property
     def managed(self):
@@ -122,66 +133,6 @@ class Policy:
 
     def locked(self, key):
         return key in self.keys
-
-
-def _boolean(value):
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        return {0: False, 1: True}.get(value)
-    if isinstance(value, str):
-        text = value.strip().lower()
-        return True if text in _TRUE else False if text in _FALSE else None
-    return None
-
-
-def _url(value):
-    from .team_endpoints import parse_origin
-    try:
-        origin = parse_origin(value, "policy")
-    except ValueError:
-        return None
-    return origin.url if origin.scheme == "https" else None  # Managed origins are always https.
-
-
-def _feed_url(value):
-    """An https link with a host and path, no credentials, query or spaces (the feed itself stays signed)."""
-    from urllib.parse import urlsplit
-    text = value.strip() if isinstance(value, str) else ""
-    try:
-        parts = urlsplit(text)
-        port = parts.port
-    except ValueError:
-        return None
-    if (parts.scheme != "https" or not parts.hostname or parts.username or parts.password or port not in {None, 443}
-            or parts.query or parts.fragment or len(text) > 2048 or any(ord(c) < 33 for c in text)):
-        return None
-    return text
-
-
-def _organization(value):
-    try:
-        return str(uuid.UUID(str(value).strip()))
-    except (ValueError, AttributeError):
-        return None
-
-
-def _domains(value):
-    items = value.replace(",", " ").split() if isinstance(value, str) else value
-    if not isinstance(items, (list, tuple)) or not items:
-        return None
-    domains = tuple(dict.fromkeys(str(item).strip().lower().lstrip("@") for item in items))
-    return domains if all(_DOMAIN.fullmatch(d) for d in domains) else None
-
-
-def _file(value):
-    path = value.strip() if isinstance(value, str) else ""
-    return path if path and os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.R_OK) else None
-
-
-def _text(value):
-    text = value.strip() if isinstance(value, str) else ""
-    return text if 0 < len(text) <= 200 and not UNSAFE_TEXT.search(text) else None
 
 
 def parse(entries):
@@ -218,6 +169,11 @@ def parse(entries):
             parsed, left_out = endpoints(value, source="policy")   # A list (plist array), or its JSON text (a registry string).
             if left_out:   # Each unusable entry is off, never half-applied; the usable ones still apply.
                 problems.append(key)
+        elif kind == "apps":
+            from .app_policy import parse_apps
+            parsed, unusable = parse_apps(value)
+            if unusable:   # An unknown id is left out (the others apply), never read as "any app".
+                problems.append(key)
         elif kind == "domains":
             parsed = _domains(value)
             if parsed is None:  # Unusable domains admit no email: sign-in is refused, never widened.
@@ -231,18 +187,31 @@ def parse(entries):
     return fields, problems
 
 
+def _stricter(kind, first, second):
+    """The stricter of two values of a key that only narrows (a switch, the app list)."""
+    if kind == "apps":
+        from .app_policy import narrowest
+        return narrowest(first, second)
+    return (first and second) if kind == "allow" else (first or second)
+
+
 def combine(sources):
-    """The effective policy from ``[(label, {key: value}), …]``, highest precedence first."""
+    """The effective policy from ``[(label, {key: value}), …]``, highest precedence first: a key an earlier source
+    sets wins, except a switch or the app list, where a later source can still narrow (the stricter value wins,
+    break-it review 1ba66edb0e0, N5)."""
     fields, keys, labels, problems = {}, set(), [], []
     for label, entries in sources:
-        entries = {k: v for k, v in entries.items() if k in KEYS and k not in keys}
+        entries = {k: v for k, v in entries.items() if k in KEYS and (k not in keys or KEYS[k][1] in NARROWS)}
         if not entries:
             continue
         parsed, invalid = parse(entries)
         labels.append(label)
-        problems += invalid
+        problems += [key for key in invalid if key not in problems]
+        for key in entries:
+            name, kind = KEYS[key]
+            if name in parsed:
+                fields[name] = _stricter(kind, fields[name], parsed[name]) if key in keys else parsed[name]
         keys.update(entries)
-        fields.update(parsed)
     for key, needed in REQUIRES.items():
         # An organization's own model servers run on that organization's seats only: without a usable Organization
         # they would run (and count usage) on whichever team signs in, so they are off and the problem is shown.
@@ -251,27 +220,6 @@ def combine(sources):
             fields[name] = ()
             problems += [] if key in problems else [key]
     return replace(Policy(), **fields, keys=frozenset(keys), sources=tuple(labels), problems=tuple(problems))
-
-
-def _read_plist(path):
-    """A plist file's top-level dictionary; None when it is missing, oversized or not a dictionary."""
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read(MAX_FILE + 1)
-        value = plistlib.loads(data) if len(data) <= MAX_FILE else None
-    except (OSError, ValueError, plistlib.InvalidFileException):
-        return None
-    return value if isinstance(value, dict) else None
-
-
-def _read_json(path):
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read(MAX_FILE + 1)
-        value = json.loads(data) if len(data) <= MAX_FILE else None
-    except (OSError, ValueError, RecursionError):   # Too deep for the parser: no policy, never an error.
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def _user_name():
@@ -290,37 +238,11 @@ def mac_sources(read=_read_plist, user=None):
     return [(path, value) for path in paths for value in [read(path)] if value is not None]
 
 
-def windows_sources(registry=None):
-    """HKLM then HKCU policy values; ``registry`` is ``winreg`` (a fake in tests)."""
-    if registry is None:
-        import winreg as registry
+def windows_sources(registry=None, failed=None, opened=None):
+    """HKLM then HKCU policy values; ``registry`` is ``winreg`` (a fake in tests); ``failed``, ``opened``:
+    ``policy_windows``."""
     from . import policy_windows
-    output, machine = [], policy_windows.Variables(registry)
-    for hive, label in ((registry.HKEY_LOCAL_MACHINE, "HKEY_LOCAL_MACHINE"),
-                        (registry.HKEY_CURRENT_USER, "HKEY_CURRENT_USER")):
-        try:
-            key = registry.OpenKey(hive, WINDOWS_KEY, 0, registry.KEY_READ | getattr(registry, "KEY_WOW64_64KEY", 0))
-        except OSError:
-            continue  # No policy at this level.
-        values = {}
-        try:
-            index = 0
-            while index < 256:
-                try:
-                    name, value, kind = registry.EnumValue(key, index)
-                except OSError:
-                    break
-                if kind == registry.REG_EXPAND_SZ and isinstance(value, str):
-                    # Group Policy's "expandable string" (e.g. %ProgramData%\roots.pem), from the machine alone.
-                    value = machine.expand(value)
-                if kind in {registry.REG_DWORD, registry.REG_SZ, registry.REG_EXPAND_SZ, registry.REG_MULTI_SZ}:
-                    values[name] = value
-                index += 1
-        finally:
-            registry.CloseKey(key)
-        if values:
-            output.append(("%s\\%s" % (label, WINDOWS_KEY), values))
-    return output
+    return policy_windows.sources(WINDOWS_KEY, registry, failed, opened)
 
 
 def load(platform=None, environ=None, *, mac=mac_sources, windows=windows_sources, read_json=_read_json):
@@ -356,7 +278,7 @@ def with_person_file(sources, label, value):
                    file_problems=file_problems)
 
 
-NARROW = {"allow": False, "require": True, "disable": True}   # The one value of a kind that only takes access away.
+
 
 
 def narrowing(entries):
@@ -376,32 +298,19 @@ def narrowing(entries):
     return kept, tuple(ignored)
 
 
-_current = None
 _organization_source = None   # A callable returning the signed-in organization's app policy (team_view.org_policy).
-ORG_FIELDS = {"allowPersonalConnections": "allow_personal_connections", "allowLocalCliAccess": "allow_local_cli_access",
-              "allowAutoApproval": "allow_auto_approval", "allowVoice": "allow_voice", "allowCollaborators": "allow_collaborators"}
-ORG_REQUIREMENTS = {"requireAskForEdits": "require_ask_for_edits"}  # On when either policy requires it.
 
 
-def machine():
-    """This computer's policy, read on first use (the organization's never changes it)."""
-    global _current
-    if _current is None:
-        _current = load()
-    return _current
-
-
-def reload():
+def reload(**readers):
     """This computer's policy as its sources say now, cached for ``machine()``: a long-lived process that must follow
-    an admin's change (the MCP launcher, at every headless call; break-it review FR-M3) reads it again."""
-    global _current
-    _current = load()
-    return _current
+    an admin's change (the MCP launcher, at every headless call; break-it review FR-M3) reads it again. ``readers``
+    go to ``load``. Reads are published in order with their verdicts (``policy_cache``)."""
+    return reload_checked(**readers)[0]
 
 
 # Fields that only say where values came from, or what was left out or unusable: they decide nothing a process may do.
 DISPLAY_FIELDS = frozenset({"keys", "sources", "problems", "organization_keys", "admin_contact", "ignored",
-                            "file_problems"})
+                            "file_problems", "awaiting_sign_in"})
 
 
 def effective(policy):
@@ -409,26 +318,54 @@ def effective(policy):
     return replace(policy, **{name: getattr(Policy(), name) for name in DISPLAY_FIELDS})
 
 
-def current():
-    """The effective policy: the machine policy, made stricter by the signed-in organization's app policy."""
+_combined = (None, None, None)   # (machine policy, organization policy, their combination): ``current``'s last answer.
+_organization_known = False      # Whether it included an organization's policy (``organization_known``).
+UNKNOWN = "unknown"   # ``_combined``'s organization while a required team sign-in has none known.
+
+
+def current(machine_policy=None):
+    """``machine_policy``: the machine snapshot to combine (``machine_checked``'s), else ``machine()``. The effective policy: the machine policy, made stricter by the signed-in organization's app policy. Under a
+    required team sign-in with no organization policy known (signed out, a deleted or overridden copy), the strictest
+    one: what the organization allows is unknown, so nothing it could refuse is allowed (break-it delta review M2).
+    Kept while neither changes (it is read for every external app command, ``ExternalHost.drain``)."""
+    global _combined, _organization_known
     organization = _organization_source() if _organization_source is not None else None
-    return with_organization(machine(), organization) if organization else machine()
+    policy = machine_policy if machine_policy is not None else machine()
+    _organization_known = organization is not None   # {}: signed in, and the organization narrows nothing.
+    if organization is None and policy.team_only:
+        if _combined[0] is not policy or _combined[1] != UNKNOWN:
+            _combined = (policy, UNKNOWN, until_signed_in(policy))
+        return _combined[2]
+    if organization and (_combined[0] is not policy or _combined[1] != organization):
+        _combined = (policy, dict(organization), with_organization(policy, organization))
+    return _combined[2] if organization else policy
 
 
-def with_organization(policy, organization):
-    """The stricter of the two for every switch; the machine's admin contact first.
+def off_reason(policy, name, template):
+    """Why ``policy`` turns field ``name`` off: ``template`` (the organization or this computer refused it), or
+    ``SIGN_IN_REQUIRED`` while that is only because a required team sign-in hasn't happened (delta review S3)."""
+    return Text(SIGN_IN_REQUIRED) if name in getattr(policy, "awaiting_sign_in", ()) else Text(template)
 
-    Only the machine policy pins where to sign in (ConsoleURL, GatewayURL,
-    Organization, EmailDomains, RequireTeamSignIn) and adds TLS roots: the
-    organization's policy arrives only after a sign-in it could not have chosen.
-    """
-    stricter = {name: getattr(policy, name) and organization.get(key, True) is True for key, name in ORG_FIELDS.items()}
-    stricter.update({name: getattr(policy, name) or organization.get(key) is True
-                     for key, name in ORG_REQUIREMENTS.items()})
-    restricted = frozenset(key for key, name in ORG_FIELDS.items() if not organization.get(key, True)) | frozenset(
-        key for key in ORG_REQUIREMENTS if organization.get(key) is True)
-    return replace(policy, **stricter, admin_contact=policy.admin_contact or organization.get("adminContact", ""),
-                   organization_keys=restricted)
+
+def can_sign_in_now(policy, name):
+    """Whether field ``name`` is off only until a required team sign-in, and signing in can start here (the team account
+    is set up and this computer's policy leaves sign-in usable): its refusal offers the sign-in (UI/UX audit MP-11)."""
+    if name not in getattr(policy, "awaiting_sign_in", ()) or sign_in_problem(policy) is not None:
+        return False
+    try:
+        from . import team_account_ui
+    except ImportError:   # No Blender (a host process): there is no team account to sign in with.
+        return False
+    return team_account_ui.account() is not None
+
+
+def is_off_reason(reason, template):
+    """Whether ``reason`` (a ``Text`` or text) is ``off_reason``'s for ``template``: the policy's own lock line."""
+    return getattr(reason, "template", None) in {template, SIGN_IN_REQUIRED}
+
+
+def organization_known():   # Signed in, or the copy kept offline: addon_servers' rule for a required team sign-in.
+    return _organization_known
 
 
 def set_organization_source(source):
@@ -439,8 +376,9 @@ def set_organization_source(source):
 
 def reset(policy=None):
     """Tests and add-on reload: forget (or replace) the cached machine policy and the organization's."""
-    global _current, _organization_source
-    _current, _organization_source = policy, None
+    global _organization_source, _combined, _organization_known
+    _organization_source, _combined, _organization_known = None, (None, None, None), False
+    policy_cache.reset(policy)
 
 
 # What the person sees. Templates (ui_text.n_) with named fields, translated where shown.
@@ -492,7 +430,7 @@ def admit(policy, org_id, email):
 def personal_refusal(policy, team_signed_in):
     """Why a personal connection (a subscription or an API key) may not be used now, or None."""
     if not policy.allow_personal_connections:
-        return Text(PERSONAL_OFF)
+        return off_reason(policy, "allow_personal_connections", PERSONAL_OFF)
     if policy.require_team_sign_in and not team_signed_in:
         return Text(SIGN_IN_REQUIRED)
     return None

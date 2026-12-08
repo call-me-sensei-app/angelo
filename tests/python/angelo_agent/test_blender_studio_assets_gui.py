@@ -362,8 +362,8 @@ def library_space(directory):
     active = card_host._active
     confirm = next((rect for rect, action, _value in (active.plan.hits if active and active.plan else [])
                     if action == "confirm"), None)
-    check("turn_off_card_offers_its_confirm", confirm is not None and active.area == area.as_pointer(),
-          [active.area == area.as_pointer() if active else None, confirm])
+    check("turn_off_card_offers_its_confirm", confirm is not None and active.area == area.session_uid,
+          [active.area == area.session_uid if active else None, confirm])
     if confirm is not None:
         if not active.card.free:   # A scene links a library model (the linked drop above): the card leaves "Also
             # delete its copies" unticked; this suite frees them, so it ticks the box first, as a person would.

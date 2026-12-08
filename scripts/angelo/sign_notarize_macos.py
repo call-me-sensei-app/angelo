@@ -76,6 +76,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import dmg_macos  # noqa: E402
 import macho  # noqa: E402
+import macos_reach_siblings  # noqa: E402  (beside this file; the bundle check shares its rule)
 import release_checks  # noqa: E402
 import release_downloads  # noqa: E402
 import release_launch_checks  # noqa: E402
@@ -187,6 +188,9 @@ def bundle_problems(app, code, links):
         for name in info.rpaths:
             if not macho.is_relative_path(name):
                 problems.append("%s has the absolute LC_RPATH %s" % (relative, name))
+        for name in macos_reach_siblings.unreached_siblings(path, info):
+            problems.append("%s loads @rpath/%s beside it, which no LC_RPATH reaches (the build's "
+                            "macos_reach_siblings.py gives it @loader_path)" % (relative, name))
     return problems
 
 
@@ -442,18 +446,22 @@ def release(arguments, runner, platform=sys.platform):
         # Under /tmp, never the per-user temporary folder: the window background's alias in .DS_Store records the
         # path of the writable image it was styled on (doc/angelo/releasing.rst, "No builder paths").
         with tempfile.TemporaryDirectory(prefix="angelo-dmg-", dir=dmg_macos.WORK_ROOT) as folder:
-            image, layout = dmg_macos.build(staged, out, Path(folder), IDENTITY, not arguments.unstyled_dmg, runner)
-            sign = ["codesign", "--force", "--sign", identity, "--timestamp=none" if identity == "-" else "--timestamp"]
-            runner(sign + (["--keychain", arguments.keychain] if arguments.keychain else []) + [str(image)])
-            runner(["codesign", "--verify", "--strict", "--verbose=2", str(image)])
-            receipt["dmg"] = {"name": image.name, "styled": not arguments.unstyled_dmg, "window": layout}
-            if notarizing:
-                receipt["notarization"] = notarize(image, arguments.notary_profile, arguments.keychain, Path(folder),
-                                                   runner)
-                receipt["dmg"]["app_gatekeeper"] = dmg_macos.check_contents(
-                    image, staged.name, not arguments.unstyled_dmg, Path(folder), runner, gatekeeper=True)
-                receipt["notarized"] = True
-            receipt["dmg"].update(bytes=image.stat().st_size, sha256=sha256(image))
+            image, layout = dmg_macos.build(staged, out, Path(folder), IDENTITY, not arguments.unstyled_dmg, runner,
+                                            promote_image=False)
+            with dmg_macos.promoted(image) as done:
+                sign = ["codesign", "--force", "--sign", identity,
+                        "--timestamp=none" if identity == "-" else "--timestamp"]
+                runner(sign + (["--keychain", arguments.keychain] if arguments.keychain else []) + [str(image)])
+                runner(["codesign", "--verify", "--strict", "--verbose=2", str(image)])
+                receipt["dmg"] = {"styled": not arguments.unstyled_dmg, "window": layout}
+                if notarizing:
+                    receipt["notarization"] = notarize(image, arguments.notary_profile, arguments.keychain,
+                                                       Path(folder), runner)
+                    receipt["dmg"]["app_gatekeeper"] = dmg_macos.check_contents(
+                        image, staged.name, not arguments.unstyled_dmg, Path(folder), runner, gatekeeper=True)
+                    receipt["notarized"] = True
+            image = done.final
+            receipt["dmg"].update(name=image.name, bytes=image.stat().st_size, sha256=sha256(image))
             receipt["feed_download"] = "macos-arm64=%s=%s" % (
                 release_downloads.url(IDENTITY["version"]["label"], image.name), image)
     receipt["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")

@@ -31,7 +31,8 @@ def expand_types(text, definitions):
         is_property = following.startswith(":") or following.startswith("?:")
         if token in definitions and not is_property:
             expanded = expand_types(definitions[token], definitions)
-            result.append("(%s)" % expanded if following == "[]" and "|" in expanded else expanded)
+            result.append("(%s)" % expanded if following == "[]" and codex_reference.needs_brackets(expanded)
+                          else expanded)   # The renderer's own rule: a top-level union only.
         else:
             result.append(token)
     return "".join(result)

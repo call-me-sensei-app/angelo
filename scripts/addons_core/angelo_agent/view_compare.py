@@ -196,7 +196,7 @@ def encoder(rows, compare=PAIR, alpha=None, target=None, facts=None, depth=None,
     """
     def encode(rgba, width, height):
         import numpy
-        view = numpy.frombuffer(bytes(rgba), dtype=numpy.uint8).reshape(height, width, 4)[::-1]
+        view = numpy.frombuffer(memoryview(rgba).cast("B"), dtype=numpy.uint8).reshape(height, width, 4)[::-1]
         if compare != OUTLINE and target is not None:   # With targets, a pair or overlay states OUTLINE's measures.
             measure(rows, alpha, target, facts, depth, camera)
         if compare == OVERLAY:
@@ -210,7 +210,7 @@ def encoder(rows, compare=PAIR, alpha=None, target=None, facts=None, depth=None,
             sheet[..., 3] = 255
             sheet[:, :width] = rows
             sheet[:, width + GAP:] = view
-        return encode_png(sheet.tobytes(), sheet.shape[1], height, bottom_up=False)
+        return encode_png(sheet, sheet.shape[1], height, bottom_up=False)
     return encode
 
 
@@ -273,28 +273,32 @@ def prepare(plans, window=None, objects=()):
     An image several pairs of one call share is decoded once for each size it is shown at; OUTLINE plans
     also get the targets' silhouette at their camera (``view_silhouette``), the targets read once.
     """
-    decoded, shapes = {}, None
-    for plan in plans:
-        pair = plan.get("pair")
-        if pair is not None:
-            key = (pair["id"], plan["width"], plan["height"])
-            if key not in decoded:
-                decoded[key] = tile(pair, (plan["width"], plan["height"]))
-            rows, pair["transparent"], alpha = decoded[key]
-            compare = plan["item"].get("compare", PAIR) if type(plan.get("item")) is dict else PAIR
-            if compare != OUTLINE and not objects:
-                plan["encode"] = encoder(rows, compare)
-                continue
-            from . import view_silhouette
-            if shapes is None:
-                shapes = view_silhouette.geometry(window, objects)
-            mask, depth, plan["outline"] = view_silhouette.draw(shapes[0], plan["camera"], plan["width"],
-                                                                plan["height"])
-            plan["outline"].pop("strands", None)
-            for key in ("not_drawn", "particle_hair_cut_at_points"):
-                if shapes[1].get(key):
-                    plan["outline"][key] = shapes[1][key]
-            plan["encode"] = encoder(rows, compare, alpha, mask, plan["outline"], depth, plan["camera"])
+    decoded, shapes, offscreens = {}, None, {}
+    try:
+        for plan in plans:
+            pair = plan.get("pair")
+            if pair is not None:
+                key = (pair["id"], plan["width"], plan["height"])
+                if key not in decoded:
+                    decoded[key] = tile(pair, (plan["width"], plan["height"]))
+                rows, pair["transparent"], alpha = decoded[key]
+                compare = plan["item"].get("compare", PAIR) if type(plan.get("item")) is dict else PAIR
+                if compare != OUTLINE and not objects:
+                    plan["encode"] = encoder(rows, compare)
+                    continue
+                from . import view_silhouette
+                if shapes is None:
+                    shapes = view_silhouette.geometry(window, objects)
+                mask, depth, plan["outline"] = view_silhouette.draw(
+                    shapes[0], plan["camera"], plan["width"], plan["height"], offscreens=offscreens)
+                plan["outline"].pop("strands", None)
+                for key in ("not_drawn", "particle_hair_cut_at_points"):
+                    if shapes[1].get(key):
+                        plan["outline"][key] = shapes[1][key]
+                plan["encode"] = encoder(rows, compare, alpha, mask, plan["outline"], depth, plan["camera"])
+    finally:
+        for offscreen in offscreens.values():
+            offscreen.free()
 
 
 def _compare(plan):

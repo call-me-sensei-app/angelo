@@ -322,7 +322,9 @@ static void checker_board_text(
     return; /* No font: the grid without its labels. */
   }
 
-  BLF_size(mono, 54.0f); /* hard coded size! */
+  if (!BLF_size_checked(mono, 54.0f)) { /* hard coded size! */
+    return; /* Angelo: its face could not be opened: the grid without its labels. */
+  }
 
   /* Using nullptr will assume the byte buffer has sRGB color-space, which currently
    * matches the default color-space of new images. */

@@ -36,7 +36,7 @@ class ANGELO_OT_chat_rules(Operator):
         if area is None:
             self.report({'WARNING'}, rpt_(NO_CHAT))
             return {'CANCELLED'}
-        rules_sheet.open_sheet(chat_view._views.setdefault(area.as_pointer(), {}), ui.get_controller())
+        rules_sheet.open_sheet(chat_view._views.setdefault(area.session_uid, {}), ui.get_controller())
         area.tag_redraw()
         return {'FINISHED'}
 
@@ -45,8 +45,8 @@ def register():
     from . import chat_destinations
     bpy.utils.register_class(ANGELO_OT_chat_rules)
     chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
-        "rules", TITLE, WHY, glyph="feedback", order=88,
-        operator=ANGELO_OT_chat_rules.bl_idname, placement="footer", owner="rules_ui"))
+        "rules", TITLE, WHY, glyph="rules", order=88,
+        operator=ANGELO_OT_chat_rules.bl_idname, placement="footer", owner="rules_ui", opens="card"))
 
 
 def unregister():

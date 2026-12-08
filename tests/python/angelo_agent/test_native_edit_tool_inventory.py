@@ -35,6 +35,8 @@ SELF = "edit_tool_hold's own retry: it runs its function only once nothing is in
 
 DRAW = ("a draw callback: draws Angelo's own overlay from its own state; never reads object or edit data (no drawing "
         "module imports scene_queries, scene_geometry or bmesh)")
+FRAMES = ("a draw callback that only counts the frames drawn in the area Angelo's own card is shown in; draws "
+          "nothing and reads no scene data")
 CARD = "a card's own poll or close: reads the card's own state or a job's progress record; no scene data"
 BAKE_END = "marks a bake's end; the next step runs from the guarded chain or the guarded job tick"
 RENDER_MARK = ("counts renders of other scenes (a render_init handler that only marks); the bake check reads the count "
@@ -44,26 +46,51 @@ SPLIT = ("ticks once (edit_tool_hold.ticked) and keeps its interface moving; its
 STAGE = "keeps Angelo's private stage scenes from evaluating; touches only those scenes"
 
 REVIEWED = {
+    ('__init__.py', 'register', 'timer', '_step_deferred'): "imports and registers deferred Angelo UI/operator modules post-first-frame; reads no scene data",
+    # Motion from Words and In-between cards (motion_card_actions): a setup's or a removal's redraw, and the job's
+    # progress read from its record; the motion itself goes on through motion_steps' guarded slices.
+    ('motion_card_actions.py', '_download', 'helper:host.after', 'lambda: _redraw_while_setting_up(card, host)'): UI,
+    ('motion_card_actions.py', '_remove_models', 'helper:host.after', 'lambda: _redraw_while_removing(card, host)'): UI,
+    ('motion_card_actions.py', '_submit', 'helper:host.after', 'lambda: _poll_job(card, host)'): CARD,
+    ('motion_workspace.py', 'register', 'handler:dynamic', '_deferred_sweep'): LIFECYCLE,   # Only queues the guarded sweep.
     ('about_card.py', 'AboutCard.act', 'timer', '_show_whats_new'): UI,
     ('addon_compat_live.py', '_ask', 'timer', '_poll'): UI,
     ('ai_render_card.py', 'AiRenderCard._render', 'timer', '_watch_run'): UI,
+    ('anim_layers_ui.py', '_show_tab', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): UI,
     ('app_notices.py', 'register', 'timer', 'tick'): UI,
-    ('asset_browser_entry.py', '_start_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, start)'): INPUT,
-    ('asset_shelf_add.py', '_ensure_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, start)'): INPUT,
-    ('asset_shelf_add.py', 'activate', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, window_pointer, run, s'): CLICK,
+    ('asset_browser_entry.py', '_start_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): INPUT,
+    ('asset_shelf_add.py', '_ensure_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): INPUT,
+    ('asset_shelf_add.py', 'activate', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
     ('asset_shelf_add.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('canvas_controls.py', '_redraw_later', 'timer', 'fire'): UI,
     ('grant_hints.py', 'show', 'draw', '_draw'): UI,
     ('grant_hints.py', 'show', 'timer', '_expire'): UI,
+    ('grant_hints.py', '_schedule_cleanup', 'timer', '_expire'): UI,
+    ('bevel_edit_watch.py', 'register', 'handler:undo_pre', '_undo_pre'): LIFECYCLE,   # The Edit Bevels card closes.
+    ('bevel_edit_watch.py', 'register', 'handler:redo_pre', '_undo_pre'): LIFECYCLE,
+    ('bevel_edit_watch.py', 'register', 'handler:depsgraph_update_post', '_depsgraph_post'): (
+        "notes identity, mode and dependency-graph updates; a guarded timer checks the card's mesh revision and view"),
     ('card_host.py', '_wake', 'timer', '_end_nudge'): UI,
     ('card_host.py', 'register', 'handler:load_pre', '_load_pre'): LIFECYCLE,
+    ('card_scene.py', 'register', 'handler:undo_pre', 'before_history'): LIFECYCLE,
+    ('card_scene.py', 'register', 'handler:redo_pre', 'before_history'): LIFECYCLE,
+    ('card_scene.py', 'register', 'handler:undo_post', 'after_history'): LIFECYCLE,
+    ('card_scene.py', 'register', 'handler:redo_post', 'after_history'): LIFECYCLE,
+    ('face_rig_live.py', 'register', 'handler:load_pre', '_on_load'): LIFECYCLE,   # Closes the live port.
+    ('face_rig_live.py', 'register', 'handler:dynamic', '_forget_refs'): LIFECYCLE,   # Undo/redo: clears its own cache.
+    ('face_rig_controls.py', 'register', 'handler:save_pre', '_prune_boards'): LIFECYCLE,   # Prunes Angelo's boards.
+    ('fab_host.py', 'register', 'handler:exit_pre', 'handlers.persistent(_exit_pre)'): LIFECYCLE,  # Captures Fab's current activation before teardown.
+    ('uv_layout_ui.py', 'register', 'handler:exit_pre', '_exit_pre'): LIFECYCLE,   # Marks the quit: nothing put back.
+    ('pixel_art_history.py', 'register', 'handler-loop', '_HANDLERS'): LIFECYCLE,   # Undo/redo/load paint bindings.
     ('card_host.py', 'Host.after', 'timer', 'run'): UI,
     ('card_host.py', '_redraw', 'timer', '_animate'): UI,
-    ('chat_drop.py', 'defer_console_drop', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, window_pointer, attach'): CLICK,
+    ('card_host_area.py', 'recheck', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): UI,   # Moves the shown card to an area with room, after the draw.
+    ('card_host_cover.py', '_clear_after_script', 'timer', 'clear_cover'): UI,   # A closed card's cover cleared once no script runs.
+    ('chat_drop.py', 'defer_console_drop', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
     ('chat_hide.py', 'request_hide', 'timer', 'ui._layout_timer'): LAYOUT,
     ('chat_hide.py', 'after_move', 'timer', '_apply_presses'): LAYOUT,
-    ('chat_hint.py', 'ChatHint.act', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, toggle, settl'): CLICK,
-    ('chat_launcher.py', '_open', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, run, settle=T'): UI,
+    ('chat_hint.py', 'ChatHint.act', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): CLICK,
+    ('chat_launcher.py', '_open', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): UI,
     ('chat_launcher.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('chat_launcher.py', 'update', 'timer', '_idle'): UI,
     ('chat_paint.py', 'finish_dock', 'timer', 'ui._layout_timer'): LAYOUT,
@@ -75,8 +102,8 @@ REVIEWED = {
     ('chat_view.py', 'register', 'timer', 'animate_popovers'): UI,
     ('chrome_guard.py', 'guard', 'timer', 'settle'): LAYOUT,
     ('chrome_guard.py', 'register', 'handler:load_post', '_loaded'): LIFECYCLE,
-    ('chrome_guard.py', '_changed', 'timer', 'lambda: _hide_space(space_pointer) and None'): LAYOUT,
-    ('chrome_guard.py', '_loaded', 'timer', 'lambda: guard_all() and None'): LAYOUT,
+    ('chrome_guard.py', '_changed', 'timer', 'timer_once.once(_hide_space, space_key)'): LAYOUT,
+    ('chrome_guard.py', '_loaded', 'timer', 'timer_once.once(guard_all)'): LAYOUT,
     ('composer_input.py', '_start_autoscroll', 'timer', 'tick'): UI,
     ('connect_hero.py', 'watch', 'timer', '_tick'): UI,
     ('conversations_popover.py', '_keep_drawing', 'timer', '_tick'): UI,
@@ -95,31 +122,44 @@ REVIEWED = {
     ('flow_capture.py', 'register', 'handler:depsgraph_update_post', '_scene_updated'): MARK,
     ('headless_window_app.py', 'register', 'handler:depsgraph_update_post', '_mark_changed'): MARK,
     ('headless_window_app.py', 'register', 'handler:load_post', '_loaded'): LIFECYCLE,
-    ('headless_window_app.py', '_bring_up', 'timer', 'lambda: _bring_up(show, tries - 1) and None'): UI,
+    ('headless_window_reveal.py', 'bring_up', 'timer', 'timer_once.once(bring_up, session, show, tries - 1, display, give_up)'): UI,
+    ('headless_window_reveal.py', '_follow', 'timer', 'check'): UI,
+    ('headless_window_busy.py', 'begin', 'timer', '_show'): UI,
+    ('headless_window_busy.py', 'begin', 'timer', '_await_reveal'): UI,
+    ('headless_window_busy.py', 'begin', 'draw', '_frame'): FRAMES,
+    ('headless_window_busy.py', '_Actions.end', 'timer', '_follow'): UI,
+    ('headless_window_busy.py', '_follow', 'timer', '_await_reveal'): UI,   # A live card follows the reveal it shows.
+    ('headless_window_busy.py', '_ask_platform', 'timer', '_follow'): UI,
     ('flow_host.py', 'register', 'handler:load_pre', '_load_pre'): LIFECYCLE,
     ('flow_menu.py', 'register', 'handler:load_pre', '_load_pre'): LIFECYCLE,
-    ('flow_open.py', 'frame_when_drawn', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, tick)'): LAYOUT,
-    ('flow_open.py', 'show_on_tab', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, assign)'): LAYOUT,
-    ('flow_window.py', '_start_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, start)'): INPUT,
+    ('flow_open.py', 'frame_when_drawn', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): LAYOUT,
+    ('flow_open.py', 'show_on_tab', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): LAYOUT,
+    ('flow_window.py', '_start_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): INPUT,
     ('flow_window.py', 'register', 'handler:load_post', 'bpy.app.handlers.persistent(_load_post)'): LIFECYCLE,
     ('font_watch.py', 'register', 'timer', 'check'): UI,
     ('headless_main.py', '_register', 'handler:load_pre', 'ui.document_load_pre'): CHILD,
     ('headless_main.py', '_register', 'handler:load_post', 'after_load'): CHILD,
     ('headless_main.py', '_register', 'handler:depsgraph_update_post', 'track_scene_changes'): CHILD,
+    ('helpers_save_continue.py', '_schedule_report', 'timer', '_report_timer'): (
+        "invokes angelo.save_version_publish in its window so the status bar shows Save Version's already-published "
+        "outcome; reads and writes no scene data"),
+    ('helpers_save_continue.py', 'register', 'handler-loop', 'HANDLERS'): LIFECYCLE,   # save_post/save_post_fail/load_post for Save Version.
     ('intro.py', 'schedule_first_launch', 'timer', 'open_when_ready'): UI,
     ('intro.py', 'ANGELO_OT_intro.invoke', 'timer', '_tick'): UI,
+    ('job_ui.py', 'register', 'handler:exit_pre', '_exit_pre'): LIFECYCLE,   # A job's staging, before quit.blend.
     ('job_ui.py', 'register', 'handler:load_pre', '_load_pre'): LIFECYCLE,
     ('job_ui.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('job_ui.py', 'register', 'handler:undo_post', '_undo_post'): LIFECYCLE,
     ('job_ui.py', 'register', 'handler:redo_post', '_undo_post'): LIFECYCLE,
-    ('layout_after.py', 'run_after', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, wait)'): LAYOUT,
-    ('learn_ui.py', 'LearnCard.act', 'timer', "lambda: getattr(getattr(bpy.ops, group), name)('INVOKE_DEFAULT', True, **dict(ro"): CLICK,
+    ('layout_after.py', 'run_after', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): LAYOUT,
+    ('learn_ui.py', 'LearnCard.act', 'timer', 'step'): CLICK,
     ('library_actions.py', '_watch_progress', 'timer', 'tick'): UI,
-    ('library_overlay.py', '_ensure_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, start)'): INPUT,
+    ('library_overlay.py', '_ensure_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): INPUT,
     ('library_overlay.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('live_view.py', 'register', 'handler:exit_pre', '_exit_pre'): LIFECYCLE,
     ('live_view_draw.py', 'held', 'timer', 'redraw'): UI,
     ('look_notify.py', 'watch', 'timer', '_timer'): UI,
+    ('look_owned.py', 'install', 'handler:load_post', 'new_run'): LIFECYCLE,   # Renews Camera Look's RUN token only.
     ('marble_host.py', 'poll', 'timer', '_tick'): UI,
     ('markup_edit_host.py', '_encode_then', 'timer', 'finish'): PROCESS,   # Encodes a picture; writes the chat's own.
     ('markup_edit_host.py', '_start', 'timer', 'follow'): PROCESS,   # Follows a Media Studio job's record.
@@ -136,13 +176,32 @@ REVIEWED = {
     ('merge_framing.py', 'after_merge', 'timer', 'attempt'): IDLE,
     ('merge_framing.py', 'after_merge.attempt', 'timer', 'lambda: _settled(lead_id, held())'): IDLE,
     ('photo_drop.py', 'Drop.attach', 'timer', 'step'): CLICK,
+    ('decal_ui.py', 'register', 'handler:undo_pre', '_history_changed'): LIFECYCLE,   # A running decal bake stops.
+    ('decal_ui.py', 'register', 'handler:redo_pre', '_history_changed'): LIFECYCLE,
+    ('decal_ui.py', '_start_placing', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): CLICK,
+    # The Decals card's Add Pictures (a click) and the card shown again after the file browser's Accept (a click); each
+    # step is also edit_tool_hold.guarded inside, so it waits out the person's own operation.
+    ('decal_picture_ops.py', 'Pictures.add', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(s'): CLICK,
+    ('decal_picture_ops.py', 'open_card', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): CLICK,
+    ('decal_props.py', '_schedule', 'timer', '_run'): ("re-fits only Angelo's decal meshes (never the person's objects, never a linked one) "
+                                                     "to the decal or host the person is moving or editing, so a decal follows a G drag "
+                                                     "live; writes geometry only and pushes no Undo step"),
+    ('decal_props.py', 'register', 'handler:depsgraph_update_post', '_flag'): ("a depsgraph handler that only marks decals and "
+                                                                              "hosts to re-fit: reads the update list and the "
+                                                                              "decal settings, never edit data"),
+    ('decal_props.py', 'register', 'handler:load_post', '_loaded'): LIFECYCLE,
+    ('decal_props.py', 'register', 'handler:undo_post', '_undone'): LIFECYCLE,
+    ('decal_props.py', 'register', 'handler:redo_post', '_undone'): LIFECYCLE,
     ('photo_drop_jobs.py', 'register', 'handler:load_pre', '_load_pre'): LIFECYCLE,
     ('prefs_reload.py', 'install', 'handler:exit_pre', 'bpy.app.handlers.persistent(_exit_pre)'): LIFECYCLE,
-    ('providers_page_endpoints.py', 'ANGELO_OT_endpoint_test.execute', 'timer', '_follow'): UI,
+    ('preview_preparing.py', '_arm', 'timer', '_redraw_due'): UI,
+    ('preview_preparing.py', 'register', 'handler:load_pre', 'bpy.app.handlers.persistent(_load_pre)'): LIFECYCLE,
+    ('providers_page_personal.py', 'ANGELO_OT_personal_endpoint_test.execute', 'timer', '_follow'): UI,
     ('providers_page_host.py', 'register', 'handler:load_pre', '_load_pre'): LIFECYCLE,
-    ('providers_page_host.py', '_SheetHost.after', 'timer', 'run'): UI,
+    ('providers_page_jump.py', 'follow', 'timer', 'pan'): UI,
+    ('providers_page_host.py', '_SheetHost.after', 'timer', 'lambda: function() if _sheet is card else None'): UI,
     ('providers_page_host.py', 'open_sheet', 'timer', '_watch_sheet'): UI,
-    ('providers_page_host.py', 'draw_panel', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, _start_input)'): INPUT,
+    ('providers_page_host.py', 'draw_panel', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): INPUT,
     ('providers_page_host.py', '_draw_themed', 'timer', '_animate'): UI,
     ('providers_page_host.py', '_draw_themed', 'timer', '_animate'): UI,
     ('pycache_retention.py', 'schedule', 'timer', 'start'): PROCESS,
@@ -153,34 +212,34 @@ REVIEWED = {
     ('render_child.py', 'main', 'handler:render_stats', 'report_progress'): CHILD,
     ('render_child.py', 'main', 'handler:render_pre', 'lambda *_args: say(progress=0.0)'): CHILD,
     ('render_region.py', '_render_ended', 'timer', 'show'): UI,
-    ('render_region.py', 'ANGELO_OT_render_region.execute', 'timer', 'lambda: _draw_when_shown(name)'): UI,
-    ('render_region_pills.py', '_ensure_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, start)'): INPUT,
+    ('render_region.py', 'ANGELO_OT_render_region.execute', 'timer', 'lambda: _draw_when_shown(held)'): UI,
+    ('render_region_pills.py', '_ensure_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): INPUT,
     ('render_region_pills.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('session_rail_input.py', 'register', 'handler:load_post', '_document_loaded'): LIFECYCLE,
     ('session_rail_input.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('session_rail_input.py', 'register', 'handler:depsgraph_update_post', '_depsgraph_changed'): MARK,
     ('session_rail_input.py', 'register', 'timer', '_watch'): UI,
-    ('settings_import_ui.py', '_later', 'timer', 'lambda: function() and None'): CLICK,
+    ('settings_import_ui.py', '_later', 'timer', 'timer_once.once(function)'): CLICK,
     ('settings_import_ui.py', '_on_notice', 'timer', '_ask_undo'): CLICK,
-    ('settings_import_ui.py', 'after_setup', 'timer', 'lambda: after_setup(source, keymap_choices, welcome) and None'): CLICK,
+    ('settings_import_ui.py', 'after_setup', 'timer', 'timer_once.once(after_setup, source, keymap_choices, welcome)'): CLICK,
     ('settings_import_ui.py', 'ANGELO_OT_import_blender_settings.execute', 'timer', '_ask_import'): CLICK,
     ('settings_import_ui.py', 'ANGELO_OT_undo_settings_import.execute', 'timer', '_ask_undo'): CLICK,
-    ('settings_import_ui.py', '_ask_import.confirmed', 'timer', 'lambda: _show_queued() and None'): CLICK,
-    ('settings_import_ui.py', '_ask_undo.confirmed', 'timer', 'lambda: _show_queued() and None'): CLICK,
-    ('splash_setup.py', 'after_close', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, run)'): CLICK,
-    ('splash_setup.py', '_redirect', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, run)'): CLICK,
+    ('settings_import_ui.py', '_ask_import.confirmed', 'timer', 'timer_once.once(_show_queued)'): CLICK,
+    ('settings_import_ui.py', '_ask_undo.confirmed', 'timer', 'timer_once.once(_show_queued)'): CLICK,
+    ('splash_setup.py', 'after_close', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): CLICK,
+    ('splash_setup.py', '_redirect', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): CLICK,
     ('splash_setup.py', 'register', 'handler:save_post', '_remember_scene_chat'): LIFECYCLE,
     ('strict_protection.py', '_tell', 'timer', "lambda: studio_library_ops.report('WARNING', message)"): UI,
-    ('studio.py', 'defer_drop', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, wp, finish)'): CLICK,
+    ('studio.py', 'defer_drop', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
     ('studio_assets_host.py', 'register', 'handler:load_factory_preferences_post', 'preferences_read'): LIFECYCLE,
     ('studio_tab_build.py', 'run', 'timer', 'step'): LAYOUT,
-    ('studio_toggle.py', '_select_tab_when_shown', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, select)'): LAYOUT,
+    ('studio_toggle.py', '_select_tab_when_shown', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): LAYOUT,
     ('studio_views.py', '_watch', 'handler:load_pre', '_forget'): LIFECYCLE,
-    ('studio_workspaces.py', 'ensure', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, wait_then_bui'): LAYOUT,
+    ('studio_workspaces.py', 'ensure', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): LAYOUT,
     ('studio_workspaces.py', 'add_tab', 'timer', 'step'): LAYOUT,
     ('studio_workspaces.py', 'register', 'handler:load_post', '_loaded'): LIFECYCLE,
     ('studio_workspaces.py', 'register', 'timer', '_first_check'): LAYOUT,
-    ('studio_workspaces.py', 'ensure.wait_then_build.retry', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, wait_then_bui'): LAYOUT,
+    ('studio_workspaces.py', 'ensure.wait_then_build.retry', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): LAYOUT,
     ('thread_start.py', 'daemon_or_later', 'timer', 'function'): PROCESS,
     ('top_bar_anchor.py', '_settle_anchor_later', 'timer', 'redraw'): UI,
     ('ui.py', 'request_chat_dock', 'timer', '_layout_timer'): LAYOUT,
@@ -192,12 +251,16 @@ REVIEWED = {
     ('ui.py', 'register', 'handler:depsgraph_update_post', 'track_scene_changes'): MARK,
     ('ui.py', 'register', 'timer', 'pump'): PUMP,
     ('ui.py', 'ANGELO_OT_return_dock.execute.close_source', 'timer', 'closing'): LAYOUT,
-    ('update_restart.py', '_after_prompt', 'timer', '_watch_save'): PROCESS,
-    ('update_restart_handoff.py', 'launch_when_settled', 'timer', 'settled'): PROCESS,
+    ('update_restart_save.py', 'cancel_own_browsers', 'timer', 'close_left'): (
+        "closes a File Browser of the restart's Save As left without its operator after the add-on's unregister: "
+        "its window or area only; reads no scene data"),
+    ('update_restart_phase.py', 'Phase.timer', 'timer', 'function'): (
+        "registers the restart phase's one timer, the Save As watch's _watch_save or the settle's settled: " + PROCESS),
     ('update_restart_handoff.py', 'launch', 'timer', 'restart._poll_installer'): PROCESS,
     ('update_ui.py', 'register', 'timer', 'tick'): UI,
     ('update_ui.py', 'register', 'timer', '_ready_tick'): UI,
     ('uv_checker_card.py', 'UVCheckerCard.opened', 'handler:depsgraph_update_post', '_mark_stale'): MARK,
+    ('uv_inspect.py', 'ANGELO_OT_uv_inspect.execute', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): CLICK,   # Opens UV Editing after the person's click: a workspace, no data.
     ('video_encode_child.py', 'encode', 'handler:frame_change_pre', 'check_parent'): CHILD,
     ('view_warm.py', 'soon', 'timer', 'run'): IDLE,
     ('view_warm.py', '_spread', 'timer', 'spread'): IDLE,
@@ -205,14 +268,17 @@ REVIEWED = {
     ('web_preview.py', '_open', 'helper:scene_changes.watch', '_on_depsgraph'): MARK,
     ('web_preview.py', '_open', 'helper:scene_changes.on_edit', '_on_edit'): EDIT_MARK,
     ('web_world_key.py', '_watch', 'handler:depsgraph_update_post', 'handler'): MARK,
-    ('welcome_slides.py', 'open_feature', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, pointer, run, settle=T'): LAYOUT,
+    ('welcome_slides.py', 'open_feature', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): LAYOUT,
     ('welcome_slides.py', '_open_chat', 'timer', 'step'): LAYOUT,
     ('welcome_slides.py', '_open_assets', 'timer', 'step'): LAYOUT,
     ('ai_render_card.py', 'AiRenderCard._render', 'helper:host.after', 'lambda: _poll(self, host)'): CARD,
     ('asset_browser_entry.py', 'register', 'draw', '_draw'): DRAW,
     ('asset_shelf_add.py', 'register', 'draw', '_draw'): DRAW,
     ('bake_maps_card.py', 'BakeMapsCard._bake', 'helper:host.after', 'lambda: _poll(self, host)'): CARD,
+    ('bake_maps_card_unwrap.py', 'unwrap', 'helper:host.after', 'lambda: _watch(card, host)'):
+        "redraws the Bake Maps card while its UV Layout job runs, then puts the selection back; no mesh data",
     ('card_host.py', 'ANGELO_OT_card_host.invoke', 'draw', '_draw'): DRAW,
+    ('card_host_area.py', 'move', 'draw', 'card_host._draw'): DRAW,   # The same card drawn over the area it moved to.
     ('chat_launcher.py', '_subscribe', 'msgbus', '_update_safely'): LAYOUT,
     ('chat_launcher.py', 'register', 'draw', '_pre_view'): DRAW,
     ('chat_launcher.py', 'register', 'draw', '_draw'): DRAW,
@@ -229,6 +295,11 @@ REVIEWED = {
     ('engine_link_follow.py', 'listen', 'helper:scene_changes.watch', '_on_depsgraph'): MARK,
     ('engine_link_follow.py', 'listen', 'helper:scene_changes.on_edit', '_on_edit'): EDIT_MARK,
     ('endpoint_sheet.py', 'EndpointSheet._follow', 'helper:host.after', 'lambda: self._follow(host)'): CARD,
+    ('personal_endpoint_sheet.py', 'PersonalEndpointSheet._follow', 'helper:host.after',
+     'lambda: self._follow(host)'): CARD,
+    ('personal_endpoint_sheet.py', 'PersonalEndpointSheet._wait_for_models', 'helper:host.after',
+     'lambda: self._wait_for_models(host)'): CARD,
+    ('engine_export_card.py', 'EngineExportCard.act', 'helper:host.after', 'copied_ends'): CARD,
     ('engine_status.py', 'EngineStatusCard.opened', 'helper:host.after', 'lambda: _poll(self, host)'): CARD,
     ('engine_suggest_ui.py', 'SuggestionCard.opened', 'helper:host.after', "lambda: host.close('stale')"): CARD,
     ('flow_menu.py', 'ANGELO_OT_flow_menu.invoke', 'draw', '_draw'): DRAW,
@@ -237,7 +308,6 @@ REVIEWED = {
     ('intro.py', 'ANGELO_OT_intro.invoke', 'draw', '_draw'): DRAW,
     ('bake_check_host.py', '_count_renders', 'handler:render_init', '_count_render'): RENDER_MARK,
     ('job_bake_maps.py', 'TextureSetRunner._start', 'handler-loop', 'self.handlers'): BAKE_END,
-    ('job_bakes.py', 'TextureBakeRunner._start', 'handler-loop', 'self.handlers'): BAKE_END,
     ('layout_hold.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('library_overlay.py', 'register', 'draw', '_draw'): DRAW,
     ('media_shelf.py', '_sample', 'helper:_defer', 'lambda: _offer(pointer)'): UI,
@@ -246,14 +316,41 @@ REVIEWED = {
     ('media_shelf.py', '_sample', 'helper:_defer', 'lambda: _apply(pointer, wanted)'): UI,
     ('media_shelf.py', 'register', 'draw', '_sample'): DRAW,
     ('photo_drop_jobs.py', '_ensure_draw', 'draw', '_draw'): DRAW,
+    ('preview_preparing.py', 'register', 'draw', '_draw'): DRAW,
     ('providers_page_host.py', 'ensure_handler', 'draw', '_draw'): DRAW,
     ('shape_cut_tool.py', 'ANGELO_OT_shape_cut.invoke', 'draw', 'self._draw'): DRAW,
+    ('light_place_tool.py', 'ANGELO_OT_light_place.invoke', 'draw', 'self._draw'): DRAW,
+    ('decal_tool.py', 'ANGELO_OT_decal_place.invoke', 'draw', 'self._draw'): ("the hand tool's preview: draws the decal "
+                                                                            "under the pointer from the tool's own hit "
+                                                                            "and texture; reads no object data"),
+    ('scatter_paint_ui.py', 'ANGELO_OT_scatter_paint.invoke', 'draw', 'self._draw'): (
+        "draws the foliage brush circle and HUD in its 3D view from the tool's settings and its system's layer "
+        "names; edits nothing"),
+    ('scatter_paint_ui.py', 'start', 'timer',
+     'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.Address(w'): CLICK,
+    # A worker merge's own import (worker_merge_allocations.MergeAllocations.importing): its blend_import handlers
+    # count nesting and read Main's ID inventory before and after the loader, inside that one call; they write no
+    # data and run only while the merge's import runs.
+    ('worker_merge_allocations.py', 'MergeAllocations.importing', 'handler:blend_import_pre', 'enter'): (
+        "counts the merge's own import nesting; reads and writes no data"),
+    ('worker_merge_allocations.py', 'MergeAllocations.importing', 'handler:blend_import_pre', 'snapshot'): (
+        "reads Main's ID inventory before the merge's own import allocates; writes no data"),
+    ('worker_merge_allocations.py', 'MergeAllocations.importing', 'handler:blend_import_post', 'capture'): (
+        "reads which IDs the merge's own import allocated; writes no data"),
+    # The wheel's own session (one per window): draws only in the region that opened it, and its timer watches that
+    # region and closes the wheel when it goes; neither reads or writes scene data.
+    ('helper_wheel.py', 'ANGELO_OT_helper_wheel.invoke', 'draw', 'session.draw'): DRAW,
+    ('helper_wheel.py', 'ANGELO_OT_helper_wheel.invoke', 'timer', 'session.timer'): UI,
+    # Closes every open wheel before a file loads (its regions go with the old file); changes no data.
+    ('helper_wheel.py', 'register', 'handler:load_pre', '_close_all'): LIFECYCLE,
     ('providers_sheet.py', 'ConnectionSheet._check', 'helper:host.after', "lambda: host.close('done')"): CARD,
     ('providers_sheet.py', 'ConnectionSheet._check', 'helper:host.after', 'lambda: self._check(host)'): CARD,
     ('references.py', '_redraw_when_set', 'timer', 'poll'): UI,
     ('render_drivers.py', 'watch', 'msgbus', '_preference_changed'): PROCESS,
     ('render_region.py', 'register', 'handler-loop', '(bpy.app.handlers.render_complete, bpy.app.handlers.render_cancel)'): UI,
     ('render_region_draw.py', 'ANGELO_OT_render_region_draw.invoke', 'draw', '_draw'): DRAW,
+    ('rig_auto_markers.py', 'ANGELO_OT_auto_rig_markers.invoke', 'draw', '_draw'): DRAW,
+    ('rig_auto_markers.py', 'register', 'handler:load_pre', '_forget'): LIFECYCLE,
     ('render_region_pills.py', 'register', 'draw', '_draw'): DRAW,
     ('session_rail_input.py', 'register', 'draw', 'rail_redraw.pre_view'): DRAW,
     ('session_rail_input.py', 'register', 'draw', 'live_view_draw.draw'): DRAW,
@@ -262,11 +359,22 @@ REVIEWED = {
     ('settings_import_ui.py', '_ask_undo', 'helper:_later', 'confirmed'): CLICK,
     ('setup_card.py', 'SetupCard.act', 'helper:host.after', 'lambda: self._settle(host)'): CARD,
     ('shelf_empty.py', 'register', 'draw', '_draw'): DRAW,
-    ('skeleton_report_card.py', 'SkeletonReportCard.act', 'helper:host.after', "lambda: (setattr(self, 'copied', False), host.redraw())"): CARD,
+    ('shelf_empty.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
+    ('sky_preview.py', 'register', 'handler:load_post', 'reloaded'): LIFECYCLE,   # Only registers the guarded settle.
+    ('sky_preview.py', 'register', 'handler:blend_import_post', 'reloaded'): LIFECYCLE,
+    # Gives a camera back the clip end no scene's sky needs, before the file is written: a save is the person's act.
+    ('sky_preview.py', 'register', 'handler:save_pre', 'saving'): LIFECYCLE,
+    ('sky_preview.py', 'register', 'handler:redo_post', 'reloaded'): LIFECYCLE,
+    ('sky_preview.py', 'register', 'handler:undo_post', 'reloaded'): LIFECYCLE,
+    ('skeleton_report_card.py', 'SkeletonReportCard.act', 'helper:host.after', 'copied_ends'): CARD,
     ('stage_guard.py', '_watch', 'handler-loop', '((handlers.depsgraph_update_pre, _before), (handlers.frame_change_pre, _before),'): STAGE,
     ('studio.py', 'register', 'draw', 'draw'): DRAW,
     ('update_card.py', 'NoticeCard.opened', 'helper:host.after', "lambda: host.close('expired')"): CARD,
-    ('update_restart.py', '_after_prompt', 'handler-loop', '((_on_saved, bpy.app.handlers.save_post), (_on_save_failed, bpy.app.handlers.sav'): LIFECYCLE,
+    ('update_restart_phase.py', 'add_handler', 'handler:dynamic', 'function'): (
+        "registers the restart phase's handlers: the Save As watch's load handler (" + LIFECYCLE + ") and "
+        "the settle's edit listeners, which only note the event's kind"),
+    ('scene_changes.py', 'watch', 'handler-loop', '_lists()'): "registers its callers' functions, each reviewed "
+                                                              "where it calls watch (helper:scene_changes.watch)",
     ('worker_consent_lead.py', '_spawn', 'helper:thread_start.daemon_or_later', "'angelo-worker-consent'"): PROCESS,
     ('worker_ending.py', '_stop_relaunch', 'helper:thread_start.daemon_or_later', "'AngeloWorkerLaunchStop'"): PROCESS,
     ('worker_queue.py', 'release', 'helper:thread_start.daemon_or_later', "'AngeloWorkerLaunchStop'"): PROCESS,
@@ -274,16 +382,35 @@ REVIEWED = {
     ('studio.py', 'register', 'timer', 'pump'): SPLIT,
     ('library_host.py', '_wake', 'timer', '_tick'): SPLIT,
     ('rail_pictures.py', 'ensure_timer', 'timer', '_tick'): SPLIT,
+    ('detail_frame_life.py', 'register', 'helper:scene_changes.watch', 'on_update'):
+        "checks the hold before frame reconciliation; while held it keeps only update IDs and flags for a guarded retry",
+    ('detail_frame_life.py', 'register', 'handler:dynamic', 'handler'): LIFECYCLE,
     ('document_identity.py', 'register', 'handler:dynamic', 'callback'): LIFECYCLE,
     ('job_ui.py', '_keep_ticking', 'timer', '_tick'): SPLIT,
     ('job_ui.py', '_changed', 'timer', '_tick'): SPLIT,
     ('parallel_sessions.py', '_file_handlers', 'handler:dynamic', 'data_changed'): MARK,
+    ('registration_attempt.py', '_finish', 'handler:dynamic', 'function'): (
+        "synchronous rollback of a failed register(): puts back only handlers already in bpy.app.handlers before the "
+        "attempt (each Angelo handler reviewed at its own registration site); registers no new handler"),
     ('restore_load_handlers.py', 'resume', 'handler:dynamic', 'callback'): LIFECYCLE,
     ('script_watch.py', 'HistoryWatch.start', 'handler:dynamic', 'self._seen'): MARK,
     ('studio_assets_landing.py', 'add_landing_handlers', 'handler:dynamic', 'handler'): LIFECYCLE,
     ('studio_tab_build.py', 'register', 'handler:dynamic', 'handler'): LIFECYCLE,
     ('timer_jobs.py', 'register', 'handler:dynamic', 'handler'): LIFECYCLE,
     ('native_programs.py', 'register', 'handler:dynamic', 'callback'): LIFECYCLE,
+    # Pixel Art (2.2.0). Its hover outline, in the 3D view and the Image Editor: the points the hover operator stored
+    # and the active tool's settings; never object or edit data.
+    ('pixel_art_cursor.py', 'register', 'draw', '_draw'): ("draws the Pixel Pencil's hover outline from the points its "
+                                                           "hover operator stored; reads only the active tool's "
+                                                           "settings"),
+    ('pixel_art_paint.py', 'register', 'handler:depsgraph_update_post', '_forget'): (
+        "empties the Pixel Pencil's own cache of surfaces when an update says geometry or a transform changed; reads "
+        "only the update list, edits nothing"),
+    ('pixel_art_paint.py', 'register', 'handler:frame_change_post', '_forget'): (
+        "empties the Pixel Pencil's own cache of surfaces for the view whose frame changed when its update says "
+        "geometry or a transform changed; reads only the update list, edits nothing"),
+    ('pixel_art_paint.py', 'register', 'handler:load_post', '_forget_all'): LIFECYCLE,
+    ('pixel_art_paint.py', 'register', 'handler:undo_post', '_forget_all'): LIFECYCLE,
 }
 
 
@@ -294,7 +421,18 @@ REVIEWED_MODALS = {
     ('markup_overlay.py', 'ANGELO_OT_markup_viewer'): CANVAS,
     ('agent_workspace_ui.py', 'workspace_operators.ANGELO_OT_accept_native_preview'): "the person's own Accept on a retained preview; accept_native_preview refuses under an operation",
     ('render_region_draw.py', 'ANGELO_OT_render_region_draw'): "the person's own drag of a render region; nothing on a timer",
+    ('rig_auto_markers.py', 'ANGELO_OT_auto_rig_markers'): ("the person's own marker drags; never opened by agent code "
+                                                          "and ended inside an agent-started modal; keys only with the "
+                                                          "pointer over its view, Enter only after the person's own "
+                                                          "pointer there; nothing on a timer, nothing changed until "
+                                                          "Enter builds the rig in one Undo step"),
+    ('helper_wheel.py', 'ANGELO_OT_helper_wheel'): "the person's own pick on the Quick Helpers wheel: it runs the chosen helper only on their release, click or Return; timers and window events pass on (overlay_passes)",
+    ('helpers_ui.py', 'ANGELO_OT_save_version_publish'): (
+        "one timer tick that pops an already-published Save Version outcome from helpers_save_continue and reports it "
+        "to the status bar; every other event passes on and it touches no scene data"),
     ('shape_cut_tool.py', 'ANGELO_OT_shape_cut'): "the person's own Shape Cut drawing: it cuts only on their presses and moves; timers and window events pass on (overlay_passes)",
+    ('light_place_tool.py', 'ANGELO_OT_light_place'): "the person's own Place Light: it moves a light only on their pointer moves, wheel and keys; timers and window events pass on (overlay_passes)",
+    ('decal_tool.py', 'ANGELO_OT_decal_place'): "the person's own decal hand tool: places a decal only on their click, sizes and turns it on their wheel; timers and window events pass on (overlay_passes)",
     ('bake_maps_card.py', 'ANGELO_OT_bake_maps_note'): "shows a texture set's progress text in the top bar; reads no scene data",
     ('asset_browser_entry.py', 'ANGELO_OT_asset_browser_input'): CANVAS,
     ('asset_shelf_add.py', 'ANGELO_OT_asset_shelf_add_input'): CANVAS,
@@ -310,6 +448,12 @@ REVIEWED_MODALS = {
     ('render_region_pills.py', 'ANGELO_OT_render_region_input'): CANVAS,
     ('session_rail_input.py', 'ANGELO_OT_session_rail_input'): CANVAS,
     ('studio_input.py', 'ANGELO_OT_studio_input'): CANVAS,
+    ('pixel_art_ui.py', 'ANGELO_OT_pixel_paint'): (
+        "the person's own Pixel Pencil stroke: it paints only on their pointer moves and ends on their release, Escape "
+        "or right-click; timers and window events pass on (overlay_passes), any other event does nothing"),
+    ('scatter_paint_ui.py', 'ANGELO_OT_scatter_paint'): (
+        "the person's own foliage paint brush: it paints, erases or thins only on their pointer presses and moves, "
+        "ends with its view, scene or view layer, and passes timers and window events on (overlay_passes)"),
 }
 
 
@@ -339,6 +483,31 @@ class Inventory(unittest.TestCase):
         self.assertEqual(sorted(key for key, guarded in found.items() if not guarded and key not in REVIEWED_MODALS), [])
         self.assertEqual(sorted(key for key in REVIEWED_MODALS if key not in found or found[key]), [], "stale or guarded")
         self.assertTrue(found[("web_export_ui.py", "ANGELO_OT_web_export")])   # Its TIMER step exports the scene.
+
+    def test_a_modal_that_keeps_a_draw_handler_cancels_it(self):
+        """Blender ends a modal itself (a load, its window or area closing, unregister) through ``cancel``, never
+        ``modal``: one that keeps a draw handler on ``self`` and has no ``cancel`` leaks it, and the leaked draw
+        reads a freed operator on every redraw (decals break-it S3, 2026-11-27; shape cut had the same). Scope: draw
+        handlers kept on ``self`` only. Module-level handlers (card_host, flow_menu, intro, markup_overlay) draw
+        module state and go on ``load_pre``; modal window timers are a separate class (reported 2026-11-27)."""
+        import ast
+        from edit_tool_inventory import ADDON
+        keeping, missing = [], []
+        for path in sorted(ADDON.rglob("*.py")):
+            for cls in (n for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))) if isinstance(n, ast.ClassDef)):
+                methods = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)}
+                keeps = any(isinstance(node, ast.Assign)
+                            and any(isinstance(call, ast.Call) and "draw_handler_add" in ast.unparse(call.func)
+                                    for call in ast.walk(node.value))
+                            and any(isinstance(t, ast.Attribute) and ast.unparse(t).startswith("self.")
+                                    for t in node.targets)
+                            for node in ast.walk(cls))
+                if "modal" in methods and keeps:
+                    keeping.append(cls.name)
+                    if "cancel" not in methods:
+                        missing.append("%s:%s" % (path.name, cls.name))
+        self.assertEqual(missing, [], "define cancel() and remove the draw handler there")
+        self.assertGreaterEqual(len(keeping), 3)   # Never vacuous: decals, shape cut, the render region.
 
 
 if __name__ == "__main__":

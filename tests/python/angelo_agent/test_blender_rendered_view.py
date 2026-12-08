@@ -272,7 +272,9 @@ def measure(engine):
 
 def scenario():
     state["module"] = scene_queries.__file__
-    check("checkout_modules_loaded", str(ROOT) in scene_queries.__file__)
+    from eval_addon_source import verified_module_origin
+    check("checkout_modules_loaded",
+          bool(verified_module_origin(scene_queries, require_checkout_match=True)))
     (OUT / "recovery").mkdir(exist_ok=True)
     bpy.context.preferences.filepaths.temporary_directory = str(OUT / "recovery")
     yield

@@ -221,7 +221,7 @@ def session_on(host, conversation, label, key=None):
         return False
     controller = host.env.controllers().get(conversation)
     if controller is None or getattr(controller, "_closing", False) or controller.document_invalid \
-            or external_access.revoked(controller):
+            or external_access.revoked(controller, None):   # Look-only keeps the page.
         return False
     return controller.document == host.env.document_key()
 

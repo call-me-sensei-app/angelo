@@ -332,12 +332,12 @@ class Transfer:
 
 
 class DaemonPool(guard_work.Pool):
-    """A few daemon worker threads: unlike ``ThreadPoolExecutor``'s, the interpreter never waits for them at exit, so
+    """A few daemon worker threads, never waited for at exit (``guard_work.Pool`` without ``join_at_exit``), so
     quitting Blender never waits on a library download. They run only ``guard_work`` items (a script's work runs
     confined, doc/angelo/script_confinement.rst)."""
 
     def __init__(self, workers, name):
-        super().__init__(workers, name, daemon=True)
+        super().__init__(workers, name)
 
     def shutdown(self):
         super().shutdown(wait=False, cancel_futures=True)
@@ -416,13 +416,14 @@ def _tick():
     from . import fab_ui
     # The spinner's next dot at 10 Hz, only while Fab works (no snapshot copy on an idle tick).
     spin = (fab_host.busy() or bool(fab_ui._PENDING) or bool(fab_ui._AUTO)) and _spin_step()
-    if (not (held := edit_tool_hold.running()) and fab_host.pump() | fab_ui.resume_pending()) | spin:
+    from .fab_browser_presence import probing, take_changed   # Its answer lands off the main thread.
+    if (not (held := edit_tool_hold.running()) and fab_host.pump() | fab_ui.resume_pending()) | spin | take_changed():
         from . import library_overlay, preferences_ui
         library_overlay.redraw_all()
         preferences_ui.redraw()
     _library.pump() if _library is not None and not held else (   # Held: a Fab import or a download waits.
         held and (spin or _library is not None and _library.busy()) and edit_tool_hold.note_waiting())
-    return TICK if fab_host.needs_pump() or (_library is not None and _library.busy()) else None
+    return TICK if fab_host.needs_pump() or (_library is not None and _library.busy()) or probing() else None
 
 
 def unregister():
@@ -460,6 +461,15 @@ def fab_connect(window):
     return _fab('connect')
 
 
+def fab_reconnect(window):
+    """Sign in to Fab on an expired kept sign-in: close it and open a fresh sign-in in one worker job
+    (fab_host.Host.reconnect), in the same C grant scope as fab_connect, so the person's one click does both."""
+    from . import grant_authority
+    if not grant_authority.granting():
+        return -1
+    return _fab('reconnect')
+
+
 def fab_disconnect(window):
     return _fab('disconnect')
 
@@ -484,3 +494,4 @@ def fab_use(window, area, region, item_id, variant_id, *, expected_generation, e
 
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 fab_connect = _grant_guard.entry(fab_connect)   # A Fab sign-in (the grant inventory, v210-features).
+fab_reconnect = _grant_guard.entry(fab_reconnect)   # The same sign-in, after closing an expired one.

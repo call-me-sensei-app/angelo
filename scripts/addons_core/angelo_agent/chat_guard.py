@@ -14,6 +14,7 @@ the error is logged once per kind, and every other row draws as designed. Each d
 import math
 import os
 import sys
+from functools import partial
 
 LINES = 3          # A plain row shows at most this many lines of what it says.
 LOG_LIMIT = 256    # Kinds of failure logged once each; past it, none more (never a log per frame).
@@ -158,16 +159,21 @@ def approval_block(call_, width, size, line_height, error):
     and nothing is approved unseen (REVIEW-CHAT-GUARD M1, -2 N1)."""
     note("An approval card", error)   # i18n: a log line, never drawn
     try:
-        from . import approval_review, chat_view
-        from .approval_wait import until_text   # Every card says until when it waits (agent_chat.rst).
-        from .review_again import note as review_note
-        rows = chat_view.wrap("\n".join(filter(None, (review_note(call_), approval_review.preview_text(call_), until_text(call_)))),
-                              max(40, width - 64), size, chat_view._font)
-        approvable = _approvable(call_)
+        rows, approvable = plain_rows(call_, width, size), _approvable(call_)
     except Exception:   # noqa: BLE001 - its words could not be built either: its tool's name, and Decline only.
-        rows, approvable = [(_title(call_), 0)], False
+        from . import canvas_rtl
+        rows, approvable = [(canvas_rtl.visual(_title(call_)), 0)], False
     return ("approval_plain", {"call": call_, "approvable": approvable}, rows, len(rows) * line_height + 72,
             call_.id, 0)
+
+
+def plain_rows(call_, width, size):
+    """The plain card's rows: what the real card says before its Details, its title first."""
+    from . import approval_review, chat_view, rtl_text
+    from .approval_wait import until_text   # Every card says until when it waits (agent_chat.rst).
+    from .review_again import note as review_note
+    sections = (approval_review.preview_text(call_), review_note(call_), until_text(call_))   # Its title first.
+    return chat_view.wrap(rtl_text.join_lines(*filter(None, sections)), max(40, width - 64), size, chat_view._font)
 
 
 def _approvable(call_):
@@ -184,13 +190,35 @@ def draw_approval(state, call_, approvable, rows, top, bottom, size, line_height
     from .chat_card_draw import BUTTON_Y, _button
     from .chat_view import TEXT, text
     from .ui_text import iface_
-    x = 32   # The answer first: a row that cannot be drawn never takes it away (REVIEW-CHAT-GUARD-3 L1).
-    if approvable:
+    from . import disclosure_gate
+    room = max(1, int((top - bottom - 64) // line_height))
+    draw_row = partial(text, shaped=False)
+    rows = call("A plain approval card's rows", list, rows, default=None)
+    rows = rows if rows is not None else [None] * (room + 1)   # Unreadable: Approve withheld, Decline still offered.
+    drawn = [call("A plain approval row", lambda row, *args: draw_row(row[0].rstrip(), *args) or True, row, 32,
+                  top - line_height * (index + 1), size, TEXT, default=False) for index, row in enumerate(rows[:room])]
+    # Approve only with every row of what it approves drawn (disclosure_gate: a paid or licensed request's rows say so);
+    # Decline always, so a row that cannot be drawn never leaves the request without an answer (REVIEW-CHAT-GUARD-3 L1).
+    gate = disclosure_gate.Gate('approve_plain')
+    # Drawn is not seen: every row must also lie inside the transcript's viewport (not scrolled away or under the
+    # composer), as measured for this draw (MUST 3 of Codex c20323b5aa7). Missing viewport: nothing is offered.
+    shown = len(drawn)
+    lowest = top - line_height * shown - 0.3 * size
+    viewport = state.get("message_viewport")
+    from . import chat_view   # Its font measures how high each drawn row reaches (marks above Arabic letters).
+    from .chat_covers import live as live_covers   # Nor under what is drawn over the transcript (chat_covers).
+    highest = call("A plain approval's row heights", lambda: max(   # Unmeasurable: nothing offered, Decline kept.
+        (disclosure_gate.row_top(chat_view, row[0].rstrip(), top - line_height * (index + 1), size)
+         for index, row in enumerate(rows[:shown]) if row is not None), default=top - line_height + size),
+        default=float("inf"))
+    rect = (viewport[0], lowest, viewport[2], highest - lowest) if shown and viewport else None
+    gate.part(0 < len(rows) <= room and all(drawn) and viewport is not None   # Nothing drawn: nothing offered.
+              and disclosure_gate.uncovered(rect, live_covers(state)), rect=rect, clip=viewport,
+              scale=getattr(chat_view, "_scale", 1.0) or 1.0)   # Layout units: half a pixel at any scale.
+    x = 32
+    if approvable and gate.offered():
         x = _button(state, x, bottom + BUTTON_Y, iface_("Approve"), "approve", call_.id, "primary")
     _button(state, x, bottom + BUTTON_Y, iface_("Decline"), "decline", call_.id, "secondary")
-    room = max(1, int((top - bottom - 64) // line_height))
-    for index, row in enumerate(list(rows)[:room]):
-        call("A plain approval row", text, str(row[0]).rstrip(), 32, top - line_height * (index + 1), size, TEXT)
 
 
 def shown_approvals(controller, hits):
@@ -208,9 +236,10 @@ def shown_approvals(controller, hits):
 
 
 def saved_state():
-    """The matrix and scissor the transcript's rows draw under, to put back after one that raised (M5)."""
+    """The matrix the transcript's rows draw under, to put back after one that raised (M5). Their scissor needs no
+    saving: a row's clips unwind themselves and the transcript's own clip holds (scissor_rect)."""
     import gpu
-    return gpu.matrix.get_model_view_matrix().copy(), tuple(gpu.state.scissor_get())
+    return (gpu.matrix.get_model_view_matrix().copy(),)
 
 
 def draw_plain(state, saved, hits_at, role, message, rows, key, error, top, bottom, width, size, line_height,
@@ -227,14 +256,17 @@ def draw_plain(state, saved, hits_at, role, message, rows, key, error, top, bott
     try:
         import gpu
         from .chat_view import BG, MUTED, TEXT, measure, shape, text
-        gpu.matrix.load_matrix(saved[0])
-        gpu.state.scissor_test_set(True)
-        gpu.state.scissor_set(*saved[1])
+        gpu.matrix.load_matrix(saved[0])   # The scissor needs no putting back: every clip unwinds itself.
         gpu.state.blend_set('ALPHA')
         shape(0, bottom, width, top - bottom, BG)
         call_ = controller.pending.get(key) if role in APPROVALS else None
         if call_ is not None:
             approvable = message.get("approvable", True) if role == "approval_plain" else role == "approval"
+            if role == "approval":   # Its rows are the body alone (the header held the title): the plain card's own
+                try:                 # text instead, title first, or Decline alone (Codex 5c943aa4dd4 SHOULD 3).
+                    rows = plain_rows(call_, width, size)
+                except Exception:   # noqa: BLE001
+                    rows, approvable = [(_title(call_), 0)], False
             draw_approval(state, call_, approvable and _approvable(call_), rows or [(_title(call_), 0)], top, bottom,
                           size, line_height)
             return

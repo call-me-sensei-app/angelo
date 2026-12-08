@@ -76,7 +76,7 @@ class RunApprovalTests(unittest.TestCase):
     def setUp(self):
         self.started = []
         self.lines = Lines()
-        self.context = SimpleNamespace(window=object(), window_manager=SimpleNamespace(
+        self.context = SimpleNamespace(window=SimpleNamespace(screen=SimpleNamespace(areas=[SimpleNamespace(x=0, y=0, width=2000, height=2000)])), window_manager=SimpleNamespace(
             angelo_flow_run_lines=self.lines, invoke_props_dialog=lambda op, **kwargs: {'RUNNING_MODAL'}))
         flow_ui._dialog.clear()
         self.patches = [mock.patch.dict(sys.modules, MODULES),
@@ -84,7 +84,8 @@ class RunApprovalTests(unittest.TestCase):
                         mock.patch.object(flow_ui, "build_plan", lambda tree, window, scope, node: (FLOW, PLAN)),
                         mock.patch.object(flow_ui, "connection_needs", lambda *args, **kwargs: {}),
                         mock.patch.object(flow_ui.flow_host, "connected_kinds", lambda: set()),
-                        mock.patch.object(flow_ui.flow_host, "start_run", lambda tree, selection, owner:
+                        mock.patch.object(flow_ui.dialog_disclosure, "_metrics", lambda: (20, 2, 5)),
+                        mock.patch.object(flow_ui.flow_host, "start_run", lambda tree, selection, owner, scopes=None:
                                           self.started.append(sorted(l["node"] for l in selection["now"])))]
         for patch in self.patches:
             patch.start()
@@ -101,15 +102,49 @@ class RunApprovalTests(unittest.TestCase):
         op.report = lambda kind, text: op.reports.append((sorted(kind), text))
         return op
 
-    def confirm_cheap_only(self, op):
+    def confirm_cheap_only(self, op, whole=True):
         self.assertEqual(angelo_guard_twin.harness(op.invoke, self.context, None), {'RUNNING_MODAL'})   # The person's click.
         for item in self.lines:
             item.include = item.node == "Cheap"   # The person unticks Expensive.
+        self.draw(op, whole)
         return op.execute(self.context)
+
+    def test_escape_drops_only_its_own_dialog(self):
+        """Codex r2 NIT: Escape left the dismissed dialog's plan and rows until the next invoke."""
+        first, second = self.operator(), self.operator()
+        angelo_guard_twin.harness(first.invoke, self.context, None)
+        first.cancel(self.context)
+        self.assertEqual(flow_ui._dialog, {})
+        self.assertEqual(list(self.lines), [])
+        angelo_guard_twin.harness(first.invoke, self.context, None)
+        angelo_guard_twin.harness(second.invoke, self.context, None)
+        first.cancel(self.context)   # The replaced dialog's Escape leaves the newer one's review as it is.
+        self.assertEqual(flow_ui._dialog.get("approval"), second.approval)
+        self.assertTrue(list(self.lines))
+
+    def draw(self, op, whole=True):
+        """The dialog's draw pass before its confirm, each row drawn whole (``whole``) or not (ui_kit.paragraph)."""
+        class Layout:
+            def __getattr__(self, name):
+                return lambda *args, **kwargs: self
+        op.layout = Layout()
+        self.drawn = []
+        rows = lambda text, width: self.drawn.append(text) or ([text] if whole else None)   # noqa: E731
+        with mock.patch.object(flow_ui.dialog_disclosure, "rows", rows), \
+                mock.patch.object(flow_ui.dialog_disclosure, "_scale", lambda: 1.0), \
+                mock.patch.object(flow_ui.dialog_disclosure, "_metrics", lambda: (20, 2, 5)):
+            op.draw(self.context)
 
     def test_the_dialog_starts_what_the_person_confirmed(self):
         self.assertEqual(self.confirm_cheap_only(self.operator()), {'FINISHED'})
         self.assertEqual(self.started, [["Cheap"]])
+
+    def test_a_dialog_that_could_not_show_its_bill_starts_nothing(self):
+        op = self.operator()
+        self.assertEqual(self.confirm_cheap_only(op, whole=False), {'CANCELLED'})
+        self.assertEqual(self.started, [])
+        self.assertEqual(op.reports[-1][1], flow_ui.dialog_disclosure.WITHHELD)
+        self.assertTrue(any("Billed to these API accounts" in text for text in self.drawn))
 
     def test_repeating_the_confirmed_run_starts_nothing(self):
         op = self.operator()
@@ -126,13 +161,76 @@ class RunApprovalTests(unittest.TestCase):
 
     def test_a_newer_dialog_voids_an_older_one(self):
         first, second = self.operator(), self.operator()
-        first.invoke(self.context, None)
-        second.invoke(self.context, None)
+        self.assertEqual(angelo_guard_twin.harness(first.invoke, self.context, None), {'RUNNING_MODAL'})
+        self.assertEqual(angelo_guard_twin.harness(second.invoke, self.context, None), {'RUNNING_MODAL'})
+        for item in self.lines:
+            item.include = item.node == "Cheap"
+        self.draw(first)   # The older dialog redraws: it certifies nothing for the newer one's plan.
+        self.assertNotIn("offered", flow_ui._dialog)
         self.assertEqual(first.execute(self.context), {'CANCELLED'})
         self.assertEqual(self.started, [])
+        self.draw(second)   # The newer dialog's plan and rows survived the older one's confirm.
+        self.assertEqual(second.execute(self.context), {'FINISHED'})
+        self.assertEqual(self.started, [["Cheap"]])
+
+    def test_choices_changed_after_the_draw_run_nothing(self):
+        op = self.operator()
+        self.assertEqual(angelo_guard_twin.harness(op.invoke, self.context, None), {'RUNNING_MODAL'})
+        self.draw(op)   # Drawn with both steps ticked...
+        for item in self.lines:
+            item.include = item.node == "Cheap"   # ...then one unticked with no redraw: its total was never shown.
+        self.assertEqual(op.execute(self.context), {'CANCELLED'})
+        self.assertEqual(self.started, [])
+
+    def test_a_window_shrunk_after_the_draw_runs_nothing(self):
+        # Codex r2 MUST 2: Blender doesn't rebuild an open dialog when its window shrinks, so the draw's offer in the
+        # larger window no longer holds; Return and Numpad Enter press the same confirm, both through execute.
+        op = self.operator()
+        self.assertEqual(angelo_guard_twin.harness(op.invoke, self.context, None), {'RUNNING_MODAL'})
+        for item in self.lines:
+            item.include = item.node == "Cheap"
+        self.draw(op)
+        self.context.window.screen.areas[0].height = 200
+        self.assertEqual(op.execute(self.context), {'CANCELLED'})
+        self.assertEqual(op.reports[-1][1], flow_ui.dialog_disclosure.WITHHELD)
+        self.assertEqual(self.started, [])
+
+    def test_the_run_bills_the_bindings_the_dialog_showed(self):
+        """The binding scopes taken when the dialog opened go with the run; a key replaced before Run then stops its
+        step at submit (``test_native_flow_step_binding``) instead of billing the new key's account."""
+        scopes = iter([{"Cheap": "scope-shown"}, {"Cheap": "scope-after-a-key-change"}])
+        received = []
+        with mock.patch.object(flow_ui.flow_host, "binding_scopes", lambda lines: next(scopes)), \
+                mock.patch.object(flow_ui.flow_host, "start_run",
+                                  lambda tree, selection, owner, scopes=None: received.append(scopes)):
+            self.assertEqual(self.confirm_cheap_only(self.operator()), {'FINISHED'})
+        self.assertEqual(received, [{"Cheap": "scope-shown"}])
+
+    def test_a_run_that_refused_at_once_never_says_it_started(self):
+        """A step whose connection binds another key than shown stops the run before anything is sent: the dialog says
+        why (translated by ``flow_approvals.step_error``), never "Started"."""
+        from angelo_agent import flow_approvals
+        refused = SimpleNamespace(refusal=flow_approvals.BINDING_REFUSED)
+        with mock.patch.object(flow_ui.flow_host, "start_run", lambda tree, selection, owner, scopes=None: refused):
+            op = self.operator()
+            self.assertEqual(self.confirm_cheap_only(op), {'FINISHED'})
+        self.assertEqual(op.reports, [(["WARNING"], flow_approvals.BINDING_REFUSED)])
 
     def test_the_operator_is_never_in_repeat_history(self):
         self.assertNotIn('REGISTER', flow_ui.ANGELO_OT_flow_run.bl_options)
+
+
+class AccountLabels(unittest.TestCase):
+    def test_each_account_names_its_provider(self):
+        """Codex r1 MUST 4 (display): two connections can share a name and offer the same model; each row says whose."""
+        entries = [{"connection": "a", "id": "m", "name": "Seedance 2.0 Fast", "account": "Production", "mode": "fal_api"},
+                   {"connection": "b", "id": "m", "name": "Seedance 2.0 Fast", "account": "Production",
+                    "mode": "seedream_team"}]
+        with mock.patch.dict(sys.modules, MODULES), \
+                mock.patch.object(flow_ui.flow_host, "catalog_entries", lambda kind: entries if kind == "VIDEO" else []):
+            labels = flow_ui._accounts()
+        self.assertEqual(labels[("a", "m")], "Seedance 2.0 Fast · fal · Production")
+        self.assertEqual(labels[("b", "m")], "Seedance 2.0 Fast · BytePlus · Production")
 
 
 if __name__ == "__main__":

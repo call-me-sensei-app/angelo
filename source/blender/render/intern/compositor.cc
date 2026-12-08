@@ -240,16 +240,23 @@ class Context : public compositor::Context {
     delete realization_operation;
   }
 
-  bool should_cache_viewer_result()
+  /* The frame cache holds results of the interactive compositor only, so only an interactive
+   * evaluation with caching on may read or write it. A final render (F12 or an animation render)
+   * composites its own render result and must run the whole tree: a frame cached while the user
+   * worked has other inputs (the previous render result and the preview depsgraph), and replaying
+   * it would skip the render's outputs (Composite and File Output) as well. */
+  bool uses_frame_cache()
   {
-    /* Caching disabled. */
-    if (!flag_is_set(this->get_render_data().compositor_cache_flags, SCE_COMPOSITOR_CACHE_FRAMES))
-    {
+    if (this->render_context()) {
       return false;
     }
+    return flag_is_set(this->get_render_data().compositor_cache_flags,
+                       SCE_COMPOSITOR_CACHE_FRAMES);
+  }
 
-    /* Not an interactive compositor, so no need to cache. */
-    if (this->render_context()) {
+  bool should_cache_viewer_result()
+  {
+    if (!this->uses_frame_cache()) {
       return false;
     }
 
@@ -732,7 +739,7 @@ class Context : public compositor::Context {
 
   void evaluate()
   {
-    if (this->write_frame_cache()) {
+    if (this->uses_frame_cache() && this->write_frame_cache()) {
       return;
     }
 
@@ -750,13 +757,16 @@ class Context : public compositor::Context {
     const bool needs_viewer_output = flag_is_set(this->needed_side_effect_output_types(),
                                                  compositor::SideEffectOutputTypes::ViewerNode);
     BLI_SCOPED_DEFER([&]() {
-      /* If a viewer node exists, we need a viewer output, and no viewer was written, we free the
-       * stale viewer image data. This can happen for instance if the active viewer node is inside
-       * a repeat zone whose iterations is zero and thus didn't run. */
-      if (this->viewer_compute_context() && needs_viewer_output && !viewer_was_written_) {
+      /* If a viewer node exists, execution was not canceled, we need a viewer output, and no
+       * viewer was written, we free the stale viewer image data. This can happen for instance if
+       * the active viewer node is inside a repeat zone whose iterations is zero and thus didn't
+       * run. */
+      if (this->viewer_compute_context() && needs_viewer_output && !viewer_was_written_ &&
+          !this->is_canceled())
+      {
         Image *image = BKE_image_ensure_viewer(G.main, IMA_TYPE_COMPOSITE, "Viewer Node");
         BLI_thread_lock(LOCK_DRAW_IMAGE);
-        BKE_image_free_buffers(image);
+        BKE_image_free_buffers_ex(image, true);
         BLI_thread_unlock(LOCK_DRAW_IMAGE);
       }
     });

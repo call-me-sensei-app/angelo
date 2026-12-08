@@ -20,6 +20,7 @@ from bpy.types import Operator
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from . import external_setup, live_windows
 from .external_agent import waiting
+from .external_app_names import display_name
 from .external_clients import APP_NAMES, AppRegistry, DEFAULT_CLIENT
 
 OFFERED = ("claude_code", "codex")   # The apps Angelo sets up in 1.0.2 (external_mcp.rst).
@@ -37,8 +38,7 @@ UPDATED_RESTART = n_("Updated Angelo in {app}: it started the MCP server in {pre
 REMOVED = n_("Removed Angelo from {app}.")
 DISCONNECTED_ONLY = n_("Disconnected in Angelo. Remove Angelo from {app}'s MCP settings yourself if it's there.")
 NOT_SAVED = n_("Angelo could not save this connection. Check that Angelo's folder can be written, then try again.")
-WINDOWS_LATER = n_("Coming to Windows in a later update.")
-NOT_CHANGED = n_("{app}'s settings were not changed ({reason}). Copy the setup and paste it there yourself.")
+NOT_CHANGED = n_("{app}'s settings were not changed. {reason} Copy the setup and paste it there yourself.")
 _busy = set()
 
 
@@ -67,7 +67,9 @@ def line(key):
     shown as the card shows it (``MCP app`` translated, product names as written: break-it review N3)."""
     if key not in results:
         return ""
+    from .display_text import Text, shown
     _ok, template, fields = results[key]
+    fields = {name: shown(value) if isinstance(value, Text) else value for name, value in fields.items()}
     return iface_(template, **dict(fields, app=iface_(fields["app"])))
 
 
@@ -80,6 +82,12 @@ def connect_done(app):
             return (UPDATED_SESSION if session else UPDATED_RESTART), {"previous": previous}
         return ADDED_SESSION if session else ADDED_RESTART
     return done
+
+
+def _failed(app, error):
+    """The card's line for a Connect that failed (``external_setup.failure_line``)."""
+    from .external_setup import failure_line
+    return failure_line(app, error, NOT_CHANGED)
 
 
 def _in_background(app, work, done, key=None):
@@ -98,7 +106,7 @@ def _in_background(app, work, done, key=None):
                 template, fields = template
             results[key] = (True, template, dict(fields, app=APP_NAMES[app]))
         except Exception as error:  # noqa: BLE001 - shown on the card, with the snippet to paste.
-            results[key] = (False, NOT_CHANGED, {"app": APP_NAMES[app], "reason": str(error)[:200]})
+            results[key] = _failed(app, error)
         finally:
             _busy.discard(key)
             bpy.app.timers.register(_redraw, first_interval=0.0)
@@ -106,18 +114,23 @@ def _in_background(app, work, done, key=None):
         threading.Thread(target=run, daemon=True, name="AngeloAppSetup").start()
     except RuntimeError as error:   # No thread to set it up on: not busy, and the card says why (``thread_start``).
         _busy.discard(key)
-        results[key] = (False, NOT_CHANGED, {"app": APP_NAMES[app], "reason": str(error)[:200]})
+        from .display_text import os_reason
+        results[key] = (False, NOT_CHANGED, {"app": APP_NAMES[app], "reason": os_reason(error)})
     return True
 
 
 def _refused(operator):
     """Why access for external apps can't be granted here, reported; or False (Connect and Copy setup alike)."""
-    from . import managed_policy
-    if not managed_policy.current().allow_local_cli_access:
-        operator.report({'ERROR'}, rpt_("Turned off by your organization."))
+    from . import app_policy, managed_policy
+    from .display_text import shown
+    policy = managed_policy.current()
+    if not policy.allow_local_cli_access:   # Before a required team sign-in: to sign in (delta review S3/S1).
+        operator.report({'ERROR'}, shown(managed_policy.off_reason(policy, "allow_local_cli_access",
+                                                                   managed_policy.CLI_OFF)))
         return True
-    if sys.platform == "win32":   # No named pipe yet (external_mcp.rst): nothing registered, access stays off.
-        operator.report({'ERROR'}, rpt_(WINDOWS_LATER))
+    why = app_policy.refusal(policy, operator.app)   # AllowExternalApps, ExternalApps.
+    if why is not None:
+        operator.report({'ERROR'}, shown(why))
         return True
     return False
 
@@ -216,8 +229,9 @@ class ANGELO_OT_external_app_copy_setup(Operator):
         except grant_guard.Refused:   # Agent code reached the click path (never the person's own click).
             self.report({'ERROR'}, rpt_(grant_guard.SCRIPT_RUNS))
             return {'CANCELLED'}
-        except PermissionError:
-            self.report({'ERROR'}, rpt_("Turned off by your organization."))
+        except PermissionError as error:   # copy_setup's reason (managed_policy.off_reason), in the person's language.
+            from .display_text import shown
+            self.report({'ERROR'}, shown(error.args[0]) if error.args else rpt_(NOT_SAVED))
             return {'CANCELLED'}
         except OSError:
             self.report({'ERROR'}, rpt_(NOT_SAVED))
@@ -251,7 +265,7 @@ def refresh(ui):
     if now:
         label, session = now[0]
         record = AppRegistry(ui.state_directory()).load().get(label)
-        app = APP_NAMES.get((record or {}).get("app"), label)
+        app = display_name(label, (record or {}).get("app"))   # As its conversation names it; never translated.
     _shown.update(key=now, app=app, session=session, local=local)
     from .team_account_ui import redraw_status_bars
     redraw_status_bars()
@@ -261,7 +275,7 @@ def draw_status(self, context):
     if _shown["session"]:
         row = self.layout.row(align=True)
         row.alert = True
-        row.operator("angelo.external_app_open", text=iface_(WAITING, app=iface_(_shown["app"])), icon='ERROR',
+        row.operator("angelo.external_app_open", text=iface_(WAITING, app=_shown["app"]), icon='ERROR',
                      translate=False).session_id = _shown["session"]
     if _shown["local"]:
         row = self.layout.row(align=True)
@@ -286,7 +300,7 @@ class ANGELO_OT_external_app_open(Operator):
             from . import approval_wait
             controller = ui._controllers.get(self.session_id)
             if controller is not None:
-                approval_wait.request_reveal(self.session_id, approval_wait.awaiting(controller), shield=True, controller=controller)
+                approval_wait.request_reveal(self.session_id, approval_wait.awaiting(controller), shield=True, controller=controller, start=True)
         except (RuntimeError, ValueError) as error:
             self.report({'ERROR'}, str(error))
             return {'CANCELLED'}

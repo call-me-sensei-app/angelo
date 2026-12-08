@@ -12,6 +12,7 @@ group opens its page; a worker's chat lists no chosen tool.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 import ast
 import sys
@@ -76,6 +77,16 @@ class RegistryTests(unittest.TestCase):
                                properties=(("mode", "BROWSE"),)))
         cd.register(cd.Feature("bake_maps", "Bake maps…", glyph="bake_maps", order=24, operator="angelo.bake_maps"))
         cd.register(cd.Feature("camera_look", "Camera Look", glyph="look", order=25, operator="angelo.camera_look"))
+        cd.register(cd.Feature("camera_autofocus", "Camera Autofocus", glyph="look", order=26,
+                               operator="angelo.camera_autofocus"))
+        cd.register(cd.Feature("camera_autofocus_bake", "Bake Autofocus", glyph="autofocus_bake", order=27,
+                               operator="angelo.camera_autofocus_bake"))
+        cd.register(cd.Feature("sky", "Sky and Sun", glyph="sky", order=26, operator="angelo.sky"))
+        cd.register(cd.Feature("light_place", "Place Light", glyph="light_place", order=27,
+                               operator="angelo.light_place"))
+        cd.register(cd.Feature("light_list", "Lights", glyph="light_list", order=28, operator="angelo.light_list"))
+        cd.register(cd.Feature("anime_toolkit", "Anime & Stylized", glyph="anime_style", order=29,
+                               operator="angelo.anime_card"))
         cd.register(cd.Feature("render_region", "Render region", glyph="region", order=23,
                                operator="angelo.render_region"))
         cd.register(cd.Feature("scatter", "Scatter", glyph="scatter", order=30, section="Create",
@@ -84,22 +95,46 @@ class RegistryTests(unittest.TestCase):
         cd.register(cd.Feature("tension_map", "Tension map", glyph="tension", order=47, operator="angelo.tension_map"))
         cd.register(cd.Feature("uv_checker", "UV checker", glyph="uv_checker", order=48, section="Check",
                                operator="angelo.uv_checker"))
+        cd.register(cd.Feature("uv_inspect", "UV Inspection", glyph="uv_inspect", order=49, section="Check",
+                               operator="angelo.uv_inspect"))
         cd.register(cd.Feature("shape_cut", "Shape Cut", glyph="shape_cut", order=46, operator="angelo.shape_cut"))
+        cd.register(cd.Feature("bevel_edit", "Edit Bevels", glyph="bevel", order=47,
+                               operator="angelo.bevel_edit_tool"))
+        cd.register(cd.Feature("insert_detail", "Insert Detail", glyph="detail", order=48,
+                               operator="angelo.insert_detail"))
         cd.register(cd.Feature("uv_layout", "UV Layout", glyph="uv_layout", order=47, operator="angelo.uv_layout"))
+        cd.register(cd.Feature("detail_kit", "Detail Kit", glyph="detail_kit", order=48, operator="angelo.detail_card"))
+        cd.register(cd.Feature("decals", "Decals", glyph="decal", order=47, operator="angelo.decals"))
+        cd.register(cd.Feature("pixel_art", "Pixel Art", glyph="pixel_art", order=48, operator="angelo.pixel_art"))
         cd.register(cd.Feature("engine_skeleton", "Check a rig for a game engine", glyph="skeleton", order=49,
                                section="Inspect", operator="angelo.skeleton_check"))
+        cd.register(cd.Feature("engine_export", "Export for a game engine", glyph="engine_export", order=50,
+                               section="Inspect", operator="angelo.engine_export"))
         cd.register(cd.Feature("splat_mesh", "Splats to mesh", order=24, section=cd.CREATE,
                                operator="angelo.splat_to_mesh"))
         cd.register(cd.Feature("collision_hulls", "Collision hulls", order=52, section="Share",
                                operator="angelo.fit_collision"))
+        cd.register(cd.Feature("helpers", "Quick Helpers", glyph="helpers", order=34, operator="angelo.helper_wheel"))
         cd.register(cd.Feature("retopology", "Retopology", glyph="base_mesh", order=46, operator="angelo.retopology"))
         cd.register(cd.Feature("markup", "Mark up a picture…", glyph="markup", order=2, section=cd.ATTACH,
                                operator="angelo.markup_picture", placement="bar"))
-        for feature_id, operator, order in (   # The Rig group's rows (rigging_ops, ik_controls).
-                ("rig_retarget", "angelo.retarget_animation", 46), ("rig_game_rig", "angelo.make_game_rig", 47),
-                ("rig_root_motion", "angelo.extract_root_motion", 48), ("rig_clips", "angelo.export_action_clips", 49),
-                ("rig_ik_controls", "angelo.add_ik_controls", 50), ("rig_ik_fk", "angelo.set_ik_fk", 51)):
+        for feature_id, operator, order in (   # The Rig group's rows (rigging_ops, ik_controls, flesh).
+                ("rig_auto", "angelo.auto_rig", 46), ("rig_pose_body", "angelo.pose_body", 46),
+                ("rig_retarget", "angelo.retarget_animation", 47),
+                ("rig_game_rig", "angelo.make_game_rig", 48), ("rig_root_motion", "angelo.extract_root_motion", 49),
+                ("rig_clips", "angelo.export_action_clips", 50), ("rig_ik_controls", "angelo.add_ik_controls", 51),
+                ("rig_ik_fk", "angelo.set_ik_fk", 52), ("rig_twist", "angelo.set_twist_limits", 53),
+                ("rig_flesh", "angelo.flesh", 56),
+                ("face_expressions", "angelo.face_card", 50), ("face_controls", "angelo.face_controls", 51),
+                ("face_capture", "angelo.face_capture", 52), ("face_live", "angelo.face_card", 53),
+                ("hand_grab", "angelo.hand_grab_card", 54), ("shape_keys", "angelo.shape_key_card", 55)):
             cd.register(cd.Feature(feature_id, feature_id, glyph="skeleton", order=order, operator=operator))
+        cd.register(cd.Feature("ai_motion", "Motion from Words…", glyph="motion", order=46,   # motion_card (2.2.0).
+                               operator="angelo.ai_motion"))
+        cd.register(cd.Feature("ai_inbetween", "In-between…", glyph="motion", order=47,   # motion_between_card.
+                               operator="angelo.ai_inbetween"))
+        cd.register(cd.Feature("anim_layers", "Animation layers", glyph="layers", order=58,   # anim_layers_ui.
+                               operator="angelo.anim_layers_show"))
         cd.register(cd.Feature("web_export", "Web export", glyph="web", order=50, operator="angelo.web_export"))
         cd.register(cd.Feature("web_preview", "Live browser preview", glyph="web", order=51, operator="angelo.web_preview"))
         cd.register(cd.Feature("godot_link", "Game engine live link", glyph="link", order=52, children=lambda *_: []))
@@ -157,7 +192,7 @@ class RegistryTests(unittest.TestCase):
         into a group (``PARENTS``) alongside the tool."""
         inspect, model = getattr(cd, "INSPECT_GROUP", None), getattr(cd, "MODEL_GROUP", None)
         self.assertEqual((inspect, model), ("inspect", "model"))
-        for tool in ("select_through", "tension_map", "uv_checker", "engine_skeleton"):
+        for tool in ("select_through", "tension_map", "uv_checker", "uv_inspect", "engine_skeleton"):
             self.assertEqual(cd.PARENTS.get(tool), inspect, tool)
             self.assertNotIn(tool, cd.TOP_LEVEL, tool)
         self.assertIn(inspect, cd.TOP_LEVEL)
@@ -210,9 +245,28 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(cd.group_rows("base_mesh", worker=True), [])
         draw = (ADDON / "chat_add_draw.py").read_text(encoding="utf-8")
         self.assertIn("worker = bool(worker_snapshots(controller))", draw)
-        for call in ("entries(worker)", "group_rows(popup[\"page\"], chosen, fit_target, worker)",
+        for call in ("entries(worker, folded, send_value=send_value)",
+                     "group_rows(popup[\"page\"], chosen, fit_target, worker, folded)",
                      "search(popup[\"query\"], chosen, fit_target, worker"):
             self.assertIn(call, draw)
+
+    def test_the_composer_controls_a_narrow_chat_folds_come_first_and_open_what_they_open(self):
+        """2.2.0 uiux CW-6: the approval control, the voice slot and the model chip fold into the menu, in that order,
+        each naming its current choice; without them the menu is unchanged."""
+        plain = cd.entries()
+        self.assertFalse([entry for entry in plain if entry["section"] == cd.THIS_CHAT])
+        folded = (("approval", "Ask for approval"), ("model", "GPT-6.1 Sol Mittel"))
+        rows = cd.entries(folded=folded)
+        self.assertEqual(rows[len(folded):], plain)
+        self.assertEqual([(row["value"], row["subtitle"], row["section"]) for row in rows[:2]],
+                         [("approval", "Ask for approval", cd.THIS_CHAT),
+                          ("model", "GPT-6.1 Sol Mittel", cd.THIS_CHAT)])
+        self.assertTrue(all(row["action"] == "popup_add_composer" and row["shown_subtitle"] for row in rows[:2]))
+        page = cd.section_page(cd.THIS_CHAT)
+        self.assertEqual([row["value"] for row in cd.group_rows(page, folded=folded)], ["approval", "model"],
+                         "a collapsed section's page lists them too")
+        source = (ADDON / "chat_add_nav.py").read_text(encoding="utf-8")
+        self.assertIn('chat_view.dispatch_action(context, controller, control, payload)', source)
 
     def test_a_feature_is_one_row_or_a_group(self):
         for bad in (cd.Feature("x", "X"), cd.Feature("x", "X", operator="a.b", children=lambda *_: [])):
@@ -354,7 +408,7 @@ class AppStateCacheTests(unittest.TestCase):
             cd._app_states(now=30)
             replacement = self.registry.path.with_suffix(".replacement")
             self.write("claude_code", replacement)
-            self.os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+            file_times.set_path_times(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
             self.os.replace(replacement, self.registry.path)
             after = self.os.stat(self.registry.path)
             self.assertEqual((before.st_size, before.st_mtime_ns), (after.st_size, after.st_mtime_ns))

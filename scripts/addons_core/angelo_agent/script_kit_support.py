@@ -278,7 +278,7 @@ class _Scene:
                     not instance.is_instance or getattr(instance.parent, "instance_type", "") == 'COLLECTION'):
                 continue
             owner = (instance.parent if instance.is_instance else obj).original
-            key = owner.as_pointer()
+            key = owner.session_uid
             if key not in owners:   # One look per instancer: a scatter's thousands of instances share it.
                 owners[key] = not owner.name.startswith(self._prefix) and not owner.hide_render and _visible(owner)
             if not owners[key]:

@@ -88,6 +88,7 @@ PyObject *PyC_Err_SetString_Prefix(PyObject *exception_type_prefix, const char *
 /**
  * Use for Python callbacks run directly from C,
  * when we can't use normal methods of raising exceptions.
+ * `py_func` is the callback object: any callable; a source location is added only for a Python function.
  */
 void PyC_Err_PrintWithFunc(PyObject *py_func);
 
@@ -250,9 +251,12 @@ int PyC_Module_AddToSysModules(PyObject *sys_modules, PyObject *module);
 [[nodiscard]] bool PyC_IsInterpreterActive();
 
 /**
- * Generic function to avoid depending on RNA.
+ * Generic function to avoid depending on RNA: the data of `value`, which must be a real `bpy_struct` of the RNA type
+ * `type_name` (Angelo: never an object of another class). The check is RNA's own, installed by #PyC_RNA_AsPointer_set_resolver; without it nothing is accepted.
  */
 [[nodiscard]] void *PyC_RNA_AsPointer(PyObject *value, const char *type_name);
+/** RNA's check for #PyC_RNA_AsPointer (`BPY_rna_init`): `value`'s data, or null with a Python error set. */
+void PyC_RNA_AsPointer_set_resolver(void *(*resolver)(PyObject *value, const char *type_name));
 
 /* flag / set --- interchange */
 struct PyC_FlagSet {

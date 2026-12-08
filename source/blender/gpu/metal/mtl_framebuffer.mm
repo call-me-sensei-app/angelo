@@ -36,9 +36,12 @@ MTLFrameBuffer::MTLFrameBuffer(MTLContext *ctx, const char *name) : FrameBuffer(
 
   for (int i = 0; i < GPU_FB_MAX_COLOR_ATTACHMENT; i++) {
     mtl_color_attachments_[i].used = false;
+    mtl_color_attachments_[i].clear_value = double4(0.0);
   }
   mtl_depth_attachment_.used = false;
+  mtl_depth_attachment_.clear_value = double4(0.0);
   mtl_stencil_attachment_.used = false;
+  mtl_stencil_attachment_.clear_value = double4(0.0);
 
   for (int i = 0; i < MTL_FB_CONFIG_MAX; i++) {
     framebuffer_descriptor_[i] = [[MTLRenderPassDescriptor alloc] init];
@@ -1249,6 +1252,7 @@ void MTLFrameBuffer::attachment_set_loadstore_op(GPUAttachmentType type, GPULoad
   else if (type == GPU_FB_DEPTH_STENCIL_ATTACHMENT) {
     if (ls.load_action == GPU_LOADACTION_CLEAR) {
       this->set_depth_attachment_clear_value(ls.clear_value[0]);
+      this->set_stencil_attachment_clear_value(uint32_t(ls.clear_value[1]));
     }
     this->set_depth_loadstore_op(ls.load_action, ls.store_action);
     this->set_stencil_loadstore_op(ls.load_action, ls.store_action);

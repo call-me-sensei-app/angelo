@@ -104,7 +104,7 @@ def click(x, y):
 
 def tile_point(session):
     """The window point of ``session``'s tile as the product last drew it, or None."""
-    placed = session_rail_draw.last.get(window.as_pointer())
+    placed = session_rail_draw.last.get(window.session_uid)
     tile = next((t for t in placed[1].tiles if t.session == session), None) if placed else None
     if tile is None:
         return None

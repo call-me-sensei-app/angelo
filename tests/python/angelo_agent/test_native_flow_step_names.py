@@ -16,6 +16,7 @@ Checked with the real German and Arabic catalogues; a default prompt stays Engli
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+from package_isolation import stubbed_modules  # noqa: E402  The package left as it was (no stand-in modules).
 
 import sys
 import types
@@ -48,7 +49,7 @@ def fake_bpy():
             "bpy.app.handlers": handlers}
 
 
-with mock.patch.dict(sys.modules, fake_bpy()):
+with stubbed_modules(fake_bpy()):
     import angelo_agent
     from angelo_agent import flow_setup, flow_templates, flow_window, studio_to_flow, ui_text
 # The modules above, for the lazy ``from .ui_text import iface_`` inside step_label (patch.dict dropped them).
@@ -85,7 +86,7 @@ class StepNameTests(unittest.TestCase):
         for code in ("de", "ar"):
             language, iface_ = interface(code)
             for kind, flow in flows().items():
-                with self.subTest(code=code, flow=kind), mock.patch.dict(sys.modules, LOADED), language:
+                with self.subTest(code=code, flow=kind), stubbed_modules(LOADED), language:
                     stored = [node["id"] for node in flow["nodes"]]
                     bases = {name.rpartition(".")[0] if name[-4:-3] == "." else name for name in stored}
                     self.assertLessEqual(bases, CANONICAL, "stored names are canonical (the agent's identity)")
@@ -132,12 +133,12 @@ class QuotedStepsAndFlowNamesTests(unittest.TestCase):
         tree = SimpleNamespace(name="Image to 3D", nodes=[SimpleNamespace(name="3D model",
                                                                          bl_idname="ANGELO_FlowGenerate3DNode")])
         host = SimpleNamespace(node_state=lambda t, name: {"state": "BLOCKED", "setup": "model"}, _cache={},
-                               active_runs=lambda name: [])
+                               active_runs=lambda name: [], refusal=lambda name: "")
         nodes = SimpleNamespace(TYPE_BY_IDNAME={"ANGELO_FlowGenerate3DNode": "GENERATE_3D"},
                                 setup_need=lambda t, n: "choose", SETUP_LABELS={"choose": "Choose a model to run"},
                                 SETUP_TEXT={})
         stubs = {"angelo_agent.flow_host": host, "angelo_agent.flow_nodes": nodes}
-        with mock.patch.dict(sys.modules, dict(LOADED, **stubs)), language, \
+        with stubbed_modules(dict(LOADED, **stubs)), language, \
                 mock.patch.object(angelo_agent, "flow_host", host, create=True), \
                 mock.patch.object(angelo_agent, "flow_nodes", nodes, create=True):
             waiting = flow_setup.waiting_text(["3D model"])
@@ -150,7 +151,7 @@ class QuotedStepsAndFlowNamesTests(unittest.TestCase):
 
     def test_flow_names_angelo_gives_are_shown_translated_and_typed_ones_as_typed(self):
         language, iface_ = interface("de")
-        with mock.patch.dict(sys.modules, LOADED), language:
+        with stubbed_modules(LOADED), language:
             for name in [flow_templates.NEW_FLOW, flow_templates.STUDIO_FLOW] + [e["title"] for e in flow_templates.listing()]:
                 self.assertEqual(flow_templates.flow_label(name), iface_(name))
                 self.assertNotEqual(flow_templates.flow_label(name), name, name)

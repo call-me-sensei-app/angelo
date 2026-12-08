@@ -277,6 +277,12 @@ static void rna_Camera_dof_update(Main *bmain, Scene *scene, PointerRNA * /*ptr*
   WM_main_add_notifier(NC_SCENE | ND_SEQUENCER, scene);
 }
 
+static void rna_Camera_autofocus_update(Main *bmain, Scene *scene, PointerRNA *ptr)
+{
+  DEG_relations_tag_update(bmain);
+  rna_Camera_dof_update(bmain, scene, ptr);
+}
+
 std::optional<std::string> rna_CameraDOFSettings_path(const PointerRNA *ptr)
 {
   /* if there is ID-data, resolve the path using the index instead of by name,
@@ -627,6 +633,34 @@ static void rna_def_camera_dof_settings_data(BlenderRNA *brna)
   RNA_def_property_ui_range(prop, 0.0f, 5000.0f, 1, 4);
   RNA_def_property_ui_text(
       prop, "Focus Distance", "Distance to the focus point for depth of field");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Camera_dof_update");
+
+  prop = RNA_def_property(srna, "use_autofocus", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", CAM_DOF_AUTOFOCUS);
+  RNA_def_property_ui_text(prop,
+                           "Autofocus",
+                           "Focus on the nearest surface under a point of the camera's frame, "
+                           "found again on every frame and render without keyframes");
+  /* Relations: whether a graph runs the autofocus pass is decided as it is built. */
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Camera_autofocus_update");
+
+  prop = RNA_def_property(srna, "autofocus_point", PROP_FLOAT, PROP_XYZ);
+  RNA_def_property_array(prop, 2);
+  RNA_def_property_range(prop, -0.5f, 0.5f);
+  RNA_def_property_ui_range(prop, -0.5f, 0.5f, 1, 3);
+  RNA_def_property_ui_text(prop,
+                           "Autofocus Point",
+                           "Point of the frame whose surface is in focus, as an offset from the "
+                           "frame's centre in shares of its width and height (0, 0 is the centre)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Camera_dof_update");
+
+  prop = RNA_def_property(srna, "autofocus_rack_time", PROP_FLOAT, PROP_TIME_ABSOLUTE);
+  RNA_def_property_range(prop, 0.0f, 60.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 5.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Rack Time",
+                           "Seconds the focus takes to cover most of a change in the keys Bake "
+                           "Autofocus writes (0 follows at once)");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Camera_dof_update");
 
   prop = RNA_def_property(srna, "aperture_fstop", PROP_FLOAT, PROP_NONE);

@@ -64,6 +64,7 @@ set(SRC
   intern/GHOST_TimerManager.hh
   intern/GHOST_TimerTask.hh
   intern/GHOST_Util.hh
+  intern/GHOST_Win32KeyState.hh
   intern/GHOST_Window.hh
   intern/GHOST_WindowManager.hh
   intern/GHOST_utildefines.hh

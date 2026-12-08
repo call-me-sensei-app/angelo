@@ -32,6 +32,15 @@ import re
 
 INVALID = "rate_limited"
 EXIT_RATE_LIMITED = 3
+# A provider that refused the account before its first model request (a sign-in that expired, an auth error): the
+# turn measured nothing, so it is an invalid trial too, never a failure, and the run stops at once, loudly (two Windows
+# bench VMs, 2026-11-26: every trial "failed" in under a second against an expired login).
+REFUSED = "provider_refused"
+EXIT_PROVIDER_REFUSED = 7
+REFUSED_MESSAGE = ("STOPPED: the provider refused the account before its first model request (%s). This trial is "
+                   "invalid (provider_refused), not a task failure, and no further billed messages were sent. Sign "
+                   "the account in again, then rerun.")
+INVALID_KINDS = frozenset({INVALID, REFUSED})
 STOPPED_MESSAGE = ("STOPPED: the provider's rate or usage limit was reached (%s). This trial is invalid "
                    "(rate-limited), not a task failure, and no further billed messages were sent. Rerun after "
                    "the limit resets.")
@@ -49,6 +58,23 @@ PROVIDER_LIMIT_ROW = re.compile(
     r"|(?:[\w-]+ )?limit (?:reached|exceeded)\b)", re.IGNORECASE)
 TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "cache_read_input_tokens", "cache_write_input_tokens",
                 "cache_creation_input_tokens", "output_tokens")
+
+
+def invalid(report):
+    """Whether a trial report (or a record carrying its trial's ``invalid``) is an invalid trial of either kind."""
+    return isinstance(report, dict) and report.get("invalid") in INVALID_KINDS
+
+
+def refused_before_request(record):
+    """Whether a task's record shows no model request at all (``provider_turn_requests`` and its usage's ``requests``
+    absent or 0): what a sign-in refusal leaves, and what no measured turn does."""
+    usage = record.get("provider_usage") or record.get("usage_all_attempts") or {}
+    return not record.get("provider_turn_requests") and not (isinstance(usage, dict) and usage.get("requests"))
+
+
+def evidence(text):
+    """``text`` as a stop message quotes it: one line, at most 160 characters."""
+    return _evidence(text)
 
 
 def limit_text(value):
@@ -220,9 +246,11 @@ def codex_limit(messages, completed, waited_out=True):
 
 
 def invalid_trials(trials):
-    """``{"rate_limited": count}`` over trial reports (dicts with an optional ``invalid``)."""
-    count = sum(isinstance(trial, dict) and trial.get("invalid") == INVALID for trial in trials)
-    return {INVALID: count} if count else {}
+    """``{kind: count}`` (``rate_limited``, ``provider_refused``) over trial reports (dicts with an optional
+    ``invalid``); kinds with none are left out."""
+    counts = {kind: sum(isinstance(trial, dict) and trial.get("invalid") == kind for trial in trials)
+              for kind in (INVALID, REFUSED)}
+    return {kind: count for kind, count in counts.items() if count}
 
 
 def valid_records(records):
@@ -232,7 +260,7 @@ def valid_records(records):
     """
     valid, invalid = [], {}
     for record in records:
-        if record.get("invalid") == INVALID:
+        if record.get("invalid") in INVALID_KINDS:
             entry = invalid.setdefault(record.get("side", "angelo"), {"trials": set(), "tasks": 0})
             entry["trials"].add(record.get("trial"))
             entry["tasks"] += 1

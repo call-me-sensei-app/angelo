@@ -17,11 +17,23 @@ APP_KEYS = frozenset({'S'})   # Save and Save As (Cmd on macOS, Ctrl elsewhere):
 # Overlays whose handler must stay ahead of the chat's, so a key the chat would hold over them reaches them first
 # (re-read of 0690d5c, S1): name -> ``come_forward(window)``, called after the chat's handler is made again.
 AHEAD = {}
+OPENED = {}   # name -> (monotonic time, owner): when each overlay showed what it shows now (``opened``).
+
+
+def opened(name, owner):
+    """The overlay ``name`` shows ``owner`` (its state): stamped when that state first shows, never when the same
+    state only comes forward again, so ``keep_ahead`` keeps the order the person opened them in."""
+    import time
+    if OPENED.get(name, (None, None))[1] is not owner:
+        OPENED[name] = (time.monotonic(), owner)
 
 
 def keep_ahead(window):
-    """Each registered overlay over ``window`` adds its handler again, ahead of the one just made."""
-    for come_forward in list(AHEAD.values()):
+    """Each registered overlay over ``window`` adds its handler again, ahead of the one just made, in the order they
+    opened: the last opened comes forward last, so it stays in front (a card opened before a markup viewer never
+    ends up ahead of it: the break-it review of card-rtl e959718f024, N2)."""
+    order = sorted(AHEAD.items(), key=lambda item: OPENED.get(item[0], (0.0, None))[0])
+    for _name, come_forward in order:
         try:
             come_forward(window)
         except Exception:   # noqa: BLE001 - one overlay's failure never stops the chat's input from starting.

@@ -153,8 +153,8 @@ def step(harness):
         harness.go("b")
     elif phase == "b" and ended(ctx["b"]):
         record = ctx["b"]
-        check("a_bake_over_unsaved_tiles_is_done_but_unchecked", record["status"] == "done"
-              and record["receipt"].get("note") == job_bakes.UNCHECKED
+        check("native_write_evidence_verifies_a_bake_over_unsaved_tiles", record["status"] == "done"
+              and "note" not in record["receipt"]
               and [output.get("tile") for output in record["receipt"]["outputs"]] == [1001, 1002])
         # Cancel: a larger image so the bake runs long enough, saved, so every tile has its own file to go back to.
         ctx["slow"] = pfx.udim_image("Slow", OWN / "slow", tiles=(1001, 1002), size=256)
@@ -168,8 +168,9 @@ def step(harness):
         harness.stopped("udim_bake")
         harness.progress_ok(ctx["c"], "udim_bake")
         record, after = ctx["c"], pfx.tile_pixels(ctx["slow"], LOOK / "slow-after")
-        check("cancel_puts_every_tile_back", record["status"] == "cancelled" and after == ctx["slow_before"]
-              and not ctx["slow"].is_dirty and "put back" in record["receipt"]["note"])
+        check("cancel_preserves_every_tile", record["status"] == "cancelled" and after == ctx["slow_before"]
+              and not ctx["slow"].is_dirty
+              and record["receipt"]["note"] in {job_bakes.PUT_BACK, job_bakes.NOT_PUBLISHED})
         check("cancel_publishes_nothing_and_writes_no_own_file", not (harness.workspace / "bakes/slow").exists()
               and harness.hidden_left() == [] and pfx.file_hashes(OWN / "slow") == ctx["slow_files"])
         check("selection_mode_and_material_unchanged_after_cancel", unchanged("cancel"))

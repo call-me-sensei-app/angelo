@@ -23,6 +23,7 @@
 #include "BLI_string_utf8.hh"
 #include "BLI_utildefines.hh"
 
+#include "BKE_angelo_struct_lifetime.hh"
 #include "BKE_context.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_lib_remap.hh"
@@ -421,6 +422,7 @@ static void property_search_all_tabs(const bContext *C,
    * against changing any of the space / region data while running the search. */
   ScrArea *area_original = CTX_wm_area(C);
   ScrArea area_copy = dna::shallow_copy(*area_original);
+  const bke::ScopedStructLifetime area_lifetime(area_copy);
   ARegion *region_copy = BKE_area_region_copy(area_copy.type, region_original);
   /* Set the region visible field. Otherwise some layout code thinks we're drawing in a popup.
    * This likely isn't necessary, but it's nice to emulate a "real" region where possible. */
@@ -429,6 +431,7 @@ static void property_search_all_tabs(const bContext *C,
   CTX_wm_region_set(const_cast<bContext *>(C), region_copy);
 
   SpaceProperties sbuts_copy = dna::shallow_copy(*sbuts);
+  const bke::ScopedStructLifetime space_lifetime(sbuts_copy);
   sbuts_copy.path = nullptr;
   sbuts_copy.texuser = nullptr;
   sbuts_copy.runtime = MEM_new<SpaceProperties_Runtime>(__func__, *sbuts->runtime);

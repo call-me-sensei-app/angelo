@@ -729,7 +729,8 @@ static void txt_write_file(Main *bmain, Text *text, ReportList *reports)
   {
     /* Its file only: the path never uses the text's name (the re-read of cf5befe2877, M6: a name is an input only
      * where the path uses it). A refusal leaves the text unsaved (still modified), reported. */
-    const angelo_writers::Input inputs[] = {{&text->id, text, "Text", "filepath"}};
+    const angelo_writers::Input inputs[] = {
+        {angelo_writers::InputKind::Location, &text->id, text, angelo_writers::Property::Text_filepath}};
     if (const char *refusal = angelo_writers::refusal_for(filepath, inputs)) {
       BKE_reportf(reports, RPT_ERROR, "%s: '%s'", refusal, filepath);
       return;

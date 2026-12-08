@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <cmath>
+
 #include "BLI_kdtree_new.hh"
 #include "BLI_math_geom_c.hh"
 #include "BLI_math_quaternion.hh"
@@ -110,6 +112,34 @@ static math::Quaternion normal_to_rotation(const float3 normal)
   return math::normalize(math::Quaternion(quat));
 }
 
+/* Angelo: a triangle's point count from its expected count. A degenerate transform (an object
+ * scaled to zero on an axis, seen through Object Info's relative space) makes positions, and so
+ * the area, infinite, NaN or beyond what a count can hold; converting that to an int was undefined
+ * and crashed sampling. Such a triangle gets no points. Compared in double: every float below
+ * INT32_MAX rounds up to at most 2^31 - 128, which an int holds (a float INT32_MAX / 2 is 2^30
+ * and dropped counts an int holds). Upstream candidate. */
+static int tri_point_count(RandomNumberGenerator &rng, const float expected)
+{
+  if (!std::isfinite(expected) || expected <= 0.0f || double(expected) >= double(INT32_MAX)) {
+    return 0;
+  }
+  return rng.round_probabilistic(expected);
+}
+
+/* Angelo: the offsets of the counts, or no points at all when their total would overflow the
+ * int offsets (the same degenerate input, spread over many triangles). */
+static OffsetIndices<int> accumulate_tri_counts(Array<int> &r_count_data)
+{
+  int64_t total = 0;
+  for (const int64_t i : r_count_data.index_range().drop_back(1)) {
+    total += r_count_data[i];
+  }
+  if (total > INT32_MAX) {
+    r_count_data.fill(0);
+  }
+  return offset_indices::accumulate_counts_to_offsets(r_count_data);
+}
+
 static OffsetIndices<int> calc_tri_point_offsets(const Mesh &mesh,
                                                  const Span<float> densities,
                                                  const int seed,
@@ -129,11 +159,11 @@ static OffsetIndices<int> calc_tri_point_offsets(const Mesh &mesh,
                                      positions[corner_verts[tri[2]]]);
       const int corner_tri_seed = noise::hash(tri_i, seed);
       RandomNumberGenerator corner_tri_rng(corner_tri_seed);
-      r_count_data[tri_i] = corner_tri_rng.round_probabilistic(area * density);
+      r_count_data[tri_i] = tri_point_count(corner_tri_rng, area * density);
     }
   });
 
-  return offset_indices::accumulate_counts_to_offsets(r_count_data);
+  return accumulate_tri_counts(r_count_data);
 }
 
 static OffsetIndices<int> calc_tri_point_offsets(const Mesh &mesh,
@@ -154,11 +184,11 @@ static OffsetIndices<int> calc_tri_point_offsets(const Mesh &mesh,
                                      positions[corner_verts[tri[2]]]);
       const int corner_tri_seed = noise::hash(tri_i, seed);
       RandomNumberGenerator corner_tri_rng(corner_tri_seed);
-      r_count_data[tri_i] = corner_tri_rng.round_probabilistic(area * density);
+      r_count_data[tri_i] = tri_point_count(corner_tri_rng, area * density);
     }
   });
 
-  return offset_indices::accumulate_counts_to_offsets(r_count_data);
+  return accumulate_tri_counts(r_count_data);
 }
 
 static void sample_bary_coords(const Mesh &mesh,
@@ -622,7 +652,9 @@ static void node_geo_exec(GeoNodeExecParams params)
   GeometrySet geometry_set = params.extract_input<GeometrySet>("Mesh"_ustr);
 
   const Field<bool> selection = params.extract_input<Field<bool>>("Selection"_ustr);
-  const int seed = params.extract_input<int>("Seed"_ustr) * 5383843;
+  /* Multiply as unsigned: the same bits wherever signed overflow wraps, and defined for every seed
+   * (a signed product overflowed for most seeds). */
+  const int seed = int(uint32_t(params.extract_input<int>("Seed"_ustr)) * 5383843u);
   const NodeAttributeFilter attribute_filter = params.get_attribute_filter("Points"_ustr);
   const bool use_legacy_normal = params.node().custom2 != 0;
 

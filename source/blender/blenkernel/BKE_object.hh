@@ -142,6 +142,13 @@ bool BKE_object_is_mode_compat(const Object *ob, eObjectMode object_mode);
 
 bool BKE_object_data_is_in_editmode(const Object *ob, const ID *id);
 
+/**
+ * Convert a non-Empty object to an Empty one, because it has lost its Object::data pointer.
+ *
+ * Note: Also performs additional cleanup, e.g. taking a previously armature object out of Pose
+ * mode, and deleting Pose data.. */
+void BKE_object_missing_data_as_empty(Object *ob, bool do_id_user);
+
 char *BKE_object_data_editmode_flush_ptr_get(ID *id);
 
 /**
@@ -493,6 +500,11 @@ void BKE_object_eval_ptcache_reset(Depsgraph *depsgraph, Scene *scene, Object *o
 void BKE_object_eval_transform_all(Depsgraph *depsgraph, Scene *scene, Object *object);
 
 void BKE_object_data_select_update(Depsgraph *depsgraph, ID *object_data);
+/**
+ * Angelo: how many times a mesh's selection was updated by the depsgraph since start-up (any mesh). The UV
+ * editor's inspection reads it to notice face selection changes, which change the faces it shows.
+ */
+uint64_t BKE_mesh_select_update_count();
 void BKE_object_select_update(Depsgraph *depsgraph, Object *object);
 
 void BKE_object_eval_eval_base_flags(Depsgraph *depsgraph,
@@ -772,5 +784,20 @@ void BKE_object_protected_rotation_quaternion_set(Object *ob, const float quat[4
 void BKE_object_protected_rotation_euler_set(Object *ob, const float euler[3]);
 /** Sets the quaternion rotation of the object, respecting #Object::protectflag. */
 void BKE_object_protected_rotation_axisangle_set(Object *ob, const float axis[3], float angle);
+
+/**
+ * Angelo: whether a bake can use this world matrix (render/intern/bake.cc). With `need_inverse`
+ * (projecting onto a target by extrusion, casting into a source, converting normals to object
+ * space), the inverse the bake uses -- Blender's own (#invert_m4_m4), single precision -- is
+ * judged: every element of the matrix and of that inverse finite, the inverse an inverse of the
+ * matrix (the linear blocks' products in either order within 1e-3 of the identity; each
+ * component of the matrix times it applied to the origin at most 1e-3 * max(1, the matrix's
+ * largest absolute translation component)), its single-precision products keeping a ray's
+ * direction (Skeel's condition at most 4096), and no stretch so large either way that a unit ray
+ * through it falls under Blender's normalization threshold or overflows single precision. Without (a custom cage, or a target only moved forward): every element finite. A
+ * failed or inaccurate inverse gives rays no direction or the wrong one, and a tangent normal
+ * map's misses then read as baked.
+ */
+bool BKE_object_angelo_bake_matrix_usable(const float matrix[4][4], bool need_inverse);
 
 }  // namespace blender

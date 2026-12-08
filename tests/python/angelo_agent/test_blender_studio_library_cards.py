@@ -253,7 +253,7 @@ def tick():
                 return .3
             prefs_window = next(w for w in windows() if any(a.type == 'PREFERENCES' for a in w.screen.areas))
             prefs_area = next(a for a in prefs_window.screen.areas if a.type == 'PREFERENCES')
-            checks["the_preferences_question_shows_in_preferences"] = card().area == prefs_area.as_pointer()
+            checks["the_preferences_question_shows_in_preferences"] = card().area == prefs_area.session_uid
             if not wait(phase + "_drawn", lambda: drawn_capture("library-6-preferences.png", prefs_window)):
                 return .3   # A window behind others can capture blank for a while: judge a drawn frame.
             judge_card("library-6-preferences.png", prefs_window, prefs_area, "destructive")

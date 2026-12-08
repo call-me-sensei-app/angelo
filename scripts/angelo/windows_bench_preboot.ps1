@@ -7,14 +7,25 @@
 # Pre-boot: what must hold before a candidate is worth waiting for. Each check refuses, saying what it found.
 function Assert-PrebootReady([string]$StockUrl, [string[]]$Only = @()) {
     if (-not (Test-Path $python313)) { throw "pre-boot refused: no Python 3.13 at $python313 (not a prepared bench machine: run 'bench prep')" }
-    # 1. The sign-in: the accounts the marker names, checked again as prep checks them (existence only).
+    # 1. The sign-in: the accounts the marker names, checked again as prep checks them (the files, and each CLI's own
+    #    unbilled check when the last preparation's facts name the CLIs: an expired login is no sign-in).
     $marker = Join-Path $connections "SIGNED-IN"
     if (-not (Test-Path $marker)) { throw "pre-boot refused: not signed in (no $marker): run 'bench prep' and sign in over RDP" }
     $line = @(Get-Content $marker | Where-Object { $_ -match "^accounts:" })[0]
     $accounts = @(if ($line) { ($line -replace "^accounts:", "").Split(" ") | Where-Object { $_ -in "claude", "chatgpt" } })
     if ($accounts.Count -eq 0) { $accounts = @("claude", "chatgpt") }
     $check = @($finalRuns, "check-sign-in", "--connections-dir", $connections) + @($accounts | ForEach-Object { @("--account", $_) })
-    if ((Invoke-Native $python313 $check) -ne 0) { throw "pre-boot refused: the sign-in ($($accounts -join ', ')) is incomplete: run 'bench prep' and sign in over RDP" }
+    # The recorded CLIs run only when Angelo's own rule accepts them as recorded (Assert-BenchCliTrusted). Otherwise (a
+    # machine whose CLIs an earlier preparation left in the bench's writable folders) the sign-in's files are checked,
+    # and the preparation that follows installs the CLIs and checks the sign-in with them before any run.
+    try {
+        $known = Read-Facts   # A receipt someone else could have changed is not trusted (Read-BenchFacts).
+        if ($known -and $known.claude -and $known.codex) {
+            Assert-BenchCliTrusted $python313 (Join-Path $SourceDir "scripts\addons_core") $known | Out-Null
+            $check += @("--claude", $known.claude, "--codex", $known.codex)
+        }
+    } catch { Write-Host "== pre-boot: the recorded CLIs are not run ($_); the sign-in's files are checked, the preparation checks it with its CLIs" }
+    if ((Invoke-Native $python313 $check) -ne 0) { throw "pre-boot refused: the sign-in ($($accounts -join ', ')) expired or is missing on $env:COMPUTERNAME; check-sign-in above says which: the maintainer signs in again over RDP (bench prep)" }
     # 2. No stale install: a candidate is installed only while it is frozen, then removed (Freeze-MsiCandidate).
     # Bytecode the installed app's Python wrote while it was frozen stays after msiexec /x (it installed none of it):
     # that is no install. Any other file, or a registration, is.
@@ -48,14 +59,30 @@ function Assert-PrebootReady([string]$StockUrl, [string[]]$Only = @()) {
 
 # Waits (pre-boot) until the candidate MSI is named in the metadata; the loop's own file keeps the heartbeat's
 # progress moving, so the wait is never read as a hung stage. Returns the MSI's metadata value.
-function Wait-PrebootCandidate([int]$Minutes) {
+function Wait-PrebootCandidate([int]$Minutes, [string]$Nonce, [string]$Commit, [string]$StockUrl, [string[]]$Only) {
+    $ready = Assert-PrebootReady $StockUrl $Only
+    if ($Nonce -cnotmatch '^[0-9]+-[0-9]+-[0-9a-f]{32}$' -or $Commit -cnotmatch '^[0-9a-f]{40}([0-9a-f]{24})?$') {
+        throw "pre-boot needs an exact source nonce and full commit"
+    }
+    Assert-PrebootIdentity $Nonce $Commit
+    $readyFile = Join-Path $state "PREBOOT-READY-$Nonce"
+    [IO.File]::WriteAllText($readyFile, "ready-v1|$Nonce|$Commit`n")
+    Write-Host "== pre-boot ready: signed in ($($ready.accounts -join ' ')); no Angelo installed; stock: $($ready.stock); $Commit/$Nonce"
+    Invoke-Gcloud @("storage", "cp", "--quiet", $readyFile, "gs://$Bucket/result/PREBOOT-READY")
     $waiting = Join-Path $state "preboot-waiting"
     $until = (Get-Date).AddMinutes($Minutes)
     while ((Get-Date) -lt $until) {
         $named = Get-Meta "angelo-bench-candidate-msi" ""
+        Assert-PrebootIdentity $Nonce $Commit
         if ($named) { Remove-Item $waiting -ErrorAction SilentlyContinue; return $named }
         Set-Content $waiting "waiting for the candidate MSI until $($until.ToString('o')); $(Get-Date -Format o)"
         Start-Sleep -Seconds 20
     }
     throw "pre-boot: no candidate MSI named within $Minutes minutes (bench deliver)"
+}
+
+function Assert-PrebootIdentity([string]$Nonce, [string]$Commit) {
+    if ((Get-Meta "angelo-src-nonce" "") -cne $Nonce -or (Get-Meta "angelo-src-commit" "") -cne $Commit) {
+        throw "pre-boot source identity changed or does not match the verified tree"
+    }
 }

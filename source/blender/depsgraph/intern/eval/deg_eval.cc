@@ -200,7 +200,7 @@ void calculate_pending_parents_if_needed(DepsgraphEvalState *state)
     return;
   }
 
-  for (OperationNode *node : state->graph->operations) {
+  for (OperationNode *node : state->graph->dirty_operations) {
     calculate_pending_parents_for_node(state, node);
   }
 
@@ -345,9 +345,7 @@ void schedule_node(DepsgraphEvalState *state,
 void schedule_graph(DepsgraphEvalState *state,
                     const FunctionRef<void(OperationNode *node)> schedule_fn)
 {
-  for (OperationNode *node : state->graph->operations) {
-    /* Sparse updates leave most operations unchanged. Avoid the scheduling call and component
-     * visibility lookup for those, without changing scheduling from evaluated parents. */
+  for (OperationNode *node : state->graph->dirty_operations) {
     if ((node->flag & DEPSOP_FLAG_NEEDS_UPDATE) == 0) {
       continue;
     }
@@ -448,10 +446,13 @@ TaskPool *deg_evaluate_task_pool_create(DepsgraphEvalState *state)
 
 void deg_evaluate_on_refresh(Depsgraph *graph)
 {
-  if (DEG_checkpoint_runtime_is_active(graph->bmain) && graph->is_evaluating) {
+  if (DEG_checkpoint_runtime_is_active(graph->bmain) &&
+      graph->is_evaluating.load(std::memory_order_acquire))
+  {
     graph->checkpoint_evaluation_aborted = true;
     return; /* Private Restore forbids recursive evaluation of the same mutable graph. */
   }
+  graph->drain_pending_entry_tags();
   /* Nothing to update, early out. */
   if (graph->entry_tags.is_empty()) {
     return;
@@ -475,7 +476,7 @@ void deg_evaluate_on_refresh(Depsgraph *graph)
   BPy_BEGIN_ALLOW_THREADS;
 #endif
 
-  graph->is_evaluating = true;
+  graph->is_evaluating.store(true, std::memory_order_release);
   graph->checkpoint_evaluation_aborted = false;
   graph->checkpoint_pool_has_no_workers = false;
   depsgraph_ensure_view_layer(graph);
@@ -487,6 +488,19 @@ void deg_evaluate_on_refresh(Depsgraph *graph)
 
   /* Prepare all nodes for evaluation. */
   initialize_execution(&state, graph);
+
+  /* Exchange BEFORE scanning `operations` so any concurrent off-main-thread
+   * `has_untracked_dirty_ops.store(true, release)` is never lost. Use the direct helper
+   * here because this thread owns `dirty_operations` before the task pool starts (including
+   * for render/preview/sequencer graphs evaluated on worker threads). */
+  if (graph->has_untracked_dirty_ops.exchange(false, std::memory_order_acq_rel)) {
+    for (OperationNode *node : graph->operations) {
+      node->scheduled = false;
+      if ((node->flag & DEPSOP_FLAG_NEEDS_UPDATE) != 0) {
+        graph->mark_operation_dirty_direct(node);
+      }
+    }
+  }
 
   /* Evaluation happens in several incremental steps:
    *
@@ -532,6 +546,21 @@ void deg_evaluate_on_refresh(Depsgraph *graph)
 
   evaluate_graph_single_threaded_if_needed(&state);
 
+  /* Clear scheduled flags and compact dirty_operations, keeping any operations that remained
+   * pending (e.g. invisible nodes waiting for a future visibility change). */
+  int64_t dirty_write_idx = 0;
+  for (int64_t read_idx = 0; read_idx < graph->dirty_operations.size(); read_idx++) {
+    OperationNode *op = graph->dirty_operations[read_idx];
+    op->scheduled = false;
+    if ((op->flag & DEPSOP_FLAG_NEEDS_UPDATE) != 0) {
+      graph->dirty_operations[dirty_write_idx++] = op;
+    }
+    else {
+      op->in_dirty_ops = false;
+    }
+  }
+  graph->dirty_operations.resize(dirty_write_idx);
+
   /* Finalize statistics gathering. This is because we only gather single
    * operation timing here, without aggregating anything to avoid any extra
    * synchronization. */
@@ -541,7 +570,7 @@ void deg_evaluate_on_refresh(Depsgraph *graph)
 
   /* Clear any uncleared tags. */
   if (!graph->checkpoint_evaluation_aborted) { deg_graph_clear_tags(graph); }
-  graph->is_evaluating = false;
+  graph->is_evaluating.store(false, std::memory_order_release);
   graph->checkpoint_pool_has_no_workers = false;
 
 #ifdef WITH_PYTHON

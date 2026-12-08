@@ -101,7 +101,8 @@ class RailLayoutTests(unittest.TestCase):
         self.assertEqual(rail.text_inset(900, 950), 0)
         draw = (ADDON / "session_rail_draw.py").read_text(encoding="utf-8")
         body = draw[draw.index("def _draw("):draw.index("\ndef ", draw.index("def _draw("))]
-        self.assertIn("session_rail_place.column(window, area, region, tiles, scale, text, first, keep, label)", body)
+        self.assertIn("session_rail_place.column(window, area, region, tiles, scale, text, first, keep, label, mirror)",
+                      body)
         place = (ADDON / "session_rail_place.py").read_text(encoding="utf-8")
         self.assertIn("headers=rail.top_inset(area.regions, region)", place)   # One obstacle set, every position.
         strip = (ADDON / "session_rail_strip.py").read_text(encoding="utf-8")
@@ -312,7 +313,7 @@ class RailLayoutTests(unittest.TestCase):
         from types import SimpleNamespace
         unpressed = []
         handler = SimpleNamespace(window=7, _unpress=lambda window: unpressed.append(window))
-        window = SimpleNamespace(as_pointer=lambda: 7)
+        window = SimpleNamespace(as_pointer=lambda: 7, session_uid=7)
 
         def raises(_self, _context, _event):
             raise RuntimeError("a failing event")

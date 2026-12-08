@@ -384,18 +384,38 @@ class ScriptFontSourceTests(unittest.TestCase):
         blf = (root / "blenfont/intern/blf.cc").read_text()
         unload_all = blf.split("void BLF_unload_all()", 1)[1].split("\n}\n", 1)[0]
         # Kept: a script's font, and a caller's own private one (BLF_PRIVATE, the color grid's labels).
-        self.assertRegex(unload_all, r"!\(font->flags & \(?BLF_SCRIPT_OWNED")
+        self.assertRegex(unload_all, r"!\((?:font->flags|blf_font_flags_read\(font\)) & \(?BLF_SCRIPT_OWNED")
         reset = blf.split("void BLF_reset_fonts()", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("BLF_SCRIPT_OWNED", reset)
         exit_ = blf.split("void BLF_exit()", 1)[1].split("\n}\n", 1)[0]
         self.assertNotIn("BLF_SCRIPT_OWNED", exit_, "Freed at exit like every font")
         py_load = (root / "python/generic/blf_py_api.cc").read_text().split("static PyObject *py_blf_load(", 1)[1]
         body = py_load.split("\n}\n", 1)[0]
-        self.assertIn("BLF_enable(font_id, BLF_SCRIPT_OWNED);", body)
-        self.assertLess(body.index("BLF_is_loaded(filepath_data.value)"), body.index("BLF_load(filepath_data.value)"),
-                        "Only a font this call loads is the script's; Blender's own fonts keep their life")
+        # Only a font this call loads is the script's; Blender's own fonts keep their life. Decided and published
+        # in one load-lock scope: BLF_load_flags sets the flags on a font it creates, before publishing it.
+        self.assertIn("BLF_load_flags(filepath_data.value, BLF_SCRIPT_OWNED)", body)
+        load_flags = blf.split("int BLF_load_flags(", 1)[1].split("\n}\n", 1)[0]
+        found = load_flags.index("blf_search_by_filepath_locked(filepath)")
+        lock = load_flags.index("std::lock_guard lock(g_blf_load_mutex);")
+        self.assertLess(lock, found, "one load-lock scope covers the lookup and the publication")
+        self.assertLess(found, load_flags.index("reference_count++"), "a found font keeps its flags")
+        self.assertLess(found, load_flags.index("blf_load_new_locked(filepath, new_font_flags"))
         unload = blf.split("void BLF_unload(const char *filepath)", 1)[1].split("\n}\n", 1)[0]
         self.assertNotIn("BLF_SCRIPT_OWNED", unload, "blf.unload frees it by its reference count")
+        # The interface's reload releases only the fonts it recorded as its own, never every font.
+        style = (root / "editors/interface/interface_style.cc").read_text()
+        init = style.split("void style_init()", 1)[1].split("\n}\n", 1)[0]
+        self.assertNotIn("BLF_unload_all()", init)
+        # A monospaced or render font replaces the previous one only once it is opened and sized (audit #296).
+        self.assertIn("blf_mono_font = BLF_keep_if_usable(BLF_load_unique(U.font_path_ui_mono), probe_size);", init)
+        self.assertIn("blf_mono_font = BLF_keep_if_usable(BLF_load_mono_default(unique), probe_size);", init)
+        self.assertIn("blf_mono_font_render = BLF_keep_if_usable(BLF_load_mono_default(unique), probe_size);", init)
+        self.assertIn("if (blf_mono_font == -1 && previous_mono > 0) {", init)
+        self.assertIn("if (blf_mono_font_render == -1 && previous_render > 0) {", init)
+        self.assertIn("std::move(style_owned_fonts())", init)
+        loop = init.split("for (const int font_id : previous_fonts)", 1)[1].split("\n  }\n", 1)[0]
+        self.assertLess(loop.index("if (!style_owned_fonts().contains(font_id))"), loop.index("BLF_unload_id(font_id)"),
+                        "only a previous font the reload did not keep is released")
 
 
 class PreferencesTests(NoticesCase):
@@ -434,8 +454,12 @@ class SourceRuleTests(unittest.TestCase):
 
     def test_registered_from_the_addons_entry_point_not_from_ui_py(self):
         entry = (ADDON / "__init__.py").read_text(encoding="utf-8")
-        for name in ("app_notices.register()", "font_watch.register()", "app_notices.unregister()", "font_watch.unregister()"):
+        for name in ("font_watch.register()", "font_watch.unregister()"):
             self.assertIn(name, entry)
+        # app_notices is a deferred stage of the entry point (after the first frame): _run_stage_items registers it
+        # and records its unregister in _deferred_registered.
+        self.assertIn('_mod_pair("app_notices")', entry)
+        self.assertIn("_deferred_registered.append((name, unreg_fn))", entry)
         ui_source = (ADDON / "ui.py").read_text(encoding="utf-8")
         self.assertNotIn("app_notices", ui_source)
         self.assertNotIn("font_watch", ui_source)

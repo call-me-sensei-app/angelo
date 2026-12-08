@@ -1163,7 +1163,7 @@ static void icon_create_rect(PreviewImage *prv_img, enum eIconSizes size)
   }
 }
 
-static void id_preview_image_render_size(
+static bool id_preview_image_render_size(
     const bContext *C, Scene *scene, ID *id, PreviewImage *pi, int size, const bool use_job);
 
 static void studiolight_icon_job_exec(void *customdata, wmJobWorkerStatus * /*worker_status*/)
@@ -1314,7 +1314,11 @@ bool icon_is_preview_deferred_loading(const int icon_id, const bool big)
  *
  * Note that if an ID doesn't support jobs for preview creation, \a use_job will be ignored.
  */
-static void icon_set_image(const bContext *C,
+/**
+ * \return false when the request was dropped because code it ran (handlers, drivers) freed
+ * \a prv_img or \a id: \a prv_img must then not be touched (Angelo, #ED_preview_icon_job).
+ */
+static bool icon_set_image(const bContext *C,
                            Scene *scene,
                            ID *id,
                            PreviewImage *prv_img,
@@ -1325,17 +1329,17 @@ static void icon_set_image(const bContext *C,
     if (G.debug & G_DEBUG) {
       CLOG_WARN(&LOG, "%s: no preview image for this ID: %s", __func__, id->name);
     }
-    return;
+    return true;
   }
 
   if (prv_img->flag[size] & PRV_USER_EDITED) {
     /* user-edited preview, do not auto-update! */
-    return;
+    return true;
   }
 
   /* Check if the ID supports preview loading or rendering. */
   if (!prv_img->runtime->deferred_loading_data && !ED_preview_id_render_is_supported(id)) {
-    return;
+    return true;
   }
 
   const bool delay = prv_img->rect[size] != nullptr;
@@ -1343,15 +1347,13 @@ static void icon_set_image(const bContext *C,
 
   if (use_job && (!id || BKE_previewimg_id_supports_jobs(id))) {
     /* Job (background) version */
-    ED_preview_icon_job(C, prv_img, id, size, delay);
+    return ED_preview_icon_job(C, prv_img, id, size, delay);
   }
-  else {
-    if (!scene) {
-      scene = CTX_data_scene(C);
-    }
-    /* Immediate version */
-    ED_preview_icon_render(C, scene, prv_img, id, size);
+  if (!scene) {
+    scene = CTX_data_scene(C);
   }
+  /* Immediate version */
+  return ED_preview_icon_render(C, scene, prv_img, id, size);
 }
 
 PreviewImage *icon_to_preview(int icon_id)
@@ -1881,43 +1883,70 @@ static void icon_draw_size(float x,
 }
 
 /**
- * \param id: The ID that owns `pi`, null when the preview isn't owned by an ID
- * (online assets for example).
+ * \param id: The ID rendered into `pi`, null when the preview isn't owned by an ID (online assets
+ * for example). Usually `pi`'s owner; Angelo: not always (Generate Preview from Object renders the
+ * active object into an asset's preview).
+ * \return false when `pi` was freed (or the request dropped) by code the request ran: `pi` must not
+ * be touched again.
  */
-static void id_preview_image_render_size(
+bool icon_render_id_would_render(const ID *id, const enum eIconSizes size)
+{
+  /* As #icon_render_id chooses what to render, then #id_preview_image_render_size and
+   * #icon_set_image whether to. */
+  const ID *id_to_render = id;
+  if (GS(id->name) == ID_OB) {
+    const Object *ob = id_cast<const Object *>(id);
+    if (ED_preview_id_render_is_supported(static_cast<const ID *>(ob->data))) {
+      id_to_render = static_cast<const ID *>(ob->data);
+    }
+  }
+  if (!ED_preview_id_render_is_supported(id_to_render)) {
+    return false;
+  }
+  const PreviewImage *pi = BKE_previewimg_id_get(id);
+  if (pi == nullptr) {
+    return true; /* #icon_render_id creates it, then renders it. */
+  }
+  if (!((pi->flag[size] & PRV_CHANGED) || (!pi->rect[size] && !BKE_previewimg_is_invalid(pi, size))))
+  {
+    return false;
+  }
+  return (pi->flag[size] & PRV_USER_EDITED) == 0;
+}
+
+static bool id_preview_image_render_size(
     const bContext *C, Scene *scene, ID *id, PreviewImage *pi, int size, const bool use_job)
 {
-  BLI_assert((id == nullptr) || (BKE_previewimg_id_get(id) == pi));
-
   /* changed only ever set by dynamic icons */
   if ((pi->flag[size] & PRV_CHANGED) || (!pi->rect[size] && !BKE_previewimg_is_invalid(pi, size)))
   {
     /* create the rect if necessary */
-    icon_set_image(C, scene, id, pi, eIconSizes(size), use_job);
-
-    if ((id == nullptr) || BKE_previewimg_id_get(id)) {
-      /* Only change the preview image flag if it hasn't been freed yet. */
-      pi->flag[size] &= ~PRV_CHANGED;
+    if (!icon_set_image(C, scene, id, pi, eIconSizes(size), use_job)) {
+      /* Angelo: freed or dropped: `pi` and `id` may be gone. A dropped request leaves
+       * #PRV_CHANGED set, so the next draw asks again. */
+      return false;
     }
+    pi->flag[size] &= ~PRV_CHANGED;
   }
+  return true;
 }
 
-void icon_render_id_ex(const bContext *C,
+bool icon_render_id_ex(const bContext *C,
                        Scene *scene,
                        ID *id_to_render,
                        const enum eIconSizes size,
                        const bool use_job,
                        PreviewImage *r_preview_image)
 {
-  id_preview_image_render_size(C, scene, id_to_render, r_preview_image, size, use_job);
+  return id_preview_image_render_size(C, scene, id_to_render, r_preview_image, size, use_job);
 }
 
-void icon_render_id(
+bool icon_render_id(
     const bContext *C, Scene *scene, ID *id, const enum eIconSizes size, const bool use_job)
 {
   PreviewImage *pi = BKE_previewimg_id_ensure(id);
   if (pi == nullptr) {
-    return;
+    return true;
   }
 
   ID *id_to_render = id;
@@ -1931,30 +1960,36 @@ void icon_render_id(
   }
 
   if (!ED_preview_id_render_is_supported(id_to_render)) {
-    return;
+    return true;
   }
 
-  icon_render_id_ex(C, scene, id_to_render, size, use_job, pi);
+  return icon_render_id_ex(C, scene, id_to_render, size, use_job, pi);
 }
 
-static void id_icon_render(const bContext *C, ID *id, bool use_jobs)
+/** Angelo: false when code a request ran freed `pi` or `id` (#icon_render_id). */
+static bool id_icon_render(const bContext *C, ID *id, bool use_jobs)
 {
   PreviewImage *pi = BKE_previewimg_id_ensure(id);
 
   if (!pi) {
-    return;
+    return true;
   }
 
   for (int i = 0; i < NUM_ICON_SIZES; i++) {
-    id_preview_image_render_size(C, nullptr, id, pi, i, use_jobs);
+    if (!id_preview_image_render_size(C, nullptr, id, pi, i, use_jobs)) {
+      return false; /* Angelo: `pi` (or `id`) was freed by code the request ran. */
+    }
   }
+  return true;
 }
 
 static int id_screen_get_icon(const bContext *C, ID *id)
 {
   BKE_icon_id_ensure(id);
   /* Don't use jobs here, off-screen rendering doesn't like this and crashes. */
-  id_icon_render(C, id, false);
+  if (!id_icon_render(C, id, false)) {
+    return 0; /* Angelo: `id` may be gone; the next draw asks again. */
+  }
 
   return id->icon_id;
 }
@@ -1972,7 +2007,9 @@ int id_icon_get(const bContext *C, ID *id, const bool big)
     case ID_LA: /* fall through */
       iconid = BKE_icon_id_ensure(id);
       /* checks if not exists, or changed */
-      icon_render_id(C, nullptr, id, big ? ICON_SIZE_PREVIEW : ICON_SIZE_ICON, true);
+      if (!icon_render_id(C, nullptr, id, big ? ICON_SIZE_PREVIEW : ICON_SIZE_ICON, true)) {
+        iconid = 0; /* Angelo: `id` may be gone with its icon; the next draw asks again. */
+      }
       break;
     case ID_SCR:
       iconid = id_screen_get_icon(C, id);

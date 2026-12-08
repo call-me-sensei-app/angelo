@@ -24,7 +24,7 @@ from .external_look import AgentLooks
 from . import external_visibility as visibility
 from .external_settings import WAITS_FOR_PERSON, choose
 from . import external_transcript as transcript
-from .external_clients import APP_NAMES
+from .external_app_names import display_name
 
 SENDS_PER_MINUTE = 30
 # A goal sent with the task is the app's own words (goal_mode.rst, the person's-words rule): Angelo's agent may hold it
@@ -51,8 +51,8 @@ NO_CONNECTION = ("Angelo has no AI connection for this conversation. Ask the per
                  "Angelo (the conversation \"External: {app}\" shows how), then send again.")
 
 
-def app_name(registry_record):
-    return APP_NAMES.get((registry_record or {}).get("app"), APP_NAMES["other"])
+def app_name(label, registry_record):   # What the person and Angelo's agent call it: its conversation's name.
+    return display_name(label, (registry_record or {}).get("app"))
 
 
 class AgentUi:
@@ -83,7 +83,8 @@ class AgentUi:
     def stop(self, controller):
         """The person's Stop (``ANGELO_OT_stop``): its notice, a held goal's end, then the turn's."""
         from .stop_notice import person_stop
-        controller.emit("message", {"role": "system", **person_stop(controller)})
+        if (stopped := person_stop(controller)) is not None:   # None: its closing row is already shown.
+            controller.emit("message", {"role": "system", **stopped})
         controller.stop()
 
     def models(self, controller):
@@ -148,11 +149,11 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
     # Conversation ---------------------------------------------------------------------------------------------------
 
     def _current(self, label):
-        """The app's External conversation for the shown document, moved to a fresh one after a load or a switch to
-        another scene; (controller, moved, error)."""
+        """The app's External conversation for the shown document, moved to a fresh one after a load, a switch to
+        another scene or while it awaits a relaunch's file (``awaited_file``); (controller, moved, error)."""
         controller = self.conversation(label, create=True)
         document = self.env.document_key()
-        if not controller.document_invalid and controller.document in (None, document):
+        if not controller.document_invalid and getattr(controller, "awaited_file", None) is None and controller.document in (None, document):
             return controller, False, None
         if controller.turn_running() or controller.pending:
             return controller, False, ("busy", "Angelo's window now shows another scene or file and this app's "
@@ -199,7 +200,7 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         if controller is None and action in visibility.WITHOUT_CONVERSATION:
             return self._read_only(work, None, action, payload)   # State and usage create nothing.
         if controller is None and action in {"scene", "viewport", "settings", "look", "window"} \
-                and not payload.get("conversation"):
+                and not payload.get("conversation") and self._may_start(label):
             controller = self.conversation(label, create=True)   # Before its first message: as that message would.
             self._owned.setdefault(label, set()).add(controller.state["id"])
         if controller is None:
@@ -212,6 +213,11 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
             return self._settings(work, controller, payload)
         return self._reply(work, controller, "invalid", "Unknown agent action")
 
+    def _may_start(self, label):   # An app that may only look reads "No conversation yet", never makes one (N3).
+        from . import app_policy, managed_policy
+        kind = ((getattr(self, "_apps", None) or {}).get(label) or {}).get("app")
+        return app_policy.reason(getattr(self, "_policy", None) or managed_policy.current(), kind, "new_chat") is None
+
     def _send(self, work, label, payload):
         if not self._send_allowed(label):
             return self._reply(work, None, "busy", "This app sent %d messages in the last minute; wait, read the "
@@ -220,7 +226,7 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         if error:
             return self._reply(work, controller, *error, result=self._state(controller, label))
         self._owned.setdefault(label, set()).add(controller.state["id"])
-        app = app_name(self.apps().get(label))
+        app = app_name(label, self.apps().get(label))
         words = payload["message"] + (GOAL_LINE % payload["goal"] if payload.get("goal") else "")
         text = transcript.framed(app, words)
         try:   # Attachments first: a refused one changes nothing, the model and effort included.
@@ -245,12 +251,12 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
             # the conversation shows Connect when the person opens it (``chat_welcome``).
             if getattr(controller, "setup_required", False):   # The CLI's code; the launcher names the reason.
                 return self._reply(work, controller, "not_applied",
-                                   NO_CONNECTION.format(app=app_name(self.apps().get(label))),
+                                   NO_CONNECTION.format(app=app_name(label, self.apps().get(label))),
                                    result=dict(self._state(controller, label), reason="needs_connection"))
             return self._reply(work, controller, "not_applied", str(error), result=self._state(controller, label))
         self._sends.setdefault(label, []).append(time.monotonic())
         from . import session_page   # The session's read-only live page (doc/angelo/external_mcp.rst), its share
-        session_page.link(controller, label, app_name(self.apps().get(label)))   # notice before the cursor.
+        session_page.link(controller, label, app_name(label, self.apps().get(label)))   # notice before the cursor.
         self._goals.setdefault(label, {})[controller.state["id"]] = payload.get("goal") or None   # The newest send's.
         task = status.track(self._tasks.setdefault(label, {}), self._held.setdefault(label, {}), controller, delivered,
                             before)   # A held message's own id, bound when it is delivered (2.0.1 audit P2-3).
@@ -382,7 +388,7 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         from .chat_popovers import effort_choices
         from .chat_settings import chat_effort, clean_options, selected_model
         label = work.client.label
-        changed, needs, error = choose(self.env, controller, app_name(self.apps().get(label)), payload)
+        changed, needs, error = choose(self.env, controller, app_name(label, self.apps().get(label)), payload)
         for row in changed:   # Visible in the conversation, as the person's own choices are (applied ones too).
             controller.emit("message", {"role": "system", **row})
         if error:

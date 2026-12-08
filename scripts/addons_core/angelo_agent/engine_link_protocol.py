@@ -178,16 +178,6 @@ def _owned(info):
     return not hasattr(os, "geteuid") or info.st_uid == os.geteuid()
 
 
-def _linked(path):
-    """Whether ``path`` is a symbolic link where ``open`` has no ``O_NOFOLLOW`` to refuse one (Windows follows it)."""
-    if getattr(os, "O_NOFOLLOW", 0):
-        return False
-    try:
-        return stat.S_ISLNK(os.lstat(path).st_mode)
-    except OSError:
-        return True   # Gone or unreadable since it was opened: never taken for the file that was.
-
-
 def write_record(path, record):
     """Write ``record`` owner-only (0600 in a 0700 folder where modes exist), never through a link or over a live
     record. A leftover record (its process gone) is replaced. Raises FileExistsError when another live Angelo owns
@@ -212,15 +202,16 @@ def write_record(path, record):
 
 def read_record(path):
     """The record at ``path`` when it is a small, owner-only regular file with valid fields, else None."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    from . import nofollow
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     try:
-        descriptor = os.open(path, flags)
+        descriptor = nofollow.open(path, flags)
     except OSError:
         return None
     try:
         info = os.fstat(descriptor)
         modes = sys.platform != "win32"
-        if (_linked(path) or not stat.S_ISREG(info.st_mode) or not _owned(info) or info.st_size > MAX_RECORD
+        if (not stat.S_ISREG(info.st_mode) or not _owned(info) or info.st_size > MAX_RECORD
                 or modes and stat.S_IMODE(info.st_mode) & 0o077):
             return None
         data = os.read(descriptor, MAX_RECORD + 1)

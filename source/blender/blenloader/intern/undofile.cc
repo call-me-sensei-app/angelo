@@ -24,6 +24,7 @@
 
 #include "BLI_implicit_sharing.hh"
 #include "BLI_listbase.hh"
+#include "BLI_vector.hh"
 
 #include "BLO_readfile.hh"
 #include "BLO_undofile.hh"
@@ -40,13 +41,56 @@ namespace blender {
 
 /* **************** support for memory-write, for undo buffers *************** */
 
+struct MemFileChunkPool {
+  static constexpr size_t kSlabChunks = 512;
+
+  Vector<MemFileChunk *> slabs;
+  MemFileChunk *current_slab = nullptr;
+  size_t next_index = kSlabChunks;
+
+  ~MemFileChunkPool()
+  {
+    for (MemFileChunk *slab : slabs) {
+      MEM_delete(slab);
+    }
+  }
+
+  MemFileChunk *alloc()
+  {
+    if (next_index == kSlabChunks) {
+      current_slab = MEM_new_array_uninitialized<MemFileChunk>(kSlabChunks, "MemFileChunkSlab");
+      slabs.append(current_slab);
+      next_index = 0;
+    }
+    return &current_slab[next_index++];
+  }
+
+  size_t memory_size() const
+  {
+    return sizeof(MemFileChunkPool) + size_t(slabs.capacity()) * sizeof(MemFileChunk *) +
+           size_t(slabs.size()) * kSlabChunks * sizeof(MemFileChunk);
+  }
+};
+
 void BLO_memfile_free(MemFile *memfile)
 {
-  while (MemFileChunk *chunk = static_cast<MemFileChunk *>(BLI_pophead(&memfile->chunks))) {
-    if (chunk->is_identical == false) {
-      MEM_delete(chunk->buf);
+  if (memfile->chunk_pool != nullptr) {
+    for (MemFileChunk &chunk : memfile->chunks) {
+      if (chunk.is_identical == false) {
+        MEM_delete(chunk.buf);
+      }
     }
-    MEM_delete(chunk);
+    BLI_listbase_clear(&memfile->chunks);
+    MEM_delete(memfile->chunk_pool);
+    memfile->chunk_pool = nullptr;
+  }
+  else {
+    while (MemFileChunk *chunk = static_cast<MemFileChunk *>(BLI_pophead(&memfile->chunks))) {
+      if (chunk->is_identical == false) {
+        MEM_delete(chunk->buf);
+      }
+      MEM_delete(chunk);
+    }
   }
   MEM_SAFE_DELETE(memfile->shared_storage);
   MEM_SAFE_DELETE(memfile->stored_ids);
@@ -64,7 +108,8 @@ void BLO_memfile_stored_id_add(MemFile *memfile, const ID &id)
 size_t BLO_memfile_undo_size(const MemFile *memfile)
 {
   return memfile->size +
-         (memfile->stored_ids ? size_t(memfile->stored_ids->session_uids.size_in_bytes()) : 0);
+         (memfile->stored_ids ? size_t(memfile->stored_ids->session_uids.size_in_bytes()) : 0) +
+         (memfile->chunk_pool ? memfile->chunk_pool->memory_size() : 0);
 }
 
 MemFileSharedStorage::~MemFileSharedStorage()
@@ -96,6 +141,7 @@ void BLO_memfile_merge(MemFile *first, MemFile *second)
         BLI_assert(sc->is_identical);
         sc->is_identical = false;
         fc.is_identical = true;
+        second->size += sc->size;
       }
       /* Note that if the second memfile does not use that chunk, we assume that the first one
        * fully owns it without sharing it with any other memfile, and hence it should be freed with
@@ -140,6 +186,9 @@ void BLO_memfile_write_init(WriteData *wd,
    * current Main data-base broke the order matching with the memchunks from previous step.
    */
   if (reference_memfile != nullptr) {
+    if (mem_data->budget == nullptr && reference_memfile->stored_ids != nullptr) {
+      mem_data->id_session_uid_mapping.reserve(reference_memfile->stored_ids->session_uids.size());
+    }
     uint current_session_uid = MAIN_ID_SESSION_UID_UNSET;
     for (MemFileChunk &mem_chunk : reference_memfile->chunks) {
       if (!ELEM(mem_chunk.id_session_uid, MAIN_ID_SESSION_UID_UNSET, current_session_uid)) {
@@ -165,11 +214,11 @@ void BLO_memfile_chunk_add(MemFileWriteData *mem_data, const char *buf, size_t s
 {
   MemFile *memfile = mem_data->written_memfile;
   MemFileChunk **compchunk_step = &mem_data->reference_current_chunk;
+  MemFileChunk *compchunk = *compchunk_step;
+  const bool identical = compchunk != nullptr && compchunk->size == size &&
+                         memcmp(compchunk->buf, buf, size) == 0;
 
   if (mem_data->budget) {
-    const MemFileChunk *reference = *compchunk_step;
-    const bool identical = reference && reference->size == size &&
-                           memcmp(reference->buf, buf, size) == 0;
     if (!identical && size > SIZE_MAX - memfile->size) {
       mem_data->budget->failed = true;
       return;
@@ -180,7 +229,17 @@ void BLO_memfile_chunk_add(MemFileWriteData *mem_data, const char *buf, size_t s
       return;
     }
   }
-  MemFileChunk *curchunk = MEM_new_uninitialized<MemFileChunk>("MemFileChunk");
+
+  MemFileChunk *curchunk;
+  if (mem_data->budget != nullptr) {
+    curchunk = MEM_new_uninitialized<MemFileChunk>("MemFileChunk");
+  }
+  else {
+    if (memfile->chunk_pool == nullptr) {
+      memfile->chunk_pool = MEM_new<MemFileChunkPool>(__func__);
+    }
+    curchunk = memfile->chunk_pool->alloc();
+  }
   curchunk->size = size;
   curchunk->buf = nullptr;
   curchunk->is_identical = false;
@@ -191,15 +250,11 @@ void BLO_memfile_chunk_add(MemFileWriteData *mem_data, const char *buf, size_t s
   curchunk->id_session_uid = mem_data->current_id_session_uid;
   BLI_addtail(&memfile->chunks, curchunk);
 
-  /* we compare compchunk with buf */
-  if (*compchunk_step != nullptr) {
-    MemFileChunk *compchunk = *compchunk_step;
-    if (compchunk->size == curchunk->size) {
-      if (memcmp(compchunk->buf, buf, size) == 0) {
-        curchunk->buf = compchunk->buf;
-        curchunk->is_identical = true;
-        compchunk->is_identical_future = true;
-      }
+  if (compchunk != nullptr) {
+    if (identical) {
+      curchunk->buf = compchunk->buf;
+      curchunk->is_identical = true;
+      compchunk->is_identical_future = true;
     }
     *compchunk_step = static_cast<MemFileChunk *>(compchunk->next);
   }
@@ -236,9 +291,9 @@ static int64_t undo_read(FileReader *reader, void *buffer, size_t size)
 {
   UndoReader *undo = reinterpret_cast<UndoReader *>(reader);
 
-  static size_t seek = SIZE_MAX; /* The current position. */
-  static size_t offset = 0;      /* Size of previous chunks. */
-  static MemFileChunk *chunk = nullptr;
+  size_t &seek = undo->cached_seek;      /* The current position. */
+  size_t &offset = undo->cached_offset;  /* Size of previous chunks. */
+  MemFileChunk *&chunk = undo->cached_chunk;
   size_t chunkoffset, readsize, totread;
 
   undo->memchunk_identical = true;
@@ -318,6 +373,9 @@ FileReader *BLO_memfile_new_filereader(MemFile *memfile, int undo_direction)
 
   undo->memfile = memfile;
   undo->undo_direction = undo_direction;
+  undo->cached_seek = SIZE_MAX;
+  undo->cached_offset = 0;
+  undo->cached_chunk = nullptr;
 
   undo->reader.read = undo_read;
   undo->reader.seek = nullptr;

@@ -243,14 +243,15 @@ def hidden_sides(order, shown_ids):
 CORNERS = ('navigation_gizmo', 'angelo_in_the_corner', 'live_view_label')   # Coverable for a readable panel.
 
 
-def plan_rules(plan, size, obstacles, position, order, waiting=(), label_room=0.0, least=None):
+def plan_rules(plan, size, obstacles, position, order, waiting=(), label_room=0.0, least=None, rtl=False):
     """``[(rule, passed, detail)]`` for a drawn plan of the panel at ``position`` in a region of ``size``, with
     ``obstacles`` ``[(kind, rect)]`` it must stay clear of, the rail's sessions in ``order`` and the ids of the
     sessions waiting for approval; ``label_room`` the pixels a top strip keeps under the headers for the live view's
     label (``live_view_label.room``), whether or not it shows; ``least`` the (height, width) pixels of the panel at
     the least scale it is drawn at (``session_rail_strip.READABLE`` of the person's), its margins in: the toolbar,
     the sidebar and the corner things may be covered only where the view's clear room cannot hold that
-    (``coverable``)."""
+    (``coverable``). ``rtl``: the plan was drawn right to left (Arabic, Hebrew): the column's place "LEFT" is the reading
+    start, the right edge, and a strip runs from right to left (``session_rail_place.on_screen`` gives screen rects)."""
     width, height = size
     bounds, out = (0, 0, width, height), []
     panel, tiles = tuple(plan.panel), list(plan.tiles)
@@ -267,11 +268,18 @@ def plan_rules(plan, size, obstacles, position, order, waiting=(), label_room=0.
     out.append(("tiles_inside_the_panel", all(contains(panel, r) for r in rects), [panel, rects]))
     clash = [(a, b) for i, a in enumerate(rects) for b in rects[i + 1:] if overlaps(a, b)]
     out.append(("tiles_never_overlap", not clash, clash[:4]))
-    keys = [r[0] for r in rects] if orientation == "HORIZONTAL" else [-r[1] for r in rects]
+    keys = [(-r[0] if rtl else r[0]) for r in rects] if orientation == "HORIZONTAL" else [-r[1] for r in rects]
     out.append(("tiles_stand_in_rail_order", all(a < b for a, b in zip(keys, keys[1:])), keys))
     cx, cy = centre(panel)
-    if position == "LEFT":
-        out.append(("panel_stands_at_the_left", cx < width / 2, [cx, width]))
+    if position == "LEFT":   # The reading start: the right edge in a right-to-left language. Judged in the clear room
+        # between the toolbar and the sidebar, never the view's middle (at 2x a sidebar covers half the view), and by
+        # the panel's edges: one that fills or overfills its room still hugs its start.
+        room_left, _low, room_right, _top = clear_box(obstacles, size)
+        gaps = (abs(panel[0] - room_left), abs(room_right - panel[0] - panel[2]))   # Its left and right edge's gap.
+        slack = 2.0 * plan.scale + 1.0
+        detail = {"panel": panel, "room": [room_left, room_right]}
+        out.append(("panel_stands_at_the_right", gaps[1] <= gaps[0] + slack, detail) if rtl else
+                   ("panel_stands_at_the_left", gaps[0] <= gaps[1] + slack, detail))
     else:   # Nearer its edge of the clear room than the other: a shelf or headers take the view's own edges.
         top = position == "TOP"
         low, high = clear_box(obstacles, size)[1::2]
@@ -299,11 +307,11 @@ def plan_rules(plan, size, obstacles, position, order, waiting=(), label_room=0.
     attention = tuple(getattr(plan, "attention", (False, False)))
     expected = (any(s in waiting for s in before), any(s in waiting for s in after))
     out.append(("a_hidden_approval_is_marked_on_its_side", attention == expected, [attention, expected]))
-    out += _controls(plan, panel, bounds, rects, orientation, hidden)
+    out += _controls(plan, panel, bounds, rects, orientation, hidden, rtl)
     return out
 
 
-def _controls(plan, panel, bounds, rects, orientation, hidden):
+def _controls(plan, panel, bounds, rects, orientation, hidden, rtl=False):
     out = []
     arrows = getattr(plan, "arrows", None)
     if plan.paged:
@@ -313,9 +321,10 @@ def _controls(plan, panel, bounds, rects, orientation, hidden):
             out.append(("arrows_inside_the_panel_and_view", all(contains(panel, a) and contains(bounds, a)
                                                                for a in arrows), [arrows, panel]))
             out.append(("arrows_clear_of_tiles", not any(overlaps(a, r) for a in arrows for r in rects), arrows))
-            if orientation == "HORIZONTAL":
-                out.append(("arrows_point_left_then_right", arrows[0][0] + arrows[0][2] <= arrows[1][0] + EPS,
-                            arrows))
+            if orientation == "HORIZONTAL":   # (back, on): back stands at the reading start.
+                back, on = arrows
+                out.append(("arrows_point_right_then_left", on[0] + on[2] <= back[0] + EPS, arrows) if rtl else
+                           ("arrows_point_left_then_right", back[0] + back[2] <= on[0] + EPS, arrows))
     more = more_rects(plan)
     out.append(("more_lines_exist", more is not None, "Layout has no 'more' field" if more is None else more))
     # Where two tiles fit but not with their lines, the lines go and the header's arrows page (session_rail.page).

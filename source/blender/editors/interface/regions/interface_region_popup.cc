@@ -463,7 +463,50 @@ static void block_region_draw(const bContext *C, ARegion *region)
 {
   for (Block &block : region->runtime->uiblocks) {
     block_draw(C, &block);
+    block.angelo_painted = true; /* Angelo: its confirm may run from now (UI_angelo_dialog_confirm_armed). */
   }
+}
+
+/** Angelo: the popup whose block is being built (UI_angelo_dialog_disclosure), or null. */
+static PopupBlockHandle *angelo_building = nullptr;
+
+void ui_angelo_dialog_disclosure_for(PopupBlockHandle *building,
+                                     Block *block,
+                                     const bool disclosing,
+                                     float r_measure[4])
+{
+  /* -1: no measurement is to be had here (not the refreshable popup block currently being built):
+   * the caller estimates and neither flag is set on a foreign block. */
+  copy_v4_fl(r_measure, -1.0f);
+  if (block == nullptr || !block->active || block->endblock || building == nullptr ||
+      !building->can_refresh)
+  {
+    return;
+  }
+  const bool owns_block = (block->handle == building) ||
+                          (block->handle == nullptr && building->region != nullptr &&
+                           building->region->runtime != nullptr &&
+                           building->region->runtime->uiblocks.first() == block);
+  if (!owns_block) {
+    return;
+  }
+  copy_v4_v4(r_measure, building->angelo_disclosure); /* Zeros: none yet, one follows. */
+  copy_v4_v4(block->angelo_measure_seen, r_measure);
+  block->angelo_guarded = true; /* Every build of such a dialog, the request to enlarge included. */
+  if (disclosing) {
+    block->angelo_disclosing = true;
+  }
+}
+
+void UI_angelo_dialog_disclosure(Block *block, const bool disclosing, float r_measure[4])
+{
+  ui_angelo_dialog_disclosure_for(angelo_building, block, disclosing, r_measure);
+}
+
+bool UI_angelo_dialog_confirm_armed(const Block *block)
+{
+  return block == nullptr || !block->angelo_guarded ||
+         (block->angelo_painted && !block->angelo_unsettled);
 }
 
 /**
@@ -694,6 +737,9 @@ Block *popup_block_refresh(bContext *C, PopupBlockHandle *handle, ARegion *butre
   ARegion *region = handle->region;
   const rcti covered_before = UI_angelo_temporary_cover(region); /* Angelo: what a refresh may uncover. */
 
+  const rctf angelo_prev_rect = handle->prev_block_rect; /* As before this build (its retry's base). */
+  /* The mouse anchor block_end_ex adjusts in place: a retry starts from the same one. */
+  const int2 angelo_anchor = handle->popup_create_vars.event_xy;
   const BlockCreateFunc create_func = handle->popup_create_vars.create_func;
   const BlockHandleCreateFunc handle_create_func = handle->popup_create_vars.handle_create_func;
   void *arg = handle->popup_create_vars.arg;
@@ -711,12 +757,15 @@ Block *popup_block_refresh(bContext *C, PopupBlockHandle *handle, ARegion *butre
 
   /* create ui block */
   Block *block;
+  PopupBlockHandle *angelo_building_outer = angelo_building;
+  angelo_building = handle; /* Angelo: a disclosing dialog's draw reads its measurement. */
   if (create_func) {
     block = create_func(C, region, arg);
   }
   else {
     block = handle_create_func(C, handle, arg);
   }
+  angelo_building = angelo_building_outer;
 
   /* Don't create accelerator keys if the parent menu does not have them. */
   if (but && but->block->flag & BLOCK_NO_ACCELERATOR_KEYS) {
@@ -790,6 +839,21 @@ Block *popup_block_refresh(bContext *C, PopupBlockHandle *handle, ARegion *butre
     BLI_addhead(&block->saferct, saferct);
   }
 
+  /* Angelo: a disclosing dialog's real laid-out size, placed in its window and not yet clipped by it
+   * (popup_block_clip below cuts what the window can't hold, and the rest scrolls), with the margins
+   * block_bounds_calc_popup and popup_block_clip keep. */
+  bool angelo_stale = false;
+  if (block->angelo_disclosing && block->handle->can_refresh) {
+    const float measure[4] = {BLI_rctf_size_x(&block->rect),
+                              BLI_rctf_size_y(&block->rect),
+                              float(2 * UI_SCREEN_MARGIN),
+                              float(UI_SCREEN_MARGIN + UI_POPUP_MENU_TOP)};
+    for (int i = 0; i < 4; i++) {
+      angelo_stale = angelo_stale || fabsf(measure[i] - block->angelo_measure_seen[i]) > 0.5f;
+    }
+    copy_v4_v4(block->handle->angelo_disclosure, measure);
+  }
+
   if (block->flag & BLOCK_PIE_MENU) {
     const int win_width = UI_SCREEN_MARGIN;
 
@@ -861,7 +925,9 @@ Block *popup_block_refresh(bContext *C, PopupBlockHandle *handle, ARegion *butre
 
     /* Avoid menu moving down and losing cursor focus by keeping it at the same height when the
      * popup is displaced down by at least one window unit. */
-    if (handle->refresh && (handle->prev_block_rect.ymax - block->rect.ymax) > 1.0f) {
+    /* Angelo: a build again on its measurement positions as the build it replaces would have. */
+    const bool pin_refresh = handle->angelo_retrying ? handle->angelo_retry_refresh : handle->refresh;
+    if (pin_refresh && (handle->prev_block_rect.ymax - block->rect.ymax) > 1.0f) {
       if (block->bounds_type != BLOCK_BOUNDS_POPUP_CENTER) {
         const float offset = handle->prev_block_rect.ymax - block->rect.ymax;
         block_translate(block, 0, offset);
@@ -927,17 +993,42 @@ Block *popup_block_refresh(bContext *C, PopupBlockHandle *handle, ARegion *butre
 
   ED_region_update_rect(region);
 
-  const rcti covered_after = UI_angelo_temporary_cover(region); /* Like with like: never its shadow. */
-  if (handle->refresh && !BLI_rcti_compare(&covered_before, &covered_after)) {
-    /* Angelo: resized or moved, what it covered before is on screen again from now. */
-    ui_angelo_note_uncovered(window, covered_before, region);
+  /* Angelo: a build its measurement will replace at once is a trial: nothing of it is ever drawn, so it
+   * publishes no cover (its retry publishes against what the popup covered before the trial). */
+  const bool angelo_trial = angelo_stale && !handle->angelo_retrying && handle->can_refresh;
+  if (!angelo_trial) {
+    const bool was_shown = handle->angelo_retrying ? handle->angelo_retry_refresh : handle->refresh;
+    const rcti shown_before = handle->angelo_retrying ? handle->angelo_cover_before : covered_before;
+    const rcti covered_after = UI_angelo_temporary_cover(region); /* Like with like: no shadow. */
+    if (was_shown && !BLI_rcti_compare(&shown_before, &covered_after)) {
+      /* Angelo: resized or moved, what it covered before is on screen again from now. */
+      ui_angelo_note_uncovered(window, shown_before, region);
+    }
+    ui_angelo_note_covering(window, region, true); /* Angelo: from its first frame on, before any draw. */
   }
-  ui_angelo_note_covering(window, region, true); /* Angelo: from its first frame on, before any draw. */
 
 #ifndef NDEBUG
   window->runtime->eventstate = event_back;
   window->runtime->event_last_handled = event_last_back;
 #endif
+
+  /* Angelo: its draw decided on another size than it has: built again at once, before any paint, so
+   * the dialog shows what its own measurement allows (its sentences, or the request to enlarge). Once
+   * per refresh: the second build's draw read this measurement. */
+  PopupBlockHandle *angelo_handle = block->handle;
+  if (angelo_trial) {
+    angelo_handle->angelo_retrying = true;
+    angelo_handle->angelo_retry_refresh = handle->refresh;
+    angelo_handle->angelo_cover_before = covered_before;
+    angelo_handle->prev_block_rect = angelo_prev_rect; /* The trial's place is no position, */
+    angelo_handle->popup_create_vars.event_xy = angelo_anchor; /* nor its adjusted anchor. */
+    block = popup_block_refresh(C, angelo_handle, butregion, but);
+    block->handle->angelo_retrying = false;
+  }
+  else if (angelo_stale) {
+    /* Its size moved again on the retry: shown, but its confirm waits for a build that settles. */
+    block->angelo_unsettled = true;
+  }
 
   return block;
 }

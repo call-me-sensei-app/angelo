@@ -18,6 +18,7 @@ system passes its mesh through; ``action_budget`` bounds its particles from its
 settings (``particle_rules``), which ``particle_set`` writes.
 """
 
+from . import exact_fence
 from .refusal_codes import RefusalError
 
 from .rna_rules import (PropertyPathError, DENIED_STRUCTS, object_reference, plain, pointer_matches, same, resolve,
@@ -36,7 +37,8 @@ DEFORM_MODIFIERS = frozenset({
     "LAPLACIANSMOOTH", "SURFACE_DEFORM", "WARP", "WAVE", "ARMATURE", "NORMAL_EDIT", "WEIGHTED_NORMAL", "UV_PROJECT",
     "UV_WARP", "VERTEX_WEIGHT_EDIT", "VERTEX_WEIGHT_MIX", "VERTEX_WEIGHT_PROXIMITY", "DATA_TRANSFER", "DISPLACE",
     "CLOTH", "SOFT_BODY", "COLLISION", "DECIMATE", "WELD", "MASK", "BUILD", "PARTICLE_SYSTEM",
-    "TENSION"})   # Angelo's Tension writes attributes only (doc/angelo/tension_map.rst).
+    "TENSION",   # Angelo's Tension writes attributes only (doc/angelo/tension_map.rst).
+    "FLESH"})   # Angelo's Flesh moves points only (doc/angelo/flesh.rst).
 # Generating types: a factor on the input bound from their own settings.
 FACTOR_MODIFIERS = {
     "TRIANGULATE": lambda modifier: 2, "EDGE_SPLIT": lambda modifier: 2, "WIREFRAME": lambda modifier: 8,
@@ -49,7 +51,7 @@ NESTED_SETTINGS_TYPES = frozenset({"CLOTH", "SOFT_BODY", "COLLISION"})
 MAX_SETTINGS = 64
 TOO_MANY = "%d settings in one operation; at most %d: split them across operations on the same target"
 MAX_CACHED_TYPES = 4096
-_PATHS = {}  # (RNA type identifier, property count, limit) -> writable settings paths
+_PATHS = {}  # (declaration generation, compiled type identifier, limit) -> writable paths
 
 
 def screen_settings(settings):
@@ -184,10 +186,13 @@ def writable_paths(rna, limit):
     generic node, modifier and constraint once per object and pass, so without
     the cache a material shared by 2,000 objects repeated the same walk 2,000 times.
     """
-    key = (rna.identifier, len(rna.properties), limit)
+    from .rna_rules import writable_settings
+    generation = exact_fence.declaration_generation()
+    if generation is None or getattr(rna, "is_runtime", True):
+        return tuple(entry["path"] for entry in writable_settings(rna, limit=limit))
+    key = (generation, rna.identifier, limit)
     paths = _PATHS.get(key)
     if paths is None:
-        from .rna_rules import writable_settings
         if len(_PATHS) >= MAX_CACHED_TYPES:
             _PATHS.clear()
         paths = _PATHS[key] = tuple(entry["path"] for entry in writable_settings(rna, limit=limit))

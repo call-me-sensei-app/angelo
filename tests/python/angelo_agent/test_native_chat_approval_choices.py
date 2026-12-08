@@ -42,8 +42,9 @@ class PopoverAnchorTests(unittest.TestCase):
     def test_the_composer_records_the_approval_chips_anchor_and_the_view_reads_it(self):
         self.assertEqual(POPOVER_ANCHORS["approval"], "approval_anchor")
         composer = (ADDON / "chat_composer.py").read_text(encoding="utf-8")
-        view = (ADDON / "chat_view.py").read_text(encoding="utf-8")
-        self.assertIn('state["approval_anchor"] = (59, cy - 14, approval_hit, 28)', composer)
+        view = (ADDON / "chat_picker_draw.py").read_text(encoding="utf-8")
+        self.assertIn('state["approval_anchor"] = (59 + lead, cy - 14, approval_hit, 28)', composer)
+        self.assertIn('state["approval_anchor"] = plus', composer, "folded into the + menu, it opens above +")
         self.assertIn('POPOVER_ANCHORS.get(kind, "picker_anchor")', view)
         self.assertNotIn("General Python always requires review.", view, "the footer states this chat's real rule")
 

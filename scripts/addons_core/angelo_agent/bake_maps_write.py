@@ -33,16 +33,24 @@ ENCODER_BYTES = 3 * 2 ** 19
 PREPARE_TEXEL_BYTES = 28
 
 
-def _stack(value):
-    """A sum as one array with the tiles stacked bottom to top, or its constant."""
+def _unwrap_sum(value):
+    """Keep multi-tile sums as ``[(tile, array), ...]`` without concatenating; unwrap single-tile arrays."""
     if isinstance(value, tuple):
         return value
-    return numpy.concatenate([array for _tile, array in value], axis=0) if len(value) > 1 else value[0][1]
+    return list(value) if len(value) > 1 else value[0][1]
 
 
 def geometric_height(high, low, normal):
     """High to low: the distance along the target's normal from its surface to the sources', in scene units, where
     a source was hit (else 0). Each input keeps its coverage as a fourth component."""
+    if isinstance(high, list):
+        out = []
+        while high:
+            t, h_arr = high.pop(0)
+            _, l_arr = low.pop(0)
+            _, n_arr = normal.pop(0)
+            out.append((t, geometric_height(h_arr, l_arr, n_arr)))
+        return out
     hit = (high[..., 3] > 0.5) & (low[..., 3] > 0.5)
     normal = normal[..., :3]
     length = numpy.sqrt(numpy.einsum("...i,...i->...", normal, normal))[..., None]
@@ -80,7 +88,7 @@ def prepare(work, cancelled=lambda: False):
         return None
     handed, sums = work.pop("sums"), {}
     for key in list(handed):
-        sums[key] = _stack(handed.pop(key))
+        sums[key] = _unwrap_sum(handed.pop(key))
     width, height = work["size"]
     tiles = work["tiles"] or [None]
     shape = (height * len(tiles), width)
@@ -89,8 +97,8 @@ def prepare(work, cancelled=lambda: False):
     request = work["request"]
     image_format = request.get("format", "PNG")
     channels, facts = pack.finish(sums, shape, image_format)
-    jobs = [(name, slots, colour, depth_of(name, request))
-            for name, slots, colour in files(request["packing"], work["channels"])]
+    jobs = [(name, slots, colour, depth_of(name, request, [slot[0] for slot in slots if isinstance(slot, tuple)]))
+            for name, slots, colour in files(request["packing"], work["channels"], request.get("pack_files", ()))]
     return {"channels": channels, "facts": facts, "shape": shape, "tiles": tiles, "height": height, "jobs": jobs,
             "stem": work["stem"], "folder": Path(work["folder"]), "format": image_format,
             "extension": FORMATS[image_format]}
@@ -101,10 +109,10 @@ def prepare_bytes(work):
     they are made from (a constant colour over a varying weight becomes an array), and its temporaries, at most
     ``PREPARE_TEXEL_BYTES`` a texel of the stacked image (a UDIM sum stacked, a weight divided, a high-to-low
     height's offsets)."""
-    from .bake_maps_spec import WIDTH
+    from .bake_maps_spec import width_of
     width, height = work["size"]
     texels = width * height * max(1, len(work["tiles"]))
-    channels = texels * 4 * sum(WIDTH[channel] for channel in work["channels"])
+    channels = texels * 4 * sum(width_of(channel) for channel in work["channels"])
     return max(0, channels - array_bytes(work["sums"])) + texels * PREPARE_TEXEL_BYTES
 
 
@@ -118,8 +126,10 @@ def file_bytes(prepared, job):
 def widest_file_bytes(work):
     """``file_bytes`` of a target's widest file, known before it is prepared (its size and channels)."""
     width, height = work["size"]
-    widest = max(len(slots) for _name, slots, _colour in files(work["request"]["packing"], work["channels"]))
-    return band_bytes(width, height, widest, work["request"].get("format", "PNG"))
+    request = work["request"]
+    planned = files(request["packing"], work["channels"], request.get("pack_files", ()))
+    widest = max((len(slots) for _name, slots, _colour in planned), default=0)
+    return band_bytes(width, height, widest, request.get("format", "PNG")) if widest else 0
 
 
 def band_bytes(width, height, channels, image_format):
@@ -142,13 +152,13 @@ def encode_one(prepared, job, cancelled=lambda: False):
     for index, tile in enumerate(prepared["tiles"]):
         if cancelled():
             return written
-        bottom = index * height   # The tile's rows in the stacked channels, row 0 at the bottom.
+        bottom = index * height   # The tile's rows in stacked channels (legacy), or tile_index for per-tile lists.
 
-        def band(top, count, bottom=bottom):
+        def band(top, count, bottom=bottom, tile_index=index):
             if cancelled():
                 raise _Stopped
-            lo = bottom + height - top - count
-            return pack.compose(channels, slots, shape, (lo, lo + count))[::-1]
+            lo = height - top - count
+            return pack.compose(channels, slots, shape, (lo, lo + count), tile_index=tile_index, bottom=bottom)[::-1]
 
         filename = file_name(prepared["stem"], name, prepared["extension"], tile)
         path = owned_paths.require_writable(prepared["folder"] / filename)   # First: a refusal touches nothing.

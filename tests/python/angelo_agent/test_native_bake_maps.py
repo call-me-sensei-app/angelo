@@ -67,7 +67,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(start(targets=[A, B], output="m")["targets"], [A, B])
 
     def test_refusals_name_the_fix(self):
-        cases = [(dict(output="m"), "target"), (dict(target=A, targets=[B], output="m"), "not both"),
+        cases = [(dict(output="m"), "target"), (dict(target=A, targets=[B], output="m"), "one of them"),
                  (dict(target=A), "output"), (dict(targets=[A, A], output="m"), "once"),
                  (dict(targets=[A, B], sources=[C], output="m"), "exactly one target"),
                  (dict(target=A, sources=[A], output="m"), "other objects"),
@@ -103,9 +103,11 @@ class PackingTests(unittest.TestCase):
         return [name for name, _slots, _colour in spec.files(packing, channels)]
 
     def test_presets(self):
-        everything = spec.CHANNELS
+        everything = spec.MATERIAL_CHANNELS
         self.assertEqual(self.names("SEPARATE", everything), ["BaseColor", "Metallic", "Roughness", "Normal",
-                                                              "Emission", "Alpha", "AO", "Height"])
+                                                              "Emission", "Alpha", "AO", "Height", "Transmission",
+                                                              "Coat", "CoatRoughness", "Sheen", "Specular",
+                                                              "Subsurface"])
         self.assertEqual(self.names("ORM", ["BASE_COLOR", "ROUGHNESS"]), ["BaseColor", "ORM"])
         self.assertEqual(self.names("GLTF", ["BASE_COLOR", "NORMAL"]),
                          ["BaseColor", "OcclusionRoughnessMetallic", "Normal"])
@@ -115,7 +117,7 @@ class PackingTests(unittest.TestCase):
         gltf = dict((name, slots) for name, slots, _colour in spec.files("GLTF", ["NORMAL", "ALPHA"]))
         self.assertEqual(gltf["Normal"][1], ("NORMAL", 1, ""))
         self.assertEqual(len(gltf["BaseColor"]), 4)
-        self.assertEqual(dict((n, s) for n, s, _c in spec.files("UNITY", []))["MaskMap"][3], ("ROUGHNESS", 0, "invert"))
+        self.assertEqual(dict((n, s) for n, s, _c in spec.files("UNITY", ["BASE_COLOR"]))["MaskMap"][3], ("ROUGHNESS", 0, "invert"))
 
     def test_depths_and_names(self):
         self.assertEqual(spec.depth_of("Normal", {"format": "PNG"}), 16)
@@ -247,7 +249,7 @@ class CardAndTextTests(unittest.TestCase):
         facts = {"targets": ["Crate"], "channels": {"Crate": ["BASE_COLOR", "NORMAL"]}, "files": 3,
                  "tiles": {"Crate": [1001, 1002]}, "approximated": ["Toon"], "material": True}
         lines = bake_maps_text.approval_lines(facts, {"packing": "UNREAL", "format": "PNG"})
-        self.assertIn("Crate: Base color · Normal", lines[0])
+        self.assertIn("Crate: Base Color · Normal", lines[0])
         self.assertTrue(any("Unreal Engine" in line for line in lines))
         self.assertTrue(any("1001, 1002" in line for line in lines))
         self.assertTrue(any("Toon" in line for line in lines))

@@ -173,13 +173,14 @@ ccl_gpu_kernel_postfix
 ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
     ccl_gpu_kernel_signature(integrator_intersect_shadow,
                              const ccl_global int *path_index_array,
+                             ccl_global float *render_buffer,
                              const int work_size)
 {
   const int global_index = ccl_gpu_global_id_x();
 
   if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
     const int state = (path_index_array) ? path_index_array[global_index] : global_index;
-    ccl_gpu_kernel_call(integrator_intersect_shadow(nullptr, state));
+    ccl_gpu_kernel_call(integrator_intersect_shadow(nullptr, state, render_buffer));
   }
 }
 ccl_gpu_kernel_postfix
@@ -622,11 +623,15 @@ ccl_gpu_kernel_threads(GPU_PARALLEL_SORTED_INDEX_DEFAULT_BLOCK_SIZE)
                              const ccl_global int *active_terminated_states,
                              const int active_states_offset,
                              const int terminated_states_offset,
-                             const int work_size)
+                             const ccl_global int *num_compact_paths)
 {
   const int global_index = ccl_gpu_global_id_x();
+  const int work_size = *num_compact_paths;
 
-  if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
+  /* Explicit bounds check required: on Metal ccl_gpu_kernel_within_bounds() expands to true
+   * because Metal normally dispatches exact thread counts, whereas here we dispatch an upper
+   * bound and read the exact compacted count on-device. */
+  if (global_index < work_size) {
     const int from_state = active_terminated_states[active_states_offset + global_index];
     const int to_state = active_terminated_states[terminated_states_offset + global_index];
 
@@ -656,11 +661,13 @@ ccl_gpu_kernel_threads(GPU_PARALLEL_SORTED_INDEX_DEFAULT_BLOCK_SIZE)
                              const ccl_global int *active_terminated_states,
                              const int active_states_offset,
                              const int terminated_states_offset,
-                             const int work_size)
+                             const ccl_global int *num_compact_paths)
 {
   const int global_index = ccl_gpu_global_id_x();
+  const int work_size = *num_compact_paths;
 
-  if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
+  /* Explicit bounds check required (see integrator_compact_states above). */
+  if (global_index < work_size) {
     const int from_state = active_terminated_states[active_states_offset + global_index];
     const int to_state = active_terminated_states[terminated_states_offset + global_index];
 
@@ -709,13 +716,15 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
   const sycl::nd_item<1> &item_id = sycl::ext::oneapi::this_work_item::get_nd_item<1>();
   const uint num_active_pixels_in_warp = sycl::inclusive_scan_over_group(
       item_id.get_sub_group(), static_cast<uint>(!converged), std::plus<>());
-  if (lane_id == item_id.get_sub_group().get_local_range()[0] - 1) {
+  if (lane_id == item_id.get_sub_group().get_local_range()[0] - 1 &&
+      num_active_pixels_in_warp > 0)
+  {
     atomic_fetch_and_add_uint32(num_active_pixels, num_active_pixels_in_warp);
   }
 #else
   /* NOTE: All threads specified in the mask must execute the intrinsic. */
   const auto num_active_pixels_mask = ccl_gpu_ballot(!converged);
-  if (lane_id == 0) {
+  if (lane_id == 0 && num_active_pixels_mask != 0) {
     atomic_fetch_and_add_uint32(num_active_pixels, popcount(num_active_pixels_mask));
   }
 #endif
@@ -732,11 +741,42 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
                              const int offset,
                              const int stride)
 {
-  const int y = ccl_gpu_global_id_x();
+  /* 2D parallel 3x3 morphological dilation of active (aux.w == 0) pixels, bit-identical to
+   * separable 1D filter_x followed by filter_y. Pass 1 marks converged pixels adjacent to any
+   * active pixel with sentinel 2.0f without disturbing parallel reads of 0.0f vs != 0.0f. */
+  const int work_index = ccl_gpu_global_id_x();
+  const int y = work_index / sw;
+  const int x = work_index - y * sw;
 
-  if (y < sh) {
-    ccl_gpu_kernel_call(
-        film_adaptive_sampling_filter_x(nullptr, render_buffer, sy + y, sx, sw, offset, stride));
+  if (x < sw && y < sh) {
+    const uint pass_stride = kernel_data.film.pass_stride;
+    const uint aux_w_offset = kernel_data.film.pass_adaptive_aux_buffer + 3;
+    const int64_t px = int64_t(sx) + int64_t(x);
+    const int64_t py = int64_t(sy) + int64_t(y);
+    const uint64_t center_idx =
+        uint64_t(int64_t(offset) + px + py * int64_t(stride)) * pass_stride + aux_w_offset;
+
+    if (render_buffer[center_idx] != 0.0f) {
+      const int y0 = max(y - 1, 0);
+      const int y1 = min(y + 1, sh - 1);
+      const int x0 = max(x - 1, 0);
+      const int x1 = min(x + 1, sw - 1);
+      bool has_active_neighbor = false;
+      for (int ny = y0; ny <= y1 && !has_active_neighbor; ++ny) {
+        const int64_t row_base = int64_t(offset) + int64_t(sy + ny) * int64_t(stride);
+        for (int nx = x0; nx <= x1; ++nx) {
+          const uint64_t n_idx =
+              uint64_t(row_base + int64_t(sx + nx)) * pass_stride + aux_w_offset;
+          if (render_buffer[n_idx] == 0.0f) {
+            has_active_neighbor = true;
+            break;
+          }
+        }
+      }
+      if (has_active_neighbor) {
+        render_buffer[center_idx] = 2.0f;
+      }
+    }
   }
 }
 ccl_gpu_kernel_postfix
@@ -751,11 +791,21 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
                              const int offset,
                              const int stride)
 {
-  const int x = ccl_gpu_global_id_x();
+  /* Pass 2 of 2D parallel 3x3 dilation: finalize sentinel 2.0f markers to 0.0f. */
+  const int work_index = ccl_gpu_global_id_x();
+  const int y = work_index / sw;
+  const int x = work_index - y * sw;
 
-  if (x < sw) {
-    ccl_gpu_kernel_call(
-        film_adaptive_sampling_filter_y(nullptr, render_buffer, sx + x, sy, sh, offset, stride));
+  if (x < sw && y < sh) {
+    const uint pass_stride = kernel_data.film.pass_stride;
+    const uint aux_w_offset = kernel_data.film.pass_adaptive_aux_buffer + 3;
+    const uint64_t center_idx =
+        uint64_t(int64_t(offset) + int64_t(sx + x) + int64_t(sy + y) * int64_t(stride)) *
+            pass_stride +
+        aux_w_offset;
+    if (render_buffer[center_idx] == 2.0f) {
+      render_buffer[center_idx] = 0.0f;
+    }
   }
 }
 ccl_gpu_kernel_postfix
@@ -1473,13 +1523,15 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
   const sycl::nd_item<1> &item_id = sycl::ext::oneapi::this_work_item::get_nd_item<1>();
   const uint num_possible_splits_in_warp = sycl::inclusive_scan_over_group(
       item_id.get_sub_group(), static_cast<uint>(can_split), std::plus<>());
-  if (lane_id == item_id.get_sub_group().get_local_range()[0] - 1) {
+  if (lane_id == item_id.get_sub_group().get_local_range()[0] - 1 &&
+      num_possible_splits_in_warp > 0)
+  {
     atomic_fetch_and_add_uint32(num_possible_splits, num_possible_splits_in_warp);
   }
 #else
   /* NOTE: All threads specified in the mask must execute the intrinsic. */
   const auto can_split_mask = ccl_gpu_ballot(can_split);
-  if (lane_id == 0) {
+  if (lane_id == 0 && can_split_mask != 0) {
     atomic_fetch_and_add_uint32(num_possible_splits, popcount(can_split_mask));
   }
 #endif

@@ -55,14 +55,19 @@ def problem(msi, declared, has_signature):
     except (OSError, ValueError):
         return ("%s has no signing record (%s): the release build writes it as its last gate; publish only the "
                 "build's own MSI" % (msi.name, path.name))
-    if not isinstance(data, dict) or data.get("kind") != KIND or data.get("installer") != msi.name:
-        return "%s is not a signing record for %s" % (path.name, msi.name)
-    if data.get("sha256") != _sha256(msi):
-        return "%s records other bytes than %s: the MSI changed after its build's last gate" % (path.name, msi.name)
+    return record_problem(data, msi.name, path.name, lambda: _sha256(msi), declared, has_signature)
+
+
+def record_problem(data, name, record_name, sha256, declared, has_signature):
+    """Check the signing record using a digest reader for the caller's installer object."""
+    if not isinstance(data, dict) or data.get("kind") != KIND or data.get("installer") != name:
+        return "%s is not a signing record for %s" % (record_name, name)
+    if data.get("sha256") != sha256():
+        return "%s records other bytes than %s: the MSI changed after its build's last gate" % (record_name, name)
     if data.get("signing") != declared:
-        return "%s was built %s (%s), but this release declares it %s" % (msi.name, data.get("signing"), path.name,
+        return "%s was built %s (%s), but this release declares it %s" % (name, data.get("signing"), record_name,
                                                                         declared)
     if bool(has_signature) != (declared == "signed"):
         return "%s %s an Authenticode signature, but it is declared %s" % (
-            msi.name, "carries" if has_signature else "lacks", declared)
+            name, "carries" if has_signature else "lacks", declared)
     return None

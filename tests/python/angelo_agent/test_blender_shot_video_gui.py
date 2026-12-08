@@ -77,7 +77,7 @@ def check(name, condition):
 
 def capture_drawn_popup():
     request = capture_request
-    if request is None or bpy.context.area.as_pointer() != request["area"]:
+    if request is None or bpy.context.area.session_uid != request["area"]:
         return
     source = chat_view._views.get(request["area"], {})
     rect = source.get("popup_rect")
@@ -98,7 +98,7 @@ def area_region():
 
 def view():
     area, _ = area_region()
-    return chat_view._views.setdefault(area.as_pointer(), {})
+    return chat_view._views.setdefault(area.session_uid, {})
 
 
 def redraw():
@@ -113,7 +113,7 @@ def capture_menu(name):
     """The + menu exactly as the chat drew it (its own framebuffer pixels)."""
     global capture_request
     area, _ = area_region()
-    capture_request = {"area": area.as_pointer()}
+    capture_request = {"area": area.session_uid}
     redraw()
     request, capture_request = capture_request, None
     assert "pixels" in request, "The menu's draw callback did not capture this frame"
@@ -263,7 +263,9 @@ def tick():
             # Director's layout is built a few frames after the mode settles: act once it has drawn for a moment.
             if time.monotonic() - state.setdefault("director_since", time.monotonic()) < 1.0:
                 return .2
-            check("checkout_modules_loaded", str(ROOT) in shot_capture.__file__)
+            from eval_addon_source import verified_module_origin
+            check("checkout_modules_loaded",
+                  bool(verified_module_origin(shot_capture, require_checkout_match=True)))
             check("runs_in_director", director.is_director(window))
             scene = window.scene
             blocking_shot(scene)
@@ -282,8 +284,8 @@ def tick():
         if state["phase"] == "menu":
             with bpy.context.temp_override(window=window, area=area, region=region):
                 console.render(bpy.context, force=True)
-            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.as_pointer(),
-                                           focused_area=area.as_pointer(), session=controller.state["id"],
+            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.session_uid,
+                                           focused_area=area.session_uid, session=controller.state["id"],
                                            selected_all=False, anchor=None, dragging=False, pending_click=None)
             click("attach", popup=False)
             group = qa_plus_menu.group_of("shot_to_video")   # Its group's tile opens its page (chat_destinations.PARENTS).
@@ -302,8 +304,8 @@ def tick():
                 drawn = " ".join(" ".join(run.split()) for run in runs)   # A wrapped description is several runs.
                 check("menu_says_what_you_get", "starts and ends on this camera's view" in drawn
                       and "MP4" not in drawn and "Renders the" not in drawn)
-            check("video_rows_use_the_video_icon", row is not None and row.get("glyph") == "video"
-                  and motion_row is not None and motion_row.get("glyph") == "video")
+            check("video_rows_use_the_video_icon", row is not None and row.get("glyph") == "video_shot"
+                  and motion_row is not None and motion_row.get("glyph") == "video_motion")
             capture_menu("shot-1-plus-menu.png")
             # A click no person made (the handler called from Python, no press C saw): the row's grant refuses it
             # (the chat reports that in one line and keeps going), and it starts nothing.

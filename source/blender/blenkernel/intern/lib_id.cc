@@ -42,14 +42,17 @@
 #include "BLI_string_ref.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
+#include "BLI_threads.hh"
 
 #include "BLT_translation.hh"
 
+#include "BKE_angelo_id_ownership.hh"
 #include "BKE_angelo_stage_links.hh"
 #include "BKE_anim_data.hh"
 #include "BKE_armature.hh"
 #include "BKE_asset.hh"
 #include "BKE_bpath.hh"
+#include "BKE_collection.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_idprop.hh"
@@ -84,6 +87,33 @@
 #endif
 
 namespace blender {
+
+std::atomic<const bke::id::BakeInputHooks *> bke::id::bake_input_hooks{nullptr};
+
+bool bke::id::bake_holds_id(Main *bmain, const ID &id)
+{
+  const BakeInputHooks *hooks = bake_input_hooks.load(std::memory_order_acquire);
+  return hooks && BLI_thread_is_main() && hooks->holds_id(bmain, id);
+}
+
+bool bke::id::bake_before_id_edit(Main *bmain, const ID &id, const BakeInputEdit edit)
+{
+  const BakeInputHooks *hooks = bake_input_hooks.load(std::memory_order_acquire);
+  return !hooks || !BLI_thread_is_main() || hooks->before_id_edit(bmain, id, edit);
+}
+
+bool bke::id::bake_before_export(BakeExportIDs visit_ids, const Main *bmain, ReportList *reports)
+{
+  const BakeInputHooks *hooks = bake_input_hooks.load(std::memory_order_acquire);
+  return !hooks || !BLI_thread_is_main() || hooks->before_export(visit_ids, bmain, reports);
+}
+
+void bke::id::bake_after_main_replacement(const Main &bmain)
+{
+  if (const BakeInputHooks *hooks = bake_input_hooks.load(std::memory_order_acquire)) {
+    hooks->after_main_replacement(bmain);
+  }
+}
 
 using namespace bke::id;
 
@@ -210,8 +240,24 @@ static int lib_id_clear_library_data_users_update_cb(LibraryIDLinkCallbackData *
   return IDWALK_RET_NOP;
 }
 
+/* scene.cc owns the scene-specific policy, including Copy Settings. */
+void BKE_angelo_scene_localize_job_recovery(Scene &scene);
+
+/** Other ID copies keep their ordinary properties. Bake ownership stays with the original. */
+static void angelo_bake_clear_ownership(ID &id, const bool do_id_user)
+{
+  if (IDProperty *property = IDP_GetPropertyFromGroup_null(id.properties, "_angelo_bake_ownership"))
+  {
+    IDP_RemoveFromGroup(id.properties, property);
+    IDP_FreeProperty_ex(property, do_id_user);
+  }
+}
+
 void BKE_lib_id_clear_library_data(Main *bmain, ID *id, const int flags)
 {
+  if (ID_IS_LINKED(id)) {
+    bke::id::bake_before_id_edit(bmain, *id, bke::id::BakeInputEdit::Copy);
+  }
   const bool id_in_mainlist = (id->tag & ID_TAG_NO_MAIN) == 0 &&
                               (id->flag & ID_FLAG_EMBEDDED_DATA) == 0;
 
@@ -219,6 +265,15 @@ void BKE_lib_id_clear_library_data(Main *bmain, ID *id, const int flags)
     BKE_main_namemap_remove_id(*bmain, *id);
   }
 
+  if (id->lib != nullptr) {
+    if (id->id_type() == ID_SCE) {
+      /* Restore the scene's own path values before the usual linked-path rebasing. */
+      BKE_angelo_scene_localize_job_recovery(*id_cast<Scene *>(id));
+    }
+    else {
+      angelo_bake_clear_ownership(*id, true);
+    }
+  }
   lib_id_library_local_paths(bmain, nullptr, id->lib, id);
 
   id_fake_user_clear(id);
@@ -517,6 +572,21 @@ void BKE_id_newptr_and_tag_clear(ID *id)
   }
 }
 
+void bke::id::id_lib_set(ID &id, Library *lib)
+{
+  id.lib = lib;
+  bNodeTree *ntree = node_tree_from_id(&id);
+  if (ntree) {
+    ntree->id.lib = lib;
+  }
+  if (GS(id.name) == ID_SCE) {
+    Scene &scene = reinterpret_cast<Scene &>(id);
+    if (scene.master_collection) {
+      scene.master_collection->id.lib = lib;
+    }
+  }
+}
+
 static int lib_id_expand_local_cb(LibraryIDLinkCallbackData *cb_data)
 {
   Main *bmain = cb_data->bmain;
@@ -797,6 +867,11 @@ ID *BKE_id_copy_in_lib(Main *bmain,
       return nullptr;
     }
 
+    /* Evaluated and other detached copies are internal readers. A user copy in Main must
+     * start from the original data after the worker has drained and live staging is restored. */
+    if ((flag & LIB_ID_CREATE_NO_MAIN) == 0) {
+      bke::id::bake_before_id_edit(bmain, *id, bke::id::BakeInputEdit::Copy);
+    }
     BKE_libblock_copy_in_lib(bmain, owner_library, id, new_owner_id, &newid, flag);
 
     if (idtype_info->copy_data != nullptr) {
@@ -941,6 +1016,9 @@ static int foreach_assign_id_to_orig_callback(LibraryIDLinkCallbackData *cb_data
 
 ID *BKE_id_copy_for_use_in_bmain(Main *bmain, const ID *id)
 {
+  if (id && !bke::id::bake_before_id_edit(bmain, *id, bke::id::BakeInputEdit::Copy)) {
+    return nullptr;
+  }
   ID *newid = BKE_id_copy(bmain, id);
 
   if (newid == nullptr) {
@@ -982,7 +1060,7 @@ void BKE_id_move_to_same_lib(Main &bmain, ID &id, const ID &owner_id)
 
   BKE_main_namemap_remove_id(bmain, id);
 
-  id.lib = owner_id.lib;
+  bke::id::id_lib_set(id, owner_id.lib);
   id.tag |= ID_TAG_INDIRECT;
 
   ListBaseT<ID> &lb = *which_libbase(&bmain, id.id_type());
@@ -1010,6 +1088,9 @@ static void id_swap(Main *bmain,
                     IDRemapper *input_remapper_id_b,
                     const int self_remap_flags)
 {
+  /* Angelo: swapping objects or collections swaps instance collections and memberships under
+   * every cached #CollectionRuntime::shown. */
+  BKE_collection_instancing_changed();
   BLI_assert(GS(id_a->name) == GS(id_b->name));
 
   IDRemapper *remapper_id_a = input_remapper_id_a;
@@ -1251,7 +1332,7 @@ void BKE_libblock_management_main_add(Main *bmain, void *idv)
       bool is_new_;
       Library *archive_lib = bke::library::ensure_archive_library(
           *bmain, *id, *id->lib, id->deep_hash, is_new_);
-      id->lib = archive_lib;
+      bke::id::id_lib_set(*id, archive_lib);
     }
   }
 
@@ -1260,6 +1341,7 @@ void BKE_libblock_management_main_add(Main *bmain, void *idv)
     BKE_main_lock(bmain);
     BLI_SCOPED_DEFER([&]() { BKE_main_unlock(bmain); });
     BLI_addtail(lb, id);
+    bmain->angelo_undo_relations_unchanged = false;
     /* We need to allow adding extra datablocks into libraries too, e.g. to support generating new
      * overrides for recursive resync. */
     BKE_id_new_name_validate(*bmain, *lb, *id, nullptr, IDNewNameMode::RenameExistingNever, true);
@@ -1267,6 +1349,8 @@ void BKE_libblock_management_main_add(Main *bmain, void *idv)
     id->tag &= ~(ID_TAG_NO_MAIN | ID_TAG_NO_USER_REFCOUNT);
     bmain->is_memfile_undo_written = false;
   }
+  /* Angelo: the open ownership span's document may now hold one of its IDs (BKE_angelo_id_ownership.hh). */
+  blender::bke::angelo::id_ownership_note_main_added(bmain);
 
   BKE_lib_libblock_session_uid_ensure(id);
 }
@@ -1287,8 +1371,13 @@ void BKE_libblock_management_main_remove(Main *bmain, void *idv)
     BKE_main_lock(bmain);
     BLI_SCOPED_DEFER([&]() { BKE_main_unlock(bmain); });
     BLI_remlink(lb, id);
+    /* Angelo: an ID leaves this Main (moved out, not freed): see #Main. */
+    bmain->angelo_id_free_generation.fetch_add(1, std::memory_order_relaxed);
+    bmain->angelo_undo_relations_unchanged = false;
     BKE_main_namemap_remove_id(*bmain, *id);
     id->tag |= ID_TAG_NO_MAIN;
+    /* Angelo: a Main ID leaving Main without a free, for an open ownership span (BKE_angelo_id_ownership.hh). */
+    blender::bke::angelo::id_ownership_note_freed(bmain, id->session_uid);
     bmain->is_memfile_undo_written = false;
     /* Angelo: still alive, IDs may point at it; undo checks every pointer for one. */
     if (bmain->angelo_memfile_undo_recording) {
@@ -1558,6 +1647,7 @@ void *BKE_libblock_alloc_in_lib(Main *bmain,
       {
         BKE_main_lock(bmain);
         BLI_SCOPED_DEFER([&]() { BKE_main_unlock(bmain); });
+        bmain->angelo_undo_relations_unchanged = false;
         BLI_addtail(lb, id);
         BKE_id_new_name_validate(*bmain, *lb, *id, name, IDNewNameMode::RenameExistingNever, true);
         bmain->is_memfile_undo_written = false;
@@ -1659,6 +1749,9 @@ void BKE_lib_libblock_session_uid_ensure(ID *id)
         gate->script_id_made(id->session_uid, angelo_read_source);
       }
     }
+    /* Angelo: who made it, when a span is open, decided once here, in Main or not (one outside Main may join it
+     * later; BKE_angelo_id_ownership.hh). */
+    blender::bke::angelo::id_ownership_note_created(id->session_uid, (id->tag & ID_TAG_NO_MAIN) == 0);
   }
 }
 
@@ -1669,8 +1762,12 @@ uint32_t BKE_lib_libblock_session_uid_last()
 
 void BKE_lib_libblock_session_uid_renew(ID *id)
 {
+  const uint32_t previous_uid = id->session_uid;
   id->session_uid = MAIN_ID_SESSION_UID_UNSET;
   BKE_lib_libblock_session_uid_ensure(id);
+  /* Angelo: the same ID under a new uid keeps its record: pre-existing stays pre-existing, never a span's
+   * (BKE_angelo_id_ownership.hh). */
+  blender::bke::angelo::id_ownership_note_renewed(previous_uid, id->session_uid);
 }
 
 void *BKE_id_new_in_lib(Main *bmain,
@@ -1813,6 +1910,9 @@ void BKE_libblock_copy_in_lib(Main *bmain,
 
   if (id->properties) {
     new_id->properties = IDP_CopyProperty_ex(id->properties, copy_data_flag);
+    if (id->id_type() != ID_SCE) {
+      angelo_bake_clear_ownership(*new_id, false);
+    }
   }
   if (id->system_properties) {
     new_id->system_properties = IDP_CopyProperty_ex(id->system_properties, copy_data_flag);
@@ -2737,13 +2837,13 @@ IDNewNameResult BKE_id_rename(Main &bmain, ID &id, StringRefNull name, const IDN
 {
   const IDNewNameResult result = BKE_libblock_rename(bmain, id, name, mode);
 
-  auto deg_tag_id = [](ID &id) -> void {
-    DEG_id_tag_update(&id, ID_RECALC_SYNC_TO_EVAL);
+  auto deg_tag_id = [&bmain](ID &id) -> void {
+    DEG_id_tag_update_ex_for_rename(&bmain, &id, ID_RECALC_SYNC_TO_EVAL);
     switch (id.id_type()) {
       case ID_OB: {
         Object &ob = reinterpret_cast<Object &>(id);
         if (ob.type == OB_MBALL) {
-          DEG_id_tag_update(&ob.id, ID_RECALC_GEOMETRY);
+          DEG_id_tag_update_ex(&bmain, &ob.id, ID_RECALC_GEOMETRY);
         }
         break;
       }

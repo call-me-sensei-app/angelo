@@ -701,6 +701,54 @@ bool MANTA::runPythonString(vector<string> commands)
   return success;
 }
 
+bool MANTA::runPythonExport(vector<string> commands)
+{
+  mLastFailedFile.clear();
+  const string failed_var = "fluid_export_failed_s" + to_string(mCurrentID);
+  const string file_var = "fluid_export_failed_file_s" + to_string(mCurrentID);
+
+  {
+    PyGILState_STATE gilstate = PyGILState_Ensure();
+    if (manta_main_module != nullptr) {
+      PyObject *globals_dict = PyModule_GetDict(manta_main_module);
+      PyDict_SetItemString(globals_dict, failed_var.c_str(), Py_False);
+      PyObject *empty = PyUnicode_FromString("");
+      if (empty != nullptr) {
+        PyDict_SetItemString(globals_dict, file_var.c_str(), empty);
+        Py_DECREF(empty);
+      }
+    }
+    PyGILState_Release(gilstate);
+  }
+
+  const bool ran = runPythonString(commands);
+
+  bool export_failed = false;
+  {
+    PyGILState_STATE gilstate = PyGILState_Ensure();
+    if (manta_main_module != nullptr) {
+      PyObject *globals_dict = PyModule_GetDict(manta_main_module);
+      PyObject *failed_obj = PyDict_GetItemString(globals_dict, failed_var.c_str());
+      export_failed = failed_obj != nullptr && PyObject_IsTrue(failed_obj) == 1;
+      PyObject *file_obj = PyDict_GetItemString(globals_dict, file_var.c_str());
+      if (export_failed && file_obj != nullptr && PyUnicode_Check(file_obj)) {
+        if (const char *utf8 = PyUnicode_AsUTF8(file_obj)) {
+          mLastFailedFile = utf8;
+        }
+      }
+      PyDict_SetItemString(globals_dict, failed_var.c_str(), Py_False);
+      PyObject *empty = PyUnicode_FromString("");
+      if (empty != nullptr) {
+        PyDict_SetItemString(globals_dict, file_var.c_str(), empty);
+        Py_DECREF(empty);
+      }
+    }
+    PyGILState_Release(gilstate);
+  }
+
+  return ran && !export_failed;
+}
+
 void MANTA::initializeMantaflow()
 {
   if (with_debug) {
@@ -1223,6 +1271,7 @@ bool MANTA::writeConfiguration(FluidModifierData *fmd, int framenr)
     cout << "MANTA::writeConfiguration()" << endl;
   }
 
+  mLastFailedFile.clear();
   FluidDomainSettings *fds = fmd->domain;
 
   string directory = getDirectory(fmd, FLUID_DOMAIN_DIR_CONFIG);
@@ -1236,27 +1285,35 @@ bool MANTA::writeConfiguration(FluidModifierData *fmd, int framenr)
   gzFile gzf = (gzFile)BLI_gzopen(file.c_str(), "wb1");
   if (!gzf) {
     cerr << "Fluid Error -- Cannot open file " << file << endl;
+    mLastFailedFile = file;
     return false;
   }
 
-  gzwrite(gzf, &fds->active_fields, sizeof(int));
-  gzwrite(gzf, &fds->res, 3 * sizeof(int));
-  gzwrite(gzf, &fds->dx, sizeof(float));
-  gzwrite(gzf, &fds->dt, sizeof(float));
-  gzwrite(gzf, &fds->p0, 3 * sizeof(float));
-  gzwrite(gzf, &fds->p1, 3 * sizeof(float));
-  gzwrite(gzf, &fds->dp0, 3 * sizeof(float));
-  gzwrite(gzf, &fds->shift, 3 * sizeof(int));
-  gzwrite(gzf, &fds->obj_shift_f, 3 * sizeof(float));
-  gzwrite(gzf, &fds->obmat, 16 * sizeof(float));
-  gzwrite(gzf, &fds->base_res, 3 * sizeof(int));
-  gzwrite(gzf, &fds->res_min, 3 * sizeof(int));
-  gzwrite(gzf, &fds->res_max, 3 * sizeof(int));
-  gzwrite(gzf, &fds->active_color, 3 * sizeof(float));
-  gzwrite(gzf, &fds->time_total, sizeof(int));
-  gzwrite(gzf, &FLUID_CACHE_VERSION, 4 * sizeof(char));
+  bool ok = true;
+  ok &= gzwrite(gzf, &fds->active_fields, sizeof(int)) == int(sizeof(int));
+  ok &= gzwrite(gzf, &fds->res, 3 * sizeof(int)) == int(3 * sizeof(int));
+  ok &= gzwrite(gzf, &fds->dx, sizeof(float)) == int(sizeof(float));
+  ok &= gzwrite(gzf, &fds->dt, sizeof(float)) == int(sizeof(float));
+  ok &= gzwrite(gzf, &fds->p0, 3 * sizeof(float)) == int(3 * sizeof(float));
+  ok &= gzwrite(gzf, &fds->p1, 3 * sizeof(float)) == int(3 * sizeof(float));
+  ok &= gzwrite(gzf, &fds->dp0, 3 * sizeof(float)) == int(3 * sizeof(float));
+  ok &= gzwrite(gzf, &fds->shift, 3 * sizeof(int)) == int(3 * sizeof(int));
+  ok &= gzwrite(gzf, &fds->obj_shift_f, 3 * sizeof(float)) == int(3 * sizeof(float));
+  ok &= gzwrite(gzf, &fds->obmat, 16 * sizeof(float)) == int(16 * sizeof(float));
+  ok &= gzwrite(gzf, &fds->base_res, 3 * sizeof(int)) == int(3 * sizeof(int));
+  ok &= gzwrite(gzf, &fds->res_min, 3 * sizeof(int)) == int(3 * sizeof(int));
+  ok &= gzwrite(gzf, &fds->res_max, 3 * sizeof(int)) == int(3 * sizeof(int));
+  ok &= gzwrite(gzf, &fds->active_color, 3 * sizeof(float)) == int(3 * sizeof(float));
+  ok &= gzwrite(gzf, &fds->time_total, sizeof(int)) == int(sizeof(int));
+  ok &= gzwrite(gzf, &FLUID_CACHE_VERSION, 4 * sizeof(char)) == int(4 * sizeof(char));
 
-  return (gzclose(gzf) == Z_OK);
+  int errnum = Z_OK;
+  gzerror(gzf, &errnum);
+  if (gzclose(gzf) != Z_OK || errnum != Z_OK || !ok) {
+    mLastFailedFile = file;
+    return false;
+  }
+  return true;
 }
 
 bool MANTA::writeData(FluidModifierData *fmd, int framenr)
@@ -1285,7 +1342,7 @@ bool MANTA::writeData(FluidModifierData *fmd, int framenr)
        << ", '" << volume_format << "', " << resumable_cache << ")";
     pythonCommands.push_back(ss.str());
   }
-  return runPythonString(pythonCommands);
+  return runPythonExport(pythonCommands);
 }
 
 bool MANTA::writeNoise(FluidModifierData *fmd, int framenr)
@@ -1308,7 +1365,7 @@ bool MANTA::writeNoise(FluidModifierData *fmd, int framenr)
        << ", '" << volume_format << "', " << resumable_cache << ")";
     pythonCommands.push_back(ss.str());
   }
-  return runPythonString(pythonCommands);
+  return runPythonExport(pythonCommands);
 }
 
 bool MANTA::readConfiguration(FluidModifierData *fmd, int framenr)
@@ -1597,6 +1654,7 @@ bool MANTA::bakeData(FluidModifierData *fmd, int framenr)
      << ", '" << volume_format << "')";
   pythonCommands.push_back(ss.str());
 
+  mLastFailedFile.clear();
   return runPythonString(pythonCommands);
 }
 
@@ -1624,6 +1682,7 @@ bool MANTA::bakeNoise(FluidModifierData *fmd, int framenr)
      << ", '" << volume_format << "')";
   pythonCommands.push_back(ss.str());
 
+  mLastFailedFile.clear();
   return runPythonString(pythonCommands);
 }
 
@@ -1651,7 +1710,7 @@ bool MANTA::bakeMesh(FluidModifierData *fmd, int framenr)
      << volume_format << "', '" << mesh_format << "')";
   pythonCommands.push_back(ss.str());
 
-  return runPythonString(pythonCommands);
+  return runPythonExport(pythonCommands);
 }
 
 bool MANTA::bakeParticles(FluidModifierData *fmd, int framenr)
@@ -1681,7 +1740,7 @@ bool MANTA::bakeParticles(FluidModifierData *fmd, int framenr)
      << framenr << ", '" << volume_format << "', " << resumable_cache << ")";
   pythonCommands.push_back(ss.str());
 
-  return runPythonString(pythonCommands);
+  return runPythonExport(pythonCommands);
 }
 
 bool MANTA::bakeGuiding(FluidModifierData *fmd, int framenr)
@@ -1709,7 +1768,7 @@ bool MANTA::bakeGuiding(FluidModifierData *fmd, int framenr)
      << ", '" << volume_format << "', " << resumable_cache << ")";
   pythonCommands.push_back(ss.str());
 
-  return runPythonString(pythonCommands);
+  return runPythonExport(pythonCommands);
 }
 
 bool MANTA::updateVariables(FluidModifierData *fmd)
@@ -1862,12 +1921,16 @@ bool MANTA::exportSmokeScript(FluidModifierData *fmd)
   string final_script = MANTA::parseScript(manta_script, fmd);
 
   /* Write script. */
+  mLastFailedFile.clear();
   ofstream myfile;
   myfile.open(cacheDirScript);
   myfile << final_script;
+  myfile.flush();
+  const bool flushed = myfile.good();
   myfile.close();
-  if (!myfile) {
+  if (!flushed || !myfile) {
     cerr << "Fluid Error -- Could not export standalone Mantaflow smoke domain script";
+    mLastFailedFile = cacheDirScript;
     return false;
   }
   return true;
@@ -2002,12 +2065,16 @@ bool MANTA::exportLiquidScript(FluidModifierData *fmd)
   string final_script = MANTA::parseScript(manta_script, fmd);
 
   /* Write script. */
+  mLastFailedFile.clear();
   ofstream myfile;
   myfile.open(cacheDirScript);
   myfile << final_script;
+  myfile.flush();
+  const bool flushed = myfile.good();
   myfile.close();
-  if (!myfile) {
+  if (!flushed || !myfile) {
     cerr << "Fluid Error -- Could not export standalone Mantaflow liquid domain script";
+    mLastFailedFile = cacheDirScript;
     return false;
   }
   return true;

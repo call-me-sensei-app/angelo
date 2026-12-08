@@ -57,6 +57,7 @@ class GLContext : public Context {
   /** Extensions. */
 
   static bool debug_layer_support;
+  static bool buffer_storage_support;
   static bool direct_state_access_support;
   static bool framebuffer_fetch_support;
   /* layered_rendering_support requires GL_ARB_shader_viewport_layer_array, which is a superset of

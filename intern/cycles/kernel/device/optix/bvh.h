@@ -408,7 +408,13 @@ ccl_device_intersect bool scene_intersect(KernelGlobals kg,
   uint p7 = pointer_pack_to_uint_1(ray);
 
   uint ray_mask = visibility & 0xFF;
-  uint ray_flags = OPTIX_RAY_FLAG_ENFORCE_ANYHIT;
+  /* Primary/volume/portal rays with no self-object and standard 8-bit visibility stay in
+   * fixed-function RT hardware for instances with exact 8-bit visibility masks (matching
+   * MetalRT's opaque fast path). */
+  const bool can_use_opaque_fastpath = (ray->self.object == OBJECT_NONE) &&
+                                       ((visibility & ~0xFFu) == 0) &&
+                                       !(visibility & PATH_RAY_VISIBILITY_SHADOW_OPAQUE);
+  uint ray_flags = can_use_opaque_fastpath ? OPTIX_RAY_FLAG_NONE : OPTIX_RAY_FLAG_ENFORCE_ANYHIT;
   if (0 == ray_mask && (visibility & ~0xFF) != 0) {
     ray_mask = 0xFF;
   }
@@ -463,7 +469,14 @@ ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
   uint p7 = pointer_pack_to_uint_1(ray);
 
   uint ray_mask = visibility & 0xFF;
-  uint ray_flags = OPTIX_RAY_FLAG_ENFORCE_ANYHIT;
+  /* Shadow rays with no originating self/light object, standard 8-bit visibility, and no shadow
+   * linking can stay in fixed-function RT hardware for instances with exact 8-bit masks. */
+  const bool can_use_opaque_fastpath = (ray->self.object == OBJECT_NONE) &&
+                                       (ray->self.light_object == OBJECT_NONE) &&
+                                       ((visibility & ~0xFFu) == 0) &&
+                                       !(kernel_data.kernel_features &
+                                         KERNEL_FEATURE_SHADOW_LINKING);
+  uint ray_flags = can_use_opaque_fastpath ? OPTIX_RAY_FLAG_NONE : OPTIX_RAY_FLAG_ENFORCE_ANYHIT;
   if (0 == ray_mask && (visibility & ~0xFF) != 0) {
     ray_mask = 0xFF;
   }

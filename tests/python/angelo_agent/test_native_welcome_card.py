@@ -110,8 +110,10 @@ class WelcomeCardRowTests(unittest.TestCase):
         view, state = FakeView(), {"hits": []}
         policy = SimpleNamespace(current=lambda: SimpleNamespace(team_only=False, allow_personal_connections=True))
         team_chat = SimpleNamespace(ready_line=lambda record: team_line)
+        access = SimpleNamespace(personal_allowed=lambda: True)   # The one eligibility rule (connection_access).
         patches = [mock.patch.object(canvas_controls, "ring", lambda *args, **kwargs: None)]
-        for name, module in (("chat_view", view), ("managed_policy", policy), ("team_chat", team_chat)):
+        for name, module in (("chat_view", view), ("managed_policy", policy), ("team_chat", team_chat),
+                             ("connection_access", access)):
             patches += [mock.patch.dict(sys.modules, {"angelo_agent." + name: module}),
                         mock.patch.object(angelo_agent, name, module, create=True)]
         patches.append(mock.patch.object(self.welcome, "_options", return_value=list(options)))

@@ -355,6 +355,16 @@ void Manager::submit_only(PassMain &pass, View &view)
   state.cleanup();
 }
 
+void Manager::submit_only(PassSortable &pass, View &view)
+{
+  if (pass.is_empty()) {
+    return;
+  }
+
+  pass.sort();
+  this->submit_only(static_cast<PassMain &>(pass), view);
+}
+
 void Manager::submit(PassMain &pass, View &view)
 {
   if (pass.is_empty()) {

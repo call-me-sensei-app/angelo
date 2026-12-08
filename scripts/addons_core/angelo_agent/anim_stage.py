@@ -3,7 +3,7 @@
 """Live animation facts recorded once at staging, for the animation kernels and commit.
 
 Staging copies every Action a written object uses (its active Action, its
-data's and its NLA strips', ``program_objects._clone_action``), so kernels
+data's and its NLA strips', ``program_object_clones.ProgramObjectClonesMixin._clone_action``), so kernels
 never touch a live Action. What the copies cannot show is recorded here in the
 stage's JSON ``extras`` while the live graph is at hand:
 
@@ -52,6 +52,9 @@ def other_users(obj, action):
     return max(0, int(action.users) - own)
 
 
+TIMELINE_PATHS = frozenset({"frame_start", "frame_end", "render.fps", "render.fps_base"})   # program_frames.timeline
+
+
 def record(stage, scene):
     """Fill ``stage.extras`` with the live animation facts of every written object (see the module doc)."""
     extras = stage.extras
@@ -77,7 +80,12 @@ def record(stage, scene):
                     if staged_strip.action is not None:
                         sources[staged_strip.action.name] = _uid(live_strip.action)
     extras.update(action_shared=shared, action_sources=sources, strip_sources=strips, live_actions=live)
-    kinds = {operation["kind"] for operation in stage.binding["program"]["operations"]}
+    operations = stage.binding["program"]["operations"]
+    kinds = {operation["kind"] for operation in operations}
+    # Whether the program sets the scene's timeline: a merge samples it, so one in the same program could leave a
+    # merge short of the range it commits (anim_layers.merge_down).
+    extras["writes_timeline"] = any(operation["kind"] == "property_set" and TIMELINE_PATHS & set(
+        (operation["parameters"].get("values") or {})) for operation in operations)
     if "marker_edit" in kinds:
         from .anim_markers import stage_markers
         stage_markers(stage, scene)

@@ -152,7 +152,11 @@ class Bucket:
 
     def put_file(self, key, path, size, sha256, headers):
         with open(path, "rb") as handle:
-            return self.request("PUT", key, headers, body=handle, length=size, payload_sha256=sha256)[0]
+            return self.put_stream(key, handle, size, sha256, headers)
+
+    def put_stream(self, key, handle, size, sha256, headers):
+        """Stream an already-open subject with its checked byte count and SHA-256."""
+        return self.request("PUT", key, headers, body=handle, length=size, payload_sha256=sha256)[0]
 
     def put_bytes(self, key, data, headers):
         return self.request("PUT", key, headers, body=data, length=len(data),

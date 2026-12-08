@@ -338,7 +338,9 @@ void GPUCodegen::generate_resources()
 
 void GPUCodegen::node_serialize(Set<StringRefNull> &used_libraries,
                                 std::stringstream &eval_ss,
-                                const GPUNode *node)
+                                const GPUNode *node,
+                                const Set<const GPUOutput *> *live_outputs,
+                                bool use_fused_df)
 {
   gpu_material_library_use_function(used_libraries, node->name);
 
@@ -383,7 +385,23 @@ void GPUCodegen::node_serialize(Set<StringRefNull> &used_libraries,
     };
     switch (input.source) {
       case GPU_SOURCE_FUNCTION_CALL:
-        eval_ss << type() << " " << &input << "; " << input.function_call << &input << ");\n";
+        if (use_fused_df && fused_df_input_map_.contains(&input)) {
+          static constexpr char comp_chars[4] = {'x', 'y', 'z', 'w'};
+          const FusedDFSlot slot = fused_df_input_map_.lookup(&input);
+          if (slot.component < 0) {
+            eval_ss << type() << " " << &input << " = float2(df_grp" << slot.group_id << "_x, "
+                    << "df_grp" << slot.group_id << "_y);\n";
+          }
+          else {
+            const char c = comp_chars[slot.component];
+            eval_ss << type() << " " << &input << " = float2(df_grp" << slot.group_id << "_x." << c
+                    << ", df_grp" << slot.group_id << "_y." << c << ");\n";
+          }
+        }
+        else {
+          eval_ss << type() << " " << &input << "; " << input.function_call.call << &input
+                  << ");\n";
+        }
         break;
       case GPU_SOURCE_SHADING_DATA:
       case GPU_SOURCE_KERNEL_GLOBALS:
@@ -429,6 +447,22 @@ void GPUCodegen::node_serialize(Set<StringRefNull> &used_libraries,
     }
   }
 
+  /* When a `node_noise_tex_*` node's Color output (output 1) is dead in the serialized subgraph
+   * (e.g. inside a bump height derivative function that only reads Fac), pass `0.0f` for
+   * `compute_color` (the last input argument) so the GPU skips evaluating 2 unused fractal noise
+   * channels. */
+  const GPUInput *dead_noise_color_flag_input = nullptr;
+  if (live_outputs != nullptr && STRPREFIX(node->name, "node_noise_tex_")) {
+    const GPUOutput *color_output = node->outputs.last();
+    const GPUInput *last_input = node->inputs.last();
+    if (color_output != nullptr && color_output != node->outputs.first() &&
+        color_output->type == GPU_VEC4 && !live_outputs->contains(color_output) &&
+        last_input != nullptr && last_input->type == GPU_FLOAT && !last_input->is_zone_io)
+    {
+      dead_noise_color_flag_input = last_input;
+    }
+  }
+
   /* Function call. */
   eval_ss << node->name << "(";
   /* Input arguments. */
@@ -436,15 +470,20 @@ void GPUCodegen::node_serialize(Set<StringRefNull> &used_libraries,
     if (input.is_zone_io) {
       break;
     }
-    switch (input.source) {
-      case GPU_SOURCE_OUTPUT:
-      case GPU_SOURCE_ATTR: {
-        source_reference(&input);
-        break;
+    if (&input == dead_noise_color_flag_input) {
+      eval_ss << "0.0f";
+    }
+    else {
+      switch (input.source) {
+        case GPU_SOURCE_OUTPUT:
+        case GPU_SOURCE_ATTR: {
+          source_reference(&input);
+          break;
+        }
+        default:
+          eval_ss << &input;
+          break;
       }
-      default:
-        eval_ss << &input;
-        break;
     }
     GPUOutput *output = node->outputs.first();
     if ((input.next && !input.next->is_zone_io) || (output && !output->is_zone_io)) {
@@ -488,6 +527,283 @@ static Vector<StringRefNull> set_to_vector_stable(Set<StringRefNull> &set)
   return source_files;
 }
 
+Set<const GPUOutput *> GPUCodegen::collect_live_outputs(
+    GPUNodeTag tree_tag, Span<GPUNodeLink *> extra_outlinks) const
+{
+  Set<const GPUOutput *> live;
+  for (GPUNodeLink *link : extra_outlinks) {
+    if (link != nullptr && link->output != nullptr) {
+      live.add(link->output);
+    }
+  }
+  for (const GPUNode &node : graph.nodes) {
+    if ((node.tag & tree_tag) == 0) {
+      continue;
+    }
+    for (const GPUInput &input : node.inputs) {
+      if (input.source == GPU_SOURCE_OUTPUT && input.link != nullptr &&
+          input.link->output != nullptr)
+      {
+        live.add(input.link->output);
+      }
+    }
+  }
+  return live;
+}
+
+void GPUCodegen::prepare_fused_df_groups()
+{
+  fused_df_groups_.clear();
+  fused_df_input_map_.clear();
+  fused_df_suppressed_funcs_.clear();
+
+  if (graph.material_functions.is_empty() || graph.outlink_surface == nullptr) {
+    return;
+  }
+
+  Map<StringRef, GPUNodeGraphFunctionLink *> func_by_name;
+  for (GPUNodeGraphFunctionLink &func_link : graph.material_functions) {
+    func_by_name.add(func_link.name, &func_link);
+  }
+
+  const GPUNodeTag surface_tag = GPU_NODE_TAG_SURFACE | GPU_NODE_TAG_AOV;
+
+  struct Candidate {
+    const GPUNode *owner_node;
+    const GPUInput *input;
+    GPUNodeGraphFunctionLink *func;
+    float filter_width;
+    int closure_epoch;
+  };
+  Vector<Candidate> candidates;
+  Set<const GPUNodeGraphFunctionLink *> used_unfused;
+
+  int closure_epoch = 0;
+  for (const GPUNode &node : graph.nodes) {
+    const bool in_surface = (node.tag & surface_tag) != 0;
+    const bool in_other = (node.tag & ~surface_tag) != 0;
+    if (in_surface && node.zone_index != -1) {
+      closure_epoch++;
+    }
+    for (const GPUInput &input : node.inputs) {
+      if (input.source != GPU_SOURCE_FUNCTION_CALL) {
+        continue;
+      }
+      GPUNodeGraphFunctionLink *func = func_by_name.lookup_default(
+          input.function_call.func_name, nullptr);
+      if (func == nullptr) {
+        continue;
+      }
+      if (in_other || !in_surface || node.zone_index != -1 || input.type != GPU_VEC2) {
+        used_unfused.add(func);
+      }
+      if (in_surface && node.zone_index == -1 && input.type == GPU_VEC2) {
+        candidates.append({&node, &input, func, input.function_call.filter_width, closure_epoch});
+      }
+    }
+    if (in_surface) {
+      bool mutates_shading_state = (StringRef(node.name) == "node_shader_to_rgba");
+      if (!mutates_shading_state) {
+        for (const GPUInput &inp : node.inputs) {
+          if (inp.type == GPU_CLOSURE) {
+            mutates_shading_state = true;
+            break;
+          }
+        }
+      }
+      if (!mutates_shading_state) {
+        for (const GPUOutput &out : node.outputs) {
+          if (out.type == GPU_CLOSURE) {
+            mutates_shading_state = true;
+            break;
+          }
+        }
+      }
+      if (mutates_shading_state) {
+        closure_epoch++;
+      }
+    }
+  }
+
+  if (candidates.size() < 2) {
+    return;
+  }
+
+  /* Partition candidates by (closure_epoch, filter_width) preserving graph order BEFORE traversing
+   * ancestor subgraphs so singleton buckets incur no traversal cost or temporary set memory. */
+  Vector<bool> consumed(candidates.size(), false);
+  Map<const GPUNodeGraphFunctionLink *, bool> func_eligible_cache;
+  bool touched_function_tags = false;
+
+  for (int i = 0; i < candidates.size(); i++) {
+    if (consumed[i]) {
+      continue;
+    }
+    Vector<int> bucket;
+    for (int j = i; j < candidates.size(); j++) {
+      if (consumed[j]) {
+        continue;
+      }
+      if (candidates[j].closure_epoch == candidates[i].closure_epoch &&
+          candidates[j].filter_width == candidates[i].filter_width)
+      {
+        bucket.append(j);
+      }
+    }
+    for (int idx : bucket) {
+      consumed[idx] = true;
+    }
+    if (bucket.size() < 2) {
+      continue;
+    }
+
+    /* Evaluate subgraph eligibility and node overlap one bucket at a time (O(N) temporary memory
+     * instead of retaining ancestor sets across all candidates). Reject subgraphs containing zones,
+     * nested derivative calls, closures, or ShaderToRGB/output nodes that mutate ShadingData. */
+    Map<const GPUNode *, int> node_use_count;
+    Vector<int> eligible_bucket;
+    bool has_shared_node = false;
+    for (int idx : bucket) {
+      const GPUNodeGraphFunctionLink *func = candidates[idx].func;
+      if (const bool *cached = func_eligible_cache.lookup_ptr(func); cached && !*cached) {
+        continue;
+      }
+
+      touched_function_tags = true;
+      for (GPUNode &n : graph.nodes) {
+        n.tag &= ~GPU_NODE_TAG_FUNCTION;
+      }
+      gpu_nodes_tag(&graph, func->outlink, GPU_NODE_TAG_FUNCTION);
+
+      bool eligible = (func->outlink != nullptr && func->outlink->output != nullptr);
+      bool has_any_node = false;
+      for (const GPUNode &n : graph.nodes) {
+        if ((n.tag & GPU_NODE_TAG_FUNCTION) == 0) {
+          continue;
+        }
+        has_any_node = true;
+        const StringRef node_name(n.name);
+        if (n.zone_index != -1 || node_name == "node_shader_to_rgba" ||
+            node_name.startswith("node_output_"))
+        {
+          eligible = false;
+          break;
+        }
+        for (const GPUInput &inp : n.inputs) {
+          if (inp.source == GPU_SOURCE_FUNCTION_CALL || inp.type == GPU_CLOSURE) {
+            eligible = false;
+            break;
+          }
+        }
+        if (!eligible) {
+          break;
+        }
+        for (const GPUOutput &out : n.outputs) {
+          if (out.type == GPU_CLOSURE) {
+            eligible = false;
+            break;
+          }
+        }
+        if (!eligible) {
+          break;
+        }
+      }
+
+      eligible = eligible && has_any_node;
+      func_eligible_cache.add_overwrite(func, eligible);
+      if (!eligible) {
+        continue;
+      }
+
+      eligible_bucket.append(idx);
+      for (const GPUNode &n : graph.nodes) {
+        if ((n.tag & GPU_NODE_TAG_FUNCTION) == 0) {
+          continue;
+        }
+        int &cnt = node_use_count.lookup_or_add(&n, 0);
+        cnt++;
+        if (cnt >= 2) {
+          has_shared_node = true;
+        }
+      }
+    }
+
+    if (eligible_bucket.size() < 2 || !has_shared_node) {
+      continue;
+    }
+
+    /* Pack unique functions into fused groups of up to 4 components (float2/float3/float4). */
+    Vector<GPUNodeGraphFunctionLink *> unique_funcs;
+    for (int idx : eligible_bucket) {
+      unique_funcs.append_non_duplicates(candidates[idx].func);
+    }
+
+    for (int base = 0; base < unique_funcs.size(); base += 4) {
+      int count = std::min(4, int(unique_funcs.size()) - base);
+      /* Skip a leftover singleton unless its function is called multiple times. */
+      if (count == 1) {
+        int call_count = 0;
+        for (int idx : eligible_bucket) {
+          if (candidates[idx].func == unique_funcs[base]) {
+            call_count++;
+          }
+        }
+        if (call_count < 2) {
+          continue;
+        }
+      }
+
+      FusedDFGroup group;
+      group.group_id = int(fused_df_groups_.size());
+      group.filter_width = candidates[i].filter_width;
+      for (int c = 0; c < count; c++) {
+        group.funcs.append(unique_funcs[base + c]);
+      }
+
+      for (int idx : eligible_bucket) {
+        const Candidate &cand = candidates[idx];
+        for (int c = 0; c < count; c++) {
+          if (cand.func == group.funcs[c]) {
+            if (group.emit_before_node == nullptr) {
+              group.emit_before_node = cand.owner_node;
+            }
+            fused_df_input_map_.add(cand.input, {group.group_id, (count == 1) ? -1 : c});
+            break;
+          }
+        }
+      }
+
+      fused_df_groups_.append(std::move(group));
+    }
+  }
+
+  /* Restore GPU_NODE_TAG_FUNCTION tags if we modified them. */
+  if (touched_function_tags) {
+    for (GPUNode &n : graph.nodes) {
+      n.tag &= ~GPU_NODE_TAG_FUNCTION;
+    }
+    for (GPUNodeGraphFunctionLink &fl : graph.material_functions) {
+      gpu_nodes_tag(&graph, fl.outlink, GPU_NODE_TAG_FUNCTION);
+    }
+  }
+
+  /* Any candidate input that was not mapped into a fused group still emits a standalone call. */
+  for (const Candidate &cand : candidates) {
+    if (!fused_df_input_map_.contains(cand.input)) {
+      used_unfused.add(cand.func);
+    }
+  }
+
+  /* Any function only referenced through fused groups no longer needs its standalone copy. */
+  for (const FusedDFGroup &group : fused_df_groups_) {
+    for (GPUNodeGraphFunctionLink *func : group.funcs) {
+      if (!used_unfused.contains(func)) {
+        fused_df_suppressed_funcs_.add(func);
+      }
+    }
+  }
+}
+
 GPUGraphOutput GPUCodegen::graph_serialize(GPUNodeTag tree_tag,
                                            GPUNodeLink *output_link,
                                            const char *output_default)
@@ -495,6 +811,14 @@ GPUGraphOutput GPUCodegen::graph_serialize(GPUNodeTag tree_tag,
   if (output_link == nullptr && output_default == nullptr) {
     return {};
   }
+
+  const bool is_surface_tree = (tree_tag == (GPU_NODE_TAG_SURFACE | GPU_NODE_TAG_AOV)) &&
+                               !fused_df_groups_.is_empty();
+  Vector<GPUNodeLink *> extra_links;
+  if (output_link != nullptr) {
+    extra_links.append(output_link);
+  }
+  const Set<const GPUOutput *> live_outputs = collect_live_outputs(tree_tag, extra_links);
 
   Set<StringRefNull> used_libraries;
   std::stringstream eval_ss;
@@ -505,7 +829,45 @@ GPUGraphOutput GPUCodegen::graph_serialize(GPUNodeTag tree_tag,
     if ((node.tag & tree_tag) == 0) {
       continue;
     }
-    node_serialize(used_libraries, eval_ss, &node);
+    if (is_surface_tree) {
+      for (const FusedDFGroup &group : fused_df_groups_) {
+        if (group.emit_before_node != &node) {
+          continue;
+        }
+        static constexpr const char *vec_types[4] = {"float", "float2", "float3", "float4"};
+        const int n = int(group.funcs.size());
+        const char *vt = vec_types[n - 1];
+        char fw_str[32];
+        SNPRINTF(fw_str, "%g", group.filter_width);
+        eval_ss << vt << " df_grp" << group.group_id << "_x = " << vt << "(0.0f);\n";
+        eval_ss << vt << " df_grp" << group.group_id << "_y = " << vt << "(0.0f);\n";
+        eval_ss << "#if defined(GPU_FRAGMENT_SHADER) && !defined(GPU_FAST_DERIVATIVE)\n";
+        eval_ss << "if (true) {\n";
+        eval_ss << "  g_derivative_filter_width = float(" << fw_str
+                << ") * derivative_scale_get(kg);\n";
+        eval_ss << "  g_derivative_flag = 1;\n";
+        eval_ss << "  df_grp" << group.group_id << "_x = ntree_df_group" << group.group_id
+                << "(kg, sd);\n";
+        eval_ss << "  g_derivative_flag = -1;\n";
+        eval_ss << "  df_grp" << group.group_id << "_y = ntree_df_group" << group.group_id
+                << "(kg, sd);\n";
+        eval_ss << "  g_derivative_flag = 0;\n";
+        eval_ss << "}\n";
+        eval_ss << "#elif defined(GPU_FRAGMENT_SHADER) && defined(GPU_FAST_DERIVATIVE)\n";
+        eval_ss << "if (true) {\n";
+        eval_ss << "  " << vt << " df_grp" << group.group_id << "_c = ntree_df_group"
+                << group.group_id << "(kg, sd);\n";
+        eval_ss << "  df_grp" << group.group_id << "_x = gpu_dfdx(df_grp" << group.group_id
+                << "_c) * (float(" << fw_str << ") * derivative_scale_get(kg)) + df_grp"
+                << group.group_id << "_c;\n";
+        eval_ss << "  df_grp" << group.group_id << "_y = gpu_dfdy(df_grp" << group.group_id
+                << "_c) * (float(" << fw_str << ") * derivative_scale_get(kg)) + df_grp"
+                << group.group_id << "_c;\n";
+        eval_ss << "}\n";
+        eval_ss << "#endif\n";
+      }
+    }
+    node_serialize(used_libraries, eval_ss, &node, &live_outputs, is_surface_tree);
     has_nodes = true;
   }
 
@@ -526,13 +888,53 @@ GPUGraphOutput GPUCodegen::graph_serialize(GPUNodeTag tree_tag,
   return {str, set_to_vector_stable(used_libraries)};
 }
 
+GPUGraphOutput GPUCodegen::graph_serialize_fused_df(Span<GPUNodeGraphFunctionLink *> funcs)
+{
+  Vector<GPUNodeLink *> outlinks;
+  for (GPUNodeGraphFunctionLink *fl : funcs) {
+    outlinks.append(fl->outlink);
+  }
+  const Set<const GPUOutput *> live_outputs = collect_live_outputs(GPU_NODE_TAG_FUNCTION,
+                                                                   outlinks);
+
+  Set<StringRefNull> used_libraries;
+  std::stringstream eval_ss;
+  for (GPUNode &node : graph.nodes) {
+    if ((node.tag & GPU_NODE_TAG_FUNCTION) == 0) {
+      continue;
+    }
+    node_serialize(used_libraries, eval_ss, &node, &live_outputs, false);
+  }
+
+  static constexpr const char *vec_types[4] = {"float", "float2", "float3", "float4"};
+  const int n = int(funcs.size());
+  if (n == 1) {
+    eval_ss << "return " << funcs[0]->outlink->output << ";\n";
+  }
+  else {
+    eval_ss << "return " << vec_types[n - 1] << "(";
+    for (int i = 0; i < n; i++) {
+      if (i > 0) {
+        eval_ss << ", ";
+      }
+      eval_ss << funcs[i]->outlink->output;
+    }
+    eval_ss << ");\n";
+  }
+
+  std::string str = eval_ss.str();
+  BLI_hash_mm2a_add(&hm2a_, reinterpret_cast<const uchar *>(str.c_str()), str.size());
+  return {str, set_to_vector_stable(used_libraries)};
+}
+
 GPUGraphOutput GPUCodegen::graph_serialize(GPUNodeTag tree_tag)
 {
+  const Set<const GPUOutput *> live_outputs = collect_live_outputs(tree_tag, {});
   std::stringstream eval_ss;
   Set<StringRefNull> used_libraries;
   for (GPUNode &node : graph.nodes) {
     if (node.tag & tree_tag) {
-      node_serialize(used_libraries, eval_ss, &node);
+      node_serialize(used_libraries, eval_ss, &node, &live_outputs, false);
     }
   }
   std::string str = eval_ss.str();
@@ -657,6 +1059,7 @@ void GPUCodegen::set_unique_ids()
 void GPUCodegen::generate_graphs()
 {
   set_unique_ids();
+  prepare_fused_df_groups();
 
   output.surface = graph_serialize(
       GPU_NODE_TAG_SURFACE | GPU_NODE_TAG_AOV, graph.outlink_surface, "CLOSURE_DEFAULT");
@@ -669,7 +1072,27 @@ void GPUCodegen::generate_graphs()
   }
 
   if (!graph.material_functions.is_empty()) {
+    for (const FusedDFGroup &group : fused_df_groups_) {
+      static constexpr const char *vec_types[4] = {"float", "float2", "float3", "float4"};
+      const char *vt = vec_types[group.funcs.size() - 1];
+      for (GPUNode &node : graph.nodes) {
+        node.tag &= ~GPU_NODE_TAG_FUNCTION;
+      }
+      for (GPUNodeGraphFunctionLink *fl : group.funcs) {
+        gpu_nodes_tag(&graph, fl->outlink, GPU_NODE_TAG_FUNCTION);
+      }
+      GPUGraphOutput fn_graph = graph_serialize_fused_df(group.funcs);
+      std::stringstream eval_ss;
+      eval_ss << vt << " ntree_df_group" << group.group_id
+              << "(KernelGlobals kg, ShadingData sd) {\n"
+              << fn_graph.serialized << "}\n\n";
+      output.material_functions.append({eval_ss.str(), fn_graph.dependencies});
+    }
+
     for (GPUNodeGraphFunctionLink &func_link : graph.material_functions) {
+      if (fused_df_suppressed_funcs_.contains(&func_link)) {
+        continue;
+      }
       std::stringstream eval_ss;
       /* Untag every node in the graph to avoid serializing nodes from other functions */
       for (GPUNode &node : graph.nodes) {
@@ -677,10 +1100,10 @@ void GPUCodegen::generate_graphs()
       }
       /* Tag only the nodes needed for the current function */
       gpu_nodes_tag(&graph, func_link.outlink, GPU_NODE_TAG_FUNCTION);
-      GPUGraphOutput graph = graph_serialize(GPU_NODE_TAG_FUNCTION, func_link.outlink);
+      GPUGraphOutput fn_graph = graph_serialize(GPU_NODE_TAG_FUNCTION, func_link.outlink);
       eval_ss << "float " << func_link.name << "(KernelGlobals kg, ShadingData sd) {\n"
-              << graph.serialized << "}\n\n";
-      output.material_functions.append({eval_ss.str(), graph.dependencies});
+              << fn_graph.serialized << "}\n\n";
+      output.material_functions.append({eval_ss.str(), fn_graph.dependencies});
     }
     /* Leave the function tags as they were before serialization */
     for (GPUNodeGraphFunctionLink &funclink : graph.material_functions) {

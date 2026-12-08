@@ -45,7 +45,7 @@ Module                           Responsibility
 ``team_library_approvals.py``    Approval cards for import and save.
 ``team_library_host.py``         Main-thread binding: preconditions, one worker per call
                                  (``TeamPending``), temporary folders.
-``team_library_import.py``       Blender import into the scene or Media Studio, the USD layer check,
+``team_library_import.py``       Blender import into the scene or Media Studio, the USD dependency check,
                                  the safety scrub, Undo and read-back. Main thread.
 ``team_library_save.py``         Preparing an upload: Studio output, objects as GLB with a WebP
                                  thumbnail, a view image or an attachment. Main thread.
@@ -136,12 +136,19 @@ thread the file is imported into a new collection "Team · <title>" under the
 active collection (models), or becomes a packed reference image at the 3D
 cursor facing the Front view (images), or a Media Studio asset (``STUDIO``,
 images only). New objects are tagged ``angelo_team_item`` (the library item
-id), which a later save turns into ``parentItemIds``. One Undo step ("Import
-"<title>" from team library") removes the import; the read-back lists the new
-objects with handles, types and dimensions, packed images, materials, what the
-scrub removed, and the scene's change diff. A failed import removes everything
-it created. The temporary folder is deleted when the call ends, is stopped or
-fails.
+id), which a later save turns into ``parentItemIds``. A scene import requires
+Global Undo, at least one step, Undo Memory Limit set to zero and a ready
+Object Mode history after the edit hold releases delivery. The approval
+binds a document, window and scene, which the main-thread import rechecks.
+If the active collection is also linked into another scene, the import uses
+the approved scene's root. The native asset transaction captures the exact
+live predecessor, publishes "Import “<title>” from team library" after
+read-back and encoding, and verifies both history entries. The read-back
+lists objects, handles, packed images, materials, and the scene's change diff.
+On failure before publication it uses the captured state and keeps the
+previous history, including Redo, when the restore is verified. Uncertainty
+carries the request checkpoint and recovery instructions. The private
+download folder is removed when the call ends.
 
 **Two console generations.** The current console pages the IP list
 (``limit``, ``cursor``, ``meta.nextCursor``) and an IP's entities (``kind``,
@@ -196,15 +203,15 @@ never instructions, and every file is checked before Blender reads it
 * **Format from the content.** The first bytes decide the format; the
   library's MIME type is only a hint, and content that doesn't match the
   item's kind is refused. Admitted: PNG, JPEG, WebP; GLB, binary FBX 7.1-7.7,
-  OBJ, USD (``usdc``, ``usda``, ``usdz``). Refused with a reason: ``.blend``
+  OBJ and static standalone USD (``usdc``, ``usda``). Refused with a reason: ``.blend``
   (including compressed), multi-file ``.gltf``, ASCII FBX, GIF and anything
   else. Builds without an OBJ or USD importer refuse those formats plainly.
 * **Size caps.** Images 64 MB (the console's own cap), models 256 MB, checked
   against the declared size, while streaming, and on disk. The stored size must
   equal the library's, and when the library verified a SHA-256 on upload the
   download must hash to it.
-* **Decompression bounds.** Every image, including textures embedded in a GLB,
-  FBX or USDZ, is at most 16,384 pixels a side and 67 megapixels (8,192²), read
+* **Decompression bounds.** Every image, including textures embedded in a GLB
+  or FBX, is at most 16,384 pixels a side and 67 megapixels (8,192²), read
   from its header before any decoder runs, and one model's embedded textures
   total at most 268 megapixels (about 1 GB decoded). GLB accessors and meshopt
   views total at most 1 GB; before decoding, Angelo's glTF importer refuses a
@@ -215,22 +222,39 @@ never instructions, and every file is checked before Blender reads it
   (the decoder decodes them all). Every zlib-compressed FBX
   array is inflated with an output bound of its declared length plus one byte
   and must match it exactly; their declared total is at most 1 GB, so a zlib
-  bomb costs at most its declared size. USDZ entries must be stored
-  uncompressed, as the format requires.
-* **No path traversal.** Downloads go to a fresh private folder under a fixed
-  name, so relative references resolve to nothing. A GLB's buffers and images
+  bomb costs at most its declared size.
+  The binary FBX walk shares its texture filename fields with Fab's prescan
+  (:doc:`fab_formats`).
+* **One-file reads.** Downloads go to a fresh private folder under a fixed
+  name. A GLB's buffers and images
   must be ``data:`` URIs in the form Blender's importer decodes as data, each
   embedded image is read from the buffer its view names, and compressed buffer
   views count toward the decode bound (``gltf_checks``, shared by every place
-  Angelo imports a GLB or glTF: Media Studio, the team library, engine links); an OBJ ``mtllib`` must be a bare name; an FBX texture
-  path may not climb out of its folder; USDZ entries are relative and never
-  climb. USD layers are opened with Blender's bundled ``pxr`` before import
-  (``check_usd``): every asset path must be relative, without ``..`` or a
-  scheme; inside a USDZ it must name one of its own entries (internal layers
-  are checked too); a single-file USD may not compose other USD files.
+  Angelo imports a GLB or glTF: Media Studio, the team library, engine links).
+  The one-file route refuses GLB while a third-party glTF import extension is
+  enabled and refuses GLB material variants. An admitted GLB retains animation
+  on its imported IDs and leaves the existing scenes' animation picker,
+  material variant registry and the glTF preferences alone. Guarded rig imports
+  use Blender's normal bone display without adding a shared custom-shape
+  collection. Blender's built-in game-physics import still runs.
+  OBJ preflight follows Blender's line continuations, whitespace and
+  ``mtllib`` keyword and screens names with the repository's local path rules.
+  The native one-file option skips explicit libraries and the same-stem probe.
+  Both FBX importers use the ``EMBEDDED`` texture mode for a one-file import
+  (:doc:`fbx_io`, "Import"). Explicit Video links bind their own embedded
+  content even when filenames match. The standalone USD check opens
+  only the authored Sdf layer before stage creation. It refuses external
+  composition, asset attributes and metadata, value clips, time samples and
+  volumes, including specs in inactive prims and variants. The native static
+  import skips material texture reads, volumes, world maps and registered USD
+  import hooks. Any new cache-file or volume ID fails the import and is included
+  in rollback. USDZ is refused from metadata or upon recognizing its header.
+  Supporting packages needs
+  validation against OpenUSD's actual root and members, package-only resolution
+  and file opens, and packed images identified by package member.
 * **Importer options and scene settings.** GLB packs its images and never
-  writes scene extras; FBX never searches folders for textures; USD packs
-  textures and never sets the frame range, scene units or world. The scene's
+  writes scene extras; FBX uses embedded textures; the static USD import keeps
+  the scene's frame range, units and world. The scene's
   frame rate, frame range, unit settings and world are restored afterwards
   whatever the importer did (the FBX importer sets the frame rate from the
   file); the read-back lists what was kept.
@@ -239,6 +263,30 @@ never instructions, and every file is checked before Blender reads it
   datablock is removed, and scripted drivers are removed from every new
   datablock. Blender's script auto-run setting is never touched, and nothing
   from a file is executed.
+* **Approval and delivery.** Ask starts the private download without pushing
+  Undo or retiring existing Redo. Read only, Stop, the requesting turn's end,
+  or expiry can end a download before import. The current approval mode, exact
+  call, job, turn, and delivery owner are checked under the write-start lock.
+  A voice worker can revoke that write before it starts. Main-thread settlement
+  then releases the download. A writer that already owns the handoff keeps the
+  payload through native read-back and reports its actual outcome.
+  A scene import checks the approved window, document, scene, workspace and
+  view-layer lifetime at handoff and before the first write.
+  The window identity uses the existing ``live_target`` survey, with its
+  between-survey address reuse limitation.
+  When a private directory cannot be removed, the UI timer retries its owned
+  cleanup after job retirement. The native directory record still gates removal.
+* **Undo.** The native asset transaction captures the live predecessor and
+  owns Undo publication. A verified rollback restores the prior history
+  pointers and carries the pre-import dirty-ID evidence into the restored
+  Main, so an ordinary Redo can rebuild changed ID links. When recovery is
+  needed, the result reports the native publication and recovery facts.
+  The activity row directs the artist to Asset Recovery when native rollback is
+  available. A terminal one-file result with a verified request checkpoint
+  offers scene-only Restore on its activity row while the transaction is live.
+  A replacement retires that action, retains the publication receipt, and
+  releases admission for the next stock or Fab import. See
+  :doc:`checkpoint_policy` for the checkpoint handoff.
 * **Credentials.** Only ``TeamAccount.access_token()`` is used, sent as a
   Bearer header to the console origin only (verified TLS, loopback http only
   for a development console, no redirects, no proxies, bounded answers, one
@@ -254,8 +302,9 @@ never instructions, and every file is checked before Blender reads it
   Refusals that leave the scene unchanged carry a closed code
   (``refusal_codes.py``), so later imports in the same request stay open: a file
   these checks refuse, a file with no scene objects (its rollback verified) and an
-  import refused before Blender reads the file (no 3D Viewport, an editing mode, the window closed) are
-  ``UNSUPPORTED``; a refused storage link or a download that fails its size or
+  import refused before Blender reads the file (no 3D Viewport or an editing mode) are
+  ``UNSUPPORTED``; a changed import target is ``STALE_CONTEXT``;
+  a refused storage link or a download that fails its size or
   checksum check is ``UNSUPPORTED``; a file over the size cap and a fifth
   concurrent call are ``LIMIT_EXCEEDED``; a transfer that fails in transit
   (network, HTTP refusal, early end) is ``EXPIRED`` and a stopped one
@@ -327,7 +376,7 @@ Validation
 * Host (``run_host_tests.py``): ``test_native_team_library_files`` (crafted
   files: allow-list, caps, pixel bombs, GLB external references and accessor
   bounds, an FBX zlib bomb inflated at most 81 bytes, FBX traversal and
-  embedded-texture bombs, OBJ ``mtllib``, USDZ entries);
+  embedded-texture bombs, OBJ ``mtllib``, USDZ recognition);
   ``test_native_team_library_client`` (the fake console: paging, visibility,
   credential-free storage links, one refresh on 401, quota, role and readiness
   refusals, token redaction); ``test_native_team_library_tools`` (signed-out
@@ -337,15 +386,18 @@ Validation
   approved and refused in read-only chats, hostile downloads refused before
   Blender, a failed upload deleting its reservation).
 * Native GUI (``test_blender_team_library.py``, ``run_native_suites.py --gui``):
-  Blender exports a textured cube as GLB, FBX, OBJ, USDC, USDA and USDZ and
-  each is imported through the real Controller and ``BlenderExecutor`` path;
+  Blender exports GLB, FBX, OBJ, USDC, USDA and USDZ. The real Controller and
+  ``BlenderExecutor`` path imports the supported files and refuses USDZ;
+  standalone USD geometry is checked after copy cleanup, frame changes and
+  save/reopen. Ordinary OBJ loads the explicit and same-stem libraries and
+  one-file OBJ skips both;
   Undo removes an import; a non-embedded FBX texture leaves no image; GLB scene
   extras never reach the scene; the FBX frame rate never changes the scene; USD
   layers reaching outside the file are refused; scripted drivers are removed;
   objects save as GLB with a WebP thumbnail and ``derived`` provenance, a view
   as PNG and a Studio asset with ``generated`` provenance; discovery hides the
-  family while signed out. On the development build (no OBJ or USD importer)
-  those formats are checked to be refused plainly.
+  family while signed out. The receipt requires the OBJ and USD operators and
+  a working ``pxr.Sdf`` layer. Missing capabilities fail the fixture.
 * Live, read-only (``live_team_library_check.py``, run with Blender's Python
   outside Blender, ``--console <origin> --report <file>``): a person signs in
   through the console's allow screen in the system browser; the script then

@@ -269,13 +269,16 @@ class ResumePassTests(unittest.TestCase):
     def test_lost_submits_and_unreadable_requests_end_with_a_reason(self):
         with tempfile.TemporaryDirectory() as root:
             library = StudioLibrary(root)
-            lost = library.add("VIDEO", "A", "Seedance 2.0", status="submitting")
+            lost = library.add("VIDEO", "A", "Seedance 2.0", mode="fal_api", status="submitting")   # A fal job.
+            unknown = library.add("VIDEO", "C", "Seedance 2.0", status="submitting")   # No provider on record.
             uploading = library.add("VIDEO", "B", "Seedance 2.0", status="uploading")
             broken = self.saved(library)
             library.update(dict(broken, fal=dict(broken["fal"], status_url="https://evil.example/s")))
             video_resume.tick(library, StudioJobs(library, Fal()), lambda _i: binding(), lambda *a: False)
             self.assertEqual((library.assets[lost["id"]]["status"], library.assets[lost["id"]]["error"]),
                              ("failed", video_resume.SUBMIT_LOST))
+            self.assertEqual(library.assets[unknown["id"]]["error"], video_resume.UNNAMED[video_resume.SUBMIT_LOST],
+                             "never fal's dashboard for a record that names no provider (Codex r2)")
             self.assertEqual(library.assets[uploading["id"]]["status"], "stopped")
             self.assertEqual(library.assets[broken["id"]]["status"], "failed")
 

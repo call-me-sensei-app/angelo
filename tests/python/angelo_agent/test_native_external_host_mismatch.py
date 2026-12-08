@@ -5,8 +5,10 @@
 Reproduces the 2.0.1 internal test (two builds open, one profile): 2.0.0 held the endpoint, 2.0.1's launcher got
 "Unknown command", 2.0.1 said nothing useful, and Codex's entry still started 2.0.0's launcher. Each test names
 the behaviour that failed on acd0d465ee9; an app entry that starts another build's launcher is tested in
-test_native_external_entry_elsewhere. Real AF_UNIX sockets under /tmp, a fresh profile each, never the real runtime
-directory or an app's real settings. Contract: doc/angelo/external_mcp.rst, "Two Angelo builds".
+test_native_external_entry_elsewhere. The platform's real transport, a fresh profile each: AF_UNIX sockets under /tmp,
+and on Windows (the VM CI Windows legs) the named pipe, opened by the client's own transport choice
+(``cli_client._open``), so each mismatch is refused the same way on both. Never the real runtime directory or an app's
+real settings. Contract: doc/angelo/external_mcp.rst, "Two Angelo builds".
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
@@ -16,7 +18,6 @@ import os
 import plistlib
 import secrets
 import shutil
-import socket
 import sys
 import tempfile
 import unittest
@@ -31,10 +32,19 @@ from angelo_agent import app_version, cli_client, external_build, external_cli  
 from angelo_agent import external_cli_protocol as protocol  # noqa: E402
 from angelo_agent.external_cli import LocalCliServer, TransportUnavailable  # noqa: E402
 
-UNIX_TRANSPORT = unittest.skipIf(sys.platform == "win32", environment_skip(
-    "Windows has no CLI transport yet: the server refuses to listen there (doc/angelo/external_cli.rst)"))
 OLD = {}   # What 2.0.0 publishes about its build: nothing (no version, no agent protocol).
 MINE = app_version.current()
+
+
+def scratch(prefix):
+    """A fresh folder; under /tmp off Windows, where a socket path must stay short (``SUN_PATH_LIMIT``)."""
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=None if sys.platform == "win32" else "/tmp"))
+
+
+def opened(server):
+    """The endpoint's record and a raw connection to it, as a launcher opens one: its socket, or its pipe."""
+    record = protocol.read_endpoint(server.endpoint_path)
+    return record, cli_client._open(record)
 
 
 def echo(calls):
@@ -44,10 +54,9 @@ def echo(calls):
     return handle
 
 
-@UNIX_TRANSPORT
 class HandshakeTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="smis-", dir="/tmp"))
+        self.root = scratch("smis-")
         self.addCleanup(shutil.rmtree, self.root, True)
         self.state, self.runtime, self.calls, self.key = self.root / "state", self.root / "run", [], os.urandom(32)
 
@@ -106,10 +115,9 @@ class HandshakeTests(unittest.TestCase):
 
     def raw_hello(self, server, **fields):
         """A launcher's hello, as an older (no ``agent_protocol``) or newer one sends it."""
-        record = protocol.read_endpoint(server.endpoint_path)
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        record, sock = opened(server)
+        with sock:
             sock.settimeout(5)
-            sock.connect(record["socket"])
             challenge = protocol.recv_frame(sock, 4096)
             nonce = secrets.token_hex(32)
             token = bytes.fromhex(record["token"])
@@ -135,10 +143,9 @@ class HandshakeTests(unittest.TestCase):
     def test_a_keyless_status_reader_without_a_command_set_still_reads_status(self):
         """The plain ``angelo status`` of any build reads status only; it is not an app's launcher."""
         server = self.host()
-        record = protocol.read_endpoint(server.endpoint_path)
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        record, sock = opened(server)
+        with sock:
             sock.settimeout(5)
-            sock.connect(record["socket"])
             challenge = protocol.recv_frame(sock, 4096)
             nonce = secrets.token_hex(32)
             protocol.send_frame(sock, {"type": "hello", "cli_protocol": protocol.CLI_PROTOCOL, "client": "tester",
@@ -164,14 +171,13 @@ class HandshakeTests(unittest.TestCase):
 
 
 
-@UNIX_TRANSPORT
 class LauncherAgainstAnOlderHostTests(unittest.TestCase):
     """The 2.0.1 acceptance run's step 6B (acd0d465ee9): with 2.0.0 holding access, 2.0.1's launcher listed its tools,
     look/window/state/usage answered "Use agent send, read, status…" and send "This chat's file was never saved"."""
 
     def setUp(self):
         from angelo_agent.external_clients import AppRegistry
-        self.root = Path(tempfile.mkdtemp(prefix="smis-l-", dir="/tmp"))
+        self.root = scratch("smis-l-")
         self.addCleanup(shutil.rmtree, self.root, True)
         self.state, self.calls = self.root / "state", []
         registry = AppRegistry(self.state)

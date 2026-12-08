@@ -28,7 +28,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_cor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import (approval_review as review, session_journal, sessions, worker_mirror_cards,  # noqa: E402
                           worker_values)
-from angelo_agent.program_context import ProgramBinding  # noqa: E402
 from angelo_agent.worker_chat_events import plain  # noqa: E402
 from angelo_agent.worker_mirror_journal import MirrorStore  # noqa: E402
 from test_native_complete_checks import maximum_material_program  # noqa: E402
@@ -264,7 +263,7 @@ class ProgramCardTests(Fixture):
     def test_checks_that_differ_from_the_binding_draw_no_card_and_say_so(self):
         worker_call = call_for()
         other = call_for(maximum_material_program()).precondition.obligations
-        worker_call.precondition = ProgramBinding(*worker_call.precondition[:-1], other)
+        worker_call.precondition = worker_call.precondition._replace(obligations=other)
         self.shown(worker_call)
         self.assert_no_review()
 

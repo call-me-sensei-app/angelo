@@ -568,7 +568,9 @@ def deletion_cases():
 
 
 def scenario():
-    check("checkout_modules_loaded", str(ROOT) in native.__file__)
+    from eval_addon_source import verified_module_origin
+    check("checkout_modules_loaded",
+          bool(verified_module_origin(native, require_checkout_match=True)))
     bpy.context.preferences.use_preferences_save = False
     bpy.context.preferences.edit.use_global_undo = True
     bpy.context.preferences.filepaths.temporary_directory = str(OUT / "recovery")

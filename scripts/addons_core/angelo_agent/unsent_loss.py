@@ -91,7 +91,10 @@ def _attempt(controller, context, message, composing):
     try:
         native_id = controller._connect_runtime(context)
     except ContextLost:  # A new native context, with every block and the chat's handoff.
+        from . import turn_context_delta
         context.state["native_id"] = None
+        turn_context_delta.reset(context.state.get("id"))
+        observation = turn_context_delta.expand_to_full(observation, getattr(controller, "_pending_turn", None))
         message[0] = controller._context_blocks(context, raw, observation, workspace_root, seed) + message[1]
         native_id = controller._connect_runtime(context)
     text = message[0]

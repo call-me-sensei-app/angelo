@@ -93,6 +93,8 @@ def call_pattern():
 
 # Every file-system call in code compiled on Windows, outside a gate: (file, function, call) -> why it is safe.
 ALLOWED = {
+    ("bpy_angelo_guard_confine_wrap_cycles.cc", "cycles_is_relative", "std::filesystem"):
+        "std::filesystem::path(...).is_relative(): a test of the text alone (Cycles' own rule), no file-system call",
     # The opener and the helpers: each checks the very wide name it hands the system (pinned below).
     (OPENER, "open_for_lookup", "CreateFileW"): "the opener: lookup_may_open on that name first",
     ("bpy_angelo_guard_confine_reparse.cc", "nt_open_file", "GetModuleHandleW"):
@@ -134,18 +136,31 @@ ALLOWED = {
         "the system gave, never a script's",
     ("bpy_angelo_guard_confine_origins.cc", "absolute", "BLI_current_working_dir"):
         "the process's current folder read into a buffer: it names no file",
+    ("bpy_angelo_guard_confine_writer_context.cc", "writer_path_context", "BLI_current_working_dir"):
+        "the process's current folder read into a buffer: it names no file",
     # Made or removed by Angelo's own code on a name already checked.
     ("bpy_angelo_guard_confine_owned.cc", "guard_make_owned_dir", "CreateDirectoryW"):
         "a private temporary folder, made only after the judge answered Private for its parent (a remote name is "
         "refused Network by its text first)",
+    ("bpy_angelo_guard_confine_owned.cc", "guard_open_shared_read", "CreateFileW"):
+        "delete-sharing read-only open: while confined, folders().judge(path, false) refuses remote names, links "
+        "to unconnected shares and private roots before CreateFileW runs, matching os.open",
+    ("bpy_angelo_guard_confine_owned.cc", "guard_open_shared_read", "_open_osfhandle"):
+        "wraps the already-opened HANDLE from CreateFileW above into a CRT descriptor; names no path",
+    ("bpy_angelo_guard_confine_owned.cc", "guard_replace_shared", "CreateFileW"):
+        "delete-sharing rename source open: while confined, network_lookup, last_component_links, "
+        "folders().move_refusal, and folders().judge on source and target run before CreateFileW, matching os.replace",
+    ("bpy_angelo_guard_confine_owned.cc", "guard_replace_shared", "MoveFileExW"):
+        "classic rename fallback when FileRenameInfoEx is unsupported: runs only after the same confined source "
+        "and target checks above",
     ("bpy_angelo_guard_confine_beside.cc", "make_folder", "BLI_dir_create_recursive"):
         "a resolved anchor plus parts with no separator, `.`, `..` or `:`, after vouches::facts_of (the opener) ran "
         "on that very name",
     ("bpy_angelo_guard_confine_beside.cc", "make_below", "BLI_delete"):
         "the file this function just created (after lookup_may_touch)",
-    ("bpy_angelo_guard_confine_writable.cc", "guard_create_beside", "BLI_delete"):
+    ("bpy_angelo_guard_confine_writable_python.cc", "guard_create_beside", "BLI_delete"):
         "the file this function just created (after lookup_may_touch)",
-    ("bpy_angelo_guard_confine_writable.cc", "guard_writable_store", "BLI_delete"):
+    ("bpy_angelo_guard_confine_writable_access.cc", "guard_writable_store", "BLI_delete"):
         "only after the judge answered Private for the name (a remote name is refused Network by its text first)",
 }
 # Calls left at their own site, each after `lookup_may_touch` on its name in the same function: the write inventory
@@ -153,7 +168,7 @@ ALLOWED = {
 GATED = {
     ("bpy_angelo_guard_confine_changes.cc", "changes_forget", "std::filesystem"): "the forgotten folder's walk",
     ("bpy_angelo_guard_confine_beside.cc", "make_below", "BLI_fopen"): "an exclusive create (c_write_sinks.py)",
-    ("bpy_angelo_guard_confine_writable.cc", "guard_create_beside", "BLI_fopen"):
+    ("bpy_angelo_guard_confine_writable_python.cc", "guard_create_beside", "BLI_fopen"):
         "an exclusive create (c_write_sinks.py)",
 }
 
@@ -424,7 +439,7 @@ class RemoteLookups(unittest.TestCase):
         self.assertLess(root.index("region_began.load("), root.index("note_connected("))
         self.assertIn("region_began.store(true", body(OPENER, "remote_region_began"))
         self.assertIn("remote_region_began();", body("bpy_angelo_guard_confine_owned.cc", "owned_region_began"))
-        for setter in ("guard_add_roots", "guard_add_open_roots"):
+        for setter in ("guard_add_roots", "guard_add_chat_workspaces"):
             self.assertIn("refuse_if_confined(", body("bpy_angelo_guard_confine_roots.cc", setter), setter)
 
     def test_a_refusing_root_is_never_dropped(self):
@@ -512,7 +527,7 @@ class RemoteLookups(unittest.TestCase):
     def test_a_share_counts_only_as_the_person_connected_it(self):
         """The whole rule, after the coordinator's ruling on head 10: a drive letter mapped to it (any time); a
         deviceless connection listed before the first region; a share one of Angelo's roots lies on, noted before the
-        first region (Roots::add / Families::add; add_roots and add_open_roots refuse while confined); and the share of
+        first region (Roots::add / Families::add; add_roots and add_chat_workspaces refuse while confined); and the share of
         a document the person opens, noted by Blender's own file read only while no thread is confined and none on
         this stack (a script's open, or one it queued, notes nothing)."""
         settled = body("bpy_angelo_guard_confine_beside.cc", "BPY_angelo_guard_document_settled")
@@ -525,7 +540,7 @@ class RemoteLookups(unittest.TestCase):
         person = body(OPENER, "note_person_document")
         self.assertLess(person.index("!unconfined"), person.index("note_connected(wide);"))
         roots = (INTERN / "bpy_angelo_guard_confine_roots.cc").read_text(encoding="utf-8")
-        for setter in ("add_roots", "add_open_roots"):
+        for setter in ("add_roots", "add_chat_workspaces"):
             self.assertIn('refuse_if_confined("%s")' % setter, roots)
         wm = (BLENLIB.parent / "windowmanager" / "intern" / "wm_files.cc").read_text(encoding="utf-8")
         self.assertGreaterEqual(wm.count("BPY_angelo_guard_document_settled();"), 2)   # Read, and save.
@@ -597,7 +612,7 @@ class RemoteLookups(unittest.TestCase):
         self.assertIn('strcmp(name, "os.symlink") == 0 || strcmp(name, "_winapi.CreateJunction") == 0', links)
         self.assertIn('strcmp(name, "_winapi.CopyFile2") == 0', links)          # A copy that makes a link.
         self.assertIn("last_component_links(*source, dir_fd)", links)           # No move or hard link of a link.
-        self.assertIn("move_tree_verdict(*source, dir_fd)", links)              # No move of a folder holding one.
+        self.assertIn("folders().move_refusal(entry, dir_fd)", links)          # No move of a folder holding one.
         self.assertIn('strchr("mvl", arg.role) != nullptr) {\n          lookup_cache_forget();', hook)
         fileops = (BLENLIB / "intern" / "fileops_c.cc").read_text(encoding="utf-8")
         copy = fileops[fileops.index("static int copy_single_file(const char *from, const char *to)\n{\n  FILE"):]
@@ -904,7 +919,7 @@ class RemoteLookups(unittest.TestCase):
             code = ops[ops.index(name + "("):]
             return re.sub(r"/\*.*?\*/", "", code[:code.index("\n}\n")], flags=re.S)
         checks = (("const char *BPY_angelo_guard_path_property_refusal",
-                   "(!path_subtype(prop) && place_kind(prop) == 0)"),
+                   "rna_place_kind(prop)"),
                   ("const char *BPY_angelo_guard_write_refusal", "preferences_pointer(ptr) ? PREFERENCES"),
                   ("const char *BPY_angelo_guard_value_refusal",
                    "!RNA_struct_is_a(ptr->type, RNA_FreestyleModuleSettings)"),
@@ -928,7 +943,7 @@ class RemoteLookups(unittest.TestCase):
             code = text[text.index(signature):]
             return re.sub(r"/\*.*?\*/", "", code[:code.index("\n}\n")], flags=re.S)
         lookups = ("RNA_struct_is_a(", "RNA_property_identifier(", "RNA_property_subtype(", "path_subtype(",
-                   "place_kind(", "preferences_pointer(", "file_browser_pointer(", "leaves_its_folder(",
+                   "rna_place_kind(", "preferences_pointer(", "file_browser_pointer(", "leaves_its_folder(",
                    "confined_now()", "BPY_angelo_guard_write_refusal(", "BPY_angelo_guard_value_refusal(")
         ops = INTERN / "bpy_angelo_guard_confine_ops.cc"
         checks = ((ops, "const char *BPY_angelo_guard_path_property_refusal("),
@@ -1050,32 +1065,59 @@ class RemoteLookups(unittest.TestCase):
         link at any depth is refused, from Python (os.rename, which os.replace and shutil.move raise too) and from
         Blender's own moves; the folder's path is asked of the network check before anything looks it up."""
         source = (INTERN / "bpy_angelo_guard_confine_tree.cc").read_text(encoding="utf-8")
+        # Each platform's own walk: the Windows definition comes first, the POSIX one after it.
+        definitions = [index for index in range(len(source)) if source.startswith("TreeVerdict move_tree_verdict(",
+                                                                                   index)]
+        self.assertEqual(len(definitions), 2)
+        walks = {"windows": source[definitions[0]:definitions[1]], "posix": source[definitions[1]:]}
         for system, first in (("windows", "FindFirstFileExW("), ("posix", "fstatat(")):
-            text = windows_text(source) if system == "windows" else source.split("#else", 1)[1]
-            walk = text[text.index("TreeVerdict move_tree_verdict("):]
-            self.assertLess(walk.index("network_lookup(path,"), walk.index(first), system)
-        self.assertIn("IsReparseTagNameSurrogate(tag)", windows_text(source))   # A cloud placeholder isn't a link.
+            walk = walks[system]
+            self.assertIn(first, walk, system)
+            self.assertLess(walk.index("network_lookup(move_lookup_spelling(path,"), walk.index(first), system)
+        self.assertIn("links::reparse_is_link(attributes, true, tag)", windows_text(source))   # A cloud placeholder isn't a link.
+        links_header = (INTERN / "bpy_angelo_guard_confine_links.hh").read_text(encoding="utf-8")
+        self.assertIn("kWindowsReparseTagNameSurrogate = 0x20000000u", links_header)
+        self.assertIn("constexpr bool reparse_is_link(", links_header)
+        vouches = (INTERN / "bpy_angelo_guard_confine_vouches.cc").read_text(encoding="utf-8")
+        self.assertIn("FileAttributeTagInfo", windows_text(vouches))
+        self.assertIn("links::reparse_is_link(", windows_text(vouches))
+        self.assertIn("IsReparseTagNameSurrogate(", windows_text(vouches))
         self.assertIn("info.st_dev != self.st_dev", source)                    # Nor is a mount inside missed.
-        hooked = body("bpy_angelo_guard_confine_hook.cc", "link_refused")   # Literals blanked: the raw text below.
-        self.assertIn("move_tree_refusal(move_tree_verdict(*source, dir_fd))", hooked)
+        hooked = body("bpy_angelo_guard_confine_hook.cc", "move_refused")   # Literals blanked: the raw text below.
+        self.assertIn("folders().move_refusal(entry, dir_fd)", hooked)
+        self.assertIn("move_argument_readable(", hooked)   # shutil.move's own event: text, or refused.
+        # One judge for every confined move: the link walk, and what the moved folder holds (protected folders).
+        moves = body("bpy_angelo_guard_confine_moves.cc", "move_refusal")
+        self.assertIn("move_tree_verdict(path, dir_fd, MOVE_TREE_LIMIT, nullptr, &check)", moves)
+        for roots in ("private_roots.above(", "startup_roots.above(", "tool_roots.above(", "families.parent_within(",
+                      "private_roots.holds(std::string(), chain)", "families.parent_identity("):
+            self.assertIn(roots, moves)
         raw = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
         tail = raw[raw.index("static int link_refused("):]
-        # os.rename (os.replace raises it too) and shutil.move's own event, before its rename and copy fallback.
+        # os.rename (os.replace raises it too) and shutil.move's own event, before its rename and copy fallback, and
+        # before the paths are judged (a refused move notes nothing at its destination).
         self.assertIn('const bool moving = strcmp(name, "os.rename") == 0 || strcmp(name, "shutil.move") == 0;', tail)
-        self.assertLess(tail.index("if (source && !source->empty() && moving) {\n    if (const char *reason = "
-                                   "move_tree_refusal("), tail.index("static bool innermost_is_agent()"))
+        judged = raw[raw.index("static int judge(const char *name, const Event &event"):]
+        self.assertLess(judged.index("if (move_refused(name, args) != 0)"),
+                        judged.index("for (const PathArg &arg : event.paths)"))
         confine = body("bpy_angelo_guard_confine.cc", "move_refused_by_gate")
-        self.assertIn("confined_now() && move_tree_verdict(from, -1) != TreeVerdict::Plain", confine)
+        self.assertIn("confined_now() && folders().move_refusal(from, -1) != nullptr", confine)
         self.assertFalse((INTERN / "bpy_angelo_guard_confine_window.cc").exists())   # No lock between judge and open.
 
     def test_an_unreadable_walk_is_its_own_reason(self):
         """Re-read NIT: a path refused because where its links lead can't be told says so, not "private"."""
-        for name, function in (("bpy_angelo_guard_confine_folders.cc", "judge"),
-                               ("bpy_angelo_guard_confine_wrap_lookup.cc", "network_lookup")):
-            code = body(name, function)
-            self.assertIn("judged_unreadable = false;", code, function)
-            unreadable = code.index("case links::Verdict::Unreadable:")
-            self.assertLess(code.index("judged_unreadable = true;", unreadable), code.index("Refusal::Private", unreadable))
+        code = body("bpy_angelo_guard_confine_wrap_lookup.cc", "network_lookup")
+        self.assertIn("judged_unreadable = false;", code)
+        unreadable = code.index("case links::Verdict::Unreadable:")
+        self.assertLess(code.index("judged_unreadable = true;", unreadable), code.index("Refusal::Private", unreadable))
+        # The judge's walk is in Folders::place, which a judged path and a steered write share (each chat's folder):
+        # the judge clears its flag and hands it over; place sets it before refusing.
+        judge = body("bpy_angelo_guard_confine_folders.cc", "judge")
+        self.assertIn("judged_unreadable = false;", judge)
+        self.assertIn("&judged_unreadable", judge)
+        place = body("bpy_angelo_guard_confine_folders.cc", "place")
+        unreadable = place.index("case links::Verdict::Unreadable:")
+        self.assertLess(place.index("*unreadable = true;", unreadable), place.index("Refusal::Private", unreadable))
         refused = body("bpy_angelo_guard_confine.cc", "refuse")
         self.assertIn("judged_unreadable && reason == PRIVATE", refused)
         self.assertIn("judged_unreadable = false;", refused)   # Read once: never a later refusal's text.
@@ -1095,6 +1137,38 @@ class RemoteLookups(unittest.TestCase):
                     missing.append((path.name, number))
         self.assertGreaterEqual(found, 7)   # The reader finds the mappings it guards.
         self.assertEqual(missing, [])
+
+    def test_open_shared_read_judges_before_createfile_and_tracks_descriptor(self):
+        """Native delete-sharing read applies file-read admission rules before CreateFileW and tracks ownership."""
+        code = body("bpy_angelo_guard_confine_owned.cc", "guard_open_shared_read")
+        self.assertIn("if (confined_now())", code)
+        self.assertIn("folders().judge(path, false)", code)
+        self.assertLess(code.index("folders().judge(path, false)"), code.index("CreateFileW("))
+        self.assertIn("FILE_SHARE_DELETE", code)
+        self.assertIn("note_made_descriptor(fd)", code)
+
+    def test_replace_shared_judges_source_and_target_before_win32_calls(self):
+        """Native delete-sharing replace runs move_refusal + source/target judgements before any Win32 call."""
+        code = body("bpy_angelo_guard_confine_owned.cc", "guard_replace_shared")
+        self.assertIn("if (confined_now())", code)
+        create = code.index("CreateFileW(")
+        move_ex = code.index("MoveFileExW(")
+        for check_expr in (
+            "network_lookup(move_lookup_spelling(entry, -1), -1, false)",
+            "last_component_links(entry, -1)",
+            "folders().move_refusal(entry, -1)",
+            "folders().judge(src, true, -1, false, Change::Metadata)",
+            "folders().judge(dst, true, -1, false, Change::Moved)",
+            "lookup_cache_forget()",
+            "last_component_links(src, -1)",
+        ):
+            pos = code.index(check_expr)
+            self.assertLess(pos, create, check_expr)
+            self.assertLess(pos, move_ex, check_expr)
+        self.assertIn("FILE_SHARE_DELETE", code)
+        self.assertIn("FILE_FLAG_OPEN_REPARSE_POINT", code)
+        self.assertIn("SetFileInformationByHandle(", code)
+        self.assertIn("MOVEFILE_REPLACE_EXISTING", code)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ Where it opens
 
 * **A picture chip in the composer**: a click on the chip opens it; its × still removes it
   (``chat_composer``'s ``open_reference`` hit, ``angelo.markup_picture`` with the chip's index).
-* **The + menu's Mark up a picture…**, beside Attach (``markup_ui``, ``TOP_LEVEL`` id ``markup``): the composer's
+* **Chat bar** :menuselection:`+ --> Mark up a picture…` (``markup_ui``, ``TOP_LEVEL`` id ``markup``): the composer's
   newest picture, or, with none, the 3D view as it is now, captured into the composer as a picture of its own and
   opened. The capture is the largest 3D view drawn offscreen from its own view, shading and overlays
   (``markup_ui.view_rows``): the scene, never the interface drawn over it.

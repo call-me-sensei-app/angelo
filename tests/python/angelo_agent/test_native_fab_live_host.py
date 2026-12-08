@@ -318,7 +318,7 @@ class HumanTwoPhaseTests(unittest.TestCase):
         host.session, host.selection = session, expected
         scene = SimpleNamespace(cursor=SimpleNamespace(location=(1, 2, 3)))
         window = SimpleNamespace(scene=scene)
-        area = SimpleNamespace(type='VIEW_3D', as_pointer=lambda: 7, tag_redraw=lambda: None)
+        area = SimpleNamespace(type='VIEW_3D', as_pointer=lambda: 7, session_uid=7, tag_redraw=lambda: None)
         region = SimpleNamespace(type='WINDOW'); area.regions = [region]
         state = {}
         overlay = SimpleNamespace(state_for=lambda area: state, _views={7: state})
@@ -364,6 +364,7 @@ class HumanTwoPhaseTests(unittest.TestCase):
 
 class AgentTeardownTests(unittest.TestCase):
     def test_actual_agent_disconnect_retains_seal_and_cache_without_future_controller_poll(self):
+        import sys
         from pathlib import Path
         from unittest.mock import patch
         from angelo_agent import fab_library_agent, fab_native_job, fab_provider
@@ -422,9 +423,12 @@ class AgentTeardownTests(unittest.TestCase):
             self.assertLess(order.index('seal-end'), order.index('native-close'))
             self.assertLess(order.index('native-close'), order.index('cache-close'))
             self.assertIn('browser-close', order)
-            with patch.object(fab_host, '_host', host):
+            handlers = SimpleNamespace(exit_pre=[fab_host._exit_pre] if host.driver.is_windows else [])
+            with patch.object(fab_host, '_host', host), \
+                    patch.dict(sys.modules, {'bpy.app': SimpleNamespace(handlers=handlers)}):
                 fab_host.unregister()
                 self.assertIsNone(fab_host._host)
+                self.assertEqual(handlers.exit_pre, [])
 
 
 if __name__ == '__main__':

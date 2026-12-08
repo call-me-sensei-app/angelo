@@ -562,11 +562,11 @@ msgstr "Automatisch die schnellste Schnittmethode wählen"
 
 
 msgid "Distribute memory across devices"
-msgstr "Verteile Speicher über das Gerät"
+msgstr "Speicher über das Gerät verteilen"
 
 
 msgid "Make more room for large scenes to fit by distributing memory across interconnected devices (e.g. via NVLink) rather than duplicating it"
-msgstr "Erschaffe mehr Raum für große Szenen, indem der Speicher über verbundene Geräte (z.B. NVLink) verteilt wird, anstatt diesen zu duplizieren"
+msgstr "Mehr Raum für große Szenen schaffen, indem der Speicher über verbundene Geräte (z.B. NVLink) verteilt wird, anstatt diesen zu duplizieren"
 
 
 msgid "Embree on GPU"
@@ -846,7 +846,7 @@ msgstr "NLA Stapel ist ausgewertet, wenn dieser Block ausgewertet ist"
 
 
 msgid "Use NLA Tweak Mode"
-msgstr "Verwende NLA Optimierungsmodus"
+msgstr "NLA Optimierungsmodus verwenden"
 
 
 msgid "Whether to enable or disable tweak mode in NLA"
@@ -1462,7 +1462,7 @@ msgstr "Aktives Schild"
 
 
 msgid "Index of the tag set for editing"
-msgstr "Setze den Index für das Schild beim bearbeiten"
+msgstr "Den Index für das Schild beim bearbeiten setzen"
 
 
 msgid "Author"
@@ -1874,7 +1874,7 @@ msgstr "Namen anzeigen"
 
 
 msgid "Show the asset name together with the preview. Otherwise only the preview will be visible."
-msgstr "Zeige den Asset-Namen zusammen mit der Vorschau. Andernfalls wird nur die Vorschau sichtbar sein."
+msgstr "Den Asset-Namen zusammen mit der Vorschau anzeigen. Andernfalls wird nur die Vorschau sichtbar sein."
 
 
 msgid "Asset Tag"
@@ -2238,7 +2238,7 @@ msgstr "Achse um im roten Kanal zu backen"
 
 
 msgid "Choose normal space for baking"
-msgstr "Wähle normalen Raum zum backen"
+msgstr "Normalen Raum zum backen wählen"
 
 
 msgid "Bake the normals in object space"
@@ -2322,7 +2322,7 @@ msgstr "Texturen abbilden"
 
 
 msgid "Bake to image data-blocks associated with active image texture nodes in materials"
-msgstr "Backe zu Bilddatenblöcken verbunden mit aktiven Bildtexturknoten in Materialien"
+msgstr "Zu Bilddatenblöcken verbunden mit aktiven Bildtexturknoten in Materialien backen"
 
 
 msgid "Bake Type"
@@ -2366,7 +2366,7 @@ msgstr "Korb"
 
 
 msgid "Cast rays to active object from a cage"
-msgstr "Werfe Strahlen auf das aktive Objekt von einem Korb"
+msgstr "Strahlen auf das aktive Objekt von einem Korb werfen"
 
 
 msgid "Clear"
@@ -3090,7 +3090,7 @@ msgstr "Indirekte Abhängigkeiten der angehangenen IDs aus anderen Bibliotheken 
 
 
 msgid "Try to re-use previously appended matching IDs when appending them again, instead of creating local duplicates"
-msgstr "Versuche, zuvor angehängte übereinstimmende IDs wiederzuverwenden, anstatt lokale Duplikate zu erstellen"
+msgstr "Versuchen Sie, zuvor angehängte übereinstimmende IDs wiederzuverwenden, anstatt lokale Duplikate zu erstellen"
 
 
 msgid "Clear the asset data on append (it is always kept for linked data)"
@@ -3106,7 +3106,7 @@ msgstr "Die aktive Sammlung der aktuellen Ansichtsebene verwenden, um importiert
 
 
 msgid "Instantiate object data IDs (i.e. create objects for them if needed)"
-msgstr "Instanziiere Objektdaten-IDs (d.h. erstelle Objekte für diese, wenn erforderlich)"
+msgstr "Instanziieren Sie Objektdaten-IDs (d.h. erstellen Sie Objekte für diese, wenn erforderlich)"
 
 
 msgid "Instantiate collections as empties, instead of linking them into the current view layer"
@@ -3371,7 +3371,7 @@ msgstr "Angstfaktor"
 
 
 msgid "Avoid object if danger from it is above this threshold"
-msgstr "Vermeide Objekt wenn Gefahr von ihm über diesem Schwellwert liegt"
+msgstr "Objekt vermeiden wenn Gefahr von ihm über diesem Schwellwert liegt"
 
 
 msgid "Object to avoid"
@@ -3795,7 +3795,7 @@ msgstr "Absolut"
 
 
 msgid "Use the position of the specified bone to compute the handle"
-msgstr "Verwende die Position des angegebenen Knochens, um den Griff zu berechnen"
+msgstr "Verwenden Sie die Position des angegebenen Knochens, um den Griff zu berechnen"
 
 
 msgid "Relative"
@@ -3803,11 +3803,11 @@ msgstr "Relativ"
 
 
 msgid "Use the offset of the specified bone from rest pose to compute the handle"
-msgstr "Verwende den Versatz des angegebenen Knochens von der Ruheposition, um den Griff zu berechnen"
+msgstr "Verwenden Sie den Versatz des angegebenen Knochens von der Ruheposition, um den Griff zu berechnen"
 
 
 msgid "Use the orientation of the specified bone to compute the handle, ignoring the location"
-msgstr "Verwende die Ausrichtung des angegebenen Knochens, um den Griff zu berechnen, und ignoriert dabei die Position"
+msgstr "Verwenden Sie die Ausrichtung des angegebenen Knochens, um den Griff zu berechnen, und ignorieren Sie dabei die Position"
 
 
 msgid "B-Bone Start Handle Type"
@@ -3931,7 +3931,7 @@ msgstr "Knochen als dünne Drähte anzeigen, dabei Unterteilung und B-Splines ze
 
 
 msgid "Envelope Deform Distance"
-msgstr "Umspanne die Deformierungsentfernung"
+msgstr "Deformierungsentfernung des Umschlags"
 
 
 msgid "Bone deformation distance (for Envelope deform only)"
@@ -3939,7 +3939,7 @@ msgstr "Knochen-Deformationsentfernung (nur für Einhüllenden-Deformation)"
 
 
 msgid "Envelope Deform Weight"
-msgstr "Umspanne die Deformierungsbeeinflussung"
+msgstr "Deformierungsbeeinflussung des Umschlags"
 
 
 msgid "Bone deformation weight (for Envelope deform only)"
@@ -3987,7 +3987,7 @@ msgstr "Spezifiziert, wie die Skalierung des Knochen vom Elternknochen übernomm
 
 
 msgid "Inherit all effects of parent scaling"
-msgstr "Übernehme alle Skalierungseffekte vom Elternteil"
+msgstr "Alle Skalierungseffekte vom Elternteil übernehmen"
 
 
 msgid "Fix Shear"
@@ -3995,15 +3995,15 @@ msgstr "Scherung fixieren"
 
 
 msgid "Inherit scaling, but remove shearing of the child in the rest orientation"
-msgstr "Übernehme die Skalierung aber entferne die Scherung vom Kind in der Ruheorientierung"
+msgstr "Die Skalierung übernehmen aber die Scherung vom Kind in der Ruheorientierung entfernen"
 
 
 msgid "Rotate non-uniform parent scaling to align with the child, applying parent X scale to child X axis, and so forth"
-msgstr "Rotiere nicht einheitliche Elternskalierung, ausgerichtet an das Kind, verwende Eltern X Skalierung für die X Achse des Kindes, und so weiter"
+msgstr "Rotieren Sie nicht einheitliche Elternskalierung, ausgerichtet an das Kind, verwenden Sie Eltern X Skalierung für die X Achse des Kindes, und so weiter"
 
 
 msgid "Inherit uniform scaling representing the overall change in the volume of the parent"
-msgstr "Übernehme einheitliche Skalierung, welche die komplette Änderung im Volumen vom Elternteil repräsentiert"
+msgstr "Einheitliche Skalierung übernehmen, welche die komplette Änderung im Volumen vom Elternteil repräsentiert"
 
 
 msgid "Completely ignore parent scaling"
@@ -4099,7 +4099,7 @@ msgstr "Hinzufügen von Roll Out des Starthandle-Knochens zum Roll-In-Wert"
 
 
 msgid "Multiply Vertex Group with Envelope"
-msgstr "Multipliziere Eckpunktgruppe mit Umschlag"
+msgstr "Eckpunktgruppe mit Umschlag multiplizieren"
 
 
 msgid "When deforming bone, multiply effects of Vertex Group weights with Envelope influence"
@@ -4147,7 +4147,7 @@ msgstr "Solo"
 
 
 msgid "Show only this bone collection, and others also marked as 'solo'"
-msgstr "Zeige nur diese Knochensammlung und andere, die auch als \"solo\" markiert sind"
+msgstr "Zeigen Sie nur diese Knochensammlung und andere, die auch als \"solo\" markiert sind"
 
 
 msgid "Visible"
@@ -4506,11 +4506,11 @@ msgstr "Alle"
 
 
 msgid "Use both visible strokes and edit lines as fill boundary limits"
-msgstr "Verwenden sie sowohl sichtbare Striche als auch Bearbeitungslinien als Füllbegrenzungsgrenzen"
+msgstr "Verwenden Sie sowohl sichtbare Striche als auch Bearbeitungslinien als Füllbegrenzungsgrenzen"
 
 
 msgid "Use visible strokes as fill boundary limits"
-msgstr "Verwenden sie sichtbare Striche als Füllbegrenzungsgrenzen"
+msgstr "Verwenden Sie sichtbare Striche als Füllbegrenzungsgrenzen"
 
 
 msgid "Edit Lines"
@@ -4518,7 +4518,7 @@ msgstr "Linien bearbeiten"
 
 
 msgid "Use edit lines as fill boundary limits"
-msgstr "Verwenden sie Bearbeitungslinien als Füllbegrenzungsgrenzen"
+msgstr "Verwenden Sie Bearbeitungslinien als Füllbegrenzungsgrenzen"
 
 
 msgid "Precision"
@@ -4598,7 +4598,7 @@ msgstr "Härte"
 
 
 msgid "Gradient from the center of Dot and Box strokes (set to 1 for a solid stroke)"
-msgstr "Gradient von der Mitte der Punkt- und Boxstriche (verwende 1 für einen massiven Strich)"
+msgstr "Gradient von der Mitte der Punkt- und Boxstriche (verwenden Sie 1 für einen massiven Strich)"
 
 
 msgid "Input Samples"
@@ -5658,7 +5658,7 @@ msgstr "Simulieren einer internen Volumenstruktur, indem Federn erstellt werden,
 
 
 msgid "Simulate pressure inside a closed cloth mesh"
-msgstr "Simuliere eine druck innerhalt einer geschlossenen Gewebemasche"
+msgstr "Einen Druck innerhalt einer geschlossenen Gewebemasche simulieren"
 
 
 msgid "Use Custom Volume"
@@ -6715,7 +6715,7 @@ msgstr "Objektaktion"
 
 
 msgid "Bones only: apply the object's transformation channels of the action to the constrained bone, instead of bone's channels"
-msgstr "Nur Knochen: Wende die Transformationskanäle des Objektes der Aktion auf den eingeschränkten Knochen anstatt auf den Kanal des Knochens an"
+msgstr "Nur Knochen: Die Transformationskanäle des Objektes der Aktion auf den eingeschränkten Knochen anstatt auf den Kanal des Knochens anwenden"
 
 
 msgid "Use Evaluation Time"
@@ -7011,7 +7011,7 @@ msgstr "Z-Rotation invertieren"
 
 
 msgid "Replace the original rotation with copied"
-msgstr "Ersetze die Originalrotation mit der kopierten Rotation"
+msgstr "Die Originalrotation mit der kopierten Rotation ersetzen"
 
 
 msgid "Before Original"
@@ -7083,11 +7083,11 @@ msgstr "Alle Transformationsbeschränkung des Ziels kopieren"
 
 
 msgid "Specify how the copied and existing transformations are combined"
-msgstr "Gib an, wie die kopierte und die vorhandene Transformation kombiniert werden sollen"
+msgstr "Geben Sie an, wie die kopierte und die vorhandene Transformation kombiniert werden sollen"
 
 
 msgid "Replace the original transformation with copied"
-msgstr "Ersetze die Originaltransformation mit der Kopierten"
+msgstr "Die Originaltransformation mit der Kopierten ersetzen"
 
 
 msgid "Remove shear from the target transformation before combining"
@@ -7504,7 +7504,7 @@ msgstr "Drehpunktbeschränkung"
 
 
 msgid "Rotate around a different point"
-msgstr "Rotiere um einen andern Punkt"
+msgstr "Um einen andern Punkt rotieren"
 
 
 msgid "Enabled Rotation Range"
@@ -7552,7 +7552,7 @@ msgstr "Verwendet den Drehpunkt im positiven Rotationsbereich um die Z-Achse her
 
 
 msgid "Use Relative Offset"
-msgstr "Verwende realativen Versatz"
+msgstr "Realativen Versatz verwenden"
 
 
 msgid "Shrinkwrap Constraint"
@@ -7624,7 +7624,7 @@ msgstr "Zielmaschenobjekt"
 
 
 msgid "Invert Cull"
-msgstr "Invertiere Auswahl"
+msgstr "Auswahl invertieren"
 
 
 msgid "Align Axis To Normal"
@@ -7764,7 +7764,7 @@ msgstr "XZ"
 
 
 msgid "Rotate around local X, then Z"
-msgstr "Rotiere um die lokale X und danach Z"
+msgstr "Um die lokale X und danach Z rotieren"
 
 
 msgid "ZX"
@@ -7772,7 +7772,7 @@ msgstr "ZX"
 
 
 msgid "Rotate around local Z, then X"
-msgstr "Rotiere um die lokale Z und danach X"
+msgstr "Um die lokale Z und danach X rotieren"
 
 
 msgid "Swing"
@@ -8764,7 +8764,7 @@ msgstr "Radiergummi"
 
 
 msgid "Erase / remove paint instead of adding it"
-msgstr "Radiere/lösche Malarbeiten, anstatt welche hinzuzufügen"
+msgstr "Malarbeiten radieren/löschen, anstatt welche hinzuzufügen"
 
 
 msgid "Use Particle Radius"
@@ -8828,7 +8828,7 @@ msgstr "Pinselsammlung"
 
 
 msgid "Only use brush objects from this collection"
-msgstr "Benutze nur Pinsel aus dieser Sammlung"
+msgstr "Nur Pinsel aus dieser Sammlung benutzen"
 
 
 msgid "Influence Scale"
@@ -9709,7 +9709,7 @@ msgstr "Verlustfreie Ausgabe"
 
 
 msgid "Use lossless output for video streams"
-msgstr "Verwende verlustfreie Ausgabe für Videostreams"
+msgstr "Verlustfreie Ausgabe für Videostreams verwenden"
 
 
 msgid "Video bitrate (kbit/s)"
@@ -9765,7 +9765,7 @@ msgstr "Eingebaute Funktion"
 
 
 msgid "Generate a curve using standard math functions such as sin and cos"
-msgstr "Generiere eine Kurve unter Verwendung der Standard Mathefunktionen wie Sinus und Cosinus"
+msgstr "Eine Kurve unter Verwendung der Standard Mathefunktionen wie Sinus und Cosinus generieren"
 
 
 msgctxt "Action"
@@ -10286,7 +10286,7 @@ msgstr "Animationen"
 
 
 msgid "Show animation data"
-msgstr "Zeige Animationsdaten"
+msgstr "Animationsdaten anzeigen"
 
 
 msgid "Environment"
@@ -10310,7 +10310,7 @@ msgstr "Verschiedenes"
 
 
 msgid "Show other data types"
-msgstr "Zeige anderen Datentyp"
+msgstr "Anderen Datentyp anzeigen"
 
 
 msgid "Objects & Collections"
@@ -10650,7 +10650,7 @@ msgstr "Wiedergabe"
 
 
 msgid "Use the timeline to bake the scene"
-msgstr "Verwende die Zeitlinie um die Szene zu backen"
+msgstr "Verwenden Sie die Zeitlinie um die Szene zu backen"
 
 
 msgid "Modular"
@@ -10970,7 +10970,7 @@ msgstr "Oben"
 
 
 msgid "Use Diffusion"
-msgstr "Verwende Streuung"
+msgstr "Streuung verwenden"
 
 
 msgid "Dissolve Smoke"
@@ -11206,11 +11206,11 @@ msgstr "Textur-Mapping"
 
 
 msgid "Generated coordinates centered to flow object"
-msgstr "Generiere Koordinaten zentriert auf das Flow Objekt"
+msgstr "Generierte Koordinaten zentriert auf das Flow Objekt"
 
 
 msgid "Use UV layer for texture coordinates"
-msgstr "Verwende UV-Koordinaten für Texturkoordinaten"
+msgstr "UV-Koordinaten für Texturkoordinaten verwenden"
 
 
 msgid "Z-offset of texture mapping"
@@ -11230,7 +11230,7 @@ msgstr "Nur gegebenen Dichtewert im Emitterbereich zulassen und addiert sich nic
 
 
 msgid "Use Flow"
-msgstr "Verwende Fluss"
+msgstr "Fluss verwenden"
 
 
 msgid "Initial Velocity"
@@ -12125,7 +12125,7 @@ msgstr "Verdunkel-Überblendenmodus während des Malens verwenden"
 
 
 msgid "Use Multiply blending mode while painting"
-msgstr "Multipliziere-Überblendenmodus während des Malens verwenden"
+msgstr "Multiplizieren-Überblendenmodus während des Malens verwenden"
 
 
 msgid "Use Color Burn blending mode while painting"
@@ -12328,7 +12328,7 @@ msgstr "Strichlänge"
 
 
 msgid "Deformation Target"
-msgstr "Deformiere Ziel"
+msgstr "Deformierungsziel"
 
 
 msgid "Cloth Simulation"
@@ -12372,7 +12372,7 @@ msgstr "Passt die Farbstärke der Striche an"
 
 
 msgid "Introduce jitter/randomness into strokes"
-msgstr "Füge Zittern / Zufälligkeit in Striche ein"
+msgstr "Zittern / Zufälligkeit in Striche einfügen"
 
 
 msgid "Translate the set of points initially within the brush circle"
@@ -15949,7 +15949,7 @@ msgstr "Werkzeug Einstellungen"
 
 
 msgid "Transform Orientation Slots"
-msgstr "Transformiere Orientierungssteckplätze"
+msgstr "Steckplätze für Transformationsorientierungen"
 
 
 msgid "Unit Settings"
@@ -16627,7 +16627,7 @@ msgstr "Minkowski 1/2"
 
 
 msgid "Set Minkowski variable to 0.5"
-msgstr "Setze Minkovsky Variable auf 4"
+msgstr "Minkovsky Variable auf 4 setzen"
 
 
 msgid "Minkowski 4"
@@ -16635,7 +16635,7 @@ msgstr "Minkowski 4"
 
 
 msgid "Set Minkowski variable to 4"
-msgstr "Setze Minkovsky Variable auf 4"
+msgstr "Minkovsky Variable auf 4 setzen"
 
 
 msgid "Minkowski"
@@ -19129,7 +19129,7 @@ msgstr "Gewicht des Punktes"
 
 
 msgid "Mask Spline UW Point"
-msgstr "Maskiere Spline UW Punkt"
+msgstr "Spline UW Punkt maskieren"
 
 
 msgid "Single point in spline segment defining feather"
@@ -19205,7 +19205,7 @@ msgstr "Farbe für den Füllbereich, der von jedem Strich begrenzt wird"
 
 
 msgid "Select style used to fill strokes"
-msgstr "Wähle den Stil zum Füllen von Strichen"
+msgstr "Den Stil zum Füllen von Strichen wählen"
 
 
 msgid "Fill area with solid color"
@@ -20754,7 +20754,7 @@ msgstr "Klang"
 
 
 msgid "Dissolve all vertices in between face boundaries (planar only)"
-msgstr "Löse alle Eckpunkte in und zwischen der Oberflächenbegrenzung (nur Flächen)"
+msgstr "Alle Eckpunkte in und zwischen der Oberflächenbegrenzung lösen (nur Flächen)"
 
 
 msgid "Symmetry"
@@ -20814,15 +20814,15 @@ msgstr "Texturkoordinaten"
 
 
 msgid "Use the local coordinate system for the texture coordinates"
-msgstr "Benutze das Lokale Koordinatensystem für die Textur Koordinaten"
+msgstr "Das lokale Koordinatensystem für die Textur Koordinaten benutzen"
 
 
 msgid "Use the global coordinate system for the texture coordinates"
-msgstr "Benutze das Globale Koordinatensystem für die Textur Koordinaten"
+msgstr "Das globale Koordinatensystem für die Textur Koordinaten benutzen"
 
 
 msgid "Use UV coordinates for the texture coordinates"
-msgstr "Benutze die UV Koordinaten für die Textur Koordinaten"
+msgstr "Die UV Koordinaten für die Textur Koordinaten benutzen"
 
 
 msgid "Texture Coordinate Bone"
@@ -21093,7 +21093,7 @@ msgstr "Verkettete lose Kanten"
 
 
 msgid "Use Material"
-msgstr "Verwende Material"
+msgstr "Material verwenden"
 
 
 msgid "Instanced Objects"
@@ -21253,15 +21253,15 @@ msgstr "Catmull-Clark"
 
 
 msgid "Fill Offset"
-msgstr "Fülle Versatz"
+msgstr "Versatz füllen"
 
 
 msgid "Fill Rotation"
-msgstr "Fülle Rotation"
+msgstr "Rotation füllen"
 
 
 msgid "Fill Scale"
-msgstr "Fülle Ausmaß"
+msgstr "Ausmaß füllen"
 
 
 msgid "Fit Method"
@@ -21625,7 +21625,7 @@ msgstr "Startbild für die Animation"
 
 
 msgid "Bake Start"
-msgstr "Backe Start"
+msgstr "Backstart"
 
 
 msgid "Start frame of the ocean baking"
@@ -23119,19 +23119,19 @@ msgstr "Beschränken Sie die Geschwindigkeit der Nachverfolgung, um visuelles Fe
 
 
 msgid "Track with double speed"
-msgstr "Verfolge mit doppelter Geschwindigkeit"
+msgstr "Mit doppelter Geschwindigkeit verfolgen"
 
 
 msgid "Track with realtime speed"
-msgstr "Verfolge mit Echtzeit-Geschwindigkeit"
+msgstr "Mit Echtzeit-Geschwindigkeit verfolgen"
 
 
 msgid "Track with half of realtime speed"
-msgstr "Verfolge mit halber Echtzeit-Geschwindigkeit"
+msgstr "Mit halber Echtzeit-Geschwindigkeit verfolgen"
 
 
 msgid "Track with quarter of realtime speed"
-msgstr "Verfolge mit einem Viertel der Echtzeit-Geschwindigkeit"
+msgstr "Mit einem Viertel der Echtzeit-Geschwindigkeit verfolgen"
 
 
 msgid "Use Blue Channel"
@@ -23363,7 +23363,7 @@ msgstr "NLA-Streifen"
 
 
 msgid "Sync Action Length"
-msgstr "Synchronisiere Aktionslänge"
+msgstr "Aktionslänge synchronisieren"
 
 
 msgid "NLA Track is active"
@@ -24085,7 +24085,7 @@ msgstr "Zielgeometrie"
 
 
 msgid "Realize Instances"
-msgstr "Realisiere Instanzen"
+msgstr "Instanzen realisieren"
 
 
 msgid "Remove Named Attribute"
@@ -24093,7 +24093,7 @@ msgstr "Benannte Attribute löschen"
 
 
 msgid "Replace Material"
-msgstr "Ersetze Material"
+msgstr "Material ersetzen"
 
 
 msgid "Resample Curve"
@@ -24105,7 +24105,7 @@ msgstr "Kurve rückgängig"
 
 
 msgid "Rotate Instances"
-msgstr "Rotiere Instanzen"
+msgstr "Instanzen rotieren"
 
 
 msgid "Sample Curve"
@@ -24113,11 +24113,11 @@ msgstr "Beispielkurve"
 
 
 msgid "Scale Elements"
-msgstr "Skaliere Elemente"
+msgstr "Elemente skalieren"
 
 
 msgid "Scale Instances"
-msgstr "Skaliere Instanzen"
+msgstr "Instanzen skalieren"
 
 
 msgid "Separate Components"
@@ -24129,15 +24129,15 @@ msgstr "Festlegen von Griffpositionen"
 
 
 msgid "Set Curve Radius"
-msgstr "Setze Kurvenradius"
+msgstr "Kurvenradius setzen"
 
 
 msgid "Set ID"
-msgstr "Setze ID"
+msgstr "ID setzen"
 
 
 msgid "Set Material"
-msgstr "Setze Material"
+msgstr "Material setzen"
 
 
 msgid "Set Material Index"
@@ -24153,7 +24153,7 @@ msgstr "Setzte Position"
 
 
 msgid "Set Shade Smooth"
-msgstr "Setze weiche Schattierung"
+msgstr "Weiche Schattierung setzen"
 
 
 msgid "Double precision"
@@ -24205,7 +24205,7 @@ msgstr "Kurve trimmen"
 
 
 msgid "Pack UV Islands"
-msgstr "Packe UV Inseln"
+msgstr "UV Inseln packen"
 
 
 msgid "UV Unwrap"
@@ -24362,7 +24362,7 @@ msgstr "Min Max"
 
 
 msgid "Combine XYZ"
-msgstr "Kombiniere XYZ"
+msgstr "XYZ kombinieren"
 
 
 msgid "Shader Custom Group"
@@ -24509,11 +24509,11 @@ msgstr "tanh(A)"
 
 
 msgid "Convert from degrees to radians"
-msgstr "Konvertiere von Grad zu Radiant"
+msgstr "Von Grad zu Radiant konvertieren"
 
 
 msgid "Convert from radians to degrees"
-msgstr "Konvertiere von Radiant zu Grad"
+msgstr "Von Radiant zu Grad konvertieren"
 
 
 msgid "Clamp result of the node to 0.0 to 1.0 range"
@@ -24601,7 +24601,7 @@ msgstr "Auto-Schritt"
 
 
 msgid "Separate XYZ"
-msgstr "Separiere XYZ"
+msgstr "XYZ separieren"
 
 
 msgid "Subsurface Scattering"
@@ -24865,7 +24865,7 @@ msgstr "A geschnitten B"
 
 
 msgid "Project A onto B"
-msgstr "Projektiere A auf B"
+msgstr "A auf B projizieren"
 
 
 msgid "A dot B"
@@ -24885,7 +24885,7 @@ msgstr "A multipliziert von der Skalierung"
 
 
 msgid "Normalize A"
-msgstr "Normalisiere A"
+msgstr "A normalisieren"
 
 
 msgid "Vector Rotate"
@@ -25261,7 +25261,7 @@ msgstr "Erstellen eines leeren Objekts, welches die Bewegung der aktiven Spur ko
 
 msgctxt "Operator"
 msgid "Link Empty to Track"
-msgstr "Verknüpfe Leer zur Spur"
+msgstr "Leer zur Spur verknüpfen"
 
 
 msgctxt "Operator"
@@ -25365,7 +25365,7 @@ msgstr "FBX exportieren"
 
 msgctxt "Operator"
 msgid "Export glTF 2.0"
-msgstr "Exportiere glTF 2.0"
+msgstr "glTF 2.0 exportieren"
 
 
 msgid "Add or remove a Fluid Preset"
@@ -25406,7 +25406,7 @@ msgstr "Laden einer SVG-Datei"
 
 
 msgid "Load a FBX file"
-msgstr "Lade eine FBX Datei"
+msgstr "Eine FBX Datei laden"
 
 
 msgctxt "Operator"
@@ -25693,7 +25693,7 @@ msgstr "Studiolicht Einstellungen kopieren"
 
 
 msgid "Install a user defined light"
-msgstr "Installiere ein benutzerdefiniertes Licht"
+msgstr "Ein benutzerdefiniertes Licht installieren"
 
 
 msgctxt "Operator"
@@ -25702,7 +25702,7 @@ msgstr "Licht installieren"
 
 
 msgid "Save custom studio light from the studio light editor settings"
-msgstr "Speichere benutzerdefiniertes Studiolicht von den Studiolicht-Editor-Einstellungen"
+msgstr "Benutzerdefiniertes Studiolicht von den Studiolicht-Editor-Einstellungen speichern"
 
 
 msgctxt "Operator"
@@ -25771,7 +25771,7 @@ msgstr "Render-Voreinstellung hinzufügen"
 
 msgctxt "Operator"
 msgid "Bake to Keyframes"
-msgstr "Backe zu Schlüsselbildern"
+msgstr "Zu Schlüsselbildern backen"
 
 
 msgctxt "Operator"
@@ -25869,7 +25869,7 @@ msgstr "Batch umbenennen"
 
 
 msgid "Scale a float context value"
-msgstr "Skaliere einen Gleitkommakontextwert"
+msgstr "Einen Gleitkommakontextwert skalieren"
 
 
 msgid "Set a context value"
@@ -26185,7 +26185,7 @@ msgstr "Umgedreht"
 
 
 msgid "Overlay existing with new keys"
-msgstr "Überschreibe existierendes mit neuen Schlüsseln"
+msgstr "Existierendes mit neuen Schlüsseln überschreiben"
 
 
 msgid "Overwrite All"
@@ -26238,11 +26238,11 @@ msgstr "Abwählen"
 
 
 msgid "Deselect all elements"
-msgstr "Deselektiere alle Elemente"
+msgstr "Alle Elemente deselektieren"
 
 
 msgid "Invert selection of all elements"
-msgstr "Invertiere Selektion von allen Elementen"
+msgstr "Selektion von allen Elementen invertieren"
 
 
 msgctxt "Operator"
@@ -26255,7 +26255,7 @@ msgstr "Achsenbereich"
 
 
 msgid "Set"
-msgstr "Setze"
+msgstr "Setzen"
 
 
 msgid "Set a new selection"
@@ -26271,7 +26271,7 @@ msgstr "Bestehende Auswahl verringern"
 
 
 msgid "Wait for Input"
-msgstr "Warte auf Eingabe"
+msgstr "Auf Eingabe warten"
 
 
 msgid "X Max"
@@ -26369,7 +26369,7 @@ msgstr "Neue Aktion erstellen"
 
 
 msgid "Unlink this action from the active action slot (and/or exit Tweak Mode)"
-msgstr "Trenne diese Aktion vom aktiven Aktionssteckplatz (und/oder schließe den Optimierungsmodus)"
+msgstr "Diese Aktion vom aktiven Aktionssteckplatz trennen (und/oder den Optimierungsmodus schließen)"
 
 
 msgid "Force Delete"
@@ -26378,7 +26378,7 @@ msgstr "Löschen erzwingen"
 
 msgctxt "Operator"
 msgid "Go to Current Frame"
-msgstr "Gehe zum aktuellen Einzelbild"
+msgstr "Zum aktuellen Einzelbild gehen"
 
 
 msgctxt "Operator"
@@ -26857,7 +26857,7 @@ msgstr "Unausgewählt"
 
 msgctxt "Operator"
 msgid "Move to Collection"
-msgstr "Verschiebe zur Sammlung"
+msgstr "Zur Sammlung verschieben"
 
 
 msgctxt "Operator"
@@ -27066,7 +27066,7 @@ msgstr "OpenVDB volume Dateien filtern"
 
 
 msgid "Hide Operator Properties"
-msgstr "Verstecke Auswahleisntellungen"
+msgstr "Auswahleisntellungen verstecken"
 
 
 msgid "File sorting mode"
@@ -27075,7 +27075,7 @@ msgstr "Dateisortierungsmodus"
 
 msgctxt "Operator"
 msgid "Delete Asset Catalog"
-msgstr "Lösche Asset Katalog"
+msgstr "Asset Katalog löschen"
 
 
 msgctxt "Operator"
@@ -27089,11 +27089,11 @@ msgstr "Eltenpfad"
 
 msgctxt "Operator"
 msgid "Save Asset Catalogs"
-msgstr "Speichere Asset Kataloge"
+msgstr "Asset Kataloge speichern"
 
 
 msgid "Set Fake User"
-msgstr "Setze fake Benutzer"
+msgstr "Fake Benutzer setzen"
 
 
 msgctxt "Operator"
@@ -27188,15 +27188,15 @@ msgstr "Verzeichnis auswählen"
 
 
 msgid "Open a directory browser, hold Shift to open the file, Alt to browse containing directory"
-msgstr "Dateibrowser öffnen, halte Umschalt um die Datei zu öffnen, Alt um enthaltene Verzeichnisse zu durchsuchen"
+msgstr "Dateibrowser öffnen, halten Sie Umschalt um die Datei zu öffnen, Alt um enthaltene Verzeichnisse zu durchsuchen"
 
 
 msgid "Select the file relative to the blend file"
-msgstr "Wähle die Datei relativ zur blend Datei aus"
+msgstr "Die Datei relativ zur blend Datei auswählen"
 
 
 msgid "Open a file browser, hold Shift to open the file, Alt to browse containing directory"
-msgstr "Dateibrowser öffnen, halte Umschalt um die Datei zu öffnen, Alt um enthaltene Verzeichnisse zu durchsuchen"
+msgstr "Dateibrowser öffnen, halten Sie Umschalt um die Datei zu öffnen, Alt um enthaltene Verzeichnisse zu durchsuchen"
 
 
 msgctxt "Operator"
@@ -27424,7 +27424,7 @@ msgstr "Zu Spezialbild springen"
 
 
 msgid "Position to jump to"
-msgstr "Springe zu Position"
+msgstr "Position zum Springen"
 
 
 msgid "Previous Failed"
@@ -27440,7 +27440,7 @@ msgstr "Nächster Fehlgeschlagener"
 
 
 msgid "Jump to next failed frame"
-msgstr "Springe zum nächsten fehlgeschlagenen Einzelbild"
+msgstr "Zum nächsten fehlgeschlagenen Einzelbild springen"
 
 
 msgctxt "Operator"
@@ -28137,7 +28137,7 @@ msgstr "Beschränkung runter bewegen"
 
 msgctxt "Operator"
 msgid "Move Constraint to Index"
-msgstr "Verschiebe Beschränkung zum Index"
+msgstr "Beschränkung zum Index verschieben"
 
 
 msgctxt "Operator"
@@ -28293,7 +28293,7 @@ msgstr "Vereinfachen der selektierten Kurven"
 
 
 msgid "Delete selected control points or segments"
-msgstr "Lösche selektierte Kontrollpunkte oder Segmente"
+msgstr "Selektierte Kontrollpunkte oder Segmente löschen"
 
 
 msgid "Which elements to delete"
@@ -28422,7 +28422,7 @@ msgstr "Segment erzeugen"
 
 
 msgid "Join two curves by their selected ends"
-msgstr "Verbinde zwei Kurven an den selektierten Enden"
+msgstr "Zwei Kurven an den selektierten Enden verbinden"
 
 
 msgctxt "Operator"
@@ -29141,7 +29141,7 @@ msgstr "Zum nächsten Verzeichnis bewegen"
 
 msgctxt "Operator"
 msgid "Pack Linked Libraries"
-msgstr "Packe verlinkte Bibliotheken"
+msgstr "Verlinkte Bibliotheken packen"
 
 
 msgid "Move to parent directory"
@@ -29247,7 +29247,7 @@ msgstr "Dateien in aktuelles Verzeichnis schreiben (existierende Dateien übersc
 
 msgctxt "Operator"
 msgid "Unpack Linked Libraries"
-msgstr "Entpacke verlinkte Bibliotheken"
+msgstr "Verlinkte Bibliotheken entpacken"
 
 
 msgctxt "Operator"
@@ -29270,12 +29270,12 @@ msgstr "Flüssigkeitsdaten backen"
 
 msgctxt "Operator"
 msgid "Bake Guides"
-msgstr "Backe Führungen"
+msgstr "Führungen backen"
 
 
 msgctxt "Operator"
 msgid "Bake Mesh"
-msgstr "Backe Masche"
+msgstr "Masche backen"
 
 
 msgctxt "Operator"
@@ -29320,7 +29320,7 @@ msgstr "Freie Partikel"
 
 msgctxt "Operator"
 msgid "Pause Bake"
-msgstr "Backe Pause"
+msgstr "Backen pausieren"
 
 
 msgid "Pause Bake"
@@ -29606,7 +29606,7 @@ msgstr "Hinzufügen eines neuen Annotation-Datenblocks"
 
 
 msgid "Unlink active Annotation data-block"
-msgstr "Trenne aktiven Anmerkungsdatenblock"
+msgstr "Aktiven Anmerkungsdatenblock trennen"
 
 
 msgctxt "Operator"
@@ -29713,7 +29713,7 @@ msgstr "Geisterkurven löschen"
 
 msgctxt "Operator"
 msgid "Create Ghost Curves"
-msgstr "Erstelle Geisterkurven"
+msgstr "Geisterkurven erstellen"
 
 
 msgctxt "Operator"
@@ -30177,7 +30177,7 @@ msgstr "Alle Strichpunkte selektieren"
 
 msgctxt "Operator"
 msgid "Snap Cursor to Selected Points"
-msgstr "Schnappe-Cursor an ausgewählten Punkte"
+msgstr "Cursor-Einrasten an ausgewählten Punkten"
 
 
 msgid "Snap cursor to center of selected points"
@@ -30366,7 +30366,7 @@ msgstr "Bilder durchsuchen"
 
 
 msgid "Open an image file browser, hold Shift to open the file, Alt to browse containing directory"
-msgstr "Bilddateibrowser öffnen, halte Umschalt um die Datei zu öffnen, Alt um enthaltene Verzeichnisse zu durchsuchen"
+msgstr "Bilddateibrowser öffnen, halten Sie Umschalt um die Datei zu öffnen, Alt um enthaltene Verzeichnisse zu durchsuchen"
 
 
 msgctxt "Operator"
@@ -30477,7 +30477,7 @@ msgstr "Bild als eingebettete Daten in die .blend-Datei einpacken"
 
 msgctxt "Operator"
 msgid "Open Cached Render"
-msgstr "Öffne gepufferten Render"
+msgstr "Gepufferten Render öffnen"
 
 
 msgctxt "Operator"
@@ -30529,7 +30529,7 @@ msgstr "Bild speichern"
 
 
 msgid "Save the image with current name and settings"
-msgstr "Speichere das Bild mit dem aktuellen Namen und Einstellungen"
+msgstr "Das Bild mit dem aktuellen Namen und Einstellungen speichern"
 
 
 msgctxt "Operator"
@@ -30538,7 +30538,7 @@ msgstr "Speiche Änderungen"
 
 
 msgid "Save all modified images"
-msgstr "Speichere alle geänderten BIlder"
+msgstr "Alle geänderten BIlder speichern"
 
 
 msgctxt "Operator"
@@ -31391,7 +31391,7 @@ msgstr "Individuelle Flächen extrudieren"
 
 
 msgid "Shrink/fatten selected vertices along normals"
-msgstr "Schrumpfe/Vergrößert ausgewählte Punkte entlang der Normalen"
+msgstr "Ausgewählte Punkte entlang der Normalen schrumpfen/vergrößern"
 
 
 msgid "Extrude Region"
@@ -31784,7 +31784,7 @@ msgstr "Ebene hinzufügen"
 
 
 msgid "Construct a filled planar mesh with 4 vertices"
-msgstr "Konstruiere eine gefüllte und plane Masche mit 4 Eckpunkten"
+msgstr "Eine gefüllte und plane Masche mit 4 Eckpunkten konstruieren"
 
 
 msgid "Exterior Radius"
@@ -32510,7 +32510,7 @@ msgstr "Ansichtsregion löschen"
 
 
 msgid "Use Active"
-msgstr "Verwende aktives"
+msgstr "Aktives verwenden"
 
 
 msgctxt "Operator"
@@ -32933,7 +32933,7 @@ msgstr "Bildtexturen von ausgewählten Objekten backen"
 
 
 msgid "Inflate the active object by the specified distance for baking. This helps matching to points nearer to the outside of the selected object meshes"
-msgstr "Fülle das aktive Objekt mit der spezifischen Distanz für das Backen. Dies hilft, das Punkte, welche näher an der Außenseite der selektierten Objektmasche sind, zu vergleichen"
+msgstr "Das aktive Objekt mit der spezifischen Distanz für das Backen füllen. Dies hilft, das Punkte, welche näher an der Außenseite der selektierten Objektmasche sind, zu vergleichen"
 
 
 msgid "The maximum ray distance for matching points between the active and selected objects. If zero, there is no limit"
@@ -33251,7 +33251,7 @@ msgstr "Delta löschen"
 
 msgctxt "Operator"
 msgid "Link/Transfer Data"
-msgstr "Verknüpfe/Transferiere Daten"
+msgstr "Daten verknüpfen/transferieren"
 
 
 msgid "Link Object Data"
@@ -33871,7 +33871,7 @@ msgstr "Wellenverzerrung"
 
 
 msgid "Duplicate effect at the same position in the stack"
-msgstr "Dupliziere Effekt an derselben Position im Stapel"
+msgstr "Effekt an derselben Position im Stapel duplizieren"
 
 
 msgid "Name of the shaderfx to edit"
@@ -34106,7 +34106,7 @@ msgstr "Kehrt den Sperrzustand aller Knotentgruppen um"
 
 
 msgid "Invert Unselected"
-msgstr "Invertiere Unausgewähltes"
+msgstr "Unausgewähltes invertieren"
 
 
 msgctxt "Operator"
@@ -34374,7 +34374,7 @@ msgstr "Sammlungen anzeigen"
 
 
 msgid "Show the collection in this view layer"
-msgstr "Zeige die Sammlung in dieser Ansichtsebene"
+msgstr "Die Sammlung in dieser Ansichtsebene anzeigen"
 
 
 msgctxt "Operator"
@@ -34383,7 +34383,7 @@ msgstr "Inhalt der Sammlungen anzeigen"
 
 
 msgid "Show all the objects and collections inside the collection"
-msgstr "Zeige alle Objekte und Sammlungen innerhalb der Sammlung an"
+msgstr "Alle Objekte und Sammlungen innerhalb der Sammlung anzeigen"
 
 
 msgctxt "Operator"
@@ -34716,11 +34716,11 @@ msgstr "Grundfarbe"
 
 msgctxt "Operator"
 msgid "Swap Colors"
-msgstr "Tausche Farben"
+msgstr "Farben tauschen"
 
 
 msgid "Swap primary and secondary brush colors"
-msgstr "Tausche die primäre und sekundäre Farbe vom Pinsel"
+msgstr "Die primäre und sekundäre Farbe vom Pinsel tauschen"
 
 
 msgid "Change selection for all faces"
@@ -35371,7 +35371,7 @@ msgstr "Jede Physik backen"
 
 msgctxt "Operator"
 msgid "Bake from Cache"
-msgstr "Backe vom Puffer"
+msgstr "Vom Puffer backen"
 
 
 msgid "Bake from cache"
@@ -36159,7 +36159,7 @@ msgstr "Generierte Maske invertieren"
 
 
 msgid "Preserve Previous Mask"
-msgstr "Bewahre Vorherige Maske"
+msgstr "Vorherige Maske bewahren"
 
 
 msgctxt "Operator"
@@ -36245,7 +36245,7 @@ msgstr "Löcher füllen"
 
 
 msgid "Slice to New Object"
-msgstr "Schneide in neues Objekt"
+msgstr "In neues Objekt schneiden"
 
 
 msgctxt "Operator"
@@ -36268,7 +36268,7 @@ msgstr "Elternteil setzen"
 
 
 msgid "Mask Border"
-msgstr "Maskiere Grenze"
+msgstr "Grenze maskieren"
 
 
 msgid "Active Vertex"
@@ -36877,7 +36877,7 @@ msgstr "Laden einer Sounddatei als Mono"
 
 
 msgid "Mixdown the sound to mono"
-msgstr "Mische den Sound zu Mono"
+msgstr "Den Sound zu Mono mischen"
 
 
 msgctxt "Operator"
@@ -37000,7 +37000,7 @@ msgstr "Freizeichen umwandeln"
 
 
 msgid "Convert whitespaces by type"
-msgstr "Konvertiere Leerraum nach Typ"
+msgstr "Leerraum nach Typ konvertieren"
 
 
 msgid "To Spaces"
@@ -37031,7 +37031,7 @@ msgstr "Festgelegten Text suchen"
 
 msgctxt "Operator"
 msgid "Find & Set Selection"
-msgstr "Finde & Setze Auswahl"
+msgstr "Auswahl finden & setzen"
 
 
 msgid "Indent selected text"
@@ -37044,7 +37044,7 @@ msgstr "Springen"
 
 
 msgid "Jump cursor to line"
-msgstr "Springe Cursor zu Zeile"
+msgstr "Mit dem Cursor zur Zeile springen"
 
 
 msgid "Line number to jump to"
@@ -37265,11 +37265,11 @@ msgstr "Kante schieben"
 
 
 msgid "Correct UVs"
-msgstr "Korrigiere UV's"
+msgstr "UV's korrigieren"
 
 
 msgid "Correct UV coordinates when transforming"
-msgstr "Korrigiere UV Koordinaten beim Transformieren"
+msgstr "UV Koordinaten beim Transformieren korrigieren"
 
 
 msgid "Snap to vertices"
@@ -38397,7 +38397,7 @@ msgstr "Kreismenü aufrufen"
 
 
 msgid "Open a predefined pie menu"
-msgstr "Öffne ein vordefiniertes Kreismenü"
+msgstr "Ein vordefiniertes Kreismenü öffnen"
 
 
 msgid "Name of the pie menu"
@@ -38614,7 +38614,7 @@ msgstr "PLY importieren"
 
 
 msgid "Save Backups"
-msgstr "Speichere Sicherungen"
+msgstr "Sicherungen speichern"
 
 
 msgid "Data-Block Type"
@@ -38728,7 +38728,7 @@ msgstr "Start-Datei neu laden"
 
 
 msgid "Load user interface setup from the .blend file"
-msgstr "Lade Benutzeroberflächeneinstellungen von .blend-Datei"
+msgstr "Benutzeroberflächeneinstellungen von .blend-Datei laden"
 
 
 msgid "Factory Startup"
@@ -38737,11 +38737,11 @@ msgstr "Werkseinstellungen"
 
 msgctxt "Operator"
 msgid "Load Preferences"
-msgstr "Lade Benutzereinstellungen"
+msgstr "Benutzereinstellungen laden"
 
 
 msgid "Load last saved preferences"
-msgstr "Lade die zuletzt gespeicherten Einstellungen"
+msgstr "Die zuletzt gespeicherten Einstellungen laden"
 
 
 msgctxt "Operator"
@@ -40843,11 +40843,11 @@ msgstr "Festplattenpuffer"
 
 
 msgid "Save cache files to disk (.blend file must be saved first)"
-msgstr "Speichere Pufferdateien auf die Festplatte (.blend Datei muss zuerst gespeichert sein)"
+msgstr "Pufferdateien auf die Festplatte speichern (.blend Datei muss zuerst gespeichert sein)"
 
 
 msgid "Read cache from an external location"
-msgstr "Lese Puffer von einem externen Ort"
+msgstr "Puffer von einem externen Ort lesen"
 
 
 msgid "Point Caches"
@@ -41019,11 +41019,11 @@ msgstr "Stile"
 
 
 msgid "Save on Exit"
-msgstr "Speichere beim Schließen"
+msgstr "Beim Schließen speichern"
 
 
 msgid "Sort the recently searched items at the top"
-msgstr "Zeige zuletzt gesuchte Begriffe oben an"
+msgstr "Zuletzt gesuchte Begriffe oben anzeigen"
 
 
 msgid "Version of Blender the userpref.blend was saved with"
@@ -41392,7 +41392,7 @@ msgstr "Python-Skriptverzeichnis"
 
 
 msgid "Show Hidden Files/Data-Blocks"
-msgstr "Zeige versteckte Dateien/Datenblöcke"
+msgstr "Versteckte Dateien/Datenblöcke anzeigen"
 
 
 msgid "Sounds Directory"
@@ -41932,7 +41932,7 @@ msgstr "UI Skalierung"
 
 
 msgid "Enable edit mode edge smoothing, reducing aliasing (requires restart)"
-msgstr "Aktiviere Kantenglättung im Bearbeitungsmodus, reduziert Treppeneffekt (erfordert Neustart)"
+msgstr "Kantenglättung im Bearbeitungsmodus aktivieren, reduziert Treppeneffekt (erfordert Neustart)"
 
 
 msgid "GPU Subdivision"
@@ -41940,11 +41940,11 @@ msgstr "GPU Unterteilung"
 
 
 msgid "Enable GPU acceleration for evaluating the last subdivision surface modifiers in the stack"
-msgstr "Aktiviere GPU-Beschleunigung zum Auswerten der letzten Oberflächenunterteilung im Modifikatorenstapel"
+msgstr "GPU-Beschleunigung zum Auswerten der letzten Oberflächenunterteilung im Modifikatorenstapel aktivieren"
 
 
 msgid "Enable overlay smooth wires, reducing aliasing"
-msgstr "Aktiviere Überlagerungsglättung für Drähte, reduziert Treppeneffekt"
+msgstr "Überlagerungsglättung für Drähte aktivieren, reduziert Treppeneffekt"
 
 
 msgid "Region Overlap"
@@ -41960,7 +41960,7 @@ msgstr "Studiolicht bearbeiten"
 
 
 msgid "View the result of the studio light editor in the viewport"
-msgstr "Betrachte das Resultat des Studiolicht-Editors im Ansichtsfenster"
+msgstr "Das Resultat des Studiolicht-Editors im Ansichtsfenster betrachten"
 
 
 msgid "VBO Collection Rate"
@@ -42076,7 +42076,7 @@ msgstr "Wie Faktor-Werte angezeigt werden"
 
 
 msgid "Display factors as values between 0 and 1"
-msgstr "Zeige Faktoren als Werte zwischen 0 und 1"
+msgstr "Faktoren als Werte zwischen 0 und 1 anzeigen"
 
 
 msgid "Percentage"
@@ -42084,7 +42084,7 @@ msgstr "Prozentsatz"
 
 
 msgid "Display factors as percentages"
-msgstr "Zeige Faktoren als Prozentsätze"
+msgstr "Faktoren als Prozentsätze anzeigen"
 
 
 msgid "Maximized Area"
@@ -42096,7 +42096,7 @@ msgstr "Neues Fenster"
 
 
 msgid "Open the temporary editor in a new window"
-msgstr "Öffne den temporären Editor in einem neuen Fenster"
+msgstr "Den temporären Editor in einem neuen Fenster öffnen"
 
 
 msgid "Interface Font"
@@ -42272,7 +42272,7 @@ msgstr "Entwickler-Extras"
 
 
 msgid "Show Extensions Update Count"
-msgstr "Zeige Anzahl von Erweiterungs-Aktualisierungen"
+msgstr "Anzahl von Erweiterungs-Aktualisierungen anzeigen"
 
 
 msgid "Navigation Controls"
@@ -42280,7 +42280,7 @@ msgstr "Navigationssteuerung"
 
 
 msgid "Show navigation controls in 2D and 3D views which do not have scroll bars"
-msgstr "Zeige Navigationssteuerung in 2D- und 3D-Ansichten, die keine Bildlaufleisten haben"
+msgstr "Navigationssteuerung in 2D- und 3D-Ansichten anzeigen, die keine Bildlaufleisten haben"
 
 
 msgid "Display Object Info"
@@ -42428,7 +42428,7 @@ msgstr "Oberfläche übersetzen"
 
 
 msgid "Translate all labels in menus, buttons and panels (note that this might make it hard to follow tutorials or the manual)"
-msgstr "Übersetze alle Beschriftungen in Menüs, auf Buttons und in Panels (kann das Befolgen von Tutorials oder der Anleitung erschweren)"
+msgstr "Alle Beschriftungen in Menüs, auf Buttons und in Panels übersetzen (kann das Befolgen von Tutorials oder der Anleitung erschweren)"
 
 
 msgid "Translate Reports"
@@ -42444,7 +42444,7 @@ msgstr "Tooltips übersetzen"
 
 
 msgid "Translate the descriptions when hovering UI elements (recommended)"
-msgstr "Übersetze Beschreibungen von Bedienelementen bei Mouse-Hover (empfohlen)"
+msgstr "Beschreibungen von Bedienelementen bei Mouse-Hover übersetzen (empfohlen)"
 
 
 msgid "Use Weight Color Range"
@@ -43236,7 +43236,7 @@ msgstr "Wo sollen die Metadaten geholt werden"
 
 
 msgid "Use metadata from the current scene"
-msgstr "Verwende Metadaten vom der aktuellen Szene"
+msgstr "Metadaten vom der aktuellen Szene verwenden"
 
 
 msgid "Sequencer Strips"
@@ -44384,7 +44384,7 @@ msgstr "Quelle anzeigen"
 
 
 msgid "Show Color Tags"
-msgstr "Zeige Farb-Tags"
+msgstr "Farb-Tags anzeigen"
 
 
 msgid "Waveform Display"
@@ -45406,7 +45406,7 @@ msgstr "Andere Objekte anzeigen"
 
 
 msgid "Show curves, lattices, light probes, fonts, ..."
-msgstr "Zeige Kurven, Gitter, Lichtsonden, Schriften, ..."
+msgstr "Kurven, Gitter, Lichtsonden, Schriften, ... anzeigen"
 
 
 msgid "Show All View Layers"
@@ -45562,7 +45562,7 @@ msgstr "Nur Ausgewähltes anzeigen"
 
 
 msgid "Use Filter"
-msgstr "Verwende Filter"
+msgstr "Filter verwenden"
 
 
 msgid "Find Text"
@@ -45778,7 +45778,7 @@ msgstr "Benannte Attribute anzeigen"
 
 
 msgid "Show Wire Colors"
-msgstr "Zeige Drahtfarbe"
+msgstr "Drahtfarbe anzeigen"
 
 
 msgid "Constrain to Image Bounds"
@@ -45949,7 +45949,7 @@ msgstr "Float umwandeln"
 
 
 msgid "Convert input to float data"
-msgstr "Konvertiere den Eingang zu Gleitkomma Daten"
+msgstr "Den Eingang zu Gleitkomma Daten konvertieren"
 
 
 msgid "Reverse Frames"
@@ -46216,7 +46216,7 @@ msgstr "Weißbalance-Modifikator für Sequenzstreifen"
 
 
 msgid "Overwrite existing proxy files when building"
-msgstr "Überschreibe existierende Proxydaten während dem bauen"
+msgstr "Existierende Proxydaten während dem Bauen überschreiben"
 
 
 msgid "Translate X"
@@ -46224,7 +46224,7 @@ msgstr "X Verschieben"
 
 
 msgid "Move along X axis"
-msgstr "Verschiebe entlang der X-Achse"
+msgstr "Entlang der X-Achse verschieben"
 
 
 msgid "Translate Y"
@@ -46232,19 +46232,19 @@ msgstr "Y Verschieben"
 
 
 msgid "Move along Y axis"
-msgstr "Verschiebe entlang der Y-Achse"
+msgstr "Entlang der Y-Achse verschieben"
 
 
 msgid "Rotate around image center"
-msgstr "Rotiere um das Bildzentrum"
+msgstr "Um das Bildzentrum rotieren"
 
 
 msgid "Scale along X axis"
-msgstr "Skaliere entlang der X-Achse"
+msgstr "Entlang der X-Achse skalieren"
 
 
 msgid "Scale along Y axis"
-msgstr "Skaliere entlang der Y-Achse"
+msgstr "Entlang der Y-Achse skalieren"
 
 
 msgid "Collection of studio lights"
@@ -46352,7 +46352,7 @@ msgstr "Diffusfarben-Faktor"
 
 
 msgid "Use screen coordinates as texture coordinates"
-msgstr "Verwende Bildschirmkoordinaten für Texturkoordinaten"
+msgstr "Bildschirmkoordinaten für Texturkoordinaten verwenden"
 
 
 msgid "Use global coordinates for the texture coordinates"
@@ -46400,11 +46400,11 @@ msgstr "Größen-Faktor"
 
 
 msgid "Use linked object's coordinates for texture coordinates"
-msgstr "Verwende Koordinaten des verknüpften Objekts für Texturkoordinaten"
+msgstr "Koordinaten des verknüpften Objekts für Texturkoordinaten verwenden"
 
 
 msgid "Use UV coordinates for texture coordinates"
-msgstr "Verwende UV-Koordinaten für Texturkoordinaten"
+msgstr "UV-Koordinaten für Texturkoordinaten verwenden"
 
 
 msgid "Emission Time Factor"
@@ -46456,7 +46456,7 @@ msgstr "Aktives Themengebiet"
 
 
 msgid "Colored Constraints"
-msgstr "Färbe Beschränkungen ein"
+msgstr "Beschränkungen einfärben"
 
 
 msgid "Theme Clip Editor"
@@ -47433,7 +47433,7 @@ msgstr "Punkte automatische zusammenführen"
 
 
 msgid "Split Edges & Faces"
-msgstr "Teile Kanten & Flächen"
+msgstr "Kanten & Flächen teilen"
 
 
 msgid "Proportional Editing Actions"
@@ -47865,7 +47865,7 @@ msgstr "Gewichtungen anzeigen"
 
 
 msgid "Display weights in editmode"
-msgstr "Zeige Einfluss im Bearbeitungsmodus"
+msgstr "Einfluss im Bearbeitungsmodus anzeigen"
 
 
 msgid "Show Edit Lines"
@@ -47997,7 +47997,7 @@ msgstr "Studiolicht rotation"
 
 
 msgid "Rotation of the studiolight around the Z-Axis"
-msgstr "Rotiere das Studiolicht um die Z-Achse"
+msgstr "Das Studiolicht um die Z-Achse rotieren"
 
 
 msgid "Viewport Shading"
@@ -48113,7 +48113,7 @@ msgstr "Mausempfindlichkeit"
 
 
 msgid "Walk with gravity, or free navigate"
-msgstr "Laufe mit Erdanziehung, oder freies navigieren"
+msgstr "Mit Erdanziehung laufen, oder frei navigieren"
 
 
 msgid "Reverse Mouse"
@@ -48129,7 +48129,7 @@ msgstr "Höhe anzeigen"
 
 
 msgid "View distance from the floor when walking"
-msgstr "Zeige die Entfernung vom Boden beim gehen"
+msgstr "Die Entfernung vom Boden beim Gehen anzeigen"
 
 
 msgid "Walk Speed"
@@ -48285,7 +48285,7 @@ msgstr "Arbeitsplatz UI Tags"
 
 
 msgid "Navigate"
-msgstr "Navigiere"
+msgstr "Navigieren"
 
 
 msgctxt "WindowManager"
@@ -49056,22 +49056,22 @@ msgstr "Optionen:"
 
 
 msgid "WARNING: preferences are lost when add-on is disabled, be sure to use \"Save Persistent\" if you want to keep your settings!"
-msgstr "WARNUNG: Einstellungen gehen verloren wenn das Add-On deaktiviert wird, stelle sicher das \"Speichere beständig\" verwendet wird um die Einstellungen zu behalten!"
+msgstr "WARNUNG: Beim Deaktivieren des Add-ons gehen die Einstellungen verloren. Verwenden Sie „Ständig speichern nach...“, um Ihre Einstellungen zu behalten!"
 
 
 msgctxt "Operator"
 msgid "Save Persistent To..."
-msgstr "Speiche ständig nach..."
+msgstr "Ständig speichern nach..."
 
 
 msgctxt "Operator"
 msgid "Load Persistent From..."
-msgstr "Lade ständig von..."
+msgstr "Ständig laden von..."
 
 
 msgctxt "Operator"
 msgid "Load"
-msgstr "Lade"
+msgstr "Laden"
 
 
 msgid "Add-on '{}' not found!"
@@ -49083,12 +49083,12 @@ msgstr "Sprachdatei konnte nicht initialisiert werden!"
 
 
 msgid "Please edit the preferences of the UI Translate add-on"
-msgstr "Bitte bearbeite die Einstellungen des UI Übersetzungs Add-On's"
+msgstr "Bitte bearbeiten Sie die Einstellungen des UI Übersetzungs Add-On's"
 
 
 msgctxt "Operator"
 msgid "Init Settings"
-msgstr "Initialisiere Einstellungen"
+msgstr "Einstellungen initialisieren"
 
 
 msgctxt "Operator"
@@ -49243,7 +49243,7 @@ msgstr "Aktives Objekt ist keine Masche"
 
 
 msgid "Select two mesh objects"
-msgstr "Wähle zwei Maschenobjekte aus"
+msgstr "Wählen Sie zwei Maschenobjekte aus"
 
 
 msgid "Built without Fluid modifier"
@@ -49491,7 +49491,7 @@ msgstr "Aktuell gibt es nichts zu zeigen..."
 
 msgctxt "Operator"
 msgid "Calculate..."
-msgstr "Berechne..."
+msgstr "Berechnen..."
 
 
 msgid "Before"
@@ -49978,12 +49978,12 @@ msgstr "Materialien maskieren"
 
 msgctxt "Operator"
 msgid "Lock Unselected"
-msgstr "Sperre unausgewähltes"
+msgstr "Unausgewähltes sperren"
 
 
 msgctxt "Operator"
 msgid "Lock Unused"
-msgstr "Sperre unbenutztes"
+msgstr "Unbenutztes sperren"
 
 
 msgctxt "Operator"
@@ -50072,17 +50072,17 @@ msgstr "Anzahl der Punkte"
 
 
 msgid "Mask Value"
-msgstr "Maskiere Wert"
+msgstr "Wert maskieren"
 
 
 msgctxt "Operator"
 msgid "Copy Active to Selected Objects"
-msgstr "Kopiere ausgewähltes zu den selektierten Objekten"
+msgstr "Ausgewähltes zu den selektierten Objekten kopieren"
 
 
 msgctxt "Operator"
 msgid "Copy All to Selected Objects"
-msgstr "Kopiere alles zu den ausgewählten Objekten"
+msgstr "Alles zu den ausgewählten Objekten kopieren"
 
 
 msgid "Quality Steps"
@@ -50195,11 +50195,11 @@ msgstr "Koordinatensystem"
 
 msgctxt "Operator"
 msgid "Delete Edit"
-msgstr "Lösche Bearbeitung"
+msgstr "Bearbeitung löschen"
 
 
 msgid "Use Timing"
-msgstr "Verwende Timing"
+msgstr "Timing verwenden"
 
 
 msgid "Not yet functional"
@@ -50295,7 +50295,7 @@ msgstr "Aktueller Puffer zum Backen"
 
 msgctxt "Operator"
 msgid "Delete All Bakes"
-msgstr "Lösche alles gebackenes"
+msgstr "Alles gebackenes löschen"
 
 
 msgctxt "Operator"
@@ -50308,7 +50308,7 @@ msgstr "Simulation starten"
 
 
 msgid "Use Library Path"
-msgstr "Verwende Bibliothekspfad"
+msgstr "Bibliothekspfad verwenden"
 
 
 msgctxt "Operator"
@@ -50318,7 +50318,7 @@ msgstr "Backen (Festplattencache obligatorisch)"
 
 msgctxt "Operator"
 msgid "Calculate to Frame"
-msgstr "Berechne auf Einzelbild"
+msgstr "Auf Einzelbild berechnen"
 
 
 msgctxt "Operator"
@@ -50385,11 +50385,11 @@ msgstr "Pinsel hinzufügen"
 
 
 msgid "Use Min Angle"
-msgstr "Verwende min. Winkel"
+msgstr "Min. Winkel verwenden"
 
 
 msgid "Use Max Angle"
-msgstr "Verwende max. Winkel"
+msgstr "Max. Winkel verwenden"
 
 
 msgid "Use Minimum"
@@ -50476,27 +50476,27 @@ msgstr "Effektor verwenden"
 
 msgctxt "Operator"
 msgid "Baking Noise - ESC to pause"
-msgstr "Backe Rauschen - ESC für Pause"
+msgstr "Rauschen wird gebacken - ESC für Pause"
 
 
 msgctxt "Operator"
 msgid "Baking Mesh - ESC to pause"
-msgstr "Backe Masche - ESC für Pause"
+msgstr "Masche wird gebacken - ESC für Pause"
 
 
 msgctxt "Operator"
 msgid "Baking Particles - ESC to pause"
-msgstr "Backe Partikel - ESC für Pause"
+msgstr "Partikel werden gebacken - ESC für Pause"
 
 
 msgctxt "Operator"
 msgid "Baking All - ESC to pause"
-msgstr "Backe alles - ESC für Pause"
+msgstr "Alles wird gebacken - ESC für Pause"
 
 
 msgctxt "Operator"
 msgid "Baking Data - ESC to pause"
-msgstr "Backe Daten - ESC für Pause"
+msgstr "Daten werden gebacken - ESC für Pause"
 
 
 msgid "Initial Temperature"
@@ -50646,7 +50646,7 @@ msgstr "Map"
 
 
 msgid "Use for Rendering"
-msgstr "Benutze zum rendern"
+msgstr "Zum Rendern benutzen"
 
 
 msgid "Conflicts with another render pass with the same name"
@@ -50714,7 +50714,7 @@ msgstr "Kamerabewegung lösen"
 
 msgctxt "Operator"
 msgid "Solve Object Motion"
-msgstr "Löse Objektbewegung"
+msgstr "Objektbewegung lösen"
 
 
 msgid "Pixel Aspect"
@@ -50928,12 +50928,12 @@ msgstr "Bewegen zum Zeilenende"
 
 msgctxt "Operator"
 msgid "Delete Previous Word"
-msgstr "Lösche vorheriges Wort"
+msgstr "Vorheriges Wort löschen"
 
 
 msgctxt "Operator"
 msgid "Delete Next Word"
-msgstr "Lösche nächstes Wort"
+msgstr "Nächstes Wort löschen"
 
 
 msgctxt "Operator"
@@ -51104,12 +51104,12 @@ msgstr "Auswahl zum nähesten Marker"
 
 msgctxt "Operator"
 msgid "Hide Selected Curves"
-msgstr "Verstecke selektierte Kurven"
+msgstr "Selektierte Kurven verstecken"
 
 
 msgctxt "Operator"
 msgid "Hide Unselected Curves"
-msgstr "Verstecke unselektierte Kurven"
+msgstr "Unselektierte Kurven verstecken"
 
 
 msgid "Recursions"
@@ -51145,7 +51145,7 @@ msgstr "Vorwärts"
 
 msgctxt "Operator"
 msgid "Go to Parent"
-msgstr "Gehe zum Elternteil"
+msgstr "Zum Elternteil gehen"
 
 
 msgid "Asset Details"
@@ -51209,12 +51209,12 @@ msgstr "Nach unten verschieben"
 
 msgctxt "Operator"
 msgid "Increase Number"
-msgstr "Erhöhe Nummer"
+msgstr "Nummer erhöhen"
 
 
 msgctxt "Operator"
 msgid "Decrease Number"
-msgstr "Vermindere Nummer"
+msgstr "Nummer vermindern"
 
 
 msgctxt "Operator"
@@ -51636,7 +51636,7 @@ msgstr "Versatz"
 
 msgctxt "Operator"
 msgid "Set Frame Range to Strips"
-msgstr "Setze Einzelbildgröße zu Streifen"
+msgstr "Einzelbildgröße zu Streifen setzen"
 
 
 msgctxt "Operator"
@@ -51671,22 +51671,22 @@ msgstr "Pfad/Datei"
 
 msgctxt "Operator"
 msgid "Jump to Previous Strip"
-msgstr "Springe zum vorherigen Streifen"
+msgstr "Zum vorherigen Streifen springen"
 
 
 msgctxt "Operator"
 msgid "Jump to Next Strip"
-msgstr "Springe zum nächsten Streifen"
+msgstr "Zum nächsten Streifen springen"
 
 
 msgctxt "Operator"
 msgid "Jump to Previous Strip (Center)"
-msgstr "Springe zum vorherigen Streifen (Zentrum)"
+msgstr "Zum vorherigen Streifen springen (Zentrum)"
 
 
 msgctxt "Operator"
 msgid "Jump to Next Strip (Center)"
-msgstr "Springe zum nächsten Streifen (Zentrum)"
+msgstr "Zum nächsten Streifen springen (Zentrum)"
 
 
 msgctxt "Operator"
@@ -51847,7 +51847,7 @@ msgstr "Auflösung"
 
 msgctxt "Operator"
 msgid "Move/Extend from Current Frame"
-msgstr "Bewege/Strecke von aktuellem Einzelbild"
+msgstr "Von aktuellem Einzelbild bewegen/strecken"
 
 
 msgid "Add Transition"
@@ -51875,7 +51875,7 @@ msgstr "Suchen & Ersetzen..."
 
 msgctxt "Operator"
 msgid "Jump To..."
-msgstr "Springe zu..."
+msgstr "Springen zu..."
 
 
 msgctxt "Operator"
@@ -51963,12 +51963,12 @@ msgstr "Marker duplizieren"
 
 msgctxt "Operator"
 msgid "Jump to Previous Marker"
-msgstr "Springe zum vorherigen Marker"
+msgstr "Zum vorherigen Marker springen"
 
 
 msgctxt "Operator"
 msgid "Jump to Next Marker"
-msgstr "Springe zum nächsten Marker"
+msgstr "Zum nächsten Marker springen"
 
 
 msgctxt "Operator"
@@ -51990,7 +51990,7 @@ msgstr "Limit für Einzelbildbereich"
 
 
 msgid "Follow Current Frame"
-msgstr "Folge aktuellem Einzelbild"
+msgstr "Aktuellem Einzelbild folgen"
 
 
 msgid "Play In"
@@ -52015,7 +52015,7 @@ msgstr "Anmerkung:"
 
 msgctxt "Operator"
 msgid "Install Application Template..."
-msgstr "Installiere Applikationstemplate..."
+msgstr "Applikationstemplate installieren..."
 
 
 msgctxt "Operator"
@@ -52174,7 +52174,7 @@ msgstr "Benutzer-Werkzeugtipps"
 
 
 msgid "Sort by Most Recent"
-msgstr "Sortiere nach zuletzt Gesuchtem"
+msgstr "Nach zuletzt Gesuchtem sortieren"
 
 
 msgid "Subpixel Anti-Aliasing"
@@ -52383,12 +52383,12 @@ msgstr "Keine benutzerdefinierten Studiolichter konfiguriert"
 
 
 msgid "Use Light"
-msgstr "Verwende Licht"
+msgstr "Licht verwenden"
 
 
 msgctxt "Operator"
 msgid "Save as Studio light"
-msgstr "Speichere als Studiolicht"
+msgstr "Als Studiolicht speichern"
 
 
 msgid "Player"
@@ -52773,27 +52773,27 @@ msgstr "Neue Gruppe hinzufügen"
 
 msgctxt "Operator"
 msgid "Lock Selected"
-msgstr "Sperre Ausgewähltes"
+msgstr "Ausgewähltes sperren"
 
 
 msgctxt "Operator"
 msgid "Lock Only Selected"
-msgstr "Sperre nur Ausgewähltes"
+msgstr "Nur Ausgewähltes sperren"
 
 
 msgctxt "Operator"
 msgid "Lock Only Unselected"
-msgstr "Sperre nur Unausgewähltes"
+msgstr "Nur Unausgewähltes sperren"
 
 
 msgctxt "Operator"
 msgid "Unlock Selected"
-msgstr "Entsperre nur Ausgewähltes"
+msgstr "Nur Ausgewähltes entsperren"
 
 
 msgctxt "Operator"
 msgid "Unlock Unselected"
-msgstr "Entsperre nur Unausgewähltes"
+msgstr "Nur Unausgewähltes entsperren"
 
 
 msgctxt "Operator"
@@ -52902,17 +52902,17 @@ msgstr "Maske schneiden zu neuen Obejkt"
 
 msgctxt "Operator"
 msgid "Grow Face Set"
-msgstr "Vergrößere Oberflächen Set"
+msgstr "Oberflächen Set vergrößern"
 
 
 msgctxt "Operator"
 msgid "Shrink Face Set"
-msgstr "Verkleinere Oberflächen Set"
+msgstr "Oberflächen Set verkleinern"
 
 
 msgctxt "Operator"
 msgid "Extract Face Set"
-msgstr "Extrahiere Oberflächen Set"
+msgstr "Oberflächen Set extrahieren"
 
 
 msgctxt "Operator"
@@ -53006,12 +53006,12 @@ msgstr "Neue Kante/Oberfläche von Punkten"
 
 msgctxt "Operator"
 msgid "Connect Vertex Path"
-msgstr "Verbinde Eckpunktpfad"
+msgstr "Eckpunktpfad verbinden"
 
 
 msgctxt "Operator"
 msgid "Connect Vertex Pairs"
-msgstr "Verbinde Eckpunkt Paare"
+msgstr "Eckpunkt Paare verbinden"
 
 
 msgctxt "Operator"
@@ -53071,7 +53071,7 @@ msgstr "Stark"
 
 msgctxt "Operator"
 msgid "Set from Faces"
-msgstr "Setze von Oberfläche"
+msgstr "Von Oberfläche setzen"
 
 
 msgctxt "Operator"
@@ -53128,7 +53128,7 @@ msgstr "Kamera auf Ansicht"
 
 
 msgid "Look At"
-msgstr "Schaue auf"
+msgstr "Blick auf"
 
 
 msgid "Statistics"
@@ -53231,7 +53231,7 @@ msgstr "Sammlungsinstanz"
 
 msgctxt "Operator"
 msgid "Delete Global"
-msgstr "Lösche Global"
+msgstr "Global löschen"
 
 
 msgctxt "Operator"
@@ -53333,7 +53333,7 @@ msgstr "Schärfe löschen"
 
 msgctxt "Operator"
 msgid "Mark Sharp from Vertices"
-msgstr "Markiere schärfe von Knoten"
+msgstr "Schärfe von Knoten markieren"
 
 
 msgctxt "Operator"
@@ -53475,7 +53475,7 @@ msgstr "Vereinfachen"
 
 msgctxt "Operator"
 msgid "Set as Active Material"
-msgstr "Setze als aktives Material"
+msgstr "Als aktives Material setzen"
 
 
 msgid "Multiframe"
@@ -53682,7 +53682,7 @@ msgstr "Auto Geschwindigkeit"
 
 
 msgid "Ignore Transparent"
-msgstr "Ignoriere Transparent"
+msgstr "Transparent ignorieren"
 
 
 msgid "No Textures"
@@ -54078,7 +54078,7 @@ msgstr "Anzeigekanal unabhängig von Objektauswahl"
 
 
 msgid "Enable F-Curve modifiers"
-msgstr "Aktiviere F-Kurven Modifikator"
+msgstr "F-Kurven Modifikator aktivieren"
 
 
 msgid "No active object"
@@ -54134,7 +54134,7 @@ msgstr "Die Aktion %s ist nicht bearbeitbar"
 
 
 msgid "Failed to merge any animation. Note that NLA strips cannot be merged"
-msgstr "Animationen konnten nicht zusammengeführt werden. Beachte, dass NLA-Streifen nicht zusammengeführt werden können"
+msgstr "Animationen konnten nicht zusammengeführt werden. Beachten Sie, dass NLA-Streifen nicht zusammengeführt werden können"
 
 
 msgid "Expected an animation area to be active"
@@ -54449,12 +54449,12 @@ msgstr "Umschalt Linke Maustaste"
 
 msgctxt "Operator"
 msgid "Open File Externally"
-msgstr "Öffne Datei in externem Programm"
+msgstr "Datei in externem Programm öffnen"
 
 
 msgctxt "Operator"
 msgid "Open Location Externally"
-msgstr "Öffne Umgebung in externem Programm"
+msgstr "Umgebung in externem Programm öffnen"
 
 
 msgctxt "Operator"
@@ -54509,7 +54509,7 @@ msgstr "Treiber löschen"
 
 msgctxt "Operator"
 msgid "Open Drivers Editor"
-msgstr "Öffne Treiber Editor"
+msgstr "Treiber Editor öffnen"
 
 
 msgctxt "Operator"
@@ -54524,12 +54524,12 @@ msgstr "Einzelnen zum Schlüsselbildsatz hinzufügen"
 
 msgctxt "Operator"
 msgid "Remove Overrides"
-msgstr "Entferne Überschreibungen"
+msgstr "Überschreibungen entfernen"
 
 
 msgctxt "Operator"
 msgid "Remove Single Override"
-msgstr "Entferne einzelne Überschreibung"
+msgstr "Einzelne Überschreibung entfernen"
 
 
 msgctxt "Operator"
@@ -54544,12 +54544,12 @@ msgstr "Einzelnes auf Standardwerte zurücksetzen"
 
 msgctxt "Operator"
 msgid "Copy All to Selected"
-msgstr "Kopiere alles zum selektierten"
+msgstr "Alles zum selektierten kopieren"
 
 
 msgctxt "Operator"
 msgid "Copy Single to Selected"
-msgstr "Kopiere einzelnes zum selektierten"
+msgstr "Einzelnes zum selektierten kopieren"
 
 
 msgctxt "Operator"
@@ -54752,55 +54752,55 @@ msgstr "Direkter verknüpfter Bibliotheksdatenblock, klicken um lokal zu machen,
 
 
 msgid "Browse Scene to be linked"
-msgstr "Durchsuche Szene zum Verknüpfen"
+msgstr "Szene zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Object to be linked"
-msgstr "Durchsuche Objekt zum Verknüpfen"
+msgstr "Objekt zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Mesh Data to be linked"
-msgstr "Durchsuche Maschendaten zum Verknüpfen"
+msgstr "Maschendaten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Curve Data to be linked"
-msgstr "Durchsuche Kurvendaten zum Verknüpfen"
+msgstr "Kurvendaten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Metaball Data to be linked"
-msgstr "Durchsuche Metaball Daten zum Verknüpfen"
+msgstr "Metaball Daten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Material to be linked"
-msgstr "Durchsuche Material zum Verknüpfen"
+msgstr "Material zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Texture to be linked"
-msgstr "Durchsuche Textur zum Verknüpfen"
+msgstr "Textur zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Image to be linked"
-msgstr "Durchsuche Bilder zum Verknüpfen"
+msgstr "Bilder zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Line Style Data to be linked"
-msgstr "Durchsuche Linienbelegungsdaten zum Verknüpfen"
+msgstr "Linienbelegungsdaten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Lattice Data to be linked"
-msgstr "Durchsuche Gitterdaten zum Verknüpfen"
+msgstr "Gitterdaten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Light Data to be linked"
-msgstr "Durchsuche Belistungsdaten zum Verknüpfen"
+msgstr "Belistungsdaten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Camera Data to be linked"
-msgstr "Durchsuche Kameradaten zum Verknüpfen"
+msgstr "Kameradaten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse World Settings to be linked"
-msgstr "Durchsuche Welt Einstellungen zum Verknüpfen"
+msgstr "Welt Einstellungen zum Verknüpfen durchsuchen"
 
 
 msgid "Choose Screen layout"
@@ -54808,71 +54808,71 @@ msgstr "Bildschirmlayout auswählen"
 
 
 msgid "Browse Text to be linked"
-msgstr "Durchsuche Text zum Verknüpfen"
+msgstr "Text zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Speaker Data to be linked"
-msgstr "Durchsuche Lautsprecher Daten zum Verknüpfen"
+msgstr "Lautsprecher Daten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Sound to be linked"
-msgstr "Durchuche Sound zum Verknüpfen"
+msgstr "Sound zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Armature data to be linked"
-msgstr "Durchsuche  zum Verknüpfen"
+msgstr "Zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Action to be linked"
-msgstr "Durchsuche Aktion zum Verknüpfen"
+msgstr "Aktion zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Node Tree to be linked"
-msgstr "Durchsuche Knotenpunktbaum zum Verknüpfen"
+msgstr "Knotenpunktbaum zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Brush to be linked"
-msgstr "Durchsuche Pinsel zum Verknüpfen"
+msgstr "Pinsel zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Particle Settings to be linked"
-msgstr "Durchsuche Partikel Einstellungen zum Verknüpfen"
+msgstr "Partikel Einstellungen zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Grease Pencil Data to be linked"
-msgstr "Durchsuche Wachsstift Daten zum Verknüpfen"
+msgstr "Wachsstift Daten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Movie Clip to be linked"
-msgstr "Durchsuche Filme zum Verknüpfen"
+msgstr "Filme zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Mask to be linked"
-msgstr "Durchsuche Maske zum Verknüpfen"
+msgstr "Maske zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Palette Data to be linked"
-msgstr "Durchsuche Palettendaten zum Verknüpfen"
+msgstr "Palettendaten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Paint Curve Data to be linked"
-msgstr "Durchsuche Malkurvdaten zum Verknüpfen"
+msgstr "Malkurvdaten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Cache Files to be linked"
-msgstr "Durchsuche Pufferdateien zum Verknüpfen"
+msgstr "Pufferdateien zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Workspace to be linked"
-msgstr "Durchsuche Arbeitsbereich zum Verknüpfen"
+msgstr "Arbeitsbereich zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Point Cloud Data to be linked"
-msgstr "Durchsuche Punkt Wolken Daten zum Verknüpfen"
+msgstr "Punkt Wolken Daten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse Volume Data to be linked"
-msgstr "Durchsuche Volumendaten zum Verknüpfen"
+msgstr "Volumendaten zum Verknüpfen durchsuchen"
 
 
 msgid "Browse ID data to be linked"
@@ -55046,7 +55046,7 @@ msgstr "Beispiel Transformation"
 
 
 msgid "Use Schema"
-msgstr "Benutze Schema"
+msgstr "Schema benutzen"
 
 
 msgid "No filepath given"
@@ -55407,7 +55407,7 @@ msgstr "Kein aktives Maschenobjekt"
 
 
 msgid "Baking to unsupported image type"
-msgstr "Backe zu nicht unterstütztem Bildformat"
+msgstr "Zu nicht unterstütztem Bildformat backen"
 
 
 msgid "No objects found to bake from"
@@ -55819,7 +55819,7 @@ msgstr "Schreibfehler: %s konnte nicht gespeichert werden"
 
 
 msgid "Skipping existing frame \"%s\""
-msgstr "Überspringe aktuelles Bild \"%s\""
+msgstr "Aktuelles Bild \"%s\" wird übersprungen"
 
 
 msgid "Unable to remove material slot in edit mode"
@@ -55851,7 +55851,7 @@ msgstr "Kopfleiste anzeigen"
 
 
 msgid "Show Tool Settings"
-msgstr "Zeige Werkzeug Einstellungen"
+msgstr "Werkzeug Einstellungen anzeigen"
 
 
 msgid "Show Footer"
@@ -55859,11 +55859,11 @@ msgstr "Fußzeile anzeigen"
 
 
 msgid "Flip to Right"
-msgstr "Drehe auf Rechts"
+msgstr "Auf Rechts drehen"
 
 
 msgid "Flip to Left"
-msgstr "Drehe auf Links"
+msgstr "Auf Links drehen"
 
 
 msgid "Flip to Top"
@@ -56128,7 +56128,7 @@ msgstr "Neuer Verzeichnisname kann nicht erstellt werden"
 
 
 msgid "'%s' given path is OS-invalid, creating '%s' path instead"
-msgstr "'%s' gegebener Pfad ist invalid zum OS, erstelle anstatt dessen '%s' Pfad"
+msgstr "'%s' gegebener Pfad ist invalid zum OS, stattdessen wird der '%s' Pfad erstellt"
 
 
 msgid "Could not create new folder: %s"
@@ -56492,7 +56492,7 @@ msgstr "Aktuell sichtbare Arbeitsplatz id '%s' kann nicht gelöscht werden"
 
 
 msgid "Deleted %d data-block(s)"
-msgstr "Lösche %d Datenblöck(e)"
+msgstr "%d Datenblöck(e) gelöscht"
 
 
 msgid "Not yet implemented"
@@ -57057,19 +57057,19 @@ msgstr "Dateien auspacken"
 
 
 msgid "Create %s"
-msgstr "Erstelle %s"
+msgstr "%s erstellen"
 
 
 msgid "Use %s (identical)"
-msgstr "Verwende %s (gleich)"
+msgstr "%s verwenden (gleich)"
 
 
 msgid "Use %s (differs)"
-msgstr "Verwende %s (unterschiedlich)"
+msgstr "%s verwenden (unterschiedlich)"
 
 
 msgid "Overwrite %s"
-msgstr "Überschreibe %s"
+msgstr "%s überschreiben"
 
 
 msgid "UV Vertex"
@@ -57310,7 +57310,7 @@ msgstr "Kurven Objekt"
 
 
 msgid "Generate Data Layers"
-msgstr "Erstelle Daten Layer"
+msgstr "Daten Layer erstellen"
 
 
 msgid "Layer Mapping"
@@ -57386,7 +57386,7 @@ msgstr "Neuaufbau der Unterteilungen"
 
 
 msgid "Pack External"
-msgstr "Packe Extern"
+msgstr "Extern packen"
 
 
 msgid "Save External..."
@@ -57402,7 +57402,7 @@ msgstr "Bauen mit Ozean Modifikator"
 
 
 msgid "Create Instances"
-msgstr "Erstelle Instanzen"
+msgstr "Instanzen erstellen"
 
 
 msgid "Coordinate Space"
@@ -57567,7 +57567,7 @@ msgstr "Kurve"
 
 
 msgid "Use feather information from the mask"
-msgstr "Benutze Feder Informationen von der Maske"
+msgstr "Feder Informationen von der Maske benutzen"
 
 
 msgid "Number of motion blur samples"
@@ -57791,7 +57791,7 @@ msgstr "Normale treffen"
 
 
 msgid "Hit Distance"
-msgstr "Treffe Entfernung"
+msgstr "Trefferentfernung"
 
 
 msgid "Scale Mode"
@@ -58360,12 +58360,12 @@ msgstr "Plattform nicht unterstützt"
 
 msgctxt "WindowManager"
 msgid "Your graphics card is not supported"
-msgstr "Deine Grafikkarte wird nicht unterstützt"
+msgstr "Ihre Grafikkarte wird nicht unterstützt"
 
 
 msgctxt "WindowManager"
 msgid "Your graphics card or macOS version is not supported"
-msgstr "Deine Grafikkarte oder macOS-Version wird nicht unterstützt"
+msgstr "Ihre Grafikkarte oder macOS-Version wird nicht unterstützt"
 
 
 msgctxt "WindowManager"
@@ -58444,7 +58444,10 @@ msgstr "Dies kann später in den Einstellungen unter „System“ geändert werd
 
 #. Angelo 1.0.5: Blender 5.2 text beside the Angelo Media Studio asset library
 msgid "Allow Online Access in order to browse and download online assets, or turn off the \"Remote Assets\" filter to show only the downloaded assets.\n\nYou can adjust this later from the \"System\" preferences."
-msgstr "Erlaube den Online-Zugriff, um Online-Assets zu durchsuchen und herunterzuladen, oder schalte den Filter „Remote-Assets“ aus, um nur heruntergeladene Assets anzuzeigen.\n\nDies kann später in den Einstellungen unter „System“ geändert werden."
+msgstr ""
+"Erlauben Sie den Online-Zugriff, um Online-Assets zu durchsuchen und herunterzuladen, oder schalten Sie den Filter „Remote-Assets“ aus, um nur heruntergeladene Assets anzuzeigen.\n"
+"\n"
+"Dies kann später in den Einstellungen unter „System“ geändert werden."
 
 #. Angelo 1.0.5: Blender 5.2 text beside the Angelo Media Studio asset library
 msgid "Internet access disabled, only showing assets that are available offline."

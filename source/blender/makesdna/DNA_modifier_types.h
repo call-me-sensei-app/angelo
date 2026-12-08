@@ -128,6 +128,7 @@ enum ModifierType : int {
   /* Angelo: numbered well above upstream's sequential values so a later upstream modifier never
    * takes the same number in saved files. */
   eModifierType_Tension = 120,
+  eModifierType_Flesh = 121,
   NUM_MODIFIER_TYPES,
 };
 
@@ -3573,6 +3574,47 @@ struct TensionModifierData {
   char _pad[1] = {};
   /** Neighbor-averaging passes over the per-vertex values. */
   short smooth_iterations = 0;
+};
+
+/** #FleshModifierData.flag */
+enum FleshModifierFlag : char {
+  /** A folding crease's two sides meet flat instead of crossing. */
+  MOD_FLESH_CREASE_CONTACT = (1 << 0),
+  MOD_FLESH_INVERT_VGROUP = (1 << 1),
+};
+
+/**
+ * Angelo: pose-driven flesh. Compressed flesh at bending joints swells, stretched skin over them
+ * tightens, and the objects of #collection press into it with a falloff and a bulge around each
+ * contact. Every distance is a multiple of the body's thickness at the point, read from the
+ * `flesh_thickness` point attribute the setup measures at rest.
+ */
+struct FleshModifierData {
+  ModifierData modifier;
+  /** Objects pressing into the flesh. */
+  struct Collection *collection = nullptr;
+  /** Where the flesh is soft (weight 1) or firm (0); empty means everywhere. */
+  char vertex_group[/*MAX_VGROUP_NAME*/ 64] = "";
+  /** Swelling of compressed flesh at joints, on top of #strength. */
+  float joint_bulge = 1.0f;
+  /** Pull-in of stretched skin over joints. */
+  float joint_tighten = 0.3f;
+  /** Share of the flesh a collider pushes aside that rises around the contact (at 1, about as much). */
+  float contact_bulge = 1.0f;
+  /** How far the bulge spreads around a contact, in multiples of the body's radius there. */
+  float bulge_radius = 0.6f;
+  /** How far around a contact the surface dips with it, as a share of the bulge radius. */
+  float softness = 0.3f;
+  /** Scales everything Flesh adds of its own (joint swelling and tightening, the dip and bulge
+   * around contacts); 0 leaves only colliders keeping the flesh out of them. */
+  float strength = 1.0f;
+  /** Scales how much colliders shape the flesh around a contact (the dip and the bulge ring),
+   * on top of #strength. */
+  float collider_influence = 1.0f;
+  /** Neighbor-averaging passes over the strain before it drives the joints. */
+  short smooth_iterations = 4;
+  FleshModifierFlag flag = MOD_FLESH_CREASE_CONTACT;
+  char _pad[1] = {};
 };
 
 }  // namespace blender

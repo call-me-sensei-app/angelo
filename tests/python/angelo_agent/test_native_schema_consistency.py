@@ -62,8 +62,10 @@ WRAPPED = {name + "{}": {"object": value} for name, value in BARE.items()}
 FORMS = {**BARE, **WRAPPED, "null": None}
 POINTER_FORMS = frozenset(BARE) | frozenset(WRAPPED)
 # The program fields that name another object (action and check schemas); the walk must find each.
-POINTER_FIELDS = frozenset({"parent", "mirror_object", "operand", "object", "target", "source", "sources", "also",
-                            "armature", "camera", "expected"})
+POINTER_FIELDS = frozenset({"parent", "mirror_object", "operand", "object", "target", "targets", "sync_targets",
+                            "compare_targets", "source", "sources", "also", "armature", "camera", "expected", "props",
+                            "mesh", "reference", "cutter", "cutters", "other", "subjects", "surface", "pivot_object",
+                            "light_target", "garment_object", "eyes", "hair", "garments"})
 # Enums spelled other than as Blender identifiers (UPPER_CASE), each for its own reason.
 SPELLINGS = {
     "source": "library backend identifiers (angelo, blender, fab), not Blender RNA enums",
@@ -74,10 +76,15 @@ SPELLINGS = {
     "unit": "length units as people write them (m, cm, in...)",
     "resolution": "the Angelo Library's own texture and HDRI sizes (1k, 2k, 4k, 8k)",
     "code": "the engine preflight's finding codes, as angelo_engine_check returns them (transform_unapplied...)",
+    "digits": "hand digit roles as hand_rig names them (thumb, index, middle, ring, little)",
+    "view_transform": "Blender OCIO view transform names (Standard, AgX)",
+    "up_axis": "signed object up axis for object_place_on_surface (Z, Y, X, -Z, -Y, -X)",
+    "keep": "what a MOTION pose holds: the whole body or one hand or foot (body, left_hand...), as its receipt says",
     **{name: "the backend's own vocabulary (Media Studio, team library)"
        for name in ("aspect", "background", "quality", "kind", "purposes", "space")}}
 # Colours Blender stores without alpha: Light.color and World.color (and the checks of those settings).
-RGB_OWNERS = frozenset({"light_create", "light_configure", "light_settings", "world_configure", "world_settings"})
+RGB_OWNERS = frozenset({"light_create", "light_configure", "light_settings", "world_configure", "world_settings",
+                        "anime_lighting"})
 
 
 def resolve(node, root):
@@ -486,8 +493,8 @@ class ValueConventionTests(unittest.TestCase):
                 self.assertEqual(shapes, {repr([{"type": "string", "minLength": 1, "maxLength": 64}])})
         for field, pattern in (("image", IMAGE_ID_PATTERN), ("action", ACTION_ID_PATTERN)):
             for path, schema, owner in named(program, field):
-                if owner == "nla" or owner == "node_edit" and field == "action":
-                    continue  # The nla check states the expected Action's name; node_edit's action is a verb.
+                if owner == "nla" or owner in ("node_edit", "shape_key_sync") and field == "action":
+                    continue  # The nla check states the expected Action's name; node_edit/shape_key_sync action is a verb.
                 with self.subTest(path=path):
                     self.assertEqual([member.get("pattern") for member in strings(schema)], [pattern])
 

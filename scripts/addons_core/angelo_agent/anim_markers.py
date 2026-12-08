@@ -126,7 +126,7 @@ def transfer(stage, scene, source_map, undo_journal):
     wanted = []
     for marker in stage.scene.timeline_markers:
         camera = marker.camera
-        live = source_map.get(camera.as_pointer()) if camera is not None else None
+        live = source_map.get(int(camera.session_uid)) if camera is not None else None
         if camera is not None and live is None:
             raise ProgramError("A staged marker binds a camera outside the program", code='INTERNAL_ERROR')
         wanted.append((marker.name, marker.frame, marker.select, live))

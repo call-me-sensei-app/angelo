@@ -12,14 +12,23 @@
  * Input needs to be jittered so that the filter converges to the right result.
  */
 
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+
 #include "BLI_hash_c.hh"
 #include "BLI_rect.hh"
 #include "BLI_set.hh"
 
+#include "DNA_camera_types.h"
+
 #include "BKE_compositor.hh"
 #include "BKE_scene.hh"
 
+#include "GPU_capabilities.hh"
 #include "GPU_framebuffer.hh"
+#include "GPU_state.hh"
+#include "GPU_storage_buffer.hh"
 #include "GPU_texture.hh"
 
 #include "DRW_render.hh"
@@ -31,6 +40,163 @@
 #include "eevee_instance.hh"
 
 namespace blender::eevee {
+
+Film::~Film()
+{
+  free_adaptive_buffers();
+}
+
+void Film::free_adaptive_buffers()
+{
+  if (adaptive_stats_ssbo_) {
+    GPU_storagebuf_free(adaptive_stats_ssbo_);
+    adaptive_stats_ssbo_ = nullptr;
+  }
+  for (int i = 0; i < 2; i++) {
+    if (adaptive_tile_ssbos_[i]) {
+      GPU_storagebuf_free(adaptive_tile_ssbos_[i]);
+      adaptive_tile_ssbos_[i] = nullptr;
+    }
+  }
+  if (adaptive_tile_sss_ssbo_) {
+    GPU_storagebuf_free(adaptive_tile_sss_ssbo_);
+    adaptive_tile_sss_ssbo_ = nullptr;
+  }
+  for (int i = 0; i < adaptive_ring_size_; i++) {
+    if (adaptive_active_ssbos_[i]) {
+      GPU_storagebuf_free(adaptive_active_ssbos_[i]);
+      adaptive_active_ssbos_[i] = nullptr;
+    }
+  }
+  adaptive_tile_in_ssbo_ = nullptr;
+  adaptive_tile_out_ssbo_ = nullptr;
+  adaptive_active_ssbo_ = nullptr;
+  adaptive_alloc_extent_ = int2(0);
+  adaptive_alloc_tile_extent_ = int2(0);
+}
+
+void Film::ensure_adaptive_buffers()
+{
+  const int2 target_extent = adaptive_enabled_ ? data_.extent : int2(1);
+  const int2 target_tile_extent = adaptive_enabled_ ?
+                                      math::divide_ceil(data_.extent, int2(FILM_GROUP_SIZE)) :
+                                      int2(1);
+  data_.adaptive_tile_extent = target_tile_extent;
+
+  const bool dummy_already_ready = !adaptive_enabled_ && adaptive_stats_ssbo_ != nullptr &&
+                                   adaptive_alloc_extent_ == int2(1) &&
+                                   adaptive_tile_ssbos_[0] != nullptr &&
+                                   adaptive_tile_ssbos_[1] != nullptr &&
+                                   adaptive_tile_sss_ssbo_ != nullptr &&
+                                   adaptive_alloc_tile_extent_ == int2(1) &&
+                                   adaptive_active_ssbos_[0] != nullptr;
+  if (dummy_already_ready) {
+    adaptive_tile_idx_ = 0;
+    adaptive_write_slot_ = 0;
+    adaptive_last_active_tiles_ = 1;
+    adaptive_skip_active_ = 0;
+    adaptive_tile_in_ssbo_ = adaptive_tile_ssbos_[0];
+    adaptive_tile_out_ssbo_ = adaptive_tile_ssbos_[1];
+    adaptive_active_ssbo_ = adaptive_active_ssbos_[0];
+    for (int i = 0; i < adaptive_ring_size_; i++) {
+      adaptive_slot_sample_[i] = 0;
+    }
+    return;
+  }
+
+  if (adaptive_stats_ssbo_ == nullptr || adaptive_alloc_extent_ != target_extent) {
+    if (adaptive_stats_ssbo_) {
+      GPU_storagebuf_free(adaptive_stats_ssbo_);
+    }
+    /* Two float4s per pixel: [0] = Welford mean (log-RGB, alpha), [1] = (M2_rgb, M2_alpha, 0, 0). */
+    const size_t stats_bytes = size_t(target_extent.x) * size_t(target_extent.y) * sizeof(float4) *
+                               2;
+    adaptive_stats_ssbo_ = GPU_storagebuf_create_ex(
+        stats_bytes, nullptr, GPU_USAGE_DEVICE_ONLY, "eevee_adaptive_stats");
+    adaptive_alloc_extent_ = target_extent;
+  }
+
+  if (adaptive_tile_ssbos_[0] == nullptr || adaptive_tile_sss_ssbo_ == nullptr ||
+      adaptive_alloc_tile_extent_ != target_tile_extent)
+  {
+    const size_t tile_bytes = std::max<size_t>(
+        16, size_t(target_tile_extent.x) * size_t(target_tile_extent.y) * sizeof(uint32_t));
+    for (int i = 0; i < 2; i++) {
+      if (adaptive_tile_ssbos_[i]) {
+        GPU_storagebuf_free(adaptive_tile_ssbos_[i]);
+      }
+      adaptive_tile_ssbos_[i] = GPU_storagebuf_create_ex(
+          tile_bytes, nullptr, GPU_USAGE_DEVICE_ONLY, "eevee_adaptive_tiles");
+    }
+    if (adaptive_tile_sss_ssbo_) {
+      GPU_storagebuf_free(adaptive_tile_sss_ssbo_);
+    }
+    adaptive_tile_sss_ssbo_ = GPU_storagebuf_create_ex(
+        tile_bytes, nullptr, GPU_USAGE_DEVICE_ONLY, "eevee_adaptive_sss_tiles");
+    adaptive_alloc_tile_extent_ = target_tile_extent;
+  }
+
+  for (int i = 0; i < adaptive_ring_size_; i++) {
+    bool created = false;
+    if (adaptive_active_ssbos_[i] == nullptr) {
+      adaptive_active_ssbos_[i] = GPU_storagebuf_create_ex(
+          sizeof(uint32_t) * 4, nullptr, GPU_USAGE_DYNAMIC, "eevee_adaptive_active");
+      created = true;
+    }
+    if (adaptive_enabled_ || created) {
+      GPU_storagebuf_clear_to_zero(adaptive_active_ssbos_[i]);
+    }
+    adaptive_slot_sample_[i] = 0;
+  }
+
+  GPU_storagebuf_clear_to_zero(adaptive_tile_ssbos_[0]);
+  GPU_storagebuf_clear_to_zero(adaptive_tile_ssbos_[1]);
+  GPU_storagebuf_clear_to_zero(adaptive_tile_sss_ssbo_);
+
+  adaptive_tile_idx_ = 0;
+  adaptive_write_slot_ = 0;
+  adaptive_last_active_tiles_ = target_tile_extent.x * target_tile_extent.y;
+  adaptive_skip_active_ = 0;
+  adaptive_tile_in_ssbo_ = adaptive_tile_ssbos_[0];
+  adaptive_tile_out_ssbo_ = adaptive_tile_ssbos_[1];
+  adaptive_active_ssbo_ = adaptive_active_ssbos_[0];
+}
+
+bool Film::adaptive_check_converged()
+{
+  if (!adaptive_enabled_) {
+    return false;
+  }
+  const int check_slot = (adaptive_write_slot_ + 1) % adaptive_ring_size_;
+  const int slot_sample = adaptive_slot_sample_[check_slot];
+  if (slot_sample < data_.adaptive_min_samples) {
+    return false;
+  }
+  if (data_.adaptive_sample_index - slot_sample < (adaptive_ring_size_ - 2)) {
+    return false;
+  }
+  uint32_t active_data[4] = {UINT32_MAX, UINT32_MAX, 0u, 0u};
+  GPU_storagebuf_read(adaptive_active_ssbos_[check_slot], active_data);
+  adaptive_slot_sample_[check_slot] = 0;
+  const uint32_t total_tiles = uint32_t(data_.adaptive_tile_extent.x) *
+                               uint32_t(data_.adaptive_tile_extent.y);
+  if (active_data[0] > total_tiles || active_data[1] > total_tiles) {
+    /* Readback failed or returned invalid sentinel; fail safe and continue sampling. */
+    return false;
+  }
+  adaptive_last_active_tiles_ = int(active_data[0]);
+  if (active_data[0] == 0u && active_data[1] == 0u) {
+    return true;
+  }
+  const int tail_floor = std::max(data_.adaptive_min_samples + 8, 24);
+  if (slot_sample >= tail_floor && adaptive_tail_fraction_ > 0.0f && active_data[1] == 0u) {
+    const int max_tail_tiles = int(float(total_tiles) * adaptive_tail_fraction_);
+    if (int(active_data[0]) <= max_tail_tiles) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /* -------------------------------------------------------------------- */
 /** \name Arbitrary Output Variables
@@ -406,6 +572,10 @@ void Film::init(const int2 &extent, const rcti *output_rect)
       data_.offset = int2(0, 0);
       data_.overscan = 0;
     }
+    /* Expand adaptive GBuffer skip halo from [-1, 1] to [-2, 2] when overscan is not aligned to
+     * FILM_GROUP_SIZE (16px) so 1:2 raytracing and spatial denoising always see a fresh GBuffer
+     * halo across unaligned tile boundaries. */
+    adaptive_gbuf_halo_tiles_ = ((data_.overscan % FILM_GROUP_SIZE) != 0) ? 2 : 1;
 
     if (inst_.camera.is_panoramic()) {
       /* Reshape into a square so each face's pixel density stays close to the final film.
@@ -561,7 +731,66 @@ void Film::init(const int2 &extent, const rcti *output_rect)
     data_.cryptomatte_material_id = pass_index_get(EEVEE_RENDER_PASS_CRYPTOMATTE_MATERIAL);
   }
   {
-    int2 weight_extent = (inst_.camera.is_panoramic() || (data_.scaling_factor > 1)) ?
+    /* Configure Stage 2A adaptive per-tile TAA stopping for static F12 renders.
+     * Note: Film::init() runs before motion_blur.init() and depth_of_field.init(), so check
+     * scene motion blur and camera DoF directly here and re-validate in Film::end_sync(). */
+    const Object *cam_ob = inst_.camera_eval_object;
+    const blender::Camera *cam = (cam_ob && cam_ob->type == OB_CAMERA) ?
+                                     reinterpret_cast<const blender::Camera *>(cam_ob->data) :
+                                     nullptr;
+    const bool camera_dof_enabled = cam && (cam->dof.flag & CAM_DOF_ENABLED) != 0 &&
+                                    cam->type != CAM_PANO;
+    const bool has_untracked_aux_passes =
+        (enabled_categories_ &
+         (PASS_CATEGORY_AOV | PASS_CATEGORY_CRYPTOMATTE | PASS_CATEGORY_DENOISE |
+          PASS_CATEGORY_COLOR_1 | PASS_CATEGORY_COLOR_2 | PASS_CATEGORY_COLOR_3)) !=
+            PassCategory(0) ||
+        (enabled_passes_ &
+         (EEVEE_RENDER_PASS_NORMAL | EEVEE_RENDER_PASS_POSITION | EEVEE_RENDER_PASS_VECTOR)) != 0;
+    const uint64_t pixel_count = uint64_t(std::max(0, data_.extent.x)) *
+                                 uint64_t(std::max(0, data_.extent.y));
+    const uint64_t stats_bytes = pixel_count * sizeof(float4) * 2;
+    const bool stats_fits_ssbo = (pixel_count > 0) &&
+                                 (stats_bytes <= uint64_t(GPU_max_storage_buffer_size()));
+
+    bool allow_adaptive = inst_.is_image_render && !inst_.is_viewport() && !inst_.is_baking() &&
+                          !inst_.camera.is_panoramic() && (scene.r.mode & R_MBLUR) == 0 &&
+                          !camera_dof_enabled && (data_.scaling_factor == 1) &&
+                          (data_.combined_id != -1) && !has_untracked_aux_passes &&
+                          stats_fits_ssbo;
+    int min_samples = 14;
+    float threshold = 0.012f;
+    float tail_fraction = 0.02f;
+    if (const char *env = std::getenv("ANGELO_EEVEE_ADAPTIVE")) {
+      if (std::atoi(env) == 0) {
+        allow_adaptive = false;
+      }
+    }
+    if (const char *env = std::getenv("ANGELO_EEVEE_ADAPTIVE_MIN")) {
+      min_samples = std::max(4, std::atoi(env));
+    }
+    if (const char *env = std::getenv("ANGELO_EEVEE_ADAPTIVE_THRESH")) {
+      const float val = float(std::atof(env));
+      if (std::isfinite(val)) {
+        threshold = std::max(1e-5f, val);
+      }
+    }
+    if (const char *env = std::getenv("ANGELO_EEVEE_ADAPTIVE_TAIL")) {
+      const float val = float(std::atof(env));
+      if (std::isfinite(val)) {
+        tail_fraction = clamp_f(val, 0.0f, 1.0f);
+      }
+    }
+    adaptive_enabled_ = allow_adaptive && (int(sampling.sample_count()) > min_samples);
+    adaptive_tail_fraction_ = tail_fraction;
+    data_.adaptive_sample_index = 0;
+    data_.adaptive_min_samples = min_samples;
+    data_.adaptive_threshold_sq = threshold * threshold;
+    data_.adaptive_allow_skip_promote = 0;
+    ensure_adaptive_buffers();
+
+    int2 weight_extent = (inst_.camera.is_panoramic() || (data_.scaling_factor > 1) ||
+                          adaptive_enabled_) ?
                              data_.extent :
                              int2(1);
 
@@ -715,12 +944,30 @@ void Film::init_pass(PassSimple &pass, gpu::Shader *sh)
   pass.bind_image("value_accum_img", &value_accum_tx_);
   pass.bind_image("cryptomatte_img", &cryptomatte_tx_);
   pass.bind_image("denoising_depth_img", &denoising_depth_tx_);
+  if (use_compute_ && (&pass == &accumulate_ps_)) {
+    pass.bind_ssbo("adaptive_stats_buf", &adaptive_stats_ssbo_);
+    pass.bind_ssbo("adaptive_tile_in_buf", &adaptive_tile_in_ssbo_);
+    pass.bind_ssbo("adaptive_tile_out_buf", &adaptive_tile_out_ssbo_);
+    pass.bind_ssbo("adaptive_active_tiles_buf", &adaptive_active_ssbo_);
+    pass.bind_ssbo("adaptive_sss_tile_buf", &adaptive_tile_sss_ssbo_);
+  }
   pass.bind_resources(inst_.uniform_data);
   pass.bind_resources(inst_.sampling);
 }
 
 void Film::end_sync()
 {
+  if (adaptive_enabled_ &&
+      (!use_compute_ || data_.scaling_factor != 1 || inst_.is_viewport() || inst_.is_baking() ||
+       (inst_.scene->r.mode & R_MBLUR) != 0 || inst_.motion_blur.enabled() ||
+       inst_.motion_blur.postfx_enabled() || inst_.depth_of_field.enabled()))
+  {
+    adaptive_enabled_ = false;
+    data_.adaptive_sample_index = 0;
+    data_.adaptive_allow_skip_promote = 0;
+    adaptive_skip_active_ = 0;
+  }
+
   use_reprojection_ = inst_.sampling.interactive_mode() && !inst_.camera.is_panoramic();
 
   /* Just bypass the reprojection and reset the accumulation. */
@@ -805,6 +1052,34 @@ int Film::cryptomatte_layer_len_get() const
 
 void Film::update_sample_table()
 {
+  if (adaptive_enabled_) {
+    data_.adaptive_sample_index = int(inst_.sampling.sample_index());
+    /* Do not promote tiles to state 2 (GPU shading skip) when the pixel filter radius exceeds
+     * one 16px tile halo or when raytracing/Fast GI runs coarser than 1:2 (whose spatial gather
+     * footprint exceeds the tile halo). SSS pixels are protected per-sample in StencilClassify
+     * and RayTile before lighting/raytracing, atomically marked in SubsurfaceModule, and revoked
+     * immediately in Film so non-SSS tiles can still skip converged shading safely. */
+    const bool wide_filter = data_.filter_radius > float(FILM_GROUP_SIZE);
+    const bool wide_raytrace = inst_.raytracing.max_resolution_scale_get() > 2;
+    const bool allow_tile_skip = !wide_filter && !wide_raytrace;
+    data_.adaptive_has_sss = (inst_.pipelines.deferred.closure_bits_get() & CLOSURE_SSS) != 0 ? 1 :
+                                                                                                0;
+    data_.adaptive_allow_skip_promote =
+        (allow_tile_skip &&
+         inst_.main_view.sample_updates_gbuffer(data_.adaptive_sample_index)) ?
+            1 :
+            0;
+    adaptive_skip_active_ =
+        (allow_tile_skip && (data_.adaptive_sample_index > data_.adaptive_min_samples)) ? 1 : 0;
+    adaptive_active_ssbo_ = adaptive_active_ssbos_[adaptive_write_slot_];
+  }
+  else {
+    data_.adaptive_sample_index = 0;
+    data_.adaptive_allow_skip_promote = 0;
+    data_.adaptive_has_sss = 0;
+    adaptive_skip_active_ = 0;
+  }
+
   /* Offset in render target pixels. */
   data_.subpixel_offset = pixel_jitter_get();
 
@@ -944,8 +1219,26 @@ void Film::accumulate(View &view, gpu::Texture *combined_final_tx)
 
   combined_final_tx_ = combined_final_tx;
 
+  const bool adaptive_track_ring = adaptive_enabled_ &&
+                                   (data_.adaptive_sample_index >= data_.adaptive_min_samples);
+  if (adaptive_track_ring) {
+    GPU_storagebuf_clear_to_zero(adaptive_active_ssbo_);
+  }
+
   display_only_ = false;
   inst_.manager->submit(accumulate_ps_, view);
+
+  if (adaptive_track_ring) {
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_BUFFER_UPDATE);
+    GPU_storagebuf_sync_to_host(adaptive_active_ssbo_);
+    adaptive_slot_sample_[adaptive_write_slot_] = data_.adaptive_sample_index;
+    adaptive_write_slot_ = (adaptive_write_slot_ + 1) % adaptive_ring_size_;
+  }
+  if (adaptive_enabled_ && data_.adaptive_sample_index > 0) {
+    adaptive_tile_idx_ = 1 - adaptive_tile_idx_;
+    adaptive_tile_in_ssbo_ = adaptive_tile_ssbos_[adaptive_tile_idx_];
+    adaptive_tile_out_ssbo_ = adaptive_tile_ssbos_[1 - adaptive_tile_idx_];
+  }
 
   combined_tx_.swap();
   weight_tx_.swap();

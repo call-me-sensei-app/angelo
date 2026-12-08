@@ -122,13 +122,20 @@ def unanswered(call, clicked):
 
 
 def label_usage(call, executor):
-    """The paid account and price line a card shows, from its binding (``executor.usage_label``)."""
+    """The paid account, route and price line a card shows, from its binding."""
     from .flow_tool_spec import FLOW_USAGE
     from .studio_spec import STUDIO_USAGE
     if call.name in STUDIO_USAGE:
-        call.usage_label = executor.usage_label(call.name, call.arguments)
+        if callable(getattr(type(executor), "usage_details", None)):
+            call.usage_label, call.usage_route = executor.usage_details(call.name, call.arguments)
+        else:
+            call.usage_label = executor.usage_label(call.name, call.arguments)
+            from . import studio_approvals
+            call.usage_route = (studio_approvals.route_from_precondition(getattr(call, "precondition", None))
+                                if call.name == "angelo_studio_generate" else None)
     elif call.name in FLOW_USAGE:
         call.usage_label = executor.usage_label(call.name, call.arguments, call.precondition)
+        call.usage_route = None
 
 
 def show_card(controller, call, prepare_review, renewal=False):

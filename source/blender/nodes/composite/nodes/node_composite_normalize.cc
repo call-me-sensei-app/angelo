@@ -47,8 +47,9 @@ class NormalizeOperation : public NodeOperation {
       return;
     }
 
-    const float maximum = maximum_float_in_range(context(), input_image, -range_, range_);
-    const float minimum = minimum_float_in_range(context(), input_image, -range_, range_);
+    const float2 min_max = min_max_float_in_range(context(), input_image, -range_, range_);
+    const float minimum = min_max.x;
+    const float maximum = min_max.y;
     const float scale = (maximum != minimum) ? (1.0f / (maximum - minimum)) : 0.0f;
 
     if (context().use_gpu()) {

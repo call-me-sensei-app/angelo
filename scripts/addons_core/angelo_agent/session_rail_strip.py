@@ -36,6 +36,7 @@ SHARE = 1 / 3      # The most of the room's height a strip takes: the scene it s
 MORE_WIDTH = 72    # A "+N more" cell's width (scale 1) when the draw does not measure its words (host tests).
 SIDES = ("TOP", "BOTTOM")
 READABLE = 0.5     # The least share of the person's scale a panel is drawn at (rail_minimized.SMALLEST, the button's).
+EPS = 1e-6         # Pixels: edges that meet within this do not overlap (``clear``).
 LEAVE_EDGE = 2.0   # A strip leaves its edge to clear a corner only where that makes it more than this many times larger.
 
 
@@ -129,9 +130,15 @@ def insets(side, size, scale, sides=(0, 0), headers=0, label=0, text=0, shelf=0,
         return room["left"], low, width - room["right"], high
 
     # A strip keeps to its edge: a corner it crosses is cleared beside it, past it along its side only where that
-    # more than doubles the strip (``LEAVE_EDGE``; a top strip hanging mid-view no longer reads as at the top).
-    return clear(room, corners, size, scale, need, band, ("left", "right", "top" if side == "TOP" else "bottom"),
-                 prefer=("left", "right"))
+    # more than doubles the strip (``LEAVE_EDGE``; a top strip hanging mid-view no longer reads as at the top), or
+    # where beside it no readable panel fits: off its edge before a corner is covered (``readable``; a narrow view
+    # whose gizmo column left a top strip 147 px, Mac 1 1024 x 700, 2026-11-27).
+    ways = ("left", "right", "top" if side == "TOP" else "bottom")
+    kept = clear(room, corners, size, scale, need, band, ways, prefer=("left", "right"))
+    if rail.fit(scale, (height - kept["top"] - kept["bottom"], width - kept["left"] - kept["right"]),
+                need) >= READABLE * scale - 1e-9:
+        return kept
+    return clear(room, corners, size, scale, need, band, ways)
 
 
 def column_insets(size, scale, count, sides=(0, 0), headers=0, label=0, text=0, shelf=0, edge=(), corners=()):
@@ -196,7 +203,9 @@ def clear(room, corners, size, scale, need, band, ways, prefer=None):
     def crossed(candidate, rect):
         s = fits(candidate)
         bx0, by0, bx1, by1 = band(candidate, s if s > 0 else scale)
-        return rect[0] < bx1 and rect[2] > bx0 and rect[1] < by1 and rect[3] > by0
+        # A room cleared past a corner ends exactly at its edge: touching is not crossing (EPS; the review's
+        # 664 x 550 view at 1.4 read the band below the gizmo as crossing it, then covered the gizmo).
+        return rect[0] < bx1 - EPS and rect[2] > bx0 + EPS and rect[1] < by1 - EPS and rect[3] > by0 + EPS
 
     for _round in range(len(clipped) + 1):   # Clearing one can move the panel onto another: again until none moves.
         moved = False

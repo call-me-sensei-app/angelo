@@ -68,6 +68,17 @@ class Struct:
         object.__getattribute__(self, "_values")[name] = value
 
 
+class IDBlock(Struct):
+    """A hashable RNA ID with its own custom properties, separate from RNA attributes."""
+
+    def __init__(self, definition, *, custom_properties=None, **values):
+        super().__init__(definition, **values)
+        self._custom_properties = dict(custom_properties or {})
+
+    def get(self, name, default=None):
+        return self._custom_properties.get(name, default)
+
+
 class Collection:
     """A ``bpy_prop_collection``: index, name, slice, ``keys`` and ``len``; ``named`` False refuses names."""
 

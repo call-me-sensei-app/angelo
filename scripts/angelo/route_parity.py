@@ -185,14 +185,17 @@ def _budget(registry, route, tool, form):
 
 def host_only(tool, result):
     """Root fields that describe the host, not the scene, which a model's copy of this result leaves out on every
-    route (``model_results.model_result``'s own rule: timing always; a successful query's cache and budgets; a
-    successful script's consent and Undo bookkeeping). A failed result keeps them: what became of it is the model's."""
+    route (``model_results.model_result``'s own rule: timing and a script's execution authority always; a successful
+    query's cache and budgets; a successful script's Undo bookkeeping). A failed result keeps the rest: what became of
+    it is the model's."""
     _addon()
     from angelo_agent import model_results
     failed = bool(result.get("error")) or result.get("success") is False
     fields = set(model_results.TIMING)
     if tool in model_results.QUERY_TOOLS and not failed:
         fields.update(model_results.QUERY_DIAGNOSTICS)
+    if tool == model_results.SCRIPT_TOOL:
+        fields.update(model_results.SCRIPT_AUTHORITY)
     if tool == model_results.SCRIPT_TOOL and not failed and result.get("success") is True:
         fields.update(model_results.SCRIPT_BOOKKEEPING)
     return fields

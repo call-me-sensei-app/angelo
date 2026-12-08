@@ -54,7 +54,14 @@ class BlenderSync {
 
   void tag_update();
 
-  void set_bake_target(blender::Object &b_object);
+  void set_bake_target(blender::Object &b_object, blender::Depsgraph &b_depsgraph);
+
+  /* Why the last object sync left the bake target out of the scene (NONE when it is in). */
+  enum class BakeTargetMiss { NONE, NOT_SYNCED, NOT_SHOWN, NO_SURFACE, NO_RAY_VISIBILITY };
+  BakeTargetMiss get_bake_target_miss() const
+  {
+    return bake_target_miss_;
+  }
 
   /* sync */
   void sync_recalc(blender::Depsgraph &b_depsgraph,
@@ -249,6 +256,9 @@ class BlenderSync {
   blender::Main *b_data;
   blender::Scene *b_scene;
   blender::Object *b_bake_target;
+  /* The depsgraph the bake target was set for (compared, never dereferenced). */
+  blender::Depsgraph *b_bake_depsgraph;
+  BakeTargetMiss bake_target_miss_ = BakeTargetMiss::NONE;
 
   enum ShaderFlags { SHADER_WITH_LAYER_ATTRS };
 

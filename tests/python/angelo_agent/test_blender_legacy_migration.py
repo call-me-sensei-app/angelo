@@ -273,7 +273,8 @@ def verify_state(seed):
     check("attachment_still_readable", controller.references.checked_path(reference).read_bytes() == PNG)
     plan = controller.checkpoints.restore_plan(seed["checkpoint"])
     check("file_journal_follows_the_moved_workspace",
-          [str(target) for target, _backup, _entry in plan] == [str(current.resolve() / "workspace/notes.md")])
+          [str(target) for target, _backup, _entry in plan] == [
+              str(current.resolve() / "workspaces" / seed["session"] / "notes.md")])
     with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
         result = bpy.ops.angelo.restore_checkpoint(checkpoint_id=seed["checkpoint"])
     check("snapshot_restore_finished", result == {'FINISHED'})
@@ -283,7 +284,7 @@ def verify_restored(seed):
     restored = scene_state()
     check("scene_restored_exactly_from_the_moved_store", restored == seed["captured"])
     check("file_restored_in_the_moved_workspace",
-          (Path(bpy.utils.user_resource('CONFIG')) / "angelo-agent/workspace/notes.md").read_text() == "before the request")
+          (Path(bpy.utils.user_resource('CONFIG')) / "angelo-agent/workspaces" / seed["session"] / "notes.md").read_text() == "before the request")
     bpy.ops.wm.open_mainfile(filepath=str(ROOT / "legacy-names.blend"), load_ui=True)
 
 

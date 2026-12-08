@@ -19,8 +19,12 @@
 #>
 param(
     [string]$SourceDir = "C:\angelo\src",
-    [string]$ResultsDir = "C:\angelo\results\gui"
+    [string]$ResultsDir = "C:\angelo\results\gui",
+    [switch]$OrdinaryProof
 )
+if ($OrdinaryProof) {
+    throw 'Ordinary desktop entry needs protected first-use dependencies and runtime authority'
+}
 $ErrorActionPreference = "Continue"
 New-Item -ItemType Directory -Force $ResultsDir | Out-Null
 Start-Transcript (Join-Path $ResultsDir "gui-transcript.log") -Force | Out-Null

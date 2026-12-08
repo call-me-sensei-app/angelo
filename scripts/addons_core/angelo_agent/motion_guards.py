@@ -103,9 +103,9 @@ def stepping(scene):
     for graph in graphs(scene):
         for evaluated in (graph.objects if graph is not None else ()):
             obj = evaluated.original
-            if obj.as_pointer() in seen:
+            if obj.session_uid in seen:
                 continue
-            seen.add(obj.as_pointer())
+            seen.add(obj.session_uid)
             for modifier in obj.modifiers:
                 what = _modifier_steps(modifier)
                 if what:
@@ -141,9 +141,9 @@ def _modifier_steps(modifier):
 
 def _simulations(tree, seen, budget):
     """Whether a node tree (its groups too) holds a simulation zone; None past the scan budget."""
-    if tree is None or tree.as_pointer() in seen:
+    if tree is None or tree.session_uid in seen:
         return False
-    seen.add(tree.as_pointer())
+    seen.add(tree.session_uid)
     for node in tree.nodes:
         budget[0] -= 1
         if budget[0] < 0:

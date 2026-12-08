@@ -46,7 +46,8 @@ print("ok")
 BUILDERS = {"worker_process.py": "worker_environment",
             "endpoint_catalog.py": "_quiet_environment", "fab_convert.py": "environment",
             "pdf_text.py": "worker_environment", "view_exr_codecs.py": "_environment",
-            "fab_browser_process.py": "browser_environment", "update_install.py": "helper_environment"}
+            "fab_browser_process.py": "browser_environment", "update_install.py": "helper_environment",
+            "motion_engine.py": "child_environment", "antigravity_cli.py": "signature_environment"}
 # Modules that name environment variables in a list but start no child with them, each with why.
 NOT_BUILDERS = {
     "private_conventions.py": "reads APPDATA and LOCALAPPDATA to find the person's private folders; starts no child",
@@ -82,8 +83,8 @@ def builders(folder):
 
 def environments():
     """(name, the environment) of every builder that can run on this platform."""
-    from angelo_agent import endpoint_catalog, fab_browser_process, fab_convert, pdf_text
-    from angelo_agent import view_exr_codecs, worker_process
+    from angelo_agent import antigravity_cli, endpoint_catalog, fab_browser_process, fab_convert, pdf_text
+    from angelo_agent import motion_engine, view_exr_codecs, worker_process
     work = Path(tempfile.mkdtemp(prefix="angelo-essentials-"))
     windows = sys.platform == "win32"
     return [("worker_process.worker_environment", lambda: worker_process.worker_environment(os.environ, work)),
@@ -91,7 +92,10 @@ def environments():
             ("fab_convert.environment", lambda: fab_convert.environment(work / "fab")),
             ("pdf_text.worker_environment", lambda: pdf_text.worker_environment()),
             ("view_exr_codecs._environment", lambda: view_exr_codecs._environment()),
-            ("fab_browser_process.browser_environment", lambda: fab_browser_process.browser_environment(windows))]
+            ("fab_browser_process.browser_environment", lambda: fab_browser_process.browser_environment(windows)),
+            ("motion_engine.child_environment", lambda: motion_engine.child_environment()),
+            ("antigravity_cli.signature_environment",
+             lambda: antigravity_cli.signature_environment(ANGELO_SIGNED_FILE=str(work / "signed")))]
 
 
 class InventoryTests(unittest.TestCase):

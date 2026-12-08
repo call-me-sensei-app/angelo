@@ -89,7 +89,7 @@ def chat():
 
 def view():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def at(rect, region=None):
@@ -100,7 +100,7 @@ def at(rect, region=None):
 def card_hit(action, value=None):
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     for rect, name, found in reversed(active.plan.hits):
         if name == action and (value is None or found == value):

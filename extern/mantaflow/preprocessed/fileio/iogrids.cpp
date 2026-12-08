@@ -60,31 +60,44 @@ typedef struct {
 //*****************************************************************************
 
 #if NO_ZLIB != 1
-template<class GRIDT> void gridConvertWrite(gzFile &gzf, GRIDT &grid, void *ptr, UniHeader &head)
+template<class GRIDT> bool gridConvertWrite(gzFile &gzf, GRIDT &grid, void *ptr, UniHeader &head)
 {
   errMsg("gridConvertWrite: unknown type, not yet supported");
+  return false;
 }
 
-template<> void gridConvertWrite(gzFile &gzf, Grid<int> &grid, void *ptr, UniHeader &head)
+template<> bool gridConvertWrite(gzFile &gzf, Grid<int> &grid, void *ptr, UniHeader &head)
 {
-  gzwrite(gzf, &head, sizeof(UniHeader));
-  gzwrite(gzf, &grid[0], sizeof(int) * head.dimX * head.dimY * head.dimZ);
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniHeader));
+  const size_t count = size_t(head.dimX) * size_t(head.dimY) * size_t(head.dimZ);
+  if (ok && count > 0) {
+    ok = safeGzwrite(gzf, &grid[0], sizeof(int) * count);
+  }
+  return ok;
 }
-template<> void gridConvertWrite(gzFile &gzf, Grid<double> &grid, void *ptr, UniHeader &head)
+template<> bool gridConvertWrite(gzFile &gzf, Grid<double> &grid, void *ptr, UniHeader &head)
 {
   head.bytesPerElement = sizeof(float);
-  gzwrite(gzf, &head, sizeof(UniHeader));
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniHeader));
+  const size_t count = size_t(head.dimX) * size_t(head.dimY) * size_t(head.dimZ);
+  if (!ok || count == 0) {
+    return ok;
+  }
   float *ptrf = (float *)ptr;
   for (int i = 0; i < grid.getSizeX() * grid.getSizeY() * grid.getSizeZ(); ++i, ++ptrf) {
     *ptrf = (float)grid[i];
   }
-  gzwrite(gzf, ptr, sizeof(float) * head.dimX * head.dimY * head.dimZ);
+  return safeGzwrite(gzf, ptr, sizeof(float) * count);
 }
 template<>
-void gridConvertWrite(gzFile &gzf, Grid<Vector3D<double>> &grid, void *ptr, UniHeader &head)
+bool gridConvertWrite(gzFile &gzf, Grid<Vector3D<double>> &grid, void *ptr, UniHeader &head)
 {
   head.bytesPerElement = sizeof(Vector3D<float>);
-  gzwrite(gzf, &head, sizeof(UniHeader));
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniHeader));
+  const size_t count = size_t(head.dimX) * size_t(head.dimY) * size_t(head.dimZ);
+  if (!ok || count == 0) {
+    return ok;
+  }
   float *ptrf = (float *)ptr;
   for (int i = 0; i < grid.getSizeX() * grid.getSizeY() * grid.getSizeZ(); ++i) {
     for (int c = 0; c < 3; ++c) {
@@ -92,54 +105,67 @@ void gridConvertWrite(gzFile &gzf, Grid<Vector3D<double>> &grid, void *ptr, UniH
       ptrf++;
     }
   }
-  gzwrite(gzf, ptr, sizeof(Vector3D<float>) * head.dimX * head.dimY * head.dimZ);
+  return safeGzwrite(gzf, ptr, sizeof(Vector3D<float>) * count);
 }
 
-template<> void gridConvertWrite(gzFile &gzf, Grid4d<int> &grid, void *ptr, UniHeader &head)
+template<> bool gridConvertWrite(gzFile &gzf, Grid4d<int> &grid, void *ptr, UniHeader &head)
 {
-  gzwrite(gzf, &head, sizeof(UniHeader));
-  gzwrite(gzf, &grid[0], sizeof(int) * head.dimX * head.dimY * head.dimZ * head.dimT);
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniHeader));
+  const size_t count = size_t(head.dimX) * size_t(head.dimY) * size_t(head.dimZ) * size_t(head.dimT);
+  if (ok && count > 0) {
+    ok = safeGzwrite(gzf, &grid[0], sizeof(int) * count);
+  }
+  return ok;
 }
-template<> void gridConvertWrite(gzFile &gzf, Grid4d<double> &grid, void *ptr, UniHeader &head)
+template<> bool gridConvertWrite(gzFile &gzf, Grid4d<double> &grid, void *ptr, UniHeader &head)
 {
   head.bytesPerElement = sizeof(float);
-  gzwrite(gzf, &head, sizeof(UniHeader));
-  float *ptrf = (float *)ptr;
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniHeader));
   IndexInt s = grid.getStrideT() * grid.getSizeT();
+  if (!ok || s <= 0) {
+    return ok;
+  }
+  float *ptrf = (float *)ptr;
   for (IndexInt i = 0; i < s; ++i, ++ptrf) {
     *ptrf = (float)grid[i];
   }
-  gzwrite(gzf, ptr, sizeof(float) * s);
+  return safeGzwrite(gzf, ptr, sizeof(float) * size_t(s));
 }
 template<>
-void gridConvertWrite(gzFile &gzf, Grid4d<Vector3D<double>> &grid, void *ptr, UniHeader &head)
+bool gridConvertWrite(gzFile &gzf, Grid4d<Vector3D<double>> &grid, void *ptr, UniHeader &head)
 {
   head.bytesPerElement = sizeof(Vector3D<float>);
-  gzwrite(gzf, &head, sizeof(UniHeader));
-  float *ptrf = (float *)ptr;
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniHeader));
   IndexInt s = grid.getStrideT() * grid.getSizeT();
+  if (!ok || s <= 0) {
+    return ok;
+  }
+  float *ptrf = (float *)ptr;
   for (IndexInt i = 0; i < s; ++i) {
     for (int c = 0; c < 3; ++c) {
       *ptrf = (float)grid[i][c];
       ptrf++;
     }
   }
-  gzwrite(gzf, ptr, sizeof(Vector3D<float>) * s);
+  return safeGzwrite(gzf, ptr, sizeof(Vector3D<float>) * size_t(s));
 }
 template<>
-void gridConvertWrite(gzFile &gzf, Grid4d<Vector4D<double>> &grid, void *ptr, UniHeader &head)
+bool gridConvertWrite(gzFile &gzf, Grid4d<Vector4D<double>> &grid, void *ptr, UniHeader &head)
 {
   head.bytesPerElement = sizeof(Vector4D<float>);
-  gzwrite(gzf, &head, sizeof(UniHeader));
-  float *ptrf = (float *)ptr;
+  bool ok = safeGzwrite(gzf, &head, sizeof(UniHeader));
   IndexInt s = grid.getStrideT() * grid.getSizeT();
+  if (!ok || s <= 0) {
+    return ok;
+  }
+  float *ptrf = (float *)ptr;
   for (IndexInt i = 0; i < s; ++i) {
     for (int c = 0; c < 4; ++c) {
       *ptrf = (float)grid[i][c];
       ptrf++;
     }
   }
-  gzwrite(gzf, ptr, sizeof(Vector4D<float>) * s);
+  return safeGzwrite(gzf, ptr, sizeof(Vector4D<float>) * size_t(s));
 }
 
 template<class T> void gridReadConvert(gzFile &gzf, Grid<T> &grid, void *ptr, int bytesPerElement)
@@ -283,15 +309,18 @@ template<class T> int writeGridTxt(const string &name, Grid<T> *grid)
   debMsg("writing grid " << grid->getName() << " to text file " << name, 1);
 
   ofstream ofs(name.c_str());
-  if (!ofs.good())
+  if (!ofs.good()) {
     errMsg("writeGridTxt: can't open file " << name);
-  return 0;
+    return 0;
+  }
   FOR_IJK(*grid)
   {
+    if (!ofs.good()) {
+      break;
+    }
     ofs << Vec3i(i, j, k) << " = " << (*grid)(i, j, k) << "\n";
   }
-  ofs.close();
-  return 1;
+  return safeOfstreamFinish(ofs) ? 1 : 0;
 }
 
 int writeGridsTxt(const string &name, std::vector<PbClass *> *grids)
@@ -317,8 +346,10 @@ template<class T> int writeGridRaw(const string &name, Grid<T> *grid)
     return 0;
   }
 
-  gzwrite(gzf, &((*grid)[0]), sizeof(T) * grid->getSizeX() * grid->getSizeY() * grid->getSizeZ());
-  return (gzclose(gzf) == Z_OK);
+  const size_t count = size_t(grid->getSizeX()) * size_t(grid->getSizeY()) *
+                       size_t(grid->getSizeZ());
+  const bool ok = count == 0 || safeGzwrite(gzf, &((*grid)[0]), sizeof(T) * count);
+  return safeGzfinish(gzf, ok) ? 1 : 0;
 #else
   debMsg("file format not supported without zlib", 1);
   return 0;
@@ -539,19 +570,22 @@ template<class T> int writeGridUni(const string &name, Grid<T> *grid)
     return 0;
   }
 
-  gzwrite(gzf, ID, 4);
+  bool ok = safeGzwrite(gzf, ID, 4);
 #  if FLOATINGPOINT_PRECISION != 1
   // always write float values, even if compiled with double precision...
   Grid<T> temp(grid->getParent());
   // "misuse" temp grid as storage for floating point values (we have double, so it will always
   // fit)
-  gridConvertWrite(gzf, *grid, &(temp[0]), head);
+  ok = ok && gridConvertWrite(gzf, *grid, &(temp[0]), head);
 #  else
   void *ptr = &((*grid)[0]);
-  gzwrite(gzf, &head, sizeof(UniHeader));
-  gzwrite(gzf, ptr, sizeof(T) * head.dimX * head.dimY * head.dimZ);
+  ok = ok && safeGzwrite(gzf, &head, sizeof(UniHeader));
+  const size_t count = size_t(head.dimX) * size_t(head.dimY) * size_t(head.dimZ);
+  if (ok && count > 0) {
+    ok = safeGzwrite(gzf, ptr, sizeof(T) * count);
+  }
 #  endif
-  return (gzclose(gzf) == Z_OK);
+  return safeGzfinish(gzf, ok) ? 1 : 0;
 
 #else
   debMsg("file format not supported without zlib", 1);
@@ -731,20 +765,27 @@ template<> int writeGridVol<Real>(const string &name, Grid<Real> *grid)
     return 0;
   }
 
-  fwrite(&header, sizeof(volHeader), 1, fp);
+  bool ok = fwrite(&header, sizeof(volHeader), 1, fp) == 1;
 
 #if FLOATINGPOINT_PRECISION == 1
   // for float, write one big chunk
-  fwrite(&(*grid)[0], sizeof(float), grid->getSizeX() * grid->getSizeY() * grid->getSizeZ(), fp);
+  const size_t count = size_t(grid->getSizeX()) * size_t(grid->getSizeY()) *
+                       size_t(grid->getSizeZ());
+  if (ok && count > 0) {
+    ok = fwrite(&(*grid)[0], sizeof(float), count, fp) == count;
+  }
 #else
   // explicitly convert each entry to float - we might have double precision in mantaflow
   FOR_IDX(*grid)
   {
+    if (!ok) {
+      break;
+    }
     float value = (*grid)[idx];
-    fwrite(&value, sizeof(float), 1, fp);
+    ok = fwrite(&value, sizeof(float), 1, fp) == 1;
   }
 #endif
-  return (!fclose(fp));
+  return safeFcloseWrite(fp, ok) ? 1 : 0;
 };
 
 template<class T> int readGridVol(const string &name, Grid<T> *grid)
@@ -821,20 +862,23 @@ template<class T> int writeGrid4dUni(const string &name, Grid4d<T> *grid)
     return 0;
   }
 
-  gzwrite(gzf, ID, 4);
+  bool ok = safeGzwrite(gzf, ID, 4);
 #  if FLOATINGPOINT_PRECISION != 1
   Grid4d<T> temp(grid->getParent());
-  gridConvertWrite<Grid4d<T>>(gzf, *grid, &(temp[0]), head);
+  ok = ok && gridConvertWrite<Grid4d<T>>(gzf, *grid, &(temp[0]), head);
 #  else
-  gzwrite(gzf, &head, sizeof(UniHeader));
+  ok = ok && safeGzwrite(gzf, &head, sizeof(UniHeader));
 
   // can be too large - write in chunks
-  for (int t = 0; t < head.dimT; ++t) {
-    void *ptr = &((*grid)[head.dimX * head.dimY * head.dimZ * t]);
-    gzwrite(gzf, ptr, sizeof(T) * head.dimX * head.dimY * head.dimZ * 1);
+  const size_t slice_count = size_t(head.dimX) * size_t(head.dimY) * size_t(head.dimZ);
+  for (int t = 0; t < head.dimT && ok; ++t) {
+    if (slice_count > 0) {
+      void *ptr = &((*grid)[head.dimX * head.dimY * head.dimZ * t]);
+      ok = safeGzwrite(gzf, ptr, sizeof(T) * slice_count);
+    }
   }
 #  endif
-  return (gzclose(gzf) == Z_OK);
+  return safeGzfinish(gzf, ok) ? 1 : 0;
 #else
   debMsg("file format not supported without zlib", 1);
   return 0;
@@ -1001,10 +1045,10 @@ template<class T> int writeGrid4dRaw(const string &name, Grid4d<T> *grid)
     errMsg("writeGrid4dRaw: can't open file " << name);
     return 0;
   }
-  gzwrite(gzf,
-          &((*grid)[0]),
-          sizeof(T) * grid->getSizeX() * grid->getSizeY() * grid->getSizeZ() * grid->getSizeT());
-  return (gzclose(gzf) == Z_OK);
+  const size_t count = size_t(grid->getSizeX()) * size_t(grid->getSizeY()) *
+                       size_t(grid->getSizeZ()) * size_t(grid->getSizeT());
+  const bool ok = count == 0 || safeGzwrite(gzf, &((*grid)[0]), sizeof(T) * count);
+  return safeGzfinish(gzf, ok) ? 1 : 0;
 #else
   debMsg("file format not supported without zlib", 1);
   return 0;

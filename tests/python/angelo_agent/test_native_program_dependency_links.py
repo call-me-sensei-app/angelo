@@ -48,7 +48,9 @@ class RNA:
 
 
 class ID(RNA):
-    pass
+    def __init__(self, name, fields=(), **values):
+        super().__init__(name, fields, **values)
+        self.session_uid = self.pointer + 100000   # Data-blocks have a session number; never the pointer.
 
 
 class Mesh(ID):
@@ -264,12 +266,16 @@ class DependencyLinksTests(unittest.TestCase):
                     self.assertEqual(caught.exception.code, "LIMIT_EXCEEDED")
 
     def test_rna_skip_does_not_fetch_even_a_pointer_getter(self):
+        from angelo_agent import exact_fence
+
         def fail():
             raise AssertionError("Skipped pointer getter was fetched")
         getter = Getter(fail)
         root = RNA("root", [property_decl("original", "POINTER")], original=getter)
         self.assertEqual(edges(root, reference_links), [])
         self.assertEqual(edges(root), [])
+        with exact_fence.fence():
+            self.assertEqual(edges(root), [])
         self.assertEqual(getter.calls, 0)
 
     def test_second_walk_observes_replacement_without_cross_pass_cache(self):

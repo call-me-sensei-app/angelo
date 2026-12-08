@@ -98,6 +98,9 @@ def header(raw, state, *, session_id=None):
     for key in ("native_id", "model"):
         value = raw.get(key, state[key])
         if key == "native_id" and value is None or public_string(value, 512):
+            if key == "model":
+                from .model_profiles import migrate_model
+                value = migrate_model(value, state["provider"])
             state[key] = value
         else:
             verified = False

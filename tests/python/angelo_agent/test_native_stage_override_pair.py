@@ -107,7 +107,8 @@ class StageOverridePair(unittest.TestCase):
         # The fake reproduces Blender's rule; this is what the program executor did before (a crash then).
         context = self.blender.context
         with self.assertRaisesRegex(TypeError, "belongs to another scene"):
-            with context.temp_override(window=self.window, scene=self.stage_scene, view_layer=self.stage.view_layer):
+            with context.temp_override(window=self.window, scene=self.stage_scene,  # override pair: flat on purpose
+                                       view_layer=self.stage.view_layer):
                 self.fail("the override is refused on enter")
         self.assertIs(context.scene, self.artist)
 

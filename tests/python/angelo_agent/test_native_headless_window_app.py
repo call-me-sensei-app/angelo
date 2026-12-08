@@ -12,6 +12,7 @@ import os
 import queue
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,19 +21,31 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-from angelo_agent import approval_arming, headless_window_lock, headless_window_relay
+from angelo_agent import approval_arming, headless_window_lock, headless_window_pipe, headless_window_relay
 from angelo_agent import headless_window_app as app
+from angelo_agent import headless_window_reveal as reveal
 from angelo_agent.headless_window import (DEFAULT_CAPS, ENV_CAPS, ENV_CLIENT, ENV_FLAG, ENV_PIPE, ENV_SESSION,
                                           ENV_SOURCE)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_test_policy import environment_skip
 
-# A hidden session registers on macOS only (headless_window.supported): its reveal and withdrawal are SIGUSR2 and
-# SIGUSR1, which Windows lacks. The rest of the session (saves, ends, caps, the pipe, decline) runs everywhere.
+# On macOS a hidden session's reveal and withdrawal are SIGUSR2 and SIGUSR1, which Windows lacks (it takes named
+# events: test_native_headless_window_signal). The rest of the session (saves, ends, caps, the pipe, decline,
+# register) runs everywhere.
 POSIX_SIGNALS = unittest.skipUnless(hasattr(signal, "SIGUSR2"), environment_skip(
-    "SIGUSR1/SIGUSR2 are POSIX; a hidden session registers on macOS only (headless_window.supported)"))
+    "SIGUSR1/SIGUSR2 are POSIX; Windows sessions take named events (test_native_headless_window_signal)"))
 
 SOURCE_BYTES = b"BLENDER-v502 source scene"
+ADDONS = Path(__file__).resolve().parents[3] / "scripts/addons_core"
+REAL_MARK, REAL_RELEASE = headless_window_lock.mark, headless_window_lock.release   # setUp stands them in.
+HOLDS = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+from angelo_agent import headless_window_lock as lock
+assert lock.take(sys.argv[2], None, started_of=lambda pid: "start")
+print("held", flush=True)
+time.sleep(60)
+"""
 EDITED = b"BLENDER-v502 edited by the agent"
 
 
@@ -79,6 +92,9 @@ class Chat:
         self.declined.append(key)
         self.pending.pop(key, None)
 
+    def expire_tool(self, call):   # controller.expire_tool: a card past its time ends as expired (none here is).
+        return False
+
     def _append_row(self, row):
         self.rows.append(row)
 
@@ -86,7 +102,7 @@ class Chat:
 def _reset():
     app._state.update(started=None, last_call=None, output=None, saved_at=None, ending=None, stopping=None,
                       registered=False, shown=False, chats=[], spent={}, changed=False)
-    for key in ("facts", "hides", "controllers", "shown_by", "armed", "copy"):
+    for key in ("facts", "hides", "controllers", "shown_by", "armed", "copy", "handover", "state_directory"):
         app._state.pop(key, None)
     while True:
         try:
@@ -105,7 +121,7 @@ class AppTest(unittest.TestCase):
         self.source.write_bytes(SOURCE_BYTES)
         self.copy = self.root / "scene.angelo-1.blend"   # The launcher's working copy: the session's output.
         self.copy.write_bytes(SOURCE_BYTES)
-        self.environ = {ENV_FLAG: "1", ENV_SESSION: "s" * 32, ENV_SOURCE: str(self.source), ENV_CLIENT: "claude-code",
+        self.environ = {ENV_FLAG: "1", ENV_SESSION: "5a" * 16, ENV_SOURCE: str(self.source), ENV_CLIENT: "claude-code",
                         ENV_CAPS: json.dumps({"minutes": 60, "usd": 1.0, "tokens": None})}
         patcher = unittest.mock.patch.dict(os.environ, self.environ)
         patcher.start()
@@ -222,6 +238,28 @@ class AppTest(unittest.TestCase):
         self.assertEqual(shown, [True])
         self.assertEqual((chat.stopped, chat.declined), (0, []), "its turn and cards stay as they are")
 
+    def test_a_persons_reveal_yields_to_a_forced_end_that_claimed_the_session_first(self):
+        """Codex 9b6d1312725 MUST 4: the person's own reveal is a hand-over too, decided against the same published
+        decision as End That Work, a close and the warden; whichever is first holds."""
+        from angelo_agent import headless_window_handover as handover
+        state = self.root / "state"
+        state.mkdir()
+        app._state["state_directory"] = str(state)
+        self.assertTrue(handover.claim_end(state, self.environ[ENV_SESSION]), "End That Work claimed it first")
+        shown = []
+        app._inbox.put({"show": True, "by": "person"})
+        with self.no_spend():
+            app.step(FakeBpy(self.copy), [Chat()], clock=lambda: 1.0, show=lambda: shown.append(True))
+        self.assertEqual(shown, [], "the end it claimed goes on; no window comes up to be ended")
+        app._state.update(handover=None, ending=None)
+        handover.forget(state, self.environ[ENV_SESSION])
+        app._inbox.put({"show": True, "by": "person"})
+        with self.no_spend():
+            app.step(FakeBpy(self.copy), [Chat()], clock=lambda: 2.0, show=lambda: shown.append(True))
+        self.assertEqual(shown, [True])
+        self.assertEqual(handover.read(state, self.environ[ENV_SESSION]), handover.ACCEPTED, "published first")
+        self.assertFalse(handover.claim_end(state, self.environ[ENV_SESSION]), "so no forced end holds after it")
+
     def test_nothing_is_saved_while_a_card_waits(self):
         bpy, chat = FakeBpy(self.copy), Chat(busy=False)
         with self.no_spend():
@@ -259,11 +297,57 @@ class AppTest(unittest.TestCase):
         timers, answers = [], iter([False, False, True])
         fake = SimpleNamespace(app=SimpleNamespace(timers=SimpleNamespace(
             register=lambda function, first_interval: timers.append(function))))
+        display = SimpleNamespace(front=lambda: fronts.pop(0) if fronts else True)
+        fronts = [False, False]   # Read right after the reveal, then again on its follow-up ticks.
         with unittest.mock.patch.dict(sys.modules, {"bpy": fake}):
-            self.assertFalse(app._bring_up(lambda: next(answers)))
+            self.assertFalse(reveal.bring_up("s" * 32, lambda: next(answers), display=display))
+            self.assertEqual(reveal.fact(), {"session": "s" * 32, "visible": False, "front": False})
+            runs = 0
             while timers:
+                runs += 1
+                self.assertLess(runs, reveal.SHOW_TRIES, "retries stop within the attempt budget")
                 timers.pop(0)()
         self.assertIsNone(next(answers, None), "tried until it took")
+        self.assertEqual(reveal.fact(), {"session": "s" * 32, "visible": True, "front": True},
+                         "in front once activation landed, read on a later tick")
+
+    def test_a_window_up_but_not_in_front_is_said_so(self):
+        timers = []
+        fake = SimpleNamespace(app=SimpleNamespace(timers=SimpleNamespace(
+            register=lambda function, first_interval: timers.append(function))))
+        with unittest.mock.patch.dict(sys.modules, {"bpy": fake}):
+            asked = []
+            self.assertTrue(reveal.bring_up("t" * 32, lambda: True, display=SimpleNamespace(
+                front=lambda: False, request_attention=lambda: asked.append(True))))
+            while timers:
+                timers.pop(0)()
+        self.assertEqual(reveal.fact(), {"session": "t" * 32, "visible": True, "front": False})
+        self.assertEqual(asked, [True], "kept behind: its Dock icon asks for the person once (break-it delta2 NIT-5)")
+
+    def test_the_default_reveal_passes_the_platforms_answer_and_each_retry_ends(self):
+        """With no ``show`` given, ``bring_up`` passes the platform's ``show_app`` result through, so a switch that
+        didn't take is tried again; every scheduled callback returns None (a bool would re-run it at once), one
+        successor per failed try, up to SHOW_TRIES."""
+        for answers, expected_calls in (([False, False, True], 3),
+                                        ([False] * (reveal.SHOW_TRIES + 5), reveal.SHOW_TRIES)):
+            timers, calls, replies = [], [], iter(answers)
+            fake = SimpleNamespace(app=SimpleNamespace(timers=SimpleNamespace(
+                register=lambda function, first_interval: timers.append(function))))
+
+            def show_app():
+                calls.append(True)
+                return next(replies, False)   # Past the scripted answers: still not taken, never an exception.
+            display = SimpleNamespace(show_app=show_app, front=lambda: True, request_attention=lambda: None)
+            with unittest.mock.patch.dict(sys.modules, {"bpy": fake}):
+                self.assertFalse(reveal.bring_up("s" * 32, display=display))
+                while timers:
+                    # A regressed cap would queue successors for ever: the budget is enforced here, so the test
+                    # fails at once instead of spinning.
+                    self.assertLess(len(calls), reveal.SHOW_TRIES, "no retry is queued past the attempt budget")
+                    pending = len(timers)
+                    self.assertIsNone(timers.pop(0)(), "a retry callback ends; its successor is a new timer")
+                    self.assertLessEqual(len(timers), pending, "at most one successor per failed try")
+            self.assertEqual(len(calls), expected_calls)
 
     def test_a_file_the_session_didnt_open_makes_it_the_persons_window(self):
         paths = iter(["", str(self.copy), str(self.copy), "/Users/x/their.blend"])   # Startup file first: no path.
@@ -346,7 +430,7 @@ class AppTest(unittest.TestCase):
         with self.no_spend():
             app.step(FakeBpy(self.copy, dirty=False), [chat], clock=lambda: 2.0)
         self.assertEqual(chat.declined, ["c1/call-1"])
-        self.assertIn("answered through claude-code", chat.rows[-1]["text"])
+        self.assertIn("answered through Claude Code", chat.rows[-1]["text"], "named as its conversation names it")
         self.assertIsNone(app._state["ending"], "a decline never ends the session")
 
     def test_nothing_answers_approve(self):
@@ -363,8 +447,12 @@ class AppTest(unittest.TestCase):
         with unittest.mock.patch.object(headless_window_lock, "mark",
                                         side_effect=lambda session: (marks.append(session), order.append("mark"))), \
                 unittest.mock.patch.object(signal, "signal",
-                                           side_effect=lambda *args: order.append(args)) as handlers:
-            self.assertIsNone(app.step(bpy, [Chat()], clock=lambda: 1.0, show=lambda: shown.append(True)))
+                                           side_effect=lambda *args: order.append(args)) as handlers, \
+                unittest.mock.patch.object(headless_window_relay, "show_chat",
+                                           side_effect=lambda: order.append("chat")):
+            self.assertIsNone(app.step(bpy, [Chat()], clock=lambda: 1.0,
+                                       show=lambda: (shown.append(True), order.append("show"))))
+        self.assertLess(order.index("chat"), order.index("show"), "it comes up on the app's conversation")
         self.assertEqual(order[0], "mark", "the record names no session before anything else changes")
         self.assertEqual({call.args for call in handlers.call_args_list},
                          {(signal.SIGTERM, signal.SIG_DFL), (signal.SIGUSR2, signal.SIG_IGN),
@@ -404,7 +492,8 @@ class AppTest(unittest.TestCase):
             read, write = os.pipe()
             with os.fdopen(write, "w") as pipe:
                 pipe.write("\n".join(lines) + "\n")
-            app._read_pipe(read, "s")
+            # The thread the app starts (headless_window_pipe.read), on the app's own inbox; shown, so no watch.
+            headless_window_pipe.read(read, "s", app._inbox, lambda: True)
             got = []
             while True:
                 message = app._inbox.get_nowait()
@@ -413,7 +502,6 @@ class AppTest(unittest.TestCase):
                 got.append(message)
             self.assertEqual(got, expected, lines)
 
-    @POSIX_SIGNALS
     def test_register_takes_the_session_out_of_the_environment_and_fails_closed_without_the_lock(self):
         environ = dict(self.environ, **{ENV_PIPE: "x"})
         _reset()
@@ -421,30 +509,137 @@ class AppTest(unittest.TestCase):
                                                               handlers=SimpleNamespace(depsgraph_update_post=[],
                                                                                        load_post=[])))}
         import angelo_agent
-        from angelo_agent import headless_window_appkit
+        from angelo_agent import headless_window_signal
         ui = SimpleNamespace(state_directory=lambda: str(self.root), _controllers={})
         modules["angelo_agent.ui"] = ui
+        shown, listened = SimpleNamespace(hide_app=lambda **k: None, on_reopen=lambda callback: None,
+                                          claim=lambda session: True), []
         with unittest.mock.patch.object(headless_window_lock, "take", return_value=False), \
-                unittest.mock.patch.object(headless_window_appkit, "hide_app"), \
+                unittest.mock.patch.object(app, "display", return_value=shown), \
+                unittest.mock.patch.object(headless_window_signal, "listen",
+                                           side_effect=lambda session, put: listened.append(session)), \
                 unittest.mock.patch.object(angelo_agent, "ui", ui, create=True), \
-                unittest.mock.patch.dict(sys.modules, modules), unittest.mock.patch.object(signal, "signal"):
+                unittest.mock.patch.dict(sys.modules, modules):
             self.assertTrue(app.register(environ))
         self.assertFalse(any(name in environ for name in app.SESSION_NAMES), "children never inherit a session")
         self.assertEqual(app._state["ending"], "window_running", "another Angelo holds the state folder")
+        self.assertEqual(listened, [self.environ[ENV_SESSION]], "the person's launch reaches this very session")
+
+    def failed_registration(self, where, other_holds=False):
+        """``register`` raising at ``where`` (before or after it took the lock), then ``abandon`` as __init__ does."""
+        _reset()
+        timers = SimpleNamespace(register=lambda *a, **k: None)
+        if where == "after_lock":
+            timers.register = unittest.mock.Mock(side_effect=RuntimeError("timer refused"))
+        modules = {"bpy": SimpleNamespace(app=SimpleNamespace(timers=timers, handlers=SimpleNamespace(
+            depsgraph_update_post=[], load_post=[])))}
+        import angelo_agent
+        from angelo_agent import headless_window, headless_window_signal
+        state = self.root / "failed-state"
+        ui = SimpleNamespace(state_directory=lambda: str(state), _controllers={})
+        modules["angelo_agent.ui"] = ui
+        claimed, shown = [], []
+        if other_holds:
+            holder = subprocess.Popen([sys.executable, "-c", HOLDS, str(ADDONS), str(state)], stdout=subprocess.PIPE,
+                                      text=True)
+            self.addCleanup(lambda: (holder.kill(), holder.wait()))
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+        listen = (unittest.mock.patch.object(headless_window_signal, "listen", side_effect=RuntimeError("no thread"))
+                  if where == "before_lock" else unittest.mock.patch.object(headless_window_signal, "listen"))
+        exits = []
+        with listen, unittest.mock.patch.object(headless_window_lock, "mark", REAL_MARK), \
+                unittest.mock.patch.object(headless_window_lock, "release", REAL_RELEASE), \
+                unittest.mock.patch.object(app, "display", return_value=SimpleNamespace(
+                    hide_app=lambda **k: None, on_reopen=lambda callback: None,
+                    claim=lambda session: claimed.append(session) or where != "claim")), \
+                unittest.mock.patch.object(headless_window, "fail_visible", side_effect=shown.append), \
+                unittest.mock.patch.object(angelo_agent, "ui", ui, create=True), \
+                unittest.mock.patch("os._exit", side_effect=lambda code: exits.append(code)), \
+                unittest.mock.patch.dict(sys.modules, modules):
+            try:
+                app.register(dict(self.environ))
+                self.fail("registration was to fail at " + where)
+            except (RuntimeError, OSError) as error:   # As __init__ catches any exception.
+                reveal.abandon(error)
+        self.addCleanup(REAL_RELEASE)
+        return claimed, shown, exits, state
+
+    def test_a_failed_registration_is_the_persons_window_with_no_session_anywhere(self):
+        """Break-it delta2 S2: never a visible window a status or record still calls hidden, which a launcher kills."""
+        for where in ("before_lock", "after_lock"):
+            with self.subTest(where=where):
+                claimed, shown, exits, state = self.failed_registration(where)
+                self.assertEqual(claimed, [self.environ[ENV_SESSION]], "the start was claimed first")
+                self.assertIsNone(app.session())
+                self.assertFalse(app.active())
+                self.assertIsNone(headless_window_lock.holder(state).get("session"), "the record names no session")
+                self.assertEqual((len(shown), exits), (1, []), "its window comes up, and it holds the folder")
+                REAL_RELEASE()
+
+    def test_a_start_that_cant_be_claimed_is_a_failed_registration(self):
+        """Break-it delta3 SHOULD-2: a False claim, ignored, let GHOST's watchdog end a working session at 180 s."""
+        claimed, shown, exits, state = self.failed_registration("claim")
+        self.assertEqual(claimed, [self.environ[ENV_SESSION]])
+        self.assertIsNone(app.session())
+        self.assertEqual((len(shown), exits), (1, []), "the person's window at once, never a kill later")
+
+    def test_a_failed_registration_where_another_angelo_holds_the_folder_quits(self):
+        claimed, shown, exits, _state = self.failed_registration("before_lock", other_holds=True)
+        self.assertEqual(exits, [0], "one Angelo per state folder, and nothing of the person's is in this one")
+
+    def test_a_session_whose_requests_cant_be_taken_still_starts_closable_through_its_pipe(self):
+        _reset()
+        modules = {"bpy": SimpleNamespace(app=SimpleNamespace(timers=SimpleNamespace(register=lambda *a, **k: None),
+                                                              handlers=SimpleNamespace(depsgraph_update_post=[],
+                                                                                       load_post=[])))}
+        import angelo_agent
+        from angelo_agent import headless_window_signal
+        ui = SimpleNamespace(state_directory=lambda: str(self.root), _controllers={})
+        modules["angelo_agent.ui"] = ui
+        with unittest.mock.patch.object(headless_window_lock, "take", return_value=True), \
+                unittest.mock.patch.object(app, "display", return_value=SimpleNamespace(
+                    hide_app=lambda **k: None, on_reopen=lambda callback: None, claim=lambda session: True)), \
+                unittest.mock.patch.object(headless_window_signal, "listen", side_effect=OSError(183, "exists")), \
+                unittest.mock.patch.object(angelo_agent, "ui", ui, create=True), \
+                unittest.mock.patch.dict(sys.modules, modules):
+            self.assertTrue(app.register(dict(self.environ)))
+        self.assertIsNone(app._state["ending"], "a squatted or missing event loses only the person's reveal")
+
+
+class FirstLaunchTest(unittest.TestCase):
+    def test_a_hidden_session_opens_no_first_launch_card_even_once_revealed(self):
+        """The setup card, start panel, welcome and update import belong to the person's own launch (UI audit
+        2.2.0 MW-1: a revealed Windows session came up under the Welcome). Source-level: intro needs bpy."""
+        import ast
+        source = (Path(app.__file__).parent / "intro.py").read_text(encoding="utf-8")
+        function = next(node for node in ast.walk(ast.parse(source))
+                        if isinstance(node, ast.FunctionDef) and node.name == "schedule_first_launch")
+        gate = next(node for node in function.body if isinstance(node, ast.If))
+        self.assertEqual(ast.unparse(gate.test), "headless_window_app.active()")
+        self.assertIsInstance(gate.body[-1], ast.Return)
+        before = function.body[:function.body.index(gate)]
+        self.assertFalse([node for node in before for call in ast.walk(node) if isinstance(call, ast.Call)
+                          and "register" in ast.unparse(call.func)], "nothing is scheduled before the gate")
+        self.assertIn("splash_setup.startup_settled()", ast.unparse(gate), "a start-up still settles")
 
 
 class AppKitCallsTest(unittest.TestCase):
-    def test_every_appkit_function_the_session_calls_exists(self):
+    def test_every_display_function_the_session_calls_exists_on_every_platform(self):
         """The session's tick asked headless_window_appkit.hidden_state, which a later change removed: the
         AttributeError was swallowed as "still hidden", so a hidden session the person brought up themselves never
-        became their window (release/v2.1.0 7dc609d, found by agent-ux's call check)."""
+        became their window (release/v2.1.0 7dc609d, found by agent-ux's call check). Every call the session makes on
+        its display (``display()``) exists in both platforms' modules."""
         import ast
-        from angelo_agent import headless_window_appkit
+        from angelo_agent import headless_window, headless_window_appkit, headless_window_win32
         tree = ast.parse(Path(app.__file__).read_text(encoding="utf-8"))
         called = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
-                  and isinstance(node.value, ast.Name) and node.value.id == "headless_window_appkit"}
+                  and ((isinstance(node.value, ast.Name) and node.value.id == "window_display")
+                       or (isinstance(node.value, ast.Call) and getattr(node.value.func, "id", "") == "display"))}
         self.assertTrue(called)
-        self.assertEqual([], sorted(name for name in called if not hasattr(headless_window_appkit, name)))
+        for module in (headless_window_appkit, headless_window_win32):
+            self.assertEqual([], sorted(name for name in called if not hasattr(module, name)), module.__name__)
+        self.assertIs(headless_window.display("win32"), headless_window_win32)
+        self.assertIs(headless_window.display("darwin"), headless_window_appkit)
 
 
 if __name__ == "__main__":

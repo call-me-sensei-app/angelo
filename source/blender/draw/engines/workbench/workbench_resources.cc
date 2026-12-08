@@ -223,4 +223,11 @@ void SceneResources::init(const SceneState &scene_state, const DRWContext *ctx)
   }
 }
 
+void SceneResources::update_sample(const SceneState &scene_state)
+{
+  if (cavity.update_sample(scene_state, *this)) {
+    world_buf.push_update();
+  }
+}
+
 }  // namespace blender::workbench

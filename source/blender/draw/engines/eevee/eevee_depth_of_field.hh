@@ -189,6 +189,11 @@ class DepthOfField {
     return fx_radius_ > 0.0f;
   }
 
+  bool jitter_enabled() const
+  {
+    return jitter_radius_ > 0.0f;
+  }
+
   bool enabled() const
   {
     return enabled_;

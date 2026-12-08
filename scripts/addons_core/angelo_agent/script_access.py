@@ -26,7 +26,7 @@ LIMITS_URL = "https://github.com/call-me-sensei-app/angelo/blob/main/doc/angelo/
 ROUTES = ("Your scene, and files your later writes make or remove", "Files other apps run or read",
           "Your documents, with no Angelo window open", "Secrets Angelo holds in memory",
           "Angelo's own running state, until it restarts", "Audio servers on Linux",
-          "Network shares, through a path")
+          "Network shares, through a path", "Some private folders, in another spelling")
 # (surface, module, the functions or classes that draw it, the grant points its press reaches as "module:function"):
 # every control that lets scripts run without asking. test_native_script_access discovers every grant point (a call
 # of set_trusted_scripts(True), a use of always_allow.set_enabled) and drawing of the Always allow scripts switch in

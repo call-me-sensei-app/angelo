@@ -139,6 +139,11 @@ void MESH_OT_attribute_set(wmOperatorType *ot);
 void MESH_OT_bevel(wmOperatorType *ot);
 wmKeyMap *bevel_modal_keymap(wmKeyConfig *keyconf);
 
+/* `editmesh_bevel_edit.cc` */
+
+void MESH_OT_bevel_edit(wmOperatorType *ot);
+void MESH_OT_select_bevels(wmOperatorType *ot);
+
 /* *** `editmesh_bisect.cc` *** */
 
 void MESH_OT_bisect(wmOperatorType *ot);

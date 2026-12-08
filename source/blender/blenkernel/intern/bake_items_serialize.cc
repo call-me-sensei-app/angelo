@@ -216,8 +216,10 @@ BlobSlice DiskBlobWriter::write_as_stream(const StringRef file_extension,
   catch (...) {
     /* OpenVDB uses exceptions to report errors. */
   }
+  stream.flush();
+  const bool flushed = stream.good();
   stream.close();
-  if (stream.fail() || written_bytes_num < 0) {
+  if (!flushed || stream.fail() || stream.bad() || written_bytes_num < 0) {
     has_error_ = true;
     return {file_name, {0, 0}};
   }
@@ -228,8 +230,10 @@ BlobSlice DiskBlobWriter::write_as_stream(const StringRef file_extension,
 bool DiskBlobWriter::finish()
 {
   if (blob_stream_.is_open()) {
+    blob_stream_.flush();
+    const bool flushed = blob_stream_.good();
     blob_stream_.close();
-    if (blob_stream_.fail()) {
+    if (!flushed || blob_stream_.fail() || blob_stream_.bad()) {
       has_error_ = true;
     }
   }

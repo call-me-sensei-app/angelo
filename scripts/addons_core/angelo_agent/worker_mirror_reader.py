@@ -27,6 +27,8 @@ import sys
 import threading
 import time
 
+from . import main_wake
+
 IDLE_SECONDS = 30.0   # A reader with nothing to read ends; the next frame starts another.
 
 _inline = False
@@ -135,6 +137,7 @@ class Reader:
             error = error or getattr(store, "read_error", None)
         with self._wake:
             self._done = (number, state, error)
+        main_wake.wake()
 
 
 SWITCH_SECONDS = 0.0005   # The GIL's switch interval while any reader reads (Python's own is 5 ms).

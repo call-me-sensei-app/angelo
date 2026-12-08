@@ -8,6 +8,8 @@
  * \ingroup animrig
  */
 
+#include <optional>
+
 #include "ANIM_action.hh"
 
 namespace blender {
@@ -66,5 +68,22 @@ bool insert_keyframe_direct(ReportList *reports,
                             eBezTriple_KeyframeType keytype,
                             NlaKeyframingContext *nla_context,
                             eInsertKeyFlags flag);
+
+/**
+ * Insert Keyframes on a selected F-Curve whose stored array index is not a component of its
+ * property as written (a file can hold any index): a single-value property's curve at a nonzero
+ * index, or an index outside an array property. Such a curve is not keyed (as before for a
+ * single-value curve), and an index of -1 is never taken as the whole-property request it means in
+ * `insert_keyframes`.
+ *
+ * \returns std::nullopt for an ordinary component (or a path that does not resolve), which the
+ * caller keys through the property as usual; otherwise false (nothing was keyed).
+ */
+std::optional<bool> insert_keyframe_at_stored_index(ReportList *reports,
+                                                    ID &id,
+                                                    FCurve &fcu,
+                                                    const AnimationEvalContext &anim_eval_context,
+                                                    eBezTriple_KeyframeType keytype,
+                                                    eInsertKeyFlags flag);
 }  // namespace animrig::nla
 }  // namespace blender

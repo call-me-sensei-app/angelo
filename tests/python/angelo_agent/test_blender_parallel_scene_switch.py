@@ -585,7 +585,7 @@ def s10(home, away, allocated=False, names=("Ledge", "Bench")):
     """``allocated``: the stage stopped between its polls, allocated (S13: a private native Main or a bundle), rather
     than registered before its first poll (S10: its stopped cleanup keeps only the writer)."""
     import threading
-    from angelo_agent import program_storage
+    from angelo_agent import program_cleanup
     from angelo_agent.program_jobs import WRITER
     first, _, first_fence = solo_chat(home, "Build a wall.", "AUTO_BOUNDED")
     second, _, second_fence = solo_chat(away, "Add a stool.", "AUTO_BOUNDED")
@@ -629,9 +629,9 @@ def s10(home, away, allocated=False, names=("Ledge", "Bench")):
           and not result.get("cleanup_error") and not result.get("cleanup_pending"),
           {"phase": staged.phase, "result": {k: result.get(k) for k in ("status", "cleanup_error", "cleanup_pending")}})
     if allocated:
-        check("its_private_stage_is_disposed", disposed(saved) and not program_storage.has_pending_cleanup()
+        check("its_private_stage_is_disposed", disposed(saved) and not program_cleanup.has_pending_cleanup()
               and sorted(s.name for s in bpy.data.scenes) == scenes,
-              {"stage": report["s10_stage"][str(allocated)], "pending": program_storage.has_pending_cleanup(),
+              {"stage": report["s10_stage"][str(allocated)], "pending": program_cleanup.has_pending_cleanup(),
                "scenes": sorted(s.name for s in bpy.data.scenes)})
     window().scene = scene(home)
     first.close_external_read(first_fence)

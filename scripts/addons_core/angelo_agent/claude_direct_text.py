@@ -57,6 +57,15 @@ picks one frame of an animation) shows that picture instead of rendering."""
 _BLOCKS = split(CLAUDE_TOOLS_INSTRUCTIONS, " (angelo_apply_recipe supplies its own)")
 
 
-def for_tools(allowed):
-    """``CLAUDE_TOOLS_INSTRUCTIONS`` as a chat with ``allowed`` (None: every tool) reads it."""
-    return told(_BLOCKS, allowed)
+# How the tools reach the model: Claude Code's own form. Another runtime passes its own sentence (``for_tools``'s
+# ``reach``): Antigravity names Angelo's MCP server anew on every launch (antigravity_turns).
+CLAUDE_REACH = ("Angelo's tools reach you as mcp__angelo__<name> (named here without the prefix); they are the host's "
+                "own tools, not an\nexternal MCP server. ")
+assert CLAUDE_REACH in CLAUDE_TOOLS_INSTRUCTIONS
+
+
+def for_tools(allowed, reach=None):
+    """``CLAUDE_TOOLS_INSTRUCTIONS`` as a chat with ``allowed`` (None: every tool) reads it; ``reach`` (a runtime's own
+    sentence for how the tools reach the model) in place of Claude Code's (``CLAUDE_REACH``)."""
+    text = told(_BLOCKS, allowed)
+    return text if reach is None else text.replace(CLAUDE_REACH, reach, 1)

@@ -23,6 +23,7 @@
 #include <cstring>
 #include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "bpy_angelo_guard_confine_intern.hh"
@@ -96,89 +97,6 @@ int judge_search(const std::string &name, const std::vector<std::string> &folder
   return 0;
 }
 
-std::string text_of(PyObject *value)
-{
-  std::string text;
-  if (value == nullptr) {
-    return text;
-  }
-  if (PyUnicode_Check(value)) {
-    if (const char *utf8 = PyUnicode_AsUTF8(value)) {
-      text = utf8;
-    }
-  }
-  else if (PyBytes_Check(value)) {
-    text.assign(PyBytes_AS_STRING(value), size_t(PyBytes_GET_SIZE(value)));
-  }
-  PyErr_Clear();
-  return text;
-}
-
-std::string path_text(PyObject *value)
-{
-  if (value == nullptr || value == Py_None) {
-    return {};
-  }
-  if (PyUnicode_Check(value) || PyBytes_Check(value)) {
-    return text_of(value);
-  }
-  std::string text;
-  if (PyObject *path = PyOS_FSPath(value)) {
-    text = text_of(path);
-    Py_DECREF(path);
-  }
-  else if (PyErr_Clear(), PyObject_HasAttrString(value, "asString")) {
-    /* MaterialX's FilePath and FileSearchPath. */
-    PyObject *string = PyObject_CallMethod(value, "asString", nullptr);
-    text = text_of(string);
-    Py_XDECREF(string);
-  }
-  PyErr_Clear();
-  return text;
-}
-
-static void split_into(const std::string &text, std::vector<std::string> &out)
-{
-#ifdef _WIN32
-  const char *separators = ";";
-#else
-  const char *separators = ":;";
-#endif
-  size_t start = 0;
-  while (start <= text.size()) {
-    const size_t end = text.find_first_of(separators, start);
-    const std::string part = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
-    if (!part.empty()) {
-      out.push_back(part);
-    }
-    if (end == std::string::npos) {
-      break;
-    }
-    start = end + 1;
-  }
-}
-
-std::vector<std::string> folder_list(PyObject *value)
-{
-  std::vector<std::string> folders;
-  if (value == nullptr || value == Py_None) {
-    return folders;
-  }
-  if (PyUnicode_Check(value) || PyBytes_Check(value) || PyObject_HasAttrString(value, "asString")) {
-    split_into(path_text(value), folders);
-    return folders;
-  }
-  if (PyObject *iterator = PyObject_GetIter(value)) {
-    while (PyObject *item = PyIter_Next(iterator)) {
-      split_into(path_text(item), folders);
-      Py_DECREF(item);
-    }
-    Py_DECREF(iterator);
-  }
-  PyErr_Clear();
-  return folders;
-}
-
 PyObject *gate_argument(PyObject *args, PyObject *kwargs, Py_ssize_t shift, const Arg &arg)
 {
   if (arg.position >= 0 && arg.position + shift < PyTuple_GET_SIZE(args)) {
@@ -189,72 +107,6 @@ PyObject *gate_argument(PyObject *args, PyObject *kwargs, Py_ssize_t shift, cons
     return value;
   }
   return nullptr;
-}
-
-static Py_ssize_t shift_of(const Gate &gate)
-{
-  return gate.kind == Kind::Function || gate.kind == Kind::Static ? 0 : 1;
-}
-
-static int judge_every_string(PyObject *args, PyObject *kwargs, Py_ssize_t shift, bool write, const char *what)
-{
-  for (Py_ssize_t i = shift; i < PyTuple_GET_SIZE(args); i++) {
-    if (judge_text(path_text(PyTuple_GET_ITEM(args, i)), write, what) != 0) {
-      return -1;
-    }
-  }
-  PyObject *key, *value;
-  Py_ssize_t position = 0;
-  while (kwargs != nullptr && PyDict_Next(kwargs, &position, &key, &value)) {
-    if (judge_text(path_text(value), write, what) != 0) {
-      return -1;
-    }
-  }
-  return 0;
-}
-
-/** The special case, then every argument the table names. */
-int gate_check(Gate &gate, PyObject **args, PyObject **kwargs)
-{
-  if (!usd_confined && strncmp(gate.module, "pxr.", 4) == 0) {
-    return refuse(NATIVE, gate.name);
-  }
-  if (special_before(gate, args, kwargs) != 0) {
-    return -1;
-  }
-  const Py_ssize_t shift = shift_of(gate);
-  for (const Arg &arg : gate.args) {
-    PyObject *value = gate_argument(*args, *kwargs, shift, arg);
-    int refused = 0;
-    switch (arg.role) {
-      case Role::None:
-        break;
-      case Role::Read:
-      case Role::Write:
-        refused = judge_text(path_text(value), arg.role == Role::Write, gate.name);
-        break;
-      case Role::Folders:
-        for (const std::string &folder : folder_list(value)) {
-          if ((refused = judge_text(folder, false, gate.name)) != 0) {
-            break;
-          }
-        }
-        break;
-      case Role::Native:
-        if (!folder_list(value).empty()) {
-          refused = refuse(NATIVE, gate.name);
-        }
-        break;
-      case Role::AnyRead:
-      case Role::AnyWrite:
-        refused = judge_every_string(*args, *kwargs, shift, arg.role == Role::AnyWrite, gate.name);
-        break;
-    }
-    if (refused != 0) {
-      return -1;
-    }
-  }
-  return 0;
 }
 
 /** \} */
@@ -286,18 +138,53 @@ static PyObject *call_original(Gate &gate, PyObject *args, PyObject *kwargs)
   return PyObject_Call(gate.original, args, kwargs);
 }
 
+/* The method gates running on this thread, with their objects: a backstop (class gates are builtin functions, which
+ * pybind11 never takes for a Python override: pipeline_entries.cc). A method called back for the same object while
+ * it runs raises, never recursing (review-ocio-judge-r4-6c9ecaaf7f6, MUST-2); functions may nest freely. */
+static thread_local std::vector<std::pair<const Gate *, PyObject *>> running;
+
+static PyObject *call_once(Gate &gate, PyObject *args, PyObject *kwargs)
+{
+  const bool method = (gate.kind == Kind::Method || gate.kind == Kind::Init) && PyTuple_GET_SIZE(args) > 0;
+  PyObject *self = method ? PyTuple_GET_ITEM(args, 0) : nullptr;
+  for (const auto &[outer, object] : running) {
+    if (self != nullptr && outer == &gate && object == self) {
+      PyErr_Format(PyExc_RuntimeError, "%s.%s has no implementation for this object (its binding called itself)",
+                   self ? Py_TYPE(self)->tp_name : gate.module, gate.name);
+      return nullptr;
+    }
+  }
+  if (native_stack_check() < 0) {
+    return nullptr;
+  }
+  running.emplace_back(&gate, self);
+  PyObject *result = call_original(gate, args, kwargs);
+  running.pop_back();
+  return result;
+}
+
 PyObject *gate_call(Gate &gate, PyObject *args, PyObject *kwargs)
 {
   if (!confined_now()) {
-    return call_original(gate, args, kwargs);
+    return call_once(gate, args, kwargs);
   }
   PyObject *call_args = Py_NewRef(args);
   PyObject *call_kwargs = Py_XNewRef(kwargs);
   const char *outer_refusal = pending_refusal;
   pending_refusal = nullptr;
-  PyObject *result = gate_check(gate, &call_args, &call_kwargs) == 0 ?
-                         call_original(gate, call_args, call_kwargs) :
-                         nullptr;
+  if (gate_check(gate, &call_args, &call_kwargs) != 0) {
+    /* Judging failed, with its own exception: a refusal keeps its marker, any other error (an allocation, an
+     * insertion) the outer one; the library-refusal recovery below is for dispatch only. */
+    if (!PyErr_ExceptionMatches(script_confined_type)) {
+      pending_refusal = outer_refusal;
+    }
+    Py_DECREF(call_args);
+    Py_XDECREF(call_kwargs);
+    return nullptr;
+  }
+  pending_refusal = nullptr; /* One a script's own callback caught while its arguments were judged isn't the call's:
+                              * the marker from here on is the library's, refused inside it (dispatch). */
+  PyObject *result = call_once(gate, call_args, call_kwargs);
   if (result == nullptr && pending_refusal == nullptr &&
       (gate.special == Special::OcioProcessor || gate.special == Special::OcioSetCurrent))
   {
@@ -307,6 +194,12 @@ PyObject *gate_call(Gate &gate, PyObject *args, PyObject *kwargs)
     /* Refused inside the library (a LUT through OpenColorIO's proxy, an XInclude through MaterialX), which raised
      * its own exception around ours: the refusal is the confinement's. */
     PyErr_Clear();
+    refuse(pending_refusal, gate.name);
+  }
+  if (result != nullptr && pending_refusal != nullptr) {
+    /* Refused inside the library, which went on without what was refused: the call was steered at a refused file,
+     * so it is refused as a whole (never a result made around a refusal). */
+    Py_CLEAR(result);
     refuse(pending_refusal, gate.name);
   }
   pending_refusal = result == nullptr ? pending_refusal : outer_refusal;
@@ -333,13 +226,26 @@ static void gate_object_dealloc(PyObject *self)
   Py_TYPE(self)->tp_free(self);
 }
 
-/** Reading an attribute the gate lacks (`__doc__`, `__name__`, `__module__`, a signature) reads the original's, so
- * `help()` and a package's re-export (`Tf.PrepareModule`) see the function they expect. */
+/** The original's description, read through the gate so `help()` and a package's re-export (`Tf.PrepareModule`)
+ * see the function they expect: only these names, never the original itself (a setter's `__func__`, a bound
+ * method's `__self__`: review-ocio-judge-r4-6c9ecaaf7f6, SHOULD-1). */
+static bool described(PyObject *name)
+{
+  for (const char *shown : {"__doc__", "__name__", "__qualname__", "__module__", "__text_signature__"}) {
+    if (PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, shown) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static PyObject *gate_object_getattr(PyObject *self, PyObject *name)
 {
   PyObject *found = PyObject_GenericGetAttr(self, name);
   const Gate &gate = *((GateObject *)self)->gate;
-  if (found == nullptr && gate.original != nullptr && PyErr_ExceptionMatches(PyExc_AttributeError)) {
+  if (found == nullptr && gate.original != nullptr && described(name) &&
+      PyErr_ExceptionMatches(PyExc_AttributeError))
+  {
     PyErr_Clear();
     found = PyObject_GetAttr(gate.original, name);
   }
@@ -392,9 +298,9 @@ bool gated(PyObject *raw)
     const bool inner = function != nullptr && Py_TYPE(function) == &gate_type;
     Py_XDECREF(function);
     PyErr_Clear();
-    return inner;
+    return inner || gated_entry(raw);
   }
-  return false;
+  return gated_entry(raw) || special_entry(raw);
 }
 
 /** \} */
@@ -437,6 +343,7 @@ void install_pipeline_entries()
 {
   if (gate_type_ready() != 0) {
     PyErr_Clear();
+    pipeline_install_failed("pipeline", "", "gate type"); /* Nothing below installed: no confined run starts. */
     return;
   }
 #ifdef WITH_USD
@@ -446,6 +353,7 @@ void install_pipeline_entries()
   special_prepare();
   install_hooks();
   gate_loaded_modules();
+  seal_loaded_ctypes(); /* `_ctypes` loaded already, under any name (bpy_angelo_guard_confine_ctypes.cc). */
 }
 
 /** \} */

@@ -44,22 +44,24 @@ class Watch:
         handlers = getattr(getattr(bpy, "app", None), "handlers", None)
         self._seen = handlers.persistent(seen) if hasattr(handlers, "persistent") else seen
 
-    def _pointer(self):
+    def _manager_uid(self):
+        """The window manager's session number: a new one (or one a file read renewed) has another. Never its
+        address, which a new window manager can take from a freed one."""
         manager = getattr(getattr(self.bpy, "context", None), "window_manager", None)
-        return manager.as_pointer() if hasattr(manager, "as_pointer") else None
+        return manager.session_uid if hasattr(manager, "session_uid") else None
 
     def start(self):
         global _active
         self._handlers = getattr(getattr(getattr(self.bpy, "app", None), "handlers", None), "load_post", None)
         if self._handlers is not None:
             self._handlers.append(self._seen)
-        self._manager, self._outer, _active = self._pointer(), _active, self
+        self._manager, self._outer, _active = self._manager_uid(), _active, self
         return self
 
     @property
     def replaced(self):
         removed = self._handlers is not None and not any(item is self._seen for item in self._handlers)
-        return self.loaded or removed or self._pointer() != self._manager
+        return self.loaded or removed or self._manager_uid() != self._manager
 
     def stop(self):
         """Whether the document was replaced; idempotent."""

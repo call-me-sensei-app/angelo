@@ -48,6 +48,7 @@ var _steps: Array[Dictionary] = []
 var _checks: Dictionary = {}
 var _notes: Dictionary = {}
 var _arrivals: Array[Dictionary] = []
+var _trace: Array[String] = []         # "<case> <type> <asset> <save>" of every saved/ended/opened, in arrival order.
 var _notices: Array[String] = []
 var _batch: int = 0
 var _batch_target: int = 0
@@ -114,6 +115,7 @@ func _process(delta: float) -> void:
 				_on_first_import = 5
 				_switch_at_import = 3
 				_switch_save = 6
+				_write_command("hold", {})   # crate.glb's save 5 is written only after Angelo switched to crate.blend.
 				_start_batch(SHORT_BATCH * 2)   # Room for: save, switch (Angelo opens the .blend), second save.
 				_go("switch")
 			elif _since() > 60.0:
@@ -127,6 +129,9 @@ func _process(delta: float) -> void:
 				_check("switch_first_asset_shown", true)
 				_check("switch_second_asset_shown", true)
 				_check("switch_saves_arrived_while_importing", _arrived_while_importing("switch", 2))
+				_check("switch_first_save_arrived_while_linked", _arrived_linked(GLB))
+				_check("switch_save_5_then_ended_then_opened", _in_order(["switch saved %s 5" % GLB,
+						"switch ended %s -1" % GLB, "switch opened %s -1" % BLEND]))
 				_notices.clear()
 				_on_first_import = 7
 				SlowImport.delay_ms = 500
@@ -244,14 +249,39 @@ func _arrived_while_importing(case_name: String, count: int = 1) -> bool:
 	return seen >= count
 
 
+## The "saved" for ``asset`` in the switch case reached the plugin while ``asset`` was still its link: Angelo said the
+## link ended only after that save's write-back (its save ended after Angelo's switch: angelo_side_busy holds it).
+func _arrived_linked(asset: String) -> bool:
+	for arrival: Dictionary in _arrivals:
+		if str(arrival.get("case", "")) == "switch" and str(arrival.get("asset", "")) == asset \
+				and str(arrival.get("linked", "")) == asset:
+			return true
+	return false
+
+
+## ``lines`` appear in ``_trace`` in this order (each after the one before).
+func _in_order(lines: Array) -> bool:
+	var at: int = -1
+	for line: String in lines:
+		var found: int = _trace.find(line, at + 1)
+		if found < 0:
+			return false
+		at = found
+	return true
+
+
 func _acked(number: int) -> bool:
 	return FileAccess.file_exists(_out.path_join("ack-%d.json" % number))
 
 
 func _on_frame(header: Dictionary, _payload: PackedByteArray) -> void:
-	if LinkClient.text_of(header.get("type")) == "saved":
+	var kind: String = LinkClient.text_of(header.get("type"))
+	if kind in ["saved", "ended", "opened"]:
+		_trace.append("%s %s %s %d" % [_phase, kind, LinkClient.text_of(header.get("asset")),
+				LinkClient.int_of(header.get("save")) if header.has("save") else -1])
+	if kind == "saved":
 		_arrivals.append({"case": _phase, "link_save": LinkClient.int_of(header.get("save")),
-				"asset": LinkClient.text_of(header.get("asset")),
+				"asset": LinkClient.text_of(header.get("asset")), "linked": _link.linked if _link != null else "",
 				"importing": EditorInterface.get_resource_filesystem().is_importing(),
 				"in_slow_file": SlowImport.active, "batch_pending": SlowImport.imported < _batch_target,
 				"scanning": EditorInterface.get_resource_filesystem().is_scanning(),
@@ -291,6 +321,7 @@ func _go(phase: String) -> void:
 func _finish(problem: String) -> void:
 	set_process(false)
 	_notes["arrivals"] = _arrivals
+	_notes["trace"] = _trace
 	_notes["notices"] = _notices
 	_notes["slow_files_imported"] = SlowImport.imported
 	_notes["display"] = DisplayServer.get_name()

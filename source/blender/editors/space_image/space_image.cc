@@ -46,6 +46,7 @@
 #include "ED_space_api.hh"
 #include "ED_transform.hh"
 #include "ED_util.hh"
+#include "ED_uv_inspect.hh"
 #include "ED_uvedit.hh"
 
 #include "NOD_compositor_gizmos.hh"
@@ -194,6 +195,7 @@ static void image_free(SpaceLink *sl)
   SpaceImage *simage = reinterpret_cast<SpaceImage *>(sl);
 
   BKE_scopes_free(&simage->scopes);
+  ed::uv_inspect::free_space(*simage);
 }
 
 /* spacetype; init callback, add handlers */

@@ -14,6 +14,7 @@ flow's error) and links back to Media Studio with the shared pill; the popup's m
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+from package_isolation import stubbed_modules  # noqa: E402  The package left as it was (no stand-in modules).
 
 import ast
 import contextlib
@@ -46,9 +47,9 @@ def fake_bpy():
 
 
 BPY, MODULES = fake_bpy()
-with mock.patch.dict(sys.modules, MODULES):
-    from angelo_agent import (chat_add_menu, flow_menu, flow_nodes, flow_open, flow_start, flow_templates, flow_window,
-                              input_policy)
+with stubbed_modules(MODULES):
+    from angelo_agent import (chat_add_menu, flow_menu, flow_menu_guard, flow_nodes, flow_open, flow_start,
+                              flow_templates, flow_window, grant_guard, input_policy)
 
 
 def measure(text, size):
@@ -70,7 +71,7 @@ def stubbed(**stubs):
     ``sys.modules``, so a module another test already imported must be swapped on the package too."""
     import angelo_agent
     with contextlib.ExitStack() as stack:
-        stack.enter_context(mock.patch.dict(sys.modules, dict(MODULES, **{
+        stack.enter_context(stubbed_modules(dict(MODULES, **{
             "angelo_agent." + name: module for name, module in stubs.items()})))
         for name, module in stubs.items():
             stack.enter_context(mock.patch.object(angelo_agent, name, module, create=True))
@@ -104,6 +105,27 @@ class FlowWindowTests(unittest.TestCase):
         roomy = flow_window.layout(2400, 900, 1.0, wide, "Image to 3D")["link"][2]
         self.assertTrue(roomy, "labelled when there is room")
 
+    def test_the_start_page_gives_its_line_the_room_no_button_takes(self):
+        """No flow open: no Add step or Run all, so the title and its why line use the bar to its end (uiux CW-5: at
+        1024 x 700 the why line was cut beside the empty room the buttons were kept for)."""
+        start = flow_window.layout(663, 900, 1.0, measure, "Generation Flows", steps=False)
+        flow = flow_window.layout(663, 900, 1.0, measure, "Generation Flows")
+        self.assertEqual(start["buttons"], [])
+        self.assertAlmostEqual(start["title"][0] + start["title_width"], 663 - flow_window.PAD)
+        self.assertGreater(start["title_width"], flow["title_width"])
+        paint = function("paint", "flow_window.py")
+        self.assertIn("steps=tree is not None", paint)
+        self.assertIn("line=line", paint)
+
+    def test_the_pills_label_drops_before_the_line_under_the_title_is_cut(self):
+        why = "Weitergehen: Generierungsschritte zu einem Flow verketten, den Sie erneut ausf\u00fchren k\u00f6nnen"
+        plain = flow_window.layout(663, 900, 1.0, measure, "Generierungs-Flows", steps=False)
+        lined = flow_window.layout(663, 900, 1.0, measure, "Generierungs-Flows", steps=False, line=why)
+        self.assertTrue(plain["link"][2], "labelled when the line is short")
+        if measure(why, flow_window.STATUS) > plain["title_width"]:
+            self.assertEqual(lined["link"][2], "", "icon only, so the line has the room")
+            self.assertGreater(lined["title_width"], plain["title_width"])
+
     def test_the_bar_says_what_the_hidden_sidebar_said_and_offers_stop_while_running(self):
         for running in (False, True):
             plan = flow_window.layout(1400, 900, 1.0, measure, "Image to 3D", running, link=False)
@@ -132,7 +154,7 @@ class FlowWindowTests(unittest.TestCase):
         cpp = (ROOT / "source/blender/editors/screen/area.cc").read_text()
         self.assertIn("if (is_hidden && area->runtime.angelo_owned)", cpp)
         dna = (ROOT / "source/blender/makesdna/DNA_screen_types.h").read_text()
-        runtime = dna.split("struct ScrArea_Runtime {", 1)[1].split("};", 1)[0]
+        runtime = dna.split("struct ScrArea_Runtime {", 1)[1].split("\n};", 1)[0]
         self.assertIn("char angelo_owned = 0;", runtime, "runtime only: reset on read, never a saved flag bit")
         self.assertNotIn("ANGELO", dna.split("enum eScrArea_Flag", 1)[1].split("};", 1)[0])
         rna = (ROOT / "source/blender/makesrna/intern/rna_screen.cc").read_text()
@@ -174,8 +196,8 @@ class FlowWindowTests(unittest.TestCase):
             self.assertIn(wcol, theme)
 
     def test_a_reopened_files_flow_window_is_still_a_flow_window(self):
-        saved = SimpleNamespace(as_pointer=lambda: 77, screen={flow_open.MARK: True})
-        other = SimpleNamespace(as_pointer=lambda: 78, screen={})
+        saved = SimpleNamespace(as_pointer=lambda: 77, session_uid=77, screen={flow_open.MARK: True})
+        other = SimpleNamespace(as_pointer=lambda: 78, session_uid=78, screen={})
         self.assertTrue(flow_open.marked(saved), "its screen carries the mark: it gets its bar back")
         self.assertFalse(flow_open.marked(other))
         show = function("show", "flow_open.py")
@@ -188,7 +210,7 @@ class FlowWindowTests(unittest.TestCase):
         rows = ([row(flow_open.NEW_ROW), row(flow_open.TEMPLATE_ROW + "a", "one two three"),
                  row(flow_open.TEMPLATE_ROW + "b", "x")] + [row(flow_open.TREE_ROW + str(i), "Your flow") for i in range(12)])
         wrap = lambda r: r["subtitle"].split()   # One word a line: a long why line wraps.
-        with mock.patch.dict(sys.modules, dict(MODULES, **{"angelo_agent.flow_open": flow_open})):
+        with stubbed_modules(dict(MODULES, **{"angelo_agent.flow_open": flow_open})):
             laid, left = flow_start.start_rows(rows, wrap, 1000, 2.0)
             small = flow_start.start_rows(rows[:5], wrap, 5000, 1.0)[1]
         self.assertLessEqual(sum(h for _, _, h in laid) + flow_start.ROW_H * 2.0, 1000 + 1e-6)
@@ -277,7 +299,7 @@ class FlowsMenuTests(unittest.TestCase):
         self.assertIn("bpy.ops.angelo.show_flows()", source("asset_browser_entry.py"), "the pill opens it too")
 
     def test_its_rows_are_the_plus_menus_flow_rows_with_section_labels(self):
-        with mock.patch.dict(sys.modules, MODULES):
+        with stubbed_modules(MODULES):
             menu, plus = flow_menu.flow_rows(), flow_open.menu_rows()
         self.assertEqual([row for row in menu if row["kind"] not in {"section", "header"}], plus,
                          "one registry, never two lists")
@@ -296,12 +318,12 @@ class FlowsMenuTests(unittest.TestCase):
                         "a template or one of your flows has no tile (studio_entry_points.rst, section 2)")
         self.assertEqual([row["subtitle"] for row in rows[-2:]], ["3 steps", "3 steps"],
                          "its size, never 'Your flow' again under Your flows (review P2)")
-        with mock.patch.dict(sys.modules, MODULES):
+        with stubbed_modules(MODULES):
             self.assertEqual(flow_open.size_text(SimpleNamespace(name="e", nodes=[])), "Empty", "never '0 steps'")
 
     def test_no_section_for_an_empty_list_of_flows(self):
         BPY.data.node_groups = []
-        with mock.patch.dict(sys.modules, MODULES):
+        with stubbed_modules(MODULES):
             labels = [row["label"] for row in flow_menu.flow_rows() if row["kind"] == "section"]
         self.assertEqual(labels, [flow_open.TEMPLATES])
 
@@ -341,8 +363,18 @@ class FlowsMenuTests(unittest.TestCase):
         for token in ("kit.CARD", "tk.RADIUS_PANEL", "ui_kit.focus_ring("):   # studio_entry_points.rst, section 4.
             self.assertIn(token, draw)
         self.assertEqual(flow_menu.row_height({"kind": "row"}), flow_menu.tk.ROW_HEIGHT)
-        plus = function("draw_rows", "chat_add_menu.py")   # A + menu group's page and its search results.
-        self.assertIn("draw_row(view, row, (rx, ry, rw, rh))", plus)
+        # A + menu group's page and its search results: draw_rows clips them to their list (scissor_rect) and _rows
+        # draws each row there.
+        self.assertIn("found, tip = _rows(view, state, popup, rows, rects,", function("draw_rows", "chat_add_menu.py"))
+        self.assertIn('popup["tip_due"] = tip', function("draw_rows", "chat_add_menu.py"))   # Drawn by chat_add_draw.draw.
+        # Every + menu tooltip (a tile's, a page row's, a result's) is drawn once, after the popup's clip scope ends:
+        # never cut by the list's or the popup's clip, never under the footer or scrollbar (2.2.0 review).
+        draw = function("draw", "chat_add_draw.py")
+        self.assertLess(draw.index("with scissor_rect.scope()"), draw.index("canvas_controls.tip("))
+        self.assertIn("\n    tip = state[\"popover\"].pop(\"tip_due\", None)", draw)   # At the function's level.
+        for name, module in (("_rows", "chat_add_menu.py"), ("draw_rows", "chat_add_menu.py"), ("_draw", "chat_add_draw.py")):
+            self.assertNotIn("canvas_controls.tip(", function(name, module), name)
+        self.assertIn("draw_row(view, row, (rx, ry, rw, rh))", function("_rows", "chat_add_menu.py"))
         self.assertIn("menu.wrap_subtitles(view, rows,", function("_list", "chat_add_draw.py"))
 
     def test_why_lines_wrap_and_are_never_cut(self):
@@ -412,6 +444,239 @@ class TopBarButtonTests(unittest.TestCase):
         self.assertIn("area = under_top_bar(window, event.mouse_x)", invoke)
         self.assertNotIn("context.region", invoke, "never the clicked region's edges")
         self.assertIn("or under_top_bar(window, x)", function("open_from_top_bar", "flow_menu.py"))
+
+
+class _FakeAuthority:
+    """In-memory stand-in for C's ``_bpy._angelo_guard`` surface state (AUD-W3-01)."""
+
+    def __init__(self, *, person_scope=True):
+        self.person_scope = person_scope
+        self.opened = {}       # win_ptr -> surface
+        self.regions = {}      # (win_ptr, surface) -> tuple of regions
+        self.owners = {}       # (win_ptr, surface) -> owner region pointer
+        self.tab_surface = {}  # win_ptr -> surface (consumed on focus, matching Authority::focus)
+        self.pressed = {}      # win_ptr -> (owner, x, y)
+        self.focused = {}      # win_ptr -> (surface, idname, digest)
+        self.covers = {}       # (win_ptr, surface) -> rect
+        self.log = []
+
+    def open_surface(self, win_ptr, surface):
+        self.log.append(("open_surface", win_ptr, surface))
+        if self.person_scope:
+            self.opened[win_ptr] = surface
+            return True
+        return False
+
+    def close_surface(self, win_ptr, surface):
+        self.log.append(("close_surface", win_ptr, surface))
+        if self.opened.get(win_ptr) == surface:
+            self.opened.pop(win_ptr, None)
+            if (self.focused.get(win_ptr) or ("",))[0] == surface:
+                self.focused.pop(win_ptr, None)
+
+    def consent_regions(self, win_ptr, surface, regions, owner):
+        self.log.append(("consent_regions", win_ptr, surface, len(regions), owner))
+        self.regions[(win_ptr, surface)] = tuple(regions)
+        self.owners[(win_ptr, surface)] = owner
+
+    def take_tab(self, win_ptr, surface):
+        self.log.append(("take_tab", win_ptr, surface))
+        self.tab_surface[win_ptr] = surface
+        return True
+
+    def note_press(self, win_ptr, owner, x, y):
+        self.log.append(("note_press", win_ptr, owner, x, y))
+        self.pressed[win_ptr] = (owner, x, y)
+
+    def focus(self, win_ptr, surface, idname, digest, moves=False):
+        self.log.append(("focus", win_ptr, surface, idname, digest))
+        if idname and self.focused.get(win_ptr) == (surface, idname, digest):
+            return True
+        if not idname and (self.focused.get(win_ptr) or ("",))[0] != surface:
+            return False
+        self.focused.pop(win_ptr, None)
+        if not idname:
+            return False
+        # Match bpy_angelo_guard_authority_keys.cc:131-149: require opened popover, Tab, or qualifying press.
+        tabbed = self.tab_surface.get(win_ptr) == surface
+        persons = (self.opened.get(win_ptr) == surface) or tabbed
+        pressed_in = False
+        if not tabbed and win_ptr in self.pressed:
+            press_owner, px, py = self.pressed[win_ptr]
+            if press_owner == self.owners.get((win_ptr, surface)):
+                for rx, ry, rw, rh, rid, rdig, _shield in self.regions.get((win_ptr, surface), ()):
+                    if rid == idname and rdig == digest and rx <= px < rx + rw and ry <= py < ry + rh:
+                        pressed_in = True
+                        break
+        if not (persons or pressed_in):
+            return False
+        self.focused[win_ptr] = (surface, idname, digest)
+        if tabbed:
+            self.tab_surface.pop(win_ptr, None)
+        return True
+
+    def cover(self, win_ptr, surface, rect, owner=None):
+        self.log.append(("cover", win_ptr, surface, rect))
+        if rect is None:
+            self.covers.pop((win_ptr, surface), None)
+        else:
+            self.covers[(win_ptr, surface)] = rect
+
+
+class NativeConsentSurfaceTests(unittest.TestCase):
+    """AUD-W3-01: every close/cancel/load_pre/unregister/error path closes C's flowmenu surface & clears state."""
+
+    def _window(self, ptr, area_ptr=500, reg_ptr=600):
+        region = SimpleNamespace(type='WINDOW', x=0, y=0, width=800, height=600,
+                                 as_pointer=lambda: reg_ptr, session_uid=reg_ptr)
+        space_cls = type("Space", (), {"draw_handler_add": classmethod(lambda cls, *a: object()),
+                                       "draw_handler_remove": classmethod(lambda cls, *a: None)})
+        area = SimpleNamespace(type='VIEW_3D', x=0, y=0, width=800, height=600, regions=[region],
+                               spaces=SimpleNamespace(active=space_cls()), as_pointer=lambda: area_ptr,
+                               session_uid=area_ptr, tag_redraw=lambda: None)
+        return SimpleNamespace(as_pointer=lambda: ptr, session_uid=ptr, width=800, height=600,
+                               screen=SimpleNamespace(areas=[area]),
+                               cursor_modal_set=lambda *a: None, cursor_modal_restore=lambda: None), area, region
+
+    def _open_and_draw(self, guard, win_ptr=101, reg_ptr=600, *, modal_add=None, menu=None, extra_windows=()):
+        win, area, region = self._window(win_ptr, reg_ptr=reg_ptr)
+        wm = SimpleNamespace(windows=[*extra_windows, win], modal_handler_add=modal_add or (lambda op: True))
+        BPY.context = SimpleNamespace(window=win, area=area, region=region, window_manager=wm)
+        BPY.app.handlers.load_pre = []
+        op = flow_menu.ANGELO_OT_flow_menu()
+        op.menu, op.anchor, op.top = menu or flow_menu.FLOWS, 100.0, 0.0
+        event = SimpleNamespace(mouse_x=100, mouse_y=500)
+        authority = SimpleNamespace(available=lambda: True, GUARD=guard)
+        chat_toggle = SimpleNamespace(redraw_top_bars=lambda: None)
+        chat_view = SimpleNamespace(ui_scale=lambda: 1.0)
+        with mock.patch.object(grant_guard, "_authority", lambda: authority), \
+                mock.patch.object(flow_menu, "rows", lambda m, w: [{"kind": "row", "label": "New", "value": "n"}]), \
+                stubbed(chat_toggle=chat_toggle, chat_view=chat_view):
+            op.invoke(BPY.context, event)
+            if flow_menu._open is not None:
+                flow_menu._open["layout"] = flow_menu.layout(flow_menu._open["rows"], 100, 800, 600)
+                flow_menu._open["cursor"], flow_menu._open["keyboard"], flow_menu._open["scale"] = 0, True, 1.0
+                flow_menu_guard.consent_regions(flow_menu._open, region)
+        return op, win, wm, authority, chat_toggle
+
+    def tearDown(self):
+        flow_menu._open = None
+        flow_menu._handlers.clear()
+        flow_menu_guard._regions.clear()
+
+    def test_keyboard_focus_dismiss_clears_opened_regions_focus_and_cover(self):
+        guard = _FakeAuthority(person_scope=True)
+        _op, _win, _wm, authority, chat_toggle = self._open_and_draw(guard, win_ptr=101, reg_ptr=601)
+        self.assertEqual(guard.opened.get(101), flow_menu_guard.SURFACE)
+        self.assertTrue(guard.regions.get((101, flow_menu_guard.SURFACE)))
+        self.assertIn(101, guard.focused)
+        self.assertIn((101, flow_menu_guard.SURFACE), guard.covers)
+        with mock.patch.object(grant_guard, "_authority", lambda: authority), stubbed(chat_toggle=chat_toggle):
+            flow_menu.close("escape")
+        self.assertEqual(guard.opened, {})
+        self.assertEqual(guard.regions.get((101, flow_menu_guard.SURFACE)), ())
+        self.assertEqual(guard.focused, {})
+        self.assertEqual(guard.covers, {})
+
+    def test_load_pre_and_unregister_close_native_surface_even_when_window_is_gone(self):
+        for path in ("load_pre", "unregister"):
+            # Live window at load_pre / unregister: closes C's surface, regions, focus and cover.
+            with self.subTest(path=path, window="live"):
+                guard = _FakeAuthority(person_scope=True)
+                _op, _win, _wm, authority, _ct = self._open_and_draw(guard, win_ptr=202, reg_ptr=602)
+                with mock.patch.object(grant_guard, "_authority", lambda: authority):
+                    if path == "load_pre":
+                        flow_menu._load_pre()
+                    else:
+                        flow_menu.unregister()
+                self.assertIsNone(flow_menu._open)
+                self.assertEqual(flow_menu_guard._regions, {})
+                self.assertEqual(guard.opened, {})
+                self.assertEqual(guard.regions.get((202, flow_menu_guard.SURFACE)), ())
+                self.assertEqual(guard.focused, {})
+                self.assertEqual(guard.covers, {})
+            # Window already gone (C's window teardown already dropped its native state): forget drops Python state
+            # without passing a dead address or bare session number to C (b7ea6522053).
+            with self.subTest(path=path, window="gone"):
+                guard = _FakeAuthority(person_scope=True)
+                _op, _win, wm, authority, _ct = self._open_and_draw(guard, win_ptr=203, reg_ptr=603)
+                wm.windows.clear()
+                with mock.patch.object(grant_guard, "_authority", lambda: authority):
+                    if path == "load_pre":
+                        flow_menu._load_pre()
+                    else:
+                        flow_menu.unregister()
+                self.assertIsNone(flow_menu._open)
+                self.assertEqual(flow_menu_guard._regions, {})
+                self.assertFalse(any(e[0] == "close_surface" for e in guard.log))
+
+    def test_modal_handler_failure_and_cancel_close_native_surface(self):
+        # 1. modal_handler_add raises -> paired close_surface
+        guard = _FakeAuthority(person_scope=True)
+        with self.assertRaises(RuntimeError):
+            self._open_and_draw(guard, win_ptr=301, modal_add=mock.Mock(side_effect=RuntimeError("no modal")))
+        self.assertIsNone(flow_menu._open)
+        self.assertEqual(guard.opened, {})
+        self.assertIn(("close_surface", 301, flow_menu_guard.SURFACE), guard.log)
+        # 2. modal_handler_add returns False -> CANCELLED + closed
+        guard2 = _FakeAuthority(person_scope=True)
+        _op, _win, _wm, authority, chat_toggle = self._open_and_draw(guard2, win_ptr=302, modal_add=lambda op: False)
+        self.assertIsNone(flow_menu._open)
+        self.assertEqual(guard2.opened, {})
+        # 3. Blender calls operator.cancel(context) -> closed (and ignores stale token)
+        guard3 = _FakeAuthority(person_scope=True)
+        op, _win, _wm, authority3, chat_toggle3 = self._open_and_draw(guard3, win_ptr=303, reg_ptr=603)
+        stale = flow_menu.ANGELO_OT_flow_menu()
+        stale.token = object()
+        with mock.patch.object(grant_guard, "_authority", lambda: authority3), stubbed(chat_toggle=chat_toggle3):
+            stale.cancel(BPY.context)
+            self.assertEqual(guard3.opened.get(303), flow_menu_guard.SURFACE, "stale cancel leaves active menu open")
+            op.cancel(BPY.context)
+        self.assertIsNone(flow_menu._open)
+        self.assertEqual(guard3.opened, {})
+        self.assertEqual(guard3.regions.get((303, flow_menu_guard.SURFACE)), ())
+
+    def test_held_out_window_replacement_code_opened_focus_and_confined_cleanup(self):
+        # Held-out 1: replacing a menu on W1 with a menu on W2 cleans W1 completely.
+        guard = _FakeAuthority(person_scope=True)
+        _op1, w1, _wm1, auth, ct = self._open_and_draw(guard, win_ptr=401, reg_ptr=701, menu=flow_menu.FLOWS)
+        _op2, _w2, _wm2, auth2, ct2 = self._open_and_draw(guard, win_ptr=402, reg_ptr=702, menu=flow_menu.ENGINES,
+                                                          extra_windows=(w1,))
+        self.assertNotIn(401, guard.opened)
+        self.assertEqual(guard.regions.get((401, flow_menu_guard.SURFACE)), ())
+        self.assertNotIn(401, guard.focused)
+        self.assertNotIn((401, flow_menu_guard.SURFACE), guard.covers)
+        self.assertEqual(guard.opened.get(402), flow_menu_guard.SURFACE)
+        # Held-out 2: code-opened menu (person_scope=False) rejects unbacked focus, accepts focus from a
+        # qualifying press (matching Authority::focus) or a synthetic Tab authority state (flow_menu itself has
+        # no Tab handler; synthetic_tab exercises cleanup of any non-opened focus C accepted), and clears it on close.
+        with mock.patch.object(grant_guard, "_authority", lambda: auth2), stubbed(chat_toggle=ct2):
+            flow_menu.close("done")
+        for source in ("press", "synthetic_tab"):
+            with self.subTest(focus_source=source):
+                guard_code = _FakeAuthority(person_scope=False)
+                _op3, _w3, _wm3, auth3, ct3 = self._open_and_draw(guard_code, win_ptr=403, reg_ptr=703)
+                self.assertNotIn(403, guard_code.opened)
+                self.assertNotIn(403, guard_code.focused, "code-opened menu gets no focus without press or Tab")
+                region = BPY.context.region
+                if source == "press":
+                    rx, ry, _rw, _rh, *_ = guard_code.regions[(403, flow_menu_guard.SURFACE)][0]
+                    guard_code.note_press(403, 703, rx + 2, ry + 2)
+                else:
+                    # Synthetic Authority::take_tab state (flow_menu has no Tab handler; verifies closed() clears it).
+                    guard_code.take_tab(403, flow_menu_guard.SURFACE)
+                with mock.patch.object(grant_guard, "_authority", lambda: auth3), stubbed(chat_toggle=ct3):
+                    flow_menu_guard.consent_regions(flow_menu._open, region)
+                    self.assertIn(403, guard_code.focused, "C accepts focus backed by " + source)
+                    flow_menu.close("escape")
+                self.assertNotIn(403, guard_code.focused, "dismissal clears accepted focus on code-opened menu")
+        # Held-out 3: inside agent script, grant_guard.closed skips close_surface while regions still clear to ().
+        guard_script = _FakeAuthority(person_scope=True)
+        _op4, w4, _wm4, auth4, _ct4 = self._open_and_draw(guard_script, win_ptr=404, reg_ptr=704)
+        with mock.patch.object(grant_guard, "_authority", lambda: auth4), grant_guard.agent_script():
+            flow_menu_guard.closed(w4)
+        self.assertEqual(guard_script.regions.get((404, flow_menu_guard.SURFACE)), ())
+        self.assertFalse(any(e[0] == "close_surface" for e in guard_script.log))
 
 
 if __name__ == "__main__":

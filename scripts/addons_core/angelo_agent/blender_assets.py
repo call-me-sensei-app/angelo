@@ -44,8 +44,9 @@ def require_undo():
 def configuration():
     import bpy
     prefs = bpy.context.preferences
+    from . import fixed_folders   # The online listing's cache: a fixed folder, registered at startup.
     return (Path(bpy.utils.system_resource('DATAFILES', path='assets')).resolve(),
-            Path(bpy.types.AssetLibrary.online_assets_cache_path()).resolve(),
+            fixed_folders.register(bpy.types.AssetLibrary.online_assets_cache_path()).resolve(),
             bpy.types.AssetLibrary.online_assets_url(), tuple(bpy.app.version[:2]),
             bool(prefs.asset_libraries.use_online_essentials
                  and prefs.experimental.use_remote_asset_libraries), bool(bpy.app.online_access))

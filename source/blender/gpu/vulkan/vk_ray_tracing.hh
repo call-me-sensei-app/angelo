@@ -26,7 +26,7 @@ class VKTopLevelAS : public TopLevelAS {
   uint32_t max_primitive_count_;
 
   /** Backing buffer for the VkAccelerationStructure handle.  */
-  VKBuffer buffer_;
+  std::unique_ptr<VKBuffer> buffer_;
   /** Create info for building the acceleration structure using the render graph.  */
   render_graph::VKBuildAccelerationStructureNode::CreateInfo build_acceleration_structure_info_ =
       {};
@@ -43,6 +43,10 @@ class VKTopLevelAS : public TopLevelAS {
   void update_instance(InstanceID instance_id, const float4x4 &mat, uint8_t mask) override;
   void build() override;
   void bind(int slot) override;
+  bool is_valid() const override
+  {
+    return vk_acceleration_structure_ != VK_NULL_HANDLE && !is_dirty_;
+  }
 
   VkAccelerationStructureKHR vk_acceleration_structure() const
   {
@@ -52,7 +56,12 @@ class VKTopLevelAS : public TopLevelAS {
 
   const VKResourceWithHandle<VkBuffer> &vk_buffer() const  // TODO: Rename?
   {
-    return buffer_.resource();
+    return buffer_->resource();
+  }
+
+  bool has_device_address() const
+  {
+    return vk_device_address_ != 0;
   }
 
   VkDeviceAddress vk_device_address() const
@@ -90,6 +99,11 @@ class VKBottomLevelAS : public BottomLevelAS {
   const VKResourceWithHandle<VkBuffer> &vk_buffer() const  // TODO: Rename?
   {
     return buffer_.resource();
+  }
+
+  bool has_device_address() const
+  {
+    return vk_device_address_ != 0;
   }
 
   VkDeviceAddress vk_device_address() const

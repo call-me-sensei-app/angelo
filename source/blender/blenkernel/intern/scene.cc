@@ -12,7 +12,10 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <optional>
+#include <sstream>
+#include <utility>
 
 #include "MEM_guardedalloc.h"
 
@@ -46,6 +49,7 @@
 #include "BLI_math_base_c.hh"
 #include "BLI_math_rotation_c.hh"
 #include "BLI_path_utils.hh"
+#include "BLI_serialize.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
 #include "BLI_threads.hh"
@@ -55,6 +59,8 @@
 
 #include "BLT_translation.hh"
 
+#include "BKE_angelo_document_resume.hh"
+#include "BKE_angelo_free_watch.hh"
 #include "BKE_action.hh"
 #include "BKE_anim_data.hh"
 #include "BKE_angelo_stage_links.hh"
@@ -105,6 +111,7 @@
 #include "RE_engine.h"
 
 #include "RNA_access.hh"
+#include "RNA_path.hh"
 
 #include "SEQ_iterator.hh"
 #include "SEQ_sequencer.hh"
@@ -120,6 +127,9 @@
 #include "versioning_common.hh"
 
 namespace blender {
+
+/* Called from lib_id.cc before in-place library path rebasing. */
+void BKE_angelo_scene_localize_job_recovery(Scene &scene);
 
 /* -------------------------------------------------------------------- */
 /** \name Scene Data-Block
@@ -284,6 +294,243 @@ static void scene_init_data(ID *id)
   scene->runtime = MEM_new<SceneRuntime>(__func__);
 }
 
+static constexpr const char *ANGELO_JOB_RESTORE = "_angelo_job_restore";
+static constexpr const char *ANGELO_JOB_RECOVERY_EVIDENCE = "_angelo_job_recovery_evidence";
+
+/** Restore a scalar owned by this scene, without updates or writes to referenced IDs. The paths
+ * come from job_settings.py, which can also record settings on shared compositor nodes or objects. */
+static bool angelo_scene_job_value(Scene &scene,
+                                   const StringRefNull path,
+                                   const io::serialize::Value &value,
+                                   const bool apply)
+{
+  const auto *string = value.as_string_value();
+  if (path == "render.engine" && string) {
+    /* RNA's engine enum requires a context. Here only the copy's stored engine identifier changes. */
+    const char *engine = string->value().c_str();
+    if (apply && RE_engines_is_registered(engine)) {
+      STRNCPY_UTF8(scene.r.engine, engine);
+    }
+    return string->value() == scene.r.engine;
+  }
+  if (!(path.startswith("render.") || path.startswith("cycles.") || path == "frame_start" ||
+        path == "frame_end"))
+  {
+    return false;
+  }
+
+  PointerRNA root = RNA_id_pointer_create(&scene.id);
+  PointerRNA owner;
+  PropertyRNA *property = nullptr;
+  if (!RNA_path_resolve_property(&root, path.c_str(), &owner, &property) ||
+      owner.owner_id != &scene.id || RNA_property_array_check(property) ||
+      !RNA_property_editable_flag(&owner, property))
+  {
+    return false;
+  }
+  if (const auto *boolean = value.as_boolean_value();
+      boolean && RNA_property_type(property) == PROP_BOOLEAN)
+  {
+    if (apply) {
+      RNA_property_boolean_set(&owner, property, boolean->value());
+    }
+    return RNA_property_boolean_get(&owner, property) == boolean->value();
+  }
+  if (const auto *integer = value.as_int_value();
+      integer && RNA_property_type(property) == PROP_INT && std::in_range<int>(integer->value()))
+  {
+    if (apply) {
+      RNA_property_int_set(&owner, property, int(integer->value()));
+    }
+    return RNA_property_int_get(&owner, property) == integer->value();
+  }
+  if (const auto *number = value.as_double_value();
+      number && RNA_property_type(property) == PROP_FLOAT)
+  {
+    const float original = float(number->value());
+    if (apply) {
+      RNA_property_float_set(&owner, property, original);
+    }
+    return RNA_property_float_get(&owner, property) == original;
+  }
+  if (string && RNA_property_type(property) == PROP_STRING) {
+    if (apply) {
+      RNA_property_string_set(&owner, property, string->value().c_str());
+    }
+    return RNA_property_string_get(&owner, property) == string->value();
+  }
+  int enum_value;
+  if (string && RNA_property_type(property) == PROP_ENUM &&
+      RNA_property_enum_value(nullptr, &owner, property, string->value().c_str(), &enum_value))
+  {
+    if (apply) {
+      RNA_property_enum_set(&owner, property, enum_value);
+    }
+    return RNA_property_enum_get(&owner, property) == enum_value;
+  }
+  return false;
+}
+
+static std::string angelo_scene_restore_copy_settings(
+    Scene &scene,
+    const IDProperty &tag,
+    const bool from_library,
+    const std::shared_ptr<io::serialize::ArrayValue> &copied_resources = nullptr)
+{
+  using namespace io::serialize;
+  JsonFormatter json;
+  if (tag.type != IDP_STRING || tag.subtype != IDP_STRING_SUB_UTF8) {
+    return R"({"unknown":[{"unreadable_restore_record":true}]})";
+  }
+  std::istringstream input(IDP_string_get(&tag));
+  const std::unique_ptr<Value> value = json.deserialize(input);
+  const DictionaryValue *record = value ? value->as_dictionary_value() : nullptr;
+  if (record == nullptr) {
+    return R"({"unknown":[{"unreadable_restore_record":true}]})";
+  }
+
+  auto pending = std::make_shared<DictionaryValue>();
+  if (const DictionaryValue *values = record->lookup_dict("values")) {
+    const Span<DictionaryValue::Item> settings = values->elements();
+    auto unresolved = std::make_shared<DictionaryValue>();
+    /* Like the live restore, allow settings that constrain each other to settle (e.g. image format
+     * and depth). Read back the final state because a later setter can coerce an earlier value. */
+    for (int attempt = 0; attempt < 3; attempt++) {
+      for (int64_t i = settings.size() - 1; i >= 0; i--) {
+        const auto &[path, original] = settings[i];
+        if (!angelo_scene_job_value(scene, path, *original, false)) {
+          angelo_scene_job_value(scene, path, *original, true);
+        }
+      }
+    }
+    for (const auto &[path, original] : settings) {
+      if (!angelo_scene_job_value(scene, path, *original, false)) {
+        unresolved->append(path, original);
+      }
+    }
+    if (!unresolved->elements().is_empty()) {
+      pending->append("values", unresolved);
+    }
+  }
+  const DictionaryValue *extras = record->lookup_dict("extras");
+  if (AnimData *adt = BKE_animdata_from_id(&scene.id)) {
+    const ArrayValue *held = extras ? extras->lookup_array("held_channels") : nullptr;
+    auto unresolved = std::make_shared<ArrayValue>();
+    if (held) {
+      for (const auto &item : held->elements()) {
+        const DictionaryValue *channel = item->as_dictionary_value();
+        if (channel && channel->lookup_str("source").value_or("") == "drivers") {
+          const auto path = channel->lookup_str("path");
+          const auto index = channel->lookup_int("index");
+          if (path && index && std::in_range<int>(*index)) {
+            if (FCurve *curve = BKE_fcurve_find(&adt->drivers, path->c_str(), int(*index))) {
+              curve->flag &= ~FCURVE_MUTED;
+              continue;
+            }
+          }
+        }
+        /* Actions (including NLA actions) can still be shared with the original. */
+        unresolved->append(item);
+      }
+    }
+    if (!unresolved->elements().is_empty()) {
+      pending->append("held_channels", unresolved);
+    }
+  }
+  if (copied_resources) {
+    pending->append("copied_resources", copied_resources);
+  }
+  if (from_library && extras) {
+    /* References in the library can still lead to staged bake data. Only the owning file can
+     * safely recover it. Retain the plain records for inspection in the localized scene. */
+    for (const char *key : {"bake_maps", "bake_nodes", "bake_image"}) {
+      if (const auto *resource_notes = extras->lookup(key)) {
+        pending->append(key, *resource_notes);
+      }
+    }
+  }
+  if (pending->elements().is_empty()) {
+    return {};
+  }
+  DictionaryValue evidence;
+  evidence.append_array(std::string(record->lookup_str("job").value_or("unknown")))->append(pending);
+  std::ostringstream output;
+  json.serialize(output, evidence);
+  return output.str();
+}
+
+/** Shared by the scene copy hook, Copy Settings and in-place Make Local. Only the original can
+ * recover resources. A derived scene can restore its own settings and retain passive evidence. */
+static void angelo_scene_detach_job_recovery(Scene &scene,
+                                            const bool do_id_user,
+                                            const bool restore_settings,
+                                            const bool from_library)
+{
+  IDProperty *properties = scene.id.properties;
+  if (properties == nullptr) {
+    return;
+  }
+  const IDProperty *tag = IDP_GetPropertyFromGroup(properties, ANGELO_JOB_RESTORE);
+  const std::string evidence = restore_settings && tag ?
+                                   angelo_scene_restore_copy_settings(scene, *tag, from_library) :
+                                   std::string();
+  for (const char *name : {ANGELO_JOB_RESTORE,
+                           ANGELO_JOB_RECOVERY_EVIDENCE,
+                           "_angelo_bake_resources",
+                           "_angelo_bake_scratch_images",
+                           "_angelo_bake_ownership"})
+  {
+    if (IDProperty *property = IDP_GetPropertyFromGroup(properties, name)) {
+      IDP_RemoveFromGroup(properties, property);
+      IDP_FreeProperty_ex(property, do_id_user);
+    }
+  }
+  if (!evidence.empty()) {
+    IDP_ReplaceInGroup(properties, bke::idprop::create(ANGELO_JOB_RECOVERY_EVIDENCE, evidence).release());
+  }
+}
+
+void BKE_angelo_scene_localize_job_recovery(Scene &scene)
+{
+  angelo_scene_detach_job_recovery(
+      scene, /*do_id_user=*/true, /*restore_settings=*/true, /*from_library=*/true);
+}
+
+static bool angelo_bake_resource_marked(const ID &id, const char *token)
+{
+  const IDProperty *marks = IDP_GetPropertyFromGroup_null(id.properties, "_angelo_bake_ownership");
+  return marks && marks->type == IDP_GROUP && IDP_group_lookup_int(*marks, token) == 1;
+}
+
+/** Full Copy can duplicate ordinary collection or material contents that the job staged there.
+ * Report actual new IDs as evidence without giving the new scene authority to recover them. */
+static void angelo_scene_record_copied_bake_resources(const Scene &source, Scene &copy)
+{
+  const IDProperty *tag = IDP_GetPropertyFromGroup_null(source.id.properties, ANGELO_JOB_RESTORE);
+  IDProperty *refs = IDP_GetPropertyFromGroup_null(source.id.properties, "_angelo_bake_resources");
+  if (tag == nullptr || refs == nullptr || refs->type != IDP_GROUP) {
+    return;
+  }
+  auto copied = std::make_shared<io::serialize::ArrayValue>();
+  IDP_foreach_property(refs, IDP_TYPE_FILTER_ID, [&](IDProperty *property) {
+    const ID *resource = IDP_ID_get(property);
+    if (resource && resource->newid && angelo_bake_resource_marked(source.id, property->name) &&
+        angelo_bake_resource_marked(*resource, property->name))
+    {
+      auto entry = copied->append_dict();
+      entry->append_str("type", BKE_idtype_idcode_to_name(resource->id_type()));
+      entry->append_str("source", resource->name + 2);
+      entry->append_str("copy", resource->newid->name + 2);
+    }
+  });
+  if (!copied->elements().is_empty()) {
+    const std::string evidence = angelo_scene_restore_copy_settings(
+        copy, *tag, ID_IS_LINKED(&source.id), copied);
+    IDP_ReplaceInGroup(IDP_EnsureProperties(&copy.id),
+                       bke::idprop::create(ANGELO_JOB_RECOVERY_EVIDENCE, evidence).release());
+  }
+}
+
 static void scene_copy_data(Main *bmain,
                             std::optional<Library *> owner_library,
                             ID *id_dst,
@@ -387,6 +634,10 @@ static void scene_copy_data(Main *bmain,
   bke::compositor::copy_effects(*scene_dst, *scene_src, flag_subdata);
 
   scene_dst->runtime = MEM_new<SceneRuntime>(__func__);
+  /* Evaluated scenes use the job's effective render settings. Main will count references from
+   * a user copy after this callback, so discarding copied properties here does not decrement IDs. */
+  angelo_scene_detach_job_recovery(
+      *scene_dst, false, (flag & LIB_ID_CREATE_NO_MAIN) == 0, ID_IS_LINKED(&scene_src->id));
 }
 
 static void scene_free_data(ID *id)
@@ -1085,7 +1336,7 @@ static void scene_blend_write_compositor_forward_compat(Scene &scene,
 
   temp_nodetree_copy->id.flag |= ID_FLAG_EMBEDDED_DATA;
   temp_nodetree_copy->owner_id = &scene.id;
-  temp_nodetree_copy->id.lib = scene.id.lib;
+  bke::id::id_lib_set(temp_nodetree_copy->id, scene.id.lib);
   /* Set deprecated chunksize for forward compatibility. */
   temp_nodetree_copy->chunksize = 256;
 
@@ -1613,7 +1864,7 @@ static void scene_blend_read_after_liblink(BlendLibReader *reader, ID *id)
     sce->flag |= SCE_READFILE_LIBLINK_NEED_SETSCENE_CHECK;
   }
 #endif
-  if (ID_IS_LINKED(sce)) {
+  if (ID_IS_LINKED(sce) && !BLO_read_lib_preserve_nla_tweakmode(reader)) {
     /* Linked scenes never have NLA tweak mode enabled. This works in concert with code in
      * BKE_animdata_blend_read_data, which also ensures that linked AnimData structs are never
      * linked in NLA tweak mode. */
@@ -1729,18 +1980,17 @@ static void remove_sequencer_fcurves(Scene *sce)
     return;
   }
 
-  animrig::Channelbag *channelbag = channelbag_for_action_slot(*action_and_slot->first,
-                                                               action_and_slot->second->handle);
-  if (!channelbag) {
-    return;
-  }
+  /* Angelo: every layer's channelbag, so no layer keeps curves of the removed strips. */
+  for (animrig::Channelbag *channelbag : animrig::channelbags_for_action_slot(
+           *action_and_slot->first, action_and_slot->second->handle))
+  {
+    /* Create a copy of the F-Curve pointers, so iteration is safe while they are removed. */
+    Vector<FCurve *> fcurves = channelbag->fcurves();
 
-  /* Create a copy of the F-Curve pointers, so iteration is safe while they are removed. */
-  Vector<FCurve *> fcurves = channelbag->fcurves();
-
-  for (FCurve *fcurve : fcurves) {
-    if (strstr(fcurve->rna_path().c_str(), "sequence_editor.strips_all")) {
-      channelbag->fcurve_remove(*fcurve);
+    for (FCurve *fcurve : fcurves) {
+      if (strstr(fcurve->rna_path().c_str(), "sequence_editor.strips_all")) {
+        channelbag->fcurve_remove(*fcurve);
+      }
     }
   }
 }
@@ -1916,12 +2166,33 @@ void BKE_scene_copy_data_eevee(Scene *sce_dst, const Scene *sce_src)
   sce_dst->eevee = dna::shallow_copy(sce_src->eevee);
 }
 
+bool bke::id::bake_before_scene_copy(const Main *bmain,
+                                     const Scene &scene,
+                                     const bool settings_only,
+                                     ReportList *reports)
+{
+  return bake_before_copy(
+      [&](BakeCopyIDVisitor visit) { visit(scene.id); },
+      reports,
+      bmain,
+      [&](LibraryIDLinkCallbackData *) { return !settings_only; });
+}
+
 Scene *BKE_scene_duplicate(Main *bmain,
                            Scene *sce,
                            eSceneCopyMethod type,
                            eDupli_ID_Flags duplicate_flags,
                            /*eLibIDDuplicateFlags*/ uint duplicate_options)
 {
+  const bool is_subprocess = (duplicate_options & LIB_ID_DUPLICATE_IS_SUBPROCESS) != 0;
+  if (is_subprocess) {
+    /* Returning null mid-copy would leave the caller's batch partially duplicated.
+     * The enclosing operation owns preflight for all of its inputs. */
+    bke::id::bake_before_id_edit(bmain, sce->id, bke::id::BakeInputEdit::Copy);
+  }
+  else if (!bke::id::bake_before_scene_copy(bmain, *sce, type == SCE_COPY_EMPTY)) {
+    return nullptr;
+  }
   Scene *sce_copy;
 
   /* TODO: this should/could most likely be replaced by call to more generic code at some point...
@@ -1972,6 +2243,9 @@ Scene *BKE_scene_duplicate(Main *bmain,
 
     sce_copy->preview = nullptr;
 
+    /* Copy Settings uses IDP_CopyProperty, which already counted the copied ID references. */
+    angelo_scene_detach_job_recovery(
+        *sce_copy, /*do_id_user=*/true, /*restore_settings=*/true, /*from_library=*/false);
     return sce_copy;
   }
 
@@ -1983,7 +2257,6 @@ Scene *BKE_scene_duplicate(Main *bmain,
    *
    * TODO: At some point it would be nice to deduplicate this logic and move common behavior into
    * generic ID management code, with IDType callbacks for specific duplication behavior only. */
-  const bool is_subprocess = (duplicate_options & LIB_ID_DUPLICATE_IS_SUBPROCESS) != 0;
   const bool is_root_id = (duplicate_options & LIB_ID_DUPLICATE_IS_ROOT_ID) != 0;
   const int copy_flags = LIB_ID_COPY_DEFAULT;
 
@@ -2102,6 +2375,7 @@ Scene *BKE_scene_duplicate(Main *bmain,
       }
     }
     FOREACH_SCENE_OBJECT_END;
+    angelo_scene_record_copied_bake_resources(*sce, *sce_copy);
   }
   else {
     /* Remove sequencer if not full copy */
@@ -2793,10 +3067,15 @@ static void scene_graph_update_tagged(Depsgraph *depsgraph, Main *bmain, bool on
   if (only_if_tagged && DEG_is_fully_evaluated(depsgraph)) {
     return;
   }
+  /* Angelo: its handlers and drivers never replace the document it resumes in. */
+  const bke::angelo::DocumentResumeScope resume_scope;
 
   Scene *scene = DEG_get_input_scene(depsgraph);
   ViewLayer *view_layer = DEG_get_input_view_layer(depsgraph);
   bool used_multiple_passes = false;
+  /* Angelo: a handler can free the scene or its graph (removing the scene or its view layer):
+   * never resume in them (BKE_angelo_free_watch.hh). */
+  const bke::angelo::FreeWatch free_watch(scene, depsgraph);
 
   /* Angelo: an agent's private stage scene runs the callbacks on every evaluation, also one that
    * only rebuilds relations (no ID tagged yet): the add-on checks every link and path the stage's
@@ -2805,7 +3084,7 @@ static void scene_graph_update_tagged(Depsgraph *depsgraph, Main *bmain, bool on
   if (run_callbacks) {
     BKE_callback_exec_id(bmain, &scene->id, BKE_CB_EVT_DEPSGRAPH_UPDATE_PRE);
   }
-  if (!BKE_checkpoint_callback_observation_valid(bmain)) { return; }
+  if (!BKE_checkpoint_callback_observation_valid(bmain) || free_watch.freed()) { return; }
 
   /* Cannot limit this to the currently evaluated scene/view layer, as the depsgraph may have
    * dependencies on others, see e.g. #158225, which pulls in another scene. */
@@ -2832,7 +3111,7 @@ static void scene_graph_update_tagged(Depsgraph *depsgraph, Main *bmain, bool on
     /* Private Restore callbacks may edit runtime during the current operation. Stop before
      * any later generated refresh; the outer owned transaction preserves the captured edits.
      * Outside the call-local checkpoint observer this check is always true. */
-    if (!BKE_checkpoint_callback_observation_valid(bmain)) { return; }
+    if (!BKE_checkpoint_callback_observation_valid(bmain) || free_watch.freed()) { return; }
     /* Update sound system. */
     BKE_scene_update_sound(depsgraph, bmain);
     /* Notify python about depsgraph update. */
@@ -2840,7 +3119,7 @@ static void scene_graph_update_tagged(Depsgraph *depsgraph, Main *bmain, bool on
       BKE_callback_exec_id_depsgraph(
           bmain, &scene->id, depsgraph, BKE_CB_EVT_DEPSGRAPH_UPDATE_POST);
 
-      if (!BKE_checkpoint_callback_observation_valid(bmain)) { return; }
+      if (!BKE_checkpoint_callback_observation_valid(bmain) || free_watch.freed()) { return; }
 
       /* It is possible that the custom callback modified scene and removed some IDs from the main
        * database. In this case DEG_editors_update() will crash because it iterates over all IDs
@@ -2890,16 +3169,41 @@ void BKE_scene_graph_evaluated_ensure(Depsgraph *depsgraph, Main *bmain)
   scene_graph_update_tagged(depsgraph, bmain, true);
 }
 
+bool BKE_scene_graph_evaluate_for_preview(Depsgraph *depsgraph, Main *bmain)
+{
+  BLI_assert(BLI_thread_is_main());
+  if (DEG_evaluated_scene_is_available(depsgraph)) {
+    return true;
+  }
+  Scene *scene = DEG_get_input_scene(depsgraph);
+  if (BKE_angelo_is_stage_scene(*scene)) {
+    return false; /* Its evaluations are released only by the add-on's check, in a callback. */
+  }
+  ViewLayer *view_layer = DEG_get_input_view_layer(depsgraph);
+  /* Angelo: its drivers never replace the document it resumes in. */
+  const bke::angelo::DocumentResumeScope resume_scope;
+  BKE_main_view_layers_synced_ensure(bmain);
+  DEG_graph_relations_update(depsgraph);
+  prepare_mesh_for_viewport_render(bmain, scene, view_layer);
+  DEG_evaluate_on_refresh(depsgraph);
+  DEG_ids_clear_recalc(depsgraph, false);
+  return DEG_evaluated_scene_is_available(depsgraph);
+}
+
 void BKE_scene_graph_update_for_newframe_ex(Depsgraph *depsgraph, const bool clear_recalc)
 {
+  /* Angelo: its handlers and drivers never replace the document it resumes in. */
+  const bke::angelo::DocumentResumeScope resume_scope;
   Scene *scene = DEG_get_input_scene(depsgraph);
   Main *bmain = DEG_get_bmain(depsgraph);
   bool used_multiple_passes = false;
+  /* Angelo: a handler can free the scene or its graph: never resume in them (BKE_angelo_free_watch.hh). */
+  const bke::angelo::FreeWatch free_watch(scene, depsgraph);
 
   /* Keep this first. */
   BKE_callback_exec_id(bmain, &scene->id, BKE_CB_EVT_FRAME_CHANGE_PRE);
 
-  if (!BKE_checkpoint_callback_observation_valid(bmain)) { return; }
+  if (!BKE_checkpoint_callback_observation_valid(bmain) || free_watch.freed()) { return; }
 
   /* Cannot limit this to the currently evaluated scene/view layer, as the depsgraph may have
    * dependencies on others, see e.g. #158225, which pulls in another scene. */
@@ -2931,7 +3235,7 @@ void BKE_scene_graph_update_for_newframe_ex(Depsgraph *depsgraph, const bool cle
     else {
       DEG_evaluate_on_refresh(depsgraph, DEG_EVALUATE_SYNC_WRITEBACK_YES);
     }
-    if (!BKE_checkpoint_callback_observation_valid(bmain)) { return; }
+    if (!BKE_checkpoint_callback_observation_valid(bmain) || free_watch.freed()) { return; }
     /* Update sound system animation. */
     BKE_scene_update_sound(depsgraph, bmain);
 
@@ -2939,7 +3243,7 @@ void BKE_scene_graph_update_for_newframe_ex(Depsgraph *depsgraph, const bool cle
     if (pass == 0) {
       BKE_callback_exec_id_depsgraph(bmain, &scene->id, depsgraph, BKE_CB_EVT_FRAME_CHANGE_POST);
 
-      if (!BKE_checkpoint_callback_observation_valid(bmain)) { return; }
+      if (!BKE_checkpoint_callback_observation_valid(bmain) || free_watch.freed()) { return; }
 
       /* NOTE: Similar to this case in scene_graph_update_tagged(). Need to ensure that
        * DEG_editors_update() doesn't access freed memory of possibly removed ID. */
@@ -3727,6 +4031,11 @@ GHash *BKE_scene_undo_depsgraphs_extract(Main *bmain)
 
 void BKE_scene_undo_depsgraphs_restore(Main *bmain, GHash *depsgraph_extract)
 {
+  const bool relations_unchanged = bmain->angelo_undo_relations_unchanged &&
+                                   bmain->angelo_memfile_undo_reread_session_uids.is_empty() &&
+                                   !bmain->angelo_memfile_undo_id_left_main;
+  bmain->angelo_undo_relations_unchanged = false;
+
   for (Scene &scene : bmain->scenes) {
     for (ViewLayer &view_layer : scene.view_layers) {
       char key_full[MAX_ID_NAME + FILE_MAX + MAX_NAME] = {0};
@@ -3746,9 +4055,15 @@ void BKE_scene_undo_depsgraphs_restore(Main *bmain, GHash *depsgraph_extract)
       /* We steal the depsgraph back from our 'extract' storage to the scene. */
       Depsgraph *depsgraph = *depsgraph_extract_ptr;
 
+      const bool can_preserve_relations =
+          relations_unchanged &&
+          DEG_graph_can_preserve_relations_on_undo(depsgraph, &scene, &view_layer);
+
       DEG_graph_replace_owners(depsgraph, bmain, &scene, &view_layer);
 
-      DEG_graph_tag_relations_update(depsgraph);
+      if (!can_preserve_relations) {
+        DEG_graph_tag_relations_update(depsgraph);
+      }
 
       *depsgraph_scene_ptr = depsgraph;
       *depsgraph_extract_ptr = nullptr;

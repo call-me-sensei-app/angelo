@@ -99,7 +99,8 @@ static void trans_obdata_in_obmode_update_all(TransInfo *t)
   }
 
   Main *bmain = CTX_data_main(t->context);
-  object::data_xform_container_update_all(tdo->xds, bmain, t->depsgraph);
+  /* Angelo: a cancel restores panels data exactly (doc/angelo/detail_kit.rst, "Native frame"). */
+  object::data_xform_container_update_all(tdo->xds, bmain, t->depsgraph, t->state == TRANS_CANCEL);
 }
 
 /** \} */

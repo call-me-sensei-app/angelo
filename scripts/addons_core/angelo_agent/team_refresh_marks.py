@@ -22,7 +22,12 @@ briefly). A file that can't be read or written raises ``RecordError``
 "invalid". Either way the caller presents nothing (fail closed); a sign-in or
 a sign-out starts a new record, the only way out of an unusable one.
 Value: ``{"v": 1, "accounts": {<console url>: {"gen": "<hex>", "spent":
-{<fingerprint>: <epoch seconds>}}}}``; marks older than ``KEEP`` are pruned.
+{<fingerprint>: <epoch seconds>}, "signins": ..., "slots": ..., "indoubt": ...}}}``;
+marks older than ``KEEP`` are pruned. ``spent`` is the mark set before a token
+is presented, the guard against presenting it twice (it can stay on a token the
+console never used: a failed ``unmark`` keeps that live token in its process).
+``signins``, ``slots`` and ``indoubt`` say whose each shared item is
+(``team_signins``); builds before 2.3.0 keep them as unknown keys.
 ``v`` changes only when older builds must stop using the record; additions
 keep it, and readers keep keys and other consoles' entries they don't read.
 
@@ -44,6 +49,7 @@ from pathlib import Path
 from . import owned_paths, shared_replace
 from .team_access_share import fingerprint
 from .team_lock import Holder
+from . import team_signins
 
 NAME = "team-refresh.json"
 HOLDER = "team-unsaved.lock"
@@ -121,7 +127,10 @@ class RefreshRecord:
         if self.path is None:   # No folder: the marks are kept in memory, nothing is written.
             self._memory = value
             return
-        owned_paths.require_writable(self.path)
+        try:   # A folder this build may not write (``owned_paths``) is a record it can't write: never a raw error.
+            owned_paths.require_writable(self.path)
+        except OSError as error:
+            raise RecordError("io", type(error).__name__) from None
         data = json.dumps(value, separators=(",", ":"), sort_keys=True)
         temporary = self.path.with_name("%s.%d.tmp" % (NAME, os.getpid()))
         try:
@@ -162,7 +171,7 @@ class RefreshRecord:
         if len(spent) > MAX_MARKS:
             spent = dict(sorted(spent.items(), key=lambda item: item[1])[-MAX_MARKS:])
         entry["spent"] = spent
-        return entry
+        return team_signins.sanitize(entry)
 
     # Under the team lock ---------------------------------------------------
 
@@ -181,16 +190,34 @@ class RefreshRecord:
     def unmark(self, token):
         """The console certainly didn't use ``token``. Raises ``RecordError``."""
         value = self._load()
-        if self._entry(value)["spent"].pop(fingerprint(token), None) is not None:
+        entry = self._entry(value)
+        if team_signins.protected(entry, fingerprint(token)):   # An ending spent it: that mark never comes off.
+            return
+        if entry["spent"].pop(fingerprint(token), None) is not None:
             self._save(value)
 
-    def bump(self):
+    def entry(self):
+        """A copy of this console's entry (``team_signins`` fields sanitized). Raises ``RecordError``."""
+        return self._entry(self._load())
+
+    def transact(self, change):
+        """``change(entry)`` -> ``(result, changed)`` on this console's entry, saved in one write when ``changed``.
+        Returns ``result``. Raises ``RecordError`` (nothing was saved then)."""
+        value = self._load()
+        result, changed = change(self._entry(value))
+        if changed:
+            self._save(value)
+        return result
+
+    def bump(self, then=None):
         """A sign-in or sign-out: a new generation, returned. A record whose content can't be used is replaced by
         a new one, the only way out of it (every token of the sign-in before is then given up or ended). Raises
         ``RecordError`` when the record can't be read or written."""
         value = self._load(salvage=True)
         entry = self._entry(value)
         entry["gen"] = uuid.uuid4().hex
+        if then is not None:   # In the same write: a new sign-in's id and write-ahead, or a sign-out's tombstone.
+            then(entry)
         self._save(value)
         return entry["gen"]
 

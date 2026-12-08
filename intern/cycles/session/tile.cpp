@@ -585,6 +585,7 @@ void TileManager::finish_write_tiles()
 
   /* EXR expects all tiles to present in file. So explicitly write missing tiles as all-zero. */
   if (write_state_.num_tiles_written < tile_state_.num_tiles) {
+    wrote_placeholder_tiles_ = true; /* Angelo: no render wrote these (#wrote_placeholder_tiles). */
     vector<float> pixel_storage(tile_size_.x * tile_size_.y * buffer_params_.pass_stride);
 
     for (int tile_index = write_state_.num_tiles_written; tile_index < tile_state_.num_tiles;

@@ -30,6 +30,7 @@ struct Setup {
   [[specialization_constant(false)]] const bool use_split_radiance;
 
   [[shared]] uint &has_visible_sss;
+  [[shared]] uint &has_any_sss;
 
   [[sampler(2)]] sampler2DDepth depth_tx;
 
@@ -40,6 +41,10 @@ struct Setup {
 
   [[storage(0, write)]] uint (&convolve_tile_buf)[];
   [[storage(1, read_write)]] DispatchCommand &convolve_dispatch_buf;
+  [[storage(2, read_write)]] uint (&adaptive_sss_tile_buf)[];
+  [[push_constant]] int2 adaptive_tile_extent;
+  [[push_constant]] int adaptive_overscan;
+  [[push_constant]] bool adaptive_mark_sss;
 };
 
 [[compute, local_size(SUBSURFACE_GROUP_SIZE, SUBSURFACE_GROUP_SIZE)]]
@@ -54,6 +59,7 @@ void setup_main([[resource_table]] Setup &srt,
 
   if (local_thread_index == 0u) {
     srt.has_visible_sss = 0u;
+    srt.has_any_sss = 0u;
   }
 
   barrier();
@@ -64,6 +70,7 @@ void setup_main([[resource_table]] Setup &srt,
   ClosureUndetermined cl = gbuf.layer[0];
 
   if (cl.type == CLOSURE_BSSRDF_BURLEY_ID) {
+    atomicOr(srt.has_any_sss, 1u);
     float3 direct = rgb9e5_decode(imageLoadFast(srt.direct_light_img, int3(texel, 0)).r);
     float3 indirect = imageLoadFast(srt.indirect_light_img, texel).rgb;
 
@@ -88,8 +95,7 @@ void setup_main([[resource_table]] Setup &srt,
     float sample_scale = view.winmat[0][0] * (0.5f * max_radius / homogenous_coord);
     float pixel_footprint = sample_scale * float(textureSize(reader.gbuf_header_tx, 0).x);
     if (pixel_footprint > 1.0f) {
-      /* Race condition doesn't matter here. */
-      srt.has_visible_sss = 1u;
+      atomicOr(srt.has_visible_sss, 1u);
     }
   }
   else {
@@ -114,6 +120,19 @@ void setup_main([[resource_table]] Setup &srt,
       /* Race condition doesn't matter here. */
       srt.convolve_dispatch_buf.num_groups_y = 1;
       srt.convolve_dispatch_buf.num_groups_z = 1;
+    }
+    /* Protect any film tile containing SSS pixels plus a 1-tile (16px) halo from GPU shading skip
+     * so cross-tile SSS convolution and adjacent ray/FastGI denoisers never read skipped tiles. */
+    if (srt.adaptive_mark_sss && srt.has_any_sss > 0u) {
+      int2 base_p = int2(group_id.xy) * SUBSURFACE_GROUP_SIZE - srt.adaptive_overscan;
+      int2 max_p = base_p + int2(SUBSURFACE_GROUP_SIZE - 1);
+      int2 t0 = max(base_p / FILM_GROUP_SIZE - int2(1), int2(0));
+      int2 t1 = min(max_p / FILM_GROUP_SIZE + int2(1), srt.adaptive_tile_extent - int2(1));
+      for (int ty = t0.y; ty <= t1.y; ty++) {
+        for (int tx = t0.x; tx <= t1.x; tx++) {
+          atomicOr(srt.adaptive_sss_tile_buf[ty * srt.adaptive_tile_extent.x + tx], 1u);
+        }
+      }
     }
   }
 }

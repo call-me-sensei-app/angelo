@@ -1067,6 +1067,10 @@ void uiPupBlockOperator(bContext *C,
 #endif
 
 void popup_block_close(bContext *C, wmWindow *win, Block *block);
+/** Angelo: close every open popup block named `name` (or bound to `op`) in `win`, invoking its
+ * cancel callback first when present so operator popups free their operator and state cleanly. */
+void popup_block_name_close(bContext *C, wmWindow *win, StringRef name);
+bool popup_block_operator_close(bContext *C, wmWindow *win, const wmOperator *op);
 
 bool popup_block_name_exists(const bScreen *screen, StringRef name);
 /** The texts of every button (labels included) of the open popup blocks named `name` in `screen`,
@@ -1098,6 +1102,23 @@ void UI_angelo_note_uncovered(const wmWindow *win, const rcti &rect, const ARegi
 /** Angelo: what a temporary region (a menu, popover, dialog, pie, search box, tooltip) draws opaquely in window pixels,
  * its shadow margin left out: what it covers for the grant guard, on screen and when it goes. */
 rcti UI_angelo_temporary_cover(const ARegion *region);
+/**
+ * Angelo (`dialog_disclosure.py`): a confirmation dialog whose sentences must be seen whole before its confirm runs.
+ * Called from the dialog's draw while its (refreshable) popup builds: every such build's confirm runs only once painted
+ * (`UI_angelo_dialog_confirm_armed`), whatever it draws; `disclosing` marks the build that shows every sentence, whose
+ * size is measured. Returns, in `r_measure`, the last disclosing build's real laid-out size in window pixels before the
+ * window clips it (width, height) and the margins the window keeps around a popup (horizontal, vertical, both sides
+ * together): it fits while width + margin_x and height + margin_y are within the window. Zeros before the first
+ * measurement (one follows); -1 where none can be had (not the refreshable popup block currently being built, including
+ * a foreign popup or menu opened inside the draw: the caller estimates and neither flag is set). When a disclosing
+ * build's measurement differs from the one its draw read, the popup is built again at once, before anything is painted,
+ * from the same anchor, and only the build shown publishes its cover.
+ */
+void UI_angelo_dialog_disclosure(Block *block, bool disclosing, float r_measure[4]);
+/** Angelo: whether a dialog's confirm may run now: always for an ordinary dialog; for one whose draw called the above
+ * (the request to enlarge included), only once the block now built has been painted (a Return queued before then
+ * meets nothing the person saw) and its measurement settled. */
+bool UI_angelo_dialog_confirm_armed(const Block *block);
 /** Every button of every open popup in `screen`, in drawing order. */
 Vector<PopupButtonPlace> popup_button_places(const bScreen *screen);
 /** Every button drawn in the regions of `screen`'s editors (panels, headers, sidebars), in drawing
@@ -1190,7 +1211,7 @@ void blocklist_free(const bContext *C, ARegion *region);
 void blocklist_free_inactive(const bContext *C, ARegion *region);
 
 /**
- * Is called by notifier.
+ * Retire button highlights when pointer motion changes the active region.
  */
 void UI_screen_free_active_but_highlight(const bContext *C, bScreen *screen);
 void UI_region_free_active_but_all(bContext *C, ARegion *region);
@@ -3177,6 +3198,16 @@ ARegion *tooltip_create_from_func(bContext *C,
                                   FunctionRef<void(TooltipData &data)> create_fn,
                                   const float init_position[2]);
 
+/**
+ * Angelo: a tooltip of prepared visual rows for a control a script draws, placed beside
+ * \a control_rect in window device pixels. Returns null when the whole tooltip cannot fit beside it.
+ */
+ARegion *tooltip_create_from_text(bContext *C, StringRef text, const rcti &control_rect);
+/** Angelo: the width of one visual row and the usable row width, in device pixels of the drawable window. */
+void tooltip_measure_text(const wmWindow &win, StringRef row, float r_widths[2]);
+
+/** Angelo: where a tooltip region's bubble is drawn, in window pixels (its shadow margin left out). */
+bool tooltip_bounds(const ARegion *region, rcti *r_rect);
 void tooltip_free(bContext *C, bScreen *screen, ARegion *region);
 
 /**

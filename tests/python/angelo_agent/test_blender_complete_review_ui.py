@@ -16,6 +16,7 @@ from qa_person import as_person  # noqa: E402  The person's own action (C's harn
 
 import copy
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,9 @@ import threading
 import time
 import traceback
 from collections import defaultdict
+from functools import partial
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import addon_utils
 import blf
@@ -40,7 +43,7 @@ os.environ.update(ANGELO_DISABLE_DEFAULT_CHAT='1', ANGELO_DISABLE_INTRO='1',
                   ANGELO_STATE_DIR=str(OUT / 'state'), ANGELO_CONNECTIONS_DIR=str(OUT / 'accounts'))
 sys.path.insert(0, str(ROOT / 'scripts/addons_core'))
 from angelo_agent import (approval_review, approvals, agent_workspace_ui, canvas_rtl, canvas_wrap,
-                          chat_view, console, grant_guard, native_programs, program_checks, rtl_text, ui,
+                          chat_card_draw, chat_view, console, grant_guard, native_programs, program_checks, rtl_isolate, rtl_text, ui,
                           ui_text)  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # qa_operator, beside this suite.
 import qa_operator  # noqa: E402
@@ -51,6 +54,10 @@ from angelo_agent.program_spec import validate_program  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # qa_boot, inside the app.
 import qa_boot  # noqa: E402  (Angelo's start-up is over: the shared boot gate)
 import qa_hit
+import qa_look
+import qa_text_draws  # noqa: E402
+
+qa_text_draws.track()   # The GPU scissor followed from the first draw (card text probes).
 
 report = {'checks': {}, 'cases': {}, 'screenshots': [], 'paid_requests': 0, 'success': False,
           'binary': bpy.app.binary_path, 'version': bpy.app.version_string,
@@ -86,9 +93,58 @@ def scene_signature():
 
 def wrap_function(module, name, wrapper):
     original = getattr(module, name)
+    wrapped = wrapper(original)
+    # A wrapper that restates the product's parameters goes stale when the product adds one, and then raises inside a
+    # draw or timer callback, where it surfaces only as a bounded wait timing out (advance_review_layout's scale=,
+    # b6edc4dae33). Refuse such a wrapper here, before anything is drawn.
+    missing = accepts_every_parameter(wrapped, original)
+    assert not missing, '%s.%s wrapper does not accept %s' % (module.__name__, name, missing)
     originals.append((module, name, original))
-    setattr(module, name, wrapper(original))
+    setattr(module, name, wrapped)
 
+
+def accepts_every_parameter(wrapped, original):
+    """The ways of calling ``original`` that ``wrapped`` would refuse: each is bound against both signatures
+    (``Signature.bind``) in the shapes a caller uses: only the required arguments, every argument by position, the
+    required ones by position and the rest by keyword, and every argument by keyword where it may be (the review of
+    a8e4be4adc2: a wrapper f(a, b) passed for f(a, b=0), and reordered parameters passed). Empty when it takes them all;
+    a C function with no text signature (blf) has nothing to compare, its wrappers take *args."""
+    try:
+        taken, offered = inspect.signature(wrapped), inspect.signature(original)
+    except (TypeError, ValueError):
+        return []
+    P = inspect.Parameter
+    params = [p for p in offered.parameters.values() if p.kind not in (P.VAR_POSITIONAL, P.VAR_KEYWORD)]
+    positional = [p for p in params if p.kind in (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)]
+    keyword_only = [p for p in params if p.kind == P.KEYWORD_ONLY]
+    needed = [p for p in positional if p.default is P.empty]
+    shapes = [([p.name for p in needed], [p.name for p in keyword_only if p.default is P.empty]),
+              ([p.name for p in positional], [p.name for p in keyword_only]),
+              ([p.name for p in needed], [p.name for p in positional[len(needed):]] + [p.name for p in keyword_only])]
+    by_keyword = [p.name for p in positional if p.kind == P.POSITIONAL_OR_KEYWORD] + [p.name for p in keyword_only]
+    leading = [p.name for p in positional if p.kind == P.POSITIONAL_ONLY]
+    shapes.append((leading, by_keyword))
+    for cut in range(len(positional) + 1):   # Every positional prefix, the rest by keyword (f(1, b=2) for f(a, b, c=0)).
+        rest = positional[cut:]
+        if all(p.kind == P.POSITIONAL_OR_KEYWORD for p in rest):
+            shapes.append(([p.name for p in positional[:cut]], [p.name for p in rest if p.default is P.empty]
+                           + [p.name for p in keyword_only if p.default is P.empty]))
+    if any(p.kind == P.VAR_POSITIONAL for p in offered.parameters.values()):
+        shapes.append(([p.name for p in positional] + ["*extra"], []))
+    if any(p.kind == P.VAR_KEYWORD for p in offered.parameters.values()):
+        shapes.append(([p.name for p in needed], ["**extra"]))
+    refused = []
+    for args, kwargs in shapes:
+        call_args, call_kwargs = [object() for _ in args], {name.lstrip("*"): object() for name in kwargs}
+        try:
+            offered.bind(*call_args, **call_kwargs)
+        except TypeError:
+            continue   # Not a call the original takes either.
+        try:
+            taken.bind(*call_args, **call_kwargs)
+        except TypeError as error:
+            refused.append("%s / %s: %s" % (args, kwargs, error))
+    return refused
 
 def expensive(label):
     def decorate(original):
@@ -179,10 +235,10 @@ def recorded_text(original):
 
 
 def measured_advance(original):
-    def advance(call, owner, width, size, font, mono, iterator, deadline):
+    def advance(call, owner, width, size, font, mono, iter_wrap, deadline, *args, **kwargs):
         started = time.perf_counter()
         requested_ms = max(0., (deadline - time.monotonic()) * 1000)
-        result = original(call, owner, width, size, font, mono, iterator, deadline)
+        result = original(call, owner, width, size, font, mono, iter_wrap, deadline, *args, **kwargs)
         review = getattr(call, '_approval_review', None)
         layout = review.layouts.get(owner) if review else None
         if state['tag']:
@@ -211,6 +267,7 @@ for module, name in ((program_checks, 'required_checks'), (program_checks, 'chec
 wrap_function(grant_guard, 'canvas_regions', consent_regions)
 wrap_function(grant_guard, 'value_digest', consent_digest)
 wrap_function(blf, 'dimensions', measured_font('blf.dimensions'))
+wrap_function(chat_card_draw, 'title_rows', measured_font('chat_card_draw.title_rows'))
 for name in ('to_visual', 'to_logical', 'is_visual'):
     wrap_function(rtl_text, name, measured_font('rtl_text.' + name))
 
@@ -236,7 +293,7 @@ def parts():
 def geometry():
     context = parts()
     area, region = context['area'], context['region']
-    return (area.as_pointer(), *approval_review.canvas_geometry(area, region))   # As the canvas timer prepares.
+    return (area.session_uid, *approval_review.canvas_geometry(area, region))   # As the canvas timer prepares.
 
 
 def redraw():
@@ -248,7 +305,7 @@ def redraw():
 
 def capture_canvas():
     request = capture_request
-    if request is None or bpy.context.area.as_pointer() != request['area']:
+    if request is None or bpy.context.area.session_uid != request['area']:
         return
     width, height = bpy.context.region.width, bpy.context.region.height
     pixels = gpu.state.active_framebuffer_get().read_color(0, 0, width, height, 4, 0, 'UBYTE')
@@ -261,7 +318,7 @@ capture_handler = bpy.types.SpaceConsole.draw_handler_add(capture_canvas, (), 'W
 
 def capture(name):
     global capture_request
-    capture_request = {'area': parts()['area'].as_pointer()}
+    capture_request = {'area': parts()['area'].session_uid}
     redraw()
     request, capture_request = capture_request, None
     assert 'pixels' in request, 'No actual native chat framebuffer was captured'
@@ -298,7 +355,7 @@ def hit(action, call, below=False):
     """A control's centre in region pixels (``below``: just under it instead): its hit is laid out in the chat's
     unscaled units, left to right; the chat maps a pointer back the same way (``chat_view``: ``pointer_x(x) /
     ui_scale``)."""
-    view = chat_view._views[parts()['area'].as_pointer()]
+    view = chat_view._views[parts()['area'].session_uid]
     rect = next(rect for rect, found, argument in view['hits'] if found == action and argument == call.id)
     scale = chat_view.ui_scale()
     x = canvas_rtl.pointer_x((rect[0] + rect[2] / 2) * scale, parts()['region'].width)
@@ -312,7 +369,7 @@ def press_approve(call):
     from angelo_agent import approval_arming
     from angelo_agent.approval_wait import SHIELD_SECONDS
     x, under = hit('approve', call, below=True)
-    if approval_arming.window_state(window.as_pointer())[1]:   # C's record: it lost focus, no press since.
+    if approval_arming.window_state(window.session_uid)[1]:   # C's record: it lost focus, no press since.
         for kind, value in (('MOUSEMOVE', 'NOTHING'), ('LEFTMOUSE', 'PRESS'), ('LEFTMOUSE', 'RELEASE')):
             native_event(kind, value, x, under)
     native_event('MOUSEMOVE', 'NOTHING', x, under)
@@ -399,9 +456,9 @@ def mount(arguments, label):
     prepared_ms = (time.perf_counter() - started) * 1000
     call.approval = True
     controller.version += 1
-    view = chat_view._views.setdefault(parts()['area'].as_pointer(), {})
+    view = chat_view._views.setdefault(parts()['area'].session_uid, {})
     view['expanded'] = set()
-    chat_view._scroll[(parts()['area'].as_pointer(), controller.state['id'])] = 0
+    chat_view._scroll[(parts()['area'].session_uid, controller.state['id'])] = 0
     before, consent = dict(state['heavy_draw_calls']), dict(state['consent'])
     redraw()
     check(label + '_first_draw_does_not_build_review', before == dict(state['heavy_draw_calls']))
@@ -411,7 +468,7 @@ def mount(arguments, label):
 
 def layout_for(call):
     review = getattr(call, '_approval_review', None)
-    return review.layouts.get(parts()['area'].as_pointer()) if review else None
+    return review.layouts.get(parts()['area'].session_uid) if review else None
 
 
 def wait_layout(call):
@@ -474,7 +531,9 @@ def full_controls(call, layout, *, parity=False, baseline=False):
     assert_bound_display(call, args)
     message = approvals.approval_message(call.name, args, target_labels=getattr(call, 'target_labels', None))
     text = approvals.approval_details(call.name, args, target_labels=getattr(call, 'target_labels', None))
-    generated = '\n'.join(approval_review._detail_lines(call.name, args, getattr(call, 'target_labels', None), message))
+    title = layout.summary.title
+    lines = approval_review._detail_lines(call.name, args, getattr(call, 'target_labels', None), message, title)
+    generated = '\n'.join(title.value if line is title else line for line in lines)
     check(state['tag'] + '_all_control_bytes_match_existing_formatter', generated == text)
     if any(GUARD in row for row in call.precondition.obligations.checks()):
         labels = [agent_workspace_ui.readable_label(key) for key in ('Material identity', 'Selected slot')]  # In the UI language.
@@ -485,8 +544,9 @@ def full_controls(call, layout, *, parity=False, baseline=False):
     if parity:
         tag = state['tag']
         state['tag'] = tag + '_parity_oracle'
-        expected = old_wrap(text, width, size - 1, chat_view._mono) if baseline else tuple(
-            canvas_wrap.iter_wrap(text, width, size - 1, chat_view._mono, scale=chat_view.ui_scale()))
+        font = chat_card_draw.detail_font()
+        expected = old_wrap(text, width, size - 1, font) if baseline else tuple(
+            canvas_wrap.iter_wrap(text, width, size - 1, font, scale=chat_view.ui_scale()))
         state['tag'] = tag
         check(tag + ('_native_font_baseline_wrap_parity' if baseline else '_whole_vs_incremental_visual_assembly'),
               [row[0].rstrip() for row in expected] == [row[0].rstrip() for row in layout.details])
@@ -547,7 +607,7 @@ def assert_bound_display(call, displayed):
 
 
 def warm_draws(call, expanded, repetitions=5):
-    view = chat_view._views[parts()['area'].as_pointer()]
+    view = chat_view._views[parts()['area'].session_uid]
     view['expanded'] = {('approval', call.id)} if expanded else set()
     before, consent = dict(state['heavy_draw_calls']), dict(state['consent'])
     start = len(state['draws'][state['tag']])
@@ -566,14 +626,14 @@ def warm_draws(call, expanded, repetitions=5):
 def scroll_to_last(call, marker, screenshot):
     layout = layout_for(call)
     index = next(index for index in range(len(layout.details) - 1, -1, -1) if marker in layout.details[index][0])
-    view = chat_view._views[parts()['area'].as_pointer()]
+    view = chat_view._views[parts()['area'].session_uid]
     view['expanded'] = {('approval', call.id)}
     redraw()
     _, bottom, _, visible = view['message_viewport']
     line_height = geometry()[2] + 8
     wanted = bottom + view['content_height'] - 52 - len(layout.preview) * line_height - 14 - index * line_height
     desired = max(0, min(view['max_scroll'], wanted - (bottom + visible / 2)))
-    chat_view._scroll[(parts()['area'].as_pointer(), controller.state['id'])] = min(view['max_scroll'], desired + 66)
+    chat_view._scroll[(parts()['area'].session_uid, controller.state['id'])] = min(view['max_scroll'], desired + 66)
     event('WHEELDOWNMOUSE', x=parts()['region'].width / 2 / chat_view.ui_scale(), y=bottom + visible / 2)
     redraw()
     check(state['tag'] + '_wheel_reaches_last_mandatory_control',
@@ -582,12 +642,13 @@ def scroll_to_last(call, marker, screenshot):
 
 
 def resize_chat(desired):
+    """The chat's edge dragged to ``desired`` (``qa_input.resize_area``: the pointer on the edge first); a generator,
+    returning the width it had."""
+    import qa_input
     context = parts()
     area = context['area']
     previous = area.width
-    with bpy.context.temp_override(**context):
-        result = bpy.ops.screen.area_move('EXEC_DEFAULT', x=area.x, y=area.y + area.height // 2,
-                                         delta=area.width - desired)
+    result = yield from qa_input.resize_area(context['window'], area, desired)
     check(state['tag'] + '_native_area_resize_executed', 'FINISHED' in result)
     return previous
 
@@ -636,6 +697,134 @@ def workload_trials():
             yield .01
 
 
+def quoted_arabic_header():
+    label = state['tag'] = state['phase'] = 'quoted_arabic_header'
+    title = 'ضبط المواد ' + ' ثم '.join(
+        '«material_%02d.exr» ' % index + rtl_text.isolate_left_to_right('مجلد/textures/')
+        for index in range(24))
+    original = approval_review.approval_message
+
+    def message(*args, **kwargs):
+        return dict(original(*args, **kwargs), title=rtl_text.to_visual(title))
+
+    with qa_look.look(language='ar_EG'), patch.object(approval_review, 'approval_message', message):
+        check(label + '_actual_locale', ui_text.language() == 'ar')
+        previous = yield from resize_chat(340)
+        yield .05
+        try:
+            call, prepared_ms = mount(ordinary(), label)
+            started = time.monotonic()
+            layout = yield from wait_layout(call)
+            elapsed = time.monotonic() - started
+            redraw()
+            key = label + '/chat_card_draw.title_rows'
+            check(label + '_laid_out_once_at_effective_width', state['font'].get(key, {}).get('calls') == 1)
+            collapsed, expanded = warm_draws(call, False), warm_draws(call, True)
+            check(label + '_warm_draws_did_not_lay_out_title_again', state['font'][key]['calls'] == 1)
+            check(label + '_wrapped_and_elided', len(layout.summary.title.header) == 2 and
+                  '…' in layout.summary.title.header[-1])
+            record_case(label, call, prepared_ms, elapsed, collapsed, expanded)
+            capture(label + '.png')
+        finally:
+            controller.cancel_tools('Completed long Arabic approval timing fixture', persist=False)
+            if sys.exc_info()[0] is not GeneratorExit:   # A closing generator may not wait.
+                yield from resize_chat(previous)
+    yield .05
+
+
+def owned_arabic_details():
+    logical = rtl_text.isolate("التعليمات هنا X 'one two")
+    longer = rtl_text.isolate("التعليمات هنا X 'one two three four' هناك")
+    original = approval_review.approval_message
+
+    def message(*args, **kwargs):
+        return dict(original(*args, **kwargs), title=rtl_text.to_visual(logical))
+
+    with qa_look.look(language='ar_EG'), patch.object(approval_review, 'approval_message', message):
+        for evicted in (False, True):
+            label = state['tag'] = state['phase'] = 'arabic_details_' + ('eviction' if evicted else 'collision')
+            call, _ = mount(ordinary(), label)
+            owner, width, size = geometry()
+            scale = chat_view.ui_scale()
+            wrap = partial(canvas_wrap.iter_wrap, scale=scale)
+            # Pause at the publication boundary with Details still waiting for its first row.
+            call._approval_review.layouts.pop(owner, None)
+            while layout_for(call) is None or not layout_for(call).preview:
+                approval_review.advance_review_layout(call, owner, width, size, chat_view._font, chat_view._mono,
+                                                      wrap, 0, scale=scale)
+            check(label + '_details_wait_at_the_publication_boundary', not layout_for(call).details)
+            view = chat_view._views[owner]
+            view['expanded'].add(('approval', call.id))
+            visual = layout_for(call).summary.title.value
+            font = chat_view._font
+            measure = lambda text: chat_view.measure(text, size - 1, font, scale=scale, shaped=False)
+            with rtl_text.probing():
+                expected = rtl_text.rows_to_visual(logical, measure, width)
+            with patch.object(rtl_isolate, '_ISOLATED', {}), patch.object(rtl_isolate, '_ISOLATED_LIMIT', 32):
+                alias = rtl_text.rows_to_visual(longer, len, 24)[0]
+                check(label + '_colliding_row_has_split_quote', alias == visual and bool(rtl_isolate._ISOLATED[alias][1]))
+                if evicted:
+                    for index in range(33):
+                        rtl_text.to_visual(rtl_text.isolate('مجلد ' + str(index)))
+                    check(label + '_title_is_absent_from_history', visual not in rtl_isolate._ISOLATED)
+                with patch.object(rtl_text, '_recall', wraps=rtl_text._recall) as recalled:
+                    layout = yield from wait_layout(call)
+                    check(label + '_details_do_not_recall_title_by_visual_value',
+                          all(args.args != (visual,) for args in recalled.call_args_list))
+            import qa_text_draws
+            blocks, card_draw, code = [], chat_card_draw.draw, chat_card_draw._code
+            recorder, live = qa_text_draws.Recorder(), {'mine': False}
+
+            def matching(role, message, rows, key, top, bottom, ctx):
+                """Marks the matching call's own card while it draws (the reviews of f4a849770ff and bcf643173f3,
+                MUST 6: a title painted elsewhere on the canvas, or elsewhere on this card, proves nothing)."""
+                live['mine'] = key == call.id
+                try:
+                    return card_draw(role, message, rows, key, top, bottom, ctx)
+                finally:
+                    live['mine'] = False
+
+            def details(rows, y, width_, size_, line_height, band, font_):
+                """That card's Details block: the glyphs it submits to blf (qa_text_draws), in order."""
+                if not live['mine']:
+                    return code(rows, y, width_, size_, line_height, band, font_)
+                start, recorder.recording = len(recorder.draws), True
+                try:
+                    return code(rows, y, width_, size_, line_height, band, font_)
+                finally:
+                    recorder.recording = False
+                    blocks.append(recorder.draws[start:])
+            with recorder, patch.object(chat_card_draw, 'draw', matching), \
+                    patch.object(chat_card_draw, '_code', details):
+                redraw()
+            title_rows = tuple(expected)
+            # Glyphs on screen: a blank separator has none, and a row sent past the view is the scissor's to drop.
+            block = [d for d in (blocks[-1] if blocks else []) if d.inked and (d.clip is None or d.touches(d.clip))]
+            drawn = qa_text_draws.rows(block)
+            state['owned_rows_drawn'] = [text for text, _group in drawn[:len(title_rows) + 1]]
+            # The title's rows open the block, top to bottom as submitted, in the proportional font, each wholly inside
+            # its scissor from side to side and touching it, and the rows between the block's first and last wholly
+            # inside it (the reviews of bcf643173f3 and aa21d6542bd).
+
+            def across(d):
+                return d.clip is None or (d.clip[0] - 0.5 <= d.box[0] and d.box[2] <= d.clip[0] + d.clip[2] + 0.5)
+            titled = [d for _text, group in drawn[:len(title_rows)] for d in group]
+            in_order = all(a.baseline > b.baseline - 1.0 for a, b in zip(block, block[1:]))
+            # The title's rows wholly inside on both axes (the fixture keeps the title in view; 3ebfb6d2fba).
+            in_clip = all(across(d) and d.shown() for d in titled) and all(
+                d.shown() for _text, group in drawn[1:-1] for d in group)
+            check(label + '_owned_rows_reach_draw', view['last_detail_rows'][:len(title_rows)] == title_rows and
+                  tuple(row for row, _ in layout.details[:len(title_rows)]) == title_rows and bool(title_rows)
+                  and tuple(text for text, _group in drawn[:len(title_rows)]) == title_rows and in_order and in_clip
+                  and all(d.font == font for d in titled))
+            check(label + '_actual_proportional_font_and_width', view['last_detail_font'] == font and
+                  all(measure(row) <= width for row in title_rows))
+            check(label + '_review_action_visible', bool(hit('review', call)))
+            capture(label + '.png')
+            controller.cancel_tools('Completed owned Arabic Details fixture', persist=False)
+    yield .05
+
+
 TEXT_CASES = (
     ('english_word', 'en_US', 'x' * 1024),
     ('cjk', 'ja_JP', ('日本語の設定と検証値' * 128)[:1024]),
@@ -651,7 +840,7 @@ def reflow_existing(call):
     state['tag'] = state['phase'] = 'existing_1088_reflow'
     review, old_layout = call._approval_review, layout_for(call)
     width_before = parts()['area'].width
-    resize_chat(max(280, width_before - 120))
+    yield from resize_chat(max(280, width_before - 120))
     yield .08
     layout = yield from wait_layout(call)
     check('actual_resize_rebuilds_same_request_layout', layout is not old_layout and layout.key[0] != old_layout.key[0])
@@ -665,7 +854,7 @@ def reflow_existing(call):
     check('reflow_preserves_complete_snapshot_and_digest', call._approval_review is review
           and len(review.arguments['expected_checks']) == 1088)
     bpy.context.preferences.view.language = 'en_US'
-    resize_chat(width_before)
+    yield from resize_chat(width_before)
     yield .1
     yield from wait_layout(call)
 
@@ -724,7 +913,7 @@ def locale_width_matrix():
         for width_name, desired in (('small', 340), ('large', min(840, int(window.width * .7)))):
             label = text_name + '_' + width_name
             state['tag'] = state['phase'] = label
-            resize_chat(desired)
+            yield from resize_chat(desired)
             yield .05
             ordinary_call, _ = mount(ordinary(), 'ordinary_' + label)
             ordinary_layout = yield from wait_layout(ordinary_call)
@@ -789,7 +978,7 @@ def stale_manual_approval_cases():
     redraw()
     x, y = yield from press_approve(call)
     check('native_event_queue_reaches_actual_approval_handler',
-          chat_view._views[parts()['area'].as_pointer()].get('pressed_approval_review') == (call.id, call._approval_review.token))
+          chat_view._views[parts()['area'].session_uid].get('pressed_approval_review') == (call.id, call._approval_review.token))
     native_event('LEFTMOUSE', 'RELEASE', x, y)
     yield .08
     check('native_approval_positive_control_authorizes_without_staging', call.authorized and not controller.native_jobs)
@@ -803,7 +992,7 @@ def stale_manual_approval_cases():
         x, y = yield from press_approve(call)
         old_review = call._approval_review
         check(label + '_native_press_captured_review_token',
-              chat_view._views[parts()['area'].as_pointer()].get('pressed_approval_review') == (call.id, old_review.token))
+              chat_view._views[parts()['area'].session_uid].get('pressed_approval_review') == (call.id, old_review.token))
         if change == 'arguments':
             call.arguments = copy.deepcopy(call.arguments)
         elif change == 'program_arguments':
@@ -826,7 +1015,7 @@ def stale_manual_approval_cases():
             controller.cancel_tools('Finish stale manual-hit fixture', persist=False)
         check(label + '_snapshot_released_after_request', getattr(call, '_approval_review', None) is None)
         check(label + '_old_snapshot_not_retained_by_view', all(value is not old_review for value in
-                                                               chat_view._views[parts()['area'].as_pointer()].values()))
+                                                               chat_view._views[parts()['area'].session_uid].values()))
         yield .01
     state['tag'] = state['phase'] = 'explicit_reprepare'
     call, _ = mount(ordinary(), state['tag'])
@@ -878,7 +1067,7 @@ def bound_obligation_cases():
     redraw()
     x, y = yield from press_approve(call)
     check('bound_native_press_captures_frozen_review_token',
-          chat_view._views[parts()['area'].as_pointer()].get('pressed_approval_review') == (call.id, call._approval_review.token))
+          chat_view._views[parts()['area'].session_uid].get('pressed_approval_review') == (call.id, call._approval_review.token))
     call.arguments['operations'][0]['parameters']['edits'][0]['settings']['setting_00'] = .8
     native_event('LEFTMOUSE', 'RELEASE', x, y)
     yield .08
@@ -930,8 +1119,8 @@ def after_file_load():
     controller.refresh_models = lambda *args, **kwargs: None
     if bpy.app.timers.is_registered(ui.pump):
         bpy.app.timers.unregister(ui.pump)
-    handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.as_pointer(),
-                                   focused_area=parts()['area'].as_pointer(), session=controller.state['id'],
+    handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.session_uid,
+                                   focused_area=parts()['area'].session_uid, session=controller.state['id'],
                                    selected_all=False, anchor=None, dragging=False, pending_click=None)
     check('file_load_retains_real_canvas_preparation_timer', bpy.app.timers.is_registered(chat_view.animate_popovers))
     call, _ = mount(ordinary(), 'after_real_file_load')
@@ -947,6 +1136,8 @@ def after_file_load():
 
 def suite():
     yield from workload_trials()
+    yield from quoted_arabic_header()
+    yield from owned_arabic_details()
     yield from preparing_and_late_label_cards()
     yield from locale_width_matrix()
     yield from stale_manual_approval_cases()
@@ -971,7 +1162,8 @@ def finish(error=None):
         report['checks']['factory_scene_content_unchanged'] = scene_signature() == report['scene_baseline']
     if error:
         report['error'] = error
-    modules = [approval_review, approvals, agent_workspace_ui, chat_view, canvas_wrap, canvas_rtl, rtl_text, ui, program_checks]
+    modules = [approval_review, approvals, agent_workspace_ui, chat_card_draw, chat_view, canvas_wrap, canvas_rtl,
+               rtl_text, ui, program_checks]
     if controller is not None:
         modules.append(sys.modules[type(controller).__module__])
     report['source_sha256'] = {str(Path(module.__file__).resolve()): hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
@@ -1014,8 +1206,8 @@ def heartbeat():
             with bpy.context.temp_override(**parts()):
                 console.render(bpy.context, force=True)
                 bpy.context.area.spaces.active.history[-1].body = 'Review fixture: no execution'
-            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.as_pointer(),
-                                           focused_area=parts()['area'].as_pointer(), session=controller.state['id'],
+            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.session_uid,
+                                           focused_area=parts()['area'].session_uid, session=controller.state['id'],
                                            selected_all=False, anchor=None, dragging=False, pending_click=None)
             bpy.context.preferences.view.use_translate_interface = True
             bpy.context.preferences.view.language = 'en_US'

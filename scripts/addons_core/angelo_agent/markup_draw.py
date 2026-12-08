@@ -13,7 +13,7 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 
 from . import canvas_rtl, chat_view, markup_chrome, markup_doc as md, markup_geometry as mg, markup_message as mm
-from . import ui_tokens as tk
+from . import scissor_rect, ui_kit, ui_tokens as tk
 from .ui_kit_field import draw_field
 from .ui_text import iface_, n_
 
@@ -173,6 +173,17 @@ def draw(session, plan, picture_texture, scale, ui, now, region_size, notice=Non
     ``busy`` and ``card`` as ``markup_chrome.draw`` takes them."""
     width, height = region_size
     view, doc = session.view, session.doc
+    # Blender's scissor as found (scissor_rect.host): a rectangle an earlier draw left on the 3D view (the Library
+    # grid's, a card's) never reads as a clip to the inline editor or the instructions field (ui_kit.clip).
+    clip_host = scissor_rect.host().begin()
+    try:
+        _draw(session, plan, picture_texture, scale, ui, now, width, height, view, doc, notice, busy, card)
+    finally:   # However the frame ends: Blender's scissor put back, no blending left for the 3D view's next draw.
+        clip_host.end()
+        gpu.state.blend_set('NONE')
+
+
+def _draw(session, plan, picture_texture, scale, ui, now, width, height, view, doc, notice, busy, card):
     chat_view.shape(0, 0, width, height, tk.SCRIM)
     rect = view.picture_rect()
     if picture_texture is not None:
@@ -211,4 +222,3 @@ def draw(session, plan, picture_texture, scale, ui, now, region_size, notice=Non
         markup_chrome.draw(plan, session, scale, ui, now, notice, busy, card)
     finally:
         canvas_rtl.end()
-    gpu.state.blend_set('NONE')

@@ -214,7 +214,7 @@ class PersonsPreviewTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(preview._shutdown)
-        self.window = SimpleNamespace(as_pointer=lambda: 1)
+        self.window = SimpleNamespace(as_pointer=lambda: 1, session_uid=1)
 
     def test_the_persons_stop_ends_their_tab_while_pages_hold_and_a_new_start_serves_a_new_one(self):
         preview = self.preview

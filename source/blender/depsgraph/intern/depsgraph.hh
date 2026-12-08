@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdlib>
 #include <functional>
 
@@ -35,6 +36,7 @@
 namespace blender {
 
 struct ID;
+struct Object;
 struct Scene;
 struct ViewLayer;
 
@@ -72,6 +74,18 @@ struct Depsgraph {
 
   /* Tag a specific node as needing updates. */
   void add_entry_tag(OperationNode *node);
+  /* Merge any off-main-thread / during-evaluation entry tags into `entry_tags`. */
+  void drain_pending_entry_tags();
+  /* True if either `entry_tags` or staged off-thread entry tags are non-empty. */
+  bool has_entry_tags() const;
+
+  /* Track operations/ID nodes touched by sparse updates to avoid O(N) full-graph scans. */
+  void mark_operation_dirty(OperationNode *node);
+  /* Exclusive-owner helper used only by `deg_evaluate_on_refresh` (before worker tasks)
+   * and the main-thread fast path of `mark_operation_dirty`. */
+  void mark_operation_dirty_direct(OperationNode *node);
+  void mark_id_node_dirty(IDNode *id_node);
+  void reset_sparse_tracking();
 
   /* Clear storage used by all nodes. */
   void clear_all_nodes();
@@ -127,6 +141,17 @@ struct Depsgraph {
 
   /* Nodes which have been tagged as "directly modified". */
   Set<OperationNode *> entry_tags;
+  /* Off-main-thread or during-evaluation entry tags staged under `lock` so `entry_tags`
+   * itself is only mutated by the graph's owning flush/eval path. */
+  OperationNodes pending_off_thread_entry_tags;
+  std::atomic<bool> has_pending_off_thread_entry_tags;
+
+  /* Sparse tracking lists for O(dirty) update flushing, evaluation scheduling, and recalc clear. */
+  OperationNodes dirty_operations;
+  IDDepsNodes dirty_id_nodes;
+  std::atomic<bool> has_untracked_dirty_ops;
+  std::atomic<bool> has_untracked_recalc_ids;
+  std::atomic<bool> flush_state_dirty;
 
   /* Convenience Data ................... */
 
@@ -167,7 +192,7 @@ struct Depsgraph {
 
   DepsgraphDebug debug;
 
-  bool is_evaluating;
+  std::atomic<bool> is_evaluating;
 
   /**
    * Angelo: the Python wrapper of this graph (#RNA_struct_instance), invalidated with the
@@ -198,6 +223,14 @@ struct Depsgraph {
       *physics_relations_collision[DEG_PHYSICS_COLLISION_NUM];
 
   light_linking::Cache light_linking_cache;
+
+  /* Original camera objects in the graph, for the Angelo autofocus pass that runs after each
+   * evaluation (BKE_camera_autofocus.hh). Filled by the node builder. */
+  Set<Object *> camera_objects;
+  /* Whether any of those cameras can use autofocus: it asks now, or its camera data is animated or
+   * driven (an animated toggle). Without one the post-evaluation pass does nothing at all. Toggling
+   * autofocus rebuilds relations (rna_camera.cc), which recomputes it. */
+  bool has_autofocus_camera = false;
 
   /* The number of times this graph has been evaluated. */
   uint64_t update_count;

@@ -127,6 +127,33 @@ class NativeTests(unittest.TestCase):
                 locale.setlocale(locale.LC_TIME, saved)
 
 
+@unittest.skipUnless(sys.platform == "win32", environment_skip("GetProcessTimes and QueryFullProcessImageNameW are "
+                                                             "Windows'"))
+class WindowsTests(unittest.TestCase):
+    """Windows reads the identity from the process itself (``GetProcessTimes``, ``QueryFullProcessImageNameW``), in
+    the same text the other platforms write, so the hidden session's lock record verifies the same way."""
+
+    def test_a_childs_start_time_is_when_it_started_in_the_shared_text(self):
+        before = int(time.time())
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        after = int(time.time()) + 1
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        self.assertIn(identity.started(child.pid), {identity.start_text(s) for s in range(before - 1, after + 1)})
+        self.assertEqual(identity.started(child.pid), identity.started(str(child.pid)), "a record's pid as text")
+
+    def test_an_ended_process_has_no_identity(self):
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        self.assertIsNone(identity.started(child.pid), "a handle keeps an ended process's times: never an identity")
+        self.assertIsNone(identity.started(2 ** 22 + 12345))
+        self.assertIsNone(identity.started(-1))
+
+    def test_the_executable_is_this_processs_own_and_reading_starts_no_process(self):
+        with no_process_started(self):
+            self.assertEqual(identity.executable_name(os.getpid()).lower(), Path(sys.executable).name.lower())
+            self.assertTrue(identity.started(os.getpid()))
+
+
 @unittest.skipUnless(SUPPORTED, NATIVE)
 class UserProcessesTests(unittest.TestCase):
     """This user's processes (``carry_over_processes.process_table`` off Windows): what ``ps -U`` lists, read

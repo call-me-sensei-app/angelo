@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A feature held back from a release leaves nothing of itself a person or the agent can reach (no Blender).
 
-2.1.0 ships retargeting and full-body IK; auto-rigging moves to the next release (the maintainer's ruling,
-2026-11-20, "Next release"). A held-back feature merged by mistake, or half removed, would show a + menu row that
+2.1.0 shipped retargeting and full-body IK and held auto-rigging back (the maintainer's ruling, 2026-11-20); auto-rig
+ships in 2.2.0, so ``WITHHELD`` is empty until another feature is held back. A held-back feature merged by mistake, or half removed, would show a + menu row that
 fails, an F3 operator, a key, a verb the agent is told of, a release note, a translated string or a guide that promises
 it. Every shipped text is read, not chosen files (the assembly review of 9cfa023adf3, S1 and S2):
 
@@ -15,8 +15,9 @@ it. Every shipped text is read, not chosen files (the assembly review of 9cfa023
 
 A feature in ``WITHHELD`` is its words and its identifiers (``Withheld.pattern``), matched whole: ``auto_right`` in
 C++, Mixamo's auto-rigger, Auto-Rig Pro and another product's "Meshy auto-rig" are not it (``Withheld.others``).
-``ScannerTests`` plants each kind of leftover in each kind of text and checks it is found. The entry is removed when the
-feature ships.
+``ScannerTests`` plants each kind of leftover in each kind of text and checks it is found, with ``SAMPLE`` (auto-rig's
+entry as it was held back from 2.1.0) so the scanners stay tested while nothing is withheld. The entry is removed when
+the feature ships.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
@@ -39,11 +40,12 @@ class Withheld:
     others: tuple = ()    # other things that share its words
 
 
-WITHHELD = {
+SAMPLE = {   # What the scanners are tested with: auto-rig's entry, as it was held back from 2.1.0.
     "auto-rig": Withheld(
         re.compile(r"(?<![a-z0-9])(?:auto[ _-]?rig(?:s|ged|ging)?|rig_auto(?:_[a-z0-9_]*)?)(?![a-z0-9])", re.I),
         ("Auto-Rig Pro", "Meshy auto-rig")),
 }
+WITHHELD = {}   # Nothing is held back from the release being built.
 NEXT_RELEASE = re.compile(r"\bnext release\b", re.I)
 TEXT_ASSETS = {".json", ".toml", ".yaml", ".yml", ".txt", ".md", ".xml", ".html", ".js", ".css", ".csv"}
 CPP = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".m", ".mm"}
@@ -149,13 +151,13 @@ class ScannerTests(unittest.TestCase):
     )
 
     def test_each_kind_of_leftover_is_found(self):
-        for feature_name, feature in WITHHELD.items():
+        for feature_name, feature in SAMPLE.items():
             for kind, scan in self.LEFTOVERS:
                 with self.subTest(feature=feature_name, leftover=kind):
                     self.assertTrue(scan(feature), kind)
 
     def test_what_only_looks_like_it_is_not(self):
-        for feature_name, feature in WITHHELD.items():
+        for feature_name, feature in SAMPLE.items():
             for kind, scan in self.LOOKALIKES:
                 with self.subTest(feature=feature_name, lookalike=kind):
                     self.assertEqual(scan(feature), [], kind)

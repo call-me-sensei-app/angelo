@@ -107,7 +107,7 @@ class GuiContractTests(unittest.TestCase):
             self.assertTrue(possible(box), box)
 
     def test_gui_integer_assertion_rejects_float_only_disc(self):
-        window = NS(as_pointer=lambda: 7)
+        window = NS(as_pointer=lambda: 7, session_uid=7)
         region = NS(x=6, y=385, width=708, height=272)
         area = NS(regions=[])
         for cy, expected in ((500.5, False), (500.0, True)):
@@ -128,11 +128,11 @@ class GuiContractTests(unittest.TestCase):
 
     def probe(self, *, failure=None, initial='NORMAL', mutate_restore=False):
         events, calls, checks = [], [], {}
-        area = NS(as_pointer=lambda: 11, type='VIEW_3D', x=0, y=0, width=708, height=272)
-        normal = NS(show_fullscreen=False, as_pointer=lambda: 20, areas=[area])
-        full = NS(show_fullscreen=True, as_pointer=lambda: 21, areas=[area])
+        area = NS(as_pointer=lambda: 11, session_uid=11, type='VIEW_3D', x=0, y=0, width=708, height=272)
+        normal = NS(show_fullscreen=False, as_pointer=lambda: 20, session_uid=20, areas=[area])
+        full = NS(show_fullscreen=True, as_pointer=lambda: 21, session_uid=21, areas=[area])
         mode = [initial]
-        window = NS(as_pointer=lambda: 7, screen=normal if initial == 'NORMAL' else full)
+        window = NS(as_pointer=lambda: 7, session_uid=7, screen=normal if initial == 'NORMAL' else full)
         def event_simulate(**event):
             events.append(event)
             if event['type'] == 'INBETWEEN_MOUSEMOVE':

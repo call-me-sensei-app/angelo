@@ -12,11 +12,13 @@
 #include <cctype>
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -360,6 +362,16 @@ class OFileStream : public OStream {
   void seekp(exr_file_offset_t pos) override
   {
     ofs.seekp(pos);
+    check_error();
+  }
+
+  void close_and_check()
+  {
+    errno = 0;
+    ofs.flush();
+    check_error();
+    errno = 0;
+    ofs.close();
     check_error();
   }
 
@@ -817,9 +829,9 @@ struct ExrChannel {
   const ColorSpace *colorspace;
 
   /** Step to next pixel. */
-  int xstride = 0;
+  size_t xstride = 0;
   /** Step to next scan-line. */
-  int ystride = 0;
+  size_t ystride = 0;
   /** Channel index within the pass buffer. */
   int offset = 0;
   /** First pointer to write in */
@@ -1136,6 +1148,16 @@ bool IMB_exr_write_end(ExrWriteHandle *handle,
     }
 
     imb_exr_write_channels(handle);
+
+    /* Finalize headers/chunk offset tables and flush/close stream inside `try` so any deferred
+     * disk-full or I/O error causes `IMB_exr_write_end` to report failure. */
+    delete handle->ofile;
+    handle->ofile = nullptr;
+    delete handle->mpofile;
+    handle->mpofile = nullptr;
+    if (handle->ofile_stream != nullptr) {
+      handle->ofile_stream->close_and_check();
+    }
   }
   catch (const std::exception &exc) {
     CLOG_ERROR(&LOG, "%s: %s", __func__, exc.what());
@@ -1146,8 +1168,18 @@ bool IMB_exr_write_end(ExrWriteHandle *handle,
     ok = false;
   }
 
-  delete handle->ofile;
-  delete handle->mpofile;
+  /* Cleanup remaining handles safely (OpenEXR destructors may attempt to finalize headers on a
+   * failed stream; swallow secondary cleanup exceptions so we return `false` cleanly). */
+  try {
+    delete handle->ofile;
+  }
+  catch (...) {
+  }
+  try {
+    delete handle->mpofile;
+  }
+  catch (...) {
+  }
   delete handle->ofile_stream;
 
   MEM_delete(handle);
@@ -1197,6 +1229,24 @@ ExrReadHandle *IMB_exr_open(const char *filepath)
   return handle;
 }
 
+static size_t exr_channel_effective_ystride(const ExrChannel &echan, const int width)
+{
+  return (echan.ystride != 0) ? echan.ystride : size_t(width) * echan.xstride;
+}
+
+static Slice exr_channel_float_write_slice(const ExrChannel &echan,
+                                           const int width,
+                                           const int height)
+{
+  const size_t xstride_elems = echan.xstride;
+  const size_t ystride_elems = exr_channel_effective_ystride(echan, width);
+  const size_t last_row_offset = (height > 0) ? size_t(height - 1) * ystride_elems : 0;
+  float *rect = echan.rect + last_row_offset;
+  const size_t xstride_bytes = xstride_elems * sizeof(float);
+  const size_t ystride_bytes = size_t(0) - (ystride_elems * sizeof(float));
+  return Slice(Imf::FLOAT, reinterpret_cast<char *>(rect), xstride_bytes, ystride_bytes);
+}
+
 static void imb_exr_write_channels(ExrWriteHandle *handle)
 {
   if (handle->channels.is_empty()) {
@@ -1204,12 +1254,15 @@ static void imb_exr_write_channels(ExrWriteHandle *handle)
     return;
   }
 
-  const size_t num_pixels = size_t(handle->width) * handle->height;
+  /* Compression-block-aligned scanline band height (divides RLE/ZIPS=1, ZIP/PXR24=16,
+   * PIZ/B44/DWAA=32, and divides DWAB=256 evenly) so half-float staging RAM stays bounded
+   * (e.g. ~7.5 MiB instead of ~254 MiB for 4K 16-channel EXR) and stays hot in cache. */
+  constexpr int kHalfBandRows = 64;
+
   const size_t num_parts = (handle->mpofile) ? handle->mpofile->parts() : 1;
 
   for (size_t part_num = 0; part_num < num_parts; part_num++) {
     const std::string &part_id = (handle->mpofile) ? handle->mpofile->header(part_num).name() : "";
-    /* We allocate temporary storage for half pixels for all the channels at once. */
     int num_half_channels = 0;
     for (const ExrChannel &echan : handle->channels) {
       if (echan.part_name == part_id && echan.use_half_float) {
@@ -1217,69 +1270,126 @@ static void imb_exr_write_channels(ExrWriteHandle *handle)
       }
     }
 
-    Vector<uint16_t> rect_half;
-    uint16_t *current_rect_half = nullptr;
-    if (num_half_channels > 0) {
-      rect_half.resize(size_t(num_half_channels) * num_pixels);
-      current_rect_half = rect_half.data();
-    }
+    try {
+      std::optional<OutputPart> output_part;
+      if (handle->mpofile) {
+        output_part.emplace(*handle->mpofile, part_num);
+      }
 
-    FrameBuffer frameBuffer;
+      if (num_half_channels == 0) {
+        /* Float-only part: write directly from source buffers in one call. */
+        FrameBuffer frameBuffer;
+        for (const ExrChannel &echan : handle->channels) {
+          if (echan.part_name != part_id) {
+            continue;
+          }
+          frameBuffer.insert(
+              echan.name, exr_channel_float_write_slice(echan, handle->width, handle->height));
+        }
 
-    for (const ExrChannel &echan : handle->channels) {
-      /* Writing starts from last scan-line, stride negative. */
-      if (echan.part_name != part_id) {
+        if (output_part.has_value()) {
+          output_part->setFrameBuffer(frameBuffer);
+          output_part->writePixels(handle->height);
+        }
+        else {
+          handle->ofile->setFrameBuffer(frameBuffer);
+          handle->ofile->writePixels(handle->height);
+        }
         continue;
       }
 
-      if (echan.use_half_float) {
-        const float *src_float = echan.rect;
-        /* Convert & clamp input floats to half-floats. */
-        threading::parallel_for(IndexRange(num_pixels), 16 * 1024, [&](IndexRange range) {
-          Array<float> gathered_floats(range.size());
-          int64_t i = 0;
-          for (int64_t index : range) {
-            gathered_floats[i++] = src_float[index * echan.xstride];
+      /* Half-float or mixed part: convert and write in bounded scanline bands. */
+      Vector<const ExrChannel *, 16> half_channels;
+      half_channels.reserve(num_half_channels);
+      for (const ExrChannel &echan : handle->channels) {
+        if (echan.part_name == part_id && echan.use_half_float) {
+          half_channels.append(&echan);
+        }
+      }
+
+      const int width = handle->width;
+      const int height = handle->height;
+      const float half_max = handle->half_max_val;
+      const int max_band_rows = std::min(height, kHalfBandRows);
+      const size_t max_band_pixels = size_t(width) * size_t(max_band_rows);
+      Vector<uint16_t> rect_half(size_t(num_half_channels) * max_band_pixels);
+
+      for (int band_y = 0; band_y < height; band_y += kHalfBandRows) {
+        const int band_rows = std::min(kHalfBandRows, height - band_y);
+        const size_t band_pixels = size_t(width) * size_t(band_rows);
+        uint16_t *band_base = rect_half.data();
+
+        /* Convert & clamp all half-float channels for this band in one parallel_for pass. */
+        const int64_t total_band_rows = half_channels.size() * int64_t(band_rows);
+        threading::parallel_for(IndexRange(total_band_rows), 8, [&](IndexRange task_range) {
+          Array<float> gathered_floats;
+          for (const int64_t task_idx : task_range) {
+            const int64_t ch_idx = task_idx / band_rows;
+            const int r = int(task_idx % band_rows);
+            const ExrChannel &echan = *half_channels[ch_idx];
+            const size_t xstride = echan.xstride;
+            const size_t row_ystride = exr_channel_effective_ystride(echan, width);
+            const int src_y = height - 1 - (band_y + r);
+            const float *src_row = echan.rect + size_t(src_y) * row_ystride;
+            uint16_t *dst_row = band_base + size_t(ch_idx) * band_pixels +
+                                size_t(r) * size_t(width);
+            if (xstride == 1) {
+              math::float_to_half_clamp_array(src_row, dst_row, width, -half_max, half_max);
+            }
+            else {
+              if (gathered_floats.size() != width) {
+                gathered_floats.reinitialize(width);
+              }
+              for (int x = 0; x < width; x++) {
+                gathered_floats[x] = src_row[size_t(x) * xstride];
+              }
+              math::float_to_half_clamp_array(
+                  gathered_floats.data(), dst_row, width, -half_max, half_max);
+            }
           }
-          math::float_to_half_clamp_array(gathered_floats.data(),
-                                          current_rect_half + range.first(),
-                                          range.size(),
-                                          -handle->half_max_val,
-                                          handle->half_max_val);
         });
 
-        uint16_t *rect_to_write = current_rect_half + (handle->height - 1L) * handle->width;
-        frameBuffer.insert(
-            echan.name,
-            Slice(Imf::HALF, (char *)rect_to_write, sizeof(half), -handle->width * sizeof(half)));
-        current_rect_half += num_pixels;
-      }
-      else {
-        float *rect = echan.rect + echan.xstride * (handle->height - 1L) * handle->width;
-        frameBuffer.insert(echan.name,
-                           Slice(Imf::FLOAT,
-                                 (char *)rect,
-                                 echan.xstride * sizeof(float),
-                                 -echan.ystride * sizeof(float)));
-      }
-    }
+        FrameBuffer frameBuffer;
+        int64_t half_ch_idx = 0;
+        for (const ExrChannel &echan : handle->channels) {
+          if (echan.part_name != part_id) {
+            continue;
+          }
 
-    try {
-      if (handle->mpofile) {
-        OutputPart part(*handle->mpofile, part_num);
-        part.setFrameBuffer(frameBuffer);
-        part.writePixels(handle->height);
-      }
-      else {
-        handle->ofile->setFrameBuffer(frameBuffer);
-        handle->ofile->writePixels(handle->height);
+          if (echan.use_half_float) {
+            uint16_t *current_rect_half = band_base + size_t(half_ch_idx++) * band_pixels;
+            /* Offset Slice base by -band_y * width so OpenEXR addresses scanline y in
+             * [band_y, band_y + band_rows) at `current_rect_half + (y - band_y) * width`. */
+            const intptr_t base_addr = reinterpret_cast<intptr_t>(current_rect_half) -
+                                       intptr_t(band_y) * intptr_t(width) * intptr_t(sizeof(half));
+            frameBuffer.insert(echan.name,
+                               Slice(Imf::HALF,
+                                     reinterpret_cast<char *>(base_addr),
+                                     sizeof(half),
+                                     size_t(width) * sizeof(half)));
+          }
+          else {
+            frameBuffer.insert(echan.name, exr_channel_float_write_slice(echan, width, height));
+          }
+        }
+
+        if (output_part.has_value()) {
+          output_part->setFrameBuffer(frameBuffer);
+          output_part->writePixels(band_rows);
+        }
+        else {
+          handle->ofile->setFrameBuffer(frameBuffer);
+          handle->ofile->writePixels(band_rows);
+        }
       }
     }
     catch (const std::exception &exc) {
-      CLOG_ERROR(&LOG, "%s: %s", __func__, exc.what());
+      CLOG_ERROR(&LOG, "%s (part %zu '%s'): %s", __func__, part_num, part_id.c_str(), exc.what());
+      throw;
     }
     catch (...) { /* Catch-all for RTTI or symbol visibility mismatches. */
-      CLOG_ERROR(&LOG, "Unknown error in %s", __func__);
+      CLOG_ERROR(&LOG, "Unknown error in %s (part %zu '%s')", __func__, part_num, part_id.c_str());
+      throw;
     }
   }
 }
@@ -1346,14 +1456,17 @@ static void imb_exr_read_channels(ExrReadHandle *handle)
 
             if (!flip) {
               /* Inverse correct first pixel for data-window coordinates. */
-              rect -= echan.xstride * (dw.min.x - dw.min.y * handle->width);
+              rect -= ptrdiff_t(echan.xstride) *
+                      (ptrdiff_t(dw.min.x) - ptrdiff_t(dw.min.y) * ptrdiff_t(handle->width));
               /* Move to last scan-line to flip to Blender convention. */
-              rect += echan.xstride * (handle->height - 1) * handle->width;
+              rect += ptrdiff_t(echan.xstride) * ptrdiff_t(handle->height - 1) *
+                      ptrdiff_t(handle->width);
               ystride = -ystride;
             }
             else {
               /* Inverse correct first pixel for data-window coordinates. */
-              rect -= echan.xstride * (dw.min.x + dw.min.y * handle->width);
+              rect -= ptrdiff_t(echan.xstride) *
+                      (ptrdiff_t(dw.min.x) + ptrdiff_t(dw.min.y) * ptrdiff_t(handle->width));
             }
 
             frameBuffer.insert(echan.internal_name,
@@ -2433,7 +2546,22 @@ ImBuf *imb_load_openexr(const uchar *mem,
         ibuf->flags |= ImBufFlags::MultiLayer;
       }
 
-      if (!flag_is_set(flags, ImBufFlags::Test)) {
+      if (flag_is_set(flags, ImBufFlags::Test)) {
+        ibuf->flags |= ImBufFlags::FloatData;
+        if (defer_multilayer) {
+          int total_channels = 0;
+          for (int p = 0; p < file->parts(); p++) {
+            const ChannelList &ch_list = file->header(p).channels();
+            for (ChannelList::ConstIterator it = ch_list.begin(); it != ch_list.end(); ++it) {
+              total_channels++;
+            }
+          }
+          if (total_channels > 0) {
+            ibuf->channels = total_channels;
+          }
+        }
+      }
+      else {
 
         if (flag_is_set(flags, ImBufFlags::Metadata)) {
           Header::ConstIterator iter;

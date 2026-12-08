@@ -81,7 +81,7 @@ def chat():
 
 def view():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def rect_of(action, value=None):
@@ -307,7 +307,17 @@ def tick():
             state["phase"] = "focus_claude"
             return .3
         if phase == "focus_claude":
-            checks["tab_reaches_connect_claude"] = view().get("focus") == CLAUDE
+            # Return grants on the control Tab reached only once C's shield has passed since focus arrived
+            # (grant_operators.rst, "The keyboard"; qa_input.focus_armed), as a person reads it first.
+            if view().get("focus") != CLAUDE:   # Focus elsewhere: no Return, and the shield starts again.
+                state.pop("claude_focused_at", None)
+                checks["tab_reaches_connect_claude"] = False
+                if time.monotonic() - state.setdefault("focus_wait_from", time.monotonic()) < 5:
+                    return .1
+                raise AssertionError("Tab never kept focus on Connect Claude: " + repr(view().get("focus")))
+            if not qa_input.focus_armed(state.setdefault("claude_focused_at", time.monotonic())):
+                return .1
+            checks["tab_reaches_connect_claude"] = True
             press_key('RET')
             state["phase"] = "running"
             return .3
@@ -415,7 +425,7 @@ def tick():
             from angelo_agent import intro
             if not wait(phase, lambda: "plan" in intro._open):
                 return .2
-            area = next(a for a in window().screen.areas if a.as_pointer() == intro._open["area"])
+            area = next(a for a in window().screen.areas if a.session_uid == intro._open["area"])
             region = next(r for r in area.regions if r.type == 'WINDOW')
             start = next(r for r, a, v in intro._open["plan"]["hits"] if a == "start")
             state["welcome_region"] = (region.x, region.y)

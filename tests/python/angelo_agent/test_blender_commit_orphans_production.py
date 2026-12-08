@@ -311,6 +311,41 @@ def forced(controller):
     undo_redo("unexpected", before, state())
 
 
+def settings_rollback(controller):
+    from angelo_agent import live_checks
+    from angelo_agent.program_jobs import ProgramError
+
+    current = window().scene
+    initial_fps = current.render.fps
+    changed_fps = 30 if initial_fps != 30 else 24
+    baseline_percentage = current.render.resolution_percentage
+    redo_percentage = 63 if baseline_percentage != 63 else 64
+    with bpy.context.temp_override(window=window()):
+        bpy.ops.ed.undo_push(message="Settings production baseline")
+        current.render.resolution_percentage = redo_percentage
+        bpy.ops.ed.undo_push(message="Existing redo before settings")
+        bpy.ops.ed.undo()
+    queries.invalidate()
+    current = window().scene
+    reached = []
+
+    def fail(*_args):
+        reached.append(window().scene.render.fps)
+        raise ProgramError("Injected failure after production settings replay", code="CHECK_FAILED")
+
+    with patch.object(live_checks, "verify_live", side_effect=fail):
+        result = run(controller, "settings_late_failure", [op("property_set", scene_settings.scene_handle(current),
+                     values={"render.fps": changed_fps})], scene=True)
+    check("settings_production_restore_verified", reached == [changed_fps] and result.get("rollback_verified") is True
+          and not result.get("undo_published") and result.get("scene_changed") is False
+          and result.get("deliveries") == 1 and not result.get("pending")
+          and window().scene.render.fps == initial_fps, result=result)
+    with bpy.context.temp_override(window=window()):
+        redone = bpy.ops.ed.redo()
+    check("settings_production_preserves_existing_redo", "FINISHED" in redone
+          and window().scene.render.resolution_percentage == redo_percentage)
+
+
 def run_all():
     classes = []
     try:
@@ -329,6 +364,7 @@ def run_all():
                                             for name in ("seal_replaceable", "delete_replaced_data"))
         with production_controller(OUT) as controller:
             cases(controller)
+            settings_rollback(controller)
         check("no_stage_residue", not any(scene.get("_angelo_program_stage") for scene in bpy.data.scenes)
               and not native.runtime_is_staging())
         REPORT["success"] = True

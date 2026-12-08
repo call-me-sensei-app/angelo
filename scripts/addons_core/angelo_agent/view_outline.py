@@ -62,7 +62,28 @@ def _runs(row):
 
 def _labels(mask):
     """Runs of every row and the component each run belongs to (4-connected): ``(runs, roots)``."""
-    runs, parents = [], []
+    if not mask.size:
+        return [], []
+    row_any = mask.any(axis=1)
+    if not row_any.any():
+        return [], []
+    nonempty_rows = numpy.flatnonzero(row_any)
+    r0, r1 = int(nonempty_rows[0]), int(nonempty_rows[-1]) + 1
+    sub = mask[r0:r1]
+    col_any = sub.any(axis=0)
+    nonempty_cols = numpy.flatnonzero(col_any)
+    c0, c1 = int(nonempty_cols[0]), int(nonempty_cols[-1]) + 1
+    crop = sub[:, c0:c1]
+    ch, cw = crop.shape
+    padded = numpy.zeros((ch, cw + 2), dtype=bool)
+    padded[:, 1:-1] = crop
+    erows, ecols = numpy.nonzero(padded[:, 1:] != padded[:, :-1])
+    r_ids = (erows[0::2] + r0).tolist()
+    starts = (ecols[0::2] + c0).tolist()
+    ends = (ecols[1::2] + c0).tolist()
+    n_runs = len(r_ids)
+    runs = list(zip(r_ids, starts, ends))
+    parents = list(range(n_runs))
 
     def find(index):
         while parents[index] != index:
@@ -70,22 +91,36 @@ def _labels(mask):
             index = parents[index]
         return index
 
-    previous = []
-    for row in range(mask.shape[0]):
-        current = []
-        for start, end in _runs(mask[row]):
-            index = len(runs)
-            runs.append((row, start, end))
-            parents.append(index)
-            for other in previous:
-                _row, other_start, other_end = runs[other]
-                if other_start < end and start < other_end:   # Overlapping columns: touching vertically.
-                    a, b = find(index), find(other)
+    # Two-pointer overlap sweep between adjacent rows: O(R) total instead of per-row NumPy calls + nested scan.
+    prev_start = prev_end = 0
+    prev_row = -2
+    i = 0
+    while i < n_runs:
+        cur_row = r_ids[i]
+        cur_start = i
+        while i < n_runs and r_ids[i] == cur_row:
+            i += 1
+        cur_end = i
+        if cur_row == prev_row + 1:
+            p, q = prev_start, cur_start
+            while p < prev_end and q < cur_end:
+                if ends[p] <= starts[q]:
+                    p += 1
+                elif ends[q] <= starts[p]:
+                    q += 1
+                else:
+                    a, b = find(q), find(p)
                     if a != b:
-                        parents[max(a, b)] = min(a, b)
-            current.append(index)
-        previous = current
-    return runs, [find(index) for index in range(len(runs))]
+                        if a < b:
+                            parents[b] = a
+                        else:
+                            parents[a] = b
+                    if ends[p] <= ends[q]:
+                        p += 1
+                    else:
+                        q += 1
+        prev_row, prev_start, prev_end = cur_row, cur_start, cur_end
+    return runs, [find(index) for index in range(n_runs)]
 
 
 def _regions(mask, keep):
@@ -117,16 +152,25 @@ def significant(mask, minimum):
 
 def fill_holes(mask):
     """``mask`` with every region of False that does not touch the picture's border made True."""
-    runs, roots = _labels(~mask)
-    height, width = mask.shape
+    out = mask.copy()
+    row_any = mask.any(axis=1)
+    if not row_any.any():
+        return out
+    nonempty_rows = numpy.flatnonzero(row_any)
+    r0, r1 = int(nonempty_rows[0]), int(nonempty_rows[-1]) + 1
+    nonempty_cols = numpy.flatnonzero(mask[r0:r1].any(axis=0))
+    c0, c1 = int(nonempty_cols[0]), int(nonempty_cols[-1]) + 1
+    crop = mask[r0:r1, c0:c1]
+    runs, roots = _labels(~crop)
+    ch, cw = crop.shape
     outside = set()
     for (row, start, end), root in zip(runs, roots):
-        if row in (0, height - 1) or start == 0 or end == width:
+        if row in (0, ch - 1) or start == 0 or end == cw:
             outside.add(root)
-    out = mask.copy()
+    target = out[r0:r1, c0:c1]
     for (row, start, end), root in zip(runs, roots):
         if root not in outside:
-            out[row, start:end] = True
+            target[row, start:end] = True
     return out
 
 
@@ -145,13 +189,41 @@ def _shifted(mask, dy, dx, fill):
 
 def close(mask, radius):
     """``mask`` with gaps narrower than about ``2 * radius`` pixels filled (a dilation, then an erosion, by a disk)."""
-    grown = numpy.zeros_like(mask)
-    for dy, dx in _disk(radius):
-        grown |= _shifted(mask, dy, dx, False)
-    shrunk = numpy.ones_like(mask)
-    for dy, dx in _disk(radius):
-        shrunk &= _shifted(grown, dy, dx, True)   # Past the border counts as covered: a mass there stays.
-    return shrunk & grown
+    if radius <= 0:
+        return mask.copy()
+    row_any = mask.any(axis=1)
+    if not row_any.any():
+        return numpy.zeros_like(mask)
+    height, width = mask.shape
+    nonempty_rows = numpy.flatnonzero(row_any)
+    r0, r1 = int(nonempty_rows[0]), int(nonempty_rows[-1]) + 1
+    nonempty_cols = numpy.flatnonzero(mask[r0:r1].any(axis=0))
+    c0, c1 = int(nonempty_cols[0]), int(nonempty_cols[-1]) + 1
+    # Tight foreground bounding box expanded by radius (clamped to image): outside it, dilation is all False.
+    gr0, gr1 = max(0, r0 - radius), min(height, r1 + radius)
+    gc0, gc1 = max(0, c0 - radius), min(width, c1 + radius)
+    ch, cw = gr1 - gr0, gc1 - gc0
+    disk = _disk(radius)
+    # Reuse padded scratch buffers so no temporary mask is allocated inside the disk loops.
+    pad = numpy.zeros((ch + 2 * radius, cw + 2 * radius), dtype=bool)
+    pad[radius:radius + ch, radius:radius + cw] = mask[gr0:gr1, gc0:gc1]
+    grown = numpy.zeros((ch, cw), dtype=bool)
+    for dy, dx in disk:
+        grown |= pad[radius - dy:radius - dy + ch, radius - dx:radius - dx + cw]
+    # Erosion pad: True past the full image border (matching _shifted(..., True)), False inside the image outside [gr0:gr1, gc0:gc1].
+    pad.fill(True)
+    top_in = min(radius, gr0)
+    bot_in = min(radius, height - gr1)
+    left_in = min(radius, gc0)
+    right_in = min(radius, width - gc1)
+    pad[radius - top_in:radius + ch + bot_in, radius - left_in:radius + cw + right_in] = False
+    pad[radius:radius + ch, radius:radius + cw] = grown
+    shrunk = grown.copy()
+    for dy, dx in disk:
+        shrunk &= pad[radius - dy:radius - dy + ch, radius - dx:radius - dx + cw]
+    out = numpy.zeros_like(mask)
+    out[gr0:gr1, gc0:gc1] = shrunk
+    return out
 
 
 def close_radius(shape):

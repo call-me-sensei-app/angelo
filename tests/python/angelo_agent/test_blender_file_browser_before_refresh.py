@@ -58,7 +58,7 @@ def window():
 
 
 def area(key="area"):
-    return next((a for a in window().screen.areas if a.as_pointer() == ctx.get(key)), None)
+    return next((a for a in window().screen.areas if a.session_uid == ctx.get(key)), None)
 
 
 def make_editor(target, ui_type):
@@ -121,11 +121,11 @@ def tick():
             target = max(window().screen.areas, key=lambda a: a.width * a.height)
             # "fresh" needs an area that never held a browser, so its new browser has no file list when the
             # activation arrives (a kept SpaceFile would keep its list): half of the 3D view, split off first.
-            before = {a.as_pointer() for a in window().screen.areas}
+            before = {a.session_uid for a in window().screen.areas}
             with bpy.context.temp_override(window=window(), area=target):
                 bpy.ops.screen.area_split(direction='VERTICAL', factor=0.5)
-            ctx["area"], ctx["was"] = target.as_pointer(), target.ui_type
-            ctx["other"] = next(a.as_pointer() for a in window().screen.areas if a.as_pointer() not in before)
+            ctx["area"], ctx["was"] = target.session_uid, target.ui_type
+            ctx["other"] = next(a.session_uid for a in window().screen.areas if a.session_uid not in before)
             ctx["material"] = bpy.data.materials.new("Before Refresh Probe")
             ctx["second"] = bpy.data.materials.new("Before Refresh Second")
             for material in (ctx["material"], ctx["second"]):
@@ -160,10 +160,10 @@ def tick():
             state["phase"] = "split"
             return .3
         if phase == "split":
-            before = {a.as_pointer() for a in window().screen.areas}
+            before = {a.session_uid for a in window().screen.areas}
             with bpy.context.temp_override(window=window(), area=area("other")):
                 bpy.ops.screen.area_split(direction='VERTICAL', factor=0.5)
-            ctx["half"] = next(a.as_pointer() for a in window().screen.areas if a.as_pointer() not in before)
+            ctx["half"] = next(a.session_uid for a in window().screen.areas if a.session_uid not in before)
             half = area("half")
             half.spaces.active.activate_asset_by_id(id_to_activate=ctx["second"], deferred=True)  # Before init.
             state["phase"] = "split_active"

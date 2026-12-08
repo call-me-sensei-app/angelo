@@ -7,9 +7,12 @@ import datetime
 import math
 import numpy as np
 import os
+import re
 import time
 
+from collections import defaultdict
 from itertools import zip_longest
+from contextlib import ExitStack, contextmanager
 from functools import cache
 
 if "bpy" in locals():
@@ -1675,6 +1678,10 @@ def _gen_vid_path(img, scene_data):
     img_filepath = _get_image_filepath(img)
     fname_rel = bpy_extras.io_utils.path_reference(img_filepath, msetts.base_src, msetts.base_dst, msetts.path_mode,
                                                    msetts.subdir, msetts.copy_set, img.library)
+    if msetts.path_mode == 'STRIP':
+        # Strip Path writes file names only: the absolute field gets the name too, never the export folder (which
+        # named a folder of this computer, and of a staging folder when the file was moved after writing).
+        return fname_rel, fname_rel
     fname_abs = os.path.normpath(os.path.abspath(os.path.join(msetts.base_dst, fname_rel)))
     return fname_abs, fname_rel
 
@@ -2251,7 +2258,8 @@ def fbx_generate_leaf_bones(settings, data_bones):
     return leaf_bones
 
 
-def fbx_animations_do(scene_data, ref_id, f_start, f_end, start_zero, objects=None, force_keep=False):
+def fbx_animations_do(scene_data, ref_id, f_start, f_end, start_zero, objects=None, force_keep=False,
+                      take_owners=None):
     """
     Generate animation data (a single AnimStack) from objects, for a given frame range.
     """
@@ -2276,7 +2284,7 @@ def fbx_animations_do(scene_data, ref_id, f_start, f_end, start_zero, objects=No
     else:
         objects = scene_data.objects
 
-    back_currframe = scene.frame_current
+    back_currframe = scene.frame_current, scene.frame_subframe
     animdata_ob = {}
     p_rots = {}
 
@@ -2294,8 +2302,13 @@ def fbx_animations_do(scene_data, ref_id, f_start, f_end, start_zero, objects=No
 
     force_key = (simplify_fac == 0.0)
     animdata_shapes = {}
+    take_meshes = None if take_owners is None else {
+        scene_data.data_meshes[owner][1] for owner in take_owners if owner in scene_data.data_meshes
+    }
 
     for me, (me_key, _shapes_key, shapes) in scene_data.data_deformers_shape.items():
+        if take_meshes is not None and me not in take_meshes:
+            continue
         # Ignore absolute shape keys for now!
         if not me.shape_keys.use_relative:
             continue
@@ -2307,6 +2320,8 @@ def fbx_animations_do(scene_data, ref_id, f_start, f_end, start_zero, objects=No
 
     animdata_cameras = {}
     for cam_obj, cam_key in scene_data.data_cameras.items():
+        if take_owners is not None and cam_obj not in take_owners:
+            continue
         cam = cam_obj.bdata.data
         acnode_lens = AnimationCurveNodeWrapper(cam_key, 'CAMERA_FOCAL', force_key, force_sek, (cam.lens,))
         acnode_focus_distance = AnimationCurveNodeWrapper(cam_key, 'CAMERA_FOCUS_DISTANCE', force_key,
@@ -2331,7 +2346,7 @@ def fbx_animations_do(scene_data, ref_id, f_start, f_end, start_zero, objects=No
     # Generator that yields the animated values of each frame in order.
     def frame_values_gen():
         # Precalculate integer frames and subframes.
-        int_currframes = currframes.astype(int)
+        int_currframes = np.floor(currframes).astype(int)
         subframes = currframes - int_currframes
 
         # Create simpler iterables that return only the values we care about.
@@ -2375,10 +2390,10 @@ def fbx_animations_do(scene_data, ref_id, f_start, f_end, start_zero, objects=No
     num_camera_values = len(animdata_cameras) * 2  # Focal length (`.lens`) and focus distance
     num_values_per_frame = num_ob_values + num_shape_values + num_camera_values
     num_frames = len(real_currframes)
-    all_values_flat = np.fromiter(frame_values_gen(), dtype=float, count=num_frames * num_values_per_frame)
-
-    # Restore the scene's current frame.
-    scene.frame_set(back_currframe, subframe=0.0)
+    try:
+        all_values_flat = np.fromiter(frame_values_gen(), dtype=float, count=num_frames * num_values_per_frame)
+    finally:
+        scene.frame_set(back_currframe[0], subframe=back_currframe[1])
 
     # View such that each column is all values for a single frame and each row is all values for a single curve.
     all_values = all_values_flat.reshape(num_frames, num_values_per_frame).T
@@ -2451,7 +2466,440 @@ def fbx_animations_do(scene_data, ref_id, f_start, f_end, start_zero, objects=No
     return (astack_key, animations, alayer_key, name, f_start, f_end) if animations else None
 
 
-def fbx_animations(scene_data):
+def _find_validate_action_slot(act, owner):
+    for layer in act.layers:
+        for strip in layer.strips:
+            for channelbag in strip.channelbags:
+                if channelbag.slot.target_id_type not in {'UNSPECIFIED', owner.id_type} or not channelbag.fcurves:
+                    continue
+                for curve in channelbag.fcurves:
+                    path = curve.data_path
+                    if curve.array_index:
+                        path += "[%d]" % curve.array_index
+                    try:
+                        owner.path_resolve(path)
+                    except ValueError:
+                        break
+                else:
+                    return channelbag.slot
+    return None
+
+
+def _take_data(obj):
+    if obj.type == 'CAMERA':
+        return obj.data
+    return getattr(obj.data, "shape_keys", None)
+
+
+def _single_fit_action_slot(action, owners):
+    """Find the fallback binding when the curves resolve on exactly one owner."""
+    fit = None
+    for owner in owners:
+        slot = _find_validate_action_slot(action, owner)
+        if slot is not None:
+            if fit is not None:
+                return None
+            fit = owner, slot
+    return fit
+
+
+def _take_claim_scope(owners):
+    """Index exported slot names and other IDs that can prevent fallback fitting."""
+    exported_names = defaultdict(list)
+    for owner in owners:
+        exported_names[owner.id_type, owner.name].append(owner)
+
+    other_names, other_action_users = set(), set()
+    # An action reference can exist without a slot, including on a muted NLA strip or in tweak storage.
+    # The Main map also covers owners outside the scene or view layer and ignores an action's fake user.
+    for owner, users in bpy.data.user_map().items():
+        id_type = owner.id_type
+        if id_type == 'ACTION' and any(user not in owners for user in users):
+            other_action_users.add(owner)
+        if owner not in owners:
+            other_names.add((id_type, owner.name))
+        # Embedded node trees are animatable IDs, but the Main map attributes their references to their owner.
+        tree = getattr(owner, "node_tree", None)
+        if tree is not None and tree.is_embedded_data:
+            other_names.add((tree.id_type, tree.name))
+    return exported_names, other_names, other_action_users
+
+
+def action_slot_takes(objects):
+    """
+    One take per action, baked once with the exported objects and data-blocks that claim its slots. An assigned
+    slot, a named slot, or a slot with the ID among its users establishes a claim. When there are no exported
+    claims, a single fitting ID is used only if no ID outside the export uses or claims the action.
+    A take with one object keeps the "<object>|<action>" name of the per-object takes, one with several is named
+    after the action. Without this, a clip animating several objects (one action, a slot per object) became a take per
+    object, each baking the whole frame range, and an action whose paths happened to resolve on another object was
+    written onto it too.
+    """
+    owners = {}
+    for obj in objects:
+        for owner in (obj, _take_data(obj)):
+            if owner is not None:
+                owners.setdefault(owner, []).append(obj)
+    if not owners or not bpy.data.actions:
+        return
+
+    names, other_names, other_action_users = _take_claim_scope(owners)
+    assigned = defaultdict(dict)
+    for owner in owners:
+        if (data := owner.animation_data) is not None:
+            # Include the assigned slot parked while an NLA strip is being tweaked.
+            for action, slot in _animated_bindings(data, ()):
+                if slot is not None:
+                    assigned[action].setdefault(owner, slot)
+
+    for act in bpy.data.actions:
+        claimed = assigned.get(act, {}).copy()
+        used_elsewhere = act in other_action_users
+        # Direct assignments win. Otherwise the first named or used slot in action order wins.
+        for slot in act.slots:
+            slot_type = slot.target_id_type
+            name_key = slot_type, slot.name_display
+            used_elsewhere = used_elsewhere or name_key in other_names
+            for owner in names.get(name_key, ()):
+                claimed.setdefault(owner, slot)
+            for owner in slot.users():
+                if owner not in owners:
+                    used_elsewhere = True
+                elif owner.id_type == slot_type:
+                    claimed.setdefault(owner, slot)
+        if not claimed and not used_elsewhere:
+            fit = _single_fit_action_slot(act, owners)
+            if fit is not None:
+                owner, slot = fit
+                claimed[owner] = slot
+        if claimed:
+            contributors = {obj for owner in claimed for obj in owners[owner]}
+            ref_id = (next(iter(contributors)), act) if len(contributors) == 1 else act
+            yield act, claimed, contributors, ref_id
+
+
+def action_slot_curves(action, slot):
+    """The curves of this binding, including the layers of a layered action."""
+    if action is not None and slot is not None:
+        for layer in action.layers:
+            for strip in layer.strips:
+                bag = strip.channelbag(slot)
+                if bag is not None:
+                    yield from bag.fcurves
+
+
+def _nla_strips(strips):
+    for strip in strips:
+        yield strip
+        yield from _nla_strips(strip.strips)
+
+
+_CUSTOM_PROPERTY = re.compile(r'\["((?:\\.|[^"\\])*)"\](?:\[\d+\])?$')
+_RNA_PROPERTY = re.compile(r'(?:^|\.)([A-Za-z_]\w*)(?:\[\d+\])?$')
+
+
+def _resolved_property(owner, path):
+    """Find the property as a whole, so one copy also covers all animated array components."""
+    custom = _CUSTOM_PROPERTY.search(path)
+    match = custom or _RNA_PROPERTY.search(path)
+    if match is None:
+        return None
+    try:
+        owner.path_resolve(path, False)
+        parent = owner.path_resolve(path[:match.start()]) if match.start() else owner
+        name = bpy.utils.unescape_identifier(match[1]) if custom else match[1]
+        return parent, name, custom is not None
+    except (ValueError, AttributeError, TypeError):
+        return None  # The path cannot drive a value on this owner.
+
+
+def _copy_property(parent, name, custom):
+    value = parent[name] if custom else getattr(parent, name)
+    if hasattr(value, "to_list"):  # IDPropertyArray, or a Blender RNA array.
+        return tuple(value.to_list())
+    if hasattr(value, "copy"):
+        return value.copy()
+    return tuple(value) if hasattr(value, "__len__") and not isinstance(value, str) else value
+
+
+def _restore_property(parent, name, custom, saved):
+    if _copy_property(parent, name, custom) == saved:
+        return
+    if custom:
+        value = parent[name]
+        if hasattr(value, "to_list"):
+            value[:] = saved  # Preserve the original IDProperty array and its metadata.
+        else:
+            parent[name] = saved
+    else:
+        setattr(parent, name, saved)
+
+
+def _animated_bindings(data, strips):
+    yield data.action, data.action_slot
+    action = data.action_tweak_storage
+    if action is not None:
+        yield action, next((slot for slot in action.slots if slot.handle == data.action_slot_handle_tweak_storage), None)
+    for strip in strips:
+        yield strip.action, strip.action_slot
+
+
+def _animation_paths(data, strips, requested):
+    assigned = set()
+    if data is not None:
+        yield from (curve.data_path for curve in data.drivers)
+        assigned.update(_animated_bindings(data, strips))
+    if requested is not None:
+        assigned.add(requested)
+    for action, slot in assigned:
+        yield from (curve.data_path for curve in action_slot_curves(action, slot))
+
+
+def _save_values(saved, owner, paths):
+    for path in set(paths):
+        prop = _resolved_property(owner, path)
+        if prop is not None and prop not in saved:
+            saved[prop] = _copy_property(*prop)
+
+
+def _set_action_binding(data, action, slot, *, copies=None):
+    """Apply a binding, copying an untyped slot's action when preparing a bake."""
+    if (copies is not None and slot.target_id_type == 'UNSPECIFIED'
+            and (data.action, data.action_slot) != (action, slot)):
+        # Binding would permanently type and rename the source slot. Keep the source as the take identity.
+        handle = slot.handle
+        action = action.copy()
+        copies.callback(bpy.data.actions.remove, action)
+        slot = next(candidate for candidate in action.slots if candidate.handle == handle)
+        slot.target_id_type = data.id_data.id_type
+    if data.action != action:
+        if action is not None:
+            # Unbinding records the previous slot identifier. Seed the intended one afterwards so that
+            # Blender's action setter cannot auto-assign and promote a different, untyped slot.
+            if data.action is not None:
+                data.action = None
+            data.last_slot_identifier = slot.identifier if slot is not None else ""
+        data.action = action
+    if action is not None and data.action_slot != slot:
+        data.action_slot = slot
+
+
+def _has_untyped_slot(action):
+    return any(slot.target_id_type == 'UNSPECIFIED' for slot in action.slots)
+
+
+@contextmanager
+def _defer_action_restore(action):
+    """Use a private empty action during assignment, then remap it to the saved action."""
+    # Assigning an action through RNA can promote an untyped slot even with an empty last identifier.
+    # Blender's ID remap replaces the pointer directly. Only the temporary bindings can use this empty action.
+    untyped = [(slot, slot.identifier) for slot in action.slots if slot.target_id_type == 'UNSPECIFIED']
+    temporary = bpy.data.actions.new("FBX Binding Restore")
+    try:
+        yield temporary
+    finally:
+        try:
+            if temporary.users:
+                temporary.user_remap(action)
+            if temporary.users:
+                raise RuntimeError("Could not restore the temporary FBX action references")
+            if any(slot.target_id_type != 'UNSPECIFIED' or slot.identifier != identifier for slot, identifier in untyped):
+                raise RuntimeError("Restoring the FBX action changed an untyped slot")
+        finally:
+            bpy.data.actions.remove(temporary)
+
+
+def _restore_tweak_strip(strip, action, slot, handle, identifier):
+    if strip.action != action:
+        raise RuntimeError("Could not restore the NLA strip's action after baking")
+    if strip.action_slot_handle != handle:
+        strip.action_slot_handle = handle
+    if strip.action_slot != slot:
+        raise RuntimeError("Could not restore the NLA strip's slot after baking")
+    if strip.last_slot_identifier != identifier:
+        strip.last_slot_identifier = identifier
+
+
+@contextmanager
+def _editable_binding(data, strips):
+    # Finish any deferred restore of the parked action after Blender has re-entered tweak mode.
+    with ExitStack() as remap, ExitStack() as restore:
+        tweaking = data.use_tweak_mode
+        if tweaking:
+            tweak_action, tweak_slot, tweak_handle = data.action, data.action_slot, data.action_slot_handle
+            tweak_identifier = data.last_slot_identifier
+            # RNA does not expose the tweaked strip pointer. Native exit can synchronize one of these slots
+            # and the lengths of all strips using this action. Undo the slot sync after re-entering tweak mode.
+            tweaked_strips = [strip for strip in strips if strip.action == tweak_action]
+
+            def restore_tweak_binding():
+                if not data.use_tweak_mode:
+                    with ExitStack() as restore_action:
+                        if tweak_action is not None and _has_untyped_slot(tweak_action):
+                            # Re-entry also uses the RNA action assignment behavior. Remap every strip sharing
+                            # the action together so Blender still marks the same set of strips as tweak users.
+                            temporary = restore_action.enter_context(_defer_action_restore(tweak_action))
+                            for strip in tweaked_strips:
+                                _set_action_binding(strip, temporary, None)
+                        data.use_tweak_mode = True
+                if not data.use_tweak_mode or data.action != tweak_action:
+                    raise RuntimeError("Could not restore the animation owner's tweak action after baking")
+                if data.action_slot_handle != tweak_handle:
+                    data.action_slot_handle = tweak_handle
+                if data.action_slot != tweak_slot:
+                    raise RuntimeError("Could not restore the animation owner's tweak slot after baking")
+                if data.last_slot_identifier != tweak_identifier:
+                    data.last_slot_identifier = tweak_identifier
+
+            for strip in tweaked_strips:
+                restore.callback(_restore_tweak_strip, strip, strip.action, strip.action_slot,
+                                 strip.action_slot_handle, strip.last_slot_identifier)
+            restore.callback(restore_tweak_binding)
+            with ExitStack() as flags:
+                for strip in tweaked_strips:
+                    if strip.use_sync_length:
+                        flags.callback(setattr, strip, "use_sync_length", True)
+                        strip.use_sync_length = False
+                data.use_tweak_mode = False
+        if data.is_property_readonly("action"):
+            raise RuntimeError("Could not isolate the animation owner's action for baking")
+        action, slot, use_nla = data.action, data.action_slot, data.use_nla
+        parked_handle = data.action_slot_handle if tweaking else None
+        blend, influence = data.action_blend_type, data.action_influence
+        identifier = data.last_slot_identifier
+
+        def restore_binding():
+            slotless_rebind = slot is None and (tweaking or data.action != action)
+            # Tweak re-entry can also find an untyped slot through the parked action's saved identifier.
+            if action is not None and ((slotless_rebind and action.slots) or (tweaking and _has_untyped_slot(action))):
+                temporary = remap.enter_context(_defer_action_restore(action))
+                _set_action_binding(data, temporary, None)
+            else:
+                _set_action_binding(data, action, slot)
+            if data.last_slot_identifier != identifier:
+                data.last_slot_identifier = identifier
+            if data.action_blend_type != blend:
+                data.action_blend_type = blend
+            if data.action_influence != influence:
+                data.action_influence = influence
+            if data.use_nla != use_nla:
+                data.use_nla = use_nla
+
+        def finish_binding_restore():
+            if not tweaking:
+                if (data.action, data.action_slot) != (action, slot):
+                    raise RuntimeError("Could not restore the animation owner's action binding after baking")
+                return
+            if data.action_tweak_storage != action:
+                raise RuntimeError("Could not restore the animation owner's parked action after baking")
+            if data.action_slot_handle_tweak_storage != parked_handle:
+                # Restoring the raw handle bypasses slot lookup and preserves handles of removed slots.
+                data.action_slot_handle_tweak_storage = parked_handle
+            if data.action_slot_handle_tweak_storage != parked_handle:
+                raise RuntimeError("Could not restore the animation owner's parked slot after baking")
+
+        remap.callback(finish_binding_restore)
+        restore.callback(restore_binding)
+        yield
+
+
+class TakeEvaluation:
+    """The animation state shared by FBX take baking and source pose sampling."""
+
+    def __init__(self, scene):
+        self.scene = scene
+        # frame_set evaluates every view layer. Walk the scene's ID dependencies, including unselected parents,
+        # constraint targets, shared data and embedded node trees, before any take changes the graph.
+        dependencies = defaultdict(list)
+        for block, users in bpy.data.user_map().items():
+            for user in users:
+                dependencies[user].append(block)
+        pending, seen = [scene, *scene.objects], set()
+        self.owners = {}
+        while pending:
+            owner = pending.pop()
+            if owner is None or owner in seen:
+                continue
+            seen.add(owner)
+            pending.extend(dependencies.get(owner, ()))
+            pending.append(getattr(owner, "node_tree", None))
+            data = getattr(owner, "animation_data", None)
+            if data is not None:
+                self.owners[owner] = data
+
+    @contextmanager
+    def preserve_values(self, bindings, *, reevaluate=True):
+        """Snapshot the original RNA values written by frame evaluation and temporary actions."""
+        scene = self.scene
+        frame, subframe = scene.frame_current, scene.frame_subframe
+        camera = scene.camera
+        saved, strips = {}, {}
+        owners = self.owners | {owner: owner.animation_data for owner in bindings}
+        for owner, data in owners.items():
+            strips[owner] = ([strip for track in data.nla_tracks for strip in _nla_strips(track.strips)]
+                             if data is not None else [])
+            _save_values(saved, owner, _animation_paths(data, strips[owner], bindings.get(owner)))
+            for strip in strips[owner]:
+                _save_values(saved, strip, (curve.data_path for curve in strip.fcurves))
+
+        def restore_values():
+            with ExitStack() as restore:
+                for prop, value in saved.items():
+                    restore.callback(_restore_property, *prop, value)
+
+        def restore_camera():
+            if scene.camera != camera:
+                scene.camera = camera
+
+        with ExitStack() as restore:
+            restore.callback(restore_camera)
+            restore.callback(restore_values)
+            if reevaluate:
+                # Restore values for dependency evaluation, then restore any that the evaluation wrote back.
+                restore.callback(scene.frame_set, frame, subframe=subframe)
+                restore.callback(restore_values)
+            yield owners, strips
+
+    @contextmanager
+    def evaluate(self, bindings):
+        """Evaluate the supplied owner/slot pairs at full influence, isolated from other actions and the NLA."""
+        with self.preserve_values(bindings) as (owners, strips), ExitStack() as copies, ExitStack() as restore:
+            for owner, data in owners.items():
+                binding = bindings.get(owner)
+                if data is None:
+                    # The values on the unbound ID are already saved. Clear this block before the frame is restored.
+                    try:
+                        data = owner.animation_data_create()
+                    finally:
+                        if owner.animation_data is not None:
+                            restore.callback(owner.animation_data_clear)
+                    if data is None:
+                        raise RuntimeError("Could not create animation data for baking")
+                if binding is not None or data.action is not None or strips[owner] or data.use_tweak_mode:
+                    restore.enter_context(_editable_binding(data, strips[owner]))
+                    data.use_nla = False
+                    if binding is not None:
+                        action, slot = binding
+                        _set_action_binding(data, action, slot, copies=copies)
+                        data.action_blend_type = 'REPLACE'
+                        data.action_influence = 1.0
+                    elif data.action_slot is not None:
+                        _set_action_binding(data, None, None)
+            yield
+
+
+def _bake_takes_by_action_slot(scene_data, takes, add_anim, animations, animated, evaluation):
+    wrappers = {wrapper.bdata: wrapper for wrapper in scene_data.objects if wrapper.is_object}
+    for act, claimed, contributors, ref_id in takes:
+        frame_start, frame_end = act.frame_range
+        take_owners = {wrappers[obj] for obj in contributors}
+        with evaluation.evaluate({owner: (act, slot) for owner, slot in claimed.items()}):
+            add_anim(animations, animated,
+                     fbx_animations_do(scene_data, ref_id, frame_start, frame_end, True,
+                                       objects=set(take_owners), force_keep=True, take_owners=take_owners))
+
+
+def fbx_animations(scene_data, action_takes):
     """
     Generate global animation data from objects.
     """
@@ -2476,153 +2924,68 @@ def fbx_animations(scene_data):
                 for fbx_prop, (acurvenode_key, acurves, acurvenode_name) in acurvenodes.items():
                     animated.add((elem_key, fbx_prop))
 
+    evaluation = TakeEvaluation(scene)
     # Per-NLA strip animstacks.
     if scene_data.settings.bake_anim_use_nla_strips:
-        strips = []
-        ob_actions = []
-        for ob_obj in scene_data.objects:
-            # NLA tracks only for objects, not bones!
-            if not ob_obj.is_object:
-                continue
-            ob = ob_obj.bdata  # Back to real Blender Object.
-            if not ob.animation_data:
-                continue
-
-            # Some actions are read-only, one cause is being in NLA tweak-mode.
-            restore_use_tweak_mode = ob.animation_data.use_tweak_mode
-            if ob.animation_data.is_property_readonly('action'):
-                ob.animation_data.use_tweak_mode = False
-
-            # We have to remove active action from objects, it overwrites strips actions otherwise...
-            ob_actions.append((ob, ob.animation_data.action, restore_use_tweak_mode))
-            ob.animation_data.action = None
-            for track in ob.animation_data.nla_tracks:
-                if track.mute:
+        with evaluation.preserve_values({}) as (_, owner_strips), ExitStack() as restore:
+            strips = []
+            for wrapper in scene_data.objects:
+                if not wrapper.is_object:
                     continue
-                for strip in track.strips:
-                    if strip.mute:
-                        continue
-                    strips.append(strip)
-                    strip.mute = True
+                owner = wrapper.bdata
+                data = owner.animation_data
+                if data is None:
+                    continue
+                restore.enter_context(_editable_binding(data, owner_strips.get(owner, ())))
+                if data.action_slot is not None:
+                    data.action = None
+                for track in data.nla_tracks:
+                    if not track.mute:
+                        for strip in track.strips:
+                            if not strip.mute:
+                                strips.append(strip)
+                                restore.callback(setattr, strip, "mute", False)
+                                strip.mute = True
 
-        for strip in strips:
-            strip.mute = False
-            add_anim(animations, animated,
-                     fbx_animations_do(scene_data, strip, strip.frame_start, strip.frame_end, True, force_keep=True))
-            strip.mute = True
-            scene.frame_set(scene.frame_current, subframe=0.0)
+            for strip in strips:
+                with evaluation.preserve_values({}):
+                    strip.mute = False
+                    try:
+                        add_anim(animations, animated,
+                                 fbx_animations_do(scene_data, strip, strip.frame_start, strip.frame_end, True,
+                                                   force_keep=True))
+                    finally:
+                        strip.mute = True
 
-        for strip in strips:
-            strip.mute = False
-
-        for ob, ob_act, restore_use_tweak_mode in ob_actions:
-            ob.animation_data.action = ob_act
-            ob.animation_data.use_tweak_mode = restore_use_tweak_mode
-
-    # All actions.
     if scene_data.settings.bake_anim_use_all_actions:
-        def find_validate_action_slot(act, path_resolve) -> bpy.types.ActionSlot | None:
-            for layer in act.layers:
-                for strip in layer.strips:
-                    for channelbag in strip.channelbags:
-                        if not channelbag.fcurves:
-                            # Do not export empty Channelbags.
-                            continue
-                        for fc in channelbag.fcurves:
-                            data_path = fc.data_path
-                            if fc.array_index:
-                                data_path = data_path + "[%d]" % fc.array_index
-                            try:
-                                path_resolve(data_path)
-                            except ValueError:
-                                break  # Invalid, go to next strip.
-                        else:
-                            # Did not 'break', so all F-Curves are valid.
-                            return channelbag.slot
-            return None  # Found nothing to return.
-
-        def restore_object(ob_to, ob_from):
-            # Restore org state of object (ugh :/ ).
-            props = (
-                'location', 'rotation_quaternion', 'rotation_axis_angle', 'rotation_euler', 'rotation_mode', 'scale',
-                'delta_location', 'delta_rotation_euler', 'delta_rotation_quaternion', 'delta_scale',
-                'lock_location', 'lock_rotation', 'lock_rotation_w', 'lock_rotations_4d', 'lock_scale',
-                'tag', 'track_axis', 'up_axis', 'active_material', 'active_material_index',
-                'matrix_parent_inverse', 'empty_display_type', 'empty_display_size', 'empty_image_offset', 'pass_index',
-                'color', 'hide_viewport', 'hide_select', 'hide_render', 'instance_type',
-                'use_instance_vertices_rotation', 'use_instance_faces_scale', 'instance_faces_scale',
-                'display_type', 'show_bounds', 'display_bounds_type', 'show_name', 'show_axis', 'show_texture_space',
-                'show_wire', 'show_all_edges', 'show_transparent', 'show_in_front',
-                'show_only_shape_key', 'use_shape_key_edit_mode', 'active_shape_key_index',
-            )
-            for p in props:
-                if not ob_to.is_property_readonly(p):
-                    setattr(ob_to, p, getattr(ob_from, p))
-
-        for ob_obj in scene_data.objects:
-            # Actions only for objects, not bones!
-            if not ob_obj.is_object:
-                continue
-
-            ob = ob_obj.bdata  # Back to real Blender Object.
-
-            if not ob.animation_data:
-                continue  # Do not export animations for objects that are absolutely not animated, see T44386.
-
-            if ob.animation_data.is_property_readonly('action'):
-                continue  # Cannot re-assign 'active action' to this object (usually related to NLA usage, see T48089).
-
-            # We can't play with animdata and actions and get back to org state easily.
-            # So we have to add a temp copy of the object to the scene, animate it, and remove it... :/
-            ob_copy = ob.copy()
-            # Great, have to handle bones as well if needed...
-            pbones_matrices = [pbo.matrix_basis.copy() for pbo in ob.pose.bones] if ob.type == 'ARMATURE' else ...
-
-            org_act = ob.animation_data.action
-            org_act_slot = ob.animation_data.action_slot
-            path_resolve = ob.path_resolve
-
-            for act in bpy.data.actions:
-                # For now, *all* paths in the action must be valid for the object, to validate the action.
-                # Unless that action was already assigned to the object!
-                if act == org_act:
-                    act_slot = org_act_slot
-                else:
-                    act_slot = find_validate_action_slot(act, path_resolve)
-                if not act_slot:
+        if scene_data.settings.bake_anim_use_action_slots:
+            _bake_takes_by_action_slot(scene_data, action_takes, add_anim, animations, animated, evaluation)
+        else:
+            actions = tuple(bpy.data.actions)  # A bake may create a disposable copy of an action.
+            for wrapper in scene_data.objects:
+                if not wrapper.is_object:
                     continue
-                ob.animation_data.action = act
-                ob.animation_data.action_slot = act_slot
-                frame_start, frame_end = act.frame_range  # sic!
-                add_anim(animations, animated,
-                         fbx_animations_do(scene_data, (ob, act), frame_start, frame_end, True,
-                                           objects={ob_obj}, force_keep=True))
-                # Ugly! :/
-                if pbones_matrices is not ...:
-                    for pbo, mat in zip(ob.pose.bones, pbones_matrices):
-                        pbo.matrix_basis = mat.copy()
-                ob.animation_data.action = org_act
-                if org_act:
-                    ob.animation_data.action_slot = org_act_slot
-                restore_object(ob, ob_copy)
-                scene.frame_set(scene.frame_current, subframe=0.0)
+                owner = wrapper.bdata
+                data = owner.animation_data
+                if data is None or data.is_property_readonly('action'):
+                    continue
+                for action in actions:
+                    # The old per-object mode accepts a slot whose paths resolve on this object.
+                    slot = data.action_slot if action == data.action else _find_validate_action_slot(action, owner)
+                    if slot is None:
+                        continue
+                    with (evaluation.preserve_values({owner: (action, slot)}) as (_, strips),
+                          ExitStack() as copies, _editable_binding(data, strips[owner])):
+                        _set_action_binding(data, action, slot, copies=copies)
+                        frame_start, frame_end = action.frame_range
+                        add_anim(animations, animated,
+                                 fbx_animations_do(scene_data, (owner, action), frame_start, frame_end, True,
+                                                   objects={wrapper}, force_keep=True))
 
-            if pbones_matrices is not ...:
-                for pbo, mat in zip(ob.pose.bones, pbones_matrices):
-                    pbo.matrix_basis = mat.copy()
-            ob.animation_data.action = org_act
-            if org_act:
-                ob.animation_data.action_slot = org_act_slot
-
-            bpy.data.objects.remove(ob_copy)
-            scene.frame_set(scene.frame_current, subframe=0.0)
-
-    # Global (containing everything) animstack, only if not exporting NLA strips and/or all actions.
+    # Global (containing everything) animstack when neither strip nor action takes were requested.
     if not scene_data.settings.bake_anim_use_nla_strips and not scene_data.settings.bake_anim_use_all_actions:
-        add_anim(animations, animated, fbx_animations_do(scene_data, None, scene.frame_start, scene.frame_end, False))
-
-    # Be sure to update all matrices back to org state!
-    scene.frame_set(scene.frame_current, subframe=0.0)
+        with evaluation.preserve_values({}):
+            add_anim(animations, animated, fbx_animations_do(scene_data, None, scene.frame_start, scene.frame_end, False))
 
     return animations, animated, frame_start, frame_end
 
@@ -2653,6 +3016,11 @@ def fbx_data_from_scene(scene, depsgraph, settings):
             if dp_obj.type not in dp_objtypes:
                 continue
             objects[dp_obj] = None
+
+    action_takes = ()
+    if settings.bake_anim and settings.bake_anim_use_all_actions and settings.bake_anim_use_action_slots:
+        # Establish claims against the source database before mesh conversion can add temporary IDs.
+        action_takes = list(action_slot_takes(wrapper.bdata for wrapper in objects if wrapper.is_object))
 
     perfmon.step("FBX export prepare: Wrapping Data (lamps, cameras, empties)...")
 
@@ -2961,7 +3329,7 @@ def fbx_data_from_scene(scene, depsgraph, settings):
             data_bones, data_leaf_bones, data_deformers_skin, data_deformers_shape,
             data_world, data_materials, data_textures, data_videos,
         )
-        animations, animated, frame_start, frame_end = fbx_animations(tmp_scdata)
+        animations, animated, frame_start, frame_end = fbx_animations(tmp_scdata, action_takes)
 
     # ##### Creation of templates...
 
@@ -3277,7 +3645,9 @@ def fbx_header_elements(root, scene_data, time=None):
     lastsaved("p_string", b"ApplicationName", app_name)
     lastsaved("p_string", b"ApplicationVersion", app_ver)
     lastsaved("p_datetime", b"DateTime_GMT", "01/01/1970 00:00:00.000")
-    original("p_string", b"ApplicationNativeFile", bpy.data.filepath)
+    # The .blend's name only, never its folder: the file names, dates and ids above are anonymized already, and a
+    # full path here handed the folders of the computer it was made on to everyone who got the FBX.
+    original("p_string", b"ApplicationNativeFile", os.path.basename(bpy.data.filepath))
 
     # ##### End of FBXHeaderExtension element.
 
@@ -3510,6 +3880,7 @@ def save_single(operator, scene, depsgraph, filepath="",
                 bake_anim_use_all_bones=True,
                 bake_anim_use_nla_strips=True,
                 bake_anim_use_all_actions=True,
+                bake_anim_use_action_slots=False,
                 bake_anim_step=1.0,
                 bake_anim_simplify_factor=1.0,
                 bake_anim_force_startend_keying=True,
@@ -3592,7 +3963,7 @@ def save_single(operator, scene, depsgraph, filepath="",
         armature_nodetype, use_armature_deform_only,
         add_leaf_bones, bone_correction_matrix, bone_correction_matrix_inv,
         bake_anim, bake_anim_use_all_bones, bake_anim_use_nla_strips, bake_anim_use_all_actions,
-        bake_anim_step, bake_anim_simplify_factor, bake_anim_force_startend_keying,
+        bake_anim_use_action_slots, bake_anim_step, bake_anim_simplify_factor, bake_anim_force_startend_keying,
         False, media_settings, use_custom_props, colors_type, prioritize_active_color
     )
 

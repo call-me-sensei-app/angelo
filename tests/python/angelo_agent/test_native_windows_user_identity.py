@@ -46,21 +46,48 @@ SOURCES = (sorted(ADDON.glob("*.py")) + sorted((ROOT / "scripts/modules").glob("
 WINDOWS = ('"win32"', "'win32'", '"nt"', "'nt'", 'hasattr(os, "geteuid")', 'hasattr(os, "getuid")')
 # Modules that only run behind a platform gate: the gate's file and its text, which must stay.
 POSIX_ONLY = {
-    # The listener refuses to start on Windows before it makes or reads anything (LocalCliServer.start).
-    "external_cli.py": [("external_cli.py", 'if sys.platform == "win32" or not hasattr(socket, "AF_UNIX"):')],
-    # The Fab browser's macOS owners: its dispatch gives Windows its own modules (fab_browser_*_windows).
+    # The Unix socket's own steps (runtime directory, stale socket, unlink) run only after start's Windows branch has
+    # gone to the named pipe (LocalCliServer.start, _start_windows), which passes no socket path.
+    "external_cli.py": [("external_cli.py", 'if sys.platform == "win32":\n            return self._start_windows()'),
+                        ("external_cli.py", "        if socket_path is None:\n            return\n")],
+    # The Fab browser's POSIX owners (macOS and Linux): its dispatch gives Windows its own modules
+    # (fab_browser_*_windows).
     "fab_browser_download_file.py": [
-        ("fab_browser_platform.py", "    if _platform_name() == 'darwin':\n"
+        ("fab_browser_platform.py", "    if _posix():\n"
                                     "        from .fab_browser_download_file import Landing, CompletedFile")],
     "fab_browser_profile.py": [
-        ("fab_browser_platform.py", "    if _platform_name() == 'darwin':\n"
+        ("fab_browser_platform.py", "    if _posix():\n"
                                     "        from .fab_browser_profile import ProfileStore, ProfileLease"),
         ("fab_browser_profile.py",
-         "if sys.platform!='darwin':raise ProfileUnavailable('PROFILE_PLATFORM_UNVERIFIED')")],
-    "fab_browser_ownership.py": [("fab_browser_process.py", "if sys.platform != 'darwin'"),
-                                 ("fab_browser_platform.py", "from .fab_browser_process_windows import")],
-    "fab_browser_manual_close.py": [("fab_browser_process.py", "if sys.platform != 'darwin'"),
-                                    ("fab_browser_platform.py", "from .fab_browser_process_windows import")],
+         "if sys.platform!='darwin' and not sys.platform.startswith('linux'):\n"
+         "            raise ProfileUnavailable('PROFILE_PLATFORM_UNVERIFIED')")],
+    "fab_browser_ownership.py": [
+        ("fab_browser_launch.py",
+         "return (sys.platform == 'darwin' or sys.platform.startswith('linux')) and hasattr(os, 'posix_spawn')"),
+        ("fab_browser_platform.py", "from .fab_browser_process_windows import")],
+    "fab_browser_manual_close.py": [
+        ("fab_browser_launch.py",
+         "return (sys.platform == 'darwin' or sys.platform.startswith('linux')) and hasattr(os, 'posix_spawn')"),
+        ("fab_browser_platform.py", "from .fab_browser_process_windows import")],
+    # Fab's macOS kernel facts: imported only by fab_browser_ownership (POSIX-only above), on its non-Linux branch.
+    "fab_browser_macos_procs.py": [
+        ("fab_browser_launch.py",
+         "return (sys.platform == 'darwin' or sys.platform.startswith('linux')) and hasattr(os, 'posix_spawn')"),
+        ("fab_browser_ownership.py", "            return fab_browser_linux.snapshot(deadline)\n"
+                                     "        from . import fab_browser_macos_procs")],
+    # Fab's owner-only check is loaded by the held directory walker on macOS only.
+    "fab_browser_privacy.py": [
+        ("private_io.py", 'if sys.platform == "darwin":\n        from .fab_browser_privacy import macos_foreign_grant')],
+    # Fab's Linux facts: reached only behind the Linux switches of the owners that use them.
+    "fab_browser_linux.py": [("fab_browser_ownership.py", "def _linux():\n    return sys.platform.startswith('linux')")],
+    "fab_browser_launch.py": [
+        ("fab_browser_process.py", "def _linux_arguments_apply():\n    return sys.platform.startswith('linux')")],
+    # The browser's X11 relay: made only by handoff_display, for a verified X display (fab_browser_launch, Linux only).
+    "fab_browser_x11_relay.py": [
+        ("fab_browser_process.py", "def _linux_arguments_apply():\n    return sys.platform.startswith('linux')")],
+    "fab_browser_x11.py": [
+        ("fab_browser_manual_window.py", "def _linux_owner():\n    return sys.platform.startswith('linux')"),
+        ("fab_browser_process.py", "def _linux_arguments_apply():\n    return sys.platform.startswith('linux')")],
     # The Linux updater: reached only for an install whose feed platform is Linux (update_flow.Preparer).
     "update_stage_linux.py": [("update_flow.py", 'if self.family == "linux":\n'
                                                  '            reason, root = self.linux.support(self.binary, self.current)')],

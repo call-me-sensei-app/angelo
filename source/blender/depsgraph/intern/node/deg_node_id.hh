@@ -128,6 +128,9 @@ struct IDNode : public Node {
   /* Copy-on-Write component has been explicitly tagged for update. */
   bool is_cow_explicitly_tagged;
 
+  /* Present in `Depsgraph::dirty_id_nodes` for sparse recalc clearing. */
+  bool in_dirty_ids;
+
   /* Accumulate recalc flags from multiple update passes. */
   int id_cow_recalc_backup;
 

@@ -54,8 +54,10 @@ class SigninReconnectTests(unittest.TestCase):
         tree = ast.parse((ADDON / 'ui.py').read_text())
         operator = next(n for n in tree.body if isinstance(n, ast.ClassDef)
                         and n.name == 'ANGELO_OT_connection_signin')
+        from angelo_agent import provider_registry
         self.globals = dict(Operator=type('Operator', (), {'report': lambda obj, level, text: self.reports.append(text)}),
                             StringProperty=lambda **_: None, connections=self.ui.connections,
+                            is_native_signin=provider_registry.is_native_signin,
                             _controllers=self.ui._controllers, _authentication=self.ui._authentication,
                             connection_settings=lambda mode, record: {'connection_id': record['id'],
                                 'reuse_codex_login': record['reuse_native'], 'auth_directory': self.scratch.name},

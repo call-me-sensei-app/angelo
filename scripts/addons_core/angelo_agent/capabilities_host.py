@@ -15,17 +15,24 @@ def _runtime_facts():
     return {key: runtime[key] for key in ('runtime_features', 'unavailable_in_this_build')}
 
 
-def _feature_facts():
-    """The FEATURES family's facts of this build and computer: the operators registered (a feature from an unmerged
-    branch is offered only where its operator is) and the engines detected (names only, ``engine_suggest_ui``)."""
-    from . import engine_suggest_ui, feature_guide
+def _available_operators():
+    """The guide's required operators this build registers (a feature from an unmerged branch is offered only where
+    its operator is)."""
+    from . import feature_guide
     wanted = {name for guide in feature_guide.GUIDES for name in guide.requires}
     available = set()
     for idname in wanted:   # bpy.ops answers any name, registered or not; a registered class is in bpy.types.
         module, _, operator = idname.partition(".")
         if getattr(bpy.types, module.upper() + "_OT_" + operator, None) is not None:
             available.add(idname)
-    return available, engine_suggest_ui.facts()
+    return available
+
+
+def _feature_facts():
+    """The FEATURES family's facts of this build and computer: the operators registered and the engines detected
+    (names only, ``engine_suggest_ui``)."""
+    from . import engine_suggest_ui
+    return _available_operators(), engine_suggest_ui.facts()
 
 
 def agent_capabilities(family, names=None, controller=None):
@@ -44,10 +51,17 @@ def agent_capabilities(family, names=None, controller=None):
         from . import feature_guide
         available, engines = _feature_facts()
         if names:
-            return dict(result,**lookup(family,names,hidden,available,engines))
+            return dict(result,**lookup(family,names,hidden,available,engines,see=lambda: available))
         return dict(result,**feature_guide.index(available,engines))
     if names:
-        return dict(result,**lookup(family,names,hidden),**({'runtime':_runtime_facts()} if family=='ACTIONS' else {}))
+        found = dict(result,**lookup(family,names,hidden,see=lambda: _feature_facts()[0]),   # Unknown names: where.
+                     **({'runtime':_runtime_facts()} if family=='ACTIONS' else {}))
+        if family=='ACTIONS':   # A feature doing these actions' work as a whole, one line each (Guide.instead_of).
+            from . import feature_guide
+            related = feature_guide.see_also(names, _available_operators())
+            if related:
+                found['see_also'] = related
+        return found
     if family=='TOOLS':
         return dict(result,**deferred_index(hidden))
     if family=='ACTIONS':

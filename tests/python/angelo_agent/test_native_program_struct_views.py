@@ -28,6 +28,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
 from angelo_agent import exact_fence  # noqa: E402
 from angelo_agent import program_admission  # noqa: E402
+from angelo_agent import program_custom_values  # noqa: E402
 from angelo_agent import program_dependencies as dependencies  # noqa: E402
 from angelo_agent import rna_fields  # noqa: E402
 from angelo_agent.program_jobs import ProgramError  # noqa: E402
@@ -64,7 +65,9 @@ class RNA:
 
 
 class ID(RNA):
-    pass
+    def __init__(self, type_name, fields=(), pointer=None, properties=None, **values):
+        super().__init__(type_name, fields, pointer, properties, **values)
+        self.session_uid = self.pointer + 10 ** 7
 
 
 class Object(ID):
@@ -89,7 +92,7 @@ class StructViewTests(unittest.TestCase):
             patched.start()
             self.addCleanup(patched.stop)
         self.addCleanup(exact_fence.end)
-        dependencies._NO_ID_PROPERTIES.clear()
+        program_custom_values._NO_ID_PROPERTIES.clear()
 
     def object_with_views(self):
         """An object whose ``display`` view is its own pointer and whose ``collision`` shares ``field``'s data."""
@@ -151,7 +154,7 @@ class StructViewTests(unittest.TestCase):
         plain = RNA("Keyframe", [declaration("x", "FLOAT")], x=1.0)
         holder = Object("Object", [declaration("k", "POINTER")], properties={}, k=plain)
         self.assertEqual(dependencies._rna_values(holder)["#structs"], [{"x": 1.0}])
-        self.assertIn("Keyframe", dependencies._NO_ID_PROPERTIES)
+        self.assertIn("Keyframe", program_custom_values._NO_ID_PROPERTIES)
 
     def test_an_unreadable_struct_in_a_queued_collection_refuses_as_a_read(self):
         class Freed:
@@ -174,7 +177,7 @@ def nested_values(value, seen):
     for prop in value.bl_rna.properties:
         item = getattr(value, prop.identifier)
         if prop.type == "POINTER":
-            result[prop.identifier] = (None if item is None else [item.bl_rna.identifier, item.pointer]
+            result[prop.identifier] = (None if item is None else [item.bl_rna.identifier, item.session_uid]
                                        if isinstance(item, ID) else nested_values(item, seen))
         elif prop.type == "COLLECTION":
             result[prop.identifier] = [nested_values(child, seen) for child in item]

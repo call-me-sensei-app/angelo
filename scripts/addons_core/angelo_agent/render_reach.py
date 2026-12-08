@@ -43,7 +43,8 @@ class _Budget:
         self.trees, self.nodes, self.strips = set(), 0, 0
 
     def tree(self, tree):
-        identity = tree.as_pointer() if hasattr(tree, "as_pointer") else id(tree)
+        uid = getattr(tree, "session_uid", None)   # A data-block's (embedded trees have one too); else the object's.
+        identity = ("uid", int(uid)) if uid is not None else ("object", id(tree))
         if identity in self.trees:
             return False
         self.trees.add(identity)

@@ -31,7 +31,7 @@ Usage::
     python3 final_runs.py status --output CAMPAIGN          # also after an interruption; run again to resume
     python3 final_runs.py report --output CAMPAIGN
     python3 final_runs.py cache --output CAMPAIGN           # the cache-floor check of the finished gate steps
-    python3 final_runs.py check-sign-in --connections-dir DIR  # a new machine's two subscriptions (existence only)
+    python3 final_runs.py check-sign-in --connections-dir DIR [--claude EXE --codex EXE]  # signed in, and working
     python3 final_runs.py prepare-connections --connections-dir DIR  # create them, unsigned (the Windows VM)
 
 The candidate's freeze is in ``final_runs_freeze``, the reading side (report,
@@ -42,6 +42,7 @@ harnesses use (Blender's bundled 3.13 on macOS). Never touches a credential.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -58,14 +59,18 @@ for _path in (str(ROOT / "scripts/addons_core"), str(HERE)):
 
 import cache_floor, eval_send_record as send_record  # noqa: E402,E401  (send_record: the trial's record)
 import final_runs_load as quiet  # noqa: E402
+import eval_provider_limits as limits  # noqa: E402  (an invalid trial of either kind runs again)
 import provider_isolation as isolation  # noqa: E402  (the pilot's Codex profile: the evaluation account only)
 import final_runs_plan as campaign  # noqa: E402
 from final_runs_freeze import RECEIPT, digest, executable, freeze, inventory, verify_candidate  # noqa: E402,F401
 from final_runs_report import (api_key_connection, chatgpt_window, check_sign_in, discover_connections,  # noqa: E402,F401
-                                headroom, prepare_connections, report)
+                                headroom, prepare_connections, report, stored_subscriptions)
 
 CONFIG, STATE, JOURNAL = "CONFIG.json", "STATE.json", "JOURNAL.jsonl"
+SIGNED_IN = "SIGNED-IN"   # A store's sign-in marker (windows_final_runs.ps1 -SignIn): when, then "accounts: ...".
 EXIT_RATE_LIMITED = 3
+EXIT_NOTHING_SENT = 6   # run: a step recorded done whose trial sent no message (silent_steps)
+EXIT_PROVIDER_REFUSED = 7   # run: a trial's provider refused the account before any model request (a sign-in)
 COOLDOWN_S = 3600        # A blocked subscription is tried again after this long.
 WINDOW_STOP_PERCENT = 95  # ChatGPT steps wait for the usage window's reset above this, so no trial is cut short,
 #                           unless the account's credits pay past the window (``credits_cover``): then they run on.
@@ -75,6 +80,12 @@ BUSY_RETRY_S = 120       # run --ignore-load: the pause before a start a harness
 
 def platform_name():
     return "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux"
+
+
+def platform_host():
+    """The machine a check ran on, as its operator names it (a VM's computer name)."""
+    import socket
+    return os.environ.get("COMPUTERNAME") or socket.gethostname() or "this machine"
 
 
 def write_json(path, value):
@@ -120,7 +131,7 @@ def command(step, config, folder, *, billed=True, preflight=False):
     common += ["--authorize-billed-runs"] if billed else ["--preflight-only"] if preflight else ["--plan-only"]
     if step["tool"] == "eval":
         return [harness_python(config), str(HERE / "eval_live_agent.py"), *common, "--blender", exe,
-                "--trials", "1", "--task-timeout", "300", "--observation", "turn-context",
+                "--trials", str(step["trials"]), "--task-timeout", "300", "--observation", "turn-context",
                 "--context-rebase-tokens", "0", "--input-isolation", "on", "--after-failure", "reset",
                 "--task-set", step["task_set"], *step["args"], "--output", str(folder)]
     line = [harness_python(config), str(HERE / "bench_mcp_vs_angelo.py"), *common, "--runtime", step["runtime"],
@@ -129,6 +140,9 @@ def command(step, config, folder, *, billed=True, preflight=False):
             *(campaign.H2H_EFFORT if "mcp" in step["sides"] else []),
             "--window-state", campaign.window_state(step), *step["args"],
             "--output", str(folder)]
+    import scenario_specs
+    if "mcp" not in step["sides"] and config.get("stock_blender") and scenario_specs.is_scenario(step["task_set"]):
+        line += ["--stock-blender", config["stock_blender"]]   # Angelo alone: the references' maker.
     if "mcp" in step["sides"]:
         line += ["--stock-blender", config["stock_blender"], "--mcp-server-dir", config["mcp_server_dir"],
                  "--mcp-addon-dir", config["mcp_addon_dir"]]
@@ -151,7 +165,7 @@ def completed(step, folder):
     if step["tool"] == "eval":   # One trial in the folder itself; a rate-limited one is not done.
         record = folder / send_record.NAME   # Its launcher's end write; one written at a send is no record.
         trial = (send_record.read(record).get("trials") or [{}])[0] if send_record.finished(record) else None
-        return {"angelo-1"} if trial is not None and trial.get("invalid") != "rate_limited" else set()
+        return {"angelo-1"} if trial is not None and not limits.invalid(trial) else set()   # Invalid: run again.
     if step["tool"] == "pilot":
         done = set()
         for entry in pilot_entries(step):
@@ -283,6 +297,8 @@ def run_step(step, config, campaign_dir, state, deadline=None):
         write_json(Path(campaign_dir) / STATE, state)
         if code == EXIT_RATE_LIMITED:
             return "blocked"
+        if code == EXIT_PROVIDER_REFUSED:
+            return "refused"
         if not new and busy_refusals < 3 and (config.get("ignore_load")
                                               or not quiet.check(config["load_threshold"])["quiet"]):
             # The harness refused to start because something heavy started meanwhile (the pilot refuses any
@@ -295,6 +311,22 @@ def run_step(step, config, campaign_dir, state, deadline=None):
         if not new:
             return "failed"   # A start or sign-in problem: nothing more is sent on this step.
     return "done"
+
+
+def silent_steps(campaign_dir, steps):
+    """The live-eval steps whose finished trial sent no message (its record says ``messages_sent`` 0): recorded done,
+    yet no trial. A trial that stopped before its first message (a harness defect, a setup failure) leaves one, and
+    a campaign resumed from that run's STATE.json would otherwise end as "finished" with nothing measured (ref-attach,
+    2026-11-26: a VM's local campaign kept every step done from a crashed run). A record without the field is not
+    judged."""
+    silent = []
+    for step in steps:
+        record = Path(campaign_dir) / step["id"] / send_record.NAME
+        if step["tool"] != "eval" or not send_record.finished(record):
+            continue
+        if send_record.read(record).get("messages_sent") == 0:
+            silent.append(step["id"])
+    return silent
 
 
 def gate_passes(campaign_dir, step):
@@ -311,7 +343,8 @@ def gate_passes(campaign_dir, step):
 def run(config, campaign_dir, steps, *, continue_after_gate=False, sleep=time.sleep, deadline=None,
         retry_failed=False):
     """Every step in order, resuming from STATE.json; 0 finished or stopped at the deadline (resume later),
-    1 a gate below its bar, 4 the machine stayed busy, 5 a STOP file."""
+    1 a gate below its bar, 4 the machine stayed busy, 5 a STOP file, 6 a step's trial sent no message (silent_steps),
+    7 a provider refused an account before any model request (``EXIT_PROVIDER_REFUSED``)."""
     state_path = Path(campaign_dir) / STATE
     state = json.loads(state_path.read_text()) if state_path.is_file() else {"steps": {}, "blocked": {}}
     # A failed step with --retry-failed, and a done step whose trial was set aside since (kept), run again.
@@ -359,6 +392,15 @@ def run(config, campaign_dir, steps, *, continue_after_gate=False, sleep=time.sl
             journal(campaign_dir, "stopped", reason="STOP file")
             write_json(state_path, state)
             return 5
+        if status == "refused":   # Loud, and the whole run ends: every later step on the account would do the same.
+            state["steps"][step["id"]]["status"] = "pending"
+            write_json(state_path, state)
+            journal(campaign_dir, "provider_refused", step=step["id"], account=step["account"])
+            print("PROVIDER REFUSED on %s: the %s account was refused before its first model request in %s (a sign-in "
+                  "that expired, or an auth error). That trial is invalid, not a failure; the campaign stopped. Sign "
+                  "the account in again, then run again." % (platform_host(), step["account"], step["id"]),
+                  file=sys.stderr)
+            return EXIT_PROVIDER_REFUSED
         state["steps"][step["id"]]["status"] = status if status not in ("blocked", "deadline") else "pending"
         if status == "blocked":
             state["blocked"][step["account"]] = time.time() + COOLDOWN_S
@@ -367,6 +409,14 @@ def run(config, campaign_dir, steps, *, continue_after_gate=False, sleep=time.sl
         if status == "deadline":
             journal(campaign_dir, "deadline", pending=[s["id"] for s in pending])
             return 0
+    silent = silent_steps(campaign_dir, steps)
+    if silent:   # Never "finished": said at the end of every run, this one's trials or a resumed campaign's.
+        journal(campaign_dir, "nothing_sent", steps=silent)
+        print("NOTHING SENT: %d of %d steps are recorded done, but their trial sent no message: %s. They measured "
+              "nothing. Read their run.log; a campaign resumed from an earlier run keeps that run's STATE.json, so "
+              "start a new campaign (another --output; on Windows ANGELO_BENCH_CAMPAIGN) once the cause is fixed."
+              % (len(silent), len(steps), ", ".join(silent)), file=sys.stderr)
+        return EXIT_NOTHING_SENT
     cache = cache_check(campaign_dir, steps, state)
     if cache and cache["sev"]:
         journal(campaign_dir, "cache_sev", breaches=cache["breaches"])
@@ -408,8 +458,19 @@ def cache_check(campaign_dir, steps, state):
 
 # ------------------------------------------------------------------------ CLI
 
+# Set by the Windows bench session for a resumed campaign (windows_bench_cli.ps1, Assert-BenchSessionClis): the SHA-256 of
+# the CONFIG.json whose programs it checked before any key loaded. Every read must be that file, or the run would use
+# programs the check never saw.
+CHECKED_CONFIG_ENV = "ANGELO_BENCH_CHECKED_CONFIG_SHA256"
+
+
 def load_config(campaign_dir):
-    return json.loads((Path(campaign_dir) / CONFIG).read_text())
+    raw = (Path(campaign_dir) / CONFIG).read_bytes()
+    checked = os.environ.get(CHECKED_CONFIG_ENV, "").strip().lower()
+    if checked and hashlib.sha256(raw).hexdigest() != checked:
+        raise SystemExit("%s changed after the bench session checked its programs: start the session again"
+                         % (Path(campaign_dir) / CONFIG))
+    return json.loads(raw)
 
 
 select = campaign.select   # --only and --phase, as final_runs_plan.py needs reads them
@@ -504,6 +565,10 @@ def parse(argv):
         parser.add_argument("--" + name, default="")
     parser.add_argument("--account", action="append", choices=tuple(campaign.TEST_CONNECTIONS), default=[],
                         help="check-sign-in: only these accounts must be signed in (the machine's steps use only them)")
+    parser.add_argument("--stored-accounts", action="store_true",
+                        help="check-sign-in: the subscriptions --connections-dir holds, for a store no marker names")
+    parser.add_argument("--write-marker", action="store_true",
+                        help="check-sign-in: when ready, record the checked accounts in the store's SIGNED-IN marker")
     parser.add_argument("--load-threshold", type=float, default=quiet.DEFAULT_THRESHOLD)
     parser.add_argument("--pilot-python", default="", help="init: the pilot's interpreter (it ran on Python 3.14)")
     parser.add_argument("--rehearsal", action="store_true", help="init: a rehearsal campaign (never run billed)")
@@ -556,12 +621,12 @@ def init(args):
     campaign_dir = Path(args.output).resolve()
     receipt = json.loads((Path(args.candidate).resolve() / RECEIPT).read_text())
     # Only the accounts the selected steps bill: a VM that runs Carbon's gate alone needs no subscription.
-    needed = campaign.accounts(select(campaign.campaign(args.platform), args.only))
+    needed = campaign.accounts(campaign.steps_for(args.platform, args.only))
     subscriptions = [account for account in needed if account in campaign.SUBSCRIPTIONS]
     connections = {}
     if subscriptions:
         connections = ({"claude": args.claude_connection, "chatgpt": args.chatgpt_connection}
-                       if not args.discover_connections else discover_connections(args.connections_dir))
+                       if not args.discover_connections else discover_connections(args.connections_dir, subscriptions))
     api_key_dirs = {account: getattr(args, account + "_connections_dir") for account in campaign.API_KEY_ACCOUNTS
                     if account in needed}
     empty = ["--%s-connections-dir" % account for account, folder in api_key_dirs.items() if not folder]
@@ -600,9 +665,11 @@ def init(args):
     # Blender and no MCP add-on or server, so a machine that never runs the MCP side need not install them. Every
     # later selection must stay within what the campaign was set up for (main refuses an MCP step otherwise).
     config["scope"] = list(args.only)
-    config["mcp_side"] = campaign.mcp_side(select(campaign.campaign(args.platform), args.only))
+    config["mcp_side"] = campaign.mcp_side(campaign.steps_for(args.platform, args.only))
     required = (("connections_dir",) if subscriptions else ()) + (("codex_home",) if "chatgpt" in needed else ()) + (
-        ("stock_blender", "mcp_server_dir", "mcp_addon_dir") if config["mcp_side"] else ())
+        ("stock_blender", "mcp_server_dir", "mcp_addon_dir") if config["mcp_side"] else ()) + (
+        ("stock_blender",) if not config["mcp_side"] and campaign.stock_blender(select(campaign.campaign(args.platform),
+                                                                                       args.only)) else ())
     missing = [key for key in required if not config[key] or not Path(config[key]).exists()]
     missing += ["%s_connections_dir" % account for account, folder in api_key_dirs.items() if not Path(folder).is_dir()]
     if missing:
@@ -612,7 +679,8 @@ def init(args):
         raise SystemExit("init: %s already has a campaign; resume it with run" % campaign_dir)
     # Fixed before any trial: every step's trials per side (arm). The report flags an arm whose n differs, so a
     # campaign cut short, a --max-trials run or a rerun that added trials is never read as the planned comparison.
-    config["planned_n"] = planned_n(campaign.campaign(args.platform))
+    config["planned_n"] = planned_n(campaign.campaign(args.platform) + (   # A targeted step only when named.
+        campaign.select(campaign.targeted_steps(), args.only) if args.only else []))
     write_json(campaign_dir / CONFIG, config)
     return config
 
@@ -633,18 +701,33 @@ def main(argv=None):
     if args.action == "prepare-connections":   # A new machine's two bench connections; no sign-in, nothing read.
         print(json.dumps(prepare_connections(args.connections_dir), indent=2))
         return 0
-    if args.action == "check-sign-in":   # Existence of the sign-in files only; nothing is read or sent.
+    if args.action == "check-sign-in":   # The sign-in files, and with --claude/--codex each CLI's unbilled check.
         try:
-            result = check_sign_in(args.connections_dir, accounts=args.account or campaign.SUBSCRIPTIONS,
-                                   api_key_dirs={"gemini": args.gemini_connections_dir})
+            # A store signed in some other way than -SignIn (a second sign-in kept in its own store) has no marker
+            # naming its accounts: --stored-accounts checks the subscriptions it holds, and none is never ready.
+            accounts = args.account or (stored_subscriptions(args.connections_dir) if args.stored_accounts
+                                        else campaign.SUBSCRIPTIONS)
+            if not accounts:
+                raise SystemExit("check-sign-in: %s holds no subscription connection" % args.connections_dir)
+            result = check_sign_in(args.connections_dir, accounts=accounts,
+                                   api_key_dirs={"gemini": args.gemini_connections_dir},
+                                   clis={"claude": args.claude, "chatgpt": args.codex})
         except SystemExit as problem:
             print(problem, file=sys.stderr)
             return 2
         print(json.dumps(result, indent=2))
+        for account, why in result["expired"].items():   # Loud: a kept sign-in that no longer works.
+            print("SIGN-IN EXPIRED on %s, %s: %s" % (platform_host(), account, why), file=sys.stderr)
+        if result["ready"] and args.write_marker:   # As -SignIn writes it: when, then the accounts checked.
+            import datetime
+            (Path(args.connections_dir) / SIGNED_IN).write_text("%s\naccounts: %s\n" % (
+                datetime.datetime.now().astimezone().isoformat(), " ".join(accounts)))
         return 0 if result["ready"] else 2
     campaign_dir = Path(args.output).resolve()
     config = load_config(campaign_dir)
-    steps = select(campaign.campaign(config["platform"]), args.only, args.phase)
+    only = args.only or (list(config["scope"]) if args.phase == "all" and not config.get("mcp_side", True)
+                         and config.get("scope") else args.only)
+    steps = campaign.steps_for(config["platform"], only, args.phase)
     if not config.get("mcp_side", True) and campaign.mcp_side(steps):   # A campaign from before scopes had both sides.
         print("%s: this campaign was set up for Angelo's side alone (init --only %s), without stock Blender or the MCP "
               "side; %s run the MCP side: select within the scope, or init another campaign" % (

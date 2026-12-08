@@ -76,9 +76,9 @@ Teach me as you work
 
 A per-chat choice of the person's (``learn_option``, ``learn_ui``), off by default. With it on, the how-to cards of
 that chat's latest request are open by themselves and an earlier step's card shows when it is opened; with it off, no
-card shows anywhere. The + menu's Learn link and the Learn card's switch are its only entry points.
+card shows anywhere. Chat bar :menuselection:`+ --> Learn` and the Learn card's switch are its only entry points.
 
-* **Where**: chat bar **+** > **Learn**, a link in the menu's footer beside Report a bug (registered in
+* **Where**: chat bar :menuselection:`+ --> Learn`, a link in the menu's footer beside Report a bug (registered in
   ``chat_destinations`` by ``learn_ui``; a tile of its own would push the menu's last row out of view at laptop sizes
   in every language, which ``test_native_chat_add_layout`` refuses). It opens the Learn card (``card_host``): what
   learning with Angelo is, and the switch for the chat on screen. Also operator search (``angelo.learn``). The switch
@@ -135,6 +135,17 @@ region's boundary) has no route: it is Angelo's own tool, never the nearest entr
 
 A route says where the hand tool differs from what Angelo did (``Route.differs``). Angelo works by number and index;
 a person works by mouse and click. A card that hid that would teach a route nobody uses.
+
+A card teaches a stock command only where it reproduces what Angelo did; anywhere else the kind's reason is the
+honest answer. Fill Holes is Angelo's CAP_HOLES exactly (the same ``holes_fill`` with the same Sides on the same
+edges) when the record names its edges and Angelo's own normals pass, which repairs windings beyond Recalculate
+Outside, did not run after it; without named edges Angelo fills only boundary edges, which by hand needs a separate
+boundary-edge selection first (Select All also fills a loose closed outline), so that case gives the kind's reason. Align Objects (it moves a child in its parent's frame and has no gap),
+a Boolean modifier (its default solver, material slots and operands), a Mirror modifier (its weld keeps a cap
+Angelo removes) and Bridge, Grid Fill, Solidify and Poke (other profiles, rails and selections) answer "Angelo's own
+tool"; a mirror merged into its source too (``REASONS``), never the pattern note of the other arrangements. A host
+test expects every schema variant one way or the other and holds each listed setting to its operator's source. A
+card ends on whole operations: one that would not fit ends the card before it.
 
 Keys
 ====

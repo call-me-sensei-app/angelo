@@ -330,8 +330,7 @@ static wmOperator *minimal_operator_create(wmOperatorType *ot, PointerRNA *prope
   STRNCPY_UTF8(op->idname, ot->idname);
   op->type = ot;
 
-  /* Initialize properties but do not assume ownership of them.
-   * This "minimal" operator owns nothing. */
+  /* Own the PointerRNA wrapper and borrow the collection's properties. */
   op->ptr = MEM_new<PointerRNA>("wmOperatorPtrRNA");
   op->properties = static_cast<IDProperty *>(properties->data);
   *op->ptr = *properties;

@@ -49,6 +49,7 @@ from urllib.parse import quote
 from . import endpoint_check_tools as tools
 
 from .display_text import Text
+from .endpoint_network_reason import reason as network_reason
 from .ui_text import n_
 
 OK, WARNING, ERROR = "ok", "warning", "error"
@@ -95,6 +96,10 @@ TLS_FAILED = n_("{format}: couldn't verify the server's certificate ({message}).
 UNREACHABLE = n_("{format}: couldn't reach {host} ({message})")
 BAD_REPLY = n_("{format}: the server's reply isn't one Angelo can read ({message})")
 CHECK_FAILED = n_("The check stopped: {message}")
+# The step running now, for a check that takes long enough to watch (``run``'s ``progress``).
+STEP_MODELS = n_("{format}: asking the server for its models")
+STEP_TOOLS = n_("{format}: asking {model} to call a tool, as a chat does")
+STEP_STREAMING = n_("{format}: checking that replies stream as they are written")
 # What the model reads: English, never translated.
 TOOL_PROMPT = "This is a connection check. Call the angelo_check tool with ok set to true."  # i18n: model-facing
 CUSTOM_PROMPT = "This is a connection check. Call the angelo_check tool with the text ok."  # i18n: model-facing
@@ -141,8 +146,13 @@ class _Failure(Exception):
         self.finding = finding
 
 
-def _opener():
+def _opener(personal=False):
+    """No proxy and no redirects. ``personal``: a personal server's connections dial only the addresses its name has
+    on the person's own network at that moment (``endpoint_pin``)."""
     from .team_http import tls_context
+    if personal:
+        from .endpoint_pin import handlers
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), *handlers(tls_context()))
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
                                        urllib.request.HTTPSHandler(context=tls_context()))
 
@@ -189,14 +199,14 @@ def _server_message(body, key):
     return _clean(error if isinstance(error, str) else value, key)
 
 
-def _request(opener, endpoint, format_id, key, url, path, body=None, stream=False):
+def _request(opener, endpoint, format_id, key, url, path, body=None, stream=False, timeout=TIMEOUT):
     """The open response of one request, or ``_Failure`` worded for the person."""
     label, model = _label(format_id), endpoint.models_in(format_id)[0].id
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(url, data=data, headers=_headers(endpoint, format_id, key, stream),
                                      method="POST" if data is not None else "GET")
     try:
-        return opener.open(request, timeout=TIMEOUT)
+        return opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as error:
         message = _server_message(error.read(4096).decode("utf-8", "replace"), key)
         if error.code == 404:
@@ -207,18 +217,25 @@ def _request(opener, endpoint, format_id, key, url, path, body=None, stream=Fals
         raise _Failure(Finding(ERROR, Text(HTTP_ERROR, format=label, status=error.code, message=message))) from None
     except urllib.error.URLError as error:
         reason = error.reason
+        from .endpoint_pin import Refused
+        if isinstance(reason, Refused):   # A personal server's name that left the person's own network.
+            raise _Failure(Finding(ERROR, reason.text)) from None
         if isinstance(reason, ssl.SSLError):
             raise _Failure(Finding(ERROR, Text(TLS_FAILED, format=label, message=_clean(reason, key)))) from None
         raise _Failure(Finding(ERROR, Text(UNREACHABLE, format=label, host=endpoint.host,
-                                           message=_clean(reason, key)))) from None
-    except (OSError, ValueError) as error:
+                                           message=network_reason(reason)))) from None
+    except (OSError, ValueError) as error:   # Python's own wording never reaches the person (network_reason).
         raise _Failure(Finding(ERROR, Text(UNREACHABLE, format=label, host=endpoint.host,
-                                           message=_clean(error, key)))) from None
+                                           message=network_reason(error)))) from None
+
+
+# Each format as people running a server know it: a findings group's heading, and the ``{format}`` of its lines.
+FORMAT_LABELS = {"openai-responses": n_("OpenAI-compatible API"), "anthropic-messages": n_("Anthropic-compatible API"),
+                 "gemini": n_("Gemini API")}
 
 
 def _label(format_id):
-    from .custom_endpoints import FORMATS
-    return FORMATS[format_id][2]
+    return Text(FORMAT_LABELS[format_id])
 
 
 def _events(response, started, key, format_id):
@@ -259,9 +276,11 @@ def _models_finding(opener, endpoint, format_id, key):
     listed |= {str(m.get("name", "")).removeprefix("models/") for m in value.get("models") or () if isinstance(m, dict)}
     configured = [m.id for m in endpoint.models_in(format_id)]
     listed.discard("")
-    if not listed & set(configured):   # Lists nothing, or lists in other words (a pass-through's own names):
+    from .endpoint_check_window import same_model   # Ollama reads "llama3.2" as "llama3.2:latest".
+    present = [m for m in configured if any(same_model(m, name) for name in listed)]
+    if not present:   # Lists nothing, or lists in other words (a pass-through's own names):
         return Finding(OK, Text(MODELS_ROUTE, format=label))   # no model is judged by a list that isn't the route's.
-    missing = [m for m in configured if m not in listed]
+    missing = [m for m in configured if m not in present]
     if missing:   # The route lists its own names and some configured ones aren't among them.
         return Finding(WARNING, Text(MODELS_MISSING, format=label, models=", ".join(missing)))
     return Finding(OK, Text(MODELS_LISTED, format=label))
@@ -350,15 +369,23 @@ def _tool_models(endpoint, format_id, shapes):
     return [(model, shape) for shape, model in chosen.items()]
 
 
-def check_format(opener, endpoint, format_id, key, shapes=None):
-    """The findings for one format; a failed request ends that format's checks with its reason."""
+def _quiet(text):
+    pass
+
+
+def check_format(opener, endpoint, format_id, key, shapes=None, context_tokens=None, progress=_quiet):
+    """The findings for one format; a failed request ends that format's checks with its reason. ``context_tokens``:
+    also check that the server keeps a request that long (``endpoint_check_context``). ``progress(text)``: told each
+    step as it starts (a ``Text``), from the check's own thread."""
     label = _label(format_id)
+    progress(Text(STEP_MODELS, format=label))
     findings = [_models_finding(opener, endpoint, format_id, key)]
     if findings[0].level == ERROR:
         return findings
     cache_key = "angelo-check-" + uuid.uuid4().hex
     echoes = []
     for model, shape in _tool_models(endpoint, format_id, shapes):
+        progress(Text(STEP_TOOLS, format=label, model=model.id))
         found, echoed = _tool_findings(opener, endpoint, format_id, key, model, shape, cache_key)
         findings += found
         echoes.append(echoed)
@@ -368,21 +395,37 @@ def check_format(opener, endpoint, format_id, key, shapes=None):
     if echoed:
         findings.append(Finding(OK if echoed == cache_key else WARNING,
                                 Text(CACHE_KEY_KEPT if echoed == cache_key else CACHE_KEY_CHANGED, format=label)))
+    progress(Text(STEP_STREAMING, format=label))
     try:
         events, _ = _post(opener, endpoint, format_id, key, endpoint.models_in(format_id)[0].id, STREAM_PROMPT,
                           cache_key, False)
         findings.append(streaming_finding(format_id, [seconds for seconds, _ in events]))
     except _Failure as failure:
         findings.append(failure.finding)
+    if context_tokens:
+        from . import endpoint_check_context as context
+        from . import endpoint_check_window as served
+        ask = served.asker(opener, endpoint, format_id, key)
+        for model in endpoint.models_in(format_id):
+            findings.append(context.finding(context.sender(opener, endpoint, format_id, key, model.id), format_id,
+                                            model.id, context_tokens, label,
+                                            lambda name=model.id: served.read(ask, name), progress))
     return findings
 
 
-def run(endpoint, key, opener=None, shapes=None):
+def run(endpoint, key, opener=None, shapes=None, context_tokens=None, progress=_quiet):
     """The ``Report`` of every format of ``endpoint``, with the person's ``key``. ``shapes``: each Responses model's
-    tool shape (``endpoint_check_tools.shapes``); none known means function tools."""
-    opener = opener or _opener()
+    tool shape (``endpoint_check_tools.shapes``); none known means function tools. ``context_tokens``: also check
+    each model keeps a request that long (``endpoint_check_context``; a person's own server, where the long
+    request costs nothing). ``progress(text)``: told each step as it starts, from this thread."""
+    from . import credential_binding, endpoint_routes
+    if key:
+        if endpoint.credential == "none":
+            raise ValueError("Key rejected: this model server does not accept a key")
+        key = credential_binding.clean_key(key, route=endpoint_routes.route(endpoint), endpoint=endpoint)
+    opener = opener or _opener(endpoint.personal)
     findings = []
     for format_id, _form in endpoint.formats:
         if endpoint.models_in(format_id):
-            findings += check_format(opener, endpoint, format_id, key, shapes)
+            findings += check_format(opener, endpoint, format_id, key, shapes, context_tokens, progress)
     return Report(tuple(findings))

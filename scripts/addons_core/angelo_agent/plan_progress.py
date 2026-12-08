@@ -164,7 +164,7 @@ class PlanProgress:
         if step is None:
             return
         if kind in TARGETLESS_KINDS and isinstance(parameters.get("alias"), str):
-            self._aliases[parameters["alias"]] = step
+            self._aliases[parameters["alias"].lstrip("$")] = step  # "$post" declares "post" (declared_aliases).
         if kind != "batch":
             return
         sources = parameters.get("sources") if isinstance(parameters.get("sources"), list) else []

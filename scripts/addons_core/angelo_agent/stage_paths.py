@@ -207,9 +207,9 @@ def _paths(owner, stage, objects=()):
 def check(stage, router, blocks, walk=True):
     """Refuse (UNSUPPORTED) before an evaluation when a path crosses data its use may not reach (module docstring);
     returns the live IDs read paths reach, for ``router.allow_live``."""
-    paths, shared, structs = Paths(), [], {}
+    paths, shared, structs, decls = Paths(), [], {}, {}
     animated = _animated(blocks)
-    owned = set(router.owned) | {block.as_pointer() for block in animated}  # With their embedded trees and keys.
+    owned = set(router.owned) | {int(block.session_uid) for block in animated}  # With their embedded trees and keys.
     objects = [block for block in animated if isinstance(block, _bpy().types.Object)]
     for owner in animated:
         for start, path, write, curve in _paths(owner, stage, objects):
@@ -222,14 +222,14 @@ def check(stage, router, blocks, walk=True):
                 continue
             # Resolving even with coerce=False can invoke pointer getters or array-index reads.
             # Inspect each property's metadata before resolving that step or any later prefix.
-            if _runs_python(start, path, structs):
+            if _runs_python(start, path, structs, decls):
                 raise ProgramError(PYTHON_REFUSAL.format(path=label(path, 256)), code='UNSUPPORTED')
             crossed = paths.crossed(start, path)
             if crossed is None:
                 raise ProgramError(UNPARSED_REFUSAL.format(path=label(path, 256)), code='UNSUPPORTED')
             for block in crossed:
-                pointer = block.as_pointer()
-                if pointer in owned or (not write and pointer in router.allowed):
+                uid = int(block.session_uid)
+                if uid in owned or (not write and uid in router.allowed):
                     continue   # A borrowed or live closure's own data (a still widget's mesh) reads in place.
                 text = WRITE_REFUSAL if write else READ_REFUSAL
                 refusal = text.format(path=label(path, 256), kind=_kind(block), name=label(block.name))
@@ -252,10 +252,9 @@ def _driver_problem(curve):
     return problem(curve)
 
 
-def _runs_python(start, path, memo):
-    """Whether a step of ``path`` from ``start`` is a Python-defined property (``is_runtime``) with a getter or
-    setter (``python_callbacks``), which Blender's evaluation would call. Stored ones (Cycles' settings, an add-on's
-    plain values) and custom properties (``["name"]``) are data: nothing runs."""
+def _runs_python(start, path, memo, decls=None):
+    """Refuse computed reads by declaration. Report other unproven callback paths to ``check``."""
+    from .rna_fields import property_declarations, python_read_refusal, skips_fingerprint_read
     steps = cuts(path)
     begin = 0
     for cut in steps or ():
@@ -265,8 +264,19 @@ def _runs_python(start, path, memo):
         if not token or token.startswith("[") or holder is None:
             continue
         rna = getattr(holder, "bl_rna", None)
-        prop = rna.properties.get(token) if rna is not None else None
+        if rna is None:
+            prop = None
+        elif decls is not None and getattr(rna, "is_runtime", True) is False:
+            key = rna.identifier
+            table = decls.get(key)
+            if table is None:
+                table = decls[key] = property_declarations(rna)
+            prop = table.get(token)
+        else:
+            prop = property_declarations(rna).get(token)
         if prop is not None and getattr(prop, "is_runtime", False):
+            if skips_fingerprint_read(prop):
+                raise python_read_refusal(rna.identifier, token)
             if python_callbacks(rna, token):
                 return True
             # A named lookup runs the collection item's RNA nameproperty getter implicitly.

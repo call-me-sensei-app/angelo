@@ -6,5 +6,9 @@
 # It resolves its own location through symbolic links (a link in ~/.local/bin works) and runs upstream's
 # blender-launcher beside it, which preloads the newer of the bundled and the system TBB library.
 # doc/angelo/releasing.rst, "Linux package".
-ANGELO_DIR=$(dirname "$(readlink -f "$0")")
+#
+# Its tools (dirname, readlink) come from the system's folders first: a program by that name in a folder of the
+# person's own PATH (Ubuntu's ~/.profile puts ~/.local/bin first) never runs in a launch. The person's PATH is what
+# Angelo itself gets.
+ANGELO_DIR=$(PATH=/usr/bin:/bin:$PATH dirname "$(PATH=/usr/bin:/bin:$PATH readlink -f "$0")")
 exec "$ANGELO_DIR/blender-launcher" "$@"

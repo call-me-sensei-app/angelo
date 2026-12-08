@@ -6,7 +6,7 @@ Page model data (``providers_page_layout``), one row per custom endpoint
 (``endpoint_ui``): its name, a lock fact saying who set it up, its address and
 formats, its models (unmapped ones marked untested), its status, and two
 buttons: Add key / Change key (``angelo.endpoint_key``, the key sheet
-``endpoint_sheet``) and Test connection (``angelo.endpoint_test``). Members can't
+``endpoint_sheet``) and Test connection (``angelo.endpoint_test``, which opens that sheet). Members can't
 edit the endpoint itself: the organization owns it. Strings are translated here.
 """
 
@@ -117,22 +117,16 @@ class ANGELO_OT_endpoint_test(Operator):
     endpoint: StringProperty(options={'SKIP_SAVE', 'HIDDEN'})
 
     def execute(self, context):
-        try:
-            endpoint_ui.start_check(self.endpoint)
-        except ValueError as error:
-            self.report({'ERROR'}, shown(error.args[0]) if error.args else "")
+        # Opens the server's sheet, whose Test connection runs only while it shows where the requests go and that
+        # the organization's server bills them (endpoint_sheet, disclosure_gate 'endpoint_test'): the row's press
+        # never starts the billed check itself (Codex review r2 of the 2.2.0 disclosure surfaces, MUST 11).
+        if endpoint_connections.find(self.endpoint) is None:
+            self.report({'ERROR'}, shown(endpoint_connections.REMOVED))
             return {'CANCELLED'}
-        if not bpy.app.timers.is_registered(_follow):
-            bpy.app.timers.register(_follow, first_interval=0.4)
+        from .endpoint_sheet import EndpointSheet
+        from .providers_page_host import open_sheet
+        open_sheet(EndpointSheet(self.endpoint))
         return {'FINISHED'}
-
-
-def _follow():
-    """Redraw AI Providers until every running check has reported (``endpoint_ui.pump``)."""
-    from . import preferences_ui
-    endpoint_ui.pump()
-    preferences_ui.redraw()
-    return 0.4 if any(endpoint_ui.checking(e.id) for e in endpoint_connections.current()) else None
 
 
 CLASSES = (ANGELO_OT_endpoint_key, ANGELO_OT_endpoint_test)
@@ -144,8 +138,6 @@ def register():
 
 
 def unregister():
-    if bpy.app.timers.is_registered(_follow):
-        bpy.app.timers.unregister(_follow)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
 

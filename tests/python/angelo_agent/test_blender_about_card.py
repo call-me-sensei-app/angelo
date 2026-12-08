@@ -136,8 +136,8 @@ def tick():
                     card_host._active.card.act(action, None, card_host.Host(card_host._active))
                 state['checks']['links_come_from_the_url_table'] = opened == [angelo_identity.url(k) for k in (
                     'credits', 'license', 'site', 'blender_website')]
-            x0, y0, x1, y1 = plan.card
-            state[key + '_card_rect'] = [x0, y0, x1, y1]
+            x, y, width, height = plan.card   # card_kit.Plan.card: x, y, width, height.
+            state[key + '_card_rect'] = [x, y, width, height]
             capture('about-card-%s.png' % key)
             card_host._active.card.act('close', None, card_host.Host(card_host._active))
             state['phase'] = 'closed'

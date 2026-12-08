@@ -18,10 +18,12 @@ and ``replay`` draws it over the kept picture, then and on every marble frame. E
 in the chat's view state (``marble_drawn``) and its cost (``draw_seconds``) for the GUI fixtures.
 """
 
+import contextlib
 import math
 import time
 
 from . import canvas_rtl, marble_host, marble_mark
+from . import scissor_rect
 from .marble_carving import Mesh
 from .marble_mark import SIZE
 from .marble_wait import ICON, Pose, frame
@@ -150,8 +152,14 @@ def with_hero(blocks, controller):
     wait = marble_host.current(controller)
     if wait is None or wait.request is None:
         return blocks
+    # The request's block holds a copy of it (chat_blocks._text_block adds its transcript layout), so it is found by
+    # the block's identity, ``(chat, id(original message))``: matched on the copy alone, the hero was never drawn in
+    # 2.2.0 (test_blender_chat_waiting's revealed hero on the b6edc4dae33 Mac 1 recheck).
+    request = id(wait.request)
     for index, block in enumerate(blocks):
-        if block[0] == "user" and block[1] is wait.request:
+        identity = block[4] if len(block) > 4 else None
+        if block[0] == "user" and (block[1] is wait.request
+                                   or isinstance(identity, tuple) and identity and identity[-1] == request):
             size = wait.hero_size(time.monotonic())
             hero = (ROLE, {"wait": wait, "size": size}, (), size + HERO_PAD, ROLE, 0)
             return blocks[:index + 1] + [hero] + blocks[index + 1:]
@@ -169,7 +177,7 @@ def _place(state, kind, wait, cx, cy, size):
     place = {"state": state, "kind": kind, "wait": wait, "centre": (cx, cy), "size": size}
     if placing:
         import gpu
-        place.update(matrix=gpu.matrix.get_model_view_matrix().copy(), scissor=tuple(gpu.state.scissor_get()))
+        place.update(matrix=gpu.matrix.get_model_view_matrix().copy(), scissor=scissor_rect.current())
         placing[-1].append(place)
         return
     replay([place], time.monotonic())
@@ -184,7 +192,7 @@ def paint(state, painter):
     place = {"state": state, "kind": "paint", "paint": painter}
     if placing:
         import gpu
-        place.update(matrix=gpu.matrix.get_model_view_matrix().copy(), scissor=tuple(gpu.state.scissor_get()))
+        place.update(matrix=gpu.matrix.get_model_view_matrix().copy(), scissor=scissor_rect.current())
         placing[-1].append(place)
         return
     replay([place], time.monotonic())
@@ -200,14 +208,14 @@ def replay(places, now):
         block = None if painter else wait.icon if small else wait.hero
         gpu.matrix.push()
         try:
-            if "matrix" in place:
-                gpu.matrix.load_matrix(place["matrix"])
-                gpu.state.scissor_test_set(True)
-                gpu.state.scissor_set(*place["scissor"])
-            if painter:
-                painter(now)
-                continue
-            rect = _draw(wait, block, now, *place["centre"], place["size"], small)
+            with contextlib.ExitStack() as clipped:   # The clip it was placed under, put back after (scissor_rect).
+                if "matrix" in place:
+                    gpu.matrix.load_matrix(place["matrix"])
+                    clipped.enter_context(scissor_rect.clip(*place["scissor"]))
+                if painter:
+                    painter(now)
+                    continue
+                rect = _draw(wait, block, now, *place["centre"], place["size"], small)
         except Exception as error:  # Never let decoration take the chat's own draw (and its hit areas) down.
             if painter:  # A live-row painter that failed misses this frame; the raven and its timer carry on.
                 paint_errors += 1
@@ -216,8 +224,6 @@ def replay(places, now):
             continue
         finally:
             gpu.matrix.pop()
-            if "matrix" in place:
-                gpu.state.scissor_test_set(False)
         _note(place["state"], place["kind"], wait, block, place["size"], now, rect)
     gpu.state.blend_set('NONE')
 

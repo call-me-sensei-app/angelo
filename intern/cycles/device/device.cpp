@@ -2,8 +2,10 @@
  *
  * SPDX-License-Identifier: Apache-2.0 */
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 #include "bvh/bvh2.h"
 
@@ -83,6 +85,11 @@ void Device::set_error(const string &error)
   }
   LOG_ERROR << error;
   fflush(stderr);
+}
+
+void Device::wait_ready(int timeout_ms) const
+{
+  std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
 }
 
 void Device::build_bvh(BVH *bvh, Progress &progress, bool refit)

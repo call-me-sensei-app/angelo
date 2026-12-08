@@ -18,16 +18,17 @@ from bpy.types import AddonPreferences, Menu, Operator
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from . import console, docking, preferences_ui, chat_popovers, chat_titles, chat_view, saved_keys_ui, state_paths, native_suggestions, team_account_ui
-from . import script_access, shared_keys_ui
-from . import agent_runtime, camera_preview_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, preference_definitions, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
-from . import approval_wait, changes_popup, chat_guard, chat_pending, chat_start_states, conversations_ui, edit_tool_hold, goal_loop, model_picker_ui, layout_hold, timer_jobs
+from . import antigravity_provider, antigravity_signin, gemini_subscription, script_access, shared_keys_ui
+from . import agent_runtime, camera_preview_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, pending_delivery, preference_definitions, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
+from . import agent_changes_forget, approval_wait, changes_popup, chat_changes, chat_guard, chat_pending, chat_start_states, chat_workspace_notice, conversations_ui, edit_tool_hold, goal_loop, main_wake, model_picker_ui, layout_hold, timer_jobs
 from .ui_kit import paragraph   # Dialog sentences wrap, so a longer translation is never clipped.
 from .pump_guard import keep_alive
 from .connection_access import (collaborators_allowed, connection_records, find_connection, gemini_text_binding,  # noqa: F401
                                 gemini_text_ready, generation_binding, generation_health, mode_key_usable,
-                                remember_preferred_mode)
-from . import chat_changes
-from .authentication import NativeAuthentication, native_auth_command
+                                remember_preferred_mode, report_refusal)
+from . import connection_form, credential_binding
+from .model_profiles import migrate_model
+from .authentication import OWN_PROFILE_MODES, NativeAuthentication, native_auth_command
 from .studio_spec import STUDIO_NAMES
 from .blender_tools import BlenderExecutor, track_scene_changes
 from .controller import Controller, pump_controller_tools
@@ -36,38 +37,22 @@ from .connections import ConnectionStore
 from .catalogs import ModelCatalogs
 from .api_connections import ApiConnections, clean_key
 from .provider_registry import (CODING, GENAI, GROUPS, SPECS, MODE_BY_CONNECTION, plan_terms, billing_label, runtime_kind,
-    HTTP_MODES, PROVIDER_NAMES, provider_choice_items, methods, custom_provider, is_coding, is_endpoint, is_team, spec_for)
+    HTTP_MODES, PROVIDER_NAMES, provider_choice_items, methods, custom_provider, is_coding, is_endpoint, is_native_signin, is_team, spec_for, uses_key)
 from .references import FILE_FILTER, FILE_TYPES
 from .storage import connection_directory as persistent_connection_directory
 from .display_text import Text, error_message, shown
 from .ui_text import iface_, n_, notice, rpt_
-from . import agent_changes_forget
 from .trusted_scripts_ui import (ANGELO_OT_trusted_scripts, ANGELO_MT_approval, ANGELO_OT_set_approval,
                                  ANGELO_OT_approval_policy, always_allow_get, always_allow_set, draw_always_allow)
 
-_controller = None
+_controller = _sessions = _connections = _catalogs = _main_window_uid = _dock_area_uid = _header_draw = _layout_timer = None
 _document_serial = str(uuid.uuid4())
-_main_window_pointer = None
-_dock_area_pointer = None
-_header_draw = None
-_header_states = {}
-_keymaps = []
-_memory_keys = {}
-_layout_timer = None
-_dock_side = "RIGHT"
-_dock_metadata = {}
+_header_states, _memory_keys, _controllers, _drafts = {}, {}, {}, {}
+_keymaps, _dock_side, _dock_widened = [], "RIGHT", {}
 _authentication = NativeAuthentication()
-_api_connections = ApiConnections()
-_sessions = None
-_controllers = {}
-_tool_pump_cursor = 0
+_api_connections, _tool_pump_cursor = ApiConnections(), 0
 _tools_wait = live_windows.Wait()   # No tools while a window is between screens (bounded) or the main window has no screen.
-_drafts = {}
-_transient_preferences = False
-_connections = None
-_catalogs = None
-_restoring_snapshot = False
-_capturing_checkpoint = False
+_transient_preferences = _restoring_snapshot = _capturing_checkpoint = False
 
 PROVIDERS = [
     ("codex_subscription", n_("ChatGPT / Codex subscription"), n_("Use the official Codex runtime and native ChatGPT login")),
@@ -75,8 +60,8 @@ PROVIDERS = [
     ("claude_subscription", n_("Claude subscription"), n_("Sign in through the unmodified Claude Code binary")),
     ("claude_api", n_("Claude API key"), n_("Usage is billed to your Claude API account")),
     ("grok_api", n_("Grok API key"), n_("Grok through the Codex runtime, billed to your xAI account")),
-    ("minimax_api", n_("MiniMax API key"), n_("MiniMax M3 through the Codex runtime")),
-    ("kimi_api", n_("Kimi API key"), n_("Kimi K3 through the Codex runtime")),
+    ("minimax_api", n_("MiniMax API key"), n_("MiniMax M4 through the Codex runtime")),
+    ("kimi_api", n_("Kimi API key"), n_("Kimi K3.1 and K3 through the Codex runtime")),
 ]
 
 
@@ -88,7 +73,7 @@ def preferences():
 
 
 def main_window():   # The docked window, even between screens (never swapped, areas empty); once gone, a main window.
-    return live_windows.find(bpy.context.window_manager, _main_window_pointer, live=False) or live_windows.first(bpy.context.window_manager, temporary=False) or live_windows.first(bpy.context.window_manager)
+    return live_windows.find(bpy.context.window_manager, live_windows.session(_main_window_uid), live=False) or live_windows.first(bpy.context.window_manager, temporary=False) or live_windows.first(bpy.context.window_manager)
 
 
 def document_key():
@@ -97,11 +82,11 @@ def document_key():
     return (_document_serial, window.scene.session_uid if window else 0)
 
 
-def state_directory():
+def state_directory(*, create=True):
     override, _variable = state_paths.state_override()
     if override is not None or state_paths.session_redirect is not None:   # version_carry_over: earlier in place
         return str(override if override is not None else state_paths.session_redirect)
-    return bpy.utils.user_resource("CONFIG", path=state_paths.STATE_FOLDER, create=True)
+    return bpy.utils.user_resource("CONFIG", path=state_paths.STATE_FOLDER, create=create)
 
 
 def connections():
@@ -142,7 +127,7 @@ def model_choices(controller):
     if controller._next_binding:
         catalog.seed(controller.selection_connection_id, controller.selection_models)
     choices = catalog.choices(ready_connections())
-    return choices or controller.selection_models
+    return choices or (controller.selection_models if gemini_subscription.usable(controller.selection_provider) else [])
 
 
 def model_catalog_notice(controller):
@@ -150,7 +135,7 @@ def model_catalog_notice(controller):
     catalog = catalogs()
     loading = any(r["id"] in catalog.loading for r in records) or controller.models_loading
     errors = [r["name"] + ": " + catalog.errors[r["id"]] for r in records if r["id"] in catalog.errors]
-    return loading, " · ".join(errors) or controller.models_error
+    return loading, " · ".join(errors) or chat_start_states.route_error(controller, catalog.loading)
 
 
 def resolve_collaborator(connection_id):
@@ -194,8 +179,8 @@ choose_model_connection = grant_guard.entry(choose_model_connection)
 
 def connection_status(record):
     if is_endpoint(record["mode"]):
-        from . import endpoint_ui
-        return endpoint_ui.status(record)
+        from . import endpoint_ui, personal_endpoint_ui
+        return (personal_endpoint_ui if record.get("personal_endpoint") else endpoint_ui).status(record)
     if is_team(record["mode"]):
         return team_account_ui.status(record)
     if record["mode"] in HTTP_MODES:
@@ -209,14 +194,14 @@ def connection_status(record):
         if _memory_keys.get(record["id"]):
             return Text(n_("API key configured"))
         return saved_keys_ui.missing_key_status(record["id"]) or Text(n_("Not connected"))
-    identity = record["mode"] if record["reuse_native"] else record["id"]
-    return _authentication.status.get(identity, Text(n_("Not connected")))
+    identity = record["mode"] if record["reuse_native"] else record["id"]   # Gemini: only while eligible (gated).
+    return gemini_subscription.gated(record["mode"], _authentication.status.get(identity, Text(n_("Not connected"))))
 
 
 def connection_ready(record):
     if is_endpoint(record["mode"]):   # Signed in with a seat, the endpoint still offered and the person's key in memory.
-        from . import endpoint_ui
-        return endpoint_ui.ready(record)
+        from . import endpoint_ui, personal_endpoint_ui   # A person's own server: the policy, and its key if it has one.
+        return (personal_endpoint_ui if record.get("personal_endpoint") else endpoint_ui).ready(record)
     if is_team(record["mode"]):  # Signed in with a seat, the provider offered and (coding) a grant key in memory.
         return team_account_ui.ready(record) and (not is_coding(record) or bool(_memory_keys.get(record["id"])))
     if record["mode"] in HTTP_MODES:
@@ -243,6 +228,7 @@ def get_controller():
             schedule(sys.modules[__name__], _controller)
             from .crash_resume_ui import offer
             offer(_controller)   # Its newest request cut off when Angelo closed: a card with Continue (crash_resume).
+            chat_workspace_notice.offer(_controller, state_directory())   # Where the shared folder's files went, once.
             _controller.api_key = _memory_keys.get(_controller.state.get("connection_id"), _memory_keys.get(_controller.state["provider"], ""))
             _controllers[_sessions.active] = _controller
             _controller.delegation_resolver = resolve_collaborator
@@ -322,7 +308,7 @@ def show_session(session_id):
     draft = _drafts.get(session_id, ("", 0))
     for area, space in console_spaces():
         write_chat_draft(space, draft)
-        console._versions.pop(area.as_pointer(), None)
+        console._versions.pop(area.session_uid, None)
         area.tag_redraw()
     return controller
 
@@ -358,13 +344,13 @@ def connection_settings(mode, prefs=None, record=None):
     settings = {
         "model": (prefs.claude_model if mode.startswith("claude_") else prefs.codex_model) if prefs and not custom_provider(mode) else "",
         "reuse_codex_login": prefs.reuse_codex_login if prefs else True,
-        "reasoning": prefs.reasoning if prefs else "low",
+        "reasoning": prefs.reasoning if prefs else "low", "extended_context_1m": False,
         "auth_directory": connection_directory(),
     }
     if record:
-        settings["reuse_codex_login"] = record["reuse_native"]
+        settings["reuse_codex_login"], settings["extended_context_1m"] = record["reuse_native"], record.get("extended_context_1m") is True
         settings["connection_id"] = None if record["reuse_native"] else record["id"]
-        settings["model"] = record.get("model") or ""
+        settings["model"] = migrate_model(record.get("model") or "", record["mode"])
         settings["native_profile"] = record.get("native_profile")
     return settings
 
@@ -377,7 +363,7 @@ def connection_available(controller=None):   # The shown chat, or an explicit ba
         return False
     if controller.selection_connection_id and not connection_record(controller):
         return False
-    if controller.provider is not None and not pending:
+    if controller.provider is not None and not pending and gemini_subscription.usable(mode):
         return True
     record = connection_record(controller) or native_suggestions.adoptable_connection(connections(), mode)
     if record:
@@ -468,17 +454,18 @@ def draw_ai_providers(layout, context):
             layout.prop(prefs, "helper_standing_consent")
         if group == CODING:
             draw_native_suggestions(layout, store)
-        records = [r for r in store.records.values() if spec_for(r["mode"])["group"] == group]
+        from .providers_page_model import visible_records   # The feed's rule, as on the canvas.
+        records = [r for r in visible_records(sys.modules[__name__], store) if spec_for(r["mode"])["group"] == group]
         if not records:
             layout.label(text="No connections yet.")
         for record in records:
             box = layout.box()
             row = box.row()
-            row.label(text=record["name"], icon='USER' if record["method"] == "SUBSCRIPTION" else 'KEY_HLT')
+            row.label(text=record["name"], icon='KEY_HLT' if uses_key(record["mode"]) else 'USER')
             if connection_ready(record):
                 row.label(text="Available in chat" if group == CODING else "Key verified", icon='CHECKMARK')
-            edit = row.operator("angelo.new_connection", text="", icon='GREASEPENCIL')
-            edit.connection_id, edit.group = record["id"], group
+            if not spec_for(record["mode"]).get("connect_only"):   # A Connect-only subscription has no form to edit.
+                (edit := row.operator("angelo.new_connection", text="", icon='GREASEPENCIL')).connection_id, edit.group = record["id"], group
             row.operator("angelo.connection_menu", text="", icon='DOWNARROW_HLT').connection_id = record["id"]
             method = n_("Subscription") if record["method"] == "SUBSCRIPTION" else n_("API key")
             box.label(text=iface_("{provider} · {method} · {status}", provider=PROVIDER_NAMES[record["provider"]],
@@ -597,39 +584,30 @@ def new_connection_providers(self, context):
     return provider_choice_items(self.group)   # Live: availability can change while the app runs.
 
 
-def new_connection_group_changed(self, context):
-    self.provider = provider_choice_items(self.group)[0][0]
-
-
-def new_connection_provider_changed(self, context):
-    supported = methods(self.group, self.provider)
-    if supported and self.method not in supported:
-        self.method = supported[0]
-
-
 def connection_in_use(identity):
     from . import studio
     return studio.connection_in_use(identity) or any((c.busy and c.state.get("connection_id") == identity)
                or any(job.connection_id == identity for job in c.delegate_jobs.values()) for c in _controllers.values())
 
 
-def replace_connection_key(record, secret):
-    identity = record["id"]
+def replace_connection_key(record, secret, check=True):   # check=False: dependents get the key, unchecked.
+    identity, mode = record["id"], record.get("mode")
     if connection_in_use(identity) or shared_keys_ui.in_use(identity):
         raise RuntimeError(Text(n_("Stop this connection's active turns before replacing its API key")))
-    secret = clean_key(secret)
+    secret = clean_key(secret, mode=mode) if mode else clean_key(secret)
     for controller in _controllers.values():
         controller.invalidate_runtime(identity)
         if controller.state.get("connection_id") == identity:
             if controller.provider:
                 threading.Thread(target=controller.provider.close, daemon=True).start()
-            controller.provider = None
-            controller.api_key, controller.models = secret, []
+            controller.provider, controller.api_key, controller.models = None, secret, []
     catalogs().invalidate(identity)
     _api_connections.invalidate(identity)
     _memory_keys[identity] = secret
+    if mode and "connection_form" in globals():
+        connection_form.set_memory_route(identity, mode)
     runtime_bindings.retire_connection(identity)   # Its children end whichever chats are open (worker chats' too).
-    shared_keys_ui.share(identity)   # Connections that use this key (shared_keys) get the new one too.
+    shared_keys_ui.share(identity, check=check)   # Connections that use this key (shared_keys) get the new one too.
 
 
 def remember_saved_key(record, remember, new_key, existing):
@@ -652,13 +630,15 @@ class ANGELO_OT_new_connection(Operator):
     bl_idname = "angelo.new_connection"
     bl_label = "New AI Connection"
     connection_id: StringProperty(options={'SKIP_SAVE'})
-    group: EnumProperty(name="Connection group", items=GROUPS, default=CODING, update=new_connection_group_changed)
-    provider: EnumProperty(name="Provider", items=new_connection_providers, update=new_connection_provider_changed)
+    group: EnumProperty(name="Connection group", items=GROUPS, default=CODING, update=connection_form.new_connection_group_changed)
+    provider: EnumProperty(name="Provider", items=new_connection_providers, update=connection_form.new_connection_provider_changed)
     method: EnumProperty(name="Connect with", items=[("SUBSCRIPTION", "Subscription", "Sign in through the provider"),
-                                                       ("API_KEY", "API key", "Use your own API key")], default="SUBSCRIPTION")
+                                                       ("API_KEY", "API key", "Use your own API key")], default="SUBSCRIPTION",
+                         update=connection_form.new_connection_method_changed)
     connection_name: StringProperty(name="Name", description="Optional name for this connection", options={'SKIP_SAVE'})
-    api_key: StringProperty(name="API key", subtype='PASSWORD', options={'SKIP_SAVE'})
+    api_key: StringProperty(name="API key", subtype='PASSWORD', options={'SKIP_SAVE'}, update=connection_form.new_connection_api_key_changed)
     key_source: EnumProperty(name="API key from", items=shared_keys_ui.key_source_items, options={'SKIP_SAVE'},
+                             update=connection_form.new_connection_key_source_changed,
                              description="One API key can serve several connections of the same account")
     remember_key: BoolProperty(name=saved_keys_ui.TEXT.remember, default=True, options={'SKIP_SAVE'},
                                description=saved_keys_ui.TEXT.remember_description)
@@ -666,6 +646,7 @@ class ANGELO_OT_new_connection(Operator):
     model: StringProperty(name="Model", options={'SKIP_SAVE'})
     runtime_path: StringProperty(name="Executable", subtype='FILE_PATH', options={'SKIP_SAVE'})
     reuse_existing: BoolProperty(name="Use existing sign-in on this computer", default=True, options={'SKIP_SAVE'})
+    extended_context_1m: BoolProperty(name="1M extended context", default=False, options={'SKIP_SAVE'}, description="Use the full 1M context window instead of the default 400K efficiency cap (Claude & Codex)")
 
     def consent_target(self, context):
         """The connection record it completes, read again at the confirm (a removed or changed one is not what the dialog showed)."""
@@ -673,20 +654,21 @@ class ANGELO_OT_new_connection(Operator):
         return [record.get("mode"), record.get("provider"), record.get("method")] if record else None
 
     def invoke(self, context, event):
+        connection_form.clear_form_binding(self)
         record = connections().records.get(self.connection_id)
         if record:
             self.group = spec_for(record["mode"])["group"]
             self.provider, self.method = record["provider"], record["method"]
             self.connection_name, self.model = record["name"], record.get("model") or ""
             self.remember_key = saved_keys_ui.is_remembered(record["id"]) is not False
+        self.extended_context_1m = (record.get("extended_context_1m") is True) if record else False
         choice = shared_keys_ui.initial_choice(record)
         if choice != shared_keys_ui.NEW:
             self.key_source = choice
-        return context.window_manager.invoke_props_dialog(self, width=480,
-                                                        title=iface_("Edit connection") if record else iface_("New connection"), confirm_text=iface_("Save") if record else iface_("Connect"))
+        return context.window_manager.invoke_props_dialog(self, width=480, title=iface_("Edit connection") if record else iface_("New connection"), confirm_text=iface_("Save") if record else iface_("Connect"))
 
     def cancel(self, context):
-        self.api_key = ""
+        connection_form.cancel_new_connection(self)
 
     def draw(self, context):
         layout = self.layout
@@ -702,20 +684,19 @@ class ANGELO_OT_new_connection(Operator):
         else:
             paragraph(identity, iface_("Connect with your own API key"), 420)
         layout.prop(self, "connection_name", text="Name (optional)")
-        method = self.method if len(supported) > 1 else "API_KEY"
-        if method == "API_KEY":
-            mode = MODE_BY_CONNECTION[(self.group, self.provider, method)]
-            if shared_keys_ui.offers_choice(self, mode):
+        method = self.method if len(supported) > 1 else supported[0]
+        mode = MODE_BY_CONNECTION[(self.group, self.provider, method)]
+        if uses_key(mode):
+            if method == "API_KEY" and shared_keys_ui.offers_choice(self, mode):
                 layout.prop(self, "key_source")
-            if shared_keys_ui.chosen_source(self, mode):
+            if method == "API_KEY" and shared_keys_ui.chosen_source(self, mode):
                 paragraph(layout, iface_("Both connections use one key and one bill; replacing the key there changes "
                                          "it here too."), 420)
             else:
                 layout.prop(self, "api_key", text="New API key" if self.connection_id else "API key")
-                if self.connection_id:
-                    paragraph(layout, iface_("Leave the key blank to keep the current credential."), 420)
-                else:
-                    paragraph(layout, iface_("API usage is billed to your API account."), 420)
+                terms = plan_terms(mode)
+                paragraph(layout, iface_("Leave the key blank to keep the current credential.") if self.connection_id else
+                          iface_(terms["note"]) if terms else iface_("API usage is billed to your API account."), 420)
                 if mode == "codex_api":
                     paragraph(layout, iface_("The Codex CLI stores this key in its own OS keyring."), 420)
                 elif saved_keys_ui.available():
@@ -730,7 +711,6 @@ class ANGELO_OT_new_connection(Operator):
                     paragraph(layout, iface_("BytePlus Singapore key. Verification is deferred until generation."), 420)
         else:
             service = "ChatGPT" if self.provider == "OPENAI" else "Claude"
-            mode = "codex_subscription" if self.provider == "OPENAI" else "claude_subscription"
             if not self.connection_id and _authentication.status.get(mode, "").startswith("Connected to "):
                 layout.prop(self, "reuse_existing")
             paragraph(layout, (iface_("Connect uses your existing native sign-in.") if self.reuse_existing and _authentication.status.get(mode, "").startswith("Connected to ") else iface_("Connect opens {service} sign-in in your browser.", service=service)) if not self.connection_id else iface_("Your subscription sign-in stays with its official runtime."), 420)
@@ -740,11 +720,14 @@ class ANGELO_OT_new_connection(Operator):
         if self.advanced and self.group == CODING:
             layout.prop(self, "model")
             layout.label(text="Blank uses the runtime's default model.")
+            layout.prop(self, "extended_context_1m")
             if not (runtime_kind(mode) == "codex" and agent_runtime.present()):
                 layout.prop(self, "runtime_path")  # Angelo's agent runtime runs every Codex connection.
 
     def execute(self, context):
-        secret, self.api_key = self.api_key.strip(), ""
+        bound, secret, self.api_key = connection_form.take_form_secret(self)
+        if refused := report_refusal(self):   # Before any key is replaced or record saved (the one rule).
+            return refused
         record = connections().records.get(self.connection_id)
         if self.connection_id and not record:
             self.report({'ERROR'}, rpt_("This connection was removed; open a new connection form"))
@@ -752,35 +735,35 @@ class ANGELO_OT_new_connection(Operator):
         if record:
             self.group, self.provider, self.method = spec_for(record["mode"])["group"], record["provider"], record["method"]
         supported = methods(self.group, self.provider)
-        if not supported:
+        if not supported or (record and spec_for(record["mode"]).get("connect_only")):   # No form edits these.
             self.report({'ERROR'}, rpt_("Choose a provider available in this connection group"))
             return {'CANCELLED'}
         self.method = self.method if self.method in supported else supported[0]
         mode = MODE_BY_CONNECTION[(self.group, self.provider, self.method)]
+        key_mode = uses_key(mode)
         source = shared_keys_ui.chosen_source(self, mode) if self.method == "API_KEY" else None
-        if source:
-            secret = ""   # The key field is hidden while another connection's key is chosen.
-        elif self.method == "API_KEY" and not secret and (not record or record.get("key_from")):
+        if source or not key_mode:
+            secret = ""   # The key field is hidden while another connection's key or a native sign-in is chosen.
+        elif key_mode and not secret and (not record or record.get("key_from")):
             self.report({'ERROR'}, rpt_("Enter an API key to create this connection") if not record
                         else rpt_("Enter an API key for this connection, or choose a connection whose key it uses"))
             return {'CANCELLED'}
         if secret:
             try:
-                secret = clean_key(secret)
+                secret = connection_form.enforce_form_key(mode, secret, bound)
                 if record and connection_in_use(record["id"]):
                     raise RuntimeError(Text(n_("Stop this connection's active turns before replacing its API key")))
             except (ValueError, RuntimeError) as error:
                 self.report({'ERROR'}, error_message(error))
                 return {'CANCELLED'}
         if record:
-            record["name"] = self.connection_name.strip()[:64] or record["name"]
-            record["model"] = self.model.strip()
+            record["name"], record["model"], record["extended_context_1m"] = self.connection_name.strip()[:64] or record["name"], migrate_model(self.model.strip(), record["mode"]), (getattr(self, "extended_context_1m", False) is True) and self.group == CODING
             connections().save()
         else:
             native_mode = "codex_subscription" if self.provider == "OPENAI" else "claude_subscription"
-            reuse = self.method == "SUBSCRIPTION" and self.reuse_existing and _authentication.status.get(native_mode, "").startswith("Connected to ")
-            record = connections().add(self.provider, self.method, self.connection_name, self.model, reuse_native=reuse, group=self.group)
-        if self.runtime_path and preferences() and is_coding(record):
+            reuse = is_native_signin(mode) and self.reuse_existing and _authentication.status.get(native_mode, "").startswith("Connected to ")
+            record = connections().add(self.provider, self.method, self.connection_name, self.model, reuse_native=reuse, group=self.group, extended_context_1m=(getattr(self, "extended_context_1m", False) is True))
+        if self.runtime_path and preferences() and is_coding(record) and runtime_kind(record["mode"]) in ("codex", "claude"):
             setattr(preferences(), "codex_path" if runtime_kind(record["mode"]) == "codex" else "claude_path", self.runtime_path)
         mode = record["mode"]
         try:
@@ -792,7 +775,7 @@ class ANGELO_OT_new_connection(Operator):
                 return {'FINISHED'}
             if self.method == "API_KEY" and secret and record.get("key_from"):
                 shared_keys_ui.unlink(record)   # A key of its own replaces the shared one.
-            if self.method == "API_KEY":
+            if key_mode:
                 if secret:
                     replace_connection_key(record, secret)
                 if saved_keys_ui.uses_saved_key(record):
@@ -839,7 +822,7 @@ class ANGELO_OT_connection_menu(Operator):
             identity = record["mode"] if record["reuse_native"] else record["id"]
             if identity in _authentication.running:
                 menu.layout.operator("angelo.cancel_signin", text="Cancel connection").mode = identity
-            elif record["method"] == "SUBSCRIPTION":
+            elif is_native_signin(record["mode"]):
                 menu.layout.operator("angelo.connection_signin", text="Reconnect").connection_id = record["id"]
             if saved_keys_ui.can_load(record, bool(_memory_keys.get(record["id"]))):
                 menu.layout.operator("angelo.connection_load_key",
@@ -862,7 +845,7 @@ class ANGELO_OT_connection_check(Operator):
             return {'CANCELLED'}
         if record["mode"] in HTTP_MODES:
             try:
-                _api_connections.start(record, _memory_keys.get(record["id"], ""))
+                _api_connections.start(record, connection_form.bound_memory_key(record, _memory_keys))
             except (RuntimeError, ValueError) as error:
                 self.report({'WARNING'}, error_message(error))
             preferences_ui.redraw()
@@ -906,7 +889,7 @@ class ANGELO_OT_connection_signin(Operator):
 
     def execute(self, context):
         record = connections().records.get(self.connection_id)
-        if not record or record["method"] != "SUBSCRIPTION" or any((c.busy and c.state.get("connection_id") == self.connection_id)
+        if not record or not is_native_signin(record["mode"]) or any((c.busy and c.state.get("connection_id") == self.connection_id)
                 or any(job.connection_id == self.connection_id for job in c.delegate_jobs.values()) for c in _controllers.values()):
             self.report({'ERROR'}, rpt_("Stop this connection's active turns before reconnecting"))
             return {'CANCELLED'}
@@ -928,7 +911,7 @@ class ANGELO_OT_dismiss_native_suggestion(Operator):
     mode: StringProperty(options={'SKIP_SAVE'})
 
     def execute(self, context):
-        if self.mode not in native_suggestions.SUGGESTIONS:
+        if self.mode not in native_suggestions.DISMISSIBLE:
             self.report({'ERROR'}, rpt_("Only a suggested native sign-in can be dismissed"))
             return {'CANCELLED'}
         connections().dismiss_native(self.mode)
@@ -968,9 +951,13 @@ class ANGELO_OT_connection_remove(Operator):
                     threading.Thread(target=controller.provider.close, daemon=True).start()
                 controller.provider, controller.api_key, controller.connection_error = None, "", True
         _memory_keys.pop(self.connection_id, None)
+        if "connection_form" in globals():
+            connection_form.drop_memory_route(self.connection_id)
         if record and saved_keys_ui.uses_saved_key(record):
             saved_keys_ui.forget(self.connection_id)
         runtime_bindings.retire_connection(self.connection_id)   # Every worker's children of it end, a closed chat's too.
+        if record and record["mode"] == gemini_subscription.MODE:   # Its own home is signed out and removed.
+            antigravity_signin.sign_out_later(connection_settings(record["mode"], record=record))
         worker_consent_lead.changed()   # Its hosted chats' consent ends with the key.
         preferences_ui.redraw()
         return {'FINISHED'}
@@ -998,15 +985,19 @@ class ANGELO_OT_settings(Operator):
 class ANGELO_OT_api_key(Operator):
     bl_idname = "angelo.api_key"
     bl_label = "Enter API Key"
-    key: StringProperty(name="API key", subtype="PASSWORD", options={'SKIP_SAVE'})
-    mode: StringProperty(options={'SKIP_SAVE'})
+    key: StringProperty(name="API key", subtype="PASSWORD", options={'SKIP_SAVE'}, update=connection_form.api_key_changed)
+    mode: StringProperty(options={'SKIP_SAVE'}, update=connection_form.api_key_mode_changed)
 
     def consent_target(self, context):
         """The connection the key goes to when its form names none: the selected provider."""
         return getattr(preferences(), "provider", None)
 
     def invoke(self, context, event):
+        connection_form.api_key_bind_target(self, preferences())
         return context.window_manager.invoke_props_dialog(self, width=500)
+
+    def cancel(self, context):
+        connection_form.cancel_api_key(self)
 
     def draw(self, context):
         self.layout.prop(self, "key")
@@ -1015,13 +1006,20 @@ class ANGELO_OT_api_key(Operator):
     def execute(self, context):
         prefs = preferences()
         mode = self.mode or (prefs.provider if prefs else "")
+        bound, secret, self.key = connection_form.take_api_key(self)
+        if refused := report_refusal(self):   # A mode's own key is a personal one (the one rule).
+            return refused
         if not prefs or mode not in {"codex_api", "claude_api"} or get_controller().busy:
-            self.key = ""
             self.report({'ERROR'}, rpt_("Select an API connection in Settings, with no active turn"))
             return {'CANCELLED'}
+        try:
+            secret = connection_form.enforce_api_key(mode, secret, bound)
+        except ValueError as error:
+            self.report({'ERROR'}, error_message(error))
+            return {'CANCELLED'}
         previous = _memory_keys.get(mode, "")
-        _memory_keys[mode] = self.key.strip()
-        self.key = ""
+        _memory_keys[mode] = secret
+        connection_form.set_memory_route(mode, mode if secret else None)
         if mode == prefs.provider:
             if previous != _memory_keys[mode]:
                 get_controller().invalidate_runtime()
@@ -1133,7 +1131,7 @@ def setup_chat_area(window, area):
 
 def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on_error=None):
     """Defer layout changes so a menu handler never holds a deleted region."""
-    global _main_window_pointer, _layout_timer
+    global _main_window_uid, _layout_timer
     from .input_policy import layout_blocking
     if layout_blocking(window):
         raise RuntimeError(Text(n_("Finish or cancel the active tool before moving Coding Agent")))
@@ -1141,9 +1139,9 @@ def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on
         raise RuntimeError(Text(n_("The chat dock is already moving")))
     if not any(a.type == "VIEW_3D" for a in live_windows.areas(window)):
         raise RuntimeError(Text(n_("Keep a 3D Viewport open before docking chat")))
-    _main_window_pointer = window_pointer = window.as_pointer()
+    _main_window_uid = window_pointer = window.session_uid
     existing = next((a for a in live_windows.areas(window) if console.is_chat(a)), None)
-    pointer = existing.as_pointer() if existing else None
+    pointer = existing.session_uid if existing else None
     space = existing.spaces.active if existing else None
     draft = space.history[-1].body if space and space.history else ""
     cursor = space.history[-1].current_character if space and space.history else 0
@@ -1158,7 +1156,7 @@ def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on
             # attempting destructive joins against mismatched neighboring rows.
             from .editor_types import restore_previous_editor
             restore_previous_editor(window, existing)
-            _dock_metadata.pop(pointer, None)
+            _dock_widened.pop(pointer, None)
             pointer = None
 
     def failed(error):
@@ -1173,7 +1171,7 @@ def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on
             controller.emit("message", {"role": "error", **notice("Chat layout: {error}", error=str(error))})
 
     def advance(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
-        global _layout_timer, _dock_area_pointer, _dock_side
+        global _layout_timer, _dock_area_uid, _dock_side
         if target is None:
             failed(RuntimeError("The target Angelo window closed while chat was moving"))  # i18n: English detail inside the stored Chat layout notice
             return None
@@ -1204,10 +1202,10 @@ def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on
                 area.spaces.active.history[-1].body = value
                 area.spaces.active.history[-1].current_character = caret
                 _drafts[active.state["id"]] = (value, caret)
-                _dock_area_pointer, _dock_side = area_pointer, side
+                _dock_area_uid, _dock_side = area_pointer, side
                 if pointer and pointer != area_pointer:
-                    _dock_metadata.pop(pointer, None)
-                _dock_metadata[area_pointer] = expanded
+                    _dock_widened.pop(pointer, None)
+                _dock_widened[area_pointer] = expanded
                 from . import chat_paint   # Reported once the chat has drawn as the chat; the move holds till then.
                 chat_paint.finish_dock(target, area, on_complete)
             except Exception as error:
@@ -1216,8 +1214,8 @@ def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on
             failed(error)
         return None
 
-    _layout_timer = live_windows.deferred(lambda: bpy.context.window_manager, window_pointer, advance)
-    job = timer_jobs.track(docking.relocate_chat(window, side, pointer, _dock_metadata.get(pointer, False)),
+    _layout_timer = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(window_pointer), advance)
+    job = timer_jobs.track(docking.relocate_chat(window, side, pointer, _dock_widened.get(pointer, False)),
                            layout_hold.layout(_layout_timer))
     bpy.app.timers.register(_layout_timer, first_interval=0.05)
 
@@ -1263,7 +1261,7 @@ class ANGELO_OT_pop_out(Operator):
     bl_description = "Move chat into a normal movable, resizable operating-system window"
 
     def execute(self, context):
-        global _dock_area_pointer
+        global _dock_area_uid
         if not console.is_chat(context.area):
             return {'CANCELLED'}
         original_window = context.window
@@ -1272,13 +1270,13 @@ class ANGELO_OT_pop_out(Operator):
         draft = space.history[-1].body if space.history else ""
         cursor = space.history[-1].current_character if space.history else 0
         font_size = space.font_size
-        before = {w.as_pointer() for w in live_windows.every_window(context.window_manager)}
+        before = {w.session_uid for w in live_windows.every_window(context.window_manager)}
         bpy.ops.screen.area_dupli('INVOKE_DEFAULT')
-        new_window = next((w for w in live_windows.windows(context.window_manager) if w.as_pointer() not in before), None)
+        new_window = next((w for w in live_windows.windows(context.window_manager) if w.session_uid not in before), None)
         if new_window is None:
             return {'CANCELLED'}
         if original_window == main_window():
-            _dock_area_pointer = original.as_pointer()
+            _dock_area_uid = original.session_uid
         from .editor_types import restore_previous_editor
         restore_previous_editor(original_window, original)
         for area in live_windows.areas(new_window):
@@ -1298,8 +1296,8 @@ class ANGELO_OT_return_dock(Operator):
         target = main_window()
         if target is None or target == context.window or not console.is_chat(context.area):
             return {'CANCELLED'}
-        old_pointer = context.window.as_pointer()
-        space_pointer = context.space_data.as_pointer()
+        old_pointer = context.window.session_uid
+        chat_area = context.area.session_uid   # The chat's console space: its area's (a space has no number).
         controller = get_controller()
         source = context.space_data
         draft = (source.history[-1].body, source.history[-1].current_character) if source.history else ("", 0)
@@ -1308,11 +1306,11 @@ class ANGELO_OT_return_dock(Operator):
 
         def current_draft():
             from .editor_types import read_chat_draft
-            old = live_windows.find(bpy.context.window_manager, old_pointer)
+            old = live_windows.find(bpy.context.window_manager, live_windows.session(old_pointer))
             if old:
                 for item in live_windows.areas(old):
-                    for space in item.spaces:
-                        if space.type == "CONSOLE" and space.as_pointer() == space_pointer:
+                    for space in item.spaces if item.session_uid == chat_area else ():
+                        if space.type == "CONSOLE":
                             value = read_chat_draft(space)
                             if value is not None:
                                 size = space.font_size if space.language == console.language_id else font
@@ -1325,14 +1323,14 @@ class ANGELO_OT_return_dock(Operator):
                 if len(live_windows.areas(old)) == 1 and console.is_chat(live_windows.areas(old)[0]):
                     with bpy.context.temp_override(window=old):
                         bpy.ops.wm.window_close()
-            closing = live_windows.deferred(lambda: bpy.context.window_manager, old_pointer, close)
+            closing = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(old_pointer), close)
             if closing() == live_windows.RETRY_S:
                 bpy.app.timers.register(closing, first_interval=live_windows.RETRY_S)
 
         def failed(error):
             get_controller().emit("message", {"role": "error", **notice("Return to dock did not complete; the pop-out was kept open. {error}", error=str(error))})
 
-        area = next((a for a in live_windows.areas(target) if a.as_pointer() == _dock_area_pointer), None)
+        area = next((a for a in live_windows.areas(target) if a.session_uid == _dock_area_uid), None)
         if area:
             setup_chat_area(target, area)
             value, caret, size = current_draft()
@@ -1408,7 +1406,8 @@ class ANGELO_OT_stop(Operator):
             return {'CANCELLED'}
         from .stop_notice import person_stop
         stopped = person_stop(controller)   # Its notice; a held goal and a lead's batch of workers end with it.
-        controller.emit("message", {"role": "system", **stopped})
+        if stopped is not None:   # None: the request already shows its closing row (turn_end.closed).
+            controller.emit("message", {"role": "system", **stopped})
         return {'FINISHED'}
 
 
@@ -1500,18 +1499,32 @@ class ANGELO_OT_restore_checkpoint(Operator):
     bl_label = "Restore Snapshot"
     bl_description = "Return the scene, and any files the agent changed, to how they were when this snapshot was taken; the chat history is kept"
     checkpoint_id: StringProperty(options={'SKIP_SAVE'})
+    recovery_transaction: StringProperty(options={'SKIP_SAVE', 'HIDDEN'})
 
     def invoke(self, context, event):
         if any(c.busy for c in _controllers.values()):
             self.report({'ERROR'}, document_scene.busy_message(_controllers.values(), rpt_, rpt_("Stop active requests in all chats before restoring a snapshot")))
             return {'CANCELLED'}
-        availability = get_controller().checkpoints.availability(self.checkpoint_id)
+        from .one_file_checkpoint import refusal, terminal_checkpoint
+        terminal = terminal_checkpoint()
+        controller = get_controller()
+        if reason := refusal(controller, self.checkpoint_id, self.recovery_transaction, terminal):
+            self.report({'ERROR'}, rpt_(reason))
+            return {'CANCELLED'}
+        availability = controller.checkpoints.availability(self.checkpoint_id)
         if not availability["available"]:
             self.report({'ERROR'}, rpt_("Request snapshot is unavailable: {reason}", reason=availability["reason"]))
             return {'CANCELLED'}
         from .checkpoint_images import restore_review  # Read once here: the dialog redraws often.
-        self._snapshot_review = restore_review(bpy, get_controller(), self.checkpoint_id)
+        self._snapshot_review = restore_review(bpy, controller, self.checkpoint_id)
+        self._snapshot_review["one_file_recovery"] = bool(self.recovery_transaction)
+        if self.recovery_transaction:
+            self._reviewed_recovery = terminal
         return context.window_manager.invoke_props_dialog(self, width=500, confirm_text=iface_("Restore"))
+
+    def cancel(self, context):
+        if hasattr(self, "_reviewed_recovery"):
+            self._reviewed_recovery = None
 
     def draw(self, context):
         from .checkpoint_images import draw_restore  # What is restored, what is not, and the image pixels at stake.
@@ -1569,9 +1582,16 @@ class ANGELO_OT_approve(Operator):
             # one Undo step are in the worker's document, so no Undo operator runs here; it runs on the chat's lane.
             worker_dispatch.approve(controller, call)
             return {'FINISHED'}
-        if call.name in {"angelo_memory_update", "angelo_discard_preview", "angelo_context_folder_write"}:
+        if call.name == "angelo_team_library_import" and not context.preferences.edit.use_global_undo:
+            controller.finish_tool(call, {"error_code": "UNSUPPORTED", "scene_changed": False, "refusal_details": {"final": True}, "error": "Enable Blender's Global Undo before applying an agent scene change"})  # i18n: tool result returned to the model
+            return {'CANCELLED'}
+        if call.name in {"angelo_memory_update", "angelo_discard_preview", "angelo_context_folder_write",
+                         "angelo_attachment_file", "angelo_team_library_import"}:
             # Saving notes (task memory, the working folder's text files) or deleting an isolated disk stage can't become an Undo entry or need document authority.
-            controller.execute_tool(call, BlenderExecutor(main_window()), document_key())
+            # Attachments and Team Library publish their own native history at import, after any pending read.
+            window = main_window()
+            key = (_document_serial, window.scene.session_uid if window else 0)
+            controller.execute_tool(call, BlenderExecutor(window), key)
             return {'FINISHED'}
         stage_only = call.name in {"angelo_scene_program", "angelo_apply_recipe"} and call.arguments.get("mode") == "PREVIEW"
         if not stage_only and call.name not in ((STUDIO_NAMES - {"angelo_studio_import_3d"}) | {"angelo_delegate", "angelo_set_workspace_mode"}) and not context.preferences.edit.use_global_undo:
@@ -1597,6 +1617,8 @@ class ANGELO_OT_apply_approved_tool(Operator):
         call = controller.pending.get(self.call_id) if controller else None
         if call is None or not call.approval or document_scene.refused(self, controller) or controller.expire_tool(call):
             return {'CANCELLED'}
+        if call.name == "angelo_team_library_import":
+            return {'CANCELLED'}  # This download must start through the non-Undo approval operator.
         if call.name == "angelo_execute_python" and not controller.script_authorized(call):
             self.report({'ERROR'}, rpt_("Review the exact privileged script before applying it"))
             return {'CANCELLED'}
@@ -1624,7 +1646,7 @@ class ANGELO_OT_review_tool(Operator):
         controller.review_script(controller.pending[self.call_id])
         for _window, area in live_windows.window_areas(context.window_manager):
             if console.is_chat(area):
-                chat_view._views.setdefault(area.as_pointer(), {}).setdefault("expanded", set()).add(("approval", self.call_id))
+                chat_view._views.setdefault(area.session_uid, {}).setdefault("expanded", set()).add(("approval", self.call_id))
                 area.tag_redraw()
         return {'FINISHED'}
 
@@ -1719,7 +1741,7 @@ def draw_header(self, context):
         layout.operator("angelo.stop", text="", icon="CANCEL")
     layout.separator_spacer()
     layout.menu("ANGELO_MT_chat", text="", icon='PREFERENCES')
-    _header_states[context.area.as_pointer()] = (controller.status, controller.busy, pending.id if pending else None)
+    _header_states[context.area.session_uid] = (controller.status, controller.busy, pending.id if pending else None)
 
 
 _connections_seen = 0   # The store's own-save count (ConnectionStore.revision) the chats were last redrawn for.
@@ -1740,188 +1762,204 @@ def _redraw_after_own_save(store):
 @edit_tool_hold.ticked   # One read of the person's operation for every stage; those touching data hold themselves.
 def pump():
     global _tool_pump_cursor
-    from .memory_project_ui import pump as prepare_project_memory
-    prepare_project_memory(sys.modules[__name__])
-    from . import always_allow, external_host, prewarm_ui, references, snapshot_service
-    always_allow.sync()  # Before any dispatch: a policy that arrives or lifts reaches the next script.
-    worker_consent_lead.tick()  # Hosted worker chats: consent leases, and the kill of a turn Stop did not end.
-    external_host.pump(sys.modules[__name__])
-    snapshot_service.pump(sys.modules[__name__])
-    prewarm_ui.pump(sys.modules[__name__])  # The next message's runtime starts while it is written.
-    if references.refresh_readers():
-        console.redraw_chats(_controllers.values())
-    store = connections()
-    _redraw_after_own_save(store)
-    previous = dict(store.records)
-    if store.reload_if_changed():
-        for identity in previous.keys() - store.records.keys():
-            _memory_keys.pop(identity, None)
-            saved_keys_ui.discard(identity)  # The removing instance deletes the saved key.
-            _api_connections.invalidate(identity)
-            catalogs().invalidate(identity)
-            runtime_bindings.retire_connection(identity)   # Removed by another instance: its children end here too.
-            for controller in _controllers.values():
-                controller.invalidate_runtime(identity)
-                if controller.state.get("connection_id") == identity:
-                    controller.api_key = ""
-                    controller.connection_error = True
-        for identity, record in store.records.items():
-            if record != previous.get(identity) and record["mode"] in {"codex_subscription", "codex_api", "claude_subscription"}:
-                scope = record["mode"] if record["reuse_native"] else identity
-                if scope not in _authentication.running:
-                    try:
-                        _authentication.start(record["mode"], connection_settings(record["mode"], record=record), state_directory(), identity=scope)
-                    except Exception:
-                        _authentication.status[scope] = Text(n_("Unable to check native sign-in"))
-        console.redraw_chats(_controllers.values())
-        preferences_ui.redraw()
-    if saved_keys_ui.pump(sys.modules[__name__]):   # A saved key loaded: the chats' connect card reads it too.
-        console.redraw_chats(_controllers.values())
-        preferences_ui.redraw()
-    team_account_ui.pump(sys.modules[__name__])
-    from . import endpoint_ui
-    if endpoint_ui.pump():   # Saved endpoint keys asked for, finished Test connection checks shown.
-        console.redraw_chats(_controllers.values())
-        preferences_ui.redraw()
-    api_changes = _api_connections.pump()
-    if api_changes:
-        for identity in api_changes:
-            record = connections().records.get(identity)
-            result = _api_connections.results.get(identity)
-            if record and is_coding(record) and result and result.state == "verified":
-                catalogs().entries[identity] = list(result.models)
-                catalogs().errors.pop(identity, None)
-                for controller in _controllers.values():
-                    if controller.state.get("connection_id") == identity:
-                        controller.models = list(result.models)
-                        controller.models_error = ""
-                        controller.connection_error = False
-                    if controller._next_binding and controller.selection_connection_id == identity:
-                        controller._next_binding["models"] = list(result.models)
-            console.redraw_chats(_controllers.values())
-        preferences_ui.redraw()
-    changes = _authentication.pump()
-    if changes:
-        for identity, logged_in, attempt in changes:
-            if _authentication.attempt(identity) != attempt: continue
-            mode = _authentication.modes.get(identity, identity)
-            record = connections().records.get(identity)
-            status = _authentication.status.get(identity, "")
-            if identity == mode and native_suggestions.usable(status):
-                # Discovery only suggests; already-bound chats refresh their models.
-                record, waiting = native_suggestions.chats_to_refresh(connections(), _controllers.values(), mode, status)
-                for controller in waiting:
-                    if _authentication.attempt(identity) != attempt: break
-                    controller.settings = connection_settings(mode, record=record)
-                    controller.refresh_models()
-            if _authentication.attempt(identity) != attempt: continue
-            from . import codex_runtime
-            if not logged_in and mode.startswith("codex_") and (status == "Not connected"
-                                                                or status.startswith("Different native billing mode")):
-                codex_runtime.retire_connection(record["id"]) if record else codex_runtime.retire_login(codex_runtime.login_file({}))
-                if _authentication.attempt(identity) != attempt: continue
-                runtime_bindings.end_connection(record["id"]) if record else runtime_bindings.end_modes({mode})
-            if logged_in:
-                catalogs().invalidate(record["id"]) if record else codex_runtime.retire_mode(mode)
-                if _authentication.attempt(identity) != attempt: continue
-                runtime_bindings.end_connection(record["id"]) if record else runtime_bindings.end_modes({mode})
-                if _authentication.attempt(identity) != attempt: continue
-                for controller in list(_controllers.values()):
-                    if _authentication.attempt(identity) != attempt: break
-                    if record: controller.invalidate_runtime(record["id"])
-                    if _authentication.attempt(identity) != attempt: break
-                    if controller.state["provider"] == mode and (not record or controller.state.get("connection_id") == record["id"]):
-                        if controller.provider:
-                            threading.Thread(target=controller.provider.close, daemon=True).start()
-                        if _authentication.attempt(identity) != attempt: break
-                        controller.provider, controller.state["native_id"] = None, None
-                        controller.connection_error = False
-                        controller.save()
-                if _authentication.attempt(identity) == attempt:
-                    _authentication.start(mode, connection_settings(mode, record=record), state_directory(), identity=identity,
-                                          continuation=attempt)
-        console.redraw_chats(_controllers.values())  # A CLI found, signed in or out: the connect card changes.
-        preferences_ui.redraw()
-    held = _tools_wait(not live_windows.settled(bpy.context.window_manager)) or live_windows.screenless(main_window())
-    if _controller:
-        catalog = catalogs()
-        catalog_changed = catalog.pump()
-        window = main_window()
-        controllers = list(_controllers.values())
-        for controller in controllers:
-            controller.pump_events()
-            if controller.unsent_draft:
-                from .drafts import restore_unsent
-                from .editor_types import read_chat_draft, write_chat_draft
-                restore_unsent(controller, active=controller is _controller, spaces=[space for _, space in console_spaces()],
-                               saved=_drafts, read=read_chat_draft, write=write_chat_draft)
-            chat_pending.when_idle(controller)   # A connection chosen during its turn, then its pending messages.
-            identity = controller.state.get("connection_id")
-            if catalog_changed:   # Every chat draws from the catalogs, bound or not: an unbound chat's model card too.
-                controller.version += 1
-            if catalog_changed and identity in catalog.entries:
-                controller.models = list(catalog.entries[identity])
-                controller.models_error = catalog.errors.get(identity, "")
-            if catalog_changed and controller._next_binding and controller.selection_connection_id in catalog.entries:
-                controller._next_binding["models"] = list(catalog.entries[controller.selection_connection_id])
-            catalog.seed(identity, controller.models)
-            _sessions.note(controller.state)  # The switcher index, written at most once a second below.
-        from .studio_tab_build import tools_wait   # Manual's tab build edits the window's areas: tools wait (capped).
-        if window and controllers and not held and not tools_wait():
-            from . import agent_target_labels
-            for target in controllers if not edit_tool_hold.running() else ():   # It reads objects: never under it.
-                agent_target_labels.prepare(target, window, document_key())
-            # One shared native-operation budget across every chat, taken in
-            # turn (``pump_controller_tools``): a chat that admitted work or
-            # spent the tick goes to the back, one reached with the tick spent
-            # goes first next tick, so neither a busy nor a slow session
-            # starves another.
-            def apply_mutation(target, call):
-                with bpy.context.temp_override(window=window):
-                    grant_guard.automatic(bpy.ops.angelo).approve('EXEC_DEFAULT', True, call_id=call.id,
-                                                    session_id=target.state["id"])
-            def commit_mutation(target, call):
-                with bpy.context.temp_override(window=window):
-                    return bpy.ops.angelo.commit_native_job('EXEC_DEFAULT', True,
-                        call_id=call.id, session_id=target.state["id"])
-            _tool_pump_cursor = pump_controller_tools(
-                controllers, _tool_pump_cursor, BlenderExecutor(window), document_key(), apply_mutation,
-                commit_mutation=commit_mutation)
-        from .native_preview_images import prepare
-        if not edit_tool_hold.running():   # It loads an image datablock: never under the person's operation.
-            prepare([_controller, *(target for target in controllers if target is not _controller)])
-        refresh_connected_models()
-        _sessions.save_if_due()
-        goal_loop.pump(sys.modules[__name__], held)   # A held goal's next round, once its chat is idle (goal_mode.rst).
-        # A sign-in failure shows Connect in the chat (chat_welcome); Preferences never opens by itself.
-        _controller.setup_required = False
-        from . import quick_connect
-        if quick_connect.pump(sys.modules[__name__]):
-            console.redraw_chats(controllers)  # The chat's connect card.
-        for window in live_windows.windows(bpy.context.window_manager):
-            for area in live_windows.areas(window):
-                if console.is_chat(area):
-                    pending = approval_wait.awaiting(_controller)
-                    header_state = (_controller.status, _controller.busy, pending.id if pending else None)
-                    if _header_states.get(area.as_pointer()) != header_state:
-                        # Header layout is separate from Console textview redraws.
-                        for header in area.regions:
-                            if header.type == "HEADER":
-                                header.tag_redraw()
-                    region = next((r for r in area.regions if r.type == "WINDOW"), None)
-                    if region:
-                        with bpy.context.temp_override(window=window, area=area, region=region):
-                            console.render(bpy.context)
-                        # Native editor selection can open chat in another window without calling the
-                        # compatibility operator. Start its input handler here, never inside drawing.
-                        chat_view.ensure_input(window, area)
-        chat_view.composer_input.sweep(chat_view._views, bpy.context.window_manager)   # Areas no chat shows now.
-    # A short timer interval lets Blender process input/redraws between native
-    # operations without adding a full idle interval to every queued program.
-    if any(worker_dispatch.dispatchable(c) for c in _controllers.values()):   # Never while a lane only waits.
-        return live_windows.RETRY_S if held else 0.001   # Never spin while tools wait.
-    from .worker_merge_gate import any_asking   # A merge's answers, and a mirror's read, are taken within a few ms.
-    return 0.005 if worker_dispatch.any_waiting() or any_asking() or worker_mirror_reader.any_reading(_controllers.values()) else 0.02 if any(c.busy for c in _controllers.values()) else 0.1
+    main_wake.acknowledge()  # Clear before draining so work arriving mid-tick re-arms immediate wakeup.
+    try:
+        housekeeping = main_wake.housekeeping_due(0.1)
+        from . import always_allow, chat_workspace_retention, external_host, snapshot_service
+        chat_workspace_retention.flush_saved_documents()
+        always_allow.sync()  # Before any dispatch: a policy that arrives or lifts reaches the next script.
+        worker_consent_lead.tick()  # Hosted worker chats: consent leases, and the kill of a turn Stop did not end.
+        if housekeeping or main_wake.has_external_work(external_host):
+            external_host.pump(sys.modules[__name__])
+        snapshot_service.pump(sys.modules[__name__])
+        if housekeeping:
+            from . import memory_project_ui, one_file_cleanup, prewarm_ui, references
+            memory_project_ui.pump(sys.modules[__name__])
+            one_file_cleanup.pump()
+            prewarm_ui.pump(sys.modules[__name__])  # The next message's runtime starts while it is written.
+            if references.refresh_readers():
+                console.redraw_chats(_controllers.values())
+            store = connections()
+            _redraw_after_own_save(store)
+            previous = dict(store.records)
+            if store.reload_if_changed():
+                for identity in (previous.keys() - store.records.keys()) | {i for i in previous.keys() & store.records.keys() if store.records[i]["mode"] != previous[i]["mode"]}:
+                    _memory_keys.pop(identity, None)
+                    saved_keys_ui.discard(identity)  # The removing instance deletes the saved key.
+                    _api_connections.invalidate(identity)
+                    catalogs().invalidate(identity)
+                    runtime_bindings.retire_connection(identity)   # Removed by another instance: its children end here too.
+                    for controller in _controllers.values():
+                        controller.invalidate_runtime(identity)
+                        if controller.state.get("connection_id") == identity:
+                            controller.api_key = ""
+                            controller.connection_error = True
+                for identity, record in store.records.items():
+                    if record != previous.get(identity) and record["mode"] in {"codex_subscription", "codex_api", "claude_subscription"}:
+                        scope = record["mode"] if record["reuse_native"] else identity
+                        if scope not in _authentication.running:
+                            try:
+                                _authentication.start(record["mode"], connection_settings(record["mode"], record=record), state_directory(), identity=scope)
+                            except Exception:
+                                _authentication.status[scope] = Text(n_("Unable to check native sign-in"))
+                console.redraw_chats(_controllers.values())
+                preferences_ui.redraw()
+            if saved_keys_ui.pump(sys.modules[__name__]):   # A saved key loaded: the chats' connect card reads it too.
+                console.redraw_chats(_controllers.values())
+                preferences_ui.redraw()
+            team_account_ui.pump(sys.modules[__name__])
+            antigravity_provider.end_ineligible()   # A policy or feed change too, not only an account change (cheap when idle).
+            from . import endpoint_ui, personal_endpoint_ui
+            if endpoint_ui.pump():   # Saved endpoint keys asked for, finished Test connection checks shown.
+                console.redraw_chats(_controllers.values())
+                preferences_ui.redraw()
+            if personal_endpoint_ui.pump():   # The person's own servers: their file, the policy, keys, checks and searches.
+                console.redraw_chats(_controllers.values())
+                preferences_ui.redraw()
+            api_changes = _api_connections.pump()
+            if api_changes:
+                for identity in api_changes:
+                    record = connections().records.get(identity)
+                    result = _api_connections.results.get(identity)
+                    if record and is_coding(record) and result and result.state == "verified":
+                        catalogs().entries[identity] = list(result.models)
+                        catalogs().errors.pop(identity, None)
+                        for controller in _controllers.values():
+                            if controller.state.get("connection_id") == identity:
+                                controller.models = list(result.models)
+                                controller.models_error = ""
+                                controller.connection_error = False
+                            if controller._next_binding and controller.selection_connection_id == identity:
+                                controller._next_binding["models"] = list(result.models)
+                    console.redraw_chats(_controllers.values())
+                preferences_ui.redraw()
+            changes = _authentication.pump()
+            if changes:
+                for identity, logged_in, attempt in changes:
+                    if _authentication.attempt(identity) != attempt: continue
+                    mode = _authentication.modes.get(identity, identity)
+                    record = connections().records.get(identity)
+                    status = _authentication.status.get(identity, "")
+                    if identity == mode and native_suggestions.usable(status):
+                        # Discovery only suggests; already-bound chats refresh their models.
+                        record, waiting = native_suggestions.chats_to_refresh(connections(), _controllers.values(), mode, status)
+                        for controller in waiting:
+                            if _authentication.attempt(identity) != attempt: break
+                            controller.settings = connection_settings(mode, record=record)
+                            controller.refresh_models()
+                    if _authentication.attempt(identity) != attempt: continue
+                    from . import codex_runtime
+                    if not logged_in and mode.startswith("codex_") and (status == "Not connected"
+                                                                        or status.startswith("Different native billing mode")):
+                        codex_runtime.retire_connection(record["id"]) if record else codex_runtime.retire_login(codex_runtime.login_file({}))
+                        if _authentication.attempt(identity) != attempt: continue
+                        runtime_bindings.end_connection(record["id"]) if record else runtime_bindings.end_modes({mode})
+                    if logged_in:
+                        catalogs().invalidate(record["id"]) if record else codex_runtime.retire_mode(mode)
+                        if _authentication.attempt(identity) != attempt: continue
+                        runtime_bindings.end_connection(record["id"]) if record else runtime_bindings.end_modes({mode})
+                        if _authentication.attempt(identity) != attempt: continue
+                        for controller in list(_controllers.values()):
+                            if _authentication.attempt(identity) != attempt: break
+                            if record: controller.invalidate_runtime(record["id"])
+                            if _authentication.attempt(identity) != attempt: break
+                            if controller.state["provider"] == mode and (not record or controller.state.get("connection_id") == record["id"]):
+                                if controller.provider:
+                                    threading.Thread(target=controller.provider.close, daemon=True).start()
+                                if _authentication.attempt(identity) != attempt: break
+                                controller.provider, controller.state["native_id"] = None, None
+                                controller.connection_error = False
+                                controller.save()
+                        if _authentication.attempt(identity) == attempt:
+                            _authentication.start(mode, connection_settings(mode, record=record), state_directory(), identity=identity,
+                                                  continuation=attempt)
+                console.redraw_chats(_controllers.values())  # A CLI found, signed in or out: the connect card changes.
+                preferences_ui.redraw()
+        held = _tools_wait(not live_windows.settled(bpy.context.window_manager)) or live_windows.screenless(main_window())
+        if _controller:
+            catalog = catalogs() if housekeeping else None
+            catalog_changed = catalog.pump() if catalog is not None else False
+            window = main_window()
+            controllers = list(_controllers.values())
+            for controller in controllers:
+                if window:
+                    pending_delivery.before_folder_events(controller, document_key())
+                controller.pump_events()
+                if controller.unsent_draft:
+                    from .drafts import restore_unsent
+                    from .editor_types import read_chat_draft, write_chat_draft
+                    restore_unsent(controller, active=controller is _controller, spaces=[space for _, space in console_spaces()],
+                                   saved=_drafts, read=read_chat_draft, write=write_chat_draft)
+                chat_pending.when_idle(controller)   # A connection chosen during its turn, then its pending messages.
+                if catalog is not None:
+                    identity = controller.state.get("connection_id")
+                    if catalog_changed:   # Every chat draws from the catalogs, bound or not: an unbound chat's model card too.
+                        controller.version += 1
+                    if catalog_changed and identity in catalog.entries:
+                        controller.models = list(catalog.entries[identity])
+                        controller.models_error = catalog.errors.get(identity, "")
+                    if catalog_changed and controller._next_binding and controller.selection_connection_id in catalog.entries:
+                        controller._next_binding["models"] = list(catalog.entries[controller.selection_connection_id])
+                    catalog.seed(identity, controller.models)
+                _sessions.note(controller.state)  # The switcher index, written at most once a second below.
+            from .studio_tab_build import tools_wait   # Manual's tab build edits the window's areas: tools wait (capped).
+            if window and controllers and not held and not tools_wait():
+                from . import agent_target_labels
+                for target in controllers if not edit_tool_hold.running() else ():   # It reads objects: never under it.
+                    agent_target_labels.prepare(target, window, document_key())
+                # Shared round-robin native-operation budget across chats (`pump_controller_tools`).
+                def apply_mutation(target, call):
+                    with bpy.context.temp_override(window=window):
+                        grant_guard.automatic(bpy.ops.angelo).approve('EXEC_DEFAULT', True, call_id=call.id,
+                                                        session_id=target.state["id"])
+                def commit_mutation(target, call):
+                    with bpy.context.temp_override(window=window):
+                        return bpy.ops.angelo.commit_native_job('EXEC_DEFAULT', True,
+                            call_id=call.id, session_id=target.state["id"])
+                _tool_pump_cursor = pump_controller_tools(
+                    controllers, _tool_pump_cursor, BlenderExecutor(window), document_key(), apply_mutation,
+                    commit_mutation=commit_mutation)
+            from .native_preview_images import prepare
+            if not edit_tool_hold.running():   # It loads an image datablock: never under the person's operation.
+                prepare([_controller, *(target for target in controllers if target is not _controller)])
+            if housekeeping:
+                refresh_connected_models()
+                _sessions.save_if_due()
+            goal_loop.pump(sys.modules[__name__], held)   # A held goal's next round, once its chat is idle (goal_mode.rst).
+            # A sign-in failure shows Connect in the chat (chat_welcome); Preferences never opens by itself.
+            _controller.setup_required = False
+            if housekeeping:
+                from . import quick_connect
+                if quick_connect.pump(sys.modules[__name__]):
+                    console.redraw_chats(controllers)  # The chat's connect card.
+            for window in live_windows.windows(bpy.context.window_manager):
+                for area in live_windows.areas(window):
+                    if console.is_chat(area):
+                        pending = approval_wait.awaiting(_controller)
+                        header_state = (_controller.status, _controller.busy, pending.id if pending else None)
+                        if _header_states.get(area.session_uid) != header_state:
+                            # Header layout is separate from Console textview redraws.
+                            for header in area.regions:
+                                if header.type == "HEADER":
+                                    header.tag_redraw()
+                        region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                        if region:
+                            with bpy.context.temp_override(window=window, area=area, region=region):
+                                console.render(bpy.context)
+                            chat_view.ensure_input(window, area)
+            if housekeeping:
+                chat_view.composer_input.sweep(chat_view._views, bpy.context.window_manager)
+        main_wake.set_held(held or edit_tool_hold.running())
+        from .worker_merge_gate import any_asking
+        waiting = worker_dispatch.any_waiting() or any_asking() or worker_mirror_reader.any_reading(_controllers.values())
+        busy = any(c.busy for c in _controllers.values())
+        main_wake.set_active_work(busy or waiting or main_wake.has_external_work(external_host))
+        if any(worker_dispatch.dispatchable(c) for c in _controllers.values()) or main_wake.pending():
+            return live_windows.RETRY_S if (held or edit_tool_hold.running()) else 0.001
+        return 0.005 if waiting else 0.02 if busy else 0.1
+    except BaseException:
+        main_wake.set_active_work(False)
+        raise
 
 
 @persistent
@@ -1948,7 +1986,7 @@ def document_load_pre(filepath, *_args):
 
 @persistent
 def document_load_post(_):
-    from .program_storage import retire_native_residue_after_load
+    from .program_cleanup import retire_native_residue_after_load
     retire_native_residue_after_load(document_key())
     document_identity.after_load(sys.modules[__name__])   # The same document rebinds its chats; another invalidates.
     # Blender drops custom font IDs on .blend load even with load_ui=False.
@@ -2031,13 +2069,13 @@ def register():
         entry = bpy.context.preferences.addons.new()
         entry.module = __package__
         _transient_preferences = True
-    from . import always_allow
+    from . import always_allow, chat_workspace
+    chat_workspace.migrate_at_start(state_directory(), bpy.app.background)   # Before any chat loads.
     always_allow.attach(state_directory())   # The person's saved choice (off when never set).
     strict_protection.register(state_directory())   # C's flag from the saved choice (off when never set).
     preferences_ui.register()
-    from . import agent_workspace_ui
+    from . import agent_workspace_ui, native_programs
     agent_workspace_ui.register()
-    from . import native_programs
     native_programs.register()
     chat_view.register()
     from . import narrowing_ui, quick_connect, voice_ui, intro
@@ -2045,19 +2083,20 @@ def register():
     voice_ui.register()
     narrowing_ui.register()   # Narrowing open to anything (grant_operators.rst, "Scopes").
     intro.register()
-    from . import studio
+    from . import director, flow_ui, studio
     studio.register()
-    from . import flow_ui
     flow_ui.register()
-    from . import director
     director.register()
     connections()   # The sign-in checks start in start_native_checks, once the guard knows Angelo's own folders.
     # Prompt-free loads on the saved-key worker (Keychain, Credential Manager or keyring); results apply in pump().
     saved_keys_ui.start(sys.modules[__name__], background=bpy.app.background)
     team_account_ui.register()  # A stored team sign-in resumes on its worker; team connections appear in pump().
-    from . import providers_page_endpoints
+    from . import providers_page_endpoints, providers_page_personal
     providers_page_endpoints.register()   # The organization's model servers' key sheet and Test connection.
+    providers_page_personal.register()   # The person's own model servers: their sheet and Test connection.
     team_account_ui.start(sys.modules[__name__], background=bpy.app.background)
+    from . import personal_endpoint_ui
+    personal_endpoint_ui.refresh(sys.modules[__name__], force=True)   # Before a restored chat resolves its mode.
     _header_draw = bpy.types.CONSOLE_HT_header.draw
     header_type = bpy.types.CONSOLE_HT_header
     bpy.utils.unregister_class(header_type)
@@ -2072,6 +2111,7 @@ def register():
     bpy.app.handlers.redo_post.append(workspace_redo_post)
     bpy.app.handlers.depsgraph_update_post.append(track_scene_changes)
     bpy.app.timers.register(pump, first_interval=0.1, persistent=True)
+    main_wake.bind_timer(pump)
     from . import snapshot_service
     snapshot_service.start(state_directory())
     keyconfig = bpy.context.window_manager.keyconfigs.addon
@@ -2091,13 +2131,14 @@ def start_native_checks():
     """Start-up sign-in checks: each mode, then each connection with its own runtime profile. Called by the add-on's
     register after ``install_app``: a check builds its private profile only in a folder C knows as Angelo's
     (``storage.private_profile``), and before that every one was refused (test_native_startup_checks_order)."""
+    gemini_subscription.refresh_installed_later(state_directory(), connection_directory())   # Off this thread.
     for mode in ("codex_subscription", "claude_subscription", "codex_api"):
         try:
             _authentication.start(mode, connection_settings(mode), state_directory())
         except Exception:
             _authentication.status[mode] = Text(n_("Native runtime unavailable"))
     for record in connections().records.values():
-        if not record["reuse_native"] and record["mode"] in {"codex_subscription", "codex_api", "claude_subscription"}:
+        if not record["reuse_native"] and record["mode"] in OWN_PROFILE_MODES:
             try:
                 _authentication.start(record["mode"], connection_settings(record["mode"], record=record), state_directory(), identity=record["id"])
             except Exception:
@@ -2116,21 +2157,19 @@ def unregister():
     if _layout_timer is not None and bpy.app.timers.is_registered(_layout_timer):
         bpy.app.timers.unregister(_layout_timer)
     _layout_timer = None
-    from . import chat_paint
+    from . import chat_paint, director
     chat_paint.unregister()   # A dock waiting for the chat's first draw stops watching.
-    from . import director
     director.unregister()
-    _dock_metadata.clear()
+    _dock_widened.clear()
     # Disabling the host leaves real Python consoles, not orphaned agent
     # languages that could bootstrap the host again from their next banner.
     from . import editor_types, studio
     for window, area in live_windows.window_areas(bpy.context.window_manager):
         if console.is_chat(area) or studio.is_studio(area):
             editor_types.select_console(window, area, coding=False)
-    from . import preview_branding
+    from . import agent_workspace_ui, flow_ui, native_programs, preview_branding, view_cache, view_capture_pool
     preview_branding.uninstall()
     editor_types.unregister()
-    from . import flow_ui
     flow_ui.unregister()
     studio.unregister()
     chat_view.unregister()
@@ -2141,25 +2180,26 @@ def unregister():
     narrowing_ui.unregister()
     from .memory_project_ui import clear
     clear()
-    from . import view_cache
     view_cache.clear()
-    from . import agent_workspace_ui
+    view_capture_pool.cleanup()   # Its offscreens, hooks and PNG threads go with the add-on (never at atexit).
     agent_workspace_ui.unregister()
-    from . import native_programs
     native_programs.unregister()
     preferences_ui.unregister()
     _authentication.close()
     _api_connections.close()
     saved_keys_ui.close()
     team_account_ui.unregister()
-    from . import endpoint_ui, providers_page_endpoints
+    from . import endpoint_ui, personal_endpoint_ui, providers_page_endpoints, providers_page_personal
     endpoint_ui.close()
+    personal_endpoint_ui.close()
     providers_page_endpoints.unregister()
+    providers_page_personal.unregister()
     if _catalogs:
         _catalogs.close()
         _catalogs = None
     if bpy.app.timers.is_registered(pump):
         bpy.app.timers.unregister(pump)
+    main_wake.unbind_timer()
     from . import edit_tool_hold
     edit_tool_hold.clear()
     if document_load_pre in bpy.app.handlers.load_pre:
@@ -2192,10 +2232,10 @@ def unregister():
     if _sessions:
         _sessions.save()
     _controllers.clear()
-    _controller = _sessions = None
-    _connections = None
+    _controller = _sessions = _connections = None
     _drafts.clear()
     _memory_keys.clear()
+    connection_form.clear_memory_routes()
     console._versions.clear()
     console._states.clear()
     from . import change_feed

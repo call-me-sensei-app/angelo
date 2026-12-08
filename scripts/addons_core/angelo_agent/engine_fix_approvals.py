@@ -4,7 +4,7 @@
 language, with the object, action or image it changes."""
 
 from .engine_rules import DISPLAY, FIXES
-from .ui_text import iface_, n_
+from .ui_text import iface_, n_, plural_
 
 # One per typed fix (engine_fixes.FIX_FUNCTIONS): what it does to its subject.
 FIX_LINES = {
@@ -19,6 +19,7 @@ FIX_LINES = {
     "hide_collider": n_("Hide {subject} in the viewport"),
     "limit_influences": n_("Limit and normalize the bone weights of {subject}"),
     "colour_space": n_("Set the colour space of image {subject}"),
+    "fit_scene_range": n_("Widen the scene's frame range to hold the animation of {subject}"),
 }
 if set(FIX_LINES) != set(FIXES.values()):
     raise RuntimeError("Every typed fix needs its card line")
@@ -30,5 +31,19 @@ def message(name, args, usage_label=""):
     lines = [iface_(FIX_LINES[FIXES[item["code"]]], subject=item["subject"]) for item in args.get("fixes", ())]
     return {"title": iface_("Fix the scene for {engine}", engine=engine),
             "body": "\n".join(lines),
-            "warning": iface_("One Undo step undoes all of these. The scene is checked again first; a fix whose "
-                              "finding is gone is refused.")}
+            "warning": iface_("One Undo step undoes all of these. The scene is checked again first: if any of these is "
+                              "already gone, nothing changes and the agent checks the scene again.")}
+
+
+def done_title(message):
+    """A finished fix step's title: how many fixes it applied, for which engine (2.2.0 UI/UX audit FX-5: the step
+    said only \"Fixed the scene for a game engine\"); None while it has not finished with a result."""
+    result, arguments = message.get("result"), message.get("arguments") or {}
+    if (not isinstance(result, dict) or not isinstance(result.get("applied"), list)
+            or arguments.get("target") not in DISPLAY):
+        return None
+    done, failed, engine = len(result["applied"]), len(result.get("failed") or ()), DISPLAY[arguments["target"]]
+    if failed:
+        return plural_(done + failed, "Applied {done} of {count} fix for {engine}",
+                       "Applied {done} of {count} fixes for {engine}", done=done, engine=engine)
+    return plural_(done, "Applied {count} fix for {engine}", "Applied {count} fixes for {engine}", engine=engine)

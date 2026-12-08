@@ -15,7 +15,6 @@ On a stand-in ``bpy``; the GUI suites prove it in the app.
 """
 import suite_isolation  # noqa: F401
 from pathlib import Path
-import sys
 import tempfile
 import types
 from types import SimpleNamespace
@@ -109,8 +108,7 @@ class PicturesTests(unittest.TestCase):
         self.bpy = stand_in_bpy(self.world)
         mathutils = types.ModuleType("mathutils")
         mathutils.Vector = Vector
-        with mock.patch.dict(sys.modules, {"mathutils": mathutils}):
-            (self.host,) = import_against_stand_ins(self.bpy, ["bake_check_host"])
+        (self.host,) = import_against_stand_ins(self.bpy, ["bake_check_host"], extra_modules={"mathutils": mathutils})
         jobs = SimpleNamespace(progress=self._progress, stop=lambda scene, kind: self._stop(),
                                running_work=lambda: list(self.world["work"]))
         for name, value in (("_native", lambda: jobs),

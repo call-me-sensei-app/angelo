@@ -38,6 +38,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import elf_info  # noqa: E402  (lane C's reader; one ELF reader for every Linux check)
+import python_import_each  # noqa: E402  (beside this file; standard library only)
 import linux_package  # noqa: E402
 import release_checks  # noqa: E402
 
@@ -60,6 +61,12 @@ def unpack(tarball, into):
             raise linux_package.PackageError("%s holds the top entries %s; a package holds exactly %s/"
                                              % (Path(tarball).name, ", ".join(sorted(tops)), expected))
         archive.extractall(into, filter="data")
+        # The "data" filter leaves directory modes to the checker's umask (0775 under umask 002, which the manifest
+        # check then refuses as group-writable: 2026-11-26 on the build VM). A person's `tar -xJf` and the updater
+        # give each folder the mode the package carries, so the check does too.
+        for member in members:
+            if member.isdir():
+                os.chmod(into / member.name, member.mode & 0o755)
     return into / expected
 
 
@@ -125,6 +132,13 @@ def elf_problems(top):
         for entry in info.runpaths:
             if not entry.startswith(elf_info.ORIGIN):   # $ORIGIN or ${ORIGIN}, as the loader reads both
                 problems.append("%s searches %s (RPATH/RUNPATH entries must start with $ORIGIN)" % (rel, entry))
+        # A library the package holds must be found through the file's own search path: a Python extension that
+        # needs one beside it loaded only after something else loaded that one first (MaterialX, 2.2.0).
+        reach = search_folders(info, path)
+        for needed in info.needed:
+            if needed in bundled and not any((folder / needed).exists() for folder in reach):
+                problems.append("%s needs %s, which the package holds but its search path (%s) does not reach"
+                                % (rel, needed, ":".join(info.runpaths) or "none"))
         # GLIBCXX_/CXXABI_ come from the system libstdc++ unless the package bundles its own.
         cxx = {name for library, name in info.versions if library == "libstdc++.so.6" and library not in bundled}
         for prefix, floor in (("GLIBCXX_", GLIBCXX_FLOOR), ("CXXABI_", CXXABI_FLOOR)):
@@ -133,6 +147,30 @@ def elf_problems(top):
                 problems.append("%s needs %s%s from libstdc++.so.6, newer than the %s%s floor (build in Blender's "
                                 "Rocky Linux 8 environment)" % (rel, prefix, newer, prefix, floor))
     return sorted(set(problems))
+
+
+def search_folders(info, path):
+    """The folders the loader searches for ``path``'s libraries: its RPATH/RUNPATH entries, ``$ORIGIN`` expanded."""
+    folders = []
+    for entry in info.runpaths:
+        origin = next((origin for origin in elf_info.ORIGIN if entry.startswith(origin)), None)
+        if origin is not None:
+            folders.append(Path(os.path.normpath(str(path.parent) + entry[len(origin):])))
+    return folders
+
+
+def extension_modules(top):
+    """(module name, path) of every Python extension module the package bundles (python_import_each.py)."""
+    return python_import_each.extension_modules(top)
+
+
+def python_import_problems(top, runner=None):
+    """Each bundled extension module imported alone in a fresh, isolated process of the package's own Python
+    (python_import_each.py, ``--package-only``: a system library this machine lacks is the clean distributions'). Only
+    on a Linux host, and only when programs may run."""
+    if runner is None or not sys.platform.startswith("linux"):
+        return []
+    return python_import_each.problems(top, strict=False)
 
 
 def link_problems(top):
@@ -252,6 +290,7 @@ def check(top, allow_unsigned=False, allow_no_update_key=False, launch=False, ru
         "licences": licence_problems(top),
         "update_keys": release_checks.update_key_problems(top, allow_none=allow_no_update_key),
         "agent_runtime": runtime_problems(top, runner),
+        "python_imports": python_import_problems(top, runner),
         "manifest": manifest_problems(top, allow_unsigned, keys=keys),
         "builder_paths": builder_path_problems(top, report, upstream_root),
     }

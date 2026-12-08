@@ -80,6 +80,49 @@ std::wstring without_stream(const std::wstring &component);
  */
 bool parse_reparse(const unsigned char *data, size_t returned, std::wstring &target, bool &relative);
 
+/** Windows `FILE_ATTRIBUTE_REPARSE_POINT` (0x0400) and `IsReparseTagNameSurrogate` bit (0x20000000).
+ * Same rule as Python's `sibling_files._NAME_SURROGATE`: one shared definition for every native guard site and
+ * cross-platform gtest. */
+constexpr uint32_t kWindowsFileAttributeReparsePoint = 0x00000400u;
+constexpr uint32_t kWindowsReparseTagNameSurrogate = 0x20000000u;
+
+/**
+ * Whether a Windows entry with `file_attributes` is a link (a name-surrogate reparse point: symlink, junction, mount
+ * point, WSL link), rather than a plain entry or a data reparse point (cloud placeholder, dedup, WOF).
+ * If `FILE_ATTRIBUTE_REPARSE_POINT` is set and the reparse tag lookup failed (`!tag_lookup_ok`), fails closed and
+ * returns true (treat as a link / deny), never as a plain file.
+ */
+constexpr bool reparse_is_link(const uint32_t file_attributes,
+                               const bool tag_lookup_ok,
+                               const uint32_t reparse_tag)
+{
+  if ((file_attributes & kWindowsFileAttributeReparsePoint) == 0u) {
+    return false;
+  }
+  if (!tag_lookup_ok) {
+    return true;
+  }
+  return (reparse_tag & kWindowsReparseTagNameSurrogate) != 0u;
+}
+
+/**
+ * C++-only test seam (never exposed to Python): while a `ScopedFailTagLookup` lives on the current thread,
+ * Windows `FileAttributeTagInfo` queries in `vouches::facts_of` and `win_identity` behave as failed lookups
+ * so Windows gtests can prove fail-closed handling on real on-disk reparse points.
+ */
+bool fail_tag_lookup_for_test();
+
+class ScopedFailTagLookup {
+ public:
+  ScopedFailTagLookup();
+  ~ScopedFailTagLookup();
+  ScopedFailTagLookup(const ScopedFailTagLookup &) = delete;
+  ScopedFailTagLookup &operator=(const ScopedFailTagLookup &) = delete;
+
+ private:
+  bool previous_;
+};
+
 /**
  * Whether a reparse tag that isn't a name surrogate keeps the file's or folder's own data where it is (head-10/11
  * re-read SHOULD): a cloud placeholder (`IO_REPARSE_TAG_CLOUD` and its sixteen variants), a deduplicated file
@@ -116,3 +159,13 @@ struct Walker {
 Verdict walk(const std::wstring &full, bool follow_last, Walker &walker);
 
 }  // namespace blender::angelo_guard::links
+
+#ifdef _WIN32
+namespace blender::angelo_guard {
+
+/** Production ownership identity lookup (`bpy_angelo_guard_confine_owned.cc:win_identity`), callable from
+ * Windows gtests without Python: false for a name-surrogate reparse point or unreadable reparse tag. */
+bool windows_owned_identity(const std::string &path, uint64_t &volume, uint64_t index[2]);
+
+}  // namespace blender::angelo_guard
+#endif

@@ -15,7 +15,9 @@ The ``host`` adapter supplies:
   built from the CURRENT flow and library (connection_id, model, options,
   prompt, references), raising ``FlowError`` if it can't be built;
 * ``next_variant(key) -> int``: the first unused variant index for a key;
-* ``start(line, spec, key, variant) -> asset_id``: start one approved generation;
+* ``start(line, spec, key, variant) -> asset_id``: start one approved generation; ``line["approved_scope"]`` is the
+  scope digest its connection had when the run was approved (``FlowRun``'s ``scopes``), which the host compares with
+  the binding it is about to submit with, raising ``FlowBindingChanged`` on a difference;
 * ``asset(asset_id) -> dict | None``: the library record;
 * ``capacity() -> int``: free generation slots;
 * ``chosen(node, key) -> asset_id | None``: the output passed downstream;
@@ -24,15 +26,19 @@ The ``host`` adapter supplies:
 
 import uuid
 
-from .flow_spec import FlowError
+from .flow_spec import FlowBindingChanged, FlowError
 
 QUEUED, ACTIVE, DONE, FAILED, SKIPPED, STOPPED = "QUEUED", "RUNNING", "DONE", "FAILED", "SKIPPED", "STOPPED"
 TERMINAL = frozenset({DONE, FAILED, SKIPPED, STOPPED})
 
 
 class FlowRun:
-    def __init__(self, flow_name, lines, host, *, later=(), stops=None, run_id=None):
+    def __init__(self, flow_name, lines, host, *, later=(), stops=None, run_id=None, scopes=None):
         self.id = run_id or str(uuid.uuid4())
+        # Per approved line, its connection's binding scope at approval (runtime only, never stored): a key replaced
+        # on that connection later must not bill another account under the same connection id.
+        self.scopes = dict(scopes or {})
+        self.refusal = ""   # Why the run stopped itself: another key or account than approved (``FlowBindingChanged``).
         self.flow_name, self.host = flow_name, host
         self.lines = {line["node"]: line for line in lines}
         self.order = [line["node"] for line in lines]
@@ -81,19 +87,49 @@ class FlowRun:
                 step.update(state=FAILED, error="an upstream output disappeared before this step started")
                 changed = True
                 continue
+            bound = dict(line, approved_scope=self.scopes.get(node))
             try:
+                check = getattr(self.host, "check_binding", None)   # Before readiness: a key being checked fails it.
+                if check is not None:
+                    check(bound)
                 spec, key = self.host.request(line)
                 self._check_approved(line, spec, references)
                 step.update(state=ACTIVE, key=key)
                 first = self.host.next_variant(key)
                 for offset in range(line["count"]):
-                    step["assets"].append(self.host.start(line, spec, key, first + offset))
+                    step["assets"].append(self.host.start(bound, spec, key, first + offset))
+            except FlowBindingChanged as error:
+                self._refuse(step, error)
             except (FlowError, ValueError, RuntimeError) as error:
+                refusal = self._binding_refusal(bound)   # Failed because the binding changed meanwhile: a refusal.
+                if refusal is not None:
+                    self._refuse(step, refusal)
+                    changed = True
+                    continue
                 step.update(state=FAILED, error=str(error))
                 if step["assets"]:
                     step["error"] += f"; {len(step['assets'])} generation(s) had already started and are kept"
             changed = True
         return changed
+
+    def _binding_refusal(self, bound):
+        """``FlowBindingChanged`` when the step's connection no longer binds the approved key or account, else None."""
+        check = getattr(self.host, "check_binding", None)
+        try:
+            if check is not None:
+                check(bound)
+        except FlowBindingChanged as error:
+            return error
+        return None
+
+    def _refuse(self, step, error):
+        """Another key or account than approved: this step failed with the refusal (its exact text, which the person's
+        surfaces translate; its started outputs stay listed), nothing more starts, and it is the run's outcome."""
+        step.update(state=FAILED, error=str(error))
+        self.stopped, self.refusal = True, str(error)
+        for other in self.steps.values():
+            if other["state"] == QUEUED:
+                other.update(state=STOPPED, error="not started; the run was stopped")
 
     @staticmethod
     def _check_approved(line, spec, references):
@@ -117,6 +153,12 @@ class FlowRun:
             if step["state"] != ACTIVE:
                 continue
             records = [self.host.asset(identity) for identity in step["assets"]]
+            refused = next((r for r in records if r and r.get("refused")), None)
+            if refused is not None and not self.refusal:   # Its request was refused: stop now, siblings keep going.
+                self._refuse(step, FlowBindingChanged(self.host.refusal_text() if hasattr(self.host, "refusal_text")
+                                                       else refused.get("error") or "refused"))
+                changed = True
+                continue
             statuses = [r.get("status") if r else "failed" for r in records]
             if any(status not in {"ready", "failed", "stopped"} for status in statuses):
                 continue
@@ -145,7 +187,10 @@ class FlowRun:
                     self.host.stop(identity, person)
 
     def review_node(self):
-        """The finished review-stop step whose choice the user should make, if any."""
+        """The finished review-stop step whose choice the user should make, if any (none once the run refused a binding:
+        its refusal is the outcome, the outputs made before it are kept)."""
+        if self.refusal:
+            return None
         for node in self.order:
             if self.stops.get(node) and self.steps[node]["state"] == DONE and self.later:
                 return node
@@ -168,6 +213,8 @@ class FlowRun:
         result = {"run_id": self.id, "flow": self.flow_name, "status": summary, "steps": steps,
                   "generations_started": sum(len(s["assets"]) for s in self.steps.values()),
                   "automatic_retries": 0}
+        if self.refusal:
+            result["stopped_because"] = self.refusal
         review = self.review_node()
         if review:
             result["review_stop"] = {"node": review, "pick_from": list(self.steps[review]["assets"]),

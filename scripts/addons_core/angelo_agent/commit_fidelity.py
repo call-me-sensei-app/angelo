@@ -90,12 +90,12 @@ def capture(stage, new_objects):
     rows = [(stage.logical_names[handle], stage.originals[handle], stage.objects[handle].data, stage.objects[handle],
              _matrix(stage.objects[handle]))
             for handle in stage.binding["writes"] if handle in stage.changes and handle not in deleted]
-    linked = {obj.as_pointer() for alias, obj in stage.context.aliases.items()
+    linked = {int(obj.session_uid) for alias, obj in stage.context.aliases.items()
               if "$" + alias.lstrip("$") in stage.extras.get("linked_duplicates", {})}
     staged = {}
     for obj in new_objects:
-        if obj.as_pointer() in linked and obj.data is not None and obj.data.as_pointer() not in staged:
-            staged[obj.data.as_pointer()] = _counts(obj.data)
+        if int(obj.session_uid) in linked and obj.data is not None and int(obj.data.session_uid) not in staged:
+            staged[int(obj.data.session_uid)] = _counts(obj.data)
         rows.append((obj.name, obj, obj.data, None, None))
     linked_layouts(stage)
     return rows, staged
@@ -109,7 +109,7 @@ def _material_key(block):
     from .node_edit import source_uid
     from .node_edit_spec import MODE
     if block.get(MODE) == "ASSIGN":  # node_edit's isolated copy commits under a name of its own.
-        return ("id", block.as_pointer())
+        return ("id", int(block.session_uid))
     uid = source_uid(block)
     return ("uid", uid if uid is not None else block.session_uid)
 
@@ -179,10 +179,10 @@ def verify(captured):
             continue
         if data is None or live.data is None:
             _mismatch(name, "data")
-        pair = (data.as_pointer(), live.data.as_pointer())
+        pair = (int(data.session_uid), int(live.data.session_uid))
         if pair in checked:
             continue
-        counts = _counts(data) if copy is not None else staged.get(data.as_pointer())
+        counts = _counts(data) if copy is not None else staged.get(int(data.session_uid))
         if counts is None or _counts(live.data) != counts:
             _mismatch(name, "geometry")
         checked[pair] = True
@@ -236,7 +236,7 @@ def dependents(scene, stage, program_objects):
         if not frontier:
             return []
         bpy = _bpy()
-        inside = {obj.as_pointer() for obj in program_objects} | {obj.as_pointer() for obj in frontier}
+        inside = {int(obj.session_uid) for obj in program_objects} | {int(obj.session_uid) for obj in frontier}
         seen, found, uses = set(frontier), {}, {}
         while frontier and len(seen) <= MAX_WALK_IDS:
             users = bpy.data.user_map(subset=frontier, value_types=_CARRIERS)
@@ -246,10 +246,10 @@ def dependents(scene, stage, program_objects):
                     if user in seen:
                         continue
                     seen.add(user)
-                    uses[user.as_pointer()] = uses.get(used.as_pointer(), used.name)
+                    uses[int(user.session_uid)] = uses.get(int(used.session_uid), used.name)
                     if isinstance(user, bpy.types.Object):
-                        if user.as_pointer() not in inside and scene.objects.get(user.name) == user:
-                            found[user.as_pointer()] = {"name": user.name[:64], "uses": uses[user.as_pointer()][:64]}
+                        if int(user.session_uid) not in inside and scene.objects.get(user.name) == user:
+                            found[int(user.session_uid)] = {"name": user.name[:64], "uses": uses[int(user.session_uid)][:64]}
                     frontier.add(user)  # An object's own users (its children, an instancing collection) follow it.
         if frontier:
             return [{"unknown": True}]

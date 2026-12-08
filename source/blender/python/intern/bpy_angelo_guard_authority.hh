@@ -16,7 +16,9 @@
 struct _object;
 
 namespace blender {
+struct bNode;
 struct ID;
+struct Scene;
 /** Add the authority's methods to `_bpy._angelo_guard`. */
 void BPY_angelo_guard_authority_add(_object *module);
 /** Whether the script call `call_id` may run this exact text (its SHA-256): its exact approved text once, its chat
@@ -28,6 +30,10 @@ bool BPY_angelo_guard_authority_admits(const char *call_id, const uint8_t digest
  * only a surface drawn in that region takes it (`Authority::set_regions`'s owner). */
 void BPY_angelo_guard_note_input(
     const void *window, int x, int y, int event_type, int event_value, const void *target = nullptr);
+/** A modal operator is handling the person's real Tab in `window` (`on`): the span in which a
+ * surface's key handler may say the Tab is its own (`_angelo_guard.take_tab`,
+ * `Authority::tab_dispatch`). No GIL needed. */
+void BPY_angelo_guard_tab_dispatch(const void *window, bool on);
 /** `window` came forward (the operating system's activation, before the window manager adds its synthetic pointer
  * move): only a press that arrives with it is the click that brought the window forward. No GIL needed. */
 void BPY_angelo_guard_note_activate(const void *window);
@@ -43,8 +49,15 @@ void BPY_angelo_guard_picks_done();
 /** The person typed `path` into the file or folder property `identifier` of `data` (in the data-block `owner`; the
  * interface's own edit or its file browse): Angelo's own code may write that exact file, or files directly in that
  * folder, until anything else sets the property. */
-void BPY_angelo_guard_note_typed(
-    const char *path, bool folder, const ID *owner, const void *data, const char *identifier);
+void BPY_angelo_guard_note_typed(const char *path,
+                                 bool folder,
+                                 const ID *owner,
+                                 const void *data,
+                                 const char *identifier,
+                                 const char *previous = nullptr,
+                                 const Scene *scene = nullptr,
+                                 const bNode *node = nullptr,
+                                 bool supports_templates = false);
 /** The property was set by anything but the person's own edit (Python): what was typed there no longer counts. */
 void BPY_angelo_guard_forget_typed(const ID *owner, const void *data, const char *identifier);
 /** A window closed: its consent regions and focus history go. */

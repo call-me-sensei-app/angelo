@@ -517,7 +517,7 @@ class MoverTests(unittest.TestCase):
                 self.rigid_body, self.parent = rigid_body, None
         mover = Mover
         explain = worker_placement._drivers_explain
-        copy = SimpleNamespace(as_pointer=lambda: 1, evaluated_get=lambda depsgraph: copy)   # Not evaluated.
+        copy = SimpleNamespace(is_evaluated=False, evaluated_get=lambda depsgraph: copy)
         for obj in (mover(), mover(['["spin"]']), mover(["rotation_euler"], rigid_body=object())):
             self.assertFalse(explain(obj, copy, None, {obj: None}, object(), set(), 0.0))
         driven = mover(["rotation_euler"])
@@ -580,8 +580,9 @@ class SwapTests(unittest.TestCase):
     def test_the_check_wants_the_swap_exactly_where_the_part_was_and_nothing_else_changed(self):
         import numpy
         class Material:   # Hashable by identity, as Blender's datablocks are.
-            def __init__(self, pointer):
-                self.as_pointer = lambda: pointer
+            def __init__(self, uid):
+                self.session_uid = uid   # The table's codes are session numbers, never addresses:
+                self.as_pointer = lambda: uid + 1000   # an address here would match no code.
         source, target = Material(11), Material(22)
         names = {11: "Ebony", 22: "Red", 33: "Oak"}
         before = [("faces", numpy.array([11, 33, 11]), True), ("instance references", numpy.array([0, 1]), False)]

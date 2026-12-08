@@ -803,7 +803,11 @@ static void namebutton_fn(bContext *C, TreeStoreElem *tselem, const char *oldnam
         }
       }
 
-      DEG_id_tag_update(tselem->id, ID_RECALC_SYNC_TO_EVAL);
+      /* Actual datablock renames are already tagged by #BKE_id_rename inside #id_rename_helper;
+       * only library filepath edits need a separate depsgraph update here. */
+      if (te && te->idcode == ID_LI) {
+        DEG_id_tag_update_ex(bmain, tselem->id, ID_RECALC_SYNC_TO_EVAL);
+      }
     }
     else {
       switch (tselem->type) {
@@ -822,7 +826,6 @@ static void namebutton_fn(bContext *C, TreeStoreElem *tselem, const char *oldnam
             undo_str = CTX_N_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Rename Data-Block");
           }
           WM_msg_publish_rna_prop(mbus, tselem->id, tselem->id, ID, name);
-          DEG_id_tag_update(tselem->id, ID_RECALC_SYNC_TO_EVAL);
           break;
         }
         case TSE_NLA_TRACK: {
@@ -962,7 +965,6 @@ static void namebutton_fn(bContext *C, TreeStoreElem *tselem, const char *oldnam
           }
           WM_msg_publish_rna_prop(mbus, tselem->id, tselem->id, ID, name);
           WM_event_add_notifier(C, NC_ID | NA_RENAME, nullptr);
-          DEG_id_tag_update(tselem->id, ID_RECALC_SYNC_TO_EVAL);
           break;
         }
 

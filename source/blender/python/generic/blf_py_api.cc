@@ -584,13 +584,12 @@ static PyObject *py_blf_load(PyObject * /*self*/, PyObject *args)
   }
   /* Angelo: a font this call loads is the script's, kept when the interface reloads its fonts
    * (#BLF_SCRIPT_OWNED) so the returned ID stays valid; a font already loaded (Blender's own, or
-   * this script's earlier load) keeps the life it has. */
-  const bool already_loaded = BLF_is_loaded(filepath_data.value);
-  const int font_id = BLF_load(filepath_data.value);
+   * this script's earlier load) keeps the life it has. Decided and published in one load-lock
+   * scope
+   * (#BLF_load_flags), so another thread's load or unload of the same path cannot fall in between.
+   */
+  const int font_id = BLF_load_flags(filepath_data.value, BLF_SCRIPT_OWNED);
   Py_XDECREF(filepath_data.value_coerce);
-  if (font_id != -1 && !already_loaded) {
-    BLF_enable(font_id, BLF_SCRIPT_OWNED);
-  }
 
   return PyLong_FromLong(font_id);
 }

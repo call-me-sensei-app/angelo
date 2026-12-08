@@ -36,7 +36,7 @@ import json
 import os
 import time
 
-from . import grant_authority, managed_policy, owned_paths, shared_replace
+from . import grant_authority, managed_policy, nofollow, owned_paths, shared_replace
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 
 FILE = "always-allow-scripts.json"
@@ -181,7 +181,7 @@ def _write(enabled, external=False):
 def _mark_revoked():
     try:
         owned_paths.require_writable(_path)
-        os.close(os.open(_path + REVOKED, os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600))
+        os.close(nofollow.open(_path + REVOKED, os.O_CREAT | os.O_WRONLY, 0o600))
     except OSError as error:
         print("Angelo: Always allow scripts is off for this session only (its save was refused):", error)
 

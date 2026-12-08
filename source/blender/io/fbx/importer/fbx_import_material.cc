@@ -6,12 +6,19 @@
  * \ingroup fbx
  */
 
+#include <algorithm>
+#include <optional>
+#include <string_view>
+
+#include "BKE_idprop.hh"
 #include "BKE_image.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_material.hh"
 #include "BKE_node_legacy_types.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_node_tree_update.hh"
+#include "BKE_packedFile.hh"
+#include "BKE_report.hh"
 
 #include "BLI_math_vector.hh"
 #include "BLI_path_utils.hh"
@@ -25,7 +32,11 @@
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf_types.hh"
 
+#include "IO_fbx.hh"
+
 #include "fbx_import_material.hh"
+#include "fbx_import_texture_folder.hh"
+#include "fbx_import_util.hh"
 
 #include "ufbx.h"
 
@@ -205,17 +216,35 @@ static Image *create_placeholder_image(Main *bmain, const std::string &path)
   return BKE_image_load_exists(bmain, path.c_str(), false);
 }
 
-static Image *load_texture_image(Main *bmain, const std::string &file_dir, const ufbx_texture &tex)
+static void pack_texture(Image *image, const ufbx_blob &content)
 {
-  /* Check with filename directly. */
-  Image *image = BKE_image_load_exists(bmain, tex.filename.data);
-  /* Try loading as a relative path. */
-  if (image == nullptr) {
-    std::string path = file_dir + "/" + tex.filename.data;
-    image = BKE_image_load_exists(bmain, path.c_str());
+  BKE_image_free_buffers(image);
+  char *data = MEM_new_array_uninitialized<char>(content.size, __func__);
+  memcpy(data, content.data, content.size);
+  BKE_image_packfiles_from_mem(nullptr, image, data, content.size);
+  image->source = IMA_SRC_FILE;
+  image->type = IMA_TYPE_IMAGE;
+}
+
+static Image *load_stock_texture(Main *bmain,
+                                 const std::string &file_dir,
+                                 const ufbx_texture &tex,
+                                 bool has_embedded_data)
+{
+  /* An empty name is no file: joined to the FBX's folder it would name the folder itself, which
+   * the image loader accepts as an image of no data. */
+  Image *image = nullptr;
+  if (tex.filename.length > 0) {
+    /* Check with filename directly. */
+    image = BKE_image_load_exists(bmain, tex.filename.data);
+    /* Try loading as a relative path. */
+    if (image == nullptr) {
+      std::string path = file_dir + "/" + tex.filename.data;
+      image = BKE_image_load_exists(bmain, path.c_str());
+    }
   }
   /* Try loading with absolute path from FBX. */
-  if (image == nullptr) {
+  if (image == nullptr && tex.absolute_filename.length > 0) {
     image = BKE_image_load_exists(bmain, tex.absolute_filename.data);
   }
 
@@ -242,19 +271,189 @@ static Image *load_texture_image(Main *bmain, const std::string &file_dir, const
   }
 
   /* Use embedded data for this image, if we haven't done that yet. */
-  if (tex.content.size > 0 && (image == nullptr || !BKE_image_has_packedfile(image))) {
-    BKE_image_free_buffers(image); /* Free cached placeholder images. */
-    char *data_dup = MEM_new_array_uninitialized<char>(tex.content.size, __func__);
-    memcpy(data_dup, tex.content.data, tex.content.size);
-    BKE_image_packfiles_from_mem(nullptr, image, data_dup, tex.content.size);
-
-    /* Make sure the image is not marked as "generated". */
-    image->source = IMA_SRC_FILE;
-    image->type = IMA_TYPE_IMAGE;
+  if (has_embedded_data && image != nullptr && !BKE_image_has_packedfile(image)) {
+    pack_texture(image, tex.content);
   }
 
   return image;
 }
+
+static std::string_view path_view(const ufbx_blob &path)
+{
+  return path.size ? std::string_view(static_cast<const char *>(path.data), path.size) :
+                     std::string_view();
+}
+
+static std::string_view path_view(const ufbx_string &path)
+{
+  return {path.data, path.length};
+}
+
+static std::string texture_basename(const ufbx_texture &texture)
+{
+  /* The reference as the file wrote it, in the Python importer's order: the Texture's relative then
+   * absolute filename, then its Video's. Never a resolved `filename`, which drops a written relative
+   * name's leading separators (a UNC share root would then name a file). */
+  ufbx_string filename = texture.relative_filename;
+  if (filename.length == 0) {
+    filename = texture.absolute_filename;
+  }
+  if (filename.length == 0 && texture.video) {
+    filename = texture.video->relative_filename;
+  }
+  if (filename.length == 0 && texture.video) {
+    filename = texture.video->absolute_filename;
+  }
+  std::string_view name(filename.data, filename.length);
+  /* The file name as Python's ntpath.basename reads it (the Python importer's rule): a UNC spelling's
+   * server and share are its root (after a "\\?\UNC\" prefix too), so "//server/name.png" names no
+   * file. Beyond ntpath.basename, "." and ".." name no file either, as in the Python importer. */
+  const auto is_separator = [](const char c) { return c == '/' || c == '\\'; };
+  if (name.size() >= 2 && is_separator(name[0]) && is_separator(name[1])) {
+    const bool unc_prefix = name.size() >= 8 && name[2] == '?' && is_separator(name[3]) &&
+                            BLI_strncasecmp(name.data() + 4, "UNC", 3) == 0 &&
+                            is_separator(name[7]);
+    const size_t server_end = name.find_first_of("/\\", unc_prefix ? 8 : 2);
+    const size_t share_end = server_end == std::string_view::npos ?
+                                 std::string_view::npos :
+                                 name.find_first_of("/\\", server_end + 1);
+    if (share_end == std::string_view::npos) {
+      return std::string();
+    }
+    name.remove_prefix(share_end);
+  }
+  const size_t slash = name.find_last_of("/\\");
+  if (slash != std::string_view::npos) {
+    name.remove_prefix(slash + 1);
+  }
+  else if (name.size() >= 2 && name[1] == ':') {
+    name.remove_prefix(2);
+  }
+  return name == "." || name == ".." ? std::string() : std::string(name);
+}
+
+class TextureImport {
+  Main *bmain_;
+  const std::string &file_dir_;
+  const FBXImportParams &params_;
+  std::optional<TextureFolder> folder_;
+  /** The folder textures are read through: #folder_, or one the import held and checked first. */
+  const TextureFolder *held_ = nullptr;
+  Map<const ufbx_texture *, Image *> imported_images_;
+  bool warned_oversized_texture_ = false;
+
+ public:
+  TextureImport(Main *bmain,
+                const std::string &file_dir,
+                const FBXImportParams &params,
+                const TextureFolder *held)
+      : bmain_(bmain), file_dir_(file_dir), params_(params)
+  {
+    if (params.texture_access == eFBXTextureAccess::Folder) {
+      if (held == nullptr) {
+        folder_.emplace(file_dir, params.texture_root, params.texture_root_identity);
+        held = &*folder_;
+      }
+      held_ = held;
+    }
+  }
+
+  /** Angelo: the held texture folder is not the one the import was told to expect. */
+  bool refused() const
+  {
+    return held_ && held_->refused();
+  }
+
+  /** FOLDER keeps a texture slot whose file stays out (an empty image node, as the standard import
+   * leaves for a file it can't find), so a later step can still see which map the material wants. */
+  bool keeps_empty_slots() const
+  {
+    return params_.texture_access == eFBXTextureAccess::Folder;
+  }
+
+  Image *load(const ufbx_texture &texture)
+  {
+    const bool fits = texture.content.size <= size_t(PACKED_FILE_MAX_SIZE);
+    if (!fits && !warned_oversized_texture_) {
+      BKE_report(params_.reports, RPT_WARNING, "FBX embedded texture is too large to pack");
+      warned_oversized_texture_ = true;
+    }
+    const bool has_embedded_data = fits && texture.content.size > 0;
+    if (params_.texture_access == eFBXTextureAccess::All) {
+      return load_stock_texture(bmain_, file_dir_, texture, has_embedded_data);
+    }
+    if (Image *const *cached = imported_images_.lookup_ptr(&texture)) {
+      if (*cached) {
+        id_us_plus(&(*cached)->id);
+      }
+      return *cached;
+    }
+    Image *image = load_scoped(texture, has_embedded_data);
+    imported_images_.add(&texture, image);
+    return image;
+  }
+
+ private:
+  Image *load_from_folder(const ufbx_texture &texture) const
+  {
+    /* File-backed shaders use the path string from the shader property. An optional property
+     * blob is media data, and can differ from that string. */
+    const bool shader_file = texture.shader && texture.type == UFBX_TEXTURE_FILE;
+    const std::string_view relative = shader_file ? path_view(texture.relative_filename) :
+                                                    path_view(texture.raw_relative_filename);
+    const std::string_view absolute = shader_file ? path_view(texture.absolute_filename) :
+                                                    path_view(texture.raw_absolute_filename);
+    if (Image *image = held_->load(bmain_, relative)) {
+      return image;
+    }
+    if (Image *image = held_->load(bmain_, absolute, true)) {
+      return image;
+    }
+    if (texture.video && relative.empty() && absolute.empty()) {
+      if (Image *image = held_->load(bmain_, path_view(texture.video->raw_relative_filename))) {
+        return image;
+      }
+      /* The Video's absolute name gets the Texture's beside-the-FBX retry too (the Python importer's
+       * lookup by its file name). */
+      return held_->load(bmain_, path_view(texture.video->raw_absolute_filename), true);
+    }
+    return nullptr;
+  }
+
+  Image *load_scoped(const ufbx_texture &texture, bool has_embedded_data) const
+  {
+    if (!has_embedded_data && params_.texture_access == eFBXTextureAccess::Folder) {
+      return load_from_folder(texture);
+    }
+    if (!has_embedded_data && params_.texture_access != eFBXTextureAccess::References) {
+      return nullptr;
+    }
+    const std::string name = texture_basename(texture);
+    if (!has_embedded_data && name.empty()) {
+      return nullptr;
+    }
+    const float color[4] = {};
+    Image *image = BKE_image_add_generated(bmain_,
+                                          1,
+                                          1,
+                                          name.empty() ? "texture" : name.c_str(),
+                                          32,
+                                          false,
+                                          IMA_GENTYPE_BLANK,
+                                          color,
+                                          false,
+                                          false,
+                                          false);
+    if (has_embedded_data) {
+      pack_texture(image, texture.content);
+    }
+    else {
+      IDP_AddToGroup(IDP_EnsureProperties(&image->id),
+                     IDP_NewString(name.c_str(), "angelo_fbx_texture_reference"));
+    }
+    return image;
+  }
+};
 
 struct FbxPbrTextureToSocket {
   ufbx_material_pbr_map slot;
@@ -302,8 +501,7 @@ static const FbxStdTextureToSocket fbx_std_to_socket[] = {
     {UFBX_MATERIAL_FBX_REFLECTION_FACTOR, "Metallic"},
 };
 
-static void add_image_texture(Main *bmain,
-                              const std::string &file_dir,
+static void add_image_texture(TextureImport &textures,
                               bNodeTree *ntree,
                               bNode *bsdf,
                               const ufbx_material &fmat,
@@ -312,11 +510,13 @@ static void add_image_texture(Main *bmain,
                               float node_locy,
                               Set<StringRefNull> &done_bsdf_inputs)
 {
-  Image *image = load_texture_image(bmain, file_dir, *ftex);
-  BLI_assert(image != nullptr);
+  Image *image = textures.load(*ftex);
+  if (image == nullptr && !textures.keeps_empty_slots()) {
+    return;
+  }
 
   /* Set "non-color" color space for all "data" textures. */
-  if (!STR_ELEM(
+  if (image != nullptr && !STR_ELEM(
           socket_name, "Base Color", "Specular Tint", "Sheen Tint", "Coat Tint", "Emission Color"))
   {
     IMB_colormanagement_colorspace_settings_set(
@@ -327,7 +527,7 @@ static void add_image_texture(Main *bmain,
   /* Add texture node and any UV transformations if needed. */
   bNode *image_node = add_node(ntree, SH_NODE_TEX_IMAGE, node_locx_image, node_locy);
   BLI_assert(image_node);
-  image_node->id = &image->id;
+  image_node->id = image != nullptr ? &image->id : nullptr;
   NodeTexImage *tex_image = static_cast<NodeTexImage *>(image_node->storage);
 
   /* Wrap mode. */
@@ -375,7 +575,9 @@ static void add_image_texture(Main *bmain,
   else {
     link_sockets(ntree, image_node, "Color", bsdf, socket_name);
 
-    if (STREQ(socket_name, "Base Color") && !done_bsdf_inputs.contains("Alpha")) {
+    if (image != nullptr && STREQ(socket_name, "Base Color") &&
+        !done_bsdf_inputs.contains("Alpha"))
+    {
       /* Link base color alpha (if we have one) to output alpha. */
       void *lock;
       ImBuf *ibuf = BKE_image_acquire_ibuf(image, nullptr, &lock);
@@ -390,8 +592,7 @@ static void add_image_texture(Main *bmain,
   }
 }
 
-static void add_image_textures(Main *bmain,
-                               const std::string &file_dir,
+static void add_image_textures(TextureImport &textures,
                                bNodeTree *ntree,
                                bNode *bsdf,
                                const ufbx_material &fmat)
@@ -413,7 +614,7 @@ static void add_image_textures(Main *bmain,
     }
 
     add_image_texture(
-        bmain, file_dir, ntree, bsdf, fmat, ftex, entry.socket, node_locy, done_bsdf_inputs);
+        textures, ntree, bsdf, fmat, ftex, entry.socket, node_locy, done_bsdf_inputs);
     node_locy -= node_locy_step;
   }
 
@@ -432,12 +633,12 @@ static void add_image_textures(Main *bmain,
     }
 
     add_image_texture(
-        bmain, file_dir, ntree, bsdf, fmat, ftex, entry.socket, node_locy, done_bsdf_inputs);
+        textures, ntree, bsdf, fmat, ftex, entry.socket, node_locy, done_bsdf_inputs);
     node_locy -= node_locy_step;
   }
 }
 
-Material *import_material(Main *bmain, const std::string &base_dir, const ufbx_material &fmat)
+static Material *import_material(Main *bmain, TextureImport &textures, const ufbx_material &fmat)
 {
   Material *mat = BKE_material_add(bmain, fmat.name.data);
   id_us_min(&mat->id);
@@ -446,7 +647,7 @@ Material *import_material(Main *bmain, const std::string &base_dir, const ufbx_m
   bNode *bsdf = add_node(ntree, SH_NODE_BSDF_PRINCIPLED, node_locx_bsdf, node_locy_top);
   bNode *output = add_node(ntree, SH_NODE_OUTPUT_MATERIAL, node_locx_output, node_locy_top);
   set_bsdf_socket_values(bsdf, mat, fmat);
-  add_image_textures(bmain, base_dir, ntree, bsdf, fmat);
+  add_image_textures(textures, ntree, bsdf, fmat);
   link_sockets(ntree, bsdf, "BSDF", output, "Surface");
   bke::node_set_active(*ntree, *output);
 
@@ -455,6 +656,35 @@ Material *import_material(Main *bmain, const std::string &base_dir, const ufbx_m
   BKE_ntree_update_after_single_tree_change(*bmain, *mat->nodetree);
 
   return mat;
+}
+
+bool import_materials(Main *bmain,
+                      const std::string &base_dir,
+                      const ufbx_scene &fbx,
+                      const FBXImportParams &params,
+                      FbxElementMapping &mapping,
+                      const TextureFolder *held)
+{
+  TextureImport textures(bmain, base_dir, params, held);
+  if (textures.refused()) { /* Angelo: not the texture folder a check found: nothing is imported. */
+    return false;
+  }
+  for (const ufbx_material *fmat : fbx.materials) {
+    Material *mat = nullptr;
+    if (params.texture_access == eFBXTextureAccess::All &&
+        params.mtl_name_collision_mode == eFBXMtlNameCollisionMode::ReferenceExisting)
+    {
+      mat = reinterpret_cast<Material *>(BKE_libblock_find_name(bmain, ID_MA, fmat->name.data));
+    }
+    if (mat == nullptr) {
+      mat = import_material(bmain, textures, *fmat);
+      if (params.use_custom_props) {
+        read_custom_properties(fmat->props, mat->id, params.props_enum_as_string);
+      }
+    }
+    mapping.mat_to_material.add(fmat, mat);
+  }
+  return true;
 }
 
 }  // namespace blender::io::fbx

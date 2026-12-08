@@ -27,7 +27,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-from angelo_agent import scatter_ops, scatter_spec, scatter_system  # noqa: E402
+from angelo_agent import scatter_nodes, scatter_ops, scatter_spec, scatter_system  # noqa: E402
 
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angelo-scatter"))
 OUT.mkdir(parents=True, exist_ok=True)
@@ -147,35 +147,150 @@ def spacing_and_lifecycle(ground, tree, rock, path, camera):
     scatter_system.set_inputs(made, {"Viewport Display": 1.0, "Proxy": True})
     check("proxy_draws_points", facts(made)["instances"] == 0)
     scatter_system.set_inputs(made, {"Proxy": False})
-    culling(made, radii, got, camera)
+    extents = [scatter_system.asset_extent(objects, layer) for objects, layer in
+               zip([[tree, rock], [rock]], scatter_spec.check_layers(layers))]
+    culling(made, extents, got, camera)
     after = {obj.name: digest(obj) for obj in (ground, tree, rock)}
     check("surface_and_assets_unchanged", before == after)
     bpy.data.objects.remove(made)
 
 
-def culling(made, radii, full, camera):
-    scene_ = bpy.context.scene
+def culling(made, extents, full, camera):
+    """Camera culling keeps every instance any of which is in the frame (Blender's own projection,
+    ``world_to_camera_view``, as the independent judge) and culls some."""
+    scene_, radii = bpy.context.scene, extents
     scatter_system.set_culling(made, scene_, camera, viewport=True, render=False, distance=0.0)
     got = facts(made)
-    tan_x, tan_y = scatter_system.camera_tangents(camera, scene_)
-    inverse = np.array(camera.matrix_world.inverted())
-    local = got["positions"] @ inverse[:3, :3].T + inverse[:3, 3]
-    radius = np.asarray(radii)[got["layer"]]
-    depth = -local[:, 2]
-    inside = (depth > -radius) & (np.abs(local[:, 0]) <= np.maximum(depth, 0) * tan_x + radius + 1e-4) \
-        & (np.abs(local[:, 1]) <= np.maximum(depth, 0) * tan_y + radius + 1e-4)
-    check("culling_keeps_the_view", 0 < got["instances"] < full["instances"] and bool(inside.all()),
-          "%d of %d kept, %d outside" % (got["instances"], full["instances"], int((~inside).sum())))
-    scatter_system.set_culling(made, scene_, camera, viewport=True, render=False, distance=8.0)
+    missing = visible_but_culled(made, camera, viewport=True)
+    check("culling_keeps_the_view", 0 < got["instances"] < full["instances"] and not missing,
+          "%d of %d kept, %d visible culled" % (got["instances"], full["instances"], missing))
+    # 12 m: the camera stands 4.5 m from the terrain's near edge, so a shorter reach covers a sliver whose count
+    # depends on where a seed happens to put points.
+    scatter_system.set_culling(made, scene_, camera, viewport=True, render=False, distance=12.0)
     near = facts(made)
     distance = np.linalg.norm(near["positions"] - np.array(camera.location), axis=1)
     check("cull_distance", 0 < near["instances"] < got["instances"]
-          and bool((distance <= 8.0 + np.asarray(radii)[near["layer"]] + 1e-4).all()),
-          "%d kept within 8 m" % near["instances"])
+          and bool((distance <= 12.0 + np.asarray(radii)[near["layer"]] + 1e-4).all()),
+          "%d kept within 12 m" % near["instances"])
     scatter_system.set_culling(made, scene_, camera, viewport=False, render=True, distance=0.0)
     check("render_culling_leaves_the_viewport", facts(made)["instances"] == full["instances"])
     scatter_system.set_culling(made, scene_, None, viewport=True, render=False, distance=0.0)
     check("no_camera_no_culling", facts(made)["instances"] == full["instances"])
+
+
+def drawn(made):
+    """Each instance the system draws now: (world position rounded, world corners of its asset's box)."""
+    out = []
+    for inst in bpy.context.evaluated_depsgraph_get().object_instances:
+        if inst.is_instance and inst.parent and inst.parent.original == made:
+            matrix = np.array(inst.matrix_world)
+            box = np.array([tuple(c) + (1.0,) for c in inst.instance_object.original.bound_box])
+            out.append((tuple(np.round(matrix[:3, 3], 4)), (box @ matrix.T)[:, :3]))
+    return out
+
+
+def visible_but_culled(made, camera, viewport):
+    """How many instances culling dropped although a corner of theirs is inside the camera's frame."""
+    from bpy_extras.object_utils import world_to_camera_view
+    import mathutils
+    scene_ = bpy.context.scene
+    kept = {position for position, _corners in drawn(made)}
+    culled = "Cull Viewport" if viewport else "Cull Render"
+    was = scatter_system.get_input(made, culled)
+    scatter_system.set_inputs(made, {culled: False})
+    every = drawn(made)
+    scatter_system.set_inputs(made, {culled: was})
+    clip = camera.data.clip_start
+    count = 0
+    for position, corners in every:
+        seen = False
+        for corner in corners:
+            x, y, z = world_to_camera_view(scene_, camera, mathutils.Vector(corner))
+            seen = seen or (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0 and z >= clip)
+        count += bool(seen and position not in kept)
+    return count
+
+
+def defects(ground, tree, rock, camera):
+    """The 2.2.0 placement fixes, each on its own: one asset per point by weight, a footprint in the asset's own
+    space and about its origin, every seed bit counting, culling unchanged by moving the system, and a 2.1 group
+    rebuilt."""
+    made, _radii, got = system(ground, [one("Mixed", 2, density=1.0, seed=3) | {
+        "assets": [{"object": "x", "weight": 3}, {"object": "x", "weight": 1}]}], [[tree, rock]])
+    dg = bpy.context.evaluated_depsgraph_get()
+    drawn = {}
+    for inst in dg.object_instances:
+        if inst.is_instance and inst.parent and inst.parent.original == made:
+            drawn[inst.instance_object.original.name] = drawn.get(inst.instance_object.original.name, 0) + 1
+    share = drawn.get(tree.name, 0) / max(1, sum(drawn.values()))
+    check("one_asset_per_point_by_weight", sum(drawn.values()) == got["instances"] > 100 and abs(share - 0.75) < 0.08,
+          "%s for %d points" % (drawn, got["instances"]))
+    # Seeds: neighbours at the top of the range, and two seeds differing only in the highest bit, place apart.
+    placed = {}
+    for seed in (0, 2 ** 30, 2 ** 31 - 2, 2 ** 31 - 1):
+        scatter_system.set_inputs(made, {"Seed": seed})
+        placed[seed] = facts(made)["positions"]
+    apart = [not (len(placed[a]) == len(placed[b]) and np.allclose(placed[a], placed[b]))
+             for a, b in ((0, 2 ** 30), (2 ** 31 - 2, 2 ** 31 - 1))]
+    check("every_seed_bit_counts", all(apart), str(apart))
+    # Culling reads the camera in the system's own space: moving the system object culls nothing it can see.
+    scatter_system.set_inputs(made, {"Seed": 3})
+    scatter_system.set_culling(made, bpy.context.scene, camera, viewport=True, render=False, distance=0.0)
+    kept = facts(made)
+    world = kept["positions"] @ np.array(made.matrix_world)[:3, :3].T + np.array(made.matrix_world)[:3, 3]
+    made.location = (6.0, -3.0, 0.0)
+    bpy.context.view_layer.update()
+    moved = facts(made)
+    moved_world = moved["positions"] @ np.array(made.matrix_world)[:3, :3].T + np.array(made.matrix_world)[:3, 3]
+    same = len(world) == len(moved_world) and np.allclose(np.sort(world, axis=0), np.sort(moved_world, axis=0),
+                                                          atol=1e-4)
+    check("culling_follows_a_moved_system", 0 < kept["instances"] < got["instances"] and same,
+          "%d kept before, %d after moving the system" % (kept["instances"], moved["instances"]))
+    bpy.data.objects.remove(made)
+    # Footprint: an asset scaled to 0.1 spaces by what its instances draw (own space), and a mesh off its origin
+    # reaches as far as its farthest corner.
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, -60))
+    small = bpy.context.active_object
+    small.scale = (0.1, 0.1, 0.1)
+    bpy.ops.mesh.primitive_cube_add(size=0.4, location=(0, 0, -70))
+    offset = bpy.context.active_object
+    for vertex in offset.data.vertices:
+        vertex.co.x += 2.0
+    bpy.context.view_layer.update()
+    layer = scatter_spec.check_layers([one("Probe", spacing=1.0, transform={"scale": [1.0, 1.0]})])[0]
+    radius_small = scatter_system.asset_radius([small], layer)
+    reach = scatter_system.asset_extent([offset], layer)
+    check("footprint_in_own_space_about_the_origin", abs(radius_small - math.hypot(0.5, 0.5)) < 1e-4
+          and reach >= 2.2 - 1e-4 and scatter_system.asset_radius([offset], layer) >= 2.2 - 1e-4,
+          "small %.4f, offset reach %.4f" % (radius_small, reach))
+    zero = scatter_spec.check_layers([one("Zero", spacing=0.0)])[0]
+    check("culling_reach_ignores_spacing", scatter_system.asset_radius([rock], zero) == 0.0
+          and scatter_system.asset_extent([rock], zero) > 0.0)
+    for obj in (small, offset):
+        bpy.data.objects.remove(obj)
+    # A group 2.1 built (its own builder, kept as a test fixture) is outdated; Rebuild Scatter rebuilds it, keeping
+    # its inputs (test_blender_scatter_rebuild covers the rest).
+    from angelo_agent import scatter_nodes_2_1
+    old_layers = scatter_spec.check_layers([one("Old", density=1.0, seed=8) | {"assets": [{"object": rock.name}]}])
+    made, radii = scatter_system.create(bpy.context, ground, old_layers, [[rock]])
+    fresh = not scatter_system.outdated(made)
+    current = scatter_system.modifier(made).node_group
+    made.modifiers.remove(scatter_system.modifier(made))   # As 2.1 made it: inputs from 2.1's own group.
+    made.modifiers.new(scatter_system.MODIFIER, "NODES").node_group = scatter_nodes_2_1.build(
+        old_layers, [[rock]], radii, name=scatter_nodes.GROUP_NAME)
+    bpy.data.node_groups.remove(current)
+    scatter_system.set_inputs(made, {"Surface": ground, "Seed": 41})
+    old_name = scatter_system.modifier(made).node_group.name
+    stale = scatter_system.outdated(made)
+    for obj in bpy.context.view_layer.objects:
+        obj.select_set(False)
+    bpy.context.view_layer.objects.active = made
+    result = bpy.ops.angelo.scatter_rebuild("EXEC_DEFAULT")
+    check("an_old_group_is_rebuilt", fresh and stale and result == {"FINISHED"} and not scatter_system.outdated(made)
+          and scatter_system.get_input(made, "Seed") == 41 and scatter_system.modifier(made).node_group.name != old_name
+          and old_name not in bpy.data.node_groups
+          and facts(made)["instances"] > 0, "fresh %s, stale %s, %s" % (fresh, stale, result))
+    bpy.data.objects.remove(made)
 
 
 def operator(ground, rock):
@@ -191,19 +306,37 @@ def operator(ground, rock):
     check("operator_one_object_one_group", result == {"FINISHED"} and len(new_objects) == 1 and len(new_groups) == 1
           and count > 0, "%s, %d object(s), %d group(s), %d instances" % (result, len(new_objects), len(new_groups),
                                                                          count))
+    # name: (properties, words the refusal says). Background Blender raises an operator's ERROR report as a
+    # RuntimeError, and an exception inside the operator too: only the refusal's own words prove it was refused
+    # (2.1.0's NOT_FOUND and TOO_LARGE codes raised "Unknown refusal code" instead and still counted as refused).
     refusals = {
-        "library_item": dict(layers=json.dumps([one("L") | {"assets": [{"query": "pine tree"}]}])),
-        "layers_and_biome": dict(layers=layers, biome="meadow"),
-        "neither": {},
+        "library_item": (dict(layers=json.dumps([one("L") | {"assets": [{"query": "pine tree"}]}])), "import it first"),
+        "layers_and_biome": (dict(layers=layers, biome="meadow"), "not both"),
+        "neither": ({}, "Give layers"),
+        "missing_object": (dict(layers=json.dumps([one("L") | {"assets": [{"object_name": "No Such Rock"}]}])),
+                           "no object is named No Such Rock"),
+        "unknown_biome": (dict(biome="no-such-biome", biome_assets="{}"), "No biome preset is named"),
+        "too_many": (dict(layers=json.dumps([one("Rocks", density=100.0) | {"assets": [{"object": "Rock"}]}]),
+                          density_scale=1.0), "lower density"),
     }
-    for name, props in refusals.items():
+    for name, (props, words) in refusals.items():
+        surface = ground
+        if name == "too_many":   # 40,000 m2 at 100 per m2: over MAX_ESTIMATE (the terrain holds about 48,000).
+            bpy.ops.mesh.primitive_plane_add(size=200.0, location=(0.0, 0.0, -50.0))
+            surface = bpy.context.active_object
+        bpy.context.view_layer.objects.active = surface
         before = set(bpy.data.objects)
+        said = ""
         try:
             refused = bpy.ops.angelo.scatter("EXEC_DEFAULT", **props) == {"CANCELLED"}
-        except RuntimeError as error:   # Background Blender raises an operator's ERROR report.
-            refused = True
-            REPORT["facts"]["refusal_" + name] = str(error).strip()[:200]
-        check("refuses_" + name, refused and set(bpy.data.objects) == before)
+        except RuntimeError as error:
+            refused, said = True, str(error).strip()
+            REPORT["facts"]["refusal_" + name] = said[:200]
+        check("refuses_" + name, refused and set(bpy.data.objects) == before and words in said
+              and "Unknown refusal code" not in said and "Traceback" not in said, said[:200])
+        if surface is not ground:
+            bpy.data.objects.remove(surface)
+    bpy.context.view_layer.objects.active = ground
 
 
 def biomes(ground, rock):
@@ -236,6 +369,8 @@ def main():
         rules(ground, tree, rock, path)
         REPORT["phase"] = "spacing"
         spacing_and_lifecycle(ground, tree, rock, path, camera)
+        REPORT["phase"] = "defects"
+        defects(ground, tree, rock, camera)
         REPORT["phase"] = "operator"
         operator(ground, rock)
         REPORT["phase"] = "biomes"

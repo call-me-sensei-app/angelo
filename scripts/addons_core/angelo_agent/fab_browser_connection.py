@@ -8,13 +8,17 @@ mapping, claim signed-in state from a missing button, or adapt these rows to fab
 """
 import json
 import threading
-import time
-from urllib.parse import quote
+import time  # noqa: F401  Re-exported: importable from here as before the search moved (module split).
+from urllib.parse import quote  # noqa: F401  Likewise.
 
+from .fab_browser_cause import kept_cause
+from .fab_browser_account import AccountObservation
 from .fab_browser_process import BrowserProcess, BrowserUnavailable, chrome_program
 from . import fab_browser_platform as platform_owner
+from .fab_browser_platform import _resume_managed_expected  # noqa: F401  (private manual transition entry)
 
 # Keep the existing import surface while page observation stays with the shared page decoder.
+from .fab_browser_connection_search import PublicSearch, _DeadlineStop  # noqa: F401  (kept importable here)
 from .fab_browser_listing_page import (
     MAX_LISTINGS, MAX_SCAN, MAX_TEXT, ORIGIN, PublicListing, normalize_links,
     _STATE, _PAGE_FACTS, _search_script,
@@ -28,15 +32,22 @@ class _CombinedStop:
         return ((self.first is not None and self.first.is_set())
                 or (self.second is not None and self.second.is_set()))
 
-
-class _DeadlineStop:
-    def __init__(self, stop, deadline):
-        self.stop, self.deadline = stop, deadline
-    def is_set(self):
-        return ((self.stop is not None and self.stop.is_set()) or time.monotonic() >= self.deadline)
+    def wait(self, timeout):
+        """As ``threading.Event.wait``: the Windows pipe pauses with it between would-block reads (review d47d4333746)."""
+        return _wait_for(self, timeout)
 
 
-class Connection:
+def _wait_for(stop, timeout):
+    end = time.monotonic() + max(0.0, timeout)
+    while not stop.is_set():
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(0.005, left))
+    return True
+
+
+class Connection(PublicSearch):
     """A local worker-owned connection prototype; no Session registration or import/download authority.
 
     A caller opens this only after a person chooses Connect. begin_login presents the owned Fab window for normal human sign-in;
@@ -78,15 +89,18 @@ class Connection:
             self._session = result['sessionId']
             if type(self._session) is not str or not self._session:
                 raise BrowserUnavailable('PROTOCOL')
+            phase = 'desktop_viewport'
+            from .fab_browser_navigation import desktop_viewport, navigate
+            desktop_viewport(self._browser, self._session, **options)
             phase = 'initial_navigation'
-            navigation = self._browser.call('Page.navigate', {'url': ORIGIN + '/'}, session=self._session, **options)
+            navigation = navigate(self._browser, ORIGIN + '/', session=self._session, **options)
             if navigation.get('errorText'):
                 raise BrowserUnavailable('NAVIGATION_FAILED')
             if initial_stop is not None and initial_stop.is_set():
                 raise BrowserUnavailable('CANCELLED')
             self._startup_stop = None
             from .fab_browser_background import background
-            background(getattr(self._browser, '_pid', None))  # Works behind Angelo; Chrome's launch brought it forward.
+            background(getattr(self._browser, '_pid', None), self._browser)  # Behind Angelo after Chrome's launch.
         except BaseException as error:
             failure = dict(code=error.code if isinstance(error, BrowserUnavailable) else 'CONNECTION_FAILED',
                            phase=phase, page_facts=None, facts_failure=None)
@@ -100,10 +114,10 @@ class Connection:
                 self._browser._connection_failure = failure
             try:
                 self.close()
-            except BaseException as cleanup_error:
-                if isinstance(cleanup_error, BrowserUnavailable):
-                    cleanup_error.operation_failure = failure
-                raise
+            except Exception as cleanup_error:   # The first failure stays the cause (fab_browser_cause).
+                kept = kept_cause(error, cleanup_error, getattr(cleanup_error, 'owner', None) or self)
+                kept.operation_failure = failure
+                raise kept from None
             if isinstance(error, BrowserUnavailable):
                 error.operation_failure = failure
                 raise
@@ -188,56 +202,6 @@ class Connection:
         return dict(state='user_reported_complete' if completed else 'user_cancelled',
                     account_verified=False, downloads_enabled=False)
 
-    def start_search(self, query, stop=None):
-        if type(query) is not str or not 0 < len(query) <= 200 or any(ord(c) < 32 for c in query):
-            raise BrowserUnavailable('QUERY_LIMIT')
-        with self._lock:
-            if getattr(self, '_user_auth_active', False):
-                raise BrowserUnavailable('USER_SIGN_IN_PENDING')
-            if self._browser is None:
-                raise BrowserUnavailable('CLOSED')
-            if getattr(self, '_selected_transfer', None) is not None:raise BrowserUnavailable('BUSY')
-            self._assert_download_clean()
-            reply = self._browser.call('Page.navigate', {'url': ORIGIN + '/search?q=' + quote(query, safe='')},
-                                       session=self._session, stop=self._combined_stop(stop))
-            if reply.get('errorText'):
-                raise BrowserUnavailable('NAVIGATION_FAILED')
-            self._query = query
-        # Navigation/loading is asynchronous. The UI pump can poll public_results; do not block for user input.
-        return dict(state='search_loading', scene_changed=False)
-
-    def public_results(self, limit=8, stop=None):
-        if type(limit) is not int or not 1 <= limit <= MAX_LISTINGS:
-            raise BrowserUnavailable('METADATA_LIMIT')
-        if self._query is None:
-            raise BrowserUnavailable('SEARCH_REQUIRED')
-        value = self._evaluate(_search_script(limit, self._query), stop)
-        if value.get('state') != 'public_metadata':
-            raise BrowserUnavailable('SITE_CHANGED')
-        rows = normalize_links(value.get('links'), limit)
-        return dict(items=[row.compact() for row in rows], metadata_only=True, import_ready=False,
-                    account_verified=False, scene_changed=False)
-
-    def public_search(self, query, limit=8, stop=None):
-        """One worker-owned, bounded metadata-only search through the existing browser operations."""
-        if type(limit) is not int or not 1 <= limit <= MAX_LISTINGS:
-            raise BrowserUnavailable('METADATA_LIMIT')
-        with self._lock:
-            deadline = time.monotonic() + 15
-            bounded = _DeadlineStop(self._combined_stop(stop), deadline)
-            self.start_search(query, stop=bounded)
-            last = None
-            while not bounded.is_set():
-                try:last = self.public_results(limit=limit, stop=bounded)
-                except BrowserUnavailable as error:
-                    if error.code != 'SITE_CHANGED':raise
-                if last is not None and last['items']:return last
-                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-            if self._combined_stop(stop) is not None and self._combined_stop(stop).is_set():
-                raise BrowserUnavailable('CANCELLED')
-            if last is not None:return last
-            raise BrowserUnavailable('SEARCH_NOT_READY')
-
     def _assert_download_clean(self):
         if getattr(getattr(self,'_browser',None),'_download_uncertain',False):
             error=BrowserUnavailable('DOWNLOAD_CLEANUP_UNPROVED');error.owner=self;raise error
@@ -261,7 +225,8 @@ class Connection:
             except BrowserUnavailable as cause:
                 if cause.code=='TIMEOUT'and not getattr(browser,'_download_uncertain',False):return None
                 if cause.code=='CANCELLED'and combined is not None and combined.is_set():return None
-                error=BrowserUnavailable('DOWNLOAD_CLEANUP_UNPROVED');error.owner=self;raise error from None
+                code='DISPLAY_CHANGED' if cause.code=='DISPLAY_CHANGED' else 'DOWNLOAD_CLEANUP_UNPROVED'   # Its own cause.
+                error=BrowserUnavailable(code);error.owner=self;raise error from None
             self._assert_download_clean()
             return None
         finally:self._lock.release()
@@ -289,20 +254,51 @@ class Connection:
         from .fab_browser_selected import open_selected
         return open_selected(self, approved_item, choice, expected_account, stop, maximum_bytes)
 
-    def close_normal_shutdown(self):
-        """Ordinary product shutdown retains only an actual owner-bound account witness; otherwise purge.
+    def _retention_witness(self):
+        from .fab_browser_identity import _AccountWitness
+
+        witness = getattr(self, '_account_witness', None)
+        return witness if type(witness) is _AccountWitness and witness.valid_for_retention(self) else None
+
+    def close_normal_shutdown(self, *, activated_account=None):
+        """Ordinary product shutdown requires an actual owner-bound account witness for retention.
 
         This policy is separate from the explicitly consented bounded human Done handoff. Cached UI flags and
-        Check sign-in acknowledgment never create a witness or authorize retention. Cleanup ignores job stop.
+        Check Sign-in acknowledgment never create a witness or authorize retention. Cleanup ignores job stop.
         """
         with self._lock:
-            retain=False
+            retain = False
             try:
-                from .fab_browser_identity import _AccountWitness
-                witness=getattr(self,'_account_witness',None)
-                retain=type(witness)is _AccountWitness and witness.valid_for_retention(self)
-            except Exception:retain=False
+                witness = self._retention_witness()
+                retain = witness is not None and (
+                    platform_owner._platform_name() != 'win32'
+                    or (type(activated_account) is AccountObservation and witness.record == activated_account))
+            except Exception:
+                retain = False
             self.close(retain_profile=retain)
+
+    def _disconnect(self, *, activated_account=None, retry=False):
+        """The guarded caller selects the exact published connection before queuing cleanup."""
+        with self._lock:
+            store, browser = self._profile_store, self._browser
+            if (type(activated_account) is AccountObservation and store is not None
+                    and platform_owner._platform_name() == 'win32'):
+                Store, Lease, _error = platform_owner.profile_types()
+                if type(store) is Store and type(browser) is platform_owner.browser_type():
+                    lease = browser._profile_lease
+                    if (type(lease) is Lease and lease is store._partial and lease.store is store
+                            and lease._browser is browser and browser._spawn_attempted is True):
+                        if retry:
+                            purge = getattr(self, '_profile_purge_authority', None)
+                            allowed = (purge is not None and purge[0] is browser and purge[1] is lease
+                                       and purge[2] == activated_account)
+                        else:
+                            witness = self._retention_witness()
+                            allowed = witness is not None and witness.record == activated_account
+                        if allowed:
+                            self._profile_purge_authority = (browser, lease, activated_account)
+                            lease._purging = True
+            self.close()
 
     def close(self, *, retain_profile=False):
         with self._lock:
@@ -329,7 +325,8 @@ class Connection:
                 platform_owner.close_profile_store(self)
             except BaseException as cause:
                 if getattr(self, '_profile_store', None) is not None:
-                    error = BrowserUnavailable('PROFILE_CLEANUP_UNPROVED', reason=getattr(cause, 'code', None))
+                    reason = getattr(cause, 'reason', None) or getattr(cause, 'code', None)
+                    error = BrowserUnavailable('PROFILE_CLEANUP_UNPROVED', reason=reason)
                     error.owner = self
                     raise error from None
                 raise
@@ -337,6 +334,7 @@ class Connection:
             self._browser = None
             self._session = None
             self._target = None
+            self._profile_purge_authority = None
             self._account_probe_target = None
             self._user_auth_active = False
             self._download_cleanup = None
@@ -351,7 +349,7 @@ class Connection:
         self.close()
 
 
-def create_owned_connection(*, stop=None, resume=True, store=None, login_mode='managed'):
+def create_owned_connection(*, stop=None, startup_stop=None, resume=True, store=None, login_mode='managed'):
     """Worker-only real factory. Cached UI state/Session ownership stays with existing host/provider owners.
 
     Failure carries the exact partial cleanup owner. No browser/profile I/O belongs in draw or the main thread.
@@ -361,7 +359,8 @@ def create_owned_connection(*, stop=None, resume=True, store=None, login_mode='m
     if type(resume) is not bool:
         raise ValueError('resume must be boolean')
     windows = platform_owner._platform_name() == 'win32'
-    if stop is not None and stop.is_set():
+    initial_stop = _CombinedStop(stop, startup_stop)
+    if initial_stop.is_set():
         error = BrowserUnavailable('CANCELLED')
         if windows:
             raise platform_owner.prelease_failure(store, error) from None
@@ -379,12 +378,16 @@ def create_owned_connection(*, stop=None, resume=True, store=None, login_mode='m
                 store = ProfileStore()
         if windows:
             platform_owner._windows_store(store)
+        if initial_stop.is_set():
+            raise BrowserUnavailable('CANCELLED')
         if resume:
             try:
                 lease = store.resume()
             except ProfileUnavailable as error:
                 if error.code != 'PROFILE_MISSING':
                     raise
+                if initial_stop.is_set():
+                    raise BrowserUnavailable('CANCELLED')
                 lease = store.create()
                 fresh = True
         else:
@@ -399,24 +402,30 @@ def create_owned_connection(*, stop=None, resume=True, store=None, login_mode='m
             raise refused from None
         raise
 
-    return _open_profile_connection(lease, program, store, stop, manual=login_mode == 'manual' and fresh)
+    return _open_profile_connection(lease, program, store, stop, manual=login_mode == 'manual' and fresh,
+                                    startup_stop=startup_stop)
 
 
 def _open_profile_connection(lease, program, store, stop, *, manual=False, startup_stop=None):
     """One shared native constructor/partial-owner cleanup for an already acquired exact lease."""
     tracked = []
     Process = platform_owner.browser_type()
+    initial_stop = _CombinedStop(stop, startup_stop)
     cleanup_owner = (platform_owner._FactoryCleanupOwner(store, lease)
                      if platform_owner._platform_name() == 'win32' else None)
     def factory(root):
+        if initial_stop.is_set():
+            raise BrowserUnavailable('CANCELLED')
         browser = Process.__new__(Process)
         tracked.append(browser)
         if cleanup_owner is not None:
             cleanup_owner.native = browser
-        if manual:
-            Process.__init__(browser, root, program=program, profile_lease=lease, manual_login=True)
-        else:
-            Process.__init__(browser, root, program=program, profile_lease=lease)
+        options = {'manual_login': True} if manual else {}
+        if stop is not None or startup_stop is not None:
+            options['startup_stop'] = initial_stop
+        Process.__init__(browser, root, program=program, profile_lease=lease, **options)
+        if initial_stop.is_set():
+            raise BrowserUnavailable('CANCELLED')
         return browser
     try:
         if manual:
@@ -431,44 +440,23 @@ def _open_profile_connection(lease, program, store, stop, *, manual=False, start
             partial = getattr(error, 'owner', None)
             if isinstance(partial, Connection) and getattr(partial, '_profile_store', None) is store:
                 raise  # Constructor already retained the full graph after its independent cleanup refusal.
-            cleanup_owner.close()
+            try:
+                cleanup_owner.close()
+            except Exception as cleanup_error:   # The first failure stays the cause (fab_browser_cause).
+                raise kept_cause(error, cleanup_error, getattr(cleanup_error, 'owner', None) or cleanup_owner) from None
             if isinstance(error, BrowserUnavailable):
                 raise
             raise BrowserUnavailable('CONNECTION_FAILED') from None
         owner = tracked[-1] if tracked else lease
         try:owner.close()
         except BaseException as cleanup_error:
-            if isinstance(cleanup_error, BrowserUnavailable):
-                cleanup_error.owner = owner
-                raise
-            refused = BrowserUnavailable('PROFILE_CLEANUP_UNPROVED', reason=getattr(cleanup_error, 'code', 'PROFILE_OWNER_FAILURE'))
-            refused.owner = owner
-            raise refused from None
-        if isinstance(error, BrowserUnavailable):raise
+            if not isinstance(cleanup_error, BrowserUnavailable):
+                cleanup_error = BrowserUnavailable('PROFILE_CLEANUP_UNPROVED', reason=getattr(cleanup_error, 'code', 'PROFILE_OWNER_FAILURE'))
+            # The first failure stays the cause; the cleanup's refusal rides along (fab_browser_cause).
+            raise kept_cause(error, cleanup_error, owner) from None
+        if isinstance(error, BrowserUnavailable):
+            if manual and tracked and getattr(tracked[-1], '_spawn_attempted', False):
+                error.manual_store = store   # A sign-in window was starting, now erased (the Quit note's evidence).
+            raise
         raise BrowserUnavailable('CONNECTION_FAILED') from None
-
-
-def _resume_managed_expected(store, expected, *, stop=None, startup_stop=None):
-    """Private transition path: exact retained lease acquisition precedes ANY native constructor."""
-    windows = platform_owner._platform_name() == 'win32'
-    if ((stop is not None and stop.is_set()) or
-            (startup_stop is not None and startup_stop.is_set())):
-        error = BrowserUnavailable('CANCELLED')
-        if windows:
-            raise platform_owner.prelease_failure(store, error) from None
-        raise error
-    _Store, _Lease, ProfileUnavailable = platform_owner.profile_types()
-    Process = platform_owner.browser_type()
-    try:
-        program = chrome_program() if Process is BrowserProcess else platform_owner.chrome_program()
-        lease = store.resume_expected(expected)
-    except BaseException as error:
-        if windows:
-            raise platform_owner.prelease_failure(store, error) from None
-        if isinstance(error, ProfileUnavailable):
-            refused = BrowserUnavailable('PROFILE_UNAVAILABLE', reason=error.code)
-            refused.owner = error.owner
-            raise refused from None
-        raise
-    return _open_profile_connection(lease, program, store, stop, startup_stop=startup_stop)
 

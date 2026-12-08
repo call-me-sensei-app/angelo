@@ -65,7 +65,12 @@ class PlacementTests(unittest.TestCase):
     """The reader is in context where a lookup round would cost what it saves; the file tool is deferred."""
 
     def test_claude_plan_states_the_reader_exactly_and_names_the_file_tool(self):
-        exact, deferred = variants(native_plan_schema())
+        from angelo_agent import claude_plan_guidance
+        lean_prompt = claude_plan_guidance.for_tools(None) + claude_plan_guidance.lean_tail(None)
+        self.assertIn("type " + READ + "=", lean_prompt)
+        self.assertNotIn("type " + FILE + "=", lean_prompt)
+        self.assertIn(FILE, lean_prompt)
+        exact, deferred = variants(native_plan_schema(lean=False))
         arguments = exact[READ]["properties"]["arguments"]
         self.assertEqual(arguments["required"], ["path"])
         self.assertEqual(set(arguments["properties"]), {"path", "offset", "limit", "depth"})

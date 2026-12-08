@@ -9,10 +9,11 @@ REFUSED = {"_curses", "_curses_panel", "_dbm", "_gdbm", "readline", "_tkinter", 
            "_interpchannels", "_interpqueues", "_lsprof", "winsound"}
 GATED = {   # Opens files natively; its file entry points are judged or refused in C.
     "_sqlite3": "no database can be attached; setlimit and extensions refused; its own file judged",
-    "_ssl": "certificate loaders' paths judged", "_cycles": "osl_compile's paths judged",
+    "_ssl": "certificate loaders' paths judged",
+    "_cycles": "osl_compile's, denoise's, merge's and maketx's paths judged",
     "blf": "load's path judged", "imbuf": "through Blender's gated file functions",
     "faulthandler": "its writers refused while confined", "mmap": "audited, descriptor judged",
-    "posix": "open, descriptor I/O wrapped; the rest audited", "_io": "audited", "_ctypes": "every event refused",
+    "posix": "open, descriptor I/O wrapped; the rest audited", "_io": "audited", "_ctypes": "closed to confined threads in place: calls, memory, module functions",
     "_socket": "the network refused", "_imp": "wrapped", "_posixsubprocess": "wrapped", "_thread": "wrapped",
     "_signal": "wrapped", "_codecs": "wrapped", "atexit": "wrapped", "marshal": "gated (provenance)",
     "gc": "introspection refused", "sys": "hooks and monitoring refused or wrapped",

@@ -10,8 +10,8 @@ glyph and tooltip label, the hit list (the open palette first) and the margins t
 No Blender here.
 """
 
-from . import markup_doc as md, markup_tools as mt
-from .ui_text import n_
+from . import canvas_focus, canvas_rtl, disclosure_gate, markup_doc as md, markup_tools as mt
+from .ui_text import iface_, n_
 
 MODES = mt.MODES
 EDGE, BUTTON, PAD, GAP, SEPARATOR = 16, 36, 4, 4, 12
@@ -22,6 +22,8 @@ MODE_LABELS = {"markup": n_("Markup"), "comment": n_("Comment"), "remove_bg": n_
                "resize": n_("Resize")}
 SCALE_LABEL = n_("{percent}%")
 CARD_W, CARD_TITLE, CARD_LINE, CARD_BUTTONS = 420, 44, 22, 60
+CARD_TITLE_SIZE, CARD_TEXT_SIZE, CARD_TITLE_LINE = 16, 12, 22   # ui_tokens.TYPE_HEADING / TYPE_SMALL; title row pitch.
+CARD_ENLARGE = n_("Make this view larger to read what this edit does and costs.")
 TOOL_NAMES = {"select": n_("Select and move"), "pen": n_("Pen"), "arrow": n_("Arrow"), "ellipse": n_("Ellipse"),
               "rect": n_("Rectangle"), "text": n_("Text"), "eraser": n_("Eraser"), "comment": n_("Comment")}
 COLOUR_NAMES = {"red": n_("Red"), "amber": n_("Amber"), "teal": n_("Teal"), "blue": n_("Blue"), "white": n_("White"),
@@ -94,8 +96,8 @@ def _place(items, x, y):
 
 
 def layout(width, height, scale, mode, palette_open, measure, card=None, insets=(0, 0, 0)):
-    """``card``: the number of lines of an open question (a paid edit's card), whose two answers then take every
-    hit. ``insets``: the (left, right, bottom) pixels other regions draw over the view (``chat_launcher.insets``: the
+    """``card``: an open question (a paid edit's card), whose two answers then take every hit: its translated
+    ``(title, lines)``, or a number of one-row lines (``card_text``). ``insets``: the (left, right, bottom) pixels other regions draw over the view (``chat_launcher.insets``: the
     toolbar, the sidebar, the asset shelf and its header); every control stays in the frame they leave free."""
     if mode not in MODES:
         raise ValueError(mode)
@@ -126,28 +128,49 @@ def layout(width, height, scale, mode, palette_open, measure, card=None, insets=
         palette_rect = [left, bar_rect[1] + bar_h + ROW_GAP / 2.0 * s, palette_w, bar_h]
         _place(palette, palette_rect[0], palette_rect[1])
     close = [x0 + width - (EDGE + BUTTON) * s, cover_bottom + height - (EDGE + BUTTON) * s, BUTTON * s, BUTTON * s]
-    card_rect = answers = None
+    card_rect = answers = text = None
+    whole = True
     if card is not None:   # A question over everything: only its answers take a press.
         card_w = min(CARD_W * s, width - 2 * EDGE * s)
-        card_h = (CARD_TITLE + CARD_LINE * card + CARD_BUTTONS) * s
+        text = card_text(card, card_w - 2 * EDGE * s, height - 2 * EDGE * s, s, measure)
+        whole = disclosure_gate.Gate('markup_paid_answer').part(text["whole"])   # Run's hit below follows it.
+        card_h = (CARD_TITLE + CARD_TITLE_LINE * (len(text["title"]) - 1) + CARD_LINE * len(text["lines"])
+                  + CARD_BUTTONS) * s
         card_rect = [x0 + (width - card_w) / 2.0, cover_bottom + max(EDGE * s, (height - card_h) / 2.0), card_w, card_h]
         button_w = (card_w - 3 * EDGE * s) / 2.0
         y = card_rect[1] + EDGE * s
         answers = [{"rect": [card_rect[0] + EDGE * s, y, button_w, BUTTON * s], "action": "answer", "value": False,
                     "label": LABELS["cancel"]},
                    {"rect": [card_rect[0] + 2 * EDGE * s + button_w, y, button_w, BUTTON * s], "action": "answer",
-                    "value": True, "label": None}]
-    hits = [(tuple(i["rect"]), i["action"], i["value"]) for i in (palette or []) + bar]
+                    "value": True, "label": None, "enabled": whole}]
+    hits = [(tuple(i["rect"]), i["action"], i["value"]) for i in bar]
     if field:
         hits += [(tuple(send), "send", None), (tuple(field), "instructions", None)]
     hits.append((tuple(close), "close", None))
-    if answers:
-        hits = [(tuple(a["rect"]), a["action"], a["value"]) for a in answers]
+    if palette:   # Painted over the bar and the field: it takes what it covers (a narrow window), then its own.
+        hits = [(tuple(i["rect"]), i["action"], i["value"]) for i in palette] + \
+            canvas_focus.occlude(hits, tuple(palette_rect))
+    if answers:   # Run takes no press while the card can't show all it does and costs (``card_text``).
+        hits = [(tuple(a["rect"]), a["action"], a["value"]) for a in answers if a.get("enabled", True)]
     top = cover_bottom + height - close[1] + EDGE * s
-    return {"bar": bar, "bar_rect": bar_rect, "palette": palette, "palette_rect": palette_rect, "field": field,
+    covers = [bar_rect] + ([palette_rect] if palette_rect else [])   # Drawn panels: their padding is theirs.
+    if card_rect:   # The question's veil is over everything: only its answers take a press.
+        covers = [[0, 0, width + cover_left + cover_right, height + cover_bottom]]
+    return {"covers": covers, "bar": bar, "bar_rect": bar_rect, "palette": palette, "palette_rect": palette_rect, "field": field,
             "send": send, "close": close, "close_label": LABELS["close"], "hits": hits,
             "margins": (cover_left + 2 * EDGE * s, cover_right + 2 * EDGE * s, top, bar_rect[1] + bar_h + EDGE * s),
-            "hint": LABELS[HINTS[mode]] if mode in HINTS else None, "card": card_rect, "answers": answers}
+            "hint": LABELS[HINTS[mode]] if mode in HINTS else None, "card": card_rect, "answers": answers,
+            "card_text": text}
+
+
+def covered(plan, ui, x, y):
+    """Whether (x, y) is on a drawn piece of chrome (a bar's or the palette's panel, a notice or hint chip the draw
+    recorded in ``ui["chips"]``, an open question's veil): a drawn overlay takes every press, wheel and gesture inside
+    it, its controls' or nobody's, never the picture's beneath (2.2.0 final audit, overlay click-through: a press on
+    the palette's padding dismissed it and drew a mark on the image, and the wheel zoomed the image through the palette
+    and the question card)."""
+    rects = list(plan.get("covers", ())) + list(ui.get("chips", ()))
+    return any(rx <= x <= rx + rw and ry <= y <= ry + rh for rx, ry, rw, rh in rects)
 
 
 def hit_at(plan, x, y):
@@ -156,3 +179,33 @@ def hit_at(plan, x, y):
         if rx <= x <= rx + rw and ry <= y <= ry + rh:
             return action, value
     return None
+
+
+def card_text(card, room, height, s, measure):
+    """The card's rows: ``{"title", "lines", "whole"}``. ``card`` is its translated ``(title, lines)`` (a bare count:
+    that many one-row lines, for layout-only callers). Every title and line wraps in reading order to ``room`` and is
+    drawn whole, never elided; where one cannot (a word wider than the card) or the card would be taller than
+    ``height``, the lines give way to a request to enlarge the view and ``whole`` is False, so Run is withheld: a paid
+    edit is never offered beside a clipped price, account or effect (2.2.0 audit of F5final16: at a narrow viewer the
+    Remove Background and Erase price lines were elided while Run stayed enabled)."""
+    if isinstance(card, int):
+        return {"title": [""], "lines": [""] * card, "whole": True}
+    title, lines = card
+
+    def wrapped(value, size):
+        rows = canvas_rtl.rows(value, lambda part: measure(part, size * s), room) if value else [""]
+        return rows if rows and all(measure(row, size * s) <= room + 0.5 for row in rows) else None
+
+    heading = wrapped(title, CARD_TITLE_SIZE)
+    body = [wrapped(line, CARD_TEXT_SIZE) for line in lines]
+    rows = [row for part in body if part is not None for row in part]
+    tall = (CARD_TITLE + CARD_TITLE_LINE * (len(heading or [""]) - 1) + CARD_LINE * len(rows) + CARD_BUTTONS) * s
+    if heading is not None and None not in body and tall <= height + 0.5:
+        return {"title": heading, "lines": rows, "whole": True}
+    hint = wrapped(iface_(CARD_ENLARGE), CARD_TEXT_SIZE) or [iface_(CARD_ENLARGE)]
+    return {"title": heading or [""], "lines": hint, "whole": False}
+
+
+def overlaps(a, b):
+    """Whether rectangles ``a`` and ``b`` (x, y, w, h) overlap."""
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]

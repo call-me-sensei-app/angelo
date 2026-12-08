@@ -50,6 +50,7 @@
 #include "overlay_wireframe.hh"
 #include "overlay_xray_fade.hh"
 #include "overlay_uv_checker.hh"
+#include "overlay_uv_inspect.hh"
 
 namespace blender::draw::overlay {
 
@@ -114,6 +115,8 @@ class Instance : public DrawEngine {
   } regular{selection_type_}, infront{selection_type_};
 
   Grid grid;
+  /** The UV editor's inspection: one per editor over every edited object, whatever its layer. */
+  UVInspect uv_inspect;
   AntiAliasing anti_aliasing;
   XrayFade xray_fade;
 

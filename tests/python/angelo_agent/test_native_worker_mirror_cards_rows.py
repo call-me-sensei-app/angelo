@@ -17,6 +17,7 @@ from host_waits import CAP_S  # noqa: E402  A completion wait's cap: only a hang
 
 import ast
 import contextlib
+import re
 import sys
 import threading
 import types
@@ -44,6 +45,25 @@ def translating(catalogue):
     ui_text._pgettext["iface"] = lambda message, context=None: catalogue.get(message, message)
 
 
+ARGUMENTS = {"angelo_create_cube": {"name": "A", "size": 1, "location": [0, 0, 0]},
+             "angelo_set_transform": {"object": "A", "location": [0, 0, 0]}}
+
+
+def _bound_just_before(source, offset):
+    """``(name, value)`` the statement before the one at ``offset`` (in the same block) binds, or None."""
+    import ast
+    line = source.count("\n", 0, offset) + 1
+    for node in ast.walk(ast.parse(source)):
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(node, field, None)
+            if not isinstance(block, list):
+                continue
+            for previous, statement in zip(block, block[1:]):
+                if statement.lineno == line and isinstance(previous, ast.Assign) and len(previous.targets) == 1 \
+                        and isinstance(previous.targets[0], ast.Name):
+                    return previous.targets[0].id, ast.unparse(previous.value).replace("'", '"')
+    return None
+
 class Base(Fixture):
     def setUp(self):
         super().setUp()
@@ -70,8 +90,11 @@ class Base(Fixture):
         return self.mirror.pending.get("c1")
 
     def card(self, call_id="s1", name="angelo_create_cube"):
+        # Arguments a validated call of that tool has (tool_specs' required fields): a plain card says what the call
+        # does from them, and one whose words can't be read offers Decline alone (chat_guard.draw_plain).
+        arguments = ARGUMENTS.get(name, {"name": "A", "size": 1})
         self.pending({"id": call_id, "name": name, "digest": "e" * 64, "needs_person": True, "expires": 120,
-                      "summary": {"arguments": {"name": "A", "size": 1}, "approval": True}})
+                      "summary": {"arguments": arguments, "approval": True}})
         self.mirror.pump_events()
         return self.mirror.pending[call_id]
 
@@ -281,7 +304,18 @@ class ApproveDrawingPathTests(Base):
 
     def test_the_transcripts_hits_go_through_the_sweep_after_every_row_drew(self):
         source = (ADDON / "chat_view.py").read_text()
-        sweep = source.index("chat_guard.shown_approvals(controller, clipped_hits(state[\"hits\"], message_viewport))")
+        # The hits are cut to where the transcript shows: its clip band (scissor_rect), as drawn (canvas_rtl.drawn).
+        self.assertIn("shown = canvas_rtl.drawn(tuple(value / _scale for value in band.rect))", source)
+        # The sweep clips this frame's state["hits"] to the transcript's band: passed directly, or through a name bound
+        # from it by the statement just before the sweep (Wave 4 keeps the unclipped list for chat_focus_reach). Read
+        # as statements, not lines: a ``;`` join and a line of its own are the same binding (review of 69b27d9a1cc).
+        found = re.search(r'state\["hits"\] = chat_guard\.shown_approvals\(controller, clipped_hits\('
+                          r'(?:state\["hits"\]|(?P<name>\w+)), shown\)\)', source)
+        self.assertIsNotNone(found)
+        if found.group("name"):
+            self.assertEqual(_bound_just_before(source, found.start()), (found.group("name"), 'state["hits"]'),
+                             "the name the sweep clips is this frame's hits, bound by the statement before it")
+        sweep = found.start()
         for drawer in ("chat_card_draw.draw(role", "flow_chat.draw(ops", "chat_guard.draw_approval(state",
                        "chat_guard.draw_plain(state", "chat_rows.draw(role"):
             self.assertLess(source.index(drawer), sweep, drawer)
@@ -311,7 +345,7 @@ class ApproveDrawingPathTests(Base):
             mock.patch.object(flow_chat, "is_run_review", lambda call: False)
 
     def approve_after(self, draw):
-        state = {"hits": [], "message_rects": {}}
+        state = {"hits": [], "message_rects": {}, "message_viewport": (0, 0, 400, 400)}   # The card is on screen.
         with contextlib.ExitStack() as stack:
             for patch in self.stubbed():
                 stack.enter_context(patch)

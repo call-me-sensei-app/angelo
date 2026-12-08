@@ -167,7 +167,9 @@ def draw_always_allow(call_id, state, x, y, button=None):
     width = button_width(label)
     chat_view.shape(x, y, width, 28, tk.LINE, 8)
     chat_view.shape(x + 1, y + 1, width - 2, 26, tk.PANEL_HOVER, 7)
-    chat_view.text(label, x + 14, y + 9, 12, tk.TEXT)
+    from .grant_guard import SHIELDED
+    held = action in SHIELDED and state.get("approval_pointer")   # The pill holds every grant (chat_covers).
+    chat_view.text(label, x + 14, y + 9, 12, tk.DISABLED_TEXT if held else tk.TEXT)
     state["hits"].append(((x, y, width, 28), action, value))
     return x + width
 
@@ -184,14 +186,20 @@ def standing_line(controller):
     return text, kind
 
 
+# AllowAutoApproval's rule in the Approvals footer (managed_policy.off_reason: to sign in while it is awaited).
+REVIEW_EVERY_SCRIPT = n_("Your organization requires your review for every script.")
+
+
 def script_rule(controller, approval):
     """The rule this chat's scripts follow now, in one or two short sentences: the Approvals popover's footer. Says
     the organization's lock, Ask and Read only first, then the standing consent that runs scripts unasked, if any."""
     from . import managed_policy
     if approval == "READ_ONLY":
         return iface_("Read only: scripts and other changes don't run.")
-    if not managed_policy.current().allow_auto_approval:
-        return iface_("Your organization requires your review for every script.")
+    policy = managed_policy.current()
+    if not policy.allow_auto_approval:   # Before a required team sign-in: to sign in (delta review S1).
+        from .display_text import shown
+        return shown(managed_policy.off_reason(policy, "allow_auto_approval", REVIEW_EVERY_SCRIPT))
     consent = controller.standing_script_consent() if hasattr(controller, "standing_script_consent") else None
     if consent is not None and consent[0] == "session":   # Trust scripts for this chat: Ask and Auto alike.
         return iface_("This chat's scripts run without asking for this session.")

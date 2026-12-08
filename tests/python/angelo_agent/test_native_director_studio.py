@@ -115,7 +115,8 @@ class MediaToolsTests(unittest.TestCase):
         self.assertTrue(STUDIO_NAMES <= {t['name'] for t in dynamic_tools()})
         # Claude plans name the Studio tools and read their schemas on demand.
         from angelo_agent.tagged_unions import members
-        self.assertTrue(STUDIO_NAMES <= set(members(native_plan_schema()['properties']['operations']['items'])[2]))
+        self.assertTrue(STUDIO_NAMES <= set(native_plan_schema()['properties']['operations']['items']['properties']['tool']['enum']))
+        self.assertTrue(STUDIO_NAMES <= set(members(native_plan_schema(lean=False)['properties']['operations']['items'])[2]))
         self.assertFalse(STUDIO_NAMES & BOUNDED_MUTATIONS)
         self.assertFalse(STUDIO_NAMES & COLLABORATOR_TOOLS)
         # Facts-only text: what the catalog lists, in place of "first call".
@@ -274,7 +275,8 @@ class MediaToolsTests(unittest.TestCase):
         message = approval_message('angelo_studio_generate', args, 'Work account · API billing')
         self.assertIn('Work account', message['body'])
         self.assertIn('Two billable stages', message['body'])
-        self.assertIn('NOT your coding subscription', message['warning'])
+        # Names who bills it (media_disclosure: each model id belongs to one provider), not "this API account".
+        self.assertIn('Billed to this Meshy account by Meshy, not your coding subscription', message['warning'])
         self.assertIn(args['prompt'], approval_details('angelo_studio_generate', args))
 
     def test_stop_closes_deferred_monitor_and_reports_billing_uncertainty(self):

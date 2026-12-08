@@ -17,7 +17,7 @@ struct ViewLayer;
 
 namespace io::fbx {
 
-void importer_main(Main *bmain,
+bool importer_main(Main *bmain,
                    Scene *scene,
                    ViewLayer *view_layer,
                    const FBXImportParams &params);

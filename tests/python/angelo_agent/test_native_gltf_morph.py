@@ -83,15 +83,87 @@ class CallSiteTests(unittest.TestCase):
         for path in sorted(ADDON.rglob("*.py")):
             if "tests" in path.relative_to(ADDON).parts:
                 continue
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "gltf"
-                        and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "import_scene"):
-                    spread = [keyword.value for keyword in node.keywords if keyword.arg is None]
-                    passes = any(isinstance(value, ast.Call) and getattr(value.func, "id", "") == "import_options"
-                                 for value in spread) or (spread and path.name == "studio_assets_mesh.py")
-                    calls.append((path.name, node.lineno, bool(passes)))
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            imports = [node for node in ast.walk(tree) if self._is_gltf_call(node)]
+            if not imports:
+                continue
+            parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+            for node in imports:
+                sources = [keyword.value for keyword in node.keywords if keyword.arg is None]
+                passes = any(self._uses_import_options(node, value, parents) for value in sources)
+                calls.append((path.name, node.lineno, passes))
         self.assertGreaterEqual(len(calls), 4, calls)
         self.assertEqual([call for call in calls if not call[2]], [], "every import_scene.gltf passes import_options")
+
+    @staticmethod
+    def _is_gltf_call(node):
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "gltf" and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == "import_scene")
+
+    @staticmethod
+    def _uses_import_options(call, value, parents):
+        if isinstance(value, ast.Name):
+            if any(node is not value and isinstance(node, ast.Name) and node.id == value.id for node in ast.walk(call)):
+                return False
+            value = CallSiteTests._preceding_assignment(call, value.id, parents)
+        if isinstance(value, ast.Dict):
+            for key, item in reversed(list(zip(value.keys, value.values))):
+                if key is None:
+                    value = item
+                    break
+                if not isinstance(key, ast.Constant) or key.value == "merge_vertices":
+                    return False
+        return isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "import_options"
+
+    @staticmethod
+    def _preceding_assignment(child, name, parents):
+        """Follow a preceding assignment in the call's containing blocks."""
+        nested_scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+        def touches(node):
+            # Unpacking a local dictionary doesn't pass the dictionary itself.
+            if isinstance(node, ast.keyword) and node.arg is None and isinstance(node.value, ast.Name):
+                return False
+            if isinstance(node, ast.Name):
+                return node.id == name
+            # An opaque call can mutate the binding through a closure or an alias.
+            if isinstance(node, ast.Call) and ast.unparse(node.func) != "bpy.ops.import_scene.gltf":
+                return True
+            if isinstance(node, ast.alias):
+                return (node.asname or node.name.split(".")[0]) == name
+            if getattr(node, "name", None) == name:
+                return True
+            if isinstance(node, nested_scopes):
+                body = node.body if isinstance(node.body, list) else [node.body]
+                return bool(getattr(node, "decorator_list", [])) or any(
+                    touches(part) for part in ast.iter_child_nodes(node) if part not in body)
+            return any(touches(part) for part in ast.iter_child_nodes(node))
+
+        while (parent := parents.get(child)) is not None:
+            for _, block in ast.iter_fields(parent):
+                if not isinstance(block, list) or child not in block:
+                    continue
+                for statement in reversed(block[:block.index(child)]):
+                    if isinstance(statement, ast.Assign) and any(
+                            isinstance(target, ast.Name) and target.id == name for target in statement.targets):
+                        return statement.value
+                    if touches(statement):
+                        return None
+                for part in ast.iter_child_nodes(parent):
+                    # Body statements were considered above. Check the expressions that introduce the block.
+                    if not isinstance(part, (ast.stmt, ast.ExceptHandler, ast.match_case)) and touches(part):
+                        return None
+                if isinstance(parent, ast.ExceptHandler) and parent.name == name:
+                    return None
+                if isinstance(parent, (ast.Try, ast.TryStar)) and block is not parent.body:
+                    before_block = parent.body + (parent.orelse + parent.handlers if block is parent.finalbody else [])
+                    if any(touches(statement) for statement in before_block):
+                        return None
+            if isinstance(parent, nested_scopes + (ast.ClassDef,)):
+                break
+            child = parent
+        return None
 
     def test_the_model_path_builds_its_options_from_the_helper(self):
         text = (ADDON / "studio_assets_mesh.py").read_text(encoding="utf-8")

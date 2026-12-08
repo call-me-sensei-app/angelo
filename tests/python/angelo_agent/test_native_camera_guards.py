@@ -12,6 +12,7 @@ test_blender_camera_guards.py runs the check inside the Angelo binary.
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
 import copy
+import itertools
 import math
 import sys
 import unittest
@@ -30,12 +31,17 @@ from angelo_agent.program_orbits import resolve  # noqa: E402
 from angelo_agent.program_spec import validate_program  # noqa: E402
 from angelo_agent.refusal_codes import RefusalError  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from test_native_typed_review4 import constraint, driver, drivers, names, obj  # noqa: E402
+from test_native_typed_review4 import constraint, driver, drivers, names, obj as walker_object  # noqa: E402
 
 EPOCH = "a" * 32
 CAMERA = {"handle": "scn:%s:2" % EPOCH, "location": [7.0, -7.0, 5.0]}
 OLD, SCENE = CAMERA["handle"], "scn:%s:1" % EPOCH
 ORBIT = {"azimuth": math.pi, "elevation": .3}
+ID_NUMBERS = itertools.count(1)
+
+
+def obj(name, **fields):
+    return walker_object(name, session_uid=next(ID_NUMBERS), **fields)
 
 
 def light(name, **parameters):
@@ -115,6 +121,7 @@ class Located:
 
     def __init__(self, name, location, evaluated=None, hide_render=False):
         self.name, self.hide_render = name, hide_render
+        self.session_uid = next(ID_NUMBERS)
         self.matrix_world = NS(translation=list(location))
         self.evaluated = evaluated
 
@@ -125,7 +132,8 @@ class Located:
 class Backend:
     def __init__(self, camera, objects, frame=(1, 0.0), markers=()):
         self.updates, self.objects = 0, objects
-        self.scene = NS(camera=camera, frame_current=frame[0], frame_subframe=frame[1], timeline_markers=list(markers),
+        self.scene = NS(session_uid=next(ID_NUMBERS), camera=camera, frame_current=frame[0],
+                        frame_subframe=frame[1], timeline_markers=list(markers),
                         render=NS(frame_map_new=100, frame_map_old=100))
         self.frame = frame
         self.view_layer = NS(update=self._update, depsgraph=NS(objects=[]))
@@ -291,6 +299,7 @@ class Evaluated:
 
     def __init__(self, name, values, animated, paths):
         self.name, self.values, self.animated, self.paths, self.tagged = name, dict(values), animated, paths, False
+        self.session_uid = next(ID_NUMBERS)
         self.animation_data = NS(drivers=[], action=None, nla_tracks=[])
 
     def path_resolve(self, path, coerce=True):
@@ -300,7 +309,7 @@ class Evaluated:
         self.tagged = "TIME" in refresh
 
     def __setattr__(self, name, value):
-        if name in ("name", "values", "animated", "paths", "tagged", "animation_data"):
+        if name in ("name", "values", "animated", "paths", "tagged", "animation_data", "session_uid"):
             object.__setattr__(self, name, value)
         else:
             self.values[name] = value
@@ -380,6 +389,7 @@ class Block:
 
     def __init__(self, name, values=None, kind="Object"):
         self.name, self.values = name, values or {}
+        self.session_uid = next(ID_NUMBERS)
         self.bl_rna = NS(identifier=kind, properties=[])
         self.id_data = self
 

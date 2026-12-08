@@ -13,16 +13,21 @@
 
 #include <fmt/format.h>
 
+#include <atomic>
 #include <cstring>
 #include <optional>
 
 #include "BLI_iterator.hh"
 #include "BLI_listbase.hh"
+#include "BLI_map.hh"
 #include "BLI_math_base_c.hh"
 #include "BLI_mutex.hh"
+#include "BLI_set.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
+#include "BLI_threads.hh"
+#include "BLI_vector.hh"
 
 #include "BLT_translation.hh"
 
@@ -39,6 +44,7 @@
 #include "BKE_main.hh"
 #include "BKE_object.hh"
 #include "BKE_preview_image.hh"
+#include "BKE_report.hh"
 #include "BKE_rigidbody.h"
 #include "BKE_scene.hh"
 
@@ -76,7 +82,8 @@ static bool collection_child_add(Main *bmain,
                                  Collection *collection,
                                  const CollectionLightLinking *light_linking,
                                  const int id_create_flag,
-                                 const bool add_us);
+                                 const bool add_us,
+                                 const bool check_cycle = true);
 /** \param id_create_flag: Creation/Copy ID management flags, e.g. #LIB_ID_CREATE_NO_MAIN. */
 static bool collection_child_remove(Main *bmain,
                                     Collection *parent,
@@ -88,7 +95,8 @@ static bool collection_object_add(Main *bmain,
                                   Object *ob,
                                   CollectionLightLinking *light_linking,
                                   const int id_create_flag,
-                                  const bool add_us);
+                                  const bool add_us,
+                                  const bool check_cycle = true);
 
 /** \param id_create_flag: Creation/Copy ID management flags, e.g. #LIB_ID_CREATE_NO_MAIN. */
 static void collection_object_remove_no_gobject_hash(Main *bmain,
@@ -101,6 +109,15 @@ static bool collection_object_remove(
     Main *bmain, Collection *collection, Object *ob, const int id_create_flag, const bool free_us);
 
 static CollectionParent *collection_find_parent(Collection *child, Collection *collection);
+
+/**
+ * Angelo: whether `target` is `from` or inside what `from` shows, through child collections and
+ * the collections their objects instance, at any depth. Blender's own checks followed child
+ * collections and one level of instancing only, so a collection could be put inside what it shows
+ * through a nested instancer (a script, a paste, a rigid-body collection), and evaluating it then
+ * recursed without end.
+ */
+static bool collection_shows(const Collection *from, const Collection *target);
 
 static bool collection_find_child_recursive(const Collection *parent,
                                             const Collection *collection);
@@ -169,12 +186,14 @@ static void collection_copy_data(Main *bmain,
   collection_dst->exporters.clear_no_delete();
   collection_dst->importer = nullptr;
 
+  /* Angelo: no cycle check: nothing shows the new copy yet, and a copy-on-evaluation of a
+   * collection holding many instancers of a large kit would walk the kit once per instancer. */
   for (CollectionChild &child : collection_src->children) {
     collection_child_add(
-        bmain, collection_dst, child.collection, &child.light_linking, flag, false);
+        bmain, collection_dst, child.collection, &child.light_linking, flag, false, false);
   }
   for (CollectionObject &cob : collection_src->gobject) {
-    collection_object_add(bmain, collection_dst, cob.ob, &cob.light_linking, flag, false);
+    collection_object_add(bmain, collection_dst, cob.ob, &cob.light_linking, flag, false, false);
   }
   for (CollectionExport &data : collection_src->exporters) {
     collection_exporter_copy(collection_dst, &data);
@@ -414,8 +433,13 @@ static void collection_blend_read_after_liblink(BlendLibReader * /*reader*/, ID 
 
   /* Sanity check over Collection/Object data. */
   BLI_assert(collection->runtime->gobject_hash == nullptr);
+  /* Angelo: also drop duplicates, keeping the first entry as #collection_gobject_hash_ensure_fix
+   * does. Files saved while upstream d3c650aa17d's inverted duplicate test (Blender 5.1 to 5.3)
+   * left a remap's duplicate unrepaired hold the same object twice, which the object map built
+   * later can not represent. Reading a file recomputes user counts afterwards. */
+  Set<const Object *> objects;
   for (CollectionObject &cob : collection->gobject.items_mutable()) {
-    if (cob.ob == nullptr) {
+    if (cob.ob == nullptr || !objects.add(cob.ob)) {
       BLI_freelinkN(&collection->gobject, &cob);
     }
   }
@@ -982,6 +1006,7 @@ static void collection_object_cache_free(const Main *bmain,
   collection->flag &= ~(COLLECTION_HAS_OBJECT_CACHE | COLLECTION_HAS_OBJECT_CACHE_INSTANCED);
   collection->runtime->object_cache.free_no_destruct();
   collection->runtime->object_cache_instanced.free_no_destruct();
+  collection->runtime->shown_generation = 0; /* Angelo: its objects or children changed. */
 
   /* Although it may seem abusive to call depsgraph updates from this utility function,
    * it is called from any code-path modifying the collections hierarchy and/or their objects.
@@ -1087,41 +1112,12 @@ Collection *BKE_collection_master_add(Scene *scene)
 /** \name Cyclic Checks
  * \{ */
 
-static bool collection_object_cyclic_check_internal(Object *object, Collection *collection)
+bool BKE_collection_object_cyclic_check(Main * /*bmain*/, Object *object, Collection *collection)
 {
-  if (object->instance_collection) {
-    Collection *dup_collection = object->instance_collection;
-    if ((dup_collection->id.tag & ID_TAG_DOIT) == 0) {
-      /* Cycle already exists in collections, let's prevent further creepiness. */
-      return true;
-    }
-    /* flag the object to identify cyclic dependencies in further dupli collections */
-    dup_collection->id.tag &= ~ID_TAG_DOIT;
-
-    if (dup_collection == collection) {
-      return true;
-    }
-
-    FOREACH_COLLECTION_OBJECT_RECURSIVE_BEGIN (dup_collection, collection_object) {
-      if (collection_object_cyclic_check_internal(collection_object, dup_collection)) {
-        return true;
-      }
-    }
-    FOREACH_COLLECTION_OBJECT_RECURSIVE_END;
-
-    /* un-flag the object, it's allowed to have the same collection multiple times in parallel */
-    dup_collection->id.tag |= ID_TAG_DOIT;
-  }
-
-  return false;
-}
-
-bool BKE_collection_object_cyclic_check(Main *bmain, Object *object, Collection *collection)
-{
-  /* first flag all collections */
-  BKE_main_id_tag_listbase(&bmain->collections.cast<ID>(), ID_TAG_DOIT, true);
-
-  return collection_object_cyclic_check_internal(object, collection);
+  /* Angelo: complete, as #collection_object_add refuses it: the object's instance collection
+   * shows `collection` through child collections or nested instancers at any depth. The tag walk
+   * this replaces compared instanced collections only, so a child collection path was missed. */
+  return object->instance_collection && collection_shows(object->instance_collection, collection);
 }
 
 /** \} */
@@ -1281,10 +1277,27 @@ static void collection_gobject_hash_ensure(Collection *collection)
 }
 
 /**
- * Similar to #collection_gobject_hash_ensure/#collection_gobject_hash_create, but does fix
- * inconsistencies in the collection objects list.
+ * Angelo: give back the user a repaired link held, as #CollectionRepairUsers says (the remapping
+ * that made the link counted it as ID remapping counts users: IDs outside Main only when forced).
  */
-static void collection_gobject_hash_ensure_fix(Main *bmain, Collection *collection)
+static void collection_repair_user_give_back(ID *id, const CollectionRepairUsers users)
+{
+  if (id == nullptr || users == CollectionRepairUsers::Keep) {
+    return;
+  }
+  if (users == CollectionRepairUsers::GiveBackForced || (id->tag & ID_TAG_NO_MAIN) == 0) {
+    id_us_min(id);
+  }
+}
+
+/**
+ * Similar to #collection_gobject_hash_ensure/#collection_gobject_hash_create, but does fix
+ * inconsistencies in the collection objects list. A freed duplicate's user is given back as
+ * \a users says.
+ */
+static void collection_gobject_hash_ensure_fix(Main *bmain,
+                                               Collection *collection,
+                                               const CollectionRepairUsers users)
 {
   bool changed = false;
 
@@ -1311,6 +1324,7 @@ static void collection_gobject_hash_ensure_fix(Main *bmain, Collection *collecti
     }
 
     if (!gobject_hash->add(cob.ob, &cob)) {
+      collection_repair_user_give_back(&cob.ob->id, users);
       BLI_freelinkN(&collection->gobject, &cob);
       changed = true;
       continue;
@@ -1356,7 +1370,9 @@ static void collection_gobject_hash_update_object(Collection *collection,
   }
 
   if (cob->ob) {
-    if (collection->runtime->gobject_hash->add(cob->ob, cob)) {
+    /* Angelo: `Map::add` returns false when the key is already there, the opposite of the
+     * `BLI_ghash_ensure_p` call it replaced (upstream d3c650aa17d inverted this test). */
+    if (!collection->runtime->gobject_hash->add(cob->ob, cob)) {
       /* Duplicate #CollectionObject entries. */
       collection->runtime->tag |= COLLECTION_TAG_COLLECTION_OBJECT_DIRTY;
     }
@@ -1509,15 +1525,14 @@ static bool collection_object_add(Main *bmain,
                                   Object *ob,
                                   CollectionLightLinking *light_linking,
                                   const int id_create_flag,
-                                  const bool add_us)
+                                  const bool add_us,
+                                  const bool check_cycle)
 {
-  /* Cyclic dependency check. */
-  if (ob->instance_collection) {
-    if ((ob->instance_collection == collection) ||
-        collection_find_child_recursive(ob->instance_collection, collection))
-    {
-      return false;
-    }
+  /* Cyclic dependency check. Angelo: through nested instancers too (#collection_shows). */
+  if (check_cycle && ob->instance_collection &&
+      collection_shows(ob->instance_collection, collection))
+  {
+    return false;
   }
 
   collection_gobject_hash_ensure(collection);
@@ -1759,15 +1774,19 @@ void BKE_collection_object_add_from(Main *bmain, Scene *scene, Object *ob_src, O
     if (BKE_collection_is_content_editable(collection) &&
         BKE_collection_has_object(collection, ob_src))
     {
+      /* Angelo: count only a collection that holds the object afterwards. The instancing cycle
+       * guard can refuse one, and a caller then finds no base for an object it was told was
+       * placed. */
       collection_object_add(bmain, collection, ob_dst, nullptr, 0, true);
-      is_instantiated = true;
+      is_instantiated |= BKE_collection_has_object(collection, ob_dst);
     }
   }
   FOREACH_SCENE_COLLECTION_END;
 
   if (!is_instantiated) {
     /* In case we could not find any non-linked collections in which instantiate our ob_dst,
-     * fall back to scene's master collection... */
+     * fall back to scene's master collection... Angelo: no collection contains the master
+     * collection, so no instancer reaches it and the cycle guard never refuses this add. */
     collection_object_add(bmain, scene->master_collection, ob_dst, nullptr, 0, true);
   }
 
@@ -1807,6 +1826,7 @@ bool BKE_collection_object_replace(Main *bmain,
     return false;
   }
 
+  collection->runtime->shown_generation = 0; /* Angelo: its objects change here. */
   if (!collection->runtime->gobject_hash->contains(ob_new)) {
     id_us_min(&cob->ob->id);
     cob->ob = ob_new;
@@ -1863,14 +1883,14 @@ bool BKE_scene_collections_object_remove(Main *bmain, Scene *scene, Object *ob, 
   return scene_collections_object_remove(bmain, scene, ob, free_us, nullptr);
 }
 
-void BKE_collections_object_remove_invalids(Main *bmain)
+void BKE_collections_object_remove_invalids(Main *bmain, const CollectionRepairUsers users)
 {
   for (Scene &scene : bmain->scenes) {
-    collection_gobject_hash_ensure_fix(bmain, scene.master_collection);
+    collection_gobject_hash_ensure_fix(bmain, scene.master_collection, users);
   }
 
   for (Collection &collection : bmain->collections) {
-    collection_gobject_hash_ensure_fix(bmain, &collection);
+    collection_gobject_hash_ensure_fix(bmain, &collection, users);
   }
 }
 
@@ -1947,7 +1967,13 @@ void BKE_collection_object_move(
     /* Adding will fail if object is already in collection.
      * However we still need to remove it from the other collections. */
     BKE_collection_object_add(bmain, collection_dst, ob);
-    scene_collections_object_remove(bmain, scene, ob, false, collection_dst);
+    /* Angelo: an add refused for a dependency cycle leaves the object where it was, never in no
+     * collection at all. The add goes to `collection_dst` or its nearest editable parent (a
+     * library importer's); that one keeps the object, whichever it is. */
+    Collection *placed = BKE_collection_parent_editable_find_recursive(nullptr, collection_dst);
+    if (placed && BKE_collection_has_object(placed, ob)) {
+      scene_collections_object_remove(bmain, scene, ob, false, placed);
+    }
   }
 }
 
@@ -1986,27 +2012,522 @@ void BKE_collections_after_lib_link(Main *bmain)
 /** \name Collection Children
  * \{ */
 
-static bool collection_instance_find_recursive(Collection *collection,
-                                               Collection *instance_collection)
+/**
+ * Angelo: bumped by #BKE_collection_instancing_changed; 0 never matches it. Release on the bump and
+ * acquire on the read: a list recomputed after a bump sees the write that caused it.
+ */
+static std::atomic<uint64_t> instancing_generation = 1;
+
+void BKE_collection_instancing_changed()
 {
-  for (CollectionObject &collection_object : collection->gobject) {
-    if (collection_object.ob != nullptr &&
-        /* Object from a given collection should never instantiate that collection either. */
-        ELEM(collection_object.ob->instance_collection, instance_collection, collection))
-    {
+  instancing_generation.fetch_add(1, std::memory_order_release);
+}
+
+/** Whether `collection` holds `ob`, by its object list: no object map is built or read. */
+static bool collection_holds_object(const Collection *collection, const Object *ob)
+{
+  for (const CollectionObject &cob : collection->gobject) {
+    if (cob.ob == ob) {
       return true;
     }
   }
-
-  for (CollectionChild &collection_child : collection->children) {
-    if (collection_child.collection != nullptr &&
-        collection_instance_find_recursive(collection_child.collection, instance_collection))
-    {
-      return true;
-    }
-  }
-
   return false;
+}
+
+void BKE_collection_object_instancing_changed(Main *bmain, const Object *ob)
+{
+  if (ID_REAL_USERS(&ob->id) == 0 &&
+      (ob->id.tag & (ID_TAG_NO_MAIN | ID_TAG_NO_USER_REFCOUNT)) == 0)
+  {
+    return; /* A counted object with no user is in no collection (a new object): no list shows it. */
+  }
+  if (bmain == nullptr || !BLI_thread_is_main()) {
+    /* No Main to find its collections in, or not the main thread (a USD import's worker): the
+     * lists and the collections' object maps are the main thread's to read and build. */
+    BKE_collection_instancing_changed();
+    return;
+  }
+  for (Collection &collection : bmain->collections) {
+    if (BKE_collection_has_object(&collection, ob)) {
+      collection.runtime->shown_generation = 0;
+    }
+  }
+  for (Scene &scene : bmain->scenes) {
+    if (scene.master_collection && BKE_collection_has_object(scene.master_collection, ob)) {
+      scene.master_collection->runtime->shown_generation = 0;
+    }
+  }
+}
+
+/** The collections `collection` shows directly, appended to `r_shown`. */
+static void collection_shown_compute(const Collection *collection,
+                                     Vector<const Collection *> &r_shown)
+{
+  for (const CollectionChild &child : collection->children) {
+    if (child.collection) {
+      r_shown.append(child.collection);
+    }
+  }
+  for (const CollectionObject &cob : collection->gobject) {
+    if (cob.ob && cob.ob->instance_collection) {
+      r_shown.append(cob.ob->instance_collection);
+    }
+  }
+}
+
+/**
+ * The collections `collection` shows directly: its #CollectionRuntime::shown, recomputed when
+ * stale, on the main thread; elsewhere (an icon preview's worker adding an instancer to its own
+ * scene) a list of `scratch`'s own, never the cache, which the main thread may be rewriting.
+ */
+static Span<const Collection *> collection_shown(const Collection *collection,
+                                                 Vector<const Collection *> &scratch)
+{
+  if (!BLI_thread_is_main()) {
+    scratch.clear();
+    collection_shown_compute(collection, scratch);
+    return scratch;
+  }
+  bke::CollectionRuntime &runtime = *collection->runtime;
+  const uint64_t generation = instancing_generation.load(std::memory_order_acquire);
+  if (runtime.shown_generation != generation) {
+    runtime.shown.clear();
+    collection_shown_compute(collection, runtime.shown);
+    runtime.shown_generation = generation;
+  }
+  return runtime.shown;
+}
+
+/**
+ * Angelo: whether `from`, or anything it shows through child collections and the collections their
+ * objects instance at any depth, is one of `targets`, or holds an object instancing the very
+ * collection it is in. One walk: `seen` is shared by every branch, so a kit instanced by many
+ * objects is visited once (Blender's own walk followed one level of instancing only).
+ */
+static bool collection_reaches_any(const Collection *from,
+                                   const Set<const Collection *> &targets,
+                                   Set<const Collection *> &seen)
+{
+  /* An explicit stack: a deeply nested kit costs heap, never native stack. */
+  Vector<const Collection *> stack = {from};
+  Vector<const Collection *> scratch;
+  while (!stack.is_empty()) {
+    const Collection *current = stack.pop_last();
+    if (!seen.add(current)) {
+      continue;
+    }
+    for (const Collection *shown : collection_shown(current, scratch)) {
+      /* An object of a collection should never instantiate that collection either. */
+      if (shown == current || targets.contains(shown)) {
+        return true;
+      }
+      stack.append(shown);
+    }
+  }
+  return false;
+}
+
+static bool collection_shows(const Collection *from, const Collection *target)
+{
+  if (from == target) {
+    return true;
+  }
+  const Set<const Collection *> targets = {target};
+  Set<const Collection *> seen;
+  return collection_reaches_any(from, targets, seen);
+}
+
+bool BKE_collection_shows(const Collection *from, const Collection *target)
+{
+  return collection_shows(from, target);
+}
+
+bool BKE_object_instance_collection_cycle_check(const Object *ob, const Collection *collection)
+{
+  if (collection == nullptr) {
+    return false;
+  }
+  /* One walk from `collection`: a collection it shows (itself included) that holds `ob`. No Main
+   * needed, so data outside G_MAIN (a temporary Main) is checked the same. Off the main thread the
+   * collections' object maps (built lazily, unsynchronised) are neither built nor read. */
+  const bool main_thread = BLI_thread_is_main();
+  Vector<const Collection *> stack = {collection};
+  Vector<const Collection *> scratch;
+  Set<const Collection *> seen;
+  while (!stack.is_empty()) {
+    const Collection *current = stack.pop_last();
+    if (!seen.add(current)) {
+      continue;
+    }
+    if (main_thread ? BKE_collection_has_object(const_cast<Collection *>(current), ob) :
+                      collection_holds_object(current, ob))
+    {
+      return true;
+    }
+    stack.extend(collection_shown(current, scratch));
+  }
+  return false;
+}
+
+namespace {
+
+/** One link of the collection graph: a child link, or an object of `owner` instancing `target`. */
+struct CollectionEdge {
+  Collection *owner = nullptr;
+  CollectionChild *child = nullptr; /* A child link. */
+  Object *ob = nullptr;             /* Or an object's instance collection. */
+  Collection *target = nullptr;
+};
+
+/**
+ * The links of one dependency cycle among `bmain`'s collections (its scenes' own included), in
+ * order, the last closing it; empty when there is none. An iterative depth-first walk: unseen,
+ * gray (on the current path), black (done).
+ */
+Vector<CollectionEdge> collection_cycle_find_any(Main *bmain)
+{
+  enum { GRAY = 1, BLACK = 2 };
+  Map<Collection *, int> state;
+  struct Frame {
+    Collection *collection;
+    CollectionChild *child;
+    CollectionObject *cob;
+    CollectionEdge entry; /* How the walk came here (no owner for a root). */
+  };
+  Vector<CollectionEdge> cycle;
+  auto walk = [&](Collection *root) {
+    if (state.contains(root)) {
+      return false;
+    }
+    Vector<Frame> stack;
+    state.add(root, GRAY);
+    stack.append({root, root->children.first(), root->gobject.first(), {}});
+    while (!stack.is_empty()) {
+      Frame &frame = stack.last();
+      CollectionEdge edge;
+      edge.owner = frame.collection;
+      if (frame.child) {
+        edge.child = frame.child;
+        edge.target = frame.child->collection;
+        frame.child = frame.child->next;
+      }
+      else if (frame.cob) {
+        edge.ob = frame.cob->ob;
+        edge.target = edge.ob ? edge.ob->instance_collection : nullptr;
+        frame.cob = frame.cob->next;
+      }
+      else {
+        state.add_overwrite(frame.collection, BLACK);
+        stack.remove_last();
+        continue;
+      }
+      if (edge.target == nullptr) {
+        continue;
+      }
+      const int seen = state.lookup_default(edge.target, 0);
+      if (seen == GRAY) {
+        int first = stack.size() - 1;
+        while (stack[first].collection != edge.target) {
+          first--;
+        }
+        for (int i = first + 1; i < stack.size(); i++) {
+          cycle.append(stack[i].entry);
+        }
+        cycle.append(edge);
+        return true;
+      }
+      if (seen == 0) {
+        state.add(edge.target, GRAY);
+        /* `frame` may move with the stack's growth: nothing reads it after this. */
+        stack.append(
+            {edge.target, edge.target->children.first(), edge.target->gobject.first(), edge});
+      }
+    }
+    return false;
+  };
+  for (Scene &scene : bmain->scenes) {
+    if (scene.master_collection && walk(scene.master_collection)) {
+      return cycle;
+    }
+  }
+  for (Collection &collection : bmain->collections) {
+    if (walk(&collection)) {
+      return cycle;
+    }
+  }
+  return cycle;
+}
+
+}  // namespace
+
+/**
+ * How many collections of `bmain` (its scenes' own included) hold `ob`, by their object lists: a
+ * remap runs the repair while it has left collections' object maps dirty, which may not be read.
+ */
+static int collection_holders_count(Main *bmain, const Object *ob)
+{
+  int count = 0;
+  for (Collection &collection : bmain->collections) {
+    count += collection_holds_object(&collection, ob);
+  }
+  for (Scene &scene : bmain->scenes) {
+    count += scene.master_collection && collection_holds_object(scene.master_collection, ob);
+  }
+  return count;
+}
+
+/**
+ * Whether any collection (a scene's own included) lists `collection` as a child, or any object
+ * instances it: the links that keep a kit outside every scene alive.
+ */
+static bool collection_is_linked_in_graph(Main *bmain, const Collection *collection)
+{
+  auto lists_it = [&](const Collection &parent) {
+    for (const CollectionChild &child : parent.children) {
+      if (child.collection == collection) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const Collection &parent : bmain->collections) {
+    if (lists_it(parent)) {
+      return true;
+    }
+  }
+  for (const Scene &scene : bmain->scenes) {
+    if (scene.master_collection && lists_it(*scene.master_collection)) {
+      return true;
+    }
+  }
+  for (const Object &ob : bmain->objects) {
+    if (ob.instance_collection == collection) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The reports of the innermost #CollectionInstancingRepairReports alive (main thread only). */
+static ReportList *scoped_repair_reports = nullptr;
+
+CollectionInstancingRepairReports::CollectionInstancingRepairReports(ReportList *reports)
+    : previous_(nullptr), active_(reports != nullptr && BLI_thread_is_main())
+{
+  /* A script thread calling ID.user_remap (unsupported, but reachable) must neither abort an
+   * assert build nor point a concurrent main-thread remap's reports at its own list. A caller
+   * without a list (an RNA call from C) leaves an outer scope's list in place. */
+  if (active_) {
+    previous_ = scoped_repair_reports;
+    scoped_repair_reports = reports;
+  }
+}
+
+CollectionInstancingRepairReports::~CollectionInstancingRepairReports()
+{
+  if (active_) {
+    scoped_repair_reports = previous_;
+  }
+}
+
+/** Where a repair is reported: the list given, else the caller's scope's; none: only logged. */
+static ReportList *collection_repair_reports(ReportList *reports)
+{
+  if (reports) {
+    return reports;
+  }
+  return BLI_thread_is_main() ? scoped_repair_reports : nullptr;
+}
+
+void BKE_collection_self_link_removed_report(const Collection *owner, const ID *child)
+{
+  /* The repair's own wording (translated): the child is what the link pointed at before. */
+  if (ReportList *to = collection_repair_reports(nullptr)) {
+    BKE_reportf(to,
+                RPT_WARNING,
+                "Removed child collection '%s' of '%s': a dependency cycle",
+                child->name + 2,
+                owner->id.name + 2);
+  }
+  CLOG_WARN(&LOG,
+            "Removed child collection '%s' of '%s': remapped to its parent, a dependency cycle",
+            child->name + 2,
+            owner->id.name + 2);
+}
+
+/**
+ * Remove every link of `ob` from `owner`, by its list: a remap runs the cycle repair before
+ * #BKE_collections_object_remove_invalids, so `owner`'s object map may be missing (after a file
+ * read) or stale and tagged dirty, and building or trusting it here would assert or miss a
+ * duplicate link. Whatever map exists loses `ob`'s entry (no link of `ob` remains); a dirty tag is
+ * left for #BKE_collections_object_remove_invalids. The object cache is left to the caller, after
+ * the parents are rebuilt (freeing it walks them). Returns whether anything was removed.
+ */
+static bool collection_object_unlink_all(Collection *owner,
+                                         Object *ob,
+                                         const bool users_counted)
+{
+  bool removed = false;
+  for (CollectionObject &cob : owner->gobject.items_mutable()) {
+    if (cob.ob == ob) {
+      BLI_freelinkN(&owner->gobject, &cob);
+      if (users_counted) {
+        id_us_min(&ob->id);
+      }
+      removed = true;
+    }
+  }
+  if (removed && owner->runtime->gobject_hash) {
+    owner->runtime->gobject_hash->remove(ob);
+  }
+  return removed;
+}
+
+/** The ID memfile undo stores `collection` in: its own, or its scene's for a scene's own one. */
+static const ID *collection_undo_owner(const Collection *collection)
+{
+  if ((collection->flag & COLLECTION_IS_MASTER) && collection->owner_id) {
+    return collection->owner_id;
+  }
+  return &collection->id;
+}
+
+/** Whether `edge`'s link is one `changed` lists, and which: its membership (or child link) or the
+ * object's instance collection. */
+struct ChangedLink {
+  bool membership = false; /* The child link, or the object in `owner`. */
+  bool instance = false;   /* The object's instance collection. */
+};
+
+static ChangedLink collection_edge_changed(const CollectionEdge &edge,
+                                           const CollectionLinks &changed)
+{
+  ChangedLink found;
+  if (edge.child) {
+    found.membership = changed.contains({&edge.owner->id, &edge.target->id});
+  }
+  else {
+    found.membership = changed.contains({&edge.owner->id, &edge.ob->id});
+    found.instance = changed.contains({&edge.ob->id, &edge.target->id});
+  }
+  return found;
+}
+
+int BKE_main_collections_instancing_cycles_fix(Main *bmain,
+                                               const bool users_counted,
+                                               const CollectionLinks *changed,
+                                               ReportList *reports)
+{
+  int broken = 0;
+  /* The owners whose object caches go stale: freed only after the parents are rebuilt. */
+  Vector<Collection *> touched;
+  /* Each break removes a link of the graph, so this ends; a file with many cycles is rare. */
+  for (Vector<CollectionEdge> cycle = collection_cycle_find_any(bmain); !cycle.is_empty();
+       cycle = collection_cycle_find_any(bmain))
+  {
+    /* A link the remap rewrote (the last one on the cycle), else the one closing it. */
+    const CollectionEdge *edge = &cycle.last();
+    ChangedLink which;
+    if (changed) {
+      for (const CollectionEdge &candidate : cycle) {
+        const ChangedLink found = collection_edge_changed(candidate, *changed);
+        if (found.membership || found.instance) {
+          edge = &candidate;
+          which = found;
+        }
+      }
+    }
+    Collection *owner = edge->owner, *target = edge->target;
+    /* An object the remap put into `owner` (its own instance collection untouched) that another
+     * collection holds too leaves `owner`, keeping its instance collection, valid where else it
+     * is. Held by `owner` alone, it keeps its place and loses its instance collection below: a
+     * repair never leaves an object in no collection (lost on save). */
+    if (edge->ob && which.membership && !which.instance &&
+        collection_holders_count(bmain, edge->ob) > 1 &&
+        collection_object_unlink_all(owner, edge->ob, users_counted))
+    {
+      if (ReportList *to = collection_repair_reports(reports)) {
+        BKE_reportf(to,
+                    RPT_WARNING,
+                    "Removed object '%s' from collection '%s': it instances what shows that "
+                    "collection, a dependency cycle",
+                    edge->ob->id.name + 2,
+                    owner->id.name + 2);
+      }
+      CLOG_WARN(&LOG,
+                "Removed object '%s' from collection '%s': a dependency cycle",
+                edge->ob->id.name + 2,
+                owner->id.name + 2);
+      BKE_main_memfile_undo_id_changed_in_place(bmain, collection_undo_owner(owner));
+      touched.append(owner);
+      broken++;
+      continue;
+    }
+    if (edge->child) {
+      if (ReportList *to = collection_repair_reports(reports)) {
+        BKE_reportf(to,
+                    RPT_WARNING,
+                    "Removed child collection '%s' of '%s': a dependency cycle",
+                    target->id.name + 2,
+                    owner->id.name + 2);
+      }
+      CLOG_WARN(&LOG,
+                "Removed child collection '%s' of '%s': a dependency cycle",
+                target->id.name + 2,
+                owner->id.name + 2);
+      BLI_freelinkN(&owner->children, edge->child);
+      BKE_main_memfile_undo_id_changed_in_place(bmain, collection_undo_owner(owner));
+      touched.append(owner);
+    }
+    else {
+      if (ReportList *to = collection_repair_reports(reports)) {
+        BKE_reportf(to,
+                    RPT_WARNING,
+                    "Cleared the instance collection '%s' of object '%s': a dependency cycle",
+                    target->id.name + 2,
+                    edge->ob->id.name + 2);
+      }
+      CLOG_WARN(&LOG,
+                "Cleared the instance collection '%s' of object '%s': a dependency cycle",
+                target->id.name + 2,
+                edge->ob->id.name + 2);
+      edge->ob->instance_collection = nullptr;
+      BKE_main_memfile_undo_id_changed_in_place(bmain, &edge->ob->id);
+      BKE_collection_instancing_changed();
+      DEG_id_tag_update(&edge->ob->id, ID_RECALC_SYNC_TO_EVAL);
+    }
+    /* A collection kept alive only by a link that was there before (two kits outside every scene
+     * that instance each other in a file, an unplaced instancer's kit) would have no user left and
+     * be dropped on the next save: it gets a fake user, so a repair never loses data. Only the link
+     * removed counts: the child link, or the instance pointer cleared (an object the remap placed
+     * keeps its place and loses its own, older pointer). A link the remap itself made only returns
+     * its target to how it was before. Other references (nodes, modifiers) are not looked for, so
+     * it may keep one it did not need, never the reverse. */
+    const bool removed_rewritten = edge->child ? which.membership : which.instance;
+    if (!removed_rewritten && !ID_IS_LINKED(&target->id) && !ID_FAKE_USERS(&target->id) &&
+        !collection_is_linked_in_graph(bmain, target))
+    {
+      id_fake_user_set(&target->id);
+      BKE_main_memfile_undo_id_changed_in_place(bmain, &target->id);
+      CLOG_WARN(&LOG,
+                "Kept collection '%s' with a fake user: the removed link was its last",
+                target->id.name + 2);
+    }
+    if (users_counted) {
+      id_us_min(&target->id);
+    }
+    broken++;
+  }
+  if (broken) {
+    /* The graph is acyclic now: the parents follow the child links again, and freeing a cache
+     * (which walks them up) ends. */
+    BKE_main_collections_parent_relations_rebuild(
+        bmain, users_counted ? CollectionRepairUsers::GiveBack : CollectionRepairUsers::Keep);
+    for (Collection *collection : touched) {
+      BKE_collection_object_cache_free(bmain, collection, 0);
+    }
+  }
+  return broken;
 }
 
 bool BKE_collection_cycle_find(Collection *new_ancestor, Collection *collection)
@@ -2019,33 +2540,52 @@ bool BKE_collection_cycle_find(Collection *new_ancestor, Collection *collection)
     collection = new_ancestor;
   }
 
-  for (CollectionParent &parent : new_ancestor->runtime->parents) {
-    if (BKE_collection_cycle_find(parent.collection, collection)) {
-      return true;
+  /* `new_ancestor` and every collection above it. */
+  Set<const Collection *> ancestors;
+  Vector<const Collection *> stack = {new_ancestor};
+  while (!stack.is_empty()) {
+    const Collection *current = stack.pop_last();
+    if (!ancestors.add(current)) {
+      continue;
+    }
+    for (const CollectionParent &parent : current->runtime->parents) {
+      stack.append(parent.collection);
     }
   }
 
+  /* `collection` is above the new ancestor already. */
+  if (collection != new_ancestor && ancestors.contains(collection)) {
+    return true;
+  }
+
   /* Find possible objects in collection or its children, that would instantiate the given ancestor
-   * collection (that would also make a fully invalid cycle of dependencies). */
-  return collection_instance_find_recursive(collection, new_ancestor);
+   * collection (that would also make a fully invalid cycle of dependencies). Angelo: through
+   * nested instancers too, and any ancestor (#collection_reaches_any). */
+  Set<const Collection *> seen;
+  return collection_reaches_any(collection, ancestors, seen);
 }
 
 static bool collection_instance_fix_recursive(Collection *parent_collection,
-                                              Collection *collection)
+                                              Collection *collection,
+                                              Set<const Collection *> &visited)
 {
   bool cycles_found = false;
+  if (parent_collection == nullptr || !visited.add(parent_collection)) {
+    return cycles_found;
+  }
 
   for (CollectionObject &collection_object : parent_collection->gobject) {
     if (collection_object.ob != nullptr && collection_object.ob->instance_collection == collection)
     {
       id_us_min(&collection->id);
       collection_object.ob->instance_collection = nullptr;
+      BKE_collection_instancing_changed();
       cycles_found = true;
     }
   }
 
   for (CollectionChild &collection_child : parent_collection->children) {
-    if (collection_instance_fix_recursive(collection_child.collection, collection)) {
+    if (collection_instance_fix_recursive(collection_child.collection, collection, visited)) {
       cycles_found = true;
     }
   }
@@ -2074,8 +2614,9 @@ static bool collection_cycle_fix_recursive(Main *bmain,
 
 bool BKE_collection_cycles_fix(Main *bmain, Collection *collection)
 {
+  Set<const Collection *> visited;
   return collection_cycle_fix_recursive(bmain, collection, collection) ||
-         collection_instance_fix_recursive(collection, collection);
+         collection_instance_fix_recursive(collection, collection, visited);
 }
 
 CollectionChild *BKE_collection_child_find(Collection *parent, Collection *collection)
@@ -2115,13 +2656,14 @@ static bool collection_child_add(Main *bmain,
                                  Collection *collection,
                                  const CollectionLightLinking *light_linking,
                                  const int id_create_flag,
-                                 const bool add_us)
+                                 const bool add_us,
+                                 const bool check_cycle)
 {
   CollectionChild *child = BKE_collection_child_find(parent, collection);
   if (child) {
     return false;
   }
-  if (BKE_collection_cycle_find(parent, collection)) {
+  if (check_cycle && BKE_collection_cycle_find(parent, collection)) {
     return false;
   }
 
@@ -2194,18 +2736,36 @@ bool BKE_collection_child_remove(Main *bmain, Collection *parent, Collection *ch
   return true;
 }
 
-void BKE_collection_parent_relations_rebuild(Collection *collection)
+/** Angelo: set while a whole-Main parent rebuild runs on a graph one walk found acyclic: each
+ * child link then needs no reachability walk of its own (one per link was O(links x kit size)). */
+static thread_local bool parents_rebuild_known_acyclic = false;
+
+void BKE_collection_parent_relations_rebuild(Collection *collection,
+                                             const CollectionRepairUsers users)
 {
+  /* Angelo: children may be dropped below, after cycle checks filled the cached lists. */
+  collection->runtime->shown_generation = 0;
   for (CollectionChild &child : collection->children.items_mutable()) {
-    /* Check for duplicated children (can happen with remapping e.g.). */
-    CollectionChild *other_child = BKE_collection_child_find(collection, child.collection);
-    if (other_child != &child) {
+    /* Invalid child without a collection: it holds no user. (Angelo: handled before the duplicate
+     * check, so a second null child never reaches the give-back below.) */
+    if (child.collection == nullptr) {
       BLI_freelinkN(&collection->children, &child);
       continue;
     }
 
-    /* Invalid child, either without a collection, or because it creates a dependency cycle. */
-    if (child.collection == nullptr || BKE_collection_cycle_find(collection, child.collection)) {
+    /* Check for duplicated children (can happen with remapping e.g.). */
+    CollectionChild *other_child = BKE_collection_child_find(collection, child.collection);
+    if (other_child != &child) {
+      collection_repair_user_give_back(&child.collection->id, users);
+      BLI_freelinkN(&collection->children, &child);
+      continue;
+    }
+
+    /* Invalid child, because it creates a dependency cycle. */
+    if (!parents_rebuild_known_acyclic && BKE_collection_cycle_find(collection, child.collection)) {
+      /* Angelo: a safety net; #BKE_main_collections_instancing_cycles_fix runs first on file read
+       * and remap and accounts for the links it breaks. */
+      collection_repair_user_give_back(&child.collection->id, users);
       BLI_freelinkN(&collection->children, &child);
       continue;
     }
@@ -2223,14 +2783,15 @@ void BKE_collection_parent_relations_rebuild(Collection *collection)
   }
 }
 
-static void collection_parents_rebuild_recursive(Collection *collection)
+static void collection_parents_rebuild_recursive(Collection *collection,
+                                                 const CollectionRepairUsers users)
 {
   /* A same collection may be child of several others, no need to process it more than once. */
   if ((collection->runtime->tag & COLLECTION_TAG_RELATION_REBUILD) == 0) {
     return;
   }
 
-  BKE_collection_parent_relations_rebuild(collection);
+  BKE_collection_parent_relations_rebuild(collection, users);
   collection->runtime->tag &= ~COLLECTION_TAG_RELATION_REBUILD;
 
   for (CollectionChild &child : collection->children) {
@@ -2238,12 +2799,17 @@ static void collection_parents_rebuild_recursive(Collection *collection)
     if ((child.collection->id.tag & (ID_TAG_NO_MAIN | ID_TAG_COPIED_ON_EVAL)) != 0) {
       continue;
     }
-    collection_parents_rebuild_recursive(child.collection);
+    collection_parents_rebuild_recursive(child.collection, users);
   }
 }
 
-void BKE_main_collections_parent_relations_rebuild(Main *bmain)
+void BKE_main_collections_parent_relations_rebuild(Main *bmain, const CollectionRepairUsers users)
 {
+  /* Angelo: a file read, an undo step or a remap may have changed any instance collection. */
+  BKE_collection_instancing_changed();
+  /* Angelo: one walk of the whole graph; acyclic (as after every repair), no child link needs a
+   * reachability walk of its own below. */
+  parents_rebuild_known_acyclic = collection_cycle_find_any(bmain).is_empty();
   /* Only collections not in bmain (master ones in scenes) have no parent... */
   for (Collection &collection : bmain->collections) {
     collection.runtime->parents.free_no_destruct();
@@ -2260,7 +2826,7 @@ void BKE_main_collections_parent_relations_rebuild(Main *bmain)
     if (scene.master_collection != nullptr) {
       BLI_assert(scene.master_collection->runtime->parents.is_empty());
       scene.master_collection->runtime->tag |= COLLECTION_TAG_RELATION_REBUILD;
-      collection_parents_rebuild_recursive(scene.master_collection);
+      collection_parents_rebuild_recursive(scene.master_collection, users);
     }
   }
 
@@ -2271,9 +2837,10 @@ void BKE_main_collections_parent_relations_rebuild(Main *bmain)
       /* NOTE: we do not have easy access to 'which collections is root' info in that case, which
        * means test for cycles in collection relationships may fail here. I don't think that is an
        * issue in practice here, but worth keeping in mind... */
-      collection_parents_rebuild_recursive(&collection);
+      collection_parents_rebuild_recursive(&collection, users);
     }
   }
+  parents_rebuild_known_acyclic = false;
 }
 
 bool BKE_collection_validate(Collection *collection)

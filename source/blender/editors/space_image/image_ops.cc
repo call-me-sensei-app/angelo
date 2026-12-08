@@ -1977,10 +1977,16 @@ static void image_save_options_from_op(Main *bmain, ImageSaveOptions *opts, wmOp
 }
 
 static bool save_image_op(
-    Main *bmain, Image *ima, ImageUser *iuser, wmOperator *op, const ImageSaveOptions *opts)
+    Main *bmain,
+    Image *ima,
+    ImageUser *iuser,
+    wmOperator *op,
+    const ImageSaveOptions *opts,
+    const bool argument_path = false)
 {
   WM_cursor_wait(true);
 
+  const angelo_writers::ArgumentPath argument(argument_path ? opts : nullptr);
   bool ok = BKE_image_save(op->reports, bmain, ima, iuser, opts);
 
   WM_cursor_wait(false);
@@ -2052,6 +2058,8 @@ static wmOperatorStatus image_save_as_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
   ImageSaveData *isd;
+  /* An explicit operator argument was checked at the call. Initialization can fill a default from the image. */
+  const bool argument_path = op->customdata == nullptr && RNA_struct_property_is_set(op->ptr, "filepath");
 
   if (op->customdata) {
     isd = static_cast<ImageSaveData *>(op->customdata);
@@ -2066,7 +2074,7 @@ static wmOperatorStatus image_save_as_exec(bContext *C, wmOperator *op)
   image_save_options_from_op(bmain, &isd->opts, op);
   BKE_image_save_options_update(&isd->opts, isd->image);
 
-  save_image_op(bmain, isd->image, isd->iuser, op, &isd->opts);
+  save_image_op(bmain, isd->image, isd->iuser, op, &isd->opts, argument_path);
 
   if (isd->opts.save_copy == false) {
     BKE_image_free_packedfiles(isd->image);
@@ -2416,9 +2424,11 @@ static wmOperatorStatus image_save_sequence_exec(bContext *C, wmOperator *op)
     if (ibuf != nullptr && ibuf->userflags & IB_BITMAPDIRTY) {
       /* Angelo: each frame's file is named by the image's data (BLI_angelo_writers.hh; the re-read of 0a0d4e95743,
        * MUST-3): judged by what names it, before it is written. */
-      const angelo_writers::Input inputs[] = {{&image->id, image, "Image", "filepath"},
-                                              {&image->id, nullptr, "Image", "filepath_raw"},
-                                              {&image->id, nullptr, "Image", "source"}};
+      using angelo_writers::InputKind;
+      using angelo_writers::Property;
+      const angelo_writers::Input inputs[] = {
+          {InputKind::Location, &image->id, image, Property::Image_filepath},
+          {InputKind::Refinement, &image->id, image, Property::Image_source}};
       if (const char *refusal = angelo_writers::refusal_for(ibuf->filepath.c_str(), inputs)) {
         BKE_reportf(op->reports, RPT_ERROR, "%s: '%s'", refusal, ibuf->filepath.c_str());
         refused = true; /* That frame and the rest stay modified, unsaved: never reported as saved. */

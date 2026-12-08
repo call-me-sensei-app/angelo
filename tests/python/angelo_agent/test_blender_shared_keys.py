@@ -149,8 +149,10 @@ def main():
     __import__("angelo_agent.grant_guard").grant_guard.stand_in().new_connection('EXEC_DEFAULT', group="GENAI", provider="GOOGLE", method="API_KEY",
                                    connection_name="Studio Gemini", api_key=KEY)
     images = next(r for r in records().values() if r["mode"] == "gemini_images_api")
+    from angelo_agent import credential_binding
     pump_until(idle)
-    check("source_key_saved", fake.items.get(account_name(images["id"], profile)) == KEY)
+    check("source_key_saved", credential_binding.unpack_stored(fake.items.get(account_name(images["id"], profile))) == (
+        credential_binding.provider_route("gemini_images_api"), KEY))
     items = form_items()
     check("form_offers_the_images_key", [i for i, _ in items] == [shared_keys_ui.NEW, images["id"]]
           and "Studio Gemini" in items[1][1])
@@ -188,7 +190,8 @@ def main():
     __import__("angelo_agent.grant_guard").grant_guard.stand_in().new_connection('EXEC_DEFAULT', connection_id=coding["id"], api_key=THIRD)
     pump_until(idle)
     check("own_key_after_stranding", ui._memory_keys.get(records()[coding["id"]]["id"]) == THIRD
-          and fake.items.get(account_name(coding["id"], profile)) == THIRD)
+          and credential_binding.unpack_stored(fake.items.get(account_name(coding["id"], profile))) == (
+              credential_binding.provider_route("gemini_api"), THIRD))
     check("no_scene_changes", sorted(o.name for o in bpy.context.scene.objects) == ["Camera", "Cube", "Light"])
     addon_utils.disable("angelo_agent", default_set=False)
     report["success"] = all(report["checks"].values())

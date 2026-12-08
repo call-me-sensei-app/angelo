@@ -73,6 +73,15 @@ class WriteQueue:
         self.baking[index] = self.baking.get(index, 0) + count
         self._hold(count - moved)
 
+    def hold_for(self, index, count):
+        """Bytes held for ``index`` outside any bake (a shared set's merged arrays), until it is handed over."""
+        self.baking[index] = self.baking.get(index, 0) + count
+        self._hold(count)
+
+    def release_for(self, index):
+        """Let go of everything held for ``index`` (a target merged into a shared set)."""
+        self.held -= self.baking.pop(index, 0)
+
     def hand_over(self, index, work):
         """Target ``index`` has all its arrays: queue it for writing."""
         self.waiting.append((index, work, self.baking.pop(index, 0), write.prepare_bytes(work),
@@ -118,8 +127,10 @@ class WriteQueue:
         state["running"] -= 1
         try:
             result = future.result()
-        except Exception as error:   # Said by the job's finish; nothing is published.
-            self.error = self.error or error
+        except Exception as error:   # Said by the job's finish (by its type); nothing is published.
+            # Without its traceback: re-raised here, it would keep this frame's ``state`` (a target's channels) for as
+            # long as the job holds the error.
+            self.error = self.error or BaseException.with_traceback(error, None)   # Never an override.
             result = None
         if kind == "prepare":
             self.held -= state["bytes"]   # The handed-over arrays are gone; the channels stay until written.

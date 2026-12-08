@@ -286,6 +286,30 @@ class SnapshotIngestTests(unittest.TestCase):
         metadata.write_text(json.dumps(saved))
         self.assertEqual(self.store.inspect()["issues"], [])
 
+    def test_same_length_reused_pack_corruption_preserves_full_copy(self):
+        from angelo_agent.snapshot_store import pack_name
+        first, first_data = self.snapshot(data=blend_v1(scene_blocks(objects=8, array_bytes=256 * 1024)), ingest=False)
+        self.assertTrue(ingest_snapshot(self.store, first["id"], compress=False)["adopted"])
+        ref1 = checkpoint_ref(self.store.session_id, first["id"])
+        _, _, ids = self.chunks.manifest(ref1)
+        with self.chunks.reader() as conn:
+            pack_id, offset, stored, _, _, _ = self.chunks.locations(conn, ids)[ids[0]]
+        pack_path = self.chunks.packs / pack_name(pack_id)
+        buf = bytearray(pack_path.read_bytes())
+        orig_len = len(buf)
+        buf[offset + min(16, stored - 1)] ^= 0x01
+        pack_path.write_bytes(bytes(buf))
+        self.assertEqual(pack_path.stat().st_size, orig_len)
+
+        second, _ = self.snapshot(data=first_data, ingest=False)
+        ref2 = checkpoint_ref(self.store.session_id, second["id"])
+        with self.assertRaisesRegex(IngestError, "full copy was kept"):
+            ingest_snapshot(self.store, second["id"], compress=False)
+        self.assertNotIn("storage", self.store.load(second["id"]))
+        self.assertFalse(self.chunks.has_manifest(ref2))
+        self.assertTrue((self.store.folder(second["id"]) / "scene.blend").is_file())
+        self.assertEqual(self.recovered(self.store, self.store.load(second["id"])), first_data)
+
 
 if __name__ == "__main__":
     unittest.main()

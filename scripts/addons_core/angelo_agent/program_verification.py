@@ -15,12 +15,13 @@ from array import array
 from .program_jobs import ProgramError
 from .scene_read_values import all_finite
 from .program_commit import DATA_SWAP_RESOURCES
-from .program_transfers import MAX_RESULT_ROWS
+from .program_transfers import MAX_RESULT_ROWS, reported_setting, settings_delta
 from .program_names import CLAIMS, committed_name, private_name
-from . import stage_names, visibility_facts
+from . import exact_fence, stage_names, stage_new_objects, visibility_facts
 from .object_bounds import InstanceFacts
 from .program_dependencies import (MAX_TOTAL_VERTICES, MAX_STAGE_IDS, _bpy, _bpy_vector, _embedded_links,  # noqa: F401
-                                   _mutable_dependencies, linked_once)
+                                   _mutable_dependencies, _uid)
+
 
 
 class ProgramVerificationMixin:
@@ -30,13 +31,13 @@ class ProgramVerificationMixin:
         targets = {handle: obj for handle, obj in stage.objects.items() if handle not in deleted}
         targets.update({"$" + key.lstrip("$"): value for key, value in stage.context.aliases.items()})
         targets.update({handle: stage.scene for handle in stage.context.scene_handles})
-        replaced = {obj.as_pointer() for obj in stage.originals.values()}
-        removed = {stage.objects[handle].as_pointer() for handle in deleted}
-        overlay = ([obj for obj in self.scene.objects if obj.as_pointer() not in replaced]
-                   + [obj for obj in stage.scene.objects if obj.as_pointer() not in removed])
+        replaced = {int(obj.session_uid) for obj in stage.originals.values()}
+        removed = {int(stage.objects[handle].session_uid) for handle in deleted}
+        overlay = ([obj for obj in self.scene.objects if int(obj.session_uid) not in replaced]
+                   + [obj for obj in stage_new_objects.program_objects(stage) if int(obj.session_uid) not in removed])
         bindings = {handle: {"handle": handle, "revision": revision} for handle, revision in stage.binding["revisions"].items()}
         context = VerificationContext(targets=targets, scene_objects=overlay, bindings=bindings,
-                                      depsgraph=stage.view_layer.depsgraph)
+                                      depsgraph=stage.view_layer.depsgraph, originals=dict(stage.originals))
         context.logical_names = {handle: stage.extras.get("renames", {}).get(handle, name)
                                  for handle, name in stage.logical_names.items()}
         context.shown_name = _staged_names(stage, overrides)  # Never a private name (a check's name fields).
@@ -75,25 +76,25 @@ class ProgramVerificationMixin:
         return {"handle": scene["handle"], "name": label(self.scene.name)}
 
 
+    @exact_fence.reads_only
     def _live_value(self, owner, path):
-        from .action_properties import holder_and_name, plain, value_kind
         from . import scene_queries
-        holder, name = holder_and_name(owner, path)
-        value = getattr(holder, name)
-        if holder.bl_rna.properties[name].type == "POINTER":
-            handle = scene_queries.object_handle(value) if value is not None else None
-            return handle if value_kind(path) == "object" or handle is None else {"object": handle}
-        return plain(value)
+        return reported_setting(owner, path, scene_queries.object_handle)
 
 
+    @exact_fence.reads_only
     def _staged_value(self, stage, owner, path):
-        from .action_property import read
-        return read(stage.context, owner, path)
+        from .action_property import _reference_of
+        return reported_setting(owner, path, lambda obj: _reference_of(stage.context, obj))
 
 
     def validate(self, stage, check):
-        from .scene_validation import verify
         self._update_stage(stage)
+        return self._verify_check(stage, check)
+
+    @exact_fence.reads_only
+    def _verify_check(self, stage, check):
+        from .scene_validation import verify
         check = copy.deepcopy(check)
         guard = check.pop("__host_material", None)
         link_guard = check.pop("__host_node_links", None)
@@ -116,7 +117,7 @@ class ProgramVerificationMixin:
                                 "reason": reason}]}
         # Checks keep the names the program wrote: a staged object, material or group is read under the name
         # commit gives it (_staged_names). A guarded material is the proven slot's, whatever its name.
-        overrides = {material.as_pointer(): check["material"]} if guard is not None else None
+        overrides = {material.session_uid: check["material"]} if guard is not None else None
         if guard is not None and check["kind"] in {"material_assignment", "material_values"} and not check.get("all_faces"):
             from .program_material_facts import selected_material_report
             report = selected_material_report(material, check, holder if guard.get("rendered") else None,
@@ -145,24 +146,14 @@ class ProgramVerificationMixin:
 
 
     def final_checks(self, stage, before_apply=None):
-        """Every check commit makes before its first live write, after the stage's last evaluation.
+        """Every check commit makes before its first live write (``program_final_checks.final_checks``)."""
+        from .program_final_checks import final_checks
+        final_checks(self, stage, before_apply)
 
-        Order: evaluate the stage (drivers and depsgraph handlers can run), then,
-        reading only, in one exact fence: stage isolation and validity, the
-        controller's preparation fence (a fresh exact precondition of every
-        input), fresh revisions and fingerprints against the binding, and the
-        written settings' live values. Nothing between them can change the
-        document, so each input's closure, fingerprint, custom-link admission
-        and revision is read once and serves every check (exact_fence).
-        """
-        from . import exact_fence, program_preimages
-        self._update_stage(stage)
-        with exact_fence.fence():
-            self.check_stage(stage)
-            if before_apply is not None:
-                before_apply()
-            self.verify(stage.binding)
-            program_preimages.check(self, stage)  # Generic settings changed live since staging: stale.
+    def require_proof_current(self):
+        """Before commit's first live write: no callback-capable step began since final_checks took its proofs."""
+        from .program_final_checks import require_proof_current
+        require_proof_current(self)
 
     def prepare_commit(self, stage):
         from .exact_fence import end
@@ -183,62 +174,40 @@ class ProgramVerificationMixin:
         Commit runs it inside its exact fence, after its last stage evaluation, so
         the originals' closures it walks serve the checks that follow.
         """
-        from . import exact_fence
         with exact_fence.fence():
             self._check_stage(stage)
 
     def _check_stage(self, stage):
-        from .action_catalog import MAX_VERTICES, MAX_EDGES, MAX_FACES
-        bpy = _bpy()
-        ids = list(stage.owned_ids) + list(stage.context.created_ids)
-        if len({block.as_pointer() for block in ids}) > MAX_STAGE_IDS:
+        owned_uids = {_uid(block) for block in (*stage.owned_ids, *stage.context.created_ids)}
+        if len(owned_uids) > MAX_STAGE_IDS:
             raise ProgramError("Native stage exceeded its owned dependency budget", code='LIMIT_EXCEEDED')
-        originals = {block.as_pointer() for obj in stage.originals.values() for block in _mutable_dependencies(obj)}
-        from .stage_borrowing import resident_pointers
-        borrowed = resident_pointers(stage)  # Live materials in their recorded slots, which no kernel can write.
-        vertices, links, checked = 0, linked_once(), set()
-        for obj in stage.scene.objects:
-            if obj.library or obj.mode != "OBJECT" or obj.as_pointer() in originals:
-                raise ProgramError("Stage isolation or Object Mode validation failed", code='INTERNAL_ERROR')
-            if obj.data is not None and obj.data.as_pointer() in originals:
-                raise ProgramError("A staged object shares mutable data with the artist scene", code='INTERNAL_ERROR')
-            if obj.type == "MESH":
-                if len(obj.data.vertices) > MAX_VERTICES or len(obj.data.edges) > MAX_EDGES or len(obj.data.polygons) > MAX_FACES:
-                    raise ProgramError("The staged result exceeds native topology limits", code='LIMIT_EXCEEDED')
-                vertices += len(obj.data.vertices)
-                coordinates = array("f", [0]) * (len(obj.data.vertices) * 3)
-                obj.data.vertices.foreach_get("co", coordinates)
-                if not all_finite(coordinates):
-                    raise ProgramError("The staged result contains non-finite geometry", code='INTERNAL_ERROR')
-            if not all(math.isfinite(float(value)) for row in obj.matrix_world for value in row):
-                raise ProgramError("The staged result contains non-finite transforms", code='INTERNAL_ERROR')
-            for block in _mutable_dependencies(obj, links, borrowed):
-                if block.as_pointer() in originals:
-                    raise ProgramError("A staged mutable material, action or node group still aliases original data",
-                                       code='INTERNAL_ERROR')
-                if block.as_pointer() in checked:
-                    continue  # Data, a material or a tree linked copies share: checked with the first of them.
-                checked.add(block.as_pointer())
-                for _, _, dependency in links(block):
-                    if isinstance(dependency, bpy.types.Object) and dependency.name not in stage.scene.objects:
-                        raise ProgramError("A staged dependency points outside its isolated scene", code='INTERNAL_ERROR')
-        if vertices > MAX_TOTAL_VERTICES:
-            raise ProgramError("The staged program exceeds the combined geometry budget", code='LIMIT_EXCEEDED')
+        from .program_flesh import guard_new_memberships
+        guard_new_memberships(stage)   # A copy joining a collider collection would change contact at commit.
+        from .program_sync_commit import native_check_stage, stage_original_uids
+        from .stage_routes import admitted_uids
+        originals, admitted = stage_original_uids(stage), admitted_uids(stage)
+        if native_check_stage(stage, owned_uids, originals, admitted) is not True:
+            _check_stage_python(stage, owned_uids, originals, admitted)
         from .program_fields import layer_parent_swaps
         layer_parent_swaps(stage, DATA_SWAP_RESOURCES)  # A parented layer's inverse cannot be carried live.
         from .operator_state import reindexed_dependents
         for handle in stage.binding["writes"]:
-            if "kind:operator_run" in stage.changes.get(handle, ()) and handle in stage.objects:
+            changed = stage.changes.get(handle, set())
+            if (changed & DATA_SWAP_RESOURCES or "kind:operator_run" in changed) and handle in stage.objects:
                 reason = reindexed_dependents(stage.originals[handle], stage.objects[handle])
                 if reason:
-                    raise ProgramError("operator_run REINDEXED_DEPENDENTS: committing the staged result would detach "
+                    raise ProgramError("REINDEXED_DEPENDENTS: committing the staged result would detach "
                                        "the live object's " + reason + "; reparent or remove them first, or use "
                                        "reviewed Python", code='UNSUPPORTED')
+        from .program_memberships import validate_planned_collections
+        validate_planned_collections(self, stage)
 
 
     def delta(self, stage):
         from .action_camera_light import object_settings
-        added = [obj for obj in stage.scene.objects if not any(obj == value for value in stage.objects.values())]
+        from .program_preimages import seal
+        seal(self, stage)
+        added = stage_new_objects.new_objects(stage)
         deleted = [handle for handle in stage.extras.get("deleted", ()) if handle in stage.objects]
         modified = [modified_row(handle, stage.logical_names[handle], resources)
                     for handle, resources in stage.changes.items() if handle in stage.objects and handle not in deleted]
@@ -308,7 +277,7 @@ class ProgramVerificationMixin:
                                                             else None for slot in after.material_slots]}
             if resources & {"armature", "pose"} and before.type == "ARMATURE":
                 from .bone_state import changes
-                live_names = {obj.as_pointer(): stage.logical_names[key] for key, obj in stage.objects.items()}
+                live_names = {obj.session_uid: stage.logical_names[key] for key, obj in stage.objects.items()}
                 item["changes"]["bones"] = changes(before, after, live_names)
             if resources & {"particles", "modifiers"} and any(m.type == "PARTICLE_SYSTEM" for m in after.modifiers):
                 from .action_particles import delta as particle_rows
@@ -325,19 +294,16 @@ class ProgramVerificationMixin:
             if handle in stage.extras.get("collections", {}):
                 item["changes"]["collections"] = {"before": stage.extras.get("live_memberships", {}).get(handle),
                                                   "after": stage.extras.get("memberships", {}).get(handle)}
-            properties = touched_paths(resources)
+            properties = settings_delta(self, stage, before, after, resources)
             if properties:
-                item["changes"]["properties"] = {path: {"before": self._live_value(before, path),
-                                                         "after": self._staged_value(stage, after, path)}
-                                                  for path in properties}
+                item["changes"]["properties"] = properties
             if resources & DATA_SWAP_RESOURCES and before.data is not None and before.data.users > 1:
                 item["changes"]["shared_data"] = {"users_before": before.data.users,
                                                   "policy": "Only this object receives the edited copy; other users keep the original data"}
             details.append(item)
         if scene_row is not None:
-            changes = {"properties": {
-                path: {"before": self._live_value(self.scene, path), "after": self._staged_value(stage, stage.scene, path)}
-                for path in touched_paths(stage.changes[scene_row["handle"]])}}
+            changes = {"properties": settings_delta(
+                self, stage, self.scene, stage.scene, stage.changes[scene_row["handle"]])}
             if "world" in stage.changes[scene_row["handle"]]:
                 from .action_world import COMMITTED_NAME, intended_image, summary
                 live_world = self.scene.world
@@ -369,6 +335,46 @@ class ProgramVerificationMixin:
         return data
 
 
+def _check_stage_python(stage, owned_uids, originals=frozenset(), admitted=frozenset()):
+    from .action_catalog import MAX_VERTICES, MAX_EDGES, MAX_FACES
+    from .program_sync_commit import stage_dependency_links
+    bpy = _bpy()
+    vertices, links, checked = 0, stage_dependency_links(stage, owned_uids, originals, admitted), set()
+    object_links = {_uid(obj) for obj in stage.scene.objects} | admitted
+    for obj in stage.scene.objects:
+        uid = _uid(obj)
+        if obj.library or obj.mode != "OBJECT" or uid in originals or uid not in owned_uids:
+            raise ProgramError("Stage isolation or Object Mode validation failed", code='INTERNAL_ERROR')
+        data = obj.data
+        private_data = data is not None and _uid(data) not in admitted
+        if private_data and _uid(data) in originals:
+            raise ProgramError("A staged object shares mutable data with the artist scene", code='INTERNAL_ERROR')
+        if obj.type == "MESH" and data is not None:
+            if len(data.vertices) > MAX_VERTICES or len(data.edges) > MAX_EDGES or len(data.polygons) > MAX_FACES:
+                raise ProgramError("The staged result exceeds native topology limits", code='LIMIT_EXCEEDED')
+            vertices += len(data.vertices)
+            if private_data:
+                coordinates = array("f", [0]) * (len(data.vertices) * 3)
+                data.vertices.foreach_get("co", coordinates)
+                if not all_finite(coordinates):
+                    raise ProgramError("The staged result contains non-finite geometry", code='INTERNAL_ERROR')
+        if not all(math.isfinite(float(value)) for row in obj.matrix_world for value in row):
+            raise ProgramError("The staged result contains non-finite transforms", code='INTERNAL_ERROR')
+        for block in _mutable_dependencies(obj, links, admitted):
+            uid = _uid(block)
+            if uid in originals or (not block.is_embedded_data and uid not in owned_uids):
+                raise ProgramError("A staged mutable material, action or node group still aliases original data",
+                                   code='INTERNAL_ERROR')
+            if uid in checked:
+                continue  # Data, a material or a tree linked copies share: checked with the first of them.
+            checked.add(uid)
+            for _, _, dependency in links(block):
+                if isinstance(dependency, bpy.types.Object) and _uid(dependency) not in object_links:
+                    raise ProgramError("A staged dependency points outside its isolated scene", code='INTERNAL_ERROR')
+    if vertices > MAX_TOTAL_VERTICES:
+        raise ProgramError("The staged program exceeds the combined geometry budget", code='LIMIT_EXCEEDED')
+
+
 def _mentions_private(value):
     if isinstance(value, dict):
         return any(_mentions_private(item) for item in value.values())
@@ -382,13 +388,13 @@ def _staged_names(stage, overrides=None):
 
     A declared object reads its pending rename or live name, a new object its claim, a staged material or node
     group the live one it stands for (or, for a copy commit keeps, the exact name reserved for it), anything else
-    its public name. ``overrides``: ID pointer -> name, for a guarded material proven by its slot.
+    its public name. ``overrides``: ID session number -> name, for a guarded material proven by its slot.
     """
-    declared = {obj.as_pointer(): handle for handle, obj in stage.objects.items()}
+    declared = {obj.session_uid: handle for handle, obj in stage.objects.items()}
     fixed = dict(overrides or {})
 
     def shown(block):
-        pointer = block.as_pointer()
+        pointer = block.session_uid
         if pointer in fixed:
             return fixed[pointer]
         if pointer in declared:

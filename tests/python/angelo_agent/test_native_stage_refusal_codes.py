@@ -37,7 +37,17 @@ KERNEL_FAMILIES = ("action_", "anim_", "node_", "bone_", "particle_", "operator_
 # ``Controller.request_tool`` answers an unclassified ValueError as VALIDATION; a kernel only repeats them on the
 # same canonical arguments, which already passed.
 ADMISSION_ONLY = {"action_bones_spec.py", "action_camera_light_spec.py", "action_catalog.py", "action_operator_spec.py",
-                  "action_schema_types.py", "batch_spec.py", "node_edit_spec.py", "node_graph_rules.py"}
+                  "action_schema_types.py", "batch_spec.py", "node_edit_spec.py", "node_graph_rules.py",
+                  # Wave 4-5 kinds' canonical_* validators (action_catalog / action_w4_registry); their kernels
+                  # import only constants and non-raising helpers from them. arrange_program_aliases runs in
+                  # program_spec.validate_program and the plan check, both at admission.
+                  "action_anime_spec.py", "action_boolean_spec.py", "action_mesh_hygiene_spec.py",
+                  "action_parametric_spec.py", "action_placement_spec.py", "action_spatial_spec.py",
+                  "action_studio_spec.py", "action_ergonomics.py"}
+# Admission validators inside a module whose other functions run while a program stages.
+ADMISSION_FUNCTIONS = {("action_selectors.py", "validate_face_selector"),
+                       ("action_selectors.py", "validate_edge_selector"),
+                       ("action_npr_nodes.py", "validate_color_ramp_stops")}   # Through node_graph_rules.
 # Internal invariants: an unexpected state the host cannot explain. Each raise site carries INTERNAL_ERROR, which
 # raises the recovery barrier as any other internal fault does (as plain ValueErrors they were read
 # as UNKNOWN). The one left reads a canonical result row its own kernel built.
@@ -66,7 +76,7 @@ class KernelRefusalsAreClassified(unittest.TestCase):
             if not path.name.startswith(KERNEL_FAMILIES) or path.name in ADMISSION_ONLY:
                 continue
             offenders += ["%s:%d %s()" % (path.name, line, function) for function, line in plain_raises(path)
-                          if (path.name, function) not in INVARIANTS]
+                          if (path.name, function) not in INVARIANTS | ADMISSION_FUNCTIONS]
         self.assertEqual(offenders, [], "a deliberate refusal raised while a program stages needs its closed code: "
                                         "raise RefusalError(message, code=...)")
 

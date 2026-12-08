@@ -53,7 +53,7 @@ class CheckpointRestorePlanMixin:
             records = inventory["checkpoints"]
             if not selected.get("boundary") and any("sequence" not in entry for record in records for entry in record["files"]):
                 raise ValueError("Legacy file-write timing cannot be proved; its scene/history are preserved, but this combined restore is unavailable")
-            kinds = checkpoints.current_kinds(records)
+            kinds = checkpoints.current_kinds(records, store=self)
             versions = [(entry["sequence"], record, entry) for record in records for entry in record["files"]
                         if entry.get("phase", "ready") == "ready" and
                         entry.get("sequence", 0) > selected.get("boundary", 0)]
@@ -61,20 +61,26 @@ class CheckpointRestorePlanMixin:
             for record in records:
                 for entry in record["files"]:
                     if entry.get("phase") == "ready":
-                        key = entry["root"], entry["path"]
+                        resolved_root = self._target_root(entry, recorded_at=record.get("created"))
+                        key = str(resolved_root), entry["path"]
                         if key not in latest or entry["effect_sequence"] > latest[key][1]["effect_sequence"]:
                             latest[key] = record, entry
             targets, backup_owners, effect_owners = {}, {}, {}
             for _, record, entry in sorted(versions, key=lambda value: value[0]):
                 store = self._session_store(record["session_id"])
-                evidence = checkpoints.planned_entry(entry, kinds)
-                target = store._target(evidence)
+                allow_cross_chat = record.get("purpose") == "safety" and record.get("protected") is True
+                recorded_at = record.get("created")
+                evidence = checkpoints.planned_entry(entry, kinds, store=store, recorded_at=recorded_at)
+                target = store._target(evidence, recorded_at=recorded_at, allow_cross_chat=allow_cross_chat)
                 key = str(target)
                 if key not in targets:
                     targets[key] = (target, store.folder(record["id"]) / entry["backup"], evidence)
                     backup_owners[key] = checkpoints._JournalOwner(record["session_id"], record["id"],
-                                                                   checkpoints.version_key(entry))
-                    source, effect = latest[(entry["root"], entry["path"])]
+                                                                   checkpoints.version_key(entry),
+                                                                   recorded_at=recorded_at,
+                                                                   allow_cross_chat=allow_cross_chat)
+                    resolved_root = store._target_root(evidence, recorded_at=recorded_at)
+                    source, effect = latest[(str(resolved_root), entry["path"])]
                     effect_owners[key] = checkpoints._JournalOwner(source["session_id"], source["id"],
                                                                    checkpoints.version_key(effect),
                                                                    effect["effect_sequence"])
@@ -109,15 +115,18 @@ class CheckpointRestorePlanMixin:
                 raise ValueError("The file restore plan changed; inspect it again before restoring")
             return self._restore(fresh, participants=participants)
 
-    def _record_restored_effect(self, item, *, owner, absent=False):
+    def _record_restored_effect(self, item, *, owner, absent=False, recorded_at=None):
         # Update only last-effect evidence, never the before-image sequence/kind.
         # UI safety versions consequently remain the earliest Undo Restore image.
         from . import checkpoints
         if not checkpoints.holds_transaction(self.root) or type(owner) is not checkpoints._JournalOwner:
             raise ValueError("Restored effects require their exact preflight owner")
         records = self._inventory(validate_targets=False)["checkpoints"]
+        target_root = str(self._target_root(item, recorded_at=recorded_at))
         versions = [(entry["effect_sequence"], record, entry) for record in records for entry in record["files"]
-                    if entry.get("phase") == "ready" and (entry["root"], entry["path"]) == (item["root"], item["path"])]
+                    if entry.get("phase") == "ready"
+                    and (str(self._target_root(entry, recorded_at=record.get("created"))), entry["path"])
+                    == (target_root, item["path"])]
         if not versions:
             raise ValueError("A restored file has no ordered recovery owner")
         _, source, entry = max(versions, key=lambda value: value[0])

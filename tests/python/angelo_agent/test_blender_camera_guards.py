@@ -53,7 +53,7 @@ from angelo_agent import scene_queries as queries  # noqa: E402
 from angelo_agent.action_camera_light_spec import orbit_location  # noqa: E402
 from angelo_agent.scene_settings import scene_handle, settings_revision  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 
 report = {"checks": {}, "cases": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path,
           "version": bpy.app.version_string, "check_ms": []}
@@ -153,7 +153,7 @@ def orbit_program(build, before_commit=None):
             finally:
                 report["check_ms"].append(round((time.perf_counter() - start) * 1000, 4))
         with patch.object(camera_guards, "verify", measured):
-            bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+            commit_qa_job(job)
         staged = job.result or staged
     bpy.context.view_layer.update()
     return ({"status": staged.get("status"), "error": str(staged.get("error") or ""),
@@ -389,7 +389,7 @@ def unkeyed_writes():
             staged = job.poll()
             if staged.get("final") or staged.get("ready_to_commit"):
                 break
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
         result = job.result or staged
         written = list(target.location)
         window.scene.frame_set(2)

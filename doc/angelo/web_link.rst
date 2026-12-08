@@ -67,8 +67,10 @@ The adapter
 
   That is how the page keeps its own state on an object through a rename. Saved files never carry it, and the
   hooks act on no other export. Baked materials reach live scenes as on every engine (``export_baked.EXPORT_IDS``).
-* **Nothing is copied** into the project (``PLUGIN_SOURCE`` None). The + menu row **Add Angelo Link to a Three.js
-  project…** checks the folder, puts ``npm i -D @call-me-sensei/angelo`` on the clipboard, names the Vite plugin to add
+* **Nothing is copied** into the project (``PLUGIN_SOURCE`` None). Chat bar :menuselection:`+ --> Share --> Game
+  engine live link --> Add
+  Angelo Link to a Three.js project…` checks the folder, puts ``npm i -D @call-me-sensei/angelo`` on the clipboard,
+  names the Vite plugin to add
   and turns the link on. Angelo never runs npm and never edits a Vite config.
 
 Live frames

@@ -285,6 +285,38 @@ class SnapshotStoreTests(unittest.TestCase):
         with self.store.writer():
             pass
 
+    def test_nested_store_writer_on_same_thread_is_rejected_before_recovery(self):
+        put(self.store, REF_A, self.base, compress=False)
+        extra = os.urandom(64 * 1024)
+        extra_key = digest(extra)
+        recover_calls = []
+        orig_recover = snapshot_store_writer.StoreWriter.recover
+
+        def spy_recover(writer_self):
+            recover_calls.append(writer_self)
+            return orig_recover(writer_self)
+
+        with patch.object(snapshot_store_writer.StoreWriter, "recover", spy_recover):
+            with self.store.writer() as outer:
+                self.assertEqual(len(recover_calls), 1)
+                outer.add(extra_key, extra, compress=False)
+                # Nested writer on same thread (same or separate SnapshotStore instance) must fail BEFORE recover().
+                with self.assertRaisesRegex(StoreBusy, "cannot nest"):
+                    with self.store.writer():
+                        pass
+                with self.assertRaisesRegex(StoreBusy, "cannot nest"):
+                    with SnapshotStore(self.root).writer():
+                        pass
+                self.assertEqual(len(recover_calls), 1, "nested writer must be rejected before recover() runs")
+                # Outer writer's uncommitted pack bytes remain intact and commit cleanly.
+                outer.commit_manifest(REF_B, whole(extra), len(extra), [extra_key])
+        self.assertEqual(restored(self.store, REF_B, extra), extra)
+        # Opening a writer while holding a pinned read view on the same thread is also refused.
+        with self.store.locked():
+            with self.assertRaisesRegex(StoreBusy, "cannot nest"):
+                with self.store.writer():
+                    pass
+
     def test_unsupported_schema_is_refused(self):
         put(self.store, REF_A, self.base)
         with closing(sqlite3.connect(str(self.store.directory / "index.sqlite"))) as db, db:
@@ -360,6 +392,55 @@ class IndexSideFileTests(unittest.TestCase):
             with self.subTest(name), self.seen(name, nlink=0):
                 with self.assertRaisesRegex(ValueError, "invalid file/link"):
                     self.store.has_manifest(REF_A)
+
+    def test_retried_backs_off_progressively_instead_of_tight_spinning(self):
+        import angelo_agent.snapshot_store as snapshot_store
+
+        expected_pauses = (0.0, 0.001, 0.002, 0.005, 0.015, 0.04, 0.1)
+        events, calls = [], 0
+
+        def recover_after_three():
+            nonlocal calls
+            calls += 1
+            events.append(("check", calls))
+            if calls <= 3:
+                raise snapshot_store._Vanished("index.sqlite-shm")
+            return "ok"
+
+        with patch.object(time, "sleep", side_effect=lambda delay: events.append(("sleep", delay))):
+            self.assertEqual(snapshot_store._retried(recover_after_three), "ok")
+        self.assertEqual(snapshot_store.MAX_INDEX_CHECKS, 8)
+        self.assertEqual(snapshot_store._INDEX_RETRY_PAUSES, expected_pauses)
+        self.assertEqual(events, [
+            ("check", 1), ("sleep", 0.0),
+            ("check", 2), ("sleep", 0.001),
+            ("check", 3), ("sleep", 0.002),
+            ("check", 4),
+        ])
+
+        events, calls = [], 0
+
+        def always_vanish():
+            nonlocal calls
+            calls += 1
+            events.append(("check", calls))
+            raise snapshot_store._Vanished("index.sqlite-shm")
+
+        with patch.object(time, "sleep", side_effect=lambda delay: events.append(("sleep", delay))):
+            with self.assertRaisesRegex(ValueError, r"^Snapshot storage contains an invalid file/link$"):
+                snapshot_store._retried(always_vanish)
+        self.assertEqual(events, [
+            ("check", 1), ("sleep", 0.0),
+            ("check", 2), ("sleep", 0.001),
+            ("check", 3), ("sleep", 0.002),
+            ("check", 4), ("sleep", 0.005),
+            ("check", 5), ("sleep", 0.015),
+            ("check", 6), ("sleep", 0.04),
+            ("check", 7), ("sleep", 0.1),
+            ("check", 8),
+        ])
+        self.assertEqual(sum(1 for kind, _ in events if kind == "check"), 8)
+        self.assertEqual(sum(1 for kind, _ in events if kind == "sleep"), 7)
 
     def test_every_attack_shape_stays_refused(self):
         self.assertTrue(self.present())

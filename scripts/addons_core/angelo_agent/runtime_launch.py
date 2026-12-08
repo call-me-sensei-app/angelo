@@ -15,11 +15,11 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from . import agent_runtime, owned_paths, product_env, runtime_environment, shared_replace, team_runtime
+from . import agent_runtime, credential_binding, owned_paths, product_env, runtime_environment, shared_replace, team_runtime
 from .chat_settings import default_effort
 from .cli_runtime import with_runtime_path
 from .protocol import RpcError
-from .provider_registry import TEAM_MODES, custom_provider, is_endpoint, runtime_wire, spec_for
+from .provider_registry import TEAM_MODES, billing_kind, custom_provider, is_endpoint, runtime_wire, spec_for
 from .storage import native_profile_directory, private_profile, valid_profile_directory
 
 
@@ -32,20 +32,23 @@ def child_environment(mode, api_key=""):
     # or prompt-cache TTL (runtime_environment.py lists them with sources).
     env = runtime_environment.inherited(os.environ)
     # The app sets these per child; an inherited copy under any spelling is dropped.
-    for suffix in ("XAI_API_KEY", "MINIMAX_API_KEY", "KIMI_API_KEY", "GEMINI_API_KEY", "TEAM_GRANT_KEY", "ENDPOINT_KEY"):
+    for suffix in ("XAI_API_KEY", "MINIMAX_API_KEY", "MINIMAX_PLAN_KEY", "KIMI_API_KEY", "KIMI_CODE_KEY",
+                   "GEMINI_API_KEY", "TEAM_GRANT_KEY", "ENDPOINT_KEY"):
         product_env.clear(suffix, env)
     # Angelo's own secrets (``*_SECRET``: the cache-key secrets) reach no child, whose shell tools could read them.
     for name in [name for name in env if name.upper().startswith(_PRODUCT) and name.upper().endswith("SECRET")]:
         del env[name]
     team_runtime.apply_policy(env, mode)  # Refuses a forbidden personal runtime; adds the policy's TLS roots.
     if mode == "claude_api":
-        env["ANTHROPIC_API_KEY"] = api_key
+        env["ANTHROPIC_API_KEY"] = credential_binding.clean_key(api_key, mode=mode, format_rules=False) if api_key else ""
     elif mode in TEAM_MODES:
         team_runtime.apply_environment(env, mode, api_key)  # Its gateway route: the one endpoint a child receives.
     elif is_endpoint(mode):
+        if api_key:
+            api_key = credential_binding.clean_key(api_key, mode=mode, format_rules=False)
         team_runtime.apply_endpoint_environment(env, mode, api_key)  # Its organization's server, and only its host.
     elif custom_provider(mode) and api_key:
-        env[spec_for(mode)["env_key"]] = api_key
+        env[spec_for(mode)["env_key"]] = credential_binding.clean_key(api_key, mode=mode, format_rules=False)
     return env
 
 
@@ -170,8 +173,32 @@ def passed_on(configuration):
     return passed
 
 
-def codex_command(executable, mode, state_dir, reuse_login=True, connection_id=None, api_key="", native_profile=None):
-    """Overrides are process-local; they do not edit the user's CLI configuration."""
+def _spec_with_models(spec, models):
+    """Apply verified credential-scoped model windows (e.g. Kimi Code tier limits) onto a copy of ``spec``."""
+    windows = {m["id"]: m["context_window"] for m in models
+               if isinstance(m, dict) and isinstance(m.get("id"), str)
+               and type(m.get("context_window")) is int and m["context_window"] > 0}
+    if not windows:
+        return spec
+    updated = [dict(m, context_window=windows[m["id"]]) if m["id"] in windows else m for m in spec.get("models", ())]
+    return dict(spec, models=updated)
+
+
+def codex_command(executable, mode, state_dir, reuse_login=True, connection_id=None, api_key="", native_profile=None,
+                  extended_context_1m=False, models=None, write_catalog=None):
+    """Overrides are process-local; they do not edit the user's CLI configuration.
+
+    A personal server is looked up once for the whole launch (``endpoint_pin.one_launch``): the provider entry's URL
+    and the environment's ``NO_PROXY`` name the same address.
+    """
+    from .endpoint_pin import one_launch
+    with one_launch():
+        return _codex_command(executable, mode, state_dir, reuse_login, connection_id, api_key, native_profile,
+                              extended_context_1m=extended_context_1m, models=models, write_catalog=write_catalog)
+
+
+def _codex_command(executable, mode, state_dir, reuse_login, connection_id, api_key, native_profile,
+                   extended_context_1m=False, models=None, write_catalog=None):
     env = profile_environment(child_environment(mode, api_key), mode, state_dir, reuse_login, connection_id, native_profile)
     from .agent_runtime import is_agent_runtime
     # Angelo's own runtime: no loader variables, and on Linux programs only from root-owned folders.
@@ -236,6 +263,18 @@ def codex_command(executable, mode, state_dir, reuse_login=True, connection_id=N
         # the next one. Off by default; set so a person's own config.toml can't turn it on for Angelo's threads.
         "features.instant_interrupt": "false",
     }
+    from . import context_rebase
+    try:
+        billing = billing_kind(mode)
+    except ValueError:
+        billing = None
+    compact_limit = context_rebase.codex_auto_compact_limit(
+        extended_context_1m=(extended_context_1m is True), billing=billing)
+    if compact_limit is not None:
+        # Default 400K efficient context ceiling (352K auto-compact); Codex takes min(limit, 0.9 * window),
+        # so smaller-window models compact earlier. Omitted for LOCAL endpoints or 1M opt-in so Codex uses
+        # each model's full native catalog context window (up to 1M where supported).
+        overrides["model_auto_compact_token_limit"] = str(compact_limit)
     if HOLD_DYNAMIC_TOOLS:
         # Top level on purpose: a Codex without the key (the person's own) ignores it.
         overrides["code_mode_hold_dynamic_tools"] = json.dumps(list(HOLD_DYNAMIC_TOOLS))
@@ -247,6 +286,9 @@ def codex_command(executable, mode, state_dir, reuse_login=True, connection_id=N
         overrides["cli_auth_credentials_store"] = '"keyring"'
     if custom_provider(mode):
         spec = spec_for(mode)
+        endpoint = is_endpoint(mode)
+        if models and not endpoint:
+            spec = _spec_with_models(spec, models)
         wire = runtime_wire(mode)
         if wire:   # A wire only Angelo's agent runtime has (Gemini): never the person's own Codex.
             if agent_runtime.kind(executable) == "own" or not agent_runtime.supports_wire(wire):
@@ -259,21 +301,29 @@ def codex_command(executable, mode, state_dir, reuse_login=True, connection_id=N
                           "web_search": '"live"' if spec.get("web_search") else '"disabled"',
                           "model_reasoning_effort": json.dumps(default_effort(spec["models"][0]["efforts"],
                                                                               spec["models"][0]["id"]))})
-        if spec["models"][0].get("context_window"):
-            overrides["model_context_window"] = str(spec["models"][0]["context_window"])
+        if not endpoint or spec.get("personal_endpoint"):
+            # Registry providers and personal endpoints set a process-wide context window (personal servers carry
+            # their fixed PERSONAL_CONTEXT cap). An organization custom endpoint lists mixed models (e.g. an unmapped
+            # GPT beside a mapped 1M alias): each mapped model declares its own window in model_catalog_json so a
+            # process-wide override never widens unrelated models on the same endpoint.
+            context_window = max((m.get("context_window") or 0 for m in spec["models"]), default=0)
+            if context_window:
+                overrides["model_context_window"] = str(context_window)
         overrides.update(team_runtime.model_provider_entry(mode))
-        endpoint = is_endpoint(mode)
         if endpoint:   # No process-wide effort: a mapped model's turns state theirs, an unmapped one's none (its
             # server's own default, never a level the model may refuse; chat_settings.codex_turn_options).
             overrides.pop("model_reasoning_effort", None)
-        if endpoint or wire:   # Each model gets the metadata of the model it is (endpoint_catalog), from the
-            # catalog of its wire: an endpoint's mapped models, and a registry connection's on Angelo's own wire.
-            from . import runtime_relay
-            from .endpoint_catalog import write
-            # A worker's launch is rebuilt by Angelo (runtime_plan), which writes the catalog for the child it runs.
-            catalog = None if runtime_relay.relayed() else write(executable, spec, home, wire=wire, own=not endpoint)
+        from . import endpoint_catalog, runtime_relay
+        if endpoint_catalog.needs_catalog(spec, wire=wire, endpoint=endpoint):
+            # Each model gets the metadata of the model it is (endpoint_catalog): an endpoint's mapped models,
+            # a registry connection on Angelo's own wire (Gemini), and non-catalog Responses providers (MiniMax,
+            # Kimi, Grok) whose windows exceed Codex's 272K fallback cap. A worker's launch is rebuilt by Angelo
+            # (runtime_plan), which writes the catalog for the child it runs.
+            should_write = (not runtime_relay.relayed()) if write_catalog is None else bool(write_catalog)
+            catalog = endpoint_catalog.write(
+                executable, spec, home, wire=wire, own=not endpoint) if should_write else None
             if catalog:
-                overrides["model_catalog_json"] = json.dumps(catalog)
+                overrides["model_catalog_json"] = toml_string(catalog)
     if bundled_runtime:
         # Ignored, the person's config.toml still decides what their sign-in reads (SIGN_IN_KEYS, SIGN_IN_FEATURES:
         # where it is kept, the keyring backend, the organization's rules), which Angelo reuses,

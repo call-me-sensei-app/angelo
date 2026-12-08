@@ -593,6 +593,16 @@ class MTLCommandBufferManager {
     return num_active_cmd_bufs;
   }
 
+  id<MTLCommandBuffer> get_active_command_buffer() const
+  {
+    return active_command_buffer_;
+  }
+
+  id<MTLCommandBuffer> get_last_submitted_command_buffer() const
+  {
+    return last_submitted_command_buffer_;
+  }
+
   void wait_until_active_command_buffers_complete()
   {
     while (get_active_command_buffer_count()) {

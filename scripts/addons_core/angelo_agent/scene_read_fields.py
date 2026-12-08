@@ -45,11 +45,17 @@ MODIFIER_FIELDS = {
     "SURFACE_DEFORM": ("target", "falloff", "strength", "vertex_group", "is_bound"),
     "NODES": ("node_group", "use_pin_to_last", "use_apply_on_spline", "bake_target"),
     "TENSION": ("rest_source", "shape_key", "rest_attribute", "attribute_name", "edge_attribute_name", "smooth_iterations"),
+    "FLESH": ("collection", "strength", "collider_influence", "joint_bulge", "joint_tighten", "use_crease_contact", "contact_bulge", "bulge_radius",
+              "softness", "vertex_group", "invert_vertex_group", "smooth_iterations",
+              "show_expanded", "is_active", "use_pin_to_last", "use_apply_on_spline"),
 }
 
 # Every semantic field of these types is listed above, so their revisions are exact.
 REVISION_MODIFIERS = frozenset({"BEVEL", "SUBSURF", "MIRROR", "SOLIDIFY", "ARRAY", "BOOLEAN", "ARMATURE", "TRIANGULATE", "WELD",
-                                "DECIMATE", "WEIGHTED_NORMAL", "SHRINKWRAP", "DISPLACE", "SCREW", "CURVE", "REMESH"})
+                                "DECIMATE", "WEIGHTED_NORMAL", "SHRINKWRAP", "DISPLACE", "SCREW", "CURVE", "REMESH", "FLESH"})
+
+# These collection pointers read their members as bounded geometry dependencies.
+MODIFIER_OBJECT_COLLECTIONS = {"FLESH": ("collection",)}
 
 CONSTRAINT_COMMON_FIELDS = ("owner_space", "target_space", "space_object", "space_subtarget", "influence", "mute", "enabled")
 CONSTRAINT_TARGET_FIELDS = ("target", "subtarget")
@@ -64,12 +70,20 @@ CONSTRAINT_TYPE_FIELDS = {
     "COPY_SCALE": CONSTRAINT_TARGET_FIELDS + ("use_x", "use_y", "use_z", "power", "use_make_uniform", "use_offset", "use_add"),
     "COPY_TRANSFORMS": CONSTRAINT_BONE_TARGET_FIELDS + ("remove_target_shear", "mix_mode"),
     "LIMIT_LOCATION": CONSTRAINT_LIMIT_FIELDS + CONSTRAINT_AXIS_LIMIT_FIELDS,
-    "LIMIT_ROTATION": CONSTRAINT_LIMIT_FIELDS + ("use_limit_x", "use_limit_y", "use_limit_z", "euler_order", "use_legacy_behavior"),
+    # use_swing_twist_y: the Swing Twist (Y) mode; is_twist_posing_limit: Limit While Posing's ownership mark.
+    "LIMIT_ROTATION": CONSTRAINT_LIMIT_FIELDS + ("use_limit_x", "use_limit_y", "use_limit_z", "euler_order", "use_legacy_behavior",
+                                                 "use_swing_twist_y", "is_twist_posing_limit"),
     "LIMIT_SCALE": CONSTRAINT_LIMIT_FIELDS + CONSTRAINT_AXIS_LIMIT_FIELDS,
     "TRACK_TO": CONSTRAINT_BONE_TARGET_FIELDS + ("track_axis", "up_axis", "use_target_z"),
     "DAMPED_TRACK": CONSTRAINT_BONE_TARGET_FIELDS + ("track_axis",),
     "CHILD_OF": CONSTRAINT_TARGET_FIELDS + ("use_location_x", "use_location_y", "use_location_z", "use_rotation_x", "use_rotation_y",
                                             "use_rotation_z", "use_scale_x", "use_scale_y", "use_scale_z", "set_inverse_pending", "inverse_matrix"),
+    # Every field KinematicConstraint adds to Constraint (rna_constraint.cc): without them an IK rig, Angelo's own IK
+    # controls included, had no exact revision, so no typed program could bind it.
+    "IK": CONSTRAINT_TARGET_FIELDS + ("iterations", "pole_target", "pole_subtarget", "pole_angle", "weight", "orient_weight",
+                                      "chain_count", "use_tail", "reference_axis", "use_location", "lock_location_x",
+                                      "lock_location_y", "lock_location_z", "use_rotation", "lock_rotation_x", "lock_rotation_y",
+                                      "lock_rotation_z", "use_stretch", "ik_type", "limit_mode", "distance"),
 }
 
 # Unsupported types still expose closed descriptive metadata, not an exact revision.
@@ -83,7 +97,8 @@ CONSTRAINT_FIELDS = ("target", "subtarget", "pole_target", "pole_subtarget", "sp
 
 NODE_FIELDS = ("operation", "blend_type", "data_type", "distribution", "subsurface_method", "interpolation",
                 "projection", "projection_blend", "extension", "attribute_name", "uv_map", "space", "vector_type",
-                "convert_from", "convert_to", "clamp_type", "use_clamp", "use_clamp_result", "use_clamp_factor",
+                "convert_from", "convert_to", "clamp_type", "use_clamp", "clamp", "clamp_result", "clamp_factor",
+                "interpolation_type",
                 "use_alpha", "use_map_range", "invert", "normalize", "mode", "component", "domain", "factor_mode",
                 "target", "is_active_output", "object", "from_instancer", "noise_dimensions", "noise_type")
 
@@ -118,7 +133,8 @@ CAMERA_FIELDS = ("type", "lens", "lens_unit", "ortho_scale", "sensor_fit", "sens
                  "show_composition_golden_tria_a", "show_composition_golden_tria_b", "show_composition_harmony_tri_a",
                  "show_composition_harmony_tri_b")
 CAMERA_DOF_FIELDS = ("use_dof", "focus_object", "focus_subtarget", "focus_distance", "aperture_fstop",
-                     "aperture_blades", "aperture_rotation", "aperture_ratio")
+                     "aperture_blades", "aperture_rotation", "aperture_ratio", "use_autofocus", "autofocus_point",
+                     "autofocus_rack_time")
 CAMERA_STEREO_FIELDS = ("convergence_mode", "pivot", "interocular_distance", "convergence_distance",
                         "use_spherical_stereo", "use_pole_merge", "pole_merge_angle_from", "pole_merge_angle_to")
 # Union across light subtypes; readers skip fields a subtype does not expose.

@@ -99,7 +99,7 @@ function Invoke-Gcloud([string[]]$Arguments, [switch]$Optional) {
         if ($Optional) { Write-Warning $failed } else { throw $failed }
     }
 }
-function Read-Facts { if (Test-Path (Join-Path $state "facts.json")) { Get-Content (Join-Path $state "facts.json") -Raw | ConvertFrom-Json } else { $null } }
+function Read-Facts { Read-BenchFacts }   # The receipt in the CLIs' administrators-only folder (windows_bench_cli.ps1).
 . (Join-Path $PSScriptRoot "windows_bench_tools.ps1")
 . (Join-Path $PSScriptRoot "windows_bench_preboot.ps1")   # Assert-PrebootReady, Wait-PrebootCandidate (functions only)
 . (Join-Path $PSScriptRoot "windows_release_toolchain.ps1")   # the release build folder's name (functions only)
@@ -115,7 +115,7 @@ function Read-SentCommit {
     $script:commit = Get-SentCommit $SourceDir
     $script:short = if ($commit) { $commit.Substring(0, [Math]::Min(12, $commit.Length)) } else { "unknown" }
 }
-$connections = Join-Path $bench "connections"
+$connections = Join-Path $bench ($storeName = Get-BenchStoreName)   # Or a store a request names (windows_bench_tools.ps1).
 $python313 = "C:\Python313\python.exe"
 $finalRuns = Join-Path $SourceDir "tests\python\angelo_agent\final_runs.py"
 $installDir = "C:\Program Files\Angelo"
@@ -124,9 +124,8 @@ $installDir = "C:\Program Files\Angelo"
 function Prepare-Bench([string]$ClaudeVersion, [string]$CodexVersion, [string]$StockUrl, [string]$Bundle,
                        [string]$CandidateMsi, [string]$CandidateSha256, [string]$Sources, [string[]]$Only = @()) {
     # Only facts.json's object is returned: everything a step prints goes to the host.
-    # 1. Tools: Node (npm for Claude Code), Python 3.13 (uv, the MCP install), uv.
-    Refresh-Path
-    if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { & choco install -y --no-progress nodejs-lts | Out-Host; Refresh-Path }
+    Use-BenchSafePath $bench   # 1. Tools: Node (npm), Python 3.13 (uv, the MCP install), uv; no program found in the bench.
+    if (-not (Test-Path -LiteralPath $BenchNode)) { & choco install -y --no-progress nodejs-lts | Out-Host; Use-BenchSafePath $bench }
     if (-not (Test-Path $python313)) { & choco install -y --no-progress python313 --params "/InstallDir:C:\Python313" | Out-Host }
     $uv = "C:\Python313\Scripts\uv.exe"
     if (-not (Test-Path $uv)) { Invoke-Checked $python313 @("-m", "pip", "install", "--disable-pip-version-check", "-q", "uv==0.9.5") | Out-Host }
@@ -138,9 +137,8 @@ function Prepare-Bench([string]$ClaudeVersion, [string]$CodexVersion, [string]$S
     $codex = Install-StockCodex $bench $CodexVersion
     # Both sides use these two executables: the harness by path, Angelo through PATH (its own discovery; a release
     # build runs its own agent runtime for Codex).
-    Add-MachinePath (Split-Path $claude.path)
-    Add-MachinePath (Split-Path $codex.path)
-    if ($codex.ripgrep) { Add-MachinePath (Split-Path $codex.ripgrep) }
+    Set-BenchCliPath $bench @(@((Split-Path $claude.path), (Split-Path $codex.path)) + @(if ($codex.ripgrep) { Split-Path $codex.ripgrep }) | Select-Object -Unique)
+    $cliTrust = Assert-BenchCliTrusted $python313 (Join-Path $SourceDir "scripts\addons_core") @{ claude = $claude.path; codex = $codex.path }
     # 3-4. Only when a selected step runs the MCP side (final_runs_plan.py needs; -Only is angelo-bench-only's globs,
     #      none = every step): the gates and smokes run Angelo's side alone, and stock Blender (download.blender.org
     #      had no 5.3.0 while 5.3 was in beta, 2026-11-04) would fail a preparation that never uses it.
@@ -182,6 +180,7 @@ function Prepare-Bench([string]$ClaudeVersion, [string]$CodexVersion, [string]$S
         $frozen = [ordered]@{ folder = $candidate; build = "angelo-release-build.json" }
     }
     $receipt = Get-Content (Join-Path $candidate "RECEIPT.json") -Raw | ConvertFrom-Json
+    $named = "$(Get-Meta 'angelo-bench-campaign' '')".Trim(); if ($named -cnotmatch '^([a-z0-9][a-z0-9-]{0,47})?$') { throw "metadata angelo-bench-campaign '$named': lowercase letters, digits and - only (48 at most)" }
     $facts = [ordered]@{ commit = $commit; candidate = $candidate; campaign = (Join-Path $bench ("campaign-" + (Split-Path $candidate -Leaf).Replace("candidate-", "")))
         harness_python = $harnessPython; candidate_version = @($receipt.version)[0]; candidate_executable_sha256 = $receipt.executable_sha256
         candidate_source = $frozen
@@ -189,9 +188,11 @@ function Prepare-Bench([string]$ClaudeVersion, [string]$CodexVersion, [string]$S
         stock_blender = $(if ($stock) { $stock.path } else { "" }); mcp_server_dir = $(if ($mcp) { $mcp.server_dir } else { "" })
         mcp_addon_dir = $(if ($mcp) { $mcp.addon_dir } else { "" }); mcp_side = [bool]$needs.mcp_side; only = @($Only); api_key_accounts = @($needs.api_key_accounts)
         oneshot_sources = $(if ($oneshot) { $oneshot.folder } else { "" })
-        tools = [ordered]@{ claude = $claude; codex = $codex; stock_blender = $stock; mcp = $mcp; oneshot_sources = $oneshot
-            node = "$(& node.exe --version)"; npm = "$(& npm.cmd --version)"; python = "$(& $python313 --version)"; uv = "$(& $uv --version)" } }
-    $facts | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $state "facts.json")
+        tools = [ordered]@{ claude = $claude; codex = $codex; cli_trust = $cliTrust; stock_blender = $stock; mcp = $mcp; oneshot_sources = $oneshot
+            node = "$(& $BenchNode --version)"; npm = "$(& $BenchNpm --version)"; python = "$(& $python313 --version)"; uv = "$(& $uv --version)" } }
+    if ($named) { $facts.campaign += "-$named" }   # A run's own campaign beside the candidate's (final_runs.rst)
+    $json = $facts | ConvertTo-Json -Depth 6
+    Set-Content (Join-Path $state "facts.json") $json; Write-BenchFacts $json
     New-Item -ItemType Directory -Force $connections | Out-Null
     return $facts
 }
@@ -208,6 +209,7 @@ if ($Setup) {
 if ($SignIn) {
     $facts = Read-Facts
     if (-not $facts) { throw "The machine is not prepared (windows_final_runs.ps1 -Setup, or 'gcp_windows_validate.sh bench prep')" }
+    Refresh-Path; Assert-BenchCliTrusted $python313 (Join-Path $SourceDir "scripts\addons_core") $facts | Out-Null   # Before either CLI runs, on today's PATH.
     $ErrorActionPreference = "Continue"   # The CLIs write prompts to stderr.
     $prepared = (& $facts.harness_python $finalRuns prepare-connections --connections-dir $connections) -join "`n" | ConvertFrom-Json
     if (-not $prepared) { throw "final_runs.py prepare-connections failed" }
@@ -256,17 +258,20 @@ if ($Session) {
     try {
         Start-Transcript -Path $log -Append | Out-Null
         Read-SentCommit
-        $facts = Read-Facts
-        $campaign = $facts.campaign; $candidate = $facts.candidate
+        $facts = Read-BenchSessionFacts (Join-Path $out "CLI-TRUST-$Nonce.json")
+        $campaign = $facts.campaign; $candidate = $facts.candidate; $resumed = $campaign
+        if (Get-BenchSessionInput) { $resumed = "" }   # A session command takes its programs from the receipt alone.
         $env:ANGELO_SOURCE_COMMIT = $commit
         $env:PYTHONUTF8 = "1"
         $env:PYTHONDONTWRITEBYTECODE = "1"
         # The one-shot tests' source pictures, checked by Prepare-Bench (the bench user's own profile has none).
         if ($facts.oneshot_sources) { $env:ANGELO_ONESHOT_SOURCES = $facts.oneshot_sources }
         $py = $facts.harness_python
+        # As this session's user, with the candidate's own add-on, before any trial or key: a refused CLI ends it here.
+        Assert-BenchSessionClis $py $facts $resumed (Join-Path $out "CLI-TRUST-$Nonce.json")
         $gateKey = Use-GateKey $py $SourceDir $bench @($facts.api_key_accounts) "load"   # Before any trial; unloaded below.
         if (Get-BenchSessionInput) {   # The request's own session command (windows_bench_session_command.ps1).
-            $code = Invoke-BenchSessionCommand (Join-Path $bench "session-$Nonce") (Join-Path $state "facts.json") $connections
+            $code = Invoke-BenchSessionCommand (Join-Path $bench "session-$Nonce") $BenchCliFacts $connections
         } else {
         if (-not (Test-Path (Join-Path $campaign "CONFIG.json"))) {
             # The campaign's scope is the machine's selection (angelo-bench-only): without an MCP side, init needs no
@@ -280,7 +285,7 @@ if ($Session) {
             if ($gateKey) { $initArgs += $gateKey }
             Invoke-Checked $py $initArgs
         }
-        $select = @()
+        $select = @(); Use-BenchCheckedConfig $facts $py $campaign   # The programs this run reads, checked again after init.
         foreach ($glob in ((Get-Meta "angelo-bench-only" "").Split(" ") | Where-Object { $_ })) { $select += @("--only", $glob) }
         if ($Mode -eq "run") {
             $started = [datetime]::Parse((Get-Content (Join-Path $state "started-$Nonce")))
@@ -293,8 +298,8 @@ if ($Session) {
             $code = $LASTEXITCODE
             & $py $finalRuns headroom --output $campaign
         }
-        & $py $finalRuns status --output $campaign
-        & $py $finalRuns report --output $campaign | Set-Content (Join-Path $campaign "REPORT.json")
+        & $py $finalRuns status --output $campaign @select
+        & $py $finalRuns report --output $campaign @select | Set-Content (Join-Path $campaign "REPORT.json")
         }
     } catch {
         $reason = "$_"
@@ -303,6 +308,7 @@ if ($Session) {
     } finally {
         try { Use-GateKey $py $SourceDir $bench @($facts.api_key_accounts) "unload" | Out-Null }
         catch { $reason = (@($reason, "the gate key was not removed: $_") | Where-Object { $_ }) -join "; " }
+        Write-BenchCandidateInventory $py $facts (Join-Path $out "CANDIDATE-INVENTORY-$Nonce.json") $Nonce   # After the last trial.
         # One line, the stage reads its end ("exit code: 0" only for a session that did not fail).
         Set-Content (Join-Path $out "DONE-$Nonce") ("$Mode exit code: $code" + $(if ($reason) { " (failed: $($reason -replace '\s+', ' '))" } else { "" }))
         Stop-Transcript | Out-Null
@@ -351,12 +357,7 @@ $waitMinutes = [int](Get-Meta "angelo-bench-candidate-wait-minutes" "0")
 $stockUrl = Get-Meta "angelo-bench-stock-url" "https://download.blender.org/release/Blender5.2/blender-5.2.2-windows-x64.zip"
 if (-not $candidateMsi -and $waitMinutes -gt 0) {
     if ($mode -notin "prep", "prepdry") { throw "pre-boot (angelo-bench-candidate-wait-minutes) is for prep or prepdry, not $mode" }
-    $ready = Assert-PrebootReady $stockUrl @((Get-Meta "angelo-bench-only" "").Split(" ") | Where-Object { $_ })
-    $readyFile = Join-Path $state "PREBOOT-READY"
-    Set-Content $readyFile "ready $(Get-Date -Format o): signed in ($($ready.accounts -join ' ')); no Angelo installed; stock: $($ready.stock); commit $short"
-    Write-Host "== pre-boot ready: $(Get-Content $readyFile)"
-    Invoke-Gcloud @("storage", "cp", "--quiet", $readyFile, "gs://$Bucket/result/PREBOOT-READY")
-    $candidateMsi = Wait-PrebootCandidate $waitMinutes
+    $candidateMsi = Wait-PrebootCandidate $waitMinutes $nonce $commit $stockUrl @((Get-Meta "angelo-bench-only" "").Split(" ") | Where-Object { $_ })
     Set-Content $startedFile (Get-Date -Format o)   # The request's hours (angelo-bench-hours) start with its candidate.
     Write-Host "== pre-boot: the candidate is $candidateMsi"
 }
@@ -372,7 +373,7 @@ if (Test-Path $taken) {
 } else {
     [ordered]@{ msi = $candidateMsi; sha256 = $candidateSha } | ConvertTo-Json | Set-Content $taken
 }
-$frozenAlready = $candidateSha -and (Test-Path (Join-Path $bench ("candidate-msi-" + $candidateSha.Substring(0, 12) + "\RECEIPT.json")))
+$frozenAlready = $candidateSha -match '^[0-9a-f]{64}$' -and (Test-Path (Join-Path $bench ("candidate-msi-" + $candidateSha.Substring(0, 12) + "\RECEIPT.json")))
 if ($candidateMsi -like "gs://*" -and -not $frozenAlready) {
     $local = Join-Path $bench ("download\" + (Split-Path $candidateMsi -Leaf))
     New-Item -ItemType Directory -Force (Split-Path $local) | Out-Null
@@ -390,12 +391,12 @@ if ($mode -eq "prepdry" -and (Test-Path (Join-Path $state "session-$nonce"))) { 
 if ($mode -in "prep", "prepdry") {
     # A machine signed in before keeps its sign-ins: the accounts its marker names are checked again as -SignIn
     # checks them (check-sign-in: the CLIs' files exist; nothing is read), and the marker stays when they pass.
-    $marker = Join-Path $connections "SIGNED-IN"
+    $marker = Join-Path $connections "SIGNED-IN"; Confirm-NamedStore $facts $storeName $connections $marker   # A named store's.
     if (Test-Path $marker) {
         $line = @(Get-Content $marker | Where-Object { $_ -match "^accounts:" })[0]
         $accounts = @(if ($line) { ($line -replace "^accounts:", "").Split(" ") | Where-Object { $_ -in "claude", "chatgpt" } })
         if ($accounts.Count -eq 0) { $accounts = @("claude", "chatgpt") }   # An older marker names none: both.
-        $check = @($finalRuns, "check-sign-in", "--connections-dir", $connections) + @($accounts | ForEach-Object { @("--account", $_) })
+        $check = @($finalRuns, "check-sign-in", "--connections-dir", $connections, "--claude", $facts.claude, "--codex", $facts.codex) + @($accounts | ForEach-Object { @("--account", $_) })
         if ((Invoke-Native $facts.harness_python $check) -eq 0) {
             $kept = Join-Path $state "SIGNED-IN-KEPT"
             Set-Content $kept "signed in $(@(Get-Content $marker)[0]); checked again $(Get-Date -Format o): $($accounts -join ' ')"
@@ -404,9 +405,9 @@ if ($mode -in "prep", "prepdry") {
             if ($mode -eq "prep") { exit 0 }
             Write-Host "== prepdry: prepared and signed in; the dry run follows in this request"
         } elseif ($mode -eq "prepdry") {
-            throw "prepdry refused: the earlier sign-in ($($accounts -join ', ')) is incomplete: run 'bench prep' and sign in over RDP"
+            throw "prepdry refused: sign-in expired or missing on $env:COMPUTERNAME ($($accounts -join ', ')); check-sign-in above says which: the maintainer signs in again over RDP (bench prep)"
         } else {
-            Write-Host "== the earlier sign-in ($($accounts -join ', ')) is incomplete: waiting for -SignIn again"
+            Write-Host "== SIGN-IN EXPIRED or missing on $env:COMPUTERNAME ($($accounts -join ', ')); check-sign-in above says which: waiting for -SignIn again"
             Remove-Item $marker
         }
     } elseif ($mode -eq "prepdry") {
@@ -459,16 +460,16 @@ if (-not (Test-Path $prepared)) {
         # The bootstrap's preparation deadline waits while this file exists: the one walk can outlast it.
         $walking = Join-Path $state "granting-$nonce"
         Set-Content $walking (Get-Date -Format o)
-        & icacls.exe $bench /grant "${benchGroup}:(OI)(CI)M" /T /C
+        & $BenchIcacls $bench /grant "${benchGroup}:(OI)(CI)M" /T /C
         $walkExit = $LASTEXITCODE
         Remove-Item $walking -ErrorAction SilentlyContinue
         if ($walkExit -eq 0) { Set-Content $granted (Get-Date -Format o) }   # Any item refused: walked again next send.
     }
     # The sign-ins, every send: connections and each <account>-connections (bench_api_key.py's, made owner-only in a session:
     # the next send's new user was refused it). A file moved in, or a folder whose rights do not inherit, gets the group.
-    Get-ChildItem $bench -Directory -Filter "*connections" | ForEach-Object { & icacls.exe $_.FullName /grant "${benchGroup}:(OI)(CI)M" /T /C /Q | Out-Null }
-    foreach ($folder in $SourceDir, $logs) { & icacls.exe $folder /grant "${benchGroup}:(OI)(CI)M" /C /Q | Out-Null }
-    if (Test-Path $sessionDir) { & icacls.exe $sessionDir /grant "${benchGroup}:(OI)(CI)M" /T /C /Q | Out-Null }   # A session command's folder.
+    Get-ChildItem $bench -Directory -Filter "*connections" | ForEach-Object { & $BenchIcacls $_.FullName /grant "${benchGroup}:(OI)(CI)M" /T /C /Q | Out-Null }
+    foreach ($folder in $SourceDir, $logs) { & $BenchIcacls $folder /grant "${benchGroup}:(OI)(CI)M" /C /Q | Out-Null }
+    if (Test-Path $sessionDir) { & $BenchIcacls $sessionDir /grant "${benchGroup}:(OI)(CI)M" /T /C /Q | Out-Null }   # A session command's folder.
     if (-not (Test-Path "HKLM:\SOFTWARE\Microsoft\ServerManager")) { New-Item "HKLM:\SOFTWARE\Microsoft\ServerManager" | Out-Null }
     Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\ServerManager" DoNotOpenServerManagerAtLogon 1 -Type DWord
     $command = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}" -Session -SourceDir "{1}" -Mode {2} -Nonce {3}' -f $PSCommandPath, $SourceDir, $mode, $nonce
@@ -494,5 +495,6 @@ if ($cleanup) { Write-Host "== $($cleanup -join '; ')"; $result = "$result; $($c
 if (Test-Path $campaign) { Invoke-Gcloud @("storage", "rsync", "--recursive", $campaign, "gs://$Bucket/bench/$short") -Optional }
 if (Get-BenchSessionInput) { Publish-BenchSessionCommand $sessionDir $Bucket $nonce }
 Invoke-Gcloud @("storage", "cp", "--quiet", (Join-Path $state "facts.json"), "gs://$Bucket/bench/facts-$short.json") -Optional
+foreach ($kept in "CLI-TRUST", "CANDIDATE-INVENTORY") { $file = Join-Path $out "$kept-$nonce.json"; if (Test-Path $file) { Invoke-Gcloud @("storage", "cp", "--quiet", $file, "gs://$Bucket/bench/$($kept.ToLowerInvariant())-$short-$nonce.json") -Optional } }
 if ($result -notmatch "exit code: 0$") { exit 1 }
 exit 0

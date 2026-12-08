@@ -51,6 +51,88 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
                 self.assertEqual(outcome[2], [], "no error report")
                 self.assertEqual(self.shown, [SPOT], "the hint on the control")
 
+    def test_a_key_before_its_control_armed_refuses_quietly_and_hints_to_press_again(self):
+        """Return on a control the person Tabbed to that just came into view: C records the key there (the spot's
+        last field), the operator refuses without "Only your own click…", and the key's hint shows (2.2.0)."""
+        key_spot = SPOT + (True,)
+        for idname in AUDIT:
+            with self.subTest(operator=idname):
+                self.shown.clear()
+                twin.unarmed_press("canvas.plan_go", self.guard.value_digest("go"), key_spot)
+                outcome = self.guard.ticketed("canvas.", "plan_go", "go", self.execute, idname)
+                self.assertEqual(outcome[:2], ({'CANCELLED'}, []), "nothing granted")
+                self.assertEqual(outcome[2], [], "no error report")
+                self.assertEqual(self.shown, [key_spot], "the key's hint on the control")
+
+    def test_a_key_python_holds_back_shows_the_hint_c_recorded(self):
+        """A grant within the surface's own shield (approval_arming.key_lands): the key does nothing, and the hint
+        C recorded for it shows; a key C recorded nothing for (not the person's) shows none."""
+        self.hints.key_refused("canvas.", "approve", "call")
+        self.assertEqual(self.shown, [], "no record: no hint")
+        twin.unarmed_press("canvas.approve", self.guard.value_digest("call"), SPOT + (True,))
+        self.hints.key_refused("canvas.", "approve", "call")
+        self.assertEqual(self.shown, [SPOT + (True,)])
+        self.hints.key_refused("canvas.", "approve", "call")
+        self.assertEqual(len(self.shown), 1, "taken once")
+
+    def test_a_key_on_focus_the_draw_moved_refuses_quietly_and_says_tab_reaches_it(self):
+        """Studio's draw handed focus on (no C focus): a grant the key reaches refuses with no error report, and the
+        hint says Tab reaches the control (the review of 395860caf94, N4)."""
+        spot = SPOT + ("tab",)
+        for idname in AUDIT:
+            with self.subTest(operator=idname):
+                self.shown.clear()
+                outcome = self.hints.answer_at(spot, self.execute, idname)
+                self.assertEqual(outcome[:2], ({'CANCELLED'}, []), "nothing granted")
+                self.assertEqual(outcome[2], [], "no error report")
+                self.assertEqual(self.shown, [spot])
+
+    def test_a_key_on_a_focus_c_no_longer_holds_refuses_quietly_and_says_tab_reaches_it(self):
+        """Claude review of R1's first-key fix, SHOULD-1, and of 05bcc65efe9, S1: C dropped the focus the surface still
+        rings (the window left and come back to, an agent's script or tool, a popover closed, a scroll), with or
+        without a redraw since: at the key C is asked again, and a grant the key reaches refuses quietly with "Press
+        Tab to reach this button" (a text field's: the click hint), never "Only your own click…". C still holding it,
+        another surface, control or value, or an agent's call: as before."""
+        from angelo_agent import agent_tool_scope, grant_focus, live_windows
+        self.addCleanup(grant_focus._shown.clear)
+        guard = self.guard._authority().GUARD
+        digest = self.guard.value_digest("call")
+        regions = (SPOT[1:] + ("canvas.approve", digest, True),)
+        holds, asked = [], []   # What C answers at the key (nothing held here unless a case says so), and what it
+        patcher = patch.object(guard, "focus", lambda *args: asked.append(args) or bool(holds))   # was asked.
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        window = live_windows.Address(SPOT[0])
+        grant_focus.report(SimpleNamespace(focus=lambda *a: True), window, "chat:1", "canvas.approve", digest,
+                           regions, False)   # C took it at the draw (the person's Tab); it dropped it since, unredrawn.
+        for idname in AUDIT:
+            with self.subTest(operator=idname):
+                self.shown.clear()
+                outcome = self.hints.key_answer(window, "chat:1", "canvas.approve", "call", self.execute, idname)
+                self.assertEqual(outcome, ({'CANCELLED'}, [], []), "nothing granted, no error report")
+                self.assertEqual(self.shown, [SPOT + ("tab",)])
+                # C is asked about exactly that focus (Claude review of 0f143cd8ea6, NIT-3): window, surface, control,
+                # value and whether it moves, as the draw reported it.
+                self.assertEqual(asked[-1], (SPOT[0], "chat:1", "canvas.approve", digest, False))
+        self.shown.clear()
+        self.hints.key_answer(window, "chat:1", "canvas.approve", "call", self.execute, next(iter(AUDIT)), hint=None)
+        self.assertEqual(self.shown, [SPOT], "a text field's Return: the click hint")
+        self.shown.clear()
+        self.hints.key_refused("canvas.", "approve", "call", window=window, surface="chat:1")   # Python's shield.
+        self.assertEqual(self.shown, [SPOT + ("tab",)])
+        idname = next(iter(AUDIT))
+        self.shown.clear()
+        for others in (("chat:2", "canvas.approve", "call"), ("chat:1", "canvas.review", "call"),
+                       ("chat:1", "canvas.approve", "other")):   # Another surface, control or value: as before.
+            self.assertIn(self.guard.NOT_YOURS, self.hints.key_answer(window, *others, self.execute, idname)[2])
+        with agent_tool_scope.agent_tool():
+            self.assertIn(self.guard.NOT_YOURS, self.hints.key_answer(window, "chat:1", "canvas.approve", "call",
+                                                                       self.execute, idname)[2])
+        holds.append(True)   # C still holds it: the key is as it always was.
+        self.assertIn(self.guard.NOT_YOURS, self.hints.key_answer(window, "chat:1", "canvas.approve", "call",
+                                                                   self.execute, idname)[2])
+        self.assertEqual(self.shown, [])
+
     def test_a_click_reaching_no_grant_shows_no_hint(self):
         twin.unarmed_press("canvas.details", self.guard.value_digest(None), SPOT)
         self.assertEqual(self.guard.ticketed("canvas.", "details", None, lambda: "opened"), "opened")

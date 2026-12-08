@@ -6,8 +6,10 @@
  * What a writer may write when its data is the script's, and what Angelo may make below a place C accepts
  * (doc/angelo/script_confinement.rst, "Output paths in data"; the re-reads of 9dcfb883ebb and f9f24cc6ffd).
  *
- * `BPY_angelo_guard_output_allowed(path, owner, data, prop)`: a place C says Angelo may write, what the person typed
- * into THAT property (its pattern covers its own expansions, vouches.cc), or a NEW file below an anchor C accepts
+ * `BPY_angelo_guard_output_allowed(path, owner, data, prop, steering)`: what the person typed into THAT property
+ * (its pattern covers its own expansions, vouches.cc); when the path carries script provenance, never a place
+ * the script itself could not change (`Folders::steered`); then a place C says
+ * Angelo may write, or a NEW file below an anchor C accepts
  * (the open document's folder, or the folder of a file the person named): made here, exclusively, each missing
  * folder too, following no link, named as written, and recorded as Angelo's (so its own later frames are
  * rewritten), never over an existing file of the person's. Writers ask it only when the data they read is the
@@ -36,15 +38,20 @@
 
 #include "BKE_main.hh"
 
+#include "BLI_angelo_writers.hh"
 #include "BLI_fileops.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_string.hh"
 #include "BLI_threads.hh"
 
+#include "RNA_prototypes.hh"
+
 #include "bpy_angelo_guard_confine.hh"
 #include "bpy_angelo_guard_confine_intern.hh"
+#include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
 #include "bpy_angelo_guard_confine_vouches.hh"
+#include "bpy_rna.hh"
 
 namespace blender::angelo_guard {
 
@@ -232,44 +239,50 @@ bool angelo_calling_now()
   return !confined_now() && !frames_confined();
 }
 
+PyObject *writer_allowed_for(PyObject *args,
+                             const char *method,
+                             bool (*allowed)(const char *, const ID *, const void *, const char *, int))
+{
+  PyObject *path_arg, *owner_arg, *data_arg;
+  const char *identifier;
+  if (!PyArg_ParseTuple(args, "OOOs", &path_arg, &owner_arg, &data_arg, &identifier)) {
+    return nullptr;
+  }
+  if (!angelo_calling_now()) {
+    refuse(GUARD, method);
+    return nullptr;
+  }
+  const std::string path = text_of(path_arg);
+  const PointerRNA *owner = pyrna_struct_as_ptr(owner_arg, RNA_ID);
+  if (owner == nullptr) {
+    return nullptr;
+  }
+  const PointerRNA *data = pyrna_struct_as_ptr(data_arg, RNA_AnyType);
+  if (data == nullptr) {
+    return nullptr;
+  }
+  if (owner->data == nullptr || data->data == nullptr || data->owner_id != owner->data) {
+    PyErr_Format(PyExc_ValueError, "%s: expected RNA data belonging to the given Blender ID", method);
+    return nullptr;
+  }
+  return PyBool_FromLong(!path.empty() &&
+                         allowed(path.c_str(),
+                                 static_cast<const ID *>(owner->data),
+                                 data->data,
+                                 identifier,
+                                 0 /* Steered by no chat. */));
+}
+
 }  // namespace
 
 PyObject *guard_output_allowed_for(PyObject * /*self*/, PyObject *args)
 {
-  PyObject *path_arg;
-  unsigned long long owner = 0, data = 0;
-  const char *identifier = nullptr;
-  if (!PyArg_ParseTuple(args, "OKKs:output_allowed_for", &path_arg, &owner, &data, &identifier)) {
-    return nullptr;
-  }
-  if (!angelo_calling_now()) {
-    refuse(GUARD, "output_allowed_for");
-    return nullptr;
-  }
-  const std::string path = text_of(path_arg);
-  return PyBool_FromLong(!path.empty() && BPY_angelo_guard_output_allowed(path.c_str(),
-                                                                         reinterpret_cast<const ID *>(owner),
-                                                                         reinterpret_cast<const void *>(data),
-                                                                         identifier));
+  return writer_allowed_for(args, "output_allowed_for", BPY_angelo_guard_output_allowed);
 }
 
 PyObject *guard_folder_allowed_for(PyObject * /*self*/, PyObject *args)
 {
-  PyObject *path_arg;
-  unsigned long long owner = 0, data = 0;
-  const char *identifier = nullptr;
-  if (!PyArg_ParseTuple(args, "OKKs:folder_allowed_for", &path_arg, &owner, &data, &identifier)) {
-    return nullptr;
-  }
-  if (!angelo_calling_now()) {
-    refuse(GUARD, "folder_allowed_for");
-    return nullptr;
-  }
-  const std::string path = text_of(path_arg);
-  return PyBool_FromLong(!path.empty() && BPY_angelo_guard_folder_allowed(path.c_str(),
-                                                                         reinterpret_cast<const ID *>(owner),
-                                                                         reinterpret_cast<const void *>(data),
-                                                                         identifier));
+  return writer_allowed_for(args, "folder_allowed_for", BPY_angelo_guard_folder_allowed);
 }
 
 /** `make_dir_beside(anchor, name, mode=0o700)`: the folder `name` (one or more fixed parts) below `anchor`, made by C
@@ -377,7 +390,38 @@ static bool make_new_below_anchor(const std::string &plain, const std::string &k
   return !make_below(anchor, parts, true, 0777, false).empty();
 }
 
-bool BPY_angelo_guard_output_allowed(const char *path, const ID *owner, const void *data, const char *prop)
+/* A write whose path a script set lands only where the script itself could have written (the review of 9533c52a698,
+ * SHOULD-1; the break-it of 20b6e6f205f, MUST-2): never in a private folder (Angelo's state, a fixed folder kept for
+ * Angelo's own writes, every chat's folder but the writing chat's own), a startup folder (the updates folder among
+ * them), a tool-output folder (downloads) or a share. The writing chat is the one whose code began the write's job
+ * (from any of its threads), or whose region runs here; the person's later write runs for none, so every chat's
+ * folder is closed to it. `may_write` answers for Angelo's own writers, which those folders exist for; a writer on
+ * the script's path is not one of them. */
+static bool steered_refused(const std::string &plain, const int steering)
+{
+  if (steering == angelo_writers::NOT_STEERED) {
+    return false;
+  }
+  /* A chat's own folder only when that chat alone set the path and writes now: chat A pointing B's data into B's
+   * folder makes B's later render or save write there for A (the review of 84b94a1a65c, M1). */
+  const int chat = chat_for_steered_write(steering, writing_chat());
+  return folders().steered(plain, chat) != Refusal::None;
+}
+
+/** A typed path authorizes the output in that property. A steered write into a chat folder still needs its chat. */
+static bool typed_output_allowed(const std::string &key,
+                                 const std::string &plain,
+                                 const ID *owner,
+                                 const void *data,
+                                 const char *prop,
+                                 const int steering)
+{
+  return prop != nullptr && vouches::matches_typed(key, typed_tag(owner, data, prop)) &&
+         (steering == angelo_writers::NOT_STEERED || !folders().in_chat_folders(plain));
+}
+
+bool BPY_angelo_guard_output_allowed(
+    const char *path, const ID *owner, const void *data, const char *prop, const int steering)
 {
   if (path == nullptr || path[0] == '\0') {
     return false;
@@ -390,17 +434,25 @@ bool BPY_angelo_guard_output_allowed(const char *path, const ID *owner, const vo
   if (key.empty()) {
     return false;
   }
-  if (may_write(plain)) {
+  /* What the person typed into THAT property (its pattern covers its own frames and template values). */
+  if (typed_output_allowed(key, plain, owner, data, prop, steering)) {
     return true;
   }
-  /* What the person typed into THAT property (its pattern covers its own frames and template values). */
-  if (prop != nullptr && vouches::matches_typed(key, typed_tag(owner, data, prop))) {
+  if (steered_refused(plain, steering)) {
+    return false;
+  }
+  if (may_write(plain)) {
     return true;
   }
   return make_new_below_anchor(plain, key);
 }
 
-bool BPY_angelo_guard_folder_allowed(const char *dir, const ID *owner, const void *data, const char *prop)
+static bool folder_allowed_impl(const char *dir,
+                                const ID *owner,
+                                const void *data,
+                                const char *prop,
+                                const int steering,
+                                const bool create)
 {
   if (dir == nullptr || dir[0] == '\0') {
     return false;
@@ -413,11 +465,14 @@ bool BPY_angelo_guard_folder_allowed(const char *dir, const ID *owner, const voi
   if (key.empty()) {
     return false;
   }
+  if (typed_output_allowed(key, plain, owner, data, prop, steering)) {
+    return true; /* The folder the person typed into THAT property. */
+  }
+  if (steered_refused(plain, steering)) {
+    return false;
+  }
   if (may_write(plain) || may_write(plain + SEP + "angelo-output")) {
     return true; /* Angelo's own folder, or one the person named (whole). */
-  }
-  if (prop != nullptr && vouches::matches_typed(key, typed_tag(owner, data, prop))) {
-    return true; /* The folder the person typed into THAT property. */
   }
   /* A NEW folder below an anchor C accepts, made here part by part following no link, recorded as Angelo's (what
    * the writer then writes in it is Angelo's own place). An existing folder of the person's never becomes one. */
@@ -431,7 +486,29 @@ bool BPY_angelo_guard_folder_allowed(const char *dir, const ID *owner, const voi
   {
     return false;
   }
+  if (!create) {
+    std::string target = anchor;
+    for (const std::string &part : parts) {
+      target += (target.back() == SEP ? "" : std::string(1, SEP)) + part;
+      if (write_link_at(target)) {
+        return false;
+      }
+    }
+    return write_key(target, true) == key;
+  }
   return !make_below(anchor, parts, false, 0777, false).empty();
+}
+
+bool BPY_angelo_guard_folder_allowed(
+    const char *dir, const ID *owner, const void *data, const char *prop, const int steering)
+{
+  return folder_allowed_impl(dir, owner, data, prop, steering, true);
+}
+
+bool BPY_angelo_guard_folder_check(
+    const char *dir, const ID *owner, const void *data, const char *prop, const int steering)
+{
+  return folder_allowed_impl(dir, owner, data, prop, steering, false);
 }
 
 }  // namespace blender

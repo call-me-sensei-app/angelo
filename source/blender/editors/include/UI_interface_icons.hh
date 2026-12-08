@@ -67,13 +67,25 @@ bool icon_get_theme_color(int icon_id, unsigned char color[4]);
  * Render a #PreviewImage for the data block.
  *
  * Note that if an ID doesn't support jobs for preview creation, \a use_job will be ignored.
+ *
+ * Angelo: returns false when code the request ran (handlers, drivers) freed the preview or the ID
+ * rendered: the request was dropped, and neither \a id nor its preview may be used again without
+ * finding them anew (#ED_preview_icon_job).
  */
-void icon_render_id(const bContext *C, Scene *scene, ID *id, enum eIconSizes size, bool use_job);
+bool icon_render_id(const bContext *C, Scene *scene, ID *id, enum eIconSizes size, bool use_job);
+/**
+ * Angelo: whether #icon_render_id would render \a id's preview of \a size now (none yet, one
+ * changed or missing; never a user-edited one), for local data a batch renders (materials,
+ * textures, images, worlds, lights). It does not cover deferred loading from disk (a preview read
+ * from a file, which #icon_set_image admits) and does not clear a user-edited preview's change flag.
+ */
+bool icon_render_id_would_render(const ID *id, enum eIconSizes size);
 
 /**
- * Render the data block into the provided #PreviewImage.
+ * Render the data block into the provided #PreviewImage. Angelo: returns false as
+ * #icon_render_id does (then neither \a id_to_render nor \a r_preview_image may be used again).
  */
-void icon_render_id_ex(const bContext *C,
+bool icon_render_id_ex(const bContext *C,
                        Scene *scene,
                        ID *id_to_render,
                        const enum eIconSizes size,

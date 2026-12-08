@@ -2115,6 +2115,12 @@ class ImportGLTF2(Operator, ConvertGLTF2_Base, ImportHelper):
         default=True,
     )
 
+    angelo_one_file: BoolProperty(
+        name="One-file Import",
+        default=False,
+        options={'HIDDEN', 'SKIP_SAVE'},
+    )
+
     import_scene_as_collection: BoolProperty(
         name='Import Scene as Collection',
         description='Import the scene as a collection',
@@ -2177,6 +2183,9 @@ class ImportGLTF2(Operator, ConvertGLTF2_Base, ImportHelper):
 
         self.loglevel = set_debug_log()
         import_settings = self.as_keywords()
+        if self.angelo_one_file:
+            import_settings.update(import_scene_extras=False, import_scene_as_collection=True,
+                                   disable_bone_shape=True)
 
         # Angelo: every import reads game physics (OMI_physics_body) into the objects' settings (angelo_physics).
         from . import angelo_physics
@@ -2184,7 +2193,7 @@ class ImportGLTF2(Operator, ConvertGLTF2_Base, ImportHelper):
 
         import sys
         preferences = bpy.context.preferences
-        for addon_name in preferences.addons.keys():
+        for addon_name in (() if self.angelo_one_file else preferences.addons.keys()):
             try:
                 module = sys.modules[addon_name]
             except Exception:
@@ -2217,6 +2226,13 @@ class ImportGLTF2(Operator, ConvertGLTF2_Base, ImportHelper):
             gltf_importer.read()
             gltf_importer.checks()
             settings = gltf_importer.import_settings
+            if settings.get('angelo_one_file'):
+                data = gltf_importer.data
+                extensions = [data.extensions or {}, data.extensions_used or [], data.extensions_required or []]
+                extensions.extend(primitive.extensions or {} for mesh in data.meshes or []
+                                  for primitive in mesh.primitives)
+                if any('KHR_materials_variants' in group for group in extensions):
+                    raise ImportError("One-file import needs a GLB without material variants.")
             if (settings.get('merge_vertices_for_morph_targets') and not settings.get('merge_vertices')
                     and unwelded_morph_targets(gltf_importer.data)):
                 settings['merge_vertices'] = True

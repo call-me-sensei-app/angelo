@@ -73,6 +73,19 @@ class LongQueuedMessages(unittest.TestCase):
                          "the app's words unframed in one row; a long one shows MAX_ROWS rows")
         self.assertEqual(height, sum(heights) + chat_pending.GAP)
 
+    def test_the_first_pending_bubble_and_its_hidden_count_fit_the_hard_budget(self):
+        height = chat_pending.PAD + 18 + 8 + chat_pending.CONTROL_H + 2 * chat_pending.GAP
+        view = _view()
+        with mock.patch.object(angelo_agent, "chat_view", view, create=True), \
+                mock.patch.dict(sys.modules, {"angelo_agent.chat_view": view}):
+            for texts, budget in ((("ok",), height), (("earlier", "ok"), height + 20)):
+                with self.subTest(messages=texts):
+                    controller = _controller(*texts)
+                    self.assertEqual(chat_pending.tray_height(controller, 400, 13, 18, budget - 0.25), 0,
+                                     "even the first queued message keeps out of a reserved transcript line")
+                    self.assertEqual(chat_pending.tray_height(controller, 400, 13, 18, budget), budget,
+                                     "the whole bubble and optional count fit at the exact budget")
+
 
 if __name__ == "__main__":
     unittest.main()

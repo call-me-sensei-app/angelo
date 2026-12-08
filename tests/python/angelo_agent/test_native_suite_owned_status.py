@@ -32,6 +32,10 @@ DEPENDS = ("welcome_connect", "welcome_reconnect", "connect_options(", "runtime_
 # Suites that name a row without depending on a mode's status, with the reason.
 NO_MODE_STATUS = {
     "test_blender_fresh_chat_document.py": "checks only that some welcome row is drawn; the API-key row needs no status",
+    "test_blender_gemini_subscription_live.py": "reads only the Gemini subscription row, which comes from "
+                                                "gemini_subscription.offerable (eligibility and the CLI discovery the "
+                                                "suite runs itself, refresh_installed), never from a start-up "
+                                                "check's ui._authentication.status",
 }
 
 

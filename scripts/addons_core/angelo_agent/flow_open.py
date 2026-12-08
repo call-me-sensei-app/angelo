@@ -32,7 +32,7 @@ NOT_OPENED = n_("The flow couldn't open a window here")
 LISTED = 12   # Flows listed by name in the menu; the Node Editor's own browser has the rest.
 ICON_SIZE = 32
 _icons = None
-_opened = set()   # Pointers of the flow windows this module opened (this session).
+_opened = set()   # Session keys (live_windows.Session) of the flow windows this module opened (this session).
 
 
 def flow_icon(size=ICON_SIZE, rgb=None):
@@ -88,14 +88,14 @@ MARK = "angelo_flow_window"   # Saved on the flow window's screen: a reopened fi
 
 def marked(window):
     """Whether ``window`` is a flow window, this session's or one saved in the file (its screen carries ``MARK``)."""
-    return window.as_pointer() in _opened or bool(window.screen is not None and window.screen.get(MARK))
+    return live_windows.uid(window) in _opened or bool(window.screen is not None and window.screen.get(MARK))
 
 
 def flow_window(windows):
     """A flow window (this session's or a reopened file's) that still shows a Generation Flow editor, or None (one
     between screens is kept, ``live_windows.prune``)."""
     windows = list(windows)   # Every window (live_windows.every_window); a reopened file's flow windows carry MARK.
-    _opened.update(w.as_pointer() for w in windows if w.screen is not None and w.screen.get(MARK))
+    _opened.update(live_windows.uid(w) for w in windows if w.screen is not None and w.screen.get(MARK))
 
     def still(window):
         area = next(iter(live_windows.areas(window)), None)
@@ -119,7 +119,7 @@ def show(window, tree):
         area = live_windows.areas(target)[0]
         with bpy.context.temp_override(window=target, area=area):
             area.ui_type = flow_nodes.TREE
-        _opened.add(target.as_pointer())
+        _opened.add(live_windows.uid(target))
         target.screen[MARK] = True   # Saved with the file: reopened, it gets its bar back (flow_window.is_flow_window).
     area = live_windows.areas(target)[0]
     area.spaces.active.node_tree = tree
@@ -138,7 +138,7 @@ def frame_when_drawn(window, tree):
     """Frame the whole flow in its window (View All, which leaves a margin) once the window has its real size and
     every node has been drawn: a new window's editor and a node's size are known only after a draw, so framing at
     once (1.0.5's first cut) left a template's first node clipped at the left and the graph low in the view."""
-    pointer, name, seen = window.as_pointer(), tree.name, []
+    pointer, name, seen = window.session_uid, tree.name, []
 
     def tick(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
         area = next(iter(live_windows.areas(target)), None)
@@ -156,7 +156,7 @@ def frame_when_drawn(window, tree):
             bpy.ops.node.view_all()
         area.tag_redraw()
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, tick),
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), tick),
                             first_interval=FRAME_TICK)
 
 
@@ -164,7 +164,7 @@ def show_on_tab(window, name, tries=40):
     """Put flow ``name`` on Manual's Generation Flows tab once the switch to it has happened (Blender applies a
     workspace change on the next event-loop pass, so the screen is the old one until then)."""
     from . import flow_window as branded, studio_workspaces
-    pointer = window.as_pointer()
+    pointer = window.session_uid
 
     def assign(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
         nonlocal tries
@@ -179,7 +179,7 @@ def show_on_tab(window, name, tries=40):
         branded.prepare_area(target, area)
         frame_when_drawn(target, tree)
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, assign), first_interval=0.01)
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), assign), first_interval=0.01)
 
 
 def new_flow(window):
@@ -396,12 +396,13 @@ def menu_rows(chosen=(), fit_target=""):
     glyph without a tile; a template and one of your flows have none (studio_entry_points.rst, section 2: their
     section says what they are); every title sits in the same column."""
     from .chat_destinations import leaf
-    rows = [leaf("flows", NEW_ROW, NEW, glyph="add", operator="angelo.flow_create")]
-    rows += [leaf("flows", TEMPLATE_ROW + entry["id"], entry["title"], entry["summary"], glyph=None,
+    rows = [leaf("flows", NEW_ROW, NEW, glyph="add", operator="angelo.flow_create", opens="window")]
+    rows += [leaf("flows", TEMPLATE_ROW + entry["id"], entry["title"], entry["summary"], glyph=None, opens="window",
                   operator="angelo.flow_create", properties=(("template", entry["id"]),))
              for entry in flow_templates.listing()]
     # Under one of your flows: its size, not "Your flow" again under the "Your flows" section (review P2).
     rows += [leaf("flows", TREE_ROW + tree.name, flow_templates.flow_label(tree.name), size_text(tree), glyph=None,
+                  opens="window",
                   operator="angelo.flow_open",
                   properties=(("tree", tree.name),), translate=False) for tree in flow_trees()[:LISTED]]
     return rows

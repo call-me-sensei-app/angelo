@@ -137,6 +137,11 @@ struct BlendFileReadParams {
 
   /** Whether we are reading the memfile for an undo or a redo. */
   int undo_direction; /* #eUndoStepDir */
+  /**
+   * Angelo: the file this load must read, or null (#BLO_read_from_file's `expected`): set only by
+   * the document load it was asked of (#WM_file_read's `angelo_expected`), never by any other read.
+   */
+  const FileIdentity *angelo_expected = nullptr;
 };
 
 struct BlendFileReadReport {
@@ -206,11 +211,16 @@ ENUM_OPERATORS(eBLOReadSkip)
  *
  * \param filepath: The path of the file to open.
  * \param reports: If the return value is NULL, errors indicating the cause of the failure.
+ * \param expected: Angelo: the file this read must be (device and file ID), or null. The read
+ * compares it with the file it opened, identified on that descriptor, before any byte of it is
+ * read: another file, or one that can't be identified, fails the read, which reads nothing of it
+ * (a document load then keeps the open document; #BlendFileReadParams::angelo_expected).
  * \return The data of the file.
  */
 BlendFileData *BLO_read_from_file(const char *filepath,
                                   eBLOReadSkip skip_flags,
-                                  BlendFileReadReport *reports);
+                                  BlendFileReadReport *reports,
+                                  const FileIdentity *expected = nullptr);
 /**
  * Angelo: the file the last #BLO_read_from_file on the main thread read (a document load, the
  * preferences), identified on the descriptor it read through as it opened it: never a lookup of
@@ -463,6 +473,24 @@ enum eBLOLibLinkFlags {
    * Pack the linked data-blocks to keep them working even if the source file is not available.
    */
   BLO_LIBLINK_PACK = 1 << 27,
+  /**
+   * Allow linked data to reference data from the current local blendfile.
+   *
+   * \warning Use with caution! Should always only be used in 'append' mode typically (currently
+   * asserts on this condition).
+   *
+   * \note Currently used to allow pasted data to also (directly) use data from the local
+   * blendfile.
+   */
+  BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES = 1 << 28,
+  /**
+   * Preserve NLA tweak-mode state on IDs read directly from the appended blend-file (e.g. private
+   * stage bundles) instead of exiting tweak mode during the transient link phase of append.
+   *
+   * \note Valid only in plain append mode (``FILE_LINK`` unset). Never propagated to nested
+   * external libraries; any ID that remains linked after append still exits tweak mode.
+   */
+  BLO_LIBLINK_APPEND_PRESERVE_NLA_TWEAKMODE = 1 << 29,
 };
 
 /**
@@ -628,6 +656,15 @@ struct ID_Readfile_Data {
      * updated from the 'UID' values stored in `.blend` files to the new, actual pointers.
      */
     bool needs_linking : 1;
+
+    /**
+     * Mark ID expected to be in local Main.
+     *
+     * Exception handling allowing linked data to reference local ones, used e.g. in paste code to
+     * allow data copied from another file to be pasted back into a dependency library of that
+     * source blendfile. See also eBLOLibLinkFlags::BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES.
+     */
+    bool is_local_id : 1;
 
     /**
      * Memfile undo only: mark IDs used by 'no undo' IDs (e.g. brush dependencies).

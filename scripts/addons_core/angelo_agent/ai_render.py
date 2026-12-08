@@ -37,6 +37,10 @@ NO_ACCOUNT = n_("Connect an image account in AI Providers to restyle renders: Na
                 "work best")
 RUNNING_ALREADY = n_("An AI render is already running; wait for it or stop it first")
 BLOCKED = n_("The AI render can't run yet: {reason}")   # The planner's reason stays English, as flows state it.
+ACCOUNT_CHANGED = n_("The account this card bills changed since it opened. Check the account and the price on the "
+                    "card, then press Render again")
+CAMERA_CHANGED = n_("The scene camera is now {camera}, not the one the card showed. Check the card, then click Render "
+                    "again")
 NOT_ONE = n_("This AI render flow changed since the card showed it (its steps, wiring or price). Open it and run "
              "it from its editor to review the run")
 
@@ -116,7 +120,8 @@ def options_for(entry, scene_aspect):
 def price(entry, scene_aspect):
     """Estimated USD for one AI render with ``entry``, or None when the table has no price for it."""
     from . import flow_prices
-    return flow_prices.price({"model": entry["id"], "options": options_for(entry, scene_aspect), "_references": 1})
+    return flow_prices.price({"model": entry["id"], **({"mode": entry["mode"]} if entry.get("mode") else {}),
+                              "options": options_for(entry, scene_aspect), "_references": 1})
 
 
 def find_tree(node_groups):
@@ -181,8 +186,23 @@ def one_line(run_plan):
     return None
 
 
-def start(window, style, entry, shown_price, *, plan=None, start_run=None, active_runs=None):
+_UNSHOWN = object()
+
+
+def shown_scope(entry):
+    """The billing identity of ``entry``'s connection now (``connection_access.scope_digest``): taken when the card
+    shows an account, compared by ``start`` when Render is pressed, and approved for the run."""
+    from . import connection_access
+    return connection_access.scope_digest(entry["connection"]) if entry else None
+
+
+def start(window, style, entry, shown_price, *, camera, plan=None, start_run=None, active_runs=None, catalog=None,
+          scope=_UNSHOWN, scope_now=shown_scope):
     """Restyle the camera's view: configure, plan (capturing the view), check, start. Returns the run.
+
+    ``camera``: the session id (``card_identity``) of the camera the approval showed. The scene camera must still be
+    that object (a rename is the same camera); another one refuses (``CAMERA_CHANGED``) before any capture or
+    billing, so what was approved is what renders.
 
     A transaction: a refusal puts the flow's steps and the step's take back as they were, so a click that starts
     nothing changes nothing (as ``flow_ui._retaken`` does for the run dialog). ``plan(tree, window)``,
@@ -193,6 +213,22 @@ def start(window, style, entry, shown_price, *, plan=None, start_run=None, activ
     from .flow_graph import check_selection, select
     if window.scene.camera is None:
         raise Refusal(NO_CAMERA)
+    if window.scene.camera.session_uid != camera:
+        raise Refusal(CAMERA_CHANGED, camera=window.scene.camera.name)
+    # The click approves the account the card shows: renamed since (perhaps re-keyed too), the card is shown again
+    # first. ``catalog(kind)``: the generation entries (``flow_host.catalog_entries``, which the card was opened from).
+    # An account no longer offered is the plan's to refuse (its step can't run), with the reason it gives.
+    if catalog is None:
+        from . import flow_host
+        catalog = flow_host.catalog_entries
+    current = next((e for e in catalog(entry.get("kind", "IMAGE"))
+                    if (e.get("connection"), e.get("id")) == (entry.get("connection"), entry.get("id"))), None)
+    if current is not None and current.get("account") != entry.get("account"):
+        raise Refusal(ACCOUNT_CHANGED)
+    # ``scope``: the key or team owner the card showed (``shown_scope``); replaced since under the same name, the card
+    # is shown again before a click can bill it. Callers that show no account (tests) pass none.
+    if scope is not _UNSHOWN and scope_now(entry) != scope:
+        raise Refusal(ACCOUNT_CHANGED)
     if plan is None:
         from .flow_ui import build_plan
 
@@ -228,9 +264,14 @@ def start(window, style, entry, shown_price, *, plan=None, start_run=None, activ
         if start_run is None:
             from . import flow_host
 
-            def start_run(tree, selection):
-                return flow_host.start_run(tree, selection, owner="ai_render")
+            def start_run(tree, selection):   # The run is approved for what the card showed, not what is current.
+                shown = None if scope is _UNSHOWN else {line["node"]: scope for line in selection["now"]}
+                return flow_host.start_run(tree, selection, owner="ai_render", scopes=shown)
         run = start_run(tree, selection)
+        refusal = getattr(run, "refusal", "")
+        if refusal and not run.result()["generations_started"]:
+            from .flow_spec import FlowBindingChanged   # Nothing started: the click changes nothing, as a refusal.
+            raise FlowBindingChanged(refusal)
         started = True
     finally:
         if not started:
@@ -258,6 +299,6 @@ def result(run):
         return "failed", None, None
     if not run.finished:
         return "running", None, None
-    if step.get("assets"):
+    if step.get("state") == "DONE" and step.get("assets"):   # The step's outcome: a failed job has an asset too.
         return "done", step.get("chosen") or step["assets"][0], None
     return "failed", None, step.get("error")

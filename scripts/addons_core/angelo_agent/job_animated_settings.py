@@ -92,8 +92,8 @@ def _find(scene, record):
     return None
 
 
-def release(scene, held):
-    """Unmute what ``hold`` muted; return the paths of channels no longer found (reported, never silent)."""
+def release(scene, held, *, pending=None):
+    """Unmute what ``hold`` muted. Report missing channels and keep their records when requested."""
     missing = []
     for record in held or ():
         if not isinstance(record, dict):
@@ -103,8 +103,10 @@ def release(scene, held):
             if curve is not None:
                 curve.mute = False
                 continue
-        except (AttributeError, ReferenceError, TypeError):
+        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
             pass
+        if pending is not None:
+            pending.append(record)
         missing.append("animation of %s" % str(record.get("path", "?"))[:200])
     return missing
 

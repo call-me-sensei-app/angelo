@@ -6,6 +6,9 @@
  * \ingroup bke
  */
 
+#include <initializer_list>
+#include <string_view>
+
 #include "BKE_angelo_writer_inputs.hh"
 #include "BKE_bake_geometry_nodes_modifier.hh"
 #include "BKE_bake_geometry_nodes_modifier_pack.hh"
@@ -92,8 +95,19 @@ bool unpack_bake_to_disk(const NodesModifierPackedBake &packed_bake,
                          ReportList *reports)
 {
   auto unpack_file = [&](const StringRefNull directory, const NodesModifierBakeFile &bake_file) {
+    const char *name = bake_file.name;
+    if (!name || !name[0] || BLI_path_slash_find(name) || STREQ(name, ".") ||
+        angelo_writers::leaves_its_folder(name))
+    {
+      BKE_reportf(reports, RPT_ERROR, "Cannot write file: %s", name ? name : "");
+      return false;
+    }
     char file_path[FILE_MAX];
-    BLI_path_join(file_path, sizeof(file_path), directory.c_str(), bake_file.name);
+    BLI_path_join(file_path, sizeof(file_path), directory.c_str(), name);
+    if (const char *refusal = angelo_writers::refusal(file_path)) {
+      BKE_angelo_report_write_error(reports, refusal, file_path);
+      return false;
+    }
     if (!BLI_file_ensure_parent_dir_exists(file_path)) {
       BKE_reportf(reports, RPT_ERROR, "Cannot ensure directory: %s", directory.c_str());
       return false;
@@ -171,8 +185,6 @@ UnpackGeometryNodesBakeResult unpack_geometry_nodes_bake(Main &bmain,
     return UnpackGeometryNodesBakeResult::BlendFileNotSaved;
   }
 
-  DEG_id_tag_update(&object.id, ID_RECALC_GEOMETRY);
-
   /* Angelo: a path resolved first, and the bake's own folder changed to a local one only once the confinement allows
    * the unpack: a refused unpack leaves the bake exactly as it was (the re-read of cf5befe2877, M2's class). */
   struct Resolved {
@@ -203,21 +215,43 @@ UnpackGeometryNodesBakeResult unpack_geometry_nodes_bake(Main &bmain,
       bake.directory = BLI_strdup(BKE_path_template_escape(*resolved.local_directory).c_str());
     }
   };
+  const AngeloWriterInputs inputs = BKE_angelo_bake_inputs(object, nmd, &bake);
+  const auto writer_output = [&](const Resolved &resolved) -> angelo_writers::DerivedPath {
+    const std::optional<std::string> &root = resolved.path.bake_dir;
+    return {resolved.local_directory ? nullptr : BKE_angelo_bake_directory_setting(nmd, bake),
+            root ? std::string_view(*root) : std::string_view(),
+            true};
+  };
+  const auto write_bake_on_disk = [&](const Resolved &resolved) {
+    const angelo_writers::DerivedPath output = writer_output(resolved);
+    const angelo_writers::InputScope scope(inputs, false, &output);
+    return bake::unpack_bake_to_disk(*bake.packed, resolved.path, reports);
+  };
   /* Angelo: unpacking removes and writes the bake's folders, named by data (a script may have set the modifier's
    * folder): judged by what names them first (BLI_angelo_writers.hh; the re-read of 0a0d4e95743, MUST-3). */
-  auto angelo_refused = [&](const bake::BakePath &bake_path) {
-    const AngeloWriterInputs inputs = BKE_angelo_bake_inputs(object, nmd);
+  auto angelo_refused = [&](const Resolved &resolved) {
+    const bake::BakePath &bake_path = resolved.path;
+    const angelo_writers::DerivedPath output = writer_output(resolved);
     for (const std::string *folder : {&bake_path.meta_dir, &bake_path.blobs_dir}) {
-      if (const char *refusal = angelo_writers::refusal_folder(folder->c_str(), inputs)) {
-        BKE_reportf(reports, RPT_ERROR, "%s: '%s'", refusal, folder->c_str());
+      if (const char *refusal = angelo_writers::refusal_folder(folder->c_str(), inputs, nullptr, &output)) {
+        BKE_angelo_report_write_error(reports, refusal, folder->c_str());
         return true;
       }
     }
     return false;
   };
   auto delete_bake_on_disk = [&](const bake::BakePath &bake_path) {
-    BLI_delete(bake_path.meta_dir.c_str(), true, true);
-    BLI_delete(bake_path.blobs_dir.c_str(), true, true);
+    const char *meta_dir = bake_path.meta_dir.c_str();
+    if (BLI_exists(meta_dir) && BLI_delete(meta_dir, true, true) != 0) {
+      BKE_reportf(reports, RPT_ERROR, "Failed to remove metadata directory %s", meta_dir);
+      return false;
+    }
+    const char *blobs_dir = bake_path.blobs_dir.c_str();
+    if (BLI_exists(blobs_dir) && BLI_delete(blobs_dir, true, true) != 0) {
+      BKE_reportf(reports, RPT_ERROR, "Failed to remove blobs directory %s", blobs_dir);
+      return false;
+    }
+    return true;
   };
   auto free_packed_bake = [&]() {
     nodes_modifier_packed_bake_free(bake.packed);
@@ -226,6 +260,7 @@ UnpackGeometryNodesBakeResult unpack_geometry_nodes_bake(Main &bmain,
   };
   auto finalize_on_success = [&]() {
     bake.bake_target = NODES_MODIFIER_BAKE_TARGET_DISK;
+    DEG_id_tag_update(&object.id, ID_RECALC_GEOMETRY);
     return UnpackGeometryNodesBakeResult::Success;
   };
 
@@ -233,60 +268,56 @@ UnpackGeometryNodesBakeResult unpack_geometry_nodes_bake(Main &bmain,
     case PF_USE_ORIGINAL: {
       const Resolved resolved = prepare_original_path();
       const bake::BakePath &bake_path = resolved.path;
-      if (angelo_refused(bake_path)) {
+      if (angelo_refused(resolved)) {
+        return UnpackGeometryNodesBakeResult::Error;
+      }
+      if (!disk_bake_exists(bake_path) &&
+          (!delete_bake_on_disk(bake_path) || !write_bake_on_disk(resolved)))
+      {
         return UnpackGeometryNodesBakeResult::Error;
       }
       adopt(resolved);
-      if (!disk_bake_exists(bake_path)) {
-        delete_bake_on_disk(bake_path);
-        if (!bake::unpack_bake_to_disk(*bake.packed, bake_path, reports)) {
-          return UnpackGeometryNodesBakeResult::Error;
-        }
-      }
       free_packed_bake();
       return finalize_on_success();
     }
     case PF_WRITE_ORIGINAL: {
       const Resolved resolved = prepare_original_path();
       const bake::BakePath &bake_path = resolved.path;
-      if (angelo_refused(bake_path)) {
+      if (angelo_refused(resolved)) {
+        return UnpackGeometryNodesBakeResult::Error;
+      }
+      if (!delete_bake_on_disk(bake_path) || !write_bake_on_disk(resolved)) {
         return UnpackGeometryNodesBakeResult::Error;
       }
       adopt(resolved);
-      delete_bake_on_disk(bake_path);
-      if (!bake::unpack_bake_to_disk(*bake.packed, bake_path, reports)) {
-        return UnpackGeometryNodesBakeResult::Error;
-      }
       free_packed_bake();
       return finalize_on_success();
     }
     case PF_USE_LOCAL: {
       const Resolved resolved = prepare_local_path();
       const bake::BakePath &bake_path = resolved.path;
-      if (angelo_refused(bake_path)) {
+      if (angelo_refused(resolved)) {
+        return UnpackGeometryNodesBakeResult::Error;
+      }
+      if (!disk_bake_exists(bake_path) &&
+          (!delete_bake_on_disk(bake_path) || !write_bake_on_disk(resolved)))
+      {
         return UnpackGeometryNodesBakeResult::Error;
       }
       adopt(resolved);
-      if (!disk_bake_exists(bake_path)) {
-        delete_bake_on_disk(bake_path);
-        if (!bake::unpack_bake_to_disk(*bake.packed, bake_path, reports)) {
-          return UnpackGeometryNodesBakeResult::Error;
-        }
-      }
       free_packed_bake();
       return finalize_on_success();
     }
     case PF_WRITE_LOCAL: {
       const Resolved resolved = prepare_local_path();
       const bake::BakePath &bake_path = resolved.path;
-      if (angelo_refused(bake_path)) {
+      if (angelo_refused(resolved)) {
+        return UnpackGeometryNodesBakeResult::Error;
+      }
+      if (!delete_bake_on_disk(bake_path) || !write_bake_on_disk(resolved)) {
         return UnpackGeometryNodesBakeResult::Error;
       }
       adopt(resolved);
-      delete_bake_on_disk(bake_path);
-      if (!bake::unpack_bake_to_disk(*bake.packed, bake_path, reports)) {
-        return UnpackGeometryNodesBakeResult::Error;
-      }
       free_packed_bake();
       return finalize_on_success();
     }

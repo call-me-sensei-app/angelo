@@ -146,6 +146,7 @@ def build_turn(bpy, turn_id):
                 mesh = bmesh.new()
                 try:
                     mesh.from_mesh(obj.data)
+                    mesh.normal_update()
                     bmesh.ops.recalc_face_normals(mesh, faces=mesh.faces)
                     mesh.to_mesh(obj.data)
                 finally:

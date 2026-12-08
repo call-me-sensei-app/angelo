@@ -118,11 +118,17 @@ class FakeWriteBack:
     def __init__(self):
         self.requests, self.done = [], []
 
-    def request(self, *args, baked=(), stamp=None, saved=None, engine=None):
+    def request(self, *args, baked=(), stamp=None, saved=None, engine=None, link=None):
         self.requests.append(args)
 
-    def busy(self):
+    def busy(self, target=None):
         return False
+
+    def pending(self):   # Every end not yet taken.
+        return [key for key, _error in self.done]
+
+    def ended(self):   # Ends not yet taken.
+        return [key for key, _error in self.done]
 
     def finished(self):
         items, self.done = self.done, []
@@ -1018,8 +1024,11 @@ class ToolTests(unittest.TestCase):
         opened = []
         BPY.ops.wm.open_mainfile = lambda filepath, **options: (
             opened.append(options), setattr(BPY.data, "filepath", filepath), {"FINISHED"})[2]
+        BPY.ops.wm.open_mainfile.get_rna_type = lambda: types.SimpleNamespace(properties={})   # A build without it.
         BPY.context.window_manager.windows = []
-        with mock.patch.object(engine_link.live_windows, "first", lambda *args, **kwargs: None):
+        from angelo_agent import document_file_identity   # Blender's read record: the file its load read.
+        with mock.patch.object(engine_link.live_windows, "first", lambda *args, **kwargs: None), \
+                mock.patch.object(document_file_identity, "loaded", lambda path: os.stat(path)):
             engine_link.accept(None)
         self.assertEqual(engine_link.session(), asset)
         self.assertEqual(opened, [{"use_scripts": False}], "the project's file opens with its own trust "

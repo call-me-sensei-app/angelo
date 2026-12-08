@@ -12,13 +12,15 @@ import bpy
 from bpy.props import StringProperty
 from bpy.types import Operator
 
-from . import conversations, conversations_delete as rules
+from . import chat_workspace, conversations, conversations_delete as rules
 from .conversations_layout import shown_title
 from .display_text import Text, describe_error, shown
 from .ui_text import iface_, n_, plural_, rpt_
 
 DELETE_QUESTION = n_("Delete “{title}”?")
 DELETED = n_("Moved “{title}” to Recently Deleted.")
+WORKSPACE_KEPT = n_("Moved “{title}” to Recently Deleted. Its files stay, since the document links them.")
+WORKSPACE_LEFT = n_("Moved “{title}” to Recently Deleted. Its folder will move there when it is no longer in use.")
 RESTORED = n_("Restored “{title}”.")
 RENAME_FAILED = n_("Couldn't rename this chat. The details are in the system console.")
 DELETE_FAILED = n_("Couldn't move this chat to Recently Deleted. The details are in the system console.")
@@ -108,6 +110,12 @@ def restore(session_id=""):
     return record, None
 
 
+def delete_template(entry, default=DELETED):
+    if entry.get(chat_workspace.LEFT) is True:
+        return WORKSPACE_LEFT
+    return WORKSPACE_KEPT if entry.get(chat_workspace.KEPT_FOR_DOCUMENT) is True else default
+
+
 def _redraw():
     from . import console, live_windows
     for window in live_windows.windows(bpy.context.window_manager):
@@ -175,7 +183,8 @@ class ANGELO_OT_delete_conversation(Operator):
         if reason:
             self.report({'ERROR'}, shown(reason))
             return {'CANCELLED'}
-        self.report({'INFO'}, rpt_(DELETED, title=title))
+        message = rpt_(delete_template(entry), title=title)
+        self.report({'INFO'}, message)
         return {'FINISHED'}
 
 

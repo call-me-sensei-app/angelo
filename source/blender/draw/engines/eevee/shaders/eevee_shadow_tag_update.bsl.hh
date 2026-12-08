@@ -57,11 +57,48 @@ void tag_update_vert([[resource_table]] TagUpdate &srt,
 
   ShadowTileMapData tilemap = tilemaps.tilemaps_buf[v_out.tilemap_index];
 
+  /* Exact conservative OBB support-radius cull using the transformed parallelepiped edges
+   * (`bounding_corners[0..3]`), which remains exact even under arbitrary shear in either object
+   * or light transforms (unlike `bounding_sphere.w`). */
+  const float3 vs_e1 = transform_direction(tilemap.viewmat, bounds.bounding_corners[1].xyz);
+  const float3 vs_e2 = transform_direction(tilemap.viewmat, bounds.bounding_corners[2].xyz);
+  const float3 vs_e3 = transform_direction(tilemap.viewmat, bounds.bounding_corners[3].xyz);
+  const float3 vs_center = transform_point(tilemap.viewmat, bounds.bounding_corners[0].xyz) +
+                           0.5f * (vs_e1 + vs_e2 + vs_e3);
+
   if (is_local_light(tilemap.light_type)) {
-    /* Coarse culling to avoid objects beyond the far plane to appear in the flattened projection.
-     * This can result in a lot of false positive for small lights. */
-    float vs_center_z = transform_point(tilemap.viewmat, bounds.bounding_sphere.xyz).z;
-    if (vs_center_z + bounds.bounding_sphere.w < -tilemap.clip_far) {
+    /* Conservative 5-plane cubeface frustum cull (including the 1-tile NDC conservative
+     * rasterization inflation margin) so moved casters do not invalidate unaffected local lights
+     * or unaffected cubefaces. Cubefaces use a 90-degree pyramid (|x|, |y| <= -z). */
+    constexpr float eps = 2.05f / float(SHADOW_TILEMAP_RES);
+    constexpr float slope = 1.0f + eps;
+    const float rz = 0.5f * (abs(vs_e1.z) + abs(vs_e2.z) + abs(vs_e3.z));
+    const float r_xp = 0.5f * (abs(vs_e1.x + slope * vs_e1.z) + abs(vs_e2.x + slope * vs_e2.z) +
+                               abs(vs_e3.x + slope * vs_e3.z));
+    const float r_xn = 0.5f * (abs(-vs_e1.x + slope * vs_e1.z) + abs(-vs_e2.x + slope * vs_e2.z) +
+                               abs(-vs_e3.x + slope * vs_e3.z));
+    const float r_yp = 0.5f * (abs(vs_e1.y + slope * vs_e1.z) + abs(vs_e2.y + slope * vs_e2.z) +
+                               abs(vs_e3.y + slope * vs_e3.z));
+    const float r_yn = 0.5f * (abs(-vs_e1.y + slope * vs_e1.z) + abs(-vs_e2.y + slope * vs_e2.z) +
+                               abs(-vs_e3.y + slope * vs_e3.z));
+    if ((vs_center.z + rz < -tilemap.clip_far) || (vs_center.z - rz > 0.0f) ||
+        (vs_center.x + slope * vs_center.z > r_xp) ||
+        (-vs_center.x + slope * vs_center.z > r_xn) ||
+        (vs_center.y + slope * vs_center.z > r_yp) ||
+        (-vs_center.y + slope * vs_center.z > r_yn))
+    {
+      out_position = float4(NAN_FLT);
+      return;
+    }
+  }
+  else {
+    /* Conservative XY cull for directional orthographic tilemaps (with 1-tile margin).
+     * Z is intentionally not culled because distant casters along the sun ray still cast shadows. */
+    const float tile_margin = (tilemap.half_size * 2.05f) / float(SHADOW_TILEMAP_RES);
+    const float2 r_xy = 0.5f * (abs(vs_e1.xy) + abs(vs_e2.xy) + abs(vs_e3.xy));
+    if (any(greaterThan(abs(vs_center.xy - tilemap.center_offset),
+                        float2(tilemap.half_size + tile_margin) + r_xy)))
+    {
       out_position = float4(NAN_FLT);
       return;
     }

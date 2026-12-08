@@ -159,10 +159,15 @@ class Source(unittest.TestCase):
                 names = [alias.name for alias in getattr(node, "names", ())] if isinstance(
                     node, (ast.Import, ast.ImportFrom)) else []
                 module = getattr(node, "module", None) or ""
+                # A deferred start-up stage loads one by name (_mod_pair("learn_ui"), Wave 4): the add-on registers it.
+                staged = (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_mod_pair"
+                          and node.args and isinstance(node.args[0], ast.Constant)
+                          and str(node.args[0].value).startswith("learn_"))
                 if any(name.startswith("learn_") for name in names) or module.startswith("learn_") or \
-                        ".learn_" in module:
+                        ".learn_" in module or staged:
                     importers.add(path.name)
-        self.assertEqual(importers, {"__init__.py", "chat_blocks.py", "chat_rows.py"})
+        # The step rows' under-parts (how-to card included) are drawn by chat_rows_under since 2.2.0.
+        self.assertEqual(importers, {"__init__.py", "chat_blocks.py", "chat_rows_under.py"})
 
     def test_the_option_is_read_where_blender_is_not(self):
         script = ("import sys, types; sys.path.insert(0, %r); sys.modules['bpy'] = None\n"

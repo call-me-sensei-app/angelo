@@ -84,7 +84,7 @@ def world():
     """Fakes for everything ``tick`` and ``_recheck`` import; ``w.tiles``, ``w.held``, ``w.version`` drive them."""
     w = SimpleNamespace(timers=Timers(), regions=[Region('WINDOW'), Region('HEADER'), Region('TOOL_HEADER')],
                         tiles=tiles(), held=False, fail=None)
-    window = SimpleNamespace(as_pointer=lambda: WINDOW, screen=SimpleNamespace(is_temporary=False))  # Live: it has a screen.
+    window = SimpleNamespace(as_pointer=lambda: WINDOW, session_uid=WINDOW, screen=SimpleNamespace(is_temporary=False))  # Live: it has a screen.
     bpy = ModuleType("bpy")
     bpy.app = SimpleNamespace(timers=w.timers)
     bpy.context = SimpleNamespace(window_manager=SimpleNamespace(windows=[window]))

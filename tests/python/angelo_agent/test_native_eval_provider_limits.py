@@ -149,6 +149,54 @@ class LiveEvalTests(unittest.TestCase):
         self.assertIn("STOPPED: the provider's rate or usage limit", errors.getvalue())
         self.assertEqual(written["invalid_trials"], {limits.INVALID: 1})
 
+    def test_a_turn_the_provider_refused_before_any_request_is_an_invalid_trial_and_stops_loudly(self):
+        """Two Windows bench VMs (2026-11-26): an expired Claude login refused every turn before its first model
+        request, and each was graded "failed". Such a turn is an invalid trial (provider_refused), never graded, and the
+        run stops with its own exit code."""
+        self.assertTrue(limits.refused_before_request({"provider_turn_requests": None, "provider_usage": None}))
+        self.assertTrue(limits.refused_before_request({"provider_turn_requests": 0, "usage_all_attempts": {}}))
+        self.assertFalse(limits.refused_before_request({"provider_turn_requests": 3}))
+        self.assertFalse(limits.refused_before_request({"usage_all_attempts": {"requests": 1}}))
+        refused = {"tasks": [{"task": "transform", "status": "invalid", "invalid": limits.REFUSED,
+                              "receipt": {"status": "failed"}}], "invalid": limits.REFUSED, "success": False,
+                   "aborted": limits.REFUSED_MESSAGE % "Claude Code is not signed into a subscription"}
+        good = {"task": "transform", "status": "completed", "host_check_passed": True, "receipt": {"status": "completed"}}
+        report_ = eval_live_agent.aggregate({}, {}, [{"tasks": [good]}, refused])
+        self.assertEqual(report_["tasks"]["transform"]["runs"], 1)   # Never graded: not a failure.
+        self.assertEqual(report_["invalid_trials"], {limits.REFUSED: 1})
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "Angelo"
+            binary.write_text("")
+            binary.chmod(0o755)
+            with mock.patch.object(eval_live_agent, "run_trial", return_value=refused) as run, \
+                    mock.patch.object(eval_live_agent, "isolated_connection",
+                                      return_value={"id": CONNECTION, "reuse_native": False, "profile": folder}), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+                code = eval_live_agent.main(["--authorize-billed-runs", "--connection-id", CONNECTION,
+                                             "--blender", str(binary), "--trials", "3",
+                                             "--output", str(Path(folder) / "out")])
+        self.assertEqual((run.call_count, code), (1, limits.EXIT_PROVIDER_REFUSED))
+        self.assertIn("refused the account before its first model request", errors.getvalue())
+
+    def test_the_in_app_driver_marks_a_refused_turn_invalid_not_failed(self):
+        """eval_live_agent_session needs Blender; its branch is pinned by its source (as operators are). A refused
+        turn is graded and its grade kept before it is marked invalid, as a limited one is
+        (test_native_review_codex_turn_errors.FixedHarnessGradesBeforeTheLimit): grade() ends both kinds invalid."""
+        source = (HERE / "eval_live_agent_session.py").read_text(encoding="utf-8")
+        branch = source[source.index("if self.controller.connection_error or self.controller.setup_required:\n"
+                                     "            if limits.refused_before_request"):]
+        branch = branch[:branch.index("return .05")]
+        refused = branch[:branch.index("return self.grade()")]
+        for needed in ("self.report.update(invalid=limits.REFUSED, aborted=limits.REFUSED_MESSAGE",
+                       'self.record["invalid"] = limits.REFUSED'):
+            self.assertIn(needed, refused)
+        self.assertNotIn("self.complete(", refused)   # Never ended before its grade.
+        for needed in ('self.complete("error"', "self.index = len(self.tasks)"):   # Any other sign-in failure.
+            self.assertIn(needed, branch[branch.index("return self.grade()"):])
+        grade = source[source.index("    def grade(self"):source.index("    def workspace(self")]
+        self.assertIn('if self.record.get("invalid") in (limits.INVALID, limits.REFUSED):', grade)
+        self.assertLess(grade.index("graded_status=status"), grade.index('return self.complete("invalid"'))
+
     def test_harness_runs_disable_the_refusal_fallback(self):
         args = eval_live_agent.parse(["--authorize-billed-runs", "--connection-id", CONNECTION, "--blender", "/x"])
         environment = eval_live_agent.trial_environment(Path("/private/tmp/t"), Path("/private/tmp/a"), args, 1)

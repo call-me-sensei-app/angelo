@@ -277,3 +277,11 @@ UE_UNMODELLED = ("UE4 Mannequin", "Fortnite", "Daz 3D", "Character Creator 4", "
 UE_THRESHOLD = 0.1   # the characteriser uses the chosen template only above this score
 UE_LARGEST_TEMPLATE = 93   # bones in Unreal 5.8.2's largest template: bounds the score of one Angelo doesn't model
 UE_TEMPLATE_COUNT = 23     # Unreal 5.8.2's templates (UE_UNMODELLED groups Fortnite's six under one name)
+
+
+def adds_foot_ik(ik_limbs, roles):
+    """Whether planting the feet of a rig with ``ik_limbs`` (``ik_controls.limbs``) and ``roles`` ({role: bone}) adds
+    IK controls first: none of its IK limbs ends at a foot (an arm-only rig too). Retarget adds them; a program's bake,
+    which cannot, refuses it at measure time (``rigging_wrapped_ops.needs_ik``): one rule for both (Codex r8)."""
+    feet = [bone for bone in (roles.get("LeftFoot"), roles.get("RightFoot")) if bone]
+    return bool(feet) and not any(limb["end"] in feet for limb in ik_limbs)   # No feet: nothing to plant.

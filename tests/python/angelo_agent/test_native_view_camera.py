@@ -355,7 +355,9 @@ class CameraItemSchemaTests(unittest.TestCase):
         self.assertEqual(schema["maxItems"], MAX_PAIRS)
         self.assertEqual(schema["description"], VIEWS_NOTE)
         self.assertIn("free camera (views)", tool["description"])
-        plan = json.dumps(native_plan_schema())
+        from angelo_agent import claude_plan_guidance
+        self.assertIn(VIEWS_NOTE, claude_plan_guidance.for_tools(None))
+        plan = json.dumps(native_plan_schema(lean=False))
         self.assertIn(json.dumps(VIEWS_NOTE), plan)
         for declared in (dynamic_tools(), codex_tools(short_identifiers=True), codex_tools(defer=False)):
             view = next(t for t in declared if t.get("name") == "angelo_view")

@@ -29,14 +29,14 @@ from pathlib import Path
 
 import bpy
 
-# Before this suite imports anything of Angelo's: a Cycles render in a background start goes through the device
-# gate without ever importing the agent package (Cycles imports angelo_render_device only).
-AGENT_BEFORE = sorted(name for name in sys.modules if name.split(".")[0] == "angelo_agent")
+# Before this suite imports Angelo's Python. Managed policy can load the agent during factory startup.
+# Record that baseline separately from imports made by the cold Cycles device gate and render.
 bpy.ops.wm.read_factory_settings(use_empty=False)
 bpy.context.scene.render.engine = "CYCLES"
 bpy.context.scene.cycles.device = "CPU"
 bpy.context.scene.cycles.samples = 1
 bpy.context.scene.render.resolution_x = bpy.context.scene.render.resolution_y = 16
+AGENT_BEFORE = sorted(name for name in sys.modules if name.split(".")[0] == "angelo_agent")
 bpy.ops.render.render()
 AGENT_AFTER = sorted(name for name in sys.modules if name.split(".")[0] == "angelo_agent")
 GATE_LOADED = "angelo_render_device.session" in sys.modules
@@ -66,8 +66,10 @@ def case(name):
 
 @case("a_cycles_render_in_a_background_start_imports_no_agent_module")
 def _():
-    notes["agent_modules"] = {"before": AGENT_BEFORE, "after_render": AGENT_AFTER, "gate_loaded": GATE_LOADED}
-    return AGENT_BEFORE == [] and AGENT_AFTER == [] and GATE_LOADED
+    added = sorted(set(AGENT_AFTER) - set(AGENT_BEFORE))
+    notes["agent_modules"] = {"before": AGENT_BEFORE, "after_render": AGENT_AFTER,
+                              "loaded_by_render": added, "gate_loaded": GATE_LOADED}
+    return not added and GATE_LOADED
 
 
 @case("a_factory_scene_and_a_new_scene_read_gpu_with_nothing_stored")

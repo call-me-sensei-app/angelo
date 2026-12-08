@@ -45,10 +45,11 @@ from angelo_agent.job_manager import JobManager, JobStartError  # noqa: E402
 from angelo_agent.job_spec import JOB_NAMES, MAX_OUTPUT, MAX_SOURCES, JobRequestError, validate_job  # noqa: E402
 from angelo_agent.job_store import JobStore  # noqa: E402
 from angelo_agent.plan_recovery import FAILED_EDIT_CORRECTIONS  # noqa: E402
+from angelo_agent.stopped_request import DECISION_ROWS  # noqa: E402
 from angelo_agent.providers import _plan_problems  # noqa: E402
 from angelo_agent.tool_specs import TOOL_MAP  # noqa: E402
 from test_native_codex_plan import PlanTurnFixture  # noqa: E402
-from test_native_turn_recovery import SCRIPT, SCRIPT_RESULT, LoopCase  # noqa: E402
+from test_native_turn_recovery import SCRIPT, SCRIPT_RESULT, LoopCase, stopped  # noqa: E402
 
 HANDLE = "scn:" + "a" * 32 + ":21"
 START = {"tool": "angelo_job_start", "arguments": {"kind": "RENDER_STILL", "output": "renders/shot.png"}}
@@ -149,9 +150,12 @@ class RefusalShapeTests(unittest.TestCase):
         for owner, name in (("RenderRunner", "admit"), ("Runner", "_invoke")):
             cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == owner)
             methods.append(next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == name))
+        written = []   # The roots _invoke names as Angelo's own writer's (owned_paths.angelo_writes).
         namespace = {"JobRequestError": JobRequestError, "JobStartError": JobStartError,
                      "bpy": types.SimpleNamespace(context=types.SimpleNamespace(
-                         temp_override=lambda **kwargs: contextlib.nullcontext()))}
+                         temp_override=lambda **kwargs: contextlib.nullcontext())),
+                     "owned_paths": types.SimpleNamespace(
+                         angelo_writes=lambda *roots: written.append(roots) or contextlib.nullcontext())}
         exec(compile(ast.fix_missing_locations(ast.Module(body=methods, type_ignores=[])), str(path), "exec"), namespace)
         with self.assertRaises(JobRequestError) as admission:
             namespace["admit"](types.SimpleNamespace(scene=types.SimpleNamespace(render=object(), camera=None)))
@@ -161,8 +165,9 @@ class RefusalShapeTests(unittest.TestCase):
                 def operator(*args, **kwargs):
                     raise RuntimeError(message)
                 with self.assertRaises(JobStartError) as started:
-                    namespace["_invoke"](types.SimpleNamespace(window=object()), operator)
+                    namespace["_invoke"](types.SimpleNamespace(window=object(), staging=None), operator)
                 self.assertEqual(started.exception.code, "UNKNOWN")
+                self.assertEqual(written[-1], (), "no staging: nothing is the job's own")
 
     def test_any_other_failure_still_raises(self):
         def broken(controller, window, arguments):
@@ -262,15 +267,18 @@ class ClaudePlanTests(LoopCase):
         provider, context = self.provider(plans, [dict(NO_CAMERA)] * (FAILED_EDIT_CORRECTIONS + 1))
         self.assertEqual(provider.run(None, "Render the shot", observation={}), "interrupted")
         self.assertEqual(provider._turn.call_count, FAILED_EDIT_CORRECTIONS + 1)
-        self.assertEqual(self.messages(context)[-1], NO_CAMERA["error"])
+        self.assertEqual(self.messages(context)[-1], stopped(NO_CAMERA["error"]))
 
     def test_a_decline_and_an_unknown_state_still_end_the_turn(self):
-        for refused in (DECLINED, {"error": "Angelo couldn't start the job (OSError)", "partial_changes_possible": True}):
+        # The person's Decline ends the turn with the row said to them (stopped_request.DECISION_ROWS); any other
+        # ending shows its own error.
+        unknown = {"error": "Angelo couldn't start the job (OSError)", "partial_changes_possible": True}
+        for refused, row in ((DECLINED, DECISION_ROWS["DECLINED"]), (unknown, stopped(unknown["error"]))):
             with self.subTest(refused=refused):
                 provider, context = self.provider([{"reply": "", "operations": [START]}], [dict(refused)])
                 self.assertEqual(provider.run(None, "Render the shot", observation={}), "interrupted")
                 self.assertEqual(provider._turn.call_count, 1)
-                self.assertEqual(self.messages(context)[-1], refused["error"])
+                self.assertEqual(self.messages(context)[-1], row)
 
 
 class CodexTurnTests(PlanTurnFixture):

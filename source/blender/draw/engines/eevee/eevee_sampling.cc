@@ -180,8 +180,11 @@ bool Sampling::check_time_limit_reached() const
 void Sampling::step()
 {
   {
-    /* Repeat the sequence for all pixels that are being up-scaled. */
-    uint64_t sample_filter = sample_ / square_i(inst_.film.scaling_factor_get());
+    /* Repeat the sequence for all pixels that are being up-scaled or reusing GBuffer. */
+    const int gbuf_stride = inst_.main_view.gbuf_reuse_stride_get();
+    uint64_t sample_filter = (gbuf_stride > 1) ?
+                                 inst_.main_view.gbuf_halton_index(sample_) :
+                                 (sample_ / square_i(inst_.film.scaling_factor_get()));
     if (interactive_mode()) {
       sample_filter = sample_filter % interactive_sample_aa_;
     }
@@ -205,9 +208,19 @@ void Sampling::step()
       data_.dimensions[SAMPLING_FILTER_V] = fractf(r[1] + (2.0f / 3.0f));
     }
     /* TODO de-correlate. */
-    data_.dimensions[SAMPLING_TIME] = r[0];
-    data_.dimensions[SAMPLING_CLOSURE] = r[1];
-    data_.dimensions[SAMPLING_RAYTRACE_X] = r[0];
+    if (gbuf_stride <= 1) {
+      data_.dimensions[SAMPLING_TIME] = r[0];
+      data_.dimensions[SAMPLING_CLOSURE] = r[1];
+      data_.dimensions[SAMPLING_RAYTRACE_X] = r[0];
+    }
+    else {
+      double2 r_full;
+      uint2 primes = {2, 3};
+      BLI_halton_2d(primes, offset, sample_ + 1, r_full);
+      data_.dimensions[SAMPLING_TIME] = r_full[0];
+      data_.dimensions[SAMPLING_CLOSURE] = r_full[1];
+      data_.dimensions[SAMPLING_RAYTRACE_X] = r_full[0];
+    }
   }
   {
     double3 r, offset = {0, 0, 0};
@@ -244,9 +257,10 @@ void Sampling::step()
     data_.dimensions[SAMPLING_RAYTRACE_W] = r[2];
   }
   {
+    const uint64_t sample_shadow = inst_.shadows.static_halton_index(sample_);
     double3 r, offset = {0, 0, 0};
     uint3 primes = {2, 3, 5};
-    BLI_halton_3d(primes, offset, sample_ + 1, r);
+    BLI_halton_3d(primes, offset, sample_shadow + 1, r);
     /* WORKAROUND: We offset the distribution to make the first sample (0,0,0). */
     /* TODO de-correlate. */
     data_.dimensions[SAMPLING_SHADOW_I] = fractf(r[0] + (1.0 / 2.0));
@@ -254,7 +268,7 @@ void Sampling::step()
     data_.dimensions[SAMPLING_SHADOW_K] = fractf(r[2] + (4.0 / 5.0));
   }
   {
-    uint64_t sample_volume = sample_;
+    uint64_t sample_volume = sample_ / uint64_t(max_ii(inst_.volume.static_stride_get(), 1));
     if (interactive_mode()) {
       sample_volume = sample_volume % interactive_sample_volume_;
     }

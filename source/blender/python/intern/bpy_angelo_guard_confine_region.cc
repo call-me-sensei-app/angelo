@@ -44,6 +44,7 @@
 #include "BKE_global.hh"
 
 #include "bpy_angelo_guard_confine_changes.hh"
+#include "bpy_angelo_guard_confine_pipeline.hh"
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_made.hh"
 #include "bpy_angelo_guard_confine_journal.hh"
@@ -170,11 +171,13 @@ RegionMark region_enter()
 {
   if (depth == 0) {
     journal_settle_outside(); /* Before the mark: a region keeps only what it does itself. */
+    unclassified_settle();    /* No audit of the colour libraries given by now: nothing of theirs is allowed. */
   }
   RegionMark mark{journal_mark(), depth == 0};
   if (mark.outermost) {
     seed_reset(); /* Nothing changed by this region yet (bpy_angelo_guard_confine_journal.cc). */
     owned_region_began(); /* What Angelo records while it runs is made since (_owned.cc). */
+    address_region_began(); /* Views and waits handed out now are this region's (wrap_address.cc). */
     import_snapshot();     /* sys.path as found: a name gained is resolved against it at the end. */
     finalize_snapshot();   /* What `weakref.finalize` held: a record added is judged at the end (_leftovers.cc). */
     steering_snapshot();   /* The import system's search state and the exit list (steering.cc). */
@@ -182,6 +185,7 @@ RegionMark region_enter()
     if (active_regions == 0) {
       process_snapshot(); /* The whole process's state, as the first region on any thread finds it. */
       made_objects_forget(); /* No pipe or socket made before counts as the script's (_made.cc). */
+      address_numbers_forget(); /* Nor a mapped view or a wait (wrap_address.cc). */
       ownership_run_began(); /* Tracked for this whole run, or not at all (S10). */
     }
     BPY_angelo_guard_agent_ran(); /* The person's Tab or press before it no longer vouches for focus. */
@@ -252,10 +256,12 @@ void region_leave(const RegionMark &mark, PyObject *findings, PyObject *script_n
   }
   quiet = false;
   depth--;
+  address_region_ended(); /* Its views and waits: no later region's (wrap_address.cc). */
   signals_thread_restore(findings); /* This thread's signal mask: no other thread can set it. */
   const bool last_region = --active_regions == 0;
   if (last_region) {
     made_objects_forget(); /* What the regions made is no script's any more (_made.cc). */
+    address_numbers_forget(); /* Nor a view or a wait (wrap_address.cc). */
   }
   writers_region_left();
   if (last_region) {

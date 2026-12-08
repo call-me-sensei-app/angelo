@@ -86,7 +86,7 @@ class Runner:
                            "--python-expr", CHILD, "--", path]
                 owned_paths.require_runnable(command[0])
                 completed = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                           timeout=TIMEOUT_SECONDS, env=_child_environment())
+                                           timeout=TIMEOUT_SECONDS, env=_child_environment(command[0]))
             lines = (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
             self.last_error = (lines[-1][:300] if lines else "failed") if completed.returncode else None
         except Exception as failure:   # noqa: BLE001 - a preflight that can't start is recorded, never raised.
@@ -142,9 +142,9 @@ def after_blend_save(state, binary, asset, blend, params, save_key=None, blend_i
 
 def after_writeback(state, binary, asset, params, scene_version, save_key=None, baked=(), blend_identity=None, blend_witness=None):
     """``after_save`` for a save whose write-back just finished (``engine_link_saves.written``), unless a newer save's
-    write-back runs (``state["writeback"]``): that one's preflight covers this save."""
+    write-back of the same file runs or waits (``state["writeback"]``): that one's preflight covers this save."""
     from . import engine_link_assets
-    if state["writeback"].busy():
+    if state["writeback"].busy(asset.path):
         return
     durable = engine_link_assets.adapter(asset.engine).durable(asset, params)
     state["error"] = after_save(binary, asset, asset.editable, asset.path, durable, params, scene_version, save_key,
@@ -178,7 +178,7 @@ def request(asset, blend, written, durable, params, scene_version=None, save_key
             owned_paths.require_writable(copy)
             export_snapshot.take(written, copy)
     except OSError:
-        shutil.rmtree(folder, ignore_errors=True)
+        owned_paths.remove_tree(folder)
         raise
     if blend_identity is not None:
         evidence = {"blend_identity": blend_identity}

@@ -62,6 +62,8 @@ for _path in (str(ROOT / "scripts/addons_core"), str(HERE)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import eval_addon_source  # noqa: E402  The add-on this app imports: the checkout's, or on another app its own.
+eval_addon_source.install()
 import bench_native_reads_paths as reads  # noqa: E402
 import perf_counters  # noqa: E402
 

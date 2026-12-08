@@ -14,6 +14,7 @@
  * \todo document
  */
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -385,6 +386,12 @@ bool WM_window_csd_is_active();
  * not a deactivation before it. False (nothing done) with no system or no system window for `win`.
  */
 bool WM_window_activate_simulate(wmWindowManager *wm, wmWindow *win);
+/** Angelo: restore if minimized and raise the native window to the front in place without
+ * replacing it. Returns false when the window has no native window (e.g. background mode) or the
+ * native raise fails. */
+bool WM_window_raise(wmWindow *win);
+/** Angelo: whether `win` currently holds active focus in the window manager. */
+bool WM_window_is_active(const wmWindowManager *wm, const wmWindow *win);
 /** Angelo: the region a pointer event at `xy` (window pixels) in `win` reaches, by the steps Blender's own handlers
  * take (`wm_angelo_pointer_region.hh`), or null. The grant guard's input feed asks it for every move and press. */
 const ARegion *WM_angelo_pointer_region(const wmWindow *win, const int xy[2]);
@@ -411,6 +418,23 @@ void WM_window_screen_rect_calc(const wmWindow *win, rcti *r_rect);
  */
 void WM_angelo_startup_cover_set(const float color[4]);
 void WM_angelo_startup_cover_get(float r_color[4]);
+/** Angelo: the number of Save's latest question (overwrite or restored scene), and the number an
+ * approved Save answers while it writes, 0 otherwise (`wm_files.cc`). */
+int WM_angelo_save_question();
+int WM_angelo_save_answer();
+bool WM_angelo_save_answer_in_flight(int question);
+/** Angelo: whether Save's confirmation question number is still open in a live popup or dialog. */
+bool WM_angelo_save_question_open(int question);
+/** Angelo: current nesting depth of active `wm_file_write` calls on the main thread. */
+int WM_angelo_write_depth();
+/** Angelo: callback invoked inside `wm_file_write` immediately after `BLO_write_file` succeeds
+ * and before `BKE_CB_EVT_SAVE_POST` runs, so Save Version writes its numbered copy from the exact
+ * saved state before any `save_post` handler edits the scene (`wm_files.cc`). */
+using WMAngeloPostWriteFn = void (*)(const char *filepath, int save_answer, bool is_copy);
+void WM_angelo_post_write_set(WMAngeloPostWriteFn fn);
+/** Angelo: write a Save Version copy of the current document with relative path remapping and
+ * matching compression and thumbnail, without firing save handlers (`wm_files.cc`). */
+bool WM_angelo_write_version_copy(const char *filepath, ReportList *reports);
 /**
  * Angelo: true while the startup cover is shown and hides \a area (every area but the global top
  * and status bars). A viewport region of such an area is not rendered until the cover lifts.
@@ -424,6 +448,16 @@ bool WM_angelo_startup_cover_hides(const ScrArea *area);
  * background processes that apply native commits (`wm_files.cc`).
  */
 bool WM_angelo_background_document_keep(bContext *C);
+/**
+ * Angelo: bind the draw manager's viewport GPU context on the main thread of a background process (one with a GPU)
+ * for an offscreen's allocation, draw, read-back and free. It never waits and never nests: it is refused (false,
+ * nothing changed) when any thread holds or awaits the draw lock (a render or its callbacks, a draw in progress),
+ * when another GPU context is bound, when already entered, off the main thread or outside a background process,
+ * and without a GPU (\a allow_init false: also when the GPU was never started, so a drain never starts it). On
+ * success #WM_angelo_background_draw_context_exit must follow; it restores the binding found at entry.
+ */
+bool WM_angelo_background_draw_context_enter(bool allow_init);
+void WM_angelo_background_draw_context_exit();
 /**
  * Angelo: in such a background process, the open document's state is now saved by its owner
  * through another file (a copy placed as the session's output): it reads as saved, as after a
@@ -669,10 +703,18 @@ void WM_file_autoexec_init(const char *filepath);
  * In this case the file-path used for exclusion is the recovery path which is only known once
  * the file has been loaded.
  */
+/**
+ * \param angelo_expected: Angelo: the file this load must read (device and file ID), or null. Its
+ * format check and the blend reader each compare it with the file they opened, on their own
+ * descriptors, before reading any byte; another file, or one that can't be identified, fails the
+ * load and the open document stays. Carried on the call (the open operator's
+ * `angelo_expect_identity`), so no other read can take it.
+ */
 bool WM_file_read(bContext *C,
                   const char *filepath,
                   const bool use_scripts_autoexec_check,
-                  ReportList *reports);
+                  ReportList *reports,
+                  const FileIdentity *angelo_expected = nullptr);
 bool WM_file_read_project(bContext *C, const char *filepath, ReportList *reports);
 void WM_file_autosave_init(wmWindowManager *wm);
 bool WM_file_recover_last_session(bContext *C,
@@ -1013,6 +1055,10 @@ void WM_main_add_notifier(unsigned int type, void *reference);
  * Clear notifiers by reference, Used so listeners don't act on freed data.
  */
 void WM_main_remove_notifier_reference(const void *reference);
+/**
+ * Angelo: #WM_main_remove_notifier_reference for many references in one pass over the queue.
+ */
+void WM_main_remove_notifier_references(const Set<const void *> &references);
 void WM_main_remap_editor_id_reference(const bke::id::IDRemapper &mappings);
 
 /* Reports. */
@@ -1251,6 +1297,8 @@ wmOperatorStatus WM_operator_confirm_message(bContext *C, wmOperator *op, const 
 /* Operator API. */
 
 void WM_operator_free(wmOperator *op);
+/** Free a drawing-only operator that owns its PointerRNA but borrows the properties it wraps. */
+void WM_operator_free_borrowed(wmOperator *op);
 void WM_operator_free_all_after(wmWindowManager *wm, wmOperator *op);
 /**
  * Use with extreme care!
@@ -2099,6 +2147,18 @@ enum eWM_JobFlag {
   WM_JOB_PROGRESS = (1 << 2),
   /* The job runs in the background and does not block operators undo/redo. */
   WM_JOB_BACKGROUND = (1 << 3),
+  /**
+   * Angelo: the job's progress is its owner's to show (an Angelo job card): it is still reported
+   * (#WM_jobs_progress_type) but drawn neither in the status bar's running jobs nor as the
+   * window's progress, so one bake never shows two progress numbers.
+   */
+  WM_JOB_QUIET = (1 << 4),
+  /**
+   * Angelo: the job waits (stays suspended) while another job whose thread evaluates or writes the
+   * document runs (#WM_jobs_type_evaluates_document), so its init callback can evaluate the
+   * document on the main thread without racing one (a scene preview of a graph nobody evaluated).
+   */
+  WM_JOB_AFTER_DOCUMENT_WRITERS = (1 << 5),
 };
 ENUM_OPERATORS(eWM_JobFlag);
 
@@ -2282,6 +2342,21 @@ bool WM_jobs_has_running(const wmWindowManager *window_manager,
                          const eWM_JobType type,
                          const eWM_JobFlag exclude_flags = {});
 
+/**
+ * Whether any running or suspended job, of any owner, is one \a counts says counts (Angelo camera
+ * autofocus's sampler: every job except the few known not to touch a scene). Examines the actual
+ * jobs, so a job type added later is seen too.
+ */
+bool WM_jobs_any_running(const wmWindowManager *window_manager,
+                         FunctionRef<bool(eWM_JobType)> counts);
+/**
+ * Angelo: whether a job of this type evaluates the document's scenes, or writes its data, on its
+ * own thread (`wm_jobs_document.cc`, one switch over every type; unsure is true).
+ */
+bool WM_jobs_type_evaluates_document(eWM_JobType type);
+/** Angelo: whether any such job is running or suspended, whoever owns it (main thread). */
+bool WM_jobs_document_evaluating_running(const wmWindowManager *wm);
+
 void WM_job_main_thread_lock_acquire(wmJob *wm_job);
 void WM_job_main_thread_lock_release(wmJob *wm_job);
 
@@ -2386,8 +2461,9 @@ void WM_event_tablet_data_default_set(wmTabletData *tablet_data);
 
 /**
  * For testing only, see #G_FLAG_EVENT_SIMULATE.
+ * `use_native_queue` coalesces motion and records deactivation at enqueue time, as with GHOST input.
  */
-wmEvent *WM_event_add_simulate(wmWindow *win, const wmEvent *event_to_add);
+wmEvent *WM_event_add_simulate(wmWindow *win, const wmEvent *event_to_add, bool use_native_queue);
 
 const char *WM_window_cursor_keymap_status_get(const wmWindow *win,
                                                int button_index,
@@ -2520,9 +2596,40 @@ void WM_tooltip_timer_init(
     bContext *C, wmWindow *win, ScrArea *area, ARegion *region, wmTooltipInitFn init);
 void WM_tooltip_timer_clear(bContext *C, wmWindow *win);
 void WM_tooltip_clear(bContext *C, wmWindow *win);
+/** Stock hover cleanup can run while a canvas request is waiting for the slot. */
+void WM_tooltip_clear_on_motion(bContext *C, wmWindow *win);
 void WM_tooltip_init(bContext *C, wmWindow *win);
 void WM_tooltip_refresh(bContext *C, wmWindow *win);
 double WM_tooltip_time_closed();
+/** Advance once per delivered font-file reload, on the main thread. */
+void WM_tooltip_font_reloaded();
+/** Revision used by live tooltip layouts and canvas requests to detect a font-file reload. */
+std::uint64_t WM_tooltip_font_revision();
+/**
+ * Angelo: show \a text in the window's own tooltip for a control a script draws at \a rect (x, y, width,
+ * height in window device pixels), while the pointer is on it. Called on each draw of the hovered control: an
+ * unchanged request renews it, and empty text with the same \a rect closes the tooltip it opened. It opens
+ * after Blender's tooltip delay, or at once when \a immediate (the script waited its own), always from the event
+ * loop (a timer), never inside the draw that asked for it. Returns whether the hand-off or withdrawal was accepted.
+ */
+bool WM_tooltip_script_request(
+    bContext *C, wmWindow *win, StringRef text, const int rect[4], bool immediate);
+/** Angelo: cancel script tips on window deactivation, pointer exit or a press. */
+void WM_tooltip_script_event(bContext *C, wmWindow *win, const wmEvent *event);
+/** Angelo: transfer the stock tooltip's slot to a script request in the event loop. */
+void WM_tooltip_script_timer(bContext *C, wmWindow *win, const wmEvent *event);
+/** Angelo: a region's draw begins / ended: a script tip its draw did not ask for again closes (renew or close). */
+void WM_tooltip_script_region_draw_begin(wmWindow *win, const ARegion *region);
+void WM_tooltip_script_region_drawn(bContext *C, wmWindow *win, const ARegion *region);
+/** Angelo: a region goes: the script tip it asked for closes. */
+void WM_tooltip_script_region_exit(bContext *C, wmWindow *win, const ARegion *region);
+/** Angelo: a region became invisible while arranging an area's regions. */
+void WM_tooltip_script_region_hidden(wmWindowManager *wm, wmWindow *win, const ARegion *region);
+/** Angelo: a screen goes: its tooltip of any kind and the tooltip's timer go with it. */
+void WM_tooltip_screen_exit(bContext *C, wmWindow *win, bScreen *screen);
+/** Angelo: the window's open tooltip's bubble, any kind (x, y, width, height in window device pixels, its shadow
+ * margin left out); false when none. */
+bool WM_tooltip_rect(const wmWindow *win, int r_rect[4]);
 
 /* `wm_utils.cc` */
 

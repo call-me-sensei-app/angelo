@@ -243,13 +243,25 @@ class ProgramReferenceTests(unittest.TestCase):
         15,436 -> 15,704, 26,257 -> 26,525 and forwarded 26,286 -> 26,554 (measured on the merged tree): its UV_LAYOUT
         kind and layout, the uv_layout operation's parameters by name and type or enum (+268 B; toolset 58,
         uv_layout.rst). A coordinator ruling: a new capability.
+        15,704 -> 15,865, 26,609 -> 26,770 and forwarded 26,638 -> 26,799 (measured): BAKE_MAPS's mesh_maps, atlas,
+        pairs and pack_files in the job arguments (+161 B; toolset 62, long_jobs.rst): mesh maps, one texture set for
+        several objects and custom packed files the agent could not otherwise make. Orchestrator ruling 2.2.0 (A), BUDGET-LEDGER-2.2.0.md.
+        15,865 -> 15,874 (measured): BAKE_MAPS's targets (with atlas; bake review S4, the parity floor: the card made
+        one set of objects baked from their own surfaces, the agent could not), a pair's objects as Obj, and an
+        array's item bracketed only for a top-level union (codex_reference.needs_brackets). BUDGET-LEDGER-2.2.0.md.
         """
-        self.assertLessEqual(len(program_reference().encode()), 15704)
+        # BAKE_MAPS's targets (with atlas): +18 B, 26,779. Folder as context (toolset 63): +101 B, 26,880.
+        # 2.2.0 MOTION (ai-motion-220): +258 B; gap-bake light_maps/node_maps: +215 B (16,347 / 27,362 / 27,391).
+        # v2.3.0 integrated Wave 2 + 2.5 (toolset 67): region crop rect + semantic face selectors, PIPE, object_align,
+        # mesh_boolean, patterns, spatial checks, 6 anime ops, hand_grab_prop + angelo_rig_hand_grab, 3 shape key ops +
+        # shape_key_audit (measured 16,990 B reference / 27,862 B team plan / 27,891 B forwarded).
+        # v2.3.0 Wave 4 Top-8 + Anime Character Pipeline (92 action kinds) + Wave 5 (anim_layer + 3 wrapped kinds: 96 kinds).
+        self.assertLessEqual(len(program_reference().encode()), 17400)
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True).encode()),
-                             26609)   # Plan mode (toolset 59, plan_mode.rst): +84 B.
+                             28300)
         # A runtime that shows tools' pictures without image() reads that sentence instead (+29 B, image_proof).
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
-                                                    forwarded=True).encode()), 26638)
+                                                    forwarded=True).encode()), 28330)
 
     def test_a_correction_repeats_no_schema_the_reference_states(self):
         operations = [{"tool": "angelo_scene_program", "arguments": {"mode": "APPLY", "operations": [

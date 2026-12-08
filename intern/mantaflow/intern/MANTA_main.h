@@ -71,6 +71,10 @@ struct MANTA {
   bool writeData(FluidModifierData *fmd, int framenr);
   bool writeNoise(FluidModifierData *fmd, int framenr);
   /* Write calls for mesh and particles were left in bake calls for now. */
+  const char *getLastFailedFile() const
+  {
+    return mLastFailedFile.empty() ? nullptr : mLastFailedFile.c_str();
+  }
 
   /* Read cache (via Python). */
   bool readConfiguration(FluidModifierData *fmd, int framenr);
@@ -854,6 +858,8 @@ struct MANTA {
   vector<pVel> *mParticleVelocity;
   vector<float> *mParticleLife;
 
+  string mLastFailedFile;
+
   void initializeRNAMap(struct FluidModifierData *fmd = nullptr);
   bool initDomain(struct FluidModifierData *fmd = nullptr);
   bool initNoise(struct FluidModifierData *fmd = nullptr);
@@ -863,6 +869,7 @@ struct MANTA {
   void initializeMantaflow();
   void terminateMantaflow();
   bool runPythonString(vector<string> commands);
+  bool runPythonExport(vector<string> commands);
   string getRealValue(const string &varName);
   string parseLine(const string &line);
   string parseScript(const string &setup_string, FluidModifierData *fmd = nullptr);

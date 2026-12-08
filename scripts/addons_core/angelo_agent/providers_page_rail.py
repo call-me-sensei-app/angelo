@@ -19,6 +19,16 @@ ACTIONS = (ACTION,)
 # One per parallel_setting.RAIL_POSITIONS, in the "Angelo" context: Blender's own "Top" and "Bottom" are a shape's
 # peak and base in several languages (Indonesian "Puncak", Vietnamese "Đỉnh/Đáy"), never a place in the view.
 LABELS = {"LEFT": n_("Left", "Angelo"), "TOP": n_("Top", "Angelo"), "BOTTOM": n_("Bottom", "Angelo")}
+# In a right-to-left language the column stands at the start side, the view's right (session_rail_draw mirrors the
+# panel): the choice names where it is seen, never "Left" for a panel drawn on the right.
+START_RTL = n_("Right", "Angelo")
+
+
+def label(place, rtl=None):
+    """The choice's words for ``place`` in the interface language: the column's side as it is drawn."""
+    from . import ui_text
+    rtl = ui_text.is_rtl() if rtl is None else rtl
+    return iface_(START_RTL if rtl and place == "LEFT" else LABELS[place], "Angelo")
 
 
 def row():
@@ -27,7 +37,7 @@ def row():
     current = parallel_setting.rail_position()
     return {"kind": "connection", "glyph": "list", "name": iface_("Sessions panel", "Angelo"),
             "lines": [sentence(iface_("Where the Sessions panel stands in the 3D view"))],
-            "choices": [(iface_(LABELS[place], "Angelo"), ACTION, place, place == current)
+            "choices": [(label(place), ACTION, place, place == current)
                         for place in parallel_setting.RAIL_POSITIONS]}
 
 

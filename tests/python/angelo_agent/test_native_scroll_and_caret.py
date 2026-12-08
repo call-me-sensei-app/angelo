@@ -63,10 +63,26 @@ class StubbedCanvas(unittest.TestCase):
         stubs = {name: mock.MagicMock(name=name) for name in (
             "bpy", "bpy.props", "bpy.types", "bpy.app", "bpy.app.handlers", "blf", "gpu", "gpu_extras",
             "gpu_extras.batch", "mathutils", "bpy_extras", "bpy_extras.io_utils", "bl_math")}
+
+        def pgettext(message, context=None):
+            return message
+
+        stubs["bpy.app"].translations = SimpleNamespace(locale="en_US", pgettext_iface=pgettext,
+                                                         pgettext_tip=pgettext, pgettext_rpt=pgettext)
+        # The GPU state a region's draw callback reads (scissor_rect.host and its clips): what Blender gives one, a
+        # whole-region viewport and scissor with the test off and every write on. A bare MagicMock reads back as an
+        # empty rectangle, which no real draw ever gets.
+        state = stubs["gpu"].state
+        state.viewport_get.return_value = state.scissor_get.return_value = (0, 0, 1920, 1080)
+        state.scissor_test_get.return_value = False
+        state.color_mask_get.return_value, state.depth_mask_get.return_value = (True, True, True, True), True
         cls._before = set(sys.modules)
         cls._modules = mock.patch.dict(sys.modules, stubs)
         cls._modules.start()
-        from angelo_agent import chat_composer, chat_view
+        from angelo_agent import chat_composer, chat_view, ui_text
+        translations = mock.patch.object(ui_text, "_pgettext", {})
+        translations.start()
+        cls.addClassCleanup(translations.stop)
         cls.view, cls.composer = chat_view, chat_composer
 
     @classmethod
@@ -132,7 +148,7 @@ class EverySurfaceScrollsTheSameWay(unittest.TestCase):
         "input_policy.py": "detects a real pointer move to refresh hover; no scroll",
         "scroll_input.py": "the one place a scroll delta is read",
     }
-    SURFACES = ("chat_scrollbar.py", "chat_view.py", "card_host.py", "studio_input.py", "session_rail_input.py",
+    SURFACES = ("chat_scrollbar.py", "chat_view.py", "card_kit.py", "studio_input.py", "session_rail_input.py",
                 "composer_scroll.py")
 
     def test_only_scroll_input_reads_a_pointer_delta(self):
@@ -149,19 +165,19 @@ class EverySurfaceScrollsTheSameWay(unittest.TestCase):
         """One swipe Blender's views follow upward; each surface's offset must move toward its top."""
         source = {name: (ADDON / name).read_text() for name in self.SURFACES}
         # Bottom-anchored (0 = newest row): the transcript adds the upward travel.
-        self.assertIn("delta = scroll_input.view_up(event, 66, scale)", source["chat_scrollbar.py"])
+        self.assertIn("delta = scroll_input.view_up(event, step, scale)", source["chat_scrollbar.py"])
         self.assertIn("current = scrolls.get(session, 0)", source["chat_scrollbar.py"])
         self.assertIn("_set(scrolls, session, state, current + delta)", source["chat_scrollbar.py"])
         # Top-anchored lists and boxes subtract it.
         self.assertIn("delta = -scroll_input.view_up(event, 58, ui_scale())", source["chat_view.py"])
-        self.assertIn("delta = -scroll_input.view_up(event, 54 * plan.scale)", source["card_host.py"])
+        self.assertIn("delta = -(scroll_input.view_up(event, 54 * plan.scale) or 0.0)", source["card_kit.py"])   # turn
         self.assertIn("step = -scroll_input.view_up(event, 48)", source["studio_input.py"])
         self.assertIn('travel = rest - scroll_input.view_up(event, POPUP_ROW)', source["studio_input.py"])
         self.assertIn("-scroll_input.view_up(event, RAIL_STEP, plan.scale)", source["session_rail_input.py"])
         # The composer's first row shown (0 = the draft's top): the upward travel takes rows off it (``wheel``).
         self.assertIn("scroll_input.view_up(event, WHEEL_ROWS * view[\"line_height\"], scale)",
                       source["composer_scroll.py"])
-        self.assertIn("moved = clamp(first - rows, total)", source["composer_scroll.py"])
+        self.assertIn("moved = clamp(first - rows_moved, total, rows)", source["composer_scroll.py"])   # Its cap.
 
 
 class CaretMeasuredAsDrawn(StubbedCanvas):
@@ -236,11 +252,15 @@ class CaretMeasuredAsDrawn(StubbedCanvas):
             "chat_view.py": "measure(): the one chat measure",
             "canvas_wrap.py": "iter_wrap: measured at size * scale",
             "chat_card_draw.py": "_measure: at the canvas scale, on the shaped text",
+            "disclosure_gate.py": "row_top: a row's glyph height at size * scale, on the shaped text, as drawn",
             "ui_kit.py": "measure(): the fallback for a view without its own measure",
             "font_watch.py": "probes whether a font still measures; nothing drawn",
             "top_bar_fit.py": "Blender's own header buttons, at the native UI font size",
+            "dialog_disclosure.py": "measure(): a Blender dialog's own labels, at the native UI font size and scale",
             "flow_text_field.py": "Blender's own node labels, at the native UI font size, in node units",
             "asset_shelf_add.py": "its pill's label, measured at the size and font it is drawn with",
+            "rig_auto_markers.py": "its marker labels and hint bar, measured at the size and font they are drawn with",
+            "rig_auto_draw.py": "label(): a marker's label, measured at the size and font it is drawn with",
         }
         for path in sorted(ADDON.glob("*.py")):
             if path.name not in allowed:

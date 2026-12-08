@@ -98,6 +98,11 @@ MTLStorageBuf::~MTLStorageBuf()
     gpu_write_fence_ = nil;
   }
 
+  if (flush_cmd_buf_ != nil) {
+    [flush_cmd_buf_ release];
+    flush_cmd_buf_ = nil;
+  }
+
   /* Ensure SSBO is not bound to active CTX.
    * SSBO bindings are reset upon Context-switch so we do not need
    * to check deactivated context's. */
@@ -123,6 +128,12 @@ void MTLStorageBuf::init()
   /* We only need to initialize the storage buffer for default buffer types. */
   if (storage_source_ != MTL_STORAGE_BUF_TYPE_DEFAULT) {
     return;
+  }
+
+  /* Invalidate any prior async flush handle since buffer contents are being replaced. */
+  if (flush_cmd_buf_ != nil) {
+    [flush_cmd_buf_ release];
+    flush_cmd_buf_ = nil;
   }
   BLI_assert(this);
   BLI_assert(size_in_bytes_ > 0);
@@ -152,6 +163,12 @@ void MTLStorageBuf::update(const void *data)
   /* We only need to initialize the storage buffer for default buffer types. */
   if (storage_source_ != MTL_STORAGE_BUF_TYPE_DEFAULT) {
     return;
+  }
+
+  /* Invalidate any prior async flush handle since buffer contents are being replaced. */
+  if (flush_cmd_buf_ != nil) {
+    [flush_cmd_buf_ release];
+    flush_cmd_buf_ = nil;
   }
 
   /* For device-only Storage buffers, update private resource via staging buffer in command
@@ -283,6 +300,12 @@ void MTLStorageBuf::unbind()
 
 void MTLStorageBuf::clear(uint32_t clear_value)
 {
+  /* Invalidate any prior async flush handle since buffer contents are being modified. */
+  if (flush_cmd_buf_ != nil) {
+    [flush_cmd_buf_ release];
+    flush_cmd_buf_ = nil;
+  }
+
   /* Fetch active context. */
   MTLContext *ctx = MTLContext::get();
   BLI_assert_msg(ctx, "Clears should always be performed while a valid context exists.");
@@ -331,6 +354,11 @@ void MTLStorageBuf::copy_sub(VertBuf *src_, uint dst_offset, uint src_offset, ui
   if (copy_size == 0) {
     return;
   }
+  /* Invalidate any prior async flush handle since buffer contents are being modified. */
+  if (dst->flush_cmd_buf_ != nil) {
+    [dst->flush_cmd_buf_ release];
+    dst->flush_cmd_buf_ = nil;
+  }
   if (src->vbo_ == nullptr) {
     src->bind();
   }
@@ -371,11 +399,22 @@ void MTLStorageBuf::async_flush_to_host()
   }
 
   /* Unified memory: GPU writes are host-visible after command-buffer completion, so the
-   * sync blit and signal event are unnecessary; read() falls back to GPU_finish() when
-   * gpu_write_fence_ is nil. Skipping the signal event also avoids a crash in AGXMetalG17X
-   * (M5 family) where encodeSignalEvent: aborts inside the driver. */
+   * sync blit and signal event are unnecessary. Track the active (or last submitted) command
+   * buffer so pipelined read() can wait on that specific command buffer with zero stall once
+   * completed, avoiding both GPU_finish() stalls and AGXMetalG17X encodeSignalEvent crashes. */
   id<MTLBuffer> storage_buf_mtl = this->metal_buffer_->get_metal_buffer();
   if (storage_buf_mtl.storageMode != MTLStorageModeManaged) {
+    id<MTLCommandBuffer> cmd_buf = ctx->main_command_buffer.get_active_command_buffer();
+    if (cmd_buf == nil) {
+      cmd_buf = ctx->main_command_buffer.get_last_submitted_command_buffer();
+    }
+    if (flush_cmd_buf_ != nil) {
+      [flush_cmd_buf_ release];
+      flush_cmd_buf_ = nil;
+    }
+    if (cmd_buf != nil) {
+      flush_cmd_buf_ = [cmd_buf retain];
+    }
     return;
   }
 
@@ -448,6 +487,27 @@ void MTLStorageBuf::read(void *data)
       while (gpu_write_fence_.signaledValue < host_read_signal_value_) {
         BLI_time_sleep_ms(1);
       }
+    }
+    else if (flush_cmd_buf_ != nil) {
+      if (flush_cmd_buf_.status < MTLCommandBufferStatusCommitted) {
+        MTLContext *ctx = MTLContext::get();
+        if (ctx) {
+          ctx->flush();
+        }
+      }
+      if (flush_cmd_buf_.status >= MTLCommandBufferStatusCommitted) {
+        [flush_cmd_buf_ waitUntilCompleted];
+        if (flush_cmd_buf_.status == MTLCommandBufferStatusError) {
+          CLOG_ERROR(&LOG,
+                     "MTLStorageBuf::read(%s): flushed command buffer completed with error.",
+                     name_);
+        }
+      }
+      else {
+        GPU_finish();
+      }
+      [flush_cmd_buf_ release];
+      flush_cmd_buf_ = nil;
     }
     else {
       /* In the case of unified memory. Wait for all pending operation. */

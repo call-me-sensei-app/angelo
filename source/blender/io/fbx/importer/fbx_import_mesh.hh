@@ -17,6 +17,8 @@ struct Main;
 
 namespace io::fbx {
 
+bool mesh_size_supported(const ufbx_mesh &mesh);
+
 void import_meshes(Main &bmain,
                    const ufbx_scene &fbx,
                    FbxElementMapping &mapping,

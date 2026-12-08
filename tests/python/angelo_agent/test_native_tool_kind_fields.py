@@ -117,6 +117,20 @@ class ToolKindFieldTests(unittest.TestCase):
                         else:
                             self.assertIsNotNone(refusal, (value, field))
 
+    def test_each_job_kind_line_lists_every_field_that_kind_takes(self):
+        """The per-kind line is made from job_spec._ORDER: a field missing there was taken but never stated (2.2.0
+        break-it S10: MOTION's between and poses)."""
+        import re
+        lines = {}
+        for match in re.finditer(r"\b([A-Z][A-Z_/]+): ([^;.]*)", job_spec.fields_by_kind()):
+            for kind in match.group(1).split("/"):
+                lines[kind] = {word.rstrip("*") for word in match.group(2).split()}
+        for kind, fields in job_spec.FIELDS.items():
+            with self.subTest(kind=kind):
+                self.assertIn(kind, lines)
+                missing = set(fields) - set(job_spec.SHARED_FIELDS) - {"kind"} - lines[kind]
+                self.assertFalse(missing, sorted(missing))
+
     def test_the_job_statement_names_each_kind_its_fields_and_what_is_required(self):
         statement = job_spec.fields_by_kind()
         for kind in job_spec.KINDS:

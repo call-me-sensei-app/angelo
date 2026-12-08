@@ -49,6 +49,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -133,13 +134,29 @@ class KmsSigner:
             raise FeedToolError("--kms needs a full key version name: projects/P/locations/L/keyRings/R/"
                                 "cryptoKeys/K/cryptoKeyVersions/N")
         self.parts, self.run = match.groupdict(), run
+        self.lock_fds = ()
+        inherited = os.environ.get("ANGELO_FEED_PUBLICATION_LOCK_FDS")
+        if inherited is not None:
+            try:
+                if os.name != "posix" or not re.fullmatch(r"[0-9]{1,9},[0-9]{1,9}", inherited):
+                    raise ValueError
+                first, second = map(int, inherited.split(","))
+                if first == second or min(first, second) < 3:
+                    raise ValueError
+                if not all(os.get_inheritable(fd) and stat.S_ISREG(os.fstat(fd).st_mode) for fd in (first, second)):
+                    raise ValueError
+            except (OSError, ValueError):
+                raise FeedToolError("the feed publication lock descriptors were not inherited") from None
+            self.lock_fds = (first, second)
 
     def _flags(self):
         p = self.parts
         return ["--project", p["project"], "--location", p["location"], "--keyring", p["keyring"], "--key", p["key"]]
 
     def _gcloud(self, arguments):
-        result = self.run(["gcloud", "kms"] + arguments, capture_output=True, text=True)
+        # Keep the publication and attempt locks with the process executing the KMS request.
+        inherited = {"pass_fds": self.lock_fds} if self.lock_fds else {}
+        result = self.run(["gcloud", "kms"] + arguments, capture_output=True, text=True, **inherited)
         if result.returncode != 0:
             raise FeedToolError("gcloud failed: %s" % (result.stderr or "").strip()[:500])
 

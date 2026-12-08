@@ -73,6 +73,7 @@ def runner(names):
             outcome["result"] = json.dumps(result, default=str)[:2000]
         except script_confinement.ScriptConfined as error:
             outcome["refused"] = script_confinement.reason_of(error)
+            outcome["refused_what"] = getattr(error, "what", None)   # The operation refused, by name.
         except Exception as error:   # noqa: BLE001 - the check's detail.
             outcome["error"] = repr(error)[:2000]
         return outcome
@@ -99,6 +100,50 @@ def ordinary(run):
         result = json.loads(outcome["result"]) if "result" in outcome else None
         result = result.get("result") if isinstance(result, dict) else result   # The executor's read-back.
         check("ordinary_" + name, outcome["refused"] is None and "error" not in outcome and result == "ok", outcome)
+
+
+def colour_environment_and_renderers(run):
+    """The colour libraries' calls that read the process environment into what they return, and MaterialX's OSL
+    renderer (it starts programs), refused while confined (colour_audit.py's REFUSED and UNREVIEWED_MODULES); the
+    calls whose signatures differ by platform still run (colour_audited.json holds each platform's digests)."""
+    from angelo_agent import script_confinement
+    os.environ["ANGELO_COLOUR_ENVIRONMENT_PROBE"] = "harmless"   # A variable the loaders would read.
+    for name, call, target in (("config_load_environment", "o.Config.CreateRaw().loadEnvironment()", "loadEnvironment"),
+                               ("context_load_environment", "o.Context().loadEnvironment()", "loadEnvironment"),
+                               ("config_current_context", "o.Config.CreateRaw().getCurrentContext()",
+                                "getCurrentContext")):
+        outcome = run("import PyOpenColorIO as o\n" + call, "colour environment " + name)
+        check("colour_environment_refused_" + name, outcome.get("refused") == script_confinement.COLOR_UNCHECKED
+              and outcome.get("refused_what") == target, outcome)
+    try:
+        importlib.import_module("MaterialX.PyMaterialXRenderOsl")
+    except ImportError:
+        REPORT.setdefault("skipped", {})["colour_osl_renderer_refused"] = "no MaterialX OSL renderer in this build"
+    else:
+        outcome = run("from MaterialX import PyMaterialXRenderOsl as R\nR.OslRenderer.create()",
+                      "colour osl renderer")
+        check("colour_osl_renderer_refused", outcome.get("refused") == script_confinement.COLOR_UNCHECKED
+              and outcome.get("refused_what") == "create", outcome)
+    outcome = run("import MaterialX as mx, OpenImageIO as oiio\n"
+                  "texts = (mx.FileSearchPath(PLAIN).asString(), mx.FilePath(PLAIN).asString())\n"
+                  "values = oiio.ParamValueList()\nvalues.clear()\nresult = 'ok' if all(texts) else 'empty'",
+                  "colour platform calls")
+    result = json.loads(outcome["result"]) if "result" in outcome else None
+    result = result.get("result") if isinstance(result, dict) else result
+    check("colour_platform_calls_run", outcome.get("refused") is None and "error" not in outcome and result == "ok",
+          outcome)
+
+
+def extra_cases(names, priv, plain):
+    """Extra cases this tree holds for this suite (unpublished_hooks.py), with the suite's runner and folders."""
+    import unpublished_hooks
+    from angelo_agent import script_confinement
+    context = {"check": check, "runner": runner, "names": names, "priv": str(priv), "plain": str(plain),
+               "script_confinement": script_confinement}
+    if not unpublished_hooks.run("confinement_pipeline", context):
+        REPORT["extra_cases"] = "none in this tree"
+        # A run that must have them (Angelo's own gates set this) fails instead of passing without them.
+        check("extra_cases_present", not os.environ.get("ANGELO_REQUIRE_UNPUBLISHED"))
 
 
 def refused(run, priv):
@@ -226,6 +271,35 @@ def entry_points():
     return found
 
 
+def colour_calls_classified():
+    """Every callable of the colour libraries is judged, refused or audited (colour_classified.py)."""
+    import colour_classified
+    import angelo_agent
+    unclassified, stale, counted, ungated = colour_classified.classified(Path(angelo_agent.__file__).parent)
+    check("every_colour_call_classified", not unclassified and counted > 1000, (counted, unclassified[:40]))
+    # The audit matches this build, callable by callable (its signature and its module's version): a whole module of
+    # another version, or any changed signature, is listed (and refused here, so it fails closed).
+    mismatched, missing, per_module = colour_classified.matched()
+    check("colour_audit_matches_this_build", not mismatched and ungated > 1000, (len(mismatched), mismatched[:40]))
+    core = ("PyOpenColorIO.PyOpenColorIO", "OpenImageIO.OpenImageIO", "OpenEXR", "MaterialX.PyMaterialXCore",
+            "MaterialX.PyMaterialXFormat")
+    check("colour_core_modules_present", not [line for line in missing if line.split(":")[0] in core], missing)
+    REPORT["colour_modules"] = {"missing": missing, "audited_matching": per_module}
+    REPORT["colour_audit"] = {"walked": counted, "unclassified": len(unclassified), "audited_not_here": len(stale),
+                              "ungated": ungated}
+    # This platform's enumeration, for scripts/angelo/colour_audit.py (an audit is built from every platform's): a gated
+    # class entry keeps its original's __doc__, and what the audit allows runs ungated, so the digests are the
+    # library's own.
+    import colour_enumeration
+    enumeration = colour_enumeration.enumerate_all()
+    judges = {"%s:%s.%s" % (module, owner, name.replace("=judge", "=set")) for module, owner, name in
+              colour_classified.SLOT_GATES if name.endswith("=judge")}
+    # A judge's own accessor is not the library's: left out.
+    enumeration["callables"] = [c for c in enumeration["callables"] if c["id"] not in judges]
+    (OUT / ("colour-enumeration-%s.json" % sys.platform)).write_text(json.dumps(enumeration, indent=0, sort_keys=True))
+    REPORT["colour_audit"]["enumeration"] = "colour-enumeration-%s.json" % sys.platform
+
+
 def classified(run):
     import _bpy
     refused_c = set(_bpy._angelo_guard.native_file_modules())
@@ -258,16 +332,20 @@ def main():
     fixtures(plain, priv, key)
     for module in cases.PRELOADED:
         importlib.import_module(module)
-    run = runner({"PLAIN": str(plain), "PRIV": str(priv), "KEY": str(key), "STARTUP": str(startup_folder())})
+    names = {"PLAIN": str(plain), "PRIV": str(priv), "KEY": str(key), "STARTUP": str(startup_folder())}
+    run = runner(names)
     dll_directories(runner(dll_names(plain)), dll_names(plain))
     resolver(run, key)
     ordinary(run)
     for made, secret in cases.COPIED.items():
         if (plain / made).exists():
             shutil.copyfile(plain / made, priv / secret)
+    extra_cases(names, priv, plain)
     refused(run, priv)
     sealed(run, plain, priv)
     classified(run)
+    colour_environment_and_renderers(run)
+    colour_calls_classified()
 
 
 try:

@@ -201,12 +201,22 @@ struct BPy_PropertyCollectionIterRNA {
   /**
    * Angelo: this iterator's node in the list of the shared wrapper whose struct owns the
    * collection (#BPy_StructRNA::dependent); `owner_freed` once that struct was freed.
+   * The iterator advances past an item before returning it. What its next step reads is watched:
+   * `cursor_watch`, the item under the cursor (the next one returned; an ID cursor too), and
+   * `storage_watch`, the memory the native iterator reads to get it (#CollectionPropertyIterator::storage:
+   * a ListBase link, the slot of an array it does not own), when that is not already the cursor's own
+   * address. An iterator whose storage is not tracked (a custom iterator, a snapshot it owns) can read
+   * items ahead that a removal frees with the returned one (an effect strip with its input), so for it
+   * `yielded_watch` watches the returned item. Freeing the returned item alone leaves a tracked
+   * iteration running, as in stock; retired storage, or a freed returned item of an untracked one, under
+   * a live cursor item is re-found in a fresh walk (#pyrna_prop_collection_iter_reseek); the cursor item
+   * itself gone raises.
    */
   BPyRNA_DependentLink dependent;
-  mem_lifetime::Watch yielded_watch;
   mem_lifetime::Watch cursor_watch;
+  mem_lifetime::Watch storage_watch;
+  mem_lifetime::Watch yielded_watch;
   bool owner_freed;
-  bool yielded_attribute_mode_sensitive;
   bool cursor_attribute_mode_sensitive;
 };
 
@@ -321,6 +331,13 @@ void pyrna_alloc_types();
 [[nodiscard]] int pyrna_array_contains_py(PointerRNA *ptr, PropertyRNA *prop, PyObject *value);
 
 [[nodiscard]] bool pyrna_write_check();
+/**
+ * Angelo: why the calling thread may not register or unregister a class, or run an operator, now: null when it may.
+ * Refused while Blender is inside a read-only function (draw, poll, draw_item...) of an agent script's class (any
+ * caller), or of any class when the caller is a confined agent script; stock add-ons outside agent code keep
+ * upstream's behaviour (doc/angelo/script_confinement.rst).
+ */
+[[nodiscard]] const char *pyrna_class_lifetime_refusal();
 void pyrna_write_set(bool val);
 void pyrna_context_init(bContext *C);
 void pyrna_context_clear(bContext *C);

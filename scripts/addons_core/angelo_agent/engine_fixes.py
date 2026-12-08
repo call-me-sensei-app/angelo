@@ -22,7 +22,11 @@ RENAMES = ("rename_armature", "loop_name")   # Run after every other fix: they c
 
 
 class FixRefused(RuntimeError):
-    """The fix doesn't apply to this subject now; nothing was changed."""
+    """The fix could not be applied in full."""
+
+    def __init__(self, message, *, changed=False):
+        super().__init__(message)
+        self.changed = changed
 
 
 def _local(collection, name, what):
@@ -94,6 +98,22 @@ def stash_action(subject, facts, context):
         strip.action_slot = slot
     track.mute = True
     return [{"what": "%s NLA tracks" % obj.name, "before": None, "after": "%s (muted, %s)" % (track.name, action.name)}]
+
+
+def fit_scene_range(subject, facts, context):
+    """The scene's frame range widened to hold every exported object's animation (never narrowed), so a one-take
+    FBX export writes all of it."""
+    scene = bpy.context.scene
+    before = [scene.frame_start, scene.frame_end]
+    if before != [facts["scene"]["frame_start"], facts["scene"]["frame_end"]]:
+        raise FixRefused("The scene's frame range changed since the check")
+    start, end = engine_rules.wanted_range(facts, frozenset(facts["exported"]))
+    scene.frame_start, scene.frame_end = start, end   # frame_start first: the new end is never below it.
+    after = [scene.frame_start, scene.frame_end]
+    if after[0] > start or after[1] < end:
+        raise FixRefused("The scene covers frames %d to %d. The requested animation spans %d to %d." %
+                         (*after, start, end), changed=after != before)
+    return [{"what": "%s frame range" % scene.name, "before": before, "after": after}]
 
 
 def loop_name(subject, facts, context):
@@ -258,7 +278,8 @@ def colour_space(subject, facts, context):
 FIX_FUNCTIONS = {"apply_transform": apply_transform, "apply_scale": apply_scale, "rename_armature": rename_armature,
                  "stash_action": stash_action, "loop_name": loop_name, "apply_modifier": apply_modifier,
                  "link_data": link_data, "collision_mesh": collision_mesh, "hide_collider": hide_collider,
-                 "limit_influences": limit_influences, "colour_space": colour_space}
+                 "limit_influences": limit_influences, "colour_space": colour_space,
+                 "fit_scene_range": fit_scene_range}
 if set(FIX_FUNCTIONS) != set(engine_rules.FIXES.values()):
     raise RuntimeError("Every rule's fix needs its function, and only those")
 
@@ -273,6 +294,7 @@ def apply(chosen, facts, target, fmt, options):
         try:
             changed = FIX_FUNCTIONS[fix](subject, facts, context)
         except FixRefused as refusal:
+            touched |= refusal.changed
             failed.append((fix, subject, str(refusal)))
             continue
         except Exception as error:   # noqa: BLE001 - reported with what it may have changed; Undo covers it.

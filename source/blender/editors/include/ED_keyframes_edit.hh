@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "BLI_array.hh"
 #include "BLI_enum_flags.hh"
 #include "BLI_math_vector_types.hh"
@@ -431,7 +433,12 @@ bool keyframe_region_circle_test(const KeyframeEdit_CircleData *data_circle, con
  * \{ */
 
 bool duplicate_fcurve_keys(FCurve *fcu);
-float get_default_rna_value(const FCurve *fcu, PropertyRNA *prop, PointerRNA *ptr);
+/**
+ * The default of the component the curve writes: a single-value property's one value whatever
+ * array index the curve stores, or std::nullopt for an array index the property does not have (a
+ * file can hold any), which has no default to clean or blend to.
+ */
+std::optional<float> get_default_rna_value(const FCurve *fcu, PropertyRNA *prop, PointerRNA *ptr);
 
 struct FCurveSegment {
   FCurveSegment *next, *prev;

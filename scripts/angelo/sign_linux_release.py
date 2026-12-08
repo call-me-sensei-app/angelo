@@ -14,7 +14,7 @@ Commands, from the repository root (``--kms`` takes the key version's full name;
     # Trust a key: the public key the ceremony exported. Writes linux_release_keys.json and the minisign public key
     # doc/angelo/linux_release_keys/<id>.pub (the downloads page shows it). Refuses the update feed's key.
     python3 scripts/angelo/sign_linux_release.py add-key --key-id linux-2026-11 --pem linux-release-public.pem
-    python3 scripts/angelo/sign_linux_release.py check-keys            # release-ready: an active key is shipped
+    python3 scripts/angelo/sign_linux_release.py check-keys            # release-ready: an active key, list = .pub files
 
     # The release tree, final (stripped, nothing added later), before it is packed: writes the signed manifest.
     python3 scripts/angelo/sign_linux_release.py manifest --tree dist/Angelo-2.1.0-linux-x64 --version 2.1.0 \\
@@ -155,6 +155,30 @@ def add_key(key_id, public, keys_path=release_manifest.KEYS_FILE, public_dir=PUB
     return changed
 
 
+def check_published(keys_path, public_dir=PUBLIC_KEYS_DIR):
+    """The key list and its minisign forms agree both ways: every listed key (revoked ones too, which stay
+    published) has ``<id>.pub`` holding exactly that key, and every ``.pub`` there is a listed key (never a
+    rehearsal's left behind). The downloads page and ``minisign -V`` read the ``.pub``; the updater reads the list."""
+    try:
+        entries = json.loads(Path(keys_path).read_text(encoding="utf-8"))["keys"]
+        listed = {entry["id"]: base64.b64decode(entry["public_key"], validate=True) for entry in entries}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ReleaseToolError("%s is not a readable key list: %s" % (keys_path, error)) from None
+    folder = Path(public_dir)
+    for key_id, public in sorted(listed.items()):
+        path = folder / ("%s.pub" % key_id)
+        try:
+            published = read_minisign_public_key(path.read_text(encoding="ascii"))
+        except (OSError, ValueError) as error:
+            raise ReleaseToolError("%s: no minisign form of %s (%s): run add-key" % (path, key_id, error)) from None
+        if published != public:
+            raise ReleaseToolError("%s holds another key than %s lists for %s" % (path, keys_path, key_id))
+    strays = sorted(path.name for path in folder.glob("*.pub") if path.stem not in listed) if folder.is_dir() else []
+    if strays:
+        raise ReleaseToolError("%s publishes keys the list does not hold: %s" % (folder, ", ".join(strays)))
+    return sorted(listed)
+
+
 def active_keys(keys_path):
     keys = release_manifest.load_keys(keys_path)
     if not keys:
@@ -222,8 +246,14 @@ def write_manifest(tree, version, key_id, sign_with, keys_path=release_manifest.
     """Write the signed manifest of ``tree`` and check the tree with it, as the updater will (one machine with both
     the tree and the key; the split form is ``unsigned_manifest`` then ``sign_manifest``)."""
     manifest, count = unsigned_manifest(tree, version, keys_path)
-    place(tree, manifest, sign_manifest(manifest, key_id, sign_with, keys_path))
-    release_manifest.check_tree(tree, version, {key_id: sign_with.public_key()})
+    signature = sign_manifest(manifest, key_id, sign_with, keys_path)
+    try:
+        place(tree, manifest, signature)   # inside: a failed signature write never leaves a manifest alone
+        release_manifest.check_tree(tree, version, {key_id: sign_with.public_key()})
+    except BaseException:   # A tree that fails the updater's own check never keeps a signed manifest (2026-11-28 audit)
+        for name in (release_manifest.MANIFEST_NAME, release_manifest.SIGNATURE_NAME):
+            (Path(tree) / name).unlink(missing_ok=True)
+        raise
     return count
 
 
@@ -363,8 +393,9 @@ def main(argv=None, out=sys.stdout):
     source.add_argument("--kms", help="read the public key from this key version through gcloud instead")
     install.add_argument("--keys", default=str(release_manifest.KEYS_FILE))
     install.add_argument("--public-dir", default=str(PUBLIC_KEYS_DIR))
-    for name in ("check-keys",):
-        commands.add_parser(name).add_argument("--keys", default=str(release_manifest.KEYS_FILE))
+    check = commands.add_parser("check-keys", help="release-ready: an active key, and the list and its .pub agree")
+    check.add_argument("--keys", default=str(release_manifest.KEYS_FILE))
+    check.add_argument("--public-dir", default=str(PUBLIC_KEYS_DIR))
     keygen = commands.add_parser("keygen", help="a local key for tests and rehearsals (never production)")
     keygen.add_argument("--out", required=True)
     keygen.add_argument("--public-out", required=True)
@@ -401,7 +432,11 @@ def main(argv=None, out=sys.stdout):
             print("%s %s: %s (minisign key %s)" % ("added" if changed else "already trusted", arguments.key_id,
                                                   base64.b64encode(public).decode("ascii"), keynum_text(public)),
                   file=out)
+            check_published(arguments.keys, arguments.public_dir)
+            print('WEBSITE LINUX_RELEASE_KEY = { id: "%s", minisign: "%s" }' % (
+                arguments.key_id, minisign_public_key(arguments.key_id, public).splitlines()[1]), file=out)
         elif arguments.command == "check-keys":
+            check_published(arguments.keys, arguments.public_dir)
             print("PASS check-keys %s keys %s" % (",".join(sorted(active_keys(arguments.keys))),
                                                   file_sha256(arguments.keys)), file=out)
         elif arguments.command == "keygen":

@@ -196,15 +196,11 @@ static bool installed_module_body(PyCodeObject *code)
 bool in_installed_import()
 {
   PyFrameObject *innermost = PyEval_GetFrame(); /* Borrowed. */
-  if (extension_initializing > 0) {
+  if (native_initializing()) {
     /* An extension's native initialization (pybind11 setting its classes' methods), whoever loaded it: importlib,
-     * `module_from_spec` with `exec_module`, a gate. Never what agent code running inside it does. */
-    PyCodeObject *code = innermost ? PyFrame_GetCode(innermost) : nullptr;
-    const bool agent = code != nullptr && agent_code(code);
-    Py_XDECREF(code);
-    if (!agent) {
-      return true;
-    }
+     * `module_from_spec` with `exec_module`, a gate; under the frame it began with, so never a Python callback run
+     * inside it (a `weakref.finalize` the collector calls). */
+    return true;
   }
   if (innermost == nullptr) {
     return false;

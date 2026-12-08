@@ -17,152 +17,158 @@ contract, never a typed program with a time bound.
 Module ownership
 ----------------
 
-============================  ===================================================================
-Module                        Responsibility
-============================  ===================================================================
-``job_spec.py``               The two tool schemas, kinds, per-kind fields and bounds. Pure.
-``job_store.py``              Records, ``jobs.json``, startup reconciliation and the model-facing
-                              entries of the jobs block. Pure.
-``job_manager.py``            One job at a time: queue, progress, ETA, time budget, cancel,
-                              file-close interruption. Assigns job IDs. Pure.
-``job_deadline.py``           The time budget as a deadline the job's own break check reads;
-                              a Cycles job's peak memory (see "Time budget").
-``job_outputs.py``            Output admission, anchored hidden staging held from creation to
-                              publication, all-or-nothing set publication. Pure.
-``job_output_names.py``       The names an output is published under: its own, else the next
-                              free one with the job's ID. Pure.
-``exclusive_rename.py``       A rename between held folders that never replaces (macOS, Linux),
-                              which moves a new output folder into place. Pure.
-``job_output_links.py``       A staged folder's files published into a new output folder: links,
-                              or moves where a volume has no links. Pure.
-``job_recovery.py``           An animation render's finished frames kept after a quit, crash,
-                              file load or failed publication, and rendering the rest. Pure.
-``job_frame_check.py``        Whether a written PNG, JPEG or OpenEXR file is whole, from its
-                              own bytes. Pure.
-``job_resume.py``             Rendering the frames a kept render lacks into its folder, on the
-                              person's click. Pure.
-``job_render_keep.py``        How an animation render ends without removing a finished frame
-                              (``RenderRunner``'s ``KeepFrames`` part).
-``job_exports.py``            USD and Alembic export runners.
-``job_settings.py``           Scene settings a job changes for itself, recorded on the scene and
-                              restored (also after a save or a crash).
-``job_runners.py``            The runner base and renders on Blender's jobs.
-``job_render_outputs.py``     Every file a render writes, named before it starts (per view,
-                              per File Output item), and the check of what was written. Pure.
-``job_render_scene.py``       A scene's views and File Output nodes read into that plan, and
-                              the settings that send each file into the job's staging.
-``job_render_samples.py``     Effective per-layer sample counts (Cycles policies, EEVEE layer
-                              counts) and the layer settings a job holds. Pure.
-``job_animated_settings.py``  Scene animation of a job's own settings, muted for the job, and
-                              the greatest value of an inherited animated setting. Pure.
-``render_reach.py``           Compositor File Output nodes and the other scenes a Sequencer's
-                              scene strips render. Pure.
-``job_render_route.py``       Which agent renders run in a child Angelo, and the memory projection
-                              (see `Renders in a separate process`_).
-``job_render_child.py``       That child: the copy of the scene, its process, the watchdog thread
-                              (stop, budget, memory) and ``RenderRunner``'s ``ChildPhase``.
-``render_child.py``           Runs inside that child: the parent's Cycles devices, the render, its
-                              device and memory reports. Never imported.
-``job_render_video.py``       Format MP4: the encode phase after a complete render, the child
-                              Angelo's command, the MP4 completeness check (see
-                              `Video output`_).
-``video_encode_child.py``     Runs inside that child: the frames into an H.264 MP4 through
-                              Blender's Sequencer and bundled FFmpeg. Never imported.
-``shot_capture.py``           A shot from the active camera as render jobs: first and last
-                              frame in EEVEE, the move as a Workbench MP4 (see
-                              `Shots from the camera`_).
-``shot_capture_ui.py``        Make Video from This Shot: the Render menu, the camera menu and
-                              the chat bar's + menu; the finished shot's library images and row.
-``render_extensions.py``      Add-on or script Python a render or bake would run (engine,
-                              handlers, drivers), and the approval bound to it.
-``render_drivers.py``         Scripted drivers whose own Python a render would run: on what
-                              the scene reaches, beyond arithmetic, not blocked by Blender's
-                              restricted mode.
-``job_bakes.py``              Texture, physics and simulation bake runners.
-``job_bake_caches.py``        A simulation bake cached on disk: its folder in the job's
-                              output, the settings that send it there, and the path from the
-                              .blend the scene reads it by afterwards.
-``job_fluid.py``              A Mantaflow (smoke, fire, liquid) bake: a ``BAKE_SIMULATION`` whose
-                              target is a fluid domain, into the job's folder, its cache state
-                              read and written directly (see `Fluid bakes`_).
-``job_fluid_plan.py``         A fluid bake's grid, memory and disk estimates, expected files and
-                              unsafe folder names, before it starts. Pure.
-``job_retopology.py``         ``RETOPOLOGY``: Object > Retopology on its target into a new object,
-                              the receipt read from the facts measured on it (``retopology.rst``).
-``job_retopology_spec.py``    Its fields, bounds, operator call and receipt. Pure.
-``job_uv_layout.py``          ``UV_LAYOUT``: the ``uv_layout`` operation's layout on its target, one
-                              Pack Islands job per tile; a cancel puts every UV back
-                              (``uv_layout.rst``).
-``job_uv_layout_spec.py``     Its ``layout`` field (the operation's own parameters) and receipt. Pure.
-``job_bake_maps.py``          ``BAKE_MAPS``: a texture set's bakes one after another on Blender's
-                              bake job, read back, written on a worker thread, published at once
-                              (see `Texture sets`_).
-``bake_maps_spec.py``         Its channels, packing presets, file names, bit depths and request
-                              fields. Pure.
-``bake_maps_graph.py``        What each channel of a material is (closures, mixes, groups, folded
-                              constants).
-``bake_maps_emit.py``         The temporary Emit graph a bake adds (packed scalars, the AO node)
-                              and its removal.
-``bake_maps_plan.py``         A target's channels, bakes, constants and UDIM tiles, before it
-                              starts.
-``bake_maps_steps.py``        One bake: its scratch image, the materials' temporary nodes, the
-                              pixels read tile by tile, and their removal (also after a save).
-``bake_maps_pack.py``         Sums into channels (weights, alpha, emission and height ranges) and
-                              packing. Pure (numpy).
-``bake_maps_encode.py``       PNG (8/16-bit) and OpenEXR (half/float, ZIP) writers. Pure (numpy,
-                              zlib).
-``bake_maps_write.py``        One target's files: its preparation and each file, as units. Pure (numpy).
-``bake_maps_queue.py``        The units on one pool under one memory budget. Pure.
-``bake_maps_material.py``     The baked material, wired to the published files.
-``export_baked.py``           A target's binding to its baked material; which objects Angelo's glTF
-                              exports write with it (see `Baked materials at export`_).
-``export_baked_reads.py``     The digest of everything a bake read, for its freshness check.
-``bake_maps_card.py``         The Bake Maps card and ``angelo.bake_maps`` (the chat bar's + menu).
-``bake_maps_text.py``         The words its card, approval and chat card share.
-``job_bake_targets.py``       A texture bake's images and objects: the materials' own bake
-                              image or a named one, UDIM tiles, the checks Blender makes only
-                              inside its job, and whether a bake that ended wrote the images.
-``job_host.py``               The tools on ``BlenderExecutor`` (admission, execute) and the scene
-                              guard while a job runs.
-``job_ui.py``                 The shared manager in Blender: poll timer, file events, notices,
-                              status-bar item, ``angelo.job_cancel`` / ``angelo.job_open``.
-``job_chat.py``               The chat card: pure layout, states and translatable text.
-``job_approvals.py``          Approval text from the host's admission facts.
-``chat_cards.py``             Cards attached below an activity row (flow runs, jobs): height,
-                              drawing, clicks, pressed state and keyboard focus.
-``render_device.py``          Cycles on the GPU by default (see "Render device"): the agent's
-                              name for ``angelo_render_device.device`` (the setup and its
-                              saved listing), with ``render_device_facts`` (the device a
-                              render uses and why, the estimate) and ``render_device_session``
-                              (the gate Cycles calls). The package lives in
-                              ``scripts/modules``: Cycles imports it, never the agent.
-``bpy_angelo_jobs.cc``        ``_bpy._angelo_jobs``: progress, stop, the job notifier, the
-                              document's auto-execution flag and the desktop notification calls.
+=============================  ===================================================================
+Module                         Responsibility
+=============================  ===================================================================
+``job_spec.py``                The two tool schemas, kinds, per-kind fields and bounds. Pure.
+``job_store.py``               Records, ``jobs.json``, startup reconciliation and the model-facing
+                               entries of the jobs block. Pure.
+``job_manager.py``             One job at a time: queue, progress, ETA, time budget, cancel,
+                               file-close interruption. Assigns job IDs. Pure.
+``job_deadline.py``            The time budget as a deadline the job's own break check reads;
+                               a Cycles job's peak memory (see "Time budget").
+``job_outputs.py``             Output admission, anchored hidden staging held from creation to
+                               publication, all-or-nothing set publication. Pure.
+``job_output_names.py``        The names an output is published under: its own, else the next
+                               free one with the job's ID. Pure.
+``exclusive_rename.py``        A rename between held folders that never replaces (macOS, Linux),
+                               which moves a new output folder into place. Pure.
+``job_output_links.py``        A staged folder's files published into a new output folder: links,
+                               or moves where a volume has no links. Pure.
+``job_recovery.py``            An animation render's finished frames kept after a quit, crash,
+                               file load or failed publication, and rendering the rest. Pure.
+``job_frame_check.py``         Whether a written PNG, JPEG or OpenEXR file is whole, from its
+                               own bytes. Pure.
+``job_resume.py``              Rendering the frames a kept render lacks into its folder, on the
+                               person's click. Pure.
+``job_render_keep.py``         How an animation render ends without removing a finished frame
+                               (``RenderRunner``'s ``KeepFrames`` part).
+``job_exports.py``             USD and Alembic export runners.
+``job_settings.py``            Scene settings a job changes for itself, recorded on the scene and
+                               restored (also after a save or a crash).
+``job_runners.py``             The runner base and renders on Blender's jobs.
+``job_render_outputs.py``      Every file a render writes, named before it starts (per view,
+                               per File Output item), and the check of what was written. Pure.
+``job_render_scene.py``        A scene's views and File Output nodes read into that plan, and
+                               the settings that send each file into the job's staging.
+``job_render_samples.py``      Effective per-layer sample counts (Cycles policies, EEVEE layer
+                               counts) and the layer settings a job holds. Pure.
+``job_animated_settings.py``   Scene animation of a job's own settings, muted for the job, and
+                               the greatest value of an inherited animated setting. Pure.
+``render_reach.py``            Compositor File Output nodes and the other scenes a Sequencer's
+                               scene strips render. Pure.
+``job_render_route.py``        Which agent renders run in a child Angelo, and the memory projection
+                               (see `Renders in a separate process`_).
+``job_render_child.py``        That child: the copy of the scene, its process, the watchdog thread
+                               (stop, budget, memory) and ``RenderRunner``'s ``ChildPhase``.
+``render_child.py``            Runs inside that child: the parent's Cycles devices, the render, its
+                               device and memory reports. Never imported.
+``job_render_video.py``        Format MP4: the encode phase after a complete render, the child
+                               Angelo's command, the MP4 completeness check (see
+                               `Video output`_).
+``video_encode_child.py``      Runs inside that child: the frames into an H.264 MP4 through
+                               Blender's Sequencer and bundled FFmpeg. Never imported.
+``shot_capture.py``            A shot from the active camera as render jobs: first and last
+                               frame in EEVEE, the move as a Workbench MP4 (see
+                               `Shots from the camera`_).
+``shot_capture_ui.py``         Make Video from This Shot: the Render menu, the camera menu and
+                               the chat bar's + menu; the finished shot's library images and row.
+``render_extensions.py``       Add-on or script Python a render or bake would run (engine,
+                               handlers, drivers), and the approval bound to it.
+``render_drivers.py``          Scripted drivers whose own Python a render would run: on what
+                               the scene reaches, beyond arithmetic, not blocked by Blender's
+                               restricted mode.
+``job_bakes.py``               Texture, physics and simulation bake runners.
+``job_bake_caches.py``         A simulation bake cached on disk: its folder in the job's
+                               output, the settings that send it there, and the path from the
+                               .blend the scene reads it by afterwards.
+``job_fluid.py``               A Mantaflow (smoke, fire, liquid) bake: a ``BAKE_SIMULATION`` whose
+                               target is a fluid domain, into the job's folder, its cache state
+                               read and written directly (see `Fluid bakes`_).
+``job_fluid_plan.py``          A fluid bake's grid, memory and disk estimates, expected files and
+                               unsafe folder names, before it starts. Pure.
+``job_retopology.py``          ``RETOPOLOGY``: Object > Retopology on its target into a new object,
+                               the receipt read from the facts measured on it (``retopology.rst``).
+``job_retopology_spec.py``     Its fields, bounds, operator call and receipt. Pure.
+``job_uv_layout.py``           ``UV_LAYOUT``: the ``uv_layout`` operation's layout on its target, one
+                               Pack Islands job per tile; a cancel puts every UV back
+                               (``uv_layout.rst``).
+``job_uv_layout_spec.py``      Its ``layout`` field (the operation's own parameters) and receipt. Pure.
+``job_bake_maps.py``           ``BAKE_MAPS``: a texture set's bakes one after another on Blender's
+                               bake job, read back, written on a worker thread, published at once
+                               (see `Texture sets`_).
+``bake_maps_spec.py``          Its channels, packing presets, file names, bit depths and request
+                               fields. Pure.
+``bake_maps_pairs.py``         Its high-to-low pieces (``pairs``): their check and declaration. Pure.
+``bake_maps_extra.py``         Its lighting and node maps: requests, channels, files (see
+                               `Lighting maps`_, `Node maps`_). Pure.
+``bake_maps_nodes.py``         A node map's material, node and output, read from Blender.
+``bake_maps_graph.py``         What each channel of a material is (closures, mixes, groups, folded
+                               constants).
+``bake_maps_emit.py``          The temporary Emit graph a bake adds (packed scalars, the AO node)
+                               and its removal.
+``bake_maps_plan.py``          A target's channels, bakes, constants and UDIM tiles, before it
+                               starts.
+``bake_maps_steps.py``         One bake: its scratch image, the materials' temporary nodes, the
+                               pixels read tile by tile, and their removal (also after a save).
+``bake_maps_pack.py``          Sums into channels (weights, alpha, emission and height ranges) and
+                               packing. Pure (numpy).
+``bake_maps_encode.py``        PNG (8/16-bit) and OpenEXR (half/float, ZIP) writers. Pure (numpy,
+                               zlib).
+``bake_maps_write.py``         One target's files: its preparation and each file, as units. Pure (numpy).
+``bake_maps_queue.py``         The units on one pool under one memory budget. Pure.
+``bake_maps_material.py``      The baked material, wired to the published files.
+``export_baked.py``            A target's binding to its baked material; which objects Angelo's glTF
+                               exports write with it (see `Baked materials at export`_).
+``export_baked_reads.py``      The digest of everything a bake read, for its freshness check.
+``bake_maps_card.py``          The Bake Maps card and ``angelo.bake_maps`` (the chat bar's + menu).
+``bake_maps_card_corner.py``   Its corner phases: kept clear of what it bakes, folded where no corner is.
+``bake_maps_card_light.py``    Its Lighting and Node Maps section.
+``bake_maps_text.py``          The words its card, approval and chat card share.
+``job_bake_targets.py``        A texture bake's images and objects: the materials' own bake
+                               image or a named one, UDIM tiles, the checks Blender makes only
+                               inside its job, and whether a bake that ended wrote the images.
+``job_host.py``                The tools on ``BlenderExecutor`` (admission, execute) and the scene
+                               guard while a job runs.
+``job_ui.py``                  The shared manager in Blender: poll timer, file events, notices,
+                               status-bar item, ``angelo.job_cancel`` / ``angelo.job_open``.
+``job_chat.py``                The chat card: pure layout, states and translatable text.
+``job_approvals.py``           Approval text from the host's admission facts.
+``chat_cards.py``              Cards attached below an activity row (flow runs, jobs): height,
+                               drawing, clicks, pressed state and keyboard focus.
+``render_device.py``           Cycles on the GPU by default (see "Render device"): the agent's
+                               name for ``angelo_render_device.device`` (the setup and its
+                               saved listing), with ``render_device_facts`` (the device a
+                               render uses and why, the estimate) and ``render_device_session``
+                               (the gate Cycles calls). The package lives in
+                               ``scripts/modules``: Cycles imports it, never the agent.
+``bpy_angelo_jobs.cc``         ``_bpy._angelo_jobs``: progress, stop, the job notifier, the
+                               document's auto-execution flag and the desktop notification calls.
 ``bpy_angelo_jobs_work.cc``    ``_bpy._angelo_jobs.running_work`` (every job type that is someone's
-                              work, whoever owns it), ``running_scene_jobs`` (every job type whose
-                              thread evaluates the document's scene or writes its data: the
-                              parallel sessions' live view and bindings wait, ``scene_jobs.py``)
-                              and the asset catalog checks Restart to Update makes
-                              (updates_and_reports.rst, "Never during work").
-``job_desktop.py``            Outside the window: the computer held awake while a job runs, and the
-                              operating system's notification when a long job ends (see
-                              `Away from the computer`_).
-``job_desktop_prefs.py``      Its two preferences, a mix-in of the add-on's preferences; switched on
-                              the AI Providers page (``providers_page_model``).
-``desktop_os.py``             The power and attention calls through ctypes: macOS power
-                              assertion, Windows power request, Windows taskbar flash.
-``desktop_linux.py``          Linux: the desktop's notification service, the portal's
-                              Suspend inhibition and its reduced-motion setting, all done by
-                              one worker thread (``Service``); the main thread never waits.
-``desktop_linux_bus.py``      That worker's own private session-bus connection through GIO by
-                              ctypes (never GIO's shared one), and D-Bus value conversion.
-``bpy_angelo_desktop*.mm/cc`` macOS Notification Center (UserNotifications); a stub elsewhere.
-``view_render.py``            ``angelo_view``'s RENDERED look: a render through the same manager
-                              that is not a job tool (see "Looks"). ``view_finished.py`` shows
-                              a finished job's picture to the model, ``view_job_output.py``
-                              one output of a job that published several. ``view_wait.py``
-                              holds a view call while its render job finishes.
-============================  ===================================================================
+                               work, whoever owns it), ``running_scene_jobs`` (every job type whose
+                               thread evaluates the document's scene or writes its data: the
+                               parallel sessions' live view and bindings wait, ``scene_jobs.py``)
+                               and the asset catalog checks Restart to Update makes
+                               (updates_and_reports.rst, "Never during work").
+``job_desktop.py``             Outside the window: the computer held awake while a job runs, and the
+                               operating system's notification when a long job ends (see
+                               `Away from the computer`_).
+``job_desktop_prefs.py``       Its two preferences, a mix-in of the add-on's preferences; switched on
+                               the AI Providers page (``providers_page_model``).
+``desktop_os.py``              The power and attention calls through ctypes: macOS power
+                               assertion, Windows power request, Windows taskbar flash.
+``desktop_linux.py``           Linux: the desktop's notification service, the portal's
+                               Suspend inhibition and its reduced-motion setting, all done by
+                               one worker thread (``Service``); the main thread never waits.
+``desktop_linux_bus.py``       That worker's own private session-bus connection through GIO by
+                               ctypes (never GIO's shared one), and D-Bus value conversion.
+``bpy_angelo_desktop*.mm/cc``  macOS Notification Center (UserNotifications); a stub elsewhere.
+``view_render.py``             ``angelo_view``'s RENDERED look: a render through the same manager
+                               that is not a job tool (see "Looks"). ``view_finished.py`` shows
+                               a finished job's picture to the model, ``view_job_output.py``
+                               one output of a job that published several. ``view_wait.py``
+                               holds a view call while its render job finishes.
+=============================  ===================================================================
 
 The tools
 ---------
@@ -199,7 +205,8 @@ Kind                   Fields (required in bold)                    Blender job
 ``BAKE_MAPS``          **output**, target or targets, maps,         Cycles object bakes,
                        packing, for_engine, for_link, resolution,   one per channel
                        margin, format, depth, material, samples,
-                       sources, cage, extrusion, ray_distance
+                       sources, cage, extrusion, ray_distance,
+                       light_maps, node_maps
 ``BAKE_PHYSICS``       (none)                                       Bake All Dynamics
 ``BAKE_SIMULATION``    **target**, output (required for a fluid     Geometry-nodes bake;
                        domain)                                      Mantaflow bake
@@ -711,7 +718,13 @@ What a job changes
   publishing. A link, junction or moved folder anywhere on the way stops the job
   and publishes nothing (``OutputMoved``); its staging is removed through the
   held handles, except an animation's, whose finished frames are kept where the
-  folder went (`Keeping frames after a crash`_).
+  folder went (`Keeping frames after a crash`_). Between two checks the writer
+  follows the folders by name. While the staging folder is registered with the
+  confinement (from when the job takes it until it ends), an agent script can't
+  move it or a folder holding it; a change made otherwise (by the
+  person, their other programs, or a script's move already under way as the job
+  took the folder) is found when a check observes it, and the job then stops and
+  publishes nothing (:doc:`script_confinement`, "What is not covered").
 * **Publication** is all or nothing and never overwrites. A folder output (an
   animation's frames, baked images) becomes a new folder. A file output is
   published with every dependency its exporter wrote beside it, keeping their
@@ -796,8 +809,9 @@ What a job changes
   the active, selected, shown texture node, added for the job if the material
   has none. When the job ends each node tree is exactly as it was: the active
   node, the selection, the texture shown in textured views, and no added node.
-  The change is recorded with the job's settings, so a file saved meanwhile is
-  put back on its next open. Linked materials are refused.
+  Restoration uses the material's session UID and identifiers within its node
+  tree. It follows renames of the material and its nodes. A file saved meanwhile
+  uses the same ownership proof as texture sets. Linked materials are refused.
 * **UDIM images** are baked tile by tile by Blender, into the tiles the
   target's faces lie in (its active UV map, ``job_bake_targets.covered_tiles``);
   the approval names those tiles and the image's tile count. The other tiles'
@@ -805,25 +819,20 @@ What a job changes
   every bake, the result is in the image, unsaved. Python reaches only an image's
   first tile, so a UDIM image has no float copy: its backup is each tile's own
   saved file or packed data, valid while the image has no unsaved changes and
-  every tile has one. A cancel or failure then makes Blender read every tile
-  again (``reload_tiles``), which also leaves the image without unsaved changes.
-  Otherwise the approval says a cancel leaves a partial bake and to save the
-  image first. With an ``output`` every tile is copied there as
+  every tile has one. When recovery has to undo a write the job still owns,
+  Blender reads every tile again (``reload_tiles``), leaving the image
+  without unsaved changes. The approval says when that recovery is unavailable.
+  With an ``output`` every tile is copied there as
   ``<image>.<tile>.<suffix>``, so the published set loads as one UDIM image.
-* **Whether Blender baked.** Blender runs ``object_bake_complete`` for every
-  bake job that was not stopped, also one it refused inside the job (a cage
-  whose modifier changed its faces), so the handler is no evidence. The runner
-  reads it from the images (``job_bake_targets.written``): an image without
-  unsaved changes has them after a bake only if it was written; one that already
-  had them is compared with the copy kept at start. A bake that wrote nothing is
-  ``failed`` and publishes nothing. Only an image that already had unsaved
-  changes and has no copy (above the bound, or UDIM) cannot be checked; its
-  receipt says so. If some images were written and another was not, the job
-  fails and restores its kept copies before releasing them. Ordinary image
-  restoration reads the float pixels back and compares them with those copies;
-  a removed, resized or unverifiably restored image produces the partial-bake
-  note. Every remaining image is still attempted. An entirely untouched bake
-  avoids writing its unchanged copies back, which would mark them dirty.
+* **Whether Blender baked.** The native job's watch records its writes by
+  image session UID and pixel and source revisions. Each expected destination
+  needs a current write before the runner can publish. The watch reconciles
+  the same destinations on completion, refusal, Stop, Escape and interruption.
+  If the job must undo its writes, it uses the bounded backups or saved UDIM
+  tiles only while each image still has the job's last recorded revisions.
+  Ordinary image restoration reads the float pixels back and compares them
+  with its backups. The job reports partial recovery when it cannot restore a
+  write and still attempts the other destinations.
 * **Physics bakes** bake the caches that were not baked; Blender skips baked
   ones, which stay as they are. A cancel deletes only the bakes the job made.
 * **Simulation bakes** replace the target's earlier packed bake (Blender
@@ -852,7 +861,11 @@ the finished output: another queued job may have started in the same tick.
 A file load or snapshot restore ends Blender's jobs: active jobs become
 ``interrupted`` (``file_closed``) and their staging is removed, except an
 animation render's, whose finished frames are published once the next document
-is open. A job left active by a crash or quit becomes ``interrupted``
+is open. File Open abandons bakes during ``load_pre``, while the original
+scene is still available. It drains the owning worker and rolls back its
+current writes even when the new file cannot be read. Teardown retires the
+watch and copy restorer even if cleanup raises or the scene is already gone.
+A job left active by a crash or quit becomes ``interrupted``
 (``app_closed``) on the next start; an animation render keeps its finished
 frames (`Keeping frames after a crash`_), any other job's marked staging is
 removed. When a job ends, the scene caches are
@@ -895,7 +908,8 @@ it ends, ``estimate_s`` when one is known (`Render device`_); once ended
 ``seconds``, ``files``, ``images``, ``caches``, ``kept``, ``unrestored``,
 ``note``, ``reason`` and ``outputs`` (`Output identity`_), and for a texture set
 its ``facts`` and ``materials`` (a material that could not be made is its
-``target`` with a fixed ``error``, since the raw error may name a path). No local paths. The
+``target`` with a fixed ``error``, since the raw error may name a path), and for a
+failed job its ``reports`` (`Why a job failed`_). No local paths. The
 ledger keeps one digest per job, so a finished job is reported once and a
 running one when its progress moved. A full message lists active jobs and up to
 five finished within a day. The person sees a host-only notice row when a job
@@ -905,6 +919,37 @@ ends; it is never sent to a model. The chat stores it in English
 entry, or its picture, reached the model and when (``shown``,
 ``agent_execution.rst``, "How a request got to its result"); the entry the
 model reads is unchanged.
+
+Why a job failed
+~~~~~~~~~~~~~~~~
+
+A job's fixed reason ("Angelo ended the bake without baking; see its Info
+log") points at the Info log, which the agent never sees (``view_editor``
+greys it out) and which also holds whatever the person or another script
+reported meanwhile. Blender keeps each job run's own ERROR and WARNING reports
+when it ends (``_angelo_jobs.job_reports``: the English text and the message
+as the person read it; ``WM_angelo_job_reports.hh``). Every job type
+``_angelo_jobs`` reads is one Blender keeps them for (``job_keeps_reports``, one
+list beside the reader's table, pinned equal: render, texture bake, point cache,
+simulation nodes, USD and Alembic export, retopology, fluid and UV packing). As
+a runner starts it drops what an earlier run of its type left for its scene
+(``discard``: the person's own bake, an earlier job), so what it reads at its
+end is only its own Blender runs'. As any job kind's runner finishes a failed job
+(``Runner.finish``), ``job_failure_reports`` reads them once into its receipt,
+errors first, at most three of 300 characters. The agent gets them as
+``reports`` (``"Blender reported during the job: ERROR: <English text>"``: a
+runner can also fail after its Blender job succeeded, a write or a deadline) in
+the jobs block and in ``angelo_job_start``'s failed answer. Blender names files
+under the person's home folder (a render it could not save, a baked map, a fluid
+cache, a missing plate); the reports keep them as written, and the one choke
+point every line to a runtime passes (``model_paths.Outbound``, the path-free
+stack, from the release after 2.2.0) labels each one.
+The person's chat
+card shows the reason followed by the first ERROR as they read it, never a
+WARNING (not the cause). The person's text is kept as Blender formatted it, in
+the language of the moment it was reported (a formatted report has no message to
+translate again). A build without the reader, a job that ended before Blender's
+job ran, or a run that reported nothing adds none.
 
 The two tools are a deferred family (``JOBS`` in ``agent_guidance``): Claude
 plans list their names and read the schemas and ``JOB_GUIDANCE`` with
@@ -1008,8 +1053,9 @@ Texture sets
 ------------
 
 ``BAKE_MAPS`` bakes every PBR map a material uses into a texture set in one job
-(``job_bake_maps``), from the agent or from the Bake Maps card (the chat bar's +
-menu, F3), which starts the same job with the person's click as its approval.
+(``job_bake_maps``), from the agent or from the Bake Maps card (chat bar
+:menuselection:`+ --> Create --> Render --> Bake maps…`, F3), which starts the same job with the person's click as its
+approval.
 Baking Tools is the sixth most picked project of Blender's 2025 survey (961) and
 "Bake all PBR principled slots" an open Right-Click Select idea; stock Blender
 bakes one map at a time into an image node the person sets up.
@@ -1022,6 +1068,17 @@ bakes one map at a time into an image node the person sets up.
   Displacement node is on the output, and AO where the packing has a slot for
   it; from ``sources`` also normal, height and AO. ``SEPARATE`` writes no
   metallic map for a material that is metallic nowhere.
+* **Principled layers** (``bake_maps_spec.LAYERS``): transmission, coat weight,
+  coat roughness, sheen, specular (IOR level) and subsurface, each where the
+  materials use it (anything but its unused value somewhere; coat roughness
+  with a coat), as a file of its own in every packing (``Transmission``,
+  ``Coat``, ``CoatRoughness``, ``Sheen``, ``Specular``, ``Subsurface``): what
+  glTF's material extensions and engines' layered materials read. Each is a
+  weighted sum like metallic: a Principled BSDF's own input, a Glass or
+  Refraction BSDF all transmission, a Sheen BSDF all sheen, Subsurface
+  Scattering all subsurface, any other closure the layer's unused value. The
+  baked material wires each into its Principled input, so Blender's glTF
+  exporter writes the extension.
 * **Any node tree.** Cycles has no bake for metallic, alpha or a Principled
   input, and its colour bakes weigh colour by shading, so each channel is
   baked as emission (``bake_maps_graph``): the closure tree on the Material
@@ -1035,13 +1092,16 @@ bakes one map at a time into an image node the person sets up.
   is read as a BSDF and named in the approval. Colour channels are sums
   weighted by the BSDFs' share of the surface and divided by it (a Mix with a
   Transparent BSDF keeps the leaf's colour); alpha is one minus the transparent
-  share; emission is colour times strength. A Principled BSDF's Alpha weighs
+  share, and a Transparent BSDF's share is the average of its Color (Cycles:
+  a dark tint passes little light); emission is colour times strength. A Principled BSDF's Alpha weighs
   all it adds, emission included, as in Cycles. Shaders passed into a group
   are read through its inputs (a group copy gets a colour input per carried
   closure); a colour or value linked straight into a shader socket is
   emission, as Cycles makes it; a colour linked into a float input (Metallic,
-  Roughness, Alpha, a strength, a height) is converted as Angelo converts it
-  (luminance), never kept as three channels. Normal and AO are Cycles' own
+  Roughness, Alpha, a strength, a height) is converted as Cycles converts it
+  (the working space's luminance; a vector's average), never kept as three
+  channels, also when a group's constant colour input is folded (a Mix Shader
+  factor inside a group never reads the colour's red channel). Normal and AO are Cycles' own
   bakes. Height is ``(Height - Midlevel) * Scale`` of a Displacement node.
   Every bake runs with film exposure 1 and no sample clamping
   (``bake_maps_steps.SCENE_VALUES``), which Cycles would otherwise apply to an
@@ -1065,6 +1125,22 @@ bakes one map at a time into an image node the person sets up.
   of `The tools`_ (default: the scene's bake settings). Height is then the
   distance along the target's normal from its surface to the sources', in
   scene units (two position bakes and a normal bake, read as emission).
+* **Many pieces high to low** (``pairs``: 1 to 16 ``{target, sources, cage?}``).
+  One job bakes each target from its own sources, with its own cage or its own
+  measured distances (`Measured distances`_, measured pair by pair), so a
+  model made of several low and high pieces is one approval and one set of
+  files. A source may serve several targets (a high mesh over a split low
+  one); a target is never another pair's source or cage. ``pairs`` replaces
+  ``target``, ``targets``, ``sources`` and ``cage``; each target's facts carry
+  its ``extrusion``, ``ray_distance`` and ``measured_distances``, and the
+  approval lists every pair. The Bake Maps card pairs the selection by name
+  (``bake_maps_names.pair_by_name``): a low or high word after or before the
+  name, set off by a space, ``_``, ``.`` or ``-`` (``low``, ``lo``, ``lp``,
+  ``lowpoly``; ``high``, ``hi``, ``hp``, ``highpoly``), or a capitalised
+  ``Low``/``High`` ending it (``CrateLow``); Blender's ``.001`` is ignored and a
+  group's one plain name is its low piece (``Crate`` with ``Crate_hp``). Unless
+  every selected object falls in such a pair, High to low bakes the others onto
+  the active one, as before.
 * **For an engine** (``for_engine``: ``GODOT``, ``UNITY``, ``UNREAL``, ``WEB``,
   the engines of ``engine_rules.TARGETS``). Sets the packing files dropped into
   that engine's own material editor read (``bake_maps_spec.ENGINE_PACKING``):
@@ -1103,13 +1179,118 @@ bakes one map at a time into an image node the person sets up.
   material's look. Each is removed when its bake ends, recorded first on the
   scene (``job_settings`` extra ``bake_maps``) so a file saved mid-bake is put
   back when it is next opened, and so is one an Undo or Redo brings back after
-  the job (``job_ui._undo_post``, for every job kind). Cancel stops the running
-  bake, removes it all and publishes nothing; files a worker is writing finish
-  first (it checks between files), so the stop never waits on the main thread.
+  the job (``job_ui._undo_post``, for every job kind). Temporary image and Emit
+  nodes are removed by their node identifiers. Temporary group copies, unfinished
+  new images, automatic cages and their meshes use session UIDs in the running
+  session. On reopen the job's saved scene reference and a matching ownership
+  token on the scene and the resource let recovery follow renames. Recovery
+  authority stays with the source scene. A copy of a live bake's original scene
+  or inputs drains the worker and restores its staged nodes, settings and
+  animation before copying. This includes Full Copy with Duplicate Material
+  and Duplicate Action. For saved records, Copy Settings, Linked Copy, Full
+  Copy, RNA scene copies and Make Local discard the source ledger's tokens
+  and resource references. A derived scene restores its own recorded scalar
+  settings and drivers and keeps passive evidence of unresolved work. Evaluated
+  scenes use the running job's settings.
+  When Remap Users redirects a reference, live cleanup can still restore the
+  original material by UID. The redirected reference, its scene token and its
+  pending record stay together as evidence. The same rule applies to a held
+  scratch image. Scratch and cage constructors roll back their allocations if
+  setup fails before the cleanup ledger takes ownership.
+  If cleanup is deferred, the timer owns the scene until it finishes.
+  Before a worker drains, the restore tag carries the settings and resource
+  notes for recovery. A queued successor for that scene waits for the timer.
+  A step with unresolved cleanup stops the set
+  before the next bake. If a write has already failed, the job reports that failure. Both live
+  cleanup and reopen keep unresolved resources, settings and animation records
+  under ``_angelo_job_recovery_evidence``.
+  On reopen, legacy material and resource records with only names or copyable
+  per-ID marks move from the active restore tag to this evidence when ownership
+  cannot be proven. Recovery puts back the settings and resources it can verify.
+  The status bar, or the top bar in Director, shows when job recovery is
+  incomplete. Cancel stops the running bake and publishes nothing. A worker can
+  finish an in-flight write in staging while the stop returns on the main thread.
 * **Whether Blender baked.** Blender reports a bake it refused inside its job
   (an object it could not bake, a device that failed to start) as complete;
   a step counts only when its scratch image was written (``StepRun.wrote``),
-  else the job fails and publishes nothing.
+  and only when it covered a texel (``StepRun.read``: Cycles whose GPU kernels
+  did not load reports a finished bake over an untouched image); else the job
+  fails with that reason and publishes nothing, never a set of blank maps.
+  The card's display facts are captured at admission before a bake-start handler
+  can edit the graph. After the bake-start handlers return, the native operator
+  checks the captured scene, view-layer lifetime, target and source IDs before
+  starting the worker. A missing input refuses the launch. The native job
+  holds original IDs by session UID and view layers by lifetime. It records
+  reachable ID links at launch and adds original IDs reached by the render graph,
+  including background-set scenes and shader images. The BKE ID free, batch
+  delete, remap, view-layer removal and real-copy paths drain an affected worker before
+  changing its data. The edit then proceeds. A drain ends the texture set
+  with a reason and leaves its staging unpublished.
+
+  Runs that stage input changes (Bake Maps and single-image texture jobs,
+  including Angelo's native pass and image bakes) or belong to a texture set
+  refuse publication after an input changes and drain or restore before a copy.
+  A single-image job reports the native input refusal as STALE_REVISION.
+  Polling, step chaining, and Stop use the owning set's native worker identity.
+  Stop and Escape latch cancellation on that job, including when a later copy
+  drains its worker. A stop requested after a writer or merge failure preserves
+  the failure as the outcome. A plain bake started from
+  Blender's Bake button keeps Blender's behaviour: once its graph is built,
+  timeline scrubs, unrelated edits and duplicates neither stop it nor discard
+  its result; only freeing or remapping data it holds drains it first. A
+  user-visible copy made outside Main (3D View and node clipboards, Copy
+  Material, ``bpy.data.libraries.write``, asset saves) restores the bake's staged
+  changes first, like a copy in Main. The check covers the root and the dependencies
+  admitted by the writer's filters. The node clipboard checks its selected
+  nodes, copied interface and reachable dependencies before snapshotting them.
+  Restoration puts links, nodes, settings and animation back synchronously.
+  The partial writer and checked ID copy paths refuse to publish a copy when
+  restoration cannot prove cleanup. Full Copy, Copy Settings, object duplication,
+  and the 3D View, Outliner, Material and Pose clipboard operators preflight their
+  sources before they copy. A refusal reports incomplete recovery and cancels
+  the operation, preserving the previous clipboard. A main-loop callback removes
+  scratch datablocks once the outer operation returns, with recovery records
+  retained for cleanup.
+  The worker holds the main-thread lock while evaluating originals. Modifier,
+  material-slot, edit-mode and node deletions can then proceed after those reads.
+  The lock duration is logged under ``angelo.bake.guard``. Cycles sampling and
+  tile composition run outside that lock.
+
+  A texture set also observes its original inputs across steps and through
+  publication, including inputs whose values were folded at admission. A
+  dependency-graph update tag that can change a held input invalidates the set,
+  even if an edit is later reversed or the same materials still shade some faces.
+  The main thread runs scratch setup and cleanup inside the job's own edit
+  scope. Image pixel and source revisions and the Cycles settings provide
+  read-back checks for edits without an immediate tag. An image can be a sampled
+  input and a destination in the same run. A verified bake write advances both
+  expected revisions when the input watch tracks that image. The set checks the
+  watch before linking its folder. The tagging path with no bake watch does one
+  atomic check and allocates nothing.
+
+  The worker resolves evaluated destinations under the same lock it holds for
+  the first reads of tiles and buffers. The recorded session UIDs also protect
+  publication. Every lighting pass, including coverage and hits, has its own image UID.
+  The worker checks the batch in one Main traversal per snapshot before reading
+  those images. A rename of a material, image, action, node group, mesh or
+  other non-object, non-collection datablock preserves identity without
+  invalidating a running bake. Renaming a held object or collection before
+  publication fails the current job so the person must start it again (it is
+  not restarted automatically); confirming an unchanged name does not
+  invalidate it. Known limits: renaming a held collection during Bake Maps
+  fails the job even when the name does not affect the result; drivers whose
+  RNA data path resolves a datablock by name (for example
+  ``material_slots["Paint"]``) are not tracked as name-keyed bake inputs; and
+  collection names reused as procedural layer names (``Collection Info`` ->
+  ``Realize Instances`` -> ``Curves to Grease Pencil`` -> ``Named Layer
+  Selection``) rely on collection renames invalidating the bake. Admission and
+  the native guard
+  accept an empty slot reached by no face. The native guard refuses every foreign
+  image in the evaluated destination table. For explicit node maps the runner checks the
+  active Cycles output, its staged Emission and each packed component's source.
+  If the approved wiring changed, the job releases its temporary data when
+  Blender stops and reports its ID and ``scene_changed: true``. A window showing
+  a different scene or view layer ends the job before the next step is prepared.
 * **Memory.** Writing runs on one pool of four threads fed by a
   producer/consumer queue (``bake_maps_queue``) that counts everything the set
   holds against one budget: each bake from its start until its scratch image is
@@ -1132,7 +1313,50 @@ bakes one map at a time into an image node the person sets up.
   any Cycles session); between bakes the main thread reads the result (a copy of
   the image's pixels), and a worker thread finishes, packs and compresses a
   target's files while the next target bakes. The time budget is set again as
-  each bake's own deadline (``job_deadline.rearm``).
+  each bake's own deadline (``job_deadline.rearm``). The job's progress is
+  shown once, as Angelo's (its chat card, status bar item and the Bake Maps
+  card): each bake passes ``object.bake``'s hidden ``angelo_quiet``, so its
+  Blender job carries ``WM_JOB_QUIET`` (its progress still read, never drawn
+  in the status bar or as the window's) and Blender's "Baking map saved to
+  internal image" report, about a scratch image the job removes, is not made.
+  A build without the property bakes as before (``bake_maps_steps.quiet``).
+  The single-map texture bake (``BAKE_TEXTURE``) is never quiet: it bakes into
+  the person's own image, and Blender's "save it externally or pack it" is
+  the notice that a save would otherwise lose the bake.
+  ``_bpy._angelo_jobs.progress_shown(scene, job_type)`` asks the status bar's
+  own test (``WM_jobs_progress_test``): ``test_blender_bake_maps_job`` finds
+  it False at every tick a set's bake runs, ``test_blender_long_jobs`` True
+  for a plain bake.
+* **The Bake Maps card** names the folder the set goes to (as its done card
+  does). An object to bake onto without a UV map is named on the card before
+  anything starts, with Unwrap (UV Layout, Smart Project at the card's size,
+  on that object only: it is the only selected and active object while the
+  layout runs, as Edit Mode requires, and the selection comes back after
+  (``bake_maps_card_unwrap``)). It runs in a 3D view that shows the object
+  (the card's own first, its Local View and local collections counted), so
+  the checks, Smart Project and Pack Islands all see it; where no 3D view
+  shows it, in the window alone, as Blender's window-wide context. A pack
+  that finds no UVs refuses and the layout rolls back, the UV map it made
+  included, so Bake never comes back over a degenerate map. Bake waits until every such object has UVs, and after
+  any other refusal until a choice changes. Stop turns the card to Stopping…
+  at once and then to Stopped (nothing was published) or, for a set stopped
+  only during its check, to the done card; a job stopped from the chat ends
+  the card the same way. Every single on/off option is a switch; checkboxes
+  are the map lists'; size and file format stand side by side only where
+  both fit their columns (a large interface scale stacks them).
+  Taller than its view (every map listed, a custom packed map, a short
+  window), its options scroll and its heading, the missing-UV notice and
+  Cancel and Bake stay in view; only a view too small even for those scrolls
+  the whole card below its heading, Bake at its end (``card_kit_fit``).
+* **The card keeps clear of what it bakes** (ui_kit.rst, "Cards that act on
+  objects"). Composing, it stands centred, or beside the objects where centred
+  would hide more of them (``card_keep_clear.place_beside``). Running, done,
+  stopped or failed, it stands in the corner that hides least of them; where
+  every corner would hide more than a quarter (a standing figure in the middle
+  of a 1024 x 700 window), it opens folded to its title bar, the title saying
+  what it holds ("Baking the texture set · 30% · Crate_low"), and the whole
+  title row opens it, as the chevron does (``bake_maps_card_corner``,
+  ``card_fold``). Its title bar drags it, and it stays where it is let go.
 * **Baked material.** With ``material``, a new ``<object> Baked`` material per
   target, wired to the published files (packed maps unpacked by nodes, the
   DirectX green flipped back, emission strength and displacement restored), is
@@ -1146,9 +1370,616 @@ bakes one map at a time into an image node the person sets up.
 * **Refused at admission**, besides a texture bake's own refusals: an object
   without a material or with an empty slot, a linked material, UVs in no tile
   or in more than 100, two targets of one name, a bake beyond the bounds.
+* **One set for many** (``atlas``), **mesh maps** (``mesh_maps``), **lighting
+  maps** (``light_maps``) and **node maps** (``node_maps``): see `One texture set
+  for several objects`_, `Mesh maps`_, `Lighting maps`_ and `Node maps`_.
 
-The receipt lists ``outputs`` (``file``, ``map``, ``depth``, ``target``, ``tile``),
-``maps`` (their count), ``facts`` per target and ``materials``.
+The receipt lists ``outputs`` (``file``, ``map``, ``depth``, ``target``, ``tile``;
+``targets`` for a shared set), ``maps`` (their count), ``facts`` per target,
+``materials``, and ``atlas`` and ``material_ids`` when the set has them.
+
+One texture set for several objects
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``atlas`` (two or more targets, from ``targets`` or ``pairs``) every target
+is written into ONE set of files, as a game asset made of several meshes that
+share one UV layout needs: the files are named by the first target's stem and
+each output lists the ``targets`` it holds (``bake_maps_atlas``,
+``bake_maps_atlas_job``).
+
+* **Planned alike.** Every target is planned with the union of the targets'
+  channels, so a channel one target lacks is still its own (a folded constant
+  or its default), never a black gap; a sum every target folds to the same
+  constant stays that constant.
+* **Each target bakes as on its own**, into its own scratch images with
+  Blender's own margins (adjacent faces), plus one coverage bake with no margin
+  and one sample: an Emit of 1 that marks the texels its faces cover.
+* **Merged by coverage, off the main thread.** Once a target's bakes are read,
+  it is merged into the set's arrays on a thread of its own (one merge at a
+  time, in order, while the next target bakes): a texel a target's faces cover
+  takes that target's value; a texel only a margin reaches takes the first
+  margin that reached it, never over another target's face; a target's
+  constants are written over the texels its bakes wrote. Texels no face and no
+  margin reached are grown from their neighbours up to ``margin`` texels
+  (``bake_maps_atlas.grow``), and the rest hold each channel's neutral value.
+* **Overlap is a fact.** UVs of two targets that share texels are not
+  refused: the later target is kept there and the receipt's
+  ``atlas.overlap`` gives, per target, the share of its texels an earlier one
+  had, which the agent and the person judge (the bake check shows it too).
+* **One baked material** reads the set (its UV Map node names the UV map when
+  every target names its own alike, else each object's active one); every
+  target is bound to it for exports and the card's Use assigns it to each. The
+  bake check draws each target with it.
+* **Memory.** The merged arrays (each array sum, its written-texel mask and the
+  coverage) are held from the first merge until the set is written, and added
+  to the job's estimate (``Atlas.bytes_needed``).
+
+Custom packed files
+~~~~~~~~~~~~~~~~~~~
+
+``pack_files`` (1 to 8) adds files of the person's own layout to any packing,
+for a shader that reads its own masks: ``"Name:R,G,B"`` or ``"Name:R,G,B,A"``,
+each component a channel (``AO``), one minus a channel (``1-ROUGHNESS``, a
+smoothness), a component of a colour channel (``BASE_COLOR.g``) or a number from
+0 to 1 (``bake_maps_spec.parse_pack``). The channels a file reads are baked even
+when ``maps`` leaves them out; its data is stored as it is (no sRGB). The file is
+``<stem>_<Name>.png``, checked against the set's other files before any bake: a
+name the packing writes itself (``ORM`` with ``UNREAL``, in any case) is refused
+at once with "give the custom packed map another name", since on a case-folding
+file system the two would be one file. The card's **Custom Packed Map**
+(collapsed until opened) makes one such file: a file name, and what red, green,
+blue and alpha hold (black, white, any one-value map, smoothness, or for alpha
+nothing), in two columns (``bake_maps_card_pack``). Its name field takes only
+what a request's name holds (a space types ``_``; other characters are not
+typed or pasted), so the card never sends a name the request refuses.
+
+Mesh maps
+~~~~~~~~~
+
+``mesh_maps`` adds the maps a texturing pass (a smart material, an edge-wear
+mask) reads, besides the material's own channels (``maps``, or every one the
+materials use; the card's ``maps`` may then be empty for mesh maps alone). Each
+is a file of its own in every packing (``MaterialID``, ``Curvature``,
+``Thickness``, ``ObjectNormal``), read from the sources' surface when there are
+sources, and never wired into the baked material.
+
+* **Material ID** (sRGB colour). One colour per material the set reads, the
+  same colour on every target of the job (``bake_maps_names.id_colours``): the
+  palette is ordered by display name, with hues spaced by the golden angle
+  and varying saturation and value. The Emit bake chooses the colour by the
+  material's session UID, so a rename during the bake keeps its colour.
+  Each ``material_ids`` receipt row gives ``material_uid``, the start label
+  ``material``, and its exact ``color`` in ``#RRGGBB`` form. If that UID still
+  exists, ``current_material`` gives its label when the receipt was written.
+* **Curvature** (data, 0.5 flat). Per texel, whatever the mesh's density: the
+  distance between Cycles' Bevel normal and the shading normal over a radius of
+  eight texels of this bake (the target's surface area over the UV area its
+  faces cover, at the request's resolution; ``bake_maps_plan.mesh_settings``),
+  full strength at a right-angled edge; its sign from local occlusion within
+  twice that radius (a convex edge sees open space, a concave one is occluded),
+  so convex edges rise towards 1 and concave ones fall towards 0.
+* **Thickness** (data). The unoccluded share of rays cast inside the object
+  (Cycles' AO node, Inside, this object only) out to half the bounding-box
+  diagonal of what it reads: 0 where thin, towards 1 where thick.
+* **Object-space Normal** (data, 16-bit). Cycles' normal bake in the target's
+  object space (Blender's axes, +Z up), unaffected by the object's rotation.
+
+Curvature, thickness and the scalar channels share packed Emit bakes, three to a
+bake; the material ID and object normal take one bake each. The bevel and the
+occlusion use as many samples as the set's AO.
+
+Lighting maps
+~~~~~~~~~~~~~
+
+``light_maps`` (1 to 8 ``{map, passes}``) adds Cycles' own lighting bakes to a
+set, besides its material channels (``bake_maps_extra``): what a lightmap, a
+baked shadow or a baked pass for compositing in an engine reads. Each is one
+Cycles bake of that type and a file of its own in every packing, never wired
+into the baked material.
+
+* **Maps and passes.** ``COMBINED`` (``passes``: ``DIRECT``, ``INDIRECT`` and the
+  contributions ``DIFFUSE``, ``GLOSSY``, ``TRANSMISSION``, ``EMIT``),
+  ``DIFFUSE``, ``GLOSSY`` and ``TRANSMISSION`` (``DIRECT``, ``INDIRECT``,
+  ``COLOR``) and ``SHADOW`` (no passes). Without ``passes`` a map reads every one
+  of its passes, as Blender's defaults do; with them, the passes named, stored
+  in Blender's order. A map Cycles would refuse (Combined without Emit or a
+  lighting pass with a contribution; Diffuse, Glossy or Transmission without a
+  pass) is refused with the fix. The same map may be listed again with other
+  passes (diffuse light and diffuse colour as two files).
+* **Never the bake panel's.** The passes are handed to ``object.bake`` as its
+  ``pass_filter`` (``bake_maps_steps.StepRun.operator_properties``); without it
+  Blender would read the scene's bake panel, so the same request would bake
+  differently in another file.
+* **One session for all of them.** Stock Blender bakes each map as a Cycles
+  session of its own: the scene synced, its BVH built, its kernels and device
+  set up and Blender's texels found again, each time (``RE_bake_engine`` frees
+  its engine after every bake, Persistent Data or not). A target's lighting maps
+  go out as ONE ``object.bake`` with the hidden ``angelo_passes`` (each map's
+  type, passes and scratch image; ``bake_maps_steps.LIGHTS``): Blender finds the
+  texels once and keeps the engine between the passes
+  (``RE_bake_engine(..., kept_engine)``, ``RE_bake_engine_release``), so Cycles
+  syncs the scene and loads its kernels once and then updates only what a pass
+  changes: from sources, every source and pass share it (the bake target
+  switching is synced), and marking or unmarking a Shadow pass's shadow catcher
+  can rebuild the scene's BVH. What the session saves, and where sampling
+  leaves nothing to save, is measured in `Lighting maps: measured`_ (the
+  equality of its values in ``test_blender_bake_light_sessions``). Cycles puts back what
+  each pass set (direct and indirect light, the closure and emission switches,
+  the approximate shadow catcher) after it, so every pass starts from the synced
+  state and bakes exactly what its own bake would
+  (``test_blender_bake_light_sessions``: one session against one engine session
+  a map, on a target, with denoising, with margins and from two sources, to
+  1e-5, and against Blender's own bake from two sources with the same Cycles
+  settings, including exposure, sample clamping and sample range). Only Cycles
+  keeps a bake engine (``RE_bake_engine_keeps_session``). The bake owns that
+  engine from creation to release, since a Persistent Data change can free the
+  scene's render engine on the main thread. Nothing is cleared
+  before the whole destination table passes: distinct float RGBA images of
+  their own pixels (never a Viewer or Render Result) with the first one's tiles
+  and sizes, the first being every material's active image, every material
+  slot of the evaluated object (a modifier may replace or remove one) baking
+  into it (with ``use_clear`` on, as the jobs set it, each pass replaces its
+  images whole; with ``use_clear`` off, as a native caller may set it, a pass keeps
+  an image's pixels outside the texels it writes; the coverage and hits masks
+  always replace their whole buffer), and no more materials evaluated than the bake has images for
+  (Geometry Nodes may add one; a face index past every material is clamped to
+  the last, as Blender's renderer does); one
+  object is baked onto, so with ``use_clear`` on each pass's write replaces its images whole, each
+  written only at the size and float RGBA layout it was checked at (an image
+  resized while the bake samples is refused). Every bake's write into an
+  image (this one's and Blender's own, ``bake_targets_output_internal``),
+  its destination check, its initial clear and the snapshot of sizes it
+  bakes for are published against image edits: an invoked bake's job thread
+  does them while the main thread is held at its job yield (every event
+  loop), and writes only into the image it recorded before sampling, found
+  by session UID, at the same tile and size, with the same pixel revision
+  (``Image.angelo_pixel_revision``: painting, a script's pixels, a resize)
+  and source revision (``Image.angelo_source_revision``: reload, replace,
+  packing, a changed file, a tile added, removed, renumbered or filled),
+  checked again once the buffer is acquired. A buffer Cycles' bake sync
+  frees and reads again moves neither. Guarded jobs compose every destination
+  in private buffers. They validate the sampled inputs and all destination
+  revisions together before handing any pixels over under the lock.
+  The Bake Maps memory estimate includes these buffers for every pass and mask.
+  Destination changes can be reported through the owning watch even after the
+  worker exits. A background Blender runs no event loop to yield the main
+  thread, so there these take no lock. A result Cycles reads back from disk once the frame finishes is placed
+  by the layer it was baked as in its own image (any tile size) and must lie
+  inside it; a failed read, a Combined pass Cycles cannot read back, an
+  unknown layer, a misplaced result, or any texel of the baked object no result
+  reached (the job also turns the scene's sample subset off, which could leave
+  a bake no samples) fails the bake. Stop ends it between
+  tiles, between passes, between the tiles read back from disk, between the
+  tiles each pass writes and after the last one is written (Cycles' temporary
+  tile files are removed either way). The bake marks its first image with its
+  outcome (``angelo_bake_complete``, 1 only when every pass was baked and
+  written), which the job reads instead of the images' changed state: a
+  partial write is never taken for a whole one, and the images it changed stay
+  marked changed; each run clears the mark first, and never marks an image it
+  refuses (a linked one). A sample range that leaves the bake no samples fails
+  it, and reading the bake's inputs never counts as a delivered result. Its
+  progress is one bar over the batch: each pass (and
+  source) a slot, each UDIM tile its share of it, then writing them, never
+  restarting. A
+  Shadow map bakes last (marking its object a shadow catcher changes the scene
+  the next pass syncs). A batch that would need more than the memory this
+  computer has beside a shared set's merged arrays is split in halves, down to
+  one map a bake (``fit_lights``, ``bake_maps_facts.check_storage``), before the
+  set is refused; a further pass or coverage image is counted as its image and
+  result (``BAKE_PASS_BYTES``), the texels' arrays once a batch, and a step's
+  coverage masks are counted with it; while a shared set holds them for its
+  merge they are charged to the running set's memory once per buffer and
+  released when that target's merge ends, whether it succeeded or failed. A
+  shared set also reserves its merge workspace (the selected values and masks
+  a merge makes for its largest tile) beside later bakes, and its growth and
+  preparation over the union of its UDIM tiles. Growth into the margin is
+  counted once, in its own phase, at what it was measured to use (2.3.0
+  W-19, ``measure_atlas_grow.py``): each array key's cached result (two int64
+  arrays of their own a grown texel) beside one grow's workspace (28.3 B
+  a tile texel measured at worst, on tiles one texel thin, where NumPy
+  elides no temporary as on Windows, and on fills denser than a
+  checkerboard; counted at 32 a tile texel plus 10 a texel of the
+  one-texel ring around the tile) or the copy applying it (5 B a
+  component); none of
+  it is held while the set bakes. A build without the property bakes no lighting map
+  (``bake_maps_steps.multi_pass``).
+* **Files.** ``Combined``, ``Shadow``, ``DiffusePass``, ``GlossyPass`` and
+  ``TransmissionPass`` (not ``Transmission``: that is the transmission weight's
+  file), followed by the passes' names when they are not all of them:
+  ``DiffusePassColor``, ``DiffusePassDirectIndirect``, ``CombinedEmit``. Shadow
+  is data, three channels (1 lit, 0 in shadow, per channel, so a coloured
+  shadow keeps its colour: Cycles bakes it as a shadow catcher, and the file
+  holds what its own bake writes); the others are colour (the sRGB transfer in PNG) and 16-bit in a PNG
+  by default. Light outside 0 to 1 in a PNG is stored over its range
+  (``bake_maps_pack.stored_range``: from ``min(0, lowest)`` to ``max(1,
+  highest)``) and the receipt's ``facts["stored"]`` gives, per file, the
+  ``offset`` and ``scale`` (unrounded) that bring it back (``stored * scale +
+  offset``, after the sRGB decode), to the file's own precision (code values one
+  part in 65,535 of the range apart at 16 bits; after the sRGB decode the steps
+  are finer near 0 and coarser near 1); OpenEXR keeps every value as it is, 32-bit
+  float by default for lighting and node maps (``bake_maps_spec.depth_of``: half
+  floats end at 65,504), so a lightmap meant for HDR use is baked as
+  ``OPEN_EXR``.
+* **Coverage.** A lighting map's alpha is the surface's opacity (a translucent
+  emitter bakes its colour under a low alpha; a holdout under none), so the
+  texels it covers come from its own bake: the multi-pass bake has a coverage
+  pass (``COVERAGE`` in ``angelo_passes``) no engine bakes, whose image the
+  operator fills with 1 where the passes take a result (the target's texels, or
+  where the rays hit a source high to low) and writes as the passes are (their
+  mask and margin, UDIM tile by tile). A texel above 0 is covered (a margin is
+  filled from written texels only, so one derived from a hit holds a fraction,
+  across a tile's corner too). In high to low Blender's writer leaves the texels
+  whose rays missed outside its mask, so its margin pads the misses next to the
+  hits as it pads outside the faces (the values Blender's own bake writes); a
+  second pseudo-pass (``COVERAGE`` with ``HITS``, written without the margin)
+  keeps the hits alone. Read-back fills the texels neither covers with the map's
+  neutral value. A shared set merges a lighting map by them: a target's faces
+  win only where its own rays hit (the hits before the margin), its padding
+  only where no face is, so where they missed its neutral value never
+  covers an earlier target's light. No other bake (a normal's, an Emit's: other
+  margins, UVs or rays) decides it.
+* **Samples.** Light is noisy; a lighting map bakes with the request's
+  ``samples``, else the scene's own Cycles samples (as a single-map
+  ``BAKE_TEXTURE`` does), shown in the approval (``light_samples``). Combined
+  and Shadow keep the scene's denoising setting as Blender's own bake does (the
+  other passes cannot be denoised); each pass puts it back for the next. ``samples`` also sets the material channels' antialiasing
+  and AO rays, as it always has; the card sends it only with a lighting map.
+* **As every channel.** A lighting map is a channel of the set
+  (``LIGHT:<MAP>:<PASSES>``), so UDIM tiles (a file per tile), high to low (Cycles
+  shades the sources' surface), cages and measured distances, the margin, a
+  shared set's coverage merge, the memory budget, Stop and Cancel, and putting
+  back a file saved mid-bake work for it as for the material channels. Like
+  every bake of the set it runs with film exposure 1 and no sample clamping
+  (``bake_maps_steps.SCENE_VALUES``): the light as Cycles computes it.
+* **The card.** Its **Lighting and Node Maps** section (collapsed until opened;
+  ``bake_maps_card_light``) lists the five maps, the passes the Diffuse, Glossy
+  and Transmission maps read (Combined reads all of its own), and the samples
+  (64 to 1024, 256 by default). With only lighting or node maps chosen and every
+  material map switched off, the set holds just those files. An agent's request
+  always holds the material's maps too (``maps`` is the card's).
+
+Lighting maps: measured
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Five lighting maps of one object (Combined, Shadow, Diffuse colour, Diffuse
+light, Glossy; a subdivided monkey, 7,872 faces, on a floor, a sun, 64 samples)
+three ways, interleaved run by run (stock, each, session, stock, ...): **stock**,
+each map baked by ``object.bake`` and saved one by one, as a person does in
+Blender; **each**, the set with one bake a map; **session**, the set in one session
+(one ``object.bake`` with every pass). Seconds, wall clock for the whole set,
+median with the range; peak resident memory. Measured before the coverage pass
+and review r3's native changes (a coverage image and its write per batch, no
+reuse of a Persistent Data render's engine); the builds are named.
+
+.. list-table:: Apple M4 Pro, Metal, build 8afae75c
+   :header-rows: 1
+
+   * - Set
+     - n
+     - stock
+     - each
+     - session
+   * - 1K
+     - 3
+     - 6.78 (6.68–7.02), 1,260 MB
+     - 7.53 (7.35–8.14), 1,233 MB
+     - **5.83** (5.74–6.22), 1,498 MB
+   * - 2K
+     - 2
+     - 18.63 (18.05–19.21), 2,814 MB
+     - 21.39 (20.71–22.08), 2,669 MB
+     - 18.79 (18.30–19.27), 3,462 MB
+   * - 1K, two UDIM tiles, denoising
+     - 2
+     - 11.74 (11.64–11.84), 1,453 MB
+     - 12.25 (12.15–12.36), 1,764 MB
+     - **9.67** (9.60–9.74), 1,975 MB
+   * - 1K on the CPU
+     - 2
+     - 27.61 (26.99–28.23), 654 MB
+     - 28.07 (27.04–29.11), 638 MB
+     - 26.16 (25.11–27.21), 718 MB
+
+On a shared Linux VM (56 cores, CPU, build cfdf6f0e, load 8 to 40): 1K
+(n=3) stock 15.63 (15.52–15.68), each 16.28 (16.21–16.29), session 15.86
+(15.62–16.22); 2K (n=2) stock 59.02, each 62.04, session 59.67; 1K with two
+UDIM tiles and denoising (n=2, build d2e5d511, load 44 to 70) stock 40.91
+(37.73–44.10), each 38.02 (37.44–38.60), session 35.51 (34.90–36.11).
+
+What it shows: the one session saves what each bake pays again (the engine,
+scene sync, kernels, the texels and the margin search; stock's one-sample bakes
+of each map, its fixed cost, took 0.73 to 1.03 s a map on the GPU at 1K); it is 14 % faster than stock at 1K and 18 % with UDIM
+tiles and denoising. Where sampling dominates (2K on the GPU, any size on the
+CPU) the set and stock are within each other's spread: the passes' sampling is
+the same work either way. Against Angelo's own one-bake-a-map path the session
+is 23 %, 12 %, 21 % and 7 % faster. It holds every pass's image at once, so its
+peak memory is 10 to 47 % above stock's; ``fit_lights`` splits a set whose
+passes would not fit. For reference, stock Blender 5.2.0 on the same Mac took
+5.77 s at 1K and 16.61 s at 2K (n=1 each).
+
+Memory of a shared set near its estimate (review r6; Linux VM, CPU, build 8f4040f7b2b with 342afa0464a's
+add-on): two targets over three 4K UDIM tiles (one shared, one each of their own), Combined and Diffuse Color
+lighting maps, as the agent's own job. The process's peak resident memory above what it held before the job
+(``ru_maxrss`` less the baseline) against the admission estimate (``bake_maps_facts.check_storage``):
+
+* fitting whole (two maps a bake): estimate 14.34 GB, measured 14.09 GB;
+* with the memory the job may see capped at 13.91 GB, just under the whole batch's estimate: the batch split to one
+  map a bake, estimate 13.37 GB, measured 13.11 GB, under the cap.
+
+The estimate held as a ceiling in both, by about 2 %; the process's own memory before the job (1.27 GB here) is
+outside it, as for every texture set.
+
+Node maps
+~~~~~~~~~
+
+``node_maps`` (1 to 8 ``{material, node, output?, name?}``) bakes one shader
+node's output, a mask, a procedural texture or the result of any node chain, as a
+file of its own (``bake_maps_nodes``):
+
+* **Which node.** The first admission resolves the requested material name in
+  the file. If materials share that name, the refusal lists the libraries and
+  indicates whether the current file also has a match. Choose a uniquely
+  named editable material. The request names the node as the Shader Editor
+  shows it. For a node inside a group, choose the group node's outputs.
+  ``output`` names the output by identifier first, then by display name.
+  a name that more than one enabled output carries (a group's repeated outputs)
+  is refused with the identifiers to use. Without it, the node's first enabled
+  colour, value or vector output. The approval shows the node, the output it
+  resolved to and the material. The controller's fresh precondition and the
+  dispatch admission both use the approved material UID. A rename changes the
+  display label, and a linked namesake appearing keeps the same approved material.
+  The node, group tree, socket, Undo generation and filenames still have to match.
+  Planning, Emit and the job receipt
+  use the admitted material's session UID. A queued job rechecks the output
+  and filenames on that material, even after a rename. It ends unstarted with
+  ``STALE_REVISION`` if the approved output, group tree or filename changes,
+  or the set would write another filename after a material moves between
+  targets, a target is renamed, or its UDIM tiles change.
+  Outputs whose names collide are shown with their identifiers. A shader
+  output is refused
+  (its light is ``light_maps``'), as are a missing material, node or output and a
+  linked material. The node's material must be one the bake reads (a target's,
+  or high to low a source's), else the request is refused.
+* **How it is baked.** Through the same temporary Emit graph as the material's
+  channels (``bake_maps_emit``): the output is linked into the Emission, so
+  everything upstream (textures, maths, procedural nodes) is what is baked;
+  faces of the target's other materials hold 0, including a material a
+  modifier gives faces that no slot holds (Geometry Nodes' Set Material: the
+  bake shades the evaluated materials, so every Emit graph covers them too,
+  and they are checked as the slots' are). They are read as the bake evaluates
+  the objects, for render in the job's view layer
+  (``ViewLayer.angelo_render_materials``: a graph of the object and what it
+  depends on, built, evaluated without handlers or write-back, and freed),
+  and only the materials the evaluated faces use: a modifier enabled for
+  render only, or a selection switched by Is Viewport, counts; one enabled in
+  the viewport only does not; a material a modifier takes from every face
+  (Replace Material, a Set Material on every face) is not shaded, so a node
+  map of it is refused, while the one replacing it is a node map's material
+  like any other. A target slot replaced at render, or one a modifier adds,
+  bakes into the set's image as the others do: the bake writes through the
+  target's own slots (its image table, every slot's image registered and
+  written, a face past the last slot through the last), so the material in
+  every one of those slots as it renders (a Replace Material's, reached by
+  faces or not) is pointed at the set's image too, and a target whose faces
+  would bake through a slot left without a material is refused with its fix.
+  Which slots faces use, and the material Cycles shades a slot with (its own
+  lookup, through the evaluated data's slots), are native readings
+  (``BKE_angelo_bake_mesh_used_material_slots``,
+  ``BKE_angelo_object_material_shaded``) shared by admission and the bake's
+  own check. The guard reads the meshes used for projection, where a wire
+  source has zero faces. The graph runs no scripted driver's
+  Python: such a driver keeps its current value there (simple expressions
+  still evaluate), so admission, before any approval, never runs it (an
+  add-on property's Python getter that a native driver reads is the stated
+  limit below). Admission evaluates each object once per plan, both lists
+  from that one evaluation (a shared set's replanning evaluates it again).
+  After bake-start callbacks the native guard checks the destination image
+  for every step (``angelo_image``). Every registered slot must use the
+  scratch image. Slots that no face reaches may be empty. Emit steps also
+  check the shading materials (``angelo_materials``): every shaded face
+  must use a staged material. Every Emit pass requires the full set of admitted
+  shading materials for the objects it samples, across all contributing sources.
+  Losing a material between ordinary color and scalar bakes refuses the set.
+  An atlas target planned without a node
+  map's material fills that map with zero on its own faces. Normal and
+  lighting steps use Cycles' evaluated shading and may use a view-layer
+  override. An Emit step refuses such an override because it would bypass
+  the staged graph. Guarded bakes defer clearing until the scratch image is
+  verified. On recovery an image with independent users is retained, along
+  with any unresolved reference and its record. The guard tests shader and
+  image slots in one face walk and looks up staged and required UIDs in sets.
+  Admission waits while any job evaluates the
+  file's scenes on its own thread (a render, a bake, a Geometry Nodes or
+  cache bake, an import, a scene's thumbnail: Angelo's classification of
+  Blender's jobs, ``bake_maps_writers``), first thing and again before
+  material discovery, a queued start included: it refuses with WRITER_BUSY
+  naming the jobs (their types for the agent; their kinds on the card:
+  Rendering, Baking, Importing, Exporting, Scene or pose preview, Another
+  Angelo job). The card's Bake stays ready to try again once they end; a
+  queued set refused at its start shows the same sentence and Try Again
+  for the same choices (the job types ride in the failed job's
+  ``refusal_details``). A material, world or object preview renders copies
+  in a Main of its own and never refuses; a scene's thumbnail draws the
+  document's own depsgraph on its job's thread and does
+  (``_angelo_jobs.document_previews``, counted from the preview job's set-up
+  until its data is freed; a pose preview evaluates one too, but Blender
+  renders it on the main thread, and it is counted should it ever run as a
+  job). A thumbnail of a scene nothing has shown yet (its evaluated scene
+  was null and drawing it crashed, 2.2.0 sweep B10) gets the scene's graph
+  evaluated on the main thread only while no job whose thread evaluates or
+  writes the document runs (a render, a bake, an import, another preview:
+  ``WM_jobs_type_evaluates_document``, the switch ``running_scene_jobs``
+  reads): the thumbnail's job waits for them (``WM_JOB_AFTER_DOCUMENT_WRITERS``)
+  and its init evaluates the graph when it starts, so the thumbnail is made
+  without being asked again; the synchronous render, which cannot wait,
+  leaves it for the next request. Nothing is allocated before then, the
+  evaluation runs no handler (``BKE_scene_graph_evaluate_for_preview``), a
+  graph that was evaluated is left as it is, and an agent's stage scene is
+  never evaluated for a preview (test_blender_scene_preview_eval;
+  test_blender_bake_writers_gui's cold scenes, one behind a thumbnail and
+  one behind a point-cache bake). A scene deleted while its thumbnail
+  waited is not touched. A kill asked from inside the job's init (a driver
+  evaluated there) is done as soon as the init returns, before the start
+  does, with no thread started; a run asked for before the kill is
+  dropped with it, and one asked for after it (the driver refreshing the
+  same preview) then starts, unless the job's window was closed meanwhile
+  (``wm_jobs.cc``). A window closed by code a timer ran only tags its
+  timers while the timer loop runs; the outermost loop deletes them
+  (``wm_window.cc``), so the loop never steps onto a freed timer. The open
+  document (Main and the window manager) is never replaced under code
+  that resumes in it: while a timer step, a job's init or a scene
+  evaluation's handlers and drivers run, opening a file, restoring a
+  checkpoint, Undo and Redo are refused with a report: such code runs in a
+  ``DocumentResumeScope`` (``BKE_angelo_document_resume.hh``), a holder of
+  the one shared document-replacement gate
+  (``BKE_angelo_document_replacement.hh``) that every entry asks first,
+  pinned by ``test_native_document_gate.py``;
+  ``wm_angelo_document_gate_test.cc`` proves the scope's refusal and the
+  init-time kill. Every icon preview request (job or
+  synchronous, scene or not) holds the preview across each evaluation that
+  can run handlers or drivers and across the job's start
+  (``BKE_previewimg_angelo_hold``): a free meanwhile is deferred, the
+  request is dropped and the caller leaves the preview alone; the rendered
+  ID, which need not own the preview (Generate Preview from Object renders
+  the active object into an asset's preview), is found again by session
+  UID. ``ui::icon_render_id`` and its callers pass the drop on. Every caller
+  that requests previews for several IDs (Generate Preview, Mark as
+  Asset, Ensure Previews, restarting previews after Undo) gathers them by
+  session UID first and finds each again in the current Main before its
+  request (``ED_ids_found_again_foreach``, ``ED_IDsFoundAgain``: the
+  gathered pointer is used while no ID left that Main,
+  ``Main::angelo_id_free_generation``: freed, deleted (data removal,
+  batch removal, Purge Orphans, Outliner Delete) or moved out; preview and
+  evaluated copies never move it; otherwise one session-UID map, built
+  again only after a further change); whether each ID's preview
+  would render is decided at its turn by the rule ``ui::icon_render_id``
+  itself uses (``ui::icon_render_id_would_render``). A preview job reads
+  the document's evaluated graph only for an action's pose; for any other
+  ID it evaluates nothing at the request, so a request from a draw or a
+  search list runs no handler. The ID searches (picker, template) ask for
+  icons only after their walk, each ID found again first, so an item an
+  earlier request freed is dropped and the rest still listed. Every
+  evaluation runs its drivers in the
+  resume scope (``deg_flush_updates_and_refresh``), so every direct
+  ``DEG_evaluate_on_framechange`` caller (motion paths, renders, bakes)
+  is covered, as are saves and load_pre / blend_import_pre handlers.
+  Code that runs application handlers and then resumes in a scene, its
+  graph or an ID watches them across the call (``FreeWatch``,
+  ``BKE_angelo_free_watch.hh``: every ID and depsgraph free marks the
+  watches on it) and stops instead of resuming in freed memory: scene and
+  frame updates, renders, bakes, the compositor, playback, annotation,
+  link and append, the pose-asset operators. Undo asks the gate before it
+  kills jobs or runs undo_pre handlers, so a refused Undo changes nothing;
+  an asset import is admitted before it changes anything, and a refused
+  rollback stays pending. The preview restart after Undo and frame
+  updates run after the notifier walk over the windows, never inside it.
+  Every preview caller, every call that runs handlers (with how its
+  caller re-validates) and every Main replacement is listed with why it is
+  safe in ``test_native_document_gate.py``, counted per function;
+  ``angelo_free_watch_test.cc`` proves the watch with real handlers that
+  free the scene under an update.
+  Known limits (2.3.0 review r40, constructed: a handler that deletes the
+  scene it is handed): the re-validation ends at the function that runs
+  the handler, so the F12 render job's end (``render_endjob``) still reads
+  its scene after a render handler removed it, and a caller handed back a
+  depsgraph a ``depsgraph_update_post`` handler freed still uses it;
+  Python run outside ``BKE_callback_exec*`` (message-bus subscribers, RNA
+  ``update=`` callbacks) is not in the audited set; an animation render a
+  handler stopped this way leaves the current frame's empty placeholder
+  file (``R_TOUCH``). No GTest drives the two ID search callbacks
+  themselves (static UI functions); ``ED_IDsFoundAgain``'s GTests and
+  ``test_native_document_gate.py``'s pins of their order cover them.
+  A status query that fails refuses WRITER_BUSY with a sentence of its
+  own. A build that cannot tell fails closed: without Angelo's
+  classification nothing else sees every such job (Blender's public
+  ``bpy.app.is_job_running`` knows five types, Angelo's progress lookup
+  nine), so admission refuses UNSUPPORTED; without ``document_previews``
+  any running preview refuses, named as a preview of any kind (Preview).
+  Stated limit (coordinator, 2.2.0 review r24): the
+  hidden ``ViewLayer.angelo_render_materials`` has no busy guard of its
+  own. Admission checks before every call it makes, but a script that calls
+  it directly (a timer, say) while another scene's bake runs can race that
+  bake's view-layer sync.
+  Stated limits (coordinator, 2.2.0 review r10; none writes
+  wrong data, though the first and third can run Python, with whatever it
+  does, before the person approves it; a follow-up may close them):
+  the hold stops scripted drivers only, so an add-on property whose Python
+  getter a native driver (a Sum of it, say) reads runs during admission's
+  evaluation; a scripted driver that picks a material by ``depsgraph.mode``
+  keeps its viewport value there, so a node map of the material it would
+  render is refused at admission rather than resolved after the person
+  allows the scene's Python; and an automatic-cage bake whose drivers or
+  handlers change while it waits in the queue can run the changed Python in
+  its cage measurement before the start's fingerprint check refuses it
+  (that refusal's "Nothing ran" then holds for the bake, not for that
+  Python). A view layer's Material Override, which
+  Cycles renders in place of every material, refuses at admission a set that
+  reads the materials (an Emit step or a channel folded from them, a shared
+  set's coverage included) with its fix; an object any of whose faces render
+  with no material is refused likewise. Antialiased as the material's
+  channels (``DATA_SAMPLES``). A value output is one component of the packed
+  Emit bakes the scalar channels share (three to a bake), so value node maps
+  cost no bake of their own; a colour or vector takes one.
+* **Files.** ``name`` (letters, digits, ``_`` and ``-``), by default the node's
+  name and the resolved output's name in letters and digits (``Noise Texture`` /
+  ``Fac`` → ``NoiseTextureFac``), named at planning so the agent and the card
+  get the same file. A default that equals, ignoring case, a name the set
+  writes for another file (any packing's maps, ``BaseColor``, ``Roughness``,
+  ``MaskMap`` ..., a lighting map's, another node map's) takes ``Node``, then
+  ``Node-2`` ..., at its end; a given ``name`` that does is refused, naming the
+  clash. So the baked material never wires a node map by mistake. A colour output is stored with the
+  sRGB transfer; a value is one channel of data; a vector three. Outside 0 to 1
+  in a PNG, it is stored over its range as a lighting map is (``facts["stored"]``).
+* **Several targets.** Each target with that material gets the file; a target
+  without it gets none, except in a shared set (``atlas``), where its texels hold
+  0.
+* **The card.** The section offers the active node of the active object's active
+  material (as the Shader Editor shows it); high to low, of the sources' active
+  material, the one the bake reads. A node with several outputs gets a list of
+  them (one list is open at a time across the card); with no such node, it says
+  how to choose one. The checked output is the node and socket the card shows:
+  choosing another material or node, or the socket going away, clears it, and
+  a Bake click from before the change does nothing. Folding the section keeps
+  its choices in the request, and its title counts them; Bake is held, with a notice, while a Diffuse, Glossy or
+  Transmission map has no pass checked.
+
+Validation: ``test_native_bake_light_node_maps`` (the requests and their
+canonical form, refusals, file names, widths, depths, stored ranges);
+``test_blender_bake_light_node_maps`` (real Cycles bakes: each lighting map
+against a closed form, a Diffuse, Glossy or Refraction BSDF's colour, an
+emitter's colour through Combined with Emit alone, a sun's shadow behind a known
+occluder, a pass with colour as the pass times the colour, with the bake panel's
+passes set to something else; node maps against the closed form of a value, a
+vector below zero and, held out, a colour ramp read from a source high to low;
+UDIM tiles; a source covering part of a target over two UDIM tiles beside a
+normal and a node map, each lighting texel neutral exactly where the rays
+missed; the files read back with their stored ranges; the refusals; nothing
+of the person's changed); ``test_blender_bake_light_sessions`` (one session
+against one engine session a map; a refused multi-pass bake leaving every
+image's texels; Persistent Data on, with renders and a plain bake around it);
+``test_blender_bake_modifier_materials`` (node maps over materials modifiers
+give: a Set Material on everywhere, for render only, switched by Is Viewport
+(held out) and in the viewport only; a source material replaced everywhere at
+render refused as a node map's material while its replacement bakes; a target
+slot replaced at render baking into the set; a view layer's Material Override
+refused in the job's view layer; a material left in an unused slot refused; an
+empty replacement refused; a slot a modifier adds to the target; a one-slot
+target replaced then Set on every face baking through its image table; a
+target slot emptied at render refused; a scripted driver's Python never run by
+admission; the native bake refusing an unstaged material, an override and
+another image, writing and clearing nothing; the set's image renamed and
+another taking its name, refused and never removed; an unreached slot
+replaced at render keeping its own image; a slot whose shader Cycles resolves
+through the evaluated data's slots; cleanup of a renamed or copied scratch
+image and a malformed record; a file saved mid-bake reopened through the
+load hook, with an Emit step staged (its material put back, its scratch
+image removed) and with a copy and a remapped copy kept; references saved
+wrong ignored; the query's slotless and faceless meshes; an
+unused slot's other image, a used slot's cleared material and an empty staged
+list refused natively; a Height set onto a receiver rendering no material
+refused at admission);
+``test_native_bake_render_materials``
+and ``test_native_bake_multi_pass_source`` (the native chain a host can read).
 
 Validation: ``test_native_bake_maps`` (request, presets, finishing, the writers
 decoded independently); ``test_native_bake_maps_memory`` (every file and
@@ -1159,8 +1990,33 @@ material, a transparent-film render and closed forms, on development and
 held-out materials, files read back by Angelo); ``test_blender_bake_maps_job``
 (GUI: the + menu, the card, the job, Use, a stopped bake, the main thread's
 longest gap and the device); ``test_blender_bake_maps_agent_start`` (GUI: the
-agent's own start through ``angelo_job_start``, done with its files and baked
-material); ``test_native_job_request_canonical`` (every job kind's canonical
+agent's own start through ``angelo_job_start``, the published files, callback
+refusals, ordinary normal and lighting steps, face reassignment, shader and
+Cycles settings edits between steps, source-image changes before publication,
+atlas zero fill, and callback-time deletion of context and lighting destinations).
+It also checks that a running bake drains before removal of a sampled image,
+a background-set view layer or the receiver, and before Full Copy with
+Duplicate Material and Action. The copied scene is checked after save and
+reopen. The suite forces a restore refusal through scene and object duplication
+and the legacy clipboards, checks the prior clipboard files byte for byte,
+then retries while another bake in the same scene is still running. A stock
+Cycles bake is held before writeback so editing while the job runs is
+deterministic. Its ``suite.log`` records progress, destination node and pixel
+read-back, plus the
+milliseconds spent rechecking context after callbacks and in the native slot
+guard for each mesh of the dense projection (four sources, 65,536 source faces)
+and atlas (six targets, 24,576 faces in all). Each source and atlas target has
+16 material slots with linked procedural inputs. Both baked node maps are
+sampled inside each material region. The JSON receipt records the main-thread
+wiring check timings, longest timer gap and end-to-end duration for both workloads.
+It also records the longest timer gap and duration of an eight-pass lighting
+batch with 4,096 other images in Main and checks the published Color and Emit pixels.
+``test_blender_bake_modifier_materials`` covers baked faces, a refused tangent
+normal bake, saved recovery after renames, and remap evidence carried from live
+cleanup through a save and reopen. ``test_blender_job_restore`` covers a save
+during deferred bake cleanup, every scene copy mode, Make Local, temporary
+allocation failures, and legacy ownership, settings and animation left as evidence.
+``test_native_job_request_canonical`` (every job kind's canonical
 request is one the agent's schema takes and validates to itself: the executor
 and the job host each validate what the one before returned, so a
 ``BAKE_MAPS`` request keeps one target as ``target`` and leaves ``margin`` to the
@@ -1170,6 +2026,17 @@ boxes: outside, inside, both, overlapping and rising parts, thick sources, gaps,
 reach bounding only the inward search, rare needs, scale); ``test_native_bake_check`` (CIELAB against published values,
 the comparison's facts, the views); ``test_blender_bake_check`` (the pictures: the same material at exactly 0, a
 changed half and its worst tile, a larger source's silhouette, the person's Render Result kept, nothing left);
+``test_blender_bake_maps_correctness`` also checks the layers (texture-driven transmission and coat, constant
+specular and coat roughness; held out: Glass and Sheen BSDFs mixed by a mask);
+``test_native_bake_sets`` (pairs, shared sets, mesh maps and pairing by name without Blender: requests, the merge
+and its growth into margins, overlaps, colours that stay apart and the file holding the named colour);
+``test_blender_bake_mesh_maps`` (curvature's sign on convex and concave folds and flat faces, at ten times the size
+and on a dense mesh held out; thickness; object-space normals; exact material IDs); ``test_blender_bake_sets_job``
+(GUI: two name-paired pieces into one set with every mesh map in one ``angelo_job_start`` job, each pair measured,
+no overlap, one baked material, a bake check per piece, the IDs and curvature read back, no stall);
+``test_native_bake_cage`` also checks the cage on a plane with a tall part over one vertex (only that part's ring
+lifted); ``test_blender_bake_auto_cage`` (the tall part's colour baked over its vertex where one extrusion misses it,
+a held-out spike on a sphere, nothing of the cage left behind);
 ``test_blender_bake_delta_job`` (GUI: a high-to-low job for Unreal through ``angelo_job_start`` from Blender's
 default distances, Unreal's files, the measured distances used and the bake check in the receipt, nothing of the
 person's changed, no stall); ``test_native_job_request_canonical`` (every job kind's canonical request is one the
@@ -1201,15 +2068,209 @@ sources, since whether a point is inside depends on all of them, so a point
 inside is covered however thick the source above it (a shell, a part rising
 from the surface). Only the search inward from a point outside every source is
 bounded: a source farther than a quarter of the target's bounding-box diagonal
-is not its surface. The extrusion is the 99.5th percentile of the
+is not its surface. Inside and outside are those of the sources' closed pieces
+(each source by itself; triangles join a piece through a shared edge, every
+edge joining two of the piece's triangles, vertices welded by position), by
+parity: a point is inside a piece its ray outward crosses an odd number of times,
+whichever way the piece's faces are wound (a mirrored object, or an inside-out
+piece, holds what it encloses). A piece with two triangles on the same three
+welded corners (a card doubled in place, either winding) encloses nothing and a
+ray meets both copies as one crossing, so it is open. Known limit: two
+coincident layers triangulated differently (a quad doubled with the other
+diagonal) still read as one closed piece; telling them from a genuine thin
+shell exactly needs robust geometric predicates. An open piece, such as a sheet or a leaf card, bounds no volume
+and Blender's ray meets it from either side, so it is two-sided: it never makes
+a point inside, and a point outside every closed piece whose first surface
+ahead is an open piece takes it, unless a surface inward is nearer. The
+extrusion is the 99.5th percentile of the
 outward needs times 1.1, the ray distance adds the inward needs' percentile
-times 1.1 (never 0, which Blender reads as no limit). ``measured_distances``
+times 1.1 (never 0, which Blender reads as no limit). Blender pushes a texel out by
+the extrusion in the target's own space and casts in the scene's. Under a uniform
+scale ``s`` (with any rotation or mirror, its parents' included) one unit of
+extrusion moves the ray's start ``s`` along the world normal, so the extrusion is
+the world distance divided by ``s`` (the target's units) and is exact for flat
+faces; the ray distance stays in the scene's units. Under an unapplied non-uniform
+scale or a shear (the target's or a parent's; scales equal within 0.01% count as
+uniform) the push turns sideways by an amount no single extrusion can match, so
+Angelo measures nothing and refuses the bake, saying why and what to do: apply the
+object's scale, or set the bake's extrusion and ray distance, or a cage. The Bake
+Maps card says so before the bake. Whatever chose the distances (measured, the
+request's or the person's), Blender's bake inverts an object's world matrix to
+project onto a target by extrusion, to cast into each source, and to turn
+normals into object space; a custom cage is only moved forward. The rule judges
+the very inverse the bake uses, Blender's own in single precision, never one
+computed another way. It can't be used when a matrix element is not finite,
+Blender's inverse fails or is not finite, or it is not an inverse of the matrix
+(the linear blocks' products, in either order and in double precision, more
+than 1e-3 from the identity, or any component of the matrix times it applied
+to the origin over 1e-3 times the larger of 1 and the matrix's largest absolute
+translation component): near a singular
+matrix single precision can lose the determinant to rounding (or Eigen overflow
+it and return a zero block), and the rays would then point the wrong way or
+nowhere. Nor when the single-precision multiply that turns a ray can lose its
+direction: rounding moves each component by about 6e-8 of its terms, so the
+rule requires ``|inverse| |matrix|`` and ``|matrix| |inverse|`` (elementwise
+absolute values; Skeel's condition) to stretch by at most 4096, which keeps a
+ray's direction to about 1e-3. That is 1 for scales along the object's axes,
+however large or small, and grows when a rotation or shear mixes very different
+scales, whose large terms then cancel (a rotated object scaled 100 : 0.01 is
+usable turned 0.1 radians in the plane of those two scales; 1e4 : 1e-4 turned
+alike is refused). Nor when a unit ray through it would vanish or
+overflow: the matrix's largest stretch
+over about 3.1e17 (squared over 9.9e34, 1% under the 1e35 past which such a ray
+is too short for Blender's normalization, the room the inverse's error and the
+multiply's rounding need), or the inverse's largest stretch over about 3e18
+(squared over 1e37, a conservative cutoff under single precision's overflow at
+about 3.4e38); each from the largest eigenvalue of its Gram matrix in double
+precision, which is well conditioned. Such a bake's rays have no direction or the
+wrong one, and a tangent normal map's misses get the opaque neutral fill that
+reads as baked. ``BKE_object_angelo_bake_matrix_usable`` is that rule. Bake Maps applies it at admission to the bakes each target's plan will
+run (``job_bake_targets.check_transforms``: a set folded to constants runs none),
+Bake Texture to its one bake; the bake operator's worker applies it again before
+it clears any image, and the bake itself once more on the evaluated matrices,
+naming the object (``object_bake_api.cc``, ``angelo_bake_transforms_check``).
+Known limit (as before): Bake Maps' and Bake Texture's admission refuses every
+transform the bake can't use before their job starts, so there the worker's own
+refusal is reached only when a transform changes after admission (a
+``bake_pre`` handler, a render-only driver). Blender's own Bake button (Cycles'
+render properties) has no admission: its job starts and the worker refuses
+before clearing any image; in a windowed job Blender then runs its complete handlers as for any
+refusal inside a job, and the runner judges the result from the images, as it
+always has.
+Every bake moves its target forward, so a non-finite target is always refused;
+a custom cage needs only finite elements, so a flattened target still bakes
+through one, as does a flattened object baked by itself.
+Known limits (Blender's own): a texel whose UVs give no tangent basis gets an
+encoded zero normal in tangent space; and a tangent normal map's misses are
+filled with the opaque neutral normal, which a bake's alpha can't tell from a
+baked texel, so a high-to-low tangent normal map's coverage is not measured: the
+receipt says so (``normal_coverage``: ``measured`` false) instead of implying
+it covers every texel, and a normal map whose every ray missed comes out flat.
+Known limit (ruled): a transform that changes only as the render evaluates it
+(a driver that reads ``depsgraph.mode``) passes the check before **Clear Image**
+and fails the bake's own check after it. The bake still refuses, so nothing
+wrong is published, but the image is already cleared, and the bake operator
+pushes no undo step, so Undo doesn't restore it; the refusal says so and says to
+reload the image from its file or correct the scale and bake again. (Bake Maps
+and Bake Texture jobs bake into scratch images or put their destinations back
+from their snapshots.)
+Further known limits (ruled, constructed and no worse than before): a
+``bake_pre`` handler that edits a destination's pixels after the job's snapshot
+and then collapses the target sees its edit replaced by the job's rollback; a
+texture set that folds entirely to constants onto a target with a zero scale on
+an axis is refused by the distance measurement before planning (a harmless
+refusal; nothing is touched); and a scale or shear over about 3e17 is refused
+when inverted even where the few directions a bake would send through it might
+survive, since admission can't know a texel's direction.
+Known limits: on a smooth face Blender pushes
+along the interpolated vertex normals, and here each point is measured along its
+face's normal; the meshes are read as the viewport evaluates them, so a modifier
+that only renders, or normals split only for rendering, can differ from what the
+bake reads; a separate surface just past the measured one, within the 10% margin,
+is met first; coincident crossings of overlapping parts, and a piece folded back
+over itself, are walked as one surface. These are measured as before 2.3.0 and
+stated here. Each cast starts on the original ray (placed in double precision, never
+from the single-precision hit before it, which would drift sideways on an oblique
+ray), just past the last hit: by 4 millionths of that hit's largest coordinate, the
+precision Blender's single-precision BVH has there, and never less than 4 billionths
+of the scene's diagonal (a hit at the origin). Two surfaces closer than that count
+as one; a source far off to the side raises only that least step, by 4 billionths of
+the distance it adds to the diagonal. Each hit's distance is its own
+distance along the ray (where its cast started plus the distance Blender measured),
+never summed from the steps nor read from its rounded position. A surface within a
+millionth of its own cast's coordinates (where it starts and where it hits, never
+the scene's size) past a reach counts as at it (single precision is about an eighth
+of that); a walk ends where its next start, as rounded, is past the reach by more,
+and a walk to the end of the sources goes until nothing more is met. Of an open
+piece just ahead and a surface inward, the nearer is the one met. Known limit (review-ag1-0339): the measurement is
+the same as the scalar walk's on the inputs tested (the sphere fixture and the BVH checks), not bit for bit
+everywhere. A restart that falls exactly on a rounding or reach boundary of an oblique ray can differ in its last bit
+between NumPy's dot product, which may fuse its arithmetic, and the scalar sum (``bake_cage_host``), and so meet or
+miss a surface at that boundary. Known limit: the meshes are
+measured as Blender's single-precision BVH holds them, which is also how Cycles' bake
+ray meets them, so what is measured is what the bake will meet, not the exact shapes.
+Surfaces closer together than single precision can tell apart at their coordinates,
+rays that graze a face almost edge-on or run almost exactly along an axis, and objects
+near the ends of single precision's range (extremely small or large) can measure
+differently from their exact geometry. One case is refused rather than measured: when
+a positive world-space distance Angelo would set (the extrusion, the single
+extrusion's ray distance and, with an automatic cage, the cage's ray distance and
+its largest offset, unrounded; a zero extrusion is no push) is under
+64 single-precision steps at the largest absolute world coordinate where the
+measured distances come from: the bake's ray origins (the target's surface, pushed
+out by as much as the largest distance checked; Blender starts a bake ray at the
+extruded point or on the cage) and the corners of every source triangle a measuring
+ray met (a source no ray meets, however far off, never counts) (4 units a million units from the origin, about 8 millionths
+of a unit one unit from it), automatic distances are refused, saying to move the
+objects nearer the origin or to set the distances or a cage. A ray walks up to 256 surfaces; one that crosses a 257th
+within its reach leaves the walk unfinished, for the single extrusion or the
+automatic cage alike: Angelo then measures nothing and refuses the bake the same way
+(set the distances or a cage). The extrusion and ray distance Blender is given keep
+every digit; the facts round them for display. Each bake from the sources checks
+again, with its own settings applied and just before it bakes, that its target is
+as it was measured: the same uniform scale (an animated scale or a driver can change
+it between a job's steps, and the extrusion is in its units), checked before its
+mesh is read, then the same measurement where it is now (a target moved or
+reshaped reads differently and is measured again; the automatic cage and the ray
+distance the bake is given are always one measurement's). Otherwise that bake
+refuses (the target changed; bake again to measure it again) and nothing is
+published, never baking with distances measured for another target. Known limit:
+the check runs just before Blender starts its bake, so a change the person's own
+bake-start handler (``bpy.app.handlers.object_bake_pre``) makes to the target in Blender's render evaluation
+is not seen.
+``measured_distances``
 gives both, the percentiles (``outward``, ``inward``), ``covered_share`` (points
-inside the sources or with one within reach inward) and ``missed_share`` (covered
+inside the sources, with an open piece first ahead, or with one within reach inward) and ``missed_share`` (covered
 points the distances leave out, such as a rare spike past the percentile, where
 a cage would help). When no point is covered the person's
 settings are kept. Approval and start measure the same geometry once (a digest
 of the arrays read).
+
+Automatic cage
+~~~~~~~~~~~~~~
+
+When the measured distances leave covered points out (``missed_share`` above 0: a
+part rising far from the surface, rarer than the extrusion's quantile, or a target
+whose hard edges split the rays), Angelo also measures a per-vertex cage
+(``bake_cage.vertex_cage``) and bakes with it when it leaves fewer out:
+
+* **Each vertex its own distance.** Along the vertex's averaged normal (the
+  direction Blender's cage rays take, so hard edges no longer split them), the
+  vertex's outward need is measured as at the sample points; each vertex is moved
+  out by the largest need of itself and its neighbours, times ``MARGIN``, plus the
+  floor. A vertex no source covers takes its covered neighbours' offset. The ray
+  distance is the quantile of the offsets plus the inward needs, times ``MARGIN``,
+  and never less than the largest offset plus the floor: Blender takes one ray
+  distance for the whole bake, and a ray from the farthest cage vertex must still
+  reach its surface, so one tall part sets every texel's reach.
+* **Checked before it is used.** At the same area-weighted points, each ray is cast
+  as Blender casts from a cage, from the cage point towards the surface point as far
+  as the ray distance, and counts as reached when it meets any source (as Blender
+  bakes the first surface a ray meets). A point is covered as the single extrusion
+  judges it (a flat polygon probed along its own normal), and the single
+  extrusion's misses are counted over those very points: the cage is used whenever
+  it misses fewer of them, by any amount. The receipt's ``measured_distances.cage`` gives its
+  ``missed_share``, ``ray_distance``, ``largest_offset`` and ``covered_vertex_share``,
+  and each target's facts say ``"cage": "automatic"``.
+* **Temporary.** Each bake from the sources gets its own copy of the target's
+  evaluated mesh (so its faces match the bake's), moved out, in one of the target's
+  collections that is this file's own and included in the view layer (else the
+  scene's own collection, so the bake always evaluates it; ``bake_cage_host._home``),
+  in the job's own scene and view layer (its window's, never a timer's first
+  window), drawn as wire, unselectable and hidden from renders; it is recorded with
+  the bake's other temporary data and removed when the bake ends, and from a file
+  saved mid-bake when it is opened again. A cage the person names, or their own
+  extrusion or ray distance, is used as it is and nothing is measured.
+* **Measured once a job.** Admission measures each pair (its approval, then its
+  start; the second reuses the first by the digest of everything read). Each bake
+  step makes its cage from that measurement, reading only the target again (a
+  low-poly mesh, for its digest), never its sources: a step's lookup took
+  0.017 s on an 81,920-face source and 0.067 s on a 327,680-face one, read and
+  hashed again for every step of every pair, and takes 0.0002 s
+  (``bake_cage_host._for_step``). The sources are as measured at the job's start:
+  an edit to one during the job does not move the cage. Admission itself reads
+  every source once, before the approval: 0.16 s a pair at 81,920 faces, 0.37 s
+  at 327,680 (lane VM, 56 cores).
 
 Bake check
 ~~~~~~~~~~
@@ -1254,6 +2315,12 @@ in the receipt.
   check scene's Lock Interface holds edits while the job reads the shared meshes
   and materials (its sync, short at 128 px), as it does for the person's render
   with Lock Interface on.
+* **Stop while the lock holds.** The card host's operator bypasses the lock
+  (``LOCK_BYPASS``) so the Bake Maps card's Stop reaches it mid-picture; while
+  the lock holds it takes only a press and release on the Stop of a card whose
+  own job runs and passes every other event through, untouched
+  (``card_host_locked``). Before, Blender skipped the card until the picture
+  ended, so Stop did nothing mid-picture.
 * **Stop and close.** Stop ends a running picture's job, and the check's scene
   is removed only once that job has ended (a guarded timer, never during the
   person's operation), since the job reads it. A picture another render ended
@@ -2014,7 +3081,8 @@ Shots from the camera
 ---------------------
 
 Make Video from This Shot and Video from This Camera Move (the Render menu,
-View > Cameras, and the chat bar's + menu under Create; one operator,
+View > Cameras, and chat bar :menuselection:`+ --> Create --> Video --> Make Video from This Shot` and
+:menuselection:`+ --> Create --> Video --> Video from This Camera Move`; one operator,
 ``angelo.shot_to_video``, with ``mode`` FRAMES or MOTION) render the active
 camera's shot as the files a video model takes (``shot_capture``), all real
 renders through the job manager, never a viewport drawn for a scene no window
@@ -2473,10 +3541,15 @@ from a script, as every agent render is, met that empty list.
   agent's imports (a native suite's checkout-first import met the bundled
   agent Cycles had loaded, 2026-10-22). It reads the agent's state-folder
   override through the agent's own ``product_env.py`` loaded from its file
-  under a private name. A background start imports nothing of it at
+  under a private name, and starts its listing child with the environment from
+  ``angelo_app_launch`` (``scripts/modules``; the agent reads it as
+  ``app_launch``), never through the agent package. A background start imports nothing of it at
   ``register``: its first render or bake decides (a run that never renders
   pays nothing). ``test_blender_cycles_device_default`` pins that a
-  background Cycles render leaves ``angelo_agent`` unimported. On the main thread the gate
+  background Cycles render leaves ``angelo_agent`` unimported, and a host test
+  that nothing ``angelo_render_device`` reaches in ``scripts/modules``, in any
+  function, imports it (2026-11-28: a function-level import of
+  ``angelo_agent.app_launch`` loaded the agent on the Windows release build). On the main thread the gate
   decides, and a final render that finds nothing decided (a build's first
   launch, a background run with nothing saved) waits up to 30 s for the
   listing; a background run then stops it and renders on the CPU. On a render
@@ -2555,16 +3628,39 @@ Limits
   workspace. It bakes every simulation zone of its target, not one zone; Bake
   nodes and physics point caches on disk are not redirected (a physics disk
   cache is written beside the .blend by Blender, as before).
-* A stopped bake into a UDIM image with unsaved changes, or with a tile that has
-  no saved file, keeps its partial result (the approval says so first).
+* A committed bake into a UDIM image with unsaved changes, or with a tile that
+  has no saved file, may keep the bake if the job later needs recovery.
 * A render plans at most 64 files a frame. A File Output node's own file name
   and directory are not used: its files are named by the job, inside its output.
 * ``angelo_view`` shows one published picture file: not a bake made without an
   ``output`` (its result is only in the image), and not a file that holds
   several layers or views in one OpenEXR. A PNG, JPEG or OpenEXR file only.
-* A bake's failure reason is generic ("see its Info log"): Blender's own report
-  is not readable from Python. Displacement baking (Multires) is not a job kind.
-* A cancelled texture bake above 4096 x 4096 pixels keeps its partial result.
+* A bake may give a generic failure reason when Blender supplies no error report.
+  Displacement baking (Multires) is not a job kind.
+* A texture bake above the 4096 x 4096 pixel backup budget may keep its
+  committed pixels if stopped before the runner collects the result.
+* Bake-start handlers must leave the planned shading in place. A tagged edit
+  of a staged Material ID color invalidates the set. Each native step builds a
+  fresh graph from the originals, so any edit that issues no update tag (for
+  example ``foreach_set`` without ``update()``) between steps is not detected
+  and can make the set's maps disagree; image pixels and source revisions are
+  the exception, they are read back.
+* A plain bake (Blender's Bake button) evaluates its graph without the job's lock, as stock Blender does: deleting a
+  modifier, material slot or node, or an Edit Mode deletion, during that evaluation behaves as in stock Blender. A
+  guarded bake (Bake Maps steps, single-image texture jobs, Angelo's pass and image bakes) holds the lock through
+  evaluation; its hold time is logged as "Bake evaluation main-thread lock" (angelo.bake.guard).
+* A guarded bake's inputs are judged when it publishes its pixels; an edit after that commit does not undo the bake.
+* Constructed cases not guarded: a temporary group or cage allocated by a step and released by an add-on handler
+  before the step records it; source admission decided from shading that exists only in the evaluated graph; a
+  third-party handler freeing an original during the set's own staging, or a later document reusing a freed
+  document's memory address while a set is open; a Full Copy of another scene that shares the baking collection, or
+  a library-override resync, during a copy restore; Sequencer strip duplication and Add Scene Strip of a baking
+  scene; and copy paths outside Blender's editors (a script calling a low-level copy) that ignore a refused restore.
+* Collection Duplicate, Make Single User, Material New from an existing material, Make Local, and library-override
+  creation can proceed after bake recovery refuses.
+* Under a nested ``temp_override(scene=None)`` override, ``Context.view_layer`` and ``Context.tool_settings`` return
+  ``None``, while scene-dependent collection access (such as ``Context.layer_collection``) still receives a null view
+  layer and should not be read without a live scene.
 * Undo while a render runs may restore or keep the job's temporary settings;
   the job restores the recorded originals when it ends.
 * Memory, file and team-library writes are refused while a job runs, like

@@ -56,8 +56,8 @@ def _observe_listing(connection,item_id,stop,phase,diagnostic):
   deadline=time.monotonic()+25;bounded=_ProbeStop(connection._combined_stop(stop),deadline)
   path='/listings/'+item_id
   phase[0]='listing_navigate'
-  result=browser.call('Page.navigate',{'url':'https://www.fab.com'+path},session=connection._session,
-                      stop=bounded,seconds=15)
+  from .fab_browser_navigation import navigate
+  result=navigate(browser,'https://www.fab.com'+path,session=connection._session,stop=bounded,seconds=15)
   if result.get('errorText'):raise BrowserUnavailable('NAVIGATION_FAILED')
   # Loader identities are private invocation-local comparison values, not diagnostic output or authority.
   navigation_frame=result.get('frameId');navigation_loader=result.get('loaderId')
@@ -156,8 +156,8 @@ def _observe_listing(connection,item_id,stop,phase,diagnostic):
     last_decode=branch
     try:page=parse_listing_observation(value,expected_listing_id=item_id)
     except ListingObservationUnavailable as error:
-     if error.code in ('LISTING_LICENSE_INVALID','LISTING_LICENSE_AMBIGUOUS'):
-      raise
+     if error.code in ('LISTING_LICENSE_INVALID','LISTING_LICENSE_AMBIGUOUS','LISTING_PERSON_PROMPT'):
+      raise   # LISTING_PERSON_PROMPT: Fab asks the person first (its licence agreement); waiting changes nothing.
      # A modal may still be hydrating after the single opener. Retry ONLY this read-only snapshot,
      # never the action/navigation/account/network operations, and never accept an invalid snapshot.
      from .fab_browser_failure import failure_details

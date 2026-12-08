@@ -6,23 +6,56 @@ worker sends names a program, a flag outside that grammar or an environment vari
 ``bpy``.
 """
 
+import time
 import uuid
 from types import SimpleNamespace
 
 from . import runtime_environment
+from .api_connections import model_windows
 from .protocol import RpcError
 from .provider_registry import TEAM_MODES
+from .runtime_bindings import binding
 
 CODEX_MODEL_PROVIDER = "openai"
+PROBED_TTL_SECONDS = 30.0
 
 
 class Plans:
-    """Mixed into ``RuntimeService``: ``executable`` and ``_recorded`` are its."""
+    """Mixed into ``RuntimeService``: ``executable``, ``_lock`` and ``_recorded`` are its."""
+
+    def _remember_probed_models(self, session, chat, models):
+        """Store the credential-scoped probe models just fetched for ``session`` so its immediate launch uses them."""
+        if not isinstance(session, str):
+            return
+        with self._lock:
+            cache = getattr(self, "_probed_models", None)
+            if cache is None:
+                cache = self._probed_models = {}
+            if models:
+                cache[session] = (binding(chat), time.monotonic(), [dict(m) for m in models])
+            else:
+                cache.pop(session, None)
+
+    def _take_probed_models(self, session, chat):
+        """Consume the freshly probed models for ``session`` when the binding and TTL still match, else None."""
+        if not isinstance(session, str):
+            return None
+        with self._lock:
+            cache = getattr(self, "_probed_models", None)
+            entry = cache.pop(session, None) if cache is not None else None
+        if entry is None:
+            return None
+        saved_binding, recorded_at, models = entry
+        if saved_binding != binding(chat) or time.monotonic() - recorded_at > PROBED_TTL_SECONDS:
+            return None
+        return models
 
     def plan(self, request, chat):
         """``{kind, command, env, cwd, key, model_provider, secrets, login}`` from Angelo's own records."""
         from .provider_registry import custom_provider, runtime_kind
         kind = runtime_kind(chat.mode)
+        if kind not in ("codex", "claude"):   # A Gemini subscription's session is the person's own, in Angelo's window.
+            raise RpcError("A worker chat can't run this connection; use it in Angelo's own chat")
         if request.get("provider_kind") != kind:
             raise RpcError("The worker asked for another runtime than its chat's connection uses")
         if request.get("workspace") != str(chat.workspace):
@@ -30,25 +63,56 @@ class Plans:
         settings, executable = dict(chat.settings), self.executable(kind, chat.settings)
         from .agent_runtime import launched
         runtime = launched(executable) if kind == "codex" else None
-        command, env = (self._codex(request, chat, settings, executable) if kind == "codex"
-                        else self._claude(request, chat, settings, executable))
+        if kind == "codex":
+            command, env, models = self._codex(request, chat, settings, executable)
+        else:
+            command, env = self._claude(request, chat, settings, executable)
+            models = None
         names = runtime_environment.CREDENTIALS
         secrets = [chat.api_key] + [value for name, value in env.items() if name.upper() in names
-                                    or name.upper().endswith(("_API_KEY", "_TOKEN", "_GRANT_KEY", "_ENDPOINT_KEY"))]
+                                    or name.upper().endswith(("_API_KEY", "_PLAN_KEY", "_CODE_KEY", "_TOKEN",
+                                                              "_GRANT_KEY", "_ENDPOINT_KEY"))]
         from .runtime_launch import launch_binding
+        windows = (model_windows(models),) if kind == "codex" and custom_provider(chat.mode) and models else ()
         return {"kind": kind, "command": command, "env": env, "cwd": str(chat.workspace), "secrets": secrets,
-                "key": (request.get("session"),) + launch_binding(command, env, chat.workspace),
+                "key": (request.get("session"),) + launch_binding(command, env, chat.workspace) + windows,
                 "model_provider": chat.mode if custom_provider(chat.mode) else CODEX_MODEL_PROVIDER,
                 "login": kind == "codex" and chat.mode == "codex_api" and bool(chat.api_key), "runtime": runtime}
 
     def _codex(self, request, chat, settings, executable):
+        import sys
+        from . import api_connections
+        from .provider_registry import custom_provider, is_endpoint, spec_for
         from .runtime_launch import codex_command
+        models = getattr(chat, "models", None)
+        usage_probed = (custom_provider(chat.mode) and not is_endpoint(chat.mode)
+                        and chat.mode not in TEAM_MODES and bool(spec_for(chat.mode).get("usage_probe")))
+        if usage_probed:
+            models = self._take_probed_models(request.get("session"), chat)
+            tier_verified = True
+            if not models:
+                check = api_connections.check_connection(chat.mode, chat.api_key)
+                if not check.models:
+                    raise RpcError(check.message)
+                models, tier_verified = check.models, check.tier_verified
+                if not tier_verified:
+                    models = api_connections.latest_verified_limits(chat.mode, chat.api_key) or models
+            if chat.connection_id:
+                ui = sys.modules.get(__package__ + ".ui")
+                if ui is not None and hasattr(ui, "catalogs") and (tier_verified or chat.connection_id not in ui.catalogs().entries):
+                    ui.catalogs().entries[chat.connection_id] = list(models)
+        elif not models and chat.connection_id:
+            ui = sys.modules.get(__package__ + ".ui")
+            if ui is not None and hasattr(ui, "catalogs"):
+                models = ui.catalogs().entries.get(chat.connection_id) or None
         command, env = codex_command(executable, chat.mode, settings.get("auth_directory", chat.store_directory),
                                      settings.get("reuse_codex_login", True), settings.get("connection_id"),
-                                     chat.api_key, settings.get("native_profile"))
+                                     chat.api_key, settings.get("native_profile"),
+                                     extended_context_1m=(settings.get("extended_context_1m") is True),
+                                     models=models, write_catalog=True)
         if request.get("text_only") is True:
             command += ["-c", 'web_search="disabled"']
-        return command, env
+        return command, env, models
 
     def _claude(self, request, chat, settings, executable):
         from .claude_transport import check_command_budget, claude_arguments, launch_values

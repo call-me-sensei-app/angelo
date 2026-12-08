@@ -14,6 +14,10 @@ channels, and the B-Bone custom handles by name.
   rollback journal. Rotation channels are journaled before the rotation mode,
   so a rollback restores the mode first and then the raw channels (setting a
   mode converts the stored rotation).
+* ``transfer_pose_constraints`` is the commit's ``pose_constraints`` family (a wrapped kind's, such as
+  retarget switching a target's IK off): each existing pose-bone constraint's staged settings, through the
+  commit's own setter, on a stack whose bones, names, types and order are unchanged; a rollback callable restores
+  the live settings it replaced.
 * ``evaluate`` is the ``bone`` predicate: rest geometry from the bone's
   armature-space matrix, the pose rotation as an orientation in any mode, and
   settings through ``generic_settings.evaluate``. An animated value is
@@ -26,6 +30,7 @@ tests import this module with RNA stand-ins.
 
 from .scene_read_values import label
 from .rna_rules import plain
+from .rna_fields import property_declarations
 
 CHANNELS = ("location", "rotation_quaternion", "rotation_euler", "rotation_axis_angle", "scale")
 MAX_PATHS = 600
@@ -76,7 +81,7 @@ def _layout(struct):
     if key not in _PATHS:
         columns, rows = [], []
         for path in writable_paths(struct):
-            prop = rna.properties.get(path) if "." not in path else None
+            prop = property_declarations(rna).get(path) if "." not in path else None
             if prop is not None and prop.type in {"BOOLEAN", "INT", "FLOAT"} and not getattr(prop, "is_runtime", False):
                 columns.append((path, max(1, int(getattr(prop, "array_length", 0) or 0))))
             else:
@@ -232,7 +237,7 @@ def transfer_pose(live, staged, mapping, journal, names=None, channels=None):
         for path in writable_paths(source):
             holder, name = _walk(target, path)
             source_holder, _ = _walk(source, path)
-            pointer = holder.bl_rna.properties[name].type == "POINTER"
+            pointer = property_declarations(holder.bl_rna)[name].type == "POINTER"
             value = getattr(source_holder, name)
             value = _live_id(value, mapping) if pointer else plain(value)
             current = getattr(holder, name)
@@ -363,14 +368,14 @@ def evaluate(reader, obj, check):
 def changes(before, after, names=None):
     """Bounded before/after of the bones whose rest geometry, pose channels or settings differ.
 
-    ``names`` maps a staged object's pointer to its live name, so a custom shape
+    ``names`` maps a staged object's session number to its live name, so a custom shape
     that is the staged copy of the same object is not reported as changed.
     """
     from .scene_read_values import vector
     names = names or {}
 
     def reference_of(value):
-        return label(names.get(value.as_pointer(), value.name))
+        return label(names.get(getattr(value, "session_uid", None), value.name))
 
     rows, total = [], 0
     for bone in after.data.bones:
@@ -396,3 +401,26 @@ def changes(before, after, names=None):
             if len(rows) < MAX_CHANGED:
                 rows.append(dict(name=label(bone.name), **row))
     return {"bones": rows, "changed": total, "truncated": total > len(rows)}
+
+
+def transfer_pose_constraints(live, staged, mapping, apply_settings, undo_journal, error_type):
+    """Give each live pose bone's constraints their staged settings (the ``pose_constraints`` family).
+
+    The stacks must match by bone, constraint name, type and order (the runner refuses a run that adds, removes or
+    reorders one, ``wrapped_op_guards``); ``apply_settings`` maps staged object pointers to live objects and reads
+    each value back. Only a constraint whose settings differ is written; ``undo_journal`` gets its restore first.
+    """
+    from .program_transfers import _live_id, _settings
+    if live.pose is None or staged.pose is None:
+        raise error_type("An armature's pose is missing at commit")
+    for source in staged.pose.bones:
+        target = live.pose.bones.get(source.name)
+        if target is None or [(c.name, c.type) for c in target.constraints] != [
+                (c.name, c.type) for c in source.constraints]:
+            raise error_type("A bone's constraints changed before commit: " + label(source.name))
+        for live_item, staged_item in zip(target.constraints, source.constraints):
+            wanted, before = _settings(staged_item), _settings(live_item)
+            if {key: _live_id(value, mapping) for key, value in wanted.items()} == before:
+                continue
+            undo_journal.append(lambda item=live_item, values=before: apply_settings(item, values, {}))
+            apply_settings(live_item, wanted, mapping)

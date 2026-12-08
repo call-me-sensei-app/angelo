@@ -117,7 +117,7 @@ class CardTests(unittest.TestCase):
         self.assertAlmostEqual(x + w / 2, 700, delta=1)
         self.assertIsNone(card.default_action)
         self.assertEqual(card.cancel_action, "cancel")
-        window = SimpleNamespace(screen=SimpleNamespace(areas=[SimpleNamespace(as_pointer=lambda: 77)]))
+        window = SimpleNamespace(screen=SimpleNamespace(areas=[SimpleNamespace(as_pointer=lambda: 77, session_uid=77)]))
         self.assertIsNotNone(card.target_area(window))
 
     def test_confirm_runs_the_unchanged_execute_and_cancel_runs_nothing(self):
@@ -142,7 +142,7 @@ class CardTests(unittest.TestCase):
         self.assertIn('return ask("off", context)', source)
         self.assertIn('return ask("free", context)', source)
         requested = []
-        prefs = SimpleNamespace(type='PREFERENCES', as_pointer=lambda: 5)
+        prefs = SimpleNamespace(type='PREFERENCES', as_pointer=lambda: 5, session_uid=5)
         context = SimpleNamespace(area=None, window=SimpleNamespace(screen=SimpleNamespace(areas=[prefs])))
         host = SimpleNamespace(request=requested.append, pump=lambda ready: None)
         with mock.patch.dict(sys.modules, {"angelo_agent.card_host": host}), \

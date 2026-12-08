@@ -67,6 +67,11 @@ void RenderScheduler::set_limit_samples_per_update(const int limit_samples)
   }
 }
 
+void RenderScheduler::set_need_single_initial_sample(const bool need_single_initial_sample)
+{
+  need_single_initial_sample_ = need_single_initial_sample;
+}
+
 void RenderScheduler::set_adaptive_sampling(const AdaptiveSampling &adaptive_sampling)
 {
   adaptive_sampling_ = adaptive_sampling;
@@ -886,10 +891,28 @@ int RenderScheduler::get_num_samples_to_path_trace() const
     return get_num_samples_during_navigation(state_.resolution_divider);
   }
 
-  /* Always start full resolution render  with a single sample. Gives more instant feedback to
-   * artists, and allows to gather information for a subsequent path tracing works. Do it in the
-   * headless mode as well, to give some estimate of how long samples are taking. */
+  /* Always start full resolution render with a single sample in interactive/GUI mode for instant
+   * feedback. In headless offline single-device renders without a time limit, guiding, or volumes,
+   * launch a full-occupancy 16-sample initial batch immediately to avoid low-occupancy wavefront
+   * spin-up overhead on wide GPUs. */
   if (state_.num_rendered_samples == 0 && state_.last_display_update_sample == -1) {
+    if (headless_ && time_limit_ == 0.0 && !need_schedule_rebalance_works_ &&
+        !need_single_initial_sample_)
+    {
+      const int max_num_samples_to_render = get_num_samples() - get_total_rendered_samples();
+      const int target_initial = adaptive_sampling_.use ?
+                                     max(16, min(32, adaptive_sampling_.min_samples)) :
+                                     16;
+      int initial_batch = min(target_initial, max(1, max_num_samples_to_render));
+      if (limit_samples_per_update_ && !is_denoiser_interactive()) {
+        initial_batch = min(initial_batch, limit_samples_per_update_);
+      }
+      if (!adaptive_sampling_.use) {
+        return initial_batch;
+      }
+      return adaptive_sampling_.align_samples(get_start_sample_to_path_trace() - sample_offset_,
+                                              initial_batch);
+    }
     return 1;
   }
 

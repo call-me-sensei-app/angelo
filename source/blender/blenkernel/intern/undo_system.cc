@@ -19,6 +19,7 @@
 
 #include "BLI_listbase.hh"
 #include "BLI_map.hh"
+#include "BLI_memory_utils.hh"
 #include "BLI_set.hh"
 #include "BLI_string.hh"
 #include "BLI_sys_types.hh"
@@ -33,9 +34,11 @@
 #include "DNA_scene_types.h"
 #include "DNA_windowmanager_types.h"
 
+#include "BKE_angelo_document_replacement.hh"
 #include "BKE_angelo_stage_links.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
+#include "BKE_layer.hh"
 #include "BKE_idtype.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_query.hh"
@@ -54,6 +57,7 @@
 #include "RNA_access.hh"
 
 #include "BLO_asset_source_paths.hh"
+#include "BLO_writefile.hh"
 
 #include "MEM_guardedalloc.h"
 
@@ -159,6 +163,7 @@ static std::shared_ptr<const CheckpointObservation> checkpoint_observation_get()
 struct CheckpointCaptureOwner {
   std::shared_ptr<const CheckpointObservation> observation;
   Main *restore_target = nullptr;
+  const void *restore_window = nullptr; /* The window the Restore was asked in (wmWindow). */
   bool restore_history_retired = false, restore_rebased = false, restore_published = false;
 
   explicit CheckpointCaptureOwner(std::shared_ptr<const CheckpointObservation> observation)
@@ -277,7 +282,9 @@ class SculptProtectedScope {
     restore_phase.store(UndoRestorePhase::Preparing, std::memory_order_release);
   }
 
-  bool finalize(bContext *C)
+  bool finalize(bContext *C,
+                const bool test_fail_delivery = false,
+                void (*test_fail_after_editor_delivery)(bContext *) = nullptr)
   {
     if (!active) {
       return true;
@@ -312,9 +319,16 @@ class SculptProtectedScope {
     /* Final history markers and exact runtime are now installed. No decoder runs after this
      * transition. Jobs started by editor delivery therefore own only the final document. */
     restore_phase.store(UndoRestorePhase::Finalizing, std::memory_order_release);
+    if (test_fail_delivery) {
+      return false;
+    }
     for (const DeferredEditorUpdate &update : resolved_updates) {
       BKE_scene_graph_finalize_editors(update.graph, update.is_time_update, update.clear_recalc);
       if ((C ? CTX_data_main(C) : G_MAIN) != bmain) {
+        return false;
+      }
+      if (test_fail_after_editor_delivery) {
+        test_fail_after_editor_delivery(C);
         return false;
       }
     }
@@ -338,18 +352,29 @@ class SculptRestoreTraversal : public SculptProtectedScope {
   }
   ~SculptRestoreTraversal()
   {
-    if (active && !completed && intermediate_work_started && cancel_intermediate_work) {
-      cancel_intermediate_work(G_MAIN);
-    }
+    cancel_failed_work();
     restore_traversal = previous_;
+  }
+
+  void cancel_failed_work()
+  {
+    if (active && !completed && intermediate_work_started) {
+      intermediate_work_started = false;
+      if (cancel_intermediate_work) {
+        cancel_intermediate_work(G_MAIN);
+      }
+      editor_updates.clear();
+    }
   }
 };
 }  // namespace
 
-CheckpointCaptureOwner *BKE_undosys_checkpoint_capture_begin(Main *bmain)
+static CheckpointCaptureOwner *checkpoint_capture_begin(Main *bmain,
+                                                        const UndoCaptureScope *one_file_guard)
 {
-  if (!BLI_thread_is_main() || checkpoint_owner || protected_scope || restore_traversal ||
-      BKE_undosys_restore_phase() != UndoRestorePhase::Inactive || !bmain || bmain != G_MAIN)
+  if (!BLI_thread_is_main() || checkpoint_owner || restore_traversal || !bmain || bmain != G_MAIN ||
+      (one_file_guard ? !BKE_undosys_capture_one_file_checkpoint_matches(one_file_guard, bmain) :
+                        protected_scope || BKE_undosys_restore_phase() != UndoRestorePhase::Inactive))
   {
     return nullptr;
   }
@@ -367,6 +392,11 @@ CheckpointCaptureOwner *BKE_undosys_checkpoint_capture_begin(Main *bmain)
     checkpoint_observation_active.store(true, std::memory_order_release);
   }
   return owner;
+}
+
+CheckpointCaptureOwner *BKE_undosys_checkpoint_capture_begin(Main *bmain)
+{
+  return checkpoint_capture_begin(bmain, nullptr);
 }
 
 bool BKE_undosys_checkpoint_capture_validate(const CheckpointCaptureOwner *owner)
@@ -405,10 +435,11 @@ bool BKE_undosys_checkpoint_capture_end(CheckpointCaptureOwner *&owner)
   return true;
 }
 
-CheckpointCaptureOwner *BKE_undosys_checkpoint_restore_begin(Main *old_main, Main *prepared_main)
+CheckpointCaptureOwner *BKE_undosys_checkpoint_restore_begin(
+    Main *old_main, Main *prepared_main, const UndoCaptureScope *one_file_guard)
 {
   if (!prepared_main || prepared_main == old_main) { return nullptr; }
-  CheckpointCaptureOwner *owner = BKE_undosys_checkpoint_capture_begin(old_main);
+  CheckpointCaptureOwner *owner = checkpoint_capture_begin(old_main, one_file_guard);
   if (!owner) { return nullptr; }
   if (!checkpoint_main_history_is_idle(*old_main)) {
     BKE_undosys_checkpoint_capture_end(owner);
@@ -424,6 +455,18 @@ CheckpointCaptureOwner *BKE_undosys_checkpoint_restore_begin(Main *old_main, Mai
     checkpoint_observation = std::move(observation);
   }
   return owner;
+}
+
+void BKE_undosys_checkpoint_restore_window_set(CheckpointCaptureOwner *owner, const void *window)
+{
+  if (owner == checkpoint_owner && owner) {
+    owner->restore_window = window;
+  }
+}
+
+const void *BKE_undosys_checkpoint_restore_window(const CheckpointCaptureOwner *owner)
+{
+  return owner && owner == checkpoint_owner ? owner->restore_window : nullptr;
 }
 
 bool BKE_undosys_checkpoint_restore_rebase(CheckpointCaptureOwner *owner, Main *installed_main)
@@ -461,14 +504,22 @@ struct UndoCaptureScope : SculptProtectedScope {
   Main *main;
   UndoStep *expected_active;
   bool published = false;
+  bool rollback_failed = false;
   const bContext *import_context = nullptr;
   const void *import_wm = nullptr, *import_window = nullptr;
   int import_undo_depth = 0;
+  const char *one_file_operator = nullptr;
   bool import_receipts_started = false;
   Set<uint> import_original_id_uids;
+  Set<uint> import_dirty_undo_uids;
+  bool import_undo_written = false;
+  bool import_id_left_main = false;
+  bool import_full_barrier = false;
   std::shared_ptr<const BLOAssetSourcePaths> import_source_paths;
   const Scene *import_scene = nullptr;
   const ViewLayer *import_view_layer = nullptr;
+  SessionUID import_view_layer_lifetime;
+  const WorkSpace *import_workspace = nullptr;
   uint import_scene_uid = 0;
 
   UndoCaptureScope(Main *bmain, UndoStack *stack)
@@ -477,6 +528,14 @@ struct UndoCaptureScope : SculptProtectedScope {
     activate(bmain);
   }
 };
+
+bool BKE_undosys_capture_one_file_checkpoint_matches(const UndoCaptureScope *guard, const Main *main)
+{
+  return BLI_thread_is_main() && guard && BKE_undosys_capture_scope_active() &&
+         protected_scope == guard && main && main == G_MAIN && guard->main == main &&
+         BKE_undosys_restore_protects_main(main) && restore_main_owns_stack(*main, guard->stack) &&
+         guard->one_file_operator && !guard->import_context;
+}
 
 UndoCaptureScope *BKE_undosys_capture_begin(Main *bmain, UndoStack *stack)
 {
@@ -493,6 +552,7 @@ UndoCaptureScope *BKE_undosys_capture_begin(Main *bmain, UndoStack *stack)
 bool BKE_undosys_capture_validate(const UndoCaptureScope *scope)
 {
   return BLI_thread_is_main() && scope && protected_scope == scope && scope->active &&
+         !scope->rollback_failed &&
          BKE_undosys_restore_protects_main(scope->main) && G_MAIN == scope->main &&
          restore_main_owns_stack(*scope->main, scope->stack) &&
          scope->stack->step_active == scope->expected_active && !scope->stack->step_init &&
@@ -506,7 +566,8 @@ void BKE_undosys_capture_stock_import_disable(UndoCaptureScope *scope)
 
 void BKE_undosys_capture_stock_import_enable(UndoCaptureScope *scope, const bContext *C,
                                             const void *wm, const void *window, const int depth,
-                                            const std::shared_ptr<const BLOAssetSourcePaths> &source_paths)
+                                            const std::shared_ptr<const BLOAssetSourcePaths> &source_paths,
+                                            const char *one_file_operator)
 {
   BLI_assert(BKE_undosys_capture_validate(scope));
   /* Capture actual native identities before publishing import permission. A failure leaves
@@ -516,6 +577,10 @@ void BKE_undosys_capture_stock_import_enable(UndoCaptureScope *scope, const bCon
     return;
   }
   scope->import_receipts_started = true;
+  scope->import_dirty_undo_uids = scope->main->angelo_memfile_undo_reread_session_uids;
+  scope->import_undo_written = scope->main->is_memfile_undo_written;
+  scope->import_id_left_main = scope->main->angelo_memfile_undo_id_left_main;
+  scope->import_full_barrier = scope->main->use_memfile_full_barrier;
   ID *id;
   FOREACH_MAIN_ID_BEGIN (scope->main, id) {
     scope->import_original_id_uids.add(id->session_uid);
@@ -524,10 +589,15 @@ void BKE_undosys_capture_stock_import_enable(UndoCaptureScope *scope, const bCon
   scope->import_source_paths = source_paths;
   scope->import_scene = CTX_data_scene(C);
   scope->import_view_layer = CTX_data_view_layer(C);
+  if (scope->import_view_layer) {
+    scope->import_view_layer_lifetime = scope->import_view_layer->runtime->lifetime;
+  }
+  scope->import_workspace = CTX_wm_workspace(C);
   scope->import_scene_uid = scope->import_scene ? scope->import_scene->id.session_uid : 0;
   scope->import_wm = wm;
   scope->import_window = window;
   scope->import_undo_depth = depth;
+  scope->one_file_operator = one_file_operator;
   scope->import_context = C;
 }
 
@@ -540,6 +610,22 @@ bool BKE_undosys_capture_stock_import_admit(const bContext *C, const void *wm,
   if (!BKE_undosys_capture_validate(scope) || !scope->import_context ||
       C != scope->import_context || wm != scope->import_wm || window != scope->import_window ||
       BKE_undosys_restore_phase() != UndoRestorePhase::Preparing) { return false; }
+  if (scope->one_file_operator) {
+    const ViewLayer *layer = CTX_data_view_layer(C);
+    if (CTX_data_main(C) != scope->main || CTX_data_scene(C) != scope->import_scene ||
+        !layer || layer != scope->import_view_layer ||
+        CTX_wm_workspace(C) != scope->import_workspace ||
+        !scope->import_scene || scope->import_scene->id.session_uid != scope->import_scene_uid)
+    {
+      return false;
+    }
+    for (const ViewLayer &candidate : scope->import_scene->view_layers) {
+      if (&candidate == layer && candidate.runtime->lifetime == scope->import_view_layer_lifetime) {
+        return depth > scope->import_undo_depth || STREQ(operator_id, scope->one_file_operator);
+      }
+    }
+    return false;
+  }
   return STREQ(operator_id, "WM_OT_append") || STREQ(operator_id, "IMPORT_SCENE_OT_gltf") ||
          depth > scope->import_undo_depth;
 }
@@ -567,7 +653,8 @@ bool BKE_undosys_capture_stock_id_remove_admit(const bContext *C,
   for (const Scene &scene : bmain->scenes) {
     if (&scene == scope->import_scene && scene.id.session_uid == scope->import_scene_uid) {
       for (const ViewLayer &view_layer : scene.view_layers) {
-        if (&view_layer == scope->import_view_layer) {
+        if (&view_layer == scope->import_view_layer &&
+            view_layer.runtime->lifetime == scope->import_view_layer_lifetime) {
           context_matches = true;
           break;
         }
@@ -681,9 +768,9 @@ bool BKE_undosys_capture_scope_active()
          restore_traversal == nullptr && !checkpoint_observation_get();
 }
 
-bool BKE_undosys_capture_finalize(UndoCaptureScope *scope, bContext *C)
+bool BKE_undosys_capture_finalize(UndoCaptureScope *scope, bContext *C, const bool test_fail_delivery)
 {
-  return BKE_undosys_capture_validate(scope) && scope->finalize(C);
+  return BKE_undosys_capture_validate(scope) && scope->finalize(C, test_fail_delivery);
 }
 
 void BKE_undosys_capture_end(UndoCaptureScope *scope)
@@ -701,11 +788,16 @@ bool BKE_undosys_restore_activate(UndoStack *ustack,
   {
     return false;
   }
-  if (restore_traversal->active) {
-    return BKE_undosys_restore_protects_main(bmain);
+  if (restore_traversal->active && !BKE_undosys_restore_protects_main(bmain)) {
+    return false;
   }
-  restore_traversal->cancel_intermediate_work = cancel_intermediate_work;
-  restore_traversal->activate(bmain);
+  /* Stock asset rollback already protects Main before dispatching the memfile decoder. */
+  if (cancel_intermediate_work) {
+    restore_traversal->cancel_intermediate_work = cancel_intermediate_work;
+  }
+  if (!restore_traversal->active) {
+    restore_traversal->activate(bmain);
+  }
   return true;
 }
 
@@ -982,15 +1074,17 @@ static bool undosys_step_decode(bContext *C,
   if (restore_traversal && restore_traversal->stack == ustack) {
     restore_traversal->decoding_step = us;
   }
-  UNDO_NESTED_CHECK_BEGIN;
   UndoDecodeResult result = UndoDecodeResult::Success;
-  if (us->type->step_decode_checked) {
-    result = us->type->step_decode_checked(C, bmain, us, dir, is_final);
+  {
+    UNDO_NESTED_CHECK_BEGIN;
+    BLI_SCOPED_DEFER([]() { UNDO_NESTED_CHECK_END; });
+    if (us->type->step_decode_checked) {
+      result = us->type->step_decode_checked(C, bmain, us, dir, is_final);
+    }
+    else {
+      us->type->step_decode(C, bmain, us, dir, is_final);
+    }
   }
-  else {
-    us->type->step_decode(C, bmain, us, dir, is_final);
-  }
-  UNDO_NESTED_CHECK_END;
 
   if (result == UndoDecodeResult::Refused) {
     return false;
@@ -1406,6 +1500,10 @@ eUndoPushReturn BKE_undosys_step_push_with_type(UndoStack *ustack,
     return UNDO_PUSH_RET_FAILURE;
   }
   BLI_assert((ut->flags & UNDOTYPE_FLAG_NEED_CONTEXT_FOR_ENCODE) == 0 || C != nullptr);
+  /* Angelo: every memfile this push writes (its own, and the implicit ones before and after a
+   * non-memfile step, written with a Main-only context) records the scene of the window the
+   * operation ran in, not of the window with the OS focus (BLO_writefile.hh). */
+  const BLO_UndoWindowScope undo_window(C ? CTX_wm_window(C) : nullptr);
 
   UNDO_NESTED_ASSERT(false);
   undosys_stack_validate(ustack, false);
@@ -1597,9 +1695,17 @@ bool BKE_undosys_capture_publish(UndoCaptureScope *scope, UndoStep *before, Undo
 }
 
 bool BKE_undosys_capture_restore_before(UndoCaptureScope *scope, bContext *C,
-                                        UndoStep *before, UndoStep *barrier, bool *history_owns_before)
+                                        UndoStep *before, UndoStep *barrier, bool *history_owns_before,
+                                        void (*test_fail_after_editor_delivery)(bContext *))
 {
   *history_owns_before = false;
+  /* Angelo: the one gate before the document is replaced (BKE_angelo_document_replacement.hh). */
+  if (const char *reason = blender::bke::document_replacement_refusal()) {
+    if (BLI_thread_is_main() && C && CTX_wm_manager(C)) { /* The window manager's reports, read on its thread only. */
+      BKE_report(CTX_wm_reports(C), RPT_ERROR, reason);
+    }
+    return false;
+  }
   if (!BKE_undosys_capture_validate(scope) || scope->published || !before ||
       before->type != BKE_UNDOSYS_TYPE_MEMFILE || before->prev || before->next ||
       !barrier || barrier->prev || barrier->next || barrier->use_old_bmain_data ||
@@ -1617,26 +1723,45 @@ bool BKE_undosys_capture_restore_before(UndoCaptureScope *scope, bContext *C,
   SculptRestoreTraversal restore_scope(stack);
   restore_scope.activate(G_MAIN);
   try {
-    if (!undosys_step_decode(C, G_MAIN, stack, before, STEP_UNDO, true) ||
-        !restore_scope.finalize(C)) {
+    if (undosys_step_decode(C, G_MAIN, stack, before, STEP_UNDO, true) &&
+        restore_scope.finalize(C, false, test_fail_after_editor_delivery))
+    {
+      /* The reader synced to the detached snapshot. Once the old history pointers are back,
+       * an ordinary Undo/Redo must also reread IDs changed before the capture. Keep any
+       * additional records produced by the decode and restore hooks. */
+      for (const uint uid : scope->import_dirty_undo_uids) {
+        G_MAIN->angelo_memfile_undo_reread_session_uids.add(uid);
+      }
+      G_MAIN->angelo_memfile_undo_id_left_main |= scope->import_id_left_main;
+      G_MAIN->use_memfile_full_barrier |= scope->import_full_barrier;
+      G_MAIN->is_memfile_undo_written = scope->import_undo_written;
       BLI_remlink(&stack->steps, barrier); barrier->prev = barrier->next = nullptr;
-      stack->recovery_required = true;
-      if (G_MAIN) { G_MAIN->is_undo_recovery_required = true; }
-      return false;
+      BLI_remlink(&stack->steps, before);
+      before->prev = before->next = nullptr;
+      *history_owns_before = false;
+      stack->step_active = old_active; stack->step_active_memfile = old_memfile;
+      return true;
     }
-    BLI_remlink(&stack->steps, barrier); barrier->prev = barrier->next = nullptr;
-    BLI_remlink(&stack->steps, before);
-    before->prev = before->next = nullptr;
-    *history_owns_before = false;
-    stack->step_active = old_active; stack->step_active_memfile = old_memfile;
-    return true;
   }
   catch (...) {
-    BLI_remlink(&stack->steps, barrier); barrier->prev = barrier->next = nullptr;
-    stack->recovery_required = true;
-    if (G_MAIN) { G_MAIN->is_undo_recovery_required = true; }
-    return false;
+    /* Decode and final delivery share the same failure settlement below. */
   }
+  BLI_remlink(&stack->steps, barrier); barrier->prev = barrier->next = nullptr;
+  stack->recovery_required = true;
+  if (G_MAIN) {
+    G_MAIN->is_undo_recovery_required = true;
+  }
+  if (scope->one_file_operator) {
+    restore_scope.cancel_failed_work();
+    /* The reader may already have installed another Main. Witness what it left live and
+     * transfer protection back without opening an unguarded phase or retrying Before. */
+    scope->main = G_MAIN;
+    scope->rollback_failed = true;
+    restore_scope.active = false;
+    protected_scope = nullptr;
+    scope->activate(scope->main);
+  }
+  return false;
 }
 
 bool BKE_undosys_checkpoint_restore_publish(CheckpointCaptureOwner *owner,
@@ -1784,6 +1909,13 @@ bool BKE_undosys_step_load_data_ex(UndoStack *ustack,
                                    UndoStep *us_reference,
                                    const bool use_skip)
 {
+  /* Angelo: the one gate before the document is replaced (BKE_angelo_document_replacement.hh). */
+  if (const char *reason = blender::bke::document_replacement_refusal()) {
+    if (BLI_thread_is_main() && C && CTX_wm_manager(C)) { /* The window manager's reports, read on its thread only. */
+      BKE_report(CTX_wm_reports(C), RPT_ERROR, reason);
+    }
+    return false;
+  }
   if (BKE_undosys_restore_phase() != UndoRestorePhase::Inactive) {
     if (C && CTX_wm_manager(C)) {
       BKE_report(CTX_wm_reports(C), RPT_WARNING, BKE_undosys_restore_refusal_message());

@@ -14,6 +14,7 @@
 
 #include "BLI_ghash.hh"
 #include "BLI_listbase.hh"
+#include "BLI_map.hh"
 
 #include "DNA_ID.h"
 #include "DNA_collection_types.h"
@@ -21,6 +22,7 @@
 #include "DNA_node_types.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
+#include "DNA_view3d_types.h"
 #include "DNA_windowmanager_types.h"
 
 #include "BKE_blender_undo.hh"
@@ -51,8 +53,13 @@
 #include "ED_util.hh"
 
 #include "../blenloader/BLO_undofile.hh"
+#include "BLO_writefile.hh"
 
 #include "undo_intern.hh"
+
+#ifdef WITH_GTESTS
+#  include <stdexcept>
+#endif
 
 namespace blender {
 
@@ -76,9 +83,11 @@ static bool memfile_undosys_poll(bContext *C)
   return true;
 }
 
-static bool memfile_undosys_step_encode(bContext * /*C*/, Main *bmain, UndoStep *us_p)
+static bool memfile_undosys_step_encode(bContext *C, Main *bmain, UndoStep *us_p)
 {
   MemFileUndoStep *us = reinterpret_cast<MemFileUndoStep *>(us_p);
+  /* Angelo: the step records the scene of the window it is made in (BLO_writefile.hh). */
+  const BLO_UndoWindowScope own_window(C ? CTX_wm_window(C) : nullptr);
 
   /* Important we only use 'main' from the context (see: BKE_undosys_stack_init_from_main). */
   UndoStack *ustack = ED_undo_stack_get();
@@ -156,6 +165,37 @@ static void memfile_cancel_intermediate_previews(Main *bmain)
   }
 }
 
+#ifdef WITH_GTESTS
+static const UndoStep *test_rollback_step = nullptr;
+static OneFileRollbackTestFault test_rollback_fault = OneFileRollbackTestFault::None;
+static unsigned int rollback_preview_cancellations = 0;
+
+void test_set_one_file_rollback_decode(const UndoStep *step, const OneFileRollbackTestFault fault)
+{
+  test_rollback_step = step;
+  test_rollback_fault = fault;
+}
+
+void test_queue_one_file_rollback_preview(bContext *C)
+{
+  /* A real pending preview record with no worker, timers, or borrowed IDs. */
+  wmJob *job = WM_jobs_get(CTX_wm_manager(C),
+                           CTX_wm_window(C),
+                           &rollback_preview_cancellations,
+                           "Rollback fixture preview",
+                           eWM_JobFlag(0),
+                           WM_JOB_TYPE_RENDER_PREVIEW);
+  WM_jobs_customdata_set(job, &rollback_preview_cancellations, [](void *data) {
+    ++*static_cast<unsigned int *>(data);
+  });
+}
+
+unsigned int ED_angelo_undo_test_one_file_rollback_preview_cancellations()
+{
+  return rollback_preview_cancellations;
+}
+#endif
+
 /**
  * Angelo: give the depsgraphs taken from the previous Main back to `bmain`, and make their
  * evaluated copies follow the IDs they copy.
@@ -181,6 +221,9 @@ static void memfile_cancel_intermediate_previews(Main *bmain)
 void memfile_undo_depsgraphs_give_back(Main *bmain, GHash *depsgraphs, const bool resync_all)
 {
   if (depsgraphs == nullptr) {
+    /* Consume the undo relations reuse flag on every exit path, even when no depsgraphs were
+     * extracted. */
+    bmain->angelo_undo_relations_unchanged = false;
     ID *id;
     FOREACH_MAIN_ID_BEGIN (bmain, id) {
       id->tag &= ~(ID_TAG_UNDO_OLD_ID_REUSED_UNCHANGED | ID_TAG_UNDO_OLD_ID_REUSED_NOUNDO |
@@ -188,6 +231,10 @@ void memfile_undo_depsgraphs_give_back(Main *bmain, GHash *depsgraphs, const boo
     }
     FOREACH_MAIN_ID_END;
     return;
+  }
+  if (resync_all) {
+    /* Failed decode or post-decode hook: never allow stale preserved relations to skip rebuild. */
+    bmain->angelo_undo_relations_unchanged = false;
   }
   /* Restore previous depsgraphs into current bmain. */
   BKE_scene_undo_depsgraphs_restore(bmain, depsgraphs);
@@ -292,6 +339,8 @@ static UndoDecodeResult memfile_undosys_step_decode(
   BLI_assert(undo_direction != STEP_INVALID);
   MemFileUndoStep *us = reinterpret_cast<MemFileUndoStep *>(us_p);
 #ifdef WITH_GTESTS
+  const auto rollback_fault = us_p == test_rollback_step ? test_rollback_fault :
+                                                         OneFileRollbackTestFault::None;
   if (us->angelo_sculpt_state) {
     ed::sculpt_paint::undo::main_undo_state_test_fault_begin_decode(
         *us->angelo_sculpt_state, bmain, CTX_wm_manager(C)->runtime->undo_stack);
@@ -380,6 +429,16 @@ static UndoDecodeResult memfile_undosys_step_decode(
     memfile_cancel_intermediate_previews(bmain);
   }
 
+#ifdef WITH_GTESTS
+  if (ELEM(rollback_fault, OneFileRollbackTestFault::BeforeMain, OneFileRollbackTestFault::Throw)) {
+    test_queue_one_file_rollback_preview(C);
+    if (rollback_fault == OneFileRollbackTestFault::Throw) {
+      throw std::runtime_error("Fixture checked memfile decoder failure");
+    }
+    return UndoDecodeResult::FailedNoMainInstalled;
+  }
+#endif
+
   ed::sculpt_paint::undo::MainUndoBMeshRead *bmesh_read = nullptr;
   /* Angelo: every read while a Dyntopo BMesh is live, tagged step or not. Since Blender 5.3
    * (9407047c635, "Use undo cache management for SculptSession") the ID cache moves the session,
@@ -402,10 +461,18 @@ static UndoDecodeResult memfile_undosys_step_decode(
   }
 
   /* Extract depsgraphs from current bmain (which may be freed during undo step reading),
-   * and store them for re-use. */
+   * and store them for re-use. When decoding without `use_old_bmain_data` (e.g. an asset adjunct
+   * or full barrier), `scene_undo_preserve` does not run even though `scene_blend_write` zeroed
+   * every Scene's 3D cursor in the undo memfile; preserve live cursors by scene session_uid. */
   GHash *depsgraphs = nullptr;
+  Map<uint, View3DCursor> saved_cursors;
   if (use_old_bmain_data) {
     depsgraphs = BKE_scene_undo_depsgraphs_extract(bmain);
+  }
+  else {
+    for (const Scene &scene : bmain->scenes) {
+      saved_cursors.add(scene.id.session_uid, scene.cursor);
+    }
   }
 
   ED_editors_exit(bmain, false);
@@ -431,6 +498,13 @@ static UndoDecodeResult memfile_undosys_step_decode(
     if (read_ok) {
       /* Angelo: the Main installed is this memfile: record from it as after a successful read. */
       BKE_main_memfile_undo_synced(bmain);
+      if (!saved_cursors.is_empty()) {
+        for (Scene &scene : bmain->scenes) {
+          if (const View3DCursor *cursor = saved_cursors.lookup_ptr(scene.id.session_uid)) {
+            scene.cursor = *cursor;
+          }
+        }
+      }
     }
     if (BKE_undosys_restore_protects_stack(stack)) {
       BKE_undosys_restore_rebind_main(stack, bmain);
@@ -476,6 +550,13 @@ static UndoDecodeResult memfile_undosys_step_decode(
    * step of their own are handled per ID in readfile (`read_undo_ids_to_reread`), never by a
    * whole read. */
   BKE_main_memfile_undo_synced(bmain);
+  if (!saved_cursors.is_empty()) {
+    for (Scene &scene : bmain->scenes) {
+      if (const View3DCursor *cursor = saved_cursors.lookup_ptr(scene.id.session_uid)) {
+        scene.cursor = *cursor;
+      }
+    }
+  }
   if (BKE_undosys_restore_protects_stack(stack)) {
     BKE_undosys_restore_rebind_main(stack, bmain);
   }
@@ -525,6 +606,17 @@ static UndoDecodeResult memfile_undosys_step_decode(
     /* After the restore, which adopts the retained history of the logs it needs. */
     ed::sculpt_paint::undo::main_undo_bmesh_read_drop_orphan_logs(*CTX_data_main(C));
   }
+#ifdef WITH_GTESTS
+  if (rollback_fault == OneFileRollbackTestFault::AfterMain) {
+    test_queue_one_file_rollback_preview(C);
+    return UndoDecodeResult::FailedStateInstalled;
+  }
+  if (rollback_fault == OneFileRollbackTestFault::EditorDelivery) {
+    /* An object-mode read may not evaluate a viewport graph before returning. The normal
+     * refresh queues editor delivery for the live canonical graph during the protected read. */
+    BKE_scene_graph_update_tagged(CTX_data_depsgraph_pointer(C), CTX_data_main(C));
+  }
+#endif
   WM_event_add_notifier(C, NC_SCENE | ND_LAYER_CONTENT, CTX_data_scene(C));
   return UndoDecodeResult::Success;
 }

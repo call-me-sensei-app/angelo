@@ -128,7 +128,7 @@ float signx(float x)
   }
 }
 
-color sky_radiance_nishita(vector dir, float sky_data[11], string filename, string sky_type)
+color sky_radiance_nishita(vector dir, float sky_data[12], string filename, string sky_type)
 {
   /* Get 2 pixels data */
   color pixel_bottom = color(sky_data[0], sky_data[1], sky_data[2]);
@@ -138,6 +138,7 @@ color sky_radiance_nishita(vector dir, float sky_data[11], string filename, stri
   float angular_diameter = sky_data[8];
   float sun_intensity = sky_data[9];
   float earth_intersection_angle = sky_data[10];
+  float limb_coefficient = sky_data[11];
   int sun_disc = angular_diameter > 0;
   vector sun_dir = spherical_to_direction(sun_elevation, sun_rotation + M_PI_2);
   float sun_dir_angle = precise_angle(dir, sun_dir);
@@ -154,9 +155,13 @@ color sky_radiance_nishita(vector dir, float sky_data[11], string filename, stri
   {
     float y = ((dir_elevation - sun_elevation) / angular_diameter) + 0.5;
     color xyz = mix(pixel_bottom, pixel_top, y);
-    /* Limb darkening, coefficient is 0.6 */
+    /* Linear limb darkening with the star's coefficient (the sun's 0.6, in [0, 1]), at the flux it has at 0.6;
+     * the ratio first, exactly 1 at 0.6 (svm/sky.h). */
     float angle_fraction = sun_dir_angle / half_angular;
-    float limb_darkening = (1.0 - 0.6 * (1.0 - sqrt(1.0 - angle_fraction * angle_fraction)));
+    float limb_u = clamp(limb_coefficient, 0.0, 1.0);
+    float limb_scale = (1.0 - 0.6 / 3.0) / (1.0 - limb_u / 3.0);
+    float limb_darkening = (1.0 - limb_u * (1.0 - sqrt(1.0 - angle_fraction * angle_fraction))) *
+                           limb_scale;
     rgb_sun = xyz_to_rgb(xyz[0], xyz[1], xyz[2]) * limb_darkening;
   }
   float x = (direction[1] + M_PI + sun_rotation) / M_2PI;
@@ -184,7 +189,7 @@ shader node_sky_texture(
     float config_x[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
     float config_y[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
     float config_z[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    float nishita_data[11] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+    float nishita_data[12] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.6},
     output color Color = color(0.0, 0.0, 0.0))
 {
   vector p = Vector;

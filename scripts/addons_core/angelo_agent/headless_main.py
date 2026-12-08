@@ -26,7 +26,7 @@ def _register(bpy, ui):
     """Only what a worker's calls use; the add-on itself (chat, sign-in, timers) is never enabled here."""
     from . import agent_workspace_ui, native_programs
     from .blender_tools import track_scene_changes
-    from .program_storage import retire_native_residue_after_load
+    from .program_cleanup import retire_native_residue_after_load
     ui.fresh_preference_definitions()   # As imported (preference_definitions).
     for cls in (ui.ANGELO_Preferences, ui.ANGELO_OT_approve) + apply_operators(ui):
         bpy.utils.register_class(cls)
@@ -48,6 +48,8 @@ def _register(bpy, ui):
     from . import strict_flag   # Before any agent code: the flag of the Angelo that started it (no preferences here).
     if strict_flag.from_environment(os.environ):   # Its own preference says so too, should anything sync it.
         bpy.context.preferences.addons[ui.__package__].preferences.strict_script_protection = True
+    from . import wrapped_op_seal   # Last: the agent's wrapped operators registered and sealed as the worker starts,
+    wrapped_op_seal.ensure_sealed()   # never on the person's first turn (AUD-PB-01).
 
 
 def _prepare_preferences(bpy):

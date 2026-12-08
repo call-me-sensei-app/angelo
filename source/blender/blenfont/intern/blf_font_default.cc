@@ -14,6 +14,8 @@
 
 #include "BLI_fileops.hh"
 #include "BLI_path_utils.hh"
+#include "BLI_string.hh" /* BLI_path_cmp is BLI_strcasecmp on Windows. */
+#include "BLI_vector.hh"
 
 #include "BKE_appdir.hh"
 
@@ -66,49 +68,85 @@ int BLF_load_mono_default(const bool unique)
   return font_id;
 }
 
-static void blf_load_datafiles_dir()
+/**
+ * Angelo: the glyph fallback stack owns its fonts (#BLF_load_fallback: unique, never shared by a
+ * lookup, never anyone's primary font). It is loaded once per BLF session (until #BLF_exit) and
+ * never changed while text may be drawn on other threads: no fallback candidate disappears under a
+ * lookup and no glyph a font cached from it outlives it. Fonts added to the fonts folder are
+ * picked up on the next start, as Blender's other bundled data. Main thread only.
+ */
+static Vector<int> &fallback_stack_fonts()
 {
-  const char *datafiles_fonts_dir = BLF_DATAFILES_FONTS_DIR SEP_STR;
-  const std::optional<std::string> path = BKE_appdir_folder_id(BLENDER_DATAFILES,
-                                                               datafiles_fonts_dir);
-  if (!path.has_value()) {
-    fprintf(stderr, "Font data directory \"%s\" could not be detected!\n", datafiles_fonts_dir);
-    return;
-  }
+  static Vector<int> fonts;
+  return fonts;
+}
 
-  direntry *file_list;
-  uint file_list_num = BLI_filelist_dir_contents(path->c_str(), &file_list);
-  for (int i = 0; i < file_list_num; i++) {
-    if (S_ISDIR(file_list[i].s.st_mode)) {
-      continue;
-    }
+/** Whether this session's one stack load ran, even when it found no fonts (see above). */
+static bool fallback_stack_loaded = false;
 
-    const char *filepath = file_list[i].path;
-    if (!BLI_path_extension_check_n(filepath, ".ttf", ".otf", ".woff", ".woff2", nullptr)) {
-      continue;
-    }
-    if (BLF_is_loaded(filepath)) {
-      continue;
-    }
-
-    /* Attempt to load the font. */
-    int font_id = BLF_load(filepath);
-    if (font_id == -1) {
-      fprintf(stderr, "Unable to load font: %s\n", filepath);
-      continue;
-    }
-
-    BLF_enable(font_id, BLF_DEFAULT);
-  }
-  BLI_filelist_free(file_list, file_list_num);
+void blf_font_stack_forget()
+{
+  fallback_stack_fonts().clear();
+  fallback_stack_loaded = false;
 }
 
 void BLF_load_font_stack()
 {
-  /* Load these if not already, might have been replaced by user custom. */
-  BLF_load_default(false);
-  BLF_load_mono_default(false);
-  blf_load_datafiles_dir();
+  if (fallback_stack_loaded) {
+    return;
+  }
+  /* Once per session even if nothing loads: candidates published one by one later, while other
+   * threads draw, could leave glyphs cached as missing. A missing fonts folder needs a restart. */
+  fallback_stack_loaded = true;
+  const std::optional<std::string> dir = BKE_appdir_folder_id(BLENDER_DATAFILES,
+                                                              BLF_DATAFILES_FONTS_DIR);
+  if (!dir.has_value()) {
+    fprintf(stderr,
+            "Font data directory \"%s\" could not be detected!\n",
+            BLF_DATAFILES_FONTS_DIR SEP_STR);
+    return;
+  }
+
+  /* The default fonts first (fallback lookup follows the order of the font slots), then the rest
+   * of the fonts folder. */
+  Vector<std::pair<std::string, FontFlags>> wanted;
+  auto want = [&](const std::string &filepath, const FontFlags flags) {
+    for (const auto &item : wanted) {
+      if (BLI_path_cmp(item.first.c_str(), filepath.c_str()) == 0) {
+        return;
+      }
+    }
+    wanted.append({filepath, flags});
+  };
+  char filepath[FILE_MAX];
+  BLI_path_join(filepath, sizeof(filepath), dir->c_str(), BLF_DEFAULT_PROPORTIONAL_FONT);
+  want(filepath, BLF_NONE);
+  BLI_path_join(filepath, sizeof(filepath), dir->c_str(), BLF_DEFAULT_MONOSPACED_FONT);
+  want(filepath, BLF_MONOSPACED);
+  direntry *file_list;
+  const uint file_list_num = BLI_filelist_dir_contents(dir->c_str(), &file_list);
+  for (uint i = 0; i < file_list_num; i++) {
+    if (S_ISDIR(file_list[i].s.st_mode)) {
+      continue;
+    }
+    const char *path = file_list[i].path;
+    if (BLI_path_extension_check_n(path, ".ttf", ".otf", ".woff", ".woff2", nullptr)) {
+      want(path, BLF_NONE);
+    }
+  }
+  BLI_filelist_free(file_list, file_list_num);
+
+  for (const auto &[path, flags] : wanted) {
+    if (!BLI_exists(path.c_str())) {
+      continue;
+    }
+    const int fontid = BLF_load_fallback(path.c_str(), flags);
+    if (fontid == -1) {
+      fprintf(stderr, "Unable to load font: %s\n", path.c_str());
+      continue;
+    }
+    fallback_stack_fonts().append(fontid);
+  }
 }
 
 }  // namespace blender

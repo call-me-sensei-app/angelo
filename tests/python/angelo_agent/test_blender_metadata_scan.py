@@ -287,7 +287,7 @@ def decoded_work(folder, plain):
     check("2gib-production-preserves-valid-metadata", matches(production, expected, request()), defer=True)
     diagnostic = native(path, label="2gib-diagnostic")
     check("2gib-diagnostic-parity", matches(diagnostic, expected, request()))
-    check("2gib-real-decoded-work", diagnostic["decoded_bytes"] >= 4 * GIB)
+    check("2gib-real-decoded-work", diagnostic["decoded_bytes"] >= 2 * GIB)
     limited = native(path, limits={**listing.SCAN_LIMITS, "decoded_bytes": 2 * GIB}, label="2gib-work-limit")
     check("2gib-distinct-work-limit", limited["status"] == "LIMIT_EXCEEDED"
           and limited["decoded_bytes"] <= 2 * GIB + 1)

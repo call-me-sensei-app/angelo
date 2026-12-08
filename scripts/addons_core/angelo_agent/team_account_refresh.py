@@ -21,19 +21,17 @@ unsaved one to the next account in this process (an add-on reload).
 fields. Standard library only; no bpy.
 """
 
-import contextlib
-import threading
-import time
-
-from . import net_integrity, team_http, team_signin
+from . import net_integrity, team_http, team_signin, team_signins
 from .display_text import Text
-from .team_errors import (BAD_RECORD, BUSY, DROPPED, HELD_ELSEWHERE, LOCKED, LOST, NO_RECORD, READ_LATER, SIGN_IN,
-                          SIGNED_OUT_NOTE, NotSent, SignInRequired, TeamError, Unanswered, oauth_error, unreachable)
+from .key_store import MUTATION_CONFIRMED
+from .team_errors import (BAD_RECORD, BUSY, DROPPED, HELD_ELSEWHERE, LOCKED, LOST, NO_RECORD, OTHER_ACCOUNT,
+                          READ_LATER, SIGN_IN, SIGNED_OUT_NOTE, NotSent, OwnerChanged, SignInRequired, TeamError,
+                          Unanswered, oauth_error, unreachable)
 from .team_http import form_body, json_object
 from .team_lock import LockTimeout
-from .team_refresh_marks import RecordError, marked
-from .team_token_store import TIMEOUT as STORE_TIMEOUT, UNREADABLE
-from .team_view import OFFLINE, SIGNED_IN, RESTORING, parse_tokens
+from .team_refresh_marks import RecordError, fingerprint, marked
+from .team_token_store import STORE_UNREAD, TIMEOUT as STORE_TIMEOUT
+from .team_view import END_NONE, END_SIGNED_OUT, OFFLINE, SIGNED_IN, RESTORING, parse_tokens
 
 ACCESS_MARGIN = 60   # seconds: refresh an access token with less left
 HOLDER_TRIES = 50     # 10 ms apart
@@ -44,7 +42,7 @@ QUIT_LOCK_WAIT = 3.0  # seconds ``close`` waits for the team lock to save an uns
 # stays marked spent (the others end the sign-in without presenting it); at an add-on reload it is still stored or
 # handed off.
 QUIT_REFRESH_WAIT = 2 * team_http.TIMEOUT + STORE_TIMEOUT  # Connecting, the answer, then the store.
-_handoff, _handoff_lock = {}, threading.Lock()  # An unsaved token for the next account in this process (memory only).
+REFRESH_WAIT = QUIT_REFRESH_WAIT + team_signins.FENCE_CAP + 60   # A refresh's own lock wait (team_lock.TIMEOUT) too.
 
 
 def record_message(error):
@@ -52,23 +50,60 @@ def record_message(error):
 
 
 class RefreshTasks:
-    def access_token(self, stale=""):
-        """A valid access token, refreshing at most once at a time. ``stale``: a token the server refused."""
+    def owner_scope(self):
+        """Who this account's tokens bill (console, organization, person): a generation binding's scope."""
         with self._lock:
+            return "|".join((self.console_url, self._view.org_id, self._view.user_id))
+
+    def _check_owner(self, owner):   # Caller holds ``_lock``; another account than ``owner`` sends nothing.
+        if owner is not None and "|".join((self.console_url, self._view.org_id, self._view.user_id)) != owner:
+            raise OwnerChanged(Text(OTHER_ACCOUNT))
+
+    def access_token(self, stale="", owner=None, context=None):
+        """A valid access token, refreshing at most once at a time. ``stale``: a token the server refused. ``owner``:
+        the approved scope (``owner_scope``), checked under the lock with every token returned, renewed ones too.
+        ``context``: a dict given the epoch and sign-in id the token belongs to, read in the same hold as the token (a
+        refusal of it then ends that sign-in, never a later one). A refresh in this process that takes longer than
+        ``REFRESH_WAIT`` (a store call past the fence included) is waited for no longer: ``TeamError`` (retried)."""
+        with self._lock:
+            epoch, sid = self._epoch, self._sid
+        ended = self._ended_elsewhere(epoch, sid)   # Ended in another window: none of its bearers is handed out.
+        if ended is not None:
+            self._enqueue("cleanup")   # Its items are swept from here too (the ending window's store may fail).
+            raise ended
+        with self._lock:
+            self._check_owner(owner)
             if self._access and self._access != stale and self._access_expiry - self._monotonic() > ACCESS_MARGIN:
-                return self._access
+                return self._bearer_of(context)
             if self._view.status not in {SIGNED_IN, RESTORING, OFFLINE}:
                 raise SignInRequired(Text(SIGN_IN))
-        with self._refresh_lock:
+        if not self._refresh_lock.acquire(timeout=REFRESH_WAIT):
+            raise TeamError(Text(LOCKED))
+        try:
+            ended = self._ended_elsewhere(epoch, self._sid)   # Rechecked after the wait, before any handout.
+            if ended is not None:
+                raise ended
             with self._lock:  # Another thread may have refreshed while this one waited.
+                self._check_owner(owner)
                 if self._access and self._access != stale and self._access_expiry - self._monotonic() > ACCESS_MARGIN:
-                    return self._access
+                    return self._bearer_of(context)
                 epoch = self._epoch
             self._refresh(epoch, stale)
+            ended = self._ended_elsewhere(epoch, self._sid)
+            if ended is not None:
+                raise ended
             with self._lock:
                 if epoch == self._epoch and self._access:
-                    return self._access
+                    self._check_owner(owner)
+                    return self._bearer_of(context)
+        finally:
+            self._refresh_lock.release()
         raise SignInRequired(Text(SIGN_IN))
+
+    def _bearer_of(self, context):   # Caller holds ``_lock``.
+        if context is not None:   # The binding the bearer is for: sign-in, and the account a request path names.
+            context.update(epoch=self._epoch, sid=self._sid, org=self._view.org_id, user=self._view.user_id)
+        return self._access
 
     def _token_call(self, form):
         body, headers = form_body(dict(form, client_id=team_signin.CLIENT_ID))
@@ -97,9 +132,9 @@ class RefreshTasks:
         if self._unsaved or self._pending_gen:
             self._settle(epoch)
         try:
-            token = self._choose(epoch)
+            token, sid = self._choose(epoch)
         except SignInRequired as error:
-            self._end(epoch, error.message)
+            self._end(epoch, error.message, ended=error.ended, erase=error.erase)
             raise
         except TeamError as error:  # Waiting, never presenting: shown, and retried every minute (``tick``).
             self._update_if(epoch, status=OFFLINE, message=error.message)
@@ -110,65 +145,118 @@ class RefreshTasks:
             shared = self._shared.read(token)
             if (shared is not None and shared["access"] not in {stale, self._access}
                     and shared["expires_in"] > ACCESS_MARGIN):
-                if not self._accept(shared, epoch):
+                if not self._accept(shared, epoch, sid=sid, borrowed=True):   # Another's answer: never revoked here.
                     raise SignInRequired(self._view.message or Text(SIGNED_OUT_NOTE))
                 self._update(stored=self._view.stored or "saved")
                 self._enqueue("providers")  # Another process's refresh is still a refresh for this one.
                 return
-            self._present(token, epoch)
+            self._present(token, epoch, sid)
         finally:
             with self._lock:
                 self._presenting = False
 
     def _choose(self, epoch):
-        """The token to present, never a marked one: this process's own where no other process can hold it, else
-        the stored one, else its own when the store holds none or a used one. Raises TeamError to wait (nothing
-        presented) or SignInRequired when the sign-in is gone."""
+        """``(token, sign-in id)`` to present, never a marked token: this process's own where no other process can hold
+        it, else the stored one, else its own when the store holds none or a used one. The id is installed with the
+        answer (``_accept``), never before. A token is given up only when its sign-in has ended or been replaced
+        (``team_signins.state``), or, for a token only this window holds, when an older build signed in or out since
+        (``_older_move``: as that build does, never revoked). Raises TeamError to wait (nothing presented) or
+        SignInRequired when the sign-in is gone."""
+        if self._stored.shares and self._sweep_due():   # An ending to fold, or an ended sign-in's items to erase.
+            self._sweep()
+        # Reserved before the slot is observed: a store call that may still land makes this hold's observation unusable
+        # for a write (a call settling between a read and a later check can't slip through).
+        reserved = self._stored.shares and self._indoubt_live()
         stored, problem = self._stored.read()
+        shares = self._stored.shares   # After the read: a store that proved unusable shares nothing any more.
+        # This hold's one observation of the slot; the save after the answer reuses it (nothing else writes the slot
+        # under the lock). None when reserved: then the save writes nothing.
+        self._observed = None if reserved else (stored, problem)
+        settled = not reserved and not problem and not self._indoubt_live()
         try:
-            generation, spent = self._record.state()
+            # Whose the stored token is (an older build's sign-in or Sign Out read first); "" for an ended sign-in's.
+            stored_sid = self._reconcile(stored if stored and not problem else "", readable=not problem,
+                                         settled=settled) if shares else ""
+            if shares and stored and not problem and not stored_sid and self._sweep_due():
+                self._sweep()   # The slot holds an ended sign-in's item (a late landing): erased now.
+            files, entry = self._ended_files(), self._record.entry()
         except RecordError as error:
             raise TeamError(record_message(error)) from None
-        dropped, chosen, wait = "", "", None
+        spent = frozenset(entry["spent"])
+        if stored and not problem and shares and not stored_sid:
+            spent = spent | {fingerprint(stored)}
+        waiting = shares and (self._record.holder_elsewhere() or self._indoubt_live())
+        # An older build moved the generation while a store call may still land: what it did isn't known yet.
+        unsettled = waiting and team_signins.moved_by_older_build(entry)
+        dropped, chosen, chosen_sid, wait, revoke = "", "", "", None, False
         with self._lock:
             if epoch != self._epoch:
                 raise SignInRequired(Text(SIGNED_OUT_NOTE))
             if self._closed:  # Quitting: nothing new is presented (``close`` saves what is in flight).
                 raise TeamError(Text(LOCKED))
-            mine, shares = self._refresh_token, self._stored.shares
+            mine, sid, had = self._refresh_token, self._kept_sid or self._sid, self._shared_sign_in   # The token's own.
+            first = mine   # The token this window held before anything below (for why its sign-in ended).
             kept = bool(mine) and mine == self._kept_marked
             # A token only this process can hold: unsaved, kept, a new sign-in not recorded yet, or saved where
             # no other process can read it.
             own = (self._unsaved or kept or self._pending_gen or not shares
                    or self._view.stored == "unreadable")
-            current = not shares or self._pending_gen or generation == self._generation  # No sign-in/out since.
-            if mine and own and not current:  # Of an ended or replaced sign-in: given up (``_settle`` too).
+            # A new sign-in not committed yet (its id is in no record yet: ``_commit`` ends it if a Sign Out covers
+            # it); a window that shares nothing needs no id.
+            status = (team_signins.CURRENT if not shares or (self._pending_gen and sid not in entry["signins"])
+                      else team_signins.state(entry, sid, files))
+            older = shares and self._older_move(entry)
+            # Its sign-in ended, or another replaced it, or (a token only this window holds) an older build signed in
+            # or out since.
+            if mine and sid and (status != team_signins.CURRENT or (own and older)):
                 dropped, mine, self._refresh_token, self._kept_marked, self._unsaved = mine, "", "", "", False
-            usable = bool(mine) and current and (kept or not marked(mine, spent))
+                self._used_preds[:], self._kept_sid = [], ""   # Its consumed-token evidence goes with it.
+                # Revoked only when this build ended or replaced its sign-in (a tombstone: never an inference), and
+                # only one this window alone held.
+                revoke = own and status != team_signins.CURRENT and \
+                    (entry["signins"].get(sid) or {}).get("ended") is not None
+            usable = bool(mine) and (kept or not marked(mine, spent))
             if usable and own:
-                chosen = mine
+                chosen, chosen_sid = mine, sid
             elif problem and shares:
                 wait = Text(READ_LATER, problem=problem)
             elif stored and not marked(stored, spent):
-                self._generation, self._shared_sign_in = generation, True  # The sign-in every window shares.
-                chosen = stored
-            elif usable:  # The store holds no token, or a used one; this one was never presented.
-                chosen = mine
+                self._generation, self._shared_sign_in = entry["gen"], True  # The sign-in every window shares.
+                chosen, chosen_sid = stored, stored_sid
+            elif usable and not unsettled and not older:  # The store holds none or an older one: presenting it heals.
+                chosen, chosen_sid = mine, sid
         if dropped:
             self._release_holder_if_free()
-            if not problem and stored != dropped:  # Still the stored one: the others may renew it (as ``_commit``).
+            if revoke and not problem and stored != dropped:   # Still the stored one: others may renew it.
                 self._enqueue("revoke", dropped, unique=False)
         if chosen:
-            return chosen
+            return chosen, chosen_sid
         if wait is not None:
             raise TeamError(wait)
-        if self._record.holder_elsewhere():
-            raise TeamError(Text(HELD_ELSEWHERE))  # The live token is in another window's memory: wait for it.
-        if not stored and not mine:
-            raise SignInRequired(Text(SIGN_IN))
-        raise SignInRequired(Text(LOST))  # Used, and nobody holds the token that replaced it.
+        # First, whatever this window could read (team rel12): while another window holds the live token (its confirmed
+        # successor's too) or a store call that may have emptied the slot is in doubt, this window waits, unless its own
+        # sign-in is known ended: never an unreadable store or an empty slot read as a sign-out then.
+        if (waiting or self._record.holder_elsewhere()) and (
+                not sid or status != team_signins.ENDED or entry["signins"].get(sid, {}).get("replaced")):
+            raise TeamError(Text(HELD_ELSEWHERE))
+        if problem:  # A store this window can't read again this session: no sign-out or loss is known (as at startup).
+            raise SignInRequired(Text(STORE_UNREAD, problem=problem), ended=END_NONE, erase=False)
+        # Why its sign-in ended, read from the sign-in of the token this window holds (installed or not: a restore that
+        # has no id yet): a Sign Out in any window of any build is a sign-out, whatever this window still holds of it
+        # (review of rel9, MUST 5); the console or a lost answer elsewhere is a loss (review of rel10, MUST 2).
+        held = sid or (team_signins.owner(entry, fingerprint(first)) if shares and first else "")
+        held_status = team_signins.state(entry, held, files) if held else status
+        # A Sign Out that covers this sign-in (written or folded), or one that ended it or the one that replaced it; a
+        # Sign Out made before it says nothing about it (``team_signins.covers``).
+        if had and (held_status != team_signins.CURRENT or older):
+            raise self._ending_error(held, older)
+        if not stored and not mine:   # A window that never held one (it waited for one that quit unsaved).
+            raise SignInRequired(Text(SIGN_IN), ended=END_NONE, erase=False)
+        # Used, and nobody holds the token that replaced it: this window signs out. Nothing ended for the others (the
+        # stored token may be a live one this window can't prove; review r1 of confirmed use, MUST 2).
+        raise SignInRequired(Text(LOST), erase=False)
 
-    def _present(self, token, epoch):
+    def _present(self, token, epoch, sid):
         with self._lock:
             if epoch != self._epoch:
                 raise SignInRequired(Text(SIGNED_OUT_NOTE))
@@ -180,113 +268,86 @@ class RefreshTasks:
             if token != self._kept_marked:
                 self._record.mark(token)  # Before presenting: no other process presents it after this.
         except RecordError as error:
-            self._keep(token, epoch)
+            self._keep(token, epoch, sid)
             self._update_if(epoch, status=OFFLINE, message=record_message(error))
             raise TeamError(record_message(error)) from None
+        ended = self._ended_elsewhere(epoch, sid)   # Ended elsewhere since it was chosen (checked after the mark: an
+        if ended is not None:                        # ending published meanwhile is seen): never sent.
+            raise ended
         try:
             tokens = self._token_call({"grant_type": "refresh_token", "refresh_token": token})
-        except SignInRequired as error:
-            self._end(epoch, error.message)
+        except SignInRequired as error:   # The console refused the token: its sign-in id ends (authoritative).
+            self._end(epoch, error.message, ended=error.ended, erase=error.erase, tombstone=sid)
             raise
         except (NotSent, TeamError) as error:
-            self._keep(token, epoch)  # Never reached the console, or refused unprocessed: still valid.
-            self._unmark(token, epoch)
+            self._keep(token, epoch, sid)  # Never reached the console, or refused unprocessed: still valid.
+            self._unmark(token, epoch, sid)
             raise error if isinstance(error, TeamError) else unreachable(self.console_url, error) from None
         except Unanswered:
-            self._end(epoch, Text(DROPPED))
+            self._end(epoch, Text(DROPPED), tombstone=sid)
             raise SignInRequired(Text(DROPPED)) from None
-        self._kept_marked = ""
-        if not self._accept(tokens, epoch):
+        self._kept_marked = ""   # ``token`` is consumed (the console answered): the evidence ``_save_rotated`` uses.
+        if not self._accept(tokens, epoch, sid=sid):
             with self._lock:  # Quitting: still the live token, for the next launch (or the next account here).
                 closing = self._closed and epoch == self._epoch
                 if closing:
-                    self._refresh_token = tokens["refresh"]
+                    self._refresh_token, self._sid = tokens["refresh"], sid if sid is not None else self._sid
             if closing:
-                self._save_rotated(tokens, epoch)
+                self._save_rotated(tokens, epoch, used=token, sid=sid)
                 if self._handed_off:  # ``close`` stopped waiting and handed off already: this one goes too.
                     self._hand_off()
             raise SignInRequired(self._view.message or Text(SIGNED_OUT_NOTE))
-        self._save_rotated(tokens, epoch)
+        self._save_rotated(tokens, epoch, used=token, sid=sid)
         self._enqueue("providers")  # Each token refresh re-reads which providers the team offers (seat changes too).
 
-    def _keep(self, token, epoch):
+    def _save_rotated(self, tokens, epoch, used="", sid=None):
+        """Store a token the console just issued (caller holds the team lock); share its access when saved. A new
+        sign-in not recorded yet keeps it unsaved for ``_settle``; a sign-in ended meanwhile writes nothing. ``used``:
+        the token the console consumed for it (its answer is the evidence, kept with an unsaved successor for every
+        retry, quit and hand-off: ``_used_preds``, until a read shows it gone). ``sid``: its sign-in id."""
         with self._lock:
-            if epoch == self._epoch and not self._refresh_token:
-                self._refresh_token = token
-
-    def _unmark(self, token, epoch):
-        """The console didn't use ``token``. If the record can't say so, this process keeps it as the one token it
-        may still present, and holds the holder lock so the other windows wait rather than end the sign-in."""
-        try:
-            self._record.unmark(token)
-        except RecordError:
-            with self._lock:
-                if epoch != self._epoch:  # Signed out meanwhile: nothing of it is kept.
-                    return
-                self._kept_marked = token
-            self._take_holder()
-            return
-        if self._kept_marked == token:
-            self._kept_marked = ""
-        self._release_holder_if_free()
-
-    def _save_rotated(self, tokens, epoch):
-        """Store a token the console just issued (caller holds the team lock); share its access token when saved.
-        A sign-in whose generation isn't recorded yet keeps it unsaved for ``_settle`` to commit in one step."""
-        with self._lock:
-            pending = epoch == self._epoch and self._pending_gen and self._stored.shares
+            if epoch != self._epoch:
+                return
+            sid = self._sid if sid is None else sid
+            pending = self._pending_gen and self._stored.shares
             if pending:
                 self._unsaved, self._rotated = True, tokens
+            if used and used not in self._used_preds:
+                self._used_preds.append(used)
         if pending:
             self._take_holder()
             self._update_if(epoch, stored="session")
             return
-        stored, problem = self._stored.write(tokens["refresh"])
+        if not self._stored.shares:
+            ahead = True
+        else:   # The slot as ``_choose`` read it in this hold (reserved or unreadable: no write).
+            observed, self._observed = self._observed, None
+            ahead = None if observed is None else self._write_ahead(
+                sid, tokens["refresh"], "" if observed[1] else observed[0], unreadable=bool(observed[1]))
+        if ahead is False:   # Its sign-in ended in another window meanwhile: nothing of it is stored.
+            self._end(epoch, Text(SIGNED_OUT_NOTE), ended=END_SIGNED_OUT, erase=False)
+            self._enqueue("revoke", tokens["refresh"], unique=False)
+            return
+        if ahead is None:   # Whose it is can't be recorded first: kept unsaved, retried (``_settle``).
+            stored, problem, mutation = "failed", record_message(RecordError("io")), None
+        else:
+            self._tag(sid, fingerprint(tokens["refresh"]))
+            stored, problem = self._stored.write(tokens["refresh"])
+            mutation = self._stored.last_mutation
+        confirmed = mutation == MUTATION_CONFIRMED
         with self._lock:
             if epoch != self._epoch:  # Signed out or ended meanwhile: nothing of it is kept.
                 return
-            # The live token is only in this process: the others wait for it (team_refresh_marks). A sign-in no
-            # other process ever read from the store ("session" from the start) is this window's alone, as before.
-            unsaved = self._stored.vault is not None and (
+            unsaved = not confirmed and self._stored.vault is not None and (
                 stored == "failed" or (stored == "session" and self._shared_sign_in))
             self._unsaved = unsaved
-            if stored in {"saved", "unreadable"}:
+            if confirmed:
                 self._shared_sign_in = True
         if unsaved:
             self._take_holder()
-            if self._stored.failure_kind != "timeout":  # A timed-out call may still land later, over a newer token.
-                self._delete_if_used()
+        self._record_write_result(sid, tokens["refresh"], stored, mutation, erase=unsaved, share=tokens)
         self._release_holder_if_free()  # Also when a sign-out between ``_lock`` and the take cleared ``_unsaved``.
         self._update_if(epoch, stored=stored, save_problem=problem if unsaved else "")
-        if stored == "saved":
-            self._shared.write(tokens)
-        else:
-            self._shared.erase()
-
-    def _delete_if_used(self):
-        """Best effort, under the team lock: delete the stored token only when it is a used one (marked), so an
-        older build launched meanwhile finds no used token; never another sign-in's live, unmarked token."""
-        stored, problem = self._stored.read()
-        if not stored or problem:
-            return
-        try:
-            if marked(stored, self._record.state()[1]):
-                self._stored.delete()
-        except RecordError:
-            pass
-
-    def _give_up(self, token, epoch, revoke):
-        """Stop keeping an unsaved ``token``: it was used elsewhere, or belongs to an ended or replaced sign-in."""
-        with self._lock:
-            if epoch != self._epoch:  # Of an ended sign-in: the current one's state stays.
-                return
-            if self._refresh_token == token:
-                self._refresh_token = ""
-            self._unsaved = False
-        self._release_holder_if_free()
-        self._update(save_problem="")
-        if revoke:
-            self._enqueue("revoke", token, unique=False)
 
     def _settle(self, epoch, quitting=False):
         """``_commit``, with ``_committing`` cleared afterwards (``close`` waits while it is set)."""
@@ -299,12 +360,13 @@ class RefreshTasks:
     def _commit(self, epoch, quitting):
         """Commit a new sign-in, or retry saving this process's unsaved token (caller holds the team lock).
 
-        A new sign-in (``_pending_gen``) records its generation, then is stored. Nothing else of the older sign-in
-        changes: windows on it keep its stored token (adopting it under the new generation) until this one is
-        stored, so this window's failure to store it, or a quit, ends nothing of theirs. After ``close`` only
-        close's own last try commits. A sign-in or sign-out in another window since an unsaved token was issued
-        wins (the token is revoked and given up); so does a process that presented it after a store write
-        reported as failed landed after all (given up: it is used)."""
+        A new sign-in (``_pending_gen``) records its generation, its sign-in id and the token's write-ahead in one
+        record write, then is stored. Nothing else of the older sign-in changes: it stays current (its windows keep
+        renewing it) until this one's store write is confirmed, so this window's failure to store it, or a quit, ends
+        nothing of theirs. After ``close`` only close's own last try commits. An unsaved token whose sign-in has
+        ended or been replaced since (``team_signins.state``) is given up (revoked unless it is the stored one); so is
+        one a process presented after a store write reported as failed landed after all (given up: it is used). A
+        definitive failure deletes the consumed predecessor it replaced (``_erase_used``, evidence kept)."""
         if epoch != self._epoch:  # Of a sign-in that has ended: nothing of the current one is touched.
             return
         with self._lock:
@@ -314,70 +376,92 @@ class RefreshTasks:
             committing = self._pending_gen and not (self._closed and not quitting)
             if committing:
                 self._committing = True  # From the record write until the store write: ``close`` waits.
+        # A Sign Out that covers a browser sign-in not committed yet ends it first: abandoning stores nothing, so it
+        # needs no reservation (``team_signins.covers``; its id and acceptance time came with it).
+        if self._pending_gen and committing:
+            try:
+                if self._signed_out_since(self._pending_value()):
+                    self._abandon_sign_in(token, epoch)
+                    return
+            except RecordError:
+                pass   # Decided below with the record (kept unsaved meanwhile).
+        # One observation of the slot, after the reservation check, used for every decision below (quit included):
+        # a store call that may still land writes nothing.
+        if self._stored.shares and self._indoubt_live():
+            return
+        in_store, problem = self._stored.read() if self._stored.shares else (None, "")
+        unreadable = bool(problem)
+        settled = not unreadable and not self._indoubt_live()
         try:
             if self._pending_gen:  # Newer than any sign-in the record names (it also replaces an unusable one).
                 if not committing:
                     return
-                generation = self._record.bump()
+                if self._signed_out_since(self._pending_value()):   # The person signed out after it was accepted.
+                    self._abandon_sign_in(token, epoch)
+                    return
+                # A slot that can't be read is written over (the supported "unreadable" save) unless another live
+                # sign-in's first write is pending there (it may have landed unseen); an ended one's marker never blocks.
+                if unreadable and team_signins.blocking_pending(self._record.entry(), self._sid, self._ended_files()):
+                    return
+                # Its id (from acceptance) and the token's write-ahead in one write (a landed pending one confirmed first).
+                generation, sid = self._new_sign_in(token, "" if unreadable else in_store or "", sid=self._sid,
+                                                    accepted=self._accepted_at, seen=self._accepted_seen)
                 with self._lock:
                     if epoch != self._epoch:
                         return
-                    self._generation, self._pending_gen = generation, False
-            generation, spent = self._record.state()
+                    self._generation, self._pending_gen, self._sid = generation, False, sid
+            files, entry = self._ended_files(), self._record.entry()
         except RecordError:
             if self._pending_gen:
                 self._update_if(epoch, stored="session")  # This window's until it can be recorded and saved.
             return  # Kept, and tried again; nothing is presented meanwhile (``_choose``).
         if not self._unsaved:
             return
-        if not token or (marked(token, spent) and token != self._kept_marked):
-            self._give_up(token, epoch, revoke=False)
+        if not unreadable and not committing and self._stored.shares:
+            try:   # Confirm a landed pending item, or resolve an uncertain one absent once writes have settled.
+                self._reconcile(in_store or "", readable=True, settled=settled)
+                files, entry = self._ended_files(), self._record.entry()
+            except RecordError:
+                return
+        if token and not committing and self._stored.shares and self._older_move(entry):
+            self._give_up(token, epoch, revoke=False)   # An older build signed in or out since: as it does.
             return
-        if generation != self._generation:
-            # Replaced by a sign-in or sign-out elsewhere. If a timed-out write of it landed after all, the others
+        if token and team_signins.state(entry, self._sid, files) != team_signins.CURRENT:
+            # Its sign-in ended or was replaced elsewhere. If a timed-out write of it landed after all, the others
             # may be renewing it from the store: given up, not revoked (revoking would end their sign-in too). A
             # store that can't be read can't tell, so nothing is revoked then (the grant lapses unused).
-            in_store, unreadable = self._stored.read()
-            self._give_up(token, epoch, revoke=not unreadable and in_store != token)
+            tombstoned = (entry["signins"].get(self._sid) or {}).get("ended") is not None   # Never on an inference.
+            self._give_up(token, epoch, revoke=tombstoned and not unreadable and in_store != token)
+            return
+        if not token or (marked(token, entry["spent"]) and token != self._kept_marked):   # Presented elsewhere.
+            self._give_up(token, epoch, revoke=False)
             return
         self._take_holder()  # Again, in case an earlier take met another process's probe.
-        stored, problem = self._stored.read() if not quitting and not committing else (None, "")
-        if not problem and stored == token:  # A write that timed out landed after all.
-            stored, problem = "saved", ""
+        # A new sign-in's first write recorded its write-ahead with its generation.
+        ahead = True if committing else self._write_ahead(self._sid, token, None if unreadable else in_store,
+                                                          unreadable=unreadable)
+        if ahead is False:   # Its sign-in ended in another window: given up and revoked, never stored.
+            self._give_up(token, epoch, revoke=True)
+            return
+        if not unreadable and in_store == token:  # A write that timed out landed after all.
+            stored, problem, mutation = "saved", "", MUTATION_CONFIRMED
+        elif ahead is None:   # Not now (``_write_ahead``): kept unsaved and tried again.
+            return
         else:
+            self._tag(self._sid, fingerprint(token))
             stored, problem = self._stored.write(token)
-        saved = stored in {"saved", "unreadable"}
+            mutation = self._stored.last_mutation
+        confirmed = mutation == MUTATION_CONFIRMED
         with self._lock:
             if epoch != self._epoch:
                 return
-            if saved:
+            if confirmed:
                 self._unsaved, self._shared_sign_in = False, True
             rotated = self._rotated if committing and stored == "saved" else None
-        if rotated is not None and rotated["refresh"] == token:  # A sign-in just issued: its access too.
-            self._shared.write(rotated)
+        share = rotated if rotated is not None and rotated["refresh"] == token else None
+        self._record_write_result(self._sid, token, stored, mutation, erase=stored == "failed", share=share)
         self._release_holder_if_free()
-        self._update_if(epoch, stored=stored, save_problem="" if saved else problem)
-
-    def _take_holder(self):
-        """Hold ``team-unsaved.lock``; another process's ``held_elsewhere`` probe holds it for a moment, so retry."""
-        holder = self._record.holder
-        for _attempt in range(HOLDER_TRIES):
-            try:
-                if holder is None or holder.take():
-                    break
-            except OSError:
-                return  # The others then can't tell this window is alive; they still never present a marked token.
-            time.sleep(0.01)
-        self._release_holder_if_free()  # A sign-out or a save meanwhile cleared what it was taken for.
-
-    def _release_holder_if_free(self):
-        with self._lock:  # Checked and released together: a token unsaved meanwhile on another thread keeps it.
-            holder = self._record.holder  # ``_hand_off`` may detach it.
-            if not self._unsaved and not self._kept_marked and holder is not None:
-                try:
-                    holder.release()
-                except OSError:
-                    pass  # The OS releases it when this process ends.
+        self._update_if(epoch, stored=stored, save_problem="" if confirmed else problem)
 
     def _task_refresh(self, epoch):
         try:
@@ -403,80 +487,3 @@ class RefreshTasks:
                     self._settle(epoch)
             except LockTimeout:
                 return
-
-    def _save_at_quit(self, timeout):
-        """At quit: wait up to ``timeout`` s while a token is being presented, then try once more to save an unsaved
-        token (``QUIT_LOCK_WAIT`` for the locks). Never raises."""
-        start = time.monotonic()
-        while not self._refresh_lock.acquire(timeout=0.05):
-            held = self._unsaved or self._pending_gen or self._kept_marked
-            limit = timeout if self._presenting or self._committing else QUIT_LOCK_WAIT if held else 0
-            if time.monotonic() - start >= limit:
-                return
-        try:
-            if not (self._unsaved or self._pending_gen or self._kept_marked):
-                return
-            with self._lock:
-                epoch, kept = self._epoch, self._kept_marked
-            with self._process_lock(QUIT_LOCK_WAIT):
-                if kept:  # The console never used it: the others may present it after this process is gone.
-                    with contextlib.suppress(RecordError):
-                        self._record.unmark(kept)
-                        with self._lock:
-                            if self._kept_marked == kept:
-                                self._kept_marked = ""
-                        self._release_holder_if_free()
-                if self._unsaved or self._pending_gen:
-                    self._settle(epoch, quitting=True)
-        except Exception:  # noqa: BLE001 - quitting never fails here; the hand-off still runs (``close``).
-            return
-        finally:
-            self._refresh_lock.release()
-
-    def _hand_off(self):
-        """After ``close``: a token only this process holds goes to the next account here (an add-on reload), with
-        the holder lock, instead of being lost; at quit it ends with the process. Memory only, never stored."""
-        with self._lock:
-            token = self._refresh_token
-            keep = bool(token) and (self._unsaved or self._kept_marked == token or self._pending_gen)
-            entry = {"token": token, "generation": self._generation, "unsaved": self._unsaved,
-                     "kept": self._kept_marked == token, "pending": self._pending_gen,
-                     "shared": self._shared_sign_in, "holder": self._record.holder} if keep else None
-            if keep:  # First: the next account owns it now; nothing this closed one does releases it.
-                self._record.holder = None
-                self._unsaved, self._kept_marked, self._pending_gen = False, "", False
-            # Else a token being presented keeps its flags: its late answer is stored, or handed off, by their rules.
-            self._handed_off = True  # An answer that arrives after this hands its unsaved token off too.
-        if entry is None:
-            self._release_holder_if_free()
-            return
-        with _handoff_lock:
-            _handoff[(self.console_url, str(self._record.path))] = entry
-
-    def _take_handoff(self, epoch):
-        """At restore: adopt a token the previous account in this process handed off. True when one was adopted."""
-        with _handoff_lock:
-            entry = _handoff.pop((self.console_url, str(self._record.path)), None)
-            stale = [_handoff.pop(key) for key in list(_handoff)]  # One account per process: the others are gone.
-        for other in stale:
-            with contextlib.suppress(OSError):
-                if other["holder"] is not None:
-                    other["holder"].release()
-        if entry is None:
-            return False
-        if entry["holder"] is not None:
-            self._record.holder = entry["holder"]  # Still held by this process.
-        with self._lock:
-            stale = epoch != self._epoch
-            if not stale:
-                self._refresh_token, self._generation = entry["token"], entry["generation"]
-                self._unsaved, self._pending_gen = entry["unsaved"], entry["pending"]
-                self._shared_sign_in, self._kept_marked = entry["shared"], entry["token"] if entry["kept"] else ""
-        self._take_holder()  # Taken again: the old account may have handed it off before it took it.
-        return not stale
-
-    def _restore_message(self, problem):
-        """A restore found no stored token: wait for a window holding an unsaved one, else say why it is signed out."""
-        if not problem and self._record.holder_elsewhere():
-            return OFFLINE, Text(HELD_ELSEWHERE)
-        return None, Text(UNREADABLE, problem=problem) if problem else ""

@@ -43,6 +43,7 @@ void gpu::MTLTexture::mtl_texture_init()
   /* Status. */
   is_baked_ = false;
   is_dirty_ = false;
+  requires_readback_sync_ = false;
   resource_mode_ = MTL_TEXTURE_MODE_DEFAULT;
   mtl_max_mips_ = 1;
 
@@ -93,6 +94,7 @@ gpu::MTLTexture::MTLTexture(const char *name,
   /* Flag as Baked. */
   is_baked_ = true;
   is_dirty_ = false;
+  requires_readback_sync_ = true;
   resource_mode_ = MTL_TEXTURE_MODE_EXTERNAL;
 }
 
@@ -138,32 +140,45 @@ void gpu::MTLTexture::bake_mip_swizzle_view()
       mip_swizzle_view_ = nil;
     }
 
-    /* Use source texture to determine range limits. If we are using a GPU texture view, the range
-     * check should only validate the range */
-    const gpu::Texture *tex_view_src = this;
-    if (resource_mode_ == MTL_TEXTURE_MODE_TEXTURE_VIEW) {
-      tex_view_src = source_texture_;
-    }
-
-    /* Determine num slices */
+    /* Determine num slices without dereferencing source_texture_, which may have been destroyed
+     * while this texture view remains alive (GPU_texture_create_view contract). */
     int max_slices = 1;
     int num_slices = 1;
+    if (resource_mode_ == MTL_TEXTURE_MODE_TEXTURE_VIEW && texture_ != nil) {
+      if (texture_.textureType == MTLTextureTypeCube) {
+        max_slices = 6;
+      }
+      else if (texture_.textureType == MTLTextureTypeCubeArray) {
+        max_slices = int(texture_.arrayLength) * 6;
+      }
+      else {
+        max_slices = int(texture_.arrayLength);
+      }
+    }
     switch (type_) {
       case GPU_TEXTURE_1D_ARRAY:
-        max_slices = tex_view_src->height_get();
+        if (resource_mode_ != MTL_TEXTURE_MODE_TEXTURE_VIEW) {
+          max_slices = h_;
+        }
         num_slices = h_;
         break;
       case GPU_TEXTURE_2D_ARRAY:
-        max_slices = tex_view_src->depth_get();
+        if (resource_mode_ != MTL_TEXTURE_MODE_TEXTURE_VIEW) {
+          max_slices = d_;
+        }
         num_slices = d_;
         break;
       case GPU_TEXTURE_CUBE:
-        max_slices = 6;
+        if (resource_mode_ != MTL_TEXTURE_MODE_TEXTURE_VIEW) {
+          max_slices = 6;
+        }
         num_slices = 6;
         break;
       case GPU_TEXTURE_CUBE_ARRAY:
         /* d_ is equal to array levels * 6, including face count. */
-        max_slices = tex_view_src->depth_get();
+        if (resource_mode_ != MTL_TEXTURE_MODE_TEXTURE_VIEW) {
+          max_slices = d_;
+        }
         num_slices = d_;
         break;
       default:
@@ -1651,21 +1666,40 @@ void gpu::MTLTexture::read_internal(int mip,
 
   bool copy_successful = false;
   @autoreleasepool {
-
-    /* TODO(Metal): Verify whether we need some form of barrier here to ensure reads
-     * happen after work with associated texture is finished. */
-    GPU_finish();
-
     /** Determine source read texture handle. */
     id<MTLTexture> read_texture = texture_;
+    id<MTLTexture> owned_srgb_view = nil;
     /* Use texture-view handle if reading from a GPU texture view. */
     if (resource_mode_ == MTL_TEXTURE_MODE_TEXTURE_VIEW) {
       read_texture = this->get_metal_handle();
     }
     /* Create Texture View for SRGB special case to bypass internal type conversion. */
-    if (format_ == TextureFormat::SRGBA_8_8_8_8) {
+    if (format_ == TextureFormat::SRGBA_8_8_8_8 && read_texture != nil) {
       BLI_assert(internal_gpu_image_usage_flags_ & GPU_TEXTURE_USAGE_FORMAT_VIEW);
-      read_texture = [read_texture newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+      owned_srgb_view = [read_texture newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+      read_texture = owned_srgb_view;
+    }
+    if (read_texture == nil) {
+      MTL_LOG_ERROR("gpu::MTLTexture::read_internal - Failed to obtain Metal texture handle.");
+      dest_buf->free();
+      return;
+    }
+
+    /* For standard Metal-tracked textures produced on the main command queue, ending any active
+     * encoder and relying on Metal's same-queue hazard tracking guarantees prior writes (render
+     * passes, compute image stores, blits) complete before the readback copy without an extra
+     * pre-copy GPU_finish() stall. Retain the full GPU_finish() for external/untracked/heap
+     * textures. */
+    const bool is_external = (resource_mode_ == MTL_TEXTURE_MODE_EXTERNAL) ||
+                             requires_readback_sync_;
+    const bool is_tracked_same_queue =
+        !is_external && (read_texture != nil) && (read_texture.heap == nil) &&
+        (read_texture.hazardTrackingMode != MTLHazardTrackingModeUntracked);
+    if (is_tracked_same_queue) {
+      ctx->main_command_buffer.end_active_command_encoder();
+    }
+    else {
+      GPU_finish();
     }
 
     /* Perform per-texture type read. */
@@ -1978,6 +2012,12 @@ void gpu::MTLTexture::read_internal(int mip,
           num_output_components);
     }
 
+    /* Release temporary sRGB view if allocated. */
+    if (owned_srgb_view != nil) {
+      [owned_srgb_view release];
+      owned_srgb_view = nil;
+    }
+
     /* Release destination buffer. */
     dest_buf->free();
   }
@@ -2118,6 +2158,8 @@ bool gpu::MTLTexture::init_internal(gpu::Texture *src, bool use_stencil)
   texture_ = mtltex->texture_;
   BLI_assert(texture_);
   [texture_ retain];
+  requires_readback_sync_ = (mtltex->resource_mode_ == MTL_TEXTURE_MODE_EXTERNAL) ||
+                            mtltex->requires_readback_sync_;
 
   /* Flag texture as baked -- we do not need explicit initialization. */
   is_baked_ = true;

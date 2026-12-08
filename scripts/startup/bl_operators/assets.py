@@ -2,8 +2,6 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-from __future__ import annotations
-
 import bpy
 from bpy.types import Operator
 from bpy.app.translations import (
@@ -155,7 +153,15 @@ class ASSET_OT_open_containing_blend_file(Operator):
         import subprocess
 
         cli_args = [bpy.app.binary_path, str(filepath)]
-        self._process = subprocess.Popen(cli_args)
+        # Angelo: another Angelo gets the environment the person's launch gave this one (angelo_agent.app_launch:
+        # on Linux the package's library folder and the launcher's TBB preload).
+        try:
+            from angelo_agent.app_launch import child_environment
+        except ImportError:
+            env = None
+        else:
+            env = child_environment(None, bpy.app.binary_path)
+        self._process = subprocess.Popen(cli_args, env=env)
 
 
 class ASSET_OT_browse_containing_blend_file(Operator):

@@ -56,9 +56,36 @@ def draw(state, scroll):
 
 
 def _set(scrolls, session, state, value):
-    scrolls[session] = max(0, min(state.get("max_scroll", 0), value))
+    old = state.get("history_scroll", scrolls.get(session, 0))
+    new = max(0, min(state.get("max_scroll", 0), value))
+    scrolls[session] = state["history_scroll"] = new   # The view's own.
+    if new != old:
+        state["transcript_scroll_gen"] = state.get("transcript_scroll_gen", 0) + 1
+        from . import chat_welcome_scroll
+        chat_welcome_scroll.cancel_band_arm(state, "transcript")
     state["scroll_time"] = time.monotonic()
     _fade_later()
+
+
+def end_bar_drag(state, commit=True, owner=None):
+    """A drag of the transcript's bar ends, its release landing anywhere (``composer_input.end_drag`` runs for every
+    release, in the chat or not): at either end of the loaded page the history moves to that end of the conversation
+    (the thumb at the top: the first page; at the bottom: the latest), and the bar fades later. ``commit`` False: a
+    cancel, no release (the window lost focus): the drag ends where it is, no page step. It pages only in the chat area
+    (``owner``: its ``as_pointer``) and conversation the drag began in. False with no drag."""
+    drag = state.pop("scroll_drag", None)
+    if drag is None:
+        return False
+    began = drag[2] if len(drag) > 2 else (None, None)
+    commit = commit and began[1] == state.get("session") and (owner is None or began[0] == owner)
+    start, end, count = state.get("history_range", (0, 0, 0))
+    current = state.get("history_scroll", 0)
+    if commit and ((current >= state.get("max_scroll", 0) and start > 0) or (current <= 0 and end < count)):
+        from . import chat_history
+        chat_history.move(state, "first" if current > 0 else "latest")
+    state["scroll_time"] = time.monotonic()
+    _fade_later()
+    return True
 
 
 def _redraw_chats():
@@ -83,13 +110,15 @@ def _fade():
 
 def handle(event, state, area, x, y, session, scrolls, scale=1.0):
     geometry = _geometry(state)
+    viewport = state.get("message_viewport")
     if event.type == 'TRACKPADPAN':
-        viewport = state.get("message_viewport")
         if not viewport or not viewport[1] <= y <= viewport[1] + viewport[3]:
             return False
     if event.type in scroll_input.SCROLL_EVENTS:
         # Measured up from the newest row: the view moving up (earlier rows) is a larger scroll.
-        delta = scroll_input.view_up(event, 66, scale)
+        # A short viewport can show one text line. Leave enough overlap between wheel positions to land on it.
+        step = min(66, max(1, viewport[3] - state.get("font_size", 12) - 4)) if viewport else 66
+        delta = scroll_input.view_up(event, step, scale)
         current = scrolls.get(session, 0)
         start, end, count = state.get("history_range", (0, 0, 0))
         if ((delta > 0 and current >= state.get("max_scroll", 0) and start > 0)
@@ -118,15 +147,8 @@ def handle(event, state, area, x, y, session, scrolls, scale=1.0):
             area.tag_redraw()
         return hover == "bar"
     if event.type == 'LEFTMOUSE' and event.value == 'RELEASE' and drag:
-        state.pop("scroll_drag", None)
-        start, end, count = state.get("history_range", (0, 0, 0))
-        current = scrolls.get(session, 0)
-        if ((current >= state.get("max_scroll", 0) and start > 0)
-                or (current <= 0 and end < count)):
-            from . import chat_history
-            chat_history.move(state, "first" if current > 0 else "latest")
-        state["scroll_time"] = time.monotonic()
-        _fade_later()
+        state["history_scroll"] = scrolls.get(session, 0)
+        end_bar_drag(state)
         area.tag_redraw()
         return True
     if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and geometry and state.get("scroll_hover") == "bar":
@@ -136,7 +158,7 @@ def handle(event, state, area, x, y, session, scrolls, scale=1.0):
         _, ty, _, th = _thumb_rect(geometry, scrolls.get(session, 0))
         if not ty <= y <= ty + th:  # The track: jump so the thumb centres on the pointer.
             _set(scrolls, session, state, (y - thumb / 2 - track[1]) / max(1, track[3] - thumb) * max_scroll)
-        state["scroll_drag"] = (y, scrolls.get(session, 0))
+        state["scroll_drag"] = (y, scrolls.get(session, 0), session)   # session: (its area, its conversation).
         area.tag_redraw()
         return True
     return False

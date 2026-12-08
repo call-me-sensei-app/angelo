@@ -249,11 +249,16 @@ class ScrollSectionTests(unittest.TestCase):
 
     def test_the_section_scrolls_and_what_follows_it_stays_put(self):
         full = self.build(kit.UiState())
-        self.assertNotIn("body", full.scroll)
+        # Unlimited, the card is taller than its view: Builder.place narrows its own section to the room it found
+        # (card_kit_fit.relimit), so the heading and OK stay put; its height before that is the content the limited
+        # section scrolls through.
+        self.assertIn("body", full.scroll)
+        self.assertNotIn("card", full.scroll)
+        self.assertLessEqual(full.card[3], 600 - kit.card_kit_fit.EDGE + 1e-6)
         plan = self.build(kit.UiState(), 500)
         self.assertEqual(plan.card[3], 500)
         box = plan.scroll["body"]
-        self.assertAlmostEqual(box["content"] - box["visible"], full.card[3] - 500)
+        self.assertAlmostEqual(box["content"] - box["visible"], full.full_height - 500)
         rows = {v: r for r, a, v in plan.hits if a == "row"}
         self.assertIn(0, rows)
         self.assertNotIn(29, rows)                   # below the window: not clickable

@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "GHOST_ISystem.hh"
 
 #include "GHOST_Buttons.hh"
@@ -242,6 +244,15 @@ class GHOST_System : public GHOST_ISystem {
    */
   inline GHOST_WindowManager *getWindowManager() const;
 
+  /**
+   * How many times a window was activated or deactivated (the keyboard moved), counted as the events
+   * are pushed, on any thread. A pointer crossing is no change.
+   */
+  uint64_t keyboardFocusChanges() const
+  {
+    return keyboard_focus_changes_.load(std::memory_order_relaxed);
+  }
+
 #ifdef WITH_INPUT_NDOF
   /**
    * \return A pointer to our n-degree of freedom manager.
@@ -287,6 +298,9 @@ class GHOST_System : public GHOST_ISystem {
 
   /** The event manager. */
   GHOST_EventManager *event_manager_;
+
+  /** #keyboardFocusChanges. */
+  std::atomic<uint64_t> keyboard_focus_changes_ = 0;
 
 #ifdef WITH_INPUT_NDOF
   /** The N-degree of freedom device manager */

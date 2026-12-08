@@ -13,6 +13,7 @@ keyconfig preset reload keeps them.
 """
 
 from collections import namedtuple
+from .rna_fields import property_declarations
 
 Shortcut = namedtuple("Shortcut", "idname chord keymap space_type", defaults=("Window", 'EMPTY'))
 
@@ -26,6 +27,9 @@ WINDOW_SHORTCUTS = (DIRECTOR, CHAT)
 # search ever names it: only DIRECTOR is shown.
 DIRECTOR_VIEWPORT = Shortcut("angelo.director_toggle_viewport", {"type": 'D', "ctrl": True, "alt": True},
                              "3D View", 'VIEW_3D')
+# The Quick Helpers wheel (helper_wheel), over the 3D view: Shift+Q. Free in every Object, Edit and generic 3D view
+# keymap of Blender's (Grease Pencil's edit and paint modes keep it for multiframe editing), held while choosing.
+HELPER_WHEEL = Shortcut("angelo.helper_wheel", {"type": 'Q', "shift": True}, "3D View", 'VIEW_3D')
 
 
 def add(keyconfig, shortcut):
@@ -68,6 +72,6 @@ def bound(idname):
     item = _item(idname)
     if item is None:
         return None
-    name = bpy.types.Event.bl_rna.properties["type"].enum_items[item.type].name
+    name = property_declarations(bpy.types.Event.bl_rna)["type"].enum_items[item.type].name
     return {"ctrl": item.ctrl == 1, "alt": item.alt == 1, "shift": item.shift == 1, "oskey": item.oskey == 1,
             "type": item.type, "name": name}

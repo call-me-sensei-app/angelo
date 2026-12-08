@@ -19,7 +19,7 @@ from . import planning_state as S
 from . import planning_text as T
 from .chat_settings import clean_options, planning, stored_options
 from .display_text import Text
-from .planning_spec import PROPOSE, START, TOOL_NAME, validate_plan
+from .planning_spec import PLANNING_NOTE, PROPOSE, START, TOOL_NAME, validate_plan
 from .ui_text import notice
 
 OBSERVED = "plan_mode"   # Model-visible (never translated): the observation's state field while a chat plans.
@@ -111,8 +111,7 @@ def execute(controller, window, arguments):
             raise ValueError(refusal)
         started = start(controller)
         cancelled = getattr(controller, "_plan_cancelled", None) or []
-        return {"status": PLANNING, "note": ("This chat is read only now. Research and inspect; end the planning "
-                                             "turn with angelo_plan PROPOSE." if started else
+        return {"status": PLANNING, "note": ("This chat is read only now. " + PLANNING_NOTE if started else
                                              "Already planning: the chat stays read only until the person's Go.")
                 + (" " + S.cancelled_sentence(cancelled) if started and cancelled else "")}
     if args["action"] == PROPOSE and not is_planning(controller):
@@ -183,8 +182,9 @@ def _check_go(controller, call_id, approach, approval):
         raise ValueError("No such approach in this plan")
     if approval == "AUTO_BOUNDED":
         from . import managed_policy
-        if managed_policy.current().require_ask_for_edits:
-            raise Refusal(Text(T.NO_AUTO))
+        policy = managed_policy.current()
+        if policy.require_ask_for_edits:   # Before a required team sign-in: to sign in (delta review S1).
+            raise Refusal(managed_policy.off_reason(policy, "require_ask_for_edits", T.NO_AUTO))
     if controller.turn_running():
         raise Refusal(Text(T.BUSY))
     from . import edit_tool_hold

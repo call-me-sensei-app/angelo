@@ -76,6 +76,8 @@ class FakeObject:
     def as_pointer(self):
         return self.pointer
 
+    session_uid = property(lambda self: self.pointer + 100000)   # Blender's data-blocks have one; never the pointer.
+
     def copy(self):
         return FakeObject(self.main, self.name, self.type, self.data, self.users_collection)
 
@@ -93,6 +95,8 @@ class FakeCamera:
     def as_pointer(self):
         return self.pointer
 
+    session_uid = property(lambda self: self.pointer + 100000)
+
     def copy(self):
         return FakeCamera(self.name)
 
@@ -103,6 +107,8 @@ class FakeCollection:
 
     def as_pointer(self):
         return self.pointer
+
+    session_uid = property(lambda self: self.pointer + 100000)
 
 
 class Context:

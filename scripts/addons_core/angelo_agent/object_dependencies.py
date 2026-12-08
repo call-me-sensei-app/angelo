@@ -41,6 +41,8 @@ from .rna_schema import (STRUCT_DEPTH, descends as _descends, object_properties 
                          pointer_properties as _pointer_properties, properties as _properties)
 from .dependency_paths import (INCOMPLETE, overlaps, path_root, read_ids, reads_matrix,  # noqa: F401 (path_root)
                                time_setting, variable_roles)
+from .program_custom_values import _uid
+from .rna_fields import read_optional
 
 PLACEMENT, SHAPE = "placement", "shape"
 # A pose bone's constraint may also solve a chain to still targets.
@@ -48,20 +50,20 @@ POSE_CONSTRAINTS = PLACEMENT_CONSTRAINTS | {"IK"}
 
 
 class Dependencies:
-    """``objects``: every other object reached, once, in walk order; ``scenes``: ``(scene, path root)`` a driver
-    reads (``*``: any of its settings);
-    ``time``: something reached reads the frame (or the walk was cut short); ``complete``: the walk reached
-    everything within its limit."""
+    """``objects``: every other object reached, once, in walk order; ``shaped``: the keys (``as_pointer``) of those
+    other objects (never the walk's own root) reached for their shape (their evaluated geometry or pose), not only
+    their placement (Flesh's cycle check, Hand Grab's follows test); ``scenes``: ``(scene, path root)`` a driver reads
+    (``*``: any of its settings); ``time``: something reached reads the frame (or the walk was cut short);
+    ``complete``: the walk reached everything within its limit."""
 
-    __slots__ = ("objects", "scenes", "time", "complete")
+    __slots__ = ("objects", "shaped", "scenes", "time", "complete")
 
     def __init__(self):
-        self.objects, self.scenes, self.time, self.complete = [], [], False, True
+        self.objects, self.shaped, self.scenes, self.time, self.complete = [], set(), [], False, True
 
 
 def _key(obj):
-    pointer = getattr(obj, "as_pointer", None)
-    return pointer() if callable(pointer) else id(obj)
+    return _uid(obj)
 
 
 def _is_object(value):
@@ -78,7 +80,7 @@ def _structs(struct, collections=True, depth=STRUCT_DEPTH):
     for prop in _pointer_properties(struct, walked=True):  # rna_schema: only pointers that can lead to an Object.
         if prop.type == "COLLECTION" and not collections:
             continue
-        value = getattr(struct, prop.identifier, None)
+        value = read_optional(struct, prop.identifier)
         items = list(value or ()) if prop.type == "COLLECTION" else [value]
         for item in items:
             # IDs are walked as objects. A value's own type decides whether it is read (rna_schema.descends).
@@ -92,10 +94,36 @@ def object_pointers(struct, collections=True):
     found = []
     for item in _structs(struct, collections):
         for identifier, kind in _object_properties(item):
-            value = getattr(item, identifier, None)
+            value = read_optional(item, identifier)
             if value is not None:
-                found.extend(list(getattr(value, "all_objects", ())) if kind == "Collection" else [value])
+                found.extend(list(read_optional(value, "all_objects", ())) if kind == "Collection" else [value])
     return found
+
+
+def _implicit_cameras(constraint, owner, root=None, scenes=None):
+    """The scene cameras a constraint reads with no pointer of its own: Blender's graph gives Object Solver, and a
+    Follow Track with a clip (or the active clip) and a track, an edge from the transform of the camera of the scene
+    being built (``deg_builder_relations.cc``, ``depends_on_camera``). That is the scene whose graph reaches the owner,
+    which need not be one the owner is in (a parent linked to no scene is still built through its child): each scene
+    the owner is in counts, and each scene the walk's own object (``root``) is in. ``scenes``, when given, are the
+    only graphs that matter (the caller's: Flesh's cycle forms only in a scene holding the body), and only their
+    cameras count."""
+    kind = getattr(constraint, "type", "")
+    if kind == "FOLLOW_TRACK":
+        if not ((getattr(constraint, "clip", None) is not None or getattr(constraint, "use_active_clip", False))
+                and getattr(constraint, "track", "")):
+            return []
+    elif kind != "OBJECT_SOLVER":
+        return []
+    cameras = []
+    if scenes is None:
+        scenes = list(getattr(owner, "users_scene", ()))
+        scenes += [s for s in getattr(root, "users_scene", ()) if s not in scenes]
+    for scene in scenes:
+        camera = getattr(scene, "camera", None)
+        if camera is not None and camera not in cameras:
+            cameras.append(camera)
+    return cameras
 
 
 def _reads_subtarget(struct):
@@ -139,10 +167,11 @@ def _kind(block):
 
 def _scene_root(scene, block):
     """The scene setting that points at ``block`` (``world``), else ``*``."""
+    kind, uid = _kind(block), _key(block)
     for prop in _pointer_properties(scene):
         if prop.type == "POINTER":
-            value = getattr(scene, prop.identifier, None)
-            if value is not None and _key(value) == _key(block):
+            value = read_optional(scene, prop.identifier)
+            if value is not None and _kind(value) == kind and _key(value) == uid:
                 return prop.identifier
     return "*"
 
@@ -158,10 +187,13 @@ def _direct_pointers(struct):
     return found
 
 
-def walk(obj, limit, roles=(PLACEMENT,), position_only=False):
+def walk(obj, limit, roles=(PLACEMENT,), position_only=False, relations=False, scenes=None):
     """The ``Dependencies`` of ``obj`` in ``roles``; more than ``limit`` objects ends the walk incomplete.
 
     ``position_only``: only ``obj``'s world position matters (an orbit's camera), not its rotation.
+    ``relations``: the edges Blender's dependency graph builds, not only what is in effect now: a muted or
+    zero-influence constraint still has its relation (Flesh's cycle check), so it is followed too.
+    ``scenes``: the graphs that matter for a constraint's implicit scene camera (``_implicit_cameras``).
     """
     found, seen, order, queue = Dependencies(), set(), set(), [(obj, role) for role in roles]
     budget, graphs, scanned, blocks, owned = [MAX_FRAME_SCAN_NODES], set(), set(), set(), {}
@@ -325,21 +357,26 @@ def walk(obj, limit, roles=(PLACEMENT,), position_only=False):
             else:
                 data_block(block)
 
-    def constraint(item, allowed):
-        if getattr(item, "mute", False) or getattr(item, "influence", 1.0) == 0.0:
+    def constraint(item, allowed, owner):
+        if not relations and (getattr(item, "mute", False) or getattr(item, "influence", 1.0) == 0.0):
             return  # Keyed or driven mute and influence are the owner's animation, found already.
         known = item.type in allowed
         found.time |= not known  # Follow Path, Shrinkwrap, the trackers...: a shape or the time itself.
         shape = not known or _reads_subtarget(item)
         for target in object_pointers(item):
             reach(target, PLACEMENT, *((SHAPE,) if shape else ()))
+        for camera in _implicit_cameras(item, owner, obj, scenes):
+            reach(camera, PLACEMENT)   # No pointer of its own: the graph's edge from the scene's camera.
 
     def graph(tree):
         """A Geometry Nodes group and the groups nested in it: their time and every Object they point at."""
-        if tree is None or tree in scanned:
+        if tree is None:
             return
-        scanned.add(tree)
-        if tree not in graphs:  # One scan per walk, however many modifiers share the group.
+        uid = _key(tree)
+        if uid in scanned:
+            return
+        scanned.add(uid)
+        if uid not in graphs:  # One scan per walk, however many modifiers share the group.
             found.time |= not _graph_frame_independent(tree, graphs, budget)
         animation(tree)
         for node in getattr(tree, "nodes", ()):
@@ -356,6 +393,8 @@ def walk(obj, limit, roles=(PLACEMENT,), position_only=False):
         if (_key(item), role) in seen:
             continue  # A cycle adds no time of its own.
         seen.add((_key(item), role))
+        if role == SHAPE and item is not obj:
+            found.shaped.add(_key(item))
         rotation_free = position_only and item is obj and role == PLACEMENT and all(
             entry.type in ROTATION_ONLY_CONSTRAINTS for entry in getattr(item, "constraints", ())
             if not getattr(entry, "mute", False) and getattr(entry, "influence", 1.0) != 0.0)
@@ -368,7 +407,7 @@ def walk(obj, limit, roles=(PLACEMENT,), position_only=False):
                 reach(parent, PLACEMENT, *((SHAPE,) if hangs else ()))
             for entry in getattr(item, "constraints", ()):
                 if not rotation_free:
-                    constraint(entry, PLACEMENT_CONSTRAINTS)
+                    constraint(entry, PLACEMENT_CONSTRAINTS, item)
             continue
         data = getattr(item, "data", None)
         animation(data)
@@ -384,12 +423,19 @@ def walk(obj, limit, roles=(PLACEMENT,), position_only=False):
         for target in object_pointers(data, collections=False) if data is not None else ():
             reach(target, PLACEMENT, SHAPE)
         for target in _direct_pointers(item):  # An instanced collection: its own pointers, never nested settings.
+            if relations and target is getattr(item, "parent", None):
+                # The graph's edges (Flesh): an Object parent is placement, and shape only when the item hangs from it
+                # (above). In every other walk (relations=False) an item visited for its SHAPE still reads its
+                # parent's shape, as R11 did, so a prop parented to an armature object follows its pose
+                # (hand_grab_drive._follows asks both roles; reviews of 46484ba7a97 MUST 1 and a4ea29ae04e NIT).
+                continue
             reach(target, PLACEMENT, SHAPE)
         pose = getattr(item, "pose", None)
         for bone in getattr(pose, "bones", ()) if pose is not None else ():
             for entry in bone.constraints:
-                constraint(entry, POSE_CONSTRAINTS)
+                constraint(entry, POSE_CONSTRAINTS, item)
     if position_only and itself[0] and (rotation_ignored[0] or any(
             entry.type in ROTATION_ONLY_CONSTRAINTS for entry in getattr(obj, "constraints", ()))):
-        return walk(obj, limit, roles, position_only=False)  # Its rotation is read back: it can place it.
+        # Its rotation is read back: it can place it.
+        return walk(obj, limit, roles, position_only=False, relations=relations, scenes=scenes)
     return found

@@ -53,6 +53,8 @@ def object_state(obj):
     from .program_fields import transform_values
     groups = getattr(obj, "vertex_groups", None)
     state = {name: getattr(obj, name, None) for name in OBJECT_INDEXES}
+    active_key = getattr(obj, "active_shape_key", None)
+    state["active_shape_key"] = active_key.name if active_key is not None else None
     if hasattr(obj, "matrix_parent_inverse"):  # Observation stand-ins have no transforms.
         state["transforms"] = transform_values(obj)
         state["parent_inverse"] = [list(row) for row in obj.matrix_parent_inverse]
@@ -73,12 +75,30 @@ def _constraint_values(constraint):
     return [constraint.name, constraint.type, _rna_values(constraint, budget=fingerprint_budget())]
 
 
+def _skin_flag_read(mesh, attrs, name, count):
+    """Read an optional POINT BOOLEAN skin flag attribute read-only (default False when absent)."""
+    from . import native_fingerprint
+    values = array("b", [0]) * count
+    if not count or attrs is None or attrs.get(name) is None:
+        return values
+    return values if native_fingerprint.mesh_attribute_read(mesh, name, "POINT", "BOOLEAN", values) else None
+
+
 def skin_state(mesh):
-    """Skin radii and root/loose marks (a CustomData layer, not an attribute), or None without one."""
+    """Skin radii and root/loose marks, read without detaching shared or SingleData attributes."""
     layers = getattr(mesh, "skin_vertices", None)
     if not layers:
         return None
     data = layers[0].data
+    count = len(data)
+    from . import native_fingerprint
+    radii = array("f", [0.0]) * (count * 2)
+    if count == 0 or native_fingerprint.mesh_attribute_read(mesh, "skin_modifier_radius", "POINT", "FLOAT2", radii):
+        attrs = getattr(mesh, "attributes", None)
+        root = _skin_flag_read(mesh, attrs, "skin_modifier_root", count)
+        loose = _skin_flag_read(mesh, attrs, "skin_modifier_loose", count)
+        if root is not None and loose is not None:
+            return [radii.tobytes().hex(), root.tobytes().hex(), loose.tobytes().hex()]
     return [_read(data, "radius", "f", 2).tobytes().hex(), _read(data, "use_root", "b", 1).tobytes().hex(),
             _read(data, "use_loose", "b", 1).tobytes().hex()]
 
@@ -184,6 +204,10 @@ def commit_object_state(original, staged, journal, error_type):
     must already have them (staging refuses to create them).
     """
     for name in OBJECT_INDEXES:
+        if name == "active_shape_key_index" and getattr(getattr(original, "data", None), "shape_keys", None) is not None:
+            from .program_transfers import transfer_active_shape_key
+            transfer_active_shape_key(original, staged, journal, error_type=error_type)
+            continue
         value = getattr(staged, name)
         if getattr(original, name) != value:
             journal.append((original, name, getattr(original, name)))

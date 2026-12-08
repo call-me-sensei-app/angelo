@@ -56,10 +56,98 @@ Editor and conversations
   handle, a collection's object count, ``missing`` for a deleted item), an event field sent with every message
   (``context_ledger.EVENT_OBSERVATION_KEYS``). Objects named literally are flagged in the objects list as before. A
   worker's chat resolves no picks (its document is a copy with other ids). Not on the Rules page.
+* **What the chat paints over its own controls takes every interaction inside it** (2.2.0, ``chat_covers``,
+  ``chat_cover_input``): the @ list (over the transcript and the Changes pill), the blocked-tool notice (over the
+  pills), the approval pointer (over transcript rows), the Rules page (where it paints, however short the viewport), a
+  tooltip (the disabled Send's over Changes, the Fast mode tip, or a + menu tip) are covers. A menu tip owns its
+  rectangle even where it extends past the panel or appears under a stationary pointer. Its text may shorten
+  to fit above or below the anchor, so the anchor stays clickable and keyboard-accessible. If neither side holds a
+  whole tooltip line, the picker keeps the anchor and leaves out the bubble. Each cover takes its
+  rectangle out of every hit drawn before it (``canvas_focus.occlude``: draw order is z-order), so neither the
+  pointer, Tab nor C's consent regions find a control beneath it; its own controls go first, and an inert hit takes a
+  press on the rest of it. What is painted later and is no cover (the composer) takes its rectangle from the covers
+  and hits before it (``paint_over``), so input follows paint order. With the pointer on a cover only the cover
+  answers: a press goes to its hits and a move to its hover; a stray release, a double-click, a file drop, the wheel,
+  the trackpad and other buttons move nothing beneath it, while a gesture begun beside it keeps only its own motion
+  and release. A painted popover tooltip also takes pointer events while the popover is open. A popover that closes
+  keeps its panel and tip as covers until the next frame, and a popover key acts
+  only on a row it still shows. The open @ list has first refusal on its keys (Tab picks its row). A transcript-bar
+  drag pages only when its release lands in that chat. A timed cover's controls come back when it lapses (one
+  cancellable redraw per chat, the area looked up through ``live_windows`` when it fires). A reveal's shield pads the
+  pointer pill as painted. C gets the keyboard focus only for a control the frame still shows (a popover's too), a key
+  held on a control that went is let go (its arm too, so it never fires when the control comes back before the
+  key-up, and when the window loses the keyboard: ``chat_input_routing.window_left``), the chat acts on Return's own
+  press only—and on Space's own press wherever Space activates a canvas or popover control (such as Fast or
+  Approval)—never its auto-repeat (no send, newline, @ row or popover control: a key held through a click into the
+  draft, another pane or a closing popover does nothing; ``composer_input.fresh``). Its own press is one made while
+  the key was up, as the chat's window recorded it (``canvas_focus.note_key``, every event the window's chat handler
+  sees; a platform's repeat flag alone is not trusted: X11 resets it when the pointer re-enters a window), and a
+  control's activation belongs to the press that armed it: a release after another press of the key (its first
+  key-up over another editor) fires nothing. A held Space still types in a popover's search or rename field; a held Tab
+  commits no @ row (Shift+Tab, which the list declines, keeps navigating). A key silent for ``canvas_focus.STALE`` (1 s;
+  auto-repeat is faster) was let go where the window could not see it, so a missed key-up costs no deliberate tap
+  made more than a second after the key's last event (one made sooner counts as held: see the limits below).
+
+  Stated limits (the chat's window sees only its own events), each against 2.2.0, which sent the draft on every
+  Return repeat and fired an armed control on any later key-up of its key:
+
+  - A modal over the 3D view (What's New) that takes a key-up and the next press: an armed Send can still fire on the
+    second key-up over the chat. 2.2.0 does the same in this corner.
+  - X11 with click-to-focus: a repeat the system no longer flags, in a window that never saw the key go down, counts
+    as one press (one send at most). 2.2.0 sends on every repeat there.
+  - Tab held over another editor and brought over the chat moves the chat's focus on its repeats, as in 2.2.0; with @
+    suggestions open its repeats do nothing (2.2.0 picks the highlighted row; the X11 case below excepted), while held
+    Shift+Tab still navigates.
+  - A Space repeat only the window's record knows is held arms or activates no chat or popover control (closed:
+    ``own_press`` / ``composer_input.fresh``); text fields keep repeated spaces, as in 2.2.0.
+  - A key-up the chat's window never saw (a modal over the 3D view took it): a fresh press of that key within a
+    second of its last event counts as held, so that press arms nothing new, and its key-up can fire the control the
+    first press armed (2.2.0 sends once in this sequence too).
+  - A press the chat's window never saw (the first key-up seen over another editor, then a modal over the 3D view
+    takes the next press): that press's key-up over the chat can fire the control the first press armed, as 2.2.0
+    does.
+  - X11 with a repeat delay over one second and the pointer leaving and re-entering before the first repeat: that
+    unflagged repeat counts as a press (one newline or send; a held Tab with @ suggestions open picks the highlighted
+    row once); 2.2.0 acts on every repeat.
+  - An interface lock (a queued render) hides the window switch from the chat: an armed control can fire on the
+    key-up after it, as in 2.2.0.
+
+  Any frame that fails to draw (its offscreen included) withdraws the chat's regions from C. A cover's own controls that overlap go by paint order, and a closed popover stays a full
+  cover until the next frame. While any panel other than a tooltip is on the chat (the @ list, a notice, the approval
+  pointer, the Rules page), no grant in the chat takes a press: C asks for a fresh move onto it once the panel goes,
+  and a grant that was under the pointer when the panel came stays out until the pointer leaves it once. A timed
+  shield (an approval's reveal, a renewed card) is no cover: as before, its inert hit takes the press first and the
+  grants under it stay C's regions, whose own second of arming runs with the shield's; a grant on a pixel a cover
+  paints, or overlapping a control a cover cut, is left out. Known limits as in 2.1 (unchanged by the covers): the
+  grant hint ("Move onto the button") is no cover, so what it paints over keeps its input; a popover another window's
+  popover displaced, and the sub-pixel edge of a closed popover at a fractional scale, are no cover until the next
+  frame; Return on a Conversations row wheeled out of view opens it; a file dropped on an open popover attaches; a
+  right release in a read-only chat reaches the Console; a transcript-bar drag carried into a neighbouring editor
+  loses its last moves. On exact edges (review ag1-0301, constructed): a press exactly on an open picker's top or
+  right boundary, where no tooltip covers it (a tooltip takes presses first), dismisses it, and a wheel exactly on
+  its tooltip's top or right boundary can scroll the picker; the modal still takes either event before the
+  transcript. A grant (an Approve, a script allowance, Plan's Go) a cover touches at all is dropped whole,
+  never cut to a strip, and a grant's region is exactly what it was before covers, so no grant gains a pixel, aim or
+  place under the cap (``consent_cap``: past ``grant_guard.MAX_REGIONS`` the surface's own order stands, and a grant a
+  cover moved forward stays out). Other controls' regions are the whole pixels inside each strip and inside the
+  earlier truncation (``consent_cap.inward``). Proof: ``test_blender_chat_overlays_gui`` (real window presses, left to
+  right, at a 0.7 interface scale and right to left; F5final16's add-on fails it) and ``test_native_chat_covers``.
 
 Transcript
 ==========
 
+* Drag across the text in a sent message or reply to select a passage. Ctrl+C
+  on Windows and Linux or Cmd+C on macOS copies the selection. With a message
+  selected, Ctrl+A or Cmd+A selects its text. Click the composer to edit the
+  draft again. Use a reply or code block’s Copy button to copy it in full.
+  The range belongs to that message and area. Redrawing the same text with
+  the same layout keeps the range, including after a wrap cache eviction.
+  If the message or its text layout changes, the range expires and clipboard
+  shortcuts leave the draft alone until focus changes. Recreating the input
+  handler preserves the focused composer's range in the same conversation
+  and takes the same platform clipboard aliases as a running handler.
+  When a notice, the picture viewer or Welcome takes a drag's release, chat
+  keeps the range up to the last position it received and ends the gesture.
 * Assistant replies render their markdown natively (``markdown_blocks`` parses,
   ``chat_replies`` lays out and draws): paragraphs, headings, bullet and
   numbered lists, block quotes, inline code as a mono chip, teal links (opened
@@ -98,7 +186,18 @@ Transcript
   (``gpt_launch.rst``, "Failed turns, provider limits and the one resend").
   Display only: the stored row and what the agent sees never change. The
   reconnect row above the composer reserves its height, so a long transcript
-  ends above it.
+  ends above it. A short saved chat keeps a compact scrollable Connect band when it has room for a whole action.
+  The usage meter, history strip, Changes and standing-consent pills, and pending messages share the remaining height
+  with the transcript. ``chat_layout.transcript_reserve`` preserves a scrollable text line and spends space on whole
+  bands. When a whole band gives way—or when only part of the pending tray or composer chip tray fits (older waiting
+  bubbles, narrow rows whose right-aligned actions clip, status pills omitted on a narrow Goal/Plan chip, or a retained
+  tray crushed below ``composer_chips.MIN_CHIP_HEIGHT``)—**+ > This chat** carries each omitted action: per-chat Usage,
+  direct Connect, uniquely identified queued-message controls (with queue position, picture filenames and distinguishing
+  text context), and status/attachment controls, preserving each shielded Plan action's native consent shield. At or
+  above ``MIN_CHIP_HEIGHT`` (16 layout units), retained status rows and attachment/tool chips compact into a scrollable
+  tray so every control stays reachable by wheel, Tab and pointer. The transcript wheel also pages through earlier
+  history. A review whose disclosure is taller than the available transcript needs a taller chat to show its full
+  disclosure and enable approval.
 * Error rows are notice cards (``chat_notices``, drawn by the kit's inline
   notice ``ui_kit_status.notice``), never reply text: an amber
   (usage limit) or coral (failure) mark, a plain title, one sentence, the
@@ -182,6 +281,233 @@ Transcript
   reply, a streaming fence, a media tile, every notice kind, Details, a long chat with the
   scrollbar and its drag, Arabic, a narrow chat and a 1.5 interface scale.
 
+The transcript owns a drag from its press through release. If a notice, the
+picture viewer or Welcome takes the release, chat ends the transcript, draft
+and scrollbar gestures in that window. The transcript and draft keep their
+last visible selections, and draft autoscroll stops. Chat cancels any pending
+pointer click in that window, including links and Copy controls. If a release
+passes through from outside an overlay, its armed button is cleared so the
+next click needs a fresh press. Copy can use a current range from another
+area in the same window. Once the range
+expires, clipboard shortcuts over other editors go to those editors and
+their configured key bindings. Clipboard shortcuts over chat still protect
+the draft while the transcript has read-only focus.
+
+Windows system clipboard acceptance
+-----------------------------------
+
+Use the release candidate in a disposable Windows desktop session with
+clipboard redirection, history and sync disabled. Start in a PowerShell
+``-NoProfile -STA`` session at the checkout root. Use real mouse and keyboard
+input throughout. The setup below checks the bundled add-on and startup
+modules against the checkout using the compiled suite runner's source check.
+It requires a match before launch and records the comparison. Preparation
+runs with bytecode writes disabled. The launched app uses the standard
+isolated QA environment, with its bytecode cache in scratch, and the startup
+gate. Before publishing readiness, it checks that the loaded ``chat_view``
+and ``angelo_default_layout`` files match their paths under the scripts
+directory verified by preparation. Once the four sample rows have drawn, the
+readiness record includes their expected text, the loaded paths and the app
+build hash.
+
+.. code-block:: powershell
+
+   $angeloExe = (Resolve-Path 'C:\path\to\Angelo.exe').Path
+   $qaRoot = Join-Path $env:TEMP ('chat-copy-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+   $setup = (Resolve-Path tests/python/angelo_agent/chat_clipboard_desktop.py).Path
+   $ErrorActionPreference = 'Stop'
+   $revision = git rev-parse HEAD
+   if ($LASTEXITCODE -ne 0) { throw 'Source revision unavailable' }
+   $isolated = py -3 -B $setup --binary $angeloExe --out $qaRoot | ConvertFrom-Json
+   if ($LASTEXITCODE -ne 0 -or !$isolated) { throw 'Clipboard setup failed' }
+   Start-Transcript -Path (Join-Path $qaRoot 'powershell.log')
+   $revision | Set-Content -Encoding UTF8 (Join-Path $qaRoot 'checkout-head.txt')
+   [pscustomobject]@{
+       executable = $angeloExe
+       executable_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $angeloExe).Hash
+   } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $qaRoot 'build.json')
+   $start = New-Object System.Diagnostics.ProcessStartInfo
+   $start.FileName = $angeloExe
+   $start.Arguments = '--factory-startup --disable-autoexec --python-exit-code 1 --python "' + $setup + '"'
+   $start.UseShellExecute = $false
+   $start.RedirectStandardOutput = $true
+   $start.RedirectStandardError = $true
+   $start.EnvironmentVariables.Clear()
+   foreach ($entry in $isolated.PSObject.Properties) {
+       $start.EnvironmentVariables[$entry.Name] = [string]$entry.Value
+   }
+   $angelo = [System.Diagnostics.Process]::Start($start)
+   $stdout = $angelo.StandardOutput.ReadToEndAsync()
+   $stderr = $angelo.StandardError.ReadToEndAsync()
+
+Wait for ``qa\clipboard-ready.json`` under ``$qaRoot``. If the labels wrap or
+are offscreen, enlarge the app window until the four lines are visible.
+Open a blank Notepad window in the same desktop. Run the next block in
+PowerShell and follow its prompts.
+
+* Prompt partial drag. On the first prompt line, press in the gap just before
+  the ``c`` of **café**. Drag right to the gap immediately after ``é``. Hold the
+  button with only **café** highlighted until the timed capture has run.
+  Release inside the gap, press Ctrl+C, then return to PowerShell.
+* Reply partial drag. Repeat on the last reply line, from just before the
+  ``G`` to just after ``e``, with only **Größe** highlighted. Release and copy
+  as above. Each partial clipboard value is exactly the indicated word,
+  with zero leading or trailing spaces and no newline.
+* Full messages. Click within the named message in Angelo, then press Ctrl+A
+  and Ctrl+C. In Notepad, paste with Ctrl+V and save as UTF-8 to the path from
+  the prompt. The check decodes the saved bytes as strict UTF-8 and allows a
+  UTF-8 BOM. Use a blank Notepad document for each paste. The reply has an empty
+  line between its two text rows.
+* Interrupted drag. When prompted, switch to Notepad and then to Angelo so
+  Alt+Tab takes you back to Notepad. On the first reply line, drag from just
+  before the ``n`` to just after the ``e`` of **naïve**. Hold the button with
+  only **naïve** highlighted through the capture. With the button still
+  held, press Alt+Tab to Notepad and release there. Return to Angelo with
+  Alt+Tab, move over a different point in the transcript with the button up,
+  and check that the highlight is gone. Press Ctrl+C over the transcript
+  and return to PowerShell. The clipboard must still contain the sentinel.
+
+The full prompt reads::
+
+   Prompt café — 雪
+   Prompt piñata — λ
+
+The full reply reads::
+
+   Reply naïve — 山
+
+   Reply Größe — Ω
+
+The Windows clipboard stores CRLF at each printed line break. Both messages
+end at their last visible character.
+
+For each timed capture, there are eight seconds after Enter to foreground
+Angelo and make the selection. Hold for at least ten seconds after Enter.
+The capture checks that Angelo has focus and the left mouse button is down,
+and writes a PNG directly to disk. Inspect all three PNGs for the exact
+highlighted words before accepting the proof.
+
+.. code-block:: powershell
+
+   Add-Type -AssemblyName System.Windows.Forms
+   Add-Type -AssemblyName System.Drawing
+   Add-Type -Namespace ChatCopyQA -Name Win32 -MemberDefinition @'
+   [System.Runtime.InteropServices.DllImport("user32.dll")]
+   public static extern int CountClipboardFormats();
+   [System.Runtime.InteropServices.DllImport("user32.dll")]
+   public static extern short GetAsyncKeyState(int key);
+   [System.Runtime.InteropServices.DllImport("user32.dll")]
+   public static extern System.IntPtr GetForegroundWindow();
+   '@
+   if ([ChatCopyQA.Win32]::CountClipboardFormats() -ne 0) {
+       throw 'Use a fresh desktop with an empty clipboard'
+   }
+   $expected = Get-Content (Join-Path $qaRoot 'qa\clipboard-ready.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+   $sentinel = 'Angelo clipboard acceptance sentinel'
+   $utf8 = [Text.UTF8Encoding]::new($false, $true)
+   function Assert-ClipboardText([string]$label, [string]$expectedText) {
+       $data = [Windows.Forms.Clipboard]::GetDataObject()
+       if (!$data -or !$data.GetDataPresent('UnicodeText', $false)) { throw 'Missing CF_UNICODETEXT' }
+       $actualText = [string]($data.GetData('UnicodeText', $false))
+       [pscustomobject]@{ check = $label; format = 'CF_UNICODETEXT'; expected = $expectedText; actual = $actualText } |
+           ConvertTo-Json -Compress | Add-Content -Encoding UTF8 (Join-Path $qaRoot 'clipboard-readbacks.jsonl')
+       if (![string]::Equals($actualText, $expectedText, [StringComparison]::Ordinal)) {
+           throw "Unexpected clipboard text in $label"
+       }
+   }
+   function Save-HeldDrag([string]$name, [string]$word, [string]$instructions) {
+       [void](Read-Host "Press Enter to arm an 8-second capture of '$word'. $instructions")
+       Start-Sleep -Seconds 8
+       $angelo.Refresh()
+       $window = $angelo.MainWindowHandle
+       if ($window -eq [IntPtr]::Zero -or [ChatCopyQA.Win32]::GetForegroundWindow() -ne $window -or
+           [ChatCopyQA.Win32]::GetAsyncKeyState(1) -ge 0) {
+           throw "$name capture requires foreground Angelo and a held left button"
+       }
+       $bounds = [Windows.Forms.Screen]::FromHandle($window).Bounds
+       $image = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+       try {
+           $graphics = [Drawing.Graphics]::FromImage($image)
+           try { $graphics.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size) }
+           finally { $graphics.Dispose() }
+           $image.Save((Join-Path $qaRoot "$name.png"), [Drawing.Imaging.ImageFormat]::Png)
+       } finally {
+           $image.Dispose()
+       }
+   }
+   try {
+       foreach ($name in 'prompt', 'reply') {
+           [Windows.Forms.Clipboard]::SetText($sentinel)
+           Save-HeldDrag "$name-partial" $expected.partial.$name "Drag in the $name and hold ten seconds."
+           [void](Read-Host "Release, copy the $name partial selection and press Enter here")
+           Assert-ClipboardText "$name-partial" $expected.partial.$name
+       }
+       foreach ($name in 'prompt', 'reply') {
+           [Windows.Forms.Clipboard]::SetText($sentinel)
+           $file = Join-Path $qaRoot "$name-paste.txt"
+           [void](Read-Host "Select and copy the Angelo $name. Paste in Notepad and save to $file. Press Enter here")
+           $text = ([string]$expected.$name).Replace("`n", "`r`n")
+           Assert-ClipboardText "$name-full" $text
+           $bytes = [IO.File]::ReadAllBytes($file)
+           $offset = 0
+           if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+               $offset = 3
+           }
+           $pasted = $utf8.GetString($bytes, $offset, $bytes.Length - $offset).Replace("`r`n", "`n")
+           if (![string]::Equals($pasted, [string]$expected.$name, [StringComparison]::Ordinal)) {
+               throw "Notepad $name paste differs"
+           }
+       }
+       [Windows.Forms.Clipboard]::SetText($sentinel)
+       Save-HeldDrag 'interrupted-before-alt-tab' $expected.interrupted 'Focus Notepad, then Angelo. Drag and hold.'
+       $result = Read-Host 'Alt+Tab while held, release in Notepad, return, move and copy. Type GONE if the highlight cleared'
+       if ($result -cne 'GONE') { throw 'Focus-loss highlight removal was not observed' }
+       'Highlight cleared after focus loss and a button-up move' | Set-Content (Join-Path $qaRoot 'focus-loss.txt')
+       Assert-ClipboardText 'interrupted-after-alt-tab' $sentinel
+   } finally {
+       [Windows.Forms.Clipboard]::Clear()
+   }
+   if ([ChatCopyQA.Win32]::CountClipboardFormats() -ne 0) { throw 'Clipboard was not restored to empty' }
+   'PASS: partial and multiline CF_UNICODETEXT, both Notepad pastes, focus-loss sentinel, empty clipboard'
+
+Quit Angelo normally from its window and run the shutdown block, including
+after a failed assertion. Check the logs for crashes, assertions, allocator
+leaks and Python errors.
+
+.. code-block:: powershell
+
+   try {
+       if (!$angelo.WaitForExit(30000)) { throw 'Angelo did not exit normally within 30 seconds' }
+       $stdout.GetAwaiter().GetResult() | Set-Content -Encoding UTF8 (Join-Path $qaRoot 'angelo-stdout.log')
+       $stderr.GetAwaiter().GetResult() | Set-Content -Encoding UTF8 (Join-Path $qaRoot 'angelo-stderr.log')
+       "Angelo exit code $($angelo.ExitCode)" | Set-Content (Join-Path $qaRoot 'shutdown.txt')
+       if ($angelo.ExitCode -ne 0) { throw "Angelo exited with $($angelo.ExitCode)" }
+   } finally {
+       Stop-Transcript
+   }
+
+Record the Windows build and display scale. Keep the checkout HEAD in
+``checkout-head.txt`` and the successful source comparison in
+``bundle-source.json``, including both the checkout and bundled source
+digests. Keep the executable SHA-256 in ``build.json`` and the running
+app's build hash and loaded source paths in ``qa\clipboard-ready.json``.
+Keep the three PNGs, the ordinal clipboard readbacks, both Notepad UTF-8
+files, the PowerShell transcript, the result of checking for highlight
+removal after focus loss, and the exit code and shutdown logs.
+The proof starts with an empty clipboard and restores it on assertion
+failure. The disposable desktop's clipboard stays local to that session.
+
+Run the separate compiled dispatch fixture with
+``py -3 -B tests/python/angelo_agent/run_native_suites.py --binary <Angelo.exe> --gui --include test_blender_composer_gui --jobs 1``.
+Keep its ``composer-gui.json`` with ``success: true`` and
+``phase: "complete"`` and the runner logs. Simulated window-manager events
+exercise native dispatch and keymap bootstrap with a process-local clipboard.
+The Windows desktop procedure supplies the separate system clipboard
+evidence. Run ``test_blender_chat_replies`` through the same runner for the
+fractional-scale checks. Keep its completed ``chat-replies.json`` with
+``success: true`` and ``phase: "complete"`` and compare the three
+``replies-scaled-*.png`` highlights with the fixture's ``selection_readbacks``.
+
 Composer
 ========
 
@@ -223,14 +549,78 @@ Composer
   input method events take) pin it. The composition events are ``Event.type`` only, never a key-map's: no key
   press makes one, so the key-map editor and ``keymap_items.new`` refuse them (``test_blender_keymap_event_types``). A system input method's candidate window is checked by hand on macOS and
   Windows.
-* In a narrow chat the toolbar gives its room by priority (``chat_composer.footer_fit``): the model chip names
-  the model whole (its effort goes first), the approval policy keeps its label only where it fits beside the
-  chip and is otherwise its icon alone; only a chat too narrow for the icon and the chip elides the model. Each
-  control's hit, and so its hover and focus outline, is what it draws (the approval control is its icon and
+* A narrow chat never drops a name. A card's title (approval, preview, background job) wraps onto a second row
+  rather than losing words (``chat_card_draw.title_rows``); only a title longer than two rows is cut, at the end
+  of its second row. Its chips never run under the card's picture or past its edge: a chip that would starts
+  the next chip row (``chat_card_chips.rows``). A one-line row that quotes a name (a step's title such as "Brought in “front.png”", the
+  "what came in" line under it) shortens the name in its middle first, keeping both ends
+  (``canvas_rtl.elide_name``: "In the new collection “Attach…sing v2”"). A name down to its first and last
+  three characters is never cut further: the words after it give way, then the end of the words before it
+  ("In the new co… “Att…ket”"). Every quote pair the interface languages use counts (``canvas_rtl.QUOTE_PAIRS``:
+  “…”, „…“, „…”, ”…”, «…», »…«, ‹…›, 「…」, 『…』, ‘…’, "…"). ``test_native_elide_name`` pins both and that the
+  catalogues quote names with no other pair, and ``test_blender_attachment_file_gui`` checks the names reach the
+  person in a 1024 x 700 window.
+* Tab and Shift+Tab follow the usage bar and history strip, the transcript, pending messages, the welcome or
+  reconnect band, the pills, the retained chips and the toolbar. Each scrolling chat band keeps its controls in
+  content order (``chat_welcome_scroll.tab_order``). Tab to a registered control outside its band reveals it
+  on the next draw. Return and Space activate on release only while the control has a drawn hit. A wheel turn
+  invalidates the focused scrolling band's geometry until its next draw. Return or Space on a hidden stop asks
+  its band to reveal it. Known limit: a control clipped at the transcript edge can still be focused and activated by
+  keyboard on its visible part (reveal-before-activate is planned for the next release). C's consent uses the drawn
+  hit. ``test_native_chat_composition_draw`` walks the composed
+  editor in both directions. ``test_blender_chat_tab_reach_gui`` exercises transcript reveal and activation.
+* In a narrow chat the toolbar gives way in one fixed order (``chat_composer.footer_fit``), and + and Send never
+  shrink, move for it or overlap anything. First the model chip names the model whole (its effort goes first, then
+  a trailing "(recommended)", then a shorter name for the same entry, ``chat_popovers.compact_name``, where
+  that one shows whole: uiux-audit-220 CM-1), and the approval policy keeps its label only where it fits beside the chip; otherwise
+  the policy is its icon alone. Then the model's label shortens with an ellipsis, down to the chip's glyph alone: a 28 px
+  round control like + and Send holding the model's spark, with the chevron as its badge (``chat_icons`` "model"; uiux
+  CW-8: a bare chevron read as expand); its tooltip names the model. Then the approval control folds into the + menu, then the
+  voice slot, then the model chip. A folded control is a row at the top of the + menu, under **This chat**, its
+  current choice on a second line under its whole title, elided where it is longer (``chat_destinations.folded_rows``,
+  ``value_line``; uiux CW-7: "Approvals" alone did not say whether the chat asks first); a title shortened to fit, or
+  a list too short for one whole such row, leaves the choice to the tile's tooltip and accessible name (CW-10). A
+  runtime's own name for its default model ("Default (recommended)") shows as Angelo's translated Default
+  (``chat_popovers.model_name``), and it opens the toolbar control's picker from +. Those
+  rows lead the grid and never collapse into a section tile (``lead``, ``chat_add_layout._collapsed_first``): they
+  were a click away on the toolbar. In a chat narrower
+  than 104 px (a 1024 x 700 window at Resolution Scale 4), + and Send move toward the chat's edges, keeping 28 px
+  each and 4 px between them (``chat_layout.toolbar_side``); below 64 px nothing fits beside them (the narrowest chat
+  Angelo draws a toolbar for). 2.2.0, uiux CW-6: at 1024 x 700 and Resolution
+  Scale 2, a 60 px floor on the chip drew it over + and the approval control. A third button between them (the mic,
+  End voice, or a turn's send arrow for a typed message) needs a 140 px chat (``chat_layout.slot_fits``,
+  ``kept_controls``): in less, End voice takes Send's place while voice is on (Send returns when it ends), and the mic
+  or the send arrow folds into the + menu as a **Voice** or **Send** row (review C-M1, C-S1: End voice was drawn on
+  top of +, and the arrow vanished). The Voice row's second line says what it does (it has no current choice); the
+  Send row's is the typed message. It carries the value the toolbar arrow would have carried on that draw.
+  On the Rules page that value is the shown text's digest, so an edited draft needs a fresh draw before it can be
+  saved. The composer grows with its draft or hint to eight rows, fewer where the chat
+  has less room under its header (``chat_composer.row_cap``); a longer draft scrolls inside it. The hint never
+  breaks inside a word: a word wider than its row is shortened whole, after the whole words before it (review C-S2:
+  "anythi / ng" at Resolution Scale 4). A word is what the wrapper keeps together (``text_layout.word_spans``): a run
+  between spaces or Thai's ZWSPs, a hyphenated word whole, each Chinese or Japanese character its own (review C-S3:
+  split at spaces alone, a Thai phrase was one word). Thai writes no spaces between words, so its breaks are the
+  ZWSPs the catalogue's translations carry: a Thai text without them is one word to the wrapper and to the hint,
+  shortened whole. A name or identifier follows the same measured break opportunities at any length. A Latin word
+  after Chinese or Japanese breaks before the word and its opening bracket. Mixed unmarked labels keep legal CJK
+  breaks alongside ordinary spaces, and labels with explicit zero-width markers keep their marked words together.
+  ``line_break`` looks for a punctuation-safe cut within the fit, including across an invisible separator. An
+  exact-fit wrap consumes the full run of soft separators at the source offset while the visible row ends at the fit.
+  If punctuation leaves no legal cut in the measured prefix, the wrapper takes the last complete grapheme there.
+  A viewport narrower than one grapheme takes the first grapheme whole and may clip its ink. The toolbar's fold list is
+  ``kept_controls``' own, plus the
+  voice slot where the model chip needs its room (review C-S4). ``test_blender_plus_menu_fold``'s
+  scaled variants check this with a long model name chosen, in English, German and Arabic. Each control's hit, and so its hover and focus outline, is what it draws (the approval control is its icon and
   label). Keyboard focus hides the hover of a pointer that has not moved since, so one indicator shows at a
-  time, and a tooltip for a composer control opens above the composer, never over its text
-  (``canvas_controls.tip_rect``). Every picker opened from the toolbar opens above the composer's top, as the
-  + menu does (``chat_popovers.popup_layout``'s floor). ``test_blender_canvas_states`` and
+  time, and a tooltip for a composer control opens clear of the composer's text where the editor has room
+  (``canvas_controls.tip_rect``). The pickers open above the composer when there is room. In a shorter chat they
+  can cover it and scroll inside the chat (``chat_popovers.popup_layout``). Approvals and Select model keep room
+  for a complete list row. Their footers scroll when there is too little room to pin them, and the model search
+  can scroll with its list in the shortest chats. Tab and Shift+Tab reveal each focused choice and footer action.
+  Model focus follows the account and model across catalog refreshes. If that choice disappears, focus is empty
+  until the person navigates again. A model row with a shortened account subtitle shows the account name on
+  hover or keyboard focus. Its full model and account name is recorded with the row.
+  ``test_blender_canvas_states`` and
   ``test_blender_chat_start_states`` read these from what is drawn.
 * A chat with nothing about its document (no message besides host notices, turn, tool call, native preview,
   native thread or remembered brief or result) follows a newly opened document quietly; a chat with any of
@@ -324,7 +714,31 @@ Composer
   units is its pixels over the interface scale times the display's pixel size, so the same 2x window is half as wide
   on a 1x Windows display as on a Retina Mac; ``test_native_composer_hint_fit`` covers both across displays.
 * The empty chat's welcome (heading, connect options or examples, links) is one column, at most 420 units wide,
-  centred in the chat with at least a 24-unit margin (``chat_welcome.draw_empty``).
+  centred in the chat. Its usual 24-unit margins give way to measured text in a narrow chat
+  (``chat_welcome.draw_empty``). Choice rows reduce their insets, and a narrow model notice puts its copy and
+  actions across the column. The welcome fits between the
+  composer's top and the header's bottom (its token row and title), whatever the window: when the whole welcome is
+  taller than that room, the tip goes first, then examples from the end (three always stay), then the subtitle
+  keeps its first sentence whole; a welcome still taller (a model card and the connect options in a very small
+  window) scrolls inside its room with the wheel, the trackpad or Tab, a scrollbar showing where (it can't be
+  dragged), clipped to the room. Nothing of it is clickable outside the room, but every control the room can show whole
+  stays a Tab stop, and Tab to one scrolls it in (``scroll_reveal``, shared with the 3D view's welcome; 2.2.0 review
+  W-M1); one taller than its room is no stop, so connected in a chat the composer fills (no room at all), Tab stays
+  on the composer, whose model control is the model card's action (review W-S3). With nothing
+  connected, a chat too short for the heading and one Connect option (1024 x 700 at Resolution Scale 4) shrinks the
+  composer by giving up its dimmed field. When full Connect cards are too tall, their existing actions fit in
+  compact rows, and browser sign-in status or retry feedback scrolls with them in the same band.
+  The composer, retained attachments and chosen tools share the space below the history strip and transcript.
+  In short chats the margins and optional usage meter give way. The retained band scrolls above the draft or
+  waiting toolbar, and Tab brings its final focused control into view (``composer_chips``).
+  ``test_native_chat_welcome_fit`` checks every start
+  state (the connect welcome with one or several ways in, a team-only policy, the examples, a team's ready line, each
+  model card) in English, German, Japanese and Arabic at the heights of a 2294 x 1408, 1024 x 700 and 1024 x 600
+  window; ``test_blender_chat_welcome_fit_gui`` captures them in the app at those sizes.
+  The 3D view's welcome also keeps its text at the chosen interface scale. The demo grid folds columns from the
+  measured titles. The welcome reuses each measured slideshow layout for painting. The Try it tooltip uses the
+  button's visible position after scrolling. The + menu's tooltip wraps only the rows its editor can show and
+  marks an overflow on the final row.
 * The caret is a character index into the draft, as
   ``ConsoleLine.current_character`` reads and writes it (only the
   ``console.history_append`` operator takes a UTF-8 byte offset:
@@ -398,9 +812,8 @@ Composer
   line, or written over an old one (a pop-out, a dock, the chat toggle, Swap Areas), starts its own history, as any
   draft written outside the composer does: Cmd/Ctrl+Z is Blender's until it is edited there (handing a history on
   to an equal draft on another line gave some draft another's text in every form tried, break-it rounds 8-11). The
-  add-on's timer keeps only the histories of chat drafts (``drafts.chat_draft_line``), so a freed line's address
-  does not bring its Undo back, except to a chat draft line allocated there before the timer looks (a quarter
-  second or so, longer while a window is between screens) whose draft equals the old one at its next edit. The
+  history follows the chat space's session number and the chat shown in it. The stored Console line must still be
+  valid and be the current draft for its history to apply. The add-on's timer prunes histories of removed drafts. The
   composer's scroll goes with the chat as last drawn in any area (``composer_input.keep``). An
   area made a chat again (``editor_types.select_console``) or one that stopped showing the chat any other way (the
   native editor picker, a workspace tab, a join: ``composer_input.sweep`` from the add-on's timer, at most every
@@ -554,11 +967,16 @@ whichever editor lies under it (the chat, the Outliner, the 3D view). The toggle
 is the first item of the top bar's right-hand region, which Blender sizes to its
 content, at a measured width (``top_bar_fit``, as Studio, Flows and the mode
 menu are, so no language clips a label), so its rectangle
-follows from that region (``chat_toggle.anchor_rect``, recorded at each draw);
-the GUI suite checks those pixels show the pressed button. The card is centred on
-the button and kept inside its editor; when no editor under the button is wide
-enough it falls back to the top right of the largest 3D view, beside the
-navigation gizmo, without the arrow. Its text places the button by what is beside
+follows from that region (``chat_toggle.anchor_rect``, recorded at each draw)
+as the button is drawn: its row's width with a label, one UI unit when the bar
+is so narrow it shows only the icon (``top_bar_fit.drawn_units``: Blender does
+not stretch an icon-only button to its row). The GUI suite checks the
+screenshot's pressed fill starts and ends at that rectangle's edges. The card is centred on
+the button and kept inside the topmost editor under it that holds the card whole,
+unscrolled (``chat_hint.target_area``: a short Outliner under a labelled Chat
+button would scroll Hide chat out of view, so the editor below takes it); when no
+editor under the button is wide and tall enough it falls back to the top right of
+the largest 3D view, beside the navigation gizmo, without the arrow. Its text places the button by what is beside
 it ("in the top bar, next to Manual", the mode menu's own label), never by a
 corner. It is non-modal: it takes only presses on itself (its Hide chat / Show
 chat runs after the click, because hiding may close the very area it stands in),
@@ -997,9 +1415,37 @@ Approvals
   answered card left "Waiting for your approval" on the live row until the
   runtime's next status, minutes on Codex). The session rail's tile for a chat
   with a card reads "Waiting for your approval: <the card's title>", and its
-  click opens the chat with the card's buttons in view. When the person has
+  click opens the chat at the card: whole, its buttons at the transcript's
+  bottom, when it fits the painted transcript; else from its top (chips and
+  title) just under the pill leading to its buttons, which never covers it
+  (``approval_wait.POINTER_ROOM``; 2.2.0), and at the very top when the
+  transcript is too short for the pill and a row of the card
+  (``approval_wait.pointer_room``, judged on the painted height on every
+  draw); a transcript that paints nothing keeps the reveal, and its opening
+  shield, for the first draw that does (the same for an app's conversation
+  opened from its notice or a hidden session's reveal). Limits of a short
+  pane: from ``POINTER_TOP`` (43 points) to under ``POINTER_ROOM`` plus an
+  action row (81 points) the pill is drawn over the top of a tall card opened
+  at its top; under 43 points there is no pill, so such a card opens at its
+  action row; under a row's height (30 points) no action row fits whole, and
+  reaching a card's actions needs scrolling or a larger pane. An opening
+  shield whose card expires while the pane paints no transcript still starts
+  on the first draw that does (test_native_hidden_wait pins it: it guards the
+  opened chat against a double-click either way); until then a press on the
+  composer can clear the canvas's hits, and enlarging the pane restores them. The
+  transcript's layout is one rule (``approval_wait.geometry``): no pill, R12's
+  own; while the pill shows, rows that fit the painted space under its room
+  lie there and never scroll, and rows that don't scroll until the oldest
+  lies just under it. A card's title is its header whole, up to two lines, "…" only at
+  the end of the second; its words never spill into the body. When the person has
   scrolled the transcript so the card's buttons are out of view, a pill at the
-  transcript's top names the card and its click scrolls to it. The pill sits
+  transcript's top names the card and its click scrolls to it. Whether they
+  are out of view is judged where the transcript's clamp puts the view without
+  the pill: only a shown pill keeps ``pointer_room`` above the oldest row
+  (``approval_wait.top_room``): a history that fits is laid out under it
+  (``layout_height``), one that overflows may scroll that far past the
+  transcript's top, on every draw while it shows,
+  so a card opened at its top stays there. The pill sits
   at the top, and for a second from the draw that reveals the card (however
   long that draw took to come) its spot, a little wider than the pill and
   never past the transcript (top or bottom), takes no click and shows no
@@ -1104,14 +1550,34 @@ Approvals
   details. A card never claims more than the step does: a script's body reads
   "The agent will run this Blender Python code. Review it before approving."
   whatever the script does (the model's own description is the title), and a
-  tool the card has no wording for asks "Approve this step". The card's single Approve button never looks disabled; for an
+  tool the card has no wording for asks "Approve this step". The card's single Approve button looks disabled only while
+  what approving commits is not all on screen (the next item); for an
   unreviewed script it reads **Review & approve**, and its first click only
   reveals the code.
+* **What approving commits, whole on screen** (``approval_disclosure``, ``disclosure_gate``, 2.2.0): a card whose step
+  commits more than the step itself (a Fab asset: "Also adds it to your Fab library, accepting {license}.", the
+  approval message's ``disclosure``) draws that sentence again in its footer, directly above Approve, so the two are
+  on screen together however short the chat. Each draw measures that copy (each row as high as its glyphs reach,
+  ``disclosure_gate.row_top``) against the transcript's viewport and against what is drawn over the transcript,
+  including what is known before the transcript draws (``chat_overlays_ahead``: the Rules page, the @ list, the
+  blocked notice, a tooltip). While any part is out of view or covered, Approve is drawn disabled with no hit and the
+  card says "Scroll for more": no click, and no Return or Space on a focused Approve, approves; the withheld Approve
+  also leaves the Tab order with its copy number (``card_kit_focus``). Decline and the card's other controls still
+  work. Pinned by ``test_native_approval_disclosure`` and the GUI suite ``test_blender_chat_approval_gate`` (swept
+  over interface scales and scroll positions against the glyphs really drawn, left to right and Arabic). Reason:
+  Codex review of c20323b5aa7, MUST 3: Approve could be pressed while the licence it accepts was scrolled away.
 * The decision cards (approval, native preview, work on a copy) are drawn by
   ``chat_card_draw`` in one anatomy: a status chip (amber "Needs your
   approval" with an amber rail; teal "Preview · not applied" or "Working on a
   copy"; the kit's status chips, plus a paid chip on approvals that spend API
-  credits), the action as the title, plain rows, technical detail in a framed
+  credits, ``approval_families.PAID_TOOLS``), and beside it a kind chip saying
+  what the step does: "Scene changes" only for the tools the controller
+  checkpoints as scene edits (``SCENE_CHANGES``, checked against
+  ``mutation_checkpoints``), else the tool's own ("File export", "File write",
+  "File delete", "Team upload", "Media Studio" and others, ``KINDS``, or by a
+  validated argument such as a team library import's ``into``, ``ARG_KINDS``);
+  ``test_native_approval_kinds`` keeps every tool that can ask in one of them,
+  and a name in none shows no kind chip. Then the action as the title, plain rows, technical detail in a framed
   block, and one action row at the card's bottom (teal primary, quiet
   secondary, a text toggle). The hits keep their actions, so approval and
   preview semantics are unchanged. A program's steps are grouped by
@@ -1147,6 +1613,9 @@ Approvals
   still prepares the review in ``invoke``, waits (modal) for the card's
   decision, and runs its unchanged ``execute``: Accept without the box ticked
   is refused, Return accepts and Escape cancels, as the dialog's keys did.
+  When Blender ends the operator itself (its window closes, a file loads),
+  its ``cancel`` (``review_card.end``) removes the timer and the card, so no
+  card is ever shown later for an operator that is gone.
 
 Transcript activity
 ===================
@@ -1157,8 +1626,28 @@ Two or more consecutive steps of a turn fold into one work group
 stays visible under it), a summary such as
 "Made 2 changes · Checked 3 things" when done; a click opens the steps. Each
 step row has an icon for its kind of work, a plain-language title and the
-kit's status chip (Running, Done, Failed, Declined, Stopped, Needs you,
-Preview, Reverted). A step whose card the person declined or that a Stop ended
+kit's status chip (Running, Done, Done with problems, Done with warnings,
+Failed, Declined, Stopped, Needs you, Preview, Reverted). A finished step whose
+result carries a report's verdict says what the report found
+(``activity_text.VERDICT_STATUS``: ``errors``/``fail`` read "Done, with
+problems" in coral, ``warnings``/``warn`` "Done, with warnings" in amber), and
+the row of a call whose approval card is waiting reads Needs you, as the card
+does (``approval_wait``). A finished step whose tool has a report card of its
+own (``step_reports.CARDS``: the rig check, the engine export) shows **Show
+Report**, a teal text link before its chip (on every row of a chat too narrow
+for the words beside each report step's title, a page icon with them as its
+tooltip: one form per chat, ``step_rows.form``), which opens that card again
+from the step's result: once
+the card is closed, or in a later session, the row is the way back to what the
+report found, never only the call's raw details (2.2.0 UI/UX audit FX-10).
+The rig check's card checks again the armature the step checked, found by its
+handle in the scene the window shows and then held by identity (a rename is
+followed; a namesake or a replacement is never it). When that handle is stale
+(after Undo, a reload or a delete) the card shows the findings the step recorded,
+as they were, saying the armature can't be checked again here (W-20 r2). A
+step's title its room would cut wraps to a second line, and is elided only past
+that (``step_rows.lay_out``).
+A step whose card the person declined or that a Stop ended
 (``DECLINED``, ``CANCELLED``) reads Declined or Stopped, never Failed, and the
 summary says so ("Looked at 1 thing · 1 step declined"), in lead and worker
 chats alike: it was the person's choice, and it did nothing to count. The
@@ -1310,7 +1799,8 @@ the chat's own GPU canvas (``marble_mark``, ``marble_carving``, ``marble_wait``,
   remains for the clock and transitions. A frame does not lay the chat out
   again: while a wait runs the chat's full draw is kept as a texture
   (``marble_frames``), and a frame the timer asked for draws that texture and
-  the two marks over it. Costly own draws slow the cadence further; the native
+  the two marks over it. The timer adds the cost of all chats it requests in
+  one tick. Costly draws slow the cadence further. The native
   GUI gate checks the 2% whole-frame CPU budget, including composition that
   the own-draw timer cannot measure. The animation pauses while the person orbits,
   scrolls a view, drags or runs any other modal tool, during playback, when the
@@ -1394,50 +1884,252 @@ four files per message, images up to 5 MiB and other files up to 20 MiB. Each
 is copied privately into the state folder, never into the project. Images are
 sent as image inputs. Text is untrusted context: 12,000 characters go with the
 message and ``angelo_read_reference`` reads further excerpts of up to 32,000.
-PDF text comes from an installed ``pdftotext`` (first 64 pages, at most 30 s,
-no OCR), never on Blender's main thread: the provider worker extracts the PDFs
+PDF text comes from Angelo's bundled pypdf, run in a child process of its own
+Python (``pdf_text``: first 64 pages and 1,000,000 characters, 20 s of page
+reading, a 30 s hard deadline, memory limits, no OCR), never on Blender's
+main thread: the provider worker extracts the PDFs
 of the last 80 messages before a turn connects, and ``angelo_read_reference``
 (which runs on the main thread) answers ``"ready": false`` with a note to ask
 again while a background thread extracts one it has not seen. Each attached
 file is extracted once (``ReferenceStore.content``, keyed by the snapshot's
 name, size and modification time): a failure or time-out is kept for the
 session rather than retried every turn; attaching the file again retries it,
-and a missing ``pdftotext`` is never kept. 3D assets are references only, never
-imported or executed automatically; importing one takes a Python script under
-the approval rules.
+and a missing PDF reader (a damaged install) is never kept. 3D assets are references only, never
+imported or executed automatically; the agent brings one in when asked
+(below).
+
+Using an attachment in the scene
+--------------------------------
+
+Agent scripts can't open the chat's own copy of an attachment: it is in the
+state folder, which the script confinement keeps private (2.1.0,
+:doc:`script_confinement`). So a picture reached the model's eyes but never the
+scene, and a script that tried was refused as if it had touched settings or
+keys (a 2.1.0 user report: a character modelled from an attached PNG). Since
+2.2.0 the one route is ``angelo_attachment_file {reference}``
+(``attachment_file``; deferred, never by voice), and Angelo brings the file in
+itself: no script is handed a file, so nothing it makes is a folder a script
+may open.
+
+* **A picture** (PNG, JPEG or WebP) is loaded as a new image, packed into the
+  document, and kept only when its packed bytes are the attachment's (SHA-256);
+  it is named after the person's file and stores that name beside the
+  document (``//<digest>-<name>.<ext>``, so different pictures with the same
+  name get different Unpack destinations next to the .blend),
+  never a private path: the image's own path and its packed entry's, which a
+  saved .blend keeps and Unpack's "original file" uses
+  (``team_library_import.beside_document``, also applied to every packed image
+  a model import keeps). The result's ``image`` names it in ``bpy.data.images``, so a
+  script uses it as it is (an image empty, a texture node, a camera
+  background). An attachment image has a fake user so it survives save and
+  reopen before anything references it. The result says ``created``,
+  ``repaired`` or ``reused`` in ``image_status``. Reuse repairs legacy Unpack
+  paths, including names with no digest, and adds missing save retention in
+  one Undo step. Reuse with both already in place reports
+  ``scene_changed: false`` and adds no Undo step.
+* **A model** (GLB, binary FBX, OBJ, static standalone USD, STL or PLY) goes through the team
+  library's import (``attachment_import`` over ``team_library_import``): its
+  format from its content with the team library's bounds (a GLB names nothing
+  outside itself, FBX uses the embedded-only texture mode from :doc:`fbx_io`,
+  OBJ skips material sidecars, static standalone USD has no external dependencies or source-backed animation,
+  and STL and PLY name no other file), imported into a new collection
+  "Attached · <name>" in the chat's scene with the importers' self-contained
+  options, then scrubbed (unpacked images, Text datablocks and scripted drivers
+  removed), the scene's units, frame range and world kept, and a failed import
+  rolled back and checked. The result's ``objects`` names the new objects and
+  ``collection`` their collection. Nothing in the file runs. USDZ is refused
+  because package-only native resolution and file opens are not established.
+  The team library documents the native reader options. An importer's
+  or Blender's error text never names a local path: the copy is said by the
+  attachment's name, its folders as Angelo's private copies, and the home
+  folder as ``~`` (``attachment_refusal.without_paths``); a failure always
+  names the attachment.
+* **Never a .blend** (it can carry scripts and drivers), a multi-file glTF, an
+  ASCII FBX or anything else: the refusal names the formats that come in. A
+  text attachment is read with ``angelo_read_reference``, which the refusal
+  names.
+* **One Undo step** for a new import or a repair ("Bring in “name”"). The
+  checkpoint is taken first. Global Undo with at least one step and a ready
+  Object Mode history are required at the write. Undo Memory Limit must be
+  zero. The native asset transaction captures the live document before any
+  import write, including edits since the last Undo snapshot. After read-back
+  and encoding it publishes the import and verifies its live predecessor.
+  Undo returns to that predecessor and Redo restores the import. A failed
+  encode can restore the live state without publishing or clearing prior Redo.
+  When rollback reinstates the recorded history, it retains the dirty-ID
+  evidence needed for ordinary Undo and Redo from the restored live state.
+  If restoration cannot be confirmed, the result carries the request
+  checkpoint and the native publication and recovery facts. The row offers
+  Asset Recovery when the native owner can restore, and otherwise gives
+  checkpoint guidance.
+  A call refused from its arguments and the chat's records alone (not
+  attached, gone, a text file) takes none (``refused_up_front``). Both routes
+  bind the execution window, document, scene, workspace and view layer at
+  approval and recheck them before the native transaction and its writes.
+  A pending import refuses if the workspace or view-layer lifetime differs at
+  handoff, even in the same scene. A layer recreated by Undo or replaced under
+  the same name is a new target. Window lifetime still uses the survey in
+  ``live_target.window_ref``, which can miss address reuse between two surveys.
+  An Ask click in a secondary editor uses
+  the same bound executor as Auto. On the main thread, folder delivery checks
+  the exact pending call, turn, parent, transport, deadline and approval mode
+  under the same lock as Team Library. The folder grant and private copy must
+  still belong to the read job at write-start. A pre-write error settles under
+  that lock too, so a revocation that wins is reported and its copy is released
+  (``attachment_folder.finish``). The existing
+  edit hold keeps that event queued until the person's modal edit ends.
+* **The private copy** is written into an exclusively created directory under
+  ``<state>/attachment-copies/<chat id>/`` (``attachment_file.copies_folder``).
+  The creator's directory lets it clean up when the file descriptor cannot
+  supply an identity. Delivery and later cleanup require the path and the
+  recorded descriptor identity to agree. Directory ownership is retained
+  when removal fails. The UI timer keeps the original receipt and retries
+  its cleanup after the result has been delivered or the chat has closed.
+  The folder goes with the chat when it is
+  deleted (``attachment_file.forget``). Nothing goes into the chat's file
+  workspace, which every chat with an unsaved document shares (round-1
+  break-it review).
+* ``reference`` is the attachment's id, never a path: only a file the person
+  attached to this chat (this message's or an earlier one's) is brought in,
+  read from this chat's own snapshot folder, rebuilt for each call from the
+  state folder and the chat's id (``attachment_file.own_references``), never
+  from the chat's reference store, which a script can change in place. Another
+  chat's file, a generated view or an unknown id is refused, so other chats'
+  attachments, settings and keys stay private, within one limit: the chat's
+  id is read from Python state, which a script in the same process can change
+  in place, so a script that rewrites it can have this tool bring in another
+  open chat's attachment (script_confinement.rst, "Known limits in 2.0.0";
+  closed by the helper process).
+* Auto runs it without a card; Ask shows one naming the file ("Bring “name”
+  into the scene": the attachment's name, or the folder's label and the file's
+  path in it) with the usual Scene changes chip. Admission checks the submitted
+  folder file's anchored metadata before publishing its label or activity.
+  After approval, the folder reader requires the same folder selection and
+  checks the file again when opening it.
+  The header fits the name to its available width. Details wrap the full
+  submitted relative path, up to the 1,024-character format limit.
+  A read-only chat refuses it. Worker chats, collaborators and connected apps
+  have no access to the tool. The card
+  says only this file's case (a picture packed into the file, or a model in a
+  new collection, either one Undo step; ``attachment_approvals``), and a picture
+  attached to the chat shows itself at the right of the card's title, as it does
+  on its composer chip (a square at the chip's left; a model or document shows
+  its kind's icon). Pictures are prepared off the draw by
+  ``studio_tile_previews``, which redraws Media Studio and the chat when one is
+  ready (2.2.0 UI/UX audit RA-1, RA-5).
+* The finished step's row names the file ("Brought in “name”") and, under its
+  title, where it went (``chat_rows_under``): "Packed in this file as image
+  “front”" with the picture's thumbnail, or "In the new collection “...”" with
+  a Show link that selects those objects (the ones still in the view layer) and
+  frames them in a 3D Viewport of the chat's window, never an Undo step of its
+  own. Nothing moves the person's view by itself while the agent works (audit
+  RA-3, RA-4).
+* ``attachment_file.write_copy`` is a grant entry: agent code that calls it is
+  refused.
+* A file in a folder the person attached as context (Folder as context…) comes
+  in the same way: ``angelo_attachment_file {path, folder?}``, the path and
+  folder name as ``angelo_context_folder`` gives them (the working folder when
+  ``folder`` is left out). The folder is bound when the call is admitted
+  (``attachment_folder.bind``: the folder's id and grant generation): the Ask
+  card names that folder and the file is read only from it. Switching the
+  working folder while the card waits refuses an implicit binding. An
+  explicitly named folder keeps its binding while the same grant holds.
+  Removing and reattaching a folder ends either binding, and a call admitted
+  with no folder never reads one attached later. It is read through the folder's own
+  ``ReadOnlyFolder`` (anchored at the folder, links, junctions and second names
+  refused, no hidden, credential, repository or Angelo state name, no other
+  drive, at most 20 MiB, judged by the folder's read grant in C) on its own
+  thread (``attachment_folder.FolderCopyJob``, as a folder read runs), only
+  pictures and models (``attachment_folder.SCENE_SUFFIXES``). A folder the
+  person removes, a Stop or a document change meanwhile leaves nothing: the
+  grant and the stop are asked before the copy is written, after it and at
+  delivery. The read job owns a ready copy until delivery and removes it
+  when the call is cancelled or the chat closes. It is brought in
+  when the result is delivered, on the main thread, never while the person's
+  own tool (a modal edit) runs: the delivery waits first in line with every
+  event after it (``edit_tool_hold.defers``). The controller then checks the
+  originating window's current document and scene, the call's turn and the
+  folder grant before starting the scene mutation. The result names
+  neither the copy nor the folder's place on the disk.
+
+What the model reads names the route and never a private path: a turn that
+carries attachments lists the pictures' reference ids and ends with one
+sentence (``attachment_file.ROUTE``); the attached files' excerpts carry their
+reference id, not the snapshot's path; and ``angelo_read_reference`` on a
+picture or a binary asset says there is no text and names the route
+(``reference_errors.NO_TEXT_NOTE``). The sentence also asks the agent to say so
+before working from a file it can't see or bring in.
+
+A script refused for opening a snapshot anyway is told what was refused
+(``attachment_refusal``): the confinement's private-file refusal of a path in
+``<state>/references`` (POSIX or Windows separators, any case on Windows)
+becomes "An agent script can't open the chat's own copy of an attached file
+(reference <id>). Call angelo_attachment_file ...", in the script's error, its
+printed output and any value it returned, with the private path removed; the
+person's activity row reads "A script tried to open an attached file where
+Angelo keeps it. The agent asks Angelo to bring attachments into the scene
+instead.", both in its headline and under the failed step's title: any step
+the confinement refused says its reason there (``activity_text.refusal``), so
+the person reads what the agent reads (audit RA-2). The chat's private copies
+folder is said the same way. Every other private path keeps the confinement's own reason, and the file stays refused:
+the confinement is unchanged.
+
+**Known limit in 2.2.0.** An attached picture reaches Codex models as its
+private snapshot's path in the turn text (``<image … path="…">``,
+``runtime_filter``), so that model can read the profile folder and account name
+in it. Text excerpts and tool results name no local path; hiding the remaining
+local paths from the model (picture routes included, forwarded by an opaque
+reference instead) is scheduled for the next release, with the rest of the
+path-free work.
+
+Validation: ``test_native_attachment_file`` (the tool, the import's checks, the
+refusal text on both platforms' paths, what the model reads),
+``test_native_attachment_folder`` (a folder file's read),
+``test_blender_attachment_file_gui`` (the card, a picture and a model brought in
+in the real window, one Undo, a folder file) and the live attachment
+cases (``eval_attachment_tasks``: ``attach-<case>`` task sets, a dev and a
+held-out split; ``test_blender_attachment_cases`` proves their checks; the
+person's attach step, which stands in for them, is ``eval_attachment_attach``,
+imported by the live driver alone), run before and after the change on Claude
+and GPT models.
 
 Files dropped on the chat attach through Blender's native multi-file
 ``FileHandler``; a dropped .blend is attached, not opened. A busy turn rejects
 attachments without side effects, and typing or pasting a path never attaches.
 
-A picture chip opens the picture full size to mark it up and comment on it (2.1.0); the + menu's **Mark up a
-picture…** opens the newest picture, or captures the 3D view. The marked picture, the original and a structured
+A picture chip opens the picture full size to mark it up and comment on it (2.1.0); chat bar :menuselection:`+ -->
+Mark up
+a picture…` opens the newest picture, or captures the 3D view. The marked picture, the original and a structured
 block of the comments and marks go as one message: :doc:`attachment_markup`.
 
 The + menu
 ==========
 
-The chat input bar is Angelo's main navigation, in Director and in Manual (1.0.5). Its **+** opens one menu built
-from a registry (``chat_destinations``): a feature adds a ``Feature`` at its module's ``register`` instead of a
-button somewhere else, and ``chat_add_menu`` draws whatever is registered, in ``order``, under its ``section``
-heading. Shipped (``TOP_LEVEL``): **Attach**; **Media Studio** (opens it in its own window, ``studio_toggle``);
-**Generation Flows**, a group with New Flow, the templates (``flow_templates``, the same list every entry point
-shows) and the person's flows (``flow_open``); **Workflows** (Media Studio on its Workflows tab, such as Character in
-parts: ``angelo.open_media_studio`` WORKFLOW, ``studio_toggle``); **Base meshes**; **Rig**, a group whose **Work on
-hands** is one row that one click chooses (``hand_rigging.rst``, "Choosing the hand tools"; the group below).
-A worker's chat lists neither tool (``Feature.lead_only``): Send performs chosen tools on Angelo's own scene only
-(``console.execute``), and a worker's chat works on its worker's document, so a chip there would do nothing.
-A feature is one row that runs an operator, or a group whose rows open as a **page** of the menu (a Back button above
+The chat input bar is Angelo's main navigation, in Director and in Manual (1.0.5). Its **+** opens one menu built from a
+registry (``chat_destinations``): a feature adds a ``Feature`` at its module's ``register`` instead of a button
+somewhere else, and ``chat_add_menu`` draws whatever is registered, in ``order``, under its ``section`` heading. Shipped
+(``TOP_LEVEL``): **Image or file…**; **Media Studio** (in Manual it switches to the Media Studio workspace; in Director,
+or a Manual file whose Media Studio tab was deleted, it opens Studio's own window; ``studio_toggle``,
+``studio_workspaces.show``); **Generation Flows**, a group with New Flow, the templates (``flow_templates``, the same
+list every entry point shows) and the person's flows (``flow_open``; a picked flow opens on Manual's Generation Flows
+tab, or in its own window in Director or when that tab was deleted); **Workflows** (Media Studio on its Workflows tab,
+such as Character in parts: ``angelo.open_media_studio`` WORKFLOW, ``studio_toggle``); **Base meshes**; **Rig**, a group
+whose **Work on hands** is one row that one click chooses (``hand_rigging.rst``, "Choosing the hand tools"; the group
+below). A worker's chat lists neither tool (``Feature.lead_only``): Send performs chosen tools on Angelo's own scene
+only (``console.execute``), and a worker's chat works on its worker's document, so a chip there would do nothing. A
+feature is one row that runs an operator, or a group whose rows open as a **page** of the menu (a Back button above
 them; Esc or Left goes back), never inline, and the menu remembers nothing between openings: **+** always opens at the
 top level. Built-in groups (``chat_destinations.GROUPS``) keep the top level short: **Video** holds Video, Make Video
-from This Shot and Video from This Camera Move; **Render** holds AI render, Render region and Bake maps…; under one
-**Tools** heading (2.1.0), **Model** holds the modelling tools (Shape Cut, UV layout, later import) and **Inspect** holds
-Select Through, Tension map, UV checker and Check a rig for a game engine; **Rig**, in the place the hands tile had, holds
-Work on hands and the rigging tools (Retarget animation, Make game rig, Root motion, Export clips, IK controls, Switch
-IK/FK; ``doc/angelo/rigging.rst``), each lane mapping its own tool into a group (``chat_destinations.PARENTS``). A member keeps its own row, operator and module; a member whose group
-is not registered is drawn at the top level, and a group with no member to offer is left out, so no feature is ever
-hidden. ``chat_destinations.shown()`` is that top level (``TOP_LEVEL`` less any empty built-in group); every check of
-the top level in view reads it, never ``TOP_LEVEL`` (a host rule), so a group without members yet is never expected.
+from This Shot and Video from This Camera Move; **Render** holds AI Render, Render region and Bake maps…; under one
+**Tools** heading (2.1.0), **Model** holds the modelling tools (Shape Cut, UV Layout, later import) and **Inspect**
+holds Select Through, Tension Map, UV Checker and Check a rig for a game engine; **Rig**, in the place the hands tile
+had, holds Work on hands and the rigging tools (Retarget animation, Make game rig, Root motion, Export clips, IK
+controls, Switch IK/FK; ``doc/angelo/rigging.rst``), each lane mapping its own tool into a group
+(``chat_destinations.PARENTS``); each row's route is written as a role in ``features.rst`` (the Rig group's rows in
+``rigging.rst``). A member keeps its own row, operator and module; a member whose group is not registered is drawn at
+the top level, and a group with no member to offer is left out, so no feature is ever hidden.
+``chat_destinations.shown()`` is that top level (``TOP_LEVEL`` less any empty built-in group); every check of the top
+level in view reads it, never ``TOP_LEVEL`` (a host rule), so a group without members yet is never expected.
 
 **Row budget (2.1.0).** At 2.1.0's start the grid had no room for one more tile at 1280 x 800 in any language,
 while five lanes were adding tools; the coordinator's ruling made the four inspection tools one tile and gave
@@ -1447,26 +2139,139 @@ so a tile joining a section with an odd count fills its half-row for free, and a
 only. ``test_native_chat_add_layout`` counts the rows the grid lays out, keeps the budget exact (filled to it the menu
 fits everywhere, one row more scrolls somewhere) and refuses a grid past it, naming the groups a new tool can join.
 
+**Paths people are told (2.3.0).** The agent's feature guide (``feature_guide``) and these documents tell people the way
+in by the menu's labels. Written by hand, such paths drifted when a tile was renamed or a tool moved into a group
+("Render tools" after the tile became Render), and a check that read them out of prose kept missing new phrasings, so
+they are data: a guide entry holds its paths as tuples of labels (``Guide.paths``, named "§1" in its text and rendered
+there), and a document writes each as one role, :menuselection:`+ --> Create --> Render --> Camera Look`, whose first
+step is "+" alone. Every Angelo row declares the first surface its click reaches (``Feature.opens``, ``leaf(opens=)``: a
+card, dialog, file browser, tool, window, sidebar tab, web page or done, or a tuple of them where it depends on the
+state; a group shows its page). ``test_native_feature_reach_paths`` walks every path against the labels the menu draws
+(``reach_paths``), each alternative on its own: each step drawn exactly, headings only over their tiles, members only
+through their group, nothing after a row, no path ending on a heading. The guide names the menu in none of its five
+scanned fields (name, what, reach, agent, suggest; its examples are not scanned) except through its paths, lists no row
+of a path's level or of the page it opens after the path in its sentence (a whole item after a comma, "or", "and" or a
+slash, parenthetical notes dropped), and reaches each of its ``menu`` rows; a document (``doc/angelo/*.rst``, top level)
+leads into the + menu only through the role, continues no role past it, names no row of its level or of the page the
+role opens in bold in its sentence (to a full stop or a blank line) and names no row in bold (a bold run whose whole
+text is a drawn label) in a sentence that mentions the + menu by one of the fixed tokens outside a role; each role
+stands apart from the words around it and no simple table has text in a column margin (the two RST rules checked; the
+rest of RST is not). Each declaration is checked call by call (a row built as a dict, such as the Render Engine rows, by
+its own ``opens=`` value and both branches of its conditionals, checked for validity only, not against operator code),
+and must name at least one surface its operator's own code visibly opens where it opens any of the recognised ones: an
+overlap read from the code, not the click's context or the row's properties. Leads written in free prose are found only
+by fixed tokens ("+ menu", "**+**", "chat bar's +", "(+" before an arrow), a stated limit: that is why paths are data.
+The path walk omits dynamic row labels: Render Engine labels (read from the scene, though their ``opens=`` values and
+both branches of their conditionals are still validated), the base-mesh "Match the size of {name}" fit toggle,
+saved-flow names, and the asset-specific Stop editing label. Also not checked: the release notes and packaged Markdown
+(plain translated text), Blender's own menus, and whether a row is shown in a given state.
+
 **Every feature in view without scrolling (1.0.8).** The menu was a list of two-line rows whose groups opened inline
 and stayed open across launches (``chat-add-menu.json``): at a 1440 x 900 screen it showed 10 of its 19 features, 6
 once Generation Flows had been opened, and a new row pushed Workflows below the fold. It is now a launcher
 (``chat_add_layout`` places, ``chat_add_draw`` draws, ``chat_add_nav`` holds the view and keys):
 
-* A search field with **Attach** beside it (``Feature.placement`` ``bar``); then a two-column grid of 38 px tiles (a
-  32 px glyph and the title) under the section headings (Create, Start from, Tools, Share); then the footer: one strip
-  that describes the pointed-at or keyboard-focused tile (its title and why line, as tall as the longest description in
-  the person's language), and the ``footer`` features as text buttons (Report a bug…, Request a feature…).
+* A search field with **Image or file…** beside it (``Feature.placement`` ``bar``; icon-only when the field needs the
+  room, the footer strip still naming it on hover); then a two-column grid of 38 px tiles (a 32 px glyph and the title)
+  under the section headings (Create, Start from, Tools, Share); then the footer: one strip that describes the
+  pointed-at or keyboard-focused tile (its title and why line, as tall as the longest description in the person's
+  language), and the ``footer`` features as text buttons (Report a bug…, Request a feature…).
 * Titles are never cut: one line, or two balanced whole-word lines (``text_layout.two_lines``: spaces, hyphens, the
   catalogue's U+200B word marks, and Chinese or Japanese without marks only where kinsoku allows); a title that cannot
   fit two lines in half a row takes the whole row.
-* The menu is as wide as the chat allows up to 480 and as tall as its content, up to the chat's height above the
-  composer; only a chat narrowed below a 360 px menu (one column) or a group's page scrolls.
+* The menu is as wide as the chat allows up to 480, never past the chat's edges, and as tall as its content, up to
+  the chat's height above the composer. A menu narrower than 300 has one column.
 * Typing with the menu open searches every feature and every row inside a group (engines, flows, templates, base
   meshes), each result saying which group it lives in; a group result opens its page. Esc clears the search, then goes
   back, then closes (``popover["esc_back"]`` tells ``chat_view`` the menu owns the key). The arrow keys move over the
   grid by row and column, Tab walks every stop, Return activates, Backspace with no search goes back.
+* Every top-level destination has a glyph of its own, at both sizes: a grid tile's 32 px glyph and the small mark beside
+  a bar button or a footer link (``plus_glyphs``: drawn once on a 32-unit square). In 2.2.0 Media Studio, Photo to 3D
+  model… and Workflows shared one glyph, the bar drew a plain + for Attach and Mark up, and the footer's four links
+  one speech bubble; ``test_native_plus_menu_glyphs`` fails on a shared glyph on the top level, a bar or footer item
+  with no mark of its own, or a placeholder dot. Rows shown together on a group's page differ too: a family shares a
+  motif, never the whole glyph (the Rig rows a smaller figure with each row's mark, the Video rows a film frame or a
+  camera; on Apps and settings only the Connect rows, one per app, share the plug). A group and its members keep
+  distinct glyphs when one search returns them together.
 * A chosen tool (a base mesh, the hands) shows a teal check on its tile; a worker's chat leaves its tools out and the
   grid reflows; in a right-to-left language the canvas mirrors the grid and the glyphs stay upright.
+
+**Small windows and large interface scales (2.2.0).** At a 1024 x 700 window in Director the grid had no room, and
+the Model tile sat below the fold. When the full grid does not fit, ``chat_add_layout.fit`` takes the first layout
+that does. First, by width alone: when the bar's buttons, even as icons, would leave the search field less than its
+least width, they become one **Attach** tile at the top of the grid, a page of them. Then, by height, in this order:
+
+1. Denser rows (35 px tiles, 15 px headings): every tile is still one click. A 1280 x 800 laptop on a 100-dpi display
+   needs it; the grid was 8 to 26 units short there in every language.
+2. The footer's links fold into one **More…** link, whose page lists them, because they are the least used.
+3. The section with the most tiles (Create) becomes one tile: its name, how many features it holds and its first
+   tile's picture. Its tile opens the section as a page (``chat_destinations.section_rows``).
+4. The next largest section does the same, and so on, only as far as it takes.
+5. Beyond every promised size, the describing strip goes, then More becomes a tile of the grid, so the bar and a row
+   of tiles stay inside the chat.
+
+Collapsed tiles come first, in their sections' order, then the sections still shown under their headings. A
+collapsed tile alone on its row takes the whole row and lists, after its title, the titles of the tiles it holds, whole,
+as many as fit, then how many are left ("+2"; ``chat_add_draw.contents``; 2.2.0: the lone Create tile left half a row
+empty).
+
+A group opened on a section's page goes Back to that page (``chat_add_nav``'s page trail). At the common laptops
+(1440 x 900, 1280 x 800, also on a 100-dpi display) nothing collapses, so every feature stays one click.
+
+The promise (coordinator ruling, 2026-11-27): nothing scrolls, and every feature is reachable from a control wholly
+in view, in all 21 languages, at:
+
+* a 1024 x 700 window at interface scales 1 and 1.25;
+* 1280 x 800 and 1440 x 900 at scales 1, 1.25 and 1.5.
+
+Below that room (1024 x 700 at 1.5, or any of these at 2: a 512 x 350 screen) the promise does not hold, but every
+feature stays reachable: the describing strip goes, the menu stays inside the chat with no title cut, and its list
+either fits or scrolls with a **fold cue**. The cue sits in a band the list keeps under its rows
+(``chat_add_layout.cue_room``): a badge pointing down while rows are below the fold, one pointing up while rows are
+above it, side by side when both (``chat_add_layout.fold_cue``, drawn with the thumb by
+``chat_add_menu.draw_scrollbar``). Every scrolling page and the search results keep the same band, so no row is ever
+under a cue.
+
+At the largest scales (Resolution Scale 4: a chat 85 to 136 units wide) the menu gives up room in this order, each
+step only as far as it takes, so the list always shows a whole row of tiles (2.2.0: at 4 the menu opened at a floor of
+one row, ran past the chat's top with an 11-unit list and no feature could be reached):
+
+1. **Over the composer.** The menu opens above the composer while that room shows the bar, its first three rows of
+   tiles with their headings (``LEAST_ROWS``; all of them where there are fewer, never less than its tallest row), the
+   cue's band when the rest scrolls, and the footer. In less, it covers the composer, as much of the chat as its content
+   takes, with a 4-unit margin (``SNUG``) to the chat's top (uiux CW-9: at 1024 x 700 x2 one row showed above the
+   composer in English, while German covered it and showed five).
+2. **Margins, then pictures.** In one column, where some title has a word wider than the room beside its picture, the
+   menu takes the chat's width (``SNUG`` margins); where a word still does not fit, the tiles drop their pictures and
+   chevrons, and the whole tile opens its page (``chat_add_layout.room``); a page's rows do the same
+   (``chat_add_menu.wrap_subtitles``). Lines break between words only (``text_layout.word_lines``): a word wider
+   than even a bare tile is shortened at a grapheme boundary on its own line. The fallback uses the same break
+   opportunities as the two-line layout. Arabic titles and descriptions keep the source's protected spans and
+   reopen isolates across rows. The whole label shows in a tooltip while the tile or row is pointed at or has
+   keyboard focus. Every tile's and row's whole title is recorded as its name
+   (``popover["names"]``), shortened or not. Page titles take one or two balanced lines, more if their words need
+   them (``chat_add_layout.page_header``).
+3. **Pinned chrome.** The cue keeps its band only where the band leaves a whole row; in less, the list's thumb alone
+   says it scrolls. A page's header stays pinned while a row shows under it; in less, it scrolls with the rows
+   (``chat_add_layout.stack``), clipped to the list.
+4. **The search field** is never wider than the bar; with no room for a placeholder it shows the magnifier alone.
+
+In a chat 120 units tall (1024 x 700 at 4) a three-line tile is taller than the list under the bar; it scrolls through
+the list and every part of it can be clicked. ``test_native_chat_add_fit`` holds the promise and the room beyond it in
+English, German and Arabic; ``test_native_plus_menu_small_rooms`` holds 2, 3 and 4 at 1024 x 700, 1280 x 800 and
+1600 x 1000 in all 21 languages, and ``qa_plus_menu.step``, which GUI suites use to reach a feature, opening a
+collapsed section's page on the way and wheeling towards a tile scrolled out of view. ``test_blender_plus_menu_fold``
+lays the promise out with the app's fonts and draws it at 1x in 1440 x 875, 1280 x 775, 1024 x 700 and the default
+window, and at 1.25, 2 and 4 in 1024 x 700, 2 and 4 in 1280 x 775 and the default window (``@w1024s125``, ``@w1024s2``,
+``@w1024s4``, ``@w1280s2``, ``@w1280s4``, ``@s2``, ``@s4``; English, German and Arabic): beyond the promise, real
+wheel steps reach the end of the list with its last tile whole, and Generation Flows is reached through its collapsed
+section's page with a row of the page in view; no tile or page row breaks a word. The same suite lays the menu out
+at 2 and 4 in all 21 languages: every feature has a control, the menu is inside the chat, and no line ends inside a
+word (``qa_plus_menu.words_whole``). A search field too narrow for its
+placeholder shows "Search", never a cut word (``chat_add_draw.placeholder``). The field keeps at least the short
+placeholder's width (``chat_add_layout.search_least``); when the bar's buttons would leave it less, they fold into the
+Attach tile. The short "Search" carries Angelo's message context, so Blender's own "Search" ("Suchbereich", a search
+area, in German) never replaces it; 2.2.0's Arabic field at 1.25 showed an empty box.
 
 ``test_native_chat_add_layout`` lays out every feature the modules register (read from their own ``Feature`` calls) in
 all 21 languages with the canvas fonts' advance widths (``fixtures/menu_font_advances.json``, rounded up per glyph as
@@ -1522,7 +2327,8 @@ chat's mode, remembered scripts, context folders). The confinement hides Angelo'
 agent route to that path is known. The fix for the whole class is to mirror only from a file C confirms is in Angelo's guarded
 private folder, or to have the helper process own the files (grant_operators.rst, "Residuals").
 
-**The page.** **Rules…** in the + menu's footer (``ANGELO_OT_chat_rules``) opens it as a card over the top of the
+**The page.** Chat bar :menuselection:`+ --> Rules…` (the menu's footer; ``ANGELO_OT_chat_rules``) opens it as a card
+over the top of the
 transcript (the newest rows and any approval above the composer stay in view; nothing under the card takes a click).
 Tabs choose This project or All projects (not during a review). The composer edits the rules instead of the draft:
 ``rules_sheet.line_of`` gives it a line of its own, so the draft, its Undo history and the composer's selection and
@@ -1538,8 +2344,8 @@ Tests: ``test_native_project_rules`` (store, decisions, limits, file safety), ``
 Start from a base mesh
 ======================
 
-The composer's **+** menu's **Base meshes** tile opens the group's page (**Attach**, the file browser, stays beside
-the search field), which holds one row for each of the 21 bundled Human Base Meshes
+Chat bar :menuselection:`+ --> Start from --> Base meshes` opens the group's page (the file browser button stays
+beside the search field), which holds one row for each of the 21 bundled Human Base Meshes
 (``human_base_meshes``; heads first, each with its height and vertex count). With a mesh selected, an opt-in
 toggle, "Match the size of <name>", fits the pick to that object's centre and height; otherwise it stands at
 the 3D cursor at real size. The page scrolls, takes the arrow keys and Return, goes back on Escape and the menu closes on
@@ -1674,8 +2480,18 @@ as Claude Code and Codex let a session add directories (2.1.0, ``context_folder`
 the agent may write text files such as research notes, checklists and plans; every other folder is a read-only
 **reference folder**.
 
-* **The grants** are per chat and only the person's: **Folder as context…** in the + menu's footer opens Blender's
-  file browser on folders, and each pick adds one folder, up to five. Why five: each folder's manifest is bounded (50
+**How the agent learns of it with no folder attached** (2.2.0): only the person attaches a folder, so a chat without
+one must say so instead of guessing paths or asking for files to be dragged in (a user asked Angelo to read his
+folders and was told to drag them into the chat; on 2.1.0 Opus 5.5 named Folder as context in 0 of 8 such turns and
+tried the named path in 2). ``angelo_list_files``' description ends "Another folder of the person's is readable only
+once they attach it (chat bar :menuselection:`+ --> Folder as context…`)", and a file tool pointed at a path that isn't
+in the chat's file workspace, or isn't relative to it, answers with where the person's other files come from
+(``file_tool_text.ELSEWHERE``) instead of a bare OS error. A picture or model in an attached folder comes into the
+scene through ``angelo_attachment_file {path, folder?}`` ("Using an attachment in the scene").
+
+* **The grants** are per chat and only the person's: chat bar :menuselection:`+ --> Folder as context…` (the menu's
+  footer) opens Blender's file browser on folders, and each pick adds one folder, up to five. Why five: each
+  folder's manifest is bounded (50
   top-level names of at most 80 characters, 24 kinds), about 1.5 KB for a typical project and at most 6 KB, so five
   keep the turn's folder context under 30 KB even at that bound (``test_native_context_folders`` measures it). A
   folder already attached, or one inside or holding an attached folder, is refused, so a write to the working folder

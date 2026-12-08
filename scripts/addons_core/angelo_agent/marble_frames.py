@@ -13,9 +13,9 @@ turn waits, a frame the marble timer asked for (``request``) therefore does not 
 
 ``key`` is what a frame without new input can change: the region's size and scale, the chat's session, version
 (every row and status), attachments, scroll, the draft and its font, the canvas's input serial and pointer states
-(hover, press, focus), the scrollbar's visibility, background jobs' shown progress, the interface language and the
-hero's size (it shrinks once), and the live row's status line text as drawn (``live_progress.lead``: one layout a
-second). A popover or an approval card in view, which animate on their own, is never reused,
+(hover, press, focus), the tooltip and scrollbar visibility, background jobs' shown progress, the interface language,
+the hero's size (it shrinks once), and the live row's status line as drawn (``live_progress.lead``: one layout a second).
+A popover or an approval card in view, which animate on their own, is never reused,
 and nothing is reused for longer than ``REFRESH`` seconds, so a change no key names is at most that late. Any
 other redraw (input, a new row, a resize) is a full draw, as before. The texture lives only while a wait runs
 (``release``).
@@ -29,19 +29,38 @@ from . import marble_draw
 REFRESH = 2.0  # The longest a kept picture is reused (seconds): a full draw every two seconds while the mark moves.
 bypass = False  # Diagnostics: draw straight to the region as before (the GUI suite compares the two pictures).
 trace = None  # Diagnostics: a list to record each kept draw's framebuffer viewports, before and after (fixtures).
-_kept = {}  # area pointer -> {"offscreen", "size", "key", "at", "places"}
+_kept = {}  # area session number -> {"offscreen", "size", "key", "at", "places"}
 _requested = set()  # Areas whose next draw the marble timer asked for.
 _shader = None
 # For the GUI fixtures; "clock": full draws that only the status line's text asked for (``live_progress.lead``, once
 # a second by design), counted apart so a check of reuse is not a check of the clock.
 last_error = None  # The first error reuse raised (the chat then draws in full; GUI fixtures read it).
 stats = {"full": 0, "reused": 0, "reused_seconds": 0.0, "full_seconds": 0.0, "clock": 0}
-frame_cost = 0.0  # A marble frame's recent cost in seconds (moving average): marble_host paces frames by it.
+frame_cost = 0.0  # Recent total draw cost in seconds per timer request. marble_host paces by it.
+_tick_cost = _previous_cost = 0.0
+_tick_has_full_draw = False
+
+
+def begin_tick():
+    """Start a sample for one redraw request, dropping requests for areas that did not draw."""
+    global _tick_cost, _previous_cost, _tick_has_full_draw
+    _requested.clear()
+    _tick_cost, _previous_cost, _tick_has_full_draw = 0.0, frame_cost, False
+
+
+def _record_draw(spent, *, full):
+    global frame_cost, _tick_cost, _tick_has_full_draw
+    _tick_cost += spent
+    _tick_has_full_draw |= full
+    if _tick_has_full_draw or not _previous_cost:
+        frame_cost = _tick_cost
+    else:
+        frame_cost = 0.8 * _previous_cost + 0.2 * _tick_cost
 
 
 def request(area):
     """The marble timer asks for ``area``'s next draw (``marble_host``)."""
-    _requested.add(area.as_pointer())
+    _requested.add(area.session_uid)
 
 
 def release(now=False):
@@ -57,22 +76,24 @@ def visible():
     return not _kept or any(entry["places"] for entry in _kept.values())
 
 
-def key(area, region, controller, state, wait, now):
+def key(area, region, controller, state, wait, now, *, drawn=False):
     """What a frame with no new input could show differently, or None when it may not be reused at all."""
-    from . import chat_scrollbar, chat_view, composer_scroll, job_ui, live_progress, ui_text
+    from . import canvas_controls, chat_scrollbar, chat_view, composer_scroll, job_ui, live_progress, ui_text
     if state.get("popover") or any(call.approval for call in tuple(controller.pending.values())):
         return None
+    # Use what was selected during paint when keeping pixels. The hover delay can elapse before compositing ends.
+    tip = state.get("tip_message") if drawn else canvas_controls.tip_message(state, now)
     space = area.spaces.active
     history = space.history
     scroll_shown = bool(state.get("scroll_drag") or state.get("scroll_hover")
                         or now - state.get("scroll_time", 0) < chat_scrollbar.LINGER)
     return (region.width, region.height, chat_view.ui_scale(), chat_view._font, ui_text.is_rtl(),
             controller.state["id"], controller.version, str(controller.status), len(controller.attachments),
-            chat_view._scroll.get((area.as_pointer(), controller.state["id"])), state.get("history_start"), history[-1].body if history else "", space.font_size,
+            chat_view._scroll.get((area.session_uid, controller.state["id"])), state.get("history_start"), history[-1].body if history else "", space.font_size,
             state.get("input_serial"), state.get("hover"), state.get("pressed"), state.get("focus"),
             state.get("focused"), state.get("selection"), scroll_shown, composer_scroll.frame_key(state, now),
             tuple(job_ui._shown.values()),
-            round(wait.hero_size(now) * 2),
+            round(wait.hero_size(now) * 2), tip,
             live_progress.lead(controller, now))  # Last: reuse() counts a change of it alone as the clock's refresh.
 
 
@@ -116,7 +137,7 @@ def reuse(area, region):
 
 
 def _reuse(area, region):
-    pointer = area.as_pointer()
+    pointer = area.session_uid
     asked = pointer in _requested
     _requested.discard(pointer)
     entry = _kept.get(pointer)
@@ -135,14 +156,20 @@ def _reuse(area, region):
         if current is not None and kept is not None and current[:-1] == kept[:-1]:
             stats["clock"] += 1
         return False
-    global frame_cost
     started = time.perf_counter()
+    tip = entry.get("tip")
+    if tip is not None:
+        from . import window_tips
+        if not window_tips.renew(tip):
+            return False  # The canvas may need the fallback or new rows for different metrics.
     _blit(entry["offscreen"], region.width, region.height)
-    marble_draw.replay(entry["places"], now)
+    from . import scissor_rect
+    with scissor_rect.host():   # A reused frame skips the chat's draw: its marks replay in a host of their own.
+        marble_draw.replay(entry["places"], now)
     spent = time.perf_counter() - started
     stats["reused"] += 1
     stats["reused_seconds"] += spent
-    frame_cost = spent if not frame_cost else 0.8 * frame_cost + 0.2 * spent
+    _record_draw(spent, full=False)
     return True
 
 
@@ -167,17 +194,47 @@ def _created_in_region(gpu, size):
     return offscreen
 
 
+def run(area, region, region_host, draw_chat):
+    """The chat's draw (``chat_view.draw``): in place while Blender's scissor or masks would make a kept picture
+    differ (``region_host.plain``), its kept picture invalidated; else a marble frame reuses the picture, or the
+    full draw keeps a new one (scissor_rect.host is the region's, written again before the picture is composited)."""
+    started = time.perf_counter() if _requested and area.session_uid in _requested else None
+    if not region_host.plain():
+        _requested.discard(area.session_uid)
+        invalidate(area)   # The picture kept before no longer goes with the hits drawn now.
+        draw_chat()
+    elif reuse(area, region):
+        return
+    else:
+        with keep(area, region, region_host):
+            draw_chat()
+    if started is not None:
+        # Pace the next tick by this full draw immediately. Reused frames smooth the estimate as they resume.
+        _record_draw(time.perf_counter() - started, full=True)
+
+
+def invalidate(area):
+    """The chat drew without its kept picture (marble_frames.keep): that picture no longer matches the hits and
+    geometry drawn since, so no marble frame reuses it; the next full draw keeps a new one."""
+    entry = _kept.get(area.session_uid)
+    if entry is not None:
+        entry["key"] = None
+
+
 class keep:
     """Around the chat's full draw: into a kept picture while a wait runs, then the marks over it."""
 
-    def __init__(self, area, region):
+    def __init__(self, area, region, region_host=None):
+        """``region_host``: the region's ``scissor_rect.host``, whose scissor and masks are written again once the
+        kept picture's frame-buffer is unbound (a rebind resets them on Vulkan), before the picture is drawn in."""
         self.area, self.region, self.offscreen, self.bound = area, region, None, None
+        self.region_host = region_host
 
     def __enter__(self):
         from . import ui
         self.controller = ui._controller
         self.wait = _wait(self.controller)
-        pointer = self.area.as_pointer()
+        pointer = self.area.session_uid
         if self.wait is None or bypass:
             _kept.clear()  # Every chat's: here a GPU context is current to free them in.
             return self
@@ -202,6 +259,8 @@ class keep:
             return False
         places = marble_draw.placing.pop() if marble_draw.placing else []
         self.bound.__exit__(kind, error, traceback)
+        if self.region_host is not None:
+            self.region_host.reapply()
         from . import chat_view
         now = time.monotonic()
         width, height = self.entry["size"]
@@ -210,11 +269,18 @@ class keep:
             import gpu
             trace.append({"before": self.before, "after": list(gpu.state.active_framebuffer_get().viewport_get()),
                           "size": [width, height], "error": chat_view.last_error})
-        marble_draw.replay(places, now)
-        state = chat_view._views.get(self.area.as_pointer(), {})
+        from . import scissor_rect
+        with scissor_rect.host():   # Over the blitted picture: Blender's scissor as found, put back after.
+            marble_draw.replay(places, now)
+        state = chat_view._views.get(self.area.session_uid, {})
         good = kind is None and chat_view.last_error is None
-        self.entry.update(places=places, at=now, key=key(self.area, self.region, self.controller, state, self.wait,
-                                                         now) if good else None)
+        tip = state.get("window_tip") if good else None
+        if tip is not None:
+            from . import window_tips
+            tip = window_tips.for_frame(tip)
+        self.entry.update(places=places, at=now, tip=tip,
+                          key=key(self.area, self.region, self.controller, state, self.wait, now, drawn=True)
+                          if good else None)
         stats["full"] += 1
         stats["full_seconds"] += time.perf_counter() - self.started
         return False

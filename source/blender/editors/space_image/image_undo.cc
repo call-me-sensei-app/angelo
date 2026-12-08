@@ -25,6 +25,8 @@
  * rather than having to do a full image buffer restore.
  */
 
+#include <atomic>
+
 #include "CLG_log.h"
 
 #include "MEM_guardedalloc.h"
@@ -55,6 +57,7 @@
 #include "BKE_context.hh"
 #include "BKE_image.hh"
 #include "BKE_image_gpu.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_types.hh"
 #include "BKE_undo_system.hh"
@@ -123,6 +126,13 @@ struct PaintTileKey {
 struct PaintTile {
   Image *image = nullptr;
   ImBuf *ibuf = nullptr;
+  /** Angelo: the image's session UID, source revision and buffer dimensions when the tile was
+   * pushed. Encoding a pending step checks them (and that #ibuf is still the image's cached
+   * buffer) before it reads either pointer: the image may have been removed, reloaded (even if
+   * a fresh buffer reuses #ibuf's address) or resized since. */
+  uint32_t image_session_uid = 0;
+  uint64_t image_source_revision = 0;
+  int2 ibuf_dims = {0, 0};
   /* For 2D image painting the ImageUser uses most of the values.
    * Even though views and passes are stored they are currently not supported for painting.
    * For 3D projection painting this only uses a tile & frame number.
@@ -229,6 +239,12 @@ const ImBuf *ED_image_paint_tile_push(PaintTileMap *paint_tile_map,
           ptile = MEM_new<PaintTile>("PaintTile");
           ptile->image = image;
           ptile->ibuf = ibuf;
+          ptile->image_session_uid = image->id.session_uid;
+          ptile->image_source_revision = image->runtime != nullptr ?
+                                             image->runtime->angelo_source_revision.load(
+                                                 std::memory_order_relaxed) :
+                                             0;
+          ptile->ibuf_dims = {ibuf->x, ibuf->y};
           ptile->iuser = *iuser;
           ptile->iuser.scene = nullptr;
           ptile->x_tile = x_tile;
@@ -805,6 +821,78 @@ static UndoImageBuf *ubuf_lookup_from_reference(ImageUndoStep *us_prev,
   return nullptr;
 }
 
+struct PaintTileTargetKey {
+  Image *image;
+  ImBuf *ibuf;
+  uint32_t image_session_uid;
+  uint64_t image_source_revision;
+  int iuser_tile;
+  int iuser_framenr;
+  int2 ibuf_dims;
+  bool use_float;
+
+  uint64_t hash() const
+  {
+    const uint64_t target_hash = get_default_hash(
+        image, ibuf, image_session_uid, image_source_revision);
+    const uint64_t buf_hash = get_default_hash(
+        iuser_tile, iuser_framenr, ibuf_dims.x, ibuf_dims.y, use_float);
+    return get_default_hash(target_hash, buf_hash);
+  }
+  bool operator==(const PaintTileTargetKey &other) const = default;
+};
+
+/**
+ * Angelo: whether a pending step's tile may still be read. Its image may have been removed
+ * (another ID can then take the freed address, so the session UID decides, compared by pointer
+ * and never dereferenced), reloaded (its buffer freed; the source revision catches a new buffer
+ * allocated at the same address and cached-only lookup avoids triggering a reload), or resized /
+ * converted between byte and float; a tile of any of those describes pixels that no longer match
+ * and is dropped instead of read. A pending step can be claimed by any Undo push before the
+ * painting code that owns it checks again (a Python stroke, a modal paint stroke whose canvas a
+ * script removed).
+ */
+static bool ptile_is_live(Main *bmain,
+                          const PaintTile *ptile,
+                          Map<PaintTileTargetKey, bool> &known)
+{
+  const PaintTileTargetKey key{ptile->image,
+                               ptile->ibuf,
+                               ptile->image_session_uid,
+                               ptile->image_source_revision,
+                               ptile->iuser.tile,
+                               ptile->iuser.framenr,
+                               ptile->ibuf_dims,
+                               ptile->use_float};
+  return known.lookup_or_add_cb(key, [&]() {
+    if (bmain == nullptr ||
+        BKE_libblock_find_session_uid(bmain, ID_IM, ptile->image_session_uid) !=
+            reinterpret_cast<ID *>(ptile->image))
+    {
+      return false;
+    }
+    if (ptile->image->runtime == nullptr ||
+        ptile->image->runtime->angelo_source_revision.load(std::memory_order_relaxed) !=
+            ptile->image_source_revision)
+    {
+      return false;
+    }
+    ImageUser iuser = ptile->iuser;
+    void *lock = nullptr;
+    /* Cached-only lookup: never reload from disk or allocate a fresh buffer that could reuse a
+     * freed buffer's address. */
+    ImBuf *ibuf = BKE_image_acquire_ibuf_gpu(ptile->image, &iuser, &lock, nullptr, true);
+    const bool has_pixels = ibuf != nullptr &&
+                            (ptile->use_float ? (ibuf->float_data() != nullptr) :
+                                                (ibuf->byte_data() != nullptr));
+    const bool same = has_pixels && ibuf == ptile->ibuf && ibuf->x == ptile->ibuf_dims.x &&
+                      ibuf->y == ptile->ibuf_dims.y &&
+                      (ibuf->float_data() != nullptr) == ptile->use_float;
+    BKE_image_release_ibuf(ptile->image, ibuf, lock);
+    return same;
+  });
+}
+
 static void image_undosys_step_encode_init(bContext * /*C*/, UndoStep *us_p)
 {
   ImageUndoStep *us = reinterpret_cast<ImageUndoStep *>(us_p);
@@ -814,7 +902,7 @@ static void image_undosys_step_encode_init(bContext * /*C*/, UndoStep *us_p)
   us->paint_tile_map = MEM_new<PaintTileMap>(__func__);
 }
 
-static bool image_undosys_step_encode(bContext *C, Main * /*bmain*/, UndoStep *us_p)
+static bool image_undosys_step_encode(bContext *C, Main *bmain, UndoStep *us_p)
 {
   /* Encoding is done along the way by adding tiles
    * to the current 'ImageUndoStep' added by encode_init.
@@ -834,8 +922,9 @@ static bool image_undosys_step_encode(bContext *C, Main * /*bmain*/, UndoStep *u
     }
 
     /* Initialize undo tiles from paint-tiles (if they exist). */
+    Map<PaintTileTargetKey, bool> live;
     for (PaintTile *ptile : us->paint_tile_map->map.values()) {
-      if (ptile->valid) {
+      if (ptile->valid && ptile_is_live(bmain, ptile, live)) {
         UndoImageHandle *uh = uhandle_ensure(&us->handles, ptile->image, &ptile->iuser);
         UndoImageBuf *ubuf_pre = uhandle_ensure_ubuf(uh, ptile->image, ptile->ibuf);
 

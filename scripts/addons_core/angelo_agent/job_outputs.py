@@ -1,22 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Where a background job writes, and how its output is published or discarded. No Blender dependency.
+"""Stage and publish approved files through the chat workspace's anchored handles.
 
-A job's output is a path in the chat's file workspace, admitted by the file
-tools' rules (``files.FileWorkspace``). A job never moves, renames or replaces a
-file: a name that is taken is never a refusal, the job writes under the next
-free name (``job_output_names``), and its approval, start receipt and result
-say which.
+An occupied name goes to the next free name (``job_output_names``). The approval and receipts name it.
 
-Every effect goes through the file tools' anchored I/O (``checkpoint_filesystem``:
-POSIX directory descriptors, verified Windows handles). ``Staging`` holds the
-workspace root and every folder down to the output's folder as verified,
-no-follow handles from the moment it creates the job's hidden staging folder
-(``.angelo-job-<id>``, carrying a marker naming its job, unreadable by the file
-tools) until it has published or discarded it. Blender itself writes by path, so
-``verify`` walks that path again without following a link and requires the very
-folders it holds: at start, on every progress poll and before publishing. A link,
-junction or moved folder anywhere on the way refuses the job (``OutputMoved``).
+Staging holds the workspace, output parents, and marked staging folder through anchored I/O
+(``checkpoint_filesystem``). The native writer grant checks the staging descriptor's identity against the named
+directory. Agent scripts are refused writes there. ``verify`` rechecks the held path before a write or publication
+and on job progress polls. A changed folder refuses the job.
 
 Publication is all or nothing and never overwrites: a folder output becomes a
 new folder; a file output is published with every dependency its exporter wrote
@@ -38,8 +29,9 @@ from pathlib import Path, PurePosixPath
 from . import anchored_windows, job_output_links as pairs
 from .job_output_links import held as _held, link_tree as _link_tree, publish_entry as _publish_entry
 from .job_output_links import remove_made, restore, staged_identities, MoveJournal, names as _names
-from .job_output_links import create_directory as _create_directory, remove_entry as _remove_entry, charge_metadata as _charge_metadata
-from . import checkpoint_filesystem as cf
+from .job_output_links import create_directory as _create_directory, remove_staged_entry as _remove, charge_metadata as _charge_metadata
+from . import checkpoint_filesystem as cf, job_output_once as once
+from .job_output_once import ONCE  # noqa: F401  (its refusal, read here)
 from .job_output_names import as_asked, candidates
 from .job_manager import JobStartError
 from .job_spec import JobRequestError
@@ -49,8 +41,7 @@ STAGING_PREFIX = ".angelo-job-"
 MARKER = ".angelo-job"
 MAX_DEPTH = 8          # Folder levels an exporter may write below the output.
 MAX_ENTRIES = 20000    # Files and folders a publication walks.
-REMOVE_ALL = float("inf")   # Removing the job's own folder is unbounded: a bounded one left big stagings behind.
-# Reasons the model reads in English and the job card translates (job_chat), so they are fixed sentences.
+REMOVE_ALL = float("inf")   # Remove the job's full staging tree.
 MOVED = n_("A folder on the way to the job's output is a link or junction, or was moved; jobs write only inside "
            "the workspace, so nothing was published")
 TAKEN = n_("The output's name and every name tried after it are taken; nothing was published")
@@ -140,17 +131,6 @@ class _Budget:
             raise OutputMoved(UNSAFE)
 
 
-def _remove(folder, name, budget, depth=0):
-    """Remove one entry of a held folder and, for a real folder, everything in it (links are removed, not followed)."""
-    budget.spend()
-    info = cf.entry_info(folder, name)
-    if stat.S_ISDIR(info.st_mode) and depth <= MAX_DEPTH:
-        with cf._private_child(folder, name) as inner:
-            for child in _names(inner):
-                _remove(inner, child, budget, depth + 1)
-    _remove_entry(folder, name)
-
-
 class Staging:
     """A job's staging folder and the verified folders down to it, held from creation to publication or discard."""
 
@@ -164,7 +144,7 @@ class Staging:
         self.skip_requested, self.as_set, self.announce = skip_requested, as_set, announce
         self._identities = {}           # Name -> (device, file ID) of each entry this publication made.
         self._moved = MoveJournal()                # Each file it moved (a volume without links): job_output_links.publish_entry.
-        self.left_published = []        # Workspace-relative paths of moved files an unpublish couldn't move back.
+        self.left_published = []        # Workspace-relative paths rollback left behind or couldn't verify as removed.
         self.name = STAGING_PREFIX + identity
         self.path = self.output.parent / self.name
         self._chain = ExitStack()       # Workspace root .. the output's folder.
@@ -175,8 +155,8 @@ class Staging:
         self._made = []                 # Names this publication created in ``_target``.
         self._target = None
         self._created, self._staging_metadata = False, set()   # Legacy metadata has no removal authority.
-
-    # Creation and verification ------------------------------------------
+        self.cleanup_error = None      # Local diagnostics, retained across discard/close calls.
+        self.attempted = False         # A publication ran (or failed): never another (``job_output_once``).
 
     def create(self):
         """Hold the folders down to the output (creating missing ones), then create the marked staging folder."""
@@ -194,20 +174,38 @@ class Staging:
                 path = path / part
                 self._held.append((path, _identity(folder)))
             self.parent = folder
-            self._staging_metadata = pairs.create_staging(
-                folder, self.name, lambda: setattr(self, "_created", True))
+            from .owned_paths import writer_staging
+            if not writer_staging(self.path, None, True):  # Seal the name before anything creates it.
+                raise OutputMoved(MOVED)
+            try:
+                self._staging_metadata = pairs.create_staging(
+                    folder, self.name, lambda: setattr(self, "_created", True))
+            except BaseException:
+                if not self._created:
+                    writer_staging(self.path, None, False)
+                raise
             self.folder = self._chain.enter_context(cf._private_child(folder, self.name))
+            self.verify()
+            descriptor = self.folder.fd if isinstance(self.folder, anchored_windows.WindowsDirectory) else self.folder
+            if not writer_staging(self.path, descriptor, True):
+                raise OutputMoved(MOVED)
+            self._chain.callback(writer_staging, self.path, descriptor, False)
             descriptor = cf._open_file(self.folder, MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 handle.write(self.identity)
-        except ValueError:
+        except ValueError as error:
             self.discard()
+            if isinstance(error, OutputMoved):
+                raise
             raise OutputMoved(MOVED) from None
         except OSError as error:
             self.discard()
             if error.errno in (errno.ELOOP, errno.ENOTDIR):
                 raise OutputMoved(MOVED) from None
             raise JobStartError("Couldn't create the job's staging folder (%s)" % (error.strerror or type(error).__name__)) from None
+        except BaseException:
+            self.discard()
+            raise
         return self
 
     def verify(self):
@@ -222,8 +220,6 @@ class Staging:
             same = False
         if not same:
             raise OutputMoved(MOVED)
-
-    # Reading ---------------------------------------------------------------
 
     def files(self, suffixes):
         """Whole output files in the staging folder, sorted (the marker excluded)."""
@@ -308,12 +304,13 @@ class Staging:
 
     def publish_folder(self):
         """The staging folder's files become a new output folder, under the first free name; returns its path."""
+        once.begin(self)
         self.verify()
         self.tree()  # Validate the complete owned pair inventory before creating any destination.
         try:
             return self._publish_folder()
-        except BaseException:
-            self.unpublish()   # Nothing stays half published.
+        except BaseException as error:
+            once.unpublish_named(self, error)   # Nothing stays half published; what does is named.
             raise
 
     def _publish_folder(self):
@@ -334,6 +331,7 @@ class Staging:
         """Publish main plus its complete dependency set; collisions choose the next approved file/set-folder name.
         The approval's as_set choice remains in force even without dependencies (job_output_names).
         """
+        once.begin(self)
         self.verify()
         self.tree()  # Unknown nested metadata must refuse before the main file moves.
         dependencies = [name for name in _names(self.folder) if name not in {MARKER, main}]
@@ -341,9 +339,10 @@ class Staging:
             raise OutputMoved(UNSAFE)
         try:
             return self._publish_file(main, dependencies)
-        except BaseException:
-            self.unpublish()   # Nothing stays half published.
+        except BaseException as error:
+            once.unpublish_named(self, error)   # Nothing stays half published; what does is named.
             raise
+
 
     def _publish_file(self, main, dependencies):
         set_like = bool(dependencies) or self.as_set   # A set falls back to a folder, as job_output_names says.
@@ -408,23 +407,35 @@ class Staging:
             with cf._private_child(self.folder, name) as inner, _held(target, name, made_folder) as made:
                 _link_tree(inner, made, budget, 1, self._moved, (name,), (*within, name))
 
-    def unpublish(self):
+    def unpublish(self, *, record_unconfirmed=False):
         """Remove what the last publication created: only the entries it made, each still the very entry it made
         (an entry swapped in under one of its names is left as it is); the staging copy stays whole: every file a
         publication moved (a volume without links) goes back into staging first (``restore``). Returns whether all of
         it went: a moved file that can't be moved back stays published, never removed, and is named in
-        ``left_published``."""
-        ours = None
+        ``left_published``. After installed-file verification fails, ``record_unconfirmed`` also retains the installed
+        output's name if rollback cannot confirm its removal."""
+        installed = self.published if record_unconfirmed else None
+        ours, unconfirmed, stuck = None, None, []
         for name in reversed(self._made):
             try:
                 if (_entry_identity(self._target, name) == self._identities.get(name)
                         and not restore(self.folder, self._target, name, self._moved)):   # Moved back: nothing left.
                     ours = (staged_identities(self.folder) | self._moved.metadata) if ours is None else ours
-                    remove_made(self.folder, self._target, name, ours)   # Only what this publication made.
-            except (ValueError, OSError, OutputMoved):
-                pass   # What can't be taken back stays (NotRestored): its records stay in ``_moved``.
+                    if not remove_made(self.folder, self._target, name, ours):   # Only what it made; the rest
+                        stuck.append(name)                                        # stays, named below.
+            except (ValueError, OSError, OutputMoved) as error:
+                if not isinstance(error, FileNotFoundError) or once.still_there(self._target, name):
+                    stuck.append(name)   # Only the entry itself gone (not something inside it) counts as gone.
+                if installed is not None and installed.is_relative_to(self.output.parent / name):
+                    unconfirmed = self.relative_output()
         left = [PurePosixPath(*(self.output.parent / Path(*place)).relative_to(self.root).parts).as_posix()
                 for place, *_rest in self._moved]
+        for name in stuck:   # Made by this publication and not removed (an empty claim a failed move left in it):
+            path = PurePosixPath(*(self.output.parent / name).relative_to(self.root).parts).as_posix()
+            if not any(entry == path or entry.startswith(path + "/") for entry in left):   # named, never "all gone".
+                left.append(path)
+        if unconfirmed and unconfirmed not in left:
+            left.append(unconfirmed)
         self.left_published += left
         self._made, self._identities, self._moved, self.published = [], {}, MoveJournal(), None
         self._announce(None)
@@ -435,24 +446,21 @@ class Staging:
         return str(PurePosixPath(*self.published.relative_to(self.root).parts)) if self.published else None
 
     def discard(self):
-        """Remove the staging folder (through the held folders) and release them; safe to call twice."""
+        """Remove staging and release its handles. Record cleanup failures for the result owner."""
         try:
-            if self.folder is not None and self.parent is not None:
-                pairs.require_owned_partner(self.parent, self.name, self._staging_metadata)
-                for name in _names(self.folder):
-                    _remove(self.folder, name, _Budget(REMOVE_ALL))
-        except (ValueError, OSError, OutputMoved):
-            pass
+            if self._created:
+                from .job_recovery_read import dispose_staging
+                dispose_staging(self.path, self.parent, self.folder, self._staging_metadata)
+        except (ValueError, OSError, OutputMoved) as error:
+            self.cleanup_error = error
         finally:   # With the folders released, nothing may unpublish through them: what was published is final.
-            self.folder, self._made, self._target, self.published = None, [], None, None
-            parent, self.parent = self.parent, None
-            try:
-                if parent is not None and self._created:
-                    _remove_entry(parent, self.name, self._staging_metadata)
-            except (ValueError, OSError):
-                pass
+            self.parent = self.folder = None
+            self._made, self._target, self.published = [], None, None
             self._created = False
-            self._chain.close()
+            try:
+                self._chain.close()
+            except (ValueError, OSError) as error:
+                self.cleanup_error = self.cleanup_error or error
 
     def close(self):
         """Release the held folders after a publication (the staging folder was emptied and removed)."""
@@ -482,18 +490,5 @@ def is_staging(path, identity):
 
 def discard_path(path, identity):
     """Remove a staging folder a previous run left (a crash): only this job's, held while it is checked and removed."""
-    path = Path(path)
-    if path.name != STAGING_PREFIX + identity:
-        return False
-    try:
-        with cf._private_directory(path.parent) as parent:
-            pairs.require_owned_partner(parent, path.name, set())  # No legacy pair authority.
-            with cf._private_child(parent, path.name) as folder:
-                if not _marked(folder, identity):
-                    return False
-                for name in _names(folder):
-                    _remove(folder, name, _Budget(REMOVE_ALL))
-            cf.remove_entry(parent, path.name)
-    except (ValueError, OSError, OutputMoved):
-        return False
-    return True
+    from .job_recovery_read import discard_path as discard
+    return discard(Path(path), identity)

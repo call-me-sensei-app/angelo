@@ -10,8 +10,8 @@ Right-Click Select ("Tension/Stress Maps", 648 votes), which Blender has never s
 in C++ and draws it in the 3D view: blue where an edge got shorter than at rest, red where it got longer, live while
 posing or playing. The value is also an attribute any material reads with an Attribute node, in EEVEE and Cycles.
 
-One click: the chat bar's + menu, **Inspect > Tension map**. It measures the selected meshes, turns the map on and
-opens a small card in the 3D view's corner (orbiting, posing and playback go on while it is open).
+One click: chat bar :menuselection:`+ --> Inspect --> Tension Map`. It measures the selected meshes, turns the map on
+and opens a small card in the 3D view's corner (orbiting, posing and playback go on while it is open).
 
 What is measured
 ----------------

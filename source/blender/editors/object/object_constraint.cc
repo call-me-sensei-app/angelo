@@ -1387,8 +1387,19 @@ void constraint_link(Main *bmain,
                      ListBaseT<bConstraint> *dst,
                      ListBaseT<bConstraint> *src)
 {
+  /* Angelo: the replaced stack's feature drivers go with it (the copies land on the same names). */
+  const bPoseChannel *dst_pchan = nullptr;
+  if (ob_dst->pose) {
+    for (const bPoseChannel &chan : ob_dst->pose->chanbase) {
+      if (&chan.constraints == dst) {
+        dst_pchan = &chan;
+      }
+    }
+  }
+  BKE_constraints_retire_feature_drivers(&ob_dst->id, dst_pchan, dst);
   BKE_constraints_free(dst);
   BKE_constraints_copy(dst, src, true);
+  BKE_constraints_clear_feature_marks(dst); /* Angelo: copied without their drivers. */
   for (bConstraint &con : *dst) {
     constraint_dependency_tag_update(bmain, ob_dst, &con);
   }
@@ -2012,6 +2023,7 @@ static wmOperatorStatus pose_constraints_clear_exec(bContext *C, wmOperator * /*
 
   /* free constraints for all selected bones */
   CTX_DATA_BEGIN_WITH_ID (C, bPoseChannel *, pchan, selected_pose_bones, Object *, ob) {
+    BKE_constraints_retire_feature_drivers(&ob->id, pchan, &pchan->constraints);
     BKE_constraints_free(&pchan->constraints);
     pchan->constflag = ePchan_ConstFlag{};
 
@@ -2042,6 +2054,9 @@ void POSE_OT_constraints_clear(wmOperatorType *ot)
   ot->exec = pose_constraints_clear_exec;
   /* XXX: do we want to ensure there are selected bones too? */
   ot->poll = ED_operator_object_active_local_editable_posemode_exclusive;
+
+  /* flags: Clear can retire a feature's drivers, so it is one undo step of its own. */
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 }
 
 static wmOperatorStatus object_constraints_clear_exec(bContext *C, wmOperator * /*op*/)
@@ -2050,6 +2065,7 @@ static wmOperatorStatus object_constraints_clear_exec(bContext *C, wmOperator * 
 
   /* do freeing */
   CTX_DATA_BEGIN (C, Object *, ob, selected_editable_objects) {
+    BKE_constraints_retire_feature_drivers(&ob->id, nullptr, &ob->constraints);
     BKE_constraints_free(&ob->constraints);
     DEG_id_tag_update(&ob->id, ID_RECALC_TRANSFORM);
   }
@@ -2080,6 +2096,9 @@ void OBJECT_OT_constraints_clear(wmOperatorType *ot)
   /* callbacks */
   ot->exec = object_constraints_clear_exec;
   ot->poll = ED_operator_object_active_local_editable;
+
+  /* flags: Clear can retire a feature's drivers, so it is one undo step of its own. */
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 }
 
 /** \} */
@@ -2105,7 +2124,12 @@ static wmOperatorStatus pose_constraint_copy_exec(bContext *C, wmOperator *op)
   CTX_DATA_BEGIN_WITH_ID (C, bPoseChannel *, chan, selected_pose_bones, Object *, ob) {
     /* if we're not handling the object we're copying from, copy all constraints over */
     if (pchan != chan) {
+      BKE_constraints_retire_feature_drivers(&ob->id, chan, &chan->constraints);
+      /* Angelo: free the replaced stack (BKE_constraints_copy only drops its list, leaking the
+       * constraints and their target users). */
+      BKE_constraints_free(&chan->constraints);
       BKE_constraints_copy(&chan->constraints, &pchan->constraints, true);
+      BKE_constraints_clear_feature_marks(&chan->constraints); /* Angelo: without their drivers. */
       /* update flags (need to add here, not just copy) */
       chan->constflag |= pchan->constflag;
 
@@ -2156,8 +2180,10 @@ static wmOperatorStatus object_constraint_copy_exec(bContext *C, wmOperator * /*
   CTX_DATA_BEGIN (C, Object *, ob, selected_editable_objects) {
     /* if we're not handling the object we're copying from, copy all constraints over */
     if (obact != ob) {
+      BKE_constraints_retire_feature_drivers(&ob->id, nullptr, &ob->constraints);
       BKE_constraints_free(&ob->constraints);
       BKE_constraints_copy(&ob->constraints, &obact->constraints, true);
+      BKE_constraints_clear_feature_marks(&ob->constraints); /* Angelo: without their drivers. */
       DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY | ID_RECALC_TRANSFORM);
     }
   }

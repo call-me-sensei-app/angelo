@@ -64,9 +64,12 @@ class Area:
     def __init__(self, pointer, x, width=600, height=800, history=None):
         self._pointer, self.x, self.y, self.width, self.height = pointer, x, 0, width, height
         self.regions = [SimpleNamespace(type='WINDOW', x=x, y=0, width=width, height=height)]
-        self.spaces = SimpleNamespace(active=SimpleNamespace(history=history or []))
+        self.spaces = SimpleNamespace(active=SimpleNamespace(history=history or [], session_uid=pointer))
 
     def as_pointer(self):
+        return self._pointer
+    @property
+    def session_uid(self):   # A session number, as Blender's own.
         return self._pointer
 
     def tag_redraw(self):
@@ -90,7 +93,7 @@ class ChatComposerTests(unittest.TestCase):
         self.chat, self.view3d = Area(FIELD_AREA, 0, history=[self.line]), Area(VIEW_AREA, 600)
         self.views = {FIELD_AREA: {"focused": True}}
         self.state = self.views[FIELD_AREA]
-        console = SimpleNamespace(is_chat=lambda area: area.as_pointer() == FIELD_AREA, execute=lambda context: None)
+        console = SimpleNamespace(is_chat=lambda area: area.session_uid == FIELD_AREA, execute=lambda context: None)
         controller = SimpleNamespace(state={"id": "session"}, selection_connection_id="")
         ui = SimpleNamespace(get_controller=lambda: controller,
                              team_account_ui=SimpleNamespace(note_window_event=lambda kind: None))
@@ -114,15 +117,19 @@ class ChatComposerTests(unittest.TestCase):
             "_modals": set(), "_scroll": {}, "live_windows": SimpleNamespace(areas=lambda window: areas),
             "canvas_controls": controls, "chat_key_arming": chat_key_arming, "canvas_rtl": canvas_rtl, "chat_composer": chat_composer,
             "chat_scrollbar": SimpleNamespace(handle=lambda *a: False), "ui_scale": lambda: 1.0,
+            "chat_welcome_scroll": SimpleNamespace(handle=lambda *a: False),   # No welcome taller than its room.
             "composer_input": composer_input, "composer_scroll": composer_scroll, "time": time,
+            "composer_chips": SimpleNamespace(wheel=lambda *a: False),
             "cursor_position": chat_composer.cursor_position, "set_draft": chat_composer.set_draft,
             "over_overlay": lambda window, event: False, "clear_blocked_notice": lambda window: None,
             "note_blocked_click": lambda *a: None, "release_active": lambda *a: False})
         self.operator = qa_operator.stand_in(
             namespace["ANGELO_OT_chat_input"], input_generation=0, window_pointer=WINDOW, selected_all=False,
             anchor=None, dragging=False, session="session", pending_click=None, focused_area=FIELD_AREA)
-        window = SimpleNamespace(as_pointer=lambda: WINDOW, modal_operators=[])
+        window = SimpleNamespace(as_pointer=lambda: WINDOW, session_uid=WINDOW, modal_operators=[])
         self.context = SimpleNamespace(window=window, window_manager=SimpleNamespace(clipboard=""))
+        canvas_focus.forget_window(WINDOW)
+        self.addCleanup(self.operator.cancel, self.context)
 
     def send(self, *events):
         return [self.operator.modal(self.context, event) for event in events]
@@ -235,12 +242,12 @@ class StudioFieldTests(unittest.TestCase):
             "Operator": object, "bpy": SimpleNamespace(context=None), "modal_options": lambda identity: set(),
             "core": core, "_modals": set(), "_views": {FIELD_AREA: self.state},
             "live_windows": SimpleNamespace(areas=lambda window: areas),
-            "is_studio": lambda area: area.as_pointer() == FIELD_AREA, "view": lambda area: self.state,
+            "is_studio": lambda area: area.session_uid == FIELD_AREA, "view": lambda area: self.state,
             "studio_drag": drag, "MULTILINE_FIELDS": frozenset({"prompt"}), "POPUP_ROW": 24,
             "canvas_focus": canvas_focus})
         self.operator = qa_operator.stand_in(namespace["ANGELO_OT_studio_input"], window_pointer=WINDOW,
                                              input_generation=0, focus_area=FIELD_AREA, dragging=False)
-        window = SimpleNamespace(as_pointer=lambda: WINDOW, modal_operators=[])
+        window = SimpleNamespace(as_pointer=lambda: WINDOW, session_uid=WINDOW, modal_operators=[])
         self.context = SimpleNamespace(window=window, window_manager=SimpleNamespace(clipboard=""))
 
     def send(self, *events):
@@ -266,13 +273,14 @@ class LibraryFieldTests(unittest.TestCase):
                       "scroll": 0.0, "resolution": {}}
         policy = SimpleNamespace(overlay_passes=lambda event, wm: False, canvas_blocking=lambda window: [],
                                  modal_options=lambda identity: set())
+        # _layout_point: the pointer as the last (maybe mirrored, right to left) draw laid the overlay out.
         namespace = load("library_overlay.py", {"ANGELO_OT_library_input", "_area_at", "_hit", "_inside_panel",
-                                                "close", "main_region"}, {
+                                                "_layout_point", "close", "main_region"}, {
             "Operator": object, "bpy": SimpleNamespace(context=None), "input_policy": policy,
             "_views": {VIEW_AREA: self.state}, "_drag": {}, "redraw_all": lambda: None,
             "live_windows": SimpleNamespace(areas=lambda window: [view])})
         self.operator = qa_operator.stand_in(namespace["ANGELO_OT_library_input"], window=WINDOW, press=None)
-        window = SimpleNamespace(as_pointer=lambda: WINDOW, modal_operators=[])
+        window = SimpleNamespace(as_pointer=lambda: WINDOW, session_uid=WINDOW, modal_operators=[])
         self.context = SimpleNamespace(window=window, window_manager=SimpleNamespace(clipboard=""))
 
     def send(self, *events):
@@ -299,7 +307,9 @@ class KitFieldTests(unittest.TestCase):
             "field": ui_kit_field, "bpy": SimpleNamespace(context=SimpleNamespace(
                 window_manager=SimpleNamespace(clipboard=""))), "__builtins__": __builtins__}, namespace)
         self.name = ui_kit_field.FieldState(text="Studio", editing=True)
-        self.sheet = SimpleNamespace(select_open=False, _fields=lambda: {"name": self.name}, _changed=lambda host: None)
+        # The sheet's own API key field too (key_event binds a key edit to its destination): here not the one edited.
+        self.sheet = SimpleNamespace(select_open=False, _fields=lambda: {"name": self.name}, _changed=lambda host: None,
+                                     key=ui_kit_field.FieldState(text=""))
         self.key_event = functools.partial(namespace["key_event"], self.sheet)
 
     def test_escape_ends_editing_keeps_the_text_and_the_next_key_is_not_the_fields(self):

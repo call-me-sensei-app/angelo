@@ -58,7 +58,7 @@ _THREAD = frozenset({"threadId", "cwd", "modelProvider", "sandbox", "approvalPol
                      "baseInstructions", "model", "dynamicTools", "cacheAffinityKey",
                      "experimentalPredictionMode", "ephemeral", "excludeTurns"})
 _START = _THREAD - {"threadId"}   # A new thread's id is the child's to choose: none is passed through.
-_TURN = frozenset({"threadId", "input", "summary", "model", "effort", "serviceTierForTurn", "outputSchema"})
+_TURN = frozenset({"threadId", "input", "summary", "model", "effort", "serviceTierForTurn", "outputSchema", "cacheAffinityKey"})
 CODEX_METHODS = {
     "initialize": None, "initialized": None, "account/read": None, "config/read": None, "model/list": None,
     "thread/start": _START, "thread/resume": _THREAD, "thread/fork": _THREAD,

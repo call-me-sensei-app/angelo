@@ -17,8 +17,9 @@ from unittest import mock
 
 import angelo_agent
 
-MODULES = ("card_draw", "card_host", "update_restart", "update_ready", "update_ui", "crash_ui", "updates_prefs",
-           "app_notices", "font_watch")
+# menu_sections keeps the sections it placed per menu (update_ui's Help entry), so each test gets a fresh copy too.
+MODULES = ("card_draw", "card_host", "menu_sections", "update_restart", "update_ready", "update_ui", "crash_ui",
+           "updates_prefs", "app_notices", "font_watch")
 # Standard-library modules the notices use: imported before the patch, so they stay single copies afterwards.
 PURE = ("app_http", "app_version", "card_kit", "crash_card", "crash_flow", "crash_log", "crash_report", "crash_state",
         "crash_upload", "input_policy", "managed_policy", "product_env", "release_notes", "studio_state", "ui_text",
@@ -28,16 +29,58 @@ PURE = ("app_http", "app_version", "card_kit", "crash_card", "crash_flow", "cras
 
 class Timers:
     def __init__(self):
-        self.registered = {}
+        self.registered, self.persistent = {}, set()
 
     def register(self, function, first_interval=0.0, persistent=False):
         self.registered[function] = first_interval
+        (self.persistent.add if persistent else self.persistent.discard)(function)
 
     def is_registered(self, function):
         return function in self.registered
 
     def unregister(self, function):
         self.registered.pop(function, None)
+        self.persistent.discard(function)
+
+
+def persistent(function):
+    """``bpy.app.handlers.persistent``: marks the function itself (Blender stores None) and returns it
+    (bpy_app_handlers.cc)."""
+    function._bpy_persistent = None
+    return function
+
+
+def _kept_on_load(item):
+    """Blender's rule for a handler a file load keeps (``BPY_app_handlers_reset``): a Python function, or a method
+    of one, whose own attributes carry ``_bpy_persistent``; anything else (a lambda left unmarked, a callable object,
+    a C trampoline) is dropped."""
+    function = item.__func__ if type(item) is types.MethodType else item
+    return type(function) is types.FunctionType and "_bpy_persistent" in function.__dict__
+
+
+def open_file(bpy, path, success=True):
+    """The lifecycle of File > Open of a .blend as Blender runs it (wm_files.cc), for what handlers and timers outlive:
+    ``load_pre``; a read that fails runs ``load_post_fail`` and changes nothing else; a read that succeeds drops every
+    non-persistent timer (``BLI_timer_on_file_load``), replaces the document, drops every non-persistent handler
+    (``BPY_python_reset``) and then runs ``load_post``. Simplified: each list is walked as a snapshot, every handler
+    gets the path alone, and a handler's exception propagates (Blender walks the live list, passes one or two
+    arguments and reports a handler's error)."""
+    handlers = bpy.app.handlers
+    for handler in list(handlers.load_pre):
+        handler(path)
+    if not success:
+        for handler in list(handlers.load_post_fail):
+            handler(path)
+        return
+    timers = bpy.app.timers
+    for function in [f for f in timers.registered if f not in timers.persistent]:
+        timers.registered.pop(function)
+    bpy.data.filepath, bpy.data.is_dirty = path, False
+    for name in APP_HANDLER_LISTS:
+        entries = getattr(handlers, name)
+        entries[:] = [item for item in entries if _kept_on_load(item)]
+    for handler in list(handlers.load_post):
+        handler(path)
 
 
 class Data(SimpleNamespace):
@@ -61,11 +104,12 @@ class Wm(SimpleNamespace):
     def __init__(self, data, **operators):
         object.__setattr__(self, "_data", data)
         super().__init__(**operators)   # Fills the namespace directly, so the save is wrapped here:
-        if "save_mainfile" in operators:
-            self.save_mainfile = operators["save_mainfile"]
+        for name in ("save_mainfile", "save_as_mainfile"):
+            if name in operators:
+                setattr(self, name, operators[name])
 
     def __setattr__(self, name, value):
-        if name == "save_mainfile" and callable(value):
+        if name in ("save_mainfile", "save_as_mainfile") and callable(value):
             value = self._saving(value)
         object.__setattr__(self, name, value)
 
@@ -73,9 +117,12 @@ class Wm(SimpleNamespace):
         data = self._data
 
         def saving(*args, **kwargs):
+            before = data.filepath
             result = save(*args, **kwargs)
             if result == {'FINISHED'} and 'INVOKE_DEFAULT' not in args:
                 data.save_pending = True
+                if kwargs.get("filepath") and data.filepath == before:   # A Save As run with its path: the document
+                    data.filepath = kwargs["filepath"]   # is that file now, unless a save_post callback made another.
             return result
         saving.__wrapped__ = save
         return saving
@@ -125,6 +172,16 @@ class Header:
 class SpaceView3D:
     """``bpy.types.SpaceView3D``: an area's active space is an instance, and its class takes the draw handlers."""
 
+    def __init__(self, pointer=1000):
+        self._pointer = pointer
+
+    def as_pointer(self):
+        return self._pointer
+
+    @property
+    def session_uid(self):
+        return self._pointer
+
     @staticmethod
     def draw_handler_add(*args):
         return "handler"
@@ -138,10 +195,15 @@ class Area:
     def __init__(self, kind, pointer, width=1200, height=800, x=0, y=0):
         self.type, self.ui_type, self._pointer = kind, kind, pointer
         self.width, self.height, self.redraws = width, height, 0
-        self.regions = [SimpleNamespace(type='WINDOW', x=x, y=y, width=width, height=height)]
-        self.spaces = SimpleNamespace(active=SpaceView3D())
+        reg_uid = pointer * 100 + 1
+        self.regions = [SimpleNamespace(type='WINDOW', x=x, y=y, width=width, height=height,
+                                        session_uid=reg_uid, as_pointer=lambda u=reg_uid: u)]
+        self.spaces = SimpleNamespace(active=SpaceView3D(pointer * 100 + 2))
 
     def as_pointer(self):
+        return self._pointer
+    @property
+    def session_uid(self):   # A session number, as Blender's own.
         return self._pointer
 
     def tag_redraw(self):
@@ -157,6 +219,9 @@ class Window:
         self.cursors = []
 
     def as_pointer(self):
+        return self._pointer
+    @property
+    def session_uid(self):   # A session number, as Blender's own.
         return self._pointer
 
     def cursor_set(self, name):
@@ -205,7 +270,7 @@ def build():
                             cachedir="", binary_path="/nonexistent/Angelo.app/Contents/MacOS/Angelo",
                             is_job_running=lambda kind: False)
     handlers = types.ModuleType("bpy.app.handlers")
-    handlers.persistent = lambda function: function
+    handlers.persistent = persistent
     for name in APP_HANDLER_LISTS:
         setattr(handlers, name, [])
     bpy.app.handlers = handlers
@@ -223,19 +288,25 @@ def build():
     data = Data(filepath="", is_dirty=False, images=[], scenes=[])
     bpy.ops = SimpleNamespace(
         angelo=SimpleNamespace(card_host=operator("angelo.card_host"), crash_save_report=operator("angelo.crash_save_report"),
-                               crash_consent_ask=operator("angelo.crash_consent_ask")),
+                               crash_consent_ask=operator("angelo.crash_consent_ask"),
+                               restart_save_as=operator("angelo.restart_save_as")),
         wm=Wm(data, url_open=lambda url: record.links.append(url) or {'FINISHED'},
               quit_blender=operator("wm.quit_blender"), save_mainfile=operator("wm.save_mainfile"),
-              save_as_mainfile=operator("wm.save_as_mainfile")),
-        image=SimpleNamespace(save_all_modified=operator("image.save_all_modified")))
+              save_as_mainfile=operator("wm.save_as_mainfile"), window_close=operator("wm.window_close")),
+        screen=SimpleNamespace(back_to_previous=operator("screen.back_to_previous")),
+        image=SimpleNamespace(save_all_modified=operator("image.save_all_modified")),
+        file=SimpleNamespace(cancel=operator("file.cancel")))
     bpy.data = data
     blf = types.ModuleType("blf")
     blf.size = lambda font, size: None
     blf.dimensions = lambda font, text: (len(text) * 7.0, 12.0)
     blf.load = lambda path: 5
     gpu = types.ModuleType("gpu")
-    gpu.state = SimpleNamespace(blend_set=lambda mode: None, scissor_test_set=lambda on: None,
-                                scissor_set=lambda *a: None)
+    held = [(0, 0, 1920, 1080)]   # The scissor rectangle, kept as a GPU keeps it.
+    gpu.state = SimpleNamespace(
+        color_mask_set=lambda *m: None, depth_mask_get=lambda: True, depth_mask_set=lambda value: None,
+        blend_set=lambda mode: None, scissor_test_set=lambda on: None, scissor_get=lambda: held[0],
+        scissor_set=lambda *a: held.__setitem__(0, a), viewport_get=lambda: (0, 0, 1920, 1080))
     bl_ui = types.ModuleType("bl_ui")
     userpref = types.ModuleType("bl_ui.space_userpref")
     userpref.CenterAlignMixIn = type("CenterAlignMixIn", (), {})

@@ -48,6 +48,16 @@ def _tree(owner, check, budget, name_of=None):
 
 
 def verify_absent_links(owner, check, descriptor, name_of=None):
+    """The absent-link proof; failed, with the object it read and which of its graphs (the notice words it by that).
+    A passing proof carries neither, as before (receipts and handoffs attribute passing checks as they did)."""
+    proof = _absent_links(owner, check, descriptor, name_of)
+    if not proof["passed"]:
+        graph = "world" if check.get("world") else "material" if "material" in check else "modifier"
+        proof = dict(proof, target=check.get("target"), graph=graph)
+    return proof
+
+
+def _absent_links(owner, check, descriptor, name_of):
     from .program_dependencies import fingerprint_budget
     from .node_edit_spec import MAX_TREE_NODES, MAX_TREE_LINKS
     budget = fingerprint_budget()

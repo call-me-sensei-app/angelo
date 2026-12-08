@@ -76,7 +76,7 @@ class ImportCard(kit.BaseCard):
             builder = self._build(view, size, region_w, ui)
             top = min((region_h + builder.height()) / 2, region_h - 10 * builder.s)
             return builder.place((region_w - builder.width) / 2, top, True, (region_w, region_h))
-        return kit.fit(plan, region_w, region_h, scale, minimum=0.55)
+        return kit.fit(plan, region_w, region_h, scale)
 
     def _build(self, view, scale, region_w, ui):
         width = min(WIDTH * scale, region_w - 32 * scale)

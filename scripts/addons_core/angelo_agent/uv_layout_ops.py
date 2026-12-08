@@ -9,8 +9,7 @@ UV_LAYOUT background job (``job_uv_layout``), which takes the same parameters (`
 
 Snapshot shape these functions read (revision 2's facts; adapted to the shared code's accessors when it lands):
 ``{"target": facts, "created": [], "uvs": [[(u, v), ...] per face]}``, where facts hold ``"base"`` counts
-(``vertices``, ``edges``, ``faces``, ``triangles``) and ``"uv_maps"``; ``uvs`` is the active map's corners, read from
-``after.mesh(handle)``. Checks are pure: they read, never write.
+(``vertices``, ``edges``, ``faces``, ``triangles``) and ``"uv_maps"``; ``uvs`` is the active map's corners, which ``uv_layout_facts`` adds to the runner's snapshots. Checks are pure: they read, never write.
 """
 
 UDIM_COLUMNS = 10           # UDIM tiles run ten to a row: 1001-1010, then 1011.
@@ -106,6 +105,24 @@ def uv_layout_receipt(after):
             "efficiency": round(covered / len(tiles), 4) if tiles else 0.0}
 
 
+def uv_layout_facts(objects):
+    """The runner's snapshot fact ``uvs``: the target's active UV map, each face's corners as ``(u, v)`` pairs."""
+    import numpy
+    mesh = objects["target"].data
+    layer = mesh.uv_layers.active
+    if layer is None:
+        return {"uvs": []}
+    corners = numpy.empty(len(mesh.loops) * 2, dtype=numpy.float64)
+    layer.uv.foreach_get("vector", corners)
+    corners = corners.reshape(-1, 2).tolist()
+    starts = numpy.empty(len(mesh.polygons), dtype=numpy.int64)
+    totals = numpy.empty(len(mesh.polygons), dtype=numpy.int64)
+    mesh.polygons.foreach_get("loop_start", starts)
+    mesh.polygons.foreach_get("loop_total", totals)
+    return {"uvs": [[tuple(corner) for corner in corners[start:start + total]]
+                    for start, total in zip(starts.tolist(), totals.tolist())]}
+
+
 WRAPPED_OPS = (
     dict(kind="uv_layout", operator="angelo.uv_layout", source="angelo", target="MESH", mode="OBJECT",
          parameters=PARAMETERS, map={name: name for name in PARAMETERS["properties"]},
@@ -118,5 +135,6 @@ WRAPPED_OPS = (
          job_kind="UV_LAYOUT",
          job_if=("packer", frozenset({"QUALITY"})),   # Always the job, at any size (Part E, revision 5).
          levers=("search",),               # Fewer packing trials per tile: less work for the same faces.
-         checks=uv_layout_checks, receipt=uv_layout_receipt, guide="uv_layout"),
+         keeps_geometry=True,              # Only UVs change; the runner proves the points and topology unchanged.
+         checks=uv_layout_checks, receipt=uv_layout_receipt, facts=uv_layout_facts, guide="uv_layout"),
 )

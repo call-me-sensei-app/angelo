@@ -50,6 +50,11 @@ class _Calls(ast.NodeVisitor):
         name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
         if name in SERIALIZERS and self.stack:
             where = (self.module, ".".join(f.name for f in self.stack), name)
+            if (where == ("blender_asset_commit.py", "one_file", "handoff")
+                    and isinstance(node.func, ast.Name)
+                    and any(arg.arg == name for arg in self.stack[-1].args.kwonlyargs)):
+                # The caller passes this callback to claim native mutation authority.
+                return self.generic_visit(node)
             self.count[where] = self.count.get(where, 0) + 1
             self.found["%s:%s:%s#%d" % (where + (self.count[where],))] = (
                 ast.get_source_segment(self.source, self.stack[-1]), node.lineno - self.stack[-1].lineno)
@@ -78,6 +83,13 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(sorted(visitor.found), ["providers.py:tool_content:model_result#1",
                                                  "providers.py:tool_content:model_result#2"])
         self.assertNotIn("providers.py:tool_content:model_result#2", set(ROUTED) | set(TELLS_NOTHING))
+
+    def test_local_import_callback_keeps_other_serializer_calls_visible(self):
+        source = "def one_file(context, *, handoff):\n    handoff(context)\n    history.handoff(context)\n"
+        visitor = _Calls("blender_asset_commit.py", source)
+        visitor.visit(ast.parse(source))
+        self.assertEqual(list(visitor.found), ["blender_asset_commit.py:one_file:handoff#1"])
+        self.assertEqual(next(iter(visitor.found.values()))[1], 2)
 
     def test_each_routed_call_is_followed_by_its_news(self):
         """The routed call's copy passes through ``noted`` / ``prompt_news`` after it, in the same function."""

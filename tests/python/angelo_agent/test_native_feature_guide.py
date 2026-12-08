@@ -85,6 +85,29 @@ class CoverageTests(unittest.TestCase):
 
 
 class LookupTests(unittest.TestCase):
+    def test_an_action_lookup_points_to_the_feature_doing_its_work(self):
+        from angelo_agent.action_catalog import ACTION_SCHEMAS
+        named = [guide for guide in feature_guide.GUIDES if guide.instead_of]
+        self.assertTrue(named)
+        for guide in named:
+            self.assertLessEqual(set(guide.instead_of), set(ACTION_SCHEMAS), guide.id)   # Real action kinds only.
+            kind = guide.instead_of[0]
+            self.assertEqual([], feature_guide.see_also([kind], set()) if guide.requires else [])   # Not offered.
+            lines = feature_guide.see_also([kind], set(guide.requires))
+            self.assertIn(guide.id, [line["feature"] for line in lines])
+            self.assertTrue(all(line["when"] and line["lookup"].endswith(line["feature"]) for line in lines))
+        self.assertEqual([], feature_guide.see_also(["object_rename"], {n for g in named for n in g.requires}))
+
+    def test_a_claim_is_a_deferred_kind_one_feature_makes(self):
+        # A kind exact in Claude's plan or Codex's reference is never looked up: claiming it does nothing. One feature
+        # per kind, so a lookup never carries two features' pointers for one kind.
+        from angelo_agent.plan_kinds import CLAUDE_CORE_ACTIONS, CODEX_REFERENCE_ACTIONS
+        claimed = [kind for guide in feature_guide.GUIDES for kind in guide.instead_of]
+        self.assertEqual([], sorted(set(claimed) & (set(CLAUDE_CORE_ACTIONS) | set(CODEX_REFERENCE_ACTIONS))))
+        self.assertEqual(len(claimed), len(set(claimed)))
+        for kind in set(claimed):   # The cap never hides a pointer: no kind is claimed by more guides than it shows.
+            self.assertLessEqual(sum(kind in g.instead_of for g in feature_guide.GUIDES), feature_guide.SEE_ALSO_LINES)
+
     def test_engine_link_by_name_carries_the_tool_schema_and_this_computer(self):
         from angelo_agent import plan_schema
         engines = {"running": ["Godot"], "installed": ["Unity"], "live_link_on": False}
@@ -168,7 +191,8 @@ class ExampleTests(unittest.TestCase):
     def test_every_tool_the_guide_names_exists(self):
         from angelo_agent.tool_specs import TOOL_MAP
         for guide in feature_guide.GUIDES:
-            for name in re.findall(r"angelo_[a-z0-9_]+\*?", guide.agent + " " + guide.reach):
+            # After a dot it is an attribute the guide names (window_manager.angelo_pixel_art_receipt), not a tool.
+            for name in re.findall(r"(?<![.\w])angelo_[a-z0-9_]+\*?", guide.agent + " " + guide.reach):
                 with self.subTest(feature=guide.id, name=name):
                     if name.endswith(("*", "_")):   # A family: angelo_studio_*, angelo_rig_hand_*.
                         self.assertTrue(any(tool.startswith(name.rstrip("*")) for tool in TOOL_MAP), name)

@@ -23,6 +23,7 @@ Suites without such a need default to ``tempfile.gettempdir()`` directly.
 """
 
 from contextlib import contextmanager
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -30,6 +31,7 @@ import sys
 import tempfile
 
 MACOS_SHORT_ROOT = Path("/private/tmp")
+POSIX_SHORT_ROOT = Path("/tmp")
 # Windows paths stop at MAX_PATH, 260 characters with the terminating NUL: Angelo.exe is not long-path aware, so a
 # Python open or rename by a longer path fails (snapshot storage alone opens handle-relative). A person's
 # ``%LOCALAPPDATA%`` is about 30 characters; the runner's profiles sit deeper (``run_native_suites.profile_folder``).
@@ -42,10 +44,17 @@ ANGELO_DATA_DEPTH = 131
 
 
 def short_temp_root(platform=None):
-    """``/private/tmp`` on macOS; the resolved ``tempfile.gettempdir()`` elsewhere (or when it is missing)."""
+    """``/private/tmp`` on macOS and ``/tmp`` on Linux, whatever ``TMPDIR`` says; the resolved
+    ``tempfile.gettempdir()`` on Windows (or when the folder is missing).
+
+    A Unix socket path fits in about 104 bytes, and the runner gives each suite a deep ``TMPDIR``: following it made
+    the "short" root as deep as the suite's own, so on Linux the MCP and CLI suites' app refused its socket path
+    (2026-11-26, the first Linux run of test_blender_external_cli and test_blender_external_mcp)."""
     platform = sys.platform if platform is None else platform
     if platform == "darwin" and MACOS_SHORT_ROOT.is_dir():
         return MACOS_SHORT_ROOT
+    if platform.startswith("linux") and POSIX_SHORT_ROOT.is_dir():
+        return POSIX_SHORT_ROOT
     return Path(tempfile.gettempdir()).resolve()
 
 
@@ -59,6 +68,33 @@ def windows_depth_refusal(local_appdata, platform=None):
     return ("profile folder too deep for Windows paths: %%LOCALAPPDATA%% is %d characters and Angelo writes %d more "
             "below it (%d > %d); use a shorter --output" % (len(str(local_appdata)), ANGELO_DATA_DEPTH, deepest,
                                                             WINDOWS_PATH_LIMIT))
+
+
+# Angelo's external CLI socket (``external_cli``): at most ``SUN_PATH_LIMIT`` bytes, under a name of fixed length.
+SUN_PATH_LIMIT = 103
+CLI_SOCKET_NAME = "angelo-cli-" + "0" * 16 + ".sock"
+
+
+def cli_runtime_directory(preferred, key):
+    """``preferred`` when Angelo's CLI socket fits in it, else a folder under ``short_temp_root()`` named for ``key``:
+    a fixture's socket path never depends on how deep its caller's output folder is, as a person's never does. The
+    caller removes that folder (it is outside its own)."""
+    if len(os.fsencode(Path(preferred) / CLI_SOCKET_NAME)) <= SUN_PATH_LIMIT:
+        return Path(preferred)
+    return short_temp_root() / ("angelo-cli-run-" + hashlib.sha256(os.fsencode(str(key))).hexdigest()[:12])
+
+
+def suite_cli_runtime(env, key, platform=None):
+    """A suite's ``ANGELO_CLI_RUNTIME_DIR``, or None where Angelo's default runtime folder fits. macOS's default is
+    ``$TMPDIR/angelo-<uid>``, and run_native_suites.py points TMPDIR into the suite's own folders, which are as deep
+    as its ``--output`` (Mac 1 slot of 238b8be20ef: AI Providers said "socket path is longer than 103 bytes" in every
+    capture, which a person's short ``$TMPDIR`` never does). Elsewhere the default (an inherited
+    ``$XDG_RUNTIME_DIR``) is short, and Windows uses a pipe."""
+    if (sys.platform if platform is None else platform) != "darwin":
+        return None
+    default = Path(env["TMPDIR"]) / ("angelo-%d" % getattr(os, "geteuid", lambda: 0)())
+    runtime = cli_runtime_directory(default, key)
+    return None if runtime == default else runtime
 
 
 def fresh_fixture_root(out, environ=None, platform=None):

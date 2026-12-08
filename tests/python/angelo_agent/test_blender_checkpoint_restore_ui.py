@@ -86,7 +86,7 @@ def screenshot(name):
 
 def click_restore(identity):
     redraw()
-    view = chat_view._views[parts()['area'].as_pointer()]
+    view = chat_view._views[parts()['area'].session_uid]
     rect = next(rect for rect, action, value in view['hits'] if action == 'restore' and value == identity)
     from qa_input import chat_point   # The chat's points as window pixels (its scale, right to left mirrored).
     x, y = chat_point(parts()['region'], rect)
@@ -187,7 +187,7 @@ def run_case(name):
         check('restart_after_undurable_recovery_revokes_old_native_resume', restarted['native_id'] is None and not restarted['runtime_sessions'])
         check('restart_after_undurable_recovery_preserves_saved_safety_link', any(message.get('restore_checkpoint') == notice['restore_checkpoint'] for message in restarted['messages']))
     check(name + '_safety_link_has_real_visible_hit', any(action == 'restore' and value == notice['restore_checkpoint']
-        for _, action, value in (redraw() or chat_view._views[parts()['area'].as_pointer()])['hits']))
+        for _, action, value in (redraw() or chat_view._views[parts()['area'].session_uid])['hits']))
     screenshot(name + '-recovery-safety-link.png')
     report['cases'].append({'name': name, 'result': sorted(result), 'scene_opened': True, 'safety': notice['restore_checkpoint'],
         'restore_state': notice['restore_state'], 'restored_files': notice.get('restored_files'), 'durable_link': durable_link})
@@ -249,8 +249,8 @@ def tick():
             with bpy.context.temp_override(**parts()):
                 console.render(bpy.context, force=True)
                 parts()['area'].spaces.active.history[-1].body = 'Recovery keeps the native composer.'
-            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.as_pointer(),
-                                           focused_area=parts()['area'].as_pointer(), session=controller.state['id'],
+            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window.session_uid,
+                                           focused_area=parts()['area'].session_uid, session=controller.state['id'],
                                            selected_all=False, anchor=None, dragging=False, pending_click=None)
             original_invoke = ui.ANGELO_OT_restore_checkpoint.invoke
             def invoke(operator, context, event):

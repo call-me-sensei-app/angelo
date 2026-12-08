@@ -46,11 +46,11 @@ def card_host_with(card):
     """The rule ``card_host.takes_input`` and ``takes_keys`` follow, for one card over area 7 (pinned below)."""
     return SimpleNamespace(
         takes_input=lambda pointer, x, y: pointer == 7 and (card.modal or inside(card.rect, x, y)),
-        takes_keys=lambda pointer: pointer == 7 and (card.modal or card.field))
+        takes_keys=lambda pointer, x=None, y=None: pointer == 7 and (card.modal or card.field))   # A 3D view's.
 
 
 def area(x, y, width, height, pointer=1):
-    return SimpleNamespace(x=x, y=y, width=width, height=height, as_pointer=lambda: pointer,
+    return SimpleNamespace(x=x, y=y, width=width, height=height, as_pointer=lambda: pointer, session_uid=pointer,
                            regions=[SimpleNamespace(type='WINDOW', x=x, y=y, width=width, height=height)])
 
 
@@ -151,7 +151,7 @@ class ExceptionTests(unittest.TestCase):
     def setUp(self):
         self.view = area(0, 100, 800, 500, pointer=7)
         self.chat = area(800, 100, 400, 500, pointer=8)
-        self.window = SimpleNamespace(screen=SimpleNamespace(areas=[self.view, self.chat]), as_pointer=lambda: 3)
+        self.window = SimpleNamespace(screen=SimpleNamespace(areas=[self.view, self.chat]), as_pointer=lambda: 3, session_uid=3)
         self.card = SimpleNamespace(modal=False, field=False, rect=(500, 300, 200, 100))
         self.fakes = [patch.dict(sys.modules, PACKAGE)] + [patch.object(angelo_agent, name, value, create=True)
                                                            for name, value in (
@@ -183,14 +183,18 @@ class ExceptionTests(unittest.TestCase):
         self.assertTrue(under(self.window, self.view, event('X', 50, 150)))           # A modal card: everything.
 
     def test_card_host_takes_keys_only_for_a_modal_card_or_a_field(self):
-        source = (ADDON / "card_host.py").read_text(encoding="utf-8")
+        source = (ADDON / "card_host_query.py").read_text(encoding="utf-8")   # card_host re-exports it.
         body = source[source.index("def takes_keys("):source.index("def queued(")]
-        self.assertIn('state.card.modal or getattr(state.card, "key_event", None)', body)
+        self.assertIn('card_input.takes_at(_host._active, area_pointer, x, y, "key")', body)   # The one rule.
+        rule = (ADDON / "card_host_input.py").read_text(encoding="utf-8")
+        takes = rule[rule.index("def takes("):rule.index("def takes_at(")]
+        self.assertIn('return on and (host_type != \'VIEW_3D\' or kind == "pointer")', takes)
+        self.assertIn('if kind == "key" and editing(state.card):', rule)
 
     def test_the_chat_keeps_typed_keys_over_a_corner_card(self):
         source = (ADDON / "chat_input_blocked.py").read_text(encoding="utf-8")
         body = source[source.index("def over_overlay("):source.index("def clear_blocked_notice(")]
-        self.assertIn("card_host.takes_keys(pointer)", body)
+        self.assertIn("card_host.takes_keys(pointer, *at)", body)   # Where the pointer rests (takes_at).
         self.assertNotIn("shown_on", body)
 
 

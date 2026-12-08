@@ -51,8 +51,21 @@ class NativeActionCatalogTests(unittest.TestCase):
         names = ('action_catalog', 'action_schema_types', 'action_schemas', 'action_kernels',
                  'action_context', 'action_budget', 'action_node_graphs', 'action_nodes',
                  'action_modifiers', 'action_edit_context', 'action_mesh', 'action_object',
-                 'action_camera_light_spec', 'action_camera_light')
-        pure = {'action_catalog', 'action_schema_types', 'action_schemas', 'action_camera_light_spec', 'action_properties', 'action_world_spec'}
+                 'action_camera_light_spec', 'action_camera_light',
+                 'action_selectors', 'action_spatial_spec', 'action_spatial',
+                 'action_boolean_spec', 'action_boolean_ops', 'action_ergonomics',
+                 'action_npr_nodes', 'action_anime_spec', 'action_anime_shaders', 'action_anime_ops',
+                 'action_w4_registry',
+                 'action_parametric_spec', 'action_parametric_math', 'action_parametric_ops',
+                 'action_mesh_hygiene_spec', 'action_mesh_hygiene_ops',
+                 'action_pbr_spec', 'action_pbr_ops', 'action_studio_spec', 'action_studio_ops',
+                 'action_placement_spec', 'action_placement_ops')
+        pure = {'action_catalog', 'action_schema_types', 'action_schemas', 'action_camera_light_spec',
+                'action_properties', 'action_world_spec', 'action_selectors', 'action_spatial_spec',
+                'action_boolean_spec', 'action_ergonomics', 'action_npr_nodes', 'action_anime_spec',
+                'action_w4_registry',
+                'action_parametric_spec', 'action_parametric_math', 'action_mesh_hygiene_spec',
+                'action_pbr_spec', 'action_studio_spec', 'action_placement_spec'}
         for name in names:
             source = (addon / (name + '.py')).read_text()
             with self.subTest(module=name):
@@ -73,16 +86,24 @@ class NativeActionCatalogTests(unittest.TestCase):
         # took it past 150,000. 161,000: the scene camera's {"object": handle} form, in every schema that
         # holds property values, took it 159,668 -> 160,150 (measured). 170,000: every typed object pointer
         # also takes that form (action_schema_types.POINTER), written out in full here: 160,150 -> 167,850
-        # (measured).
-        self.assertLess(len(encoded), 170000)
+        # (measured). 185,000: semantic face/edge selectors, PIPE primitive and 4 new deferred kinds
+        # (object_align, mesh_boolean, pattern_linear, pattern_radial) took it 167,850 -> 178,547 (measured).
+        # 205,000: typed Blender 5.3 NPR/ColorRamp shader nodes and 6 deferred anime production ops took it
+        # 178,547 -> 196,833 (measured). 210,000: adding hand_grab_prop and 3 shape key toolkit kinds (78 total)
+        # took it 196,833 -> 205,554 (measured). 245,000: Wave 4 Top-8 + 6 Anime Character Pipeline ops (92 total).
+        # 255,000: Wave 5 anim_layer + 3 wrapped kinds (96 total).
+        self.assertLess(len(encoded), 255000)
         from angelo_agent.action_catalog import action_index
         index = action_index()
-        self.assertLess(len(json.dumps(index, allow_nan=False)), 16000)
+        # Raised 16,000 -> 20,000 for 96 action kinds.
+        self.assertLess(len(json.dumps(index, allow_nan=False)), 20000)
         self.assertEqual([entry['kind'] for entry in index['actions']], list(ACTION_SCHEMAS))
-        # 54, then six animation kinds and node_edit; then material_assign and batch; then mesh_bend.
-        self.assertEqual(len(discovery["actions"]), 64)
+        # 54, then six animation kinds and node_edit; then material_assign and batch; then mesh_bend;
+        # then hand_grab_prop, 3 shape key toolkit kinds, 4 modeling kinds, 6 anime ops, 8 Wave 4 ops,
+        # 6 Wave 4 anime character pipeline ops, anim_layer, and 3 wrapped kinds (96 total).
+        self.assertEqual(len(discovery["actions"]), 96)
         discovery['summary']['kinds'].clear()
-        self.assertEqual(len(CAPABILITIES["kinds"]), 64)
+        self.assertEqual(len(CAPABILITIES["kinds"]), 96)
         for kind in ACTION_SCHEMAS:
             detail = catalog(kind)
             detail['parameters'].clear()

@@ -2,50 +2,31 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Shows one Angelo notice card at a time over the largest 3D view, and owns its input.
 
-A *card* (``update_card``, ``crash_card``, ``whatsnew_card``) lays itself out with ``card_kit`` and reacts to
-actions; this module draws it (``card_draw``) from a POST_PIXEL handler on the 3D view and runs one modal operator
-for events, as the welcome screen does (``intro.py``). A card's ``grants`` take only an aimed click (``card_input``).
-
-* A **modal** card (the crash dialog, What's New) takes every input event while the pointer
-  is over the 3D view, so nothing behind it reacts; the chat and the rest of the
-  window stay usable. Tab, Shift+Tab, Return, Space and Escape work with the pointer
-  over the view; a focus ring shows only after the keyboard has been used.
-* A **corner** card (the update notice) is non-modal: it takes only mouse presses and wheel
-  turns on its own rectangle (so a click on it never selects what is behind it) and lets
-  every other event through, so orbiting, selecting and typing in the viewport are untouched.
-* What is not input (timers, window events), Blender's motionless hover refresh and the quit key
-  always pass through (``input_policy.overlay_passes``, ``refresh_move``), so a card never starves
-  another operator's timers or a quit requested before it opened. A closed card's operator is
-  woken by a one-shot timer and ends at once, passing its event on.
-
-One card is visible at a time; others wait in a priority queue (a crash report before What's
-New before an update notice). Drawing touches no files and no Blender data. A card that
-loses its area (a layout change) is shown again by the next pump if it asks for it.
-
-The not-connected showcase (``connect_hero``) covers the same 3D view. It yields to a card as it does to
-the welcome screen, whichever opened first: the card paints it beneath itself (``_draw``) and the showcase's
-input handler passes on what the card takes (``takes_input``).
+A *card* (``update_card``, ``crash_card``, ``whatsnew_card``) lays itself out with ``card_kit`` and reacts to actions;
+this module draws it (``card_draw``) from a POST_PIXEL handler on the 3D view and runs one modal operator for events.
+A card's ``grants`` take only an aimed click (``card_input``). Modal cards own input over the 3D view; corner cards
+take pointer presses and wheel on themselves; timers, motionless hover refreshes and quit always pass through.
+One card is visible at a time; others wait in a priority queue. The not-connected showcase yields beneath the card.
 """
 
 import time
 from dataclasses import dataclass, field
-
 import bpy
 import gpu
 from bpy.app.handlers import persistent
 from bpy.types import Operator
-
 from .input_policy import modal_options
-from . import approval_arming, canvas_rtl, card_draw, card_host_input as card_input, card_kit as kit
-from . import font_watch, input_policy, live_windows, scroll_input, ui_tokens
+from . import approval_arming, canvas_rtl, card_draw, card_host_input as card_input, card_kit as kit, card_tips
+from . import card_host_area, card_scene, font_watch, input_policy, library_overlay_ghost, live_windows, scissor_rect
+from . import card_list_input, grant_focus, ui_tokens, view_overlap
 from .card_view import View as _View   # Other canvases draw cards with it too (card_host._View).
+from .card_host_query import active_card, context_of, is_active, queued, refresh, shown_on, takes_input, takes_keys  # noqa: F401
 
 _handlers = {}            # Space type (bpy.types.Space subclass) -> its POST_PIXEL draw handler.
 _active = None            # HostState of the visible card.
 _queue = []               # [(-priority, sequence, card)]
 _sequence = 0
-_pending = None           # The card the operator about to be invoked shows.
-_nudge = None             # (window, timer): wakes the closed card's operator so it ends at once.
+_pending = _nudge = None  # Card about to be invoked; (window, timer) waking a closed card's operator.
 opened = 0                # Cards shown this session; window fixtures read it.
 history = []              # The kinds shown, newest last (bounded), for fixtures.
 ANIMATION_STEP = 0.07
@@ -65,6 +46,9 @@ class HostState:
     keyboard: bool = False    # Focus ring visible.
     cursor: str = "DEFAULT"
     arming: object = None     # Its grants' arming (card_host_input, approval_arming).
+    axis: float = None        # What its last draw mirrored it about (card_host_input.sync), None: unmirrored.
+    host: str = 'VIEW_3D'     # Its area's type: what input it takes there (card_host_input.takes).
+    locked_stop: object = None   # The job a Stop press under the interface lock was for (card_host_locked).
 
 
 class Host:
@@ -92,60 +76,28 @@ class Host:
         bpy.app.timers.register(run, first_interval=seconds)
 
     def window(self):
-        return live_windows.find(bpy.context.window_manager, self.state.window)
+        return live_windows.find(bpy.context.window_manager, live_windows.session(self.state.window))
+
+    def origin(self):
+        """Where the card shows, for work it leaves to a timer (which runs with the first window as context): pass
+        it to ``context_of`` there."""
+        return self.state.window, self.state.area
 
 
-def is_active(kind=None):
-    return _active is not None and (kind is None or _active.card.kind == kind)
-
-
-def active_card():
-    return _active.card if _active else None
-
-
-def refresh(kind):
-    """Redraw the visible card of ``kind`` after its live content changed (a download's progress)."""
-    if _active is not None and _active.card.kind == kind:
-        _redraw()
-
-
-def shown_on(area_pointer):
-    """Whether a card shows over this 3D view."""
-    return _active is not None and _active.area == area_pointer
-
-
-def takes_input(area_pointer, x, y):
-    """Whether the visible card takes the input at ``(x, y)`` (region pixels, canvas orientation) of this 3D
-    view: anywhere for a modal card, on its own rectangle for a corner card. A canvas whose input handler sits
-    above the card's (the showcase, opened later) passes these events on."""
-    state = _active
-    if state is None or state.area != area_pointer:
-        return False
-    return state.card.modal or (state.plan is not None and kit.inside(state.plan.card, x, y))
-
-
-def takes_keys(area_pointer):
-    """Whether the card shown over this 3D view takes keys: a modal card, or one with a text field (``key_event``).
-    A corner card without one takes only pointer events, so a key over it is never its (break-it P1-3 H2)."""
-    state = _active
-    return state is not None and state.area == area_pointer and bool(
-        state.card.modal or getattr(state.card, "key_event", None))
-
-
-def queued(kind=None):
-    return [card for _, _, card in _queue if kind is None or card.kind == kind]
-
-
-def request(card):
-    """Show ``card`` when nothing else is showing; otherwise queue it (a corner card yields to a more important one)."""
+def request(card, scene=None, scope=None):
+    """Show ``card`` when nothing else is showing; otherwise queue it (a corner card yields to a more important one).
+    ``scope``: a launcher's one scene (``card_scene.resolve``), bound whatever window asks; ``scene``: the scene the
+    card belongs to when it is asked for from a timer or a job (``card_scene.bind``)."""
     global _sequence
     _queue[:] = [item for item in _queue if item[2].kind != card.kind]   # One card of each kind waits at most.
+    if _active is not None and _active.card.kind == card.kind:
+        return
+    card_scene.bind(card, scene, scope)   # The window a person's event asked from, and its scene (card_scene).
     _sequence += 1
     _queue.append((-card.priority, _sequence, card))
     _queue.sort(key=lambda item: item[:2])
     if _active is not None and not _active.card.modal and card.priority > _active.card.priority:
         close("replaced", requeue=True)
-
 
 def check_area():
     """Close the visible card as lost when its area went away without an event reaching it (a layout change: the
@@ -153,11 +105,12 @@ def check_area():
     input; a card that asks (``retry_when_lost``) waits again and the next pump shows it where it belongs now."""
     if _active is None:
         return False
-    if any(area.as_pointer() == _active.area for _window, area in live_windows.window_areas(bpy.context.window_manager)):
+    if any(area.session_uid == _active.area for _window, area in live_windows.window_areas(bpy.context.window_manager)):
         return False
-    close("lost")
+    window = live_windows.find(bpy.context.window_manager, live_windows.session(_active.window))
+    if not card_host_area.move(_active.card, window):   # Shown where it now belongs, the same card.
+        close("lost")
     return True
-
 
 def withdraw(kind):
     """Drop a waiting card of ``kind`` that no longer applies (a visible one is closed with ``close``)."""
@@ -170,12 +123,15 @@ def pump(ready):
     window's workspace, which a card over the 3D view would not survive, and a card would hold the build back."""
     if _active is not None or not _queue or not ready() or _tabs_pending():
         return False
-    card = _queue[0][2]
-    window = _window_for(card)
-    if window is None:
-        return False
-    _queue.pop(0)
-    return _show(card, window)
+    # A card that can never show (its window closed, its scene gone: card_scene.can_show) leaves the queue. One that
+    # has no place yet waits, and the cards behind it may show meanwhile.
+    _queue[:] = [item for item in _queue if card_scene.can_show(item[2], bpy.context.window_manager)]
+    for index, item in enumerate(_queue):
+        window = _window_for(item[2])
+        if window is not None:
+            _queue.pop(index)
+            return _show(item[2], window)
+    return False
 
 
 def _tabs_pending():
@@ -193,26 +149,16 @@ def _window_for(card):
     and its confirm never came (the Turn off card, studio-disc-full on 6ceaef365ff); the question asked after the
     library was removed in Preferences did too, its window skipped for its temporary screen (d-round line,
     d8e801755eb)."""
-    every = live_windows.windows(bpy.context.window_manager)
-    windows = live_windows.windows(bpy.context.window_manager, temporary=False)
+    every = card_scene.order(card, live_windows.windows(bpy.context.window_manager))   # Its own first (card_scene).
+    windows = card_scene.order(card, live_windows.windows(bpy.context.window_manager, temporary=False))
     chosen = getattr(card, "target_area", None)
     if chosen is not None:   # Wherever it is: Preferences opens in a window with a temporary screen.
         held = next((w for w in every if chosen(w) is not None), None)
         if held is not None:
             return held
-    return next((w for w in windows if _target_area(w, card) is not None), None)
-
-
-def _target_area(window, card=None):
-    """The area a card shows over: the one it asks for (``target_area``, the chat hint's area under the top bar's
-    Chat button), else the largest 3D view."""
-    chosen = getattr(card, "target_area", None)
-    if chosen is not None:
-        area = chosen(window)
-        if area is not None:
-            return area
-    areas = [a for a in live_windows.areas(window) if a.type == 'VIEW_3D']
-    return max(areas, key=lambda a: a.width * a.height, default=None)
+        if getattr(card, "bound_window", False):
+            return None   # A card bound to the window it was opened in never shows in another (scatter_card).
+    return next((w for w in windows if card_host_area.target_area(w, card) is not None), None)
 
 
 def _show(card, window):
@@ -241,7 +187,7 @@ def close(how="done", requeue=False, wake=True):
     if state is None:
         return
     for window in live_windows.every_window(bpy.context.window_manager):   # The cursor and the wake need no screen.
-        if window.as_pointer() == state.window:
+        if window.session_uid == state.window:
             try:
                 window.cursor_set('DEFAULT')
             except (RuntimeError, TypeError):
@@ -249,8 +195,9 @@ def close(how="done", requeue=False, wake=True):
             if wake:
                 _wake(window)
         for area in live_windows.areas(window):
-            if area.as_pointer() == state.area:
+            if area.session_uid == state.area:
                 area.tag_redraw()
+                card_input.released(window, area)   # Its C regions and cover go with it.
     kit.closed(state.card, how)   # And its pictures let go (card_kit.closed).
     if requeue or (how == "lost" and getattr(state.card, "retry_when_lost", False)):
         _queue.append((-state.card.priority, _sequence, state.card))
@@ -293,12 +240,11 @@ def _redraw():
     if _active.card.animated and not bpy.app.timers.is_registered(_animate):
         bpy.app.timers.register(_animate, first_interval=ANIMATION_STEP)
     for _window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.as_pointer() == _active.area:
+        if area.session_uid == _active.area:
             area.tag_redraw()
 
 
 _view = None
-
 
 def _language():
     """What card text is translated with: the interface locale and whether interface text is translated at all."""
@@ -306,13 +252,14 @@ def _language():
     return bpy.app.translations.locale, view.use_translate_interface
 
 
+@scissor_rect.hosted   # The showcase before the card and the tooltips after it too (scissor_rect).
 def _draw():
     global _view
     state = _active
     area, region = bpy.context.area, bpy.context.region
-    if state is None or area is None or region is None or area.as_pointer() != state.area:
+    if state is None or area is None or region is None or area.session_uid != state.area:
         return
-    if region.as_pointer() != next(r for r in area.regions if r.type == 'WINDOW').as_pointer():
+    if region.session_uid != next(r for r in area.regions if r.type == 'WINDOW').session_uid:
         return   # Quad View: only the region ``modal`` hit-tests (the first), never four copies with one live.
     if _view is None:
         _view = _View()
@@ -325,55 +272,71 @@ def _draw():
         # cached plan kept a card in the language it opened in after a switch (1.0.5 screenshot review: an English
         # start panel in an Arabic interface, mirrored at draw time but never translated). Its colours make the
         # theme's variant one too.
-        key = (region.width, region.height, scale, ui.hover, ui.pressed, ui.focus, tuple(sorted(ui.scroll.items())),
+        key = (region.width, region.height, card_input.measure(ui, area, region), scale, ui.hover, ui.pressed, ui.focus,
+               tuple(sorted(ui.scroll.items())), tuple(sorted((getattr(ui, "list_highlights", None) or {}).items())),
+               tuple(sorted((k, v) for k, v in (getattr(ui, "list_keys", None) or {}).items() if k != "closed")),
                card.version(), int(ui.time * 12) if card.animated else 0, _view._font, font_watch.checks["reloads"],
                _language(), variant)
         if state.plan is None or key != state.plan_key:
             state.plan, state.plan_key = card.layout(_view, region.width, region.height, scale, ui), key
+            library_overlay_ghost.card_placed(state.window, state.token, region, state.plan.card)
         card_input.sync(state, region)   # Where its grants are drawn now (a moved one arms again), in C too.
+        card_host_area.recheck(state, bpy.context.window, area)   # Its view lost its room: shown where there is.
         from . import connect_hero
-        connect_hero.paint_beneath(area, region)   # The showcase, if it covers this view, sits under the card.
-        canvas_rtl.begin(region.width)  # Mirrored in a right-to-left language, like the chat; ended in ``finally``.
+        connect_hero.paint_beneath(area, region, canvas_rtl.region_rect(state.plan.card, region.width))   # Under it.
+        canvas_rtl.begin(state.axis or 0)   # Mirrored about itself right to left (card_room); ended in ``finally``.
         try:
             card_draw.draw(_view, state.plan)
+            card_tips.draw(_view, state.plan, ui, region.width, region.height)   # An icon-only control's tooltip.
         finally:
             canvas_rtl.end()
     gpu.state.blend_set('NONE')
 
 
 def _animate():
-    """Keeps a spinning card redrawing; the timer ends as soon as no card animates."""
-    if _active is None or not _active.card.animated:
+    """Keeps a spinning card redrawing; the timer ends as soon as no card animates, after one more redraw: what stopped
+    it (a check or download finishing on a worker thread) is drawn at once, not at the person's next event (2026-11-30:
+    the In-between card stayed on "Checking this computer..." in a window nobody touched)."""
+    if _active is None:
         return None
     _active.ui.time = time.monotonic()
     for _window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.as_pointer() == _active.area:
+        if area.session_uid == _active.area:
             area.tag_redraw()
-    return ANIMATION_STEP
+    return ANIMATION_STEP if _active.card.animated else None
 
 
 class ANGELO_OT_card_host(Operator):
     bl_idname = "angelo.card_host"
     bl_label = "Angelo Notice"
     bl_description = "Shows an Angelo notice card (update, What's New or crash report) over the 3D view"
-    bl_options = {'INTERNAL'} | modal_options(bl_idname)   # Auto-save never waits for it (input_policy).
+    # Auto-save never waits for it (input_policy). LOCK_BYPASS: a card's own Stop reaches it while a job locks the
+    # interface; everything else passes through then (card_host_locked).
+    bl_options = {'INTERNAL', 'LOCK_BYPASS'} | modal_options(bl_idname)
 
     def invoke(self, context, event):
         global _active, _pending
         card, _pending = _pending, None
+        if _active is not None and card is _active.card:   # Ahead of a chat handler made again: the same state.
+            self.token = _active.token = object()
+            context.window_manager.modal_handler_add(self)
+            return {'RUNNING_MODAL'}
         window = context.window
-        area = _target_area(window, card) if window else None
+        area = card_host_area.target_area(window, card) if window else None
         if card is None or area is None:
             return {'CANCELLED'}
         space = type(area.spaces.active)
         if space not in _handlers:   # Added after the editor's own drawing (the chat's canvas), so drawn above it.
             _handlers[space] = space.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
         self.token = object()
-        _active = HostState(card, window.as_pointer(), area.as_pointer(), self.token)
+        _active = HostState(card, window.session_uid, area.session_uid, self.token, host=area.type)
+        card_input.opened(_active)
         _active.ui.time = time.monotonic()
         kit.opened(card, Host(_active))   # Its pictures read first, outside drawing (card_kit.opened).
         context.window_manager.modal_handler_add(self)
-        area.tag_redraw()
+        # Drawn, and animating from the start when it opens spinning (a check on a worker thread): its next state shows
+        # without the person's next event (2026-11-30: the In-between card opened checking and stayed so).
+        _redraw()
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
@@ -381,92 +344,126 @@ class ANGELO_OT_card_host(Operator):
         if state is None or state.token is not self.token:
             _end_nudge()
             return {'FINISHED', 'PASS_THROUGH'}   # Closed: whatever this event is, it belongs to what is below.
+        if getattr(context.window_manager, "is_interface_locked", False):   # A job locks it: only its Stop.
+            from . import card_host_locked
+            return card_host_locked.modal(state, context, event, self._act)
+        if event.type == 'LEFTMOUSE':
+            state.locked_stop = None   # A gesture begun under the lock never ends out of it (card_host_locked).
         if input_policy.overlay_passes(event, context.window_manager):
             return {'PASS_THROUGH'}   # Timers are not input: they belong to whoever set them; the quit key quits.
-        if context.window.as_pointer() != state.window:
+        if context.window.session_uid != state.window:
             return {'PASS_THROUGH'}
-        area = next((a for a in live_windows.areas(context.window) if a.as_pointer() == state.area), None)
+        area = next((a for a in live_windows.areas(context.window) if a.session_uid == state.area), None)
         region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
         if region is None:
             close("lost")
             return {'FINISHED', 'PASS_THROUGH'}
         card, plan, ui = state.card, state.plan, state.ui
-        over = (region.x <= event.mouse_x < region.x + region.width and region.y <= event.mouse_y < region.y + region.height)
+        card_input.tell_cramped(self, state)   # No area with room: the status bar says how to free it, once.
+        over = view_overlap.owns(area, region, event.mouse_x, event.mouse_y)   # Never under the sidebar, header...
         if not over or plan is None:
+            inside = 0 <= event.mouse_x - region.x < region.width and 0 <= event.mouse_y - region.y < region.height
+            if plan is not None and inside and self._list_keys(event, state):   # Its sidebar or header: the list's.
+                _redraw()
+                return {'RUNNING_MODAL'}
+            if plan is not None and card_input.keeps_key(state, event, Host(state), region, POINTER_EVENTS,
+                                                         lambda a, v: self._act(a, v, state)):
+                _redraw()   # Over the sidebar or header, an open select or active text field still takes its keys.
+                return {'RUNNING_MODAL'}
             if event.type == 'MOUSEMOVE':
                 card_input.moved(state, None)
-            if ui.hover is not None or ui.pressed is not None:
-                ui.hover = ui.pressed = None
+            if ui.hover is not None or ui.pressed is not None or getattr(ui, "hover_hit", None) is not None:
+                ui.hover = ui.pressed = ui.hover_hit = ui.pressed_select = None
                 area.tag_redraw()
             return {'PASS_THROUGH'}
-        x, y = canvas_rtl.pointer_x(event.mouse_x - region.x, region.width), event.mouse_y - region.y
-        target = kit.hit_test(plan, x, y)
-        modal = card.modal
-        # A modal card owns the whole 3D view; a corner card only the pointer's presses and wheel turns on itself,
-        # so a click on its background never reaches the objects behind it.
-        captures = modal or (event.type in POINTER_EVENTS and kit.inside(plan.card, x, y))
+        screen = (event.mouse_x - region.x, event.mouse_y - region.y)   # On screen; a drag moves by it (card_input).
+        x, y = canvas_rtl.layout_x(event.mouse_x - region.x, state.axis), event.mouse_y - region.y   # As drawn.
+        hit = kit.hit_test(plan, x, y, raw=True)
+        target = (hit[1], hit[2]) if hit is not None else None
+        modal, moving = bool(card.modal), event.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}
+        kind = "pointer" if event.type in POINTER_EVENTS else "move" if moving else "key"
+        captures = card_input.takes(card, area.type, plan, x, y, kind, ui)   # The one rule (takes_input, takes_keys).
         if event.type == 'MOUSEMOVE':
-            card_input.moved(state, (x, y))   # A move into a grant arms it.
-            if target != ui.hover:
-                ui.hover = target
-                card_input.cursor(context.window, state, "HAND" if target else "DEFAULT")
-                area.tag_redraw()
-            return {'RUNNING_MODAL'} if modal and not input_policy.refresh_move(event) else {'PASS_THROUGH'}
-        if event.type in scroll_input.SCROLL_EVENTS and (box := kit.scroll_box_at(plan, x, y)):
-            # Measured down from the box's top, in region pixels: the view moving up is a smaller offset.
-            delta = -scroll_input.view_up(event, 54 * plan.scale)
-            ui.scroll[box] = kit.clamp_scroll(plan, box, ui.scroll.get(box, 0.0) + delta)
+            if card_input.moved(state, (x, y), area=area, screen=screen):   # Arms a grant; True while it is dragged.
+                return {'RUNNING_MODAL'}
+            muted = getattr(ui, "list_hover_muted", None)
+            if muted is not None and (x, y) != muted:
+                ui.list_hover_muted = muted = None
+            if not (muted is not None and getattr(plan, "open_select", None)):
+                if card_list_input.moved(plan, ui, target, event):   # Moving on a list's row lights it, drawn at once.
+                    area.tag_redraw()
+                if (nh := card_tips.hover_key(plan, ui, target, hit=hit)) != ((ui.hover, getattr(ui, "hover_hit", None)) if ui.hover is not None else None):
+                    ui.hover, ui.hover_hit = target, (nh[1] if nh is not None else None)
+                    card_input.cursor(context.window, state, card_input.pointer_for(card, target))
+                    area.tag_redraw()
+            return {'RUNNING_MODAL'} if captures and not input_policy.refresh_move(event) else {'PASS_THROUGH'}
+        if kit.turn(plan, ui, event, x, y):   # The innermost scroll box that moves that way takes it.
+            grant_focus.forget(context.window, "card")
             area.tag_redraw()
             return {'RUNNING_MODAL'}
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
-            if target is not None and not card_input.lands(state, target):
-                target = None   # A grant not armed: the press lands on nothing.
-            ui.pressed, state.keyboard, ui.focus = target, False, None
+            card_list_input.pressed(plan, ui, target, lambda: card_input.end_editing(card))   # Queued keys: stale.
+            grant_focus.forget(context.window, "card")
+            refused = target is not None and not card_input.lands(state, target, x, y)   # An unarmed grant, or a
+            target = None if refused else target   # control that moved there just now: the press lands on nothing,
+            ui.pressed, state.keyboard, ui.focus, state.pointer = target, False, None, screen
+            ui.pressed_select = getattr(hit, "select_key", None) if target is not None else None
             area.tag_redraw()
-            if target is not None:
+            if target is not None or refused:   # and is the card's, never what lies beneath it.
                 return {'RUNNING_MODAL'}
-            if modal and card.outside_dismisses and not kit.inside(plan.card, x, y):
+            if kit.has_live_popover(plan, ui) and not any(kit.inside(c, x, y) for c in plan.covers):
+                kit.dismiss_popover(plan, ui, lambda a, v: self._act(a, v, state))
+                return {'RUNNING_MODAL'} if (captures or kit.inside(plan.card, x, y)) else {'PASS_THROUGH'}
+            if modal and card.outside_dismisses and not kit.over(plan, x, y):
                 self._act(card.cancel_action, None, state)
             return {'RUNNING_MODAL'} if captures else {'PASS_THROUGH'}
         if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
-            pressed, ui.pressed = ui.pressed, None
+            pressed, p_sel = ui.pressed, getattr(ui, "pressed_select", None)
+            ui.pressed = ui.pressed_select = None
+            card_list_input.pressed(plan, ui)   # Released on a plan laid out since the press: stale too.
             area.tag_redraw()
-            if pressed is not None and pressed == target:
-                self._act(pressed[0], pressed[1], state)
+            if pressed is not None or captures:
+                from . import chat_input_routing
+                chat_input_routing.overlay_release(context.window)
+            h_sel = getattr(hit, "select_key", None) if hit is not None else None
+            if pressed is not None and (done := card_input.release_action(state, pressed, target, p_sel, h_sel)):
+                self._act(done[0], done[1], state)   # The title bar: its click without a drag (card_input).
                 return {'RUNNING_MODAL'}
             return {'RUNNING_MODAL'} if pressed is not None or captures else {'PASS_THROUGH'}
-        if event.value == 'PRESS' and getattr(card, "key_event", None) and card.key_event(event, Host(state)):
+        if self._list_keys(event, state):   # An open list takes its keys first, on every card (card_list_input).
+            _redraw()
+            return {'RUNNING_MODAL'}
+        if event.value == 'PRESS' and card_list_input.card_key(card, event, Host(state), plan, ui):   # Lists stale.
+            if event.type in {'ESC', 'TAB'}:
+                ui.popover_swallow = event.type
             _redraw()   # A card that edits text (ui_kit_field) takes the key first; Tab and the rest fall through.
             return {'RUNNING_MODAL'}
-        if modal and event.value == 'PRESS' and self._key(event, state, area):
+        if modal and event.value == 'PRESS' and card_input.key(event, state, area, lambda a, v: self._act(a, v, state)):
             return {'RUNNING_MODAL'}
         return {'RUNNING_MODAL'} if captures else {'PASS_THROUGH'}
 
-    def _key(self, event, state, area):
-        """Keyboard control of a modal card. True when the event was used."""
-        card, plan, ui = state.card, state.plan, state.ui
-        order = plan.focus_order
-        if event.type == 'TAB' and order:
-            index = order.index(ui.focus) if ui.focus in order else -1
-            ui.focus = order[(index + (-1 if event.shift else 1)) % len(order)]
-            state.keyboard = True
-        elif event.type in {'RET', 'NUMPAD_ENTER', 'SPACE'}:
-            target = (ui.focus if state.keyboard and ui.focus in order
-                      else (card_input.default(card), None) if event.type != 'SPACE' else None)
-            if target is None or target[0] is None:
-                return event.type == 'SPACE'
-            if not card_input.key_lands(state, target):
-                return True   # A focused grant within its shield, or just after a focus change: nothing.
-            self._act(target[0], target[1], state)
-        elif event.type == 'ESC':
-            self._act(card.cancel_action, None, state)
-        else:
-            return False
-        area.tag_redraw()
-        return True
+    def _list_keys(self, event, state):
+        return card_list_input.popover_route(event, state.plan, state.ui, state.card, lambda a, v: self._act(a, v, state),
+                                             card_input.end_editing, lambda t: card_input.key_lands(state, t),
+                                             lambda t: card_input.key_refused(state, t))
+
+    def cancel(self, context):
+        """Blender ends this operator without an event (window closed / handlers dropped): close as lost."""
+        if _active is not None and _active.token is getattr(self, "token", None):
+            close("lost", wake=False)   # Nothing to wake: this operator is already ending.
 
     def _act(self, action, value, state):
-        card_input.act(state, action, value, Host(state))   # A grant: in its press's C ticket (grant_guard).
+        host = Host(state)
+        if action in card_list_input.DISMISSALS and kit.has_live_popover(state.plan, state.ui):
+            kit.dismiss_popover(state.plan, state.ui, lambda a, v: self._act(a, v, state))
+            state.plan_key = None
+            return _redraw()   # A dismissal with a list open closed the list only.
+        with card_scene.asking(host.window()):
+            if not card_scene.refused(state.card, action, host):   # A scene write in its scene only.
+                card_input.act(state, action, value, host)   # A grant: in its press's C ticket (grant_guard).
+        if kit.invalidate_popover(state.plan, state.ui, action=action, value=value,
+                                  close=lambda a, v: card_input.act(state, a, v, host)):
+            state.plan_key = None   # Rebuild layout on next draw only when picker input was invalidated.
         _redraw()
 
 
@@ -480,16 +477,20 @@ def _load_pre(*_args):
 def register():
     bpy.utils.register_class(ANGELO_OT_card_host)
     bpy.app.handlers.load_pre.append(_load_pre)
-
+    card_scene.register()
+    card_input.keep_ahead_of_the_chat(True)
 
 def unregister():
     global _active, _view
+    card_scene.unregister()
     if _load_pre in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(_load_pre)
     for timer in (_animate, _end_nudge):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     _end_nudge()
+    card_input.release_all(_active)   # Its C regions and cover go too (an add-on reload, a quit).
+    card_input.keep_ahead_of_the_chat(False)
     _active, _view = None, None
     _queue.clear()
     for space, handler in _handlers.items():

@@ -510,6 +510,18 @@ static PyObject *pygpu_offscreen_draw_view3d(BPyGPUOffScreen *self, PyObject *ar
   Py_RETURN_NONE;
 }
 
+/**
+ * Angelo: whether Blender's own teardown has begun. Python releases objects in #BPY_python_end (`atexit`, then
+ * module clearing), which #WM_exit_ex runs after #BKE_blender_free cleared #G_MAIN and after render engines and
+ * draw caches were freed. An offscreen that drew a view holds a #GPUViewport whose draw-engine data is gone by then,
+ * so freeing it there crashed every process that had drawn one and still held it (2.3.0 R1: a pooled offscreen,
+ * test_blender_parallel_workers / worker_python). Its GPU objects end with the process; they are left, not freed.
+ */
+static bool pygpu_offscreen_after_teardown()
+{
+  return G_MAIN == nullptr;
+}
+
 #ifdef BPYGPU_USE_GPUOBJ_FREE_METHOD
 PyDoc_STRVAR(
     /* Wrap. */
@@ -521,6 +533,15 @@ PyDoc_STRVAR(
 static PyObject *pygpu_offscreen_free(BPyGPUOffScreen *self)
 {
   BPY_GPU_OFFSCREEN_CHECK_OBJ(self);
+
+  if (pygpu_offscreen_after_teardown()) {
+    /* A free after #BKE_blender_free: its GPU objects are left to the process's end (never a crash). An ordinary
+     * script's offscreen may still be alive here (a draw handler's, `gpu.7.py`), so this is no assertion; the add-on's
+     * pool, whose exit drain must have freed its own, asserts there instead (#BPY_angelo_exit_drain). */
+    self->viewport = nullptr;
+    self->ofs = nullptr;
+    Py_RETURN_NONE;
+  }
 
   if (self->viewport) {
     GPU_viewport_free(self->viewport);
@@ -535,11 +556,13 @@ static PyObject *pygpu_offscreen_free(BPyGPUOffScreen *self)
 
 static void BPyGPUOffScreen__tp_dealloc(BPyGPUOffScreen *self)
 {
-  if (self->viewport) {
-    GPU_viewport_free(self->viewport);
-  }
-  if (self->ofs) {
-    GPU_offscreen_free(self->ofs);
+  if (!pygpu_offscreen_after_teardown()) {
+    if (self->viewport) {
+      GPU_viewport_free(self->viewport);
+    }
+    if (self->ofs) {
+      GPU_offscreen_free(self->ofs);
+    }
   }
   Py_TYPE(self)->tp_free(reinterpret_cast<PyObject *>(self));
 }

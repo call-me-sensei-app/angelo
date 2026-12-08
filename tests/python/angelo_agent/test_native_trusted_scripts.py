@@ -343,6 +343,7 @@ class TrustedScriptTests(unittest.TestCase):
             "agent_tool_scope": importlib.import_module("angelo_agent.agent_tool_scope"),   # Marks the agent's call.
             "run_confined": importlib.import_module("angelo_agent.script_confinement").run_confined,
             "findings_fields": importlib.import_module("angelo_agent.script_confinement").findings_fields,
+            "attachment_refusal": importlib.import_module("angelo_agent.attachment_refusal"),   # A snapshot's refusal.
             "scene_changes": SimpleNamespace(edited=edited.append),   # Live previews hear the edit (scene_changes).
             "bpy": SimpleNamespace(context=SimpleNamespace(mode="OBJECT", temp_override=lambda **kw: contextlib.nullcontext())),
             "job_host": SimpleNamespace(guard=lambda name, arguments: None),
@@ -358,10 +359,15 @@ class TrustedScriptTests(unittest.TestCase):
         executor.window, executor.precondition = window, Mock(return_value="current")
         self.controller.set_trusted_scripts(True)
         call, results = self.enqueue()
-        self.controller.pump_tools(executor, self.controller.document,
-            apply_mutation=lambda call: self.controller.execute_tool(call, executor, self.controller.document),
-            budget=ToolDispatchBudget(seconds=60))
-        self.assertEqual(scene.value, 42)
+        # A script first completes the add-on's deferred start-up stages (Wave 4), which read Blender's own bpy: here
+        # they are done already (the stand-in bpy has no _bpy behind it).
+        stages = patch.object(importlib.import_module("angelo_agent"), "ensure_deferred_registered",
+                              lambda **_: 0)
+        with stages:
+            self.controller.pump_tools(executor, self.controller.document,
+                apply_mutation=lambda call: self.controller.execute_tool(call, executor, self.controller.document),
+                budget=ToolDispatchBudget(seconds=60))
+        self.assertEqual(scene.value, 42, results)
         self.assertEqual(results[0]["result"], 42)
         self.assertEqual(edited, [scene], "a script's edit is reported to every live preview once")
         self.assertFalse(results[0]["undoable"])

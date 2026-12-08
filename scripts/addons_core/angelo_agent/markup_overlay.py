@@ -29,7 +29,7 @@ from bpy.types import Operator
 
 from . import canvas_rtl, chat_view, input_policy, keyboard_owner, live_windows, markup_doc as md, markup_draw
 from . import markup_input, overlay_holds
-from . import markup_send
+from . import markup_disclosure, markup_send, scissor_rect
 from . import markup_layout as ml, markup_store, markup_tools as mt, markup_view as mv, scroll_input, ui_tokens
 from . import picture_size, studio_tile_previews as tiles
 from .input_policy import modal_options
@@ -132,7 +132,7 @@ def open_reference(controller, reference, keyboard=True):
     view = mv.View(size, (0, 0, region.width, region.height), _margins(region, "view", covered(area.regions, region)))
     session = mt.Session(doc, view)
     close("replaced")
-    _pending = Viewer(controller, dict(reference), session, window.as_pointer(), area.as_pointer(), str(path),
+    _pending = Viewer(controller, dict(reference), session, window.session_uid, area.session_uid, str(path),
                       keyboard=keyboard)
     with bpy.context.temp_override(window=window, area=area):
         bpy.ops.angelo.markup_viewer('INVOKE_DEFAULT')
@@ -230,7 +230,7 @@ def _failed(error):
 
 def _redraw_area(state):
     for _window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.as_pointer() == state.area:
+        if area.session_uid == state.area:
             area.tag_redraw()
 
 
@@ -239,12 +239,13 @@ def _redraw():
         _redraw_area(_active)
 
 
+@scissor_rect.hosted   # All of the callback: Blender's scissor and masks as found, put back (scissor_rect).
 def _draw():
     state = _active
     area, region = bpy.context.area, bpy.context.region
-    if state is None or area is None or region is None or area.as_pointer() != state.area:
+    if state is None or area is None or region is None or area.session_uid != state.area:
         return
-    if region.as_pointer() != next(r for r in area.regions if r.type == 'WINDOW').as_pointer():
+    if region.session_uid != next(r for r in area.regions if r.type == 'WINDOW').session_uid:
         return   # Quad View: drawn once, over the region the operator hit-tests.
     scale = chat_view.ui_scale()
     session = state.session
@@ -254,11 +255,13 @@ def _draw():
     session.view.set_region((0, 0, region.width, region.height))
     if session.confirm is None:
         state.card = None
-    lines = len(state.card[1]) if state.card else None
-    key = (region.width, region.height, scale, session.mode, state.palette, lines, insets)
+    lines, sides = markup_disclosure.card_lines(state.card), markup_disclosure.sides(insets)
+    hud = markup_disclosure.hud_cover(area, region)
+    key = (region.width, region.height, scale, session.mode, state.palette, lines, sides, hud)
     if state.plan is None or key != state.plan_key:
         state.plan, state.plan_key = ml.layout(region.width, region.height, scale, session.mode, state.palette,
-                                               _measure, card=lines, insets=insets), key
+                                               _measure, card=lines, insets=sides), key
+        markup_disclosure.withhold_under(state.plan, hud)
     texture = state.texture
     if texture is None:
         preview = tiles.previews().texture(state.path)
@@ -283,6 +286,8 @@ def _act(state, action, value):
         session.ask(value)
         state.card = card if session.confirm else None
     elif action == "answer":
+        if value and not ((state.plan or {}).get("card_text") or {}).get("whole", False):
+            return   # Run with no plan, or one that couldn't show the whole card (markup_layout.card_text): nothing.
         _effect(state, session.answer(value))
     elif action == "clear":
         session.clear_erase()
@@ -339,13 +344,14 @@ class ANGELO_OT_markup_viewer(Operator):
     def invoke(self, context, event):
         global _active, _pending
         state, _pending = _pending, None
-        area = next((a for a in live_windows.areas(context.window) if state and a.as_pointer() == state.area), None)
+        area = next((a for a in live_windows.areas(context.window) if state and a.session_uid == state.area), None)
         if state is None or area is None:
             return {'CANCELLED'}
         space = type(area.spaces.active)
         if space not in _handlers:
             _handlers[space] = space.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
         _active, self.token = state, state.token
+        overlay_holds.opened("markup", state)   # Its place in keep_ahead's order: when this state first showed.
         state.handler = self.handler = object()
         context.window_manager.modal_handler_add(self)
         area.tag_redraw()
@@ -363,9 +369,9 @@ class ANGELO_OT_markup_viewer(Operator):
         state = _active
         if state is None or state.token is not self.token or state.handler is not self.handler:
             return {'FINISHED', 'PASS_THROUGH'}
-        if input_policy.overlay_passes(event, context.window_manager) or context.window.as_pointer() != state.window:
+        if input_policy.overlay_passes(event, context.window_manager) or context.window.session_uid != state.window:
             return {'PASS_THROUGH'}
-        area = next((a for a in live_windows.areas(context.window) if a.as_pointer() == state.area), None)
+        area = next((a for a in live_windows.areas(context.window) if a.session_uid == state.area), None)
         region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
         from . import ui   # Its editor changed, or its chat is no longer the window's (S7, S8): closed, draft kept.
         held = {'RUNNING_MODAL'} if markup_input.is_key(event) else {'PASS_THROUGH'}   # A key it was over: never on (N1).
@@ -374,6 +380,8 @@ class ANGELO_OT_markup_viewer(Operator):
             return held
         if state.plan is None:
             return held
+        if markup_disclosure.stale(state, area, region):
+            return held   # Laid out for another size, scale or covers: nothing lands on the old plan.
         over = (region.x <= event.mouse_x < region.x + region.width and region.y <= event.mouse_y < region.y + region.height)
         session = state.session
         markup_input.owns(state, event, over, context.window)
@@ -383,26 +391,41 @@ class ANGELO_OT_markup_viewer(Operator):
         if routed is not None:   # A key: one owner per window; none reaches the 3D view under the viewer (M1, M2).
             area.tag_redraw()
             return routed
+        left_release = event.type == 'LEFTMOUSE' and event.value == 'RELEASE'
         if not over and not session.pressing:
+            if left_release and state.ui["pressed"] is not None:
+                state.ui["pressed"] = None
+                area.tag_redraw()
             return {'PASS_THROUGH'}   # The chat and the rest of the window stay usable.
         x = canvas_rtl.pointer_x(event.mouse_x - region.x, region.width)   # The chrome mirrors; the picture never.
         px, y = event.mouse_x - region.x, event.mouse_y - region.y
         hit = ml.hit_at(state.plan, x, y)
+        # On drawn chrome off its controls: nobody's, never the picture's (unless a drag on the picture goes on).
+        shielded = hit is None and not session.pressing and ml.covered(state.plan, state.ui, x, y)
         if event.type == 'MOUSEMOVE':
             if hit != state.ui["hover"]:
                 state.ui["hover"], state.hovered_at = hit, time.monotonic()
             session.move(px, y)
         elif event.type in {'LEFTMOUSE', 'MIDDLEMOUSE'} and event.value == 'PRESS':
             state.ui["pressed"] = hit if event.type == 'LEFTMOUSE' else None
-            if hit is None or event.type == 'MIDDLEMOUSE':
+            if shielded:   # Drawn chrome: nobody's; a click on the notice dismisses it, as a press always did.
+                chip = state.ui.get("notice_chip")
+                if chip and ml.covered({}, {"chips": [chip]}, x, y):
+                    session.notice = None
+            elif hit is None or event.type == 'MIDDLEMOUSE':
                 state.palette = False
                 session.press(px, y, event.type)
         elif event.type in {'LEFTMOUSE', 'MIDDLEMOUSE'} and event.value == 'RELEASE':
+            if left_release:
+                from . import chat_input_routing
+                chat_input_routing.overlay_release(context.window)
             pressed, state.ui["pressed"] = state.ui["pressed"], None
-            if pressed is not None and pressed == hit:
+            if over and pressed is not None and pressed == hit:
                 _act(state, *pressed)
             else:
                 session.release(px, y, event.type)
+        elif shielded:
+            pass   # The wheel or a gesture on drawn chrome: nobody's.
         elif event.type in {'WHEELUPMOUSE', 'WHEELDOWNMOUSE'}:
             session.wheel(px, y, 1 if event.type == 'WHEELUPMOUSE' else -1)
         elif event.type == 'TRACKPADPAN':
@@ -425,9 +448,9 @@ def come_forward(window):
     ends at its next event. The viewer's state, its token included, is kept (a send in flight still lands)."""
     global _pending
     state = _active
-    if state is None or window.as_pointer() != state.window:
+    if state is None or window.session_uid != state.window:
         return
-    area = next((a for a in live_windows.areas(window) if covers(a.as_pointer())), None)
+    area = next((a for a in live_windows.areas(window) if covers(a.session_uid)), None)
     if area is None:
         return
     _pending = state
@@ -437,15 +460,15 @@ def come_forward(window):
 
 def hides_scene(window):
     """Whether the viewer is open over a 3D view of ``window`` (``overlay_holds.COVERS_WINDOW``)."""
-    return _active is not None and window.as_pointer() == _active.window
+    return _active is not None and window.session_uid == _active.window
 
 
 def covers_point(window, x, y):
     """Whether the viewer is drawn over the editor at window pixels (x, y) (``overlay_holds.COVERS``)."""
     state = _active
-    if state is None or window.as_pointer() != state.window:
+    if state is None or window.session_uid != state.window:
         return False
-    area = next((a for a in live_windows.areas(window) if covers(a.as_pointer())), None)
+    area = next((a for a in live_windows.areas(window) if covers(a.session_uid)), None)
     return area is not None and area.x <= x < area.x + area.width and area.y <= y < area.y + area.height
 
 

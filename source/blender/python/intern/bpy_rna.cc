@@ -15,8 +15,10 @@
 #include <Python.h>
 
 #include <cfloat> /* FLT_MIN/MAX */
+#include <cmath>
 #include <cstddef>
 #include <optional>
+#include <type_traits>
 
 #include "DNA_listBase.h"
 #include "DNA_mesh_types.h"
@@ -39,9 +41,13 @@
 #include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
 
+#include "BLT_translation.hh"
+
 #include "BPY_extern.hh"
 #include "BPY_extern_clog.hh"
 
+#include "bpy_angelo_fingerprint.hh"
+#include "bpy_angelo_fingerprint_wrapper.hh"
 #include "bpy_angelo_renamed_api.hh"
 #include "bpy_capi_utils.hh"
 #include "bpy_intern_string.hh"
@@ -67,6 +73,7 @@
 
 #include "DNA_windowmanager_types.h"
 
+#include "BKE_angelo_id_ownership.hh"
 #include "BKE_attribute.h"
 #include "BKE_attribute_storage.hh"
 #include "BKE_context.hh"
@@ -83,6 +90,7 @@
 /* Only for types. */
 #include "BKE_node.hh"
 
+#include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
 
 #include "../generic/idprop_py_api.hh" /* For IDprop lookups. */
@@ -115,6 +123,76 @@ namespace blender {
 
 BPy_StructRNA *bpy_context_module = nullptr; /* for fast access */
 
+/* Angelo: the exact readers reuse results only within a callback-free span. The Python fence
+ * enables this check on its thread and translates a refusal at its boundary. */
+static thread_local bool angelo_exact_read_active = false;
+static thread_local bool angelo_program_read_active = false;
+static PyObject *angelo_exact_read_exception = nullptr;
+
+ScopedAngeloProgramReadPause::ScopedAngeloProgramReadPause()
+    : previous_(angelo_program_read_active)
+{
+  angelo_program_read_active = false;
+}
+
+ScopedAngeloProgramReadPause::~ScopedAngeloProgramReadPause()
+{
+  angelo_program_read_active = previous_;
+}
+
+static bool angelo_exact_read_refuse(const StructRNA *type, const char *property = nullptr)
+{
+  PyObject *args = Py_BuildValue("(sz)", RNA_struct_identifier(type), property);
+  if (args) {
+    PyErr_SetObject(angelo_exact_read_exception, args);
+    Py_DECREF(args);
+  }
+  return false;
+}
+
+static bool angelo_rna_has_storage(PropertyRNA *prop)
+{
+  return RNA_property_is_runtime(prop) && (RNA_property_flag(prop) & PROP_IDPROPERTY);
+}
+
+static IDProperty *angelo_stored_rna_property(PointerRNA *ptr, PropertyRNA *prop)
+{
+  const IDProperty *group = RNA_struct_system_idprops(ptr, false);
+  return group && group->type == IDP_GROUP ?
+             IDP_GetPropertyFromGroup(group, RNA_property_identifier(prop)) :
+             nullptr;
+}
+
+static bool angelo_rna_read_guard_active()
+{
+  return angelo_exact_read_active || angelo_program_read_active;
+}
+
+static bool angelo_exact_property_read_allowed(StructRNA *type, PropertyRNA *prop)
+{
+  if (angelo_rna_read_guard_active() && prop &&
+      (BPY_rna_property_has_python_getter(prop) ||
+       (angelo_exact_read_active && BPY_rna_property_has_python_enum_items(prop) &&
+        !angelo_rna_has_storage(prop))))
+  {
+    const char *name = RNA_property_identifier(prop);
+    const UString identifier(name);
+    for (StructRNA *owner = type; owner; owner = RNA_struct_base(owner)) {
+      if (RNA_struct_type_find_property_no_base(owner, identifier) == prop) {
+        return angelo_exact_read_refuse(owner, name);
+      }
+    }
+    return angelo_exact_read_refuse(type, name);
+  }
+  return true;
+}
+
+static bool angelo_rna_name_read_allowed(StructRNA *type)
+{
+  return !angelo_rna_read_guard_active() || !type ||
+         angelo_exact_property_read_allowed(type, RNA_struct_name_property(type));
+}
+
 /**
  * 'Name' identifier for PyCapsule objects used internally by `bpy_rna.cc` to pass a #PointerRNA
  * pointer as argument when creating #BPy_StructRNA objects.
@@ -146,13 +224,13 @@ static PyObject *pyrna_struct_CreatePyObject_from_type(const PointerRNA *ptr,
 static PyObject *pyrna_struct_CreatePyObject_ex(PointerRNA *ptr, bool *r_python_called);
 
 static PyObject *pyrna_srna_Subtype(StructRNA *srna);
+static StructRNA *srna_from_ptr(const PointerRNA *ptr);
 static PyObject *pyrna_struct_Subtype(PointerRNA *ptr);
 static PyObject *pyrna_prop_collection_values(BPy_PropertyRNA *self);
 
 static PyObject *pyrna_register_class(PyObject *self, PyObject *py_class);
 static PyObject *pyrna_unregister_class(PyObject *self, PyObject *py_class);
 
-static StructRNA *srna_from_ptr(PointerRNA *ptr);
 
 /* -------------------------------------------------------------------- */
 /** \name Generic Python Utilities
@@ -233,7 +311,8 @@ int pyrna_prop_validity_check(const BPy_PropertyRNA *self)
 {
   pyrna_dependent_check(const_cast<BPyRNA_DependentLink &>(self->dependent));
   if (self->ptr->has_type()) {
-    return 0;
+    /* Also covers an RNA-backed array or mathutils view acquired before the fence opened. */
+    return angelo_exact_property_read_allowed(self->ptr->type, self->prop) ? 0 : -1;
   }
   PyErr_Format(
       PyExc_ReferenceError, "PropertyRNA of type %.200s has been removed", Py_TYPE(self)->tp_name);
@@ -1294,6 +1373,37 @@ static bool angelo_value_refused(const PointerRNA *ptr,
 /* Thread local as e.g. Python handlers in the render thread should not be
  * affected by Python UI drawing method in the main thread. */
 static thread_local bool rna_disallow_writes = false;
+#endif
+
+/**
+ * Angelo: held while Blender is inside a read-only function (a panel's or menu's draw, a poll, a list's draw_item:
+ * instance construction, the call, releasing its objects, converting its result, reporting its error) of an agent
+ * script's class, and from the rejection of any class's call (releasing its objects, reporting it) to the end of
+ * that dispatch. Any Python running there (an `__init__`, a `__del__`, an exception hook, a nested list draw, an
+ * `update=` callback the draw triggered, a gizmo's writable `setup` nested in its group's) can't register or
+ * unregister a class or run an operator: Blender's caller may still be using a class's type (`ed_panel_draw` reads
+ * `pt` after the draw). A count, so nested dispatches nest.
+ * Independent of `rna_disallow_writes`, which stock clears for instance construction and nested writable calls.
+ */
+static thread_local int bpy_class_lifetime_lock = 0;
+/**
+ * Angelo: every read-only dispatch in progress, of any class. While it is non-zero, a confined agent script (an
+ * `update=` it gave, reached from a stock panel's draw; a child panel of a stock parent) can't register or unregister
+ * a class or run an operator either. Ordinary add-ons are not affected (upstream's behaviour).
+ */
+static thread_local int bpy_read_only_dispatch_depth = 0;
+
+const char *pyrna_class_lifetime_refusal()
+{
+  if (bpy_class_lifetime_lock > 0 ||
+      (bpy_read_only_dispatch_depth > 0 && BPY_angelo_guard_confined()))
+  {
+    return "cannot run while Blender is calling a class's read-only function";
+  }
+  return nullptr;
+}
+
+#ifdef USE_PEDANTIC_WRITE
 
 static bool rna_id_write_error(PointerRNA *ptr, PyObject *key)
 {
@@ -2355,7 +2465,7 @@ static PyObject *pyrna_enum_to_py(PointerRNA *ptr, PropertyRNA *prop, int val)
 
       /* Do not print warning in case of #rna_enum_dummy_NULL_items,
        * this one will never match any value... */
-      if (enum_item != rna_enum_dummy_NULL_items) {
+      if (enum_item != rna_enum_dummy_NULL_items && !angelo_rna_read_guard_active()) {
         const char *ptr_name = RNA_struct_name_get_alloc(ptr, nullptr, 0, nullptr);
 
         /* Prefer not to fail silently in case of API errors, maybe disable it later. */
@@ -2399,11 +2509,17 @@ static PyObject *pyrna_enum_to_py(PointerRNA *ptr, PropertyRNA *prop, int val)
 
 PyObject *pyrna_prop_to_py(PointerRNA *ptr, PropertyRNA *prop)
 {
+  if (!angelo_exact_property_read_allowed(ptr->type, prop)) {
+    return nullptr;
+  }
   PyObject *ret;
   const int type = RNA_property_type(prop);
 
-  if (const DeprecatedRNA *deprecated = RNA_property_deprecated(prop)) {
-    pyrna_prop_warn_deprecated(ptr, prop, deprecated);
+  if (!angelo_exact_read_active) {
+    /* A Python warnings hook can run when a deprecated property is read. */
+    if (const DeprecatedRNA *deprecated = RNA_property_deprecated(prop)) {
+      pyrna_prop_warn_deprecated(ptr, prop, deprecated);
+    }
   }
 
   if (RNA_property_array_check(prop)) {
@@ -2481,6 +2597,15 @@ PyObject *pyrna_prop_to_py(PointerRNA *ptr, PropertyRNA *prop)
       break;
     }
     case PROP_ENUM: {
+      if (angelo_exact_read_active && BPY_rna_property_has_python_enum_items(prop)) {
+        /* Read the system property without mapping its number through the items callback.
+         * An unset or obsolete property uses its declared default without changing the ID. */
+        const IDProperty *stored = angelo_stored_rna_property(ptr, prop);
+        const int value = stored && stored->type == IDP_INT ?
+                              IDP_int_get(stored) :
+                              RNA_property_enum_get_declared_default(prop);
+        return PyLong_FromLong(value);
+      }
       ret = pyrna_enum_to_py(ptr, prop, RNA_property_enum_get(ptr, prop));
       break;
     }
@@ -2932,6 +3057,9 @@ static int pyrna_py_to_prop(PointerRNA *ptr,
         break;
       }
       case PROP_ENUM: {
+        /* Resolving an identifier for assignment may call the registered items function.
+         * Leave the guard in force when an enum is read by the staged kernel. */
+        const ScopedAngeloProgramReadPause program_reads;
         int val = 0;
 
         /* Type checking is done by each function. */
@@ -3597,6 +3725,53 @@ static PyObject *pyrna_prop_array_subscript_int(BPy_PropertyArrayRNA *self, Py_s
   return nullptr;
 }
 
+/** Find a member by its RNA name. When requested, construct the wrapper before ending the iterator. */
+static int pyrna_prop_collection_lookup_name(BPy_PropertyRNA *self,
+                                             const char *key,
+                                             PyObject **r_object)
+{
+  const int key_len = strlen(key);
+  int found = 0;
+  RNA_PROP_BEGIN (&self->ptr.value(), itemptr, self->prop) {
+    if (!itemptr) {
+      continue;
+    }
+    PropertyRNA *nameprop = RNA_struct_name_property(itemptr.type);
+    if (!nameprop) {
+      continue;
+    }
+    if (!angelo_exact_property_read_allowed(itemptr.type, nameprop)) {
+      found = -1;
+      break;
+    }
+    char name_buf[256];
+    int name_len;
+    char *name = RNA_property_string_get_alloc(
+        &itemptr, nameprop, name_buf, sizeof(name_buf), &name_len);
+    const bool matches = key_len == name_len && STREQ(key, name);
+    if (name != name_buf) {
+      MEM_delete(name);
+    }
+    if (matches) {
+      if (r_object) {
+        *r_object = pyrna_struct_CreatePyObject(&itemptr);
+      }
+      found = 1;
+      break;
+    }
+  }
+  RNA_PROP_END;
+
+  /* Ending an iterator can invalidate an item that was iterated over, see #100286. */
+  if (found == 1 && r_object &&
+      (!*r_object || pyrna_prop_collection_subscript_is_valid_or_error(*r_object) == -1))
+  {
+    Py_CLEAR(*r_object);
+    return -1;
+  }
+  return found;
+}
+
 static PyObject *pyrna_prop_collection_subscript_str(BPy_PropertyRNA *self, const char *keyname)
 {
   PointerRNA newptr;
@@ -3609,41 +3784,8 @@ static PyObject *pyrna_prop_collection_subscript_str(BPy_PropertyRNA *self, cons
     }
   }
   else if (RNA_property_collection_lookup_string_has_nameprop(self->prop)) {
-    /* No callback defined, just iterate and find the nth item. */
-    const int key_len = strlen(keyname);
-    char name[256];
-    int name_len;
     PyObject *result = nullptr;
-    bool found = false;
-    CollectionPropertyIterator iter;
-    RNA_property_collection_begin(&self->ptr.value(), self->prop, &iter);
-    for (; iter.valid; RNA_property_collection_next(&iter)) {
-      PropertyRNA *nameprop = RNA_struct_name_property(iter.ptr.type);
-      /* The #RNA_property_collection_lookup_string_has_nameprop check should account for this.
-       * Although it's technically possible a sub-type clears the name property,
-       * this seems unlikely. */
-      BLI_assert(nameprop != nullptr);
-      char *name_ptr = RNA_property_string_get_alloc(
-          &iter.ptr, nameprop, name, sizeof(name), &name_len);
-      if ((key_len == name_len) && STREQ(name_ptr, keyname)) {
-        found = true;
-      }
-      if (name != name_ptr) {
-        MEM_delete(name_ptr);
-      }
-      if (found) {
-        result = pyrna_struct_CreatePyObject(&iter.ptr);
-        break;
-      }
-    }
-    /* It's important to end the iterator after `result` has been created
-     * so iterators may optionally invalidate items that were iterated over, see: #100286. */
-    RNA_property_collection_end(&iter);
-    if (found) {
-      if (result && (pyrna_prop_collection_subscript_is_valid_or_error(result) == -1)) {
-        Py_DECREF(result);
-        result = nullptr; /* The exception has been set. */
-      }
+    if (pyrna_prop_collection_lookup_name(self, keyname, &result) != 0) {
       return result;
     }
   }
@@ -4679,8 +4821,13 @@ static int pyrna_prop_collection_contains(BPy_PropertyRNA *self, PyObject *key)
     return -1;
   }
 
-  if (RNA_property_collection_lookup_string(&self->ptr.value(), self->prop, keyname, &newptr)) {
-    return 1;
+  const bool guarded_lookup = angelo_rna_read_guard_active() &&
+                              !RNA_property_collection_lookup_string_has_fn(self->prop);
+  const int found = guarded_lookup ? pyrna_prop_collection_lookup_name(self, keyname, nullptr) :
+                                     int(RNA_property_collection_lookup_string(
+                                         &self->ptr.value(), self->prop, keyname, &newptr));
+  if (found != 0) {
+    return found;
   }
   if (pyrna_prop_collection_string_subscript_supported_or_error(
           self, "bpy_prop_collection.__contains__") == -1)
@@ -5002,7 +5149,30 @@ static PyObject *pyrna_struct_property_unset(BPy_StructRNA *self, PyObject *args
     return nullptr;
   }
 
-  RNA_property_unset(&self->ptr.value(), prop);
+  /* Angelo: a reset that removes a stored value gives the depsgraph exactly the tags an assignment of
+   * the same property gives it (RNA_property_update_depsgraph, shared with rna_property_update: the
+   * owner's evaluated copy, the transform/geometry/parameters tag, a relations rebuild for an ID
+   * pointer), and only where an assignment updates at all (RNA_property_update_check), so a plain
+   * registered property stays as quiet as its assignment. Without it the evaluated copy, and with it
+   * a Persistent Data render, kept the old value (a Cycles setting reset from Python stayed on,
+   * cycles-parity review r2). A reset is not an assignment: the update callback, notifiers and
+   * messages do not run (callers clear storage on purpose). A raw custom property (`["name"]`) is not
+   * tagged, as assigning one from Python (`id["name"] = v`) tags nothing; its reset frees the
+   * descriptor `prop` itself, so it is decided before the unset. DNA-backed properties have nothing
+   * to remove, and nothing is tagged where writes are refused (a draw, a poll).
+   * Tests: bl_pyapi_prop.py TestPropUnsetTag; Cycles: test_blender_cycles_reset_render. */
+  PointerRNA *ptr = &self->ptr.value();
+  const bool tag = !RNA_property_is_idprop(prop) && (RNA_property_flag(prop) & PROP_IDPROPERTY) &&
+                   RNA_property_update_check(prop) && pyrna_write_check() &&
+                   RNA_property_is_set_ex(ptr, prop, false);
+  RNA_property_unset(ptr, prop);
+  if (tag) {
+    /* G_MAIN, not CTX_data_main(): a context lookup can run Python (a `temp_override` member), which
+     * could unregister `prop` before it is read (review r6). The tags are an assignment's; only the
+     * graphs a relations tag reaches can differ: an assignment inside `temp_override(blend_data=...)`
+     * tags that Main's graphs, a reset always G_MAIN's (the file's). */
+    RNA_property_update_depsgraph(G_MAIN, ptr, prop);
+  }
 
   Py_RETURN_NONE;
 }
@@ -5205,6 +5375,9 @@ static PyObject *pyrna_struct_path_resolve(BPy_StructRNA *self, PyObject *args)
   if (RNA_path_resolve_full_maybe_null(&self->ptr.value(), path, &r_ptr, &r_prop, &index)) {
     if (r_prop) {
       if (index != -1) {
+        if (!angelo_exact_property_read_allowed(r_ptr.type, r_prop)) {
+          return nullptr;
+        }
         if (index >= RNA_property_array_length(&r_ptr, r_prop) || index < 0) {
           PyErr_Format(PyExc_IndexError,
                        "%.200s.path_resolve(\"%.200s\") index out of range",
@@ -5948,7 +6121,54 @@ static PyObject *pyrna_struct_id_properties_clear(BPy_StructRNA *self)
   Py_RETURN_NONE;
 }
 
+/* Borrowed dictionary of the bundled _bpy_types classes. */
+static PyObject *bpy_types_dict = nullptr;
+
 /* ---------------getattr-------------------------------------------- */
+PyTypeObject *angelo_exact_compiled_base(StructRNA *type)
+{
+  for (; type; type = RNA_struct_base(type)) {
+    if (!(type->flag & STRUCT_RUNTIME)) {
+      if (void *py_type = RNA_struct_py_type_get(type)) {
+        return static_cast<PyTypeObject *>(py_type);
+      }
+      /* Registering a subclass can clear the base's RNA-to-Python cache. Use the bundled
+       * class's own declaration without rebuilding the type or dispatching a Python lookup. */
+      if (bpy_types_dict) {
+        PyObject *base = PyDict_GetItemString(bpy_types_dict, RNA_struct_identifier(type));
+        if (base && PyType_Check(base)) {
+          auto *cls = reinterpret_cast<PyTypeObject *>(base);
+          PyObject *metadata = PyDict_GetItem(cls->tp_dict, bpy_intern_str_bl_rna);
+          if (metadata && BPy_StructRNA_Check(metadata)) {
+            const auto &ptr = reinterpret_cast<BPy_StructRNA *>(metadata)->ptr;
+            if (ptr && ptr->type == RNA_Struct && ptr->data == type) {
+              return cls;
+            }
+          }
+        }
+      }
+    }
+  }
+  return &pyrna_struct_Type;
+}
+
+static PyObject *pyrna_struct_getattr_generic(BPy_StructRNA *self, PyObject *name)
+{
+  StructRNA *type = angelo_exact_read_active && self->ptr ? srna_from_ptr(&*self->ptr) : nullptr;
+  if (type && (type->flag & STRUCT_RUNTIME)) {
+    /* Registered classes can supply descriptors or replace methods such as keys(). Resolve the
+     * descriptor without calling it. Methods inherited from Blender and plain values are safe. */
+    PyObject *descriptor = _PyType_Lookup(Py_TYPE(self), name);
+    if (descriptor && (Py_TYPE(descriptor)->tp_descr_get || PyCallable_Check(descriptor)) &&
+        descriptor != _PyType_Lookup(angelo_exact_compiled_base(type), name))
+    {
+      angelo_exact_read_refuse(type);
+      return nullptr;
+    }
+  }
+  return PyObject_GenericGetAttr(reinterpret_cast<PyObject *>(self), name);
+}
+
 static PyObject *pyrna_struct_getattro(BPy_StructRNA *self, PyObject *pyname)
 {
   const char *name = PyC_UnicodeAsUTF8(pyname);
@@ -5974,7 +6194,7 @@ static PyObject *pyrna_struct_getattro(BPy_StructRNA *self, PyObject *pyname)
       ret = nullptr;
     }
     else {
-      ret = PyObject_GenericGetAttr(reinterpret_cast<PyObject *>(self), pyname);
+      ret = pyrna_struct_getattr_generic(self, pyname);
     }
   }
   else if ((prop = RNA_struct_find_property(&self->ptr.value(), name))) {
@@ -6122,7 +6342,7 @@ static PyObject *pyrna_struct_getattro(BPy_StructRNA *self, PyObject *pyname)
      */
 
     /* The error raised here will be displayed */
-    ret = PyObject_GenericGetAttr(reinterpret_cast<PyObject *>(self), pyname);
+    ret = pyrna_struct_getattr_generic(self, pyname);
     if (ret == nullptr) {
       /* Angelo: an attribute Blender renamed or removed also names its replacement. */
       BPY_angelo_renamed_api_attribute_error(self->ptr->type, name);
@@ -6748,6 +6968,10 @@ static PyObject *pyrna_prop_collection_keys(BPy_PropertyRNA *self)
 
   BPy_NamePropAsPyObject_Cache nameprop_cache = {nullptr};
   RNA_PROP_BEGIN (&self->ptr.value(), itemptr, self->prop) {
+    if (!angelo_rna_name_read_allowed(itemptr.type)) {
+      Py_CLEAR(ret);
+      break;
+    }
     if (PyObject *name_py = pyrna_struct_get_nameprop_as_pyobject(&itemptr, nameprop_cache)) {
       PyList_APPEND(ret, name_py);
     }
@@ -6779,13 +7003,23 @@ static PyObject *pyrna_prop_collection_items(BPy_PropertyRNA *self)
     if (!itemptr) [[unlikely]] {
       continue;
     }
+    if (!angelo_rna_name_read_allowed(itemptr.type)) {
+      Py_CLEAR(ret);
+      break;
+    }
+    PyObject *name_py = pyrna_struct_get_nameprop_as_pyobject(&itemptr, nameprop_cache);
+    PyObject *value = pyrna_struct_CreatePyObject(&itemptr);
+    if (!value) {
+      Py_XDECREF(name_py);
+      Py_CLEAR(ret);
+      break;
+    }
     /* Add to Python list. */
     PyObject *item = PyTuple_New(2);
-    PyObject *name_py = pyrna_struct_get_nameprop_as_pyobject(&itemptr, nameprop_cache);
     /* Strange to use an index `i` when `name_py` is null, better than excluding it's value.
      * In practice this should not happen. */
     PyTuple_SET_ITEM(item, 0, name_py ? name_py : PyLong_FromLong(i));
-    PyTuple_SET_ITEM(item, 1, pyrna_struct_CreatePyObject(&itemptr));
+    PyTuple_SET_ITEM(item, 1, value);
 
     PyList_APPEND(ret, item);
 
@@ -6997,7 +7231,15 @@ static PyObject *pyrna_prop_collection_get(BPy_PropertyRNA *self, PyObject *args
   if (PyUnicode_Check(key_ob)) {
     const char *key = PyUnicode_AsUTF8(key_ob);
 
-    if (RNA_property_collection_lookup_string(&self->ptr.value(), self->prop, key, &newptr)) {
+    if (key && angelo_rna_read_guard_active() &&
+        !RNA_property_collection_lookup_string_has_fn(self->prop))
+    {
+      PyObject *result = nullptr;
+      if (pyrna_prop_collection_lookup_name(self, key, &result) != 0) {
+        return result;
+      }
+    }
+    else if (RNA_property_collection_lookup_string(&self->ptr.value(), self->prop, key, &newptr)) {
       return pyrna_struct_CreatePyObject(&newptr);
     }
     if (pyrna_prop_collection_string_subscript_supported_or_error(self,
@@ -7044,10 +7286,15 @@ static PyObject *pyrna_prop_collection_find(BPy_PropertyRNA *self, PyObject *key
   int name_len;
   int i = 0;
   int index = -1;
+  bool allowed = true;
 
   PYRNA_PROP_CHECK_OBJ(self);
 
   RNA_PROP_BEGIN (&self->ptr.value(), itemptr, self->prop) {
+    if (!angelo_rna_name_read_allowed(itemptr.type)) {
+      allowed = false;
+      break;
+    }
     name_ptr = RNA_struct_name_get_alloc(&itemptr, name, sizeof(name), &name_len);
 
     if (name_ptr) {
@@ -7065,7 +7312,7 @@ static PyObject *pyrna_prop_collection_find(BPy_PropertyRNA *self, PyObject *key
   }
   RNA_PROP_END;
 
-  return PyLong_FromLong(index);
+  return allowed ? PyLong_FromLong(index) : nullptr;
 }
 
 static bool foreach_attr_type(BPy_PropertyRNA *self,
@@ -7083,10 +7330,36 @@ static bool foreach_attr_type(BPy_PropertyRNA *self,
   *r_attr_signed = false;
   *r_is_empty = true;
 
+  if (angelo_rna_read_guard_active()) {
+    /* The raw reader uses the item declaration when it can, and the refined item otherwise. */
+    StructRNA *type = RNA_property_pointer_type(&self->ptr.value(), self->prop);
+    PropertyRNA *declared = RNA_struct_type_find_property(type, attr);
+    if (declared && !angelo_exact_property_read_allowed(type, declared)) {
+      return false;
+    }
+    if (!declared || (RNA_property_flag(declared) & PROP_DYNAMIC)) {
+      RNA_PROP_BEGIN (&self->ptr.value(), itemptr, self->prop) {
+        PropertyRNA *item = RNA_struct_find_property(&itemptr, attr);
+        if (item && !angelo_exact_property_read_allowed(itemptr.type, item)) {
+          attr_ok = false;
+          break;
+        }
+      }
+      RNA_PROP_END;
+      if (!attr_ok) {
+        return false;
+      }
+    }
+  }
+
   /* NOTE: this is fail with zero length lists, so don't let this get called in that case. */
   RNA_PROP_BEGIN (&self->ptr.value(), itemptr, self->prop) {
     prop = RNA_struct_find_property(&itemptr, attr);
     if (prop) {
+      if (!angelo_exact_property_read_allowed(itemptr.type, prop)) {
+        attr_ok = false;
+        break;
+      }
       *r_raw_type = RNA_property_raw_type(prop);
       *r_attr_tot = RNA_property_array_length(&itemptr, prop);
       *r_attr_signed = (RNA_property_subtype(prop) != PROP_UNSIGNED);
@@ -7167,12 +7440,14 @@ static int foreach_parse_args(BPy_PropertyRNA *self,
 
     bool is_empty = false; /* `array_tot == 0`. */
     if (!foreach_attr_type(self, *r_attr, r_raw_type, r_attr_tot, r_attr_signed, &is_empty)) {
-      PyErr_Format(PyExc_AttributeError,
-                   "%s(..) '%.200s.%200s[...]' elements have no attribute '%.200s'",
-                   function_name,
-                   RNA_struct_identifier(self->ptr->type),
-                   RNA_property_identifier(self->prop),
-                   *r_attr);
+      if (!PyErr_Occurred()) {
+        PyErr_Format(PyExc_AttributeError,
+                     "%s(..) '%.200s.%200s[...]' elements have no attribute '%.200s'",
+                     function_name,
+                     RNA_struct_identifier(self->ptr->type),
+                     RNA_property_identifier(self->prop),
+                     *r_attr);
+      }
       return -1;
     }
 
@@ -8637,7 +8912,22 @@ static PyObject *pyrna_func_vectorcall(PyObject *callable,
     BKE_reports_init(&reports, RPT_STORE | RPT_PRINT_HANDLED_BY_OWNER);
     RNA_function_call(C, &reports, self_ptr, self_func, &parms);
 
-    err = BPy_reports_to_error(&reports, PyExc_RuntimeError, true);
+    err = BPy_reports_to_error(&reports, PyExc_RuntimeError, false);
+    /* Angelo: a function whose side effects a script must not miss reports them as warnings
+     * (in English: the reports keep the untranslated text). An error raised above wins. */
+    if (err == 0 && (RNA_function_flag(self_func) & FUNC_PYTHON_WARNINGS)) {
+      for (const Report *report = reports.list.first(); report; report = report->next) {
+        if (report->type >= RPT_WARNING && report->type < RPT_ERROR) {
+          const char *text = report->message_untranslated ? report->message_untranslated :
+                                                            report->message;
+          if (PyErr_WarnEx(PyExc_RuntimeWarning, text, 1) == -1) {
+            err = -1; /* Warnings turned into errors: the exception stands. */
+            break;
+          }
+        }
+      }
+    }
+    BKE_reports_free(&reports);
     /* A successful operation may retire its own bound sub-struct (override.reset).
      * Only return conversion still needs the function's descriptor afterwards. */
     if (ret_len > 0 && function_watch && mem_lifetime::expired(*function_watch)) {
@@ -9706,8 +9996,9 @@ static void pyrna_prop_collection_iter_dealloc(PyObject *self)
 #  endif
 
   pyrna_dependent_detach(&self_property->dependent);
-  mem_lifetime::clear(self_property->yielded_watch);
   mem_lifetime::clear(self_property->cursor_watch);
+  mem_lifetime::clear(self_property->storage_watch);
+  mem_lifetime::clear(self_property->yielded_watch);
 
   if (self_property->iter.has_value()) {
     RNA_property_collection_end(&self_property->iter.value());
@@ -9718,6 +10009,44 @@ static void pyrna_prop_collection_iter_dealloc(PyObject *self)
 
   /* Restore the saved exception. */
   PyErr_Restore(error_type, error_value, error_traceback);
+}
+
+/**
+ * Angelo: watch an item an iterator will read or has handed out: #pyrna_watch_pointer, and an ID too (that helper
+ * leaves IDs to their shared wrapper, which an iterator about to make a wrapper of a freed ID never reaches).
+ * Returns whether the item's attribute layout matters, as #pyrna_watch_pointer does.
+ */
+static bool pyrna_watch_iter_item(mem_lifetime::Watch &watch, PointerRNA &item)
+{
+  const bool mode_sensitive = pyrna_watch_pointer(watch, item);
+  if (!watch.address && item.data && item.data == item.owner_id &&
+      !pyrna_id_data_is_transferred(item.owner_id))
+  {
+    mem_lifetime::set(watch, item.data);
+  }
+  return mode_sensitive;
+}
+
+/**
+ * Angelo: watch what the next step reads (#BPy_PropertyCollectionIterRNA): the cursor item, and the
+ * native iterator's storage when it is not the cursor's own address (a link before its item, an array
+ * slot holding a pointer to it). Called whenever the native cursor moves.
+ */
+static void pyrna_prop_collection_iter_watch_cursor(BPy_PropertyCollectionIterRNA *self)
+{
+  if (!self->iter || !self->iter->valid) {
+    self->cursor_attribute_mode_sensitive = false;
+    mem_lifetime::clear(self->cursor_watch);
+    mem_lifetime::clear(self->storage_watch);
+    mem_lifetime::clear(self->yielded_watch);
+    return;
+  }
+  self->cursor_attribute_mode_sensitive = pyrna_watch_iter_item(self->cursor_watch, self->iter->ptr);
+  const void *storage = self->iter->storage;
+  if (storage && self->cursor_watch.address == uintptr_t(storage)) {
+    storage = nullptr; /* Already watched as the cursor. */
+  }
+  mem_lifetime::set(self->storage_watch, storage);
 }
 
 /**
@@ -9754,10 +10083,7 @@ static PyObject *pyrna_prop_collection_iter_CreatePyObject(PointerRNA *ptr,
   self_property->dependent.kind = BPyRNA_DependentLink::Kind::CollectionIterator;
   pyrna_pointer_watches_set(self_property->dependent, *ptr);
   pyrna_watch_detail(self_property->dependent, pyrna_dynamic_property(prop));
-  if (self_property->iter->valid) {
-    self_property->cursor_attribute_mode_sensitive = pyrna_watch_pointer(
-        self_property->cursor_watch, self_property->iter->ptr);
-  }
+  pyrna_prop_collection_iter_watch_cursor(self_property);
 
 #  ifdef USE_WEAKREFS
   self_property->in_weakreflist = nullptr;
@@ -9774,15 +10100,18 @@ static PyObject *pyrna_prop_collection_iter_CreatePyObject(PointerRNA *ptr,
  */
 static void pyrna_prop_collection_iter_owner_freed(BPy_PropertyCollectionIterRNA *self)
 {
-  self->yielded_attribute_mode_sensitive = false;
+  /* An iteration that already ended reads nothing more: it stays ended (StopIteration), as in stock.
+   * A loop body that removes the last item can free its owner (an Action group left empty). */
+  const bool finished = !self->iter.has_value() || !self->iter->valid;
   self->cursor_attribute_mode_sensitive = false;
-  mem_lifetime::clear(self->yielded_watch);
   mem_lifetime::clear(self->cursor_watch);
+  mem_lifetime::clear(self->storage_watch);
+  mem_lifetime::clear(self->yielded_watch);
   if (self->iter.has_value()) {
     RNA_property_collection_end(&self->iter.value());
     self->iter.reset();
   }
-  self->owner_freed = true;
+  self->owner_freed = !finished;
 }
 
 static PyObject *pyrna_prop_collection_iter(PyObject *self)
@@ -9793,26 +10122,76 @@ static PyObject *pyrna_prop_collection_iter(PyObject *self)
       &self_property->ptr.value(), self_property->prop, self_property->dependent.head);
 }
 
+/**
+ * Angelo: the native iterator's storage was retired while the item under its cursor may live (a
+ * pointer array that `remove()` reallocated, the link of an item unlinked from a list). The old
+ * storage is never read again: a fresh walk of the live collection finds the cursor item by identity
+ * (address and type, compared, never dereferenced) and the iteration continues from it. False, so the
+ * iterator raises, when the storage was the cursor item itself, or the item is not in the collection
+ * now, or is in it more than once (a pointer array may hold an ID twice: which one is ambiguous).
+ */
+static bool pyrna_prop_collection_iter_reseek(BPy_PropertyCollectionIterRNA *self)
+{
+  CollectionPropertyIterator &old = self->iter.value();
+  if (old.storage == old.ptr.data) {
+    return false;
+  }
+  const void *data = old.ptr.data;
+  const StructRNA *type = old.ptr.type;
+  PointerRNA parent = old.parent;
+  PropertyRNA *prop = old.prop;
+  if (old.ptr.owner_id == data) {
+    /* Only an ID can be in a collection twice (a pointer array's slots): count first. Any other
+     * struct has one place, so the walk below stops at it, and a loop that removes every item
+     * re-finds its cursor near the start each time instead of walking the whole collection. */
+    int matches = 0;
+    CollectionPropertyIterator walk;
+    for (RNA_property_collection_begin(&parent, prop, &walk); walk.valid && matches < 2;
+         RNA_property_collection_next(&walk))
+    {
+      matches += (walk.ptr.data == data && walk.ptr.type == type);
+    }
+    RNA_property_collection_end(&walk);
+    if (matches != 1) {
+      return false;
+    }
+  }
+  CollectionPropertyIterator fresh;
+  RNA_property_collection_begin(&parent, prop, &fresh);
+  while (fresh.valid && !(fresh.ptr.data == data && fresh.ptr.type == type)) {
+    RNA_property_collection_next(&fresh);
+  }
+  if (!fresh.valid) {
+    RNA_property_collection_end(&fresh);
+    return false; /* Not in the collection now. */
+  }
+  RNA_property_collection_end(&old);
+  self->iter = fresh;
+  mem_lifetime::clear(self->yielded_watch);
+  pyrna_prop_collection_iter_watch_cursor(self);
+  return true;
+}
+
 static bool pyrna_prop_collection_iter_valid(BPy_PropertyCollectionIterRNA *self_property)
 {
   pyrna_dependent_check(self_property->dependent);
-  bool backing_changed = false;
-  if (self_property->iter && (self_property->yielded_attribute_mode_sensitive ||
-                              self_property->cursor_attribute_mode_sensitive))
-  {
-    const ID *owner = self_property->iter->parent.owner_id;
-    backing_changed =
-        !pyrna_attribute_backing_matches(owner,
-                                         self_property->yielded_watch,
-                                         self_property->yielded_attribute_mode_sensitive) ||
-        !pyrna_attribute_backing_matches(
-            owner, self_property->cursor_watch, self_property->cursor_attribute_mode_sensitive);
-  }
-  if (mem_lifetime::expired(self_property->yielded_watch) ||
-      mem_lifetime::expired(self_property->cursor_watch) || backing_changed)
+  /* Only what the next step reads ends the iteration: the owner (above), the cursor item and the
+   * storage the native iterator reads to reach it. The item already returned may be gone (applied
+   * or removed in the loop body): the cursor moved past it before it was returned, so the iteration
+   * goes on from the cursor, as in stock. */
+  const bool backing_changed = self_property->iter &&
+                               !pyrna_attribute_backing_matches(
+                                   self_property->iter->parent.owner_id,
+                                   self_property->cursor_watch,
+                                   self_property->cursor_attribute_mode_sensitive);
+  if (mem_lifetime::expired(self_property->cursor_watch) || backing_changed ||
+      ((mem_lifetime::expired(self_property->storage_watch) ||
+        mem_lifetime::expired(self_property->yielded_watch)) &&
+       !(self_property->iter && pyrna_prop_collection_iter_reseek(self_property))))
   {
     pyrna_dependent_detach(&self_property->dependent);
     pyrna_dependent_invalidate(&self_property->dependent);
+    self_property->owner_freed = true; /* Retired here: it raises, also once its cursor ended. */
   }
   if (self_property->owner_freed) {
     PyErr_SetString(PyExc_ReferenceError,
@@ -9835,9 +10214,9 @@ static PyObject *pyrna_prop_collection_iter_next(PyObject *self)
      * solve, between e.g. USE_PYRNA_STRUCT_REFERENCE and RNA_DepsgraphIterator.py_instance. */
     if (self_property->iter.has_value()) {
       pyrna_dependent_detach(&self_property->dependent);
-      mem_lifetime::clear(self_property->yielded_watch);
       mem_lifetime::clear(self_property->cursor_watch);
-      self_property->yielded_attribute_mode_sensitive = false;
+      mem_lifetime::clear(self_property->storage_watch);
+      mem_lifetime::clear(self_property->yielded_watch);
       self_property->cursor_attribute_mode_sensitive = false;
       RNA_property_collection_end(&self_property->iter.value());
       self_property->iter.reset();
@@ -9865,6 +10244,7 @@ static PyObject *pyrna_prop_collection_iter_next(PyObject *self)
       /* A custom constructor can reenter and advance or exhaust this same iterator. */
       pyrna_dependent_detach(&self_property->dependent);
       pyrna_dependent_invalidate(&self_property->dependent);
+      self_property->owner_freed = true; /* Retired: later steps raise too, even once drained. */
       Py_DECREF(iter_data);
       PyErr_SetString(PyExc_ReferenceError, "RNA collection cursor changed during construction");
       return nullptr;
@@ -9884,16 +10264,20 @@ static PyObject *pyrna_prop_collection_iter_next(PyObject *self)
   }
 #  endif /* !USE_PYRNA_STRUCT_REFERENCE */
 
-  self_property->yielded_attribute_mode_sensitive = pyrna_watch_pointer(
-      self_property->yielded_watch, self_property->iter->ptr);
+  /* An iterator that tracks its storage has it set at every valid position; one that does not (a
+   * custom iterator, a snapshot it owns) can read items ahead that go with this one, so the returned
+   * item is watched. Known before the step, so tracked iterators copy nothing. */
+  std::optional<PointerRNA> returned;
+  if (!self_property->iter->storage) {
+    returned = self_property->iter->ptr;
+  }
   RNA_property_collection_next(&self_property->iter.value());
-  if (self_property->iter->valid) {
-    self_property->cursor_attribute_mode_sensitive = pyrna_watch_pointer(
-        self_property->cursor_watch, self_property->iter->ptr);
+  pyrna_prop_collection_iter_watch_cursor(self_property);
+  if (returned && self_property->iter->valid) {
+    pyrna_watch_iter_item(self_property->yielded_watch, *returned);
   }
   else {
-    self_property->cursor_attribute_mode_sensitive = false;
-    mem_lifetime::clear(self_property->cursor_watch);
+    mem_lifetime::clear(self_property->yielded_watch);
   }
 
   return iter_data;
@@ -10095,6 +10479,9 @@ static PyObject *pyrna_srna_PyBase(StructRNA *srna)
   if (base && base != srna) {
     // printf("debug subtype %s %p\n", RNA_struct_identifier(srna), srna);
     py_base = pyrna_srna_Subtype(base);  //, bpy_types_dict);
+    if (!py_base) {
+      return nullptr;
+    }
     Py_DECREF(py_base);                  /* `srna` owns, this is only to pass as an argument. */
   }
 
@@ -10109,7 +10496,6 @@ static PyObject *pyrna_srna_PyBase(StructRNA *srna)
  * Check if we have a native Python subclass, use it when it exists
  * return a borrowed reference.
  */
-static PyObject *bpy_types_dict = nullptr;
 void BPY_rna_types_dict_set(PyObject *dict)
 {
   bpy_types_dict = dict; /* Borrow. */
@@ -10130,6 +10516,9 @@ static PyObject *pyrna_srna_ExternalType(StructRNA *srna)
   /* Sanity check, could skip this unless in debug mode. */
   if (newclass) {
     PyObject *base_compare = pyrna_srna_PyBase(srna);
+    if (!base_compare) {
+      return nullptr;
+    }
     /* Can't do this because it gets super-classes values! */
     // PyObject *slots = PyObject_GetAttrString(newclass, "__slots__");
     /* Can do this, but faster not to. */
@@ -10162,6 +10551,17 @@ static PyObject *pyrna_srna_ExternalType(StructRNA *srna)
   }
 
   return newclass;
+}
+
+static bool angelo_exact_hook_changed(PyTypeObject *type, PyTypeObject *base, const char *hook)
+{
+  PyObject *name = PyUnicode_InternFromString(hook);
+  if (!name) {
+    return true;
+  }
+  const bool changed = _PyType_Lookup(type, name) != _PyType_Lookup(base, name);
+  Py_DECREF(name);
+  return changed;
 }
 
 /**
@@ -10198,7 +10598,28 @@ static PyObject *pyrna_srna_Subtype(StructRNA *srna)
      */
 
     /* Assume `RNA_struct_py_type_get(srna)` was already checked. */
-    PyObject *py_base = pyrna_srna_PyBase(srna);
+    PyObject *py_base = PyErr_Occurred() ? nullptr : pyrna_srna_PyBase(srna);
+    if (!py_base) {
+      return nullptr;
+    }
+    StructRNA *base = angelo_exact_read_active ? RNA_struct_base(srna) : nullptr;
+    if (base && (base->flag & STRUCT_RUNTIME)) {
+      auto *base_type = reinterpret_cast<PyTypeObject *>(py_base);
+      PyTypeObject *compiled_base = angelo_exact_compiled_base(base);
+      PyTypeObject *meta = Py_TYPE(base_type);
+      PyTypeObject *compiled_meta = Py_TYPE(compiled_base);
+      if (meta->tp_new != compiled_meta->tp_new ||
+          angelo_exact_hook_changed(meta, compiled_meta, "__new__") ||
+          meta->tp_setattro != compiled_meta->tp_setattro ||
+          angelo_exact_hook_changed(meta, compiled_meta, "__setattr__") ||
+          angelo_exact_hook_changed(base_type, compiled_base, "__init_subclass__"))
+      {
+        if (!PyErr_Occurred()) {
+          angelo_exact_read_refuse(srna);
+        }
+        return nullptr;
+      }
+    }
     PyObject *metaclass;
     const char *idname = RNA_struct_identifier(srna);
 
@@ -10276,7 +10697,7 @@ static PyObject *pyrna_srna_Subtype(StructRNA *srna)
 /**
  * Use for sub-typing so we know which SRNA is used for a #PointerRNA.
  */
-static StructRNA *srna_from_ptr(PointerRNA *ptr)
+static StructRNA *srna_from_ptr(const PointerRNA *ptr)
 {
   if (ptr->type == RNA_Struct) {
     return static_cast<StructRNA *>(ptr->data);
@@ -10295,6 +10716,19 @@ static PyObject *pyrna_struct_Subtype(PointerRNA *ptr)
 
 /*-----------------------CreatePyObject---------------------------------*/
 
+static bool angelo_exact_wrapper_slots_allowed(StructRNA *type,
+                                              PyTypeObject *py_type,
+                                              PyTypeObject *compiled_base)
+{
+  if (compiled_base && !program_wrapper_slots_readable(py_type, compiled_base)) {
+    if (!PyErr_Occurred()) {
+      angelo_exact_read_refuse(type);
+    }
+    return false;
+  }
+  return true;
+}
+
 /**
  * A lower level version of #pyrna_struct_CreatePyObject,
  * use this when type (`tp`) needs to be set to a non-standard value.
@@ -10307,9 +10741,19 @@ static PyObject *pyrna_struct_CreatePyObject_from_type(const PointerRNA *ptr,
                                                        PyObject **construction_capsule)
 {
   BPy_StructRNA *pyrna = nullptr;
-  if (tp && ELEM(Py_TYPE(tp), &PyType_Type, &pyrna_struct_meta_idprop_Type) &&
-      tp->tp_new == pyrna_struct_new && tp->tp_init == pyrna_struct_init &&
-      tp->tp_alloc == PyType_GenericAlloc && !(tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT))
+  /* RNA_Struct wrappers can use the class of the declaration they describe (e.g. fixed_type).
+   * Its native provenance is what matters, including for Blender's bundled Python classes. */
+  StructRNA *type = angelo_exact_read_active ? srna_from_ptr(ptr) : nullptr;
+  PyTypeObject *compiled_base = type && (type->flag & STRUCT_RUNTIME) ?
+                                    angelo_exact_compiled_base(type) :
+                                    nullptr;
+  if (tp && !angelo_exact_wrapper_slots_allowed(type, tp, compiled_base)) {
+    return nullptr;
+  }
+  if (tp && (compiled_base ||
+             (ELEM(Py_TYPE(tp), &PyType_Type, &pyrna_struct_meta_idprop_Type) &&
+              tp->tp_new == pyrna_struct_new && tp->tp_init == pyrna_struct_init &&
+              tp->tp_alloc == PyType_GenericAlloc && !(tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT))))
   {
     /* Python 3.13's generic allocator schedules GC; it does not call Python.
      * Custom allocators, constructors and metaclasses use the guarded capsule path. */
@@ -10319,6 +10763,12 @@ static PyObject *pyrna_struct_CreatePyObject_from_type(const PointerRNA *ptr,
     }
   }
   else {
+    if (angelo_exact_read_active && (!tp || compiled_base)) {
+      if (!PyErr_Occurred()) {
+        angelo_exact_read_refuse(type ? type : ptr->type);
+      }
+      return nullptr;
+    }
     if (!tp) {
       CLOG_WARN(BPY_LOG_RNA, "could not make type '%s'", RNA_struct_identifier(ptr->type));
       tp = &pyrna_struct_Type;
@@ -10421,6 +10871,15 @@ static PyObject *pyrna_struct_CreatePyObject_ex(PointerRNA *ptr, bool *r_python_
   void **instance = *ptr ? RNA_struct_instance(ptr) : nullptr;
   if (instance && *instance) {
     pyrna = static_cast<BPy_StructRNA *>(*instance);
+    if (angelo_exact_read_active) {
+      StructRNA *type = srna_from_ptr(&*pyrna->ptr);
+      if (type && (type->flag & STRUCT_RUNTIME) &&
+          !angelo_exact_wrapper_slots_allowed(
+              type, Py_TYPE(pyrna), angelo_exact_compiled_base(type)))
+      {
+        return nullptr;
+      }
+    }
 
     /* Refine may have changed types after the first instance was created. */
     if (ptr->type == pyrna->ptr->type) {
@@ -10650,8 +11109,29 @@ bool pyrna_id_CheckPyObject(PyObject *obj)
          RNA_struct_is_ID((reinterpret_cast<BPy_StructRNA *>(obj))->ptr->type);
 }
 
+/** #PyC_RNA_AsPointer's check: `value` is a real `bpy_struct` of the RNA type `type_name` or a subtype. */
+static void *pyrna_as_pointer_resolve(PyObject *value, const char *type_name)
+{
+  /* PyC_RNA_AsPointer has already checked the exact Python type name. */
+  const StructRNA *srna = RNA_struct_find(type_name);
+  if (srna == nullptr) {
+    PyErr_Format(PyExc_TypeError, "Invalid %.200s pointer", type_name);
+    return nullptr;
+  }
+  const PointerRNA *ptr = pyrna_struct_as_ptr(value, srna);
+  if (ptr == nullptr) {
+    return nullptr;
+  }
+  if (ptr->data == nullptr) {
+    PyErr_Format(PyExc_SystemError, "Missing %.200s RNA data", type_name);
+    return nullptr;
+  }
+  return ptr->data;
+}
+
 void BPY_rna_init()
 {
+  PyC_RNA_AsPointer_set_resolver(pyrna_as_pointer_resolve);
 #ifdef USE_MATHUTILS /* Register mathutils callbacks, ok to run more than once. */
   mathutils_rna_array_cb_index = Mathutils_RegisterCallback(&mathutils_rna_array_cb);
   mathutils_rna_matrix_cb_index = Mathutils_RegisterCallback(&mathutils_rna_matrix_cb);
@@ -10791,7 +11271,7 @@ static PyObject *bpy_types_module_getattro(PyObject *self, PyObject *pyname)
   else if (RNA_property_collection_lookup_string(&state->ptr.value(), state->prop, name, &newptr))
   {
     ret = pyrna_struct_Subtype(&newptr);
-    if (ret == nullptr) {
+    if (ret == nullptr && !PyErr_Occurred()) {
       PyErr_Format(PyExc_RuntimeError,
                    "bpy.types.%.200s subtype could not be generated, this is a bug!",
                    PyUnicode_AsUTF8(pyname));
@@ -10809,6 +11289,330 @@ static PyObject *bpy_types_module_getattro(PyObject *self, PyObject *pyname)
   }
 
   return ret;
+}
+
+static PyObject *angelo_read_scope_set(PyObject *enabled, bool &active, const char *method)
+{
+  if (BPY_angelo_guard_confined()) {
+    BPY_angelo_guard_raise(N_("A confined script cannot set the native RNA read guard."), method);
+    return nullptr;
+  }
+  if (!PyBool_Check(enabled)) {
+    PyErr_SetString(PyExc_TypeError, "Expected a Boolean");
+    return nullptr;
+  }
+  const bool previous = active;
+  active = (enabled == Py_True);
+  return PyBool_FromLong(previous);
+}
+
+static PyObject *bpy_types_exact_read_scope(PyObject * /*self*/, PyObject *enabled)
+{
+  return angelo_read_scope_set(
+      enabled, angelo_exact_read_active, "bpy.types._angelo_exact_read_scope");
+}
+
+static PyObject *bpy_types_program_read_scope(PyObject * /*self*/, PyObject *enabled)
+{
+  if (enabled == Py_None && !BPY_angelo_guard_confined()) {
+    /* Capture the caller's state before arming, including in nested program kernels. */
+    return PyBool_FromLong(angelo_program_read_active);
+  }
+  return angelo_read_scope_set(
+      enabled, angelo_program_read_active, "bpy.types._angelo_program_read_scope");
+}
+
+static PyObject *bpy_types_storage_less_getter(PyObject * /*self*/, PyObject *value)
+{
+  const PointerRNA *ptr = pyrna_struct_as_ptr(value, RNA_Property);
+  if (!ptr) {
+    return nullptr;
+  }
+  auto *prop = static_cast<PropertyRNA *>(ptr->data);
+  return PyBool_FromLong(BPY_rna_property_has_python_getter(prop) && !angelo_rna_has_storage(prop));
+}
+
+static PyObject *bpy_types_walk_pointer(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *owner;
+  const char *name;
+  if (!PyArg_ParseTuple(args, "Os:_angelo_walk_pointer", &owner, &name)) {
+    return nullptr;
+  }
+  const PointerRNA *owner_ptr = pyrna_struct_as_ptr(owner, RNA_AnyType);
+  if (!owner_ptr) {
+    return nullptr;
+  }
+  PointerRNA ptr = *owner_ptr;
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, UString(name));
+  if (!prop || RNA_property_type(prop) != PROP_POINTER) {
+    PyErr_Format(PyExc_AttributeError,
+                 "%.200s.%.200s is not an RNA pointer",
+                 RNA_struct_identifier(ptr.type),
+                 name);
+    return nullptr;
+  }
+  if (!angelo_exact_property_read_allowed(ptr.type, prop)) {
+    return nullptr;
+  }
+  if (!angelo_rna_has_storage(prop)) {
+    return pyrna_prop_to_py(&ptr, prop);
+  }
+
+  StructRNA *type = RNA_property_pointer_type(&ptr, prop);
+  const bool is_group = RNA_struct_is_a(type, RNA_PropertyGroup);
+  const bool is_id = RNA_struct_is_ID(type);
+  if (!is_group && (!is_id || static_cast<PointerPropertyRNA *>(prop)->get)) {
+    return pyrna_prop_to_py(&ptr, prop);
+  }
+
+  /* The ordinary accessor can allocate storage even for an unset ID pointer.
+   * Check the backing type before reading, since RNA may also repair it. */
+  IDProperty *stored = angelo_stored_rna_property(&ptr, prop);
+  if (!stored) {
+    Py_RETURN_NONE;
+  }
+  if (is_id) {
+    if (stored->type == IDP_GROUP) { /* Legacy storage for a null ID pointer. */
+      Py_RETURN_NONE;
+    }
+    if (stored->type == IDP_ID) {
+      return pyrna_prop_to_py(&ptr, prop);
+    }
+  }
+  else if (stored->type == IDP_GROUP) {
+    PointerRNA target = RNA_pointer_create_with_parent(ptr, type, stored);
+    return pyrna_struct_CreatePyObject(&target);
+  }
+  PyErr_Format(PyExc_TypeError,
+               "%.200s.%.200s has incompatible RNA pointer storage",
+               RNA_struct_identifier(ptr.type),
+               name);
+  return nullptr;
+}
+
+enum class AngeloGroupMember { Value, Default, Group, Collection, Invalid };
+
+static bool angelo_same_float_default(const double stored, const double declared)
+{
+  /* Keep the sign of zero and leave non-finite storage to the fingerprint's validation. */
+  return std::isfinite(stored) && stored == declared && std::signbit(stored) == std::signbit(declared);
+}
+
+template<typename Stored, typename Declaration>
+static AngeloGroupMember angelo_group_array_member(const Stored *stored,
+                                                  const Declaration &declaration)
+{
+  const int length = int(declaration.totarraylength);
+  for (int index = 0; index < length; index++) {
+    const auto value = declaration.defaultarray ? declaration.defaultarray[index] :
+                                                   declaration.defaultvalue;
+    if constexpr (std::is_floating_point_v<decltype(declaration.defaultvalue)>) {
+      if (!angelo_same_float_default(stored[index], value)) {
+        return AngeloGroupMember::Value;
+      }
+    }
+    else if (stored[index] != value) {
+      return AngeloGroupMember::Value;
+    }
+  }
+  return AngeloGroupMember::Default;
+}
+
+static AngeloGroupMember angelo_group_array_member(PropertyRNA *prop, const IDProperty &stored)
+{
+  if (stored.type != IDP_ARRAY || stored.len != int(prop->totarraylength) ||
+      stored.totallen < stored.len || !stored.data.pointer)
+  {
+    return AngeloGroupMember::Invalid;
+  }
+  switch (RNA_property_type(prop)) {
+    case PROP_BOOLEAN: {
+      const auto &declaration = *static_cast<BoolPropertyRNA *>(prop);
+      if (stored.subtype == IDP_BOOLEAN) {
+        return angelo_group_array_member(IDP_array_bool_get(&stored), declaration);
+      }
+      if (stored.subtype == IDP_INT) { /* Legacy boolean arrays. */
+        return angelo_group_array_member(IDP_array_int_get(&stored), declaration);
+      }
+      break;
+    }
+    case PROP_INT: {
+      if (stored.subtype == IDP_INT) {
+        return angelo_group_array_member(IDP_array_int_get(&stored),
+                                         *static_cast<IntPropertyRNA *>(prop));
+      }
+      break;
+    }
+    case PROP_FLOAT: {
+      const auto &declaration = *static_cast<FloatPropertyRNA *>(prop);
+      if (stored.subtype == IDP_FLOAT) {
+        return angelo_group_array_member(IDP_array_float_get(&stored), declaration);
+      }
+      if (stored.subtype == IDP_DOUBLE) {
+        return angelo_group_array_member(IDP_array_double_get(&stored), declaration);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return AngeloGroupMember::Invalid;
+}
+
+static AngeloGroupMember angelo_group_member(PointerRNA &owner,
+                                            PropertyRNA *prop,
+                                            const IDProperty &stored)
+{
+  if (RNA_property_array_check(prop)) {
+    return angelo_group_array_member(prop, stored);
+  }
+  /* The owner is a PropertyGroup. Its IDProperty declarations take their defaults from RNA
+   * metadata. No instance getter, transform, or dynamic enum items function is needed. */
+  bool matches_default;
+  switch (RNA_property_type(prop)) {
+    case PROP_BOOLEAN:
+      if (!ELEM(stored.type, IDP_BOOLEAN, IDP_INT)) {
+        return AngeloGroupMember::Invalid;
+      }
+      matches_default = IDP_int_or_bool_get(&stored) ==
+                        static_cast<BoolPropertyRNA *>(prop)->defaultvalue;
+      break;
+    case PROP_INT:
+    case PROP_ENUM:
+      if (stored.type != IDP_INT) {
+        return AngeloGroupMember::Invalid;
+      }
+      matches_default = IDP_int_get(&stored) == (RNA_property_type(prop) == PROP_ENUM ?
+                                                   RNA_property_enum_get_declared_default(prop) :
+                                                   static_cast<IntPropertyRNA *>(prop)->defaultvalue);
+      break;
+    case PROP_FLOAT:
+      if (!ELEM(stored.type, IDP_FLOAT, IDP_DOUBLE)) {
+        return AngeloGroupMember::Invalid;
+      }
+      matches_default = angelo_same_float_default(
+          stored.type == IDP_FLOAT ? IDP_float_get(&stored) : IDP_double_get(&stored),
+          static_cast<FloatPropertyRNA *>(prop)->defaultvalue);
+      break;
+    case PROP_STRING: {
+      if (stored.type != IDP_STRING || !stored.data.pointer) {
+        return AngeloGroupMember::Invalid;
+      }
+      const int stored_length = stored.len - (stored.subtype != IDP_STRING_SUB_BYTE);
+      if (stored_length < 0) {
+        return AngeloGroupMember::Invalid;
+      }
+      const StringRef value(IDP_string_get(&stored), stored_length);
+      matches_default = value == static_cast<StringPropertyRNA *>(prop)->defaultvalue;
+      break;
+    }
+    case PROP_POINTER: {
+      StructRNA *type = RNA_property_pointer_type(&owner, prop);
+      if (RNA_struct_is_a(type, RNA_PropertyGroup)) {
+        return stored.type == IDP_GROUP ? AngeloGroupMember::Group : AngeloGroupMember::Invalid;
+      }
+      if (RNA_struct_is_ID(type) && stored.type == IDP_ID) {
+        matches_default = IDP_ID_get(&stored) == nullptr;
+        break;
+      }
+      if (RNA_struct_is_ID(type) && stored.type == IDP_GROUP) {
+        /* A legacy null ID. Keep any custom data carried by the group. */
+        matches_default = stored.len == 0;
+        break;
+      }
+      return AngeloGroupMember::Invalid;
+    }
+    case PROP_COLLECTION:
+      if (stored.type != IDP_IDPARRAY) {
+        return AngeloGroupMember::Invalid;
+      }
+      return stored.len ? AngeloGroupMember::Collection : AngeloGroupMember::Default;
+    default:
+      return AngeloGroupMember::Value;
+  }
+  return matches_default ? AngeloGroupMember::Default : AngeloGroupMember::Value;
+}
+
+static PyObject *bpy_types_group_member(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *owner, *declaration;
+  if (!PyArg_ParseTuple(args, "OO:_angelo_group_member", &owner, &declaration)) {
+    return nullptr;
+  }
+  const PointerRNA *owner_ptr = pyrna_struct_as_ptr(owner, RNA_PropertyGroup);
+  if (!owner_ptr) {
+    return nullptr;
+  }
+  const PointerRNA *declaration_ptr = pyrna_struct_as_ptr(declaration, RNA_Property);
+  if (!declaration_ptr) {
+    return nullptr;
+  }
+  auto *prop = static_cast<PropertyRNA *>(declaration_ptr->data);
+  if (RNA_property_is_idprop(prop) || (RNA_property_flag(prop) & PROP_IDPROPERTY) == 0) {
+    return PyUnicode_FromString("VALUE");  /* A custom key can share a computed field's name. */
+  }
+  PointerRNA ptr = *owner_ptr;
+  const char *name = RNA_property_identifier(prop);
+  if (RNA_struct_find_property(&ptr, UString(name)) != prop) {
+    PyErr_SetString(PyExc_TypeError, "Expected the effective PropertyGroup declaration");
+    return nullptr;
+  }
+  const IDProperty *stored = angelo_stored_rna_property(&ptr, prop);
+  switch (stored ? angelo_group_member(ptr, prop, *stored) : AngeloGroupMember::Default) {
+    case AngeloGroupMember::Value:
+      return PyUnicode_FromString("VALUE");
+    case AngeloGroupMember::Default:
+      return PyUnicode_FromString("DEFAULT");
+    case AngeloGroupMember::Group:
+      return PyUnicode_FromString("GROUP");
+    case AngeloGroupMember::Collection:
+      return PyUnicode_FromString("COLLECTION");
+    case AngeloGroupMember::Invalid:
+      PyErr_Format(PyExc_TypeError,
+                   "%.200s.%.200s has incompatible PropertyGroup storage",
+                   RNA_struct_identifier(ptr.type),
+                   name);
+      return nullptr;
+  }
+  BLI_assert_unreachable();
+  return nullptr;
+}
+
+static PyObject *bpy_types_declared_enum_default(PyObject * /*self*/, PyObject *declaration)
+{
+  const PointerRNA *ptr = pyrna_struct_as_ptr(declaration, RNA_Property);
+  if (!ptr) {
+    return nullptr;
+  }
+  auto *prop = static_cast<PropertyRNA *>(ptr->data);
+  if (RNA_property_is_idprop(prop) || RNA_property_type(prop) != PROP_ENUM) {
+    PyErr_SetString(PyExc_TypeError, "Expected an RNA enum declaration");
+    return nullptr;
+  }
+  return PyLong_FromLong(RNA_property_enum_get_declared_default(prop));
+}
+
+static PyObject *bpy_types_registered_group(PyObject * /*self*/, PyObject *declaration)
+{
+  const PointerRNA *ptr = pyrna_struct_as_ptr(declaration, RNA_Struct);
+  if (!ptr) {
+    return nullptr;
+  }
+  const auto *type = static_cast<const StructRNA *>(ptr->data);
+  if (type == RNA_PropertyGroup) {
+    Py_RETURN_TRUE;
+  }
+  if (RNA_struct_is_a(type, RNA_PropertyGroup)) {
+    /* bpy.utils.register_class adds these declarations to the global registry.
+     * Data-specific generated structs have their own registry and storage contract. */
+    for (const std::unique_ptr<StructRNA> &registered : RNA_blender_rna_get().structs) {
+      if (registered.get() == type) {
+        Py_RETURN_TRUE;
+      }
+    }
+  }
+  Py_RETURN_FALSE;
 }
 
 static PyObject *bpy_types_module_dir(PyObject *self)
@@ -10847,6 +11651,13 @@ static PyObject *bpy_types_module_dir(PyObject *self)
 static PyMethodDef bpy_types_module_methods[] = {
     {"__getattr__", static_cast<PyCFunction>(bpy_types_module_getattro), METH_O, nullptr},
     {"__dir__", reinterpret_cast<PyCFunction>(bpy_types_module_dir), METH_NOARGS, nullptr},
+    {"_angelo_exact_read_scope", bpy_types_exact_read_scope, METH_O, nullptr},
+    {"_angelo_program_read_scope", bpy_types_program_read_scope, METH_O, nullptr},
+    {"_angelo_storage_less_getter", bpy_types_storage_less_getter, METH_O, nullptr},
+    {"_angelo_walk_pointer", bpy_types_walk_pointer, METH_VARARGS, nullptr},
+    {"_angelo_group_member", bpy_types_group_member, METH_VARARGS, nullptr},
+    {"_angelo_declared_enum_default", bpy_types_declared_enum_default, METH_O, nullptr},
+    {"_angelo_registered_group", bpy_types_registered_group, METH_O, nullptr},
     {nullptr, nullptr, 0, nullptr},
 };
 
@@ -10869,6 +11680,7 @@ static void bpy_types_module_free(void *self)
       PyModule_GetState(submodule));
 
   state->ptr.~optional();
+  Py_CLEAR(angelo_exact_read_exception);
 }
 
 PyDoc_STRVAR(
@@ -10890,11 +11702,23 @@ static PyModuleDef bpy_types_module_def = {
 PyObject *BPY_rna_types()
 {
   PyObject *submodule = PyModule_Create(&bpy_types_module_def);
+  if (!submodule) {
+    return nullptr;
+  }
   BPy_TypesModule_State *state = static_cast<BPy_TypesModule_State *>(
       PyModule_GetState(submodule));
 
   state->ptr = RNA_blender_rna_pointer_create();
   state->prop = RNA_struct_find_property(&state->ptr.value(), "structs");
+
+  angelo_exact_read_exception = PyErr_NewException(
+      "bpy.types._AngeloExactReadRefused", PyExc_BaseException, nullptr);
+  if (!angelo_exact_read_exception ||
+      PyModule_AddObjectRef(submodule, "_AngeloExactReadRefused", angelo_exact_read_exception) < 0)
+  {
+    Py_DECREF(submodule);
+    return nullptr;
+  }
 
   /* Internal base types we have no other accessors for. */
   {
@@ -11314,6 +12138,117 @@ static int pyrna_deferred_register_class_recursive(StructRNA *srna, PyTypeObject
   return pyrna_deferred_register_props(srna, py_class->tp_dict);
 }
 
+/**
+ * Fast path for `pyrna_deferred_register_class` avoiding `typing.get_type_hints` (and importing
+ * `typing`) when all MRO `__annotations__` are already evaluated (no strings or `ForwardRef`s).
+ * Sets `*r_handled = true` if registration was handled in C; otherwise leaves `*r_handled = false`
+ * so the caller falls back to `typing.get_type_hints`.
+ */
+static int pyrna_deferred_register_class_fast(StructRNA *srna,
+                                              PyTypeObject *py_class,
+                                              bool *r_handled)
+{
+  *r_handled = false;
+
+  PyObject *mro = py_class->tp_mro;
+  if (mro == nullptr || !PyTuple_CheckExact(mro)) {
+    return 0;
+  }
+
+  const Py_ssize_t mro_len = PyTuple_GET_SIZE(mro);
+  PyObject *single_ann = nullptr;
+  int non_empty_count = 0;
+
+  /* First pass (reverse MRO): fast-path ONLY when no class in the MRO is marked
+   * `__no_type_check__` and every `__annotations__` value is an exact deferred property object
+   * (`BPy_PropDeferred`). Fall back to `typing.get_type_hints` for strings, `ForwardRef`,
+   * `typing.Annotated`, or any other annotation object. */
+  for (Py_ssize_t i = mro_len - 1; i >= 0; i--) {
+    PyObject *base_obj = PyTuple_GET_ITEM(mro, i);
+    if (!PyType_Check(base_obj)) {
+      return 0;
+    }
+    PyTypeObject *base = reinterpret_cast<PyTypeObject *>(base_obj);
+    if (base->tp_dict == nullptr || !PyDict_CheckExact(base->tp_dict)) {
+      continue;
+    }
+    if (PyDict_GetItemString(base->tp_dict, "__no_type_check__") != nullptr) {
+      return 0;
+    }
+    PyObject *ann = PyDict_GetItem(base->tp_dict, bpy_intern_str___annotations__);
+    if (ann == nullptr || ann == Py_None) {
+      continue;
+    }
+    if (!PyDict_CheckExact(ann)) {
+      return 0;
+    }
+    if (PyDict_GET_SIZE(ann) == 0) {
+      continue;
+    }
+
+    PyObject *key, *item;
+    Py_ssize_t pos = 0;
+    while (PyDict_Next(ann, &pos, &key, &item)) {
+      if (!BPy_PropDeferred_CheckTypeExact(item)) {
+        return 0;
+      }
+    }
+
+    single_ann = ann;
+    non_empty_count++;
+  }
+
+  *r_handled = true;
+
+  if (non_empty_count == 0) {
+    return 0;
+  }
+
+  if (non_empty_count == 1) {
+    PyObject *key, *item;
+    Py_ssize_t pos = 0;
+    while (PyDict_Next(single_ann, &pos, &key, &item)) {
+      const int ret = deferred_register_prop(srna, key, item);
+      if (ret != 0) {
+        return ret;
+      }
+    }
+    return 0;
+  }
+
+  /* Multiple MRO classes have non-empty annotations: merge in reverse MRO order so subclass
+   * overrides match `typing.get_type_hints` semantics identically. */
+  PyObject *merged = PyDict_New();
+  if (merged == nullptr) {
+    return -1;
+  }
+  for (Py_ssize_t i = mro_len - 1; i >= 0; i--) {
+    PyTypeObject *base = reinterpret_cast<PyTypeObject *>(PyTuple_GET_ITEM(mro, i));
+    if (base->tp_dict == nullptr || !PyDict_CheckExact(base->tp_dict)) {
+      continue;
+    }
+    PyObject *ann = PyDict_GetItem(base->tp_dict, bpy_intern_str___annotations__);
+    if (ann != nullptr && ann != Py_None && PyDict_GET_SIZE(ann) > 0) {
+      if (PyDict_Update(merged, ann) == -1) {
+        Py_DECREF(merged);
+        return -1;
+      }
+    }
+  }
+
+  int ret = 0;
+  PyObject *key, *item;
+  Py_ssize_t pos = 0;
+  while (PyDict_Next(merged, &pos, &key, &item)) {
+    ret = deferred_register_prop(srna, key, item);
+    if (ret != 0) {
+      break;
+    }
+  }
+  Py_DECREF(merged);
+  return ret;
+}
+
 int pyrna_deferred_register_class(StructRNA *srna, PyTypeObject *py_class)
 {
   /* Panels and Menus don't need this
@@ -11329,6 +12264,11 @@ int pyrna_deferred_register_class(StructRNA *srna, PyTypeObject *py_class)
 #endif
 
   if (use_postponed_annotations) {
+    bool handled = false;
+    const int fast_ret = pyrna_deferred_register_class_fast(srna, py_class, &handled);
+    if (handled) {
+      return fast_ret;
+    }
     return pyrna_deferred_register_class_from_type_hints(srna, py_class);
   }
   return pyrna_deferred_register_class_recursive(srna, py_class);
@@ -11444,6 +12384,12 @@ static int bpy_class_validate_recursive(PointerRNA *dummy_ptr,
 
     /* Store original so we can decrement its reference before returning. */
     PyObject *item_orig = item;
+    /* A confined agent script's method is held in its confined form once the script ended (its class's methods
+     * became `ConfinedAttr`, read here as the trampoline): its kind and argument count are those of the callable it
+     * runs (doc/angelo/script_confinement.rst). Only checked here; nothing is stored. */
+    if (PyObject *runs = BPY_angelo_guard_deferred_function(item)) {
+      item = runs;
+    }
 
     if (is_staticmethod) {
       if (PyMethod_Check(item) == 0) {
@@ -11458,6 +12404,19 @@ static int bpy_class_validate_recursive(PointerRNA *dummy_ptr,
         return -1;
       }
       item = (reinterpret_cast<PyMethodObject *>(item))->im_func;
+      /* Its code is read below: a method of anything other than a Python function (a trampoline, a callable object)
+       * has none. */
+      if (PyFunction_Check(item) == 0) {
+        PyErr_Format(PyExc_TypeError,
+                     "expected %.200s, %.200s class \"%.200s\" "
+                     "attribute to be a static/class method of a function, not of a %.200s",
+                     class_type,
+                     py_class_name,
+                     RNA_function_identifier(func),
+                     Py_TYPE(item)->tp_name);
+        Py_DECREF(item_orig);
+        return -1;
+      }
     }
     else {
       if (PyFunction_Check(item) == 0) {
@@ -11652,6 +12611,60 @@ static int bpy_class_call(bContext *C, PointerRNA *ptr, FunctionRNA *func, Param
   }
 
   bpy_context_set(C, &gilstate);
+  const ScopedAngeloProgramReadPause program_reads;
+  /* Angelo: the whole dispatch into a script's class, from making its instance to converting its result, is the
+   * script's (bpy_angelo_guard_confine_render.cc); ended on every return below (the counter needs no GIL). */
+  struct GuardDispatch {
+    bool began;
+    ~GuardDispatch()
+    {
+      BPY_angelo_guard_class_dispatch_end(began);
+    }
+  } guard_dispatch{BPY_angelo_guard_class_dispatch_begin(reinterpret_cast<PyObject *>(py_class))};
+  /* Angelo: a registered class's method is a callback for an open ownership span, unless it is the sealed operator
+   * the runner is dispatching now (BKE_angelo_id_ownership.hh): the default for any Python entry is the document's. */
+  std::optional<blender::bke::angelo::ScopedIDOwnershipCallback> owned_by_callback;
+  if (!blender::bke::angelo::id_ownership_is_own_class(py_class)) {
+    owned_by_callback.emplace();
+  }
+  /* Both counts are held from here (before the instance is made) to the end of the dispatch; `is_readonly` exists
+   * under USE_PEDANTIC_WRITE (defined at the top of this file). */
+  struct ClassLifetimeHold {
+    bool held = false;
+    bool counted = false;
+    void hold()
+    {
+      if (!held) {
+        held = true;
+        bpy_class_lifetime_lock++;
+      }
+    }
+    void count()
+    {
+      if (!counted) {
+        counted = true;
+        bpy_read_only_dispatch_depth++;
+      }
+    }
+    ~ClassLifetimeHold()
+    {
+      if (held) {
+        bpy_class_lifetime_lock--;
+      }
+      if (counted) {
+        bpy_read_only_dispatch_depth--;
+      }
+    }
+  } class_lifetime_hold;
+  const bool agent_class = guard_dispatch.began; /* An agent script's class (bpy_angelo_guard_confine_render.cc). */
+#ifdef USE_PEDANTIC_WRITE
+  if (is_readonly) {
+    class_lifetime_hold.count();
+    if (agent_class) {
+      class_lifetime_hold.hold(); /* The whole read-only dispatch, construction included (see the lock). */
+    }
+  }
+#endif
 
   /* Annoying! We need to check if the screen gets set to nullptr which is a
    * hint that the file was actually re-loaded. */
@@ -11760,35 +12773,53 @@ static int bpy_class_call(bContext *C, PointerRNA *ptr, FunctionRNA *func, Param
     PyObject *item = PyObject_GetAttrString(reinterpret_cast<PyObject *>(py_class),
                                             RNA_function_identifier(func));
 
-    const bool item_type_valid = (item != nullptr) &&
-                                 (is_staticmethod ? PyMethod_Check(item) : PyFunction_Check(item));
+    /* A confined agent script's method is read as its trampoline: its kind and argument count are those of the
+     * callable it runs, and the call goes through the trampoline, so it still runs confined. */
+    PyObject *item_runs = item ? BPY_angelo_guard_deferred_function(item) : nullptr;
+    PyObject *item_checked = item_runs ? item_runs : item;
+    const bool item_type_valid =
+        (item != nullptr) &&
+        (is_staticmethod ? (PyMethod_Check(item_checked) &&
+                            PyFunction_Check(((PyMethodObject *)item_checked)->im_func)) :
+                           PyFunction_Check(item_checked));
+    /* The function is read again at each call (a class attribute can change after registration), so before any
+     * argument is packed its count must fit what this call can fill: slot 0 (the instance or class) and at most the
+     * registration's upper bound. A shorter signature is called with the prefix, as before. */
+    int code_count = 0;
+    bool arity_valid = false;
     if (item_type_valid) {
+      code_count = (reinterpret_cast<PyCodeObject *>(PyFunction_GET_CODE(
+                        is_staticmethod ? ((PyMethodObject *)item_checked)->im_func : item_checked)))
+                       ->co_argcount;
+      int min_count;
+      int max_count = rna_function_register_arg_count(func, &min_count);
+      if (max_count >= 0 && is_staticmethod) {
+        max_count++;
+        min_count++;
+      }
+      /* Slot 0 is the instance or class, or the class a static/class method is bound to. */
+      UNUSED_VARS(min_count);
+      arity_valid = code_count >= 1 && (max_count < 0 || code_count <= max_count);
+    }
+    if (item_type_valid && arity_valid) {
       funcptr = RNA_pointer_create_discrete(nullptr, RNA_Function, func);
-      int arg_count;
-
-      /* NOTE: registration will have already checked the argument count matches
-       * #rna_function_register_arg_count so there is no need to inspect the RNA function. */
-
-      if (is_staticmethod) {
-        arg_count = (reinterpret_cast<PyCodeObject *>(
-                         PyFunction_GET_CODE(((PyMethodObject *)item)->im_func)))
-                        ->co_argcount -
-                    1;
-      }
-      else {
-        arg_count = (reinterpret_cast<PyCodeObject *>(PyFunction_GET_CODE(item)))->co_argcount;
-      }
+      const int arg_count = is_staticmethod ? code_count - 1 : code_count;
       args = PyTuple_New(arg_count); /* First arg is included in 'item'. */
 
       if (is_staticmethod) {
         i = 0;
       }
       else if (is_classmethod) {
-        PyTuple_SET_ITEM(args, 0, (PyObject *)py_class);
+        /* The tuple owns its items: `py_class` is borrowed (from the RNA type), so the tuple takes its own
+         * reference, released with the tuple below (upstream stored the borrowed one). Latent today: the only
+         * registrable FUNC_USE_SELF_TYPE function, NodeSocketStandard.draw_color_simple (rna_node_socket.cc), is
+         * on a type with no register functions; Python sockets dispatch through NodeSocket.draw_color_simple,
+         * which is FUNC_NO_SELF. */
+        PyTuple_SET_ITEM(args, 0, Py_NewRef(reinterpret_cast<PyObject *>(py_class)));
         i = 1;
       }
       else {
-        PyTuple_SET_ITEM(args, 0, py_class_instance);
+        PyTuple_SET_ITEM(args, 0, py_class_instance); /* The tuple takes the instance's reference. */
         i = 1;
       }
 
@@ -11823,7 +12854,26 @@ static int bpy_class_call(bContext *C, PointerRNA *ptr, FunctionRNA *func, Param
 #endif
       /* *** Main Caller *** */
 
-      ret = PyObject_Call(item, args, nullptr);
+      /* The function is read again at each call: one whose argument count changed since its class was registered
+       * would leave argument slots unfilled. */
+      if (i == arg_count) {
+        const bool guard_entered = BPY_angelo_guard_class_call_enter(
+            reinterpret_cast<PyObject *>(py_class), item, RNA_function_identifier(func), ptr->data);
+        ret = PyObject_Call(item, args, nullptr);
+        BPY_angelo_guard_class_call_leave(guard_entered);
+      }
+      else {
+        /* A rejection like those below (unreachable while the count check above holds): the lock from here. */
+        class_lifetime_hold.hold();
+        PyErr_Format(PyExc_TypeError,
+                     "%.200s.%.200s(): the function now takes %d arguments, not the %d it was registered "
+                     "with",
+                     RNA_struct_identifier(ptr->type),
+                     RNA_function_identifier(func),
+                     arg_count,
+                     i);
+        ret = nullptr;
+      }
 
       /* *** Done Calling *** */
 
@@ -11835,7 +12885,30 @@ static int bpy_class_call(bContext *C, PointerRNA *ptr, FunctionRNA *func, Param
       Py_DECREF(item);
       Py_DECREF(args);
     }
+    else if (item_type_valid) {
+      PyErr_Format(PyExc_TypeError,
+                   "%.200s.%.200s(): the function takes %d arguments, more than this call can pass, or none",
+                   RNA_struct_identifier(ptr->type),
+                   RNA_function_identifier(func),
+                   code_count);
+      err = -1;
+      /* A rejected call releases what the call would have consumed (its method, and its instance, which the
+       * argument tuple would have taken), for every class: otherwise each rejected redraw of a panel keeps one.
+       * The release runs under the lifetime lock, held from here to the end of the dispatch, so a finalizer (or the
+       * error report below) can't unregister the class whose type is read below and by Blender's caller. */
+      class_lifetime_hold.hold();
+      Py_DECREF(item);
+      if (!is_staticmethod && !is_classmethod) {
+        Py_XDECREF(py_class_instance);
+      }
+    }
     else {
+      /* As above, for every class (upstream released nothing here). */
+      class_lifetime_hold.hold();
+      Py_XDECREF(item);
+      if (!is_staticmethod && !is_classmethod) {
+        Py_XDECREF(py_class_instance);
+      }
       PyErr_Print();
       PyErr_Format(PyExc_TypeError,
                    "could not find function %.200s in %.200s to execute callback",
@@ -11986,6 +13059,10 @@ static void bpy_class_free_ex(PyObject *self, bool decref)
 #endif
 
   PyGILState_STATE gilstate = PyGILState_Ensure();
+
+  /* Its RNA extension goes (unregistered, replaced by another class of the same id, or freed at exit): the callbacks
+   * recorded for this registration go with it (render internals). */
+  BPY_angelo_guard_class_unregistered(self);
 
   /* Breaks re-registering classes. */
   // PyDict_Clear(((PyTypeObject *)self)->tp_dict);
@@ -12237,6 +13314,14 @@ static PyObject *pyrna_register_class(PyObject * /*self*/, PyObject *py_class)
                  (reinterpret_cast<PyTypeObject *>(py_class))->tp_name);
     return nullptr;
   }
+  if (const char *refusal = pyrna_class_lifetime_refusal()) {
+    PyErr_Format(PyExc_RuntimeError,
+                 "%s %s '%.200s'",
+                 error_prefix,
+                 refusal,
+                 (reinterpret_cast<PyTypeObject *>(py_class))->tp_name);
+    return nullptr;
+  }
 
   /* WARNING: gets parent classes srna, only for the register function. */
   srna = pyrna_struct_as_srna(py_class, true, "register_class(...):");
@@ -12331,6 +13416,9 @@ static PyObject *pyrna_register_class(PyObject * /*self*/, PyObject *py_class)
 
   identifier = (reinterpret_cast<PyTypeObject *>(py_class))->tp_name;
 
+  /* A confined script's own class is its from before RNA publishes it (render internals). */
+  const bool guard_marked = BPY_angelo_guard_class_registering(py_class);
+
   srna_new = reg(CTX_data_main(C),
                  &reports,
                  py_class,
@@ -12347,6 +13435,9 @@ static PyObject *pyrna_register_class(PyObject * /*self*/, PyObject *py_class)
     }
     if (has_error) {
       BKE_reports_free(&reports);
+      if (srna_new == nullptr) {
+        BPY_angelo_guard_class_register_failed(py_class, guard_marked);
+      }
       return nullptr;
     }
   }
@@ -12355,11 +13446,13 @@ static PyObject *pyrna_register_class(PyObject * /*self*/, PyObject *py_class)
   /* Python errors validating are not converted into reports so the check above will fail.
    * the cause for returning nullptr will be printed as an error */
   if (srna_new == nullptr) {
+    BPY_angelo_guard_class_register_failed(py_class, guard_marked);
     return nullptr;
   }
 
   /* Takes a reference to 'py_class'. */
   pyrna_subtype_set_rna(py_class, srna_new);
+  BPY_angelo_guard_class_registered(py_class, srna_new); /* A stock class's callbacks (render internals). */
 
   /* Old srna still references us, keep the check in case registering somehow can free it. */
   if (PyObject *old_py_class = static_cast<PyObject *>(RNA_struct_py_type_get(srna))) {
@@ -12504,6 +13597,14 @@ static PyObject *pyrna_unregister_class(PyObject * /*self*/, PyObject *py_class)
     PyErr_Format(PyExc_RuntimeError,
                  "%s cannot run in readonly state '%.200s'",
                  error_prefix,
+                 (reinterpret_cast<PyTypeObject *>(py_class))->tp_name);
+    return nullptr;
+  }
+  if (const char *refusal = pyrna_class_lifetime_refusal()) {
+    PyErr_Format(PyExc_RuntimeError,
+                 "%s %s '%.200s'",
+                 error_prefix,
+                 refusal,
                  (reinterpret_cast<PyTypeObject *>(py_class))->tp_name);
     return nullptr;
   }

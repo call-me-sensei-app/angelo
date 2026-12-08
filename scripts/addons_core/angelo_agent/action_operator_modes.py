@@ -30,11 +30,12 @@ from .action_operator_spec import POSE_MODULES, OperatorError, edit_only, module
 # Object types whose Edit mode the object subset may use (Grease Pencil, hair and text edit only through their
 # own Edit-mode operators).
 EDITABLE = frozenset({"MESH", "CURVE", "ARMATURE", "LATTICE"})
-_SELECT_ALL = {"MESH": "mesh", "CURVE": "curve", "ARMATURE": "armature", "LATTICE": "lattice",
-               "GREASEPENCIL": "grease_pencil", "CURVES": "curves"}
+# Tuples, not dicts: a wrapped kind's run reads them, and a script cannot edit a tuple in place (break-it S2-R3).
+_SELECT_ALL = (("MESH", "mesh"), ("CURVE", "curve"), ("ARMATURE", "armature"), ("LATTICE", "lattice"),
+               ("GREASEPENCIL", "grease_pencil"), ("CURVES", "curves"))
 # Stage tool settings the transform system reads when an operator property is unset.
-_TRANSFORM_SETTINGS = {"use_snap": False, "use_mesh_automerge": False, "use_transform_correct_face_attributes": False,
-                       "use_transform_correct_keep_connected": False, "use_proportional_edit": False}
+_TRANSFORM_SETTINGS = (("use_snap", False), ("use_mesh_automerge", False), ("use_transform_correct_face_attributes", False),
+                       ("use_transform_correct_keep_connected", False), ("use_proportional_edit", False))
 
 
 @contextmanager
@@ -112,10 +113,10 @@ def pinned_tool_settings(context, idname):
         yield
         return
     settings = context.scene.tool_settings
-    saved = {name: getattr(settings, name) for name in _TRANSFORM_SETTINGS if hasattr(settings, name)}
+    saved = {name: getattr(settings, name) for name, _ in _TRANSFORM_SETTINGS if hasattr(settings, name)}
     try:
         for name in saved:
-            setattr(settings, name, _TRANSFORM_SETTINGS[name])
+            setattr(settings, name, dict(_TRANSFORM_SETTINGS)[name])
         yield
     finally:
         for name, value in saved.items():
@@ -159,7 +160,7 @@ def select(obj, params):
             raise OperatorError("SELECTION", "the staged text could not be selected")
         return
     if choice in {"ALL", "NONE"}:
-        select_all = (bpy.ops.pose if obj.mode == "POSE" else getattr(bpy.ops, _SELECT_ALL[obj.type])).select_all
+        select_all = (bpy.ops.pose if obj.mode == "POSE" else getattr(bpy.ops, dict(_SELECT_ALL)[obj.type])).select_all
         if "FINISHED" not in select_all(action="SELECT" if choice == "ALL" else "DESELECT"):
             raise OperatorError("SELECTION", "the staged elements could not be selected")
         return

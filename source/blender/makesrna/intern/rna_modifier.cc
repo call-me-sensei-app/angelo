@@ -108,6 +108,11 @@ const EnumPropertyItem rna_enum_object_modifier_type_items[] = {
      ICON_FORCE_HARMONIC,
      "Tension",
      "Measure stretch and compression against a rest shape as attributes"},
+    {eModifierType_Flesh,
+     "FLESH",
+     ICON_MOD_SOFT,
+     "Flesh",
+     "Flesh that swells at bending joints and gives way around objects pressing into it"},
     {eModifierType_GreasePencilColor,
      "GREASE_PENCIL_COLOR",
      ICON_MOD_HUE_SATURATION,
@@ -849,6 +854,7 @@ static const EnumPropertyItem grease_pencil_build_time_mode_items[] = {
 #  include <algorithm>
 #  include <fmt/format.h>
 
+#  include "BKE_angelo_struct_lifetime.hh"
 #  include "DNA_curve_types.h"
 #  include "DNA_fluid_types.h"
 #  include "DNA_material_types.h"
@@ -875,6 +881,7 @@ static const EnumPropertyItem grease_pencil_build_time_mode_items[] = {
 #  include "BKE_modifier.hh"
 #  include "BKE_multires.hh"
 #  include "BKE_object.hh"
+#  include "BKE_object_angelo_frame.hh"
 #  include "BKE_ocean.h"
 #  include "BKE_particle.h"
 #  include "BKE_undo_system.hh"
@@ -897,6 +904,12 @@ static const EnumPropertyItem grease_pencil_build_time_mode_items[] = {
 #  endif
 
 namespace blender {
+
+/* Angelo: BKE_angelo_struct_lifetime.hh. */
+static int rna_Modifier_session_uid_get(PointerRNA *ptr)
+{
+  return int(bke::struct_lifetime_number(ptr->data));
+}
 
 static void rna_UVProject_projectors_begin(CollectionPropertyIterator *iter, PointerRNA *ptr)
 {
@@ -1029,6 +1042,7 @@ static void rna_Modifier_use_pin_to_last_set(PointerRNA *ptr, bool value)
     }
 
 RNA_MOD_VGROUP_NAME_SET(Armature, defgrp_name);
+RNA_MOD_VGROUP_NAME_SET(Flesh, vertex_group);
 RNA_MOD_VGROUP_NAME_SET(Bevel, defgrp_name);
 RNA_MOD_VGROUP_NAME_SET(Cast, defgrp_name);
 RNA_MOD_VGROUP_NAME_SET(Curve, name);
@@ -1947,12 +1961,46 @@ static bool rna_NodesModifier_node_group_poll(PointerRNA * /*ptr*/, PointerRNA v
   return true;
 }
 
+static void rna_NodesModifier_node_group_set(PointerRNA *ptr,
+                                             PointerRNA value,
+                                             ReportList * /*reports*/)
+{
+  NodesModifierData *nmd = ptr->data_as<NodesModifierData>();
+  bNodeTree *tree = static_cast<bNodeTree *>(value.data);
+  if (tree == nmd->node_group) {
+    return;
+  }
+  if (tree && ptr->has_owner_id() && value.has_owner_id() &&
+      !BKE_id_can_use_id(*ptr->owner_id, *value.owner_id))
+  {
+    return;
+  }
+  const bool was_panels = BKE_object_angelo_frame_group_tagged(nmd->node_group);
+  if (ptr->owner_id && GS(ptr->owner_id->name) == ID_OB) {
+    BKE_object_angelo_frame_group_changing(*id_cast<Object *>(ptr->owner_id), nmd->modifier);
+  }
+  if (nmd->node_group) {
+    id_us_min(&nmd->node_group->id);
+  }
+  if (tree) {
+    id_us_plus(&tree->id);
+  }
+  nmd->node_group = tree;
+  /* Angelo: Native frame. Into a panels group the modifier enrolls; between panels groups it keeps its frame;
+   * out of them its entry ends. */
+  if (ptr->owner_id && GS(ptr->owner_id->name) == ID_OB) {
+    BKE_object_angelo_frame_group_changed(*id_cast<Object *>(ptr->owner_id), nmd->modifier, was_panels);
+  }
+}
+
 static void rna_NodesModifier_node_group_update(Main *bmain, Scene *scene, PointerRNA *ptr)
 {
   Object *object = id_cast<Object *>(ptr->owner_id);
   NodesModifierData *nmd = static_cast<NodesModifierData *>(ptr->data);
   rna_Modifier_dependency_update(bmain, scene, ptr);
   MOD_nodes_update_interface(*bmain, object, nmd);
+  /* Angelo: Native frame. With its inputs generated, a pending panels modifier takes its world axes. */
+  BKE_object_angelo_frame_group_assigned(*object, nmd->modifier);
 }
 
 static StructRNA *rna_NodesModifierProperties_refine(PointerRNA *ptr)
@@ -3968,7 +4016,7 @@ static void rna_def_modifier_boolean(BlenderRNA *brna)
   RNA_def_property_enum_bitflag_sdna(prop, nullptr, "flag");
   RNA_def_property_enum_items(prop, prop_operand_items);
   RNA_def_property_ui_text(prop, "Operand Type", "");
-  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+  RNA_def_property_update(prop, 0, "rna_Modifier_dependency_update");
 
   prop = RNA_def_property(srna, "double_threshold", PROP_FLOAT, PROP_DISTANCE);
   RNA_def_property_float_sdna(prop, nullptr, "double_threshold");
@@ -7551,6 +7599,115 @@ static void rna_def_modifier_tension(BlenderRNA *brna)
   RNA_define_lib_overridable(false);
 }
 
+static void rna_def_modifier_flesh(BlenderRNA *brna)
+{
+  StructRNA *srna;
+  PropertyRNA *prop;
+
+  srna = RNA_def_struct(brna, "FleshModifier", "Modifier");
+  RNA_def_struct_ui_text(srna,
+                         "Flesh Modifier",
+                         "Flesh that swells at bending joints and gives way around objects "
+                         "pressing into it, from the pose alone");
+  RNA_def_struct_sdna(srna, "FleshModifierData");
+  RNA_def_struct_ui_icon(srna, ICON_MOD_SOFT);
+
+  RNA_define_lib_overridable(true);
+
+  prop = RNA_def_property(srna, "collection", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "collection");
+  RNA_def_property_struct_type(prop, "Collection");
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
+  RNA_def_property_ui_text(prop, "Colliders", "Objects in this collection press into the flesh");
+  RNA_def_property_update(prop, 0, "rna_Modifier_dependency_update");
+
+  prop = RNA_def_property(srna, "vertex_group", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_sdna(prop, nullptr, "vertex_group");
+  RNA_def_property_ui_text(
+      prop, "Vertex Group", "Where the flesh is soft (weight 1) or firm (weight 0)");
+  RNA_def_property_string_funcs(prop, nullptr, nullptr, "rna_FleshModifier_vertex_group_set");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "invert_vertex_group", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", MOD_FLESH_INVERT_VGROUP);
+  RNA_def_property_ui_text(prop, "Invert", "Invert vertex group influence");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "joint_bulge", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Joint Bulge",
+                           "How much compressed flesh at a bending joint swells, on top of "
+                           "Strength");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "joint_tighten", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 2.0f, 10, 2);
+  RNA_def_property_ui_text(
+      prop, "Joint Tighten", "How much stretched skin over a bending joint pulls in");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "use_crease_contact", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", MOD_FLESH_CREASE_CONTACT);
+  RNA_def_property_ui_text(prop,
+                           "Crease Contact",
+                           "A folding crease's two sides meet flat instead of crossing");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "contact_bulge", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Bulge",
+                           "How much of the flesh a collider pushes aside rises around the "
+                           "contact (at 1, about as much as it pushes aside)");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "bulge_radius", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.05f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.1f, 4.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Bulge Radius",
+                           "How far the bulge spreads around a contact, in multiples of the "
+                           "body's radius there");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "softness", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(
+      prop, "Softness", "How far around a contact the surface dips with it");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "strength", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 3.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Strength",
+                           "How strongly the flesh squashes at joints and gives way around "
+                           "contacts (0 only keeps it out of the colliders)");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "collider_influence", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 3.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Collider Influence",
+                           "How much the colliders shape the flesh around a contact: the dip "
+                           "and the bulge ring (0 only keeps it out of them)");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  prop = RNA_def_property(srna, "smooth_iterations", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 0, 200);
+  RNA_def_property_ui_range(prop, 0, 24, 1, -1);
+  RNA_def_property_ui_text(
+      prop, "Smooth", "Passes that even out how compressed each point is before it swells");
+  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+
+  RNA_define_lib_overridable(false);
+}
+
 static void rna_def_modifier_wireframe(BlenderRNA *brna)
 {
   StructRNA *srna;
@@ -8490,8 +8647,11 @@ static void rna_def_modifier_nodes(BlenderRNA *brna)
 
   prop = RNA_def_property(srna, "node_group", PROP_POINTER, PROP_NONE);
   RNA_def_property_ui_text(prop, "Node Group", "Node group that controls what this modifier does");
-  RNA_def_property_pointer_funcs(
-      prop, nullptr, nullptr, nullptr, "rna_NodesModifier_node_group_poll");
+  RNA_def_property_pointer_funcs(prop,
+                                 nullptr,
+                                 "rna_NodesModifier_node_group_set",
+                                 nullptr,
+                                 "rna_NodesModifier_node_group_poll");
   RNA_def_property_flag(prop, PROP_EDITABLE);
   RNA_def_property_update(prop, 0, "rna_NodesModifier_node_group_update");
 
@@ -11689,6 +11849,18 @@ void RNA_def_modifier(BlenderRNA *brna)
   RNA_def_property_enum_items(prop, rna_enum_object_modifier_type_items);
   RNA_def_property_ui_text(prop, "Type", "");
 
+  /* Angelo: an identity that outlives a free (BKE_angelo_struct_lifetime.hh). */
+  prop = RNA_def_property(srna, "session_uid", PROP_INT, PROP_NONE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_int_funcs(prop, "rna_Modifier_session_uid_get", nullptr, nullptr);
+  RNA_def_property_range(prop, 1, INT_MAX);
+  RNA_def_property_ui_text(prop,
+                           "Session UID",
+                           "A number for this operator, editor or modifier that is never 0 and "
+                           "never given to another one in this session, unlike its address (not "
+                           "saved in files)");
+
+
   /* flags */
   prop = RNA_def_property(srna, "show_viewport", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "mode", eModifierMode_Realtime);
@@ -11829,6 +12001,7 @@ void RNA_def_modifier(BlenderRNA *brna)
   rna_def_modifier_laplaciandeform(brna);
   rna_def_modifier_weld(brna);
   rna_def_modifier_tension(brna);
+  rna_def_modifier_flesh(brna);
   rna_def_modifier_wireframe(brna);
   rna_def_modifier_datatransfer(brna);
   rna_def_modifier_normaledit(brna);

@@ -6,8 +6,9 @@
   windows_final_runs.ps1; doc/angelo/final_runs.rst, "On the Windows machine").
 
 .DESCRIPTION
-  Each function installs one thing under C:\angelo\bench from its own publisher, checks it, and returns what it is
-  (path, version, SHA-256) for facts.json:
+  Each function installs one thing from its own publisher, checks it, and returns what it is (path, version,
+  SHA-256) for facts.json. The two CLIs live in an administrators-only folder, %ProgramFiles%\AngeloBenchCli, staged
+  there too (windows_bench_cli.ps1); everything else lives under C:\angelo\bench:
     Install-ClaudeCode   Claude Code from npm (@anthropic-ai/claude-code at the Mac comparator's version), whose
                          package carries the native claude.exe;
     Install-StockCodex   stock OpenAI Codex (unpatched: the MCP side's comparator) from the GitHub release of the
@@ -33,6 +34,8 @@ function Add-MachinePath([string]$Folder) {
     Refresh-Path
 }
 
+. (Join-Path $PSScriptRoot "windows_bench_cli.ps1")   # The CLIs' folder, PATH and trust check (functions only).
+
 function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
 function Get-SignerName([string]$Path) {
@@ -54,23 +57,34 @@ function Get-Download([string]$Url, [string]$OutFile) {
 function Install-ClaudeCode([string]$Bench, [string]$Version) {
     $ErrorActionPreference = "Continue"   # Native programs' stderr is output here; failures throw below.
     if (-not $Version) { throw "Claude Code: give the Mac comparator's version (claude --version there)" }
-    $npmPrefix = Join-Path $Bench "npm-claude-$Version"
-    $claude = Join-Path $Bench "cli\claude.exe"
-    $current = if (Test-Path $claude) { "$(& $claude --version 2>$null)" } else { "" }
-    if ($current -notmatch ("^" + [regex]::Escape($Version) + "\b")) {
-        if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) { throw "npm is not installed (Node.js LTS)" }
-        New-Item -ItemType Directory -Force $npmPrefix, (Split-Path $claude) | Out-Null
-        & npm.cmd install -g --no-fund --no-audit --prefix $npmPrefix "@anthropic-ai/claude-code@$Version" | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "npm could not install @anthropic-ai/claude-code@$Version" }
-        # The package's own bin is the native claude.exe of its win32-x64 dependency; one copy outside npm's folder.
-        $native = Get-ChildItem $npmPrefix -Recurse -Filter "claude.exe" -ErrorAction SilentlyContinue |
-            Where-Object { "$(& $_.FullName --version 2>$null)" -match ("^" + [regex]::Escape($Version) + "\b") } | Select-Object -First 1
-        if (-not $native) { throw "npm installed no claude.exe reporting $Version" }
-        Copy-Item $native.FullName $claude -Force
+    $folder = Join-Path $BenchCliRoot "claude-$Version"
+    $claude = Join-Path $folder "claude.exe"
+    $protected = Test-BenchCliProtected $folder   # Judged before the repair below: an exposed cache is never reused.
+    Protect-BenchCliFolder $folder
+    if (-not $protected -or -not (Test-BenchCliInstalled $folder $Version)) {
+        if (-not (Test-Path -LiteralPath $BenchNpm)) { throw "npm is not installed at $BenchNpm (Node.js LTS)" }
+        # npm installs into an administrators-only stage; only what it put there is run (its version) and copied.
+        $stage = New-BenchCliStage "npm-claude-$Version"
+        try {
+            & $BenchNpm install -g --no-fund --no-audit --prefix $stage "@anthropic-ai/claude-code@$Version" | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "npm could not install @anthropic-ai/claude-code@$Version" }
+            # The package's own bin is the native claude.exe of its win32-x64 dependency; one copy outside npm's folder.
+            $native = Get-ChildItem -LiteralPath $stage -Recurse -Filter "claude.exe" -ErrorAction SilentlyContinue |
+                Where-Object { "$(& $_.FullName --version 2>$null)" -match ("^" + [regex]::Escape($Version) + "\b") } | Select-Object -First 1
+            if (-not $native) { throw "npm installed no claude.exe reporting $Version" }
+            Get-ChildItem -LiteralPath $folder -Force | Remove-Item -Recurse -Force -ErrorAction Stop
+            Copy-Item -LiteralPath $native.FullName $claude -ErrorAction Stop
+            [ordered]@{ source = "npm @anthropic-ai/claude-code@$Version"; version = $Version; staged = "administrators-only"
+                files = (Get-BenchCliInventory $folder) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder "PROVENANCE.json") -ErrorAction Stop
+        } finally {
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Protect-BenchCliFolder $folder
     }
     $reported = "$(& $claude --version 2>$null)".Trim()
     if ($reported -notmatch ("^" + [regex]::Escape($Version) + "\b")) { throw "claude.exe reports '$reported', not $Version" }
-    return [ordered]@{ path = $claude; version = $reported; sha256 = (Get-Sha256 $claude); source = "npm @anthropic-ai/claude-code@$Version" }
+    return [ordered]@{ path = $claude; version = $reported; sha256 = (Get-Sha256 $claude); source = "npm @anthropic-ai/claude-code@$Version"
+        acl = Get-BenchCliAcl $folder }
 }
 
 function Install-StockCodex([string]$Bench, [string]$Version) {
@@ -78,22 +92,31 @@ function Install-StockCodex([string]$Bench, [string]$Version) {
     if (-not $Version) { throw "stock Codex: give the version (the agent runtime's pin)" }
     $tag = "rust-v$Version"
     $asset = "codex-package-x86_64-pc-windows-msvc.tar.gz"
-    $root = Join-Path $Bench "codex-stock-$Version"
+    $root = Join-Path $BenchCliRoot "codex-stock-$Version"
     $receipt = Join-Path $root "PROVENANCE.json"
-    if (-not (Test-Path $receipt)) {
+    $protected = Test-BenchCliProtected $root   # Judged before the repair below: an exposed cache is never reused.
+    Protect-BenchCliFolder $root
+    if (-not $protected -or -not (Test-BenchCliInstalled $root $Version)) {
         $release = Invoke-RestMethod "https://api.github.com/repos/openai/codex/releases/tags/$tag" -Headers @{ "User-Agent" = "angelo-bench" }
         $entry = @($release.assets | Where-Object { $_.name -eq $asset })[0]
         if (-not $entry -or $entry.digest -notmatch "^sha256:([0-9a-f]{64})$") { throw "$tag has no $asset with a published SHA-256" }
         $published = $Matches[1]
-        $archive = Get-Download $entry.browser_download_url (Join-Path $Bench "download\$tag-$asset")
-        $actual = Get-Sha256 $archive
-        if ($actual -ne $published) { Remove-Item $archive -Force; throw "$asset is $actual, GitHub publishes $published" }
-        Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force $root | Out-Null
-        & tar.exe -xzf $archive -C $root
-        if ($LASTEXITCODE -ne 0) { throw "tar could not extract $asset" }
-        [ordered]@{ release = $tag; asset = $asset; url = $entry.browser_download_url; sha256 = $actual } |
-            ConvertTo-Json | Set-Content $receipt
+        # Downloaded, checked and unpacked in an administrators-only stage: the bytes checked are the bytes unpacked.
+        $stage = New-BenchCliStage "codex-$Version"
+        try {
+            $archive = Join-Path $stage $asset
+            Invoke-WebRequest $entry.browser_download_url -OutFile $archive -UseBasicParsing -ErrorAction Stop
+            $actual = Get-Sha256 $archive
+            if ($actual -ne $published) { throw "$asset is $actual, GitHub publishes $published" }
+            Get-ChildItem -LiteralPath $root -Force | Remove-Item -Recurse -Force -ErrorAction Stop
+            & $BenchTar -xzf $archive -C $root
+            if ($LASTEXITCODE -ne 0) { throw "tar could not extract $asset" }
+            [ordered]@{ release = $tag; asset = $asset; url = $entry.browser_download_url; sha256 = $actual; version = $Version
+                staged = "administrators-only"; files = (Get-BenchCliInventory $root) } | ConvertTo-Json | Set-Content -LiteralPath $receipt -ErrorAction Stop
+        } finally {
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Protect-BenchCliFolder $root
     }
     $codex = Get-ChildItem $root -Recurse -Filter "codex.exe" | Select-Object -First 1
     if (-not $codex) { throw "$root holds no codex.exe" }
@@ -109,7 +132,7 @@ function Install-StockCodex([string]$Bench, [string]$Version) {
     return [ordered]@{ path = $codex.FullName; version = $reported; sha256 = (Get-Sha256 $codex.FullName); signer = $signer
         package = $provenance.asset; package_sha256 = $provenance.sha256; release = $provenance.release
         files = @(Get-ChildItem $codex.DirectoryName -File | ForEach-Object { $_.Name })
-        ripgrep = $(if ($ripgrep) { $ripgrep.FullName } else { "" }) }
+        ripgrep = $(if ($ripgrep) { $ripgrep.FullName } else { "" }); acl = Get-BenchCliAcl $root }
 }
 
 function Install-StockBlender([string]$Bench, [string]$Url) {
@@ -154,6 +177,7 @@ function Install-OneshotSources([string]$Folder, [string]$Python, [string]$Sourc
 
 function Freeze-MsiCandidate([string]$Bench, [string]$Msi, [string]$Sha256, [string]$InstallDir, [string]$SourceDir) {
     $ErrorActionPreference = "Continue"   # Native programs' stderr is output here; failures throw below.
+    if ($Sha256 -and $Sha256 -notmatch '^[0-9a-f]{64}$') { throw "The candidate digest must be a full SHA-256" }
     $known = if ($Sha256) { Join-Path $Bench ("candidate-msi-" + $Sha256.ToLowerInvariant().Substring(0, 12)) } else { "" }
     if ($known -and (Test-Path (Join-Path $known "RECEIPT.json"))) {
         $actual = $Sha256.ToLowerInvariant()   # Frozen before: the MSI is not needed again.
@@ -162,28 +186,62 @@ function Freeze-MsiCandidate([string]$Bench, [string]$Msi, [string]$Sha256, [str
         if ($Sha256 -and $actual -ne $Sha256.ToLowerInvariant()) { throw "$Msi is $actual, not the candidate $Sha256" }
     }
     $candidate = Join-Path $Bench ("candidate-msi-" + $actual.Substring(0, 12))
-    if (-not (Test-Path (Join-Path $candidate "RECEIPT.json"))) {
+    $freeze = Join-Path $SourceDir "tests\python\angelo_agent\final_runs_freeze.py"
+    $series = Get-AngeloBlenderSeries $SourceDir
+    if (Test-Path (Join-Path $candidate "RECEIPT.json")) {
+        & "C:\Python313\python.exe" -I -B $freeze verify-msi $InstallDir $candidate $actual | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Frozen candidate $candidate did not verify (SHA-256 $actual)" }
+    } else {
+        if (Test-Path -LiteralPath $candidate) { throw "Incomplete or stale frozen candidate at $candidate" }
         $log = Join-Path $Bench "logs\candidate-install-$($actual.Substring(0, 12)).log"
         New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
-        # ALLUSERS=1: for every user, in Program Files (the MSI's own default is a per-user install).
-        $run = Start-Process msiexec.exe -ArgumentList "/i `"$Msi`" ALLUSERS=1 /qn /norestart /l*v `"$log`"" -Wait -PassThru
-        if ($run.ExitCode -notin 0, 3010) { throw "msiexec /i $Msi exited with $($run.ExitCode) ($log)" }
+        $work = Join-Path $Bench (".msi-install-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory $work -ErrorAction Stop | Out-Null
         try {
-            # Frozen with the installed app's own Python, as the harness will run it.
-            $python = Join-Path $InstallDir "$(Get-AngeloBlenderSeries $SourceDir)\python\bin\python.exe"
-            & $python (Join-Path $SourceDir "tests\python\angelo_agent\final_runs.py") freeze --source $InstallDir --into $candidate | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "final_runs.py freeze failed" }
+            $installer = Join-Path $work (Split-Path $Msi -Leaf)
+            Copy-Item -LiteralPath $Msi -Destination $installer -ErrorAction Stop
+            if ((Get-Sha256 $installer) -cne $actual) { throw "The MSI changed before installation" }
+            # ALLUSERS=1: for every user, in Program Files (the MSI's own default is a per-user install).
+            $run = Start-Process msiexec.exe -ArgumentList "/i `"$installer`" ALLUSERS=1 /qn /norestart /l*v `"$log`"" -Wait -PassThru
+            if ($run.ExitCode -notin 0, 3010) { throw "msiexec /i $Msi exited with $($run.ExitCode) ($log)" }
+            try {
+                $python = Join-Path $InstallDir "$series\python\bin\python.exe"
+                & $python -I -B $freeze freeze-msi $InstallDir $candidate $actual | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw "Freezing the MSI candidate failed" }
+            } finally {
+                # The frozen copy is the candidate. Uninstall the app and its shell integration.
+                $run = Start-Process msiexec.exe -ArgumentList "/x `"$installer`" /qn /norestart" -Wait -PassThru
+                if ($run.ExitCode -notin 0, 1605, 3010) { Write-Warning "msiexec /x exited with $($run.ExitCode)" }
+            }
         } finally {
-            # The frozen copy is the candidate: the installed one (its shell extension, its file types) goes again.
-            $run = Start-Process msiexec.exe -ArgumentList "/x `"$Msi`" /qn /norestart" -Wait -PassThru
-            if ($run.ExitCode -notin 0, 1605, 3010) { Write-Warning "msiexec /x exited with $($run.ExitCode)" }
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         }
-        [ordered]@{ msi = (Split-Path $Msi -Leaf); msi_sha256 = $actual } | ConvertTo-Json | Set-Content (Join-Path $candidate "MSI.json")
     }
+    # The frozen app inherits the bench's access as everything there does: the bench user starts it and its Python. A
+    # freeze staged in Python's owner-only temporary folder (2.2.0 drafts' freeze_msi on Windows) kept that access through
+    # its rename, and the session could not start the harness (Opus gate dry on a Windows test VM, 2026-12-01).
+    & $BenchIcacls $candidate /reset /T /C /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "could not restore the inherited access of the frozen candidate $candidate" }
     $receipt = Get-Content (Join-Path $candidate "RECEIPT.json") -Raw | ConvertFrom-Json
     return [ordered]@{ folder = $candidate; msi_sha256 = $actual; executable = $receipt.executable
+        inventory_sha256 = $receipt.inventory_sha256   # The anchor, read as SYSTEM after verify-msi or a fresh freeze.
         executable_sha256 = $receipt.executable_sha256; version = @($receipt.version)[0..1] -join " | "
-        harness_python = (Join-Path $receipt.app "$(Get-AngeloBlenderSeries $SourceDir)\python\bin\python.exe") }
+        harness_python = (Join-Path $receipt.app "$series\python\bin\python.exe") }
+}
+
+# The frozen candidate as the session leaves it (final_runs_freeze.py inventory-record), for the release kit to compare
+# with the preparation's anchor (facts.json candidate_source.inventory_sha256). It never fails the session: a record
+# that could not be made says why, with ok false.
+function Write-BenchCandidateInventory([string]$Python, $Facts, [string]$Record, [string]$Nonce) {
+    try {
+        $line = (& $Python -I -B (Join-Path $SourceDir "tests\python\angelo_agent\final_runs_freeze.py") inventory-record $Facts.candidate $Nonce) -join ""
+        if ($LASTEXITCODE -ne 0 -or -not $line) { throw "final_runs_freeze.py inventory-record exited with $LASTEXITCODE" }
+        Set-Content $Record $line
+    } catch {
+        $why = "$_"   # Even this record failing (a locked file) never keeps the session from writing DONE.
+        try { [ordered]@{ schema = 1; nonce = $Nonce; candidate = $Facts.candidate; ok = $false; error = $why } | ConvertTo-Json | Set-Content $Record }
+        catch { Write-Host "== the candidate inventory record was not written: $why; $_" }
+    }
 }
 
 # A gate's pay-per-token key (final_runs_plan.API_KEY_ACCOUNTS, Gemini 4 Carbon's gemini): for each API-key account the
@@ -243,4 +301,22 @@ function Remove-BenchUser([string]$User, [int]$WaitSeconds = 120) {
     if (-not $left) { return "" }
     $kept = @($vaults | Where-Object { Test-Path -LiteralPath $_ })
     "bench user profile still loaded: $(@($left.LocalPath) -join ', ')" + $(if ($kept) { "; credential vault NOT removed: $($kept -join ', ')" } else { " (its credential vault removed)" })
+}
+
+# The billed runs' connection store (the stage's $connections): bench\connections, or the store a request names
+# (metadata angelo-bench-connections, gcp_windows_bench_inputs.sh): a second sign-in kept beside the first in a
+# bench\<name>-connections of its own (a Windows test VM's claude2-connections, 2026-11-26).
+function Get-BenchStoreName {
+    $name = "$(Get-Meta 'angelo-bench-connections' '')".Trim(); if (-not $name) { return "connections" }
+    if ($name -cnotmatch '^([a-z0-9][a-z0-9-]{0,35}-)?connections$') { throw "metadata angelo-bench-connections '$name': connections or <name>-connections (lowercase letters, digits and -)" }
+    return $name
+}
+
+# A named store signed in some other way than -SignIn has no marker: the subscriptions it holds are checked (their
+# CLIs' unbilled checks, final_runs.py check-sign-in --stored-accounts), and the marker is written naming them when
+# they pass, so prep then checks and keeps it as any other. The stage's $finalRuns and Invoke-Native.
+function Confirm-NamedStore($Facts, [string]$Name, [string]$Store, [string]$Marker) {
+    if ($Name -eq "connections" -or (Test-Path $Marker)) { return }   # bench\connections: signed in by -SignIn only.
+    $adopt = @($finalRuns, "check-sign-in", "--connections-dir", $Store, "--claude", $Facts.claude, "--codex", $Facts.codex, "--stored-accounts", "--write-marker")
+    if ((Invoke-Native $Facts.harness_python $adopt) -ne 0) { Write-Host "== $Store holds no sign-in that passes check-sign-in (above)" }
 }

@@ -6,29 +6,60 @@ The main thread only queues work and reads sanitized results. Keys are supplied
 by the connection manager, not discovered in environment variables or files.
 """
 
+import hashlib
 import json
 import math
 import queue
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
+from . import credential_binding
+from .display_text import Text
 from .provider_registry import HTTP_MODES, spec_for
+from .provider_specs import KIMI_CODE_DEFAULT_WINDOW, KIMI_CODE_PRO_WINDOW
 from .team_errors import untrusted_text
 from .team_http import tls_context
+from .ui_text import n_
+
+# Verified Kimi Code plan context limits (kimi.com/code/docs/en/kimi-code/models.html, /membership.html):
+# Plus / Moderato = 262,144; Pro / Max / Ultra / Allegretto / Allegro / Vivace = 1,048,576;
+# unknown tier defaults to 262,144.
+KIMI_CODE_TIER_WINDOWS = {
+    "plus": KIMI_CODE_DEFAULT_WINDOW,
+    "moderato": KIMI_CODE_DEFAULT_WINDOW,
+    "intermediate": KIMI_CODE_DEFAULT_WINDOW,
+    "basic": KIMI_CODE_DEFAULT_WINDOW,
+    "andante": KIMI_CODE_DEFAULT_WINDOW,
+    "pro": KIMI_CODE_PRO_WINDOW,
+    "max": KIMI_CODE_PRO_WINDOW,
+    "ultra": KIMI_CODE_PRO_WINDOW,
+    "allegretto": KIMI_CODE_PRO_WINDOW,
+    "allegro": KIMI_CODE_PRO_WINDOW,
+    "vivace": KIMI_CODE_PRO_WINDOW,
+    "advanced": KIMI_CODE_PRO_WINDOW,
+}
 
 
 class ConnectionCheckError(RuntimeError):
     pass
 
 
-def clean_key(value):
-    value = str(value or "").strip()
-    if not value or len(value) > 4096 or any(ord(c) < 33 or ord(c) > 126 for c in value):
-        raise ValueError("Enter a valid API key without spaces or control characters")
-    return value
+def _check_message(error, secret):
+    first = error.args[0] if getattr(error, "args", None) else None
+    raw = str(secret or "").strip()
+    if isinstance(first, Text) and (not raw or raw not in first) and len(first) <= 250:
+        return first
+    message = str(error)
+    return (message.replace(raw, "[REDACTED]") if raw else message)[:250]
+
+
+def clean_key(value, mode=None, *, route=None, endpoint=None):
+    """Key syntax + the shared issuer / key-format checks (``credential_binding.clean_key``)."""
+    return credential_binding.clean_key(value, mode, route=route, endpoint=endpoint)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -36,19 +67,214 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ConnectionCheckError("Provider redirected the check; credentials were not forwarded")
 
 
+def _get_request(spec, target, key):
+    header = spec.get("auth_header", "Authorization")
+    # A probe is a path under the service's base URL, or an absolute HTTPS URL on the provider's own API host (fal).
+    url = target if target.startswith("https://") else spec["base_url"] + target
+    return urllib.request.Request(
+        url,
+        headers={header: key if header != "Authorization" else spec.get("auth_scheme", "Bearer") + " " + key,
+                 "Accept": "application/json", "User-Agent": "Angelo-ConnectionCheck/0.1"},
+        method="GET",
+    )
+
+
 def probe_request(mode, api_key):
     spec = spec_for(mode)
     if mode not in HTTP_MODES:
         raise ValueError("This connection uses native runtime authentication")
-    key = clean_key(api_key)
+    key = clean_key(api_key, mode=mode)
     if spec["probe"] is None:
         return None
-    header = spec.get("auth_header", "Authorization")
-    # A probe is a path under the service's base URL, or an absolute HTTPS URL on the provider's own API host (fal).
-    url = spec["probe"] if spec["probe"].startswith("https://") else spec["base_url"] + spec["probe"]
-    return urllib.request.Request(url,
-        headers={header: key if header != "Authorization" else spec.get("auth_scheme", "Bearer") + " " + key,
-                 "Accept": "application/json", "User-Agent": "Angelo-ConnectionCheck/0.1"}, method="GET")
+    return _get_request(spec, spec["probe"], key)
+
+
+def plan_probe_request(mode, api_key):
+    """Non-billable GET request verifying flat-rate plan entitlement (e.g. MiniMax /v1/token_plan/remains)."""
+    spec = spec_for(mode)
+    target = spec.get("plan_probe")
+    if not target:
+        return None
+    return _get_request(spec, target, clean_key(api_key, mode))
+
+
+def usage_probe_request(mode, api_key):
+    """Non-billable GET request reading plan tier metadata (e.g. Kimi Code /coding/v1/usages)."""
+    spec = spec_for(mode)
+    target = spec.get("usage_probe")
+    if not target:
+        return None
+    return _get_request(spec, target, clean_key(api_key, mode))
+
+
+def _kimi_code_known_tier_window(tier):
+    """Verified Kimi Code context window for a recognized tier name/level, or None when unknown/missing."""
+    if not isinstance(tier, str):
+        return None
+    normalized = tier.strip().lower()
+    for prefix in ("level_", "tier_", "plan_"):
+        if normalized.startswith(prefix):
+            normalized = normalized[len(prefix):]
+    return KIMI_CODE_TIER_WINDOWS.get(normalized)
+
+
+def kimi_code_tier_window(tier):
+    """Verified Kimi Code context window for a membership tier name/level; unknown defaults to 262,144."""
+    known = _kimi_code_known_tier_window(tier)
+    return known if known is not None else KIMI_CODE_DEFAULT_WINDOW
+
+
+def _kimi_code_tier(usage_data):
+    if not isinstance(usage_data, dict):
+        return None
+    if usage_data.get("error") or usage_data.get("code", 0) != 0:
+        return None
+    user = usage_data.get("user")
+    membership = user.get("membership") if isinstance(user, dict) else usage_data.get("membership")
+    if isinstance(membership, dict):
+        for field_name in ("level", "tier", "plan", "name"):
+            val = membership.get(field_name)
+            if isinstance(val, str) and val.strip():
+                return val
+    elif isinstance(membership, str) and membership.strip():
+        return membership
+    for field_name in ("level", "tier", "plan"):
+        val = usage_data.get(field_name)
+        if isinstance(val, str) and val.strip():
+            return val
+    return None
+
+
+def _apply_kimi_code_windows(models, catalog_data, usage_data):
+    known = _kimi_code_known_tier_window(_kimi_code_tier(usage_data))
+    tier_verified = known is not None
+    tier_window = known if tier_verified else KIMI_CODE_DEFAULT_WINDOW
+    reported_by_id = {}
+    raw_models = catalog_data.get("data") if isinstance(catalog_data, dict) else None
+    if isinstance(raw_models, list):
+        for item in raw_models[:1000]:
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                reported = item.get("context_length") or item.get("context_window")
+                if type(reported) is int and reported > 0:
+                    reported_by_id[item["id"]] = reported
+    for model in models:
+        reported = reported_by_id.get(model["id"])
+        model["context_window"] = min(tier_window, reported) if reported else tier_window
+    return models, tier_verified
+
+
+def model_windows(models):
+    """Verified ``((model_id, context_window), ...)`` signature used to detect tier/limit changes between turns."""
+    return tuple((m["id"], m.get("context_window")) for m in (models or ()) if isinstance(m, dict) and m.get("id"))
+
+
+# Credential-scoped verified tier limits for usage-probed plans (e.g. Kimi Code): keyed only by SHA-256 digest of
+# the credential (never storing raw keys). Warm turns read this cache without blocking on /models or /usages and
+# trigger at most one bounded background refresh per REFRESH_MIN_INTERVAL; failed/unknown refreshes keep the last
+# verified limits so transient metadata errors never downgrade or close a usable runtime.
+REFRESH_MIN_INTERVAL = 60.0
+_VERIFIED_LIMITS_MAX = 64
+_verified_lock = threading.Lock()
+_verified_limits = {}       # (mode, sha256(key)) -> (monotonic, [model_dicts])
+_refresh_flights = set()    # (mode, sha256(key)) with a background refresh in flight
+_refresh_attempted = {}     # (mode, sha256(key)) -> monotonic timestamp
+
+
+def _credential_slot(mode, api_key):
+    if not mode or not isinstance(api_key, str) or not api_key.strip():
+        return None
+    if not spec_for(mode).get("usage_probe"):
+        return None
+    return mode, hashlib.sha256(api_key.strip().encode("utf-8")).hexdigest()
+
+
+def record_verified_limits(mode, api_key, models, *, tier_verified=True):
+    """Record a credential-scoped verified limit snapshot; unknown/failed checks never overwrite last verified."""
+    slot = _credential_slot(mode, api_key)
+    if slot is None or not models or not tier_verified:
+        return
+    now = time.monotonic()
+    with _verified_lock:
+        if len(_verified_limits) >= _VERIFIED_LIMITS_MAX and slot not in _verified_limits:
+            oldest = min(_verified_limits, key=lambda key: _verified_limits[key][0])
+            _verified_limits.pop(oldest, None)
+        _verified_limits[slot] = (now, [dict(m) for m in models])
+        _refresh_attempted[slot] = now
+
+
+def latest_verified_limits(mode, api_key):
+    """Latest verified credential-scoped models (O(1), non-blocking), or None when never verified."""
+    slot = _credential_slot(mode, api_key)
+    if slot is None:
+        return None
+    with _verified_lock:
+        entry = _verified_limits.get(slot)
+    return [dict(m) for m in entry[1]] if entry is not None else None
+
+
+def schedule_limits_refresh(mode, api_key, *, min_interval=None, transport=None):
+    """Start at most one bounded background refresh for ``(mode, api_key)``; never blocks the caller."""
+    slot = _credential_slot(mode, api_key)
+    if slot is None:
+        return False
+    interval = REFRESH_MIN_INTERVAL if min_interval is None else min_interval
+    now = time.monotonic()
+    with _verified_lock:
+        if slot in _refresh_flights:
+            return False
+        last = _refresh_attempted.get(slot)
+        if last is not None and now - last < interval:
+            return False
+        _refresh_flights.add(slot)
+        _refresh_attempted[slot] = now
+
+    def run():
+        try:
+            check_connection(mode, api_key, transport)
+        except Exception:  # noqa: BLE001 - failed refresh is "unknown, keep last verified"; never closes runtime.
+            pass
+        finally:
+            with _verified_lock:
+                _refresh_flights.discard(slot)
+                _refresh_attempted[slot] = time.monotonic()
+
+    try:
+        threading.Thread(target=run, daemon=True, name="AngeloPlanLimitsRefresh").start()
+    except Exception:  # noqa: BLE001 - no thread available: keep last verified limits.
+        with _verified_lock:
+            _refresh_flights.discard(slot)
+        return False
+    return True
+
+
+def clear_verified_limits():
+    """Reset in-memory verified-limit cache and refresh cadence timestamps (test isolation)."""
+    with _verified_lock:
+        _verified_limits.clear()
+        _refresh_flights.clear()
+        _refresh_attempted.clear()
+
+
+def _verify_plan_entitlement(mode, data):
+    """Confirm active flat-rate plan entitlement from the provider's plan-remains payload."""
+    spec = spec_for(mode)
+    refusal = Text(n_("Key rejected: this key has no active {name} subscription"), name=spec["name"])
+    if not isinstance(data, dict) or data.get("error") or data.get("code", 0) != 0:
+        raise ConnectionCheckError(refusal)
+    base_resp = data.get("base_resp")
+    if not isinstance(base_resp, dict) or type(base_resp.get("status_code")) is not int or base_resp["status_code"] != 0:
+        raise ConnectionCheckError(refusal)
+    remains = data.get("model_remains")
+    if not isinstance(remains, list) or not any(
+        isinstance(entry, dict) and (
+            (type(entry.get("current_interval_total_count")) is int and entry["current_interval_total_count"] > 0)
+            or (type(entry.get("current_weekly_total_count")) is int and entry["current_weekly_total_count"] > 0)
+            or ("current_interval_total_count" not in entry and "current_weekly_total_count" not in entry
+                and isinstance(entry.get("model_name"), str) and bool(entry["model_name"].strip()))
+        )
+        for entry in remains
+    ):
+        raise ConnectionCheckError(refusal)
 
 
 def read_probe(request):
@@ -66,7 +292,8 @@ def read_probe(request):
         return value
     except urllib.error.HTTPError as error:
         error.close()
-        messages = {401: "API key was rejected", 403: "API key has insufficient permissions for this check",
+        messages = {401: Text(n_("API key was rejected")),
+                    403: Text(n_("API key has insufficient permissions for this check")),
                     402: "Provider requires billing or credits", 404: "Provider check endpoint is unavailable",
                     429: "Provider rate limit reached; try the check again later"}
         raise ConnectionCheckError(messages.get(error.code, "Provider connection check failed (HTTP %d)" % error.code)) from None
@@ -105,14 +332,47 @@ class CheckResult:
     verified: bool = False
     models: list = field(default_factory=list)
     balance: float | None = None
+    currency: str = ""
+    tier_verified: bool = True
 
 
-def check_connection(mode, api_key, transport=read_probe):
+def _parse_balance(body, mode):
+    """Parse Tripo/Meshy balance: Tripo's USD ``balance_amount`` + ``currency``, with legacy ``balance`` fallback."""
+    if not isinstance(body, dict):
+        raise ConnectionCheckError("Provider didn't return a valid credit balance")
+    if mode == "tripo_api" and body.get("balance_amount") is not None:
+        raw = body.get("balance_amount")
+        if isinstance(raw, bool):
+            raise ConnectionCheckError("Provider didn't return a valid credit balance")
+        if isinstance(raw, str):
+            raw = raw.strip()
+            try:
+                amount = float(raw) if raw else math.nan
+            except ValueError:
+                raise ConnectionCheckError("Provider didn't return a valid credit balance") from None
+        elif isinstance(raw, (float, int)):
+            amount = float(raw)
+        else:
+            raise ConnectionCheckError("Provider didn't return a valid credit balance")
+        if not math.isfinite(amount) or amount < 0:
+            raise ConnectionCheckError("Provider didn't return a valid credit balance")
+        cur = body.get("currency")
+        currency = cur.strip().upper() if isinstance(cur, str) and cur.strip().isalpha() and len(cur.strip()) <= 8 else "USD"
+        return amount, currency
+    balance = body.get("balance")
+    if isinstance(balance, bool) or not isinstance(balance, (float, int)) or not math.isfinite(balance) or balance < 0:
+        raise ConnectionCheckError("Provider didn't return a valid credit balance")
+    return float(balance), ""
+
+
+def check_connection(mode, api_key, transport=None):
     from . import runtime_relay
     if not api_key and runtime_relay.relayed():   # A worker chat: Angelo holds the key and runs the check (C5).
         found = runtime_relay.probe("check_connection")
         return CheckResult(str(found.get("state") or "error"), str(found.get("message") or ""),
-                           verified=found.get("verified") is True, models=list(found.get("models") or []))
+                           verified=found.get("verified") is True, models=list(found.get("models") or []),
+                           tier_verified=found.get("tier_verified") is not False)
+    transport = read_probe if transport is None else transport
     request = probe_request(mode, api_key)
     spec = spec_for(mode)
     if request is None:
@@ -121,37 +381,47 @@ def check_connection(mode, api_key, transport=read_probe):
         # empty generation request to try to elicit a validation response.
         return CheckResult("configured", "Key configured · verification deferred until first generation",
                            models=[dict(m, access="not_checked") for m in spec["models"]])
+    plan_req = plan_probe_request(mode, api_key)
+    if plan_req is not None:
+        _verify_plan_entitlement(mode, transport(plan_req))
     data = transport(request)
-    if data.get("error") or data.get("code", 0) != 0:
+    base_resp = data.get("base_resp") if isinstance(data, dict) else None
+    if (data.get("error") or data.get("code", 0) != 0
+            or (isinstance(base_resp, dict) and base_resp.get("status_code", 0) != 0)):
         raise ConnectionCheckError("Provider rejected the connection check")
     if mode in {"tripo_api", "meshy_api"}:
         body = data.get("data", {}) if mode == "tripo_api" else data
-        balance = body.get("balance") if isinstance(body, dict) else None
-        if isinstance(balance, bool) or not isinstance(balance, (float, int)) or not math.isfinite(balance) or balance < 0:
-            raise ConnectionCheckError("Provider didn't return a valid credit balance")
+        balance, currency = _parse_balance(body, mode)
         return CheckResult("verified", "API key verified · model access checked when generating", True,
-                           [dict(m, access="not_checked") for m in spec["models"]], float(balance))
+                           [dict(m, access="not_checked") for m in spec["models"]], balance, currency)
     if spec.get("kind") == "VIDEO":
         # fal's model list proves the key; which models it may run is only known when a request is queued.
         return CheckResult("verified", "API key verified · model access checked when generating", True,
                            [dict(m, access="not_checked") for m in spec["models"]])
     models = _models(mode, data)
+    tier_verified = True
+    usage_req = usage_probe_request(mode, api_key) if models else None
+    if usage_req is not None:
+        try:
+            usage_data = transport(usage_req)
+        except ConnectionCheckError:
+            usage_data = None
+        models, tier_verified = _apply_kimi_code_windows(models, data, usage_data)
+        if models and tier_verified:
+            record_verified_limits(mode, api_key, models, tier_verified=True)
     return CheckResult("verified" if models else "no_models",
                        "API key verified · requested models listed" if models else "Authenticated · requested models not listed for this key",
-                       True, models)
+                       True, models, tier_verified=tier_verified)
 
 
 def policy_refusal():
     """Why the managed policy forbids checking a personal key now, or None (``connection_access``)."""
-    from . import connection_access, managed_policy
-    if connection_access.personal_allowed():
-        return None
-    policy = managed_policy.current()
-    return managed_policy.personal_refusal(policy, policy.require_team_sign_in and connection_access._team().signed_in())
+    from . import connection_access
+    return connection_access.personal_refusal_now()
 
 
 class ApiConnections:
-    def __init__(self, transport=read_probe):
+    def __init__(self, transport=None):
         self.results, self.running, self.generations = {}, set(), {}
         self.events = queue.Queue()
         self.transport, self.closed = transport, False
@@ -161,7 +431,7 @@ class ApiConnections:
         self.results.pop(identity, None)
         self.running.discard(identity)
 
-    def start(self, record, api_key):
+    def start(self, record, api_key, *, bound_route=None):
         identity, mode = record["id"], record["mode"]
         if self.closed or identity in self.running:
             raise RuntimeError("A connection check is already running")
@@ -172,7 +442,19 @@ class ApiConnections:
             self.invalidate(identity)
             self.results[identity] = CheckResult("failed", refusal)
             return
-        api_key = clean_key(api_key)
+        try:   # Binding, issuer and key-format checks run before any request; a refusal is this check's result.
+            if bound_route is not None:
+                api_key = credential_binding.enforce_binding(
+                    api_key, bound_route, credential_binding.provider_route(mode), mode=mode)
+            else:
+                api_key = clean_key(api_key, mode)
+        except ValueError as error:
+            refused = CheckResult("failed", _check_message(error, api_key))
+            self.invalidate(identity)
+            self.running.add(identity)
+            self.results[identity] = CheckResult("checking", "Checking API connection…")
+            self.events.put((identity, self.generations[identity], refused))
+            return
         self.invalidate(identity)
         generation = self.generations[identity]
         self.running.add(identity)
@@ -181,8 +463,13 @@ class ApiConnections:
         def run():
             try:
                 result = check_connection(mode, api_key, self.transport)
+                if result.verified and result.models and not result.tier_verified:
+                    previous = latest_verified_limits(mode, api_key)
+                    if previous:
+                        result = CheckResult(result.state, result.message, result.verified, previous,
+                                             result.balance, result.currency, tier_verified=False)
             except (ConnectionCheckError, ValueError) as error:
-                result = CheckResult("failed", str(error).replace(api_key, "[REDACTED]")[:250])
+                result = CheckResult("failed", _check_message(error, api_key))
             except Exception:
                 # Never expose a library exception that might include headers.
                 result = CheckResult("failed", "Connection check failed; retry or check the provider's API settings")

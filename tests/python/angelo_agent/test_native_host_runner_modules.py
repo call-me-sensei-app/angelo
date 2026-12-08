@@ -26,8 +26,10 @@ a module parted on import, which files rely on, stays as it is.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 import importlib
+import importlib.machinery
 import os
 import sys
 import tempfile
@@ -130,7 +132,7 @@ class NewFiles(FileModulesFixture):
         stamp = os.stat(self.tests).st_mtime_ns
         name = "host_runner_late_%s" % self.package[-32:]
         (self.tests / (name + ".py")).write_text("X = 1\n", encoding="utf-8")
-        os.utime(self.tests, ns=(stamp, stamp))
+        file_times.set_path_times(self.tests, ns=(stamp, stamp))
         self.assertEqual(self.import_new(name).X, 1)
 
 
@@ -310,6 +312,166 @@ class KeptWhole(FileModulesFixture):
         self.assertIs(sys.modules[name], fresh)
         self.assertIs(sys.modules[self.package].policy, fresh)
         self.assertEqual((lines, host_file_modules.parted((str(self.product),))), ([], set()))
+
+
+# A file that stands in for bpy as it is imported, at its top (VM CI of df60630bfac, Windows shard 1 of 4:
+# test_native_sheet_scroll's SimpleNamespace(app=None)), and a later file whose product code imports bpy inside a
+# function and expects none in a host test (library_host._wake, worker_queue.drive).
+STANDS_IN = ("import sys\nimport unittest\nfrom types import SimpleNamespace\n"
+             "BPY = sys.modules.setdefault('bpy', SimpleNamespace(app=None))\n\n\n"
+             "class StandsIn(unittest.TestCase):\n"
+             "    def test_it_sees_its_own_stand_in(self):\n"
+             "        self.assertIs(sys.modules.get('bpy'), BPY)\n")
+EXPECTS_NONE = ("import unittest\n\n\n"
+                "class ExpectsNone(unittest.TestCase):\n"
+                "    def test_bpy_is_not_there(self):\n"
+                "        with self.assertRaises(ImportError):\n"
+                "            import bpy  # noqa: F401\n")
+# A file whose module fixture leaves a non-package bpy (no __path__: "'bpy' is not a package" for bpy.props), and its
+# negative control: the same stand-in put in by the module's set-up and taken out by its tear-down.
+LEAVES_BPY = ("import sys\nimport unittest\nfrom types import SimpleNamespace\n\n\n"
+              "def setUpModule():\n    sys.modules['bpy'] = SimpleNamespace(app=None, context=None)\n\n\n"
+              "def tearDownModule():\n    pass   # Left behind.\n\n\n"
+              "class Uses(unittest.TestCase):\n    def test_it_has_its_stand_in(self):\n"
+              "        self.assertIsNone(sys.modules['bpy'].app)\n")
+CLEANS_BPY = LEAVES_BPY.replace("    pass   # Left behind.", "    del sys.modules['bpy']")
+# A file that stands in for bpy and then fails its import, three ways; and one whose module tear-down reads its own
+# import-time stand-in and takes it out. And one that replaces a real module and a None entry under Blender's names.
+RAISES = ("import sys\nfrom types import SimpleNamespace\nimport unittest\n"
+          "sys.modules.setdefault('bpy', SimpleNamespace(app=None))\nraise %s('stood in, then failed')\n")
+OWN_TEARDOWN = STANDS_IN + ("\n\nSEEN = []\n\n\ndef tearDownModule():\n"
+                            "    SEEN.append(sys.modules['bpy'] is BPY and BPY.app is None)\n    del sys.modules['bpy']\n")
+REPLACES = ("import sys\nimport types\nimport unittest\n"
+            "FAKE, SHIM = types.ModuleType('mathutils'), types.SimpleNamespace()\n"
+            "sys.modules['mathutils'], sys.modules['bpy_extras'] = FAKE, SHIM\n\n\n"
+            "class Replaces(unittest.TestCase):\n    def test_it_sees_its_own(self):\n"
+            "        self.assertIs(sys.modules['mathutils'], FAKE)\n        self.assertIs(sys.modules['bpy_extras'], SHIM)\n")
+UNMAKEABLE = ("import sys\nimport unittest\nfrom types import SimpleNamespace\n"
+              "sys.modules.setdefault('bpy', SimpleNamespace(app=None))\n\n\n"
+              "class Unmakeable(unittest.TestCase):\n    def __init__(self, *args):\n"
+              "        raise RuntimeError('no test made')\n\n    def test_x(self):\n        pass\n")
+PROBES = ("bpy", "gpu", "mathutils", "bpy_extras")
+
+
+class BlenderStandIns(FileModulesFixture):
+    def setUp(self):
+        super().setUp()
+        patched = mock.patch.dict(sys.modules)   # Whatever this process holds for Blender's modules, as it was after.
+        patched.start()
+        self.addCleanup(patched.stop)
+        for name in [name for name in sys.modules if name.partition(".")[0] in PROBES]:
+            del sys.modules[name]
+
+    def write(self, text, label):
+        name = "host_runner_%s_%s" % (label, self.package[-32:])
+        (self.tests / (name + ".py")).write_text(text, encoding="utf-8")
+        importlib.invalidate_caches()
+        return name
+
+    def test_a_plain_loader_leaves_a_files_import_time_stand_in_to_every_later_file(self):
+        first, second = self.write(STANDS_IN, "stands_in"), self.write(EXPECTS_NONE, "expects_none")
+        result = self.run_suite(unittest.TestLoader().loadTestsFromNames([first, second]))
+        self.assertEqual((result.testsRun, len(result.failures)), (2, 1))
+        self.assertIn("ImportError not raised", result.failures[0][1])
+
+    def test_this_loader_keeps_it_to_the_files_own_tests(self):
+        first, second = self.write(STANDS_IN, "stands_in"), self.write(EXPECTS_NONE, "expects_none")
+        suites = [self.loader.loadTestsFromNames([first]), self.loader.loadTestsFromNames([second])]
+        self.assertNotIn("bpy", sys.modules)   # Put back as soon as the file is loaded: the next file imports alone.
+        result = self.run_suite(unittest.TestSuite(suites))
+        self.assertEqual((result.testsRun, result.failures, result.errors), (2, [], []))
+        self.assertNotIn("bpy", sys.modules)
+
+    def test_discovery_keeps_it_to_the_files_own_tests_too(self):
+        self.write(STANDS_IN, "a_stands_in")
+        self.write(EXPECTS_NONE, "b_expects_none")   # After it in discovery's order.
+        suite = self.loader.discover(str(self.tests), pattern="host_runner_*.py", top_level_dir=str(self.tests))
+        self.assertNotIn("bpy", sys.modules)
+        result = self.run_suite(suite)
+        self.assertEqual((result.testsRun, result.failures, result.errors), (2, [], []))
+        self.assertNotIn("bpy", sys.modules)
+
+    def test_a_non_package_bpy_a_files_fixtures_leave_is_caught_and_one_they_take_out_is_not(self):
+        for text, label, caught in ((LEAVES_BPY, "leaves_bpy", True), (CLEANS_BPY, "cleans_bpy", False)):
+            with self.subTest(label=label):
+                name = self.write(text, label)
+                outer = unittest.TestSuite([self.loader.loadTestsFromNames([name]),
+                                            self.loader.loadTestsFromNames([self.write(EXPECTS_NONE, "after_" + label)])])
+                result = self.run_suite(outer)
+                self.assertEqual((result.testsRun, result.failures), (2, []))   # The next file never sees it.
+                self.assertEqual(len(result.errors), 1 if caught else 0, result.errors)
+                if caught:
+                    self.assertIn("stand-in module(s) bpy for Blender's modules outlived %s" % name,
+                                  result.errors[0][1])
+                self.assertNotIn("bpy", sys.modules)
+
+    def test_an_import_that_fails_or_skips_after_standing_in_leaves_the_next_file_nothing(self):
+        for error, caught in (("RuntimeError", RuntimeError), ("unittest.SkipTest", unittest.SkipTest),
+                              ("ImportError", None)):   # unittest turns an ImportError into a failed test itself.
+            with self.subTest(error=error):
+                name = self.write(RAISES % error, "raises_" + error.rpartition(".")[2].lower())
+                if caught is None:
+                    self.loader.loadTestsFromNames([name])
+                else:
+                    with self.assertRaises(caught):
+                        self.loader.loadTestsFromNames([name])
+                self.assertNotIn("bpy", sys.modules)
+                sys.modules.pop(name, None)
+
+    def test_discovery_puts_back_what_a_failed_or_skipped_import_put_in(self):
+        self.write(RAISES % "RuntimeError", "a_raises")
+        self.write(RAISES % "unittest.SkipTest", "b_skips")
+        self.write(EXPECTS_NONE, "c_expects_none")
+        suite = self.loader.discover(str(self.tests), pattern="host_runner_*.py", top_level_dir=str(self.tests))
+        self.assertNotIn("bpy", sys.modules)
+        result = self.run_suite(suite)
+        self.assertEqual((result.testsRun, len(result.errors), len(result.skipped), result.failures), (3, 1, 1, []))
+        self.assertNotIn("bpy", sys.modules)
+
+    def test_an_import_whose_tests_cannot_be_made_leaves_nothing_named_or_discovered(self):
+        name = self.write(UNMAKEABLE, "unmakeable")
+        with self.assertRaises(RuntimeError):
+            self.loader.loadTestsFromNames([name])
+        self.assertNotIn("bpy", sys.modules)
+        sys.modules.pop(name, None)
+        with self.assertRaises(RuntimeError):   # Discovery ends there, after the import and before any load.
+            self.loader.discover(str(self.tests), pattern="host_runner_unmakeable_*.py", top_level_dir=str(self.tests))
+        self.assertNotIn("bpy", sys.modules)
+
+    def test_a_real_module_and_a_none_entry_it_replaced_are_put_back_exactly(self):
+        real = types.ModuleType("mathutils")
+        real.__spec__ = importlib.machinery.ModuleSpec("mathutils", None)
+        sys.modules["mathutils"], sys.modules["bpy_extras"] = real, None
+        name = self.write(REPLACES, "replaces")
+        suite = self.loader.loadTestsFromNames([name])
+        self.assertIs(sys.modules["mathutils"], real)
+        self.assertIsNone(sys.modules["bpy_extras"])   # Still there (a KeyError otherwise), still None.
+        result = self.run_suite(suite)
+        self.assertEqual((result.testsRun, result.failures, result.errors), (1, [], []))
+        self.assertIs(sys.modules["mathutils"], real)
+        self.assertIsNone(sys.modules["bpy_extras"])
+
+    def test_a_module_tear_down_reads_its_own_stand_in_and_may_take_it_out_alone_or_nested(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested):
+                name = self.write(OWN_TEARDOWN, "own_teardown_%s" % nested)
+                suite = self.loader.loadTestsFromName(name)   # The file's FileModules itself: alone at the top.
+                self.assertIsInstance(suite, host_file_modules.FileModules)
+                module = sys.modules[name]
+                result = self.run_suite(unittest.TestSuite([suite]) if nested else suite)
+                self.assertEqual((result.testsRun, result.failures, result.errors), (1, [], []))
+                self.assertEqual(module.SEEN, [True])
+                self.assertNotIn("bpy", sys.modules)
+
+    def test_a_real_module_under_a_blender_name_is_no_stand_in(self):
+        real = types.ModuleType("mathutils")
+        real.__spec__ = importlib.machinery.ModuleSpec("mathutils", None)
+        with mock.patch.dict(sys.modules, {"mathutils": real, "bpy": types.SimpleNamespace(),
+                                           "gpu.state": types.ModuleType("gpu.state")}):
+            self.assertEqual(sorted(host_file_modules.blender_stand_ins()), ["bpy", "gpu.state"])
+
+    def test_the_runner_judges_stand_ins_by_the_same_names(self):
+        self.assertIs(runner.BLENDER_MODULES, host_file_modules.BLENDER_MODULES)
 
 
 class TheRunner(unittest.TestCase):

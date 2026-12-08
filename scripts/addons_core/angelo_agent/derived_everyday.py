@@ -39,7 +39,10 @@ def extend(operations, index, derived, keeps):
 
 
 def displaced(derived, operation):
-    """Keys of earlier checks ``operation`` makes untrue beyond its target: a batch moves the sources it places."""
+    """Keys of earlier checks ``operation`` makes untrue beyond its target: batch/object_arrange moving/merging sources."""
+    from .action_placement_spec import arrange_written_sources
     moved = batch_spec.moved(operation)
+    if operation["kind"] == "object_arrange":
+        moved = moved + arrange_written_sources(operation["parameters"])
     return [key for key, (check, _) in derived.items()
             if check["target"] in moved and check["kind"] in ("transform", "dimensions")]

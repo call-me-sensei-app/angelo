@@ -46,6 +46,7 @@ import threading
 import time
 
 from . import guard_work
+from . import main_wake
 from . import thread_start
 from .ui_text import n_   # noqa: E402 - marks the text for the catalogs; pure Python.
 from .worker_away import AWAY_AFTER, STATS, _away, _clock, _lanes, away, back, reclaim   # noqa: F401,E501
@@ -113,6 +114,7 @@ class Lane:
     def _wake(self):
         with self._turn:
             self._turn.notify_all()
+        main_wake.wake()
 
     # The main thread ------------------------------------------------------------------------------------------
 

@@ -33,7 +33,9 @@
 #include "BLI_fileops.hh"
 #include "BLI_ghash.hh"
 #include "BLI_listbase.hh"
+#include "BLI_vector.hh"
 #include "BLI_math_vector_c.hh"
+#include "BLI_memory_utils.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
@@ -41,6 +43,7 @@
 #include "BLI_time.hh"
 #include "BLI_timer.hh"
 
+#include "BKE_collection.hh"
 #include "BKE_context.hh"
 #include "BKE_customdata.hh"
 #include "BKE_global.hh"
@@ -80,6 +83,8 @@
 #include "UI_view2d.hh"
 
 #include "WM_angelo_input_hold.hh"
+#include "WM_angelo_key_gesture.hh"
+#include "WM_angelo_wake.hh"
 #include "WM_api.hh"
 #include "WM_keymap.hh"
 #include "WM_message.hh"
@@ -113,9 +118,41 @@ namespace blender {
 /** Angelo: how many modal callbacks of operators an agent script started this thread is inside. */
 static thread_local int angelo_agent_modal_depth = 0;
 
+/** Angelo: a native-queue simulation can enqueue motion from inside a handler. */
+static thread_local const wmEvent *simulate_event_in_dispatch = nullptr;
+
 bool WM_angelo_in_agent_modal()
 {
   return angelo_agent_modal_depth > 0;
+}
+
+/**
+ * A keyboard event's physical gesture (#WM_angelo_key_gesture.hh): its press serial, metadata only
+ * (the event's repeat flag and everything that reads it are untouched). ``key``: its physical source
+ * (#blender::wm::KeyGestures::key_of_ghost, before any mapping). ``continues``: the platform flagged
+ * the press a repeat or the continuation of one press. Every keyboard event any window gets passes
+ * here before a handler can take it.
+ */
+static void angelo_key_gesture(wmEvent *event,
+                               const uint32_t key,
+                               const bool continues,
+                               const bool inherited = false,
+                               const bool state_repair = false)
+{
+  event->press_serial = 0;
+  if (state_repair || !ISKEYBOARD(event->type) || !ELEM(event->val, KM_PRESS, KM_RELEASE)) {
+    return; /* A modifier-state repair moved no key: every gesture stays as it was. */
+  }
+  blender::wm::KeyGestures &keys = blender::wm::key_gestures();
+  if (event->val == KM_RELEASE) {
+    const uint32_t serial = keys.release(key);
+    /* An inherited key's release: whatever Blender remembers of the key began before the boundary,
+     * and the key may have gone up and down elsewhere since. */
+    event->press_serial = inherited ? 0 : serial;
+  }
+  else {
+    event->press_serial = inherited ? keys.inherit(key).serial : keys.press(key, continues).serial;
+  }
 }
 
 static void angelo_note_input(const wmWindow *win, const wmEvent *event)
@@ -132,6 +169,20 @@ static void angelo_note_input(const wmWindow *win, const wmEvent *event)
   BPY_angelo_guard_note_input(win, event->xy[0], event->xy[1], event->type, event->val, target);
 #else
   UNUSED_VARS(win, event);
+#endif
+}
+
+/** Angelo: a modal operator is handling the person's real Tab in `win` (`on`), the one span in
+ * which a surface's key handler may say the Tab is its own (`Authority::tab_dispatch`; the
+ * break-it review of c846441acc8, SA). A Tab a key map takes (Edit Mode's) is no surface's. The
+ * span is a flag, not a depth: a nested modal's close ends the outer span early, which only
+ * refuses (fails closed). */
+static void angelo_tab_dispatch(const wmWindow *win, const bool on)
+{
+#ifdef WITH_PYTHON
+  BPY_angelo_guard_tab_dispatch(win, on);
+#else
+  UNUSED_VARS(win, on);
 #endif
 }
 
@@ -179,6 +230,9 @@ static wmOperatorStatus wm_operator_call_internal(bContext *C,
                                                   const wmEvent *event);
 
 static bool wm_operator_check_locked_interface(bContext *C, wmOperatorType *ot);
+static wmEvent *wm_event_add_mousemove(wmWindow *win,
+                                       const wmEvent *event,
+                                       const wmEvent *event_in_dispatch = nullptr);
 static wmEvent *wm_event_add_mousemove_to_head(wmWindow *win);
 static void wm_operator_free_for_fileselect(wmOperator *file_operator);
 
@@ -227,6 +281,9 @@ static wmEvent *wm_event_add_intern(wmWindow *win, const wmEvent *event_to_add)
   wmEvent *event = MEM_new<wmEvent>(__func__);
 
   *event = *event_to_add;
+  if (ISMOUSE_MOTION(event->type) && !win->active) {
+    event->flag |= WM_EVENT_CURSOR_INACTIVE;
+  }
 
   BLI_addtail(&win->runtime->event_queue, event);
   return event;
@@ -237,20 +294,36 @@ wmEvent *WM_event_add(wmWindow *win, const wmEvent *event_to_add)
   return wm_event_add_intern(win, event_to_add);
 }
 
-wmEvent *WM_event_add_simulate(wmWindow *win, const wmEvent *event_to_add)
+wmEvent *WM_event_add_simulate(wmWindow *win,
+                               const wmEvent *event_to_add,
+                               const bool use_native_queue)
 {
   if ((G.f & G_FLAG_EVENT_SIMULATE) == 0) {
     BLI_assert_unreachable();
     return nullptr;
   }
-  wmEvent *event = WM_event_add(win, event_to_add);
-  angelo_note_input(win, event);
+  const bool native_motion = use_native_queue && event_to_add->type == MOUSEMOVE;
+  wmEvent *event = native_motion ?
+                       wm_event_add_mousemove(win, event_to_add, simulate_event_in_dispatch) :
+                       WM_event_add(win, event_to_add);
+  angelo_key_gesture(event,
+                     blender::wm::KeyGestures::key_of_simulated(int(event->type)),
+                     (event->flag & WM_EVENT_IS_REPEAT) != 0);
+  if (!(ISKEYBOARD(event->type) && (event->flag & WM_EVENT_IS_REPEAT))) {
+    angelo_note_input(win, event); /* As for a real key: a repeat refreshes no keyboard record. */
+  }
+
+  if (use_native_queue && event->type == WINDEACTIVATE) {
+    /* As in the GHOST path, later motion is queued while the window is inactive even before
+     * the deactivation reaches the handlers. */
+    win->active = 0;
+  }
 
   /* Logic for setting previous value is documented on the #wmEvent struct,
    * see #wm_event_add_ghostevent for the implementation of logic this follows. */
   copy_v2_v2_int(win->runtime->eventstate->xy, event->xy);
 
-  if (event->type == MOUSEMOVE) {
+  if (event->type == MOUSEMOVE && !native_motion) {
     copy_v2_v2_int(win->runtime->eventstate->prev_xy, win->runtime->eventstate->xy);
     copy_v2_v2_int(event->prev_xy, win->runtime->eventstate->xy);
   }
@@ -449,6 +522,42 @@ void WM_main_add_notifier(uint type, void *reference)
   WM_event_add_notifier_ex(wm, nullptr, type, reference);
 }
 
+/** Remove one queued notifier (Angelo: shared by the single and the batch removal below). */
+static void wm_notifier_queue_remove(wmWindowManager *wm, wmNotifier &note)
+{
+  wm->runtime->notifier_queue_set.remove_contained(&note);
+
+  /* Remove unless this is being iterated over by the caller.
+   * This is done to prevent `wm->runtime->notifier_queue` accumulating notifiers
+   * that aren't handled which can happen when notifiers are added from Python scripts.
+   * see #129323. */
+  if (wm->runtime->notifier_current == &note) {
+    /* Don't remove because this causes problems for #wm_event_do_notifiers
+     * which may be looping on the data (deleting screens). */
+    wm_notifier_clear(&note);
+  }
+  else {
+    BLI_remlink(&wm->runtime->notifier_queue, &note);
+    MEM_delete(&note);
+  }
+}
+
+void WM_main_remove_notifier_references(const Set<const void *> &references)
+{
+  Main *bmain = G_MAIN;
+  wmWindowManager *wm = bmain->wm.first();
+
+  if (wm == nullptr || references.is_empty()) {
+    return;
+  }
+  /* What #WM_main_remove_notifier_reference does for each reference, in one pass. */
+  for (wmNotifier &note : wm->runtime->notifier_queue.items_mutable()) {
+    if (references.contains(note.reference)) {
+      wm_notifier_queue_remove(wm, note);
+    }
+  }
+}
+
 void WM_main_remove_notifier_reference(const void *reference)
 {
   Main *bmain = G_MAIN;
@@ -457,21 +566,7 @@ void WM_main_remove_notifier_reference(const void *reference)
   if (wm) {
     for (wmNotifier &note : wm->runtime->notifier_queue.items_mutable()) {
       if (note.reference == reference) {
-        wm->runtime->notifier_queue_set.remove_contained(&note);
-
-        /* Remove unless this is being iterated over by the caller.
-         * This is done to prevent `wm->runtime->notifier_queue` accumulating notifiers
-         * that aren't handled which can happen when notifiers are added from Python scripts.
-         * see #129323. */
-        if (wm->runtime->notifier_current == &note) {
-          /* Don't remove because this causes problems for #wm_event_do_notifiers
-           * which may be looping on the data (deleting screens). */
-          wm_notifier_clear(&note);
-        }
-        else {
-          BLI_remlink(&wm->runtime->notifier_queue, &note);
-          MEM_delete(&note);
-        }
+        wm_notifier_queue_remove(wm, note);
       }
     }
 
@@ -615,6 +710,7 @@ static void wm_event_timers_execute(bContext *C)
    * when calling code that assumes that there is always a window in the context (which many
    * operators do). */
   CTX_wm_window_set(C, wm->windows.first());
+  WM_angelo_wake_consume_for_timers();
   BLI_timer_execute();
   CTX_wm_window_set(C, nullptr);
 }
@@ -652,6 +748,10 @@ void wm_event_do_notifiers(bContext *C)
   /* Disable? - Keep for now since its used for window level notifiers. */
 #if 1
   /* Cache & catch WM level notifiers, such as frame change, scene/screen set. */
+  /* Angelo: the preview restart and frame updates run handlers and drivers, which can close any
+   * window: they run after this walk over the windows, never inside it. */
+  bool angelo_restart_previews = false;
+  Vector<wmWindow *> angelo_anim_windows;
   for (wmWindow &win : wm->windows) {
     Scene *scene = WM_window_get_active_scene(&win);
     bool do_anim = false;
@@ -681,14 +781,15 @@ void wm_event_do_notifiers(bContext *C)
           WM_window_title_refresh(wm, &win);
         }
         else if (note->data == ND_UNDO) {
-          ED_preview_restart_work(C);
+          angelo_restart_previews = true;
         }
       }
 
-      /* Angelo: a tooltip's text and size are built once, when it opens; one left open across an interface language
-       * or scale change keeps the old language and layout (1.0.8 top-bar suite: an Arabic tooltip in an English
-       * capture). Close it: the next hover builds it afresh. */
-      if (note->category == NC_UI && ELEM(note->data, ND_UI_LANG, ND_UI_FONT) &&
+      /* Angelo: language and scale changes close the old tooltip. Font file reloads notify the
+       * same region listeners as other font changes and keep the current hover. */
+      if (note->category == NC_UI &&
+          (note->data == ND_UI_LANG ||
+           (note->data == ND_UI_FONT && note->subtype != NS_UI_FONT_RELOAD)) &&
           ELEM(note->window, nullptr, &win))
       {
         WM_tooltip_clear(C, &win);
@@ -773,16 +874,27 @@ void wm_event_do_notifiers(bContext *C)
     }
 
     if (do_anim) {
-
-      /* XXX: quick frame changes can cause a crash if frame-change and rendering
-       * collide (happens on slow scenes), BKE_scene_graph_update_for_newframe can be called
-       * twice which can depsgraph update the same object at once. */
-      if (G.is_rendering == false) {
-        /* Depsgraph gets called, might send more notifiers. */
-        Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
-        ED_update_for_newframe(CTX_data_main(C), depsgraph);
-      }
+      angelo_anim_windows.append(&win);
     }
+  }
+
+  /* Angelo: after the walk; a window an earlier one's handlers closed is skipped. */
+  for (wmWindow *win : angelo_anim_windows) {
+    if (BLI_findindex(&wm->windows, win) == -1) {
+      continue;
+    }
+    CTX_wm_window_set(C, win);
+    /* XXX: quick frame changes can cause a crash if frame-change and rendering
+     * collide (happens on slow scenes), BKE_scene_graph_update_for_newframe can be called
+     * twice which can depsgraph update the same object at once. */
+    if (G.is_rendering == false) {
+      /* Depsgraph gets called, might send more notifiers. */
+      Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
+      ED_update_for_newframe(CTX_data_main(C), depsgraph);
+    }
+  }
+  if (angelo_restart_previews && CTX_wm_manager(C) == wm) {
+    ED_preview_restart_work(C);
   }
 
   BLI_assert(wm->runtime->notifier_current == nullptr);
@@ -799,6 +911,12 @@ void wm_event_do_notifiers(bContext *C)
      */
 
     wm->runtime->notifier_queue_set.remove_contained(note);
+    const bool font_notifier = (note->category == NC_UI && note->data == ND_UI_FONT);
+    if (font_notifier && note->subtype == NS_UI_FONT_RELOAD) {
+      WM_tooltip_font_reloaded();
+    }
+    wmWindow *const prev_drawable = font_notifier ? wm->runtime->windrawable : nullptr;
+    bool changed_dpi = false;
     for (wmWindow &win : wm->windows) {
       Scene *scene = WM_window_get_active_scene(&win);
       bScreen *screen = WM_window_get_active_screen(&win);
@@ -818,6 +936,12 @@ void wm_event_do_notifiers(bContext *C)
       else {
         /* XXX context in notifiers? */
         CTX_wm_window_set(C, &win);
+        if (font_notifier && win.runtime != nullptr && win.runtime->ghostwin != nullptr) {
+          /* Angelo: rewrapping a window's retained labels uses that window's own DPI, not
+           * whichever window happened to be drawable last. */
+          WM_window_dpi_set_userdef(&win);
+          changed_dpi = true;
+        }
 
 #  if 0
         printf("notifier win %d screen %s cat %x\n",
@@ -865,6 +989,12 @@ void wm_event_do_notifiers(bContext *C)
           }
         }
       }
+    }
+    if (changed_dpi && prev_drawable != nullptr &&
+        BLI_findindex(&wm->windows, prev_drawable) != -1 && prev_drawable->runtime != nullptr &&
+        prev_drawable->runtime->ghostwin != nullptr)
+    {
+      WM_window_dpi_set_userdef(prev_drawable);
     }
 
     MEM_delete(note);
@@ -1659,7 +1789,12 @@ static wmOperatorStatus wm_operator_exec(bContext *C,
       wm->op_undo_depth++;
     }
 
-    retval = op->type->exec(C, op);
+    {
+      /* Angelo: what a remap inside removes to break a dependency cycle reaches this
+       * operator's reports (#CollectionInstancingRepairReports). */
+      const CollectionInstancingRepairReports repairs(op->reports);
+      retval = op->type->exec(C, op);
+    }
     OPERATOR_RETVAL_CHECK(retval);
 
     if (op->type->flag & OPTYPE_UNDO && CTX_wm_manager(C) == wm) {
@@ -1705,7 +1840,12 @@ static wmOperatorStatus wm_operator_exec_notest(bContext *C, wmOperator *op)
     return retval;
   }
 
-  retval = op->type->exec(C, op);
+  {
+    /* Angelo: what a remap inside removes to break a dependency cycle reaches this
+     * operator's reports (#CollectionInstancingRepairReports). */
+    const CollectionInstancingRepairReports repairs(op->reports);
+    retval = op->type->exec(C, op);
+  }
   OPERATOR_RETVAL_CHECK(retval);
 
   return retval;
@@ -1965,7 +2105,12 @@ static wmOperatorStatus wm_operator_invoke(bContext *C,
         wm->op_undo_depth++;
       }
 
-      retval = op->type->invoke(C, op, &event_temp);
+      {
+        /* Angelo: what a remap inside removes to break a dependency cycle reaches this
+         * operator's reports (#CollectionInstancingRepairReports). */
+        const CollectionInstancingRepairReports repairs(op->reports);
+        retval = op->type->invoke(C, op, &event_temp);
+      }
       OPERATOR_RETVAL_CHECK(retval);
 
       if (op->type->flag & OPTYPE_UNDO && CTX_wm_manager(C) == wm) {
@@ -1977,7 +2122,12 @@ static wmOperatorStatus wm_operator_invoke(bContext *C,
         wm->op_undo_depth++;
       }
 
-      retval = op->type->exec(C, op);
+      {
+        /* Angelo: what a remap inside removes to break a dependency cycle reaches this
+         * operator's reports (#CollectionInstancingRepairReports). */
+        const CollectionInstancingRepairReports repairs(op->reports);
+        retval = op->type->exec(C, op);
+      }
       OPERATOR_RETVAL_CHECK(retval);
 
       if (op->type->flag & OPTYPE_UNDO && CTX_wm_manager(C) == wm) {
@@ -2968,8 +3118,12 @@ static eHandlerActionFlag wm_handler_operator_call(bContext *C,
       wm_region_mouse_co(C, event);
 
       /* Angelo: the event's own type, before a modal key map renames it
-       * (`wm_angelo_consumed_input.cc`). */
+       * (`wm_angelo_consumed_input.cc`), and whether it is the person's Tab
+       * (`angelo_tab_dispatch`). */
       const wmEventType event_type_orig = event->type;
+      /* No span for a modal an agent script started: its Tab is never the person's (N1). */
+      const bool angelo_tab = event->type == EVT_TABKEY && event->val == KM_PRESS &&
+                              !handler->angelo_from_agent;
 
       wmEvent_ModalMapStore event_backup;
       wm_event_modalkeymap_begin(C, op, event, &event_backup);
@@ -2985,7 +3139,18 @@ static eHandlerActionFlag wm_handler_operator_call(bContext *C,
       const bool angelo_agent_modal = handler->angelo_from_agent;
       angelo_agent_modal_depth += angelo_agent_modal ? 1 : 0;
       /* Warning, after this call all context data and 'event' may be freed. see check below. */
-      retval = ot->modal(C, op, event);
+      if (angelo_tab) {
+        angelo_tab_dispatch(win, true);
+      }
+      {
+        /* Angelo: what a remap inside removes to break a dependency cycle reaches this
+         * operator's reports (#CollectionInstancingRepairReports). */
+        const CollectionInstancingRepairReports repairs(op->reports);
+        retval = ot->modal(C, op, event);
+      }
+      if (angelo_tab) {
+        angelo_tab_dispatch(win, false);
+      }
       angelo_agent_modal_depth -= angelo_agent_modal ? 1 : 0;
       OPERATOR_RETVAL_CHECK(retval);
 
@@ -3329,10 +3494,12 @@ static eHandlerActionFlag wm_handler_fileselect_do(bContext *C,
         /* Angelo: an agent's file browser runs its operator as the agent's modal does (no typed path from it). */
         const int angelo_agent_fileselect = handler->angelo_from_agent ? 1 : 0;
         angelo_agent_modal_depth += angelo_agent_fileselect;
-        const wmOperatorStatus retval = wm_operator_undo_recovery_admit(
-                                            C, handler->op->type, handler->op->reports) ?
-                                            handler->op->type->exec(C, handler->op) :
-                                            OPERATOR_CANCELLED;
+        wmOperatorStatus retval = OPERATOR_CANCELLED;
+        if (wm_operator_undo_recovery_admit(C, handler->op->type, handler->op->reports)) {
+          /* Angelo: a remap the picked file leads to reports its cycle repairs to this operator. */
+          const CollectionInstancingRepairReports repairs(handler->op->reports);
+          retval = handler->op->type->exec(C, handler->op);
+        }
         angelo_agent_modal_depth -= angelo_agent_fileselect;
         OPERATOR_RETVAL_CHECK(retval);
 #ifdef WITH_PYTHON
@@ -3659,7 +3826,7 @@ static eHandlerActionFlag wm_handlers_do_gizmo_handler(bContext *C,
     if (ui::region_block_find_mouse_over(region, event->xy, true)) {
       if (gz != nullptr && event->type != EVT_GIZMO_UPDATE) {
         if (restore_highlight_unless_activated == false) {
-          WM_tooltip_clear(C, CTX_wm_window(C));
+          WM_tooltip_clear_on_motion(C, CTX_wm_window(C));
           wm_gizmomap_highlight_set(gzmap, C, nullptr, 0);
         }
       }
@@ -3721,7 +3888,7 @@ static eHandlerActionFlag wm_handlers_do_gizmo_handler(bContext *C,
     /* If no gizmos are/were active, don't clear tool-tips. */
     if (gz || prev.gz) {
       if ((prev.gz != gz) || (prev.part != part)) {
-        WM_tooltip_clear(C, CTX_wm_window(C));
+        WM_tooltip_clear_on_motion(C, CTX_wm_window(C));
       }
     }
 
@@ -4564,6 +4731,7 @@ void wm_event_do_handlers(bContext *C)
 {
   PRF_scope(ProfileCategory::Core);
   wmWindowManager *wm = CTX_wm_manager(C);
+  const bool simulate_events = (G.f & G_FLAG_EVENT_SIMULATE) != 0;
   BLI_assert(ED_undo_is_state_valid(C));
 
   wm->runtime->break_events_handling = false;
@@ -4659,6 +4827,17 @@ void wm_event_do_handlers(bContext *C)
 
       CTX_wm_window_set(C, &win);
 
+      const wmEvent *outer_dispatch = nullptr;
+      if (simulate_events) {
+        outer_dispatch = simulate_event_in_dispatch;
+        simulate_event_in_dispatch = event;
+      }
+      BLI_SCOPED_DEFER([&]() {
+        if (simulate_events) {
+          simulate_event_in_dispatch = outer_dispatch;
+        }
+      });
+
 #ifdef WITH_XR_OPENXR
       if (event->type == EVT_XR_ACTION) {
         wm_event_handle_xrevent(wm, &win, event, C);
@@ -4669,13 +4848,16 @@ void wm_event_do_handlers(bContext *C)
       }
 #endif
 
+      /* Angelo: a script control's tooltip also closes on window deactivation. */
+      WM_tooltip_script_event(C, &win, event);
+
       /* Clear tool-tip on mouse move. */
       if (screen->tool_tip && screen->tool_tip->exit_on_event) {
         if (ISMOUSE_MOTION(event->type)) {
           if (len_manhattan_v2v2_int(screen->tool_tip->event_xy, event->xy) >
               WM_EVENT_CURSOR_MOTION_THRESHOLD)
           {
-            WM_tooltip_clear(C, &win);
+            WM_tooltip_clear_on_motion(C, &win);
           }
         }
       }
@@ -4701,11 +4883,12 @@ void wm_event_do_handlers(bContext *C)
       }
 
       /* Check for a tool-tip. */
-      if (screen == WM_window_get_active_screen(&win)) {
-        if (screen->tool_tip && screen->tool_tip->timer) {
-          if ((event->type == TIMER) && (event->customdata == screen->tool_tip->timer)) {
-            WM_tooltip_init(C, &win);
-          }
+      if (event->type == TIMER && screen == WM_window_get_active_screen(&win)) {
+        WM_tooltip_script_timer(C, &win, event);
+        if (screen->tool_tip && screen->tool_tip->timer &&
+            event->customdata == screen->tool_tip->timer)
+        {
+          WM_tooltip_init(C, &win);
         }
       }
 
@@ -4834,7 +5017,7 @@ void wm_event_do_handlers(bContext *C)
       tevent.val = KM_NOTHING;
       tevent.prev_xy[0] = tevent.xy[0];
       tevent.prev_xy[1] = tevent.xy[1];
-      tevent.flag = eWM_EventFlag(0);
+      tevent.flag = WM_EVENT_CURSOR_REFRESH;
       wm_event_add_intern(&win, &tevent);
       win.addmousemove = 0;
     }
@@ -6352,16 +6535,20 @@ static void wm_event_prev_click_set(uint64_t event_time_ms,
   *r_event_state_prev_press_time_ms = event_time_ms;
 }
 
-static wmEvent *wm_event_add_mousemove(wmWindow *win, const wmEvent *event)
+static wmEvent *wm_event_add_mousemove(wmWindow *win,
+                                       const wmEvent *event,
+                                       const wmEvent *event_in_dispatch)
 {
   wmEvent *event_last = win->runtime->event_queue.last();
 
   /* Some painting operators want accurate mouse events, they can
    * handle in between mouse move moves, others can happily ignore
    * them for better performance. */
-  if (event_last && event_last->type == MOUSEMOVE) {
+  /* A dispatching event is still linked. Its position is the new move's origin, but handlers
+   * must keep seeing its original type and flags. */
+  if (event_last && event_last != event_in_dispatch && event_last->type == MOUSEMOVE) {
     event_last->type = INBETWEEN_MOUSEMOVE;
-    event_last->flag = eWM_EventFlag(0);
+    event_last->flag &= WM_EVENT_CURSOR_REFRESH | WM_EVENT_CURSOR_INACTIVE;
   }
 
   wmEvent *event_new = wm_event_add_intern(win, event);
@@ -6396,6 +6583,7 @@ static wmEvent *wm_event_add_mousemove_to_head(wmWindow *win)
 
   tevent.type = MOUSEMOVE;
   tevent.val = KM_NOTHING;
+  tevent.press_serial = 0; /* Copied from the last handled event: a key's, never a pointer's. */
   copy_v2_v2_int(tevent.prev_xy, tevent.xy);
 
   wmEvent *event_new = wm_event_add_intern(win, &tevent);
@@ -6594,6 +6782,7 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
 
   /* Initialize and copy state (only mouse x y and modifiers). */
   event = *event_state;
+  event.press_serial = 0; /* Only a keyboard event has one (#angelo_key_gesture). */
   event.flag = eWM_EventFlag(0);
 
   /**
@@ -6808,8 +6997,20 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
         event.flag |= WM_EVENT_IS_REPEAT;
       }
       event.val = (type == GHOST_kEventKeyDown) ? KM_PRESS : KM_RELEASE;
+      /* The physical key: GHOST's own, before the window manager maps it (both Super keys to one
+       * type) and numpad emulation maps the top row onto the keypad. */
+      const uint32_t gesture_key = kd->physical_key ?
+                                       blender::wm::KeyGestures::key_of_physical(kd->physical_key) :
+                                       blender::wm::KeyGestures::key_of_ghost(int(kd->key),
+                                                                              kd->from_ndof);
 
       wm_eventemulation(&event, false);
+      /* Its physical gesture, before any handler. */
+      angelo_key_gesture(&event,
+                         gesture_key,
+                         kd->is_repeat || kd->is_continuation,
+                         kd->is_inherited,
+                         kd->is_state_repair);
 
       /* Exclude arrow keys, escape, etc from text input. */
       if (type == GHOST_kEventKeyUp) {

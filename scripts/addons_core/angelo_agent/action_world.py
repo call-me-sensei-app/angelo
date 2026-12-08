@@ -156,3 +156,38 @@ def intended_image(extras):
     if uid is None:
         return None
     return next((image for image in bpy.data.images if int(image.session_uid) == uid), None)
+
+
+def stage_world(backend, stage):
+    """Give the stage scene a private copy of the bound World, without its environment image.
+
+    Only the supported background graph is copied; the live image is
+    recorded by session UID and assigned again at commit.
+    """
+    from . import stage_names
+    from .program_dependencies import _bpy
+    from .program_jobs import ProgramError
+    world = backend.scene.world
+    if world is None:
+        stage.extras["world_image_original"] = None
+        return
+    if world.library is not None or getattr(world, "override_library", None) is not None:
+        raise ProgramError("A linked World cannot be configured natively", code='UNSUPPORTED')
+    try:
+        graph = world_graph(world)
+    except WorldGraphError as error:
+        raise ProgramError(str(error), code='UNSUPPORTED') from error
+    image = graph["environment"].image if graph["environment"] is not None else None
+    stage.extras["world_image_original"] = int(image.session_uid) if image is not None else None
+    private = stage_names.hide(stage.extras, backend._track(stage, world.copy()), world.name)
+    # Users besides this stage: the bound scene alone means the copy takes the World's name at commit;
+    # otherwise the copy keeps a name of its own, reserved now. Commit corrects either if the users change.
+    users = world.users - int(stage.scene.world == world)
+    taken = lambda name: _bpy().data.worlds.get((name, None)) is not None  # noqa: E731
+    stage.extras[COMMITTED_NAME] = world.name if users <= 1 else stage_names.reserve(stage.extras, private, taken)
+    if private.node_tree is not None:
+        backend._track(stage, private.node_tree)
+    environment = world_graph(private)["environment"]
+    if environment is not None:
+        environment.image = None
+    stage.scene.world = private

@@ -42,9 +42,12 @@ void VKDescriptorSetTracker::update_descriptor_set(VKContext &context,
 
   update_resource_access_info(context, access_info, push_constants_buffer);
 
-  /* Can we reuse previous descriptor set. */
+  /* Can we reuse previous descriptor set. Require matching shader interface as well as layout
+   * because two shaders can share a VkDescriptorSetLayout with different slot-to-binding maps. */
   const VkDescriptorSetLayout shader_descriptor_set_layout = shader.vk_descriptor_set_layout_get();
+  const VKShaderInterface *shader_interface = &shader.interface_get();
   if (!state_manager.is_dirty && vk_descriptor_set_layout_ == shader_descriptor_set_layout &&
+      vk_shader_interface_ == shader_interface &&
       shader.push_constants.layout_get().storage_type_get() !=
           VKPushConstants::StorageType::BUFFER)
   {
@@ -52,6 +55,7 @@ void VKDescriptorSetTracker::update_descriptor_set(VKContext &context,
     return;
   }
   vk_descriptor_set_layout_ = shader_descriptor_set_layout;
+  vk_shader_interface_ = shader_interface;
   state_manager.is_dirty = false;
 
   VKDevice &device = VKBackend::get().device;
@@ -321,6 +325,7 @@ void VKDescriptorSetTracker::upload_descriptor_sets()
 {
   descriptor_sets.upload_descriptor_sets();
   vk_descriptor_set_layout_ = VK_NULL_HANDLE;
+  vk_shader_interface_ = nullptr;
 }
 
 /* -------------------------------------------------------------------- */

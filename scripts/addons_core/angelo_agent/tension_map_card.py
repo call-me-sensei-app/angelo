@@ -29,7 +29,7 @@ OPACITY = n_("Opacity")
 MATERIAL_HINT = n_("Materials read it with an Attribute node named \"{name}\" (EEVEE and Cycles).")
 REMOVE, DONE = n_("Remove"), n_("Done")
 WIDTH = 380
-INFO_KIND = "info"   # ui_kit_status.NOTICE_KINDS
+INFO_KIND, ERROR_KIND = "info", "error"   # ui_kit_status.NOTICE_KINDS
 SHOWN_NAMES = 3
 RANGES = (("stretch", STRETCH, logic.STRETCH_STEPS), ("compress", COMPRESS, logic.COMPRESS_STEPS),
           ("opacity", OPACITY, logic.OPACITY_STEPS))
@@ -37,19 +37,41 @@ RANGES = (("stretch", STRETCH, logic.STRETCH_STEPS), ("compress", COMPRESS, logi
 
 class TensionCard(kit.BaseCard):
     kind, modal, priority, cancel_action = KIND, False, 20, "done"
+    # The rest shape and Remove change the measured meshes' modifiers and attributes (scene data, an Undo step each):
+    # only while the card's window shows the scene it was opened for (card_scene). The overlay switch and its values
+    # are the 3D view's own settings.
+    scene_actions = frozenset({"rest", "key_pick", "capture", "remove"})
 
     def __init__(self, source):
         """``source``: ``snapshot()`` reads what the card shows; ``apply(action, value)`` changes it."""
         self.source = source
         self.picking = False   # The shape key list is open.
+        self._key_available = False   # Cached from layout/version/source-change snapshot (O(1) on nav hot path).
+        self.error, self._version = "", 0   # Why a choice did not run (card_scene.refused).
+
+    def _cache_key_available(self, state):
+        self._key_available = logic.rest_choice(state.rest_sources) == "SHAPE_KEY" and bool(state.shape_keys)
+        return self._key_available
+
+    def _key_picker_available(self):
+        return self._key_available
+
+    def _key_open(self):
+        return self.picking and self._key_available
+
+    def _close_picker(self):
+        self.picking = False
 
     def version(self):
-        return (self.source.snapshot(), self.picking, language())
+        state = self.source.snapshot()
+        self._cache_key_available(state)
+        return (state, self.picking, self.error, self._version, language())
 
     # -- layout --------------------------------------------------------------------------------------------------
     def layout(self, view, region_w, region_h, scale, ui):
         from .update_card import corner_plan
         state = self.source.snapshot()
+        self._cache_key_available(state)
         return kit.fit(lambda size: corner_plan(self._build(view, size, region_w, ui, state), region_w, region_h),
                        region_w, region_h, scale)
 
@@ -57,6 +79,9 @@ class TensionCard(kit.BaseCard):
         b = kit.Builder(view, scale, min(WIDTH * scale, region_w - 40 * scale), ui, padding=20)
         b.heading(iface_(TITLE), 17)
         b.paragraph(measuring(state), 12.5, kit.MUTED)
+        if self.error:   # Already translated (card_scene).
+            b.gap(10)
+            b.notice(ERROR_KIND, self.error)
         b.gap(12)
         b.toggle("show", None, iface_(SHOW), state.shown, caption=iface_(SHOW_CAPTION))
         rest = logic.rest_choice(state.rest_sources)
@@ -71,7 +96,8 @@ class TensionCard(kit.BaseCard):
             b.gap(6)
             if state.shape_keys:
                 b.select("key_open", None, [(name, name) for name in state.shape_keys], state.shape_key,
-                         open=self.picking, label=iface_(SHAPE_KEY), option_action="key_pick")
+                         open=self._key_open, available=self._key_picker_available, label=iface_(SHAPE_KEY),
+                         option_action="key_pick", close_action="key_close")
             else:
                 b.notice(INFO_KIND, iface_(NO_SHAPE_KEYS))
         elif rest == "ATTRIBUTE":
@@ -93,16 +119,24 @@ class TensionCard(kit.BaseCard):
 
     # -- input ---------------------------------------------------------------------------------------------------
     def act(self, action, value, host):
+        if action in self.scene_actions:
+            self.error = ""   # Not refused (card_scene): it runs in the card's own scene.
         if action == "key_open":
-            self.picking = not self.picking
+            self.picking = (not self.picking) and self._cache_key_available(self.source.snapshot())
+        elif action == "key_close":
+            self._close_picker()
         elif action == "key_pick":
-            self.picking = False
+            self._close_picker()
             self.source.apply("shape_key", value)
-        elif self.picking and action in {"done", "close", "dismiss"}:
-            self.picking = False   # Escape or a click beside the list closes the list first.
+        elif self._key_open() and action in {"done", "close", "dismiss"}:
+            self._close_picker()   # Escape or a click beside the list closes the list first.
         elif action in {"show", "rest", "capture", "stretch", "compress", "opacity"}:
             self.source.apply(action, value)
+            if action in {"rest", "capture"} and not self._cache_key_available(self.source.snapshot()) and self.picking:
+                self._close_picker()
         elif action == "remove":
+            self._key_available = False
+            self._close_picker()
             self.source.apply("remove", None)
             host.close("done")
             return

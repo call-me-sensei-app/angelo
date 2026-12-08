@@ -34,9 +34,11 @@ class RuntimeIdentityTests(unittest.TestCase):
     def test_the_bundled_runtime_beside_the_app_on_each_platform(self):
         mac = self.write("Angelo.app/Contents/Helpers/codex", b"mac runtime")
         win = self.write("Angelo/agent-runtime/codex.exe", b"windows runtime")
+        linux = self.write("Angelo-2.2.0-linux-x64/agent-runtime/codex", b"linux runtime")
         cases = [
             (self.root / "Angelo.app/Contents/MacOS/Angelo", "darwin", mac, b"mac runtime"),
             (self.root / "Angelo/angelo.exe", "win32", win, b"windows runtime"),
+            (self.root / "Angelo-2.2.0-linux-x64/blender", "linux", linux, b"linux runtime"),
         ]
         for binary, platform, path, content in cases:
             self.assertEqual(runtime_identity.identity(binary, environ={}, platform=platform),

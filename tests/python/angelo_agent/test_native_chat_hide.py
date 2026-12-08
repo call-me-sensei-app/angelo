@@ -35,17 +35,17 @@ def load():
 
 
 def area(pointer=7):
-    return SimpleNamespace(as_pointer=lambda: pointer, regions=[SimpleNamespace(type='WINDOW')])
+    return SimpleNamespace(as_pointer=lambda: pointer, session_uid=pointer, regions=[SimpleNamespace(type='WINDOW')])
 
 
 def window(pointer=1):
-    return SimpleNamespace(as_pointer=lambda: pointer, screen=SimpleNamespace(areas=[], is_temporary=False))
+    return SimpleNamespace(as_pointer=lambda: pointer, session_uid=pointer, screen=SimpleNamespace(areas=[], is_temporary=False))
 
 
 class HideTests(unittest.TestCase):
     def setUp(self):
         self.hide, self.bpy = load()
-        self.ui = SimpleNamespace(_dock_metadata={}, _layout_timer=None)
+        self.ui = SimpleNamespace(_dock_widened={}, _layout_timer=None)
         self.launcher = SimpleNamespace(settled=mock.Mock())
         self.policy = SimpleNamespace(layout_blocking=lambda window: False)
         modules = {"angelo_agent.ui": self.ui, "angelo_agent.chat_launcher": self.launcher,
@@ -66,13 +66,13 @@ class HideTests(unittest.TestCase):
         self.bpy.app.timers.register.assert_not_called()
 
     def run_inverse(self, steps):
-        self.ui._dock_metadata[7] = True
+        self.ui._dock_widened[7] = True
         target = window()
         self.bpy.context.window_manager.windows = [target]
         with mock.patch.object(self.hide.docking, "collapse_chat", return_value=iter(steps)) as collapse:
             self.hide.request_hide(target, area())
             collapse.assert_called_once_with(target, 7, True)
-            self.assertNotIn(7, self.ui._dock_metadata)
+            self.assertNotIn(7, self.ui._dock_widened)
             advance = self.bpy.app.timers.register.call_args.args[0]
             self.assertIs(self.ui._layout_timer, advance, "a move: tools, docks and mode switches wait for it")
             intervals = []
@@ -92,9 +92,10 @@ class HideTests(unittest.TestCase):
             raise RuntimeError("The adjacent editor boundaries no longer match chat")
         chat = area()
         chat.as_pointer = lambda: 7
+        chat.session_uid = 7
         target = window()
         target.screen = SimpleNamespace(areas=[chat])
-        self.ui._dock_metadata[7] = True
+        self.ui._dock_widened[7] = True
         self.bpy.context.window_manager.windows = [target]
         with mock.patch.object(self.hide.docking, "collapse_chat", return_value=steps()), mock.patch("builtins.print"):
             self.hide.request_hide(target, chat)
@@ -106,7 +107,7 @@ class HideTests(unittest.TestCase):
         self.launcher.settled.assert_called_once_with(1)
 
     def test_a_closed_window_ends_the_move(self):
-        self.ui._dock_metadata[7] = True
+        self.ui._dock_widened[7] = True
         with mock.patch.object(self.hide.docking, "collapse_chat", return_value=iter([0.05])):
             self.hide.request_hide(window(), area())
             advance = self.bpy.app.timers.register.call_args.args[0]

@@ -6,6 +6,7 @@
 
 #include "kernel/globals.h"
 
+#include "kernel/sample/branched_index.h"
 #include "kernel/sample/sobol_burley.h"
 #include "kernel/sample/tabulated_sobol.h"
 
@@ -61,6 +62,22 @@ ccl_device_forceinline uint3 blue_noise_indexing(KernelGlobals kg,
   }
   kernel_assert(false);
   return make_uint3(0, 0, 0);
+}
+
+/* Indexing for the samples a shader node takes several of within one path sample: see
+ * `sobol_branched_sequence_index`. */
+ccl_device_forceinline uint3 blue_noise_branched_indexing(KernelGlobals kg,
+                                                          const uint pixel_index,
+                                                          const uint sample,
+                                                          const uint branch,
+                                                          const uint num_branches)
+{
+  return sobol_branched_sequence_index(kernel_data.integrator.sampling_pattern,
+                                       kernel_data.integrator.blue_noise_sequence_length,
+                                       pixel_index,
+                                       sample,
+                                       branch,
+                                       num_branches);
 }
 
 ccl_device_forceinline float path_rng_1D(KernelGlobals kg,
@@ -129,6 +146,66 @@ ccl_device_forceinline float4 path_rng_4D(KernelGlobals kg,
 
   const uint3 index = blue_noise_indexing(kg, rng_pixel, sample);
   return sobol_burley_sample_4D(index.x, dimension, index.y, index.z);
+}
+
+/* Samples a shader node takes `num_branches` of within one path sample
+ * (`sobol_branched_sequence_index`). The tabulated Sobol pattern draws every pixel's samples from
+ * its own hashed pattern, so for it the branched index runs on in the pixel's own sequence. */
+ccl_device_forceinline float path_rng_branched_1D(KernelGlobals kg,
+                                                  const uint rng_pixel,
+                                                  const uint sample,
+                                                  const uint branch,
+                                                  const uint num_branches,
+                                                  const int dimension)
+{
+#ifdef __DEBUG_CORRELATION__
+  return (float)drand48();
+#endif
+
+  if (kernel_data.integrator.sampling_pattern == SAMPLING_PATTERN_TABULATED_SOBOL) {
+    return tabulated_sobol_sample_1D(kg, sample * num_branches + branch, rng_pixel, dimension);
+  }
+
+  const uint3 index = blue_noise_branched_indexing(kg, rng_pixel, sample, branch, num_branches);
+  return sobol_burley_sample_1D(index.x, dimension, index.y, index.z);
+}
+
+ccl_device_forceinline float2 path_rng_branched_2D(KernelGlobals kg,
+                                                   const uint rng_pixel,
+                                                   const uint sample,
+                                                   const uint branch,
+                                                   const uint num_branches,
+                                                   const int dimension)
+{
+#ifdef __DEBUG_CORRELATION__
+  return make_float2((float)drand48(), (float)drand48());
+#endif
+
+  if (kernel_data.integrator.sampling_pattern == SAMPLING_PATTERN_TABULATED_SOBOL) {
+    return tabulated_sobol_sample_2D(kg, sample * num_branches + branch, rng_pixel, dimension);
+  }
+
+  const uint3 index = blue_noise_branched_indexing(kg, rng_pixel, sample, branch, num_branches);
+  return sobol_burley_sample_2D(index.x, dimension, index.y, index.z);
+}
+
+ccl_device_forceinline float3 path_rng_branched_3D(KernelGlobals kg,
+                                                   const uint rng_pixel,
+                                                   const uint sample,
+                                                   const uint branch,
+                                                   const uint num_branches,
+                                                   const int dimension)
+{
+#ifdef __DEBUG_CORRELATION__
+  return make_float3((float)drand48(), (float)drand48(), (float)drand48());
+#endif
+
+  if (kernel_data.integrator.sampling_pattern == SAMPLING_PATTERN_TABULATED_SOBOL) {
+    return tabulated_sobol_sample_3D(kg, sample * num_branches + branch, rng_pixel, dimension);
+  }
+
+  const uint3 index = blue_noise_branched_indexing(kg, rng_pixel, sample, branch, num_branches);
+  return sobol_burley_sample_3D(index.x, dimension, index.y, index.z);
 }
 
 ccl_device_inline uint path_rng_pixel_init(KernelGlobals kg,

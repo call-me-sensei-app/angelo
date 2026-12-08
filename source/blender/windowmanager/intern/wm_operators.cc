@@ -89,6 +89,7 @@
 #include "ED_numinput.hh"
 #include "ED_screen.hh"
 #include "ED_undo.hh"
+#include "ED_util.hh"
 #include "ED_view3d.hh"
 
 #include "DEG_depsgraph_query.hh"
@@ -1494,6 +1495,11 @@ struct wmOpPopUp {
 /* Only invoked by OK button in popups created with #wm_block_dialog_create(). */
 static void dialog_exec_cb(bContext *C, wmOpPopUp *data, ui::Block *block)
 {
+  if (!UI_angelo_dialog_confirm_armed(block)) {
+    /* Angelo: a disclosing dialog not yet painted as built (a Return queued before its first frame):
+     * nothing runs and the dialog stays open, to be confirmed once seen. */
+    return;
+  }
   wmOperator *op;
   {
     /* Execute will free the operator.
@@ -4030,20 +4036,47 @@ static void WM_OT_memory_statistics(wmOperatorType *ot)
  * Use for material/texture/light ... etc.
  * \{ */
 
-struct PreviewsIDEnsureData {
-  bContext *C;
-  Scene *scene;
+/**
+ * Angelo: an ID to preview and the scene it was found through, by session UID. The walks only
+ * gather them; each is found again in Main before its requests, which run handlers and drivers
+ * that can free any ID (#previews_ensure_exec).
+ */
+struct PreviewsIDEnsureItem {
+  ID_Type id_type;
+  uint32_t session_uid;
+  uint32_t scene_session_uid; /* 0: none (the current scene). */
 };
 
-static void previews_id_ensure(bContext *C, Scene *scene, ID *id)
-{
-  BLI_assert(ELEM(GS(id->name), ID_MA, ID_TE, ID_IM, ID_WO, ID_LA));
+struct PreviewsIDEnsureData {
+  Scene *scene;
+  Vector<PreviewsIDEnsureItem> *items;
+};
 
-  /* Only preview non-library datablocks, lib ones do not pertain to this .blend file!
-   * Same goes for ID with no user. */
-  if (ID_IS_EDITABLE(id) && (id->us != 0)) {
-    ui::icon_render_id(C, scene, id, ICON_SIZE_ICON, false);
-    ui::icon_render_id(C, scene, id, ICON_SIZE_PREVIEW, false);
+/**
+ * Angelo: \a item's previews, each size checked and requested in turn: the ID and its scene found
+ * again first (\a finder), whether to render decided then (#ui::icon_render_id_would_render), as an
+ * earlier request's handlers can free or change any of them.
+ */
+static void previews_id_ensure(bContext *C, ED_IDsFoundAgain &finder, const PreviewsIDEnsureItem &item)
+{
+  for (const eIconSizes size : {ICON_SIZE_ICON, ICON_SIZE_PREVIEW}) {
+    ID *id = finder.find(C, item.id_type, item.session_uid);
+    if (id == nullptr) {
+      return;
+    }
+    BLI_assert(ELEM(GS(id->name), ID_MA, ID_TE, ID_IM, ID_WO, ID_LA));
+    /* Only preview non-library datablocks, lib ones do not pertain to this .blend file!
+     * Same goes for ID with no user. */
+    if (!ID_IS_EDITABLE(id) || (id->us == 0)) {
+      return;
+    }
+    if (!ui::icon_render_id_would_render(id, size)) {
+      continue;
+    }
+    Scene *scene = item.scene_session_uid ?
+                       reinterpret_cast<Scene *>(finder.find(C, ID_SCE, item.scene_session_uid)) :
+                       nullptr;
+    ui::icon_render_id(C, scene, id, size, false);
   }
 }
 
@@ -4060,8 +4093,8 @@ static int previews_id_ensure_callback(LibraryIDLinkCallbackData *cb_data)
 
   if (id && (id->tag & ID_TAG_DOIT)) {
     BLI_assert(ELEM(GS(id->name), ID_MA, ID_TE, ID_IM, ID_WO, ID_LA));
-    previews_id_ensure(data->C, data->scene, id);
     id->tag &= ~ID_TAG_DOIT;
+    data->items->append({GS(id->name), id->session_uid, data->scene->id.session_uid});
   }
 
   return IDWALK_RET_NOP;
@@ -4076,7 +4109,8 @@ static wmOperatorStatus previews_ensure_exec(bContext *C, wmOperator * /*op*/)
                          &bmain->worlds.cast<ID>(),
                          &bmain->lights.cast<ID>(),
                          nullptr};
-  PreviewsIDEnsureData preview_id_data;
+  Vector<PreviewsIDEnsureItem> items;
+  PreviewsIDEnsureData preview_id_data = {nullptr, &items};
 
   /* We use ID_TAG_DOIT to check whether we have already handled a given ID or not. */
   BKE_main_id_tag_all(bmain, ID_TAG_DOIT, false);
@@ -4084,7 +4118,6 @@ static wmOperatorStatus previews_ensure_exec(bContext *C, wmOperator * /*op*/)
     BKE_main_id_tag_listbase(lb[i], ID_TAG_DOIT, true);
   }
 
-  preview_id_data.C = C;
   for (Scene &scene : bmain->scenes) {
     preview_id_data.scene = &scene;
     ID *id = id_cast<ID *>(&scene);
@@ -4098,10 +4131,16 @@ static wmOperatorStatus previews_ensure_exec(bContext *C, wmOperator * /*op*/)
   for (int i = 0; lb[i]; i++) {
     for (ID &id : *lb[i]) {
       if (id.tag & ID_TAG_DOIT) {
-        previews_id_ensure(C, nullptr, &id);
         id.tag &= ~ID_TAG_DOIT;
+        items.append({GS(id.name), id.session_uid, 0});
       }
     }
+  }
+
+  /* Angelo: the requests run after the walks, each ID found again first (#PreviewsIDEnsureItem). */
+  ED_IDsFoundAgain finder;
+  for (const PreviewsIDEnsureItem &item : items) {
+    previews_id_ensure(C, finder, item);
   }
 
   return OPERATOR_FINISHED;

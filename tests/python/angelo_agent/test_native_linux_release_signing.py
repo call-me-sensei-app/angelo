@@ -75,7 +75,9 @@ class Case(unittest.TestCase):
         self.folder = Path(folder.name)
         self.signer = Signer()
         self.keys_path = self.folder / "linux_release_keys.json"
-        shutil.copyfile(release_manifest.KEYS_FILE, self.keys_path)
+        # The shipped list's own form with none of its keys: no test depends on which keys a release trusts.
+        shipped = json.loads(release_manifest.KEYS_FILE.read_text(encoding="utf-8"))
+        self.keys_path.write_text(json.dumps(dict(shipped, keys=[]), indent=2) + "\n", encoding="utf-8")
         self.feed_keys = self.folder / "update_keys.json"
         self.feed_keys.write_text(json.dumps({"keys": []}), encoding="utf-8")
         tool.add_key("rehearsal-1", self.signer.public_key(), self.keys_path, self.folder / "pub", self.feed_keys)
@@ -120,6 +122,9 @@ class KeyListTests(Case):
         for key_id, public in shipped.items():   # Each trusted key has its published minisign form.
             text = (tool.PUBLIC_KEYS_DIR / ("%s.pub" % key_id)).read_text(encoding="ascii")
             self.assertEqual(tool.read_minisign_public_key(text), public)
+        # Both ways, revoked keys included: no .pub without its list entry (a rehearsal key's, committed by mistake).
+        self.assertEqual(tool.check_published(release_manifest.KEYS_FILE, tool.PUBLIC_KEYS_DIR),
+                         sorted(entry["id"] for entry in document["keys"]))
 
     def test_no_key_fails_closed(self):
         empty = self.folder / "empty.json"
@@ -127,8 +132,10 @@ class KeyListTests(Case):
         root = self.signed_tree()
         self.refused(root, "no_keys", keys={})
         with redirect_stderr(io.StringIO()):
-            self.assertEqual(tool.main(["check-keys", "--keys", str(empty)], out=io.StringIO()), 1)
-        self.assertEqual(tool.main(["check-keys", "--keys", str(self.keys_path)], out=io.StringIO()), 0)
+            self.assertEqual(tool.main(["check-keys", "--keys", str(empty), "--public-dir", str(self.folder / "none")],
+                                       out=io.StringIO()), 1)
+        self.assertEqual(tool.main(["check-keys", "--keys", str(self.keys_path), "--public-dir",
+                                    str(self.folder / "pub")], out=io.StringIO()), 0)
 
     def test_add_key_writes_the_minisign_public_key(self):
         text = (self.folder / "pub/rehearsal-1.pub").read_text(encoding="ascii")
@@ -147,6 +154,61 @@ class KeyListTests(Case):
             tool.add_key("rehearsal-1", Signer().public_key(), self.keys_path, self.folder / "pub", self.feed_keys)
         with self.assertRaises(tool.feed_tool.FeedToolError):
             tool.feed_tool.public_from_pem(tool.feed_tool.key_file_text(other.seed))
+
+    def add_key_cli(self, pem_text, key_id="linux-2026-11"):
+        pem = self.folder / "linux-release-public.pem"
+        pem.write_text(pem_text, encoding="ascii")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stderr(err):
+            code = tool.main(["add-key", "--key-id", key_id, "--pem", str(pem), "--keys", str(self.keys_path),
+                              "--public-dir", str(self.folder / "pub")], out=out)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_add_key_refuses_an_empty_or_wrong_pem_and_changes_nothing(self):
+        """The ceremony's exported file is the only input: an empty file, a private key, a key of another algorithm
+        (an hsm key, which Cloud KMS offers only as P-256, P-384 or secp256k1) or anything else is refused, and
+        neither the list nor the published .pub is touched."""
+        p256 = base64.b64encode(bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200") + b"\x04"
+                                + os.urandom(64)).decode()
+        before = self.keys_path.read_bytes()
+        for label, text in (("empty", ""), ("not a PEM", "linux-release\n"),
+                            ("private key", tool.feed_tool.key_file_text(os.urandom(32))),
+                            ("P-256 public key", "-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n" % p256),
+                            ("Ed25519 key truncated", tool.feed_tool.public_pem(Signer().public_key())[:60])):
+            with self.subTest(label):
+                code, out, err = self.add_key_cli(text)
+                self.assertEqual(code, 1, out)
+                self.assertTrue(err.strip(), "a refusal says why")
+                self.assertEqual(self.keys_path.read_bytes(), before)
+                self.assertFalse((self.folder / "pub/linux-2026-11.pub").exists())
+
+    def test_add_key_prints_the_downloads_page_value_of_the_published_key(self):
+        signer = Signer()
+        code, out, _ = self.add_key_cli(tool.feed_tool.public_pem(signer.public_key()))
+        self.assertEqual(code, 0)
+        published = (self.folder / "pub/linux-2026-11.pub").read_text(encoding="ascii").splitlines()[1]
+        self.assertEqual(out.strip().splitlines()[-1],
+                         'WEBSITE LINUX_RELEASE_KEY = { id: "linux-2026-11", minisign: "%s" }' % published)
+        self.assertEqual(tool.read_minisign_public_key("untrusted comment: x\n%s\n" % published), signer.public_key())
+
+    def test_check_keys_needs_the_list_and_its_minisign_forms_to_agree(self):
+        pub = self.folder / "pub"
+        good = (pub / "rehearsal-1.pub").read_text(encoding="ascii")
+
+        def check():
+            with redirect_stderr(io.StringIO()):
+                return tool.main(["check-keys", "--keys", str(self.keys_path), "--public-dir", str(pub)],
+                                 out=io.StringIO())
+        self.assertEqual(check(), 0)
+        (pub / "rehearsal-1.pub").unlink()
+        self.assertEqual(check(), 1, "a listed key without its .pub")
+        (pub / "rehearsal-1.pub").write_text(tool.minisign_public_key("rehearsal-1", Signer().public_key()))
+        self.assertEqual(check(), 1, "a .pub holding another key")
+        (pub / "rehearsal-1.pub").write_text(good)
+        (pub / "rehearsal-9.pub").write_text(tool.minisign_public_key("rehearsal-9", Signer().public_key()))
+        self.assertEqual(check(), 1, "a .pub the list does not hold")
+        (pub / "rehearsal-9.pub").unlink()
+        self.assertEqual(check(), 0)
 
     def test_a_revoked_key_is_not_trusted(self):
         document = json.loads(self.keys_path.read_text(encoding="utf-8"))
@@ -219,6 +281,19 @@ class ManifestTests(Case):
         renamed = root.parent / "Angelo-2.1.0-linux-x64-copy"
         root.rename(renamed)
         self.refused(renamed, "wrong_release")
+
+    def test_an_installed_folder_is_checked_by_contents_whatever_its_name(self):
+        # The updater swaps a release into the person's own folder, so that folder keeps its first name.
+        root = self.signed_tree()
+        installed = root.parent / "Angelo-2.0.0-linux-x64"
+        root.rename(installed)
+        self.assertEqual(release_manifest.check_contents(installed, VERSION, self.keys), "rehearsal-1")
+        with self.assertRaises(release_manifest.ManifestError) as caught:
+            release_manifest.check_contents(installed, "2.1.1", self.keys)
+        self.assertEqual(caught.exception.code, "wrong_release")
+        (installed / "extra.txt").write_text("not released")
+        with self.assertRaises(release_manifest.ManifestError):
+            release_manifest.check_contents(installed, VERSION, self.keys)
 
     def test_a_signature_file_must_say_version_1_as_a_number(self):
         root = self.signed_tree()
@@ -326,7 +401,9 @@ class SplitSigningTests(Case):
         for required in ("sign-manifest", "check-tree", "verify-tarball", "refused: a changed file",
                          "refused: a top folder a group may write",
                          "refused: a tarball without its top folder's entry",
-                         "refused: a changed byte in the tarball", "refused: another key signs"):
+                         "refused: a changed byte in the tarball", "refused: another key signs",
+                         "minisign SHA256SUMS", "updater check SHA256SUMS",
+                         "refused: a changed SHA256SUMS (updater check)"):
             self.assertIn(required, names)
         self.assertTrue(next(s for s in steps if s["step"] == "verify-tarball")["line"].startswith(
             "PASS verify-tarball Angelo-2.1.0-linux-x64.tar.xz sha256 "))
@@ -501,7 +578,7 @@ class TarballTests(Case):
     def test_the_pass_lines_name_the_key_list_they_used(self):
         tarball = self.pack(self.signed_tree())
         keys_hash = tool.file_sha256(self.keys_path)
-        for argv in (["check-keys", "--keys", str(self.keys_path)],
+        for argv in (["check-keys", "--keys", str(self.keys_path), "--public-dir", str(self.folder / "pub")],
                      ["verify-tarball", str(tarball), "--version", VERSION, "--keys", str(self.keys_path)],
                      ["check-tree", "--tree", str(self.folder / "dist" / ROOT_NAME), "--version", VERSION,
                       "--keys", str(self.keys_path)]):

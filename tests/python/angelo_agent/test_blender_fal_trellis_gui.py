@@ -115,7 +115,7 @@ def press(x, y, kind='LEFTMOUSE'):
     x, y = qa_hit.xy(qa_hit.mirrored_about(view().get("mirror")), r, x, y)   # Studio layout, mirrored as drawn.
     event = SimpleNamespace(type=kind, value='PRESS', mouse_x=x, mouse_y=y, mouse_prev_y=y,
                             unicode="", ctrl=False, oskey=False, alt=False, shift=False)
-    handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=target.as_pointer(), focus_area=None,
+    handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=target.session_uid, focus_area=None,
                                    dragging=False)
     with bpy.context.temp_override(window=target, area=area, region=r):
         studio.ANGELO_OT_studio_input.modal(handler, bpy.context, event)
@@ -166,13 +166,21 @@ def export_glb():
         shape.to_mesh(mesh)
         shape.free()
         scene.collection.objects.link(bpy.data.objects.new("QA chair", mesh))
-        with bpy.context.temp_override(window=main_window(), scene=scene):
+        from angelo_agent.engine_export_state import preserve_window
+        # The exporter sets the window's scene to the one it exports: the window keeps its own scene and layer.
+        with preserve_window(main_window()), bpy.context.temp_override(window=main_window()), \
+                bpy.context.temp_override(scene=scene):
             bpy.ops.export_scene.gltf(filepath=str(OUT / "trellis.glb"), export_format='GLB', use_active_scene=True)
     finally:
         for item in list(scene.collection.objects):
             bpy.data.objects.remove(item)
         bpy.data.scenes.remove(scene)
-    return (OUT / "trellis.glb").read_bytes()
+    data = (OUT / "trellis.glb").read_bytes()
+    gltf = json.loads(data[20:20 + int.from_bytes(data[12:16], "little")])   # The GLB's JSON chunk.
+    nodes = [node.get("name") for node in gltf["nodes"]]
+    if "QA chair" not in nodes:   # A GLB of the window's scene imports too: it must be this one.
+        raise AssertionError("the GLB holds %s, not this scene's QA chair" % nodes)
+    return data
 
 
 def fake_fal(glb):

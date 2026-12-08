@@ -890,7 +890,9 @@ since linked data still used it, has every local user moved to the copy, so a
 cycle is made local whole, BREAKIT-C7A-12 M2; a library override of such data
 becomes plain local data, since an override of local data is a corrupt file,
 BREAKIT-C7A-12 M1; packed linked fonts and Volumes follow the rules for fonts
-and Volumes below, whoever made the library). Packed data that only data
+and Volumes below, whoever made the library). If Blender renews the session
+number of an ID or its shape keys in place, the merge records the new number
+for cleanup and saved-file verification. Packed data that only data
 linked, not packed, from the person's own libraries uses (an Essentials node
 group their asset uses, which Blender packs by default) cannot be made local
 and refuses the merge, saying so. Plain Blender 5.3 crashed on Redo after an
@@ -933,7 +935,9 @@ L5). The private folders are the file tools' own
 (``private_roots``, registered folders and families, and the part's folder),
 compared by folder identity, so a case, Unicode or link spelling is the same
 folder (a folder holding Angelo's owner file is one wherever it was moved);
-the chat's default workspace is not one, as for the file tools. In text, a
+the own folders of the merge's chats (the lead's and its workers',
+``chat_workspace``) are not ones, as for the file tools; every other chat's
+folder is. In text, a
 path is found by any spelling of its folder (both Unicode forms, from the home
 folder (``~``, ``~user``), through any environment variable whose value is the
 folder, one it is in or one inside it (``$V``, ``${V}``, ``%V%``, ``$env:V``,
@@ -1194,7 +1198,8 @@ worker-to-Angelo request ``{rseq, request}`` on the worker's channel) and
 return a ``RelayedProcess`` with the ``Popen`` surface the transports use. Angelo
 (``runtime_service``) rebuilds the command and environment with the window's
 own builders from its own settings and key for the chat's connection; from the
-worker it takes only the runtime kind, the chat's workspace and, for Claude,
+worker it takes only the runtime kind, the chat's provider working directory
+(``Controller.runtime_folder``) and, for Claude,
 arguments that ``claude_transport.launch_values`` proves ``claude_arguments``
 builds (no other flag, tool, settings or MCP value). A Codex API-key chat is
 signed in by Angelo (``initialize``, ``account/login/start``) before the relay
@@ -1209,7 +1214,7 @@ crosses with the answer (``SCM_RIGHTS``) or a pair of named pipes on Windows,
 with ``{"line"}`` frames (up to 64 MiB) and an ``exit`` frame; the child's
 stderr stays in Angelo. ``runtime_filter`` passes only what the providers send
 (Codex: ``initialize``, ``account/read``, ``config/read``, ``model/list``,
-``thread/start|resume|fork`` read-only in the chat's workspace on the
+``thread/start|resume|fork`` read-only in the chat's provider working directory on the
 connection's own model provider (``thread/start`` naming no thread),
 ``turn/start|interrupt`` whose ``input`` is only ``text`` items and
 ``localImage`` files that resolve, after links, inside the chat's reference
@@ -1938,6 +1943,68 @@ state field only while a chat plans; the feature guide gains its ``plan`` entry 
 tool, kind or field changed; every call valid under 58 is still valid. The coordinator approved these deltas on the
 branch (2026-11-18: +14, +71, +84, code mode +1,187); merged over toolset 58 the code-mode declaration measures +1,317.
 
+Toolset 66 (Angelo 2.2.0, over 65; renumbered at integration) adds the deferred ``angelo_engine_export``
+(``engine_export.rst``): an FBX or glTF for Unity, Unreal or Godot written with the engine's preset into the chat's
+file workspace (a card; window only), then read back and compared with the scene; its result carries ``verdict`` and
+the preflight and read-back findings grouped as ``angelo_engine_check``'s. ``angelo_engine_check`` and
+``angelo_engine_fix`` take ``GODOT`` with ``FBX``. Measured on its branch over toolset 64 (``coverage_prefix.py --parallel-on``):
+every tool declared in full for Codex 110,665 -> 111,418 B (+753; ``DECLARED_TOOLS_BUDGET_BYTES`` 110,675 -> 111,428);
+Codex code-mode tools 115,093 -> 115,866 B ON (109,639 -> 110,412 OFF); instructions unchanged. Merged over toolset 63's
+attachment tool: Claude's plan schema 57,427 -> 57,450 B ON (57,357 -> 57,380 OFF; +23: the deferred name;
+``PLAN_BUDGET_BYTES`` 57,440 -> 57,460); Codex code-mode tools 117,570 B ON (112,116 OFF). The export schema's own
+target enum (no ``WEB``, which it refused) then takes every tool declared in full to 111,412 B and code-mode tools to
+117,564 B ON (112,110 OFF); its description, trimmed to what changes a call, then takes them to 111,315 B and
+117,467 B ON (112,013 OFF). Every call valid under 64 is still valid.
+
+Toolset 65 (Angelo 2.2.0, over 64; renumbered at integration): ``angelo_engine_fix``'s ``code`` enum gains ``clip_outside_range``
+(``fbx_io.rst``, "The engine preflight"): a one-take FBX profile (Unity's) that would cut an animation at the scene's
+frame range, fixed by widening the range (``fit_scene_range``). Measured on its branch over toolset 62 (``coverage_prefix.py``,
+compact JSON): every tool declared in full (voice) 110,644 -> 110,665 B (+21: the enum value;
+``DECLARED_TOOLS_BUDGET_BYTES`` 110,654 -> 110,675); Codex code-mode tools 115,072 -> 115,093 B ON (109,618 -> 109,639
+OFF); Claude's plan schema (57,402 B ON) and both instructions unchanged. No existing tool, kind or field changed;
+every call valid under 63 is still valid.
+
+Toolset 63 (Angelo 2.2.0, over 62; renumbered at integration) adds the deferred ``angelo_attachment_file`` (``agent_chat.rst``, "Using an
+attachment in the scene"): a picture or model the person gave the chat (an attachment by its reference id, or one in
+a folder attached as context) brought into the scene by Angelo itself, a picture as a packed ``image`` and a model as
+imported ``objects`` in a new collection, one Undo step and a scene change, never a file path; never declared to voice
+threads, collaborators, an outside app's conversation or a typed plan's batch. The attached-file
+context and ``angelo_read_reference`` no longer carry a snapshot's private path, a turn with attachments ends with the
+route sentence (``attachment_file.ROUTE``), and ``angelo_context_folder``'s description names the route. Measured on its branch over
+toolset 61, before toolset 62's bake pieces (``coverage_prefix.py``, compact JSON): Claude's plan schema 57,332 -> 57,357 B OFF (57,402 -> 57,427 ON;
++25: the deferred name; ``PLAN_BUDGET_BYTES`` 57,410 -> 57,440); Codex code-mode tools 109,618 -> 110,432 B OFF
+(115,072 -> 115,886 ON; +814: the declaration in the ``more`` namespace and the folder tool's sentence); Claude's
+instructions 14,805 -> 14,906 B and Codex's 15,774 -> 15,875 B (a Codex team plan thread's 26,609 -> 26,710; +101: the
+person's other folders reach the chat only when they attach one, ``Folder as context``); every tool declared in full
+(voice) unchanged. No existing tool, kind or field changed; every call valid under 61 is still valid.
+
+Toolset 62 (Angelo 2.2.0, over 61; renumbered at integration) adds ``pairs``, ``atlas``, ``mesh_maps`` and
+``pack_files`` to the job tool's ``BAKE_MAPS`` (``long_jobs.rst``, "Texture sets"): several high-to-low pieces in one
+job, one texture set for several objects, mesh maps for texturing and custom packed files, which the agent could not
+otherwise make. No sentence of their own: the
+feature lookup (``bake_maps``) explains them with an example. Measured over 61: Codex dynamic tools 109,740 -> 110,384 B
+(+644, of which +189 types a pair's handles as object handles so their short forms resolve;
+``DECLARED_TOOLS_BUDGET_BYTES`` 109,750 -> 110,394); program reference 15,704 -> 15,865 B, Claude's appended
+instructions 14,805 -> 14,966 B and a Codex team-plan thread's instructions 26,609 -> 26,770 B (+161 each: the fields
+in the job tool's TypeScript). Return: two pieces in one job instead of two take one approval instead of two and 8%
+less job time (median 7.13 s, 7.11-7.16, against 7.76 s, 7.74-7.83; one shared set 7.73 s, 7.70-7.75; n = 7 each on
+the lane VM, ``benchmark_bake_pairs.py``: one warm-up trial of every arm left out by that rule, the measured
+distances' caches cleared before every trial, the order alternating each round). A pair's target, sources and cage are
+pointers, each the handle or ``{"object": handle}`` as every pointer takes (``action_schema_types.POINTER``): Codex
+dynamic tools 110,485 B (budget 110,495), Claude's appended instructions 15,021 B, a Codex team-plan thread's 26,761 B.
+``targets`` is declared too, for one texture set of objects baked from their own surfaces (with ``atlas``; without it
+the refusal names the route, one job per object): the card made such a set and the agent could not. Codex dynamic
+tools 110,628 B (+143, budget 110,638), Claude's appended instructions 15,039 B, a Codex team-plan thread's 26,779 B.
+A pair's objects are ``action_schema_types.POINTER`` itself, which takes a ``$alias`` and either handle length too:
+Codex dynamic tools 110,644 B (+16, budget 110,654), measured on the merged tree with parallel edit off and on alike.
+Toolset 64 (Angelo 2.2.0, over 63; renumbered at integration): ``light_maps`` and ``node_maps`` (Cycles' lighting
+bakes and a shader node's output as files, ``long_jobs.rst``,
+"Lighting maps" and "Node maps"; a node map's card-only file ``name`` is not declared; the pass rules in one sentence):
+Codex dynamic tools 111,422 B (+778 with review r2's pass rules, budget 111,424), Claude's appended instructions 15,353 B (+215), a Codex team-plan thread's 27,095 B (+215).
+Angelo 2.3.0 keeps only what the schema cannot say (passes default to all, Shadow none, Combined no Colour): the finer
+pass rules are refused with their fix (``bake_maps_extra.check_light``), never a wrong map. Codex dynamic tools
+114,968 -> 114,857 B on the 2.3.0 tree (-111, budget 114,889).
+
 Toolset 61 (Angelo 2.1.0, over 60) adds several folders per chat and the deferred ``angelo_context_folder_write``
 (``agent_chat.rst``, "Folder as context"): text files in the chat's working folder, never declared to voice threads,
 collaborators, an outside app's conversation or a typed plan's batch; ``angelo_context_folder`` takes a ``folder``
@@ -2089,7 +2156,7 @@ thread's instructions name the family in the deferred list (+14 B) and declare t
 in the ``more__`` namespace; voice threads never declare them (they would add
 8.6 KB to every voice request). Their pictures go with the result once, as
 staged previews' (``plan_recovery.PREVIEW_IMAGE_TOOLS``). When the person
-chooses **Work on hands** in the + menu, that request's observation carries
+chooses :menuselection:`+ --> Rig --> Work on hands`, that request's observation carries
 ``hands``: the inspection and the guidance (an event key, sent once). No
 existing tool, kind, field or check changed; every call valid under 42 is still
 valid. A Codex thread recorded under 42 starts fresh with the bounded handoff,
@@ -2962,6 +3029,30 @@ plans already continue after an item that changed nothing (`Codex typed
 plans`_). ``test_native_turn_recovery.py`` and ``test_native_script_errors.py``
 cover the rule on both runtimes.
 
+An unknown action kind
+~~~~~~~~~~~~~~~~~~~~~~
+
+A native program operation whose ``kind`` is not a documented action is refused
+(``action_catalog.validate_operation``) with the nearest documented kinds and the
+lookup that gives their parameters (``action_kind_suggest``): "Choose a documented
+native action kind: the operation's "kind" is not one. Nearest: transform,
+transform_apply. angelo_agent_capabilities with family ACTIONS and these names
+gives their exact parameters." A bare refusal named no kind, so a model that
+guessed a name could only guess again (recorded: qwen3:8b on a personal Ollama
+server sent ``angelo_set_transform`` three times, then applied the move live with
+another tool). Nearness comes from the catalog's names alone: character
+similarity, words in common in any order, and a word shared with few kinds' names
+(a family: ``light_create``, ``light_configure``), with Angelo's own ``angelo_``
+tool prefix set aside; at most three are named, none below the cut-off, and a name
+near nothing is said as such. A missing kind is matched from the operation's other
+top-level strings, the target's handle aside, since a model may name the action
+under another key ("tool": "angelo_set_transform" gets "its "tool" value names an
+action. Nearest kinds: transform, transform_apply", recorded in the 2026-11-26
+A/B); with none near a kind, the refusal gives the lookup alone. The refusal never
+echoes what the model sent (an unknown kind is never echoed,
+``test_native_typed_refusals``); it names a key only when that is a short
+identifier. The sentence keeps its opening, which callers and tests match.
+
 Operations the host refused alone
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -3469,6 +3560,10 @@ message against it:
   mode is enforced at each tool's dispatch either way; the line only tells the
   model, so a person's switch (Read only to Ask) reaches it at the next request
   instead of the model going by its earlier refusals (2.0.1 acceptance rerun).
+  A planning chat (Read only with ``planning`` set) has its own line, *Planning,
+  read only*, with how a planning turn ends (``planning_spec.PLANNING_NOTE``:
+  ``angelo_plan`` ``PROPOSE``, shown as a card), whichever route started
+  planning (`plan_mode.rst <plan_mode.rst>`_, "What the model sees").
 * Observation: one line when its content (without timing values) is identical
   to the last one received; otherwise its event fields
   (``changes_since_last_turn``, ``mentions``, ``recently_changed``), the

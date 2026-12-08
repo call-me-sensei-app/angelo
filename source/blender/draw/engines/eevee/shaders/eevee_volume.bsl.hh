@@ -230,53 +230,55 @@ void scatter_main([[resource_table]] Scatter &srt,
 
   float3 s_scattering = imageLoadFast(props.in_scattering_img, froxel).rgb;
 
-  float offset = sampling.rng_1D_get(SAMPLING_VOLUME_W);
-  float jitter = volume_froxel_jitter(froxel.xy, offset);
-  float3 uvw = (float3(froxel) + float3(0.5f, 0.5f, 0.5f - jitter)) *
-               uni.uniform_buf.volumes.inv_tex_size;
-  float3 vP = volume_jitter_to_view(uni, view, uvw);
+  if (!all(equal(s_scattering, float3(0.0f)))) {
+    float offset = sampling.rng_1D_get(SAMPLING_VOLUME_W);
+    float jitter = volume_froxel_jitter(froxel.xy, offset);
+    float3 uvw = (float3(froxel) + float3(0.5f, 0.5f, 0.5f - jitter)) *
+                 uni.uniform_buf.volumes.inv_tex_size;
+    float3 vP = volume_jitter_to_view(uni, view, uvw);
 
-  float3 P = view.point_view_to_world(vP);
-  float3 V = view.world_incident_vector(P);
+    float3 P = view.point_view_to_world(vP);
+    float3 V = view.world_incident_vector(P);
 
-  float phase = imageLoadFast(props.in_phase_img, froxel).r;
-  float phase_weight = imageLoadFast(props.in_phase_weight_img, froxel).r;
-  /* Divide by phase total weight, to compute the mean anisotropy. */
-  float s_anisotropy = phase / max(1.0f, phase_weight);
+    float phase = imageLoadFast(props.in_phase_img, froxel).r;
+    float phase_weight = imageLoadFast(props.in_phase_weight_img, froxel).r;
+    /* Divide by phase total weight, to compute the mean anisotropy. */
+    float s_anisotropy = phase / max(1.0f, phase_weight);
 
-  float3 direct_radiance = float3(0.0f);
+    float3 direct_radiance = float3(0.0f);
 
-  if (srt.constants.use_volume_light) [[static_branch]] {
-    if (reduce_max(s_scattering) > 0.0f) {
-      volume::LightEvalCtx ctx = {
-          .radiance = float3(0.0f),
-          .P = P,
-          .V = V,
-          .anisotropy = s_anisotropy,
-      };
+    if (srt.constants.use_volume_light) [[static_branch]] {
+      if (reduce_max(s_scattering) > 0.0f) {
+        volume::LightEvalCtx ctx = {
+            .radiance = float3(0.0f),
+            .P = P,
+            .V = V,
+            .anisotropy = s_anisotropy,
+        };
 
-      float2 pixel = ((float2(froxel.xy) + 0.5f) * uni.uniform_buf.volumes.inv_tex_size.xy) *
-                     uni.uniform_buf.volumes.main_view_extent;
+        float2 pixel = ((float2(froxel.xy) + 0.5f) * uni.uniform_buf.volumes.inv_tex_size.xy) *
+                       uni.uniform_buf.volumes.main_view_extent;
 
-      light::foreach_visible(srt.light_data, pixel, vP.z, ctx, srt);
-      direct_radiance = ctx.radiance;
+        light::foreach_visible(srt.light_data, pixel, vP.z, ctx, srt);
+        direct_radiance = ctx.radiance;
+      }
     }
+
+    float3 indirect_radiance = srt.volume_lightprobe_eval(sampling, P, V, s_anisotropy).xyz;
+
+    direct_radiance *= s_scattering;
+    indirect_radiance *= s_scattering;
+
+    float clamp_direct = uni.uniform_buf.clamp.volume_direct;
+    float clamp_indirect = uni.uniform_buf.clamp.volume_indirect;
+    direct_radiance = colorspace::brightness_clamp_max(direct_radiance, clamp_direct);
+    indirect_radiance = colorspace::brightness_clamp_max(indirect_radiance, clamp_indirect);
+
+    direct_radiance *= uni.uniform_buf.clamp.direct_scale;
+    indirect_radiance *= uni.uniform_buf.clamp.indirect_scale;
+
+    scattering += direct_radiance + indirect_radiance;
   }
-
-  float3 indirect_radiance = srt.volume_lightprobe_eval(sampling, P, V, s_anisotropy).xyz;
-
-  direct_radiance *= s_scattering;
-  indirect_radiance *= s_scattering;
-
-  float clamp_direct = uni.uniform_buf.clamp.volume_direct;
-  float clamp_indirect = uni.uniform_buf.clamp.volume_indirect;
-  direct_radiance = colorspace::brightness_clamp_max(direct_radiance, clamp_direct);
-  indirect_radiance = colorspace::brightness_clamp_max(indirect_radiance, clamp_indirect);
-
-  direct_radiance *= uni.uniform_buf.clamp.direct_scale;
-  indirect_radiance *= uni.uniform_buf.clamp.indirect_scale;
-
-  scattering += direct_radiance + indirect_radiance;
 
   if (uni.uniform_buf.volumes.history_opacity > 0.0f) {
     /* Temporal reprojection. */

@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Angelo Contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Actual ProcessOwner observation control flow with modeled rows; no OS reads/signals/browser."""
+"""Actual ProcessOwner observation control flow with modeled rows; no OS reads/signals/browser.
+
+A modeled snapshot sequence feeds both the table read (``snapshot``) and each candidate's own record (``process``), as
+the kernel reads do; ``arguments_text`` stands for the one argument read (a missing PID: unreadable). Proof is the
+kernel identity pinned at spawn or by parentage (``proven``), never a marker."""
 import suite_isolation  # noqa: F401
 
 from contextlib import ExitStack
@@ -13,12 +17,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts/addons_cor
 from angelo_agent import fab_browser_ownership as owned
 
 PROGRAM = '/Applications/OwnershipFixture.app/Contents/MacOS/Chrome'
-MARKER = 'd' * 32
 
 
-def row(*, start='original birth', program=PROGRAM):
+def row(*, start='1795692750000000', program=PROGRAM):
     return dict(pid=702, parent=701, group=701, start=start, program=program, zombie=False)
 
+
+import fab_posix_facts  # noqa: E402  Linux runs these macOS-fact stand-ins on macOS's readers.
+setUpModule, tearDownModule = fab_posix_facts.module_fixture()
 
 class Clock:
     def __init__(self):
@@ -35,19 +41,18 @@ class Clock:
 
 class OwnershipObservationRaceTests(unittest.TestCase):
     def owner(self, *, pinned=True):
-        owner = owned.ProcessOwner(701, MARKER, PROGRAM, '/private/fixture-owned-profile')
+        owner = owned.ProcessOwner(701, PROGRAM, '/private/fixture-owned-profile')
         if pinned:
-            owner.known[702] = owned.identity(row())
+            owner.known[702] = owner.proven[702] = owned.identity(row())
         return owner
 
-    def environment(self, stack, snapshots, markers=(True, False)):
+    def environment(self, stack, snapshots, arguments=None):
         clock = Clock()
         stack.enter_context(patch.object(owned, 'time', clock))
         snapshot = stack.enter_context(patch.object(owned, 'snapshot', side_effect=snapshots))
-        if callable(markers):
-            marker = stack.enter_context(patch.object(owned, 'marker_and_profile', side_effect=markers))
-        else:
-            marker = stack.enter_context(patch.object(owned, 'marker_and_profile', return_value=markers))
+        stack.enter_context(patch.object(owned, 'process', side_effect=lambda pid, deadline: snapshot(deadline).get(pid)))
+        readable = lambda pids, deadline: {pid: PROGRAM + ' --type=renderer' for pid in pids}
+        marker = stack.enter_context(patch.object(owned, 'arguments_text', side_effect=arguments or readable))
         kill = stack.enter_context(patch.object(owned.os, 'kill'))
         return clock, snapshot, marker, kill
 
@@ -77,7 +82,7 @@ class OwnershipObservationRaceTests(unittest.TestCase):
         owner = self.owner(pinned=False)
         with ExitStack() as stack:
             clock, snapshot, marker, kill = self.environment(
-                stack, [{702: row()}, {702: row(start='different observed birth')}, {}, {}])
+                stack, [{702: row()}, {702: row(start='1795692760000000')}, {}, {}])
             owner.drain()
             kill.assert_not_called()
         self.assertEqual(owner.known, {})
@@ -85,15 +90,16 @@ class OwnershipObservationRaceTests(unittest.TestCase):
         self.assertEqual(marker.call_count, 1)
         self.assertEqual(clock.waits, [.05])
 
-    def test_retry_returns_owned_rows_only_after_a_new_full_coherent_marker_inspection(self):
+    def test_retry_returns_owned_rows_only_after_a_new_full_coherent_inspection(self):
         owner = self.owner(pinned=False)
+        owner.proven[702] = owned.identity(row())   # Proved earlier (parentage), not yet seen by this drain.
         observed_pins = []
-        def marker(*args):
+        def marker(pids, deadline):
             observed_pins.append(dict(owner.known))
-            return True, False
+            return {pid: PROGRAM for pid in pids}
         with ExitStack() as stack:
             clock, snapshot, markers, kill = self.environment(
-                stack, [{702: row()}, {702: row(start='changed birth')},
+                stack, [{702: row()}, {702: row(start='1795692770000000')},
                         {702: row()}, {702: row()}], marker)
             result = owner._observe(8.0)
             kill.assert_not_called()
@@ -122,11 +128,11 @@ class OwnershipObservationRaceTests(unittest.TestCase):
         self.assertEqual(set(calls), {8.0})
         self.assertEqual(owner.known, original_pins)
 
-    def test_known_pid_reuse_remains_immediate_hard_refusal_without_marker_or_signal(self):
+    def test_known_pid_reuse_remains_immediate_hard_refusal_without_argument_read_or_signal(self):
         owner = self.owner()
         original_pins = dict(owner.known)
         with ExitStack() as stack:
-            clock, snapshot, marker, kill = self.environment(stack, [{702: row(start='reused PID birth')}])
+            clock, snapshot, marker, kill = self.environment(stack, [{702: row(start='1795692780000000')}])
             with self.assertRaises(owned.OwnershipUnavailable) as failure:
                 owner.drain()
             marker.assert_not_called()
@@ -138,7 +144,7 @@ class OwnershipObservationRaceTests(unittest.TestCase):
 
     def test_during_inspection_birth_change_becomes_hard_refusal_if_reused_pid_stays_live(self):
         owner = self.owner()
-        replacement = row(start='reused PID birth')
+        replacement = row(start='1795692780000000')
         original_pins = dict(owner.known)
         with ExitStack() as stack:
             clock, snapshot, marker, kill = self.environment(
@@ -164,9 +170,9 @@ class OwnershipObservationRaceTests(unittest.TestCase):
             if len(calls) == 3:
                 return {}
             return {702: row()}
-        def marker(*args):
-            marker_calls.append(args)
-            return (True, False) if len(marker_calls) == 1 else (None, False)
+        def marker(pids, deadline):
+            marker_calls.append(pids)
+            return {pid: PROGRAM for pid in pids} if len(marker_calls) == 1 else {}   # Then unreadable.
         with ExitStack() as stack:
             clock, snapshots, markers, kill = self.environment(stack, snapshot, marker)
             with self.assertRaises(owned.OwnershipUnavailable) as failure:
@@ -193,8 +199,8 @@ class OwnershipObservationRaceTests(unittest.TestCase):
         self.assertEqual(clock.waits, [.05])
         self.assertEqual(owner.known, original_pins)
 
-    def test_direct_inspect_and_signal_identity_guards_remain_strict(self):
-        for changed in (row(program='changed executable'), row(start='reused PID birth')):
+    def test_direct_inspect_refuses_drift_and_helpers_have_no_signal_authority(self):
+        for changed in (row(program='changed executable'), row(start='1795692780000000')):
             with self.subTest(changed=changed):
                 owner = self.owner()
                 with ExitStack() as stack:
@@ -204,27 +210,25 @@ class OwnershipObservationRaceTests(unittest.TestCase):
                     kill.assert_not_called()
                 self.assertEqual(failure.exception.code, 'IDENTITY_CHANGED')
                 self.assertEqual(clock.waits, [])
-                with ExitStack() as stack:
-                    clock, snapshot, marker, kill = self.environment(stack, [{702: changed}])
-                    with self.assertRaises(owned.OwnershipUnavailable) as failure:
-                        owner._signal(row(), 15, 8.0)
-                    marker.assert_not_called()
-                    kill.assert_not_called()
-                self.assertEqual(failure.exception.code, 'PID_REUSED')
+        with ExitStack() as stack:
+            clock, snapshot, marker, kill = self.environment(stack, [])
+            with self.assertRaises(owned.OwnershipUnavailable) as failure:
+                self.owner().signal_leader(row(), 15, 8.0)
+            self.assertEqual(failure.exception.code, 'PID_UNPROVED')
+            snapshot.assert_not_called()
+            kill.assert_not_called()
 
-    def test_signal_marker_and_final_identity_are_still_required(self):
-        for marked, final, reason in (
-                (False, row(), 'PID_UNPROVED'),
-                (None, row(), 'PID_UNPROVED'),
-                (True, row(start='reused after marker'), 'PID_UNPROVED')):
-            with self.subTest(marked=marked, final=final):
-                with ExitStack() as stack:
-                    clock, snapshot, marker, kill = self.environment(
-                        stack, [{702: row()}, {702: final}], (marked, False))
-                    with self.assertRaises(owned.OwnershipUnavailable) as failure:
-                        self.owner()._signal(row(), 15, 8.0)
-                    kill.assert_not_called()
-                self.assertEqual(failure.exception.code, reason)
+    def test_unreadable_candidate_blocks_a_complete_empty_drain(self):
+        def unreadable(deadline):
+            raise owned.OwnershipUnavailable('Browser helper inspection unknown')
+        with ExitStack() as stack:
+            clock, snapshot, marker, kill = self.environment(stack, unreadable)
+            with self.assertRaises(owned.OwnershipUnavailable) as caught:
+                self.owner().drain()
+            self.assertEqual(caught.exception.code, 'HELPER_UNREADABLE')
+            self.assertGreater(snapshot.call_count, 1)
+            self.assertLessEqual(clock.now, 8.0)
+            kill.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -20,8 +20,11 @@ struct TileClassify {
   [[image(2, write, RAYTRACE_TILEMASK_FORMAT)]] uimage2DArray tile_fast_gi_denoise_img;
   [[image(3, write, RAYTRACE_TILEMASK_FORMAT)]] uimage2DArray tile_fast_gi_tracing_img;
 
+  [[storage(0, read)]] const uint (&adaptive_tile_buf)[];
+
   [[shared]] uint tile_contains_ray_tracing[GBUFFER_LAYER_MAX];
   [[shared]] uint tile_contains_fast_gi_scan;
+  [[shared]] uint tile_has_sss;
 };
 
 /* Returns a blend factor between different tracing method. */
@@ -42,6 +45,50 @@ void tile_classify([[resource_table]] TileClassify &srt,
                    [[global_invocation_id]] const uint3 global_id,
                    [[local_invocation_index]] const uint local_index)
 {
+  /* Early-out completely for interior converged adaptive TAA tiles (state >= 2), leaving all
+   * ray-trace and Fast GI tile masks cleared to 0 so tracing and denoising are skipped.
+   * Require the entire ray tile footprint to lie strictly within film bounds [0, film_extent)
+   * before dividing by FILM_GROUP_SIZE so overscan pixels never alias into film tiles. */
+  if (uni.uniform_buf.film.adaptive_sample_index > 1) {
+    const int2 film_extent = uni.uniform_buf.film.extent;
+    const int2 tile_extent = uni.uniform_buf.film.adaptive_tile_extent;
+    const int2 base_px = int2(group_id.xy) * RAYTRACE_GROUP_SIZE - uni.uniform_buf.film.overscan;
+    const int2 max_px = base_px + int2(RAYTRACE_GROUP_SIZE - 1);
+    if (all(greaterThanEqual(base_px, int2(0))) && all(lessThan(max_px, film_extent))) {
+      const int2 t0 = base_px / FILM_GROUP_SIZE;
+      const int2 t1 = max_px / FILM_GROUP_SIZE;
+      bool skip = true;
+      for (int ty = t0.y; ty <= t1.y; ty++) {
+        for (int tx = t0.x; tx <= t1.x; tx++) {
+          if (srt.adaptive_tile_buf[ty * tile_extent.x + tx] < 2u) {
+            skip = false;
+          }
+        }
+      }
+      if (skip) {
+        /* If the scene has SSS closures, verify no pixel in this ray tile emitted a late or
+         * stochastic GBUF_SUBSURFACE closure before skipping indirect lighting. */
+        if (uni.uniform_buf.film.adaptive_has_sss == 0) {
+          return;
+        }
+        if (local_index == 0u) {
+          srt.tile_has_sss = 0u;
+        }
+        barrier();
+        int2 texel = int2(global_id.xy);
+        if (in_texture_range(texel, reader.gbuf_header_tx)) {
+          gbuffer::Header header = reader.read_header(texel);
+          if (any(equal(header.bin_types(), uint3(gbuffer::GBUF_SUBSURFACE)))) {
+            atomicOr(srt.tile_has_sss, 1u);
+          }
+        }
+        barrier();
+        if (srt.tile_has_sss == 0u) {
+          return;
+        }
+      }
+    }
+  }
   if (local_index == 0u) {
     /* Init shared variables. */
     srt.tile_contains_fast_gi_scan = 0;

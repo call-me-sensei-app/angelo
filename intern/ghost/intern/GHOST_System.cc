@@ -131,6 +131,11 @@ GHOST_TSuccess GHOST_System::disposeWindow(GHOST_IWindow *window)
    * Remove all pending events for the window.
    */
   if (window_manager_->getWindowFound(window)) {
+#ifdef WITH_INPUT_NDOF
+    if (ndof_manager_) {
+      ndof_manager_->forgetWindow(window); /* A later window at this address is another window. */
+    }
+#endif
     event_manager_->removeWindowEvents(window);
     success = window_manager_->removeWindow(window);
     if (success) {
@@ -220,6 +225,11 @@ GHOST_TSuccess GHOST_System::removeEventConsumer(GHOST_IEventConsumer *consumer)
 
 GHOST_TSuccess GHOST_System::pushEvent(std::unique_ptr<const GHOST_IEvent> event)
 {
+  if (event && (event->getType() == GHOST_kEventWindowActivate ||
+                event->getType() == GHOST_kEventWindowDeactivate))
+  {
+    keyboard_focus_changes_++; /* #keyboardFocusChanges: the keyboard moved. */
+  }
   GHOST_TSuccess success;
   if (event_manager_) {
     success = event_manager_->pushEvent(std::move(event));

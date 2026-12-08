@@ -56,7 +56,10 @@ OIDNFilter OIDNDenoiserBase::new_filter()
   return filter;
 }
 
-bool OIDNDenoiserBase::create_filters(DenoiserQuality quality, bool use_albedo, bool use_normal)
+bool OIDNDenoiserBase::create_filters(DenoiserQuality quality,
+                                      bool use_albedo,
+                                      bool use_normal,
+                                      bool prefilter_guides)
 {
   quality_ = quality;
 
@@ -67,14 +70,14 @@ bool OIDNDenoiserBase::create_filters(DenoiserQuality quality, bool use_albedo, 
 
   oidnSetFilterBool(oidn_filter_, "hdr", true);
 
-  if (use_albedo) {
+  if (use_albedo && prefilter_guides) {
     albedo_filter_ = new_filter();
     if (albedo_filter_ == nullptr) {
       return false;
     }
   }
 
-  if (use_normal) {
+  if (use_normal && prefilter_guides) {
     normal_filter_ = new_filter();
     if (normal_filter_ == nullptr) {
       return false;
@@ -84,6 +87,7 @@ bool OIDNDenoiserBase::create_filters(DenoiserQuality quality, bool use_albedo, 
   /* OIDN denoiser handle was created with the requested number of input passes. */
   use_pass_albedo_ = use_albedo;
   use_pass_normal_ = use_normal;
+  use_prefilter_guides_ = prefilter_guides;
 
   /* OIDN denoiser has been created, but it needs configuration. */
   is_configured_ = false;
@@ -125,6 +129,7 @@ void OIDNDenoiserBase::release_all_resources()
   is_configured_ = false;
   use_pass_albedo_ = false;
   use_pass_normal_ = false;
+  use_prefilter_guides_ = false;
 }
 
 bool OIDNDenoiserBase::denoise_configure_if_needed(int width, int height)

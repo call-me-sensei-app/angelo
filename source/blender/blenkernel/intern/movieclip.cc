@@ -1695,11 +1695,13 @@ void BKE_movieclip_update_scopes(MovieClip *clip,
 
 Vector<angelo_writers::Input, 8> BKE_movieclip_angelo_proxy_inputs(const MovieClip *clip)
 {
+  using angelo_writers::InputKind;
+  using angelo_writers::Property;
   Vector<angelo_writers::Input, 8> inputs;
   const ID *owner = clip ? &clip->id : nullptr;
-  inputs.append({owner, clip ? &clip->proxy : nullptr, "MovieClipProxy", "directory"});
-  inputs.append({owner, nullptr, "MovieClip", "filepath"});
-  inputs.append({owner, nullptr, "MovieClip", "use_proxy_custom_directory"});
+  inputs.append({InputKind::Location, owner, clip ? &clip->proxy : nullptr, Property::MovieClipProxy_directory});
+  inputs.append({InputKind::Location, owner, clip, Property::MovieClip_filepath});
+  inputs.append({InputKind::Refinement, owner, clip, Property::MovieClip_use_proxy_custom_directory});
   return inputs; /* Not the clip's name: proxies are named after its file (the re-read of cf5befe2877, M6). */
 }
 

@@ -186,6 +186,68 @@ def _quiet_environment(home):
     return essential_environment.environment(("LC_ALL",), CODEX_HOME=str(home))   # The OS's own variables only.
 
 
+# Codex fallback window ceiling (models-manager/src/model_info.rs): non-catalog Responses models
+# carry both context_window and max_context_window in model_catalog_json so Codex does not clamp
+# them to 272,000 tokens. 95% matches Codex's own effective headroom on OpenAI and fallback models.
+RESPONSES_EFFECTIVE_PERCENT = 95
+
+
+def _responses_model(identity):
+    """The coding registry entry for a non-OpenAI Codex Responses model (MiniMax, Kimi, Grok), or None."""
+    from .provider_registry import CODING, SPECS
+    for spec in SPECS.values():
+        if (spec["group"] != CODING or spec.get("runtime") != "codex"
+                or spec.get("wire_api") or spec.get("provider") == "OPENAI"):
+            continue
+        for model in spec.get("models", ()):
+            if model["id"] == identity:
+                return model
+    return None
+
+
+def responses_entry(identity, *, context_window=None):
+    """Codex Responses ModelInfo for a registry model outside Codex's bundled catalog, or None."""
+    model = _responses_model(identity)
+    if model is None:
+        return None
+    context = context_window if type(context_window) is int and context_window > 0 else (model.get("context_window") or 0)
+    if type(context) is not int or context <= 0:
+        return None
+    from .chat_settings import default_effort
+    efforts = tuple(model.get("efforts") or ())
+    default = default_effort(efforts, identity)
+    levels = [{"effort": effort,
+               "description": "Thinking level %s%s" % (effort, ", the model's default" if effort == default else "")}
+              for effort in efforts]
+    return {
+        "slug": identity,
+        "display_name": model["name"],
+        "description": model["name"],
+        "default_reasoning_level": default,
+        "supported_reasoning_levels": levels,
+        "shell_type": "default",
+        "visibility": "list",
+        "supported_in_api": True,
+        "priority": 1,
+        "base_instructions": "",
+        "support_verbosity": False,
+        "truncation_policy": {"mode": "bytes", "limit": 10000},
+        "experimental_supported_tools": [],
+        "input_modalities": ["text", "image"] if model.get("images") else ["text"],
+        "use_responses_lite": False,
+        "context_window": context,
+        "max_context_window": context,
+        "effective_context_window_percent": RESPONSES_EFFECTIVE_PERCENT,
+    }
+
+
+def needs_catalog(spec, wire=None, endpoint=False):
+    """Whether launching ``spec`` needs a process-local ``model_catalog_json``."""
+    if endpoint or wire:
+        return True
+    return any(responses_entry(model["id"]) is not None for model in spec.get("models", ()))
+
+
 def _levels(levels, efforts, default):
     """The source's reasoning levels this model offers, each described without another model's claims."""
     return [dict(level, description="Thinking level %s%s" % (level["effort"],
@@ -193,36 +255,64 @@ def _levels(levels, efforts, default):
             for level in levels or () if isinstance(level, dict) and level.get("effort") in efforts]
 
 
-def entry(identity, catalog):
+def _mapped_window(source, profile, spec_window=None):
+    """A mapped endpoint row's context window from its profile, bounded by the runtime model's maximum."""
+    from .model_profiles import MODELS
+    profile_window = (spec_window if type(spec_window) is int and spec_window > 0
+                      else (MODELS.get(profile) or {}).get("context_window") or 0)
+    if type(profile_window) is not int or profile_window <= 0:
+        return None
+    maximum = source.get("max_context_window")
+    if type(maximum) is not int or maximum <= 0:
+        maximum = source.get("context_window")
+    if type(maximum) is not int or maximum <= 0:
+        return None
+    return min(profile_window, maximum)
+
+
+def entry(identity, catalog, *, context_window=None):
     """The runtime's entry for Angelo model ``identity``: its own, else (``provider_registry.RUNTIME_ENTRY_LIKE``) the
-    entry of the listed model it runs like, under its name, with its efforts and its default (``chat_settings``)."""
+    entry of the listed model it runs like, under its name, with its efforts and its default (``chat_settings``),
+    else synthetic Responses metadata (``responses_entry``) for a non-catalog Responses registry model."""
     if identity in catalog:
         return catalog[identity]
     from .provider_registry import RUNTIME_ENTRY_LIKE, registry_model
     source, model = catalog.get(RUNTIME_ENTRY_LIKE.get(identity, "")), registry_model(identity)
-    if source is None or model is None:
-        return None
-    from .chat_settings import default_effort
-    default = default_effort(model["efforts"], identity)
-    return dict(source, slug=identity, display_name=model["name"], description=model["name"],
-                default_reasoning_level=default,
-                supported_reasoning_levels=_levels(source.get("supported_reasoning_levels"), model["efforts"], default))
+    if source is not None and model is not None:
+        from .chat_settings import default_effort
+        default = default_effort(model["efforts"], identity)
+        return dict(source, slug=identity, display_name=model["name"], description=model["name"],
+                    default_reasoning_level=default,
+                    supported_reasoning_levels=_levels(source.get("supported_reasoning_levels"), model["efforts"], default))
+    return responses_entry(identity, context_window=context_window)
 
 
 def entries(spec, catalogs, own=False):
     """The catalog entries for ``spec``'s models: an endpoint's mapped models (``profile``), each under the server's
-    own name; ``own``, a registry connection's models, each under its own ID (``entry``). ``catalogs(wire)`` is the
-    runtime's catalog for a wire, so a profile's entry comes from its own wire's; a dict is one catalog for all."""
+    own name with its context window set from its profile bounded by the runtime model maximum; ``own``, a registry
+    connection's models, each under its own ID (``entry``). ``catalogs(wire)`` is the runtime's catalog for a wire,
+    so a profile's entry comes from its own wire's; a dict is one catalog for all."""
     from .provider_registry import registry_wire
     if not callable(catalogs):
         catalogs = (lambda one: lambda _wire: one)(catalogs)
     output = []
     for model in spec["models"]:
         identity = model["id"] if own else model.get("profile") or ""
-        source = entry(identity, catalogs(registry_wire(identity))) if identity else None
+        if own:
+            source = entry(identity, catalogs(registry_wire(identity)),
+                           context_window=model.get("context_window")) if identity else None
+        else:
+            source = entry(identity, catalogs(registry_wire(identity))) if identity else None
         if source is None:
             continue
-        output.append(source if own else dict(source, slug=model["id"], display_name=model["id"]))
+        if own:
+            output.append(source)
+        else:
+            row = dict(source, slug=model["id"], display_name=model["id"])
+            window = _mapped_window(source, identity, model.get("context_window"))
+            if window is not None:
+                row["context_window"] = window
+            output.append(row)
     return output
 
 
@@ -238,8 +328,14 @@ def write(executable, spec, home, run=None, wire=None, own=False):
         if of not in listed:
             listed[of] = bundled(executable, home, run, of)
         return listed[of]
-    models = entries(spec, catalogs, own)
-    if models:   # The provider wire's own entries, after Angelo's: an explicit catalog replaces its built-in one.
+    # A registry Responses connection (MiniMax, Kimi, Grok) runs only its own non-catalog models:
+    # write their Responses metadata directly without spawning ``debug models --bundled``.
+    spec_models = spec.get("models") or ()
+    static_responses = (own and (not wire or wire == "responses") and bool(spec_models)
+                        and all(responses_entry(model["id"]) is not None for model in spec_models))
+    models = entries(spec, {} if static_responses else catalogs, own)
+    if models and not static_responses:
+        # The provider wire's own entries, after Angelo's: an explicit catalog replaces its built-in one.
         named = {model["slug"] for model in models}
         models += [value for slug, value in catalogs(wire).items() if slug not in named]
     path = Path(home) / FILE_NAME

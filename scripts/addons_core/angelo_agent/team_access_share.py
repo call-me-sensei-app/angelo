@@ -103,6 +103,10 @@ class SharedAccess:
     def __init__(self, vault=None, clock=time.time):
         self._vault, self._clock = vault, clock
 
+    @property
+    def vault(self):
+        return self._vault
+
     def read(self, refresh):
         """The shared answer for ``refresh`` (``expires_in``: seconds left), or None. Caller holds the team lock."""
         if self._vault is None or not refresh:
@@ -125,9 +129,30 @@ class SharedAccess:
         except KeyStoreError:
             pass
 
+    def issued_with(self, problems=None):
+        """The fingerprint of the refresh token the shared answer was issued with (``fp``), or "" (none, or
+        unreadable: then ``problems``, a list, gets "access", so a caller never reads a failure as absence). Caller holds
+        the team lock."""
+        if self._vault is None:
+            return ""
+        try:
+            stored = json.loads(self._vault.read() or "null")
+        except KeyStoreError:
+            if problems is not None:
+                problems.append("access")
+            return ""
+        except ValueError:   # A damaged item is an item: it names nothing, and nothing can say whose it is.
+            if problems is not None:
+                problems.append("access")
+            return ""
+        return stored.get("fp", "") if isinstance(stored, dict) and isinstance(stored.get("fp"), str) else ""
+
     def erase(self):
+        """Delete the shared answer. True when none is left (or there is no store); a failure is harmless for
+        presentation (it names a refresh token that no longer works, so it is never adopted)."""
         if self._vault is not None:
             try:
                 self._vault.delete()
             except KeyStoreError:
-                pass  # It names a refresh token that no longer works, so it is never adopted.
+                return False
+        return True

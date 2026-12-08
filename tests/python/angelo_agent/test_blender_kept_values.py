@@ -44,7 +44,7 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import native_programs as native, scene_queries as queries  # noqa: E402
 from angelo_agent.tool_specs import validate_call  # noqa: E402
-from program_qa_helpers import no_stages, commit_operator  # noqa: E402
+from program_qa_helpers import no_stages, commit_operator, commit_qa_job  # noqa: E402
 
 report = {"checks": {}, "cases": {}, "paid_requests": 0, "binary_path": bpy.app.binary_path,
           "version": bpy.app.version_string}
@@ -88,7 +88,7 @@ def commit(name, build, writes, reads=()):
         if staged.get("final") or staged.get("ready_to_commit"):
             break
     if staged.get("ready_to_commit"):
-        bpy.ops.angelo.program_qa_commit("EXEC_DEFAULT", True, program_id=job.id)
+        commit_qa_job(job)
         staged = job.result or staged
     bpy.context.view_layer.update()
     report["cases"][name] = [staged.get("status"), str(staged.get("error") or "")[:300]]

@@ -13,6 +13,7 @@ scene it was asked for, waits out the person's tool, and keeps the recovery barr
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import itertools
 import sys
 import unittest
 from pathlib import Path
@@ -21,6 +22,7 @@ from unittest.mock import patch
 
 ADDON = Path(__file__).resolve().parents[3] / "scripts/addons_core/angelo_agent"
 sys.path.insert(0, str(ADDON.parent))
+OBJECT_UIDS = itertools.count(1000)
 
 BPY = ModuleType("bpy")
 BPY.app = SimpleNamespace(background=False, timers=SimpleNamespace(register=lambda function, first_interval=0.0: None))
@@ -316,7 +318,8 @@ class WatchedTests(Fixture):
         self.assertEqual(pending.poll()["views"], [1])
 
     def test_first_draws_cover_what_arrived_meanwhile(self):
-        thing = SimpleNamespace(name="Later", type="MESH", visible_get=lambda view_layer=None: True, data=None,
+        thing = SimpleNamespace(name="Later", session_uid=next(OBJECT_UIDS), type="MESH", data=None,
+                                visible_get=lambda view_layer=None: True,
                                 evaluated_get=lambda depsgraph: SimpleNamespace(material_slots=[
                                     SimpleNamespace(material=SimpleNamespace(name="Arrived later"))]),
                                 instance_type="NONE", modifiers=[])
@@ -358,7 +361,8 @@ class FirstDrawTests(Fixture):
     def thing(self, name, materials, instancer=False, shown=True, kind="MESH"):
         slots = [SimpleNamespace(material=SimpleNamespace(name=m)) for m in materials]
         evaluated = SimpleNamespace(material_slots=slots)
-        return SimpleNamespace(name=name, type=kind, visible_get=lambda view_layer=None: shown,
+        return SimpleNamespace(name=name, session_uid=next(OBJECT_UIDS), type=kind,
+                               visible_get=lambda view_layer=None: shown,
                                evaluated_get=lambda depsgraph: evaluated,
                                instance_type="COLLECTION" if instancer else "NONE", modifiers=[])
 
@@ -594,7 +598,8 @@ class FirstDrawTests(Fixture):
     def test_first_draws_are_kept_per_look(self):
         """A merge warmed for MATERIAL (the last view's look) left the LIT view to build every LIT pipeline in its one
         draw (506 ms, Mac 1 probe v3, round 11): drawn for one look is not drawn for the other."""
-        thing = SimpleNamespace(name="Thing", type="MESH", visible_get=lambda view_layer=None: True,
+        thing = SimpleNamespace(name="Thing", session_uid=next(OBJECT_UIDS), type="MESH",
+                                visible_get=lambda view_layer=None: True,
                                 evaluated_get=lambda depsgraph: None, instance_type="NONE", modifiers=[])
         self.live.draw = lambda *args, **kwargs: self.draws.append(kwargs.get("only"))
         entry = (thing, frozenset({("uid-1", ("MESH",))}))

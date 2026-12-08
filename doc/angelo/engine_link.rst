@@ -77,7 +77,30 @@ Requests and replies
   (``edit_mode``, ``export_failed``, ``write_failed``, with an English ``message`` naming the engine) and ``ended``.
 * **``ended`` reasons**: ``engine`` (the editor asked), ``angelo`` (the person's Stop Editing), ``stopped`` (the link
   was turned off), ``replaced`` (another asset was opened), ``other_file``, ``saved_elsewhere``. A plugin shows a
-  notice for every reason but ``engine``.
+  notice for every reason but ``engine``. A link ends in Angelo at once (a later save is not the asset's), but its
+  editors hear ``ended`` only once every write-back of its saves has ended and reached them as the link's own
+  ``saved`` or ``write_failed``; the next link's ``opened``, and that link's news and live scene, wait behind it, in
+  order (``engine_link_announce``); so does every reply to an editor's request meanwhile, so none overtakes it. So
+  the save made just before a switch, Stop Editing or opening another file reaches its editors as the link's own
+  ``saved``, and they re-import it: before 2.3.0 a write-back that ended after its link was dropped and the editor
+  kept the earlier version (Godot, ``test_blender_godot_link_busy``'s switch case). Godot and Unity acknowledge a
+  re-import only while the asset is still their link, so one that finishes after ``ended`` is shown but not
+  acknowledged; Unreal saves the package and acknowledges it with its own save number even then. Angelo records an
+  acknowledgement only in the current link's facts (an earlier link's facts end with it). The wait is the write-back's own, seconds for a typical asset, and at most two minutes
+  (``engine_link_announce.WAIT_S``): a write that stalls longer (a hung network drive) no longer holds the editors,
+  and its news is dropped as before. Limits: turning the link off says ``ended`` at once (after the write-backs that
+  already ended), so one still running reaches the file with no message, and an editor picks it up when it next
+  looks at the file (Godot and Unity re-import a changed file on their own; Unreal does not). An editor's own Stop
+  Live Link (``close``) ends its preview at once, and Godot and Unity still re-import that asset's last save, whose
+  ``saved`` Angelo sends before ``ended`` and ``closed``. An editor ends its wait for an open request only on that
+  request's own answer (its id, or ``opened`` for its asset), never on an earlier request's late ``opened``. One
+  writer serves the whole Angelo session, through the link being turned off and on, so a file's writes keep their
+  order. While an announcement waits the agent's PUSH is refused (``STALE_CONTEXT``: retry in a few seconds) and
+  SAVE's acknowledgement wait starts once its ``saved`` went out. Known limits, of timing no normal use produces and
+  each as before 2.3.0: an editor's report without a save number (an older plugin, or Godot's own scan), received
+  in the instant between the link reading its editors and sending a save's ``saved``, can pass for that save's
+  acknowledgement in the agent's SAVE result (a numbered acknowledgement is exact); and a write-back that ends in the
+  very instant its link's two-minute wait runs out can come after ``ended``.
 * **Who hears what**: frames about an asset go only to editors of its engine and project. Live ``scene`` frames, and
   the ``edit_mode`` and ``export_failed`` notices about them, go only to editors that show live scenes; when none is
   connected nothing is exported. ``saved``, ``ended`` and ``write_failed`` reach every editor of the project.
@@ -148,13 +171,57 @@ The auth frame's ``client`` object keeps, bounded (``engine_link_server.client_i
 Saving and working files
 ========================
 
+* **Open checks the asset again** (``engine_link_import.recheck``) before reading any byte of it: the same check as
+  when its editor named it (in the project, never Angelo's working folder, by identity, a hard link included), on the
+  same timed lookup path (a check that answers past its time is refused as unreadable; one that fails with its own
+  error after its time but before Open has given up on it keeps that error's reason). A link retargeted while the
+  card waited to a file outside the project, or into the working folder, is refused, the request declined with the
+  reason, and nothing of it is read. One retargeted to another file in the project that passes the same check is
+  opened: it is an asset of the project. The check takes each identity on what it opened, through no link in any
+  component: the model file at its resolved path (a hard link to a working file, judged on that opened file, is
+  refused), and the folder its buffers, images or textures are read beneath (the folder of the path its editor named,
+  in the project, never Angelo's working folder; on Windows a UNC share's too), held, with the model's entry under
+  the source's name opened through that same handle and compared with the checked file, so one handle binds the pair
+  (``engine_link_held.CheckedFile``). Every read after the check is of that file and folder: the model's bytes are
+  copied once into a private folder through a descriptor that is the checked file (another file now at its path
+  refuses the copy; a file Windows can't number is never taken for another), and the glTF reference check, the digest
+  and the importer all read that copy. A glTF's buffers and images are read through a held handle of the checked
+  folder, which must still be that very folder, opened one component at a time, never through a link, on one mount,
+  a file with more than one hard link left out, and staged beside the copy at the path the importer opens. Refused
+  before the document or the working file changes: a buffer that can't be read so, a name with a backslash
+  (Blender's image loader reads one as a separator), one leaving the folder, and two spellings that differ only by
+  case; an image that can't be read so is left out, and the import shows it missing. A staged image and its packed
+  copies name the project's file again; a placeholder for one left out keeps no path, so Blender never follows it to
+  the file staging refused (its intended name is kept as ``angelo_missing_source``). Both FBX importers hold the
+  checked folder and compare it with its identity (``angelo_texture_root_identity``) before anything in the scene
+  changes, and read textures through that very handle: another folder refuses the import ("The FBX texture folder
+  changed since Angelo checked it; nothing was imported"). Open checks the folder again before the import replaces
+  the document, so a folder found changed then refuses with nothing changed; one swapped between that check and the
+  importer's own is refused by the importer after the document was replaced (the older working file is kept as
+  ``<name>.previous.blend``, said after Open). On a Windows UNC share the importers can't hold the folder, so its
+  external textures are left out (nothing beyond the checked model is read). A direct .blend Open carries the checked file's identity on
+  the open call itself (``wm.open_mainfile``'s ``angelo_expect_identity``, passed to ``WM_file_read``), so no other
+  load can take it; that load's format check and the blend reader each compare the file they opened, on their own
+  descriptors, before reading a byte; another file, or one that can't be identified, fails the load, so the open
+  document stays, its file name and its live session too, and Open refuses ("Cannot read file ...: it is not the
+  file that was checked"). Open links an asset .blend only when Blender's own read record names the checked file, and
+  ends a live link only when a load or an import has replaced its document. A rewrite of the same file in place keeps
+  its identity: the copy holds the bytes read, and the stamp names them (a later Open whose file's digest differs
+  imports again). The stamp names the model's bytes only: a buffer or texture changed on its own does not make the
+  next Open import again. The request card reads nothing of the asset; when Open sets an older working file aside as
+  ``<name>.previous.blend``, a notice says so afterwards.
 * **A .blend** asset is Angelo's own file: saving it is the asset's save, and the editors hear ``saved``.
 * **Any other kind** is edited in a working .blend at ``<project>/.angelo/<path in the project>.blend``, imported
   from the asset when there is none or the asset changed since Angelo last read or wrote it (a digest beside it,
-  ``<working>.blend.json``; the older working file is kept as ``<name>.previous.blend`` and the card says so). The
+  ``<working>.blend.json``; the older working file is kept as ``<name>.previous.blend`` and a notice after Open
+  says so, also when the import then fails). The
   digest is of the bytes read or written, taken before the import reads them and by the write-back child before its
   replace (the stamp names the save, link and Angelo process it was written for), never of the asset file
-  afterwards: a version written to it meanwhile then reads as changed. Each
+  afterwards: a version written to it meanwhile then reads as changed. An FBX import packs eligible texture
+  files from the asset's folder into the new working .blend. Both FBX importers read those files through
+  held entries and leave out references through links or parent steps. The textures in the working file
+  come from its packed bytes when it is reopened (:doc:`fbx_io`). The asset digest still tracks the FBX file,
+  so a sidecar edit by itself does not trigger another import. Each
   save writes the asset back in a background Angelo reading the file just saved (``engine_link_writeback``, with
   the adapter's exporter: ``export_scene.gltf`` or ``export_scene.fbx``), as an engine's own .blend import does, so
   the exporter never changes the person's frame or pose; a glTF write-back, like the live scene, writes each object
@@ -185,17 +252,21 @@ Saving and working files
 The person
 ==========
 
-* **Turning it on**: the chat bar's + menu, Share > Game engine live link > Turn on the live link, or File > Export
-  (one listener for every engine). The agent turns it on with ``angelo_app_feature`` (``ENGINE_LINK``, ``ON``), on a
-  card the person approves; it never runs in Auto without one (``app_feature_spec``).
+* **Turning it on**: chat bar :menuselection:`+ --> Share --> Game engine live link --> Turn on the live link`, or File
+  > Export > Turn on the live link (one listener for every engine). The agent turns it on with ``angelo_app_feature``
+  (``ENGINE_LINK``, ``ON``), on a card the person approves; it never runs in Auto without one (``app_feature_spec``).
 * **The request card** names the engine: "Godot wants to edit crate.glb". Its text says the changes show live, or,
   for an editor that shows no live scenes, that saving updates the asset there.
 * **While linked**: the status bar (Director: the top bar) says "Live in Godot: crate.glb" while an editor of the
   asset's engine and project that shows live scenes is connected, "Linked to <engine>: …" while only editors that
   re-import on save are (``engine_link.editors``), and "<engine> isn't connected: …" (in alert colours) when none is;
   Stop Editing names the engine.
-* **Adding a plugin**: + menu > Game engine live link > Add Angelo Link to a Godot / Unity / Unreal Engine project…,
-  or the same rows in File > Export (``ANGELO_OT_godot_link_install`` with its ``engine``). A folder browser picks the
+* **Adding a plugin**: chat bar :menuselection:`+ --> Game engine live link --> Add Angelo Link to a Godot project…`,
+  :menuselection:`+ --> Game engine live link --> Add Angelo Link to a Unity project…` or
+  :menuselection:`+ --> Game engine live link --> Add Angelo Link to an Unreal Engine project…` (and
+  :menuselection:`+ --> Game engine live link --> Add Angelo Link to a Three.js project…`, which puts an npm install
+  command on the clipboard instead), or the same rows in File > Export (``ANGELO_OT_godot_link_install`` with its
+  ``engine``). A folder browser picks the
   project; the adapter's ``is_project`` must accept it (otherwise the report names the folder to choose), the
   adapter's plugin is copied into ``PLUGIN_FOLDER`` (``install_plugin``: Godot ``addons/angelo_link``, Unity the
   embedded package ``Packages/com.hyperbond.angelo-link``, Unreal ``Plugins/AngeloLink``) and the link turns on,
@@ -447,7 +518,10 @@ Validation
   memory, the agent's note sent only on change) and ``test_native_feature_guide`` (the + menu rows of every engine,
   the agent's entry, the people's guide). ``test_native_engine_link_protocol`` (frames, proofs, the record, the server over real sockets, what an
   editor says about itself), ``test_native_engine_link_writeback`` (the background write-back with a stand-in app,
-  both exporters), ``test_native_engine_link_assets`` (every adapter against the contract, the working path,
+  both exporters), ``test_native_engine_link_end_after_writeback`` (a switch, Stop Editing and a failed write while
+  the asset is written: ``saved`` or why, then ``ended``, then the next ``opened``; two switches in a row; an end
+  ended but not yet taken; the link turned off; the next link's scene after its ``opened``; one waiting write per
+  file and link, a replaced one reported, an exception never leaving the writer running), ``test_native_engine_link_assets`` (every adapter against the contract, the working path,
   installing only into an engine's own projects), ``test_native_engine_link_tool`` (the agent's tools: deferral,
   approval and app levels, refusals that never turn the link on, the compact status without paths, acknowledgements
   kept only from the asset's editors, the bounded waits, SAVE only of the asset's own file, OPEN's one card at a time

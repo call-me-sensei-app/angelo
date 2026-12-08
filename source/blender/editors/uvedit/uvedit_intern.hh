@@ -8,11 +8,16 @@
 
 #pragma once
 
+#include "BLI_function_ref.hh"
+#include "BLI_span.hh"
+
 #include "BKE_customdata.hh"
 
 namespace blender {
 
+struct BMesh;
 struct BMVert;
+struct bContext;
 struct BMEdge;
 struct BMFace;
 struct BMLoop;
@@ -195,6 +200,16 @@ void UV_OT_select_more(wmOperatorType *ot);
 void UV_OT_select_less(wmOperatorType *ot);
 void UV_OT_select_overlap(wmOperatorType *ot);
 void UV_OT_select_by_winding(wmOperatorType *ot);
+void UV_OT_inspect_select(wmOperatorType *ot);
+
+/**
+ * Select the faces `tag_faces` tags with #BM_ELEM_TAG in each object (cleared first), flushed like the other
+ * UV select operators; without `extend` everything else is deselected. Used by #UV_OT_inspect_select.
+ */
+void uvedit_select_faces_by_tag_multi(bContext *C,
+                                      Span<Object *> objects,
+                                      bool extend,
+                                      FunctionRef<bool(Object &obedit, BMesh &bm)> tag_faces);
 void UV_OT_select_similar(wmOperatorType *ot);
 void UV_OT_select_tile(wmOperatorType *ot);
 

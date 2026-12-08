@@ -43,7 +43,7 @@ def evaluate_property(reader, target, check):
         if _animated(target, path):
             raise Inconclusive("An animated or driven setting can differ from its stored value: " + path)
         try:
-            holder, name = holder_and_name(target, path)
+            holder, name = holder_and_name(target, path, allow_runtime=True)
             value = getattr(holder, name)
         except (PropertyPathError, AttributeError):
             return False, {"path": path, "missing": True}

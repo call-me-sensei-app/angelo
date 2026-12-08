@@ -33,6 +33,10 @@ class Collection(SimpleNamespace):
     def as_pointer(self):
         return id(self)
 
+    @property
+    def session_uid(self):   # A data-block's session number: unique, like Blender's, and never the pointer.
+        return id(self) + 1
+
 
 def layer(collection, *children, exclude=False, eye=False):
     return SimpleNamespace(collection=collection, children=list(children), exclude=exclude, hide_viewport=eye)

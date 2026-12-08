@@ -6,6 +6,8 @@
  * \ingroup edinterface
  */
 
+#include <fmt/format.h>
+
 #include "BKE_anim_data.hh"
 #include "BKE_collection.hh"
 #include "BKE_context.hh"
@@ -18,13 +20,19 @@
 #include "BKE_main_invariants.hh"
 #include "BKE_packedFile.hh"
 
+#include "BLI_hash.hh"
 #include "BLI_listbase.hh"
+#include "BLI_map.hh"
+#include "BLI_rect.hh"
 #include "BLI_string_search.hh"
 #include "BLI_string_utf8.hh"
+#include "BLI_time.hh"
 
 #include "BLT_translation.hh"
 
 #include "DEG_depsgraph_query.hh"
+
+#include "ED_screen.hh"
 
 #include "DNA_collection_types.h"
 #include "DNA_scene_types.h"
@@ -34,6 +42,7 @@
 #include "ED_node.hh"
 #include "ED_object.hh"
 #include "ED_undo.hh"
+#include "ED_util.hh"
 
 #include "RNA_access.hh"
 #include "RNA_prototypes.hh"
@@ -155,6 +164,32 @@ static bool id_search_add(const bContext *C, TemplateID *template_ui, SearchItem
   return true;
 }
 
+/**
+ * Angelo: adds \a ids in turn, each found again first (#ED_IDsFoundAgain): an icon request can run
+ * code that frees IDs (an action's pose preview evaluates the document). A freed one is skipped, the
+ * rest still listed; while nothing left the Main, the gathered pointers are used as they are.
+ */
+static void id_search_add_all(const bContext *C,
+                              TemplateID *template_ui,
+                              SearchItems *items,
+                              const Span<ID *> ids)
+{
+  Vector<std::pair<ID_Type, uint32_t>> found;
+  for (const ID *id : ids) {
+    found.append({GS(id->name), id->session_uid});
+  }
+  ED_IDsFoundAgain finder(C);
+  for (const int i : ids.index_range()) {
+    ID *id = finder.find(C, found[i].first, found[i].second, ids[i]);
+    if (id == nullptr) {
+      continue;
+    }
+    if (!id_search_add(C, template_ui, items, id)) {
+      break;
+    }
+  }
+}
+
 /* ID Search browse menu, do the search */
 static void id_search_cb(const bContext *C,
                          void *arg_template,
@@ -177,11 +212,7 @@ static void id_search_cb(const bContext *C,
 
   const Vector<ID *> filtered_ids = search.query(str);
 
-  for (ID *id : filtered_ids) {
-    if (!id_search_add(C, template_ui, items, id)) {
-      break;
-    }
-  }
+  id_search_add_all(C, template_ui, items, filtered_ids);
 }
 
 /**
@@ -211,11 +242,7 @@ static void id_search_cb_tagged(const bContext *C,
 
   Vector<ID *> filtered_ids = search.query(str);
 
-  for (ID *id : filtered_ids) {
-    if (!id_search_add(C, template_ui, items, id)) {
-      break;
-    }
-  }
+  id_search_add_all(C, template_ui, items, filtered_ids);
 }
 
 /**
@@ -655,22 +682,32 @@ ID *template_id_liboverride_hierarchy_make(
     if (GS(hierarchy_root->name) == ID_OB) {
       Object *object_hierarchy_root = reinterpret_cast<Object *>(hierarchy_root);
       if (!BKE_scene_has_object(*bmain, scene, object_hierarchy_root)) {
-        if (!ID_IS_LINKED(collection_active_context)) {
-          BKE_collection_object_add(bmain, collection_active_context, object_hierarchy_root);
-        }
-        else {
-          BKE_collection_object_add(bmain, scene->master_collection, object_hierarchy_root);
+        /* Angelo: an add refused for a dependency cycle falls back to the scene collection, as a
+         * linked active collection does, so the new override is not left in no collection. */
+        if ((ID_IS_LINKED(collection_active_context) ||
+             !BKE_collection_object_add(bmain, collection_active_context, object_hierarchy_root)) &&
+            !BKE_collection_object_add(bmain, scene->master_collection, object_hierarchy_root))
+        {
+          WM_global_reportf(RPT_WARNING,
+                            "Override '%s' is in no collection of the scene: it instances what "
+                            "shows them, a dependency cycle",
+                            object_hierarchy_root->id.name + 2);
         }
       }
     }
     else if (GS(hierarchy_root->name) == ID_GR) {
       Collection *collection_hierarchy_root = reinterpret_cast<Collection *>(hierarchy_root);
       if (!BKE_collection_has_collection(scene->master_collection, collection_hierarchy_root)) {
-        if (!ID_IS_LINKED(collection_active_context)) {
-          BKE_collection_child_add(bmain, collection_active_context, collection_hierarchy_root);
-        }
-        else {
-          BKE_collection_child_add(bmain, scene->master_collection, collection_hierarchy_root);
+        /* Angelo: as for an object above. */
+        if ((ID_IS_LINKED(collection_active_context) ||
+             !BKE_collection_child_add(
+                 bmain, collection_active_context, collection_hierarchy_root)) &&
+            !BKE_collection_child_add(bmain, scene->master_collection, collection_hierarchy_root))
+        {
+          WM_global_reportf(RPT_WARNING,
+                            "Override '%s' is in no collection of the scene: it shows them, a "
+                            "dependency cycle",
+                            collection_hierarchy_root->id.name + 2);
         }
       }
     }
@@ -1443,6 +1480,245 @@ ID *context_active_but_get_tab_ID(bContext *C)
   return nullptr;
 }
 
+/**
+ * The tabs a row had no room for, offered from its overflow button ("+N", Angelo 2.2.0): the ID search menu with just
+ * them. #TemplateID comes first, so the search callbacks take this as their template.
+ */
+struct TabsOverflow {
+  TemplateID template_ui;
+  Vector<uint32_t> hidden; /* Session UIDs of the IDs whose tabs did not fit. */
+};
+/* The search's exec callback (#template_ID_set_property_exec_fn) reads this as its #TemplateID. */
+static_assert(offsetof(TabsOverflow, template_ui) == 0, "TemplateID must come first");
+
+static void id_search_cb_tabs_overflow(const bContext *C,
+                                       void *arg_overflow,
+                                       const char *str,
+                                       SearchItems *items,
+                                       const bool /*is_first*/)
+{
+  /* Every hidden tab, dot-prefixed ones too ("+N" counts them all; Blender's own browse menus hide those only
+   * while the query does not start with "."). */
+  TabsOverflow *overflow = static_cast<TabsOverflow *>(arg_overflow);
+  blender::string_search::StringSearch<ID> search{nullptr,
+                                                  blender::string_search::MainWordsHeuristic::All};
+  for (ID &id : *overflow->template_ui.idlb) {
+    if (overflow->hidden.contains(id.session_uid)) {
+      search.add(id.name + 2, &id);
+    }
+  }
+  const Vector<ID *> filtered_ids = search.query(str);
+  id_search_add_all(C, &overflow->template_ui, items, filtered_ids);
+}
+
+static Block *id_tabs_overflow_menu(bContext *C, ARegion *region, void *arg_overflow)
+{
+  static TabsOverflow overflow;
+  overflow = *static_cast<TabsOverflow *>(arg_overflow);
+  const PointerRNA active = RNA_property_pointer_get(&overflow.template_ui.ptr,
+                                                     overflow.template_ui.prop);
+  return template_common_search_menu(C,
+                                     region,
+                                     id_search_cb_tabs_overflow,
+                                     &overflow,
+                                     template_ID_set_property_exec_fn,
+                                     active.data,
+                                     template_ID_search_menu_item_tooltip,
+                                     0,
+                                     0,
+                                     1.0f);
+}
+
+/** The overflow button's width: its label, its padding and the menu arrow a block button draws beside it. */
+static int id_tabs_overflow_width(const uiStyle *style, const std::string &label)
+{
+  return fontstyle_string_width(&style->widget, label.c_str()) + 2 * UI_UNIT_X;
+}
+
+/**
+ * The width the block's buttons already take in a header, laid out as the layout lays it out: the buttons of one
+ * align group (an aligned row, the editor menus) touch, and the root layout puts its template spacing between items
+ * and before the tab row (interface_layout.cc). 2.2.0 first build: adding button spacing after every button
+ * under-measured the room by about two units, hiding a tab that fitted.
+ */
+static float block_used_width(const Block *block, const uiStyle *style)
+{
+  float used = UI_HEADER_OFFSET;
+  short group = 0;
+  bool first = true;
+  for (const Button &but : block->buttons()) {
+    if (!first && !(but.alignnr != 0 && but.alignnr == group)) {
+      used += style->templatespace;
+    }
+    used += BLI_rctf_size_x(&but.rect);
+    group = but.alignnr;
+    first = false;
+  }
+  return first ? used : used + style->templatespace;
+}
+
+/**
+ * Ask for one more draw of every region after this one, so a tab row laid out from an estimate is laid out again from
+ * where its first tab really began. #ED_region_tag_redraw is ignored while a region draws (#RGN_DRAWING; 2.2.0
+ * review T-S1: the request was a no-op, so after a language or Resolution Scale change the estimate stayed until an
+ * unrelated rebuild), so a notifier does it once the draw is over: #ED_region_do_listen redraws every region on
+ * #NC_WINDOW. Once per change of what precedes the row (``signature``); a burst of changes (a language switch that
+ * also folds the menus) gets one each, while a label before the row that changes on every draw stops asking after
+ * four requests in half a second (at most eight redraws a second), so it cannot keep the window redrawing freely (a
+ * hard half-second gap dropped the second of two quick changes and left its estimate: test_blender_workspace_tabs).
+ */
+static void id_tabs_request_measured_draw(const ARegion *region, const uint64_t signature)
+{
+  struct Requests {
+    uint64_t signature = 0;
+    double times[4] = {-10.0, -10.0, -10.0, -10.0};
+  };
+  static Map<const ARegion *, Requests> requested;
+  if (requested.size() > 64) { /* Regions come and go: keys are only compared, never followed. */
+    requested.clear();
+  }
+  const double now = BLI_time_now_seconds();
+  Requests &last = requested.lookup_or_add_default(region);
+  if (last.signature == signature || now - last.times[0] < 0.5) {
+    return; /* The same row as last asked for, or four asks within the last half second. */
+  }
+  last.signature = signature;
+  for (int i = 0; i < 3; i++) {
+    last.times[i] = last.times[i + 1];
+  }
+  last.times[3] = now;
+  WM_main_add_notifier(NC_WINDOW, nullptr);
+}
+
+/**
+ * Where the tab row starts in its region: exactly where its first tab began on the last draw (the previous block's
+ * buttons, resolved by the layout), else, on a first draw or after what precedes the row changed, estimated from what
+ * this block placed so far (#block_used_width), with one more draw asked for so the estimate does not stay
+ * (#id_tabs_request_measured_draw). 2.2.0: estimating from unresolved buttons left a tab's width (about 110 px at
+ * scale 1) empty after "+N".
+ */
+static float id_tabs_row_start(const ARegion *region,
+                               const Block *block,
+                               const Span<ID *> ids,
+                               const uiStyle *style)
+{
+  uint64_t signature = block->buttons().size();
+  for (const Button &but : block->buttons()) {
+    signature = signature * 31 + get_default_hash(StringRef(but.str)) +
+                uint64_t(BLI_rctf_size_y(&but.rect) * 2.0f);
+  }
+  if (block->oldblock) {
+    /* The previous draw's start holds while what precedes the row is the same: the same buttons, labels and height
+     * (a language or Resolution Scale change moves the row; 2.2.0: German measured from English's start cut "+"). */
+    Vector<const Button *, 16> before;
+    for (const Button &but : block->buttons()) {
+      before.append(&but);
+    }
+    int i = 0;
+    for (const Button &but : block->oldblock->buttons()) {
+      if (but.type == ButtonType::Tab && ids.contains(static_cast<ID *>(but.custom_data))) {
+        if (i == before.size()) {
+          return but.rect.xmin;
+        }
+        break;
+      }
+      if (i >= before.size() || before[i]->str != but.str ||
+          std::abs(BLI_rctf_size_y(&before[i]->rect) - BLI_rctf_size_y(&but.rect)) > 0.5f)
+      {
+        break;
+      }
+      i++;
+    }
+  }
+  id_tabs_request_measured_draw(region, signature); /* Estimated: the next draw measures. */
+  return block_used_width(block, style);
+}
+
+/** The add button's width, as #template_id_def_new_but makes it (one unit beside an active ID, "New" without). */
+static int id_tabs_new_width(const ID *active, const bool open, StructRNA *type)
+{
+  if (active) {
+    return UI_UNIT_X;
+  }
+  const int least = open ? UI_UNIT_X * 3 : UI_UNIT_X * 6;
+  const char *text = CTX_IFACE_(template_id_context(type), "New");
+  return std::max(fontstyle_string_width(UI_FSTYLE_WIDGET, text) + int(UI_UNIT_X * 1.5f), least);
+}
+
+/** A shortened tab's tooltip: its whole name, held by the button (#id_tabs_name_free). */
+static std::string id_tabs_name_tooltip(bContext * /*C*/, void *arg, const StringRef /*tip*/)
+{
+  return *static_cast<const std::string *>(arg);
+}
+
+static void id_tabs_name_free(void *arg)
+{
+  MEM_delete(static_cast<std::string *>(arg));
+}
+
+/** The least an active tab is shortened to before it, too, goes behind "+N": the start of its name and "…". */
+static int id_tabs_least_width()
+{
+  return 3 * UI_UNIT_X;
+}
+
+/**
+ * Which of a horizontal row's tabs fit whole in what is left of its header (Angelo 2.2.0): the region's width less
+ * what the block already placed (the menus left of the tabs), the add button and, when any tab is left out, the
+ * overflow button. Tabs keep their order; the active one is shown, in its place, the tabs before it giving way. A
+ * tab clipped at the region's edge ("Compo") cut a word; the ones left out are one click away instead. In a header
+ * too narrow for even the active tab whole beside "+N", the active tab is shortened to the room left (its name in
+ * its tooltip, ``widths`` updated), and below #id_tabs_least_width it goes behind "+N" too, so "+N" and the add
+ * button stay whole wherever the region holds what precedes the row, "+N" and "+" (2.2.0 review T-S4: at Resolution
+ * Scale 3-4 the region's edge cut the active tab, "+N" and "+"). A region narrower than that (a 1024-pixel window at
+ * Resolution Scale 4, which holds about 12.8 units) is cut at its edge like any header, and panning the header
+ * reaches the rest (review N1).
+ */
+static Vector<bool, 16> id_tabs_shown(const ARegion *region,
+                                      const Block *block,
+                                      const Span<ID *> ids,
+                                      MutableSpan<int> widths,
+                                      const ID *active,
+                                      const int add_width,
+                                      const int overflow_width)
+{
+  const uiStyle *style = style_get_dpi();
+  const float room = region->winx - id_tabs_row_start(region, block, ids, style) - add_width -
+                     UI_UNIT_X * 0.5f;
+  Vector<bool, 16> shown(ids.size(), true);
+  float total = 0.0f;
+  for (const int width : widths) {
+    total += width;
+  }
+  if (total <= room) {
+    return shown;
+  }
+  const int active_index = ids.first_index_try(const_cast<ID *>(active));
+  float left = room - overflow_width;
+  if (active_index >= 0) {
+    if (widths[active_index] > left) {
+      if (left >= id_tabs_least_width()) {
+        widths[active_index] = int(left); /* Shortened: Blender's label clipping draws "…". */
+      }
+      else {
+        shown[active_index] = false;
+      }
+    }
+    left -= shown[active_index] ? widths[active_index] : 0;
+  }
+  for (const int i : ids.index_range()) {
+    if (i == active_index) {
+      continue;
+    }
+    shown[i] = widths[i] <= left;
+    left -= shown[i] ? widths[i] : 0;
+    if (!shown[i]) {
+      left = -1.0f; /* Once one is left out, so are the rest: the shown ones stay a prefix and the active. */
+    }
+  }
+  return shown;
+}
+
 static void template_ID_tabs(const bContext *C,
                              Layout &layout,
                              TemplateID &template_id,
@@ -1466,9 +1742,34 @@ static void template_ID_tabs(const bContext *C,
   Block *block = layout.block();
   const uiStyle *style = style_get_dpi();
 
-  for (ID *id : BKE_id_ordered_list(template_id.idlb)) {
-    const int name_width = fontstyle_string_width(&style->widget, id->name + 2);
-    const int but_width = name_width + UI_UNIT_X;
+  const Vector<ID *> ids = BKE_id_ordered_list(template_id.idlb);
+  Vector<int, 16> widths;
+  for (ID *id : ids) {
+    widths.append(fontstyle_string_width(&style->widget, id->name + 2) + UI_UNIT_X);
+  }
+  const Vector<int, 16> whole = widths;
+  /* A horizontal row shows the tabs that fit whole; the rest go behind "+N" at its end. */
+  Vector<bool, 16> shown(ids.size(), true);
+  if (horizontal) {
+    const std::string widest = fmt::format("+{}", ids.size());
+    const ID *active = static_cast<const ID *>(active_ptr.data);
+    shown = id_tabs_shown(region,
+                          block,
+                          ids,
+                          widths,
+                          active,
+                          (flag & UI_ID_ADD_NEW) ? id_tabs_new_width(active, flag & UI_ID_OPEN, type) : 0,
+                          id_tabs_overflow_width(style, widest));
+  }
+  Vector<uint32_t, 16> hidden;
+
+  for (const int i : ids.index_range()) {
+    ID *id = ids[i];
+    if (!shown[i]) {
+      hidden.append(id->session_uid);
+      continue;
+    }
+    const int but_width = widths[i];
 
     ButtonTab *tab = static_cast<ButtonTab *>(uiDefButR_prop(block,
                                                              ButtonType::Tab,
@@ -1483,6 +1784,12 @@ static void template_ID_tabs(const bContext *C,
                                                              0.0f,
                                                              sizeof(id->name) - 2,
                                                              ""));
+    if (but_width < whole[i]) {
+      /* A shortened tab names itself, from a copy the button owns (never a view of the ID's name, which a
+       * rename or free could change while the tooltip shows; 2.2.0 review N3). */
+      button_func_tooltip_set(
+          tab, id_tabs_name_tooltip, MEM_new<std::string>(__func__, id->name + 2), id_tabs_name_free);
+    }
     button_func_set(tab, [id = id, template_ui = template_id](bContext &C) mutable {
       template_ID_set_property_exec_fn(&C, &template_ui, id);
     });
@@ -1491,6 +1798,26 @@ static void template_ID_tabs(const bContext *C,
     tab->menu = mt;
 
     button_drawflag_enable(tab, but_align);
+  }
+
+  if (!hidden.is_empty()) {
+    /* At the row's end, in reading order: the rest, as a search of just them. */
+    TabsOverflow overflow;
+    overflow.template_ui = template_id;
+    overflow.hidden.extend(hidden);
+    const std::string label = fmt::format("+{}", hidden.size());
+    Button *but = uiDefBlockButN(block,
+                                 id_tabs_overflow_menu,
+                                 MEM_new<TabsOverflow>(__func__, overflow),
+                                 label,
+                                 0,
+                                 0,
+                                 id_tabs_overflow_width(style, label),
+                                 but_height,
+                                 TIP_("Tabs that don't fit: choose one to open it"),
+                                 but_func_argN_free<TabsOverflow>,
+                                 but_func_argN_copy<TabsOverflow>);
+    button_drawflag_enable(but, but_align);
   }
 
   if (flag & UI_ID_ADD_NEW) {

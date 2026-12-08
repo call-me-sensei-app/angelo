@@ -10,6 +10,7 @@
 #include <cstdlib>
 
 #include "DNA_action_types.h"
+#include "DNA_camera_types.h"
 #include "DNA_layer_types.h"
 #include "DNA_lightprobe_types.h"
 #include "DNA_meta_types.h"
@@ -313,6 +314,7 @@ const EnumPropertyItem rna_enum_object_axis_flip_items[] = {
 #  include "BKE_armature.hh"
 #  include "BKE_brush.hh"
 #  include "BKE_camera.h"
+#  include "BKE_camera_autofocus.hh"
 #  include "BKE_collection.hh"
 #  include "BKE_constraint.h"
 #  include "BKE_context.hh"
@@ -332,6 +334,7 @@ const EnumPropertyItem rna_enum_object_axis_flip_items[] = {
 #  include "BKE_mesh_wrapper.hh"
 #  include "BKE_modifier.hh"
 #  include "BKE_object.hh"
+#  include "BKE_object_types.hh"
 #  include "BKE_object_deform.h"
 #  include "BKE_particle.h"
 #  include "BKE_scene.hh"
@@ -836,17 +839,22 @@ static const EnumPropertyItem *rna_Object_instance_type_itemf(bContext * /*C*/,
 
 static void rna_Object_dup_collection_set(PointerRNA *ptr,
                                           PointerRNA value,
-                                          ReportList * /*reports*/)
+                                          ReportList *reports)
 {
   Object *ob = static_cast<Object *>(ptr->data);
   Collection *grp = static_cast<Collection *>(value.data);
 
   /* Must not let this be set if the object belongs in this group already,
-   * thus causing a cycle/infinite-recursion leading to crashes on load #25298. */
-  if (BKE_collection_has_object_recursive_instanced(grp, ob) == 0) {
+   * thus causing a cycle/infinite-recursion leading to crashes on load #25298.
+   * Angelo: one walk from `grp` over what it shows (#BKE_object_instance_collection_cycle_check),
+   * through nested instancers too, and in any Main (a temporary one included): the
+   * instanced-object cache this read could be stale after an edit inside a kit. */
+  if (!BKE_object_instance_collection_cycle_check(ob, grp)) {
     if (ob->type == OB_EMPTY) {
       id_us_min(id_cast<ID *>(ob->instance_collection));
       ob->instance_collection = grp;
+      /* Angelo: #CollectionRuntime::shown (nothing for an object in no collection). */
+      BKE_collection_object_instancing_changed(nullptr, ob);
       id_us_plus(&ob->instance_collection->id);
     }
     else {
@@ -854,7 +862,8 @@ static void rna_Object_dup_collection_set(PointerRNA *ptr,
     }
   }
   else {
-    BKE_report(nullptr,
+    /* Angelo: through the caller's reports, so Python raises instead of a silent no-op. */
+    BKE_report(reports,
                RPT_ERROR,
                "Cannot set instance-collection as object belongs (directly or indirectly) in "
                "collection being instanced, thus causing a dependency cycle");
@@ -1967,6 +1976,23 @@ static void rna_Object_shaderfx_clear(Object *object, bContext *C)
 {
   ed::object::shaderfx_clear(CTX_data_main(C), object);
   WM_main_add_notifier(NC_OBJECT | ND_MODIFIER | NA_REMOVED, object);
+}
+
+static float rna_Object_angelo_focus_distance_get(PointerRNA *ptr)
+{
+  const Object *ob = static_cast<const Object *>(ptr->data);
+  return ob->type == OB_CAMERA && ob->data ? BKE_camera_object_dof_distance(ob) : 0.0f;
+}
+
+static bool rna_Object_angelo_autofocus_missed_get(PointerRNA *ptr)
+{
+  const Object *ob = static_cast<const Object *>(ptr->data);
+  if (ob->type != OB_CAMERA || ob->data == nullptr) {
+    return false;
+  }
+  const bke::CameraAutofocusRuntime &autofocus = ob->runtime->camera_autofocus;
+  return autofocus.has_distance && autofocus.missed &&
+         bke::camera_autofocus::is_active(*id_cast<const Camera *>(ob->data));
 }
 
 static void rna_Object_boundbox_get(PointerRNA *ptr, float *values)
@@ -3131,6 +3157,27 @@ static void rna_def_object(BlenderRNA *brna)
       "Bounding Box",
       "Object's bounding box in object-space coordinates, all values are -1.0 when "
       "not available");
+
+  prop = RNA_def_property(srna, "angelo_focus_distance", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_override_clear_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_NO_COMPARISON);
+  RNA_def_property_float_funcs(prop, "rna_Object_angelo_focus_distance_get", nullptr, nullptr);
+  RNA_def_property_ui_text(prop,
+                           "Focus Distance in Use",
+                           "Camera objects: the distance in focus at the current frame, from "
+                           "autofocus, the focus object or the camera's focus distance (read "
+                           "autofocus from the evaluated object)");
+
+  prop = RNA_def_property(srna, "angelo_autofocus_missed", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_override_clear_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_NO_COMPARISON);
+  RNA_def_property_boolean_funcs(prop, "rna_Object_angelo_autofocus_missed_get", nullptr);
+  RNA_def_property_ui_text(prop,
+                           "Autofocus Found No Surface",
+                           "Camera objects: autofocus found no surface under its frame point at "
+                           "the current frame, so the camera's focus distance is used");
 
   /* parent */
   prop = RNA_def_property(srna, "parent", PROP_POINTER, PROP_NONE);

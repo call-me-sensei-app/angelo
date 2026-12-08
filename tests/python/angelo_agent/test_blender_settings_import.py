@@ -236,6 +236,13 @@ def run_host():
             # kept beside the receipts under a name the suite runner does not read as a crash of this run
             # (native_suite_checks.find_crash_logs reads every *.crash.txt in the suite's folder).
             logs = sorted((out / "crashing").rglob("*.crash.txt"))
+            # What the crash left, whatever its name (a record written elsewhere, a .partial side file), and how the
+            # crashed launch's output ended: a missing log then says where it went or that nothing was written.
+            report["crashing_evidence"] = {
+                "crash_named_files": sorted(str(path.relative_to(out)) for path in (out / "crashing").rglob("*")
+                                            if "crash" in path.name.lower() and path.is_file())[:40],
+                "import_output_tail": ((out / "crashing-import.out").read_text(errors="replace").splitlines()[-12:]
+                                       if (out / "crashing-import.out").is_file() else None)}
             kept = []
             for log in logs:
                 target = out / ("crashing-" + log.name.replace(".crash.txt", ".crash-log.txt"))

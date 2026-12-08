@@ -19,11 +19,14 @@ Their staged and committed forms are in test_blender_typed_review4.py.
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
 import copy
+import itertools
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
+
+_UIDS = itertools.count(1)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -86,8 +89,11 @@ def rna(**fields):
 
 def obj(name, kind="EMPTY", animation=None, **fields):
     defaults = dict(type=kind, parent=None, parent_type="OBJECT", constraints=[], animation_data=animation,
-                    rigid_body=None, data=None, modifiers=[], particle_systems=[], pose=None, matrix_world=None)
+                    rigid_body=None, data=None, modifiers=[], particle_systems=[], pose=None, matrix_world=None,
+                    session_uid=next(_UIDS))
     defaults.update(fields)
+    if defaults["data"] is not None and not hasattr(defaults["data"], "session_uid"):
+        defaults["data"].session_uid = next(_UIDS)
     return NS(name=name, bl_rna=NS(identifier="Object", properties=[]), **defaults)
 
 
@@ -113,7 +119,7 @@ class Tree:
     """A node group as the walker reads it (hashable, as Blender's IDs are)."""
 
     def __init__(self, nodes):
-        self.nodes, self.animation_data = nodes, None
+        self.nodes, self.animation_data, self.session_uid = nodes, None, next(_UIDS)
 
 
 def constraint(kind, **pointers):
@@ -146,7 +152,7 @@ class WalkerTests(unittest.TestCase):
         self.assertEqual(names(own), [])  # Its own rotation never moves its position.
 
     def test_scenes_drivers_read_are_followed_by_handle_or_nothing_is_proven(self):
-        scene = NS(name="Scene", bl_rna=NS(identifier="Scene", properties=[]))
+        scene = NS(name="Scene", bl_rna=NS(identifier="Scene", properties=[]), session_uid=next(_UIDS))
         camera = obj("Cam", animation=drivers(driver("location", scene, variable="SINGLE_PROP")))
         self.assertIsNone(names(camera))
         self.assertEqual(names(camera, scene_handle_of=lambda item: "scene:" + item.name), ["scene:Scene#*"])
@@ -185,7 +191,8 @@ class FifthReviewWalkerTests(unittest.TestCase):
         tree = Tree([])
         tree.animation_data = NS(action=NS(layers=[NS(strips=[NS(channelbags=[NS(fcurves=[NS(
             data_path='nodes["Principled BSDF"].inputs["Roughness"].default_value')])])])]), drivers=[], nla_tracks=[])
-        material = NS(name="Mat", bl_rna=NS(identifier="Material", properties=[]), animation_data=None, node_tree=tree)
+        material = NS(name="Mat", bl_rna=NS(identifier="Material", properties=[]), animation_data=None, node_tree=tree,
+                      session_uid=next(_UIDS))
         camera = obj("Cam", animation=drivers(driver("location", material, variable="SINGLE_PROP")))
         self.assertTrue(placement_moves_with_time(camera))
         holder = obj("Holder")
@@ -224,6 +231,22 @@ class FifthReviewWalkerTests(unittest.TestCase):
         self.assertFalse(placement_moves_with_time(still))  # Keyed rotation alone never moves its position.
 
 
+class ParentShapeTests(unittest.TestCase):
+    def test_an_object_parent_is_read_for_its_shape_except_in_the_graphs_relations(self):
+        """Review of 46484ba7a97, MUST 1: a prop parented to an armature object (ordinary Object parenting) reaches
+        the armature for its shape in every walk but Flesh's ``relations=True`` one, so Hand Grab's ``_follows``
+        still withholds it (R11's result); Flesh's graph-edge walk reads that parent for placement only."""
+        from angelo_agent.object_dependencies import PLACEMENT, SHAPE
+        arm = obj("Armature", kind="ARMATURE")
+        prop = obj("Prop", kind="MESH", parent=arm)
+        prop.bl_rna = NS(identifier="Object", properties=[NS(identifier="parent", type="POINTER",
+                                                               fixed_type=NS(identifier="Object"))])
+        key = arm.session_uid
+        self.assertIn(key, walk(prop, 64, roles=(PLACEMENT, SHAPE)).shaped)
+        self.assertNotIn(key, walk(prop, 64, roles=(PLACEMENT, SHAPE), relations=True).shaped)
+        self.assertIn(arm, walk(prop, 64, roles=(PLACEMENT, SHAPE), relations=True).objects)
+
+
 class SixthReviewTests(unittest.TestCase):
     """Every ID a path crosses, context scenes, nested settings, index paths, modes."""
 
@@ -235,8 +258,9 @@ class SixthReviewTests(unittest.TestCase):
                           'active_material.node_tree.nodes["P"].inputs[0].default_value'])
         self.assertEqual(_path_prefixes("matrix_world[3][0]"), ["matrix_world"])
         material = NS(name="Shared", bl_rna=NS(identifier="Material", properties=[]), animation_data=None,
-                      node_tree=None)
-        tree = NS(name="Embedded", bl_rna=NS(identifier="ShaderNodeTree", properties=[]), animation_data=None)
+                      node_tree=None, session_uid=next(_UIDS))
+        tree = NS(name="Embedded", bl_rna=NS(identifier="ShaderNodeTree", properties=[]), animation_data=None,
+                  session_uid=next(_UIDS))
         holder = obj("Holder")
         steps = {"active_material": material, "active_material.node_tree": tree}
         holder.path_resolve = lambda path, coerce=True: NS(id_data=steps.get(path, tree))
@@ -258,7 +282,7 @@ class SixthReviewTests(unittest.TestCase):
         self.assertFalse(placement_moves_with_time(indexed))  # Two indices resolve; a still empty is still.
 
     def test_a_context_variable_follows_the_scene_the_camera_is_in(self):
-        scene = NS(name="Shot", bl_rna=NS(identifier="Scene", properties=[]))
+        scene = NS(name="Shot", bl_rna=NS(identifier="Scene", properties=[]), session_uid=next(_UIDS))
         camera = obj("Cam", users_scene=[scene], animation=drivers(driver("location", None, variable="CONTEXT_PROP")))
         target = camera.animation_data.drivers[0].driver.variables[0].targets[0]
         target.context_property, target.data_path = "ACTIVE_SCENE", "render.resolution_x"

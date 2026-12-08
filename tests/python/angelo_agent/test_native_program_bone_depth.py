@@ -49,6 +49,12 @@ class RNA:
 
 
 class ID(RNA):
+    uids = itertools.count(100000)
+
+    def __init__(self, name, fields=(), **values):
+        super().__init__(name, fields, **values)
+        self.session_uid = next(self.uids)
+
     def keys(self):   # No custom properties.
         return []
 

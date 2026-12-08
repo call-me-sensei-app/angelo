@@ -322,7 +322,15 @@ def take_over(environ, folder, windows=None):
     folder = Path(folder)
     environ[ENV] = str(folder)
     environ[RUNTIME] = "off"
-    environ["PATH"] = str(install(folder / "bin", windows=windows)) + os.pathsep + environ.get("PATH", "")
+    # The program itself where Angelo's search may run it (Windows' trust rule, local_endpoint.program_root); its
+    # scripts and logs stay in ``folder``.
+    on_windows = os.name == "nt" if windows is None else windows
+    if on_windows and os.name == "nt":
+        import local_endpoint
+        bin_folder = local_endpoint.program_root("angelo-stand-in-")
+    else:
+        bin_folder = folder / "bin"
+    environ["PATH"] = str(install(bin_folder, windows=windows)) + os.pathsep + environ.get("PATH", "")
     return folder
 
 
@@ -336,14 +344,13 @@ def install(directory, python=None, windows=None):
     ``__main__.py`` runs this file: the launcher starts ``python <exe> <arguments>`` in its own kill-on-close job, as
     every pip-installed command on Windows.
     """
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = Path(directory)   # The POSIX wrapper's folder is made by cli_stubs once its path is checked.
     python, script = str(python or sys.executable), str(Path(__file__).resolve())
     if not (os.name == "nt" if windows is None else windows):
-        wrapper = directory / "codex"
-        wrapper.write_text('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (python, script))
-        wrapper.chmod(0o755)
-        return directory
+        import cli_stubs   # Written without following a link; every other registered provider CLI absent.
+        cli_stubs.write_program(directory, "codex", '#!/bin/sh\nexec "%s" "%s" "$@"\n' % (python, script))
+        return cli_stubs.complete(directory, ("codex",))
+    directory.mkdir(parents=True, exist_ok=True)
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr("__main__.py", "import runpy\nrunpy.run_path(%r, run_name='__main__')\n" % script)

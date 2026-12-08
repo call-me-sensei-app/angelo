@@ -31,6 +31,7 @@ Dependency-free: the preconditions are plain tuples, so host tests use this
 module without Blender.
 """
 
+import contextlib
 from collections import namedtuple
 
 from .program_jobs import ProgramError
@@ -63,16 +64,17 @@ _ADVICE = {
 # The ``angelo_scene_program`` precondition (``native_programs.precondition``):
 # ``inputs`` holds ``(handle, revision, fingerprint)`` for every declared
 # object; ``settings`` is ``(scene handle, settings revision)`` when the
-# program declares the scene, else None. Its producer and both consumers
+# program declares the scene, else None. ``colliders`` binds named collection reads.
+# Its producer and both consumers
 # (``precondition_change`` and ``native_programs.rebind``) read this one
 # definition: a field added on one side only made every frame move unrecoverable.
 ProgramBinding = namedtuple("ProgramBinding", ("generation", "scene", "frame", "view_layer", "inputs", "settings",
-                                               "checks_digest", "obligations"), defaults=("", None))
+                                               "checks_digest", "obligations", "colliders"), defaults=("", None, ""))
 
 
 def program_binding(value):
     """``value`` as a ProgramBinding, or None when it is not a scene-program precondition."""
-    if isinstance(value, tuple) and len(value) == len(ProgramBinding._fields):
+    if isinstance(value, tuple) and len(value) in (len(ProgramBinding._fields) - 1, len(ProgramBinding._fields)):
         return ProgramBinding(*value)
     return None
 
@@ -133,7 +135,7 @@ def precondition_change(before, after):
         kind = "scene"
     elif before.view_layer != after.view_layer:
         kind = "view_layer"
-    elif before.inputs != after.inputs:
+    elif before.inputs != after.inputs or before.colliders != after.colliders:
         kind = "inputs"
     elif before.settings != after.settings:
         kind = "settings"
@@ -172,10 +174,121 @@ def settle(window):
     depsgraph lazily (at the next operator or redraw; a background Blender has no redraw), and that update moves the
     scene's revision. A binding taken before it went stale at the approve click's own evaluation: every approved edit
     after a staged program a worker refused was STALE_REVISION (pa-p1's live planter, 2026-10-25). Main thread only,
-    as every binding is; cheap when nothing is tagged."""
+    as every binding is. Nothing to do (``_evaluated``: what a forced update would do, pending notifications
+    included): nothing runs, as Blender's own ``evaluated_ensure``, so no handler runs and the caller's exact fence
+    stays open. Inside a ``paired_fence`` of the same window with no callback-capable step since its settle, only the
+    graph's own work counts (that settle's handlers may have left type-level notifications, and honouring them would
+    run the handlers again inside the read-only span, forever in a scene whose handlers write: AUD-W4-12 r6). Every
+    other settle, an approval's precondition included, honours pending notifications (AUD-W4-12 r3 M2). Returns
+    whether it ran an update."""
     import threading
     if window is not None and threading.current_thread() is threading.main_thread() and not _jobs_run():
+        from . import exact_fence
+        paired = _paired is not None and _paired == (_window_key(window), exact_fence.ends())
+        if _evaluated(window, notifications=not paired):
+            return False
+        exact_fence.end()   # The update runs drivers and depsgraph handlers: no exact read before it is reused after.
         window.view_layer.update()
+        return True
+    return False
+
+
+_paired = None   # (window, exact_fence.ends()) while a paired_fence of that window is open.
+
+
+@contextlib.contextmanager
+def paired_fence(window, settled=None):
+    """An exact fence (``exact_fence.fence``) paired with a settle of ``window`` made just before it: inside, a settle
+    of the same window with no callback-capable step since asks only about the graph's own work (``settle``).
+    ``settled``: the ``exact_fence.ends()`` count right after the caller's own settle (final_checks' last one); None
+    settles here first. The pairing lives only inside this synchronous block and only while that count holds: no
+    timer or other Blender activity runs between the settle and the reads it serves, and any callback-capable step
+    makes every later settle strict again."""
+    from . import exact_fence
+    global _paired
+    if settled is None:
+        settle(window)
+        settled = exact_fence.ends()
+    previous = _paired
+    with exact_fence.fence():
+        _paired = (_window_key(window), settled) if window is not None else None
+        try:
+            yield
+        finally:
+            _paired = previous
+
+
+def _window_key(window):
+    pointer = getattr(window, "as_pointer", None)
+    return pointer() if callable(pointer) else id(window)
+
+
+def _stage_graph(stage):
+    import sys
+    live = getattr(sys.modules.get("_bpy"), "_angelo_live", None)
+    scene, layer = getattr(stage, "scene", None), getattr(stage, "view_layer", None)
+    return live, scene, layer
+
+
+def stage_generation(stage):
+    """The evaluation generation of ``stage``'s depsgraph (``_angelo_live.depsgraph_update_count``: a new value at
+    each evaluation that had work), or None when unknown."""
+    live, scene, layer = _stage_graph(stage)
+    query = getattr(live, "depsgraph_update_count", None)
+    if not callable(query) or scene is None or layer is None:
+        return None
+    try:
+        return query(scene, layer)
+    except (TypeError, RuntimeError, ValueError):
+        return None
+
+
+def stage_unchanged(stage, generation=None):
+    """Whether ``stage`` is still as its last evaluation proved it after a live settle: its depsgraph has no work of
+    its own (``depsgraph_evaluated`` with ``notifications`` False) and was not evaluated again (its generation is
+    still ``generation``, ``stage_generation`` taken right after the proved evaluation): a live handler that changed
+    the stage and evaluated it leaves no pending work, only a new generation (AUD-W4-12 r6 review M1). Unknown (no
+    native query) counts as unchanged, one evaluation as before; final_checks re-proves the stage only when False."""
+    live, scene, layer = _stage_graph(stage)
+    query = getattr(live, "depsgraph_evaluated", None)
+    if not callable(query) or scene is None or layer is None:
+        return True
+    try:
+        pending = not bool(query(scene, layer, False))
+    except (TypeError, RuntimeError, ValueError):
+        return True
+    return not pending and (generation is None or stage_generation(stage) == generation)
+
+
+def stage_proof(stage):
+    """What proves ``stage`` is still as a validation just proved it: the stage object and its depsgraph's evaluation
+    generation (``stage_generation``: a value unique to each evaluation that had work), or None when unknown."""
+    generation = stage_generation(stage)
+    return (id(stage), generation) if generation else None
+
+
+def stage_proof_holds(stage, proof):
+    """Whether ``proof`` (``stage_proof``, taken right after a validation) still holds for ``stage``: the same
+    resident stage object (not suspended and hydrated again since), no work of its own pending and no evaluation since
+    (``stage_unchanged``). A stage unchanged since its checks were validated gives them the same outcome, so a commit
+    may use them instead of validating again (AUD-W4-12: the reuse the sync token gave, on an exact proof)."""
+    return (proof is not None and proof[0] == id(stage) and proof[1] is not None
+            and stage_generation(stage) == proof[1] and stage_unchanged(stage, proof[1]))
+
+
+def _evaluated(window, notifications=True):
+    """Whether ``window``'s view-layer depsgraph exists with nothing left to evaluate (relations and every ID tag up to
+    date: ``_angelo_live.depsgraph_evaluated``), so an update would evaluate nothing and run no handler. Unknown
+    (no native query, a missing scene or view layer) counts as not evaluated: the update runs."""
+    import sys
+    query = getattr(getattr(sys.modules.get("_bpy"), "_angelo_live", None), "depsgraph_evaluated", None)
+    scene, layer = getattr(window, "scene", None), getattr(window, "view_layer", None)
+    if not callable(query) or scene is None or layer is None:
+        return False
+    try:
+        return bool(query(scene, layer, notifications))
+    except (TypeError, RuntimeError, ValueError):
+        return False
 
 
 def _jobs_run():

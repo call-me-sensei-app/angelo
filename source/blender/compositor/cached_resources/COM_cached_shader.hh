@@ -60,6 +60,9 @@ class CachedShaderContainer : public CachedResourceContainer {
  public:
   void reset() override;
 
+  /* Immediately release all cached shaders (used on context teardown). */
+  void free();
+
   /* Check if there is an available CachedShader cached resource with the given parameters in the
    * container, if one exists, return its shader, otherwise, return the shader of a newly created
    * one and add it to the container. In both cases, tag the cached resource as needed to keep it

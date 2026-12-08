@@ -16,6 +16,9 @@ def do_fbx_import(filepath, params):
     # old Python based importer
     # bpy.ops.import_scene.fbx(filepath=filepath, use_subsurf=True, use_custom_props=True, **params)
     # new C++/ufbx based importer
+    # The reference dumps record bones as the file's joints point (Blender's upstream behaviour); Angelo's
+    # default turns bones to point at their children (bone_orientation), checked by Angelo's own FBX tests.
+    params = dict({"bone_orientation": 'NODE'}, **params)
     bpy.ops.wm.fbx_import(filepath=filepath, import_subdivision=True, use_custom_props=True, **params)
 
 

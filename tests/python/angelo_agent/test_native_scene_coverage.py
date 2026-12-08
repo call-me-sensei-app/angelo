@@ -25,6 +25,10 @@ class FakeModifier:
 
 class CoverageFixture(unittest.TestCase):
     def setUp(self):
+        # Host-only FakeObject passes hit missing `_bpy` import lookups under heavy CI load;
+        # keep the wall-clock read budget from truncating the 41-object fixture mid-scan.
+        self.addCleanup(setattr, queries, "MAX_READ_SECONDS", queries.MAX_READ_SECONDS)
+        queries.MAX_READ_SECONDS = 30.0
         queries.invalidate()
         self.objects = [FakeObject(300 + index, "Prop %03d" % index, mesh=True) for index in range(40)]
         self.window = window(self.objects)

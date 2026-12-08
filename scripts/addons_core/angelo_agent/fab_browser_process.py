@@ -2,20 +2,21 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A separate visible Chrome process/profile, controlled over private inherited CDP pipes.
 
-Connection prototype, not a verified Fab transport. No existing browser profile, cookies, passwords, tokens,
-network headers or account storage is read. Mac only until other platform pipe/process owners are implemented and
-accepted. Chrome is an external, person-installed dependency; nothing downloads or bundles a browser here.
+Connection prototype, not a verified Fab transport. No existing browser profile, cookies, passwords, tokens, network
+headers or account storage is read. macOS and Linux (Windows: fab_browser_process_windows; Linux's facts:
+fab_browser_linux, fab_browser_x11). Chrome is person-installed; nothing downloads or bundles a browser.
 """
 import json
 import os
-from . import essential_environment, owned_paths, private_roots
-from .fab_browser_ownership import ProcessOwner, browser_bundle, OwnershipUnavailable, snapshot, identity
+from . import essential_environment, fab_browser_signature, owned_paths, private_io, private_roots
+from .fab_browser_ownership import ProcessOwner, browser_bundle, OwnershipUnavailable, process
 from .fab_browser_diagnostics import write_record
-
+from .fab_browser_launch import (SIGN_IN_PAGE, _pipe, close_relay, display_cause, display_changed, display_refusal, relay_admits,  # noqa: F401,E501
+                                 handoff_display, linux_arguments, linux_display, linux_environment, posix_browser,
+                                 program_admitted, program_refusal, refusal_for_unadmitted, refuse_running)
 from pathlib import Path
 import select
 import shutil
-import stat
 import subprocess
 import sys
 import threading
@@ -25,13 +26,18 @@ import time
 MAX_MESSAGE = 2 * 1024 * 1024
 
 
-
 def browser_environment(windows, environ=None, **values):
-    """The browser's environment: the OS's own variables (essential_environment), the display on Linux, the home
-    drive on Windows, and ``values``."""
+    """The browser's environment: the OS's own variables (essential_environment), the display and its X authority on
+    Linux, the home drive on Windows, and ``values``. Linux adds its own lookup, crash and bus settings
+    (``linux_environment``)."""
     extra = ("HOMEDRIVE", "HOMEPATH", "LC_ALL") if windows else ("LC_ALL", "DISPLAY", "WAYLAND_DISPLAY",
-                                                                  "XDG_RUNTIME_DIR")
-    return essential_environment.environment(extra, environ, "win32" if windows else "darwin", **values)
+                                                                  "XDG_RUNTIME_DIR", "XAUTHORITY")
+    return essential_environment.environment(extra, environ, "win32" if windows else sys.platform, **values)
+
+
+def _linux_arguments_apply():
+    return sys.platform.startswith('linux')
+
 
 class BrowserUnavailable(RuntimeError):
     """Closed failures: never expose Chrome protocol responses or credential-bearing navigation URLs."""
@@ -40,77 +46,52 @@ class BrowserUnavailable(RuntimeError):
         reasons = set(OwnershipUnavailable.CODES.values()) | {'LEADER_UNREAPED', 'OWNER_MISSING',
                   'DRAIN_OS_ERROR', 'DRAIN_VALUE_ERROR', 'DRAIN_SUBPROCESS_ERROR', 'DRAIN_INTERNAL_ERROR', 'MANUAL_NONZERO_EXIT', 'MANUAL_NORMAL_QUIT_REFUSED', 'MANUAL_LEASE_UNPROVED',
                   'MANUAL_PROFILE_ARGUMENT_UNPROVED', 'MANUAL_SINGLETON_CHANGED', 'MANUAL_COCOA_THREAD_UNSUPPORTED',
-                  'MANUAL_CANCEL_SIGNAL_USED', 'MANUAL_RETENTION_REVOKED'}
-        reasons.update({
-            'PROFILE_BUSY',
-            'PROFILE_CHANGED',
-            'PROFILE_CREATION_INCOMPLETE',
-            'PROFILE_DRAIN_UNPROVED',
-            'PROFILE_EXISTS',
-            'PROFILE_INSPECTION_LIMIT',
-            'PROFILE_INSPECTION_UNPROVED',
-            'PROFILE_IN_USE',
-            'PROFILE_LOCK_CHANGED',
-            'PROFILE_LOCK_CLOSE_UNPROVED',
-            'PROFILE_METADATA_CHANGED',
-            'PROFILE_METADATA_CLOSE_UNPROVED',
-            'PROFILE_METADATA_SHAPE',
-            'PROFILE_METADATA_UNSAFE',
-            'PROFILE_MISSING',
-            'PROFILE_PLATFORM_UNVERIFIED',
-            'PROFILE_PRIVACY_REGISTRATION_FAILED',
-            'PROFILE_RECOVERY_REQUIRED',
-            'PROFILE_LEGACY_LAYOUT_REQUIRES_RECOVERY',
-            'PROFILE_REOPEN_INCOMPLETE',
-            'PROFILE_RETENTION_POLICY',
-            'PROFILE_ROOT_CHANGED',
-            'PROFILE_ROOT_UNSAFE',
-        })
+                  'MANUAL_CANCEL_SIGNAL_USED', 'MANUAL_RETENTION_REVOKED', 'MANAGED_NONZERO_EXIT'}
+        reasons.update({'PROFILE_BUSY', 'PROFILE_CHANGED', 'PROFILE_CREATION_INCOMPLETE', 'PROFILE_DRAIN_UNPROVED',
+            'PROFILE_EXISTS', 'PROFILE_INSPECTION_LIMIT', 'PROFILE_INSPECTION_UNPROVED', 'PROFILE_IN_USE',
+            'PROFILE_LOCK_CHANGED', 'PROFILE_LOCK_CLOSE_UNPROVED', 'PROFILE_METADATA_CHANGED',
+            'PROFILE_METADATA_CLOSE_UNPROVED', 'PROFILE_METADATA_SHAPE', 'PROFILE_METADATA_UNSAFE',
+            'PROFILE_MISSING', 'PROFILE_PLATFORM_UNVERIFIED', 'PROFILE_PRIVACY_REGISTRATION_FAILED',
+            'PROFILE_RECOVERY_REQUIRED', 'PROFILE_LEGACY_LAYOUT_REQUIRES_RECOVERY', 'PROFILE_REOPEN_INCOMPLETE',
+            'PROFILE_RETENTION_POLICY', 'PROFILE_ROOT_CHANGED', 'PROFILE_ROOT_UNSAFE'})
         self.reason = reason if type(reason) is str and reason in reasons else None
         super().__init__('Fab browser connection: ' + code)
 
 
+MACOS_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+
+
 def chrome_program():
-    """Find an installed Chrome; never a shell command, download or user's browser profile."""
+    """Find an installed Chrome; never a shell command, download or user's browser profile. macOS: Google Chrome
+    (admitted by Google's signature, ``program_admitted``), else Chromium (admitted only as it was when Angelo
+    started, ``program_refusal``); Linux: Google Chrome or a distribution's Chromium in a root-only installation
+    (fab_browser_linux)."""
+    if sys.platform.startswith('linux'):
+        from . import fab_browser_linux
+        found = fab_browser_linux.chrome_program()
+        if found is None:
+            raise BrowserUnavailable('CHROME_REQUIRED')
+        return found
     if sys.platform != 'darwin':
         raise BrowserUnavailable('PLATFORM_UNVERIFIED')
-    candidates = ('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-                  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-                  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser')
-    for value in candidates:
-        path = Path(value)
+    for path in (Path(MACOS_CHROME), Path(fab_browser_signature.MACOS_CHROMIUM)):   # Chrome keeps priority.
         if path.is_file() and os.access(path, os.X_OK):
             return str(path)
     raise BrowserUnavailable('CHROME_REQUIRED')
-
-
-def _pipe():
-    """Keep source descriptors clear of CDP's fixed child descriptors 3 and 4."""
-    import fcntl
-    read, write = os.pipe()
-    copies = []
-    try:
-        for fd in (read, write):
-            copies.append(fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10))
-        return tuple(copies)
-    except BaseException:
-        for fd in copies:
-            os.close(fd)
-        raise
-    finally:
-        os.close(read)
-        os.close(write)
 
 
 class BrowserProcess:
     """One visible browser; a new private ephemeral profile on every connection/account change.
 
     Worker calls are serialized. The parent PID is deliberately not reaped until cleanup finishes, keeping the
-    original group identity stable for discovery. Every signal separately checks the helper's identity/marker.
+    original group identity stable for discovery. macOS signals only the pinned leader and waits for its helpers;
+    Linux also signals helpers proved by kernel parentage, each through a pidfd (fab_browser_ownership).
     Failed drain retains the
     private profile and raises; it never reports sign-out complete or removes a profile still used by a child.
     """
-    def __init__(self, root=None, *, program=None, profile_lease=None, manual_login=False):
+    _spawn_attempted = False   # Only a failed constructor never reaches its spawn (ProfileLease.close_for).
+    _relay = None   # Linux X11: the browser's display relay (fab_browser_launch.handoff_display).
+    def __init__(self, root=None, *, program=None, profile_lease=None, manual_login=False, startup_stop=None):
         if type(manual_login)is not bool:raise BrowserUnavailable('LOGIN_MODE_INVALID')
         if manual_login and profile_lease is None:
             raise BrowserUnavailable('MANUAL_PROFILE_LEASE_REQUIRED')
@@ -123,6 +104,7 @@ class BrowserProcess:
         self._manual_singletons=None
         self._lock = threading.RLock()
         self._pid, self._read, self._write = None, None, None
+        self._reap_uncertain = False
         self._buffer, self._serial, self._closed = b'', 0, False
         self._owner = None
         self._download_sink = None
@@ -132,16 +114,17 @@ class BrowserProcess:
         self._program = None
         self._leader_identity = None
         self._record_failure = None
-        self._marker = uuid.uuid4().hex
+        self._marker = uuid.uuid4().hex   # The private recovery record's nonce only; never given to the browser.
         self.profile = None
-        if sys.platform != 'darwin' or not hasattr(os, 'posix_spawn'):
+        if not posix_browser():
             raise BrowserUnavailable('PLATFORM_UNVERIFIED')
-        scratch = private_roots.scratch_root()
-        if root is not None and Path(root).resolve() != scratch.resolve():
-            raise BrowserUnavailable('PROFILE_ROOT')
-        # The family is declared at private_roots import, so crashed profiles stay private in a fresh process.
-        if scratch.is_symlink() or any(part.is_symlink() for part in scratch.parents):
-            raise BrowserUnavailable('PROFILE_ROOT')
+        if profile_lease is None or root is not None:
+            try:   # Proved before anything is made (private_io); a refused path is a closed failure.
+                scratch = private_roots.scratch_root(fab=True)
+            except OSError:
+                raise BrowserUnavailable('PROFILE_ROOT') from None
+            if root is not None and Path(root).resolve() != scratch.resolve():
+                raise BrowserUnavailable('PROFILE_ROOT')
         program = chrome_program() if program is None else str(Path(program))
         # program injection is an internal fixture seam, never an application-agent or UI argument.
         if not Path(program).is_absolute() or not Path(program).is_file():
@@ -153,7 +136,7 @@ class BrowserProcess:
         try:
             self._program = program
             if profile_lease is None:
-                self.profile = private_roots.allocate(private_roots.FAB_BROWSER_PREFIX)
+                self.profile = private_roots.allocate(private_roots.FAB_BROWSER_PREFIX, parent=scratch, fab=True)
             else:
                 from .fab_browser_profile import ProfileLease, ProfileUnavailable
                 if type(profile_lease) is not ProfileLease:
@@ -164,8 +147,9 @@ class BrowserProcess:
                     refused = BrowserUnavailable('PROFILE_UNAVAILABLE', reason=error.code)
                     refused.owner = self
                     raise refused from None
-            os.chmod(owned_paths.require_writable(self.profile), 0o700)
-            self._profile_identity = (self.profile.stat().st_dev, self.profile.stat().st_ino)
+            with private_io.fab_directory(self.profile) as fd:
+                info = os.fstat(fd)
+                self._profile_identity = info.st_dev, info.st_ino
         except BaseException as error:
             if profile_lease is None:
                 raise
@@ -196,33 +180,57 @@ class BrowserProcess:
                 args += ['--restore-last-session', '--no-startup-window', '--remote-debugging-pipe',
                          '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
                          '--disable-renderer-backgrounding']
-            args += ['--no-first-run','--no-default-browser-check','--new-window',
-                     'https://www.fab.com/' if self._manual_login else 'about:blank']
-            env = browser_environment(False, ANGELO_FAB_PROCESS_OWNER=self._marker)
-            owned_paths.require_runnable(program)
-            self._pid = os.posix_spawn(program, args, env, file_actions=actions, setpgroup=0)
-            self._owner = ProcessOwner(self._pid, self._marker, program, str(self.profile))
+            args += ['--no-first-run','--no-default-browser-check','--new-window','--allow-browser-signin=false',
+                     SIGN_IN_PAGE if self._manual_login else 'about:blank']
+            environ = self._x11_environ = dict(os.environ)   # One snapshot: what is proved is what the browser gets.
+            display = linux_display(environ) if _linux_arguments_apply() else None   # Refusals: before any start.
+            self._start_refusal = display_refusal(display, self._manual_login, environ) if display is not None else None
+            if self._start_refusal is None:
+                self._start_refusal = program_refusal(program)   # C's may_run, or what no script can produce.
+            if self._start_refusal is not None:
+                raise BrowserUnavailable(self._start_refusal)
+            env = browser_environment(False, environ)   # No owner marker: an environment entry proves nothing.
+            if display is not None:   # Before the start URL, after the shared recipe.
+                args[-1:-1] = linux_arguments(self.profile, display[0])
+                env = linux_environment(env, program, self.profile, display)
+                env, self._relay = handoff_display(env, environ, self.profile, display)   # Ends with the browser.
+            if profile_lease is not None:
+                profile_lease.validate()
+            with private_io.fab_directory(self.profile, identity=self._profile_identity):
+                if startup_stop is not None and startup_stop.is_set():
+                    raise BrowserUnavailable('CANCELLED')
+                self._spawn_attempted = True   # From here a browser may exist: a failure erases the profile.
+                self._pid = os.posix_spawn(program, args, env, file_actions=actions, setpgroup=0)
+                self._owner = ProcessOwner(self._pid, program, str(self.profile))
             reason = None
             try:
-                row = snapshot(time.monotonic() + 2).get(self._pid)
-                if row is not None:
-                    self._leader_identity = identity(row)
-                    if self._manual_login:self._owner.known[self._pid]=self._leader_identity
+                if not self._owner.pin_spawned(process(self._pid, time.monotonic() + 2)):
+                    raise OwnershipUnavailable('Refusing unproved browser PID')
+                self._leader_identity = self._owner.spawned
             except OwnershipUnavailable as error:
                 reason = error.code
+            if self._leader_identity is None and self._relay is not None: self._relay.disable()   # Before the record.
             self._record('spawned', reason=reason, required=True)
-            if self._manual_login and self._leader_identity is None:
-                raise BrowserUnavailable('MANUAL_OWNERSHIP_UNPROVED')
+            if self._leader_identity is None:
+                raise BrowserUnavailable('START_FAILED', reason=reason)
+            if self._relay is not None: self._relay.admit(relay_admits(self._owner))   # Only the pinned browser's.
+            self._start_refusal = refuse_running(self._pid, program) or display_changed(self)
+            if self._start_refusal is not None:
+                raise BrowserUnavailable(self._start_refusal)
             for fd in ((null,)if self._manual_login else(incoming,outgoing,null)):
-                os.close(fd)
                 descriptors.remove(fd)
-        except BaseException:
+                os.close(fd)
+        except BaseException as first:
+            if getattr(self, '_relay', None) is not None: self._relay.disable()   # Before any drain: none relayed.
             for fd in descriptors:
                 try: os.close(fd)
                 except OSError: pass
             self._read = self._write = None
-            self.close()
-            raise BrowserUnavailable('START_FAILED') from None
+            try: self.close()
+            except Exception as drained:   # The first failure stays the cause; the cleanup says why it is unproved.
+                from .fab_browser_cause import kept_cause
+                raise kept_cause(first, drained, self, code=getattr(self, '_start_refusal', None), fallback='START_FAILED') from None
+            raise (first if isinstance(first, BrowserUnavailable) and not getattr(self, '_start_refusal', None) else BrowserUnavailable(getattr(self, '_start_refusal', None) or 'START_FAILED')) from None
 
     def begin_manual_auth(self, *, stop=None):
         """Serialize entry to the human privacy phase with the native metadata reader on this same lock."""
@@ -239,6 +247,9 @@ class BrowserProcess:
             return ready
 
     def _check(self, stop, deadline):
+        refusal = display_changed(self) if self._relay is not None else None   # The display relay's latch first.
+        if refusal is not None:
+            raise BrowserUnavailable(refusal)
         if self._closed or self._pid is None:
             raise BrowserUnavailable('CLOSED')
         if stop is not None and stop.is_set():
@@ -322,7 +333,7 @@ class BrowserProcess:
                             continue
                         chunk = os.read(self._read, 65536)
                         if not chunk:
-                            raise BrowserUnavailable('CLOSED')
+                            raise BrowserUnavailable(display_cause(self, 'CLOSED'))
                         self._buffer += chunk
                         if len(self._buffer) > MAX_MESSAGE:
                             raise BrowserUnavailable('MESSAGE_LIMIT')
@@ -345,14 +356,15 @@ class BrowserProcess:
                     self._check(stop, deadline)
                     return reply['result']
             except (OSError, ValueError, TypeError):
-                raise BrowserUnavailable('PROTOCOL') from None
+                raise BrowserUnavailable(display_cause(self, 'PROTOCOL')) from None
 
     def _record(self, phase, *, reason=None, required=False):
         """Private observations aid recovery; failures never authorize cleanup or expose the marker."""
         try:
-            write_record(self.profile, self._profile_identity, self._marker, self._pid,
-                         self._leader_identity, phase, reason,
-                         helper=getattr(self._owner, 'last_refusal', None))
+            with private_io.fab_directory(self.profile, identity=self._profile_identity):
+                write_record(self.profile, self._profile_identity, self._marker, self._pid,
+                             self._leader_identity, phase, reason,
+                             helper=getattr(self._owner, 'last_refusal', None))
         except (OSError, ValueError, TypeError, AttributeError):
             self._record_failure = 'RECOVERY_RECORD_UNAVAILABLE'
             if required:
@@ -365,7 +377,20 @@ class BrowserProcess:
                 refused = BrowserUnavailable('PROFILE_RETENTION_UNAVAILABLE')
                 refused.owner = self
                 raise refused
-            if getattr(self, '_manual_login', False):
+            manual = getattr(self, '_manual_login', False)
+            if not retain_profile:
+                self._managed_retention_revoked = True
+            elif not manual and getattr(self, '_managed_retention_revoked', False):
+                refused=BrowserUnavailable('DRAIN_UNPROVED');refused.owner=self;raise refused
+            deadline = time.monotonic() + 8
+            if retain_profile and not manual and not self._closed and self._pid is not None:
+                try:
+                    self.call('Browser.close', seconds=2)
+                except BrowserUnavailable as error:
+                    if error.code not in ('CLOSED', 'TIMEOUT'):
+                        error.owner = self
+                        raise
+            if manual:
                 if retain_profile and (getattr(self, '_manual_retention_revoked', False) or
                                        getattr(self, '_manual_cancel_signal_used', False)):
                     reason = ('MANUAL_CANCEL_SIGNAL_USED' if getattr(self, '_manual_cancel_signal_used', False)
@@ -395,22 +420,35 @@ class BrowserProcess:
             if self._pid is not None:
                 try:
                     self._record('closing')
+                    if getattr(self, '_reap_uncertain', False):
+                        raise BrowserUnavailable('DRAIN_UNPROVED', reason='LEADER_UNREAPED')
                     if self._owner is None:
                         raise BrowserUnavailable('DRAIN_UNPROVED', reason='OWNER_MISSING')
-                    if getattr(self, '_manual_login', False):
+                    if type(self._owner) is ProcessOwner and self._leader_identity is None:
+                        if retain_profile:raise OwnershipUnavailable('Refusing unproved browser PID')
+                        self._leader_identity = self._owner.pin_for_cleanup(self._pid)
+                    if manual and self._owner.spawned is not None:
                         from .fab_browser_manual_close import drain_manual
                         drain_manual(self, retain=retain_profile)
+                    elif retain_profile:
+                        self._owner.wait_for_exit(deadline)
                     else:
                         self._owner.drain()
+                    # A lost waitpid return must never leave a reaped PID available to a later signal.
+                    self._reap_uncertain = True
                     pid, _status = os.waitpid(self._pid, os.WNOHANG)
                     if pid != self._pid:
+                        if pid == 0:
+                            self._reap_uncertain = False
                         raise BrowserUnavailable('DRAIN_UNPROVED', reason='LEADER_UNREAPED')
                     self._record('drained')
                     self._pid = None
-                    if getattr(self,'_manual_login',False)and retain_profile:
+                    close_relay(self, retain_profile)   # Drained: its display goes now, before retention decides.
+                    if retain_profile:
                         if not os.WIFEXITED(_status)or os.WEXITSTATUS(_status)!=0:
-                            raise BrowserUnavailable('MANUAL_GRACEFUL_CLOSE_UNPROVED',reason='MANUAL_NONZERO_EXIT')
-                        self._manual_graceful_drained=True
+                            raise BrowserUnavailable('DRAIN_UNPROVED', reason='MANUAL_NONZERO_EXIT' if manual else 'MANAGED_NONZERO_EXIT')
+                        self._manual_graceful_drained=manual
+                        self._managed_graceful_drained=not manual
                 except (OSError, ValueError, subprocess.SubprocessError, RuntimeError) as error:
                     if isinstance(error, OwnershipUnavailable):
                         reason = error.code
@@ -428,22 +466,15 @@ class BrowserProcess:
                     refused = BrowserUnavailable('DRAIN_UNPROVED', reason=reason)
                     refused.owner = self
                     raise refused from None
-            if (getattr(self,'_manual_login',False)and retain_profile
-                    and not getattr(self,'_manual_graceful_drained',False)):
-                refused=BrowserUnavailable('MANUAL_GRACEFUL_CLOSE_UNPROVED');refused.owner=self;raise refused
+            close_relay(self)   # The browser is gone (or never started): its display goes with it.
+            proof = '_manual_graceful_drained' if manual else '_managed_graceful_drained'
+            if retain_profile and not getattr(self,proof,False):
+                refused=BrowserUnavailable('MANUAL_GRACEFUL_CLOSE_UNPROVED' if manual else 'DRAIN_UNPROVED')
+                refused.owner=self;raise refused
             lease = getattr(self, '_profile_lease', None)
             if lease is not None and not getattr(lease, '_released', False):
-                from .fab_browser_profile import ProfileUnavailable
                 try:
-                    if getattr(self, '_manual_login', False) and retain_profile:
-                        from .fab_browser_manual_close import retire_singletons
-                        retire_singletons(self)
-                    if lease._browser is self:
-                        lease.finish_drained(self, retain=retain_profile)
-                    elif lease._browser is None and not retain_profile:
-                        lease.cancel_pending(self._program)
-                    else:
-                        raise ProfileUnavailable('PROFILE_DRAIN_UNPROVED', lease)
+                    lease.close_for(self, retain_profile)
                 except (OSError, ValueError, RuntimeError) as error:
                     refused = BrowserUnavailable('PROFILE_CLEANUP_UNPROVED', reason=(error.reason if isinstance(error, BrowserUnavailable) and error.reason
                                                                       else getattr(error, 'code', 'PROFILE_OWNER_FAILURE')))
@@ -452,14 +483,12 @@ class BrowserProcess:
                 self.profile = None
                 return
             if self.profile is not None:
-                info = self.profile.lstat()
-                if (info.st_dev, info.st_ino) != self._profile_identity or not stat.S_ISDIR(info.st_mode):
-                    raise BrowserUnavailable('PROFILE_CHANGED')
-                from . import owned_paths
-                if not owned_paths.owned(self.profile):   # Only the profile Angelo made (owned_paths).
-                    raise BrowserUnavailable('PROFILE_CHANGED')
-                owned_paths.disown(self.profile)
-                shutil.rmtree(self.profile)
+                with private_io.fab_directory(self.profile, identity=self._profile_identity):
+                    if not owned_paths.owned(self.profile):   # Only the profile Angelo made (owned_paths).
+                        raise BrowserUnavailable('PROFILE_CHANGED')
+                    shutil.rmtree(self.profile)
+                    from .fab_browser_profile_allocation import release_profile   # Once gone, by identity, not name.
+                    release_profile(self._profile_identity)
                 self.profile = None
                 private_roots.prune()
 

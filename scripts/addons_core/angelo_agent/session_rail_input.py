@@ -26,7 +26,7 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.types import Operator
 
-from . import input_policy, keyboard_owner, live_windows, scroll_input, session_rail_controls as rail_controls
+from . import canvas_rtl, input_policy, keyboard_owner, live_windows, scroll_input, session_rail_controls as rail_controls
 from .session_rail import GAP as _GAP, TEXT_BLOCK as _TEXT_BLOCK
 from .session_rail_guard import ends_presses as _ends_presses, fail_closed as _fail_closed
 
@@ -70,7 +70,7 @@ def switch(session_id, window=None, reveal=False):
     parallel_sessions.note_active(session_id)
     if reveal:   # The person's tile click opens it at its waiting card; a switch back after a merge never scrolls.
         approval_wait.request_reveal(session_id, approval_wait.awaiting(ui._controllers.get(session_id)),
-                                     controller=ui._controllers.get(session_id))
+                                     controller=ui._controllers.get(session_id), start=True)
     if not parallel_sessions.is_worker(session_id) and session_id in ui._controllers:
         document_scene.show(ui._controllers[session_id], ui.main_window())
     for item in [window] if window is not None else live_windows.windows(bpy.context.window_manager):
@@ -143,14 +143,14 @@ def _overlay_under(window, area, event):
     events on themselves, a modal card (or one with a text field) its keys too, the welcome everything (P1-3 M3)."""
     from . import card_host, chat_launcher, intro
     x, y, pointer = event.mouse_x, event.mouse_y, _pointer(event)
-    place = chat_launcher._places.get(window.as_pointer())
-    if pointer and place is not None and place[0] == area.as_pointer() and chat_launcher.inside(place, x, y):
+    place = chat_launcher._places.get(window.session_uid)
+    if pointer and place is not None and place[0] == area.session_uid and chat_launcher.inside(place, x, y):
         return True
     region = next((r for r in area.regions if r.type == 'WINDOW'), None)
-    if region is not None and card_host.takes_input(area.as_pointer(), x - region.x, y - region.y):
-        if pointer or card_host.takes_keys(area.as_pointer()):
+    if region is not None and card_host.takes_input(area.session_uid, x - region.x, y - region.y):
+        if pointer or card_host.takes_keys(area.session_uid, x - region.x, y - region.y):
             return True   # A modal card anywhere, a corner card on its own rectangle (break-it P1-2 M1).
-    return intro.is_open() and intro._open.get("area") == area.as_pointer()
+    return intro.is_open() and intro._open.get("area") == area.session_uid
 
 
 EDGE = 6   # Pixels (at a UI scale of 1) along an area's border where Blender resizes, splits and joins areas.
@@ -176,7 +176,7 @@ class ANGELO_OT_session_rail_input(Operator):
     bl_options = {'INTERNAL'} | input_policy.modal_options(bl_idname)   # Auto-save never waits for it (input_policy).
 
     def invoke(self, context, event):
-        self.window = context.window.as_pointer()
+        self.window = context.window.session_uid
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -192,7 +192,7 @@ class ANGELO_OT_session_rail_input(Operator):
     def modal(self, context, event):
         from . import live_nav, live_view_draw, parallel_sessions, session_rail, session_rail_draw as drawn
         window = context.window
-        if window is None or window.as_pointer() != self.window:
+        if window is None or window.session_uid != self.window:
             return {'PASS_THROUGH'}
         if not parallel_sessions.sessions():
             self._leave(window)
@@ -238,9 +238,10 @@ class ANGELO_OT_session_rail_input(Operator):
         if taken is not None:
             return taken
         main = rail_region(area)
-        x, y = event.mouse_x - main.x, event.mouse_y - main.y
         placed = drawn.last.get(self.window)
-        plan = placed[1] if placed and placed[0] == area.as_pointer() else None
+        plan = placed[1] if placed and placed[0] == area.session_uid else None
+        mirror = placed[2] if plan is not None else None   # The axis its draw mirrored about (right to left), or None.
+        x, y = canvas_rtl.layout_point(event, main, mirror)   # As the drawn layout sees the pointer.
         on_rail = region == main and plan is not None and session_rail.covers(plan, x, y)
         found = session_rail.hit(plan, x, y) if on_rail else None
         x, y = event.mouse_x - region.x, event.mouse_y - region.y   # From here: the region under the pointer.
@@ -248,7 +249,7 @@ class ANGELO_OT_session_rail_input(Operator):
             # a session per wheel notch or per RAIL_STEP of swipe, the way Blender's views follow it (P1-18 H1); a
             # strip's along it, the wheel and both trackpad axes (rail_controls.along).
             travel, unit = ((-scroll_input.view_up(event, RAIL_STEP, plan.scale), RAIL_STEP)
-                            if plan.orientation == "VERTICAL" else rail_controls.along(event, plan))
+                            if plan.orientation == "VERTICAL" else rail_controls.along(event, plan, mirror is not None))
             if drawn.scroll_pan(self.window, travel, unit):
                 self._leave(window)   # Another tile under the pointer now: its hover and cursor go (P1-19 L1).
             area.tag_redraw()

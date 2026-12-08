@@ -413,6 +413,25 @@ void IDP_foreach_property(IDProperty *id_property_root,
                           int type_filter,
                           FunctionRef<void(IDProperty *id_property)> callback);
 
+/**
+ * Opt-in storage accounting for the current thread's synchronous ID-link walk.
+ * ID-type callbacks invoke IDP_foreach_property themselves, including on sub-data.
+ * A false visitor result stops the walk; the caller supplies the depth and item policy.
+ */
+class IDPropertyWalkScope {
+ public:
+  const FunctionRef<bool(int depth, int64_t items)> visit;
+  bool stopped = false;
+
+  explicit IDPropertyWalkScope(FunctionRef<bool(int, int64_t)> visit);
+  ~IDPropertyWalkScope();
+  IDPropertyWalkScope(const IDPropertyWalkScope &) = delete;
+  IDPropertyWalkScope &operator=(const IDPropertyWalkScope &) = delete;
+
+ private:
+  IDPropertyWalkScope *previous_;
+};
+
 /* Format IDProperty as strings */
 char *IDP_reprN(const IDProperty *prop, uint *r_len);
 void IDP_repr_fn(const IDProperty *prop,

@@ -1,0 +1,666 @@
+{
+ "about": "Blender's German catalogue (locale/po/de.po) addressing the person as Angelo's German does: 2.1.0 had du-imperatives and 'Deine' among Blender's infinitives, plus three entries with a wrong word. Each is rewritten as the infinitive Blender's German uses elsewhere, or 'Ihre'. test_native_blender_catalogue_fixes pins every entry, so an upstream catalogue refresh cannot silently revert one; to be offered upstream (Weblate) per the upstream contribution policy.",
+ "language": "de",
+ "entries": [
+  {
+   "context": "",
+   "message": "Use NLA Tweak Mode",
+   "was": "Verwende NLA Optimierungsmodus",
+   "now": "NLA Optimierungsmodus verwenden"
+  },
+  {
+   "context": "",
+   "message": "Index of the tag set for editing",
+   "was": "Setze den Index für das Schild beim bearbeiten",
+   "now": "Den Index für das Schild beim bearbeiten setzen"
+  },
+  {
+   "context": "",
+   "message": "Choose normal space for baking",
+   "was": "Wähle normalen Raum zum backen",
+   "now": "Normalen Raum zum backen wählen"
+  },
+  {
+   "context": "",
+   "message": "Try to re-use previously appended matching IDs when appending them again, instead of creating local duplicates",
+   "was": "Versuche, zuvor angehängte übereinstimmende IDs wiederzuverwenden, anstatt lokale Duplikate zu erstellen",
+   "now": "Versuchen Sie, zuvor angehängte übereinstimmende IDs wiederzuverwenden, anstatt lokale Duplikate zu erstellen"
+  },
+  {
+   "context": "",
+   "message": "Instantiate object data IDs (i.e. create objects for them if needed)",
+   "was": "Instanziiere Objektdaten-IDs (d.h. erstelle Objekte für diese, wenn erforderlich)",
+   "now": "Instanziieren Sie Objektdaten-IDs (d.h. erstellen Sie Objekte für diese, wenn erforderlich)"
+  },
+  {
+   "context": "",
+   "message": "Use the position of the specified bone to compute the handle",
+   "was": "Verwende die Position des angegebenen Knochens, um den Griff zu berechnen",
+   "now": "Verwenden Sie die Position des angegebenen Knochens, um den Griff zu berechnen"
+  },
+  {
+   "context": "",
+   "message": "Use the offset of the specified bone from rest pose to compute the handle",
+   "was": "Verwende den Versatz des angegebenen Knochens von der Ruheposition, um den Griff zu berechnen",
+   "now": "Verwenden Sie den Versatz des angegebenen Knochens von der Ruheposition, um den Griff zu berechnen"
+  },
+  {
+   "context": "",
+   "message": "Use the orientation of the specified bone to compute the handle, ignoring the location",
+   "was": "Verwende die Ausrichtung des angegebenen Knochens, um den Griff zu berechnen, und ignoriert dabei die Position",
+   "now": "Verwenden Sie die Ausrichtung des angegebenen Knochens, um den Griff zu berechnen, und ignorieren Sie dabei die Position"
+  },
+  {
+   "context": "",
+   "message": "Gradient from the center of Dot and Box strokes (set to 1 for a solid stroke)",
+   "was": "Gradient von der Mitte der Punkt- und Boxstriche (verwende 1 für einen massiven Strich)",
+   "now": "Gradient von der Mitte der Punkt- und Boxstriche (verwenden Sie 1 für einen massiven Strich)"
+  },
+  {
+   "context": "",
+   "message": "Specify how the copied and existing transformations are combined",
+   "was": "Gib an, wie die kopierte und die vorhandene Transformation kombiniert werden sollen",
+   "now": "Geben Sie an, wie die kopierte und die vorhandene Transformation kombiniert werden sollen"
+  },
+  {
+   "context": "",
+   "message": "Use Relative Offset",
+   "was": "Verwende realativen Versatz",
+   "now": "Realativen Versatz verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use lossless output for video streams",
+   "was": "Verwende verlustfreie Ausgabe für Videostreams",
+   "now": "Verlustfreie Ausgabe für Videostreams verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use the timeline to bake the scene",
+   "was": "Verwende die Zeitlinie um die Szene zu backen",
+   "now": "Verwenden Sie die Zeitlinie um die Szene zu backen"
+  },
+  {
+   "context": "",
+   "message": "Use Diffusion",
+   "was": "Verwende Streuung",
+   "now": "Streuung verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use UV layer for texture coordinates",
+   "was": "Verwende UV-Koordinaten für Texturkoordinaten",
+   "now": "UV-Koordinaten für Texturkoordinaten verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use Flow",
+   "was": "Verwende Fluss",
+   "now": "Fluss verwenden"
+  },
+  {
+   "context": "",
+   "message": "Introduce jitter/randomness into strokes",
+   "was": "Füge Zittern / Zufälligkeit in Striche ein",
+   "now": "Zittern / Zufälligkeit in Striche einfügen"
+  },
+  {
+   "context": "",
+   "message": "Set Minkowski variable to 0.5",
+   "was": "Setze Minkovsky Variable auf 4",
+   "now": "Minkovsky Variable auf 4 setzen"
+  },
+  {
+   "context": "",
+   "message": "Set Minkowski variable to 4",
+   "was": "Setze Minkovsky Variable auf 4",
+   "now": "Minkovsky Variable auf 4 setzen"
+  },
+  {
+   "context": "",
+   "message": "Select style used to fill strokes",
+   "was": "Wähle den Stil zum Füllen von Strichen",
+   "now": "Den Stil zum Füllen von Strichen wählen"
+  },
+  {
+   "context": "",
+   "message": "Use Material",
+   "was": "Verwende Material",
+   "now": "Material verwenden"
+  },
+  {
+   "context": "",
+   "message": "Set Curve Radius",
+   "was": "Setze Kurvenradius",
+   "now": "Kurvenradius setzen"
+  },
+  {
+   "context": "",
+   "message": "Set ID",
+   "was": "Setze ID",
+   "now": "ID setzen"
+  },
+  {
+   "context": "",
+   "message": "Set Material",
+   "was": "Setze Material",
+   "now": "Material setzen"
+  },
+  {
+   "context": "",
+   "message": "Set Shade Smooth",
+   "was": "Setze weiche Schattierung",
+   "now": "Weiche Schattierung setzen"
+  },
+  {
+   "context": "",
+   "message": "Load a FBX file",
+   "was": "Lade eine FBX Datei",
+   "now": "Eine FBX Datei laden"
+  },
+  {
+   "context": "",
+   "message": "Install a user defined light",
+   "was": "Installiere ein benutzerdefiniertes Licht",
+   "now": "Ein benutzerdefiniertes Licht installieren"
+  },
+  {
+   "context": "",
+   "message": "Save custom studio light from the studio light editor settings",
+   "was": "Speichere benutzerdefiniertes Studiolicht von den Studiolicht-Editor-Einstellungen",
+   "now": "Benutzerdefiniertes Studiolicht von den Studiolicht-Editor-Einstellungen speichern"
+  },
+  {
+   "context": "",
+   "message": "Set",
+   "was": "Setze",
+   "now": "Setzen"
+  },
+  {
+   "context": "",
+   "message": "Wait for Input",
+   "was": "Warte auf Eingabe",
+   "now": "Auf Eingabe warten"
+  },
+  {
+   "context": "",
+   "message": "Unlink this action from the active action slot (and/or exit Tweak Mode)",
+   "was": "Trenne diese Aktion vom aktiven Aktionssteckplatz (und/oder schließe den Optimierungsmodus)",
+   "now": "Diese Aktion vom aktiven Aktionssteckplatz trennen (und/oder den Optimierungsmodus schließen)"
+  },
+  {
+   "context": "Operator",
+   "message": "Go to Current Frame",
+   "was": "Gehe zum aktuellen Einzelbild",
+   "now": "Zum aktuellen Einzelbild gehen"
+  },
+  {
+   "context": "Operator",
+   "message": "Delete Asset Catalog",
+   "was": "Lösche Asset Katalog",
+   "now": "Asset Katalog löschen"
+  },
+  {
+   "context": "Operator",
+   "message": "Save Asset Catalogs",
+   "was": "Speichere Asset Kataloge",
+   "now": "Asset Kataloge speichern"
+  },
+  {
+   "context": "",
+   "message": "Set Fake User",
+   "was": "Setze fake Benutzer",
+   "now": "Fake Benutzer setzen"
+  },
+  {
+   "context": "",
+   "message": "Select the file relative to the blend file",
+   "was": "Wähle die Datei relativ zur blend Datei aus",
+   "now": "Die Datei relativ zur blend Datei auswählen"
+  },
+  {
+   "context": "",
+   "message": "Delete selected control points or segments",
+   "was": "Lösche selektierte Kontrollpunkte oder Segmente",
+   "now": "Selektierte Kontrollpunkte oder Segmente löschen"
+  },
+  {
+   "context": "",
+   "message": "Join two curves by their selected ends",
+   "was": "Verbinde zwei Kurven an den selektierten Enden",
+   "now": "Zwei Kurven an den selektierten Enden verbinden"
+  },
+  {
+   "context": "",
+   "message": "Unlink active Annotation data-block",
+   "was": "Trenne aktiven Anmerkungsdatenblock",
+   "now": "Aktiven Anmerkungsdatenblock trennen"
+  },
+  {
+   "context": "Operator",
+   "message": "Create Ghost Curves",
+   "was": "Erstelle Geisterkurven",
+   "now": "Geisterkurven erstellen"
+  },
+  {
+   "context": "Operator",
+   "message": "Open Cached Render",
+   "was": "Öffne gepufferten Render",
+   "now": "Gepufferten Render öffnen"
+  },
+  {
+   "context": "",
+   "message": "Save the image with current name and settings",
+   "was": "Speichere das Bild mit dem aktuellen Namen und Einstellungen",
+   "now": "Das Bild mit dem aktuellen Namen und Einstellungen speichern"
+  },
+  {
+   "context": "",
+   "message": "Save all modified images",
+   "was": "Speichere alle geänderten BIlder",
+   "now": "Alle geänderten BIlder speichern"
+  },
+  {
+   "context": "",
+   "message": "Use Active",
+   "was": "Verwende aktives",
+   "now": "Aktives verwenden"
+  },
+  {
+   "context": "",
+   "message": "Open a predefined pie menu",
+   "was": "Öffne ein vordefiniertes Kreismenü",
+   "now": "Ein vordefiniertes Kreismenü öffnen"
+  },
+  {
+   "context": "",
+   "message": "Save Backups",
+   "was": "Speichere Sicherungen",
+   "now": "Sicherungen speichern"
+  },
+  {
+   "context": "",
+   "message": "Load user interface setup from the .blend file",
+   "was": "Lade Benutzeroberflächeneinstellungen von .blend-Datei",
+   "now": "Benutzeroberflächeneinstellungen von .blend-Datei laden"
+  },
+  {
+   "context": "Operator",
+   "message": "Load Preferences",
+   "was": "Lade Benutzereinstellungen",
+   "now": "Benutzereinstellungen laden"
+  },
+  {
+   "context": "",
+   "message": "Load last saved preferences",
+   "was": "Lade die zuletzt gespeicherten Einstellungen",
+   "now": "Die zuletzt gespeicherten Einstellungen laden"
+  },
+  {
+   "context": "",
+   "message": "Save cache files to disk (.blend file must be saved first)",
+   "was": "Speichere Pufferdateien auf die Festplatte (.blend Datei muss zuerst gespeichert sein)",
+   "now": "Pufferdateien auf die Festplatte speichern (.blend Datei muss zuerst gespeichert sein)"
+  },
+  {
+   "context": "",
+   "message": "Save on Exit",
+   "was": "Speichere beim Schließen",
+   "now": "Beim Schließen speichern"
+  },
+  {
+   "context": "",
+   "message": "Enable edit mode edge smoothing, reducing aliasing (requires restart)",
+   "was": "Aktiviere Kantenglättung im Bearbeitungsmodus, reduziert Treppeneffekt (erfordert Neustart)",
+   "now": "Kantenglättung im Bearbeitungsmodus aktivieren, reduziert Treppeneffekt (erfordert Neustart)"
+  },
+  {
+   "context": "",
+   "message": "Enable GPU acceleration for evaluating the last subdivision surface modifiers in the stack",
+   "was": "Aktiviere GPU-Beschleunigung zum Auswerten der letzten Oberflächenunterteilung im Modifikatorenstapel",
+   "now": "GPU-Beschleunigung zum Auswerten der letzten Oberflächenunterteilung im Modifikatorenstapel aktivieren"
+  },
+  {
+   "context": "",
+   "message": "Enable overlay smooth wires, reducing aliasing",
+   "was": "Aktiviere Überlagerungsglättung für Drähte, reduziert Treppeneffekt",
+   "now": "Überlagerungsglättung für Drähte aktivieren, reduziert Treppeneffekt"
+  },
+  {
+   "context": "",
+   "message": "Open the temporary editor in a new window",
+   "was": "Öffne den temporären Editor in einem neuen Fenster",
+   "now": "Den temporären Editor in einem neuen Fenster öffnen"
+  },
+  {
+   "context": "",
+   "message": "Use metadata from the current scene",
+   "was": "Verwende Metadaten vom der aktuellen Szene",
+   "now": "Metadaten vom der aktuellen Szene verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use Filter",
+   "was": "Verwende Filter",
+   "now": "Filter verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use screen coordinates as texture coordinates",
+   "was": "Verwende Bildschirmkoordinaten für Texturkoordinaten",
+   "now": "Bildschirmkoordinaten für Texturkoordinaten verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use linked object's coordinates for texture coordinates",
+   "was": "Verwende Koordinaten des verknüpften Objekts für Texturkoordinaten",
+   "now": "Koordinaten des verknüpften Objekts für Texturkoordinaten verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use UV coordinates for texture coordinates",
+   "was": "Verwende UV-Koordinaten für Texturkoordinaten",
+   "now": "UV-Koordinaten für Texturkoordinaten verwenden"
+  },
+  {
+   "context": "",
+   "message": "WARNING: preferences are lost when add-on is disabled, be sure to use \"Save Persistent\" if you want to keep your settings!",
+   "was": "WARNUNG: Einstellungen gehen verloren wenn das Add-On deaktiviert wird, stelle sicher das \"Speichere beständig\" verwendet wird um die Einstellungen zu behalten!",
+   "now": "WARNUNG: Beim Deaktivieren des Add-ons gehen die Einstellungen verloren. Verwenden Sie „Ständig speichern nach...“, um Ihre Einstellungen zu behalten!"
+  },
+  {
+   "context": "Operator",
+   "message": "Load Persistent From...",
+   "was": "Lade ständig von...",
+   "now": "Ständig laden von..."
+  },
+  {
+   "context": "Operator",
+   "message": "Load",
+   "was": "Lade",
+   "now": "Laden"
+  },
+  {
+   "context": "",
+   "message": "Select two mesh objects",
+   "was": "Wähle zwei Maschenobjekte aus",
+   "now": "Wählen Sie zwei Maschenobjekte aus"
+  },
+  {
+   "context": "Operator",
+   "message": "Copy Active to Selected Objects",
+   "was": "Kopiere ausgewähltes zu den selektierten Objekten",
+   "now": "Ausgewähltes zu den selektierten Objekten kopieren"
+  },
+  {
+   "context": "Operator",
+   "message": "Copy All to Selected Objects",
+   "was": "Kopiere alles zu den ausgewählten Objekten",
+   "now": "Alles zu den ausgewählten Objekten kopieren"
+  },
+  {
+   "context": "Operator",
+   "message": "Delete Edit",
+   "was": "Lösche Bearbeitung",
+   "now": "Bearbeitung löschen"
+  },
+  {
+   "context": "",
+   "message": "Use Timing",
+   "was": "Verwende Timing",
+   "now": "Timing verwenden"
+  },
+  {
+   "context": "Operator",
+   "message": "Delete All Bakes",
+   "was": "Lösche alles gebackenes",
+   "now": "Alles gebackenes löschen"
+  },
+  {
+   "context": "",
+   "message": "Use Library Path",
+   "was": "Verwende Bibliothekspfad",
+   "now": "Bibliothekspfad verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use Min Angle",
+   "was": "Verwende min. Winkel",
+   "now": "Min. Winkel verwenden"
+  },
+  {
+   "context": "",
+   "message": "Use Max Angle",
+   "was": "Verwende max. Winkel",
+   "now": "Max. Winkel verwenden"
+  },
+  {
+   "context": "Operator",
+   "message": "Delete Previous Word",
+   "was": "Lösche vorheriges Wort",
+   "now": "Vorheriges Wort löschen"
+  },
+  {
+   "context": "Operator",
+   "message": "Delete Next Word",
+   "was": "Lösche nächstes Wort",
+   "now": "Nächstes Wort löschen"
+  },
+  {
+   "context": "Operator",
+   "message": "Go to Parent",
+   "was": "Gehe zum Elternteil",
+   "now": "Zum Elternteil gehen"
+  },
+  {
+   "context": "Operator",
+   "message": "Set Frame Range to Strips",
+   "was": "Setze Einzelbildgröße zu Streifen",
+   "now": "Einzelbildgröße zu Streifen setzen"
+  },
+  {
+   "context": "Operator",
+   "message": "Move/Extend from Current Frame",
+   "was": "Bewege/Strecke von aktuellem Einzelbild",
+   "now": "Von aktuellem Einzelbild bewegen/strecken"
+  },
+  {
+   "context": "",
+   "message": "Use Light",
+   "was": "Verwende Licht",
+   "now": "Licht verwenden"
+  },
+  {
+   "context": "Operator",
+   "message": "Save as Studio light",
+   "was": "Speichere als Studiolicht",
+   "now": "Als Studiolicht speichern"
+  },
+  {
+   "context": "Operator",
+   "message": "Connect Vertex Path",
+   "was": "Verbinde Eckpunktpfad",
+   "now": "Eckpunktpfad verbinden"
+  },
+  {
+   "context": "Operator",
+   "message": "Connect Vertex Pairs",
+   "was": "Verbinde Eckpunkt Paare",
+   "now": "Eckpunkt Paare verbinden"
+  },
+  {
+   "context": "Operator",
+   "message": "Set from Faces",
+   "was": "Setze von Oberfläche",
+   "now": "Von Oberfläche setzen"
+  },
+  {
+   "context": "Operator",
+   "message": "Delete Global",
+   "was": "Lösche Global",
+   "now": "Global löschen"
+  },
+  {
+   "context": "Operator",
+   "message": "Mark Sharp from Vertices",
+   "was": "Markiere schärfe von Knoten",
+   "now": "Schärfe von Knoten markieren"
+  },
+  {
+   "context": "Operator",
+   "message": "Set as Active Material",
+   "was": "Setze als aktives Material",
+   "now": "Als aktives Material setzen"
+  },
+  {
+   "context": "",
+   "message": "Enable F-Curve modifiers",
+   "was": "Aktiviere F-Kurven Modifikator",
+   "now": "F-Kurven Modifikator aktivieren"
+  },
+  {
+   "context": "Operator",
+   "message": "Open File Externally",
+   "was": "Öffne Datei in externem Programm",
+   "now": "Datei in externem Programm öffnen"
+  },
+  {
+   "context": "Operator",
+   "message": "Open Location Externally",
+   "was": "Öffne Umgebung in externem Programm",
+   "now": "Umgebung in externem Programm öffnen"
+  },
+  {
+   "context": "Operator",
+   "message": "Open Drivers Editor",
+   "was": "Öffne Treiber Editor",
+   "now": "Treiber Editor öffnen"
+  },
+  {
+   "context": "Operator",
+   "message": "Remove Overrides",
+   "was": "Entferne Überschreibungen",
+   "now": "Überschreibungen entfernen"
+  },
+  {
+   "context": "Operator",
+   "message": "Remove Single Override",
+   "was": "Entferne einzelne Überschreibung",
+   "now": "Einzelne Überschreibung entfernen"
+  },
+  {
+   "context": "Operator",
+   "message": "Copy All to Selected",
+   "was": "Kopiere alles zum selektierten",
+   "now": "Alles zum selektierten kopieren"
+  },
+  {
+   "context": "Operator",
+   "message": "Copy Single to Selected",
+   "was": "Kopiere einzelnes zum selektierten",
+   "now": "Einzelnes zum selektierten kopieren"
+  },
+  {
+   "context": "",
+   "message": "Deleted %d data-block(s)",
+   "was": "Lösche %d Datenblöck(e)",
+   "now": "%d Datenblöck(e) gelöscht"
+  },
+  {
+   "context": "",
+   "message": "Create %s",
+   "was": "Erstelle %s",
+   "now": "%s erstellen"
+  },
+  {
+   "context": "",
+   "message": "Use %s (identical)",
+   "was": "Verwende %s (gleich)",
+   "now": "%s verwenden (gleich)"
+  },
+  {
+   "context": "",
+   "message": "Use %s (differs)",
+   "was": "Verwende %s (unterschiedlich)",
+   "now": "%s verwenden (unterschiedlich)"
+  },
+  {
+   "context": "",
+   "message": "Generate Data Layers",
+   "was": "Erstelle Daten Layer",
+   "now": "Daten Layer erstellen"
+  },
+  {
+   "context": "",
+   "message": "Create Instances",
+   "was": "Erstelle Instanzen",
+   "now": "Instanzen erstellen"
+  },
+  {
+   "context": "WindowManager",
+   "message": "Your graphics card is not supported",
+   "was": "Deine Grafikkarte wird nicht unterstützt",
+   "now": "Ihre Grafikkarte wird nicht unterstützt"
+  },
+  {
+   "context": "WindowManager",
+   "message": "Your graphics card or macOS version is not supported",
+   "was": "Deine Grafikkarte oder macOS-Version wird nicht unterstützt",
+   "now": "Ihre Grafikkarte oder macOS-Version wird nicht unterstützt"
+  },
+  {
+   "context": "Operator",
+   "message": "Save Persistent To...",
+   "was": "Speiche ständig nach...",
+   "now": "Ständig speichern nach..."
+  },
+  {
+   "context": "Operator",
+   "message": "Connect",
+   "was": "Verbunden",
+   "now": "Verbunden"
+  },
+  {
+   "context": "Operator",
+   "message": "Move to Collection",
+   "was": "Verschiebe zur Sammlung",
+   "now": "Zur Sammlung verschieben"
+  },
+  {
+   "context": "Operator",
+   "message": "Move Constraint to Index",
+   "was": "Verschiebe Beschränkung zum Index",
+   "now": "Beschränkung zum Index verschieben"
+  },
+  {
+   "context": "",
+   "message": "Move along X axis",
+   "was": "Verschiebe entlang der X-Achse",
+   "now": "Entlang der X-Achse verschieben"
+  },
+  {
+   "context": "",
+   "message": "Move along Y axis",
+   "was": "Verschiebe entlang der Y-Achse",
+   "now": "Entlang der Y-Achse verschieben"
+  },
+  {
+   "context": "",
+   "message": "Rotate non-uniform parent scaling to align with the child, applying parent X scale to child X axis, and so forth",
+   "was": "Rotiere nicht einheitliche Elternskalierung, ausgerichtet an das Kind, verwende Eltern X Skalierung für die X Achse des Kindes, und so weiter",
+   "now": "Rotieren Sie nicht einheitliche Elternskalierung, ausgerichtet an das Kind, verwenden Sie Eltern X Skalierung für die X Achse des Kindes, und so weiter"
+  },
+  {
+   "context": "",
+   "message": "'%s' given path is OS-invalid, creating '%s' path instead",
+   "was": "'%s' gegebener Pfad ist invalid zum OS, erstelle anstatt dessen '%s' Pfad",
+   "now": "'%s' gegebener Pfad ist invalid zum OS, stattdessen wird der '%s' Pfad erstellt"
+  },
+  {
+   "context": "",
+   "message": "Allow Online Access in order to browse and download online assets, or turn off the \"Remote Assets\" filter to show only the downloaded assets.\n\nYou can adjust this later from the \"System\" preferences.",
+   "was": "Erlaube den Online-Zugriff, um Online-Assets zu durchsuchen und herunterzuladen, oder schalte den Filter „Remote-Assets“ aus, um nur heruntergeladene Assets anzuzeigen.\n\nDies kann später in den Einstellungen unter „System“ geändert werden.",
+   "now": "Erlauben Sie den Online-Zugriff, um Online-Assets zu durchsuchen und herunterzuladen, oder schalten Sie den Filter „Remote-Assets“ aus, um nur heruntergeladene Assets anzuzeigen.\n\nDies kann später in den Einstellungen unter „System“ geändert werden."
+  }
+ ]
+}

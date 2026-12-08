@@ -13,6 +13,7 @@
 
 #include <Python.h>
 
+#include "GPU_context.hh"
 #include "GPU_framebuffer.hh"
 #include "GPU_state.hh"
 
@@ -366,6 +367,61 @@ static PyObject *pygpu_state_scissor_get(PyObject * /*self*/, PyObject * /*args*
 
 PyDoc_STRVAR(
     /* Wrap. */
+    pygpu_state_scissor_test_get_doc,
+    ".. function:: scissor_test_get()\n"
+    "\n"
+    "   Whether scissor testing is enabled on the active framebuffer, as requested with\n"
+    "   :func:`scissor_test_set` (a backend may still skip an empty rectangle's test internally).\n"
+    "   Note: The state belongs to the active framebuffer: binding another one reports that one's.\n"
+    "   Requires a GPU context current on the calling thread and an active framebuffer.\n"
+    "\n"
+    "   :return: True if the scissor test is enabled.\n"
+    "   :rtype: bool\n");
+static PyObject *pygpu_state_scissor_test_get(PyObject * /*self*/, PyObject * /*args*/)
+{
+  BPYGPU_IS_INIT_OR_ERROR_OBJ;
+
+  if (!GPU_context_active_get() || !GPU_framebuffer_active_get()) {
+    PyErr_SetString(PyExc_RuntimeError, "No active GPU context or framebuffer found");
+    return nullptr;
+  }
+  return PyBool_FromLong(GPU_scissor_test_get());
+}
+
+PyDoc_STRVAR(
+    /* Wrap. */
+    pygpu_state_color_mask_get_doc,
+    ".. function:: color_mask_get()\n"
+    "\n"
+    "   Which color components are written, as requested with :func:`color_mask_set`.\n"
+    "   Requires a GPU context current on the calling thread.\n"
+    "\n"
+    "   :return: Writing status of the red, green, blue and alpha components.\n"
+    "   :rtype: tuple[bool, bool, bool, bool]\n");
+static PyObject *pygpu_state_color_mask_get(PyObject * /*self*/, PyObject * /*args*/)
+{
+  BPYGPU_IS_INIT_OR_ERROR_OBJ;
+
+  if (!GPU_context_active_get()) {
+    PyErr_SetString(PyExc_RuntimeError, "No active GPU context found");
+    return nullptr;
+  }
+
+  const GPUWriteMask mask = GPU_write_mask_get();
+  PyObject *ret = PyTuple_New(4);
+  if (ret == nullptr) {
+    return nullptr;
+  }
+  PyTuple_SET_ITEMS(ret,
+                    PyBool_FromLong((mask & GPU_WRITE_RED) != 0),
+                    PyBool_FromLong((mask & GPU_WRITE_GREEN) != 0),
+                    PyBool_FromLong((mask & GPU_WRITE_BLUE) != 0),
+                    PyBool_FromLong((mask & GPU_WRITE_ALPHA) != 0));
+  return ret;
+}
+
+PyDoc_STRVAR(
+    /* Wrap. */
     pygpu_state_scissor_test_set_doc,
     ".. function:: scissor_test_set(enable)\n"
     "\n"
@@ -645,6 +701,10 @@ static PyMethodDef pygpu_state__tp_methods[] = {
      static_cast<PyCFunction>(pygpu_state_scissor_test_set),
      METH_O,
      pygpu_state_scissor_test_set_doc},
+    {"scissor_test_get",
+     static_cast<PyCFunction>(pygpu_state_scissor_test_get),
+     METH_NOARGS,
+     pygpu_state_scissor_test_get_doc},
     {"line_width_set",
      static_cast<PyCFunction>(pygpu_state_line_width_set),
      METH_O,
@@ -661,6 +721,10 @@ static PyMethodDef pygpu_state__tp_methods[] = {
      static_cast<PyCFunction>(pygpu_state_color_mask_set),
      METH_VARARGS,
      pygpu_state_color_mask_set_doc},
+    {"color_mask_get",
+     static_cast<PyCFunction>(pygpu_state_color_mask_get),
+     METH_NOARGS,
+     pygpu_state_color_mask_get_doc},
     {"face_culling_set",
      static_cast<PyCFunction>(pygpu_state_face_culling_set),
      METH_O,

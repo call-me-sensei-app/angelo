@@ -2,40 +2,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """An Asset Shelf in the 3D view's Object mode for models and materials, Media Studio's included (1.0.5).
 
-Evidence: the maintainer (2026-10-23) wants assets generated in Media Studio reachable from the Asset Shelf. Stock
-Blender 5.2's 3D-view shelves are brush shelves (sculpt, paint, Grease Pencil), so a generated model or material
-could appear in none of them.
+Stock Blender 5.2's 3D-view shelves hold brushes only, so generated models and materials appear in none of them.
 
-* **What it lists**: Object, Collection and Material assets from every asset library (the shelf's library menu
-  narrows it), so the *Angelo Media Studio* library's Models and Images sit beside the person's own. The shelf's
-  catalog popover adds a catalog as a tab; Blender keeps the enabled tabs in the Preferences
-  (``STORE_ENABLED_CATALOGS_IN_PREFERENCES``), so a tab once added stays for every file.
-* **Drag and drop**: Blender's own 3D-view drop boxes take an asset dragged from a shelf: a model is added where it
-  is dropped, a collection is instanced, and a material dropped on an object is assigned to it. Nothing here
-  replaces them.
-* **The Angelo Media Studio tab**: Part E's fixed, untranslated parent catalog (``studio_assets.TAB_PATH``, over
-  its Models and Images) is added as a tab once per user through ``AssetShelf.enable_catalog`` (an Angelo RNA
-  function), never again if the person removes it (``asset-shelf.json``, ``tab_offered``). A library from before
-  that parent offers its two catalogs instead, and a catalog renamed into another language moves its kept tab
-  (``tabs_to_offer``). ``show_studio_tab(window)`` shows the shelf on that tab (the welcome's "Show my assets").
-* **Media Studio and Generation Flows**: the shelf's pills (``asset_shelf_add``). Media Studio opens on its Image tab
-  while the shelf shows the Images catalog (``shelf_kind``: ``AssetShelf.active_catalog_path``), else on its 3D
-  tab.
-* **Collapsed by default, the person's choice kept**: the first time Object mode shows it, the shelf shows only
-  its tab strip (``DEFAULT_COLLAPSED``, Angelo's ``RGN_FLAG_COLLAPSED``: the rows region hidden, its header kept),
-  so the viewport is not crowded; the pills' chevron (``asset_shelf_add``) or picking a tab expands it to one row of
-  small previews. Hidden, collapsed or expanded (the chevron, View > Asset Shelf, the region's edge) is remembered
-  per user (``asset-shelf.json`` in the state folder, ``STATE_KEY``) and applied to every Object-mode 3D view of any
-  file. The 3D views' draws sample the shelf's visibility (``_sample``; ``media_shelf_cover`` under the start-up
-  cover, where views do not draw, applies the choice there); a change counts as the
-  person's only within one Object-mode view of a Manual layout, never across a mode switch or in Director (which
-  hides every shelf itself, ``director_layout.configure``).
+* **What it lists**: Object, Collection and Material assets from every asset library (``STORE_ENABLED_CATALOGS_IN_PREFERENCES``);
+  Blender's own 3D-view drop boxes handle dragging models, collections and materials.
+* **The Angelo Media Studio tab**: Part E's untranslated parent catalog (``studio_assets.TAB_PATH``) is offered once per
+  user via ``AssetShelf.enable_catalog`` (``asset-shelf.json``, ``tab_offered``); renamed catalogs move kept tabs
+  (``tabs_to_offer``), and ``show_studio_tab(window)`` opens the shelf on that tab.
+* **Collapsed by default, the person's choice kept**: starts on its tab strip (``DEFAULT_COLLAPSED``,
+  ``RGN_FLAG_COLLAPSED``); hidden, collapsed or expanded is read from the requested show/collapse state
+  (``show_region_asset_shelf`` and ``AssetShelf.angelo_collapsed``, never ``RGN_FLAG_TOO_SMALL`` visibility), remembered
+  in ``asset-shelf.json`` (``STATE_KEY``), and applied to every Object-mode 3D view in Manual layouts (never Director).
 """
 
 import bpy
 from bpy.app.handlers import persistent
 
 from . import change_clock, live_target, live_windows
+from .rna_fields import property_declarations
 
 FILE = "asset-shelf.json"
 KEY = "object_shelf_shown"   # Before collapsing: True or False (read as expanded or hidden).
@@ -47,11 +31,11 @@ ASSET_TYPES = frozenset({'OBJECT', 'COLLECTION', 'MATERIAL'})
 PREVIEW_SIZE = 48   # Small previews: one compact row by default.
 SETTLE = 0.75       # Seconds in Object mode before the shelf's visibility is the person's (see change).
 
-_seen = {}         # area pointer -> (shelf shown at its last Object-mode draw in a Manual layout, entered at).
+_seen = {}         # area session number -> (shelf shown at its last Object-mode draw in a Manual layout, entered at).
 _applied = set()   # Area pointers the remembered choice was applied to (once each per session and file).
 _pending = None    # The choice waiting to be written (a timer writes it after the draw).
 _settling = set()  # Area pointers with a redraw due when they settle.
-_offering = {}     # Area pointer -> True once offered, or when the last try waited (library or catalogs not yet there).
+_offering = {}     # Area number -> True once offered, or when the last try waited (library or catalogs not yet there).
 RETRY = 10.0       # Seconds between tries while the library has no catalogs yet (Part E syncs ~20 s after startup).
 _handlers = []
 
@@ -60,7 +44,7 @@ def _options():
     """The shelf's options; ``DEFAULT_COLLAPSED`` on a binary that has it (Angelo's 1.0.5 build)."""
     options = {'DEFAULT_VISIBLE', 'STORE_ENABLED_CATALOGS_IN_PREFERENCES'}
     try:
-        if 'DEFAULT_COLLAPSED' in bpy.types.AssetShelf.bl_rna.properties["bl_options"].enum_items.keys():
+        if 'DEFAULT_COLLAPSED' in property_declarations(bpy.types.AssetShelf.bl_rna)["bl_options"].enum_items.keys():
             options.add('DEFAULT_COLLAPSED')
     except (AttributeError, KeyError, TypeError):
         pass
@@ -84,6 +68,11 @@ class ANGELO_AST_object_assets(bpy.types.AssetShelf):
     def draw_context_menu(cls, context, asset, layout):
         from . import media_menus   # Media Studio's drag actions as menu items (Part E).
         media_menus.draw_shelf_menu(context, asset, layout)
+
+    @classmethod
+    def angelo_own_empty_state(cls, shelf):   # Media Studio's own view draws its own empty state: no Blender hint.
+        from . import shelf_empty
+        return shelf_empty.owns(shelf)
 
 
 # -- the person's choice ---------------------------------------------------------------------------------------
@@ -242,8 +231,7 @@ def offer_tab(window, area):
 
 
 def _largest_view(window):
-    views = [a for a in live_windows.areas(window) if a.type == 'VIEW_3D']
-    return max(views, key=lambda a: a.width * a.height, default=None)
+    return live_windows.largest_area(window)
 
 
 def library_name():
@@ -270,14 +258,14 @@ def show_studio_tab(window, tries=40):
     with bpy.context.temp_override(window=window, area=area):
         area.spaces.active.show_region_asset_shelf = True
     remember("expanded")
-    pointer, held = area.as_pointer(), live_target.window_ref(window)   # A retry may outlive its window (SW-M-2).
+    pointer, held = area.session_uid, live_target.window_ref(window)   # A retry may outlive its window (SW-M-2).
 
     def choose():
         nonlocal tries
         window = held()
         if window is None:
             return None
-        target = next((a for a in live_windows.areas(window) if a.as_pointer() == pointer), None)
+        target = next((a for a in live_windows.areas(window) if a.session_uid == pointer), None)
         shelf = _shelf(window, target) if target is not None else None
         if shelf is None:   # The shelf region shows on a later redraw.
             tries -= 1
@@ -300,9 +288,7 @@ def show_studio_tab(window, tries=40):
 
 def remembered():
     """"hidden", "collapsed" or "expanded" once the person chose, else None (the shelf's default: collapsed)."""
-    from .studio_state import read_json
-    stored = read_json(_path(), {})
-    stored = stored if isinstance(stored, dict) else {}
+    stored = _stored()
     value = stored.get(STATE_KEY)
     if value in STATES:
         return value
@@ -311,11 +297,10 @@ def remembered():
 
 
 def remember(state):
-    from .studio_state import atomic_json, read_json
+    from .studio_state import atomic_json
     if state not in STATES:
         return
-    stored = read_json(_path(), {})
-    stored = dict(stored) if isinstance(stored, dict) else {}
+    stored = _stored()
     stored[STATE_KEY] = state
     stored.pop(KEY, None)
     try:
@@ -341,8 +326,27 @@ def _shown(area):
     return _visible(next((r for r in area.regions if r.type == 'ASSET_SHELF'), None))
 
 
-def state(area):
-    """"expanded" (its rows show), "collapsed" (only its tab strip) or "hidden"."""
+def _window_for(area):
+    ctx = getattr(bpy, "context", None)
+    win = getattr(ctx, "window", None)
+    if win is not None:
+        return win
+    wm = getattr(ctx, "window_manager", None)
+    return next((w for w, a in live_windows.window_areas(wm) if a == area), None) if wm is not None else None
+
+
+def state(area, window=None):
+    """"expanded", "collapsed" or "hidden" from requested show/collapse state, never TOO_SMALL visibility."""
+    space = getattr(getattr(area, "spaces", None), "active", None)
+    if space is not None and hasattr(space, "show_region_asset_shelf"):
+        readonly = getattr(space, "is_property_readonly", None)
+        if callable(readonly) and readonly("show_region_asset_shelf"):
+            return "hidden"
+        if space.show_region_asset_shelf:
+            return "expanded"
+        win = _window_for(area) if window is None else window
+        shelf = _shelf(win, area) if win is not None else None
+        return "collapsed" if getattr(shelf, "angelo_collapsed", False) else "hidden"
     regions = {r.type: r for r in area.regions if r.type in {'ASSET_SHELF', 'ASSET_SHELF_HEADER'}}
     if _visible(regions.get('ASSET_SHELF')):
         return "expanded"
@@ -368,12 +372,12 @@ def _sample():
     area, window = bpy.context.area, bpy.context.window
     if area is None or window is None or bpy.context.region is None or bpy.context.region.type != 'WINDOW':
         return
-    pointer = area.as_pointer()
+    pointer = area.session_uid
     from . import director_layout
     if bpy.context.mode not in MODES or director_layout.is_director(window):
         _seen.pop(pointer, None)   # Another mode's shelf, or Director's hidden one: never the person's choice.
         return
-    now, shown = time.monotonic(), state(area)
+    now, shown = time.monotonic(), state(area, window)
     _expand_on_tab(window, area, pointer, shown)
     previous, entered = _seen.get(pointer, (None, now))
     settled = now - entered >= SETTLE
@@ -398,7 +402,7 @@ def _sample():
         _defer(_write)
 
 
-_tabs = {}   # area pointer -> the tab its collapsed shelf showed at the last draw.
+_tabs = {}   # area session number -> the tab its collapsed shelf showed at the last draw.
 
 
 def _expand_on_tab(window, area, pointer, current):
@@ -422,7 +426,7 @@ def _redraw_later(pointer):
     def run():
         _settling.discard(pointer)
         for _window, area in live_windows.window_areas(bpy.context.window_manager):
-            if area.as_pointer() == pointer:
+            if area.session_uid == pointer:
                 area.tag_redraw()
         return None
     bpy.app.timers.register(run, first_interval=SETTLE)
@@ -444,7 +448,7 @@ def _write():
 
 def _offer(pointer):
     for window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.as_pointer() == pointer:
+        if area.session_uid == pointer:
             if offer_tab(window, area):
                 _offering[pointer] = True   # Done for this view and file; a later file checks renames again.
             return
@@ -453,7 +457,7 @@ def _offer(pointer):
 def _apply(pointer, wanted):
     """Hide, collapse or expand one view's shelf (never inside a draw: a property write there is not allowed)."""
     for window, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.as_pointer() == pointer and area.type == 'VIEW_3D':
+        if area.session_uid == pointer and area.type == 'VIEW_3D':
             if wanted == "hidden":
                 set_collapsed(window, area, False)   # Hidden in full: the tab strip goes too.
                 with bpy.context.temp_override(window=window, area=area):

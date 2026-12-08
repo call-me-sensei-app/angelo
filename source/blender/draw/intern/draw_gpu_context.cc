@@ -57,6 +57,11 @@ void DRW_lock_end()
   BLI_ticket_mutex_unlock(draw_mutex);
 }
 
+bool DRW_angelo_lock_try_start()
+{
+  return BLI_ticket_mutex_try_lock(draw_mutex);
+}
+
 void DRW_submission_start()
 {
   bool locked = BLI_ticket_mutex_lock_check_recursive(submission_mutex);
@@ -130,6 +135,51 @@ class ContextShared {
   bool is_enabled()
   {
     return blender_gpu_context_ == GPU_context_active_get();
+  }
+
+  /** Angelo: #DRW_angelo_gpu_context_try_enter. */
+  bool try_enable()
+  {
+    if (!BLI_ticket_mutex_try_lock(draw_mutex)) {
+      return false;
+    }
+    if (!BLI_ticket_mutex_try_lock(mutex_)) {
+      BLI_ticket_mutex_unlock(draw_mutex);
+      return false;
+    }
+    GPU_render_begin();
+    WM_system_gpu_context_activate(system_gpu_context_);
+    GPU_context_active_set(blender_gpu_context_);
+    GPU_context_begin_frame(blender_gpu_context_);
+    return true;
+  }
+
+  /** Angelo: undo #try_enable, leaving \a previous (null or this context) bound, as it was at entry. */
+  void leave(GPUContext *previous)
+  {
+    GPU_context_end_frame(blender_gpu_context_);
+    if (previous != blender_gpu_context_) {
+      /* Blender's binding first, while the system context is still current (its deactivation may still issue GL
+       * calls), as #DRW_gpu_context_release does. */
+      GPU_context_active_set(nullptr);
+      WM_system_gpu_context_release(system_gpu_context_);
+    }
+    GPU_render_end();
+    BLI_ticket_mutex_unlock(mutex_);
+    BLI_ticket_mutex_unlock(draw_mutex);
+  }
+
+  /** Angelo: #disable leaving nothing bound on this thread, unbound before the locks are released, so no thread
+   * that takes them next can find this context still current here (#DRW_angelo_gpu_context_disable_unbound). */
+  void disable_unbound()
+  {
+    GPU_context_end_frame(blender_gpu_context_);
+    /* Blender's binding first, while the system context is still current (as #DRW_gpu_context_release). */
+    GPU_context_active_set(nullptr);
+    WM_system_gpu_context_release(system_gpu_context_);
+    GPU_render_end();
+    BLI_ticket_mutex_unlock(mutex_);
+    DRW_lock_end();
   }
 
   /* Restore window drawable after disabling if restore is true. */
@@ -271,6 +321,32 @@ bool DRW_gpu_context_is_enabled()
 void DRW_gpu_context_disable()
 {
   DRW_gpu_context_disable_ex(true);
+}
+
+bool DRW_angelo_gpu_context_try_enter(GPUContext *previous)
+{
+  if (viewport_context == nullptr || !BLI_thread_is_main()) {
+    return false;
+  }
+  if (previous != nullptr && previous != viewport_context->blender_gpu_context_) {
+    return false; /* Another context is bound: its owner is using it, and it is not ours to rebind. */
+  }
+  return viewport_context->try_enable();
+}
+
+void DRW_angelo_gpu_context_disable_unbound()
+{
+  if (viewport_context == nullptr) {
+    return;
+  }
+  viewport_context->disable_unbound();
+}
+
+void DRW_angelo_gpu_context_leave(GPUContext *previous)
+{
+  if (viewport_context != nullptr) {
+    viewport_context->leave(previous);
+  }
 }
 
 void DRW_system_gpu_render_context_enable(GHOST_IContext *re_system_gpu_context)

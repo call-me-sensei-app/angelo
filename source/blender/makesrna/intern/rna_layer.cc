@@ -22,6 +22,8 @@
 
 #  include <algorithm>
 
+#  include "BLI_string.hh"
+
 #  include "MEM_guardedalloc.h"
 
 #  ifdef WITH_PYTHON
@@ -47,12 +49,22 @@
 
 #  include "NOD_composite.hh"
 
+#  include "BLI_array.hh"
 #  include "BLI_listbase.hh"
 #  include "BLI_string.hh"
 #  include "BLI_threads.hh"
 #  include "BLI_vector.hh"
 
+#  include "BKE_attribute.hh"
+#  include "BKE_fcurve_driver.h"
+#  include "BKE_material.hh"
+#  include "BKE_mesh.hh"
+#  include "BKE_object.hh"
+
+#  include "DNA_material_types.h"
+
 #  include "DEG_angelo_upstream.hh"
+#  include "DEG_depsgraph.hh"
 #  include "DEG_depsgraph_build.hh"
 #  include "DEG_depsgraph_query.hh"
 
@@ -61,6 +73,17 @@
 /***********************************/
 
 namespace blender {
+
+static void rna_ViewLayer_angelo_lifetime_get(PointerRNA *ptr, char *value)
+{
+  const ViewLayer &layer = *static_cast<const ViewLayer *>(ptr->data);
+  BLI_snprintf(value, 17, "%016llx", static_cast<unsigned long long>(layer.runtime->lifetime.hash()));
+}
+
+static int rna_ViewLayer_angelo_lifetime_length(PointerRNA * /*ptr*/)
+{
+  return 16;
+}
 
 static PointerRNA rna_ViewLayer_active_layer_collection_get(PointerRNA *ptr)
 {
@@ -322,6 +345,113 @@ static void rna_ViewLayer_angelo_upstream(ID *id_self,
   *r_records = MEM_new_array_uninitialized<int>(size_t(records.size()), __func__);
   std::copy(records.begin(), records.end(), *r_records);
   *r_records_num = int(records.size());
+}
+
+/* Angelo: doc/angelo/long_jobs.rst, "Node maps". From one render evaluation of an object, as the native bake
+ * evaluates it (object_bake_api.cc builds a render graph of the job's view layer; modifiers enabled only for render,
+ * and Geometry Nodes' Is Viewport, count; viewport-only modifiers do not):
+ * - `materials`: the original materials its faces render with: for each slot a face uses
+ *   (#BKE_angelo_bake_mesh_used_material_slots), the material Cycles shades it with
+ *   (#BKE_angelo_object_material_shaded), 0 for faces it shades with its default surface (no material). A slot no
+ *   face uses (a material Set Material or Replace Material took every face from) is left out.
+ * - `image_materials`: the materials of the object's own slots (`Object.totcol`: the bake's image table), each one a
+ *   bake writes through if staged, and 0 for a slot faces reach (clamped to the table) that has no material.
+ * Both share the bake's own check's readings. Session UIDs (as `ID.session_uid` returns them) in slot order, each
+ * once. A graph of the object and what it depends on only is built, evaluated and freed here, without write-back to
+ * the original data or depsgraph handlers, and its scripted drivers that need Python keep their current value
+ * (#BKE_angelo_driver_python_hold): nothing of the scene's Python runs. */
+static void angelo_uids_out(const Vector<int> &found, int **r_uids, int *r_uids_num)
+{
+  if (found.is_empty()) {
+    return;
+  }
+  *r_uids = MEM_new_array_uninitialized<int>(size_t(found.size()), __func__);
+  std::copy(found.begin(), found.end(), *r_uids);
+  *r_uids_num = int(found.size());
+}
+
+static void rna_ViewLayer_angelo_render_materials(ID *id_self,
+                                                  ViewLayer *view_layer,
+                                                  Main *bmain,
+                                                  ReportList *reports,
+                                                  Object *object,
+                                                  int **r_materials,
+                                                  int *r_materials_num,
+                                                  int **r_image_materials,
+                                                  int *r_image_materials_num)
+{
+  *r_materials = nullptr;
+  *r_materials_num = 0;
+  *r_image_materials = nullptr;
+  *r_image_materials_num = 0;
+  if (!BLI_thread_is_main()) {
+    BKE_report(reports, RPT_ERROR, "Only for the main thread");
+    return;
+  }
+  if ((object->id.tag | id_self->tag) & ID_TAG_COPIED_ON_EVAL) {
+    BKE_report(reports, RPT_ERROR, "Expected an original object and view layer, not an evaluated copy");
+    return;
+  }
+  Scene *scene = id_cast<Scene *>(id_self);
+  /* Data of this file only (a scene or object of `bpy.data.temp_data()` belongs to another Main; review r21). */
+  bool in_main = false;
+  for (const Scene &each : bmain->scenes) {
+    in_main = in_main || &each == scene;
+  }
+  bool object_in_main = false;
+  for (const Object &each : bmain->objects) {
+    object_in_main = object_in_main || &each == object;
+  }
+  if (!in_main || !object_in_main) {
+    BKE_report(reports, RPT_ERROR, "Expected a view layer and object of the current file");
+    return;
+  }
+  Depsgraph *depsgraph = DEG_graph_new(bmain, scene, view_layer, DAG_EVAL_RENDER);
+  DEG_disable_visibility_optimization(depsgraph);
+  DEG_graph_build_from_ids(depsgraph, {&object->id});
+  /* Evaluation copies every scene the graph reached (this one, its background sets) with every view layer, each of
+   * which must be in sync with its collections (a layer just added, or objects linked since, is not until something
+   * reads its bases). Only those scenes: another's may be read by a bake running meanwhile (reviews r19 to r21). */
+  DEG_foreach_ID(depsgraph, [&](ID *id) {
+    if (GS(id->name) == ID_SCE) {
+      BKE_scene_view_layers_synced_ensure(*bmain, id_cast<Scene *>(id));
+    }
+  });
+  BKE_angelo_driver_python_hold(depsgraph);
+  DEG_evaluate_on_refresh(depsgraph);
+  BKE_angelo_driver_python_hold(nullptr);
+  Vector<int> shaded, table;
+  auto add = [](Vector<int> &found, const Material *material) {
+    /* 0 (never a session UID): faces shaded by the default surface, or a reached table slot without a material. */
+    const int uid = material ? int(DEG_get_original(material)->id.session_uid) : 0;
+    if (!found.contains(uid)) {
+      found.append(uid);
+    }
+  };
+  if (Object *object_eval = DEG_get_evaluated(depsgraph, object)) {
+    const Mesh *mesh = object_eval->type == OB_EMPTY ? nullptr : BKE_object_get_evaluated_mesh(object_eval);
+    Array<bool> used(BKE_object_material_count_eval(object_eval), false);
+    Array<bool> reached(object_eval->totcol, false);
+    BKE_angelo_bake_mesh_used_material_slots(mesh, used, reached);
+    for (const int index : used.index_range()) {
+      if (used[index]) {
+        add(shaded, BKE_angelo_object_material_shaded(object_eval, index));   /* 0: Cycles' default surface. */
+      }
+    }
+    if (used.is_empty() && mesh != nullptr && mesh->faces_num > 0) {
+      add(shaded, nullptr); /* Faces and no slot: Cycles shades them all with its default surface. */
+    }
+    for (const int index : reached.index_range()) {
+      /* As the bake's image table reads each slot (ED_object_get_active_image). */
+      const Material *material = BKE_object_material_get_eval(object_eval, short(index + 1));
+      if (material != nullptr || reached[index]) {
+        add(table, material);
+      }
+    }
+  }
+  DEG_graph_free(depsgraph);
+  angelo_uids_out(shaded, r_materials, r_materials_num);
+  angelo_uids_out(table, r_image_materials, r_image_materials_num);
 }
 
 static void rna_ObjectBase_select_update(Main * /*bmain*/, Scene * /*scene*/, PointerRNA *ptr)
@@ -705,6 +835,12 @@ void RNA_def_view_layer(BlenderRNA *brna)
 
   rna_def_view_layer_common(brna, srna, true);
 
+  prop = RNA_def_property(srna, "angelo_lifetime", PROP_STRING, PROP_NONE);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_HIDDEN);
+  RNA_def_property_string_funcs(
+      prop, "rna_ViewLayer_angelo_lifetime_get", "rna_ViewLayer_angelo_lifetime_length", nullptr);
+
   func = RNA_def_function(srna, "update_render_passes", "rna_ViewLayer_update_render_passes");
   RNA_def_function_ui_description(func,
                                   "Requery the enabled render passes from the render engine");
@@ -838,6 +974,40 @@ void RNA_def_view_layer(BlenderRNA *brna)
                            "Records",
                            "Flat triples: session UID (as ID.session_uid), ID type code, "
                            "dependency graph node type",
+                           0,
+                           0);
+  RNA_def_parameter_flags(parm, PROP_DYNAMIC, PARM_OUTPUT);
+
+  func = RNA_def_function(srna, "angelo_render_materials", "rna_ViewLayer_angelo_render_materials");
+  RNA_def_function_flag(func, FUNC_USE_SELF_ID | FUNC_USE_MAIN | FUNC_USE_REPORTS);
+  RNA_def_function_ui_description(
+      func,
+      "List the original materials an object's faces render with in this view layer, evaluated "
+      "for render as a bake evaluates it (modifiers enabled for render count). Builds and frees a "
+      "graph of the object and its dependencies. Only for the main thread");
+  parm = RNA_def_pointer(func, "object", "Object", "", "Original object");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_int_array(func,
+                           "materials",
+                           1,
+                           nullptr,
+                           0,
+                           0,
+                           "Materials",
+                           "Session UIDs (as ID.session_uid) of the materials, in slot order; 0 for faces that "
+                           "render with no material",
+                           0,
+                           0);
+  RNA_def_parameter_flags(parm, PROP_DYNAMIC, PARM_OUTPUT);
+  parm = RNA_def_int_array(func,
+                           "image_materials",
+                           1,
+                           nullptr,
+                           0,
+                           0,
+                           "Image Materials",
+                           "Session UIDs of the materials in the object's own slots, which a bake's image table "
+                           "reads, in slot order; 0 for a slot its faces reach that has no material",
                            0,
                            0);
   RNA_def_parameter_flags(parm, PROP_DYNAMIC, PARM_OUTPUT);

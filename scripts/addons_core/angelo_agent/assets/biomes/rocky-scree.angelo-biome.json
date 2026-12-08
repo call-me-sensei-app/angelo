@@ -29,7 +29,8 @@
      "max": 70,
      "soft": 8
     }
-   }
+   },
+   "wind": 0.0
   },
   {
    "name": "Stones",
@@ -61,7 +62,8 @@
      "scale": 12,
      "amount": 0.4
     }
-   }
+   },
+   "wind": 0.0
   },
   {
    "name": "Tough grass",
@@ -93,7 +95,8 @@
      "scale": 6,
      "amount": 0.6
     }
-   }
+   },
+   "wind": 1.0
   }
  ]
 }

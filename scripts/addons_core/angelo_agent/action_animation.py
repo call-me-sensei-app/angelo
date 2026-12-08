@@ -17,23 +17,25 @@ from .refusal_codes import RefusalError
 from .action_context import _mesh, _readback
 from .action_schema_types import MAX_INDEX_SELECTION
 from .program_names import name_new_slot
+from .rna_fields import property_declarations
 
 FRAME_EPSILON = .0001
 
 
 def channelbag(obj, action=None):
-    """The channelbag of ``obj``'s assigned Action slot, or None."""
+    """The channelbag of ``obj``'s assigned Action slot on the active layer, or None."""
     animation = obj.animation_data
     action = action or (animation.action if animation is not None else None)
     if action is None:
         return None
     slot = getattr(animation, "action_slot", None)
-    for layer in getattr(action, "layers", ()):
-        for strip in layer.strips:
-            if slot is not None and hasattr(strip, "channelbag"):
-                bag = strip.channelbag(slot)
-                if bag is not None:
-                    return bag
+    # The active animation layer's (the one keys go into and the editors show; doc/angelo/animation_layers.rst).
+    from .anim_channels import active_layer
+    layer = active_layer(action) if slot is not None else None
+    for strip in (layer.strips if layer is not None else ()):
+        bag = strip.channelbag(slot)
+        if bag is not None:
+            return bag
     return None
 
 
@@ -182,8 +184,8 @@ def key_properties(context, operation):
     keyed = []
     for path in params['values']:
         holder, name = holder_and_name(obj, path)
-        if not getattr(holder.bl_rna.properties[name], 'is_animatable', False) or \
-                holder.bl_rna.properties[name].type not in {'BOOLEAN', 'INT', 'FLOAT'}:
+        if not getattr(property_declarations(holder.bl_rna)[name], 'is_animatable', False) or \
+                property_declarations(holder.bl_rna)[name].type not in {'BOOLEAN', 'INT', 'FLOAT'}:
             raise PropertyPathError('NOT_ANIMATABLE', path, 'RNA marks this setting as not animatable')
         owner = holder.id_data
         animation = owner.animation_data
@@ -196,6 +198,14 @@ def key_properties(context, operation):
         with bpy.context.temp_override(scene=context.scene, view_layer=context.view_layer):
             if not holder.keyframe_insert(name, frame=params['frame']):
                 raise RefusalError('Native keyframe insertion failed for ' + path, code='INTERNAL_ERROR')
+        if owner != obj:
+            from . import stage_names
+            slot = getattr(owner.animation_data, 'action_slot', None)
+            if slot is not None and stage_names.PREFIX in slot.identifier:
+                slot.name_display = stage_names.public(context.extras, slot.name_display)
+            hint = getattr(owner.animation_data, 'last_slot_identifier', '')
+            if stage_names.PREFIX in hint:
+                owner.animation_data.last_slot_identifier = stage_names.shown(context.extras, hint)
         action = owner.animation_data.action
         if action not in context.owned_ids:
             context.track_id(action)

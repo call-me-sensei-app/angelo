@@ -54,6 +54,7 @@ set(SRC_GLSL_VERT
   overlay_edit_uv_edges_vert.glsl
   overlay_edit_uv_face_dots_vert.glsl
   overlay_edit_uv_faces_vert.glsl
+  overlay_edit_uv_inspect_vert.glsl
   overlay_edit_uv_image_vert.glsl
   overlay_edit_uv_stretching_vert.glsl
   overlay_edit_uv_tiled_image_borders_vert.glsl
@@ -105,6 +106,7 @@ set(SRC_GLSL_FRAG
   overlay_edit_mesh_analysis_frag.glsl
   overlay_edit_mesh_frag.glsl
   overlay_edit_uv_edges_frag.glsl
+  overlay_edit_uv_inspect_frag.glsl
   overlay_edit_uv_image_mask_frag.glsl
   overlay_edit_uv_verts_frag.glsl
   overlay_extra_frag.glsl

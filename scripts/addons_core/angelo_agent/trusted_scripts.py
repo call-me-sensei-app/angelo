@@ -29,6 +29,7 @@ copy), never for a script ``consent_excluded`` names, never with ``AllowAutoAppr
 import hashlib
 import json
 import os
+from pathlib import Path
 from . import always_allow, grant_authority, reviewed_scripts
 from .chat_settings import clean_options
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
@@ -104,7 +105,7 @@ class TrustedScripts:
         client = getattr(self, "external_client", "")
         if not client:
             return None
-        registry = AppRegistry(self.workspace.parent)
+        registry = AppRegistry(Path(self.store.directory))
         try:   # A stat of each file per check; the registry is read again only when it changed (every draw asks).
             listed, key = os.stat(registry.path), os.stat(registry.keys / client)
         except OSError:
@@ -362,11 +363,12 @@ class TrustedScripts:
         words that never send its model to a request snapshot Restore refuses there (``script_errors.in_worker``): the
         chats Restore refuses (``worker_routing.worker_snapshots``), on the lane path and hosted in its worker alike."""
         if call.name == "angelo_execute_python" and call.executing and isinstance(result, dict):
-            result.update(execution_mode="trusted_unconfined", confined=False,
-                          consent=(call.consent_kind or "chat_session") if call.automatic else "exact_code_review",
-                          external_effects_undoable=False, stop_interruptible=False)
+            # The authority receipt, every key of model_results.SCRIPT_AUTHORITY: no model's copy carries it.
+            authority = {"execution_mode": "trusted_unconfined", "confined": False, "stop_interruptible": False,
+                         "consent": (call.consent_kind or "chat_session") if call.automatic else "exact_code_review"}
             if getattr(self, "external_client", ""):   # The receipt names the app whose chat ran it.
-                result["consent_app"] = self.external_client
+                authority["consent_app"] = self.external_client
+            result.update(authority, external_effects_undoable=False)
         from . import script_errors, worker_routing
         return script_errors.in_worker(result) if worker_routing.worker_snapshots(self) else result
 

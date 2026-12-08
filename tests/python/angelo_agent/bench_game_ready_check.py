@@ -26,6 +26,9 @@ import bpy
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # eval_addon_source, beside this script.
+import eval_addon_source  # noqa: E402  The add-on this app imports: the checkout's, or on another app its own.
+eval_addon_source.install()
 from _bpy import _angelo_reduce as R  # noqa: E402
 from angelo_agent import game_ready_host, game_ready_mesh as M, scene_queries  # noqa: E402
 from angelo_agent.game_ready_spec import CHECK, validate_game_ready  # noqa: E402

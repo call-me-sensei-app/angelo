@@ -34,6 +34,7 @@ LEADS = {
 REVERT, SHOW_REGION = n_("Revert region"), n_("Show region render")
 AGAIN, NEW_REGION, TRY_AGAIN = n_("Render again"), n_("New region"), n_("Try again")
 RENDER_FULL, CLOSE = n_("Render the full frame"), n_("Close")
+ERROR_KIND = "error"   # ui_kit_status.NOTICE_KINDS
 
 
 def phase_for(state):
@@ -43,15 +44,19 @@ def phase_for(state):
 class RegionRenderCard(kit.BaseCard):
     kind, modal, priority, cancel_action, default_action, outside_dismisses = (
         "render_region", False, 40, "close", None, False)
+    # Each renders, or shows another render of, the card's own scene: only while its window shows it (card_scene).
+    scene_actions = frozenset({"revert", "again", "new", "render_full"})
 
     def __init__(self, phase):
         self.phase = phase
+        self.error = ""   # Why a choice did not run (card_scene.refused), else empty.
+        self._version = 0
 
     def target_area(self, window):
         return next((area for area in live_windows.areas(window) if render_region.shows_render(area)), None)
 
     def version(self):
-        return self.phase, language()
+        return self.phase, self.error, self._version, language()
 
     def layout(self, view, region_w, region_h, scale, ui):
         def plan(size):
@@ -65,6 +70,9 @@ class RegionRenderCard(kit.BaseCard):
         b.heading(iface_(HEADINGS[self.phase]), 16)
         b.gap(6)
         b.paragraph(iface_(LEADS[self.phase]), 12.5, kit.MUTED)
+        if self.error:   # Already translated (card_scene).
+            b.gap(10)
+            b.notice(ERROR_KIND, self.error)
         b.gap(14)
         b.buttons(self._buttons())
         b.close_button("close")
@@ -75,7 +83,9 @@ class RegionRenderCard(kit.BaseCard):
             return [("close", None, iface_(CLOSE), "secondary", True),
                     ("render_full", None, iface_(RENDER_FULL), "primary", True)]
         if self.phase == RESTORED_PHASE:
-            again = render_region.stored(bpy.context.scene) is not None
+            from . import card_scene
+            scene = card_scene.scene_of(self)   # The scene the card was opened for (card_scene).
+            again = scene is not None and render_region.stored(scene) is not None
             return [("close", None, iface_(CLOSE), "secondary", True),
                     ("again", None, iface_(TRY_AGAIN), "primary", again)]
         toggle = REVERT if self.phase == APPLIED_PHASE else SHOW_REGION
@@ -87,15 +97,23 @@ class RegionRenderCard(kit.BaseCard):
         if action in {"close", "dismiss"}:
             host.close("done")
             return
+        from . import card_scene, live_target
+        held = live_target.scene_ref(card_scene.scene_of(self))   # Its own scene, read again when the timer runs.
         host.close("done")   # Each choice changes the render (or starts one): the card's reading is over.
-        bpy.app.timers.register(edit_tool_hold.guarded(lambda: _run(action), waiting=True), first_interval=0.0)   # A render reads the scene.
+        bpy.app.timers.register(edit_tool_hold.guarded(lambda: _run(action, held), waiting=True),
+                                first_interval=0.0)   # A render reads the scene.
 
 
-def _run(action):
-    """A card choice, after the card's own event: from the window the render shows in."""
+def _run(action, held=None):
+    """A card choice, after the card's own event: in a window showing the card's scene (``held``), the one the render
+    shows in first; nothing when no window shows it (a switched window would render another scene, card_scene)."""
     context = bpy.context
-    window = next((w for w, area in live_windows.window_areas(context.window_manager)
-                   if render_region.shows_render(area)), context.window)
+    scene = held() if held is not None else context.scene
+    shown = [(w, area) for w, area in live_windows.window_areas(context.window_manager) if w.scene == scene]
+    window = next((w for w, area in shown if render_region.shows_render(area)), shown[0][0] if shown else None)
+    if window is None:
+        print("Angelo: region render: no window shows the scene the card was opened for")
+        return None
     operator = {"revert": bpy.ops.angelo.render_region_revert, "again": bpy.ops.angelo.render_region_again,
                 "new": bpy.ops.angelo.render_region, "render_full": bpy.ops.render.render}.get(action)
     if operator is None:
@@ -106,15 +124,17 @@ def _run(action):
     except RuntimeError as error:   # Blender's own reason, in the status bar like any refused operator.
         print("Angelo: region render:", " ".join(str(error).split()))
     if action == "revert":   # The card stays useful after a toggle: show it again in its new phase.
-        show(phase_for(render_region.state(context.scene)))
+        show(phase_for(render_region.state(scene)), scene)
     return None
 
 
-def show(phase):
+def show(phase, scene=None):
+    """Show the card in ``phase`` for ``scene`` (the one rendered: always passed from a timer or a handler, which has
+    no window of its own; card_scene.bind)."""
     from . import card_host
     if card_host.is_active("render_region"):
         card_host.close("done")
-    card_host.request(RegionRenderCard(phase))
+    card_host.request(RegionRenderCard(phase), scene=scene)
     card_host.pump(lambda: True)
 
 

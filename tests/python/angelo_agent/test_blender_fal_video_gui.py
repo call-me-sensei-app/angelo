@@ -119,7 +119,7 @@ def press(x, y, kind='LEFTMOUSE'):
     x, y = qa_hit.xy(qa_hit.mirrored_about(view().get("mirror")), r, x, y)   # Studio layout, mirrored as drawn.
     event = SimpleNamespace(type=kind, value='PRESS', mouse_x=x, mouse_y=y, mouse_prev_y=y,
                             unicode="", ctrl=False, oskey=False, alt=False, shift=False)
-    handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=target.as_pointer(), focus_area=None,
+    handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=target.session_uid, focus_area=None,
                                    dragging=False)
     with bpy.context.temp_override(window=target, area=area, region=r):
         studio.ANGELO_OT_studio_input.modal(handler, bpy.context, event)
@@ -184,7 +184,7 @@ def render_clip():
         scene.collection.objects.link(ball)
         scene.display.shading.light, scene.display.shading.color_type = 'STUDIO', 'OBJECT'
         scene.display.shading.background_type, scene.display.shading.background_color = 'VIEWPORT', (0.12, 0.45, 0.42)
-        with bpy.context.temp_override(window=main_window(), scene=scene):
+        with bpy.context.temp_override(window=main_window()), bpy.context.temp_override(scene=scene):
             bpy.ops.render.render(animation=True, scene=scene.name)
     finally:
         for item in list(scene.collection.objects):
@@ -287,7 +287,12 @@ def tick():
             checks["the_model_menu_offers_seedance_on_fal_and_byteplus_with_prices"] = len(notes) == 2 and all(
                 "/s at" in n for n in notes) and any(n.startswith("BytePlus") for n in notes)
             capture("01b-model-menu.png")
-            choose((model["connection"], model["id"]))
+            # The submit below is checked against Seedance 2.0 Fast's endpoint, so that model is chosen by name on
+            # the fal account, never taken from whatever the catalog lists first.
+            fast = next((m for m in studio.options(v) if m["id"] == "seedance-2.0-fast"
+                         and m["connection"] == state["connection"]), None)
+            checks["seedance_fast_is_offered_on_the_fal_account"] = bool(fast and fast["ready"])
+            choose((fast["connection"], fast["id"]) if fast else (model["connection"], model["id"]))
             click("video_frame", "video_first")
             capture("02-frame-popover.png")
             choose(state["image"])

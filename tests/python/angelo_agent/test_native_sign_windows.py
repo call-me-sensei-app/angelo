@@ -32,6 +32,7 @@ from pathlib import Path
 
 from host_test_policy import environment_skip, required_skip
 from platform_env import stand_in_program
+from gcp_windows_fake_storage import install_fake_modules  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 TOOLS = ROOT / "scripts/angelo"
@@ -407,7 +408,7 @@ class ValidationMachineTests(unittest.TestCase):
         self.assertIn('" -Release" }', text, "a runtime-required build must carry the release marker")
 
     def test_the_bootstrap_fetches_and_checks_the_runtime_for_a_release_run(self):
-        stage = block(read(BOOTSTRAP), "    if ($releaseRun) {\n        # The libraries", "    # --- 4. Build, package")
+        stage = block(read(BOOTSTRAP), "    if ($releaseRun) {\n", '    if (-not (Stage-Done "validate")) {')
         self.assertIn('. (Join-Path $src "scripts\\angelo\\windows_release_inputs.ps1")', stage, "run in the bootstrap's scope")
         release = read(RELEASE_INPUTS)
         order = [release.index(marker) for marker in (
@@ -415,35 +416,36 @@ class ValidationMachineTests(unittest.TestCase):
             '$sums = Join-Path $runtimeDir "SHA256SUMS"', "Get-FileHash $path -Algorithm SHA256", "$env:ANGELO_AGENT_RUNTIME_DIR = $runtimeDir")]
         self.assertEqual(order, sorted(order), "fetched afresh and checked before the build may use it")
 
-    def test_every_shipped_git_lfs_file_travels_real_and_a_pointer_is_never_sent(self):
-        """The archive of HEAD carries LFS pointers; the files the build installs travel real beside it. The agent
-        add-on's images were outside the folders sent and shipped in the MSI as pointers."""
+    def test_every_git_lfs_file_travels_real_and_a_pointer_is_never_sent(self):
+        """The archive of HEAD carries LFS pointers; EVERY Git LFS file of the commit travels real beside it, and the
+        count of pointers in the sent tree must be 0. The agent add-on's images (outside the folders once sent) shipped
+        in the MSI as pointers; 2.3.0 R3's native suites read tests/files/animation as pointers."""
         text = read(GCP) + read(GCP_SOURCE)
-        folders = re.search(r"^LFS_DIRS='(.*)'$", text, re.M).group(1)
-        self.assertNotIn("bl_app_templates_system|", text, "one list, not a copy per command")
-        self.assertEqual(text.count('"^($LFS_DIRS)/"'), 1, "pack_lfs, shared by every send")
-        self.assertIn('git lfs ls-files | grep -E " - ($LFS_DIRS)/"', block(text, "need_real_files() {", "\n}\n"))
+        self.assertNotIn("LFS_DIRS", text, "no list of folders: every Git LFS file travels real")
+        need = block(text, "need_real_files() {", "\n}\n")
+        self.assertIn("'git', 'lfs', 'ls-files', '--long'", need)
+        self.assertIn("shipped_sources.lfs_rows(listed.stdout, shipped_sources.lfs_inventory('.', sys.argv[2]))", need)
+        self.assertIn("shipped_sources.is_lfs_pointer(stream.read(1024))", need)   # the bytes on disk, not git's "*"
+        self.assertIn("the sent tree must hold 0", need)   # a pointer in the checkout, in any folder
         # Every send (up, redo for a full or delta send, release-build, bench, sync) refuses a pointer before packing,
-        # and the machine's proof fails while any file of the real list is one (the LFS clean filter hides it).
+        # and the machine's proof fails while any Git LFS file is one (the LFS clean filter hides it).
         send = block(text, "send_source() {", "\n}\n")
         self.assertLess(send.index("need_real_files"), send.index("pack_head") if "pack_head" in send else len(send))
         self.assertLess(send.index("need_real_files"), send.index("pack_delta"))
         self.assertIn('send_source "$work" "$nonce" "$base"', block(text, "sync() {", "\n}\n"))
-        self.assertIn('> "$1/angelo-lfs-real.txt"', block(text, "pack_lfs() {", "\n}\n"))
+        pack = block(text, "pack_lfs() {", "\n}\n")
+        self.assertIn('git lfs ls-files --long "$commit" > "$work/lfs-pointers"', pack)
+        # One strict inventory from the commit (behaviour: test_native_windows_source_hardening's pack_lfs fixtures).
+        self.assertIn("shipped_sources.lfs_inventory('.', commit)", pack)
+        self.assertLess(pack.index("lfs_inventory"), pack.index('tar -czf "$work/angelo-lfs.tar.gz" -T "$work/angelo-lfs-real.txt"'))
+        self.assertIn('pack_lfs "$1" "$2"', block(text, "pack_head() {", "\n}\n"))
+        upload = send.index('vm_mutate "upload source bundle"')
+        self.assertLess(send.index('pack_head "$work" "$head"'), upload)
+        self.assertLess(send.index('pack_lfs "$work" "$head"'), upload)
         self.assertIn('"$work/angelo-lfs-real.txt"', send)
-        self.assertIn("shipped_sources.pointer_problems(tree, real)", read(TOOLS / "source_tree.py"))
-        # This tree's own list. Inside another repository the test fails by name; a source archive without Git
-        # has nothing to list and the test is skipped under the counted reason (own_checkout.needed), never
-        # passed with this part left out.
-        import own_checkout
-        own_checkout.needed(self, ROOT)
-        listed = own_checkout.git(ROOT, "-c", "core.quotePath=off", "ls-files", "-z", ":(attr:filter=lfs)",
-                                  capture_output=True, text=True)
-        self.assertEqual(listed.returncode, 0, listed.stderr)
-        shipped = [path for path in listed.stdout.split("\0")
-                   if path and not re.match(r"(tests|doc|lib|release/darwin)/", path)]
-        self.assertTrue(shipped)
-        self.assertEqual([path for path in shipped if not re.match(r"(%s)/" % folders, path)], [])
+        tree = read(TOOLS / "source_tree.py")
+        self.assertIn("tracked, inventory = lfs_tracked(tree, commit), []", tree)   # an unreadable inventory is a problem
+        self.assertIn("shipped_sources.pointer_problems(tree, checked)", tree)
 
     def test_no_file_the_install_wrote_may_be_a_git_lfs_pointer(self):
         text = read(BUILD)
@@ -485,14 +487,45 @@ class ValidationMachineTests(unittest.TestCase):
             (runtime / "PROVENANCE.txt").write_text("built from the fork")
             subprocess.run("shasum -a 256 *.exe > SHA256SUMS", shell=True, cwd=runtime, check=True)
             captured = folder / "bucket"
+            captured.mkdir()
+            (captured / "old.exe").write_bytes(b"superseded")
             bin_dir = folder / "bin"
             bin_dir.mkdir()
+            install_fake_modules(bin_dir)
             fake = bin_dir / "gcloud"
-            fake.write_text("#!/usr/bin/env python3\nimport os, shutil, sys\nfrom pathlib import Path\n"
-                            "args = sys.argv[1:]\nopen(os.environ['GCLOUD_LOG'], 'a').write(' '.join(args) + '\\n')\n"
-                            "if args[1:3] == ['storage', 'cp']:\n"
-                            "    out = Path(os.environ['GCLOUD_CAPTURE']); out.mkdir(exist_ok=True)\n"
-                            "    [shutil.copy(a, out) for a in args[3:-1] if os.path.isfile(a)]\n")
+            fake.write_text('''#!/usr/bin/env python3
+import json, os, shutil, sys
+from pathlib import Path
+from gcp_windows_fake_storage import handle_locks
+
+args = sys.argv[1:]
+log = Path(os.environ["GCLOUD_LOG"])
+with log.open("a") as stream:
+    print(" ".join(args), file=stream)
+if handle_locks(log.parent, args):
+    sys.exit(0)
+
+words = [arg for arg in args if not arg.startswith("--")]
+op = words[:3]
+out = Path(os.environ["GCLOUD_CAPTURE"])
+url = "gs://example-project-example-vm/agent-runtime/"
+if op == ["compute", "instances", "describe"]:
+    print(json.dumps(dict(name="example-vm", zone="us-central1-a", status="TERMINATED", metadata={"items": []},
+                          selfLink="https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instances/example-vm")))
+elif op == ["compute", "instances", "list"]:
+    print("[]")
+elif words[:2] == ["storage", "ls"] and words[-1] in (url, url + "**"):
+    for path in out.iterdir():
+        print(url + path.name)
+elif words == ["storage", "rm", url + "**"]:
+    for path in out.iterdir():
+        path.unlink()
+elif words[:2] == ["storage", "cp"] and words[-1] == url:
+    for source in words[2:-1]:
+        shutil.copy(source, out)
+else:
+    sys.exit("unexpected fixture command: " + " ".join(words))
+''')
             fake.chmod(0o755)
             env = dict(os.environ, PATH="%s:%s" % (bin_dir, os.environ["PATH"]), ANGELO_GCP_PROJECT="example-project",
                        ANGELO_GCP_ZONE="us-central1-a", ANGELO_GCP_NAME="example-vm", GCLOUD_LOG=str(folder / "log"),
@@ -508,8 +541,8 @@ class ValidationMachineTests(unittest.TestCase):
             sums = {line.split()[1]: line.split()[0] for line in (captured / "SHA256SUMS").read_text().splitlines()}
             self.assertEqual(sorted(sums), sorted(WINDOWS["required"] + WINDOWS["optional"]))
             log = (folder / "log").read_text()
-            self.assertIn("storage rm --quiet gs://example-project-example-vm/agent-runtime/**", log)
-            self.assertIn("gs://example-project-example-vm/agent-runtime/", log.splitlines()[-2])
+            url = "gs://example-project-example-vm/agent-runtime/"
+            self.assertLess(log.index("storage rm --quiet " + url + "**"), log.index("storage ls -l " + url))
             shutil.rmtree(captured)
             (runtime / "codex-command-runner.exe").write_bytes(windows_file("codex.exe"))   # OpenAI's signature gone
             subprocess.run("shasum -a 256 *.exe > SHA256SUMS", shell=True, cwd=runtime, check=True)
@@ -517,6 +550,7 @@ class ValidationMachineTests(unittest.TestCase):
             self.assertNotEqual(done.returncode, 0)
             self.assertIn("must carry OpenAI OpCo, LLC's own signature", done.stderr)
             self.assertFalse(captured.exists(), "nothing is uploaded from a refused folder")
+            self.assertEqual((folder / "log").read_text(), log, "a refused folder never reaches gcloud")
 
 
 class BuildScriptTests(unittest.TestCase):

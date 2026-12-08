@@ -2,6 +2,9 @@
 .*
 # ...except repository automation such as GitHub workflows and templates.
 !/.github/
+# ...and the marker that keeps a folder out of every published output (scripts/angelo/source_release.py
+# UNPUBLISHED_MARKER): ignored, it would be lost silently and the folder published.
+!.unpublished
 
 # python temp paths
 __pycache__/

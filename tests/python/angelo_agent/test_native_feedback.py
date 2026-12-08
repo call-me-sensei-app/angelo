@@ -98,8 +98,11 @@ class ReachTests(unittest.TestCase):
         source = read("scripts/addons_core/angelo_agent/feedback_ui.py")
         self.assertIn('properties=(("kind", "BUG"),)', source)
         self.assertIn('properties=(("kind", "FEATURE"),)', source)
-        self.assertIn("feedback_ui.register()", read("scripts/addons_core/angelo_agent/__init__.py"))
-        self.assertIn("feedback_ui.unregister()", read("scripts/addons_core/angelo_agent/__init__.py"))
+        # Registered by the add-on: at once, or in a deferred stage after the first frame (Wave 4 start-up), whose
+        # register and unregister run through _mod_pair (_deferred_registered unwinds it).
+        init = read("scripts/addons_core/angelo_agent/__init__.py")
+        self.assertTrue("feedback_ui.register()" in init or '_mod_pair("feedback_ui")' in init)
+        self.assertTrue("feedback_ui.unregister()" in init or '_mod_pair("feedback_ui")' in init)
 
     def test_the_agent_can_point_people_to_it(self):
         guide = {item.id: item for item in feature_guide.offered(set())}["feedback"]

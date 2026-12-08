@@ -7,8 +7,10 @@ row opens it, and ``providers_page_host`` over the AI Providers page. It lays ou
 the kit's components (segmented control, dropdown, text field with a masked secret, toggle, notice), and saves
 through the same operator as before (``angelo.new_connection`` with ``EXEC_DEFAULT``), then shows the live check:
 checking, works, or the reason in coral with a fix. The key lives only in the sheet's ``FieldState`` and the
-operator call: it is cleared on submit, cancel, close and file load, and never logged or drawn unmasked
-unless Show is on.
+operator call: it is cleared once a save commits (whether credential setup or the live check succeeds or not)
+and on cancel, close, or file load, while staying in the field if validation, a policy check, a pre-save
+operator error, or a grant refusal declines the save before a record is committed. It is never logged or drawn
+unmasked unless Show is on.
 """
 
 import time
@@ -16,7 +18,7 @@ import time
 import bpy
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard)
-from . import card_kit as kit, ui_kit_field as field
+from . import card_kit as kit, credential_binding, display_text, ui_kit_field as field
 from .card_kit import BaseCard
 from . import ui_tokens as tk
 from .provider_registry import CODING, GENAI, PROVIDER_NAMES
@@ -32,6 +34,7 @@ class ConnectionSheet(BaseCard):
     priority = 60
     cancel_action = "cancel"
     default_action = "submit"
+    grants = frozenset({"submit"})   # Reaches new_connection: card_host shields it and never runs it as a default.
 
     def __init__(self, group=CODING, connection_id="", provider="", method="", reuse_existing=None):
         from . import saved_keys_ui, ui
@@ -42,7 +45,8 @@ class ConnectionSheet(BaseCard):
         self.provider = record["provider"] if record else provider or self._providers()[0][0]
         self.method = record["method"] if record else method or "SUBSCRIPTION"
         self.name = field.FieldState(text=record["name"] if record else "")
-        self.key = field.FieldState(secret=True)
+        self._key_route = None
+        self.key = field.WatchedField(secret=True, on_text=self._on_key_text)
         self.model = field.FieldState(text=(record.get("model") or "") if record else "")
         self.remember = saved_keys_ui.is_remembered(record["id"]) is not False if record else True
         # None: ticked only while this provider's sign-in is found here (_default_reuse); a caller or a click decides
@@ -52,10 +56,12 @@ class ConnectionSheet(BaseCard):
         self.select_open, self.highlight = False, None
         self.status = None        # (notice kind, title, body)
         self.record_id = ""
+        self._retry_signin = False
         self.started = 0.0
         self.animated = False
         self._version = 0
         self._fix_method()
+        self._key_target = None
 
     # -- data ----------------------------------------------------------------------------------------------
     def _providers(self):
@@ -66,11 +72,20 @@ class ConnectionSheet(BaseCard):
         from . import ui
         return ui.methods(self.group, self.provider)
 
+    def _mode(self):
+        from .provider_registry import MODE_BY_CONNECTION
+        return MODE_BY_CONNECTION.get((self.group, self.provider, self.method))
+
+    def _uses_key(self):
+        from .provider_registry import uses_key
+        mode = self._mode()
+        return uses_key(mode) if mode else self.method == "API_KEY"
+
     def _key_url(self):
-        """The provider's key page for an API-key connection (``key_url`` in its registry entry), or ""."""
-        from .provider_registry import MODE_BY_CONNECTION, SPECS
-        mode = MODE_BY_CONNECTION.get((self.group, self.provider, "API_KEY"))
-        return SPECS[mode].get("key_url", "") if mode and self.method == "API_KEY" else ""
+        """The provider's key page for a key-authenticated connection (``key_url`` in its registry entry), or ""."""
+        from .provider_registry import SPECS
+        mode = self._mode()
+        return SPECS[mode].get("key_url", "") if mode and self._uses_key() else ""
 
     def _default_reuse(self):
         from . import native_suggestions, ui
@@ -93,11 +108,31 @@ class ConnectionSheet(BaseCard):
         if supported and self.method not in supported:
             self.method = supported[0]
 
+    def _route(self):
+        """Normalized destination + auth route for the sheet's current provider/method, or None."""
+        if self.connection_id:
+            from . import ui
+            record = ui.connections().records.get(self.connection_id)
+            return credential_binding.provider_route(record["mode"]) if record else None
+        return credential_binding.form_route(self.group, self.provider, self.method)
+
+    def _on_key_text(self, value):
+        if not (value or "").strip():
+            self._key_route = None
+            return
+        route = self._route()
+        if self._key_route is None:
+            self._key_route = route
+        elif self._key_route != route:
+            # Destination changed out from under a buffered key: drop it rather than rebind it.
+            self.wipe()
+
     def version(self):
         from . import native_suggestions, ui
         found = native_suggestions.reuse_by_default(self.provider, ui._authentication.status)  # A check that finishes.
         return (self._version, self.key.text, self.name.text, self.model.text, self.key.editing, self.name.editing,
-                self.model.editing, self.key.revealed, self.key.cursor, self.name.cursor, self.model.cursor, found)
+                self.model.editing, self.key.revealed, self.key.cursor, self.name.cursor, self.model.cursor,
+                self.select_open, self.highlight, found)
 
     def _changed(self, host):
         self._version += 1
@@ -106,18 +141,30 @@ class ConnectionSheet(BaseCard):
     def _fields(self):
         return {"name": self.name, "key": self.key, "model": self.model}
 
+    def _end_editing(self):
+        for state in self._fields().values():
+            state.editing = False
+
+    def _close_select(self):
+        self.select_open, self.highlight = False, None
+
     def wipe(self):
-        """Forget the typed key (cancel, close, submit, file load)."""
+        """Forget the typed key and its bound route (destination change, committed save, cancel, close, file load)."""
+        self._key_route = None
         self.key.text, self.key.cursor, self.key.revealed = "", None, False
 
     # -- layout --------------------------------------------------------------------------------------------
     def layout(self, view, region_w, region_h, scale, ui):
-        return kit.fit(lambda s: self._plan(view, region_w, region_h, s, ui), region_w, region_h, scale)
+        from . import connect_settle
+        plan = kit.fit(lambda s: self._plan(view, region_w, region_h, s, ui), region_w, region_h, scale)
+        connect_settle.tracker(self, connect_settle.EVERY).drawn(plan.hits)   # This sheet's own history (lands).
+        return plan
 
     def _plan(self, view, region_w, region_h, s, ui):
         from . import saved_keys_ui
         width = min(520 * s, region_w - 32 * s)
         b = kit.Builder(view, s, width, ui, padding=24)
+        width = b.width   # A side strip over the view may narrow it (card_room).
         editing = bool(self.connection_id)
         self._default_reuse()  # The start-up sign-in check may finish while the sheet is open.
         b.heading(iface_("Edit connection") if self.editing else iface_("Add connection"), 21, width=b.inner - 40 * s)
@@ -133,8 +180,10 @@ class ConnectionSheet(BaseCard):
             b.segmented("group", [(CODING, iface_("Coding agents")), (GENAI, iface_("Media generation"))], self.group,
                         width=b.inner)
             b.gap(14)
-            b.select("provider_open", None, self._providers(), self.provider, open=self.select_open,
-                     highlighted=self.highlight, label=iface_("Provider"), option_action="provider")
+            b.select("provider_open", None, self._providers(), self.provider,
+                     open=lambda: not self.connection_id and self.select_open,
+                     highlighted=self.highlight, label=iface_("Provider"), option_action="provider",
+                     close_action="provider_close")
             if len(self._methods()) > 1:
                 b.gap(14)
                 b.paragraph(iface_("Connect with"), 12.5)
@@ -143,12 +192,16 @@ class ConnectionSheet(BaseCard):
                             self.method, width=b.inner)
         b.gap(14)
         b.text_field("field", "name", self.name, placeholder=provider, label=iface_("Name (optional)"))
-        if self.method == "API_KEY":
+        if self._uses_key():
+            from .provider_registry import plan_terms
+            mode = self._mode()
+            terms = plan_terms(mode) if mode else None
             b.gap(14)
             hint = iface_("Leave blank to keep the current key") if editing else iface_("Paste your API key")
             b.text_field("field", "key", self.key, placeholder=hint, label=iface_("API key"))
             b.gap(6)
-            b.paragraph(iface_("API usage is billed to your {provider} account.", provider=provider), 12, tk.MUTED)
+            b.paragraph(iface_(terms["note"]) if terms else
+                        iface_("API usage is billed to your {provider} account.", provider=provider), 12, tk.MUTED)
             if self._key_url():   # Where the provider issues keys, opened in the browser (only on a click).
                 b.gap(6)
                 b.buttons([], left=[("get_key", None, iface_("Get a {provider} key in your browser", provider=provider),
@@ -190,49 +243,89 @@ class ConnectionSheet(BaseCard):
         return b.place((region_w - width) / 2, y_top, True, (region_w, region_h))
 
     # -- actions -------------------------------------------------------------------------------------------
+    def _target(self):
+        """The effective connection route this form targets; a key entered for one never moves to another."""
+        return (self.group, self.provider, self.method, self._mode())
+
     def act(self, action, value, host):
         if action == "cancel":
             self.wipe()
+            self._key_target = None
             host.close("cancel")
             return
+        before = self._target()
         if action == "group" and not self.connection_id:
+            if value == self.group or value not in {CODING, GENAI}:
+                return
+            self._close_select()
+            self._end_editing()
             self.group, self.provider = value, None
             self.provider = self._providers()[0][0]
             self._fix_method()
-        elif action == "provider_open":
+        elif action == "provider_open" and not self.connection_id:
             self.select_open = not self.select_open
-        elif action == "provider":
-            self.provider, self.select_open = value, False
-            self._fix_method()
-        elif action == "method":
-            self.method = value
+            if self.select_open:
+                self._end_editing()   # A focused field beneath the open dropdown never keeps its keys.
+                self.highlight = self.provider
+            else:
+                self.highlight = None
+        elif action == "provider_close":
+            self._close_select()
+        elif action == "provider" and not self.connection_id:
+            self.select_open, self.highlight = False, None
+            self._end_editing()
+            if value in [item[0] for item in self._providers()]:
+                self.provider = value
+                self._fix_method()
+        elif action == "method" and not self.connection_id:
+            self._close_select()
+            self._end_editing()
+            if value in self._methods():
+                self.method = value
         elif action == "field":
+            self._close_select()
             for name, state in self._fields().items():
                 state.editing = name == value
         elif action == "reveal":
+            self._close_select()
             self.key.revealed = not self.key.revealed
         elif action == "paste":
+            self._close_select()
             clip = (bpy.context.window_manager.clipboard or "").strip()
             target = self._fields().get(value) or self.key
             if clip:
                 field.paste(target, clip)
+                if target is self.key:
+                    self._key_target = self._target() if self.key.text else None
         elif action == "remember":
+            self._close_select()
+            self._end_editing()
             self.remember = not self.remember
         elif action == "reuse":
+            self._close_select()
+            self._end_editing()
             self.reuse, self.reuse_chosen = not self.reuse, True
         elif action == "advanced":
+            self._close_select()
+            self._end_editing()
             self.advanced = not self.advanced
         elif action == "submit":
+            self._close_select()
+            self._end_editing()
             self.submit(host)
         elif action == "get_key" and self._key_url():
+            self._close_select()
+            self._end_editing()
             bpy.ops.wm.url_open(url=self._key_url())
+        if self._target() != before:
+            self.wipe()
+            self._key_target = None
+            self.status = None
         self._changed(host)
 
     def key_event(self, event, host):
-        if self.select_open and event.type == 'ESC':
-            self.select_open = False
-            self._changed(host)
-            return True
+        if self.select_open:
+            return True   # Selection/dismissal of displayed or hidden pickers lives in card_kit.popover_key.
         editing = next((state for state in self._fields().values() if state.editing), None)
         if editing is None:
             return False
@@ -244,42 +337,106 @@ class ConnectionSheet(BaseCard):
             editing.editing = False
         elif result is None:
             return False
+        elif editing is self.key:
+            self._key_target = self._target() if self.key.text else None
         self._changed(host)
         return True
 
     def submit(self, host):
-        from . import ui
+        from . import connections, grant_hints, ui
+        if self.status and self.status[0] == "info":   # Its check is running (Connect disabled): Return does nothing.
+            return
         secret = self.key.text.strip()
-        if self.method == "API_KEY" and not self.connection_id and not secret:
+        if not self._uses_key() or getattr(self, "_key_target", None) not in (None, self._target()):
+            self.wipe()
+            self._key_target = None
+            secret = ""
+        if self._uses_key() and not self.connection_id and not secret:
             self.status = ("error", iface_("Enter an API key to create this connection"), "")
             self.key.editing = True
             return
         if secret:
             try:
-                ui.clean_key(secret)
+                target = self._route()   # Bound at entry to this normalized destination + auth method.
+                entry = getattr(self, "_key_target", None)   # The connection target recorded at each key edit.
+                bound = getattr(self, "_key_route", None) or (
+                    credential_binding.provider_route(entry[3]) if entry and entry[3] else None)
+                secret = credential_binding.enforce_binding(
+                    secret, bound, target, mode=target["mode"] if target else self._mode())
             except ValueError as error:
-                self.status = ("error", iface_("This key can't be used"), str(error.args[0]) if error.args else "")
+                self.status = ("error", iface_("This key can't be used"),
+                               display_text.shown(error.args[0]) if error.args else "")
                 return
-        before = set(ui.connections().records)
-        self.wipe()
-        try:
-            result = grant_guard.clicked(bpy.ops.angelo).new_connection('EXEC_DEFAULT', connection_id=self.connection_id,
-                                                          group=self.group, provider=self.provider, method=self.method,
-                                                          connection_name=self.name.text, api_key=secret,
-                                                          remember_key=self.remember, model=self.model.text.strip(),
-                                                          reuse_existing=self.reuse)
-        except RuntimeError as error:
-            result = {'CANCELLED'}
-            self.status = ("error", iface_("The connection was not saved"), str(error).split("\n")[-1].strip())
-        secret = ""
-        if 'FINISHED' not in result:
-            self.status = self.status or ("error", iface_("The connection was not saved"), "")
+        from . import connection_access
+        if (refusal := connection_access.personal_refusal_now()) is not None:   # Before anything is saved: the
+            self.status = ("error", ui.shown(refusal), "")   # sheet says why (the one rule; 2.2.0 final audit).
             return
-        created = [rid for rid in ui.connections().records if rid not in before]
-        self.record_id = created[0] if created else self.connection_id
-        self.connection_id = self.connection_id or self.record_id
+        existing = ui.connections().records.get(self.connection_id) if self.connection_id else None
+        retry_signin = bool(existing and existing.get("method") == "SUBSCRIPTION"
+                            and (self._retry_signin or (not self.editing and not existing.get("reuse_native")
+                                                        and not ui.connection_ready(existing))))
+        error_status = None
+        with connections.capture_added() as added:
+            try:
+                result = grant_guard.clicked(bpy.ops.angelo).new_connection(
+                    'EXEC_DEFAULT', connection_id=self.connection_id,
+                    group=self.group, provider=self.provider, method=self.method,
+                    connection_name=self.name.text, api_key=secret,
+                    remember_key=self.remember, model=self.model.text.strip(),
+                    reuse_existing=self.reuse)
+            except RuntimeError as error:
+                result = {'CANCELLED'}
+                error_status = ("error", iface_("The connection was not saved"), str(error).strip().split("\n")[-1].strip())
+            finally:
+                secret = ""
+        committed_id = added[-1] if added else ""
+        if committed_id:   # Persisted before a credential setup error (ui.py:778,:803): bind so a retry never duplicates.
+            self.record_id = committed_id
+            self.connection_id = self.connection_id or committed_id
+        if 'FINISHED' not in result:
+            if grant_hints.answered():   # Declined quietly for a hint (unfocused Return, lost focus, unarmed click):
+                return                   # keep the unsaved key and show no save error alongside the hint.
+            if committed_id:   # Record saved, then credential setup (e.g. missing runtime) reported an error.
+                self.wipe()
+                saved = ui.connections().records.get(committed_id)
+                self._retry_signin = bool(saved and saved.get("method") == "SUBSCRIPTION" and not saved.get("reuse_native"))
+                detail = (error_status[2] if error_status else "") or (
+                    ui.shown(ui.connection_status(saved)) if saved else "")
+                self.status = ("error", iface_("Not connected yet"), detail)
+                return
+            self.status = error_status or self.status or ("error", iface_("The connection was not saved"), "")
+            return
+        target_id = committed_id or self.connection_id
+        if not target_id:   # Never bind or wipe without a committed connection ID.
+            self.status = error_status or self.status or ("error", iface_("The connection was not saved"), "")
+            return
+        self.wipe()
+        self.record_id = target_id
+        self.connection_id = self.connection_id or target_id
+        if retry_signin and not self._start_signin(ui):
+            return
+        self._retry_signin = False
         self.started = time.monotonic()
         self._check(host)
+
+    def _start_signin(self, ui):
+        """Retry subscription sign-in for a saved record through its guarded Sign in again action."""
+        from . import grant_hints
+        error_detail = ""
+        try:
+            result = grant_guard.clicked(bpy.ops.angelo).connection_signin('EXEC_DEFAULT', connection_id=self.connection_id)
+        except RuntimeError as error:
+            result = {'CANCELLED'}
+            error_detail = str(error).strip().split("\n")[-1].strip()
+        if 'FINISHED' in result:
+            return True
+        if grant_hints.answered():
+            return False
+        saved = ui.connections().records.get(self.connection_id)
+        detail = error_detail or (ui.shown(ui.connection_status(saved)) if saved else "")
+        self._retry_signin = True
+        self.status = ("error", iface_("Not connected yet"), detail)
+        return False
 
     def _check(self, host):
         """Follow the saved connection's own status: checking, works, or the reason with a fix."""
@@ -303,7 +460,8 @@ class ConnectionSheet(BaseCard):
             host.after(POLL, lambda: self._check(host))
             return None
         self.animated = False
-        if record["method"] == "API_KEY":
+        from .provider_registry import uses_key
+        if uses_key(record["mode"]):
             self.status = ("error", iface_("The key didn't work"), ui.shown(ui.connection_status(record)) + " " +
                            iface_("Paste a new key and connect again."))
             self.key.editing = True

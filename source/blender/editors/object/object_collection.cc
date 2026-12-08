@@ -34,6 +34,10 @@
 
 #include "BLT_translation.hh"
 
+#ifdef WITH_PYTHON
+#  include "BPY_extern.hh"
+#endif
+
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_build.hh"
 
@@ -854,8 +858,16 @@ static wmOperatorStatus collection_importer_import_exec(bContext *C, wmOperator 
    * operation into the temp Main is done. */
   ReportList reports;
   BKE_reports_init(&reports, RPT_STORE | RPT_OP_HOLD | RPT_PRINT_HANDLED_BY_OWNER);
-  wmOperatorStatus op_result = WM_operator_type_call_ptr_with_reports(
-      temp_C, ot, wm::OpCallContext::ExecDefault, &properties, &reports, nullptr);
+  wmOperatorStatus op_result;
+  auto call_import = [&]() {
+    op_result = WM_operator_type_call_ptr_with_reports(
+        temp_C, ot, wm::OpCallContext::ExecDefault, &properties, &reports, nullptr);
+  };
+#ifdef WITH_PYTHON
+  BPY_run_with_temporary_context(temp_C, call_import);
+#else
+  call_import();
+#endif
   /* In case of modal operator, WM would take ownership of the given report-list. This should never
    * happen here, and is not supported at all for now. In case this would be needed, we'd need some
    * heap-allocated report-list instead, similar to what `bpy_op_fn_call_impl` is doing. */

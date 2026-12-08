@@ -183,7 +183,7 @@ class ClaudeLoopTests(unittest.TestCase):
                                           [committed(checks=[])])
         self.assertEqual(provider.run(None, "Create a cube", observation={}), "completed")
         self.assertEqual(self.messages(context), ["Native plan completed. Tool read-backs are shown above; "
-                                                  "scene edits have Undo, external effects do not."])
+                                                  "check them for what changed and what Undo covers."])
 
     def test_a_failed_check_fails_the_turn_without_a_summary(self):
         failed = dict(committed(checks=[passed(status="fail")]), success=False, status="failed")

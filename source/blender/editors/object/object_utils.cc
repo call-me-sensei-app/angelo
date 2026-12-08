@@ -6,6 +6,7 @@
  * \ingroup edobj
  */
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -16,8 +17,10 @@
 #include "DNA_object_types.h"
 
 #include "BLI_listbase.hh"
+#include "BLI_math_matrix.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_vector_c.hh"
+#include "BLI_vector.hh"
 
 #include "BKE_action.hh"
 #include "BKE_armature.hh"
@@ -25,6 +28,7 @@
 #include "BKE_lattice.hh"
 #include "BKE_layer.hh"
 #include "BKE_object.hh"
+#include "BKE_object_angelo_frame.hh"
 #include "BKE_scene.hh"
 
 #include "DEG_depsgraph_query.hh"
@@ -350,6 +354,21 @@ struct XFormObjectData_Extra {
   Object *ob = nullptr;
   float obmat_orig[4][4] = {};
   std::unique_ptr<XFormObjectData> xod;
+  /* Angelo: the Detail Kit panels frames and records of every object using this mesh at the start
+   * (doc/angelo/detail_kit.rst, "Native frame"), captured on the first update. */
+  AngeloFrameXform *angelo_frame = nullptr;
+  bool angelo_frame_captured = false;
+  /* Every other object transformed with this data, and its world matrix at the start: a step a frame keeps only
+   * when each needs the representative's compensation. */
+  Vector<std::pair<Object *, float4x4>> angelo_also;
+
+  XFormObjectData_Extra() = default;
+  XFormObjectData_Extra(const XFormObjectData_Extra &) = delete;
+  XFormObjectData_Extra &operator=(const XFormObjectData_Extra &) = delete;
+  ~XFormObjectData_Extra()
+  {
+    BKE_object_angelo_frame_xform_end(angelo_frame);
+  }
 };
 
 struct XFormObjectData_Container {
@@ -358,6 +377,12 @@ struct XFormObjectData_Container {
 
 void data_xform_container_item_ensure(XFormObjectData_Container *xds, Object *ob)
 {
+  if (std::unique_ptr<XFormObjectData_Extra> *found = xds->obdata_in_obmode_map.lookup_ptr(ob->data)) {
+    if ((*found)->ob != ob) {
+      (*found)->angelo_also.append({ob, ob->object_to_world()}); /* Angelo: Native frame. */
+    }
+    return;
+  }
   xds->obdata_in_obmode_map.lookup_or_add_cb(ob->data, [&]() {
     auto xf = std::make_unique<XFormObjectData_Extra>();
     copy_m4_m4(xf->obmat_orig, ob->object_to_world().ptr());
@@ -370,7 +395,8 @@ void data_xform_container_item_ensure(XFormObjectData_Container *xds, Object *ob
 
 void data_xform_container_update_all(XFormObjectData_Container *xds,
                                      Main *bmain,
-                                     Depsgraph *depsgraph)
+                                     Depsgraph *depsgraph,
+                                     const bool cancel)
 {
   if (xds->obdata_in_obmode_map.is_empty()) {
     return;
@@ -381,7 +407,27 @@ void data_xform_container_update_all(XFormObjectData_Container *xds,
     ID *id = item.key;
     XFormObjectData_Extra *xf = item.value.get();
 
+    if (!xf->angelo_frame_captured) {
+      /* Angelo: Native frame. Before the data first moves: every object using this mesh, whichever came first.
+       * A mesh an object that is not local uses for its panels is left alone (as linked data is). */
+      xf->angelo_frame_captured = true;
+      if (xf->xod && xf->ob->type == OB_MESH) {
+        bool blocked = false;
+        xf->angelo_frame = BKE_object_angelo_frame_xform_begin(*bmain, *xf->ob, blocked);
+        if (blocked) {
+          xf->xod.reset();
+        }
+      }
+    }
     if (!xf->xod) {
+      continue;
+    }
+    if (cancel && xf->angelo_frame) {
+      /* Angelo: Native frame. A cancel gives the data, frames, records and winding back from their snapshots
+       * directly, never through a recomputed compensation. */
+      data_xform_restore(*xf->xod);
+      BKE_object_angelo_frame_xform_step(*xf->angelo_frame, float4x4::identity());
+      DEG_id_tag_update(id, ID_RECALC_GEOMETRY);
       continue;
     }
 
@@ -391,7 +437,38 @@ void data_xform_container_update_all(XFormObjectData_Container *xds,
     mul_m4_m4m4(dmat.ptr(), imat.ptr(), ob_eval->object_to_world().ptr());
     invert_m4(dmat.ptr());
 
-    data_xform_by_mat4(*xf->xod, dmat);
+    if (xf->angelo_frame == nullptr) {
+      data_xform_by_mat4(*xf->xod, dmat);
+    }
+    else {
+      /* Angelo: Native frame. The data moves by dmat from its start only when its panels frames can follow:
+       * each object transformed with it needs the same compensation and every corrected frame is admissible.
+       * Otherwise the data, frames and records stay at the last step that could (a lost axis, users moved
+       * apart). The start (a cancel) restores the data and the frames exactly. */
+      bool admitted = BKE_object_angelo_frame_xform_admits(*xf->angelo_frame, dmat);
+      for (const std::pair<Object *, float4x4> &also : xf->angelo_also) {
+        if (!admitted) {
+          break;
+        }
+        const Object *also_eval = DEG_get_evaluated(depsgraph, also.first);
+        float4x4 also_dmat = math::invert(math::invert(also.second) * also_eval->object_to_world());
+        for (int c = 0; c < 4; c++) {
+          for (int r = 0; r < 4; r++) {
+            admitted &= std::abs(also_dmat[c][r] - dmat[c][r]) <=
+                        1e-5f * (1.0f + std::abs(dmat[c][r]));
+          }
+        }
+      }
+      if (admitted) {
+        if (BKE_object_angelo_frame_xform_is_start(dmat)) {
+          data_xform_restore(*xf->xod);
+        }
+        else {
+          data_xform_by_mat4(*xf->xod, dmat);
+        }
+        BKE_object_angelo_frame_xform_step(*xf->angelo_frame, dmat);
+      }
+    }
     if (xf->ob->type == OB_ARMATURE) {
       /* TODO: none of the current flags properly update armatures, needs investigation. */
       DEG_id_tag_update(id, 0);

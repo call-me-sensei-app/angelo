@@ -17,11 +17,57 @@ from .refusal_codes import refusal_code, refusal_details
 from .program_dependencies import _bpy
 
 
-def _assign_images(stage, *, record_transfer=None):
+def _detach_staged_lineart_collections(stage):
+    """Clear temporary stage-collection pointers on LINEART modifiers before dependency closure."""
+    mapping = stage.extras.get("lineart_collections")
+    if not mapping:
+        return
+    from .program_names import committed_name
+    bpy = _bpy()
+    for block in stage.owned_ids + list(stage.context.created_ids):
+        if isinstance(block, bpy.types.Object) and (
+                block.name in mapping or committed_name(stage.extras, block) in mapping):
+            for mod in block.modifiers:
+                if mod.type == "LINEART" and mod.source_type == "COLLECTION":
+                    mod.source_collection = None
+
+
+def _repoint_lineart_collections(stage, scene):
+    """Repoint committed LINEART collection modifiers to local collections of ``scene`` (after _create_collections)."""
+    mapping = stage.extras.get("lineart_collections")
+    if not mapping or scene is None:
+        return
+    from .action_object_management import MASTER_COLLECTION
+    from .program_names import committed_name
+    from .program_objects import _scene_collections
+    bpy = _bpy()
+    index = {col.name: col for col in _scene_collections(scene) if col.library is None}
+    index[MASTER_COLLECTION] = scene.collection
+    for block in stage.owned_ids + list(stage.context.created_ids):
+        if not isinstance(block, bpy.types.Object):
+            continue
+        key = block.name if block.name in mapping else committed_name(stage.extras, block)
+        if key not in mapping:
+            continue
+        col_name = mapping[key]
+        wanted = MASTER_COLLECTION if col_name is None else col_name
+        target_col = index.get(wanted)
+        if target_col is None:
+            raise ProgramError(
+                f"anime_lineart COLLECTION_NOT_FOUND: {wanted[:64]!r} is not a local collection of the bound scene",
+                code="STALE_DEPENDENCY",
+            )
+        for mod in block.modifiers:
+            if mod.type == "LINEART" and mod.source_type == "COLLECTION":
+                mod.source_collection = target_col
+
+
+def _assign_images(stage, *, scene=None, record_transfer=None):
     """Give new materials' image-texture nodes the loaded images staging named by ID only."""
     from .action_node_graphs import IMAGE_MARKER
     from .action_world import resolve_image
     from .action_materials import finish_copies
+    _detach_staged_lineart_collections(stage)
     # A material_assign copy restores nested group identities under the same
     # observer as explicit node edits; native finalization needs both mappings.
     finish_copies(stage, record_transfer=record_transfer)
@@ -61,10 +107,10 @@ def live_source(clone, stage):
     from .program_objects import MATERIAL_SOURCE
     if clone is None or MATERIAL_SOURCE not in clone.keys():
         return None
-    owned = {block.as_pointer() for block in stage.owned_ids + list(stage.context.created_ids)}
+    owned = {int(block.session_uid) for block in stage.owned_ids + list(stage.context.created_ids)}
     uid = int(clone[MATERIAL_SOURCE])
     collection = {"MATERIAL": _bpy().data.materials, "NODETREE": _bpy().data.node_groups}[clone.id_type]
-    return next((item for item in collection if int(item.session_uid) == uid and item.as_pointer() not in owned), None)
+    return next((item for item in collection if int(item.session_uid) == uid and int(item.session_uid) not in owned), None)
 
 
 def settings_material(material, stage):
@@ -95,17 +141,17 @@ def _restore_source_identities(objects, stage, *, record_transfer=None):
     before source markers are removed; it must not retain RNA references.
     """
     from .program_objects import MATERIAL_SOURCE
-    owned = {block.as_pointer() for block in stage.owned_ids + list(stage.context.created_ids)}
+    owned = {int(block.session_uid) for block in stage.owned_ids + list(stage.context.created_ids)}
     collections = {"MATERIAL": _bpy().data.materials, "NODETREE": _bpy().data.node_groups}
     originals = {}
 
     def original(clone):
-        if clone is None or clone.as_pointer() not in owned or MATERIAL_SOURCE not in clone.keys():
+        if clone is None or int(clone.session_uid) not in owned or MATERIAL_SOURCE not in clone.keys():
             return clone
         key = (clone.id_type, int(clone[MATERIAL_SOURCE]))
         if key not in originals:
             originals[key] = next((item for item in collections[clone.id_type]
-                                   if int(item.session_uid) == key[1] and item.as_pointer() not in owned), None)
+                                   if int(item.session_uid) == key[1] and int(item.session_uid) not in owned), None)
         if originals[key] is None:
             if record_transfer is None:
                 del clone[MATERIAL_SOURCE]
@@ -113,7 +159,7 @@ def _restore_source_identities(objects, stage, *, record_transfer=None):
         return originals[key]
 
     def record(clone, live, occurrence):
-        if record_transfer is None or clone.as_pointer() not in owned:
+        if record_transfer is None or int(clone.session_uid) not in owned:
             return
         reason = "source_identity_restored" if clone != live else "source_identity_retained"
         record_transfer(clone, live, reason, occurrence)
@@ -128,14 +174,14 @@ def _restore_source_identities(objects, stage, *, record_transfer=None):
                 clone = slot.material
                 slot.material = original(clone)
                 if record_transfer is not None:
-                    record(clone, slot.material, "object:%s/material_slots/%s" % (obj.as_pointer(), index))
+                    record(clone, slot.material, "object:%s/material_slots/%s" % (int(obj.session_uid), index))
         for modifier in obj.modifiers:
             if getattr(modifier, "node_group", None) is not None:
                 clone = modifier.node_group
                 modifier.node_group = original(clone)
                 if record_transfer is not None:
                     record(clone, modifier.node_group, "object:%s/modifier:%s/node_group" %
-                           (obj.as_pointer(), modifier.as_pointer()))
+                           (int(obj.session_uid), modifier.persistent_uid))
 
 
 def _adopt_names(pairs, journal):

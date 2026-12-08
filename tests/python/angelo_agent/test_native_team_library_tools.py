@@ -32,6 +32,7 @@ from angelo_agent import codex_plan, plan_schema, team_library_access, team_libr
 from angelo_agent.approvals import approval_message
 from angelo_agent.controller import Controller, ToolDispatchBudget
 from angelo_agent.routing import RuntimeContext
+from angelo_agent.sessions import read_transcript
 from angelo_agent.team_library_client import TeamLibraryClient
 from angelo_agent.team_library_host import TeamLibraryService, TeamPending
 from angelo_agent.team_library_spec import TEAM_EFFECTS, TEAM_NAMES, TEAM_TOOLS, validate_team
@@ -126,7 +127,7 @@ class GatingTests(unittest.TestCase):
                          codex_instructions(short_identifiers=False, deferred=False), "voice keeps INSTRUCTIONS")
 
     def test_each_request_takes_the_family_only_while_signed_in(self):
-        host = types.SimpleNamespace(state={"options": {}}, _request_generation=0, store=None, workspace=None,
+        host = types.SimpleNamespace(state={"options": {}}, _request_generation=0, store=None, runtime_folder=None,
                                      references=None, models=[])
         context = RuntimeContext(host, "claude_subscription", {}, "", None, 0)
         for account, expected in ((None, SIGNED_OUT), (FakeAccount(signed_in=False), SIGNED_OUT),
@@ -223,7 +224,8 @@ class ApprovalTests(unittest.TestCase):
 class FakeWindow:
     def __init__(self, viewport=True):
         self.screen = types.SimpleNamespace(areas=[types.SimpleNamespace(type="VIEW_3D" if viewport else "OUTLINER")])
-        self.scene = object()
+        self.scene = types.SimpleNamespace(session_uid=11)
+        self.view_layer = object()
 
 
 class TeamExecutor:
@@ -257,14 +259,19 @@ class HostCase(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.controller = Controller(self.directory.name)
         self.addCleanup(self.controller.close)
-        self.controller.set_document(("instance", "scratch.blend", "Scene"))
+        import angelo_agent
+        patcher = unittest.mock.patch.object(angelo_agent, "ui",
+                                             types.SimpleNamespace(document_key=lambda: (7, 11)), create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.controller.set_document((7, 11))
         self.controller.busy = True
         self.window = FakeWindow()
         self.executor = TeamExecutor(self.window)
 
-    def request(self, name, arguments, key="call"):
+    def request(self, name, arguments, key="call", *, delivery_owner=None):
         answers = []
-        self.controller.request_tool(key, name, arguments, answers.append)
+        self.controller.request_tool(key, name, arguments, answers.append, delivery_owner=delivery_owner)
         self.controller.pump_tools(self.executor, self.controller.document, budget=ToolDispatchBudget(seconds=60))
         return answers
 
@@ -337,6 +344,14 @@ class HostEffectTests(HostCase):
     def pending_call(self):
         return next(call for call in self.controller.pending.values() if call.name.startswith("angelo_team_library_"))
 
+    def start_import(self, identity, *, delivery_owner=None):
+        self.settle(self.request("angelo_team_library_get", {"item_id": identity}, key="get-" + identity))
+        answers = self.request("angelo_team_library_import", {"item_id": identity}, key="import-" + identity,
+                               delivery_owner=delivery_owner)
+        call = self.pending_call()
+        self.controller.execute_tool(call, self.executor, self.controller.document)
+        return self.controller.media_jobs[call.id], answers
+
     def test_import_needs_approval_even_in_auto_and_is_refused_in_read_only_chats(self):
         self.controller.state["options"]["approval"] = "AUTO_BOUNDED"
         answers = self.request("angelo_team_library_import", {"item_id": self.ship})
@@ -374,9 +389,7 @@ class HostEffectTests(HostCase):
         self.assertNotIn("angelo_team_library_import", self.executor.calls)
 
     def test_the_import_worker_downloads_checks_and_cleans_up(self):
-        service = TeamLibraryService(self.controller, self.window)
-        client = TeamLibraryClient(self.account)
-        pending = service._library_import(client, {"item_id": self.ship})
+        pending, _answers = self.start_import(self.ship)
         self.assertIsInstance(pending, TeamPending)
         f.wait_for(pending.job.done.is_set)
         self.assertIsNone(pending.job.error)
@@ -386,10 +399,146 @@ class HostEffectTests(HostCase):
         pending.cancel()
         self.assertFalse(folder.exists(), "the private download folder is removed")
 
+    def test_a_ready_download_is_discarded_at_its_deadline_without_a_final_poll(self):
+        pending, answers = self.start_import(self.ship)
+        call = self.pending_call()
+        f.wait_for(pending.job.done.is_set)
+        call.expires = time.monotonic() - 1
+        with unittest.mock.patch.object(pending, "poll", side_effect=AssertionError("delivery deadline passed")) as poll:
+            self.assertEqual(self.settle(answers)["error_code"], "EXPIRED")
+            poll.assert_not_called()
+        self.assertFalse(call.mutation_started)
+        self.assertFalse(pending.job.folder.exists())
+
+    def test_owner_closes_after_the_poll_reads_a_failed_download(self):
+        from angelo_agent.one_file_target import DELIVERY_ENDED
+        from angelo_agent.request_fences import DeliveryOwner, RequestFence
+
+        owner = DeliveryOwner(RequestFence.capture(self.controller))
+        item = self.library.add_item("Checksum mismatch", f.glb(), "model/gltf-binary", sha256="0" * 64)
+        pending, answers = self.start_import(item, delivery_owner=owner)
+        call = self.pending_call()
+        f.wait_for(pending.job.done.is_set)
+        poll = pending.poll
+
+        def close_after_poll():
+            result = poll()
+            self.assertEqual(result["error_code"], "UNSUPPORTED")
+            self.assertTrue(owner.current(self.controller) and pending.job.folder.exists())
+            owner.close()
+            return result
+
+        with unittest.mock.patch.object(pending, "poll", side_effect=close_after_poll) as observed:
+            result = self.settle(answers)
+        observed.assert_called_once()
+        self.assertEqual((result["error_code"], result["error"]), ("CANCELLED", DELIVERY_ENDED))
+        persisted = read_transcript(self.controller.store.path)["results"][call.id]["result"]
+        self.assertEqual(persisted, result)
+        self.assertIs(result["scene_changed"], False)
+        self.assertFalse(call.mutation_started)
+        self.assertTrue(pending.closed)
+        self.assertFalse(pending.job.folder.exists())
+
+    def test_expiry_and_explicit_refusal_settle_a_failed_prewrite_journal(self):
+        import angelo_agent
+        from angelo_agent.one_file_target import READ_ONLY, revoke_delivery
+
+        for explicit in (False, True):
+            with self.subTest(explicit=explicit):
+                item = self.library.add_item("Prewrite journal", f.glb(), "model/gltf-binary")
+                pending, answers = self.start_import(item)
+                call = self.pending_call()
+                f.wait_for(pending.job.done.is_set)
+                journal = self.controller._journal_tool
+
+                def fail_before_start(pending_call, phase, *args, **kwargs):
+                    if pending_call is not call or phase != "execution_started":
+                        return journal(pending_call, phase, *args, **kwargs)
+                    with self.controller.lock:
+                        if explicit:
+                            self.assertTrue(revoke_delivery(self.controller, call, READ_ONLY, "READ_ONLY"))
+                        call.expires = 0
+                    raise OSError("Fixture journal failure before the write")
+
+                def import_into_scene(_target, path, _facts, _item, *, handoff):
+                    self.assertTrue(path.is_file())
+                    handoff()
+                    self.fail("A failed journal admitted a write")
+
+                reader = types.SimpleNamespace(import_into_scene=import_into_scene)
+                with unittest.mock.patch.object(angelo_agent, "team_library_import", reader, create=True), \
+                     unittest.mock.patch.object(self.controller, "_journal_tool", side_effect=fail_before_start):
+                    result = self.settle(answers)
+                self.assertEqual(result["error_code"], "READ_ONLY" if explicit else "EXPIRED")
+                self.assertIs(result["revoked" if explicit else "expired"], True)
+                if explicit:
+                    self.assertEqual(result["error"], READ_ONLY)
+                persisted = read_transcript(self.controller.store.path)["results"][call.id]["result"]
+                self.assertEqual(persisted, result)
+                self.assertIs(result["scene_changed"], False)
+                self.assertFalse(call.mutation_started)
+                self.assertTrue(pending.closed)
+                self.assertFalse(pending.job.folder.exists())
+
+    def test_read_only_is_checked_at_the_final_handoff_and_settles_the_job(self):
+        import angelo_agent
+
+        pending, answers = self.start_import(self.ship)
+        call = self.pending_call()
+        f.wait_for(pending.job.done.is_set)
+
+        def import_into_scene(_target, _path, _facts, _item, *, handoff):
+            # Stand in for a mode that has changed since the dispatch's earlier checks.
+            self.controller.state["options"]["approval"] = "READ_ONLY"
+            handoff()
+            self.fail("The handoff admitted a write in Read only")
+
+        reader = types.SimpleNamespace(import_into_scene=import_into_scene)
+        with unittest.mock.patch.object(angelo_agent, "team_library_import", reader, create=True):
+            result = self.settle(answers)
+        self.assertEqual(result["error_code"], "READ_ONLY")
+        self.assertIs(result["scene_changed"], False)
+        self.assertFalse(call.mutation_started)
+        self.assertTrue(pending.closed)
+        self.assertFalse(pending.job.folder.exists())
+
+    def test_turn_end_revokes_a_ready_download_even_without_a_delivery_owner(self):
+        from angelo_agent.request_fences import RequestFence
+        from angelo_agent.tool_deadlines import revoke_turn_calls
+
+        pending, answers = self.start_import(self.ship)
+        call = self.pending_call()
+        f.wait_for(pending.job.done.is_set)
+        revoke_turn_calls(self.controller, RequestFence.capture(self.controller))
+        self.assertTrue(call.revoked)
+        self.assertEqual(self.settle(answers)["error_code"], "CANCELLED")
+        self.assertFalse(call.mutation_started)
+        self.assertFalse(pending.job.folder.exists())
+
+    def test_replacing_the_delivery_owner_before_the_write_refuses_the_download(self):
+        import angelo_agent
+        from angelo_agent.request_fences import DeliveryOwner, RequestFence
+
+        pending, answers = self.start_import(self.ship)
+        call = self.pending_call()
+        f.wait_for(pending.job.done.is_set)
+
+        def import_into_scene(_target, _path, _facts, _item, *, handoff):
+            call.delivery_owner = DeliveryOwner(RequestFence.capture(self.controller))
+            handoff()
+            self.fail("A replacement delivery owner cannot apply an earlier download")
+
+        reader = types.SimpleNamespace(import_into_scene=import_into_scene)
+        with unittest.mock.patch.object(angelo_agent, "team_library_import", reader, create=True):
+            result = self.settle(answers)
+        self.assertEqual(result["error_code"], "CANCELLED")
+        self.assertIs(result["scene_changed"], False)
+        self.assertFalse(call.mutation_started)
+        self.assertFalse(pending.job.folder.exists())
+
     def test_a_download_that_doesnt_match_the_verified_checksum_is_refused(self):
         tampered = self.library.add_item("Tampered", f.glb(), "model/gltf-binary", sha256="0" * 64)
-        pending = TeamLibraryService(self.controller, self.window)._library_import(TeamLibraryClient(self.account),
-                                                                                  {"item_id": tampered})
+        pending, _answers = self.start_import(tampered)
         f.wait_for(pending.job.done.is_set)
         self.assertIn("doesn't match the checksum the library verified", pending.poll()["error"])
 
@@ -397,13 +546,11 @@ class HostEffectTests(HostCase):
         evil = self.library.add_item("Evil", f.glb({"asset": {"version": "2.0"}, "images": [{"uri": "../../.ssh/id_rsa"}]}),
                                      "model/gltf-binary")
         disguised = self.library.add_item("Disguised", b"BLENDER-v502" + bytes(64), "model/gltf-binary")
-        service = TeamLibraryService(self.controller, self.window)
-        client = TeamLibraryClient(self.account)
         for identity, text in ((evil, "refers to other files"), (disguised, ".blend files are never imported")):
             with self.subTest(text=text):
-                pending = service._library_import(client, {"item_id": identity})
+                pending, answers = self.start_import(identity)
                 f.wait_for(pending.job.done.is_set)
-                result = pending.poll()
+                result = self.settle(answers)
                 self.assertIn(text, result["error"])
                 self.assertEqual(result["error_code"], "UNSUPPORTED", "a refused file is a closed refusal")
                 self.assertFalse(pending.job.folder.exists())
@@ -436,7 +583,7 @@ class HostEffectTests(HostCase):
         unchanged = ((NotImported("Leave the active editing or sculpt mode before importing."), "UNSUPPORTED"),
                      (Refused("This build of Angelo can't import USD files; ask for the model as GLB or FBX."), "UNSUPPORTED"),
                      (ImportFailed("Blender didn't finish importing this GLB. Nothing from it was kept.",
-                                   scene_unchanged=True), None))
+                                   scene_unchanged=True), "UNSUPPORTED"))
         for error, code in unchanged:
             with self.subTest(error=type(error).__name__):
                 result = self.finished(error, True)
@@ -458,20 +605,93 @@ class HostEffectTests(HostCase):
         self.assertIs(studio["scene_changed"], False, "a call that never changes the scene may say so")
 
     def test_an_unverified_scene_import_failure_raises_the_barrier_without_an_unchanged_claim(self):
-        from angelo_agent import team_library_host
+        import angelo_agent
         from angelo_agent.team_library_files import ImportFailed
-        failure = ImportFailed("Blender didn't finish importing this GLB. Removing what it added could not be confirmed; "
-                               "check the scene before continuing.", scene_unchanged=False)
-        fake = types.SimpleNamespace(import_into_scene=unittest.mock.Mock(side_effect=failure))
-        with unittest.mock.patch.dict(sys.modules, {"angelo_agent.team_library_import": fake}), \
-                unittest.mock.patch.object(team_library_host, "_window_for", return_value=self.window):
-            answers = self.request("angelo_team_library_import", {"item_id": self.ship}, key="unverified")
-            self.controller.execute_tool(self.pending_call(), self.executor, self.controller.document)
+
+        pending, answers = self.start_import(self.ship)
+        call = self.pending_call()
+        f.wait_for(pending.job.done.is_set)
+
+        def import_into_scene(target, _path, _facts, _item, *, handoff):
+            window = target.require_window()
+            handoff(types.SimpleNamespace(window=window, scene=window.scene, view_layer=window.view_layer))
+            raise ImportFailed("Blender didn't finish importing this GLB. Check the scene before continuing.",
+                               scene_unchanged=False)
+
+        reader = types.SimpleNamespace(import_into_scene=import_into_scene)
+        with unittest.mock.patch.object(angelo_agent, "team_library_import", reader, create=True):
             result = self.settle(answers)
+        self.assertTrue(call.mutation_started)
         self.assertEqual(result["error_code"], "UNKNOWN")
-        self.assertTrue(result["partial_changes_possible"])
+        self.assertIs(result["partial_changes_possible"], True)
         self.assertNotIn("scene_changed", result)
         self.assertIsNotNone(self.controller.recovery_barrier.pending)
+        persisted = read_transcript(self.controller.store.path)["results"][call.id]["result"]
+        self.assertEqual(persisted, result)
+        self.assertTrue(pending.closed)
+        self.assertFalse(pending.job.folder.exists())
+
+    def test_a_published_import_survives_transport_close_or_expiry_during_native_finish(self):
+        import angelo_agent
+        from angelo_agent import blender_asset_commit as commit
+        from angelo_agent.request_fences import DeliveryOwner, RequestFence
+        from test_native_asset_stock_transaction import Native
+
+        for transition in ("transport_close", "expiry"):
+            with self.subTest(transition=transition):
+                transport_closed = threading.Event()
+                owner = DeliveryOwner(RequestFence.capture(self.controller), closed_with=transport_closed)
+                item = self.library.add_item("Completed import", f.glb(), "model/gltf-binary")
+                pending, answers = self.start_import(item, delivery_owner=owner)
+                call = self.pending_call()
+                f.wait_for(pending.job.done.is_set)
+                api = Native()
+                finish = api.asset_finish
+                applied = unittest.mock.Mock(return_value={"success": True, "scene_changed": True,
+                                                           "blender_undoable": True, "object_count": 1})
+                retained = []
+
+                def publish(scope, *, keep):
+                    receipt = finish(scope, keep=keep)
+                    if transition == "transport_close":
+                        transport_closed.set()
+                    else:
+                        call.expires = 0
+                    self.controller.pump_events()
+                    retained.append({"started": call.mutation_started, "state": receipt["state"],
+                                     "call_pending": self.controller.pending.get(call.id) is call,
+                                     "job_pending": self.controller.media_jobs.get(call.id) is pending,
+                                     "copy_present": pending.job.folder.exists(), "answers": len(answers)})
+                    return receipt
+
+                def import_into_scene(target, _path, facts, _item, *, handoff):
+                    window = target.require_window()
+                    context = types.SimpleNamespace(window=window, scene=window.scene, view_layer=window.view_layer)
+                    return commit.one_file(context, facts["format"], "Import fixture", applied, target=target,
+                                           handoff=handoff)
+
+                reader = types.SimpleNamespace(import_into_scene=unittest.mock.Mock(side_effect=import_into_scene))
+                with unittest.mock.patch.object(angelo_agent, "team_library_import", reader, create=True), \
+                     unittest.mock.patch.object(commit, "_recovery_owner", None), \
+                     unittest.mock.patch.object(commit, "native_api", return_value=api), \
+                     unittest.mock.patch.object(api, "asset_begin", return_value=api.scope) as begin, \
+                     unittest.mock.patch.object(api, "asset_finish", side_effect=publish) as published:
+                    result = self.settle(answers)
+                reader.import_into_scene.assert_called_once()
+                begin.assert_called_once()
+                applied.assert_called_once_with()
+                published.assert_called_once_with(api.scope, keep=True)
+                self.assertEqual(retained, [{"started": True, "state": "COMMITTED", "call_pending": True,
+                                             "job_pending": True, "copy_present": True, "answers": 0}])
+                self.assertTrue(api.state["published"] and api.state["closed"])
+                for key, value in applied.return_value.items():
+                    self.assertEqual(result[key], value)
+                persisted = read_transcript(self.controller.store.path)["results"][call.id]["result"]
+                self.assertEqual(persisted, result)
+                self.assertEqual(answers, [result])
+                self.assertIsNone(self.controller.recovery_barrier.pending)
+                self.assertTrue(pending.closed)
+                self.assertFalse(pending.job.folder.exists())
 
     def test_transfer_failures_and_the_concurrency_limit_are_closed_refusals(self):
         from angelo_agent import team_library_host

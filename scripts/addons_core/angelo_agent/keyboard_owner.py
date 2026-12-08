@@ -23,14 +23,16 @@ def _chats(window):
     """The window's chat areas and their view states, read now: a list, never a generator that holds ``window``
     across its steps (test_native_live_target: a held window goes through live_target)."""
     from . import chat_view, console
-    return [(area, chat_view._views[area.as_pointer()]) for area in live_windows.areas(window)
-            if console.is_chat(area) and chat_view._views.get(area.as_pointer()) is not None]
+    return [(area, chat_view._views[area.session_uid]) for area in live_windows.areas(window)
+            if console.is_chat(area) and chat_view._views.get(area.session_uid) is not None]
 
 
 def take(window):
     """The chat's field gives up the keyboard, and its open menu closes, as a click elsewhere does (at the chat's next
     event, and before its menu's own row returns)."""
+    from . import chat_selection
     for area, state in _chats(window):
+        chat_selection.blur(state)
         state["focused"], state["blur_request"] = False, True
         state.pop("popover", None)
         area.tag_redraw()

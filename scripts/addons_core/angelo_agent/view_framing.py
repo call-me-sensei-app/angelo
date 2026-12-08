@@ -69,19 +69,29 @@ def orthographic_fit(points, basis, margin=MARGIN):
     the framed content. The far plane keeps a generous background range for
     visible neighbors behind it.
     """
+    import numpy as np
     right, up, forward = basis
-    points = [tuple(float(v) for v in point) for point in points]
-    if not points or any(len(point) != 3 or not all(math.isfinite(v) for v in point) for point in points):
+    if isinstance(points, np.ndarray):
+        arr = points if points.dtype == np.float64 else points.astype(np.float64, copy=False)
+    else:
+        seq = points if isinstance(points, (list, tuple)) else list(points)
+        try:
+            arr = np.asarray(seq, dtype=np.float64)
+        except (TypeError, ValueError):
+            raise coded(ValueError("Framing needs finite world-space points"), "INTERNAL_ERROR") from None
+    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] != 3 or not np.isfinite(arr).all():
         raise coded(ValueError("Framing needs finite world-space points"), "INTERNAL_ERROR")
-    xs = [_dot(point, right) for point in points]
-    ys = [_dot(point, up) for point in points]
-    zs = [_dot(point, forward) for point in points]
-    cx, cy = (min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5
-    mid_z = (min(zs) + max(zs)) * 0.5
+    basis_mat = np.asarray((right, up, forward), dtype=np.float64)
+    proj = arr @ basis_mat.T
+    lo = proj.min(axis=0)
+    hi = proj.max(axis=0)
+    cx = float((lo[0] + hi[0]) * 0.5)
+    cy = float((lo[1] + hi[1]) * 0.5)
+    mid_z = float((lo[2] + hi[2]) * 0.5)
     center = tuple(cx * r + cy * u + mid_z * f for r, u, f in zip(right, up, forward))
-    half_width = max((max(xs) - min(xs)) * 0.5, (max(ys) - min(ys)) * 0.5) * margin
+    half_width = max(float(hi[0] - lo[0]) * 0.5, float(hi[1] - lo[1]) * 0.5) * margin
     half_width = max(half_width, MIN_HALF_WIDTH)
-    near_extent, far_extent = max(zs) - mid_z, mid_z - min(zs)
+    near_extent, far_extent = float(hi[2]) - mid_z, mid_z - float(lo[2])
     distance = max(half_width * 4.0, near_extent + half_width)
     depth = max(half_width * 12.0, distance + far_extent + half_width)
     if not all(math.isfinite(v) for v in (*center, half_width, distance, depth)):
@@ -261,3 +271,34 @@ def free_camera(item, aspect, nearest_front=None, farthest=None, straddles=False
     return {"projection": "ORTHOGRAPHIC" if orthographic else "PERSPECTIVE", "matrix_world": world,
             "view_matrix": view_matrix(world), "projection_matrix": projection, "aspect": aspect,
             "details": details, "free": {key: item[key] for key in FREE_FIELDS if key in item}}
+
+
+# Adaptive resolution ladder (vision token diet): 384px for layout/silhouette shadings (-43.75% pixels vs 512px),
+# 512px for materials/lighting/diagnostics/strips/references/regions.
+LAYOUT_RESOLUTION, LOOK_RESOLUTION, DETAIL_RESOLUTION = 384, 512, 768
+LAYOUT_SHADINGS = frozenset({"SOLID", "WIREFRAME", "MATCAP", "CURVATURE"})
+ADAPTIVE_RESOLUTION_ENV = "ADAPTIVE_VIEW_RESOLUTION"
+
+
+def adaptive_resolution_enabled():
+    """Whether ``angelo_view`` uses the 384px layout resolution ladder (default ON; ``=0`` disables)."""
+    from . import product_env
+    return product_env.current(ADAPTIVE_RESOLUTION_ENV) != "0"
+
+
+def adaptive_resolution(shading, *, has_reference=False, has_image=False, has_region=False, has_frames=False):
+    """384px for silhouette/layout shadings; 512px for look/materials/diagnostics/strips/references/regions."""
+    if shading in LAYOUT_SHADINGS and not has_reference and not has_image and not has_region and not has_frames:
+        return LAYOUT_RESOLUTION
+    return LOOK_RESOLUTION
+
+
+def default_resolution(args, views, shading, adaptive=None):
+    """Resolve omitted ``angelo_view`` resolution via the adaptive ladder when active, else 512."""
+    if "resolution" in args:
+        return args["resolution"]
+    if adaptive if adaptive is not None else adaptive_resolution_enabled():
+        has_ref = any(type(view) is dict and "reference" in view for view in views)
+        return adaptive_resolution(shading, has_reference=has_ref, has_image="image" in args,
+                                   has_region="region" in args, has_frames="frames" in args)
+    return LOOK_RESOLUTION

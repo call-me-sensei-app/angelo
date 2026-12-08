@@ -478,8 +478,13 @@ void build_asset_view(ui::Layout &layout,
     const bool has_active_catalog = shelf.settings.active_catalog_path &&
                                     shelf.settings.active_catalog_path[0];
     if (grid_view->get_item_count() == 0) {
-      empty_list_hint = has_active_catalog ? RPT_("No assets in this catalog.") :
-                                             RPT_("No assets found.");
+      /* Angelo: a shelf type that draws its own empty state here takes the hint's place (shelf_empty.py), never
+       * painted over it, so the shelf keeps its theme's look (the review of a0c5bef5904, S2). */
+      const AssetShelfType *type = shelf.type;
+      if (!(type && type->angelo_own_empty_state && type->angelo_own_empty_state(type, &shelf))) {
+        empty_list_hint = has_active_catalog ? RPT_("No assets in this catalog.") :
+                                               RPT_("No assets found.");
+      }
     }
     else if (grid_view->get_item_count_filtered() == 0) {
       empty_list_hint = has_active_catalog ? RPT_("No search results in this catalog.") :

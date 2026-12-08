@@ -551,7 +551,8 @@ void ED_animedit_unlink_action(
 
               if (nlt->strips.first_ == nullptr) {
                 BLI_assert(nstrip == nullptr);
-                BKE_nlatrack_remove_and_free(&adt->nla_tracks, nlt, true);
+                /* Angelo: keep the AnimData's solo state true to its remaining tracks. */
+                BKE_nlatrack_remove_and_free_from_animdata(*adt, nlt, true);
               }
             }
           }

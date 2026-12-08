@@ -21,11 +21,15 @@ for _path in (str(HERE.parents[2] / "scripts/addons_core"), str(HERE)):
 
 import bench_mcp_grading  # noqa: E402
 import eval_answers as answers  # noqa: E402
+import eval_attachment_tasks as attachment  # noqa: E402
 import eval_firsthour_tasks as firsthour  # noqa: E402
 import eval_gate  # noqa: E402
+import eval_light_sky_tasks  # noqa: E402
 import eval_grading as grading  # noqa: E402
 import eval_grading_live  # noqa: E402
 import eval_live_tasks as live  # noqa: E402
+import eval_discovery_tasks  # noqa: E402
+import eval_planning_tasks  # noqa: E402
 import eval_survey_tasks as survey  # noqa: E402
 import scenario_specs  # noqa: E402
 import survey_checks  # noqa: E402
@@ -103,11 +107,26 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(grading.unguarded(live.tasks_for("long", 120)), [])
         self.assertEqual(set(every_set()),
                          {"default", "long", "delegation", "coverage", "survey", "survey-questions", "rig",
+                          "detail",   # Outcome checks any route can pass (eval_detail_tasks).
+                          "pixel-art",   # pixel_art_on: texture, nearest, colours, even texels (eval_pixel_art_tasks).
+                          "flesh",   # flesh_on: the Flesh modifier, its joints moving, its colliders (eval_flesh_tasks).
+                          "anim-layers",   # Each task's anim_layered result check (eval_anim_layer_tasks).
                           "engine-link-compare",   # Each brief's closed check (engine_link_compare.check_*).
-                          "steering"}   # Closed checks over the named objects (eval_steer).
+                          "steering",   # Closed checks over the named objects (eval_steer).
+                          "autorig",   # Each turn's closed check (eval_autorig_tasks: proposed, retargeted).
+                          "face",   # 52 ARKit keys on the target, read from the scene (eval_face_tasks.face_shapes).
+                          "bake-pieces",   # The jobs the turn started (eval_bake_tasks.grade: job_checks).
+                          "motion",   # The filled gap, read from the scene (eval_motion_tasks.check_motion_fill).
+                          "motion-words",   # The character's motion (eval_motion_words_tasks.check_motion_words).
+                          "engine-export",   # The written FBX, read back (eval_engine_export_tasks.check_file).
+                          "helpers"}   # Quick Helpers' held-out set: geometric checks (eval_helper_tasks).
                          | set(scenario_specs.TASK_SETS)
                          | set(scenario_specs.ONESHOT_TASK_SETS)   # One-shot tests: each brief's own closed checks.
-                         | {firsthour.task_set(case) for case in firsthour.CASES})   # Each case's own checks.
+                         | {firsthour.task_set(case) for case in firsthour.CASES}   # Each case's own checks.
+                         | set(eval_light_sky_tasks.TASK_SETS)   # Each lighting request's own closed checks.
+                         | set(eval_planning_tasks.TASK_SETS)   # The plan card each turn ends with (plan_checks).
+                         | set(attachment.TASK_SETS)   # Each attachment case's own checks.
+                         | set(eval_discovery_tasks.TASK_SETS))   # The feature's operator ran (feature_checks).
 
     def test_a_task_without_a_check_or_a_reason_fails_the_guard(self):
         edit = {"id": "new_edit", "kind": "edit", "prompt": "Make it nicer.", "checks": []}

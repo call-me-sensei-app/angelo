@@ -45,6 +45,7 @@ ETA_MIN_PROGRESS, ETA_MIN_SECONDS = 0.02, 3.0
 
 
 _shared = None
+deferred_scenes = set()   # Scene UIDs still owned by a main-thread restore callback.
 
 
 def shared():
@@ -106,7 +107,7 @@ class JobManager:
             raise JobRequestError(
                 "Job %s (%s) is still running. Wait for it, cancel it, or start this one with queue=true"
                 % (busy["id"], busy["kind"]), code="VALIDATION")
-        if busy is not None and len(self.queue) >= MAX_QUEUED:
+        if len(self.queue) >= MAX_QUEUED:
             raise JobRequestError("%d jobs are already queued; wait for one to finish" % MAX_QUEUED, code="LIMIT_EXCEEDED")
         return busy
 
@@ -120,7 +121,8 @@ class JobManager:
         self.runners[record["id"]] = runner
         self.store.add(record)
         from . import edit_tool_hold
-        if busy is None and not edit_tool_hold.running():
+        if (busy is None and not self.queue and not edit_tool_hold.running()
+                and getattr(runner, "scene_uid", None) not in deferred_scenes):
             self._start(record)
         else:   # Busy, or the person's operation runs (a click during their F12 render): poll starts it after.
             self.queue.append(record["id"])
@@ -167,8 +169,12 @@ class JobManager:
             self._poll_running(record)
         if self.running is None:
             while self.queue and self.running is None:
-                identity = self.queue.pop(0)
+                identity = self.queue[0]
                 queued = self.store.get(identity)
+                if (queued is not None and queued["status"] == "queued"
+                        and getattr(self.runners.get(identity), "scene_uid", None) in deferred_scenes):
+                    break
+                self.queue.pop(0)
                 if queued is not None and queued["status"] == "queued":
                     self._start(queued)
         return self.has_work()
@@ -195,7 +201,12 @@ class JobManager:
                 if runner is not None and identity == self.running:
                     keep = getattr(runner, "keep_frames", None)   # An animation's finished frames: kept, published
                     if not (callable(keep) and keep()):           # once the next document is open (job_recovery).
-                        runner.abandon()
+                        try:
+                            if getattr(runner, "watching_inputs", False):
+                                from .bake_maps_lifecycle import drain_inputs
+                                drain_inputs(runner)
+                        finally:
+                            runner.abandon()
             except Exception:
                 pass
             self._end(record, "interrupted", "file_closed", {"note": FILE_CLOSED},
@@ -224,6 +235,8 @@ class JobManager:
         except Exception as error:
             if isinstance(error, (JobStartError, JobRequestError)):
                 failure = error_result(error, scene_changed=False)
+                if getattr(error, "template", None):   # Worded from a template: the card shows it translated.
+                    failure["refusal"] = {"template": error.template, "fields": dict(getattr(error, "fields", {}))}
             else:
                 failure = {"error": "Angelo couldn't start the job (%s)" % type(error).__name__,
                            "error_code": "UNKNOWN", "partial_changes_possible": True}
@@ -242,7 +255,7 @@ class JobManager:
             self._end(record, "failed", message[:500], failure)
             return
         record["status"] = "running"
-        record["detail"].update(getattr(runner, "describe", dict)())  # Measured again at start (a queued job).
+        record["detail"].update(getattr(runner, "start_facts", {}))
         if getattr(runner, "staging", None) is not None:
             # Local only: a crash leaves it for the next start to remove (job_ui._reconcile).
             record["detail"]["staging"] = str(getattr(runner.staging, "path", runner.staging))
@@ -261,6 +274,10 @@ class JobManager:
                 state = runner.poll() if runner else None
         except Exception as error:
             state, record["detail"]["poll_error"] = None, str(error)[:200]
+            if runner is not None and getattr(runner, "failure", False) is None:
+                # A runner that reads its failure ends on it, failed and saying why, and publishes nothing after it:
+                # before 2.2.0 a Bake Maps publication that raised in poll was published again by finish (audit P1-6).
+                runner.failure = error
         _device_used(record, runner)
         from . import job_deadline
         job_deadline.observe_memory(record, runner)
@@ -274,6 +291,13 @@ class JobManager:
             except Exception as error:
                 status, reason, receipt = "failed", "Finishing the job failed (%s: %s)" % (
                     type(error).__name__, str(error)[:200]), {"note": NOT_PUBLISHED}
+                if getattr(runner, "unrestored", None):   # Settings Blender did not take back (Runner.finish ran them).
+                    receipt["unrestored"] = runner.unrestored[:8]
+                try:   # Why, in Blender's words, as a finish that returned would say (job_failure_reports).
+                    from . import job_failure_reports as reports
+                    receipt = reports.attach(receipt, reports.take(runner.scene, runner.job_type))
+                except Exception:   # noqa: BLE001 - a runner without a scene or reports: nothing to add.
+                    pass
                 try:   # What it published is taken back, so the receipt says true: nothing was published.
                     staging = getattr(runner, "staging", None)
                     if staging is not None and getattr(staging, "published", None) is not None:
@@ -307,6 +331,8 @@ class JobManager:
             published = getattr(runner, "published", None)
             if published is not None:
                 record["detail"]["output_path"] = str(published)  # Local only, for Open; never sent to a model.
+            if record["kind"] in ("BAKE_MAPS", "BAKE_TEXTURE"):
+                receipt["scene_changed"] = True   # It ran; bake-start callbacks may also have changed the scene.
             self._end(record, status, reason or (record["reason"] if stopped else ""), receipt,
                       retained=getattr(runner, "retained", None))
             return
@@ -344,6 +370,8 @@ class JobManager:
         record["detail"].pop("staging", None)  # Published or removed by now,
         if isinstance(retained, str):   # or kept with finished frames it couldn't publish (job_recovery.pending).
             record["detail"]["staging"] = retained
+        from . import job_staging_sweep   # or a clean-up thread's until its writer ends: a quit before that leaves
+        job_staging_sweep.note(record, self.runners.get(record["id"]))   # it for the next start.
         if status == "done":
             record["progress"] = 1.0
         self.runners.pop(record["id"], None)
@@ -358,11 +386,18 @@ class JobManager:
 
 def kept_outputs(staging):
     """A staging folder that holds files, let go of and kept (``job_recovery.release``): its path relative to the
-    workspace; None when there is nothing in it to keep (or it can't be read: then it is removed as before)."""
+    workspace; None only when it is shown to hold nothing. One that can't be read is kept too: a failed listing is
+    never taken for an empty folder, whose clean-up could then delete what it holds (2.2.0 audit review)."""
     from . import checkpoint_filesystem as cf, job_outputs, job_recovery
     folder = getattr(staging, "folder", None)
+    if folder is None:
+        return None
     try:
-        if folder is None or not any(name != job_outputs.MARKER for name in cf.list_names(folder)):
+        names = cf.list_names(folder)
+    except (ValueError, OSError):
+        names = None   # Unknown: kept.
+    try:
+        if names is not None and not any(name != job_outputs.MARKER for name in names):
             return None
         relative = staging.path.relative_to(staging.root).as_posix()
     except (ValueError, OSError):

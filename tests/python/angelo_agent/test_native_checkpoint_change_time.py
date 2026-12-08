@@ -3,6 +3,7 @@
 """Legacy Windows birth-time stats with by-handle change witnesses; no NTFS claim."""
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 from contextlib import contextmanager
 import os
@@ -69,7 +70,7 @@ class CheckpointChangeTimeTests(unittest.TestCase):
                     self.assertTrue(capture._stable_file(before, filesystem.file_witness(folder, "part")))
                     os.lseek(fd, 0, os.SEEK_SET)
                     os.write(fd, b"after!")
-                    os.utime(fd, ns=(before.st_atime_ns, before.st_mtime_ns))
+                    file_times.set_times(fd, ns=(before.st_atime_ns, before.st_mtime_ns))
                     after = filesystem.descriptor_witness(fd)
                     self.assertEqual((before.st_size, before.st_mtime_ns, before.st_ctime_ns),
                                      (after.st_size, after.st_mtime_ns, after.st_ctime_ns))

@@ -37,7 +37,7 @@ bpy.context.preferences.view.show_splash = False
 bpy.context.preferences.use_preferences_save = False
 bpy.context.preferences.edit.use_global_undo = True
 original_workspace = bpy.context.window.workspace.name
-original_layout = [(a.as_pointer(), a.type, a.ui_type) for a in bpy.context.window.screen.areas]
+original_layout = [(a.session_uid, a.type, a.ui_type) for a in bpy.context.window.screen.areas]
 original_objects = [(o.name, tuple(o.location)) for o in bpy.context.scene.objects]
 started = time.monotonic()
 state = {'phase': 'startup', 'checks': {}, 'success': False, 'fixture': 'Actual native layout and tools. Local fixture transport only; NO live providers, keys, paid generation or microphone.'}
@@ -110,8 +110,8 @@ def tick():
                                                                         for op in window().modal_operators)
             state['checks']['all_manual_chrome_hidden'] = not any([preview.show_region_header, preview.show_region_tool_header, preview.show_region_toolbar, preview.show_region_ui, preview.show_gizmo, window().screen.show_statusbar])
             manual = bpy.data.workspaces[original_workspace]
-            original_screen = next(s for s in manual.screens if any(a.as_pointer() == original_layout[0][0] for a in s.areas))
-            state['checks']['original_manual_editors_preserved'] = [(a.as_pointer(), a.type, a.ui_type) for a in original_screen.areas] == original_layout
+            original_screen = next(s for s in manual.screens if any(a.session_uid == original_layout[0][0] for a in s.areas))
+            state['checks']['original_manual_editors_preserved'] = [(a.session_uid, a.type, a.ui_type) for a in original_screen.areas] == original_layout
             chat().spaces.active.history[-1].body = 'Keep my unsent direction'
             capture('director-default.png')
             with bpy.context.temp_override(window=window(), area=chat()):

@@ -117,6 +117,9 @@ class SphereProbeModule {
   bool do_display_draw_ = false;
   SphereProbeDisplayDataBuf display_data_buf_;
   PassSimple viewport_display_ps_ = {"ProbeSphereModule.Viewport Display"};
+  /** View-invariant selection cache; invalidated on sync, probe updates, or clamp changes. */
+  bool view_dirty_ = true;
+  float last_clamp_indirect_ = -1.0f;
 
  public:
   SphereProbeModule(Instance &instance) : instance_(instance) {};
@@ -124,6 +127,11 @@ class SphereProbeModule {
   void init();
   void begin_sync();
   void end_sync();
+
+  void invalidate_view()
+  {
+    view_dirty_ = true;
+  }
 
   void viewport_draw(View &view, gpu::FrameBuffer *view_fb);
 

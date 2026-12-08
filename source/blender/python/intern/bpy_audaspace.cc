@@ -13,6 +13,10 @@
 
 #  include "BKE_sound.hh"
 
+#  include "RNA_prototypes.hh"
+
+#  include "bpy_angelo_guard_confine.hh"
+
 #  include <python/PyAPI.h>
 #  include <python/PySound.h>
 
@@ -27,7 +31,12 @@ static PyObject *AUD_getSoundFromPointer(PyObject * /*self*/, PyObject *args)
                   &res))
   {
     if (res) {
-      AUD_Sound sound = BKE_sound_get_factory(PyLong_AsVoidPtr(res));
+      /* The `Sound` itself; a number only outside a confined script. */
+      void *data = BPY_angelo_guard_data_arg(res, RNA_Sound, "aud._sound_from_pointer");
+      if (data == nullptr) {
+        return nullptr;
+      }
+      AUD_Sound sound = BKE_sound_get_factory(data);
       if (sound) {
         Sound *obj = (Sound *)Sound_empty();
         if (obj) {
@@ -44,10 +53,10 @@ static PyMethodDef meth_sound_from_pointer[] = {
     {"_sound_from_pointer",
      (PyCFunction)AUD_getSoundFromPointer,
      METH_O,
-     "_sound_from_pointer(pointer)\n\n"
+     "_sound_from_pointer(sound)\n\n"
      "Returns the corresponding :class:`Factory` object.\n\n"
-     ":param pointer: The pointer to the bSound object as long.\n"
-     ":type pointer: long\n"
+     ":param sound: The sound (its ``as_pointer()`` number is accepted only outside an agent script).\n"
+     ":type sound: :class:`bpy.types.Sound`\n"
      ":return: The corresponding :class:`Factory` object.\n"
      ":rtype: :class:`Factory`"}};
 

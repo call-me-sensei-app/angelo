@@ -86,6 +86,7 @@ class CrashCard(kit.BaseCard):
         flow, phase = self.flow, self.flow.phase
         width = min(WIDTH * scale, region_w - 40 * scale)
         b = kit.Builder(view, scale, width, ui, padding=28)
+        width = b.width   # A side strip over the view may narrow it (card_room).
         icon_x, text_x = b.pad, b.pad + 56 * scale
         text_w = width - text_x - b.pad
         icon = {SENT: "check", REVIEW: "check", SENDING: "update"}.get(phase, "alert")   # Amber only for the crash itself.

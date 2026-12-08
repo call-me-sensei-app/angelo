@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import owned_paths, pdf_text, thread_start
 from .image_proof import digest, url_digest
-from .reference_errors import ImageMissing, ReferencePending  # noqa: F401  (also ``references.``)
+from .reference_errors import NO_TEXT_NOTE, ImageMissing, ReferencePending  # noqa: F401  (also ``references.``)
 from .refusal_codes import coded
 from .ui_text import n_
 
@@ -152,13 +152,14 @@ class ReferenceStore:
                     pass
         return snapshots
 
-    def new_observation(self, name):
-        """Reserve a private generated view; never accept a model-supplied path."""
+    def new_observation(self, name, *, data=None):
+        """Reserve a private generated view; write ``data`` via its exclusive fd (Windows: dir ACL, no O_NOFOLLOW)."""
         owned_paths.require_writable(self.directory).mkdir(parents=True, exist_ok=True, mode=0o700)   # C first.
         path = self.directory / (str(uuid.uuid4()) + '.png')
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.close(fd)
-        return {"path": str(path), "id": path.stem, "name": name, "mime": "image/png", "kind": "image", "bytes": 0}
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        from .reference_images import write_reserved
+        write_reserved(path, fd, data)
+        return {"path": str(path), "id": path.stem, "name": name, "mime": "image/png", "kind": "image", "bytes": len(data or b"")}
 
     def discard_observation(self, reference):
         self._observations.pop(reference.get('id'), None)
@@ -356,17 +357,18 @@ class ReferenceStore:
         says why in its own entry: one unreadable file never fails the turn the others go with."""
         parts = []
         for reference in references:
-            path = self.checked_path(reference)
-            if path.suffix in MIME:
-                continue
             try:
+                path = self.checked_path(reference)
+                if path.suffix in MIME:
+                    continue
                 value = self.content(reference)
-            except (OSError, ValueError) as error:
-                parts.append({"reference": path.stem, "name": reference["name"], "kind": reference.get("kind"),
-                              "path": str(path), "error": str(error)[:300]})
+            except (OSError, ValueError) as error:   # An OSError's text names the file: its private path. Never.
+                why = (error.strerror or "it couldn't be read") if isinstance(error, OSError) else str(error)[:300]
+                parts.append({"reference": reference.get("id"), "name": reference["name"], "kind": reference.get("kind"),
+                              "error": why})
                 continue
             parts.append({"reference": path.stem, "name": reference["name"], "kind": reference.get("kind"),
-                          "path": str(path), "text_excerpt": value[:12000], "text_length": len(value),
+                          "text_excerpt": value[:12000], "text_length": len(value),
                           "truncated": len(value) > 12000})
         return parts
 
@@ -376,10 +378,10 @@ class ReferenceStore:
         except ReferencePending as pending:
             return {"reference": reference.get("id"), "name": reference["name"], "kind": reference.get("kind"),
                     "ready": False, "note": str(pending)}
-        if not value:
+        if not value:   # Never the snapshot's path: it is in the private state folder, which no script may open.
+            self.checked_path(reference)
             return {"reference": reference.get("id"), "name": reference["name"], "kind": reference.get("kind"),
-                    "path": str(self.checked_path(reference)), "bytes": reference["bytes"],
-                    "note": "Image pixels are sent with the user turn. Binary 3D assets are attached, not auto-imported; Blender Python import still requires exact-code approval."}
+                    "bytes": reference["bytes"], "note": NO_TEXT_NOTE}
         return {"reference": reference.get("id"), "text": value[start:start + length], "text_length": len(value),
                 "start": start, "truncated": start + length < len(value)}
 

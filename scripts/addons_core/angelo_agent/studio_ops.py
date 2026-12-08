@@ -12,13 +12,14 @@ from bpy.props import CollectionProperty, EnumProperty, StringProperty
 from bpy.types import FileHandler, Operator, OperatorFileListElement
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
+from . import dialog_disclosure
 from . import studio as core   # Rebound state (_jobs) is read through the module.
 from .provider_registry import is_coding
 from .studio_generation import GenerationError, enhance_gemini, public_url
 from .display_text import describe_error
 from .studio_state import error_text
 from .ui_kit import paragraph   # Dialog sentences wrap, so a longer translation is never clipped.
-from .ui_text import iface_, n_, plural_
+from .ui_text import iface_, n_
 from .studio_input import state_for
 from .studio import (  # noqa: E402 (studio imports this module after defining these)
     _enhancement_connections, _enhancement_events, _enhancements, attach, is_studio, library, redraw, selected)
@@ -39,7 +40,7 @@ class ANGELO_OT_studio_files(Operator):
 
     def invoke(self, context, event):
         if not self.area_pointer:
-            self.area_pointer = str(context.area.as_pointer())
+            self.area_pointer = str(context.area.session_uid)
         state_for(self.area_pointer)
         if self.filepath or self.files:
             return self.execute(context)  # Native OS/FileHandler drop.
@@ -179,11 +180,20 @@ class ANGELO_OT_studio_generate(Operator):
                 return self._invoke_video(context, state, model)
             if not state["prompt"].strip() and (state["kind"] == "IMAGE" or not state["references"]):
                 raise ValueError(n_("Describe what you want to generate"))
-            ui.generation_binding(model["connection"])
+            self._scope = binding_scope(model)   # The key this dialog shows and bills (start_job).
             from .studio_generation import validate_generation
             validate_generation(model["mode"], model["id"], state["prompt"], state, state["references"])
             self._snapshot = {k: state[k] for k in ("kind", "prompt", "aspect", "resolution", "quality", "background", "size", "polycount", "texture", "folder")}
             self._snapshot["references"] = [dict(r) for r in state["references"]]
+            if state["kind"] == "3D":   # Its price and what is sent, as shown under Generate (studio_3d_price).
+                from . import studio_3d_price
+                self._snapshot.update(price=studio_3d_price.estimate(state, model),
+                                      price_line=studio_3d_price.price_line(state, model),
+                                      prompt_unused=studio_3d_price.prompt_unused(state, model))
+            else:   # An image's price, from the same row Flows use (flow_prices): unknown says so, never $0.
+                from . import media_disclosure
+                price, line = media_disclosure.image_price(model, state)
+                self._snapshot.update(price=price, price_line=line)
             self._model = dict(model)
             return context.window_manager.invoke_props_dialog(self, width=440, confirm_text=iface_("Generate"))
         except (ValueError, GenerationError) as error:
@@ -194,7 +204,7 @@ class ANGELO_OT_studio_generate(Operator):
         """A video's confirmation: everything checked first (fal_video.validate), with its price."""
         from . import fal_video, flow_prices, studio_video_ui
         from .ui import generation_binding
-        generation_binding(model["connection"])
+        self._scope = binding_scope(model)   # The key this dialog shows and bills (start_job).
         options, inputs = studio_video_ui.options(state, model), studio_video_ui.inputs(state)
         fal_video.validate_any(model["id"], state["prompt"], options, inputs)
         price = flow_prices.estimate(model["mode"], model["id"], studio_video_ui.price_options(state, model),
@@ -206,67 +216,100 @@ class ANGELO_OT_studio_generate(Operator):
         self._model = dict(model)
         return context.window_manager.invoke_props_dialog(self, width=460, confirm_text=iface_("Generate video"))
 
-    def _draw_video(self, model, state):
-        layout = self.layout
-        layout.label(text=iface_("{model} · {account}", model=model["name"], account=model["account"]), translate=False)
-        layout.label(text=state["price_line"], translate=False)
-        paragraph(layout, iface_("Uses your team's fal key through Angelo.") if model.get("team") else iface_("Billed to this fal account by fal."), 400)
-        sent = len(state["references"])
-        if sent:
-            paragraph(layout, plural_(sent, "Uploads {count} image to fal (an unlisted link).", "Uploads {count} images to fal (unlisted links)."), 400)
-        paragraph(layout, iface_("Stop asks fal to cancel; a video already started may still be billed."), 400, 'INFO')
+    def _draw_video(self, model, state, context):
+        # Every sentence names the provider the job actually goes to (2.2.0 audit of F5final16: a BytePlus Seedance
+        # job's dialog said fal, which neither bills it, receives its images nor can cancel it), and Generate video
+        # runs only after a pass that drew all of it whole in a dialog its window can hold (dialog_disclosure).
+        from . import media_disclosure
+        inputs = state["inputs"]
+        images = sum(1 for key in ("first", "last") if inputs.get(key)) + len(inputs.get("references") or ())
+        dialog = dialog_disclosure.Dialog('studio_generate_video', 460)
+        for text, icon in media_disclosure.confirmation(model, "VIDEO", images, state["price_line"],
+                                                        len(inputs.get("videos") or ())):
+            dialog.add(text, icon)
         if not model["verified"] and not model.get("team"):
-            paragraph(layout, iface_("Key/model access has not been verified yet."), 400, 'ERROR')
+            dialog.add(iface_("Key/model access has not been verified yet."), 'ERROR')
+        self._offered = dialog.draw(self.layout, context)
 
     def draw(self, context):
         model, state = self._model, self._snapshot
         if state["kind"] == "VIDEO":
-            return self._draw_video(model, state)
-        self.layout.label(text=iface_("{model} · {account}", model=model["name"], account=model["account"]), translate=False)
-        paragraph(self.layout, iface_("Uses your team's provider key through Angelo.") if model.get("team") else iface_("Billed to this API account, not your coding subscription."), 380)
-        paragraph(self.layout, plural_(len(state["references"]), "Upload {count} image reference. One output requested.", "Upload {count} image references. One output requested."), 380)
+            return self._draw_video(model, state, context)
+        # Its price, who bills it and who receives its images, from the binding it resolved to (media_disclosure).
+        from . import media_disclosure
+        dialog = dialog_disclosure.Dialog('studio_generate', 440)   # Every sentence whole, as the video's.
+        for text, icon in media_disclosure.confirmation(model, state["kind"], len(state["references"]), state["price_line"]):
+            dialog.add(text, icon)
+        if state.get("prompt_unused"):
+            dialog.add(iface_("Only the image is sent: this model takes no prompt with an image."), 'INFO')
+        dialog.add(iface_(media_disclosure.ONE_OUTPUT))
         if model["mode"] == "meshy_api" and state["texture"] and not state["references"]:
-            paragraph(self.layout, iface_("Two billable stages: geometry preview + textured refine."), 380, 'INFO')
+            dialog.add(iface_("Two billable stages: geometry preview + textured refine."), 'INFO')
         if not model["verified"] and not model.get("team"):
-            paragraph(self.layout, iface_("Key/model access has not been verified yet."), 380, 'ERROR')
-        paragraph(self.layout, iface_("Nothing is inserted into the scene automatically."), 380)
+            dialog.add(iface_("Key/model access has not been verified yet."), 'ERROR')
+        dialog.add(iface_("Nothing is inserted into the scene automatically."))
+        self._offered = dialog.draw(self.layout, context)
 
     def execute(self, context):
         try:
             if not hasattr(self, "_snapshot"):
                 raise ValueError(n_("Generate must be confirmed in Media Studio"))
+            if not dialog_disclosure.still_fits(context, getattr(self, "_offered", False)):   # Its dialog never drew all it commits to (disclosure_gate).
+                raise ValueError(dialog_disclosure.WITHHELD)
             state, model = self._snapshot, self._model
             folder = state["folder"] if state["folder"] not in {"ALL", "UNFILED"} else ""
             if state["kind"] == "VIDEO":
-                start_job("VIDEO", state["prompt"].strip(), model, folder, state["options"], state["references"],
+                start_job("VIDEO", state["prompt"].strip(), model, folder, state["options"], state["references"], scope=self._scope,
                           inputs=state["inputs"], price=state["price"])
                 state_for(self.area_pointer)["notice"] = ""   # "Frame added…" is done; the card shows the job.
                 redraw()
                 return {'FINISHED'}
             start_job(state["kind"], state["prompt"].strip(), model, folder,
                       {k: state[k] for k in ("aspect", "resolution", "quality", "background", "size", "polycount", "texture")},
-                      state["references"])
+                      state["references"], price=state.get("price"), scope=self._scope)
             return {'FINISHED'}
         except (OSError, ValueError, GenerationError) as error:
             self.report({'ERROR'}, error_text(error))
             return {'CANCELLED'}
 
 
-def start_job(kind, prompt, model, folder, options, references, inputs=None, price=None):
+KEY_CHANGED = n_("This account's key changed after you opened Generate; nothing was sent. Generate again to review it")
+
+
+def binding_scope(model):
+    """The credential scope of ``model``'s account now, kept by each surface when it shows its paid action (Generate,
+    Photo Drop's card, Markup's question), or None with no usable binding: ``start_job`` sends only on it."""
+    from . import ui
+    from .connection_access import scope_of
+    return scope_of(model, ui.generation_binding)   # The resolver start_job uses.
+
+
+_UNSHOWN = object()
+UNSHOWN = n_("Nothing was sent: this request didn't say which account key its confirmation showed")
+
+
+def start_job(kind, prompt, model, folder, options, references, inputs=None, price=None, *, scope=_UNSHOWN):
     """A confirmed generation: a library record and its job, billed to ``model``'s exact account (a ``model_options``
     entry). Generate and the viewport's photo drop (``photo_drop``) both start here. Returns the record. A video
-    passes its ``inputs`` (frames, references, reference video: ``studio_video_ui.inputs``) and its estimated
-    ``price``."""
+    passes its ``inputs`` (frames, references, reference video: ``studio_video_ui.inputs``); a video or a 3D model
+    passes its estimated ``price`` (None when unknown), kept on the record. ``scope``: the binding's credential scope
+    when the surface showed its paid action (``binding_scope``): a key replaced since then, in another window or by a
+    team change, sends nothing (Codex r2 MUST 4, as studio_agent.precondition); a caller that passes none sends nothing
+    either, with a reason the person sees (``UNSHOWN``), never an exception they can't read."""
     from . import ui
     # Recheck the exact account/model after confirmation. Don't use the
     # stale key cached in a dialog if the user removed/replaced it.
+    if scope is _UNSHOWN:
+        raise ValueError(UNSHOWN)
     binding = ui.generation_binding(model["connection"])
+    if binding.scope_digest() != scope:
+        raise ValueError(KEY_CHANGED)
     library()
     if len(core._jobs.active) >= 4:
         raise ValueError(n_("Four generations are already running"))
     asset = library().add(kind, prompt, model["name"], model["connection"], folder, mode=model["mode"],
                           model_id=model["id"], options=dict(options), reference_names=[r["name"] for r in references],
-                          **({"price": price} if kind == "VIDEO" else {}))
+                          **({"price": price} if price is not None or kind in {"VIDEO", "3D"} else {}))
     core._jobs.start(asset, binding, asset["options"], references if inputs is None else inputs)
     redraw()
     return asset
@@ -315,6 +358,7 @@ class ANGELO_OT_studio_enhance(Operator):
         try:
             record, config = enhancement_binding()
             self._name = iface_("{account} · {model}", account=record["name"], model=config["model"])
+            self._binding = (record.get("id"), config.get("model"))   # What the dialog shows; execute sends to it only.
             state_for(self.area_pointer)
             return context.window_manager.invoke_props_dialog(self, width=420, confirm_text=iface_("Enhance prompt"))
         except ValueError as error:
@@ -324,9 +368,11 @@ class ANGELO_OT_studio_enhance(Operator):
             return {'CANCELLED'}
 
     def draw(self, context):
-        self.layout.label(text=self._name, translate=False)
-        paragraph(self.layout, iface_("Uses this account's credits or subscription allowance."), 360)
-        paragraph(self.layout, iface_("Text only. Original prompt preserved; review before applying."), 360)
+        dialog = dialog_disclosure.Dialog('studio_enhance', 420)   # Enhance prompt only after a pass that drew it all.
+        dialog.add(self._name)
+        dialog.add(iface_("Uses this account's credits or subscription allowance."))
+        dialog.add(iface_("Text only. Original prompt preserved; review before applying."))
+        self._offered = dialog.draw(self.layout, context)
 
     def execute(self, context):
         from . import ui
@@ -335,7 +381,11 @@ class ANGELO_OT_studio_enhance(Operator):
             state = state_for(self.area_pointer)
             if state.get("enhancing") or not state["prompt"].strip():
                 raise ValueError(n_("Enter a prompt and wait for any running enhancement"))
+            if not dialog_disclosure.still_fits(context, getattr(self, "_offered", False)):   # Its dialog never drew all it commits to (disclosure_gate).
+                raise ValueError(dialog_disclosure.WITHHELD)
             record, config = enhancement_binding()
+            if (record.get("id"), config.get("model")) != getattr(self, "_binding", None):
+                raise ValueError(dialog_disclosure.CHANGED)
             model = selected(state)
             prompt, kind = state["prompt"], state["kind"]
             generation_model = model["name"] if model else kind

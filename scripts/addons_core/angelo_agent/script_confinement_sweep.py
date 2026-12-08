@@ -389,7 +389,7 @@ def blender_sweep(bpy, defer, is_agent_function, widening=(), widens=None, prefe
     and re-syncs nothing: those reads cost every script measurably (Ruling 17: the macOS bench, 2026-11-22).
     A handler that is a function of Angelo's own ``package`` is left as it is (Angelo's code added it)."""
     _list, _dict, _id, _getattr, _setattr, _hash, _callable = list, dict, id, getattr, setattr, hash, callable
-    _isinstance, _str, _Exception, _set, _enumerate, list_type = isinstance, str, Exception, set, enumerate, list
+    _isinstance, _str, _Exception, _enumerate, list_type = isinstance, str, Exception, enumerate, list
     handlers = bpy.app.handlers
     names = [name for name in dir(handlers) if not name.startswith("_")
              and _isinstance(_getattr(handlers, name, None), list_type)]
@@ -415,8 +415,19 @@ def blender_sweep(bpy, defer, is_agent_function, widening=(), widens=None, prefe
         found = {}
         for name in chosen:
             prop = properties.get(name) if properties is not None else None
-            found[name] = prop.as_pointer() if prop is not None else None
+            found[name] = prop
         return found
+
+    def definitions_changed(before, after):
+        for name, prop in before.items():
+            try:
+                if prop is not None:
+                    prop.identifier  # Validate the RNA declaration before comparing its wrapper.
+            except ReferenceError:
+                return True
+            if after[name] != prop:
+                return True
+        return False
 
     def begin():
         prefs = preferences() if preferences is not None else None
@@ -434,14 +445,15 @@ def blender_sweep(bpy, defer, is_agent_function, widening=(), widens=None, prefe
         chosen = (*widening, *protective) if protecting else ()
         return {
             "definitions": definitions_now(prefs, chosen), "protecting": protecting,
-            "handlers": {name: [_id(item) for item in _getattr(handlers, name)] for name in names},
+            "handlers": {name: _list(_getattr(handlers, name)) for name in names},
             "drivers": _dict(bpy.app.driver_namespace), "texts": texts_now(), "settings": settings,
         }
 
     def end(snapshot):
         findings = []
         for name in names:
-            before = _set(snapshot["handlers"].get(name, ()))
+            # The snapshot holds the functions themselves, so no freed function's address can match here.
+            before = {_id(item) for item in snapshot["handlers"].get(name, ())}
             entries = _getattr(handlers, name)
             for index, item in _enumerate(_list(entries)):
                 if _id(item) not in before and not is_agent_function(item) and not angelo_function(item):
@@ -470,7 +482,8 @@ def blender_sweep(bpy, defer, is_agent_function, widening=(), widens=None, prefe
                     findings.append("setting " + name)
                 except _Exception:   # noqa: BLE001 - reported; the grant guard refuses the setting too.
                     findings.append("setting " + name + " not restored")
-        if snapshot["definitions"] and definitions_now(prefs, _list(snapshot["definitions"])) != snapshot["definitions"]:
+        definitions = snapshot["definitions"]
+        if definitions and definitions_changed(definitions, definitions_now(prefs, definitions)):
             findings.append("a setting's definition changed")
         if resync is not None and snapshot["protecting"]:
             try:

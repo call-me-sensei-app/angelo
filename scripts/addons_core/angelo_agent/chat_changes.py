@@ -6,7 +6,45 @@ Pure helpers without Blender imports, shared by the chat's change summary
 (chat_view) and the Changes popup (ui) so both use one definition.
 """
 
+from collections import OrderedDict
+from contextlib import contextmanager
+
 GROUPS = ("added", "removed", "modified")
+_FILE_KEYS = ("written", "deleted")
+_TRANSCRIPT_CACHE_LIMIT = 4
+_TRANSCRIPT_MIN_LEN = 64
+_revert_gen = 0
+_bound_controller = None
+_transcript_cache = OrderedDict()
+
+
+@contextmanager
+def bound(controller):
+    """Bind ``controller`` while drawing so ``change_counts``/``file_counts`` reuse its versioned cache in O(1)."""
+    global _bound_controller
+    previous = _bound_controller
+    _bound_controller = controller
+    try:
+        yield
+    finally:
+        _bound_controller = previous
+
+
+def invalidate(owner=None):
+    """Drop cached transcript counts and counted-report references after edits, redaction, restore/revert, or unload."""
+    global _revert_gen
+    _revert_gen += 1
+    _transcript_cache.clear()
+    _counted.clear()
+    if owner is not None and hasattr(owner, "_chat_counts_cache"):
+        owner._chat_counts_cache = None
+
+
+def dispose(owner=None):
+    """Drop all chat count and opened-row detail caches (credential redaction or session close)."""
+    invalidate(owner)
+    from . import chat_rows_details
+    chat_rows_details.clear_cache()
 
 
 def scene_change_report(result):
@@ -26,23 +64,14 @@ def scene_change_report(result):
 
 
 def _names(changes):
-    """``(names, added, removed)`` of a report as ``_row`` names them, without building rows (every draw counts
-    them: REVIEW-CHAT-GUARD-2 N3), kept per report while its groups keep their lengths."""
-    key = id(changes)
-    sizes = tuple(len(group) if isinstance(group := changes.get(name), (list, tuple, dict)) else -1 for name in GROUPS)
-    kept = _counted.get(key)
-    if kept is not None and kept[0] is changes and kept[1] == sizes:
-        return kept[2]
+    """``(names, added, removed)`` of a report as ``_row`` names them, without retaining stale report references."""
     rows = {name: _rows(changes, name) for name in GROUPS}
     names = frozenset(entry["name"] if type(entry) is dict and type(entry.get("name")) is str else _name(entry)
                       for group in GROUPS for entry in rows[group])
-    if len(_counted) > 2048:
-        _counted.clear()
-    _counted[key] = (changes, sizes, (names, len(rows["added"]), len(rows["removed"])))
-    return _counted[key][2]
+    return names, len(rows["added"]), len(rows["removed"])
 
 
-_counted = {}   # id(report) -> (report, its groups' lengths, its names and counts); the report is held, so its id stays its own.
+_counted = {}   # Kept empty; cleared by invalidate() for backward compatibility.
 
 
 def _is_report(changes):
@@ -153,8 +182,15 @@ def drifted(tool, problems, result):
     return result
 
 
-def change_counts(messages):
-    """Changed object names plus added and removed counts across unreverted messages."""
+def _group_sizes(changes):
+    return tuple(len(group) if isinstance(group := changes.get(name), (list, tuple, dict)) else -1 for name in GROUPS)
+
+
+def _file_sizes(files):
+    return tuple(len(items) if isinstance(items := files.get(key), (list, tuple)) else -1 for key in _FILE_KEYS)
+
+
+def _direct_change_counts(messages):
     identities, added, removed = set(), 0, 0
     for message in messages:
         result = message.get("result") if isinstance(message, dict) and not message.get("reverted") else None
@@ -167,7 +203,7 @@ def change_counts(messages):
     return len(identities), added, removed
 
 
-def file_counts(messages):
+def _direct_file_counts(messages):
     written, deleted = set(), set()
     for message in messages:
         files = file_report(message.get("result")) if isinstance(message, dict) \
@@ -176,3 +212,203 @@ def file_counts(messages):
             written.update(files["written"])
             deleted.update(files["deleted"])
     return len(written | deleted), len(written), len(deleted)
+
+
+def _scan_slice(messages, start, stop, change_entries, file_entries, pending):
+    added_change = False
+    added_file = False
+    for index in range(start, stop):
+        message = messages[index]
+        if not isinstance(message, dict):
+            continue
+        result = message.get("result")
+        if message.get("status") == "running" or (message.get("role") in ("tool", "activity") and result is None):
+            pending.append((message, result))
+        if isinstance(result, dict):
+            changes = result.get("changes")
+            if _is_report(changes):
+                change_entries.append([message, bool(message.get("reverted")), changes, _group_sizes(changes)])
+                added_change = True
+            files = result.get("file_changes")
+            if isinstance(files, dict) and files:
+                file_entries.append([message, bool(message.get("reverted")), files, _file_sizes(files)])
+                added_file = True
+    return added_change, added_file
+
+
+def _recompute_changes(change_entries):
+    identities, added, removed = set(), 0, 0
+    kept = []
+    for entry in change_entries:
+        message = entry[0]
+        reverted = bool(message.get("reverted"))
+        result = message.get("result")
+        changes = result.get("changes") if isinstance(result, dict) else None
+        if not _is_report(changes):
+            continue
+        entry[1] = reverted
+        entry[2] = changes
+        entry[3] = _group_sizes(changes)
+        kept.append(entry)
+        if reverted:
+            continue
+        names, plus, minus = _names(changes)
+        added, removed = added + plus, removed + minus
+        identities.update(names)
+    change_entries[:] = kept
+    return len(identities), added, removed
+
+
+def _recompute_files(file_entries):
+    written, deleted = set(), set()
+    kept = []
+    for entry in file_entries:
+        message = entry[0]
+        reverted = bool(message.get("reverted"))
+        result = message.get("result")
+        files = result.get("file_changes") if isinstance(result, dict) else None
+        if not isinstance(files, dict) or not files:
+            continue
+        entry[1] = reverted
+        entry[2] = files
+        entry[3] = _file_sizes(files)
+        kept.append(entry)
+        if reverted:
+            continue
+        parsed = file_report(result)
+        if parsed is not None:
+            written.update(parsed["written"])
+            deleted.update(parsed["deleted"])
+    file_entries[:] = kept
+    return len(written | deleted), len(written), len(deleted)
+
+
+def _transcript_entry(messages):
+    key = id(messages)
+    length = len(messages)
+    entry = _transcript_cache.get(key)
+    if (entry is not None and entry["ref"] is messages and length >= entry["length"]
+            and (entry["length"] == 0 or (messages[0] is entry["first"] and messages[entry["length"] - 1] is entry["last"]))):
+        _transcript_cache.move_to_end(key)
+        dirty_change = False
+        dirty_file = False
+        if entry["pending"]:
+            still_pending = []
+            seen_change = {id(item[0]) for item in entry["change_entries"]}
+            seen_file = {id(item[0]) for item in entry["file_entries"]}
+            for msg, prev_res in entry["pending"]:
+                cur_res = msg.get("result")
+                if cur_res is not prev_res or msg.get("status") != "running":
+                    if isinstance(cur_res, dict):
+                        changes = cur_res.get("changes")
+                        if _is_report(changes) and id(msg) not in seen_change:
+                            entry["change_entries"].append([msg, bool(msg.get("reverted")), changes, _group_sizes(changes)])
+                            seen_change.add(id(msg))
+                            dirty_change = True
+                        files = cur_res.get("file_changes")
+                        if isinstance(files, dict) and files and id(msg) not in seen_file:
+                            entry["file_entries"].append([msg, bool(msg.get("reverted")), files, _file_sizes(files)])
+                            seen_file.add(id(msg))
+                            dirty_file = True
+                if msg.get("status") == "running" or (msg.get("role") in ("tool", "activity") and cur_res is None):
+                    still_pending.append((msg, cur_res))
+            entry["pending"] = still_pending
+        if length > entry["length"]:
+            add_c, add_f = _scan_slice(messages, entry["length"], length, entry["change_entries"], entry["file_entries"], entry["pending"])
+            dirty_change = dirty_change or add_c
+            dirty_file = dirty_file or add_f
+            entry["length"] = length
+            entry["first"] = messages[0]
+            entry["last"] = messages[length - 1]
+        if dirty_change:
+            entry["change_result"] = None
+        if dirty_file:
+            entry["file_result"] = None
+        return entry
+    change_entries, file_entries, pending = [], [], []
+    _scan_slice(messages, 0, length, change_entries, file_entries, pending)
+    entry = {
+        "ref": messages, "length": length,
+        "first": messages[0] if length else None, "last": messages[length - 1] if length else None,
+        "change_entries": change_entries, "file_entries": file_entries, "pending": pending,
+        "change_result": None, "file_result": None,
+    }
+    _transcript_cache[key] = entry
+    if len(_transcript_cache) > _TRANSCRIPT_CACHE_LIMIT:
+        _transcript_cache.popitem(last=False)
+    return entry
+
+
+def _controller_cache(messages):
+    controller = _bound_controller
+    if controller is None:
+        return None, None
+    state = getattr(controller, "state", None)
+    if not isinstance(state, dict) or state.get("messages") is not messages:
+        return None, None
+    version = getattr(controller, "version", None)
+    if version is None:
+        return None, None
+    sig = (state.get("id"), id(messages), len(messages), version, _revert_gen)
+    cached = getattr(controller, "_chat_counts_cache", None)
+    if cached is not None and cached[0] == sig:
+        return controller, cached
+    fresh = [sig, None, None]
+    try:
+        controller._chat_counts_cache = fresh
+    except AttributeError:
+        return None, None
+    return controller, fresh
+
+
+def change_counts(messages):
+    """Changed object names plus added and removed counts across unreverted messages."""
+    ctrl, ctrl_cached = _controller_cache(messages)
+    if ctrl_cached is not None and ctrl_cached[1] is not None:
+        return ctrl_cached[1]
+    if ctrl is not None and type(messages) is list and len(messages) > _TRANSCRIPT_MIN_LEN:
+        entry = _transcript_entry(messages)
+        result = entry["change_result"]
+        if result is not None:
+            for item in entry["change_entries"]:
+                msg, rev, ch, sizes = item
+                res = msg.get("result")
+                cur_ch = res.get("changes") if isinstance(res, dict) else None
+                if bool(msg.get("reverted")) != rev or cur_ch is not ch or not _is_report(cur_ch) or (
+                        _group_sizes(cur_ch) != sizes):
+                    result = None
+                    break
+        if result is None:
+            result = _recompute_changes(entry["change_entries"])
+            entry["change_result"] = result
+    else:
+        result = _direct_change_counts(messages)
+    if ctrl_cached is not None:
+        ctrl_cached[1] = result
+    return result
+
+
+def file_counts(messages):
+    ctrl, ctrl_cached = _controller_cache(messages)
+    if ctrl_cached is not None and ctrl_cached[2] is not None:
+        return ctrl_cached[2]
+    if ctrl is not None and type(messages) is list and len(messages) > _TRANSCRIPT_MIN_LEN:
+        entry = _transcript_entry(messages)
+        result = entry["file_result"]
+        if result is not None:
+            for item in entry["file_entries"]:
+                msg, rev, fl, sizes = item
+                res = msg.get("result")
+                cur_fl = res.get("file_changes") if isinstance(res, dict) else None
+                if bool(msg.get("reverted")) != rev or cur_fl is not fl or not isinstance(cur_fl, dict) or (
+                        not cur_fl or _file_sizes(cur_fl) != sizes):
+                    result = None
+                    break
+        if result is None:
+            result = _recompute_files(entry["file_entries"])
+            entry["file_result"] = result
+    else:
+        result = _direct_file_counts(messages)
+    if ctrl_cached is not None:
+        ctrl_cached[2] = result
+    return result

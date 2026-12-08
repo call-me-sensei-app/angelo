@@ -14,7 +14,9 @@ Pins behaviour the second review verified on the fix head (8c6aa6f960d):
   slot has no F-Curves (another slot keys the material) all prevent borrowing.
 * Edits while a borrowing job waits, on native and file-backed stages, are
   correctable refusals (STALE_*), never INTERNAL_ERROR, and the stage never
-  writes the live material.
+  writes the live material. An animation added meanwhile to another user of
+  the material commits, or refuses as stale once the commit's live settle has
+  written the animated value back (AUD-W4-12).
 * Drivers on the object or its mesh whose paths run into a material do write
   it in a live graph, Geometry Nodes object and material inputs, animated
   particle settings and instancers: each is refused by the scene reader, so
@@ -113,7 +115,19 @@ def run(name, writes, read, *, reads=(), between=None, memory=True, tweak=None, 
     rec.update(after_hydration=read(), status=result.get("status"), error_code=result.get("error_code"),
                partial=bool(result.get("partial_changes_possible")))
     if result.get("ready_to_commit"):
-        rec["status"] = job.commit().get("status")
+        # A sentinel Undo step right before the commit: after a refused commit one Undo lands before it (the commit
+        # pushed no step of its own), and Redo brings it back.
+        window.scene["qa_commit_sentinel"] = name
+        bpy.ops.ed.undo_push(message="QA sentinel " + name)
+        locations = [tuple(obj.location) for obj in writes]
+        done = job.commit()
+        rec.update(status=done.get("status"), commit_code=done.get("error_code") or done.get("code"),
+                   after_commit=read(), unmoved=[tuple(obj.location) for obj in writes] == locations)
+        if rec["status"] != "committed":
+            with bpy.context.temp_override(window=window):
+                bpy.ops.ed.undo()
+                rec["no_undo_step"] = window.scene.get("qa_commit_sentinel") != name
+                bpy.ops.ed.redo()
     elif not result.get("final"):
         job.cancel()
     rec["no_stages"] = no_stages()
@@ -250,8 +264,17 @@ def races():
             obj = quad("Race " + name, [material])
             rec = run(name, [obj], lambda: round(material.roughness, 4), memory=memory,
                       between=lambda: edit(material, obj, group), tweak=lambda: setattr(material, "roughness", TWEAKED))
+            # An animation added to another user of the material while the job waits: the commit's final live settle
+            # evaluates it, and the active graph writes the animated value back to the shared material, so the commit
+            # either finds the value it bound (committed) or refuses as stale, correctably (AUD-W4-12: the proofs
+            # follow the last evaluation; R2 committed before anything evaluated it).
+            settled = None in codes and (rec["status"] == "committed" or (
+                rec["status"] == "failed" and rec.get("commit_code") == "STALE_REVISION" and rec.get("unmoved")
+                and rec.get("no_undo_step") and rec.get("after_commit") == KEYED))
+            # Refused: nothing written. The object is unmoved, the commit pushed no Undo step, and the material holds
+            # the other user's animated value (KEYED, its own keys; the program writes no material).
             check(name + ":borrowed_then_refused_or_committed", rec["borrowed"] > 0 and rec["error_code"] in codes
-                  and not rec["partial"] and rec["status"] in ({"failed"} if None not in codes else {"committed"}))
+                  and not rec["partial"] and (settled if None in codes else rec["status"] == "failed"))
             check(name + ":stage_never_wrote_live", rec["after_staging"] == TWEAKED and rec["after_hydration"] == TWEAKED
                   and rec["no_stages"])
 

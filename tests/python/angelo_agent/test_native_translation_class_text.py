@@ -17,13 +17,17 @@ import suite_isolation  # noqa: F401  First: this test never sees a real provide
 
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/angelo"))
+sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 
-from i18n import class_text, po, sources  # noqa: E402
+from angelo_agent import key_store  # noqa: E402
+from i18n import catalogs, class_text, languages, po, sources  # noqa: E402
 
 WORDS = re.compile(r"[A-Za-z]{2}")   # Text a person reads: an icon, a number or a single letter is not.
 
@@ -127,8 +131,181 @@ size: FloatProperty(name="Size outside a class")
         self.assertFalse(dumped("A note for developers."), "a message without an origin is not the dump's")
         source = (ROOT / "scripts/angelo/i18n/extract_pot.py").read_text(encoding="utf-8")
         for needed in ("class_text.dump_artifact(msgid, origins, class_docstrings, class_tooltips)",
-                       "for msgid, origins in class_tooltips.items():"):
+                       "for msgid, origins in class_tooltips.items():",
+                       "for ctxt, msgid, origin in sources.extra_msgids(root):"):
             self.assertIn(needed, source)
+        self.assertNotIn("for ctxt, msgid, origin in sources.EXTRA_MSGIDS:", source)
+        self.assertNotIn("for ctxt, msgid, origin in sources.platform_rna_msgids(root):", source)
+
+
+class PlatformLabelTests(unittest.TestCase):
+    """Platform-chosen RNA labels must be extracted and translated for EVERY platform (macOS, Windows, Linux, fallback)."""
+
+    NON_PLATFORM_DYNAMIC_RNA = frozenset({
+        ("flow_nodes.py", "FlowSocket", "bl_label"),
+        ("ui.py", "ANGELO_Preferences.always_allow_scripts", "description"),
+    })
+
+    @classmethod
+    def setUpClass(cls):
+        _, entries = po.read(str(sources.POT))
+        cls.template_keys = {entry.key for entry in entries if not entry.obsolete}
+
+    def test_every_store_text_platform_variant_is_in_the_template_and_all_catalogues(self):
+        variants = key_store.all_store_texts()
+        self.assertGreaterEqual(len(variants), 4, "macOS, Windows, Linux and fallback StoreText variants")
+        required = []
+        for text in variants:
+            required += [
+                ("Operator", text.load_label),
+                ("", text.load_description),
+                ("", text.remove_description),
+                ("", text.remember),
+                ("", text.remember_description),
+            ]
+        missing_pot = [key for key in required if key not in self.template_keys]
+        self.assertEqual([], missing_pot, "Every platform variant of key_store.StoreText RNA text must be in angelo.pot")
+
+        for language in languages.LANGUAGES:
+            with self.subTest(language=language.code):
+                _, entries = po.read(str(catalogs.catalog_path(language)))
+                active = {entry.key: entry.str for entry in entries if not entry.obsolete and entry.str.strip()}
+                missing_cat = [key for key in required if key not in active]
+                self.assertEqual([], missing_cat, f"{language.code} missing translations for platform RNA labels")
+                if language.rtl:
+                    _, built = po.read(str(catalogs.build_catalog_path(language)))
+                    active_built = {entry.key: entry.str for entry in built if not entry.obsolete and entry.str.strip()}
+                    self.assertEqual([], [key for key in required if key not in active_built],
+                                     f"{language.code} built visual catalogue missing platform RNA labels")
+
+    def test_platform_rna_extractor_emits_all_os_variants_on_any_host_os(self):
+        outputs = {}
+        for host in ("linux", "darwin", "win32"):
+            with mock.patch.object(sys, "platform", host):
+                outputs[host] = sources.platform_rna_msgids()
+        self.assertEqual(outputs["linux"], outputs["darwin"])
+        self.assertEqual(outputs["linux"], outputs["win32"])
+        emitted = set(outputs["linux"])
+        expected = set()
+        for text in key_store.all_store_texts():
+            expected |= {
+                ("Operator", text.load_label, "bpy.types.ANGELO_OT_connection_load_key"),
+                ("", text.load_description, "angelo_agent/ui.py"),
+                ("", text.remove_description, "angelo_agent/ui.py"),
+                ("", text.remember, "bpy.types.ANGELO_OT_new_connection.remember_key"),
+                ("", text.remember_description, "bpy.types.ANGELO_OT_new_connection.remember_key"),
+            }
+        self.assertTrue(expected <= emitted, f"missing expected per-field RNA entries: {expected - emitted}")
+        extra = set(sources.EXTRA_MSGIDS)
+        self.assertTrue(emitted <= extra, "sources.EXTRA_MSGIDS must include all platform_rna_msgids()")
+
+        # Cross-check pure-AST StoreText parsing against live runtime StoreText records so they never drift.
+        ast_records = class_text.table_records((sources.ADDON / "key_store.py").read_text(encoding="utf-8"), "StoreText")
+        runtime_records = [
+            {field: getattr(text, field).template if hasattr(getattr(text, field), "template") else getattr(text, field)
+             for field in text.__dataclass_fields__}
+            for text in key_store.all_store_texts()
+        ]
+        self.assertEqual(runtime_records, ast_records)
+
+    def test_extra_msgids_reads_platform_variants_only_from_selected_source_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            addon = Path(tmp) / "scripts/addons_core/angelo_agent"
+            addon.mkdir(parents=True)
+            (addon / "key_store.py").write_text(
+                'T = (StoreText(load_label="Alt OS Load"),)\n', encoding="utf-8")
+            (addon / "ui.py").write_text(
+                'class ANGELO_OT_alt(Operator):\n'
+                '    bl_idname = "angelo.alt"\n'
+                '    bl_label = saved_keys_ui.TEXT.load_label\n', encoding="utf-8")
+            entries = set(sources.extra_msgids(Path(tmp)))
+            self.assertIn(("Operator", "Alt OS Load", "bpy.types.ANGELO_OT_alt"), entries)
+            self.assertNotIn(("Operator", "Load Saved Key from Keychain", "bpy.types.ANGELO_OT_connection_load_key"),
+                             entries)
+
+    def test_platform_messages_expands_table_lookups_aliases_and_inline_conditionals(self):
+        sample = '''
+LOAD_ALIAS = saved_keys_ui.TEXT.load_label
+
+class ANGELO_OT_from_table(Operator):
+    bl_idname = "angelo.from_table"
+    bl_label = saved_keys_ui.TEXT.load_label
+    bl_description = saved_keys_ui.TEXT.load_description
+    remember: BoolProperty(name=saved_keys_ui.TEXT.remember, description=saved_keys_ui.TEXT.remember_description,
+                           translation_context="Angelo")
+
+class ANGELO_OT_custom_ctxt(Operator):
+    bl_idname = "angelo.custom_ctxt"
+    bl_translation_context = "Angelo"
+    bl_label = LOAD_ALIAS
+
+class ANGELO_OT_empty_ctxt(Operator):
+    bl_idname = "angelo.empty_ctxt"
+    bl_translation_context = ""
+    bl_label = LOAD_ALIAS
+
+class ANGELO_OT_star_ctxt(Operator):
+    bl_idname = "angelo.star_ctxt"
+    bl_translation_context = "*"
+    bl_label = LOAD_ALIAS
+
+class ANGELO_OT_inline_if(Operator):
+    bl_idname = "angelo.inline_if"
+    bl_label = "Open in Finder" if sys.platform == "darwin" else "Open in Explorer"
+
+class ANGELO_PT_panel(Panel):
+    bl_label = "Mac Panel" if sys.platform == "darwin" else "Other Panel"
+'''
+        tables = {
+            "saved_keys_ui.TEXT": [
+                {"load_label": "Mac Load", "load_description": "Mac Desc", "remember": "Mac Rem",
+                 "remember_description": "Mac Rem Desc"},
+                {"load_label": "Win Load", "load_description": "Win Desc", "remember": "Win Rem",
+                 "remember_description": "Win Rem Desc"},
+            ]
+        }
+        got = set(class_text.platform_messages({"angelo_agent/demo.py": sample}, tables))
+        self.assertEqual(got, {
+            ("Operator", "Mac Load", "bpy.types.ANGELO_OT_from_table"),
+            ("Operator", "Win Load", "bpy.types.ANGELO_OT_from_table"),
+            ("", "Mac Desc", "angelo_agent/demo.py"),
+            ("", "Win Desc", "angelo_agent/demo.py"),
+            ("Angelo", "Mac Rem", "bpy.types.ANGELO_OT_from_table.remember"),
+            ("Angelo", "Win Rem", "bpy.types.ANGELO_OT_from_table.remember"),
+            ("", "Mac Rem Desc", "bpy.types.ANGELO_OT_from_table.remember"),
+            ("", "Win Rem Desc", "bpy.types.ANGELO_OT_from_table.remember"),
+            ("Angelo", "Mac Load", "bpy.types.ANGELO_OT_custom_ctxt"),
+            ("Angelo", "Win Load", "bpy.types.ANGELO_OT_custom_ctxt"),
+            ("Operator", "Mac Load", "bpy.types.ANGELO_OT_empty_ctxt"),
+            ("Operator", "Win Load", "bpy.types.ANGELO_OT_empty_ctxt"),
+            ("", "Mac Load", "bpy.types.ANGELO_OT_star_ctxt"),
+            ("", "Win Load", "bpy.types.ANGELO_OT_star_ctxt"),
+            ("Operator", "Open in Finder", "bpy.types.ANGELO_OT_inline_if"),
+            ("Operator", "Open in Explorer", "bpy.types.ANGELO_OT_inline_if"),
+            ("", "Mac Panel", "bpy.types.ANGELO_PT_panel"),
+            ("", "Other Panel", "bpy.types.ANGELO_PT_panel"),
+        })
+
+    def test_every_dynamic_rna_attribute_is_accounted_for(self):
+        """Every dynamic/platform-switched RNA attribute must be individually covered by platform_rna_msgids."""
+        covered = sources.platform_rna_attributes()
+        unaccounted = []
+        for path in module_paths():
+            origin = "angelo_agent/" + path.name
+            for owner, attr, expr, line in class_text.dynamic_attributes(path.read_text(encoding="utf-8")):
+                if (path.name, owner, attr) in self.NON_PLATFORM_DYNAMIC_RNA:
+                    continue
+                if (origin, owner, attr) not in covered:
+                    unaccounted.append(f"{path.name}:{line} {owner}.{attr} = {expr}")
+        self.assertEqual([], unaccounted,
+                         "Register any new platform-switched text table in sources.PLATFORM_TEXT_TABLES")
+        self.assertTrue({
+            ("angelo_agent/ui.py", "ANGELO_OT_connection_load_key", "bl_label"),
+            ("angelo_agent/ui.py", "ANGELO_OT_connection_load_key", "bl_description"),
+            ("angelo_agent/ui.py", "ANGELO_OT_connection_remove", "bl_description"),
+            ("angelo_agent/ui.py", "ANGELO_OT_new_connection.remember_key", "name"),
+            ("angelo_agent/ui.py", "ANGELO_OT_new_connection.remember_key", "description"),
+        } <= covered)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@
 #include "DNA_screen_types.h"
 
 #include "ED_screen.hh"
+#include "ED_util.hh"
 
 #include "BLI_listbase.hh"
 #include "BLI_string.hh"
@@ -404,6 +405,9 @@ void button_func_identity_compare_set(Button *but, ButtonIdentityCompareFunc cmp
 
 struct CollItemSearch {
   void *data;
+  /** Angelo: an ID item's type and session UID, to find it again before its icon is asked for. */
+  ID_Type id_type = ID_Type(0);
+  uint32_t session_uid = 0;
   std::string name;
   int index;
   int iconid;
@@ -486,10 +490,8 @@ void rna_collection_search_update_fn(
           }
         }
 
-        iconid = id_icon_get(C, static_cast<ID *>(itemptr.data), false);
-        if (!ELEM(iconid, 0, ICON_BLANK1)) {
-          has_id_icon = true;
-        }
+        /* Angelo: the icon is asked for after this walk (an icon request can run code that frees
+         * IDs the walk would reach: an action's pose preview evaluates the document). */
 
         if (requires_exact_data_name) {
           name = RNA_struct_name_get_alloc(&itemptr, name_buf, sizeof(name_buf), nullptr);
@@ -532,6 +534,11 @@ void rna_collection_search_update_fn(
       if (name) {
         auto cis = std::make_unique<CollItemSearch>();
         cis->data = itemptr.data;
+        if (is_id) {
+          const ID *item_id = static_cast<const ID *>(itemptr.data);
+          cis->id_type = GS(item_id->name);
+          cis->session_uid = item_id->session_uid;
+        }
         cis->name = name;
         cis->index = items_list.size();
         cis->iconid = iconid;
@@ -545,6 +552,25 @@ void rna_collection_search_update_fn(
       }
     }
     RNA_PROP_END;
+
+    /* Angelo: the ID items' icons, each ID found again first (#ED_IDsFoundAgain); an item whose ID
+     * an earlier request freed is dropped, the rest still listed. */
+    ED_IDsFoundAgain finder(C);
+    items_list.remove_if([&](std::unique_ptr<CollItemSearch> &cis) {
+      if (cis->session_uid == 0) {
+        return false;
+      }
+      ID *id = finder.find(C, cis->id_type, cis->session_uid, static_cast<ID *>(cis->data));
+      if (id == nullptr) {
+        return true;
+      }
+      cis->data = id;
+      cis->iconid = id_icon_get(C, id, false);
+      if (!ELEM(cis->iconid, 0, ICON_BLANK1)) {
+        has_id_icon = true;
+      }
+      return false;
+    });
 
     /* Sort alphabetically (matches other search layouts). */
     std::ranges::sort(

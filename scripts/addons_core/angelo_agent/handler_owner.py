@@ -10,6 +10,18 @@ handlers to suspend) and by the capture's scene map (an add-on save handler can 
 from pathlib import Path
 
 
+def holds(callbacks, function):
+    """Whether ``function`` itself is in a handler list. Compared by identity: ``in`` and ``list.remove`` run each
+    other entry's ``__eq__``, another add-on's code, which can raise or change state."""
+    return any(entry is function for entry in list(callbacks))
+
+
+def drop(callbacks, function):
+    """Remove every occurrence of ``function`` itself from a handler list (by index, compared by identity)."""
+    for index in reversed([i for i, entry in enumerate(list(callbacks)) if entry is function]):
+        del callbacks[index]
+
+
 def defining_file(callback):
     """The file of the code a handler runs (its code object's, not its writable ``__module__``), or None."""
     target = getattr(callback, 'func', callback)  # functools.partial

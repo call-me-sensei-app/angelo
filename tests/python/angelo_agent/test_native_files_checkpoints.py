@@ -35,8 +35,9 @@ class FilesAndCheckpointsTests(unittest.TestCase):
 
     def test_journal_restores_before_multiple_requests_and_other_chats(self):
         with tempfile.TemporaryDirectory() as directory:
-            first = Controller(directory)
-            other = Controller(directory)
+            state = Path(directory) / "state"
+            first = Controller(state)
+            other = Controller(state)
             workspace = Path(directory) / "project"
             workspace.mkdir()
             target = workspace / "notes.md"

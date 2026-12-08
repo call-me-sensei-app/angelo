@@ -134,7 +134,20 @@ struct [[host_shared]] FilmData {
   int samples_len;
   /** Sum of the weights of all samples in the sample table. */
   float samples_weight_total;
-  int _pad0;
+  /** 1-based sample index when adaptive TAA stopping is active, 0 when disabled. */
+  int adaptive_sample_index;
+  /** Dimensions of the 16x16 adaptive convergence tile grid. */
+  int2 adaptive_tile_extent;
+  /** Minimum sample floor before any tile can converge. */
+  int adaptive_min_samples;
+  /** Per-channel squared standard error convergence threshold (log-mapped). */
+  float adaptive_threshold_sq;
+  /** Non-zero when the next sample refreshes GBuffer stencil classification (allows 1 -> 2). */
+  int adaptive_allow_skip_promote;
+  /** Non-zero when any deferred material in the scene emits CLOSURE_SSS. */
+  int adaptive_has_sss;
+  int _pad_adaptive1;
+  int _pad_adaptive2;
   struct FilmSample samples[FILM_PRECOMP_SAMPLE_MAX];
 };
 

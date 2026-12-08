@@ -18,6 +18,7 @@ each volume a write's stamp lies within the step the change clock judges it by.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 import os
 from pathlib import Path
@@ -90,7 +91,8 @@ class CoarseVolumeListingTests(unittest.TestCase):
                 with mock.patch.object(change_clock, "system_time", return_value=in_step):
                     self.assertEqual(device._read()["listed"]["state"], "no_gpu")
                     device._write({"listed": {"state": "set_up"}})   # Same length: the same size.
-                    os.utime(path, ns=(first.st_atime_ns, first.st_mtime_ns))   # What a write in that step carries.
+                    # What a write in that step carries.
+                    file_times.set_path_times(path, ns=(first.st_atime_ns, first.st_mtime_ns))
                     second = os.stat(path)
                     self.assertEqual((first.st_mtime_ns, first.st_size), (second.st_mtime_ns, second.st_size))
                     self.assertEqual(device._read()["listed"]["state"], "set_up", "the stale listing came back")

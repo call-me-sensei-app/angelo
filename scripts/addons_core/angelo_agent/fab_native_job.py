@@ -115,7 +115,7 @@ class RetiredImport:
         return True
 
 
-def start(host, window, item_id, variant_id, expected, point, targets=None):
+def start(host, window, item_id, variant_id, expected, point, targets=None, acquire=False):
     from .library_agent import LibraryPending, _finish_failure
     ready()
     if host.active_import is not None or host.retired_import is not None:
@@ -128,7 +128,9 @@ def start(host, window, item_id, variant_id, expected, point, targets=None):
         if material else ()
     deadline = time.monotonic() + 900
     state = {'prepared': None, 'payload': None, 'row': None, 'result': None, 'entered': False}
-    job = host.submit_agent(lambda current, stop: current.prepare(item_id, variant_id, expected=expected, cancel=stop),
+    granted = {'acquire': True} if acquire else {}   # Only an agent approval that disclosed the add grants it.
+    job = host.submit_agent(lambda current, stop: current.prepare(item_id, variant_id, expected=expected, cancel=stop,
+                                                                  **granted),
                             cleanup=lambda prepared: prepared.close())
 
     def poll():

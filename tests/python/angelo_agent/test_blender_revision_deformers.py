@@ -56,6 +56,9 @@ RECORDED_MODIFIER_POINTERS = {
                       "brush_settings.particle_system.parent", "brush_settings.particle_system.reactor_target_object",
                       "brush_settings.particle_system.targets[].object", "canvas_settings.canvas_surfaces[].brush_collection",
                       "canvas_settings.canvas_surfaces[].effector_weights.collection"],
+    # Angelo's Flesh (2.3.0): its colliders' collection. Not frame independent, so its body keeps the frame
+    # (every_pointer_followed's not_frame_independent check), whatever the colliders do.
+    "FLESH": ["collection"],
     "FLUID": ["domain_settings.effector_group", "domain_settings.effector_weights.collection",
               "domain_settings.fluid_group", "domain_settings.force_collection", "domain_settings.guide_parent",
               "flow_settings.particle_system.active_particle_target.object",
@@ -224,6 +227,13 @@ def every_pointer_followed():
             target.location = (0, 0, 1)
             target.keyframe_insert("location", frame=30)
             check("keyed_target_makes_dependent:%s.%s" % (kind, path), not revision_time.still(deformed))
+    # The others are never still, so their pointers need no following: a mesh carrying one keeps the frame. Over
+    # every recorded kind Blender can add to a mesh, so a new modifier type is judged here too.
+    for kind in sorted(set(RECORDED_MODIFIER_POINTERS) - FRAME_INDEPENDENT_MODIFIERS):
+        clear()
+        deformed = mesh_object("Deformed")
+        deformed.modifiers.new(kind, kind)   # pinned_rna added each recorded kind to a mesh: none is skipped here.
+        check("not_frame_independent_keeps_the_frame:" + kind, not revision_time.still(deformed))
     clear()
     camera = link(bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera")))
     focus = new_object("EMPTY", "Focus")

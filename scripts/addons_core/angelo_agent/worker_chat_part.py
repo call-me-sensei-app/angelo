@@ -149,3 +149,27 @@ class TurnEnds:
     def close(self):
         self.release()
         self.outbox.close()
+
+
+def open_options(chat, request):
+    """Merged open-request options, optionally pinning an unpinned worker chat onto a balanced/fast tier."""
+    from . import model_routing, product_env
+    from .provider_registry import runtime_kind
+    raw = request.get("options")
+    merged = {str(key): value for key, value in raw.items()} if isinstance(raw, dict) else {}
+    raw_tier = request.get("worker_tier")
+    if raw_tier in (None, ""):
+        tier = product_env.current("WORKER_MODEL_TIER") or ""
+    else:
+        tier = raw_tier if isinstance(raw_tier, str) else ""
+    settings_model = chat.settings.get("model") if isinstance(getattr(chat, "settings", None), dict) else ""
+    pinned = merged.get("model") or (settings_model if isinstance(settings_model, str) and settings_model.strip() else "")
+    if isinstance(tier, str) and tier in model_routing.WORKER_TIERS and chat.models and not pinned:
+        try:
+            runtime = runtime_kind(chat.state["provider"])
+        except (KeyError, ValueError):
+            runtime = None
+        chosen = model_routing.worker_tier_model(chat.models, runtime, tier) if runtime else None
+        if chosen:
+            merged["model"] = chosen
+    return merged

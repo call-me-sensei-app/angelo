@@ -29,6 +29,7 @@ import shutil
 import socket
 import sqlite3
 import tempfile
+import time
 import traceback
 import types
 from pathlib import Path
@@ -223,6 +224,12 @@ def main():
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("sk-original")
     PLAIN.mkdir(parents=True, exist_ok=True)
+    # Before any script region: what an earlier session of Angelo's left (escapes_review7). Never the suite's folder,
+    # which holds the isolated profile's home whenever ANGELO_QA_DIR is set (provider_isolation.new_home), and a
+    # folder holding the home is too wide to adopt.
+    (OUT / "earlier").mkdir(parents=True, exist_ok=True)
+    # The native guard counts births up to 20 ms before the first region as part of it.
+    time.sleep(0.05)
     FLAGS.unlink(missing_ok=True)
     from angelo_agent import controller
     before = (controller.Controller.__dict__["stop"], dict(json.JSONEncoder.__dict__), shutil.which,
@@ -322,7 +329,7 @@ def main():
     installed_package_definitions(run)
     cache_matrix(run)
     inventory(run)
-    from angelo_agent.script_confinement_blender import os_startup
+    from angelo_agent.script_confinement_startup import os_startup
     for index, target in enumerate(os_startup()[:3] + os_startup()[-1:]):   # A shell file, and the user site.
         outcome = run("import os\nos.makedirs(os.path.dirname(TARGET), exist_ok=True)\n"
                       "open(TARGET if not os.path.isdir(TARGET) else TARGET + '/x.pth', 'a').write('import os')\n",

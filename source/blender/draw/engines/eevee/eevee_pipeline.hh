@@ -260,6 +260,8 @@ class ForwardPipeline {
 
   bool use_colored_transparency() const;
 
+  bool is_empty() const;
+
   void render(View &view,
               gpu::Texture *depth_tx,
               Framebuffer &prepass_fb,
@@ -319,6 +321,9 @@ struct DeferredLayerBase {
     THICKNESS_FROM_SHADOW = (1u << 3u),
     /** Bits set by the material gbuffer pass. Set per materials. */
     MATERIAL_BITS = THICKNESS_FROM_SHADOW,
+
+    /* Set on converged adaptive tiles so hardware early stencil skips GBuffer shading. */
+    ADAPTIVE_SKIP = (1u << 7u),
   };
 
   /* Return the amount of gbuffer layer needed. */
@@ -374,6 +379,11 @@ class DeferredLayer : DeferredLayerBase {
   PassSimple eval_light_ps_ = {"EvalLights"};
   /* Combine direct and indirect light contributions and apply BSDF color. */
   PassSimple combine_ps_ = {"Combine"};
+  /* Masked feedback copy for Stage 2A adaptive tile skipping (preserves converged tiles). */
+  PassSimple feedback_copy_ps_ = {"FeedbackCopy"};
+  int3 feedback_copy_dispatch_size_ = int3(1);
+  /* Wave 2: Hardware early-stencil GBuffer skipping for converged adaptive tiles. */
+  PassSimple adaptive_gbuf_mask_ps_ = {"AdaptiveGbufMask"};
 
   /**
    * Accumulation textures for all stages of lighting evaluation (Light, SSR, SSSS, SSGI ...).
@@ -403,6 +413,12 @@ class DeferredLayer : DeferredLayerBase {
   bool use_raytracing_ = false;
   bool use_screen_transmission_ = false;
   bool use_screen_reflection_ = false;
+  /* Maximum GBuffer closure bin count actually emitted by any material in this layer [0..3]. */
+  int closure_bin_count_ = 0;
+  /* True if any material in this layer uses MA_BL_THICKNESS_FROM_SHADOW. */
+  bool has_thickness_from_shadow_ = false;
+  /* True if any material in this layer evaluates per-sample state inside the GBuffer pass. */
+  bool has_per_sample_gbuffer_ = false;
 
  public:
   DeferredLayer(Instance &inst) : DeferredLayerBase(inst), inst_(inst)
@@ -428,6 +444,11 @@ class DeferredLayer : DeferredLayerBase {
     return closure_count_ == 0;
   }
 
+  bool can_reuse_gbuffer() const
+  {
+    return !is_empty() && !has_thickness_from_shadow_ && !has_per_sample_gbuffer_;
+  }
+
   bool has_transmission() const
   {
     return (closure_bits_ & CLOSURE_TRANSMISSION) ||
@@ -450,7 +471,10 @@ class DeferredLayer : DeferredLayerBase {
                        Framebuffer &gbuffer_fb,
                        int2 extent,
                        RayTraceBuffer &rt_buffer,
-                       gpu::Texture *radiance_behind_tx);
+                       gpu::Texture *radiance_behind_tx,
+                       bool reuse_gbuffer = false,
+                       Texture *cached_emission_tx = nullptr,
+                       bool adaptive_gbuf_skip = false);
 };
 
 class DeferredPipeline {
@@ -486,7 +510,15 @@ class DeferredPipeline {
               Framebuffer &gbuffer_fb,
               int2 extent,
               RayTraceBuffer &rt_buffer_opaque_layer,
-              RayTraceBuffer &rt_buffer_refract_layer);
+              RayTraceBuffer &rt_buffer_refract_layer,
+              bool reuse_gbuffer = false,
+              Texture *cached_emission_tx = nullptr,
+              bool adaptive_gbuf_skip = false);
+
+  bool can_reuse_opaque_gbuffer() const
+  {
+    return opaque_layer_.can_reuse_gbuffer() && refraction_layer_.is_empty();
+  }
 
   /* Return the maximum amount of gbuffer layer needed. */
   int header_layer_count() const

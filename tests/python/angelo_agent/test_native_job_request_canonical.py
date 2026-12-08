@@ -43,6 +43,11 @@ REQUESTS = {
     "UV_LAYOUT every field": {"kind": "UV_LAYOUT", "target": H, "layout": {
         "texture_size": "4096", "use_density": True, "density": 512.0, "mips": 3, "unwrap": "SMART", "stack": True,
         "mirrored": True, "group_by": "MATERIAL", "search": 8, "packer": "FAST"}},
+    "MOTION": {"kind": "MOTION", "target": H, "segments": [{"text": "a person walks forward", "seconds": 4}]},
+    "MOTION reaching a place, then another segment": {
+        "kind": "MOTION", "target": H, "root_motion": "IN_PLACE", "seed": 7,
+        "segments": [{"text": "walks to the door", "seconds": 4.5}, {"text": "waves with the right hand", "seconds": 3}],
+        "reach": [{"segment": 0, "to": H2}]},
 }
 
 

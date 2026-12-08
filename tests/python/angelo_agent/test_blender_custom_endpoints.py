@@ -227,7 +227,9 @@ def tick():
             ui_kit_field.paste(sheet.key, KEY)   # As a paste into the masked field.
             capture("2-key-sheet-typed.png", prefs_window())
             state["checks"]["typed_key_masked"] = not sheet.key.revealed
-            sheet.act("test", None, host)   # Saves the typed key, then runs Test connection.
+            # The press as the drawn button makes it: its value names the server the sheet showed (endpoint_sheet).
+            from angelo_agent import endpoint_sheet
+            sheet.act("test", endpoint_sheet._token(endpoint_sheet._route(sheet._endpoint())), host)   # Saves, then tests.
             state["checks"]["field_wiped_after_save"] = sheet.key.text == ""
             state["phase"] = "testing"
             return .3

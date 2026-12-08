@@ -235,21 +235,25 @@ void volume_properties([[resource_table]] Resources &srt,
   else {
     [[resource_table]] ColorUniform &uniform = srt.color_uniform;
     float3 density = srt.sample_volume_texture(srt.density_tx, co).rgb;
-    float shadows = srt.sample_volume_texture(uniform.shadow_tx, co).r;
 
     scattering = density * srt.density_fac;
     extinction = max(1e-4f, dot(scattering, float3(0.33333f)));
     scattering *= uniform.active_color;
 
-    /* Scale shadows in log space and clamp them to avoid completely black shadows. */
-    scattering *= exp(clamp(log(shadows) * srt.density_fac * 0.1f, -2.5f, 0.0f)) * M_PI;
-
     if (srt.consts.is_legacy_smoke) [[static_branch]] {
+      float shadows = srt.sample_volume_texture(uniform.shadow_tx, co).r;
+      /* Scale shadows in log space and clamp them to avoid completely black shadows. */
+      scattering *= exp(clamp(log(shadows) * srt.density_fac * 0.1f, -2.5f, 0.0f)) * M_PI;
+
       [[resource_table]] Smoke &smoke = srt.smoke;
       float flame = srt.sample_volume_texture(smoke.flame_tx, co).r;
       float4 emission = texture(smoke.flame_color_tx, flame);
       /* 800 is arbitrary and here to mimic old viewport. TODO: make it a parameter. */
       scattering += emission.rgb * emission.a * 800.0f;
+    }
+    else {
+      /* Volume objects bind dummy_shadow_tx_ (constant 1.0 -> log(1)=0 -> exp(0)=1). */
+      scattering *= M_PI;
     }
   }
 }
@@ -285,21 +289,57 @@ float4 volume_integration([[resource_table]] Resources &srt,
   float noise = fract(dither_mat[tx.x][tx.y] + srt.noise_ofs);
 
   float ray_len = noise * ray_inc;
-  for (int i = 0; i < srt.samples_len && ray_len < ray_max; i++, ray_len += ray_inc) {
-    float3 ls_pos = ray_ori + ray_dir * ray_len;
+  if (!srt.consts.use_color_band && !srt.consts.is_legacy_smoke) [[static_branch]] {
+    /* Fast lossless path for Volume objects: skip constant dummy shadow fetch/log/exp and
+     * fast-path empty voxels with precomputed floor transmittance while keeping the exact
+     * per-step coordinate expression and nonempty scattering operation order. */
+    const float empty_tr = exp(-1e-4f * step_len);
+    /* Avoid shadowing `srt.density_fac` after BSL strips the `srt.` qualifier. */
+    const float dens_fac = srt.density_fac;
+    [[resource_table]] ColorUniform &uniform = srt.color_uniform;
 
-    float3 Lscat;
-    float s_extinction, Tr;
-    volume_properties(srt, ls_pos, Lscat, s_extinction);
-    eval_volume_step(Lscat, s_extinction, step_len, Tr);
-    /* accumulate and also take into account the transmittance from previous steps */
-    final_scattering += final_transmittance * Lscat;
-    final_transmittance *= Tr;
+    for (int i = 0; i < srt.samples_len && ray_len < ray_max; i++, ray_len += ray_inc) {
+      float3 ls_pos = ray_ori + ray_dir * ray_len;
+      float3 co = ls_pos * 0.5f + 0.5f;
+      float3 density = srt.sample_volume_texture(srt.density_tx, co).rgb;
+      if (all(equal(density, float3(0.0f)))) {
+        final_transmittance *= empty_tr;
+      }
+      else {
+        float3 Lscat = density * dens_fac;
+        float s_extinction = max(1e-4f, dot(Lscat, float3(0.33333f)));
+        Lscat *= uniform.active_color;
+        Lscat *= M_PI;
+        float Tr;
+        eval_volume_step(Lscat, s_extinction, step_len, Tr);
+        final_scattering += final_transmittance * Lscat;
+        final_transmittance *= Tr;
+      }
 
-    if (final_transmittance <= 0.01f) {
-      /* Early out */
-      final_transmittance = 0.0f;
-      break;
+      if (final_transmittance <= 0.01f) {
+        /* Early out */
+        final_transmittance = 0.0f;
+        break;
+      }
+    }
+  }
+  else {
+    for (int i = 0; i < srt.samples_len && ray_len < ray_max; i++, ray_len += ray_inc) {
+      float3 ls_pos = ray_ori + ray_dir * ray_len;
+
+      float3 Lscat;
+      float s_extinction, Tr;
+      volume_properties(srt, ls_pos, Lscat, s_extinction);
+      eval_volume_step(Lscat, s_extinction, step_len, Tr);
+      /* accumulate and also take into account the transmittance from previous steps */
+      final_scattering += final_transmittance * Lscat;
+      final_transmittance *= Tr;
+
+      if (final_transmittance <= 0.01f) {
+        /* Early out */
+        final_transmittance = 0.0f;
+        break;
+      }
     }
   }
 

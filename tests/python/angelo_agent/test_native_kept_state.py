@@ -54,10 +54,10 @@ def unreadable(target, number):
     inode = os.stat(target).st_ino
 
     def guarded(real):
-        def read(path, *args):
+        def read(path, *args, **keywords):
             if os.fspath(path) == os.fspath(target) and os.stat(path).st_ino == inode:
                 raise OSError(number, os.strerror(number))
-            return real(path, *args)
+            return real(path, *args, **keywords)
         return read
     with mock.patch.object(Path, "read_bytes", guarded(Path.read_bytes)), \
             mock.patch.object(shared_replace, "open_shared", guarded(shared_replace.open_shared)):
@@ -462,7 +462,7 @@ class FileJournal(Folder):
         for number in NUMBERS:
             with self.subTest(errno=errno.errorcode[number]):
                 self.setUp()
-                controller = Controller(self.directory)
+                controller = Controller(self.directory / "state")
                 workspace = self.directory / "project"
                 workspace.mkdir()
                 target = workspace / "notes.md"

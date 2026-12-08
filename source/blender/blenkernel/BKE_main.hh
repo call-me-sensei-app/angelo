@@ -242,6 +242,14 @@ struct MainColorspace {
 
 struct Main : NonCopyable, NonMovable {
   /**
+   * Angelo (2.3.0): how many IDs left this Main (freed by #id_free, deleted by #id_delete: data
+   * removal, batch removal, Purge Orphans, Outliner Delete; moved out by
+   * #BKE_libblock_management_main_remove), so a batch holding ID pointers or a session-UID map of it
+   * knows whether they may still be used (#ED_IDsFoundAgain). Frees elsewhere (evaluated copies,
+   * preview scratch copies, other Mains) never move it.
+   */
+  std::atomic<uint64_t> angelo_id_free_generation = 0;
+  /**
    * Runtime vector storing all split Mains (one Main for each library data), during readfile or
    * linking process.
    * Shared across all of the split mains when defined.
@@ -322,6 +330,10 @@ struct Main : NonCopyable, NonMovable {
   /** Angelo: an ID left this Main without being freed since the last memfile undo write or read:
    * undo then checks every pointer for one at an ID no longer in Main. */
   bool angelo_memfile_undo_id_left_main = false;
+  /** Angelo: set by partial memfile undo read when every ID address and all depsgraph-relevant
+   * structural relations are proven identical to the previous Main, allowing restored depsgraphs
+   * to skip a full relations rebuild. Cleared upon consumption or any ID creation/deletion. */
+  bool angelo_undo_relations_unchanged = false;
 
   /**
    * When linking, disallow creation of new data-blocks.
@@ -343,6 +355,11 @@ struct Main : NonCopyable, NonMovable {
    * various data management process must have this property set to false..
    */
   bool is_global_main = false;
+  /**
+   * Angelo: set when this Main starts to be freed (its IDs are destroyed one by one and may run
+   * Python finalizers); code that walks Main from Python (`_bpy._angelo_driver_scan`) refuses then.
+   */
+  bool is_being_freed = false;
 
   /**
    * True if the Action Slot-to-ID mapping is dirty.

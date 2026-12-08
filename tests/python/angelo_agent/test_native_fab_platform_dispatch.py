@@ -10,11 +10,13 @@ from types import SimpleNamespace
 import unittest
 
 import host_test_policy
+import fab_posix_facts  # noqa: E402
 from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts/addons_core'))
 from angelo_agent import fab_browser_platform as platform_owner, fab_browser_connection as connection
 from angelo_agent import fab_browser_process_windows as windows, fab_browser_identity as identity
 from angelo_agent import fab_browser_profile_session_windows as profiles
+from angelo_agent.fab_browser_profile_metadata_windows import encode_record
 from angelo_agent.fab_browser_process import BrowserProcess, BrowserUnavailable
 from angelo_agent.fab_browser_manual_connection import ManualConnection
 from angelo_agent.fab_browser_account import AccountObservation
@@ -130,7 +132,8 @@ class PlatformDispatchTests(unittest.TestCase):
         self.assertIs(type(owner._browser), windows.WindowsBrowserProcess)
         self.assertIs(owner._browser, created[0])
         self.assertIs(owner._stop, lifetime)
-        self.assertEqual(calls, ['Browser.setDownloadBehavior','Target.createTarget','Target.attachToTarget','Page.navigate'])
+        self.assertEqual(calls, ['Browser.setDownloadBehavior','Target.createTarget','Target.attachToTarget',
+                                 'Emulation.setDeviceMetricsOverride','Page.navigate'])
         store.create.assert_not_called()
 
     def test_windows_strict_resume_missing_binding_never_falls_back_to_create_or_spawn(self):
@@ -246,6 +249,7 @@ class PlatformDispatchTests(unittest.TestCase):
                 self.assertIs(connection._resume_managed_expected(helper.store, expected), marker)
             acquired = spawn.call_args.args[0]
             self.assertIs(type(acquired), profiles.WindowsProfileLease)
+            self.assertIs(acquired._binding, lease._binding)
             self.assertEqual(acquired.identity, lease.identity)
             self.assertEqual(acquired.generation, lease.generation)
             self.assertEqual(acquired._row['state'], 'pending')
@@ -264,7 +268,8 @@ class PlatformDispatchTests(unittest.TestCase):
             lease.finish_drained(old, retain=True)
             expected = dict(lease._row)
             replacement = dict(expected, token='c' * 32, path=str(helper.store.scratch / ('angelo-fab-browser-' + 'c' * 32)))
-            helper.store._write(replacement)
+            key = str(helper.store.binding_directory) + '/' + profiles.BINDING
+            helper.model.nodes[key]['data'] = encode_record(replacement)
             with self.windows_path(), patch.object(windows, 'chrome_program', return_value='fixture-chrome.exe'), patch.object(connection, '_open_profile_connection') as spawn, patch.object(helper.store, 'create', wraps=helper.store.create) as create:
                 with self.assertRaises(BrowserUnavailable) as caught:
                     connection._resume_managed_expected(helper.store, expected)
@@ -275,8 +280,36 @@ class PlatformDispatchTests(unittest.TestCase):
         finally:
             helper.doCleanups()
 
-    @unittest.skipIf(sys.platform != 'darwin', host_test_policy.environment_skip(
-        'the macOS profile lease (fcntl); Windows runs test_native_fab_windows_*, Linux has no Fab browser'))
+    def test_windows_cold_checked_finish_reopens_the_retained_profile_in_common_connect(self):
+        import test_native_fab_windows_profile_session as fixtures
+        helper = fixtures.WindowsProfileSessionTests()
+        helper.setUp()
+        try:
+            lease = helper.store.create()
+            browser = helper.browser(lease)
+            helper.drain(browser)
+            lease.finish_drained(browser, retain=True)
+            helper.store.close()
+            cold = helper.store_new()
+            connected = object()
+            with (self.windows_path(), patch.object(windows, 'chrome_program', return_value='fixture-chrome.exe'),
+                  patch.object(connection, '_open_profile_connection', return_value=connected) as spawn,
+                  patch.object(cold, 'create', wraps=cold.create) as create):
+                self.assertIs(connection.create_owned_connection(store=cold), connected)
+                create.assert_not_called()
+            spawn.assert_called_once()
+            acquired = spawn.call_args.args[0]
+            self.assertIs(acquired.store, cold)
+            self.assertEqual((acquired.path, acquired.identity, acquired.generation),
+                             (lease.path, lease.identity, lease.generation))
+            self.assertEqual(cold._binding()['state'], 'pending')
+            acquired.close()
+            self.assertEqual(cold._binding()['state'], 'retained')
+            cold.close()
+        finally:
+            helper.doCleanups()
+
+    @unittest.skipUnless(fab_posix_facts.POSIX, fab_posix_facts.SKIP)
     def test_stop_projection_invokes_darwin_native_method_once_with_same_stop(self):
         from angelo_agent.fab_browser_profile import ProfileLease
         browser = BrowserProcess.__new__(BrowserProcess)

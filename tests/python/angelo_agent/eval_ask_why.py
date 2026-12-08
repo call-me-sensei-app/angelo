@@ -67,13 +67,19 @@ REFUSAL_DETAILS = re.compile(r"Details: `\[([a-z_]{1,64})\]`")
 
 
 def failed_checks(tasks):
-    """``[(task id, check label, measured values)]`` of every failed closed check in graded task records."""
+    """``[(task id, check label, measured values)]`` of every failed closed check in graded task records, except
+    those already asked about in their own chat (``ask_for_task``)."""
     found = []
     for record in tasks or []:
         if (not isinstance(record, dict) or record.get("host_check_passed") is not False
-                or record.get("status") in ("skipped", "invalid")):
+                or record.get("status") in ("skipped", "invalid") or record.get("ask_why")):
             continue
         check = record.get("host_check") if isinstance(record.get("host_check"), dict) else {}
+        named = check.get("checks") if isinstance(check.get("checks"), dict) else {}
+        if named:   # A case's own named checks (first-hour, attachment): each name says what it looked for.
+            found += [(str(record.get("task")), name.replace("_", " "), {"passed": False})
+                      for name, passed in named.items() if passed is False]
+            continue
         entries = [entry for entry in check.get("results") or check.get("checks") or []
                    if isinstance(entry, dict) and entry.get("passed") is False]
         for entry in entries:   # Scenario checks carry a label and details; closed predicates a kind and target.
@@ -82,7 +88,8 @@ def failed_checks(tasks):
                         {key: entry[key] for key in ("observed", "status", "reason") if key in entry})
             found.append((str(record.get("task")), label or "check", measured))
         if not entries:   # A task-level check: the scene had to stay unchanged, an answer, the smooth shading.
-            keys = ("reason", "status", "scene_unchanged", "reply_missing", "answer", "smooth_shaded", "error")
+            keys = ("reason", "status", "scene_unchanged", "reply_missing", "answer", "smooth_shaded", "error",
+                    "plan_card", "tools", "plan_calls")
             found.append((str(record.get("task")), "task check",
                           {key: check[key] for key in keys if key in check} or {"status": record.get("status")}))
     return found
@@ -152,10 +159,15 @@ def render(entry):
     return "\n".join(lines + ["## Facts", "", "```json", json.dumps(facts, indent=2, default=str), "```", ""])
 
 
-def write(folder, entry):
-    """``why.md`` in the trial's folder; the report's summary of it (no long texts)."""
+def why_file(task=None):
+    """``why.md``, or ``why-<task>.md`` for a question asked right after that task (``ask_for_task``)."""
+    return WHY_FILE if not task else "why-%s.md" % re.sub(r"[^A-Za-z0-9_-]", "_", str(task))[:80]
+
+
+def write(folder, entry, name=WHY_FILE):
+    """``why.md`` (or ``name``) in the trial's folder; the report's summary of it (no long texts)."""
     entry["outcome"] = outcome(entry)
-    path = Path(folder) / WHY_FILE
+    path = Path(folder) / name
     path.write_text(render(entry), encoding="utf-8")
     return {"asked": True, "outcome": entry["outcome"], "path": str(path), "checks": len(entry["failures"]),
             **{key: entry.get(key) for key in ("refusal", "tools", "declined", "scene_unchanged", "seconds", "usage")}}
@@ -198,11 +210,26 @@ def after_trial(trial, bpy, environ=None):
     return trial.why.send()
 
 
-class InAppAskWhy:
-    """Ask in the trial's chat in Read only, decline whatever asks, wait for the turn, record, then finish."""
+def ask_for_task(trial, bpy, record, environ=None):
+    """Ask about one missed task at once, in its own chat, then go on to the next task: for a set whose tasks each
+    open a new chat (the planning set), where the trial's last chat holds none of the others."""
+    def resume():
+        trial.phase = "send"
+        return .1
+    record["ask_why"] = {"asked": True, "pending": True}   # Never asked again at the trial's end (failed_checks).
+    trial.why = InAppAskWhy(trial, bpy, failed_checks([dict(record, ask_why=None)]), environ, task=record.get("task"),
+                            then=resume)
+    trial.phase = "why"
+    return trial.why.send()
 
-    def __init__(self, trial, bpy, failures, environ=None):
+
+class InAppAskWhy:
+    """Ask in the trial's chat in Read only, decline whatever asks, wait for the turn, record, then finish (or, after
+    one task, ``then``)."""
+
+    def __init__(self, trial, bpy, failures, environ=None, task=None, then=None):
         self.trial, self.bpy, self.failures = trial, bpy, failures
+        self.task, self.then = task, then
         environ = os.environ if environ is None else environ
         follow_up = environ.get("ANGELO_EVAL_FOLLOW_UP")
         self.controller = trial.controller
@@ -226,7 +253,7 @@ class InAppAskWhy:
             type(controller).send(controller, self.question)   # The chat's own send (see the module docstring).
         except (RuntimeError, ValueError) as error:   # A changed document or a busy chat: nothing was sent.
             self.trial.report["ask_why"] = {"asked": False, "reason": "the chat did not send it: %s" % error}
-            return finish(self.trial, self.bpy)
+            return self.then() if self.then else finish(self.trial, self.bpy)
         return .1
 
     def busy(self):
@@ -259,8 +286,14 @@ class InAppAskWhy:
                  "seconds": round(time.monotonic() - self.started, 3), "scene_unchanged": self.digest() == self.before,
                  "approval": "READ_ONLY", "debug_thinking": bool(getattr(self.controller, "debug_thinking", False)),
                  "usage": (receipt_since(self.controller, self.marker) or {}).get("usage")}
-        self.trial.report["ask_why"] = write(self.folder, entry)
-        return finish(self.trial, self.bpy)
+        summary = write(self.folder, entry, why_file(self.task))
+        if self.then is None:
+            self.trial.report["ask_why"] = summary
+            return finish(self.trial, self.bpy)
+        record = next((r for r in reversed(self.trial.report.get("tasks") or []) if r.get("task") == self.task), None)
+        if record is not None:
+            record["ask_why"] = summary
+        return self.then()
 
 
 # The bench's MCP side (bench_mcp_trial.run_trial) -----------------------------------------------

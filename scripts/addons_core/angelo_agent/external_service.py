@@ -11,7 +11,7 @@ timeouts (``busy`` when the host never claimed it), never an invented result. No
 
 import uuid
 
-from . import external_cli_protocol as protocol
+from . import external_cli_protocol as protocol, main_wake
 from .external_requests import MAIN_THREAD_TIMEOUT, RateLimiter, Work, WorkQueue, _digest, default_roots, project
 from .routing import TOOLSET_VERSION
 
@@ -102,6 +102,7 @@ class RequestService:
     def _main_thread(self, work, client):
         if not self.work.submit(work):
             return self._envelope("busy", "Angelo's CLI queue is full; retry shortly", client)
+        main_wake.wake()
         if not work.wait_claimed(self.main_thread_timeout) and work.abandon():
             return self._envelope("busy", "Angelo's main thread did not respond in time; nothing was done", client)
         if not work.wait(self.main_thread_timeout):
@@ -198,6 +199,7 @@ class RequestService:
         work = Work("agent", client, payload)
         if not self.work.submit(work):
             return self._envelope("busy", "Angelo's queue is full; retry shortly", client)
+        main_wake.wake()
         if not work.wait_claimed(self.main_thread_timeout) and work.abandon():
             return self._envelope("busy", "Angelo's main thread did not respond in time; nothing was done", client)
         if not work.wait(self.main_thread_timeout + payload["wait"]):

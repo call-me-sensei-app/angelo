@@ -236,7 +236,7 @@ TEST_F(MetadataScan, SummaryMatchesNativeFilteringAndReverseFileOrder)
   EXPECT_EQ(result.library_paths, (std::vector<std::string>{"//dependency.blend"}));
   EXPECT_EQ(result.file_version, 520);
   EXPECT_EQ(result.subversion, 42);
-  EXPECT_EQ(result.passes, 2);
+  EXPECT_EQ(result.passes, 1);
 }
 
 TEST_F(MetadataScan, DeepPagesPreserveFilteredOrderWithoutRetainingSkippedNames)
@@ -250,11 +250,42 @@ TEST_F(MetadataScan, DeepPagesPreserveFilteredOrderWithoutRetainingSkippedNames)
   ASSERT_NE(objects(first), nullptr);
   ASSERT_NE(objects(later), nullptr);
   ASSERT_NE(objects(empty), nullptr);
-  EXPECT_EQ(first.passes, 2);
-  EXPECT_EQ(later.passes, 3);
+  EXPECT_EQ(first.passes, 1);
+  EXPECT_EQ(later.passes, 1);
   EXPECT_EQ(objects(later)->names, (std::vector<std::string>{"Item4", "Item1"}));
   EXPECT_TRUE(objects(empty)->names.empty());
+  EXPECT_EQ(later.decoded_bytes, first.decoded_bytes);
+}
+
+TEST_F(MetadataScan, SinglePassCapOverflowFallsBackToMultiPassCleanly)
+{
+  /* Exceed the 4 MiB single-pass prefix capture cap (~13,000 ID blocks) to exercise the
+   * bounded-memory Pass 2 / Pass 3 fallback for summary and deep pagination. */
+  const char header[] = "BLENDER17-01v0520";
+  Bytes bytes(header, header + sizeof(header) - 1);
+  block(bytes, BLO_CODE_GLOB, 0, "  42", 4);
+  const int id_struct = DNA_struct_find_index_without_alias(dna_.get(), "ID");
+  constexpr int count = 13500;
+  for (int i = 0; i < count; i++) {
+    ID id{};
+    std::snprintf(id.name, sizeof(id.name), "OBBulk%05d", i);
+    block(bytes, ID_OB, id_struct, &id, sizeof(id));
+  }
+  block(bytes, BLO_CODE_DNA1, 0, DNAstr, size_t(DNAlen));
+  block(bytes, BLO_CODE_ENDB, 0, nullptr, 0);
+
+  const auto first = scan(bytes, test_request("objects", 0));
+  const auto later = scan(bytes, test_request("objects", 5));
+  ASSERT_EQ(first.status, BLOMetadataScanStatus::OK) << first.message;
+  ASSERT_EQ(later.status, BLOMetadataScanStatus::OK) << later.message;
+  ASSERT_NE(objects(first), nullptr);
+  ASSERT_NE(objects(later), nullptr);
+  EXPECT_EQ(first.passes, 2);
+  EXPECT_EQ(later.passes, 3);
   EXPECT_GT(later.decoded_bytes, first.decoded_bytes);
+  EXPECT_EQ(objects(first)->total, uint64_t(count));
+  EXPECT_EQ(objects(first)->names, (std::vector<std::string>{"Bulk13499", "Bulk13498"}));
+  EXPECT_EQ(objects(later)->names, (std::vector<std::string>{"Bulk13494", "Bulk13493"}));
 }
 
 TEST_F(MetadataScan, PlainGzipAndBothZstandardFormsHaveIdenticalMetadata)
@@ -266,7 +297,7 @@ TEST_F(MetadataScan, PlainGzipAndBothZstandardFormsHaveIdenticalMetadata)
     ASSERT_NE(objects(result), nullptr);
     EXPECT_EQ(objects(result)->total, 4);
     EXPECT_EQ(objects(result)->names, (std::vector<std::string>{"Item1", "Item0"}));
-    EXPECT_EQ(result.passes, 3);
+    EXPECT_EQ(result.passes, 1);
   }
 }
 
@@ -318,7 +349,7 @@ TEST_F(MetadataScan, PlainReadWindowsServeBlocksAcrossTheirBorders)
     ASSERT_NE(objects(result), nullptr);
     EXPECT_EQ(objects(result)->total, expected.size());
     EXPECT_EQ(objects(result)->names, expected);
-    EXPECT_EQ(result.passes, 2);
+    EXPECT_EQ(result.passes, 1);
   }
 }
 

@@ -21340,7 +21340,7 @@ ufbxi_nodiscard ufbxi_noinline static int ufbxi_absolute_to_relative_path(ufbxi_
 
 ufbxi_nodiscard ufbxi_noinline static int ufbxi_resolve_filenames(ufbxi_context *uc, ufbxi_strblob *filename, ufbxi_strblob *absolute_filename, ufbxi_strblob *relative_filename, bool raw)
 {
-	if (ufbxi_strblob_length(relative_filename, raw) == 0) {
+	if (ufbxi_strblob_length(relative_filename, raw) == 0 && !uc->opts.keep_written_relative_filenames) {
 		const ufbxi_strblob *original_file_path = raw
 			? (const ufbxi_strblob*)&uc->scene.metadata.raw_original_file_path
 			: (const ufbxi_strblob*)&uc->scene.metadata.original_file_path;

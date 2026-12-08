@@ -38,13 +38,18 @@ import time
 import bpy
 
 from .view_first_draw import (CHUNK_MAX, GROUP_MAX, OVERRIDE_TYPES, SIZE, SLOW, TICK_SECONDS,  # noqa: F401
-                              WORLD, _alive, _batch, _draw, _drawing, _first_draw_objects, _format, _pointer, _redo,
+                              WORLD, _alive, _batch, _draw, _draw_uid, _drawing, _first_draw_objects, _format, _redo,
                               _region, _uid, _world, first_draws, pipelines_pending)
 from .view_shader_notes import FAILED_NOTE, _labelled, failed, note, notes  # noqa: F401  (callers read them here)
 from .view_warm_facts import _address, _generation, _reader, _reason, _reloaded
 
 WAIT_SECONDS = 60.0
-GRACE_SECONDS = 1.0      # How long a look not ready is waited for before its first answer is Solid (wait).
+# How long a look not ready is waited for before its first answer is Solid (wait). 1 s covered an M4 Pro (compiles at
+# most 421 ms) but not Windows or a cold launch (about 4 s): in the 2026-11-26 build-accuracy runs on the Windows bench
+# VM, 13 first MATERIAL/LIT views of the develop set waited their 1 s (1.1-1.9 s in all) and answered Solid, and the
+# same look asked again moments later was drawn after 0.3-0.8 s more; each such answer cost the model a round (tens of
+# seconds) and a picture of the wrong look. 4 s covers those and a cold launch; a look ready sooner waits no longer.
+GRACE_SECONDS = 4.0
 REQUEUE_SECONDS = 0.25
 IDLE_TRIES = 40          # ``soon`` waits for the person's tool or playback to end: at most this many ticks of 0.25 s.
 STATUS = "Compiling shaders for a view"
@@ -71,8 +76,8 @@ _used = [False]   # Whether an agent's EEVEE view ran in this session (``soon`` 
 _lit = [True]     # Whether its last one was LIT (``soon`` warms that look).
 _turn = [0]       # Which instancer the next queue draw takes when no plain object draws a missing material.
 _solid = {}   # (window, LIT) -> when answered Solid (until drawn or warmed): asked again within WAIT_SECONDS, it waits.
-_soon = {}        # A window's pointer -> the materials a merge queued, until their first draws are done.
-_armed = {}       # ``_key`` (window pointer, scene and view-layer names) -> when ``go_on(once=True)`` armed it.
+_soon = {}        # A window's session number -> the materials a merge queued, until their first draws are done.
+_armed = {}       # ``_key`` (window session number, scene and view-layer names) -> when ``go_on(once=True)`` armed it.
 
 
 def compiling():
@@ -175,7 +180,7 @@ def _key(window):
     scene is never adopted by another (BREAKIT-viewwarm11 VW11-H-1: its objects drawn alone on another depsgraph draw
     nothing, yet counted as done)."""
     try:
-        pointer = window.as_pointer()
+        pointer = window.session_uid
     except (AttributeError, ReferenceError):
         pointer = id(window)
     try:
@@ -327,10 +332,10 @@ def wait(window, area, run, controller=None, lit=True, solid=None):
         if progress["objects"] is None or now_generation != progress["generation"]:
             progress["generation"] = now_generation
             base = progress["objects"] if progress["objects"] is not None else list(progress["taken"])
-            held = {(_pointer(obj), keys) for obj, keys in base}
+            held = {(_draw_uid(obj), keys) for obj, keys in base}
             progress["objects"] = base + [entry for entry in _first_draw_objects(window, progress["names"],
                                                                                  _world(progress["state"]))
-                                          if (_pointer(entry[0]), entry[1]) not in held]
+                                          if (_draw_uid(entry[0]), entry[1]) not in held]
         if progress["objects"]:
             first_draws(window, progress["objects"], area, progress["pace"])
             return False   # The view draws on a later tick, never in the same one as a first draw.

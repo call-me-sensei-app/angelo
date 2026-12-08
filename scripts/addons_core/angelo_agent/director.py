@@ -18,7 +18,7 @@ them can go missing, and each item shows its shortcut.
 from pathlib import Path
 
 import bpy
-from bpy.props import EnumProperty
+from bpy.props import EnumProperty, IntProperty
 from bpy.types import Operator, Menu
 from bpy.app.handlers import persistent
 
@@ -59,7 +59,7 @@ def request_mode(window, mode, *, persist=True):
     if window.screen is None or window.screen.is_temporary:
         raise RuntimeError(Text(n_("Return to the main workspace before changing mode")))
     from . import chat_launcher
-    source, pointer = window.workspace, window.as_pointer()
+    source, pointer = window.workspace, window.session_uid
     last_error = None
     def advance(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
         global _timer, last_error
@@ -79,6 +79,8 @@ def request_mode(window, mode, *, persist=True):
         except StopIteration:
             _timer = None
             chat_launcher.settled(pointer)   # Corner Angelo shows or goes now.
+            from . import chat_toggle
+            chat_toggle.redraw_top_bars()   # The new mode and Chat's pressed state at once, not at the next watch.
             if persist:
                 try:
                     atomic_json(mode_path(), {"mode": mode})
@@ -96,7 +98,7 @@ def request_mode(window, mode, *, persist=True):
             chat_launcher.settled(pointer)   # Corner Angelo shows or goes now.
             ui.get_controller().emit("message", {"role": "error", **notice("Director Mode: {error}", error=last_error)})
             return None
-    _timer = live_windows.deferred(lambda: bpy.context.window_manager, pointer, advance)
+    _timer = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), advance)
     job = timer_jobs.track(build(window) if mode == "DIRECTOR" else restore(window), layout_hold.mode(_timer))
     bpy.app.timers.register(_timer, first_interval=.05)
 
@@ -163,6 +165,23 @@ def window_menu(self, context):
     self.layout.operator("angelo.director_toggle", text="Manual Mode" if is_director(context.window) else "Director Mode")
 
 
+def mode_names():
+    """The mode menu's two names, Director's first, in the interface language."""
+    return iface_("Director"), iface_("Manual", "Angelo")
+
+
+def topbar_labels(context, director):
+    """The full labels of the top bar's right side as drawn now (``top_bar_fit.compact``'s ``labels``): Chat with its
+    shortcut and without, Studio, Flows, the wider mode name and, in Director, the widest render engine name."""
+    from . import chat_toggle, flow_open, render_engines, studio_toggle
+    labels = {"chat": chat_toggle.button_text(), "chat_short": iface_(chat_toggle.LABEL),
+              "studio": studio_toggle.label(), "flows": iface_(flow_open.TOP_BAR_LABEL),
+              "mode": max(mode_names(), key=len)}
+    if director:   # Director's render engine switcher (1.0.8); Manual keeps Properties > Render.
+        labels["engine"] = max(render_engines.every_label(), key=len)
+    return labels
+
+
 def draw_topbar(self, context):
     active = is_director(context.window)
     if context.region.alignment == 'RIGHT':
@@ -173,17 +192,27 @@ def draw_topbar(self, context):
         # menu to find them in, and Manual's should not be the only way. When the bar lacks room the less important
         # items give way first and these two only lose their labels (top_bar_fit.compact).
         from . import render_engines
-        names = (iface_("Director"), iface_("Manual", "Angelo"))
-        labels = {"chat": chat_toggle.button_text(), "chat_short": iface_(chat_toggle.LABEL),
-                  "studio": studio_toggle.label(), "flows": iface_(flow_open.TOP_BAR_LABEL), "mode": max(names, key=len)}
-        if active:   # Director's render engine switcher (1.0.8); Manual keeps Properties > Render.
-            labels["engine"] = max(render_engines.every_label(), key=len)
-        level = top_bar_fit.compact(context, active, labels)
+        names = mode_names()
+        level = top_bar_fit.level(context)
         chat_toggle.draw(self.layout, context, level >= top_bar_fit.CHAT_SHORT, level >= top_bar_fit.CHAT_ICON)
         studio_toggle.draw(self.layout, context, level >= top_bar_fit.STUDIO_ICONS)
         flow_open.draw_top_bar(self.layout, context, level >= top_bar_fit.STUDIO_ICONS)
         if active:
             render_engines.draw_top_bar(self.layout, context, level >= top_bar_fit.STUDIO_ICONS)
+        if level >= top_bar_fit.MODE_ICON:   # No room for its name: the mode's icon (its tooltip names it).
+            top_bar_fit.widths.get(context.window.session_uid, {}).pop("mode", None)   # No fitted row drawn now.
+            self.layout.menu("ANGELO_MT_workspace_mode", text="", icon='OUTLINER_OB_CAMERA' if active else 'TOOL_SETTINGS')
+            self.layout.separator()
+            if level >= top_bar_fit.SCENE_MENU:   # The scenes behind one button (its menu lists them).
+                if not active and not context.screen.show_statusbar:   # As draw_scene_only: reports stay shown.
+                    self.layout.template_reports_banner()
+                    self.layout.template_running_jobs()
+                self.layout.menu("ANGELO_MT_top_bar_scenes", text="", icon='SCENE_DATA')
+            elif active:
+                draw_scene_selector(self, context, True, level >= top_bar_fit.SELECTOR_NARROW)
+            else:
+                draw_scene_only(self, context, level >= top_bar_fit.SELECTOR_NARROW)
+            return
         # Wide enough for either mode's name in this language, so it never changes width.
         mode = top_bar_fit.fitted_row(self.layout, context, "mode", names[0 if active else 1], also=names)
         # The slot keeps the wider name's width, so the bar never moves between modes; the button hugs the shown name
@@ -199,14 +228,16 @@ def draw_topbar(self, context):
                    icon='OUTLINER_OB_CAMERA' if active else 'TOOL_SETTINGS')
         self.layout.separator()
         if active:
-            # Scope selection is still available, without manual New/Delete or
-            # view-layer properties. The existing document guard handles changes.
-            self.layout.template_search(context.window, "scene", context.blend_data, "scenes")
+            draw_scene_selector(self, context, active, False)
             return
     if active:
         # Blender's own menus, as in Manual mode; only the workspace tabs stay hidden (the mode menu names the mode).
         from bl_ui.space_topbar import TOPBAR_MT_editor_menus
-        TOPBAR_MT_editor_menus.draw_collapsible(context, self.layout)
+        from . import top_bar_fit
+        if top_bar_fit.menus_folded(context):   # No room for them beside Angelo's buttons (top_bar_fit, T-S2).
+            self.layout.menu("TOPBAR_MT_editor_menus", icon='COLLAPSEMENU')
+        else:
+            TOPBAR_MT_editor_menus.draw_collapsible(context, self.layout)
         from . import director_select_through
         director_select_through.draw(self.layout, context)   # The 3D view's header is hidden here.
         from . import uv_checker
@@ -219,13 +250,60 @@ def draw_topbar(self, context):
     _header_draw(self, context)
 
 
-def draw_scene_only(header, context):
-    """Blender's right-hand top bar (``TOPBAR_HT_upper_bar.draw_right``) without its view layer selector."""
-    layout, window = header.layout, context.window
+class ANGELO_OT_top_bar_scene(Operator):
+    bl_idname = "angelo.top_bar_scene"
+    bl_label = "Scene"
+    bl_description = "Show this scene in the window"
+    bl_options = {'INTERNAL'}
+    session_uid: IntProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        from . import top_bar_fit
+        scene = top_bar_fit.scene_with_uid(context.blend_data.scenes, self.session_uid)
+        if scene is None or context.window is None:
+            return {'CANCELLED'}   # Removed since the menu was drawn.
+        context.window.scene = scene
+        return {'FINISHED'}
+
+
+class ANGELO_MT_top_bar_scenes(Menu):
+    # The scenes, behind the top bar's scene button where the bar has no room for its selector (``top_bar_fit``
+    # SCENE_MENU): a click on one makes it the window's scene, as the selector does. Each is chosen by its session id,
+    # never its name: a linked scene can share a local one's name (2.2.0 review), and its row says its library.
+    bl_idname = "ANGELO_MT_top_bar_scenes"
+    bl_label = "Scene"
+    bl_description = "Choose the scene this window shows"
+
+    def draw(self, context):
+        for scene in context.blend_data.scenes:
+            item = self.layout.operator("angelo.top_bar_scene", text=scene.name_full, translate=False,
+                                        icon='RADIOBUT_ON' if scene == context.window.scene else 'RADIOBUT_OFF')
+            item.session_uid = scene.session_uid
+
+
+def draw_scene_selector(header, context, director, narrow):
+    """The scene selector at the right of the top bar: Director's search (scope selection without New/Delete or
+    view-layer properties; the document guard handles changes), else Blender's own without its view layer. ``narrow``
+    (``top_bar_fit.SELECTOR_NARROW``): a few units wide, the name shortened (its tooltip names it), in both modes the
+    search alone (New and Delete return with the room: in a few units they left the name no room at all)."""
+    from . import top_bar_fit
+    row = header.layout.row()
+    if narrow:
+        row.ui_units_x = top_bar_fit.NARROW_SELECTOR_UNITS
+    if director or narrow:
+        row.template_search(context.window, "scene", context.blend_data, "scenes")
+    else:
+        row.template_ID(context.window, "scene", new="scene.new", unlink="scene.delete")
+
+
+def draw_scene_only(header, context, narrow=False):
+    """Blender's right-hand top bar (``TOPBAR_HT_upper_bar.draw_right``) without its view layer selector (``narrow``:
+    its scene selector narrowed, ``draw_scene_selector``)."""
+    layout = header.layout
     if not context.screen.show_statusbar:
         layout.template_reports_banner()
         layout.template_running_jobs()
-    layout.template_ID(window, "scene", new="scene.new", unlink="scene.delete")
+    draw_scene_selector(header, context, False, narrow)
 
 
 def draw_director_status(header, context):
@@ -310,4 +388,4 @@ def unregister():
 
 
 CLASSES = (ANGELO_OT_workspace_mode, ANGELO_OT_director_toggle, ANGELO_OT_director_toggle_viewport,
-           ANGELO_MT_workspace_mode)
+           ANGELO_MT_workspace_mode, ANGELO_OT_top_bar_scene, ANGELO_MT_top_bar_scenes)

@@ -77,6 +77,22 @@ class StepTextTests(unittest.TestCase):
         for unknown in ("WEIRD_CODE happened", "FooBarError: x", "", None, '{"error": "x"}'):
             self.assertEqual(text.friendly_error(unknown), "Something went wrong")
 
+    def test_a_refusal_is_named_only_by_the_start_of_its_message(self):
+        """Round-1 review item 8: the refused path follows the reason and is the script's choice. A private file
+        named like the attachment refusal, or like another reason, or a path holding a newline, never relabels a
+        refusal; the reason at the start of the message does."""
+        from angelo_agent import attachment_refusal
+        from angelo_agent.script_confinement import NETWORK, PRIVATE
+        for path in ("/state/keys/" + attachment_refusal.LEAD, "/state/keys/x\n" + attachment_refusal.FOLDER_LEAD,
+                     "/state/" + NETWORK, "/state/x\nScriptConfined: " + NETWORK):
+            with self.subTest(path=path):
+                self.assertEqual(text.friendly_error("ScriptConfined: %s (%s) (line 3)" % (PRIVATE, path)), PRIVATE)
+        self.assertEqual(text.friendly_error("ScriptConfined: " + attachment_refusal.FILE.format(id="r") + " (line 2)"),
+                         attachment_refusal.PERSON)
+        self.assertEqual(text.friendly_error(attachment_refusal.FOLDER), attachment_refusal.PERSON)
+        self.assertEqual(text.friendly_error("_bpy._angelo_guard.ScriptConfined: %s (/x)" % NETWORK), NETWORK)
+        self.assertEqual(text.friendly_error("Not applied: " + PRIVATE), "Something went wrong")   # Not its start.
+
 
 # Leading words that claim a step happened. "Read" is past and present alike in English, but its translations are
 # not, so a title for a step that did not happen never starts with it either.
@@ -298,8 +314,8 @@ class NoticeTests(unittest.TestCase):
                          "continuing:\n{error}", error="KeyError: 'Scale' (line 3)"), role="system"), "coral", "check"),
             ({"role": "system", "text": "Host-verified result (no further model round was needed):\nCommitted.\n"
               "Host checks passed:\n- object_name on 'A': name 'A'\n- dimensions on 'A': [2, 2, 2]"}, "teal", "2 things"),
-            ({"role": "system", "text": "Native plan completed. Tool read-backs are shown above; scene edits have "
-              "Undo, external effects do not."}, "teal", "Undo"),
+            ({"role": "system", "text": "Native plan completed. Tool read-backs are shown above; check them for "
+              "what changed and what Undo covers."}, "teal", "show what it changed"),   # No Undo claim (review 8).
             ({"role": "system", "text": "The scene was replaced ... Chat 905f09c4-0555-48b6-bc4e-83a6e84e747b "
               "history could not be saved", "restore_state": "partial", "restore_checkpoint": "6a7b1eec"}, "amber", "Check"),
             ({"role": "system", "text": "Restored the document ...", "restore_state": "applied",

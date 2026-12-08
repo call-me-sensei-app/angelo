@@ -56,6 +56,13 @@ def connection_directory(environ=None, platform=None, home=None):
     return data_directory(environ, platform, home) / "connections"
 
 
+def library_path(environ=None):
+    """The studio library folder: ``ANGELO_LIBRARY_DIR``, else ``media-studio`` beside the account store (unchecked:
+    ``studio_state.library_directory`` refuses a relative one)."""
+    override, _variable = product_env.lookup("LIBRARY_DIR", environ)
+    return Path(override or connection_directory(environ).parent / "media-studio").expanduser()
+
+
 def native_profile_directory(state_dir, family, name, environ=None, platform=None, home=None):
     """Isolated native CLI profile ``<state_dir>/<family>/<name>``, or its retained earlier path.
 

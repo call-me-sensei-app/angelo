@@ -118,8 +118,8 @@ def draw(layout, context, compact=False, icon_only=False):
                  emboss=True)
     region = context.region
     if context.window is not None and region is not None:
-        _, units, unit = top_bar_fit.widths[context.window.as_pointer()]["chat"]
-        top_bar_anchor.record(context, region, units, unit)
+        _, units, unit = top_bar_fit.widths[context.window.session_uid]["chat"]
+        top_bar_anchor.record(context, region, top_bar_fit.drawn_units(label, units), unit)   # The button as drawn.
 
 
 def _keep_draft(area):
@@ -237,18 +237,23 @@ def redraw_top_bars():
 # so it waits for 1.0.4.x. A tab without the chat shows Angelo in its corner (chat_launcher), one click away.
 FOLLOW_TABS = False
 wanted = [True]   # The person wants the chat shown: False once they hide it, True once it is shown again.
-_seen = {}        # Window pointer -> Seen at the last observation.
+_seen = {}        # Window session number -> Seen at the last observation.
 _owner = object()  # The message bus subscription's owner.
-_pending = {}     # Window pointer -> (workspace pointer, switched at, session): a follow waiting for the tab to draw.
+_pending = {}     # Window number -> (workspace number, switched at, session): a follow waiting for the tab to draw.
 SETTLE = 2.0      # The longest a follow waits for the new tab's first draw (seconds).
 
 
+def _workspace_key(window):
+    """The one key of the workspace ``window`` shows (its session number; 0 for none), for every follow record."""
+    return int(window.workspace.session_uid) if window.workspace else 0
+
+
 def observation(window, windows):
-    """``(workspace, state, director, has_view)`` of ``window`` now: its workspace's pointer, ``chat_state``, whether
+    """``(workspace, state, director, has_view)`` of ``window`` now: its workspace's session number, ``chat_state``, whether
     it is Director's, and whether it has a 3D view to dock beside."""
     from . import director
     areas = live_windows.areas(window)
-    return (window.workspace.as_pointer() if window.workspace else 0, chat_state(window, windows)[0],
+    return (_workspace_key(window), chat_state(window, windows)[0],
             director.is_director(window), any(a.type == 'VIEW_3D' for a in areas))
 
 
@@ -275,10 +280,10 @@ def follow_step(before, now, wants):
     return switched_tabs and has_view and wants, wants
 
 
-def tab_draft(workspace_pointer):
-    """The unsent draft ``(text, caret)`` of the chat in the tab ``workspace_pointer`` (each tab's layout has its own
-    chat area), or None."""
-    workspace = next((w for w in bpy.data.workspaces if w.as_pointer() == workspace_pointer), None)
+def tab_draft(workspace_uid):
+    """The unsent draft ``(text, caret)`` of the chat in the tab whose workspace number is ``workspace_uid`` (each tab's
+    layout has its own chat area), or None."""
+    workspace = next((w for w in bpy.data.workspaces if int(w.session_uid) == workspace_uid), None)
     for screen in workspace.screens if workspace is not None else ():
         for area in live_windows.screen_areas(screen):
             if console.is_chat(area) and area.spaces.active.history:
@@ -297,7 +302,7 @@ def follow():
         return
     if director._timer is not None or ui._layout_timer is not None:
         return   # Mid-move: the chat may be briefly gone; the move's own result is observed next.
-    key = window.as_pointer()
+    key = window.session_uid
     before, now = _seen.get(key), observation(window, live_windows.every_window(bpy.context.window_manager))
     if now[1] == "changing":
         return   # Followed once the windows have settled: a tab switch is judged on what is really shown.
@@ -326,7 +331,7 @@ def tab_drawn(window, since):
     """Whether a 3D view of ``window``'s current screen has drawn since ``since`` (``chat_launcher.drawn_at``: every
     3D view draw is recorded)."""
     from . import chat_launcher
-    return any(chat_launcher.drawn_at.get(area.as_pointer(), 0.0) > since
+    return any(chat_launcher.drawn_at.get(area.session_uid, 0.0) > since
                for area in live_windows.areas(window) if area.type == 'VIEW_3D')
 
 
@@ -336,7 +341,7 @@ def _dock_when_drawn():
     held back while it was pending (``chat_launcher.target``), show now (``chat_launcher.settled``)."""
     from . import chat_hint, chat_launcher, ui
     window = chat_hint.main_window()
-    pending = _pending.get(window.as_pointer()) if window is not None else None
+    pending = _pending.get(window.session_uid) if window is not None else None
     if pending is None:
         _pending.clear()
         chat_launcher.settled(None)
@@ -345,23 +350,23 @@ def _dock_when_drawn():
     state = chat_state(window, live_windows.every_window(bpy.context.window_manager))[0]
     if state == "changing" and time.monotonic() - since < SETTLE + live_windows.WAIT_S:
         return 0.05   # A window between screens could hold the chat: decide once it has settled (bounded).
-    if ((window.workspace.as_pointer() if window.workspace else 0) != workspace or not wanted[0]
+    if (_workspace_key(window) != workspace or not wanted[0]
             or state != "hidden" or ui.get_controller().state["id"] != session):
-        _pending.pop(window.as_pointer(), None)
-        chat_launcher.settled(window.as_pointer())
+        _pending.pop(window.session_uid, None)
+        chat_launcher.settled(window.session_uid)
         return None
     if live_windows.covered(bpy.context.window_manager):   # Covered 3D views do not draw: the wait starts at the lift.
-        _pending[window.as_pointer()] = (workspace, time.monotonic(), session)
+        _pending[window.session_uid] = (workspace, time.monotonic(), session)
         return 0.05
     if ui._layout_timer is not None or (not tab_drawn(window, since) and time.monotonic() - since < SETTLE):
         return 0.05
-    _pending.pop(window.as_pointer(), None)
+    _pending.pop(window.session_uid, None)
     try:
         ui.request_chat_dock(window, ui._dock_side, draft_override=lambda: (*ui._drafts.get(session, ("", 0)), _font),
                              on_complete=followed, on_error=lambda error: print("Angelo: chat follow:", error))
     except RuntimeError as error:   # A tool holds the window, or the layout can't take a column: Chat still works.
         print("Angelo: chat follow:", error)
-        chat_launcher.settled(window.as_pointer())
+        chat_launcher.settled(window.session_uid)
     return None
 
 

@@ -9,6 +9,7 @@ run on real Arabic.
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import math
 import sys
 import types
 import unittest
@@ -94,6 +95,31 @@ class MirrorTests(unittest.TestCase):
             canvas_rtl.end()
         self.assertEqual(0, self.matrix.depth)
 
+    def test_every_scissor_edge_lands_within_half_a_pixel(self):
+        # b6edc4dae33 rechecks 5 and 6: a section from y 115.6, 389.1 high was clipped at 115 + 389 = 504, its top
+        # 504.7 cut by 1.7 px. Each edge now goes to its nearest pixel, mirrored and scaled first.
+        for rtl in (False, True):
+            with self.rtl(rtl):
+                canvas_rtl.begin(400)
+                for rect, scale in (((10.4, 115.6, 30.9, 389.1), 1.0), ((3.3, 7.7, 101.2, 50.45), 1.5),
+                                    ((0.2, 0.2, 0.2, 0.2), 1.0)):
+                    x, y, w, h = rect
+                    if rtl:
+                        x = 400 - x - w
+                    edges = (x * scale, y * scale, (x + w) * scale, (y + h) * scale)
+                    got = canvas_rtl.scissor(*rect, scale=scale)
+                    with self.subTest(rtl=rtl, rect=rect, scale=scale):
+                        # Each edge at its nearest pixel boundary, so a box whose edges round to the same
+                        # boundary is empty, never widened to a pixel (``scissor_rect`` draws an empty scissor as
+                        # nothing; 2.2.0 F5final16 audit).
+                        rounded = [math.floor(edge + 0.5) for edge in edges]
+                        self.assertEqual((got[2], got[3]), (rounded[2] - rounded[0], rounded[3] - rounded[1]))
+                        if w * scale >= 1 and h * scale >= 1:
+                            for actual, wanted in zip((got[0], got[1], got[0] + got[2], got[1] + got[3]), edges):
+                                self.assertLessEqual(abs(actual - wanted), 0.5)
+                canvas_rtl.end()
+        self.assertEqual(canvas_rtl.pixels(1.1, 2.6, 0.2, 0.2, minimum=0), (1, 3, 0, 0))   # No whole pixel.
+
     def test_scissors_and_the_pointer_mirror_with_the_drawing(self):
         with self.rtl():
             canvas_rtl.begin(400)
@@ -136,7 +162,7 @@ class TextTests(unittest.TestCase):
             return value + "…"
         measure = lambda text: 7.0 * len(text)  # noqa: E731
         for value in ("Search models or providers", "A", "", "Claude Opus 5.5 · Hyperbond Studio"):
-            for width in (0, 7, 30, 100, 400):
+            for width in (14, 30, 100, 400):
                 with self.subTest(value=value, width=width):
                     self.assertEqual(old(value, width, measure), canvas_rtl.elide(value, measure, width))
 
@@ -144,10 +170,10 @@ class TextTests(unittest.TestCase):
         """An icon-only button's empty title, in a button too narrow for any text (Media Studio's Refresh, 2026-10-23:
         a stray "…" between Refresh and Import), stays empty at every width."""
         measure = lambda text: 7.0 * len(text)  # noqa: E731
-        for width in (-10, -0.5, 0, 7):
+        for width, clipped in ((-10, ""), (-0.5, ""), (0, ""), (6.5, ""), (7, "…"), (13.5, "…")):
             with self.subTest(width=width):
                 self.assertEqual("", canvas_rtl.elide("", measure, width))
-        self.assertTrue(canvas_rtl.elide("Import", measure, -10).endswith("…"), "real text still shows it was cut")
+                self.assertEqual(clipped, canvas_rtl.elide("Import", measure, width))
 
     def test_elide_cuts_arabic_at_the_end_of_the_sentence(self):
         measure = lambda text: 7.0 * len(text)  # noqa: E731
@@ -160,9 +186,19 @@ class TextTests(unittest.TestCase):
         self.assertTrue(cut.startswith("…"), "drawn left to right, the ellipsis is on the left")
 
     def test_rows_wrap_in_reading_order(self):
-        rows = canvas_rtl.rows(rtl_text.to_visual(ARABIC), lambda text: 7.0 * len(text), 80)
+        measure = lambda text: 7.0 * len(text)  # noqa: E731
+        rows = canvas_rtl.rows(rtl_text.to_visual(ARABIC), measure, 80)
         self.assertGreater(len(rows), 1)
-        self.assertEqual(ARABIC, " ".join(rtl_text.to_logical(row) for row in rows))
+        self.assertTrue(all(rtl_text.is_visual(row) and measure(row) <= 80 for row in rows), rows)
+        self.assertEqual(ARABIC, "".join(rtl_text.to_logical(row) for row in rows))
+
+    def test_wrapping_keeps_repeated_spaces_at_the_logical_seam(self):
+        first, separator, second = "تم", "  ", "حفظ"
+        source = first + separator + second
+        width = len(first + separator)
+        rows = canvas_rtl.rows(rtl_text.to_visual(source), len, width)
+        self.assertEqual(rows, [rtl_text.to_visual(first), rtl_text.to_visual(second)])
+        self.assertEqual([rtl_text.to_logical(row) for row in rows], [first + separator, second])
 
     def test_has_rtl_is_a_fast_scan_of_hebrew_arabic_and_presentation_forms(self):
         self.assertTrue(canvas_rtl.has_rtl(ARABIC))
@@ -208,9 +244,85 @@ class LineBreakTests(unittest.TestCase):
                 self.assertLessEqual(cut, fits + 1)
         self.assertEqual(text_layout.columns("ทำริกและ"), text_layout.columns("ทำริก" + text_layout.BREAK + "และ"))
 
+    def test_a_latin_word_after_japanese_is_never_cut_inside(self):
+        """2.2.0 review C-S3: a fit inside "Ground" broke it ("「Grou / nd"): only a boundary at the fit itself was
+        looked for. The line ends at the last opportunity before the word, never after an opening bracket."""
+        text = "このチャットはシーン「Ground floor」で作業しています。"
+        for fits in range(text.index("G") + 1, text.index(" ")):
+            with self.subTest(fits=fits):
+                cut = text_layout.line_break(text, fits)
+                self.assertEqual(text.index("「"), cut, "before the bracket, so it starts the next line with its word")
+
+    def test_japanese_after_a_latin_word_breaks_between_its_characters(self):
+        text = "Open Blender設定を開いてください"
+        fits = text.index("を") + 1
+        self.assertEqual(fits, text_layout.line_break(text, fits), "at the fit, between Japanese characters")
+        cut = text_layout.line_break(text, text.index("nder"))
+        self.assertEqual(len("Open "), cut, "inside the Latin word: back to its space")
+
+    def test_brackets_stay_with_their_words(self):
+        text = "请输入名称（例如Blender）然后继续"
+        for fits in range(1, len(text)):
+            with self.subTest(fits=fits):
+                cut = text_layout.line_break(text, fits)
+                self.assertLessEqual(cut, fits)
+                if 0 < cut < len(text):
+                    self.assertNotIn(text[cut], "）", "a closing bracket never starts a line")
+                    self.assertNotIn(text[cut - 1], "（", "an opening bracket never ends one")
+                    inside = text.index("B") < cut < text.index("）")
+                    self.assertFalse(inside and fits >= text.index("B") + len("Blender"), (text[:cut], text[cut:]))
+
     def test_english_keeps_breaking_at_spaces(self):
         text = "Review the exact code before approving."
         self.assertEqual(len("Review the "), text_layout.line_break(text, len("Review the ex")))
+
+    def test_a_separator_after_the_exact_fit_belongs_to_the_previous_row(self):
+        for left, separator, right in (("abc", " ", "def"), ("long", " ", "word"),
+                                       ("Film", "\u2009", "grid"), ("Zoë", "\u2003", "Ivo")):
+            with self.subTest(source=left + separator + right):
+                source = left + separator + right
+                rows = list(text_layout.ltr_row_slices(source, len, len(left)))
+                self.assertEqual(rows, [(left, 0), (right, len(left) + 1)])
+
+    def test_an_exact_fit_consumes_the_entire_soft_separator_run(self):
+        for left, separators, right in (("abc", "  ", "def"), ("灯台", "\u2009 \u200b\u2003", "白波"),
+                                        ("hélio", "\u200b\u200b ", "rayon")):
+            with self.subTest(separators=separators):
+                source = left + separators + right
+                self.assertEqual(list(text_layout.ltr_row_slices(source, len, len(left))),
+                                 [(left, 0), (right, len(left + separators))], "consume the run at the exact fit")
+        source = "Cr\u2003 \u0301xy"
+        rows = list(text_layout.ltr_row_slices(source, len, 2))
+        self.assertEqual(rows[:2], [("Cr", 0), (" \u0301", 3)], "a separator with a mark owns its whole cluster")
+
+    def test_line_break_validates_space_tight_and_emergency_boundaries(self):
+        for value, fits, expected in (
+                ("A \u0301B", 2, 1), ("Q\u2009\u0327Z", 2, 1), ("名 \u0308札", 2, 1),
+                ("「ABC」", 4, 3), ("(XYZ)", 4, 3), ("⟦DEF⟧", 4, 3),
+                ("前「\u200b灯", 3, 1), ("風〔\u200b向〕", 3, 1), ("กก\u200bขข", 4, 3)):
+            with self.subTest(value=value, fits=fits):
+                cut = text_layout.line_break(value, fits)
+                self.assertEqual(cut, expected)
+                self.assertIn(cut, text_layout.cluster_ends(value))
+                self.assertNotIn(value[cut:cut + 1], {"」", ")", "〕", "⟧", "\u0301", "\u0327", "\u0308"})
+
+    def test_an_emergency_cut_uses_only_the_measured_prefix(self):
+        for value, fits, expected in (
+                ("A" + "!" * 80, 5, 5), ("〔灯〕火", 2, 2),
+                ("🧑🏽‍🚀" + "？" * 11, 6, 6), ("(e\u0301)???", 2, 1),
+                ("lengthy word", 4, 4), ("e\u0301", 0, 0)):
+            with self.subTest(value=value, fits=fits):
+                self.assertEqual(text_layout.line_break(value, fits), expected)
+        rows = list(text_layout.ltr_row_slices("A" + "!" * 80, len, 5))
+        self.assertTrue(all(0 < len(row) <= 5 for row, _ in rows))
+        self.assertEqual("".join(row for row, _ in rows), "A" + "!" * 80)
+
+    def test_a_viewport_narrower_than_one_grapheme_keeps_it_whole(self):
+        for cluster in ("e\u0301", "कि", "👩🏽‍💻", "🇯🇵"):
+            with self.subTest(cluster=cluster):
+                self.assertEqual(text_layout.line_break(cluster, 1), len(cluster))
+                self.assertEqual(list(text_layout.ltr_row_slices(cluster + "z", len, 1)),
+                                 [(cluster, 0), ("z", len(cluster))])
 
     def test_native_label_rows_count_wide_characters_twice(self):
         rows = text_layout.label_rows("这是一个很长的中文句子，" * 10, 40)
@@ -222,7 +334,8 @@ class LineBreakTests(unittest.TestCase):
         sentence = " ".join([ARABIC] * 4)
         rows = text_layout.label_rows(rtl_text.to_visual(sentence), 40)
         self.assertGreater(len(rows), 1)
-        self.assertEqual(sentence, " ".join(rtl_text.to_logical(row) for row in rows))
+        self.assertTrue(all(rtl_text.is_visual(row) and text_layout.columns(row) <= 40 for row in rows), rows)
+        self.assertEqual(sentence, "".join(rtl_text.to_logical(row) for row in rows))
 
     def test_a_conversation_title_typed_in_arabic_is_readable_in_a_menu(self):
         title = chat_titles.session_title({"title": ARABIC})
@@ -235,8 +348,11 @@ class CardTests(unittest.TestCase):
 
     def draw(self, box_text):
         matrix, drawn = FakeMatrix(), []
-        state = types.SimpleNamespace(blend_set=lambda *a: None, scissor_test_set=lambda *a: None,
-                                      scissor_set=lambda *a: None)
+        held = [(0, 0, 400, 300)]   # The scissor rectangle, kept as a GPU keeps it.
+        state = types.SimpleNamespace(
+            color_mask_set=lambda *m: None, depth_mask_get=lambda: True, depth_mask_set=lambda value: None,
+            blend_set=lambda *a: None, scissor_test_set=lambda *a: None, scissor_get=lambda: held[0],
+            scissor_set=lambda *a: held.__setitem__(0, a), viewport_get=lambda: (0, 0, 400, 300))
         stubs = {"gpu": types.SimpleNamespace(matrix=matrix, state=state),
                  "blf": types.SimpleNamespace(size=lambda *a: None, dimensions=lambda *a: (10, 10))}
         with patch.dict(sys.modules, stubs), patch.object(ui_text, "language", lambda: "ar"):
@@ -280,9 +396,11 @@ class WiringTests(unittest.TestCase):
                 self.assertIn("finally:", source[source.index("canvas_rtl.begin("):source.index("canvas_rtl.end()")])
 
     def test_each_mirrored_canvas_mirrors_its_pointer(self):
-        for name in ("chat_view.py", "intro.py", "connect_hero.py", "card_host.py"):
+        for name in ("chat_view.py", "intro.py", "connect_hero.py"):
             with self.subTest(module=name):
                 self.assertIn("canvas_rtl.pointer_x(event.mouse_x - region.x, region.width)", self.source(name))
+        # A card is mirrored about its own rectangle, not the view (card_room): its pointer maps about that axis.
+        self.assertIn("canvas_rtl.layout_x(event.mouse_x - region.x, state.axis)", self.source("card_host.py"))
 
     def test_pictures_and_scissors_follow_the_mirror(self):
         for name in ("studio_draw.py", "native_preview_images.py", "connect_hero.py", "welcome_screen.py"):

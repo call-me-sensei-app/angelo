@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Angelo Contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Private closed account-producer diagnostics; no exception text, locals or observed values."""
-PHASES = frozenset({'transport_observe', 'initial_binding', 'create_target', 'attach_target',
+PHASES = frozenset({'transport_observe', 'initial_binding', 'create_target', 'attach_target', 'desktop_viewport',
                    'navigate_fab', 'fab_account_menu', 'navigate_account', 'decode_account',
                    'binding_before_close', 'close_target', 'binding_after_close', 'transport_listing',
                    'listing_preflight', 'listing_account_before', 'listing_navigate',
@@ -22,7 +22,7 @@ REASONS = frozenset({'AUTH_REQUIRED', 'CLOSED', 'USER_SIGN_IN_PENDING', 'ACCOUNT
                     'LISTING_ROW_DOWNLOAD_CONTROL', 'LISTING_LICENSE_AMBIGUOUS', 'LISTING_LICENSE_INVALID',
                     'LISTING_LICENSE_MISSING', 'LISTING_LIBRARY_AMBIGUOUS',
                     'LISTING_BODY_MISSING', 'LISTING_DIALOG_MISSING', 'LISTING_ROWS_MISSING', 'LISTING_GLB_MISSING',
-                    'LISTING_DOCUMENT_LOADING', 'LISTING_DOCUMENT_UNVERIFIED'})
+                    'LISTING_DOCUMENT_LOADING', 'LISTING_DOCUMENT_UNVERIFIED', 'LISTING_PERSON_PROMPT'})
 TYPES = frozenset({'BrowserUnavailable', 'ListingObservationUnavailable', 'AccountPageUnavailable', 'ProfileUnavailable', 'FabError',
                   'AttributeError', 'TypeError', 'ValueError', 'KeyError', 'RuntimeError',
                   'OSError', 'TimeoutError', 'ImportError', 'NameError'})
@@ -78,6 +78,18 @@ def relation_details(value):
     return dict(value)
 
 
+def prompt_details(value):
+    """Title structure of a dialog Fab put in front of the Download dialog (LISTING_PERSON_PROMPT): its tag and the
+    counts of its shown headings (0, 1, or 2 meaning two or more) and whether it is labelled; never any text."""
+    keys={'modal_tag','h1','h2','h3','role_headings','labelled'}
+    if (type(value)is not dict or set(value)!=keys
+        or type(value['modal_tag'])is not str or value['modal_tag']not in ('DIV','SECTION','DIALOG','OTHER')
+        or type(value['labelled'])is not bool
+        or any(type(value[key])is not int or not 0<=value[key]<=2 for key in ('h1','h2','h3','role_headings'))):
+        return None
+    return dict(value)
+
+
 def failure_details(error, phase):
     """Actual traceback location only. Unrecognized metadata is a fixed OTHER marker."""
     trace = []
@@ -103,6 +115,8 @@ def failure_details(error, phase):
     if listing is not None:result['listing']=listing
     relation=relation_details(getattr(error,'listing_relation',None))
     if relation is not None:result['relation']=relation
+    prompt=prompt_details(getattr(error,'listing_prompt',None))
+    if prompt is not None:result['prompt']=prompt
     return result
 
 
@@ -110,7 +124,7 @@ def mapped_failure_details(error, *, phase='transport_observe'):
     """Copy only a closed producer record, otherwise derive the current transport failure."""
     value = getattr(error, 'producer_diagnostic', None)
     if (type(value) is dict and {'schema','phase','type','reason','trace'}<=set(value)<=
-            {'schema','phase','type','reason','trace','listing','relation'}
+            {'schema','phase','type','reason','trace','listing','relation','prompt'}
             and type(value['schema']) is int and value['schema'] == 1
             and type(value['phase']) is str and value['phase'] in PHASES
             and type(value['type']) is str and value['type'] in TYPES | {'OTHER'}
@@ -122,12 +136,15 @@ def mapped_failure_details(error, *, phase='transport_observe'):
                     and type(row['line']) is int and 0 < row['line'] <= 1000000
                     for row in value['trace'])):
         result=dict(value, trace=[dict(row) for row in value['trace']])
-        result.pop('listing',None);result.pop('relation',None)
+        result.pop('listing',None);result.pop('relation',None);result.pop('prompt',None)
         listing=_listing_details(getattr(error,'listing_diagnostic',None))
         if listing is None:listing=_listing_details(value.get('listing'))
         if listing is not None:result['listing']=listing
         relation=relation_details(getattr(error,'listing_relation',None))
         if relation is None:relation=relation_details(value.get('relation'))
         if relation is not None:result['relation']=relation
+        prompt=prompt_details(getattr(error,'listing_prompt',None))
+        if prompt is None:prompt=prompt_details(value.get('prompt'))
+        if prompt is not None:result['prompt']=prompt
         return result
     return failure_details(error, phase)

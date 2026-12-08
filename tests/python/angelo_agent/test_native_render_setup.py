@@ -147,8 +147,10 @@ class CyclesSettingsTests(unittest.TestCase):
 
     def test_the_revision_covers_admitted_settings_the_report_leaves_out(self):
         def scene(**values):
-            properties = {name: NS(type="INT") for name in values}
-            return NS(cycles=NS(bl_rna=NS(properties=properties), **values), bl_rna=NS(properties={"cycles": NS(type="POINTER")}))
+            properties = {name: NS(type="INT", identifier=name, is_readonly=False, is_runtime=True, subtype="NONE",
+                                    array_dimensions=None, is_array=False) for name in values}   # As RNA declares them.
+            return NS(cycles=NS(bl_rna=NS(properties=properties, identifier="CyclesRenderSettings"), **values),
+                      bl_rna=NS(properties={"cycles": NS(type="POINTER", identifier="cycles")}, identifier="Scene"))
 
         first = scene_settings.proven_values(scene(volume_bounces=3, dicing_rate=1.0, samples=64))
         self.assertEqual(first, {"cycles.dicing_rate": 1.0, "cycles.volume_bounces": 3},
@@ -156,7 +158,7 @@ class CyclesSettingsTests(unittest.TestCase):
         self.assertIn("cycles.samples", PROPERTY_PATHS)
         self.assertNotEqual(first, scene_settings.proven_values(scene(volume_bounces=4, dicing_rate=1.0, samples=64)))
         self.assertEqual(scene_settings.proven_values(NS(bl_rna=NS(properties={}))), {}, "A build without Cycles")
-        self.assertEqual(scene_settings.REVISION_VERSION, 6)
+        self.assertEqual(scene_settings.REVISION_VERSION, 7)   # 7: the settings storage digest joined the revision.
 
 
 if __name__ == "__main__":

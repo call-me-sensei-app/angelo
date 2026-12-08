@@ -191,14 +191,14 @@ def checkbox_seen(window):
                                                 in rows][:12], 'popup_buttons_error': error_text,
             'window': {'size': (window.width, window.height), 'place': (window.x, window.y),
                        'pixel_size': system.pixel_size, 'ui_scale': view.ui_scale, 'dpi': system.dpi},
-            'focus': approval_arming.window_state(window.as_pointer()), 'os_cursor': probe.os_cursor(),
+            'focus': approval_arming.window_state(window.session_uid), 'os_cursor': probe.os_cursor(),
             'os_foreground': probe.os_foreground(),
             'pressed': list(qa_input.sent[-3:]), 'pressed_ago': [round(time.monotonic() - t, 2)
                                                                  for t in qa_input.sent_at[-3:]],
             'press_lost': list(qa_input.lost),
             # In region pixels of the region holding the hint's centre (grant_hints._shown), never window pixels.
             'hints_in_region_pixels': {str(k): v for k, v in grant_hints._shown.items()},
-            'guard': _guarded(lambda: _angelo_jobs.window_guard(window.as_pointer())),
+            'guard': _guarded(lambda: _angelo_jobs.window_guard(window)),
             'checkbox_guard': _guarded(lambda: [row for row in _angelo_jobs.popup_button_guards()
                                                  if row['window'] == window.as_pointer() and LABEL in row['text']]),
             'refusals': refusals(), 'readers': readers()}
@@ -317,7 +317,7 @@ def tick():
             return .5
         if phase == 'page':
             target, area, region = prefs_window()
-            if not wait(lambda: page_switch() is not None and prefs_window()[0].as_pointer() in page._modals):
+            if not wait(lambda: page_switch() is not None and prefs_window()[0].session_uid in page._modals):
                 return .2
             if not scroll_into_view(page_switch(), target, area, region):
                 return .3
@@ -357,7 +357,7 @@ def tick():
         if phase == 'forward':
             from angelo_agent import approval_arming
             window = ui.main_window()
-            if not wait(lambda: not approval_arming.window_state(window.as_pointer())[1], 8,
+            if not wait(lambda: not approval_arming.window_state(window.session_uid)[1], 8,
                         lambda: checkbox_seen(window)):
                 return .1
             open_checkbox()
@@ -375,7 +375,7 @@ def tick():
                 # Preferences closes): the window manager's own path, then the person's usual move and press.
                 from _bpy import _angelo_jobs
                 note_seen('before_activation', window)
-                _angelo_jobs.window_activate_simulate(window.as_pointer())
+                _angelo_jobs.window_activate_simulate(window)
                 state['activated'] = True
                 return .3   # Its synthetic move handled, as any event before the person's next one.
             state['refusals'] = len(refusals())

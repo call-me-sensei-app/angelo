@@ -35,9 +35,9 @@ def open_chat():
     window = live_windows.first(bpy.context.window_manager)
     existing = next((area for area in live_windows.areas(window) if console.is_chat(area)), None)
     if existing:
-        ui._main_window_pointer = window.as_pointer()
-        ui._dock_area_pointer = existing.as_pointer()
-        ui._dock_metadata[existing.as_pointer()] = True
+        ui._main_window_uid = window.session_uid
+        ui._dock_area_uid = existing.session_uid
+        ui._dock_widened[existing.session_uid] = True
         ui.setup_chat_area(window, existing)
     else:
         bpy.ops.angelo.open_chat(side="RIGHT")

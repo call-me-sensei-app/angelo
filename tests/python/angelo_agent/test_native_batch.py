@@ -391,7 +391,9 @@ class SchemaTests(unittest.TestCase):
         plan = [{"tool": "angelo_scene_program", "arguments": program(POST, batch(mirror="X"))}]
         self.assertEqual(deferred_references(plan, CLAUDE_CORE_ACTIONS), {}, "no lookup before a batch")
         self.assertEqual(core_operation("batch")["properties"]["parameters"]["description"], batch_spec.PLACEMENT_NOTE)
-        self.assertIn(json.dumps(batch_spec.PLACEMENT_NOTE), json.dumps(native_plan_schema()))
+        from angelo_agent import claude_plan_guidance
+        self.assertIn(batch_spec.PLACEMENT_NOTE, claude_plan_guidance.for_tools(None))
+        self.assertIn(json.dumps(batch_spec.PLACEMENT_NOTE), json.dumps(native_plan_schema(lean=False)))
         # Codex declarations and the strict plan keep it deferred: their reference states it as TypeScript.
         self.assertIn("batch", DEFERRED_ACTIONS)
 

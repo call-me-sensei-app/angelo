@@ -34,6 +34,8 @@
 #include "BLI_listbase.hh"
 #include "BLI_math_rotation_c.hh"
 #include "BLI_string.hh"
+#include "BLI_vector.hh"
+#include "BLI_vector_set.hh"
 
 #include "BLT_translation.hh"
 
@@ -368,6 +370,10 @@ static void pose_slide_apply_linear(tPoseSlideOp &pso,
     float prev_frame, next_frame;
     pose_frame_range_from_id_get(&pso, transformable->owner_id(), &prev_frame, &next_frame);
     for (const FCurve *fcurve : fcurves) {
+      /* A curve's array index is not bounded by the file: one past the property writes nothing. */
+      if (!prev_values.index_range().contains(fcurve->array_index)) {
+        continue;
+      }
       prev_values[fcurve->array_index] = evaluate_fcurve(fcurve, prev_frame);
       next_values[fcurve->array_index] = evaluate_fcurve(fcurve, next_frame);
     }
@@ -456,9 +462,18 @@ static void pose_slide_apply_property_snapshots(tPoseSlideOp &pso,
         /* Property is not animated. */
         continue;
       }
+      const bool is_array = RNA_property_array_check(snapshot.property);
       for (const FCurve *fcurve : fcurves) {
-        prev_frame_values[fcurve->array_index] = evaluate_fcurve(fcurve, prev_frame);
-        next_frame_values[fcurve->array_index] = evaluate_fcurve(fcurve, next_frame);
+        /* A curve's array index is not bounded by the file. A single-value property's curve
+         * writes its one value whatever index it stores (as evaluation does); an index past an
+         * array property writes nothing (both snapshots are copies of the same values, so they
+         * share one range). */
+        const int component = is_array ? fcurve->array_index : 0;
+        if (!prev_frame_values.index_range().contains(component)) {
+          continue;
+        }
+        prev_frame_values[component] = evaluate_fcurve(fcurve, prev_frame);
+        next_frame_values[component] = evaluate_fcurve(fcurve, next_frame);
       }
     }
 
@@ -528,6 +543,10 @@ static void pose_slide_apply_quat(tPoseSlideOp *pso, SlideSubject *slide_subject
   ed::Rotation rot_next_frame = rot_prev_frame;
   Vector<FCurve *> quaternion_fcurves = fcurves_filtered_by_path(slide_subject->fcurves, path);
   for (const FCurve *fcurve : quaternion_fcurves) {
+    /* A curve's array index is not bounded by the file: one past the quaternion writes nothing. */
+    if (fcurve->array_index < 0 || fcurve->array_index >= int(rot_prev_frame.values.size())) {
+      continue;
+    }
     rot_prev_frame.values[fcurve->array_index] = evaluate_fcurve(fcurve, prev_frame);
     rot_next_frame.values[fcurve->array_index] = evaluate_fcurve(fcurve, next_frame);
   }
@@ -1535,6 +1554,23 @@ static void propagate_curve_values(ListBaseT<SlideSubject> *slide_subjects,
 {
   using namespace blender::animrig;
   const KeyframeSettings settings = get_keyframe_settings(true);
+  /* Angelo: deduplicate and sample all newly admitted add-on receiver curves before inserting any
+   * keys so shared Action slots write each receiver F-Curve once with its pre-edit sample, while
+   * base curves keep release-base order and behavior. */
+  VectorSet<FCurve *> unique_extra_fcurves;
+  for (SlideSubject &slide_subject : *slide_subjects) {
+    for (FCurve *fcu : slide_subject.propagate_extra_fcurves) {
+      if (fcu->bezt) {
+        unique_extra_fcurves.add(fcu);
+      }
+    }
+  }
+  Vector<std::pair<FCurve *, float>> sampled_extra_fcurves;
+  sampled_extra_fcurves.reserve(unique_extra_fcurves.size());
+  for (FCurve *fcu : unique_extra_fcurves) {
+    sampled_extra_fcurves.append({fcu, evaluate_fcurve(fcu, source_frame)});
+  }
+
   for (SlideSubject &slide_subject : *slide_subjects) {
     for (FCurve *fcu : slide_subject.fcurves) {
       if (!fcu->bezt) {
@@ -1547,8 +1583,30 @@ static void propagate_curve_values(ListBaseT<SlideSubject> *slide_subjects,
       }
     }
   }
+  for (const auto &[fcu, current_fcu_value] : sampled_extra_fcurves) {
+    for (FrameLink &target_frame : *target_frames) {
+      insert_vert_fcurve(
+          fcu, {target_frame.frame, current_fcu_value}, settings, INSERTKEY_NOFLAGS);
+    }
+  }
 }
 
+static bool has_target_fcurves(const ListBaseT<SlideSubject> *slide_subjects)
+{
+  for (const SlideSubject &slide_subject : *slide_subjects) {
+    for (const FCurve *fcu : slide_subject.fcurves) {
+      if (fcu->bezt) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/* Angelo known 2.3.0 limit (inherited): `BKE_fcurve_bezt_binarysearch_index` and
+ * `insert_vert_fcurve` use `BEZT_BINARYSEARCH_THRESH` (0.01 frames, `BKE_fcurve.hh`), so a
+ * target-source key at 5.005 from frame 5 can be treated as the current key, and inserting at
+ * 5.005 can overwrite an adjacent receiver key at 4.999. */
 static float find_next_key(const ListBaseT<SlideSubject> *slide_subjects, const float start_frame)
 {
   float target_frame = FLT_MAX;
@@ -1653,7 +1711,7 @@ static wmOperatorStatus pose_propagate_exec(bContext *C, wmOperator *op)
   const int mode = RNA_enum_get(op->ptr, "mode");
 
   /* Isolate F-Curves related to the selected bones. */
-  slide_subjects_get(C, &slide_subjects);
+  pose_propagate_subjects_get(C, &slide_subjects);
 
   if (slide_subjects.is_empty()) {
     /* There is a change the reason the list is empty is
@@ -1670,6 +1728,11 @@ static wmOperatorStatus pose_propagate_exec(bContext *C, wmOperator *op)
 
   switch (mode) {
     case POSE_PROPAGATE_NEXT_KEY: {
+      if (!has_target_fcurves(&slide_subjects)) {
+        BKE_report(op->reports, RPT_ERROR, "No keyframed poses to propagate to");
+        slide_subjects_free(&slide_subjects);
+        return OPERATOR_CANCELLED;
+      }
       float target_frame = find_next_key(&slide_subjects, current_frame);
       FrameLink *link = MEM_new_zeroed<FrameLink>("Next Key Link");
       link->frame = target_frame;
@@ -1679,6 +1742,11 @@ static wmOperatorStatus pose_propagate_exec(bContext *C, wmOperator *op)
     }
 
     case POSE_PROPAGATE_LAST_KEY: {
+      if (!has_target_fcurves(&slide_subjects)) {
+        BKE_report(op->reports, RPT_ERROR, "No keyframed poses to propagate to");
+        slide_subjects_free(&slide_subjects);
+        return OPERATOR_CANCELLED;
+      }
       float target_frame = find_last_key(&slide_subjects);
       FrameLink *link = MEM_new_zeroed<FrameLink>("Last Key Link");
       link->frame = target_frame;

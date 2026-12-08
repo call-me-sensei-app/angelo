@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import blender_folders, owned_paths, shared_replace, state_paths, user_copies, version_carry_over
+from .carry_over_links import RELINKING
 
 ANGELO, BLENDER = "Angelo", "Blender"   # Product names, shown as they are.
 FOUND, NONE, SHARED = "found", "none", "shared"
@@ -53,6 +54,7 @@ GPU_STARTUP_RECORD = "angelo-gpu-startup.txt"
 # of snapshots and every native sign-in profile), its carry-over record and lock, and the settings-import backup,
 # which belongs to the version folder it was made in.
 PREVIOUS_LEFT_OUT = frozenset({("config", state_paths.STATE_FOLDER), ("config", state_paths.LEGACY_STATE_FOLDER),
+                               ("config", RELINKING + state_paths.STATE_FOLDER),   # A stopped relink's twin, too.
                                ("config", state_paths.CARRY_OVER_RECORD), ("config", version_carry_over.LOCK),
                                ("config", GPU_STARTUP_RECORD), (ROOT, BACKUP_FOLDER)})
 

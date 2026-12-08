@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import native_programs as native, scene_queries as queries, stage_borrowing  # noqa: E402
-from program_qa_helpers import args_for, no_stages, spent_budget  # noqa: E402
+from program_qa_helpers import FullStore, args_for, no_stages, spent_budget  # noqa: E402
 
 OUT = Path(os.environ["ANGELO_QA_DIR"])
 OUT.mkdir(parents=True, exist_ok=True)
@@ -70,10 +70,11 @@ def fixture(name, count=3):
     return window, obj, materials
 
 
-def program(window, obj, operation=None):
+def program(window, obj, operation=None, *, reads=(), store=None):
     handle = queries.object_handle(obj)
     operation = operation or {"kind": "transform", "parameters": {"location": [1., 2., 3.]}}
-    return native.begin(window, "angelo_scene_program", args_for(window, [dict(operation, target=handle)], writes=[obj]))
+    args = args_for(window, [dict(operation, target=handle)], reads=list(reads), writes=[obj], store=store)
+    return native.begin(window, "angelo_scene_program", args, store=store)
 
 
 def prepared(job):
@@ -136,6 +137,56 @@ def file_backed_bundle_holds_no_live_material():
     remove(obj, materials)
 
 
+def file_backed_grease_pencil_filter_keeps_slot_identity():
+    window = bpy.context.window
+    material = bpy.data.materials.new("Borrowed ink")
+    bpy.data.materials.create_gpencil_data(material)
+    src_mesh = bpy.data.meshes.new("Line source")
+    src_mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+    src_obj = bpy.data.objects.new(src_mesh.name, src_mesh)
+    window.scene.collection.objects.link(src_obj)
+    data = bpy.data.grease_pencils.new("Filtered drawing")
+    data.materials.append(material)
+    drawing = data.layers.new("Ink").frames.new(1).drawing
+    drawing.add_strokes([2])
+    obj = bpy.data.objects.new(data.name, data)
+    window.scene.collection.objects.link(obj)
+    modifier = obj.modifiers.new("LineArt", "LINEART")
+    modifier.source_type = "OBJECT"
+    modifier.source_object = src_obj
+    modifier.target_layer = "Ink"
+    modifier.target_material = material
+    window.view_layer.update()
+    queries.invalidate()
+    job = program(window, obj, reads=[src_obj], store=FullStore())
+    job.backend.memory_staging = False
+    hydrated = None
+    try:
+        suspended = prepared(job)
+        check("filtered_gp_material_was_borrowed", bool(suspended.extras.get(stage_borrowing.BORROWED)))
+        check("filtered_gp_yielded_to_file", bool(suspended.bundle) and suspended.native_owner is None)
+        with bpy.data.libraries.load(suspended.bundle, link=False) as (source, _destination):
+            check("filtered_gp_bundle_contains_no_live_ink", material.name not in source.materials)
+        hydrated = job.backend.resume_stage(suspended)
+        staged_obj = hydrated.objects[queries.object_handle(obj)]
+        check("filtered_gp_hydrates_both_edges_to_live_ink",
+              staged_obj.modifiers[modifier.name].target_material == staged_obj.data.materials[0] == material)
+        job.stage = job.backend.suspend_stage(hydrated, use_memory=False)
+        hydrated = None
+        check("filtered_gp_transform_commits", settle(job).get("ready_to_commit") and job.commit().get("success")
+              and modifier.target_material == obj.data.materials[0] == material
+              and list(obj.location) == [1., 2., 3.] and no_stages())
+    finally:
+        if hydrated is not None:
+            job.backend.discard(hydrated)
+        job.cancel()
+        bpy.data.objects.remove(obj, do_unlink=True)
+        bpy.data.objects.remove(src_obj, do_unlink=True)
+        bpy.data.grease_pencils.remove(data)
+        bpy.data.meshes.remove(src_mesh)
+        bpy.data.materials.remove(material)
+
+
 def live_changes_while_suspended_refuse():
     window, obj, materials = fixture("Stale cube")
     job = program(window, obj)
@@ -175,11 +226,37 @@ def writers_still_clone():
     remove(obj, materials)
 
 
+def shared_data_copy_uses_its_source_uid():
+    window = bpy.context.window
+    mesh = bpy.data.meshes.new("Shared mesh")
+    mesh.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    objects = [bpy.data.objects.new(name, mesh) for name in ("First user", "Second user")]
+    for obj in objects:
+        window.scene.collection.objects.link(obj)
+    window.view_layer.update()
+    moves = [{"kind": "transform", "target": queries.object_handle(obj), "parameters": {"location": [index, 1, 0]}}
+             for index, obj in enumerate(objects)]
+    job = native.begin(window, "angelo_scene_program", args_for(window, moves, writes=objects))
+    try:
+        stage = prepared(job)
+        check("one_copy_of_shared_data_is_keyed_by_source_uid",
+              set(stage.extras.get("_cow_data_clones", {})) == {mesh.session_uid})
+        check("object_only_commit_keeps_shared_live_mesh", settle(job).get("ready_to_commit")
+              and job.commit().get("success") and all(obj.data == mesh for obj in objects))
+    finally:
+        job.cancel()
+        for obj in objects:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        bpy.data.meshes.remove(mesh)
+
+
 try:
     borrowed_and_committed()
     file_backed_bundle_holds_no_live_material()
+    file_backed_grease_pencil_filter_keeps_slot_identity()
     live_changes_while_suspended_refuse()
     writers_still_clone()
+    shared_data_copy_uses_its_source_uid()
     report["success"] = True
 except Exception:
     report["error"] = traceback.format_exc()

@@ -39,12 +39,22 @@ from .ui_text import iface_, n_
 WAITING = n_("Waiting for your approval: {action}")
 UNTIL = n_("Waits for your answer until {time}")
 CARD_ROLES = frozenset({"approval", "flow_approval", "approval_plain"})   # chat_blocks.cards, chat_guard.APPROVALS.
-BUTTONS = 64   # From a card's bottom edge: its action row (chat_card_draw.BUTTON_Y + BUTTON_H, with a margin).
+# Under the action row: the card's padding (chat_card_draw.BUTTON_Y, pinned equal by test_native_approval_wait). Scrolled
+# past the transcript's bottom by up to this much, the row is still whole in view, so no pointer names it: the pill,
+# a cover, holds every grant (2.2.0: a short chat at 1.5x in Arabic had the pill over a card whose Approve was on
+# screen; Codex b54b5e18e7b MUST 7: at 22, a row 25 points up was whole yet held).
+UNDER = 26
+ROW_H = 30   # The action row's height: chat_card_draw.BUTTON_H, and the Generation Flow card's buttons.
 SCRIPTS = frozenset({"angelo_execute_python"})
 SHIELD_SECONDS = 1.0   # After a pill's click: Blender's longest double-click time (Preferences > Input, 1000 ms).
+# The pill's lower edge is POINTER_TOP below the transcript's top edge and it is POINTER_HEIGHT high (8 to 43 px down);
+# a card opened at its top starts POINTER_ROOM down, so the pill never covers its first row (2.2.0 audit MW-10).
+POINTER_TOP, POINTER_HEIGHT = 43, 35
+POINTER_ROOM = POINTER_TOP + 8
 PAD = 12   # Around the pill's spot: past Blender's largest default drag threshold (Preferences > Input, mouse 3 px).
 _shield_pending = {}  # Chat -> exact waiting card; blocked until its first guarded draw.
 _reveal = {}   # Chat id -> the card the next draw of that chat scrolls into view (a pointer's or a rail tile's click).
+_reveal_start = set()   # Chat ids whose pending reveal opens the chat at its card (request_reveal start).
 _reviews = {}  # Chat id -> (its waiting call's id, any part of the card in view, its code or details open), as drawn.
 _front = [False]   # Whether the person's last input went to an Angelo window (``note_event``).
 
@@ -175,17 +185,21 @@ def until_text(call, wall=None, now=None):
 
 # The way to the card --------------------------------------------------------------------------------------------
 
-def place(state, controller, blocks, scroll, visible):
+def place(state, controller, blocks, scroll, visible, clip=None):
     """The transcript's scroll for this draw: where the card's action row would be shown, when a pointer's or a
     rail tile's click asked for it (``reveal``). Records where the card is for ``draw_pointer``. ``scroll`` is
     measured up from the newest row (``chat_view``), ``blocks`` are the drawn ``(role, message, rows, height,
-    identity, bubble)`` and ``visible`` the transcript's height. Never raises: the scroll unchanged instead."""
+    identity, bubble)`` and ``visible`` the transcript's layout height (its scroll limit); ``clip`` is its painted
+    height (chat_view's scissor: the layout height plus its scroll padding), which a row must lie within to be seen
+    whole. Never raises: the scroll unchanged instead."""
     from .chat_guard import call
     state.pop("approval_pointer", None)
-    return call("The approval pointer", _place, state, controller, blocks, scroll, visible, default=scroll)
+    return call("The approval pointer", _place, state, controller, blocks, scroll, visible,
+                visible if clip is None else clip, default=scroll)
 
 
-def _place(state, controller, blocks, scroll, visible):
+def _place(state, controller, blocks, scroll, visible, clip=None):
+    clip = visible if clip is None else clip
     identity = controller.state["id"]
     if state.get("session") not in (None, identity):
         _reviews.pop(state["session"], None)   # Another chat was drawn here last: nobody sees its card now.
@@ -195,7 +209,8 @@ def _place(state, controller, blocks, scroll, visible):
     # An earlier card or request cannot redirect a later request, even if its call ID is reused.
     if waiting is None or (identity in _reveal and not _same_reveal(_reveal[identity], waiting, controller)):
         _reveal.pop(identity, None)
-    if identity in _shield_pending and state.get("message_viewport"):
+        _reveal_start.discard(identity)
+    if identity in _shield_pending and (state.get("message_viewport") or (0, 0, 0, 0))[3] > 0:   # A drawn view
         state["approval_shield"] = (state["message_viewport"], None)
         _shield_pending.pop(identity, None)
     if waiting is None:
@@ -211,14 +226,86 @@ def _place(state, controller, blocks, scroll, visible):
         below += block[3]
     else:   # Its card is not drawn yet (a program's rows still being prepared): a reveal waits for it.
         return scroll
-    if _reveal.pop(identity, None) is not None:
-        scroll = below   # The card's bottom edge at the transcript's bottom: its buttons in view.
-    shown = max(0, min(scroll, sum(block[3] for block in blocks) - visible))   # As chat_view clamps it.
+    # Judged on the painted clip (what the person sees), never the layout height (reviews of 69b27d9a1cc and
+    # 1848bf65da7). R12's placement first: the card's bottom at the transcript's bottom, or its action row's when the
+    # row would be cut (MUST 6). Only a card taller than the clip, opened at its top, moves on, and keeps the pill's
+    # room above it only as far as pointer_room allows.
+    if clip > 0:   # A transcript that paints nothing keeps its reveal pending until it has room.
+        start = identity in _reveal_start
+        _reveal_start.discard(identity)
+        if _reveal.pop(identity, None) is not None:
+            under = action_under(block)
+            scroll = below if under + ROW_H <= clip else below + under
+            if start and block[3] > clip >= POINTER_TOP:   # Its top (chips and title) at the top, under the pill's
+                scroll = below + block[3] - clip + pointer_room(clip)   # room when the pill and a row of it fit
+                # (2.2.0 MW-6); a transcript too short to draw the pill opens at its action row instead.
+    total = sum(block[3] for block in blocks)
+    # Whether the pill shows is judged at chat_view's clamp without the pill's own room (top_room): judged with it,
+    # the room the pill adds would decide that the pill shows. Once it shows, the view is clamped with its room.
+    shown = max(0, min(scroll, total - visible))
+    # The card's action row as it is painted (its own offset from the block's bottom, its height), against the view
+    # exactly: the pill, a cover, holds every grant, so it shows only while that row is cut (Codex 5c943aa4dd4 MUST 7).
+    row = below + action_under(block)
+    pointed = not (shown <= row and row + ROW_H <= shown + clip)   # The painted clip, not the scroll's padding.
+    if pointed:
+        state["approval_pointer"] = (waiting.id, label(controller), below < shown)
+        shown = max(0, min(scroll, max_scroll(state, total, visible, clip)))
     _reviews[identity] = (waiting.id, below < shown + visible and below + block[3] > shown,
                           ("approval", waiting.id) in state.get("expanded", ()))   # For review_hold.
-    if not shown <= below <= shown + max(0, visible - BUTTONS):
-        state["approval_pointer"] = (waiting.id, label(controller), below < shown)
     return scroll
+
+
+def action_under(block):
+    """How far above its block's bottom a card's action row starts: the standard and plain cards draw it at
+    ``chat_card_draw.BUTTON_Y`` (``UNDER``); a Generation Flow card records its own, as laid out (``chat_blocks``)."""
+    measured = block[1].get("action_under") if isinstance(block[1], dict) else None
+    return measured if isinstance(measured, (int, float)) else UNDER
+
+
+def pointer_room(clip):
+    """The room kept above the transcript's rows for the pill: ``POINTER_ROOM`` when the painted clip holds the pill
+    and an action row's height of the card under it, else none (the card at the top, under a pill drawn over it or,
+    below ``POINTER_TOP``, no pill at all)."""
+    return POINTER_ROOM if clip >= POINTER_ROOM + ROW_H else 0
+
+
+def top_room(state, total, visible, clip=None):
+    """The room the transcript keeps above its oldest row: ``pointer_room`` of this draw's painted ``clip`` (the layout
+    height when not given) whenever the pill shows, so the pill never covers that row, a tall card with nothing above
+    it included (break-it delta3 NIT-6), and a history that fits too (review of 88fd0b3ec49: it was kept only for one
+    that overflowed); else none. Read from the clip each time, never kept: a resize changes it at once, another
+    chat's pill included (review of 1848bf65da7). ``total`` and ``visible`` stay for its callers' symmetry."""
+    if not state.get("approval_pointer"):
+        return 0
+    return pointer_room(visible if clip is None else clip)
+
+
+def geometry(state, total, visible, clip=None):
+    """The transcript's one layout rule: ``(layout, limit)``, how far above its floor the top of its rows lies at
+    scroll 0, and how far it may scroll, for ``total`` of rows, a ``visible`` layout height and a painted ``clip``
+    (``visible`` when not given). No pill: R12's own, ``(max(total, visible), max(0, total - visible))``. While the
+    pill shows, every number comes from the painted space under its room (``top_room``): rows that fit that space
+    lie in it, under the room, and never scroll; rows that don't start at the floor and scroll until the oldest
+    lies just under the room (reviews of 88fd0b3ec49 and e804fc77642; swept in test_native_approval_wait)."""
+    room = top_room(state, total, visible, clip)
+    if not room:
+        return max(total, visible), max(0, total - visible)
+    space = (visible if clip is None else clip) - room
+    if total <= space:
+        return min(visible, space), 0
+    return total, total - space
+
+
+def layout_height(state, total, visible, clip=None):
+    """chat_view's top of rows at scroll 0 (``geometry``)."""
+    return geometry(state, total, visible, clip)[0]
+
+
+def max_scroll(state, total, visible, clip=None):
+    """chat_view's scroll limit (``geometry``). Clamped before ``place`` with the last draw's pill, so a tall card
+    opened at its top stays under the pill on every later draw (approval_title@narrow), and after it with this
+    draw's."""
+    return geometry(state, total, visible, clip)[1]
 
 
 def reveal(state, controller):
@@ -227,7 +314,8 @@ def reveal(state, controller):
     allow can lie under it, and a double-click's second press must never answer a card the person has not seen
     (break-it P1). Timed from the draw, not the click: a stall before it never shortens the shield."""
     request_reveal(controller.state["id"], awaiting(controller), controller=controller)
-    spot = next((rect for rect, action, _value in state.get("hits", ()) if action == "approval_reveal"), None)
+    spot = state.get("approval_pointer_drawn") or next(   # The pill as painted, never a fragment a cover left of it.
+        (rect for rect, action, _value in state.get("hits", ()) if action == "approval_reveal"), None)
     if spot is not None:   # Padded past Blender's drag threshold: a hand drifting between the two presses.
         x, y, width, height = spot
         state["approval_shield"] = ((x - PAD, y - PAD, width + 2 * PAD, height + 2 * PAD), None)
@@ -246,9 +334,14 @@ def _same_reveal(target, waiting, controller):
             and fence == _request_fence(controller))
 
 
-def request_reveal(session_id, waiting, *, shield=False, controller=None):
-    """A rail tile's click on a chat whose card ``waiting`` waits: shown, it opens at that card (never a later one)."""
+def request_reveal(session_id, waiting, *, shield=False, controller=None, start=False):
+    """A rail tile's click on a chat whose card ``waiting`` waits: shown, it opens at that card (never a later one).
+    ``start``: the chat is being opened at the card, so one taller than the transcript shows from its top (what it
+    asks) rather than its buttons, which a pointer's click (``reveal``) brings into view (2.2.0 audit MW-6)."""
+    _reveal_start.discard(session_id)
     if waiting is not None:
+        if start:
+            _reveal_start.add(session_id)
         try:
             target = weakref.ref(waiting)
         except TypeError:  # Lightweight test/embedded call objects may not support weak references.
@@ -267,17 +360,19 @@ def draw_pointer(state, width, top):
     rows, whose hits come earlier. Never raises (``chat_guard``)."""
     import time
     found, shield = state.get("approval_pointer"), state.get("approval_shield")
+    state.pop("approval_pointer_drawn", None)
     if shield and shield[1] is None:   # The first draw showing the revealed card: the shield's second starts now.
         shield = state["approval_shield"] = (shield[0], time.monotonic() + SHIELD_SECONDS)
-    if found:
+    viewport = state.get("message_viewport")
+    if found and (viewport is None or viewport[3] >= POINTER_TOP):
         from .chat_guard import call
-        call("The approval pointer", _draw_pointer, state, width, top - 43, found)
+        call("The approval pointer", _draw_pointer, state, width, top - POINTER_TOP, found)
     if shield and time.monotonic() < shield[1]:   # Over everything, the pill too, inside the transcript only (never
         from .canvas_controls import INERT        # the usage bar or the pills under it): an inert hit, never drawn
         from .chat_hit_testing import clip_rect   # or focused, and no hit at all once lapsed (canvas_controls.live).
-        x, y, _w, _h = shield[0]
-        rect = clip_rect(shield[0], state.get("message_viewport") or (x, y, shield[0][2], top - y))
-        if rect is not None:
+        x, y, _w, _h = shield[0]   # No cover (chat_covers): the revealed card's Approve stays C's region under it, so
+        rect = clip_rect(shield[0], state.get("message_viewport") or (x, y, shield[0][2], top - y))   # C's own
+        if rect is not None:   # second of arming runs with this one and Approve answers as soon as both pass.
             state["hits"].insert(0, (rect, INERT, shield[1]))
     elif shield:
         state.pop("approval_shield", None)
@@ -294,12 +389,14 @@ def _draw_pointer(state, width, y, found):
     shown = view.elide(text, room, 14)
     pill_width = min(width - 32, 34 + _measure(shown, 14) + 16 + _measure(arrow, 14) + 14)
     x = (width - pill_width) / 2
-    view.shape(x, y, pill_width, 35, LINE, 14)
-    view.shape(x + 1, y + 1, pill_width - 2, 33, PANEL, 13)
+    view.shape(x, y, pill_width, POINTER_HEIGHT, LINE, 14)
+    view.shape(x + 1, y + 1, pill_width - 2, POINTER_HEIGHT - 2, PANEL, 13)
     view.shape(x + 14, y + 13, 9, 9, AMBER, 4)
     view.text(shown, x + 34, y + 12, 14, TEXT)
     view.text(arrow, x + pill_width - 14 - _measure(arrow, 14), y + 12, 14, AMBER)
-    state["hits"].insert(0, ((x, y, pill_width, 35), action, call_id))
+    from .chat_covers import cover   # Over transcript rows: what lies under the pill is no hit, here or in C.
+    cover(state, (x, y, pill_width, POINTER_HEIGHT), own=[((x, y, pill_width, POINTER_HEIGHT), action, call_id)])
+    state["approval_pointer_drawn"] = (x, y, pill_width, POINTER_HEIGHT)   # Its shield pads the pill as painted.
 
 
 # A card being reviewed does not expire -------------------------------------------------------------------------

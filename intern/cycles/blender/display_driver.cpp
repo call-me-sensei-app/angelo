@@ -374,6 +374,10 @@ BlenderDisplayDriver::BlenderDisplayDriver(blender::RenderEngine &b_engine,
       display_shader_(BlenderDisplayShader::create(b_engine, b_scene)),
       tiles_(make_unique<Tiles>())
 {
+  /* Angelo: a viewport shows nothing of the scene until its first result (main thread here). */
+  if (b_rv3d_ && !background_) {
+    b_engine_.angelo_first_result_pending = true;
+  }
   /* Create context while on the main thread. */
   gpu_context_create();
 }
@@ -522,6 +526,7 @@ void BlenderDisplayDriver::update_end()
   else {
     update_tile_texture_pixels(tiles_->current_tile);
   }
+  has_result_ = true;
 
   /* Ensure GPU fence exists to synchronize upload. */
   blender::GPU_fence_signal(gpu_upload_sync_);
@@ -769,6 +774,12 @@ void BlenderDisplayDriver::draw(const Params &params)
   }
 
   gpu_context_lock();
+
+  /* Angelo: under the lock an upload (update_begin .. update_end) cannot land between this read and the draw, so the
+   * frame that first shows a result is the frame that clears the flag. */
+  if (b_rv3d_ && !background_) {
+    b_engine_.angelo_first_result_pending = !has_result_;
+  }
 
   if (need_zero_) {
     /* Texture is requested to be cleared and was not yet cleared.

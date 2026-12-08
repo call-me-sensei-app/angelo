@@ -78,8 +78,10 @@ def scene_signature(scene, targets=None):
         vertices, geometry = (len(data.vertices) if mesh else 0), ""
         if mesh and vertices <= vertex_budget:
             coordinates = array('f', [0]) * (vertices * 3)
-            with script_mesh_check.reading(data):   # A read: the mesh's seals stay as they were.
-                data.vertices.foreach_get("co", coordinates)
+            from . import native_fingerprint
+            if not native_fingerprint.mesh_attribute_read(data, 'position', 'POINT', 'FLOAT_VECTOR', coordinates):
+                with script_mesh_check.reading(data):   # A read: the mesh's seals stay as they were.
+                    data.vertices.foreach_get("co", coordinates)
             geometry = hashlib.blake2b(coordinates,digest_size=32).hexdigest()
             vertex_budget -= vertices
         elif mesh:

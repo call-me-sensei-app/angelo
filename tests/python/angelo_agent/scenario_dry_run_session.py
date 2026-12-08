@@ -33,7 +33,11 @@ import bpy
 assert "--factory-startup" in sys.argv and not bpy.app.background, "Use the dry-run launcher's disposable GUI process"
 assert os.environ.get("ANGELO_SCENARIO_DRY_RUN") == "1", "Started only by scenario_dry_run.py"
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parents[2] / "scripts/addons_core"), str(HERE)]
+sys.path.insert(0, str(HERE))
+import eval_addon_source as addon_source  # noqa: E402  Which add-on this process imports (the checkout's or the app's).
+sys.path.remove(str(HERE))
+sys.path[:0] = addon_source.session_paths(HERE, os.environ.get(addon_source.ENV, addon_source.CHECKOUT))
+addon_source.install()
 OUT = Path(os.environ["ANGELO_QA_DIR"])
 TASK_SET = os.environ["ANGELO_EVAL_TASK_SET"]
 
@@ -185,6 +189,7 @@ class ScriptedRuntime:
 
 
 from angelo_agent import controller as controller_module, ui  # noqa: E402
+addon_source.verify()   # The add-on just imported is the one the launcher named.
 
 controller_module.CodexProvider = controller_module.ClaudeProvider = ScriptedRuntime
 ui._authentication.start = lambda *args, **kwargs: None  # No native sign-in status process.

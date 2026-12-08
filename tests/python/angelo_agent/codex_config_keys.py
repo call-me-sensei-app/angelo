@@ -115,11 +115,14 @@ KEYS = {
                              "servers still load (admin policy), under Angelo's pins"),
     "memories": (PINNED, "generate_memories and use_memories false (and features.memories off)"),
     "model": (PINNED, "the endpoint's model (a custom endpoint only; every turn names its model)"),
-    "model_auto_compact_token_limit": (DEFAULT, "the fork's own compaction threshold"),
+    "model_auto_compact_token_limit": (PINNED, "Angelo caps efficient Codex context at 400K (352K auto-compact) by "
+                                               "default; omitted when 1M extended context is opted in"),
     "model_auto_compact_token_limit_scope": (DEFAULT, "the fork's own compaction threshold"),
     "model_catalog_json": (PINNED, "Angelo's catalog for a custom provider's models (an endpoint's mapped models, "
-                                   "a registry connection on Angelo's own wire: Gemini)"),
-    "model_context_window": (PINNED, "the endpoint model's window (a custom endpoint only)"),
+                                   "a registry connection on Angelo's own wire: Gemini, and non-catalog Responses "
+                                   "providers such as MiniMax, Kimi and Grok)"),
+    "model_context_window": (PINNED, "the registry provider or personal endpoint model's window (omitted on "
+                                     "organization endpoints so each mapped model's catalog row scopes its own window)"),
     "model_instructions_file": (DEFAULT, "Angelo's thread/start sends baseInstructions, which replace them"),
     "model_post_turn_compact_threshold_percent": (DEFAULT, "the fork's own compaction threshold"),
     "model_provider": (PINNED, "openai, or the custom endpoint's provider"),

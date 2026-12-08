@@ -145,15 +145,15 @@ static std::optional<BlenderHeader> read_header(MetadataScanReader &reader,
 }
 
 static std::optional<BHead> read_block(MetadataScanReader &reader,
-                                     const BlenderHeader &header,
-                                     MetadataScanBudget &budget)
+                                       const BHeadType bhead_type,
+                                       MetadataScanBudget &budget)
 {
   if (!budget.charge(budget.result.blocks, 1, budget.limits.block_count,
-                      "Block count limit exceeded"))
+                     "Block count limit exceeded"))
   {
     return std::nullopt;
   }
-  const auto block = BLO_readfile_read_bhead(reader.file(), header.bhead_type());
+  const auto block = reader.read_bhead(bhead_type);
   if (!block || block->len < 0 || block->nr < 0 || block->SDNAnr < 0) {
     budget.fail(BLOMetadataScanStatus::INVALID, "Invalid or incomplete block header");
     return std::nullopt;
@@ -165,10 +165,82 @@ static std::optional<BHead> read_block(MetadataScanReader &reader,
   return block;
 }
 
-static std::unique_ptr<SDNA> read_dna(int descriptor,
-                                      uint64_t file_bytes,
-                                      MetadataScanBudget &budget,
-                                      BlenderHeader &header)
+struct TypeState {
+  int code;
+  BLOMetadataScanType *output;
+  uint64_t seen = 0;
+  uint32_t capacity = 0;
+};
+
+/** O(1) open-addressed lookup from 16-bit ID code to index in #types. */
+struct CodeLookup {
+  struct Slot {
+    int code = 0;
+    int index = -1;
+  };
+  std::array<Slot, 128> slots{};
+
+  void init(const std::vector<TypeState> &types)
+  {
+    for (size_t i = 0; i < types.size(); i++) {
+      const int code = types[i].code;
+      uint32_t h = (uint32_t(code) * 2654435761U) & 127U;
+      while (slots[h].index >= 0) {
+        h = (h + 1U) & 127U;
+      }
+      slots[h] = {code, int(i)};
+    }
+  }
+
+  int find(const int code) const
+  {
+    uint32_t h = (uint32_t(code) * 2654435761U) & 127U;
+    while (slots[h].index >= 0) {
+      if (slots[h].code == code) {
+        return slots[h].index;
+      }
+      h = (h + 1U) & 127U;
+    }
+    return -1;
+  }
+};
+
+/** Bounded single-pass ID prefix capture (avoids Pass 2 & Pass 3 for scenes <= 4 MiB prefixes). */
+constexpr size_t SINGLE_PASS_ID_CAPTURE_MAX = 384;
+constexpr size_t SINGLE_PASS_LIB_CAPTURE_MAX = 2048;
+constexpr size_t SINGLE_PASS_BUFFER_CAP = 4 * 1024 * 1024;
+
+struct CapturedBlock {
+  int type_index = -1; /* -1 for ID_LI, >= 0 index into types[] */
+  int sdna_nr = 0;
+  int64_t block_len = 0;
+  int64_t nr = 0;
+  uint32_t data_offset = 0;
+  uint16_t data_bytes = 0;
+};
+
+struct SinglePassCapture {
+  std::vector<CapturedBlock> entries;
+  std::vector<std::byte> storage;
+  bool overflow = false;
+  bool reached_endb = false;
+
+  void mark_overflow()
+  {
+    overflow = true;
+    entries.clear();
+    entries.shrink_to_fit();
+    storage.clear();
+    storage.shrink_to_fit();
+  }
+};
+
+static std::unique_ptr<SDNA> read_dna_and_capture(int descriptor,
+                                                  uint64_t file_bytes,
+                                                  const CodeLookup &code_lookup,
+                                                  MetadataScanBudget &budget,
+                                                  BlenderHeader &header,
+                                                  SinglePassCapture &capture)
 {
   std::unique_ptr<SDNA> dna;
   MetadataScanReader reader(descriptor, file_bytes, budget);
@@ -182,16 +254,29 @@ static std::unique_ptr<SDNA> read_dna(int descriptor,
   }
   header = *decoded_header;
   budget.result.file_version = header.file_version;
-  while (budget.check()) {
-    const auto block = read_block(reader, header, budget);
+  const BHeadType bhead_type = header.bhead_type();
+  const bool is_plain = reader.is_plain();
+  uint32_t block_iter = 0;
+
+  while (true) {
+    if (!is_plain || (block_iter++ & 1023U) == 0U) {
+      if (!budget.check()) {
+        break;
+      }
+    }
+    const auto block = read_block(reader, bhead_type, budget);
     if (!block) {
       break;
     }
     if (block->code == BLO_CODE_ENDB) {
-      budget.fail(BLOMetadataScanStatus::INVALID, "Missing DNA block");
+      if (!dna) {
+        budget.fail(BLOMetadataScanStatus::INVALID, "Missing DNA block");
+        break;
+      }
+      capture.reached_endb = reader.finish();
       break;
     }
-    if (block->code == BLO_CODE_DNA1) {
+    if (block->code == BLO_CODE_DNA1 && !dna) {
       if (uint64_t(block->len) > budget.limits.dna_bytes) {
         budget.fail(BLOMetadataScanStatus::LIMIT_EXCEEDED, "DNA size limit exceeded");
         break;
@@ -202,11 +287,11 @@ static std::unique_ptr<SDNA> read_dna(int descriptor,
       }
       bool dna_limit = false;
       if (!blo::metadata_scan_validate_dna(Span(encoded.data(), encoded.size()),
-                                            budget.limits.dna_entries,
-                                            &dna_limit))
+                                           budget.limits.dna_entries,
+                                           &dna_limit))
       {
         budget.fail(dna_limit ? BLOMetadataScanStatus::LIMIT_EXCEEDED :
-                               BLOMetadataScanStatus::INVALID,
+                                BLOMetadataScanStatus::INVALID,
                     dna_limit ? "DNA table limit exceeded" : "Invalid DNA schema");
         break;
       }
@@ -216,8 +301,13 @@ static std::unique_ptr<SDNA> read_dna(int descriptor,
       if (!dna || dna->pointer_size != header.pointer_size) {
         dna.reset();
         budget.fail(BLOMetadataScanStatus::INVALID, "DNA does not match blend header");
+        break;
       }
-      break;
+      /* If prefix capture already overflowed, Pass 2 will scan to ENDB and validate footers. */
+      if (capture.overflow) {
+        break;
+      }
+      continue;
     }
     if (block->code == BLO_CODE_GLOB && header.file_version > 242) {
       std::array<char, 5> subversion{};
@@ -230,20 +320,44 @@ static std::unique_ptr<SDNA> read_dna(int descriptor,
       if (!reader.skip(uint64_t(block->len) - 4)) {
         break;
       }
+      continue;
     }
-    else if (!reader.skip(uint64_t(block->len))) {
+    if (!capture.overflow && block->code <= 0xFFFF) {
+      const bool is_library = (block->code == ID_LI);
+      const int type_index = is_library ? -1 : code_lookup.find(block->code);
+      if (is_library || type_index >= 0) {
+        const size_t max_cap = is_library ? SINGLE_PASS_LIB_CAPTURE_MAX :
+                                            SINGLE_PASS_ID_CAPTURE_MAX;
+        const size_t want = size_t(std::min<uint64_t>(uint64_t(block->len), max_cap));
+        const size_t entries_bytes = (capture.entries.size() + 1) * sizeof(CapturedBlock);
+        if (want <= SINGLE_PASS_BUFFER_CAP &&
+            capture.storage.size() <= SINGLE_PASS_BUFFER_CAP - want &&
+            entries_bytes <= SINGLE_PASS_BUFFER_CAP - (capture.storage.size() + want))
+        {
+          const uint32_t data_offset = uint32_t(capture.storage.size());
+          capture.storage.resize(data_offset + want);
+          if (want > 0 && !reader.read_exact(capture.storage.data() + data_offset, want)) {
+            break;
+          }
+          if (uint64_t(block->len) > want && !reader.skip(uint64_t(block->len) - want)) {
+            break;
+          }
+          capture.entries.push_back(
+              {type_index, block->SDNAnr, block->len, block->nr, data_offset, uint16_t(want)});
+          continue;
+        }
+        capture.mark_overflow();
+        if (dna) {
+          break;
+        }
+      }
+    }
+    if (!reader.skip(uint64_t(block->len))) {
       break;
     }
   }
   return dna;
 }
-
-struct TypeState {
-  int code;
-  BLOMetadataScanType *output;
-  uint64_t seen = 0;
-  uint32_t capacity = 0;
-};
 
 /** Retain a tail of fixed capacity; reversing it later reproduces native prepend order. */
 static void keep_tail(std::vector<std::string> &names, std::string name, uint32_t capacity)
@@ -257,11 +371,102 @@ static void keep_tail(std::vector<std::string> &names, std::string name, uint32_
   names.push_back(std::move(name));
 }
 
+static bool decode_captured_names(const SinglePassCapture &capture,
+                                  const SDNA &dna,
+                                  const MetadataLayout &layout,
+                                  const BLOMetadataScanRequest &request,
+                                  MetadataScanBudget &budget,
+                                  std::vector<TypeState> &types)
+{
+  const std::byte *base = capture.storage.data();
+  for (size_t i = 0; i < capture.entries.size(); i++) {
+    if ((i & 4095U) == 0U && !budget.check()) {
+      return false;
+    }
+    const CapturedBlock &entry = capture.entries[i];
+    const bool library = (entry.type_index < 0);
+    const int prefix_bytes = library ? layout.library_prefix_bytes : layout.id_prefix_bytes;
+    if (entry.block_len < prefix_bytes || entry.sdna_nr >= dna.structs.size() || entry.nr < 1) {
+      return budget.fail(BLOMetadataScanStatus::INVALID, "Invalid datablock metadata");
+    }
+    const std::byte *prefix = base + entry.data_offset;
+    const char *name = reinterpret_cast<const char *>(prefix + layout.name.offset);
+    const char *end = static_cast<const char *>(std::memchr(name, '\0', layout.name.bytes));
+    short flag = 0;
+    if (layout.flag.offset >= 0) {
+      std::memcpy(&flag, prefix + layout.flag.offset, sizeof(flag));
+    }
+    if (!end || end - name < 2 || (flag & ID_FLAG_LINKED_AND_PACKED)) {
+      continue;
+    }
+    if (library) {
+      if (layout.library_path.offset >= 0) {
+        const char *path = reinterpret_cast<const char *>(prefix + layout.library_path.offset);
+        const char *path_end = static_cast<const char *>(
+            std::memchr(path, '\0', layout.library_path.bytes));
+        if (!path_end) {
+          return budget.fail(BLOMetadataScanStatus::INVALID, "Unterminated library path");
+        }
+        keep_tail(budget.result.library_paths,
+                  std::string(path, path_end),
+                  request.libraries_limit);
+      }
+      continue;
+    }
+    TypeState &type = types[size_t(entry.type_index)];
+    type.output->total++;
+    if (type.capacity && (request.list.empty() || request.offset == 0)) {
+      keep_tail(type.output->names, std::string(name + 2, end), type.capacity);
+    }
+  }
+
+  /* Deep pagination (offset > 0) is also satisfied in memory from the captured prefixes. */
+  if (!request.list.empty() && request.offset > 0) {
+    int target_index = -1;
+    for (size_t t = 0; t < types.size(); t++) {
+      if (types[t].capacity > 0 && request.offset < types[t].output->total) {
+        target_index = int(t);
+        break;
+      }
+    }
+    if (target_index >= 0) {
+      TypeState &target = types[size_t(target_index)];
+      target.seen = 0;
+      for (size_t i = 0; i < capture.entries.size(); i++) {
+        if ((i & 4095U) == 0U && !budget.check()) {
+          return false;
+        }
+        const CapturedBlock &entry = capture.entries[i];
+        if (entry.type_index != target_index) {
+          continue;
+        }
+        const std::byte *prefix = base + entry.data_offset;
+        const char *name = reinterpret_cast<const char *>(prefix + layout.name.offset);
+        const char *end = static_cast<const char *>(std::memchr(name, '\0', layout.name.bytes));
+        short flag = 0;
+        if (layout.flag.offset >= 0) {
+          std::memcpy(&flag, prefix + layout.flag.offset, sizeof(flag));
+        }
+        if (!end || end - name < 2 || (flag & ID_FLAG_LINKED_AND_PACKED)) {
+          continue;
+        }
+        const uint64_t index = target.seen++;
+        const uint64_t reverse_index = target.output->total - 1 - index;
+        if (reverse_index >= request.offset && reverse_index - request.offset < request.limit) {
+          target.output->names.emplace_back(name + 2, end);
+        }
+      }
+    }
+  }
+  return budget.check();
+}
+
 static bool scan_names(int descriptor,
                        uint64_t file_bytes,
                        const BlenderHeader &expected_header,
                        const SDNA &dna,
                        const MetadataLayout &layout,
+                       const CodeLookup &code_lookup,
                        const BLOMetadataScanRequest &request,
                        MetadataScanBudget &budget,
                        std::vector<TypeState> &types,
@@ -279,9 +484,17 @@ static bool scan_names(int descriptor,
   {
     return budget.fail(BLOMetadataScanStatus::INVALID, "Blend header changed between passes");
   }
+  const BHeadType bhead_type = header->bhead_type();
+  const bool is_plain = reader.is_plain();
+  uint32_t block_iter = 0;
   std::vector<std::byte> prefix(size_t(layout.library_prefix_bytes));
-  while (budget.check()) {
-    const auto block = read_block(reader, *header, budget);
+  while (true) {
+    if (!is_plain || (block_iter++ & 1023U) == 0U) {
+      if (!budget.check()) {
+        return false;
+      }
+    }
+    const auto block = read_block(reader, bhead_type, budget);
     if (!block) {
       return false;
     }
@@ -290,20 +503,15 @@ static bool scan_names(int descriptor,
     }
     /* ID codes have two characters; DATA, GLOB, DNA1 and the other block codes have four. Most
      * blocks are DATA, so skip them before looking for a listed type. */
-    TypeState *type = nullptr;
     if (block->code > 0xFFFF) {
       if (!reader.skip(uint64_t(block->len))) {
         return false;
       }
       continue;
     }
-    for (TypeState &candidate : types) {
-      if (candidate.code == block->code) {
-        type = &candidate;
-        break;
-      }
-    }
     const bool library = block->code == ID_LI;
+    const int type_index = library ? -1 : code_lookup.find(block->code);
+    TypeState *type = type_index >= 0 ? &types[size_t(type_index)] : nullptr;
     if (!type && !library) {
       if (!reader.skip(uint64_t(block->len))) {
         return false;
@@ -361,7 +569,6 @@ static bool scan_names(int descriptor,
       }
     }
   }
-  return false;
 }
 
 }  // namespace
@@ -421,14 +628,34 @@ BLOMetadataScanResult BLO_metadata_scan_from_descriptor(int descriptor,
     result.types.clear();
     return result;
   }
+  CodeLookup code_lookup;
+  code_lookup.init(types);
   BlenderHeader header;
-  std::unique_ptr<SDNA> dna = read_dna(descriptor, uint64_t(info.st_size), budget, header);
+  SinglePassCapture capture;
+  std::unique_ptr<SDNA> dna = read_dna_and_capture(
+      descriptor, uint64_t(info.st_size), code_lookup, budget, header, capture);
   const auto layout = dna ? metadata_layout(*dna) : std::nullopt;
   if (!layout) {
     budget.fail(BLOMetadataScanStatus::INVALID, "Required metadata fields are unavailable");
   }
-  else if (scan_names(descriptor, uint64_t(info.st_size), header, *dna, *layout, request,
-                      budget, types, false) && !request.list.empty() && request.offset > 0 &&
+  else if (!capture.overflow && capture.reached_endb && budget.ok() &&
+           layout->id_prefix_bytes <= int(SINGLE_PASS_ID_CAPTURE_MAX) &&
+           layout->library_prefix_bytes <= int(SINGLE_PASS_LIB_CAPTURE_MAX))
+  {
+    decode_captured_names(capture, *dna, *layout, request, budget, types);
+  }
+  else if (budget.ok() &&
+           scan_names(descriptor,
+                      uint64_t(info.st_size),
+                      header,
+                      *dna,
+                      *layout,
+                      code_lookup,
+                      request,
+                      budget,
+                      types,
+                      false) &&
+           !request.list.empty() && request.offset > 0 &&
            std::any_of(types.begin(), types.end(), [&](const TypeState &type) {
              return type.capacity > 0 && request.offset < type.output->total;
            }))
@@ -436,8 +663,16 @@ BLOMetadataScanResult BLO_metadata_scan_from_descriptor(int descriptor,
     for (TypeState &type : types) {
       type.seen = 0;
     }
-    if (scan_names(descriptor, uint64_t(info.st_size), header, *dna, *layout, request,
-                   budget, types, true))
+    if (scan_names(descriptor,
+                   uint64_t(info.st_size),
+                   header,
+                   *dna,
+                   *layout,
+                   code_lookup,
+                   request,
+                   budget,
+                   types,
+                   true))
     {
       for (const TypeState &type : types) {
         if (type.seen != type.output->total) {

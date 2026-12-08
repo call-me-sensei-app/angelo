@@ -68,7 +68,7 @@ def chat():
 
 def view_state():
     from angelo_agent import chat_view
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def press(x, y, kind='LEFTMOUSE'):
@@ -244,7 +244,20 @@ def open_welcome():
 def welcome_point(action, value=None):
     from angelo_agent import intro
     region = viewport()
-    rect = next(r for r, a, v in intro._open["plan"]["hits"] if a == action and (value is None or v == value))
+    plan = intro._open["plan"]
+    rect = next((r for r, a, v in plan["hits"] if a == action and (value is None or v == value)), None)
+    if rect is None and (plan.get("scroll") or {}).get("most"):
+        target = next(((a, v) for _, a, v in plan.get("focus_hits", ())
+                       if a == action and (value is None or v == value)), (action, value))
+        intro._open["follow"] = target
+        area = next((a for a in window().screen.areas if a.session_uid == intro._open.get("area")), None)
+        if area is not None:
+            area.tag_redraw()
+        with bpy.context.temp_override(window=window()):
+            bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
+        rect = next((r for r, a, v in intro._open["plan"]["hits"]
+                     if a == action and (value is None or v == value)), None)
+    assert rect is not None, f"welcome control {(action, value)!r} not in hits"
     return qa_hit.point(qa_hit.PIXELS, region, rect)
 
 

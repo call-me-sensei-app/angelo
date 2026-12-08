@@ -40,11 +40,20 @@ class DeclaredTests(unittest.TestCase):
         self.assertEqual(stale, [], "declares harness but never uses it")
 
     def test_a_background_suite_with_the_harness_gets_the_flag_and_others_do_not(self):
+        """The flag goes only to a suite that declares why: the harness, or event simulation it asserts or calls."""
         for suite in manifest.SUITES:
             if suite.host_args or suite.needs_window:
                 continue
             with self.subTest(suite=suite.script):
-                self.assertEqual(harness.FLAG in command(suite), suite.harness is True)
+                self.assertEqual(harness.FLAG in command(suite), suite.harness is True or suite.event_simulate)
+
+    def test_no_suite_passes_the_flag_outside_its_declaration(self):
+        """extra_args cannot carry it: the runner passes it from the declarations above, so the check sees it."""
+        self.assertEqual([suite.script for suite in manifest.SUITES if harness.FLAG in suite.extra_args], [])
+
+    def test_a_suite_that_proves_the_harness_refused_never_gets_the_flag(self):
+        self.assertEqual([suite.script for suite in manifest.SUITES if suite.harness is False and suite.event_simulate],
+                         [])
 
     def test_a_windowed_suite_with_the_harness_gets_the_flag(self):
         for suite in manifest.SUITES:

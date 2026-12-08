@@ -329,23 +329,53 @@ class NativeSourceTests(unittest.TestCase):
         source = (ROOT / "intern/cycles/device/metal/bvh.mm").read_text(encoding="utf-8")
         self.assertIn("bool acquire(const size_t bytes_to_be_wired, Progress &progress)", source)
         self.assertIn("bool wait_for_all(Progress &progress)", source)
-        self.assertEqual(source.count("if (progress.get_cancel()) {\n        return false;"), 2)
+        acquire_body = source[source.index("bool acquire(const size_t bytes_to_be_wired, Progress &progress)"):]
+        acquire_body = acquire_body[:acquire_body.index("\n  bool would_throttle(", 10)]
+        wait_body = source[source.index("bool wait_for_all(Progress &progress)"):]
+        wait_body = wait_body[:wait_body.index("\n} g_bvh_build_throttler;", 10)]
+        # Both throttler waits check cancel and flush uncommitted pending BLAS batches outside the
+        # throttler lock so pending batches can never pin wired_memory > 0 and deadlock a waiter.
+        for label, body in (("acquire", acquire_body), ("wait_for_all", wait_body)):
+            self.assertIn("flush_pending_blas_builds();", body, label)
+            self.assertIn("progress.get_cancel()", body, label)
+            self.assertLess(body.index("lock.unlock();\n      flush_pending_blas_builds();"),
+                            body.index("cond_var.wait_for("), label)
+        self.assertIn("g_bvh_build_batcher.flush_all();", source)
         self.assertIn("if (!g_bvh_build_throttler.wait_for_all(progress)) {", source)
-        self.assertEqual(source.count("if (!g_bvh_build_throttler.acquire(wired_size, progress)) {"), 3)
-        # Acquire comes before any command buffer exists: an uncommitted command buffer that is dropped still runs
-        # its completion handlers on deallocation (macOS 26), which would release every buffer a second time.
+
+        # Per-geometry BLAS builders delegate to the shared batcher without creating a command buffer
+        # before admission (an uncommitted command buffer dropped on cancel still runs its completion
+        # handlers on deallocation in macOS 26).
         for name in ("build_BLAS_mesh", "build_BLAS_hair", "build_BLAS_pointcloud"):
             body = source[source.index("bool BVHMetal::%s(" % name):]
             body = body[:body.index("\nbool BVHMetal::", 10)]
-            self.assertLess(body.index("g_bvh_build_throttler.acquire(wired_size, progress)"),
-                            body.index("[queue commandBuffer]"), name)
-        # Completion handlers write only through the build owner, never through a BVH a cancel may have freed.
-        handlers = re.findall(r"addCompletedHandler:\^\(id<MTLCommandBuffer> /\*command_buffer\*/\) \{(.*?)\}\];",
-                              source, re.S)
-        self.assertTrue(handlers)
-        self.assertFalse([h for h in handlers if re.search(r"(?<!built_)set_accel_struct\(", h)])
-        self.assertEqual(source.count("set_built_accel_struct(owner, "), 6)
+            self.assertIn("g_bvh_build_batcher.enqueue(mtl_device, queue, std::move(item), progress)", body, name)
+            self.assertNotIn("commandBuffer]", body, name)
+
+        # In the shared batcher, acquire() runs strictly before any command buffer is created in
+        # commit_batch(), with RAII credit ownership releasing credits & resources exactly once on
+        # cancellation, nil encoder/command-buffer failure, or completion.
+        batcher_body = source[source.index("struct API_AVAILABLE(macos(11.0)) BVHMetalBLASBatcher"):]
+        batcher_body = batcher_body[:batcher_body.index("\n} g_bvh_build_batcher;", 10)]
+        self.assertIn("if (!g_bvh_build_throttler.acquire(item.wired_size, progress)) {", batcher_body)
+        self.assertLess(batcher_body.index("g_bvh_build_throttler.acquire(item.wired_size, progress)"),
+                        batcher_body.index("commandBuffer]"))
+        self.assertIn("item.credit_acquired = true;", batcher_body)
+        self.assertIn("pending_device = [mtl_device retain];", batcher_body)
+        self.assertIn("pending_queue = [queue retain];", batcher_body)
+        self.assertIn("if (!accelCommands || !accelEnc) {", batcher_body)
+        self.assertIn("release_credit();", source)
+
+        # Completion handlers write only through the build owner, never through a BVH a cancel may
+        # have freed; BVHMetal::~BVHMetal clears the owner and flushes pending batches.
+        self.assertEqual(batcher_body.count("addCompletedHandler:^(id<MTLCommandBuffer>"), 2)
+        commit_body = batcher_body[batcher_body.index("static void commit_batch("):]
+        self.assertIsNone(re.search(r"(?<!built_)set_accel_struct\(", commit_body))
+        self.assertGreaterEqual(commit_body.count("set_built_accel_struct("), 5)
+        self.assertIn("record_build_failure(", commit_body)
         self.assertIn("build_owner->bvh = nullptr;", source)
+        self.assertIn("flush_pending_blas_builds();",
+                      source[source.index("BVHMetal::~BVHMetal()"):source.index("BVHMetal::~BVHMetal()") + 350])
 
     def test_only_the_jobs_own_break_check_reads_its_deadline_and_its_end_clears_it(self):
         render = (ROOT / "source/blender/editors/render/render_internal.cc").read_text(encoding="utf-8")
@@ -360,7 +390,8 @@ class NativeSourceTests(unittest.TestCase):
         self.assertIn("job_deadline_passed(WM_JOB_TYPE_OBJECT_BAKE, uid)", bake)
         self.assertIn("RE_test_break_cb(re, POINTER_FROM_UINT(bkr->scene->id.session_uid), bake_break);", bake)
         free = bake[bake.index("static void bake_freejob("):]
-        self.assertIn("job_deadline_job_ended(WM_JOB_TYPE_OBJECT_BAKE, bkr->scene->id.session_uid)",
+        self.assertIn("bkr->angelo_scene_uid = bkr->scene->id.session_uid;", bake)
+        self.assertIn("job_deadline_job_ended(WM_JOB_TYPE_OBJECT_BAKE, bkr->angelo_scene_uid)",
                       free[:free.index("\n}\n")])
         # Review round 2: a render job killed before it ran gets only its free (P4); the bake's Render outlives the
         # bake, so its break check drops the handle to the freed job data (P1).

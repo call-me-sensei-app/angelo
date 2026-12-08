@@ -5,6 +5,7 @@ import suite_isolation  # noqa: F401  First: no real provider login.
 
 import ast
 import contextlib
+import os
 from pathlib import Path
 import stat
 import sys
@@ -13,8 +14,11 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[3]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'scripts/addons_core'))
+import module_namespace  # noqa: E402
 from angelo_agent import clipboard_image, draft_overflow, live_windows, private_roots  # noqa: E402
 
 
@@ -88,8 +92,7 @@ class ChatCallbacks(unittest.TestCase):
         namespace = dict(held_window=lambda: current[0], context=SimpleNamespace(temp_override=override),
                          area=object(), region=object(), bpy=SimpleNamespace(context=object()), controller=object(),
                          _clicked=lambda *args: dispatched.append(args[1:]))   # A key's control goes through _clicked.
-        exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
-        activate = namespace['activate_control']
+        activate = module_namespace.exec_slice(path, node, namespace)['activate_control']
         activate('send', None)
         current[0] = None  # The actual window_ref's retired/replaced-document result.
         activate('approve', 'call')
@@ -102,10 +105,10 @@ class ChatCallbacks(unittest.TestCase):
         from angelo_agent import chat_history
         path, tree = self.source()
         node = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'animate_popovers')
-        area = lambda pointer: SimpleNamespace(as_pointer=lambda: pointer, regions=[])
+        area = lambda pointer: SimpleNamespace(as_pointer=lambda: pointer, session_uid=pointer, regions=[])
         first, second = area(101), area(202)
-        a = SimpleNamespace(screen=SimpleNamespace(areas=[first]), as_pointer=lambda: 1)
-        b = SimpleNamespace(screen=None, as_pointer=lambda: 2)
+        a = SimpleNamespace(screen=SimpleNamespace(areas=[first]), as_pointer=lambda: 1, session_uid=1)
+        b = SimpleNamespace(screen=None, as_pointer=lambda: 2, session_uid=2)
         manager = SimpleNamespace(windows=[a, b])
         views = {101: {'session': 'chat-a'}, 202: {'session': 'chat-b', 'draft': 'unsent'}}
         scrolls = {(101, 'chat-a'): 3, (202, 'chat-b'): 7}
@@ -119,8 +122,7 @@ class ChatCallbacks(unittest.TestCase):
                              live_windows=live_windows, bpy=SimpleNamespace(context=SimpleNamespace(
                                  window_manager=manager, preferences=SimpleNamespace(view=SimpleNamespace(
                                      use_reduce_motion=True)))))
-            exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
-            tick = namespace['animate_popovers']
+            tick = module_namespace.exec_slice(path, node, namespace)['animate_popovers']
             tick()
             self.assertEqual(views[202]['draft'], 'unsent')
             self.assertEqual(scrolls[(202, 'chat-b')], 7)
@@ -131,6 +133,44 @@ class ChatCallbacks(unittest.TestCase):
             tick()
             self.assertEqual(set(views), {101})
             self.assertEqual(scrolls, {(101, 'chat-a'): 3})
+
+    def test_slice_helper_lists_and_rejects_unsupplied_free_names(self):
+        path, tree = self.source()
+        node = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+                    and node.name == 'activate_control')
+        self.assertIn('held_window', module_namespace.free_names(node))
+        with self.assertRaisesRegex(NameError, 'held_window'):
+            module_namespace.exec_slice(path, node, {})
+
+    def test_slice_helper_reads_forward_references_and_runs_only_needed_initializers(self):
+        # Review ag1-0322 S5: a function calling one defined later in the same slice reads it at call time (no false
+        # missing name), and a module initializer the slice never reads never runs, even when preflight then fails.
+        source = (
+            "import os\n"
+            "SIDE = os.environ.setdefault('ANGELO_TEST_SLICE_SIDE_EFFECT', 'ran')\n"   # Must never run here.
+            "LIMIT = 3\n"
+            "def first(n):\n"
+            "    return second(n) + LIMIT\n"
+            "def second(n):\n"
+            "    return n * 2\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'module.py'
+            path.write_text(source, encoding='utf-8')
+            tree = ast.parse(source)
+            slice_ = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+            self.assertEqual(module_namespace.free_names(slice_), ['LIMIT'])
+            # A class body runs at definition, in order: a later name it reads is missing; its methods are not.
+            klass = ast.parse("class Early:\n    seen = later\n    def method(self):\n        return after()\n"
+                              "later = 1\ndef after():\n    return 2\n").body
+            self.assertEqual(module_namespace.free_names(klass), ['later'])
+            with mock.patch.dict('os.environ', {}, clear=False):
+                os.environ.pop('ANGELO_TEST_SLICE_SIDE_EFFECT', None)
+                with self.assertRaisesRegex(NameError, 'missing_thing'):
+                    module_namespace.exec_slice(path, [ast.parse('missing_thing()').body[0]], {})
+                env = module_namespace.exec_slice(path, slice_, {})
+                self.assertEqual(env['first'](2), 7)
+                self.assertNotIn('SIDE', env)
+                self.assertNotIn('ANGELO_TEST_SLICE_SIDE_EFFECT', os.environ, 'an unneeded initializer ran')
 
 
 if __name__ == '__main__':

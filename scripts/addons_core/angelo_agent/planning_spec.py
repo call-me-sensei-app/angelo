@@ -23,6 +23,13 @@ LIMITS = {"summary": 600, "title": 80, "step": 240, "risk": 240, "estimate": 80,
 # keep its line breaks; every other text is one line.
 
 REQUIRED = frozenset({"summary", "approaches", "recommended"})
+# How a planning turn ends, said to the model on every route into planning: in each request while the chat plans
+# (``approval_note``; the + menu's Plan first and Revise plan start planning in the host, with no START of the model's)
+# and in START's result. Without it a host-started plan read as plain Read only and the model wrote its plan as prose,
+# with no card and no Go (2.1.0, 2026-11-25). Model-facing English, never translated.
+PLANNING_NOTE = ("The person chose to plan first: research and inspect as needed, and ask in chat if something must be "
+                 "settled. End the planning turn with angelo_plan PROPOSE (1-3 approaches, each with steps, risks and "
+                 "an estimate): Angelo shows it as a card, and the person's Go on it switches the chat to building.")
 
 
 def fields_by_action():

@@ -72,11 +72,11 @@ version = "v2"
 
 
 def launch(config_text, *, runtime=True, home=None, pin=PINNED_FLAG, state=None, mode="codex_subscription",
-           endpoint=False):
+           endpoint=False, personal_endpoint=False):
     """``codex_command`` for ``mode`` over a person's config.toml; (argv, ``-c`` settings, env). ``endpoint``: a
     custom endpoint's launch (its spec and provider entry stood in)."""
     spec = {"name": "Studio endpoint", "models": [{"id": "studio-model", "efforts": ["low"], "context_window": 64000}],
-            "web_search": False}
+            "web_search": False, "personal_endpoint": personal_endpoint}
     with tempfile.TemporaryDirectory() as scratch:
         home = home or Path(scratch, "codex-home")
         Path(home).mkdir(parents=True, exist_ok=True)
@@ -212,10 +212,14 @@ class LaunchTests(unittest.TestCase):
         """Both ways (re-review NIT-3): a key classified pinned is set (an endpoint-only one by an endpoint's launch),
         and every key any launch sets is classified pinned, or passed on when it came from the person's file."""
         launches = {"plan": launch(EVERYTHING)[1], "api": launch(EVERYTHING, mode="codex_api")[1],
-                    "endpoint": launch(EVERYTHING, mode="studio-endpoint", endpoint=True)[1]}
+                    "endpoint": launch(EVERYTHING, mode="studio-endpoint", endpoint=True)[1],
+                    "personal_endpoint": launch(EVERYTHING, mode="personal-endpoint", endpoint=True,
+                                                personal_endpoint=True)[1]}
+        self.assertNotIn("model_context_window", launches["endpoint"],
+                         "organization endpoints scope each mapped model's window per catalog row, never process-wide")
         for key, (kind, _reason) in keys.KEYS.items():
             if kind == keys.PINNED and key != "features":
-                where = launches["endpoint"] if key in keys.ENDPOINT_ONLY else launches["plan"]
+                where = launches["personal_endpoint"] if key in keys.ENDPOINT_ONLY else launches["plan"]
                 with self.subTest(pinned=key):
                     self.assertTrue(any(name == key or name.startswith(key + ".") for name in where),
                                     "%s is classified pinned but its launch does not set it" % key)

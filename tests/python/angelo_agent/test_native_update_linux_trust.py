@@ -16,6 +16,7 @@
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 
 import base64
 import json
@@ -335,9 +336,10 @@ class ListedFixTests(LinuxCase):
         before, info, folder = linux.fingerprint(root), os.stat(path), os.stat(path.parent)
         replacement = root / "lib" / "marker.new"
         replacement.write_text(path.read_text())
-        os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+        file_times.set_path_times(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
         os.replace(replacement, path)   # Same name, size, content and mtime: another inode and ctime.
-        os.utime(path.parent, ns=(folder.st_atime_ns, folder.st_mtime_ns))   # Only ctime and the inode can tell.
+        # Only ctime and the inode can tell.
+        file_times.set_path_times(path.parent, ns=(folder.st_atime_ns, folder.st_mtime_ns))
         self.assertNotEqual(linux.fingerprint(root), before)
 
 

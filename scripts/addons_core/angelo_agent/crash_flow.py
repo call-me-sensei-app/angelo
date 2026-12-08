@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import app_version, crash_report, crash_state, crash_upload, owned_paths
+from . import app_version, clip_paths, crash_report, crash_state, crash_upload, owned_paths
 from .studio_state import atomic_json, read_json
 
 LAST_REPORT_FILE = "last-crash-report.json"
@@ -172,14 +172,22 @@ class CrashFlow:
 
     def save_to(self, path):
         """Write the report text (exactly what would be sent) to ``path``; raises OSError (``PermissionError`` where C
-        says no). ``path`` is the person's pick in the file browser, which C recorded; the ``.json`` this adds to a
-        name typed without it is the same pick, so it is vouched for this one write only."""
+        says no). ``path`` is the person's pick in the file browser, which C recorded. A name typed without ``.json``
+        gets it added, and that file is not the pick: it is claimed as a file beside it (``clip_paths.claim``, the
+        shared rule), so it is made by C when missing and refused when a folder or a link is there (``NotAFile``) or
+        an existing file of the person's (``ReplaceUnconfirmed``: choosing that file itself in the browser replaces
+        it, after the browser's own warning). A derived name is never vouched: it once replaced the person's file
+        unasked, and wrote through a hard link put there (break-it review of Pixel Art v8, SHOULD-1)."""
         picked = Path(path)
         owned_paths.require_writable(picked)
         target = picked if picked.suffix.lower() == ".json" else picked.with_name(picked.name + ".json")
-        with owned_paths.vouched_during([target] if target != picked else [], folder=False):
+        made = [] if target == picked else clip_paths.claim(str(picked), [str(target)])
+        try:
             owned_paths.require_writable(target)
             target.write_text(self.text + "\n", encoding="utf-8")
+        except BaseException:
+            clip_paths.release(made)
+            raise
         self.mark_saved()
         return target
 

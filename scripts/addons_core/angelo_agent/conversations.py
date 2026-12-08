@@ -30,7 +30,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import owned_paths, shared_replace
+from . import chat_workspace, owned_paths, shared_replace
 from .conversation_title import set_name
 from .display_text import Text
 from .ui_text import n_
@@ -100,7 +100,7 @@ def _put_back(state, previous):
 
 def _parts(directory, identity):
     """``(live path, path in the entry)`` of everything that is the chat's own: its file, the copies and temporary
-    files beside it, its attachments folder."""
+    files beside it, its attachments folder, its own working folder (``chat_workspace``)."""
     directory, entry = Path(directory), _folder(directory) / identity
     sessions, parts = directory / "sessions", []
     try:
@@ -112,11 +112,21 @@ def _parts(directory, identity):
         names = []
     parts += [(sessions / name, entry / "sessions" / name) for name in names]
     parts.append((directory / "references" / identity, entry / "references" / identity))
+    parts += chat_workspace.parts(directory, identity, entry)
     return parts
 
 
 def _exists(path):
     return os.path.lexists(path)
+
+
+def _drop_remade(directory, identity, parts):
+    """The chat's working folder a load of it made again, empty, while it was in Recently Deleted gives way to the
+    kept one (``chat_workspace.drop_if_empty``); one holding anything stays and the restore refuses, as for any
+    part."""
+    live = chat_workspace.folder(directory, identity)
+    if live is not None and any(item == live for item, _kept in parts):
+        chat_workspace.drop_if_empty(live)
 
 
 def _write_entry(path, value):
@@ -130,8 +140,9 @@ def _write_entry(path, value):
     shared_replace.replace(temporary, path)
 
 
-def delete(directory, record, *, shown=False, now=None):
+def delete(directory, record, *, shown=False, now=None, keep_workspace=False):
     """Move the chat ``record`` (its chat-list record) to Recently Deleted; ``shown``: it was the chat on screen.
+    ``keep_workspace`` leaves dependencies at their current paths while the open document uses them.
     Raises ``OSError`` on a failed move. Rollback is best effort: any files it cannot put back stay in the
     recovery entry, never removed as failed-deletion cleanup."""
     identity = _identity(record.get("id"))
@@ -142,19 +153,36 @@ def delete(directory, record, *, shown=False, now=None):
         if _retained(folder):
             raise FileExistsError(Text(RECOVERY_KEPT))
         forget(directory, identity)   # Metadata only: no retained transcript or attachment may be discarded.
-    for sub in (folder, folder / "sessions", folder / "references"):
+    for sub in (folder, folder / "sessions", folder / "references", folder / chat_workspace.PARENT):
         owned_paths.require_writable(sub).mkdir(parents=True, exist_ok=True, mode=0o700)
     entry = {"version": 1, "record": {key: record.get(key) for key in ("id", "title", "provider", "updated")},
              "deleted": time.time() if now is None else now, "shown": bool(shown), "recovery": True}
+    workspace = chat_workspace.folder(directory, identity)
+    if workspace is not None and _exists(workspace):
+        saved_keep = chat_workspace.kept_for_document(workspace)
+        if keep_workspace or saved_keep:
+            entry[chat_workspace.KEPT_FOR_DOCUMENT] = True
+            if not saved_keep:
+                entry[chat_workspace.LEFT] = True   # Settle again when the document closes or saves a keep.
     _write_entry(folder / ENTRY, entry)
     moved = []
     try:
         for live, kept in _parts(directory, identity):
-            if _exists(live):
+            if not _exists(live) or (live == workspace and entry.get(chat_workspace.KEPT_FOR_DOCUMENT)):
+                continue
+            try:
                 shared_replace.replace(live, kept)
+            except OSError:
+                if live != workspace:
+                    raise
+                # A temporarily busy workspace stays put. Settle retries it when the document does not use it.
+                entry[chat_workspace.LEFT] = True
+            else:
                 moved.append((live, kept))
         entry["recovery"] = False   # Only a complete deletion is eligible for ordinary retention expiry.
         _write_entry(folder / ENTRY, entry)
+        from . import attachment_file   # Never kept past an import: only an interrupted call's copy is there.
+        attachment_file.forget(directory, identity)
     except OSError:
         for live, kept in reversed(moved):
             try:
@@ -212,7 +240,13 @@ def restore(directory, session_id):
         raise FileExistsError(Text(ALREADY_LISTED))
     (Path(directory) / "sessions").mkdir(parents=True, exist_ok=True, mode=0o700)
     (Path(directory) / "references").mkdir(parents=True, exist_ok=True, mode=0o700)
+    (Path(directory) / chat_workspace.PARENT).mkdir(parents=True, exist_ok=True, mode=0o700)
     parts = _parts_in_entry(directory, session_id)
+    if saved.get(chat_workspace.LEFT) is True:
+        # Its folder never moved (``delete``): the live one is the chat's own, kept as it is.
+        workspace = chat_workspace.folder(directory, session_id)
+        parts = [(live, kept) for live, kept in parts if live != workspace]
+    _drop_remade(directory, session_id, parts)
     if any(_exists(live) for live, _kept in parts):
         raise FileExistsError(Text(RECOVERY_KEPT))   # Preflight the whole restore before moving its first part.
     moved = []
@@ -246,6 +280,7 @@ def _parts_in_entry(directory, identity):
               if name != identity + ".json"]
     if _exists(folder / "references" / identity):
         parts.append((directory / "references" / identity, folder / "references" / identity))
+    parts += [(live, kept) for live, kept in chat_workspace.parts(directory, identity, folder) if _exists(kept)]
     parts += [(directory / "sessions" / name, folder / "sessions" / name) for name in names
               if name == identity + ".json"]
     return parts
@@ -259,7 +294,8 @@ def _retained(folder):
         for child in folder.iterdir():
             if child.name in {ENTRY, ENTRY + ".tmp"}:
                 continue
-            if child.name in {"sessions", "references"} and child.is_dir() and not child.is_symlink():
+            known = child.name in {"sessions", "references", chat_workspace.PARENT}
+            if known and child.is_dir() and not child.is_symlink():
                 if any(child.iterdir()):
                     return True
             else:
@@ -279,7 +315,7 @@ def forget(directory, session_id):
     return not _exists(folder)
 
 
-def settle(directory, records):
+def settle(directory, records, *, keep_workspace=None):
     """Finish what a crash left half done. An entry whose chat file is in the live folder (a deletion that stopped
     before moving it, or an Undo that moved it back) puts the rest back and is removed; returns the records of those
     chats that ``records`` (the chat list) does not hold, to list again."""
@@ -291,10 +327,13 @@ def settle(directory, records):
         return relist
     for name in names:
         if not _exists(_transcript(directory, name)):
+            _move_left(directory, name, keep_workspace)
             continue
         value = _read_entry(_folder(directory) / name / ENTRY) or {}
         try:
-            for live, kept in _parts_in_entry(directory, name):
+            parts = _parts_in_entry(directory, name)
+            _drop_remade(directory, name, parts)
+            for live, kept in parts:
                 if not _exists(live):
                     shared_replace.replace(kept, live)
         except OSError:
@@ -307,7 +346,36 @@ def settle(directory, records):
     return relist
 
 
-def purge(directory, now=None, keep_days=KEEP_DAYS):
+def _move_left(directory, identity, keep_workspace):
+    """Move a left workspace into its entry when the document can spare it. Saved keeps stay in place."""
+    path = _folder(directory) / identity / ENTRY
+    value = _read_entry(path)
+    if not value or value.get(chat_workspace.LEFT) is not True:
+        return
+    for live, kept in chat_workspace.parts(directory, identity, _folder(directory) / identity):
+        if _exists(live) and not _exists(kept):
+            try:
+                if chat_workspace.kept_for_document(live):
+                    value[chat_workspace.KEPT_FOR_DOCUMENT] = True
+                    break
+                if keep_workspace is not None and keep_workspace(live):
+                    return
+                shared_replace.replace(live, kept)
+                value.pop(chat_workspace.KEPT_FOR_DOCUMENT, None)
+            except OSError:
+                return
+    value.pop(chat_workspace.LEFT, None)
+    _write_entry(path, value)
+
+
+def _remove_left(directory, identity):
+    """An expired chat's folder that never moved into its entry is removed with it (no chat's since the delete)."""
+    live = chat_workspace.folder(directory, identity)
+    if live is not None and _exists(live) and not live.is_symlink() and owned_paths.may_write(live):
+        shutil.rmtree(live, ignore_errors=True)
+
+
+def purge(directory, now=None, keep_days=KEEP_DAYS, *, keep_workspace=None):
     """Remove for good the chats deleted over ``keep_days`` days ago (and entries that hold no chat). Returns how
     many it removed."""
     now = time.time() if now is None else now
@@ -329,6 +397,16 @@ def purge(directory, now=None, keep_days=KEEP_DAYS):
             continue
         if item is None and _exists(_transcript(directory, name)):
             continue   # Half a restore: ``settle`` finishes it.
+        if keep_workspace is not None and any(
+                _exists(kept_path) and (keep_workspace(live) or keep_workspace(kept_path))
+                for live, kept_path in chat_workspace.parts(directory, name, folder)):
+            continue   # A workspace moved before the current dependency was known can still be restored.
+        if (entry or {}).get(chat_workspace.LEFT) is True:
+            live = chat_workspace.folder(directory, name)
+            if _exists(live) and not chat_workspace.kept_for_document(live):
+                if keep_workspace is not None and keep_workspace(live):
+                    continue   # Keep the entry too so settle can move the folder after the document closes.
+                _remove_left(directory, name)
         if owned_paths.may_write(_folder(directory) / name):   # A cleanup: only what C says Angelo may remove.
             shutil.rmtree(_folder(directory) / name, ignore_errors=True)
         removed += 1

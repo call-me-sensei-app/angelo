@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_native_turn_context import Clock, TurnContextFixture, Update, make_window, object_id
 from test_native_scene_queries import FakeObject
 from angelo_agent import turn_context
-from angelo_agent.model_results import model_result, plan_results
+from angelo_agent.model_results import SCRIPT_AUTHORITY, model_result, plan_results
 from angelo_agent.plan_recovery import CONTINUED
 
 # A scene search and a completed script as the heavy-castle run recorded them (values shortened).
@@ -109,9 +109,10 @@ class ModelResultTests(unittest.TestCase):
         self.assertEqual(len(model_result("angelo_execute_python", failed)["changes"]["added"]), 400)
 
     def test_failures_keep_every_field_but_timing(self):
+        # Never the host's authority receipt either (SCRIPT_AUTHORITY, test_native_script_authority), failed or not.
         failed = dict(SCRIPT, success=False, error="NameError on line 3", main_data_restored=True)
         shown = model_result("angelo_execute_python", failed)
-        self.assertEqual(set(shown), set(failed) - {"native_exec_ms", "native_dispatch_wait_ms"})
+        self.assertEqual(set(shown), set(failed) - {"native_exec_ms", "native_dispatch_wait_ms", *SCRIPT_AUTHORITY})
         lookup = dict(SEARCH, error="stale")
         self.assertIn("cache", model_result("angelo_scene_search", lookup))
 

@@ -48,7 +48,7 @@ def window():
 
 
 def area(pointer):
-    return next(a for a in window().screen.areas if a.as_pointer() == pointer)
+    return next(a for a in window().screen.areas if a.session_uid == pointer)
 
 
 def region(target):
@@ -70,9 +70,9 @@ def tick():
             if not qa_boot.started():   # Never dock or switch while Angelo's start-up still moves the layout.
                 return .1
             target = next(a for a in window().screen.areas if a.type == 'VIEW_3D')
-            main_pointer = target.as_pointer()
+            main_pointer = target.session_uid
             chat = next(a for a in window().screen.areas if a.type == 'PROPERTIES')
-            chat_pointer = chat.as_pointer()
+            chat_pointer = chat.session_uid
             ui.setup_chat_area(window(), chat)
             state["phase"] = "resize"
             return .25
@@ -97,7 +97,7 @@ def tick():
             except RuntimeError:
                 pass
             state["checks"]["dock_does_not_change_layout_during_transform"] = ui._layout_timer is None
-            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window().as_pointer(),
+            handler = qa_operator.stand_in(chat_view.ANGELO_OT_chat_input, window_pointer=window().session_uid,
                                            focused_area=chat_pointer, dragging=True)
             chat_view._views.setdefault(chat_pointer, {})["focused"] = True
             with bpy.context.temp_override(window=window(), area=chat, region=region(chat)):
@@ -121,7 +121,7 @@ def tick():
                 return .15
             target = area(main_pointer)
             state["checks"]["launcher_opens_studio_after_native_cancel"] = studio.is_studio(target)
-            handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=window().as_pointer(),
+            handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=window().session_uid,
                                            focus_area=main_pointer, dragging=True,
                                            input_generation=studio._input_generation)
             other = next(a for a in window().screen.areas if a.type == 'OUTLINER')
@@ -132,11 +132,11 @@ def tick():
                 state["checks"]["mouse_can_leave_studio_for_another_editor"] = result == {'PASS_THROUGH'}
                 result = studio.ANGELO_OT_studio_input.modal(handler, bpy.context, event_at(other, 'LEFTMOUSE'))
                 state["checks"]["outside_click_reaches_other_editor"] = result == {'PASS_THROUGH'}
-                stale = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=window().as_pointer(),
+                stale = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=window().session_uid,
                                              input_generation=studio._input_generation-1)
                 result = studio.ANGELO_OT_studio_input.modal(stale, bpy.context, event_at(target, 'MOUSEMOVE'))
                 state["checks"]["stale_handlers_cancel_without_clearing_current_handler"] = (
-                    result == {'CANCELLED', 'PASS_THROUGH'} and window().as_pointer() in studio._modals)
+                    result == {'CANCELLED', 'PASS_THROUGH'} and window().session_uid in studio._modals)
             state["checks"]["scene_changes_are_cancelled_not_committed"] = before == [(o.name, tuple(o.location), tuple(o.scale)) for o in bpy.context.scene.objects]
             state["checks"]["no_canvas_errors"] = studio.last_error is None and chat_view.last_error is None
             state["success"] = all(state["checks"].values())

@@ -23,6 +23,7 @@ import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -104,15 +105,84 @@ def restore_person(scene):
     scene.cycles.samples = 16
 
 
-def hold_main_thread(record):
+SAMPLE_SECONDS = 2   # How long /usr/bin/sample records; the hold goes on one second longer, so it records it held.
+
+
+def start_sample(name):
+    """macOS: starts ``/usr/bin/sample`` on this process for SAMPLE_SECONDS, detached: nothing waits on it, so a
+    slow or stalled sampler never holds the suite (the 2.2.0 R2 bake, 12-04: held for the whole cap with warm kernels,
+    its check never fired; the same code passed on the next runs). A cap-triggered sample of the whole process, taken
+    while the main thread still holds: it shows where every thread was then, the job's own one included if it still
+    runs. Returns (note, None) when none could start, else (None, (process, path)), its file named for this process.
+    Known limits (no listed failure needs more; review r3): the launch, the earlier file's removal and the readback run
+    in the suite's step without their own time bound, and the 3 s the hold goes on are not checked against the
+    suite's remaining time."""
+    if sys.platform != "darwin":
+        return "no stack sample: not macOS", None
+    path = harness.out / ("%s-sample-%d.txt" % (name, os.getpid()))
+    try:
+        path.unlink(missing_ok=True)   # Never report an earlier file as this run's.
+        process = subprocess.Popen(["/usr/bin/sample", str(os.getpid()), str(SAMPLE_SECONDS), "-file", str(path)],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return "no stack sample: %s" % error, None
+    return None, (process, path)
+
+
+def sample_result(started):
+    """The started sample's file name if it finished, exited 0 and its file reads back nonempty (a bounded read); a
+    sample still running (attaching and writing its report take a moment past its recording) is left to finish,
+    never waited for, and named as pending; else a note saying why there is none."""
+    note, pending = started
+    if pending is None:
+        return note
+    process, path = pending
+    try:
+        code = process.poll()
+        if code is None:
+            return "stack sample still being written: %s" % path.name
+        if code != 0:
+            return "no stack sample: sample exited %d" % code
+        with open(path, "rb") as stacks:
+            if not stacks.read(65536):
+                return "no stack sample: sample wrote nothing"
+    except (OSError, subprocess.SubprocessError) as error:
+        return "no stack sample: %s" % error
+    return path.name
+
+
+def hold_main_thread(record, name):
     """Hold the main thread past the job's deadline until its own break check has stopped it (``deadline_fired``):
     the job's thread decides when, never a fixed 4 s past the budget that a loaded render or bake thread, still
-    preparing, outlasted before its first break check (1.0.8). Seconds held from the job's start; capped."""
+    preparing, outlasted before its first break check (1.0.8). Returns (seconds held from the job's start, whether
+    the check fired, the started sample or None). Whether it fired is read once per poll, and the cap's reading
+    decides both the result and the sample, so they agree. Only a hold that reaches the cap unfired (the check then
+    fails) starts a sample, and holds on while it records: a passing run never samples."""
     while True:
         held = time.time() - record["started"]
-        if (held >= HOLD_S and _angelo_jobs.deadline_fired()) or held >= FIRE_CAP_S:
-            return held
+        fired = bool(_angelo_jobs.deadline_fired())
+        if held >= HOLD_S and fired:
+            return held, True, None
+        if held >= FIRE_CAP_S:
+            sample = None
+            if not fired:
+                sample = start_sample(name)
+                if sample[1] is not None:
+                    time.sleep(SAMPLE_SECONDS + 1)   # Still held: the stacks show the job's thread waiting.
+            return time.time() - record["started"], fired, sample
         time.sleep(0.05)
+
+
+def hold_and_check(record, name, check_name, state_key):
+    """Both holds' report and check: the hold's own answer (never a second read of the deadline), the sample's
+    outcome under ``<name>_sample`` when one was taken. Returns the seconds held (the job's stop bound counts from
+    the main thread's release)."""
+    held, fired, sample = hold_main_thread(record, name)
+    harness.state[state_key] = fired
+    if sample is not None:
+        harness.state["%s_sample" % name] = sample_result(sample)
+    harness.check(check_name, fired)
+    return held
 
 
 def step(harness):
@@ -154,9 +224,10 @@ def step(harness):
             if ended(record):
                 raise AssertionError("the still ended before its budget: %s %s" % (record["status"], record["reason"]))
             return 0.05
-        ctx["still_held_s"] = hold_main_thread(record)   # Past the deadline, until the job's own check stopped it.
-        harness.state["fired_while_main_thread_held"] = fired = bool(_angelo_jobs.deadline_fired())
-        check("the_jobs_own_break_check_stopped_it_while_the_main_thread_was_held", fired)
+        # Past the deadline, until the job's own check stopped it.
+        ctx["still_held_s"] = hold_and_check(record, "still",
+                                             "the_jobs_own_break_check_stopped_it_while_the_main_thread_was_held",
+                                             "fired_while_main_thread_held")
         harness.go("still_end")
     elif phase == "still_end" and ended(ctx["still"]):
         record = ctx["still"]
@@ -206,11 +277,14 @@ def step(harness):
             if ended(record):
                 raise AssertionError("the bake ended before its budget: %s %s" % (record["status"], record["reason"]))
             return 0.05
+        # Wait for Cycles to clear its main-thread setup locks before holding the main thread past the deadline.
+        if ((_angelo_jobs.progress(scene, "OBJECT_BAKE") or 0.0) <= 0.0
+                and time.time() - record["started"] < BUDGET_S - 1.0):
+            return 0.05
         # Held as for the still: with the main thread free the manager's timer reaches the same budget at the same
         # moment and may stop the bake first (the suite's 2026-10-24 run), which says nothing about its break check.
-        ctx["bake_held_s"] = hold_main_thread(record)
-        harness.state["bake_fired_while_main_thread_held"] = fired = bool(_angelo_jobs.deadline_fired())
-        check("bake_stopped_by_its_own_break_check", fired)
+        ctx["bake_held_s"] = hold_and_check(record, "bake", "bake_stopped_by_its_own_break_check",
+                                            "bake_fired_while_main_thread_held")
         harness.go("bake")
     elif phase == "bake" and ended(ctx["bake"]):
         record = ctx["bake"]

@@ -2650,6 +2650,10 @@ struct NodeTexSky {
   float air_density = 0;
   float aerosol_density = 0;
   float ozone_density = 0;
+  /** Angelo: the star's colour temperature (K; the sun's 5772) and the disc's linear limb-darkening coefficient
+   * (the sun's 0.6). Files without them read them as the sun's (versioning_503.cc). */
+  float sun_temperature = 5772.0f;
+  float limb_darkening = 0.6f;
   char sun_disc = 0;
   char _pad[7] = {};
 };

@@ -67,12 +67,12 @@ def window():
 def editor():
     """The Node Editor the cases are shown in. Angelo may switch the window's workspace after startup (Manual's tabs),
     so when the area picked earlier is gone, the largest area of the window's screen now becomes it."""
-    area = next((a for a in window().screen.areas if a.as_pointer() == ctx.get("area")), None)
+    area = next((a for a in window().screen.areas if a.session_uid == ctx.get("area")), None)
     if area is None:
         area = max(window().screen.areas, key=lambda a: a.width * a.height)
         area.type = 'NODE_EDITOR'
         area.spaces.active.tree_type = flow_nodes.TREE
-        ctx["area"] = area.as_pointer()
+        ctx["area"] = area.session_uid
     return area
 
 

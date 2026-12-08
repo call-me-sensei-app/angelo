@@ -68,7 +68,7 @@ capture_request = None
 def capture_drawn():
     """The chat region's own pixels, read in its draw callback (an unfocused window has no screen capture)."""
     global capture_request
-    if capture_request is None or bpy.context.area.as_pointer() != capture_request["area"]:
+    if capture_request is None or bpy.context.area.session_uid != capture_request["area"]:
         return
     region = bpy.context.region
     pixels = gpu.state.active_framebuffer_get().read_color(0, 0, region.width, region.height, 4, 0, 'UBYTE')
@@ -82,7 +82,7 @@ capture_handler = bpy.types.SpaceConsole.draw_handler_add(capture_drawn, (), 'WI
 def screenshot(name):
     global capture_request
     area, region = chat()
-    capture_request = {"area": area.as_pointer()}
+    capture_request = {"area": area.session_uid}
     with bpy.context.temp_override(window=window, area=area, region=region):
         area.tag_redraw()
         bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
@@ -102,7 +102,7 @@ def screenshot(name):
 
 
 def view_state():
-    return chat_view._views.get(chat()[0].as_pointer(), {})
+    return chat_view._views.get(chat()[0].session_uid, {})
 
 
 def tick():

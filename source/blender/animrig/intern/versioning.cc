@@ -224,11 +224,11 @@ void convert_legacy_action_assignments(Main &bmain, ReportList *reports)
                   RPT_WARNING,
                   "\"%s\" is using Action \"%s\", which does not have a slot with identifier "
                   "\"%s\" or \"%s\". Manually assign the right action slot to \"%s\".\n",
-                  animated_id.name,
-                  action.id.name + 2,
-                  last_used_slot_identifier,
-                  animated_id.name,
-                  animated_id.name + 2);
+                  static_cast<const char *>(animated_id.name),
+                  static_cast<const char *>(action.id.name + 2),
+                  static_cast<const char *>(last_used_slot_identifier),
+                  static_cast<const char *>(animated_id.name),
+                  static_cast<const char *>(animated_id.name + 2));
       return true;
     }
 

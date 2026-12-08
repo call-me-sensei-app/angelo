@@ -65,7 +65,7 @@ def card_host_region():
     state = card_host._active
     for window in bpy.context.window_manager.windows:
         for area in window.screen.areas:
-            if area.as_pointer() == state.area:
+            if area.session_uid == state.area:
                 return next(region for region in area.regions if region.type == 'WINDOW')
     raise LookupError("the card's area is gone")
 

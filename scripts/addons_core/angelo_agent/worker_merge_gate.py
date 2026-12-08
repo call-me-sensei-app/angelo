@@ -36,7 +36,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from . import worker_chat_closing as closing, worker_chat_lifecycle as lifecycle
+from . import main_wake, worker_chat_closing as closing, worker_chat_lifecycle as lifecycle
 from .ui_text import n_
 
 MERGE = "angelo_workers_merge"
@@ -124,6 +124,7 @@ class Gate:
 
     def _ready(self):
         self.done.set()
+        main_wake.wake()
 
     def fail(self, refusal, cause=None):
         """End the gate failed with ``refusal`` (a RefusalError) and release it at once."""
@@ -131,6 +132,7 @@ class Gate:
             if self.error is None:
                 self.error, self.cause = refusal, cause
         self.done.set()
+        main_wake.wake()
         self.release()
 
     def renew(self):

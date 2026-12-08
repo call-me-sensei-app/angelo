@@ -144,6 +144,35 @@ void remap_cubemap_to_octahedral([[resource_table]] Remap &srt,
   float3 radiance_clamped = colorspace::brightness_clamp_max(radiance, sun_threshold);
   float3 radiance_sun = radiance - radiance_clamped;
   radiance = radiance_clamped;
+  float3 sun_direction = normalize(direction) * length(radiance_sun);
+  float sun_weight = length(radiance_sun); /* The direction's mean is its sum over this weight's. */
+
+  if (srt.extract_sun) {
+    /* Angelo: the sun's part of this texel is its footprint's mean, 4x4 samples of the cube capture, never the one
+     * sample at its centre. The octahedral texels are spaced up to several cube texels apart (most near the cube's
+     * corners), so a source smaller than that spacing (a small sun disc, an HDRI's sun) fell between the samples or
+     * on one, and the extracted light swung with the source's bearing: Blender's own Sun lit the ground 18% too
+     * bright at a three-face corner, a smaller star 30% too dark (sky star review r8, test_blender_sky_star_eevee).
+     * The probe's own radiance keeps its centre sample. */
+    radiance_sun = float3(0.0f);
+    sun_direction = float3(0.0f);
+    sun_weight = 0.0f;
+    /* The taps spread over the texel's footprint as the map clips it: an edge texel's half (the octahedral fold),
+     * never bunched against the edge (clamped taps weighted the edge's peak 3/2: r9). */
+    float2 low = max(float2(local_texel) - 0.5f, float2(0.0f));
+    float2 high = min(float2(local_texel) + 0.5f, float2(write_coord.extent - 2));
+    for (int i = 0; i < 4; i++) {
+      for (int j = 0; j < 4; j++) {
+        float2 sub = mix(low, high, (float2(i, j) + 0.5f) * 0.25f);
+        float3 sub_direction = texel_to_direction(sub, write_coord);
+        float3 sub_radiance = texture(srt.cubemap_tx, sub_direction).xyz;
+        float3 sub_sun = sub_radiance - colorspace::brightness_clamp_max(sub_radiance, sun_threshold);
+        radiance_sun += sub_sun * (1.0f / 16.0f);
+        sun_direction += normalize(sub_direction) * (length(sub_sun) * (1.0f / 16.0f));
+        sun_weight += length(sub_sun) * (1.0f / 16.0f);
+      }
+    }
+  }
 
   if (srt.do_remap_mip0 && !any(greaterThanEqual(local_texel, int2(write_coord.extent)))) {
     /* The atlas stores 16-bit floats, avoid storing inf for very bright values like a sun disc.
@@ -183,8 +212,7 @@ void remap_cubemap_to_octahedral([[resource_table]] Remap &srt,
     /* Reusing local_radiance for directions. */
     auto &local_direction = srt.local_radiance;
 
-    local_direction[local_index] = float4(normalize(direction), 1.0f) * sample_weight *
-                                   length(radiance_sun.xyz);
+    local_direction[local_index] = float4(sun_direction, sun_weight) * sample_weight;
     /* OpenGL/Intel drivers have known issues where it isn't able to compile barriers inside for
      * loops. Unroll is needed as driver might decide to not unroll in shaders with more
      * complexity. */

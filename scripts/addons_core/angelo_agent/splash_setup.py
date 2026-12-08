@@ -88,7 +88,7 @@ def after_close(window, function):
     the window is gone: callers pass the window read live, ``live_target``)."""
     if window is None:
         return
-    pointer = window.as_pointer()
+    pointer = window.session_uid
 
     def run(target):
         if target is not None:
@@ -96,7 +96,7 @@ def after_close(window, function):
                 function()
         return None
 
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, run), first_interval=0.05)
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), run), first_interval=0.05)
 
 
 def _welcome(window):
@@ -237,7 +237,7 @@ def _redirect(context, kind):
     window = getattr(context, "window", None)
     if window is None or product_env.flag("DISABLE_INTRO") or product_env.flag("DISABLE_DEFAULT_CHAT"):
         return
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     if pointer in _redirecting:
         return
     _redirecting.add(pointer)
@@ -253,7 +253,7 @@ def _redirect(context, kind):
                     open_start(target)
         return None
 
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, run), first_interval=0)
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), run), first_interval=0)
 
 
 OVERRIDES = (ANGELO_MT_splash_quick_setup, ANGELO_MT_splash)

@@ -25,7 +25,7 @@ from .studio_tab_order import in_order, place, strip   # noqa: F401  The tab str
 # build finishes it, the workspace the build started from (UNFINISHED). The data names of the tabs (TABS).
 from .tab_removal import TAB_KEY, TABS, UNFINISHED   # noqa: F401
 FLAG = "angelo_studio_tabs"           # On the file's other workspaces: JSON list of the tabs added to it once.
-_came_from = {}                       # Window pointer -> the workspace name to go back to.
+_came_from = {}                       # Window session number -> the workspace name to go back to.
 _building = False
 _holding = None   # The tab build's timer step while it holds ui._layout_timer.
 _kept_modes = {}  # Workspace name -> its own object mode, while a build gives it the window's (``_same_mode``).
@@ -167,6 +167,13 @@ def startup_build_pending():
     return _startup["pending"]
 
 
+def no_startup_build():
+    """This launch builds no tabs (the busy launch: nothing else of Angelo starts), so its cards never wait for them.
+    The busy card waited ``STARTUP_LIMIT`` for a build that never came, past the reveal's ``REVEAL_SECONDS``, and
+    opened already asking (2.2.0, macOS GUI suite)."""
+    _startup["pending"] = False
+
+
 def startup_ready(window):
     """The start-up build may run: Director's and the default layout's own start-up have settled and no Blender tool
     is active. Blender's startup splash may still be up: Angelo's start-up closes it by a workspace switch anyway."""
@@ -208,7 +215,7 @@ def build(window, kinds):
     once, so the whole build shows for a few frames instead of the second it took with fixed delays (1.0.5 preview:
     the Media Studio tab flashed ~1-2 s after startup). Building with no switch at all needs a native API (1.0.6).
     It holds the window's identity and workspace names, reads the window after every yield, and stops once gone."""
-    return _build(live_target.window_ref(window), kinds, window.as_pointer())
+    return _build(live_target.window_ref(window), kinds, window.session_uid)
 
 
 def _build(held, kinds, address=None):
@@ -232,10 +239,10 @@ def _build(held, kinds, address=None):
                 return
             _same_mode(source, bpy.data.workspaces.get(home_name))
             yield from _switch(held, source.name)
-            before = {w.as_pointer() for w in bpy.data.workspaces}
+            before = {int(w.session_uid) for w in bpy.data.workspaces}
             with bpy.context.temp_override(window=_alive(held)):
                 bpy.ops.workspace.duplicate()
-            created = next((w for w in bpy.data.workspaces if w.as_pointer() not in before), None)
+            created = next((w for w in bpy.data.workspaces if int(w.session_uid) not in before), None)
             if created is None:
                 return
             tab_removal.drop_copied(created)   # Its source's markers are not its own.
@@ -245,10 +252,10 @@ def _build(held, kinds, address=None):
             keep = max(live_windows.areas(_alive(held)), key=lambda a: a.width * a.height, default=None)
             if keep is None:   # Between screens after the switch: the tab is built again on its next check.
                 return
-            keep = keep.as_pointer()
+            keep = keep.session_uid
             while len(live_windows.areas(_alive(held))) > 1:   # One editor fills the tab (as director_layout.build).
                 window = _alive(held)
-                area = next(a for a in live_windows.areas(window) if a.as_pointer() != keep)
+                area = next(a for a in live_windows.areas(window) if a.session_uid != keep)
                 with bpy.context.temp_override(window=window, area=area):
                     if not bpy.ops.screen.area_close.poll() or bpy.ops.screen.area_close() != {'FINISHED'}:
                         return
@@ -273,7 +280,7 @@ def _build(held, kinds, address=None):
             try:
                 # None once it closed. A load that kept the layout (Load UI off) kept the window too, though its
                 # window manager's identity is new (live_target): found again by its address.
-                window = held() or live_windows.find(bpy.context.window_manager, address)
+                window = held() or live_windows.find(bpy.context.window_manager, live_windows.session(address))
                 # Home first: deleting the tab the window shows switches it to a neighbour, with that one's mode.
                 home = bpy.data.workspaces.get(home_name or "")
                 if window is not None and home is not None and window.workspace != home:
@@ -329,15 +336,15 @@ def ensure(window):
         def retry():   # Stopped part-way and rolled back: tried again when quiet.
             if attempts[0] < ATTEMPTS:
                 quiet_since[0] = None
-                bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer,
+                bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer),
                                                               wait_then_build), first_interval=1.0)
         from .studio_tab_build import run
         run(target, retry)
         return None
-    pointer = window.as_pointer()
+    pointer = window.session_uid
     # The start-up build at the first pass: its switches free any popup open by then (1.0.5 RC, app_identity: a
     # Help menu opened a second after the add-on was enabled closed under the build).
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, wait_then_build),
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), wait_then_build),
                             first_interval=0.0 if startup_build_pending() else 0.5)
 
 
@@ -361,18 +368,18 @@ def show(window, kind, toggle=False):
         return False
     if active(window, kind):
         if toggle:
-            back = bpy.data.workspaces.get(_came_from.get(window.as_pointer(), ""))
+            back = bpy.data.workspaces.get(_came_from.get(window.session_uid, ""))
             if back is not None and tab_kind(back) is None:
                 window.workspace = back
         return True
     if tab_kind(window.workspace) is None:
-        _came_from[window.as_pointer()] = window.workspace.name
+        _came_from[window.session_uid] = window.workspace.name
     window.workspace = target
     return True
 
 
 def came_from(window):
-    return _came_from.get(window.as_pointer()) if window is not None else None
+    return _came_from.get(window.session_uid) if window is not None else None
 
 
 def add_tab(window, kind):

@@ -26,6 +26,11 @@ void WM_angelo_gpu_startup_main_loop_begin();
 void WM_angelo_gpu_startup_frame_presented();
 /** Blender is exiting through #WM_exit_ex (the person quits, a script exits, a failed start). */
 void WM_angelo_gpu_startup_exit();
+/** The connection to the display server was lost and the process ends next without #WM_exit_ex.
+ * \a server_gone: the compositor or X server ended it, which is never the GPU failing; otherwise
+ * this process's side closed it (a protocol error, an extension the server lacks), which a GPU
+ * stack can cause, so before the first frame it counts as a crash would. */
+void WM_angelo_gpu_startup_display_lost(bool server_gone);
 /** The backend preference was set through RNA (Preferences > System, or a script), after the
  * new value is stored. */
 void WM_angelo_gpu_startup_backend_chosen();

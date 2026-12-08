@@ -146,7 +146,7 @@ class LibraryCard(kit.BaseCard):
 
     def target_area(self, window):
         """The editor the person asked in; None (``card_host``'s largest 3D view) when it is gone or there was none."""
-        return next((a for a in live_windows.areas(window) if a.as_pointer() == self.area_pointer), None)
+        return next((a for a in live_windows.areas(window) if a.session_uid == self.area_pointer), None)
 
     def layout(self, view, region_w, region_h, scale, ui):
         def plan(size):
@@ -207,7 +207,7 @@ def ask(what, context):
     area = context.area
     if area is None and context.window is not None:
         area = next((a for a in live_windows.areas(context.window) if a.type == 'PREFERENCES'), None)
-    card_host.request(LibraryCard(what, area.as_pointer() if area is not None else 0))   # 0: over the 3D view.
+    card_host.request(LibraryCard(what, area.session_uid if area is not None else 0))   # 0: over the 3D view.
     card_host.pump(lambda: True)
     return {'FINISHED'}
 

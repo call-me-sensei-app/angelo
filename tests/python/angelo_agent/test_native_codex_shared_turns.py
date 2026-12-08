@@ -9,6 +9,7 @@ test marks it stuck.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+import file_times  # A stamp put back exactly, or an error (file_times.py).
 from host_waits import CAP_S  # noqa: E402  A completion wait's cap: only a hang reaches it.
 
 import itertools
@@ -385,7 +386,7 @@ class LoginFileTests(SharedCase):
         before = os.stat(self.login)
         with open(self.login, "r+b") as handle:   # In place: same file, same size, another account's tokens.
             handle.write(b'{"tokens": "other"}')
-        os.utime(self.login, ns=(before.st_atime_ns, before.st_mtime_ns))
+        file_times.set_path_times(self.login, ns=(before.st_atime_ns, before.st_mtime_ns))
         after = os.stat(self.login)
         self.assertEqual((before.st_ino, before.st_size, before.st_mtime_ns),
                          (after.st_ino, after.st_size, after.st_mtime_ns), "every stat field held still")

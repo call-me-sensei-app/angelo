@@ -24,6 +24,8 @@ from types import SimpleNamespace
 
 import addon_utils
 import bpy
+import itertools  # noqa: E402
+_WINDOW_UIDS = itertools.count(1)   # Window stand-ins' session numbers (input_policy keys by them).
 
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angelo-editing-tool-flags-qa"))
 OUT.mkdir(parents=True, exist_ok=True)
@@ -50,7 +52,7 @@ def running(identity, flags, label):
     """A window manager whose one window runs ``identity`` with its real flags and label."""
     group, name = identity.split(".", 1)
     op = SimpleNamespace(bl_idname=group.upper() + "_OT_" + name, bl_options=set(flags), bl_label=label)
-    return SimpleNamespace(windows=[SimpleNamespace(modal_operators=[op], screen=None)])
+    return SimpleNamespace(windows=[SimpleNamespace(session_uid=next(_WINDOW_UIDS), modal_operators=[op], screen=None)])
 
 
 def run():

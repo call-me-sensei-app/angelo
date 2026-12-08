@@ -187,6 +187,7 @@ def _host_main(argv=None):
     from pathlib import Path
 
     import gui_launch  # Beside this script, which is the first sys.path entry.
+    import eval_addon_source as addon_source   # The add-on the app imports: the checkout's or the app's own.
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--blender", required=True)
@@ -211,7 +212,7 @@ def _host_main(argv=None):
                    "--python", str(Path(__file__).resolve())]
         started = time.monotonic()
         with (folder / "run.log").open("w") as log:
-            code = subprocess.call(command, env=env, stdout=log, stderr=subprocess.STDOUT,
+            code = subprocess.call(command, env=addon_source.child_env(env, binary), stdout=log, stderr=subprocess.STDOUT,
                                    timeout=60 + 2 * args.iterations)
         text = (folder / "run.log").read_text(errors="replace")
         try:

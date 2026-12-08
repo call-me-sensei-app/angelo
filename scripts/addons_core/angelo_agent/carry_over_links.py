@@ -304,21 +304,31 @@ def twin_of(link):
     return Path(link).with_name(RELINKING + Path(link).name)
 
 
-def finish_relink(link):
-    """After a crash mid-relink: a twin whose link is gone takes its name; one beside its link that reaches the same
-    place is left over and goes. Anything else at the link's name (a folder an earlier version made since) never costs
-    the twin, which may be the only thing still reaching the state: that raises, naming it. Only a twin that is a link
-    is touched: anything else of that name is the person's."""
+def stopped_relink(link):
+    """What a relink a crash stopped left at ``link``, read only: None (no twin), "lone" (the twin stands where its
+    link is gone), "leftover" (the twin beside its own link). Anything else at the link's name (a folder an earlier
+    version made since) raises ``OSError`` (EEXIST), naming both: the twin may be the only thing still reaching the
+    state, so nothing may be taken for the state there. Only a twin that is a link counts: anything else of that name
+    is the person's."""
     twin = twin_of(link)
     if not is_link(twin):
-        return
+        return None
     if _info(link) is None:
+        return "lone"
+    if is_link(link) and (_same(twin, link) or _leftover(twin, link)):
+        return "leftover"
+    raise OSError(errno.EEXIST, f"{link} is not the link {twin.name} stands for; the twin is kept (it may be "
+                                "the only way to the state): move one of them aside, then open Angelo again")
+
+
+def finish_relink(link):
+    """After a crash mid-relink: a twin whose link is gone takes its name; one beside its link that reaches the same
+    place is left over and goes; anything else at the link's name raises (``stopped_relink``)."""
+    found, twin = stopped_relink(link), twin_of(link)
+    if found == "lone":
         os.rename(long_path(twin), long_path(link))
-    elif is_link(link) and (_same(twin, link) or _leftover(twin, link)):
+    elif found == "leftover":
         _unlink_link(twin)
-    else:
-        raise OSError(errno.EEXIST, f"{link} is not the link {twin.name} stands for; the twin is kept (it may be "
-                                    "the only way to the state): move one of them aside, then open Angelo again")
 
 
 def _leftover(twin, link):

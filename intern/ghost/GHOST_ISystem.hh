@@ -139,6 +139,14 @@ class GHOST_ISystem {
   static GHOST_TBacktraceFn getBacktraceFn();
   static void setBacktraceFn(GHOST_TBacktraceFn backtrace_fn);
 
+  /**
+   * What runs when the display connection is lost for good (a compositor that closed the
+   * connection or stopped): keep what can be kept (the session) without the windows or the GPU.
+   * The process then ends without running destructors, which would talk to the lost connection.
+   */
+  static GHOST_TDisplayLostFn getDisplayLostFn();
+  static void setDisplayLostFn(GHOST_TDisplayLostFn display_lost_fn);
+
   static bool getUseWindowFrame();
   static void setUseWindowFrame(bool use_window_frame);
 
@@ -569,6 +577,7 @@ class GHOST_ISystem {
 
   /** Function to call that sets the back-trace. */
   static GHOST_TBacktraceFn backtrace_fn_;
+  static GHOST_TDisplayLostFn display_lost_fn_;
 
   /**
    * When false, don't use window frame.

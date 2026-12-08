@@ -16,9 +16,12 @@
 #include "BKE_main.hh"
 #include "BKE_scene.hh"
 
+#include "BLI_listbase.hh"
+
 #include "DNA_ID.h"
 #include "DNA_image_types.h"
 #include "DNA_scene_types.h"
+#include "DNA_world_types.h"
 
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
@@ -34,6 +37,7 @@ class MemfileUndoDepsgraphsTest : public bke::BlenderGTestBase {
   ViewLayer *view_layer = nullptr;
   Depsgraph *depsgraph = nullptr;
   Image *before = nullptr, *after = nullptr;
+  World *world = nullptr;
 
   void SetUp() override
   {
@@ -43,6 +47,8 @@ class MemfileUndoDepsgraphsTest : public bke::BlenderGTestBase {
     before = BKE_id_new<Image>(bmain, "Before");
     after = BKE_id_new<Image>(bmain, "After");
     scene->toolsettings->imapaint.stencil = before;
+    world = BKE_id_new<World>(bmain, "World");
+    scene->world = world;
     depsgraph = BKE_scene_ensure_depsgraph(bmain, scene, view_layer);
     BKE_scene_graph_evaluated_ensure(depsgraph, bmain);
   }
@@ -69,6 +75,23 @@ class MemfileUndoDepsgraphsTest : public bke::BlenderGTestBase {
     return (DEG_get_evaluated_scene(depsgraph)->id.recalc & ID_RECALC_SYNC_TO_EVAL) != 0;
   }
 
+  /**
+   * Frees \a id as the memfile read frees an ID it could not decode (readfile.cc): out of Main
+   * first, then freed as no-Main data without user refcounting (ID pointers still hold old
+   * addresses), UI users or depsgraph tags. W-30: freeing it while still in Main with
+   * #LIB_ID_FREE_NO_USER_REFCOUNT is a combination #id_free refuses (its assert), which the read
+   * never does.
+   */
+  void free_as_the_read_does(ID *id)
+  {
+    BLI_remlink(which_libbase(bmain, GS(id->name)), id);
+    BKE_id_free_ex(nullptr,
+                   id,
+                   LIB_ID_FREE_NO_MAIN | LIB_ID_FREE_NO_USER_REFCOUNT | LIB_ID_FREE_NO_UI_USER |
+                       LIB_ID_FREE_NO_DEG_TAG,
+                   false);
+  }
+
   GHash *take_out()
   {
     EXPECT_EQ(evaluated_stencil(), before);
@@ -89,11 +112,27 @@ TEST_F(MemfileUndoDepsgraphsTest, FailedDecodeCopiesEveryEvaluatedCopyAgain)
    * take a tag: #BKE_id_delete's would hide the hazard). A failed decode has no read tags. */
   GHash *taken = take_out();
   scene->toolsettings->imapaint.stencil = nullptr;
-  BKE_id_free_ex(bmain, before, LIB_ID_FREE_NO_DEG_TAG | LIB_ID_FREE_NO_USER_REFCOUNT, false);
+  free_as_the_read_does(&before->id);
   before = nullptr;
   memfile_undo_depsgraphs_give_back(bmain, taken, true);
   ASSERT_TRUE(evaluated_scene_copies_again());
   EXPECT_EQ(evaluated_stencil(), nullptr);
+}
+
+/* Held out (W-30): another ID type behind another kind of pointer (the scene's World), freed as
+ * the read frees it. The evaluated scene must copy again and point at no World. */
+TEST_F(MemfileUndoDepsgraphsTest, FailedDecodeCopiesAgainForAFreedWorld)
+{
+  GHash *taken = take_out();
+  EXPECT_EQ(DEG_get_evaluated_scene(depsgraph)->world != nullptr, true);
+  scene->world = nullptr;
+  free_as_the_read_does(&world->id);
+  world = nullptr;
+  memfile_undo_depsgraphs_give_back(bmain, taken, true);
+  ASSERT_TRUE(evaluated_scene_copies_again());
+  Depsgraph *graph = BKE_scene_get_depsgraph(scene, view_layer);
+  BKE_scene_graph_evaluated_ensure(graph, bmain);
+  EXPECT_EQ(DEG_get_evaluated_scene(graph)->world, nullptr);
 }
 
 TEST_F(MemfileUndoDepsgraphsTest, CompleteReadCopiesWhatItReadInPlaceAgain)

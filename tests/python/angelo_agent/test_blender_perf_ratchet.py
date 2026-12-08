@@ -104,7 +104,7 @@ QUIET = {"limit": perf_counters.QUIET_LOAD, "timeout_s": 1200}
 LOADS = {}  # script (or ABAB run label) -> 1-minute load average when it started
 
 
-def run_benchmark(binary, out, script, extra, report, marker, label=None):
+def run_benchmark(binary, out, script, extra, report, marker, label=None, *, addon_source=None):
     """One benchmark process; returns (ratchet section, problem or None)."""
     kept = out / script[:-3]
     kept.mkdir(parents=True, exist_ok=True)
@@ -115,7 +115,7 @@ def run_benchmark(binary, out, script, extra, report, marker, label=None):
             script, load, QUIET["limit"], QUIET["timeout_s"])
     qa = Path(tempfile.mkdtemp(prefix="angelo-perf-", dir=SHORT_ROOT))
     try:
-        return _run_in(binary, qa, kept, script, extra, report, marker)
+        return _run_in(binary, qa, kept, script, extra, report, marker, addon_source=addon_source)
     finally:
         for name in (report, "benchmark.log"):
             if (qa / name).is_file():
@@ -123,12 +123,14 @@ def run_benchmark(binary, out, script, extra, report, marker, label=None):
         shutil.rmtree(qa, ignore_errors=True)
 
 
-def _run_in(binary, qa, kept, script, extra, report, marker):
+def _run_in(binary, qa, kept, script, extra, report, marker, *, addon_source=None):
     command = [str(binary), "--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1",
                "--python", str(HERE / script)] + (["--", *extra] if extra else [])
     # Stage bundles go to tempfile's folder: keep it at a fixed depth as well.
     (qa / "tmp").mkdir()
     env = dict(os.environ, ANGELO_QA_DIR=str(qa), TMPDIR=str(qa / "tmp"), TMP=str(qa / "tmp"), TEMP=str(qa / "tmp"))
+    if addon_source is not None:
+        env["ANGELO_EVAL_ADDON"] = addon_source
     env.pop("ANGELO_JOURNAL_VERIFY", None)  # Benchmarks measure the shipped configuration (sessions.VERIFY_JOURNAL).
     env.pop("ANGELO_JOURNAL_TOUCHES", None)  # So does the touch check (session_writer.CHECK_TOUCHES).
     started = time.monotonic()
@@ -165,7 +167,11 @@ def abab_for(out, baseline, candidate, receipt, noisy):
 
     def run(binary, script, label):
         _, extra, report, marker = entries[script][0:4]
-        return run_benchmark(binary, out / "abab" / label, script, extra, report, marker, label="abab " + label)[0]
+        # The A arm is an older stamped/published release whose bundled add-on differs from this checkout;
+        # run it as shipped (ANGELO_EVAL_ADDON=app), while B keeps the strict checkout-match guard.
+        source = "app" if label.startswith("A") else None
+        return run_benchmark(binary, out / "abab" / label, script, extra, report, marker,
+                             label="abab " + label, addon_source=source)[0]
     return perf_abab.run_abab(run, baseline, candidate, sorted(set(operations.values())), operations, noisy)
 
 

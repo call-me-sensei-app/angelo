@@ -19,7 +19,7 @@ def ends_presses(modal):
         finally:
             window = context.window
             if event.type == 'LEFTMOUSE' and event.value == 'RELEASE' and window is not None \
-                    and window.as_pointer() == self.window:
+                    and window.session_uid == self.window:
                 self._unpress(window)
     return ended
 

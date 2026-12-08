@@ -458,9 +458,11 @@ set(SRC
 
 set(LIB
   PRIVATE bf::animrig
+  PRIVATE bf::geometry
   PRIVATE bf::blenlib
   PRIVATE bf::dna
   bf_editor_space_api
+  bf_editor_uvedit
 
   bf_editor_animation
   bf_editor_armature

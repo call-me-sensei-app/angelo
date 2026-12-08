@@ -367,4 +367,26 @@ TEST_F(AnimationEvaluationResultTest, prop_identifier_hashing)
   }
 }
 
+/* A curve's array index against its property, as plain Action evaluation resolves it: an array
+ * property takes only a component it has, a single-value property takes its curve at any index
+ * (a file can store any index, including negative ones the Python API refuses). */
+TEST_F(AnimationEvaluationTest, rna_path_resolve_array_index_bounds)
+{
+  const ParsedRNAPath<> location = *ParsedRNAPath<>::from_string("location");
+  const ParsedRNAPath<> size = *ParsedRNAPath<>::from_string("empty_display_size");
+  PathResolvedRNA resolved;
+
+  EXPECT_TRUE(BKE_animsys_rna_path_resolve(&cube_rna_ptr, location, 2, &resolved));
+  EXPECT_EQ(2, resolved.prop_index);
+  for (const int index : {3, 5, -1, -2, -100}) {
+    EXPECT_FALSE(BKE_animsys_rna_path_resolve(&cube_rna_ptr, location, index, &resolved))
+        << "location[" << index << "]";
+  }
+  for (const int index : {0, 1, 7, -1, -2, -100}) {
+    EXPECT_TRUE(BKE_animsys_rna_path_resolve(&cube_rna_ptr, size, index, &resolved))
+        << "empty_display_size at index " << index;
+    EXPECT_EQ(-1, resolved.prop_index) << "A single-value property is written whole";
+  }
+}
+
 }  // namespace blender::animrig::tests

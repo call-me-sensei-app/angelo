@@ -258,6 +258,12 @@ bool BKE_image_cached_metadata(Image *image, ImageReadMetadata *r_metadata);
 ImBuf *BKE_image_acquire_ibuf(Image *ima, ImageUser *iuser, void **r_lock);
 
 /**
+ * Same as #BKE_image_acquire_ibuf, without writing auto-packed data to \a ima when
+ * `G_FILE_AUTOPACK` is enabled (for read-only inspection).
+ */
+ImBuf *BKE_image_acquire_ibuf_no_autopack(Image *ima, ImageUser *iuser, void **r_lock);
+
+/**
  * Identical to BKE_image_acquire_ibuf but assumes the caller will use the GPU data of the image
  * buffer if it exists without the need to make it available on the host. This essentially skips
  * GPU data reading to the host and is thus more performant.
@@ -670,6 +676,13 @@ bool BKE_image_is_dirty_writable(Image *image, bool *r_is_writable);
 int BKE_image_sequence_guess_offset(Image *image);
 bool BKE_image_has_anim(Image *image);
 bool BKE_image_has_packedfile(const Image *image);
+/**
+ * Whether a packed image's packed files match what loading it expects (one per view file and
+ * tile); a load frees them all when they do not. True for an image without packed files and for
+ * a sequence or movie (whose loads do not check). Angelo camera autofocus's sampler refuses a
+ * mismatch before reading it.
+ */
+bool BKE_image_packed_layout_matches(Image *image);
 bool BKE_image_has_filepath(const Image *ima);
 /**
  * Checks if the image is loaded from a file, on disk or packed.

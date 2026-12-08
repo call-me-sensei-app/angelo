@@ -641,12 +641,24 @@ class ControllerDeltaTests(ControllerFixture):
 
 class ContextRebaseTests(ControllerFixture):
     def test_it_is_off_by_default(self):
+        # Below the 400K default efficiency cap (352K), explicit rebase stays off (0).
         self.turn("First.")
-        self.entry()["context_tokens"] = 10 ** 6
+        self.entry()["context_tokens"] = 300_000
         self.turn("Second.")
-        self.assertEqual(len(self.launches), 1, "The warm session continues")
+        self.assertEqual(len(self.launches), 1, "The warm session continues below the 400K default cap")
         self.assertEqual(self.c.state["native_id"], "native-1")
         self.assertFalse(any(m.get("context_rebase") for m in self.c.state["messages"]))
+        # Opt-in 1M extended context lets sessions grow past 400K without proactive rebase.
+        self.c.settings["extended_context_1m"] = True
+        self.entry()["context_tokens"] = 10 ** 6
+        self.turn("Third.")
+        self.assertEqual(len(self.launches), 1, "Opt-in 1M lifts the 400K cap")
+        self.assertEqual(self.c.state["native_id"], "native-1")
+        # Default (400K cap) proactively rebases once measured context reaches 352K.
+        self.c.settings["extended_context_1m"] = False
+        self.entry()["context_tokens"] = 400_000
+        self.turn("Fourth.")
+        self.assertEqual(len(self.launches), 2, "Default 400K cap proactively rebases above 352K")
 
     def test_a_large_context_continues_in_a_seeded_fresh_session(self):
         self.c.context_rebase_tokens = 50000

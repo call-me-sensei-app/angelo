@@ -15,6 +15,27 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[2] / 'scripts/addons_core'))
 from test_native_light_card_closure import View, actual_functions  # noqa: E402
 from angelo_agent import card_kit as kit, providers_page_layout as page, ui_tokens as tk  # noqa: E402
+from angelo_agent import scissor_rect  # noqa: E402
+
+
+class FakeGpuState:
+    """``gpu.state`` as a region's draw callback finds it (an 800x600 region drawn into its own frame-buffer: the
+    scissor test on over the whole region, every write on), keeping what is set."""
+
+    def __init__(self):
+        self.scissor, self.viewport, self.test = (0, 0, 800, 600), (0, 0, 800, 600), True
+        self.colour, self.depth, self.blend = (True, True, True, True), True, 'NONE'
+
+    def scissor_get(self): return self.scissor
+    def viewport_get(self): return self.viewport
+    def scissor_test_get(self): return self.test
+    def color_mask_get(self): return self.colour
+    def depth_mask_get(self): return self.depth
+    def scissor_set(self, *rect): self.scissor = tuple(rect)
+    def scissor_test_set(self, on): self.test = bool(on)
+    def color_mask_set(self, *mask): self.colour = tuple(mask)
+    def depth_mask_set(self, on): self.depth = bool(on)
+    def blend_set(self, mode): self.blend = mode
 
 
 class ProviderPageThemeTests(unittest.TestCase):
@@ -47,7 +68,7 @@ class ProviderPageThemeTests(unittest.TestCase):
 
     def test_actual_tile_and_status_chip_read_current_colours(self):
         ns = actual_functions('providers_page_draw', {'_tile', '_chip'},
-                              {'tones': page.tones, 'ui_kit': SimpleNamespace(
+                              {'tones': page.tones, 'GLYPH_TONES': page.GLYPH_TONES, 'ui_kit': SimpleNamespace(
                                   measure=lambda view, text, size: view.measure(text, size, view._font))})
         for variant in ('light', 'dark'):
             with self.subTest(variant=variant), tk.themed(variant):
@@ -63,7 +84,7 @@ class ProviderPageThemeTests(unittest.TestCase):
     def host(self, fail=False):
         import angelo_agent
         events = []
-        region = SimpleNamespace(as_pointer=lambda: 21, width=800, height=600)
+        region = SimpleNamespace(as_pointer=lambda: 21, session_uid=21, width=800, height=600)
         context = SimpleNamespace(region=region, preferences=SimpleNamespace(system=SimpleNamespace(ui_scale=1)),
                                   window=None)
         def planned(*args):
@@ -82,13 +103,15 @@ class ProviderPageThemeTests(unittest.TestCase):
             'preferences_ui': SimpleNamespace(is_selected=lambda: True), '_ui': {}, '_keyboard': set(),
             '_plan': planned, '_top': lambda region: 600, '_plans': {}, '_remember': lambda model: None,
             '_canvas_view': View, '_menu_plan': lambda *args: overlay('menu'), '_sheet': sheet,
-            '_sheet_ui': kit.UiState(), '_sheet_keyboard': False,
+            '_sheet_ui': kit.UiState(), '_sheet_keyboard': False, '_sheet_regions': {}, 'kit': kit,
             'canvas_rtl': SimpleNamespace(begin=lambda width: events.append(('rtl-begin',)),
                                          end=lambda: events.append(('rtl-end',))),
             'providers_page_draw': SimpleNamespace(draw=draw_page),
-            'providers_page_actions': SimpleNamespace(register=lambda *args: None)})   # C's consent regions.
+            'providers_page_actions': SimpleNamespace(register=lambda *args: None),   # C's consent regions.
+            '_follow_jump': lambda region, plan: None,   # Jumps: test_native_external_apps_card.
+            'scissor_rect': scissor_rect})   # The real host: the callback's scissor, as found and put back.
         card_draw = SimpleNamespace(draw=lambda view, plan: events.append(('draw-' + plan.name, tk.CARD, tk.TEXT)))
-        gpu = SimpleNamespace(state=SimpleNamespace(blend_set=lambda mode: None))
+        gpu = SimpleNamespace(state=FakeGpuState())   # scissor_rect.host reads and puts back the region's state.
         return ns['_draw'], events, patch.object(angelo_agent, 'card_draw', card_draw, create=True), patch.dict(sys.modules, {'gpu': gpu})
 
     def test_actual_host_lays_out_and_draws_page_and_overlays_in_one_theme(self):

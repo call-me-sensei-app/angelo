@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-from angelo_agent.key_store import KeyStoreError
+from angelo_agent.key_store import MUTATION_CONFIRMED, MUTATION_MAYBE, MUTATION_NONE, KeyStoreError
 from angelo_agent.keychain_macos import COMMENT, SERVICE, Const, KeychainError, MacKeychain
 from angelo_agent.saved_keys import SavedKeys, account_name, profile_id
 
@@ -214,6 +214,24 @@ class MacKeychainTests(unittest.TestCase):
         with self.assertRaises(KeychainError) as caught:
             self.keychain.read("a@p")
         self.assertNotIn(KEY, str(caught.exception))
+
+    def test_mutation_certainty_distinguishes_refusal_readback_error_and_mismatch(self):
+        self.framework.add_status = -25308
+        with self.assertRaises(KeychainError) as caught:
+            self.keychain.write("refused@p", KEY, "label")
+        self.assertEqual(caught.exception.mutated, MUTATION_NONE)
+        self.framework.add_status = None
+        original = self.framework.copy_data
+        for status, expected_kind in ((-1, "failed"), (-128, "denied")):
+            with self.subTest(status=status):
+                self.framework.copy_data = lambda query, s=status: (s, None)
+                with self.assertRaises(KeychainError) as caught:
+                    self.keychain.write("readback@p", KEY, "label")
+                self.assertEqual((caught.exception.kind, caught.exception.mutated), (expected_kind, MUTATION_CONFIRMED))
+        self.framework.copy_data = lambda query: (original(query)[0], b"different")
+        with self.assertRaises(KeychainError) as caught:
+            self.keychain.write("mismatch@p", KEY, "label")
+        self.assertEqual((caught.exception.kind, caught.exception.mutated), ("failed", MUTATION_MAYBE))
 
 
 class IdentityTests(unittest.TestCase):

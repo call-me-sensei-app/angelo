@@ -20,6 +20,7 @@ from array import array
 import hashlib
 
 from .scene_read_values import SceneQueryError, all_finite, dump, label
+from .id_session import original_uid
 
 # Object settings that change what a Key evaluates to on its owner. Pinned against every writable Object property
 # whose name mentions a shape key (test_blender_revision_deformers), so a new one is reviewed.
@@ -63,7 +64,7 @@ def key_digest(key, owner_type, work):
     """The exact account of ``key`` (a hex digest), read once per pass (``scene_shared_reads``: a later owner in the
     pass replays the first read's work charges, so an object is exact in a pass exactly when it is alone)."""
     from .scene_shared_reads import shared_read
-    cache_key = ("shape_key_account", key.as_pointer()) if hasattr(key, "as_pointer") else None
+    cache_key = ("shape_key_account", original_uid(key))
     return shared_read(work, cache_key, lambda budget, _unsupported, _resource: _read(key, owner_type, budget))
 
 

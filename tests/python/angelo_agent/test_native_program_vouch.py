@@ -15,6 +15,7 @@ in place, even unvouched and found again; a refusal says what happened (changed 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 from host_waits import CAP_S  # noqa: E402  A completion wait's cap: only a hang reaches it.
 
+import hashlib
 import os
 import stat
 import tempfile
@@ -27,7 +28,7 @@ from angelo_agent.protocol import RpcError
 
 
 class CRules:
-    """C's rules this needs (bpy_angelo_guard_confine_writable.cc, _vouches.cc), unchanged checks included:
+    """C's rules this needs (bpy_angelo_guard_confine_writable_vouches.cc and the vouch registry):
 
     * a vouch of a name whose last part is a link records nothing; a vouch keys the file by its parent-resolved name;
     * a program vouch (Scope::Run) is never a write vouch and runs only while its file is unchanged (identity, size,
@@ -36,10 +37,15 @@ class CRules:
     * a write vouch runs a program only while its file is unchanged too;
     * before any script region every program may run, after one only a resolved file vouched as above, one whose
       folder is on PATH (no facts check), and never one a script made;
+    * "a script made it" (``Folders::agent_made``, bpy_angelo_guard_confine_folders.cc) resolves the path first, then
+      asks the change record about the resolved file, every folder above it, and, outside installed folders, its
+      content (a copy of what a script wrote is still the script's). Confined code can't make or re-point a link at
+      all, so a record never names a link: the break-it review of d0287cc5aa6, finding 3 (this model once compared
+      the unresolved name, which C never does);
     * every path is compared as C keys it: on Windows lower-cased (``normalized``), as the file system is."""
 
     def __init__(self, path_folders):
-        self.vouched, self.programs, self.region, self.made = {}, {}, False, set()
+        self.vouched, self.programs, self.region, self.made, self.made_content = {}, {}, False, set(), set()
         self.path_folders = {self.real(folder) for folder in path_folders}
 
     @staticmethod
@@ -86,7 +92,7 @@ class CRules:
         if not self.region:
             return True
         resolved = self.real(path)
-        if os.path.normcase(path) in self.made or resolved in self.made:
+        if self.script_made(path):
             return False
         unchanged = os.path.exists(resolved) and self.facts(resolved)
         if resolved in self.programs and self.programs[resolved] == unchanged:
@@ -95,11 +101,24 @@ class CRules:
             return True
         return os.path.dirname(resolved) in self.path_folders
 
-    def script_made(self, path):
-        return os.path.normcase(os.fspath(path)) in self.made
+    @staticmethod
+    def content(path):
+        try:
+            with open(path, "rb") as handle:
+                return hashlib.sha256(handle.read()).hexdigest()
+        except OSError:
+            return None
 
-    def mark_made(self, path):   # C's change record: a script wrote, linked or named it.
-        self.made.add(os.path.normcase(os.fspath(path)))
+    def script_made(self, path):   # Resolved first, then the file, the folders above it, and its content.
+        resolved = Path(self.real(path))
+        if any(os.path.normcase(str(step)) in self.made for step in (resolved, *resolved.parents)):
+            return True
+        return os.path.isfile(resolved) and self.content(resolved) in self.made_content
+
+    def mark_made(self, path):   # C's change record: what a script wrote or named, as C resolves it.
+        self.made.add(self.real(path))
+        if os.path.isfile(path):
+            self.made_content.add(self.content(path))
 
 
 # A program's name as the platform's finder takes it: Windows finds only a PATHEXT name (``where.exe claude`` is
@@ -162,10 +181,20 @@ class ProgramsThroughALink(unittest.TestCase):
     def test_a_link_a_script_retargeted_is_refused_when_found_again(self):
         cli_runtime.find_executable("claude")
         self.c.region = True
-        other = program(self.root / "elsewhere/claude-other")
+        other = program(self.root / "elsewhere/claude-other", "9.9.9")   # Its own bytes: not the installed copy's.
         self.link.unlink()
         self.link.symlink_to(other)
-        self.c.mark_made(str(self.link))   # A script retargeted it (C's change record).
+        # A script wrote the program the link now names (confined code can't re-point a link itself: C refuses
+        # links, and its record keys the file a path resolves to).
+        self.c.mark_made(str(other))
+        if os.name == "nt":
+            # Windows runs the file the trust rule judged, a link's target, which carries none of the link's record:
+            # the search never resolves past a name a script changed, and says why (cli_windows.which_trusted).
+            with self.assertRaises(RpcError) as caught:
+                cli_runtime.find_executable("claude")
+            self.assertIn("an agent script", str(caught.exception))
+            self.assertFalse(owned_paths.may_run(str(other)))   # Nothing found was vouched on the way.
+            return
         found = cli_runtime.find_executable("claude")   # As a new runtime start finds it.
         self.assertFalse(owned_paths.may_run(found))
 
@@ -182,7 +211,7 @@ class ProgramsThroughALink(unittest.TestCase):
             self.assertEqual(tuple(claude_transport.require_supported_runtime(found, dict(os.environ))), (2, 1, 310))
 
     def test_a_link_a_script_made_is_never_vouched_through(self):
-        self.c.mark_made(str(self.link))
+        self.c.mark_made(str(self.link))   # As C keys it: the file the link resolves to.
         owned_paths.vouch_program(str(self.link))
         self.c.region = True
         self.assertFalse(owned_paths.may_run(str(self.link)))
@@ -264,7 +293,9 @@ class ProgramsThroughALink(unittest.TestCase):
                 found = cli_runtime.find_executable("claude")
             finally:
                 os.environ._data[key] = before
-        self.assertEqual(Path(found), self.link)
+        self.assertNotIn("planted", found)
+        # On Windows the trust rule returns the file it judged: the link's target (windows_private.program_place).
+        self.assertEqual(Path(found), Path(os.path.realpath(self.link)) if os.name == "nt" else self.link)
 
     def test_a_refused_start_says_so_never_too_old(self):
         self.c.region = True   # Nothing vouched: the probe's start is refused.

@@ -32,6 +32,7 @@
 #include "BKE_context.hh"
 #include "BKE_idprop.hh"
 #include "BKE_layer.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_main.hh"
 #include "BKE_object.hh"
@@ -842,6 +843,21 @@ static wmOperatorStatus pose_copy_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
+  const auto armature_link = [ob](const LibraryIDLinkCallbackData *link) {
+    return *link->id_pointer == ob->data;
+  };
+  if (!bke::id::bake_before_copy(
+          [&](bke::id::BakeCopyIDVisitor visit) { visit(ob->id); },
+          op->reports,
+          nullptr,
+          [&](LibraryIDLinkCallbackData *link) {
+            return armature_link(link) ||
+                   bke::id::partial_write_keeps_packed_links(**link->id_pointer, false);
+          }))
+  {
+    return OPERATOR_CANCELLED;
+  }
+
   bArmature *armature = id_cast<bArmature *>(ob->data);
   BLI_assert_msg(armature, "If an armature object has a pose, it should have armature data");
   /* Taking off the selection flag in case bones are hidden so they are not
@@ -853,25 +869,26 @@ static wmOperatorStatus pose_copy_exec(bContext *C, wmOperator *op)
   }
 
   PartialWriteContext copybuffer{*bmain};
-  copybuffer.id_add(
-      &ob->id,
-      PartialWriteContext::IDAddOptions{
-          (PartialWriteContext::IDAddOperations::MAKE_LOCAL |
-           PartialWriteContext::IDAddOperations::SET_FAKE_USER |
-           PartialWriteContext::IDAddOperations::SET_CLIPBOARD_MARK)},
-      [ob](LibraryIDLinkCallbackData *cb_data,
-           PartialWriteContext::IDAddOptions /*options*/) -> PartialWriteContext::IDAddOperations {
-        /* Only include `ob->data` (i.e. the Armature) dependency. */
-        if (*(cb_data->id_pointer) == ob->data) {
-          return (PartialWriteContext::IDAddOperations::MAKE_LOCAL |
-                  PartialWriteContext::IDAddOperations::ADD_DEPENDENCIES);
-        }
-        return PartialWriteContext::IDAddOperations::CLEAR_DEPENDENCIES;
-      });
+  if (!copybuffer.id_add(
+          &ob->id,
+          {(PartialWriteContext::MAKE_LOCAL | PartialWriteContext::SET_FAKE_USER |
+            PartialWriteContext::SET_CLIPBOARD_MARK)},
+          [&](LibraryIDLinkCallbackData *link, PartialWriteContext::IDAddOptions /*options*/) {
+            /* Only include the armature; the writer also retains required packed links. */
+            return armature_link(link) ?
+                       (PartialWriteContext::MAKE_LOCAL | PartialWriteContext::ADD_DEPENDENCIES) :
+                       PartialWriteContext::CLEAR_DEPENDENCIES;
+          }))
+  {
+    BKE_report(op->reports, RPT_ERROR, "Unable to write to copy buffer on disk.");
+    return OPERATOR_CANCELLED;
+  }
 
   char filepath[FILE_MAX];
   pose_copybuffer_filepath_get(filepath, sizeof(filepath));
-  copybuffer.write_as_copypaste_buffer(filepath, *op->reports);
+  if (!copybuffer.write_as_copypaste_buffer(filepath, *op->reports)) {
+    return OPERATOR_CANCELLED;
+  }
 
   /* We are all done! */
   BKE_report(op->reports, RPT_INFO, "Copied pose to internal clipboard");

@@ -135,6 +135,125 @@ class DeclarationTests(unittest.TestCase):
                       "noise": {"scale": 8, "amount": 0.4}},
             "transform": {"scale": [0.7, 1.3], "align": 0.5, "yaw": True, "tilt": 5}}])
         jsonschema.validate({"layers": layers}, self.op["parameters"])
+        jsonschema.validate({"layers": scatter_spec.check_layers([{"name": "Still", "assets": [{"object": "Rock"}],
+                                                                   "density": 1, "wind": 0}])}, self.op["parameters"])
+
+
+class SystemOperationTests(unittest.TestCase):
+    """``scatter_wind`` and ``scatter_realize``: their declarations, parameters and checks on snapshots."""
+
+    ops = {op["kind"]: op for op in scatter_ops.WRAPPED_OPS}
+
+    def test_four_kinds_one_per_operator(self):
+        self.assertEqual(sorted(self.ops), ["scatter", "scatter_paint", "scatter_realize", "scatter_wind"])
+        self.assertEqual(len({op["operator"] for op in self.ops.values()}), 4)
+
+    @unittest.skipIf(jsonschema is None, required_skip("jsonschema is not installed"))
+    def test_schemas_and_defaults(self):
+        for kind in ("scatter_wind", "scatter_realize", "scatter_paint"):
+            schema = self.ops[kind]["parameters"]
+            jsonschema.Draft202012Validator.check_schema(schema)
+            jsonschema.validate({name: spec["default"] for name, spec in schema["properties"].items()}, schema)
+
+    def test_every_parameter_is_an_operator_property_with_its_default(self):
+        json_by_kind = {"scatter_wind": scatter_ops.WIND_JSON_PARAMETERS,
+                        "scatter_realize": (),
+                        "scatter_paint": scatter_ops.PAINT_JSON_PARAMETERS}
+        for kind, module in (("scatter_wind", "scatter_ui.py"), ("scatter_realize", "scatter_ui.py"),
+                             ("scatter_paint", "scatter_paint_ui.py")):
+            op = self.ops[kind]
+            props = operator_properties(module, op["operator"])
+            schema = op["parameters"]["properties"]
+            self.assertEqual(set(op["map"]), set(schema), kind)
+            for name, prop in op["map"].items():
+                self.assertIn(prop, props, name)
+                if name in json_by_kind[kind]:
+                    props[prop].setdefault("default", "")   # A StringProperty's default is "".
+                    self.assertEqual((props[prop]["kind"], props[prop]["default"]), ("StringProperty", ""), name)
+                    continue
+                self.assertEqual(props[prop]["default"], schema[name]["default"], name)
+                for bound, check in (("min", "minimum"), ("max", "maximum")):
+                    if props[prop].get(bound) is not None and check in schema[name]:
+                        self.assertEqual(props[prop][bound], schema[name][check], (name, bound))
+
+    def test_writes_are_named(self):
+        wind, realize = self.ops["scatter_wind"], self.ops["scatter_realize"]
+        # Wind adds an object with its own mesh and group, links system and wind in custom properties and hides the
+        # system; Make Editable adds objects, collections and maybe a filtered action, and records what it hid;
+        # restore deletes them again.
+        self.assertEqual((wind["creates"], set(wind["new_ids"])), ({"object"}, {"NODETREE", "MESH"}))
+        self.assertEqual(set(wind["mutates"]), {"object", "modifiers", "visibility", "properties"})
+        self.assertEqual((realize["creates"], set(realize["new_ids"])), ({"object"}, {"COLLECTION", "ACTION"}))
+        self.assertEqual(set(realize["mutates"]), {"object", "collections", "visibility", "modifiers", "properties"})
+        self.assertEqual(set(realize["parameters"]["properties"]), {"restore", "confirm_large"})
+        for op in (wind, realize):
+            self.assertLessEqual(set(op["mutates"]), FAMILIES)
+            self.assertEqual((op["target"], op["mode"], op["source"], op["reads_only"]),
+                             ("MESH", "OBJECT", "angelo", False))
+            self.assertLessEqual(set(op["levers"]), set(op["parameters"]["properties"]))
+
+    def test_checks_never_pass_on_nothing_observed(self):
+        for kind in ("scatter_wind", "scatter_realize", "scatter_paint"):
+            for parameters in ({}, {"strength": 0}, {"restore": True}):
+                result = self.ops[kind]["checks"](parameters, {}, {})
+                self.assertFalse(all(item["passed"] for item in result), (kind, parameters))
+        made = {"realize": {"objects": 0, "system_hidden": True}}
+        self.assertFalse(all(item["passed"] for item in scatter_ops.realize_checks({}, {}, made)))
+
+    def test_paint_declaration_checks_and_receipt(self):
+        paint = self.ops["scatter_paint"]
+        # A stroke adds or removes points of the system's own mesh and stores its receipt on the system.
+        self.assertEqual((paint["creates"], paint.get("new_ids")), (None, None))
+        self.assertEqual(set(paint["mutates"]), {"mesh", "properties"})
+        self.assertLessEqual(set(paint["mutates"]), FAMILIES)
+        self.assertLessEqual(set(paint["levers"]), set(paint["parameters"]["properties"]))
+        facts = {"min_spacing": 1.01, "instances": 50}
+        few, many = {"paint": {"painted": {"Trees": 3, "Rocks": 0}}}, {"paint": {"painted": {"Trees": 10, "Rocks": 0}}}
+        passed = lambda parameters, before, after: all(
+            item["passed"] for item in scatter_ops.paint_checks(parameters, before, dict(after, scatter=facts)))
+        self.assertTrue(passed({}, few, many))
+        self.assertFalse(passed({}, many, few))    # Painting that removed points.
+        self.assertFalse(passed({}, few, few))     # Painting that placed nothing.
+        self.assertTrue(passed({"mode": "ERASE"}, many, few))
+        self.assertFalse(passed({"mode": "SMOOTH"}, few, many))
+        overlap = dict(many, scatter={"min_spacing": 0.8, "instances": 50})
+        self.assertFalse(all(item["passed"] for item in scatter_ops.paint_checks({}, few, overlap)))
+        self.assertEqual(scatter_ops.paint_receipt(dict(many, scatter=facts)),
+                         {"painted": {"Trees": 10, "Rocks": 0}, "instances": 50})
+
+    def test_wind_checks(self):
+        good = {"wind": {"object": "Scatter Wind", "keyframes": [], "instances": 40, "system_instances": 40,
+                         "system_digest": "d"}}
+        before = {"wind": {"system_digest": "d"}}
+        result = {item["name"]: item["passed"] for item in scatter_ops.wind_checks({"strength": 6}, before, good)}
+        self.assertTrue(all(result.values()), result)
+        keyed = {"wind": dict(good["wind"], keyframes=["Strength"])}
+        self.assertFalse({item["name"]: item["passed"] for item in scatter_ops.wind_checks(
+            {"strength": 6}, before, keyed)}["keyframe_free"])
+        moved = {"wind": dict(good["wind"], system_digest="e")}
+        self.assertFalse({item["name"]: item["passed"] for item in scatter_ops.wind_checks(
+            {"strength": 6}, before, moved)}["placement_unchanged"])
+        gone = {"wind": dict(good["wind"], object=None)}
+        removed = {item["name"]: item["passed"] for item in scatter_ops.wind_checks({"strength": 0}, before, gone)}
+        self.assertTrue(removed["wind_object"] and removed["every_instance_sways"])
+        self.assertEqual(scatter_ops.wind_receipt({"wind": {"object": "W", "strength": 4.0}})["strength"], 4.0)
+
+    def test_realize_checks(self):
+        before = {"scatter": {"instances": 12}}
+        made = {"realize": {"objects": 12, "collection": "Scatter Objects", "system_hidden": True,
+                            "layers": [{"name": "Grass", "objects": 12}]}}
+        self.assertTrue(all(item["passed"] for item in scatter_ops.realize_checks({}, before, made)))
+        short = {"realize": dict(made["realize"], objects=11)}
+        self.assertFalse(scatter_ops.realize_checks({}, before, short)[0]["passed"])
+        self.assertEqual(scatter_ops.realize_receipt(made), {"collection": "Scatter Objects", "objects": 12,
+                                                             "layers": [{"name": "Grass", "objects": 12}]})
+        # Bring Back with wind on leaves the raw system hidden, as before Make Editable: that passes.
+        back = {"realize": {"objects": 0, "system_hidden": True}, "before_editable": {"system_hidden": True}}
+        self.assertTrue(all(item["passed"] for item in scatter_ops.realize_checks({"restore": True}, {}, back)))
+        shown = {"realize": {"objects": 0, "system_hidden": False}, "before_editable": {"system_hidden": True}}
+        self.assertFalse(all(item["passed"] for item in scatter_ops.realize_checks({"restore": True}, {}, shown)))
+        self.assertFalse(all(item["passed"] for item in scatter_ops.realize_checks(
+            {"restore": True}, {}, {"realize": {"objects": 3, "system_hidden": False}})))
 
 
 class CheckTests(unittest.TestCase):

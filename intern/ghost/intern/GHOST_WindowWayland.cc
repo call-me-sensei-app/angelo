@@ -42,6 +42,7 @@
 #include <xdg-decoration-unstable-v1-client-protocol.h>
 #include <xdg-shell-client-protocol.h>
 
+#include <array>
 #include <atomic>
 #include <optional>
 
@@ -126,6 +127,27 @@ struct GWL_XDG_Decor_Window {
     /** The serial to pass to ACK configure. */
     uint32_t ack_configure_serial = 0;
   } pending;
+
+  /**
+   * A configure to a new size, acknowledged by the present that carries a buffer of that size,
+   * see #gwl_window_ack_configure_or_hold. Only accessed from the main thread.
+   */
+  struct {
+    bool held = false;
+    /** The newest configure's serial: only the last configure is acknowledged. */
+    uint32_t serial = 0;
+    /**
+     * Presents that attached a buffer since the oldest configure now held (a newer configure does
+     * not reset it), see #ACK_HELD_PRESENTS_MAX.
+     */
+    int presents = 0;
+    /**
+     * The held configure's surface-local state (buffer scale, viewport destination, window
+     * geometry, the CSD margin and opaque region) waits to go out with its ACK,
+     * see #gwl_window_surface_state_held.
+     */
+    bool surface_state = false;
+  } ack_on_present;
 
   /** The window has been configured (see #xdg_surface_ack_configure). */
   bool initial_configure_seen = false;
@@ -415,6 +437,26 @@ struct GWL_Window {
   GWL_WindowFrame frame;
   GWL_WindowFrame frame_pending;
 
+  /**
+   * The size (in pixels) of the buffer the last present attached to `wl.surface`,
+   * zero until the first present. Main thread only.
+   * See #gwl_window_surface_commit_is_stale.
+   */
+  int32_t buffer_size_presented[2] = {0, 0};
+
+  /**
+   * The drawing surface was resized (#gwl_window_resize_for_backend) and no present attached a
+   * buffer since: the next present's buffer may have either size. Main thread only.
+   */
+  bool resized_since_present = false;
+
+  /**
+   * EGL attached a buffer of another size than it reported before the present, so its report no
+   * longer decides a held ACK: the present that attached the configured size does, after it.
+   * Main thread only.
+   */
+  bool egl_size_untrusted = false;
+
 #ifdef USE_EVENT_BACKGROUND_THREAD
   /**
    * Needed so calls such as #GHOST_Window::setClientSize
@@ -449,6 +491,7 @@ struct GWL_Window {
 
 static void gwl_window_resize_for_backend(GWL_Window *win, const int32_t size[2])
 {
+  win->resized_since_present = true;
 #ifdef WITH_OPENGL_BACKEND
   if (win->ghost_context_type == GHOST_kDrawingContextTypeOpenGL) {
     /* Null on window initialization. */
@@ -467,6 +510,243 @@ static void gwl_window_resize_for_backend(GWL_Window *win, const int32_t size[2]
     win->backend.vulkan_window_info->size[1] = size[1];
   }
 #endif
+}
+
+/**
+ * True when committing the main surface now (outside a present) would pair the window's current
+ * state with a stale buffer: one presented at another size than the window now has.
+ *
+ * A commit applies the state last acknowledged with #xdg_surface_ack_configure and every pending
+ * double-buffered state (buffer scale, viewport destination, cursor position hints) to the buffer
+ * already attached. Without client side decorations setting it, the window geometry is that
+ * buffer, so a commit made after a configure to a new size and before a buffer of that size is
+ * presented gets the new state with the old geometry:
+ * - Maximized (and a full-screen size smaller than the buffer): a protocol error strict
+ *   compositors enforce. Weston answers "xdg_surface geometry (1920 x 1080) does not match the
+ *   configured maximized state (1920 x 1048)" and closes the connection.
+ * - A new integer buffer scale on a buffer whose size it does not divide: `wl_surface`
+ *   `invalid_size`, also fatal.
+ * - Floating or tiled (the size is a hint): legal, but the compositor shows one frame at the old
+ *   size in the new state.
+ *
+ * Holding such a commit back is always allowed: the XDG spec only requires the ACK to come before
+ * the commit that carries the state, not a commit right after the ACK, and double-buffered state
+ * stays pending until a commit. The next present is that commit: the size change that made the
+ * buffer stale also re-sized the drawing surface and asked for a redraw. This is how GTK, Qt and
+ * SDL answer configures. Every route that commits the main surface outside a present goes through
+ * this check: the commit after an ACK (also when another configure arrives before the new size is
+ * presented), the scale updates and the cursor un-grab. A present is a commit too, and the ACK of
+ * a configure to a new size waits for the present that carries it, see
+ * #gwl_window_ack_configure_or_hold.
+ */
+static bool gwl_window_surface_commit_is_stale(const GWL_Window *win)
+{
+  /* Nothing presented yet: such a commit attaches no buffer. */
+  if (win->buffer_size_presented[0] == 0 || win->buffer_size_presented[1] == 0) {
+    return false;
+  }
+  return (win->buffer_size_presented[0] != win->frame.size[0]) ||
+         (win->buffer_size_presented[1] != win->frame.size[1]);
+}
+
+/**
+ * Commit the main surface, unless the buffer is stale for the window's size
+ * (see #gwl_window_surface_commit_is_stale): the next present commits instead.
+ */
+static void gwl_window_surface_commit_unless_stale(GWL_Window *win)
+{
+  if (gwl_window_surface_commit_is_stale(win)) {
+    return;
+  }
+  wl_surface_commit(win->wl.surface);
+}
+
+/**
+ * Acknowledge configure `serial` now, or hold the ACK for the present that carries a buffer of the
+ * configured size (see #gwl_window_ack_configure_held_for_present).
+ *
+ * The commit that follows an ACK applies the acknowledged state, and a present is a commit the
+ * client does not control: EGL's swap and Vulkan's present attach the frame's buffer and commit in
+ * one call. A frame whose buffer was fetched before the configure changed the size (a frame in
+ * flight, or one whose drawing surface had not been resized yet) still presents at the old size,
+ * so acknowledging at once paired the new state with that buffer: Weston closed the connection
+ * ("xdg_surface geometry (1920 x 1080) does not match the configured maximized state
+ * (1920 x 1048)") with Mesa's EGL, on AMD and with the software rasterizer alike. Held instead,
+ * such a present commits under the state acknowledged before (to which its buffer belongs), and the
+ * first present of a buffer of the new size carries the ACK.
+ *
+ * A later configure replaces a held one: the XDG spec lets a client acknowledge only the last
+ * configure it received.
+ * \return true when acknowledged now (the caller commits the state).
+ */
+static bool gwl_window_ack_configure_should_hold(const GWL_Window *win,
+                                                 const int32_t size_configured[2])
+{
+  const GWL_XDG_Decor_Window &decor = *win->xdg_decor;
+  /* A newer configure replaces a held one, still held: its buffer is not here either. */
+  if (decor.ack_on_present.held) {
+    return true;
+  }
+  /* Nothing presented yet: no commit attaches a buffer before the first present (the initial
+   * configure is acknowledged at once, as the window waits for it). */
+  if (win->buffer_size_presented[0] == 0 || win->buffer_size_presented[1] == 0) {
+    return false;
+  }
+  /* The next present's buffer may be the old size or the new one. */
+  if (win->resized_since_present) {
+    return true;
+  }
+  return (win->buffer_size_presented[0] != size_configured[0]) ||
+         (win->buffer_size_presented[1] != size_configured[1]);
+}
+
+/**
+ * Decide, before any of a configure's state is sent, whether its ACK waits for a present:
+ * decided against the buffer the next present attaches (a size change or a resize since the last
+ * present means that buffer may differ from the one last presented), never only the one last
+ * presented, so a quick A -> B -> A bounce with a B-sized frame in flight waits too.
+ * Held, the configure's surface-local state waits as well (#gwl_window_surface_state_held).
+ */
+static bool gwl_window_ack_configure_or_hold(GWL_Window *win,
+                                             const uint32_t serial,
+                                             const int32_t size_configured[2])
+{
+  GWL_XDG_Decor_Window &decor = *win->xdg_decor;
+  if (gwl_window_ack_configure_should_hold(win, size_configured)) {
+    if (!decor.ack_on_present.held) {
+      decor.ack_on_present.held = true;
+      decor.ack_on_present.presents = 0;
+    }
+    decor.ack_on_present.serial = serial;
+    return false;
+  }
+  xdg_surface_ack_configure(decor.surface, serial);
+  decor.ack_on_present = {};
+  return true;
+}
+
+/**
+ * True while a configure's ACK is held: a surface-local state request (buffer scale, viewport
+ * destination, window geometry, the CSD margin and opaque region) is not sent now but with the
+ * ACK, just before the present that carries a buffer of the configured size
+ * (#gwl_window_ack_configure_held_send). Sent at once it would ride on the next commit, a present
+ * of the previous size under the previously acknowledged state: the old buffer with the new
+ * geometry, stretched to the new viewport, or a new integer buffer scale on a size it may not
+ * divide (`invalid_size`, fatal).
+ */
+static bool gwl_window_surface_state_held(GWL_Window *win)
+{
+  if (win->xdg_decor && win->xdg_decor->ack_on_present.held) {
+    win->xdg_decor->ack_on_present.surface_state = true;
+    return true;
+  }
+  return false;
+}
+
+static void gwl_window_buffer_scale_send(GWL_Window *win)
+{
+  if (gwl_window_surface_state_held(win)) {
+    return;
+  }
+  wl_surface_set_buffer_scale(win->wl.surface, win->frame.buffer_scale);
+}
+
+/**
+ * Presents (that attach a buffer) a held ACK waits for a buffer of the configured size before it
+ * goes out with the present regardless: the frame in flight when the configure arrived, the redraw
+ * the new size asks for, and one more for a size event handled after that redraw. Counted from the
+ * oldest configure held, so configures arriving faster than frames (an interactive resize) cannot
+ * postpone it without bound.
+ */
+static constexpr int ACK_HELD_PRESENTS_MAX = 3;
+
+static CLG_LogRef LOG_WL_PRESENT = {"ghost.wl.present"};
+
+static void gwl_window_surface_state_send(GWL_Window *win);
+
+/**
+ * Send what the held configure waits for: its surface-local state (when any was held back), then
+ * its ACK, so that the next commit (the present about to happen, or a commit right after one)
+ * carries the configured state with a buffer of the configured size.
+ */
+static void gwl_window_ack_configure_held_send(GWL_Window *win)
+{
+  GWL_XDG_Decor_Window &decor = *win->xdg_decor;
+  const uint32_t serial = decor.ack_on_present.serial;
+  const bool surface_state = decor.ack_on_present.surface_state;
+  decor.ack_on_present = {}; /* First: the state below is sent, not held again. */
+  if (surface_state) {
+    gwl_window_surface_state_send(win);
+  }
+  xdg_surface_ack_configure(decor.surface, serial);
+}
+
+/**
+ * Before a present: send the held configure when the buffer about to be presented (`size_next`,
+ * unknown when the drawing API cannot say) has the window's configured size, so the present's
+ * commit carries it. `presenting` is false when the release attaches no buffer (no swap-chain or
+ * no acquired image): such a release neither fits nor counts toward #ACK_HELD_PRESENTS_MAX.
+ *
+ * This relies on the drawing API committing inside the present call (EGL's swap and Vulkan's
+ * present do on Mesa; NVIDIA's Vulkan WSI was seen committing 24 ms later with no other commit in
+ * between), so that the ACK queued now applies with that present's buffer. Each new driver branch
+ * keeps the traced Wayland leg of the Linux QA (wltrace) for that reason.
+ */
+static void gwl_window_ack_configure_held_for_present(
+    GWL_Window *win, const bool presenting, const std::optional<std::array<int32_t, 2>> &size_next)
+{
+  if (!win->xdg_decor || !win->xdg_decor->ack_on_present.held || !presenting) {
+    return;
+  }
+  GWL_XDG_Decor_Window &decor = *win->xdg_decor;
+  /* A report EGL already contradicted decides nothing: #gwl_window_ack_configure_held_after_present
+   * decides from what the present attached. */
+  const bool size_fits = size_next && !win->egl_size_untrusted &&
+                         ((*size_next)[0] == win->frame.size[0]) &&
+                         ((*size_next)[1] == win->frame.size[1]);
+  if (!size_fits) {
+    decor.ack_on_present.presents += 1;
+    if (decor.ack_on_present.presents < ACK_HELD_PRESENTS_MAX) {
+      return;
+    }
+    CLOG_DEBUG(&LOG_WL_PRESENT,
+               "configure ACK held for %d presents, the next attaching %dx%d (configured %dx%d): "
+               "acknowledging regardless",
+               decor.ack_on_present.presents,
+               size_next ? (*size_next)[0] : 0,
+               size_next ? (*size_next)[1] : 0,
+               UNPACK2(win->frame.size));
+    static bool warned = false;
+    if (!warned) {
+      warned = true;
+      CLOG_WARN(&LOG_WL_PRESENT,
+                "no buffer of the configured size (%dx%d) was presented after %d presents: "
+                "acknowledging the configure regardless",
+                UNPACK2(win->frame.size),
+                ACK_HELD_PRESENTS_MAX);
+    }
+  }
+  gwl_window_ack_configure_held_send(win);
+}
+
+/**
+ * After a present, for an EGL whose size report proved wrong (#GWL_Window::egl_size_untrusted):
+ * once a present attached a buffer of the configured size, send the held configure and commit, so
+ * the configured state applies with that buffer. One frame later than trusting the report, never
+ * with a stale buffer.
+ */
+static void gwl_window_ack_configure_held_after_present(GWL_Window *win)
+{
+  if (!win->egl_size_untrusted || !win->xdg_decor || !win->xdg_decor->ack_on_present.held) {
+    return;
+  }
+  if ((win->buffer_size_presented[0] != win->frame.size[0]) ||
+      (win->buffer_size_presented[1] != win->frame.size[1]))
+  {
+    return;
+  }
+  gwl_window_ack_configure_held_send(win);
+  wl_surface_commit(win->wl.surface);
 }
 
 static void gwl_window_title_set(GWL_Window *win, const char *title)
@@ -620,14 +900,14 @@ static bool gwl_window_viewport_set(GWL_Window *win,
       *r_surface_needs_buffer_scale = true;
     }
     else {
-      wl_surface_set_buffer_scale(win->wl.surface, win->frame.buffer_scale);
+      gwl_window_buffer_scale_send(win);
     }
 
     if (r_surface_needs_commit) {
       *r_surface_needs_commit = true;
     }
     else {
-      wl_surface_commit(win->wl.surface);
+      gwl_window_surface_commit_unless_stale(win);
     }
   }
 
@@ -653,14 +933,14 @@ static bool gwl_window_viewport_unset(GWL_Window *win,
       *r_surface_needs_buffer_scale = true;
     }
     else {
-      wl_surface_set_buffer_scale(win->wl.surface, win->frame.buffer_scale);
+      gwl_window_buffer_scale_send(win);
     }
 
     if (r_surface_needs_commit) {
       *r_surface_needs_commit = true;
     }
     else {
-      wl_surface_commit(win->wl.surface);
+      gwl_window_surface_commit_unless_stale(win);
     }
   }
   return true;
@@ -670,6 +950,9 @@ static bool gwl_window_viewport_size_update(GWL_Window *win)
 {
   if (win->wp.viewport == nullptr) {
     return false;
+  }
+  if (gwl_window_surface_state_held(win)) {
+    return true;
   }
 
   /* Setting `wp_viewport_set_source` isn't necessary as an unset value is ensured on creation
@@ -692,21 +975,29 @@ static bool gwl_window_viewport_size_update(GWL_Window *win)
  * Unlike #GHOST_WindowWayland::activate which responds to WAYLAND having set the window active.
  * This function makes a request to WAYLAND for the window to become active.
  *
- * \note The request may be ignored and may not work on all compositors.
+ * \note Caller must lock `server_mutex`.
+ * \note The request may be ignored and may not work on all compositors: when the compositor omits
+ * `xdg_activation_v1` or declines the activation request, the window may stay behind or minimized.
+ * \return true when an activation request was committed, false when the compositor provides no
+ * `xdg_activation_v1` manager or token allocation fails.
  */
-static void gwl_window_activate(GWL_Window *win)
+static bool gwl_window_activate(GWL_Window *win)
 {
   GHOST_SystemWayland *system = win->ghost_system;
   xdg_activation_v1 *activation_manager = system->xdg_activation_manager_get();
   if (activation_manager == nullptr) [[unlikely]] {
-    return;
+    return false;
   }
 
   if (win->xdg.activation_token) {
     /* We're about to overwrite this with a new request. */
     xdg_activation_token_v1_destroy(win->xdg.activation_token);
+    win->xdg.activation_token = nullptr;
   }
   win->xdg.activation_token = xdg_activation_v1_get_activation_token(activation_manager);
+  if (win->xdg.activation_token == nullptr) [[unlikely]] {
+    return false;
+  }
 
   xdg_activation_token_v1_add_listener(
       win->xdg.activation_token, xdg_activation_listener_get(), win);
@@ -736,6 +1027,7 @@ static void gwl_window_activate(GWL_Window *win)
   }
 
   xdg_activation_token_v1_commit(win->xdg.activation_token);
+  return true;
 }
 
 /** \} */
@@ -762,13 +1054,13 @@ static void gwl_window_frame_pending_fractional_scale_set_notest(
         *r_surface_needs_buffer_scale = true;
       }
       else {
-        wl_surface_set_buffer_scale(win->wl.surface, win->frame.buffer_scale);
+        gwl_window_buffer_scale_send(win);
       }
       if (r_surface_needs_commit) {
         *r_surface_needs_commit = true;
       }
       else {
-        wl_surface_commit(win->wl.surface);
+        gwl_window_surface_commit_unless_stale(win);
       }
     }
   }
@@ -857,7 +1149,7 @@ static void gwl_window_pending_actions_handle(GWL_Window *win)
     win->ghost_window->outputs_changed_update_scale();
   }
   if (actions[PENDING_WINDOW_SURFACE_COMMIT]) {
-    wl_surface_commit(win->wl.surface);
+    gwl_window_surface_commit_unless_stale(win);
   }
   if (actions[PENDING_WINDOW_CURSOR_SHAPE_REFRESH]) {
     /* Best-effort refresh: failure is acceptable when pending (e.g. cursor theme unavailable). */
@@ -922,6 +1214,9 @@ static void gwl_window_csd_geometry_update(GWL_Window *win)
   if (win->xdg_decor == nullptr) {
     return;
   }
+  if (gwl_window_surface_state_held(win)) {
+    return;
+  }
   xdg_surface_set_window_geometry(win->xdg_decor->surface,
                                   0,
                                   0,
@@ -937,6 +1232,9 @@ static void gwl_window_csd_geometry_update(GWL_Window *win)
  */
 static void gwl_window_csd_margin_update(GWL_Window *win)
 {
+  if (gwl_window_surface_state_held(win)) {
+    return; /* Its position applies with the main surface's commit. */
+  }
   GWL_WindowCSD *xdg_csd = win->xdg_csd;
   GHOST_SystemWayland *system = win->ghost_system;
 
@@ -1017,6 +1315,9 @@ static void gwl_window_csd_margin_update(GWL_Window *win)
  */
 static void gwl_window_csd_opaque_region_update(GWL_Window *win)
 {
+  if (gwl_window_surface_state_held(win)) {
+    return;
+  }
   GHOST_SystemWayland *system = win->ghost_system;
 
   const int32_t size_local[2] = {
@@ -1086,6 +1387,28 @@ static void gwl_window_csd_opaque_region_update(GWL_Window *win)
 #endif /* WITH_GHOST_CSD */
 
 /**
+ * Send the window's surface-local state as the frame now has it: what
+ * #gwl_window_surface_state_held kept back while a configure's ACK was held. Each request is
+ * idempotent; the ones that did not change are harmless to repeat. The buffer scale always goes
+ * out, a viewport's too: a viewport made while an ACK was held set it to 1 and held that, and a
+ * surface left at its old integer scale under a viewport can be an `invalid_size` buffer.
+ */
+static void gwl_window_surface_state_send(GWL_Window *win)
+{
+  gwl_window_buffer_scale_send(win);
+  if (win->wp.viewport) {
+    gwl_window_viewport_size_update(win);
+  }
+#ifdef WITH_GHOST_CSD
+  if (win->xdg_csd) {
+    gwl_window_csd_geometry_update(win);
+    gwl_window_csd_margin_update(win);
+    gwl_window_csd_opaque_region_update(win);
+  }
+#endif
+}
+
+/**
  * Update the window's #GWL_WindowFrame.
  * The caller must handle locking & run from the main thread.
  */
@@ -1109,6 +1432,23 @@ static void gwl_window_frame_update_from_pending_no_lock(GWL_Window *win)
   bool surface_needs_commit = false;
   bool surface_needs_resize_for_backend = false;
   bool surface_needs_buffer_scale = false;
+
+  /* Decided first: a held ACK also holds back the state requests below
+   * (#gwl_window_surface_state_held). */
+  bool ack_configure_seen = false;
+  if (win->xdg_decor && win->xdg_decor->pending.ack_configure) {
+    GWL_XDG_Decor_Window &decor = *win->xdg_decor;
+    const bool size_pending = win->frame_pending.size[0] != 0 && win->frame_pending.size[1] != 0;
+    const int32_t *size_configured = size_pending ? win->frame_pending.size : win->frame.size;
+    if (gwl_window_ack_configure_or_hold(win, decor.pending.ack_configure_serial, size_configured))
+    {
+      /* The acknowledged state applies with the next commit. */
+      surface_needs_commit = true;
+    }
+    decor.pending.ack_configure = false;
+    decor.pending.ack_configure_serial = 0;
+    ack_configure_seen = true;
+  }
 
   if (win->frame_pending.size[0] != 0 && win->frame_pending.size[1] != 0) {
     if ((win->frame.size[0] != win->frame_pending.size[0]) ||
@@ -1137,21 +1477,11 @@ static void gwl_window_frame_update_from_pending_no_lock(GWL_Window *win)
   }
 
   if (surface_needs_buffer_scale) {
-    wl_surface_set_buffer_scale(win->wl.surface, win->frame.buffer_scale);
+    gwl_window_buffer_scale_send(win);
   }
 
-  if (win->xdg_decor) {
-    GWL_XDG_Decor_Window &decor = *win->xdg_decor;
-    if (decor.pending.ack_configure) {
-      xdg_surface_ack_configure(decor.surface, decor.pending.ack_configure_serial);
-      /* The XDG spec states a commit event is required after ACK configure. */
-      surface_needs_commit = true;
-
-      decor.pending.ack_configure = false;
-      decor.pending.ack_configure_serial = 0;
-
-      decor.initial_configure_seen = true;
-    }
+  if (ack_configure_seen) {
+    win->xdg_decor->initial_configure_seen = true;
   }
 
   if (surface_needs_commit) {
@@ -1159,7 +1489,7 @@ static void gwl_window_frame_update_from_pending_no_lock(GWL_Window *win)
     /* Postponing the commit avoids flickering when moving between monitors of different scale. */
     gwl_window_pending_actions_tag(win, PENDING_WINDOW_SURFACE_COMMIT);
 #else
-    wl_surface_commit(win->wl.surface);
+    gwl_window_surface_commit_unless_stale(win);
 #endif
   }
 
@@ -1503,6 +1833,7 @@ static void xdg_activation_handle_done(void *data,
                                        xdg_activation_token_v1 *xdg_activation_token_v1,
                                        const char *token)
 {
+  /* Runs under `server_mutex` during Wayland event dispatch (`wl_display_dispatch*` / roundtrip). */
   GWL_Window *win = static_cast<GWL_Window *>(data);
   if (xdg_activation_token_v1 != win->xdg.activation_token) {
     return;
@@ -1510,7 +1841,9 @@ static void xdg_activation_handle_done(void *data,
 
   GHOST_SystemWayland *system = win->ghost_system;
   xdg_activation_v1 *activation_manager = system->xdg_activation_manager_get();
-  xdg_activation_v1_activate(activation_manager, token, win->wl.surface);
+  if (activation_manager != nullptr && win->wl.surface != nullptr) {
+    xdg_activation_v1_activate(activation_manager, token, win->wl.surface);
+  }
   xdg_activation_token_v1_destroy(win->xdg.activation_token);
   win->xdg.activation_token = nullptr;
 }
@@ -2254,13 +2587,104 @@ GHOST_WindowWayland::~GHOST_WindowWayland()
   delete window_;
 }
 
-#ifdef USE_EVENT_BACKGROUND_THREAD
 GHOST_TSuccess GHOST_WindowWayland::swapBufferRelease()
 {
+#ifdef USE_EVENT_BACKGROUND_THREAD
   GHOST_ASSERT(system_->main_thread_id == std::this_thread::get_id(), "Only from main thread!");
-  return GHOST_Window::swapBufferRelease();
+#endif
+  /* The size of the buffer this present attaches, asked before it presents:
+   * see #gwl_window_ack_configure_held_for_present. */
+  std::optional<std::array<int32_t, 2>> size_next;
+  /* Whether this release attaches a buffer at all (see #gwl_window_ack_configure_held_for_present). */
+  bool presenting = false;
+#ifdef WITH_OPENGL_BACKEND
+  if (window_->ghost_context_type == GHOST_kDrawingContextTypeOpenGL && getContext()) {
+    presenting = window_->backend.egl_window != nullptr;
+    int32_t size[2] = {0, 0};
+    if (static_cast<const GHOST_ContextEGL *>(getContext())->surfaceSizeGet(size) && size[0] &&
+        size[1])
+    {
+      size_next = std::array<int32_t, 2>{size[0], size[1]};
+    }
+  }
+#endif
+#ifdef WITH_VULKAN_BACKEND
+  if (window_->ghost_context_type == GHOST_kDrawingContextTypeVulkan && getContext()) {
+    if (const std::optional<VkExtent2D> extent =
+            static_cast<const GHOST_ContextVK *>(getContext())->presentExtentNextGet())
+    {
+      size_next = std::array<int32_t, 2>{int32_t(extent->width), int32_t(extent->height)};
+      presenting = true; /* A swap-chain with an acquired image. */
+    }
+  }
+#endif
+  gwl_window_ack_configure_held_for_present(window_, presenting, size_next);
+
+  const GHOST_TSuccess result = GHOST_Window::swapBufferRelease();
+
+  /* Record the size of the buffer this present attached (if it attached one),
+   * see #gwl_window_surface_commit_is_stale. */
+  std::optional<std::array<int32_t, 2>> size_presented;
+#ifdef WITH_OPENGL_BACKEND
+  if (window_->ghost_context_type == GHOST_kDrawingContextTypeOpenGL && window_->backend.egl_window &&
+      result == GHOST_kSuccess)
+  {
+    int size[2] = {0, 0};
+    wl_egl_window_get_attached_size(window_->backend.egl_window, &size[0], &size[1]);
+    if (size[0] && size[1]) {
+      size_presented = std::array<int32_t, 2>{size[0], size[1]};
+      if (size_next && *size_next != *size_presented) {
+        /* EGL attached another size than it reported: its report decides no held ACK of this
+         * window any more (#gwl_window_ack_configure_held_after_present decides instead). */
+        if (!window_->egl_size_untrusted) {
+          window_->egl_size_untrusted = true;
+          CLOG_WARN(&LOG_WL_PRESENT,
+                    "EGL presented a %dx%d buffer for a %dx%d surface: configure ACKs now follow "
+                    "the buffer a present attached",
+                    UNPACK2(*size_presented),
+                    UNPACK2(*size_next));
+        }
+      }
+    }
+    else if (size_next) {
+      /* An EGL implementation that does not maintain the attached size:
+       * the surface size asked before the present stands in for it. */
+      size_presented = size_next;
+    }
+    else {
+      /* Neither size is known: commits outside a present and ACKs are not held back. */
+      static bool warned = false;
+      if (!warned) {
+        warned = true;
+        CLOG_WARN(&LOG_WL_PRESENT,
+                  "EGL reports no buffer size for a present: commits outside a present and "
+                  "configure ACKs are not held back for a stale buffer");
+      }
+    }
+  }
+#endif
+#ifdef WITH_VULKAN_BACKEND
+  if (window_->ghost_context_type == GHOST_kDrawingContextTypeVulkan && getContext()) {
+    if (const std::optional<VkExtent2D> extent =
+            static_cast<const GHOST_ContextVK *>(getContext())->presentExtentLastGet())
+    {
+      size_presented = std::array<int32_t, 2>{int32_t(extent->width), int32_t(extent->height)};
+    }
+  }
+#endif
+  if (size_presented && (*size_presented)[0] != 0 && (*size_presented)[1] != 0) {
+    window_->buffer_size_presented[0] = (*size_presented)[0];
+    window_->buffer_size_presented[1] = (*size_presented)[1];
+    window_->resized_since_present = false;
+    gwl_window_ack_configure_held_after_present(window_);
+  }
+  return result;
 }
-#endif /* USE_EVENT_BACKGROUND_THREAD */
+
+bool GHOST_WindowWayland::surface_commit_is_stale() const
+{
+  return gwl_window_surface_commit_is_stale(window_);
+}
 
 GHOST_TSuccess GHOST_WindowWayland::hasCursorShape(GHOST_TStandardCursor cursor_shape)
 {
@@ -2543,7 +2967,12 @@ GHOST_TSuccess GHOST_WindowWayland::setOrder(GHOST_TWindowOrder order)
    * do that as the compositor will likely raise the window as well.
    * Although it's not ideal that raising does something but lowering a window is ignored. */
   if (order == GHOST_kWindowOrderTop) {
-    gwl_window_activate(window_);
+#ifdef USE_EVENT_BACKGROUND_THREAD
+    /* Serialize activation-token replacement with `xdg_activation_handle_done` on the event
+     * thread so a retried raise cannot race token destruction. */
+    std::lock_guard lock_server_guard{*system_->server_mutex};
+#endif
+    return gwl_window_activate(window_) ? GHOST_kSuccess : GHOST_kFailure;
   }
 
   return GHOST_kSuccess;

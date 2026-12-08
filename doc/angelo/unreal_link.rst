@@ -310,9 +310,9 @@ Made (the engine link's adapter split, :doc:`engine_link`): one listener for eve
 ``unreal_link_assets``: the folder holds a ``*.uproject``; ``asset`` is a package path (refused with code
 ``package`` otherwise); ``source`` must be a .glb inside the project; ``import_params`` is empty (the re-import
 replays the asset's own settings); saves write the .glb with ``GLTF_DURABLE``; its editors show no live scenes by
-default (``CAPABILITIES = ("durable",)``); the plugin installs into ``Plugins/AngeloLink`` from the chat bar's + menu
-> Game engine live link > Add Angelo Link to an Unreal Engine project… (or File > Export), and the report says to
-enable it in Edit > Plugins and restart the editor.
+default (``CAPABILITIES = ("durable",)``); the plugin installs into ``Plugins/AngeloLink`` from chat bar
+:menuselection:`+ --> Game engine live link --> Add Angelo Link to an Unreal Engine project…` (or File > Export), and
+the report says to enable it in Edit > Plugins and restart the editor.
 
 Open:
 

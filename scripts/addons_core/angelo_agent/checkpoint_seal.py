@@ -37,10 +37,12 @@ import hmac
 import json
 import os
 import secrets
+import stat
 import threading
 import uuid
 from pathlib import Path
 
+from . import shared_replace
 from .checkpoint_filesystem import (_open_file, _private_directory, _read_json, _replace_file,
                                     _unlink_file, publish_new_file, sync_directory)
 from .ui_text import n_
@@ -173,11 +175,11 @@ def _cutoff(folder):
 
 
 def _sealed_records(root):
-    """(boundary, key id, record id) of every READY record of the profile that carries a seal.
-
-    Only for rare paths (a missing or damaged cutoff or key, a refusal); a request never scans.
-    """
+    """(boundary, key id, record id) of every READY sealed record; exceptional recovery scan (including requests
+    recovering a missing/damaged cutoff or key via ``_request_key`` -> ``_signing_key``). Exception to
+    ``checkpoint_policy.rst`` handle anchoring: opens via ``shared_replace.open_file(..., nofollow=True)``."""
     found = []
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
         sessions = [entry for entry in (Path(root) / "checkpoints").iterdir() if not entry.is_symlink()]
     except OSError:
@@ -190,9 +192,14 @@ def _sealed_records(root):
         for folder in folders:
             path = folder / "checkpoint.json"
             try:
-                if path.is_symlink() or path.stat().st_size > 1 << 20:
+                if path.is_symlink():
                     continue
-                record = json.loads(path.read_text(encoding="utf-8"))
+                with shared_replace.open_file(path, flags, nofollow=True) as handle:
+                    info = os.fstat(handle.fileno())
+                    raw = handle.read((1 << 20) + 1) if (stat.S_ISREG(info.st_mode) and info.st_size <= 1 << 20) else None
+                if raw is None or len(raw) > 1 << 20:
+                    continue
+                record = json.loads(raw.decode("utf-8"))
             except (OSError, ValueError):
                 continue
             if isinstance(record, dict) and record.get("state") == "READY" and well_formed(record.get(FIELD)):
@@ -303,14 +310,7 @@ def _signing_key(root, boundary):
 
 
 def _request_key(root, boundary):
-    """The key a request seals with: loaded once per process; afterwards one ``stat`` of its file.
-
-    The file must still be the one this process last read or wrote (same device, inode, size and
-    modification time). Otherwise ``_signing_key`` reads it: a missing or damaged file is written
-    again from this process's key, another valid key is adopted for new seals with this process's
-    key kept beside it, so the records this session seals stay verifiable after a restart even
-    when no snapshot worker runs (Sculpt-only).
-    """
+    """The key a request seals with: loaded once per process, then one ``stat``; reloads via ``_signing_key`` if changed."""
     with _lock:
         loaded = _current.get(str(root))
     if loaded is not None:

@@ -16,6 +16,7 @@ the returned page. Its filters are the same predicate the SCENE search applies.
 import time
 from itertools import islice
 
+from . import field_encodings
 from .scene_query_results import object_matches
 from .scene_read_values import hash_value
 
@@ -44,7 +45,8 @@ def match_fingerprint(handles):
 
 
 def captured_row(state):
-    return {"summary": state["summary"], "fields": state["fields"], "exact": state["exact"]}
+    return field_encodings.tagged({"summary": state["summary"], "fields": state["fields"], "exact": state["exact"]},
+                                  state)
 
 
 def objects_snapshot(scope, rows, scene_object_count, frame):

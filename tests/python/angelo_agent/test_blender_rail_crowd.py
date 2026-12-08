@@ -101,9 +101,10 @@ def region():
     return next(r for r in live_view_draw.target(window).regions if r.type == 'WINDOW')
 
 
-def plan():
-    placed = session_rail_draw.last.get(window.as_pointer())
-    return placed[1] if placed else None
+def plan():   # Where it was drawn on screen (mirrored back in a right-to-left language).
+    from angelo_agent import session_rail_place
+    placed = session_rail_draw.last.get(window.session_uid)
+    return session_rail_place.on_screen(placed[1], placed[2]) if placed else None
 
 
 def redraw():
@@ -360,7 +361,7 @@ def pictures(now):
     host = rail_pictures._host()   # Its region drew the view since: decided on that frame, never on WAIT running out.
     found = rail_pictures._artist_region(*host[1:]) if host else None
     check('main_view_is_as_its_frame_drew_it_' + name, found is not None and drawn_view.current(
-        host[1].spaces.active, found[0], found[1], found[2], window.scene), None if found else 'no artist view')
+        host[1].spaces.active, found[0], found[1], found[2], window.scene, found[3]), None if found else 'no artist view')
     check('main_picture_never_waited_out_' + name, drawn_view.gave_up[0] == 0, drawn_view.gave_up[0])
     if not expected:
         check('main_picture_is_empty_for_' + name, rail_pictures.texture(session) is None, reach)

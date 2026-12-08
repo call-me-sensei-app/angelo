@@ -294,6 +294,11 @@ class Instance : public DrawEngine {
 
     /* Render result draw. */
     engine_type->view_draw(render_engine, draw_ctx->evil_C, draw_ctx->depsgraph);
+    /* Angelo: nothing of the scene shows until the engine's first result (Cycles: kernels, sync, BVH), unless the
+     * view is paused (the person's pause button, or the automatic pause during a final render or bake): the engine
+     * is then waiting on purpose, not preparing. */
+    angelo_preparing = render_engine->angelo_first_result_pending &&
+                       !(render_engine->flag & (RE_ENGINE_VIEW_PAUSED | RE_ENGINE_VIEW_PAUSED_AUTO));
 
     GPU_matrix_pop();
     GPU_matrix_pop_projection();
@@ -431,6 +436,7 @@ class Instance : public DrawEngine {
 
   void draw(draw::Manager &manager) final
   {
+    angelo_preparing = false; /* #draw_scene_do_v3d sets it from the engine's viewport render. */
     /* TODO(fclem): Remove global access. */
     View &view = View::default_get();
 

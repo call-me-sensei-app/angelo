@@ -19,13 +19,14 @@ from . import anim_filters as filters
 from .anim_channels import AnimationError, MAX_KEYS, edit_curves, remove_empty, in_selection
 from .anim_keys import KeyTable, key_rows, moved_merge
 from .action_context import _readback
+from .rna_fields import property_declarations
 
 AUTOMATIC_HANDLES = {"AUTO", "AUTO_CLAMPED", "VECTOR"}
 
 
 def _enum_value(name):
     import bpy
-    return {item.identifier: item.value for item in bpy.types.Keyframe.bl_rna.properties[name].enum_items}
+    return {item.identifier: item.value for item in property_declarations(bpy.types.Keyframe.bl_rna)[name].enum_items}
 
 
 def _rewrite(curve, table, rows, transform):
@@ -119,7 +120,7 @@ def _default(owner, curve):
     head, _, name = path.rpartition(".")
     try:
         holder = owner.path_resolve(head) if head else owner
-        prop = holder.bl_rna.properties[name]
+        prop = property_declarations(holder.bl_rna)[name]
         return float(prop.default_array[curve.array_index] if getattr(prop, "is_array", False) else prop.default)
     except (ValueError, KeyError, AttributeError, IndexError, TypeError):
         return 0.0

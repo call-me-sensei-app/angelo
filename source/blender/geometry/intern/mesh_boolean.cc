@@ -533,6 +533,11 @@ static meshintersect::IMesh meshes_to_imesh(Span<const Mesh *> meshes,
     const Span<int> corner_verts = mesh->corner_verts();
     const Span<int> corner_edges = mesh->corner_edges();
 
+    /* Each Vert's original index uses the concatenating offset scheme, like faces and edges: output
+     * attributes are gathered from the joined mesh by it, and #fill_orig_loops compares it with
+     * concatenated corner vertices. An operand-local index selected the wrong vertex of the joined
+     * mesh for every operand after the first. */
+    const int first_vert = v;
     /* Allocate verts
      * Skip the matrix multiplication for each point when there is no transform for a mesh,
      * for example when the first mesh is already in the target space. (Note the logic
@@ -543,7 +548,7 @@ static meshintersect::IMesh meshes_to_imesh(Span<const Mesh *> meshes,
           float3 co = clean_float3(vert_positions[i]);
           mpq3 mco = mpq3(co.x, co.y, co.z);
           double3 dco(mco[0].get_d(), mco[1].get_d(), mco[2].get_d());
-          verts[i] = new meshintersect::Vert(mco, dco, meshintersect::NO_INDEX, i);
+          verts[i] = new meshintersect::Vert(mco, dco, meshintersect::NO_INDEX, first_vert + i);
         }
       });
     }
@@ -554,7 +559,7 @@ static meshintersect::IMesh meshes_to_imesh(Span<const Mesh *> meshes,
                                             clean_float3(vert_positions[i]));
           mpq3 mco = mpq3(co.x, co.y, co.z);
           double3 dco(mco[0].get_d(), mco[1].get_d(), mco[2].get_d());
-          verts[i] = new meshintersect::Vert(mco, dco, meshintersect::NO_INDEX, i);
+          verts[i] = new meshintersect::Vert(mco, dco, meshintersect::NO_INDEX, first_vert + i);
         }
       });
     }

@@ -22,6 +22,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_native_update_ready as ready  # noqa: E402
+import notices_fakes  # noqa: E402
 from angelo_agent import update_install, update_state  # noqa: E402
 
 
@@ -114,18 +115,57 @@ class CatalogRestartTests(ready.RestartCase):
         self.settle()
         self.assertEqual((saves, len(self.started)), ([], 1))
 
-    def test_an_untitled_file_keeps_the_setting_on_until_its_save_ends(self):
+    def own_save_as(self, catalogs):
+        """Save and Restart on an untitled file: the restart's own Save As opens; its token, and its save (the
+        File Browser's Save runs it with the path, writing the catalogs as the setting says)."""
+        self.press()
+        self.shown("update_save").act("save", None, self.host)
+
+        def save_as(*args, **kwargs):
+            catalogs.saved()
+            return {'FINISHED'}
+        self.bpy.ops.wm.save_as_mainfile = save_as
+        return self.n.record.operators[-1][2]["token"]
+
+    def test_an_untitled_files_own_save_writes_the_catalogs_and_puts_the_setting_back(self):
         self.bpy.data.is_dirty = True
         catalogs = Catalogs()
         self.native(catalogs)
-        self.press()
-        self.shown("update_save").act("save", None, self.host)
-        self.assertTrue(catalogs.save_with_file, "the File Browser's save writes them")
-        self.bpy.data.filepath = "/work/new.blend"
-        catalogs.saved()
-        for handler in list(self.bpy.app.handlers.save_post):
-            handler("/work/new.blend", None)
-        self.bpy.data.is_dirty = False
+        token = self.own_save_as(catalogs)
+        self.assertFalse(catalogs.save_with_file, "the session's setting changes only around its own save")
+        self.assertEqual(self.restart._saved_as(token, "/work/new.blend"), {'FINISHED'})
+        self.run_timers()
+        self.settle()
+        self.assertEqual((catalogs.seen_at_save, catalogs.save_with_file), ([True], False))
+        self.assertEqual(self.started[0].open_file, "/work/new.blend")
+
+    def test_a_file_opened_while_the_save_as_is_up_ends_it(self):
+        # DECISION-1800 / handlers-audit r2 MUST 4: File > Open from another window during Save and Restart's Save As.
+        # Blender drops the watch's save handlers and timer at the load, so only a load handler can put it back.
+        self.bpy.data.is_dirty = True
+        catalogs = Catalogs()
+        self.native(catalogs)
+        token = self.own_save_as(catalogs)
+        notices_fakes.open_file(self.bpy, "/work/other.blend")
+        self.assertFalse(catalogs.save_with_file, "the quit dialog's setting is as it was")
+        self.assertIsNone(self.restart._watch, "the watch ends with the document it watched")
+        self.restart._save_as_cancelled(token)   # Its browser, gone with the load: nothing more.
+        watching = [h for name in notices_fakes.APP_HANDLER_LISTS for h in getattr(self.bpy.app.handlers, name)
+                    if getattr(h, "__module__", "") == self.restart.__name__]
+        self.assertEqual(watching, [], "nothing of the cancelled save stays registered")
+        catalogs.saved()   # A later save of the opened file writes no catalogs.
+        self.run_timers()
+        self.settle()
+        self.assertEqual((catalogs.seen_at_save, self.started), ([False], []))
+
+    def test_a_file_that_fails_to_open_leaves_the_save_and_restart_going(self):
+        self.bpy.data.is_dirty = True
+        catalogs = Catalogs()
+        self.native(catalogs)
+        token = self.own_save_as(catalogs)
+        notices_fakes.open_file(self.bpy, "/work/broken.blend", success=False)
+        self.assertIsNotNone(self.restart._watch, "the document and its Save As are still there")
+        self.assertEqual(self.restart._saved_as(token, "/work/new.blend"), {'FINISHED'})
         self.run_timers()
         self.settle()
         self.assertEqual((catalogs.seen_at_save, catalogs.save_with_file), ([True], False))

@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 from .chat_settings import APPROVAL_VERSION, migrate_saved_approval, migrated, stored_options
-from . import approval_modes, owned_paths, state_paths
+from . import approval_modes, external_app_names, owned_paths, state_paths
 from .provider_registry import is_coding_mode
 from .routing import CONTEXT_SEPARATOR, RENAMED_TOOLSET, TOOLSET_VERSION, valid_slot
 from .task_memory import new_memory, clean_memory
@@ -125,7 +125,7 @@ class SessionStore:
     A save appends what changed (``session_writer``); the file format and its durability are in ``session_journal``.
     ``load`` reads both the whole-file format of earlier builds and the journal."""
 
-    def __init__(self, directory, session_id=None):
+    def __init__(self, directory, session_id=None, *, async_commit=False):
         self.directory = Path(directory)
         owned_paths.require_writable(self.directory).mkdir(parents=True, exist_ok=True, mode=0o700)
         self.session_id = str(uuid.UUID(session_id)) if session_id else None
@@ -135,8 +135,10 @@ class SessionStore:
             self.path = folder / (self.session_id + ".json")
         else:
             self.path = self.directory / "session.json"
+        self.async_commit = bool(async_commit)
         self._writer = GuardedWriter(self.path)   # Never writes over another writer's content.
         self._writer.owned_fields = frozenset({"task_memory"})  # _cleaned_memory's value is this store's own.
+        self._writer.watch_owner(self._refuse_unkept)   # Weakly: the store and writer free by count.
         self._request_start = 0
         self._unkept = False  # A file this build could not read or keep: never written over (load).
         self._hand_offs = HOSTED.get(self.session_id, (False, 0))[1]   # HOSTED: renewed by every load.
@@ -216,12 +218,12 @@ class SessionStore:
             external = any(isinstance(m, dict) and m.get("request_kind") == "external_session" for m in state["messages"][:2])
             options, state["approval_version"] = migrate_saved_approval(raw.get("options"), raw.get("approval_version"),
                                                                         external=external)
-            state["options"] = stored_options(options)  # The person's choice; policy applies when it is read.
+            state["next_route"], state["document_file"] = clean_next_route(raw.get("next_route")), document_identity.clean_record(raw.get("document_file"))
+            state["options"] = stored_options(options, (state["next_route"] or {}).get("provider") or state["provider"])  # The person's choice; policy applies when it is read.
             approval_modes.held(state)   # As saved by Angelo (a private file), held in C for Auto to read.
             state["runtime_sessions"] = clean_runtime_sessions(raw.get("runtime_sessions"))
             # The current native context; its native ID is state["native_id"].
             state["context_slot"] = raw.get("context_slot") if valid_slot(raw.get("context_slot")) else None
-            state["next_route"], state["document_file"] = clean_next_route(raw.get("next_route")), document_identity.clean_record(raw.get("document_file"))
             state["external_app"] = external_access.clean_stamp(raw.get("external_app"))   # An app connection (external_access).
             # Old transcripts simply start with an empty brief. A restart never
             # turns saved object IDs/provenance into live scene/policy authority.
@@ -288,24 +290,27 @@ class SessionStore:
             self._memory = (memory, profile, cleaned)
         return cleaned
 
+    def flush(self):
+        """Synchronously flush any queued non-barrier group-commit appends to disk."""
+        with self._writer.lock:
+            self._writer.flush()
+
+    def poll_async(self):
+        """Drain completed background appends and return any async write error without blocking."""
+        return self._writer.poll_async()
+
     @session_saveable.held
-    def save(self, state, *, changes_only=False):
-        """Make ``state`` durable: append what changed, or rewrite the file when that cannot describe it.
-
-        ``changes_only`` (the pump's owed save, ``tool_finalization.save_if_owed``) compares only the rows new or
-        touched since the last write (``session_writer``); a rewrite is whole either way.
-
-        Raises on failure, leaving the file as it was or with a torn last record (a load ignores it; the next save
-        rewrites it whole). A value the file cannot hold is made saveable in ``state`` (``session_saveable.held``).
-        """
+    def save(self, state, *, changes_only=False, barrier=None):
+        """Make ``state`` durable: append what changed, or rewrite when needed; ``barrier=False``/``changes_only`` use group commit."""
         with self._writer.lock:
             self._refuse_unkept()
-            fields = self._fields(state)
-            messages, results = state["messages"], state["results"]
+            fields, messages, results = self._fields(state), state["messages"], state["results"]
+            is_barrier = (VERIFY_JOURNAL or bool(getattr(self, "_force_barrier", 0))
+                          or (bool(barrier) if barrier is not None else (not changes_only and not self.async_commit)))
             if not self._writer.force_due():
                 try:
                     if self._writer.append(fields, messages, results, state.get("invocations"), self._request_start,
-                                           changes_only=changes_only):
+                                           changes_only=changes_only, sync=is_barrier):
                         return self._verified(state, fields)
                 except session_journal.FileChanged:
                     pass  # Not the file as last written: never append to it; the rewrite checks it (session_guard).
@@ -317,38 +322,33 @@ class SessionStore:
         """Rewrite the whole file from ``state`` now (chat close): one base line, readable by every build."""
         with self._writer.lock:
             self._refuse_unkept()
+            self._writer.flush(raise_error=False)
             fields = self._fields(state)
             self._rewrite(state, fields)
             return self._verified(state, fields)
 
     def leave(self, state):
-        """A switch to another chat (``ui.show_session``): leave the file one base line, readable by every build.
-
-        Nothing is written when it already is one holding ``state`` but the switch's time (``updated``, which
-        reaches the file with the chat's next save or its close): the check costs an append's comparison, not
-        a rewrite of the conversation. Otherwise the chat is saved, then compacted from what the file holds
-        when that left records (as ``compact_if_due``).
-        """
+        """A switch to another chat (``ui.show_session``): leave the file one base line, readable by every build."""
         with self._writer.lock:
+            self._writer.flush(raise_error=False)
             if self.current(state):
                 return self._verified(state, self._writer.written_fields())
-            self.save(state)
+            self.save(state, barrier=True)
             if self._writer.records:
                 self._writer.compact(state["messages"], state["results"], state["invocations"], self._request_start)
                 self._verified(state, self._writer.written_fields())
 
     def current(self, state):
-        """True when the file is one base line holding ``state`` but its time (``updated``): no record since the
-        last rewrite, and an append would write nothing else (``JournalWriter.current``). False before the first
-        save after a load. ``leave`` writes nothing then; ``activity_rows.bind_key`` does not rewrite."""
+        """True when the file is one base line holding ``state`` but its time (``updated``)."""
         with self._writer.lock:
+            self._writer.flush(raise_error=False)
             return self._writer.current(self._fields(state), state["messages"], state["results"],
                                         state.get("invocations"), self._request_start, but=("updated",))
 
     def compact_if_due(self, state):
         """At a turn's end: save, then compact once the records outgrow the base. True when it compacted."""
         with self._writer.lock:
-            self.save(state)
+            self.save(state, barrier=True)
             if not self._writer.compaction_due():
                 return False
             self._writer.compact(state["messages"], state["results"], state["invocations"], self._request_start)
@@ -455,8 +455,8 @@ class SessionCollection:
         return state["id"]
 
     def update(self, state):
-        first_user = next((m["text"] for m in state["messages"] if isinstance(m, dict)
-                           and m.get("role") == "user" and isinstance(m.get("text"), str)), "")
+        first_user = external_app_names.conversation_title(next((m for m in state["messages"] if isinstance(m, dict)
+                                                                 and m.get("role") == "user" and isinstance(m.get("text"), str)), None))
         title = " ".join(first_user.split())[:64] or UNTITLED
         record = {"id": state["id"], "title": title, "provider": state["provider"], "updated": state["updated"]}
         changed = self.records.get(state["id"]) != record

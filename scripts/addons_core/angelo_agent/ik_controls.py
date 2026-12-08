@@ -51,13 +51,24 @@ def _signed_angle(a, b, normal):
     return -angle if normal.dot(a.cross(b)) > 0 else angle
 
 
-def _driven(obj, names):
-    """The bones in ``names`` with a constraint or driver that is not Angelo's."""
-    out = [n for n in names if any(c.name not in OURS for c in obj.pose.bones[n].constraints)]
+def driven(obj, names):
+    """The bones in ``names`` with a constraint or driver that is not Angelo's (``add_ik_controls`` and Pose Body
+    check them: the rig's own controls drive them)."""
+    from . import rig_twist_pose   # Its posing twist limit only holds a turn: the bone still takes IK.
+    posing = rig_twist_pose.owned(obj)
+    ours = [c for _pb, c in posing]
+    own_paths = {c.path_from_id(prop) for c in ours for prop, _, _, _ in rig_twist_pose.DRIVEN}
+    out = [n for n in names if any(c.name not in OURS and not any(c == o for o in ours)
+                                   for c in obj.pose.bones[n].constraints)]
     drivers = obj.animation_data.drivers if obj.animation_data else ()
     for fcurve in drivers:
+        if fcurve.data_path in own_paths:
+            continue
         out += [n for n in names if fcurve.data_path.startswith('pose.bones["%s"]' % n) and n not in out]
     return out
+
+
+_driven = driven
 
 
 def limbs(obj):
@@ -73,6 +84,58 @@ def limbs(obj):
             continue
         pole = next((b.name for b in obj.data.bones if b.get(KIND) == "pole" and b.get(FOR) == end), None)
         out.append({"end": end, "lower": lower, "upper": upper, "effector": bone.name, "pole": pole})
+    return out
+
+
+def mechanism(obj, limb):
+    """(upper, lower, tip) names of the IK mechanism Angelo IK made for ``limb``, found by its marker
+    (``angelo_ik_mechanism`` = the limb's end) and its chain (the tip hangs from the lower copy, the lower from the
+    upper, the upper from outside), never by name: a long bone name is cut to Blender's limit when ``MCH_IK_`` is
+    put before it (ai-motion r14 MUST 2). None unless exactly that chain of three is there."""
+    marked = [b for b in obj.data.bones if b.get(MECHANISM) == limb["end"]]
+    if len(marked) != 3:
+        return None
+    names = {b.name for b in marked}
+    roots = [b for b in marked if b.parent is None or b.parent.name not in names]
+    if len(roots) != 1:
+        return None
+    chain = roots
+    for _ in range(2):
+        children = [b for b in marked if b.parent is not None and b.parent.name == chain[-1].name]
+        if len(children) != 1:
+            return None
+        chain.append(children[0])
+    return tuple(b.name for b in chain)
+
+
+def own_constraints(obj, tips=True):
+    """The constraints Angelo IK installed on ``obj``, by where and how it puts them (never by name alone: a
+    constraint of the person's may carry the name; ai-motion r13 MUST 1): on each limb, the upper and lower bones'
+    Copy Transforms following their own mechanism bones (``mechanism``), the end's Copy Rotation from the effector,
+    and, with ``tips``, the mechanism tip's IK to the effector with its pole on this rig. A list of the constraints.
+
+    The IK/FK switch keys the first three, so an animated influence there is the switch's (checked by the
+    In-between's switch check). Nothing of Angelo's animates the tip's IK: a scan for animated settings passes
+    ``tips=False`` so a person's keyed tip influence still counts (r14 MUST 1)."""
+    out = []
+    pb = obj.pose.bones
+    for limb in limbs(obj):
+        made = mechanism(obj, limb)
+        if made is None:
+            continue
+        for bone, copy in ((limb["upper"], made[0]), (limb["lower"], made[1])):
+            c = pb[bone].constraints.get(FOLLOW_NAME)
+            if c is not None and c.type == 'COPY_TRANSFORMS' and c.target == obj and c.subtarget == copy:
+                out.append(c)
+        c = pb[limb["end"]].constraints.get(ROT_NAME)
+        if c is not None and c.type == 'COPY_ROTATION' and c.target == obj and c.subtarget == limb["effector"]:
+            out.append(c)
+        if not tips or made[2] not in pb:
+            continue
+        c = pb[made[2]].constraints.get(IK_NAME)
+        if c is not None and c.type == 'IK' and c.target == obj and c.subtarget == limb["effector"] and \
+                c.pole_target == (obj if limb["pole"] else None) and c.pole_subtarget == (limb["pole"] or ""):
+            out.append(c)
     return out
 
 
@@ -93,7 +156,7 @@ def pole_place(limb, pose, pole_matrix):
     along = (tip - base).normalized()
     bend = (mid - base) - along * (mid - base).dot(along)
     out = pole_matrix.copy()
-    if bend.length > 1e-6 * max((tip - base).length, 1e-9):
+    if bend.length > 5e-3 * max((tip - base).length, 1e-9):
         out.translation = mid + bend.normalized() * ((mid - base).length + (tip - mid).length) * 0.5
     return out
 
@@ -109,20 +172,38 @@ def _remove(obj):
                 edit.remove(edit[name])
 
 
-def add_ik_controls(obj):
-    """Add (or replace) effectors, poles and IK on ``obj``'s limbs; returns the number of limbs controlled."""
-    roles, mapping, _ = role_map(obj)
+def _limb_chains(roles):
     found = []
     for side in ("Left", "Right"):
         for upper, lower, end, bend_sign in LIMBS:
             names = [roles.get(side + part) for part in (upper, lower, end)]
             if all(names):
                 found.append((names, bend_sign))
+    return found
+
+
+def driven_limbs(obj):
+    """The arm and leg bones (by role) that a constraint or driver other than Angelo's IK moves: keys written to them
+    don't show (a Rigify or Auto-Rig Pro deform bone follows its control rig), and Angelo can't add IK to them."""
+    return _driven(obj, [n for names, _ in _limb_chains(role_map(obj)[0]) for n in names])
+
+
+def can_add(obj):
+    """What ``add_ik_controls`` needs, read without changing anything: (roles, mapping, [(limb bone names, bend sign)]),
+    or the refusal it would give (``RigError`` "no_limbs" or "constrained")."""
+    roles, mapping, _ = role_map(obj)
+    found = _limb_chains(roles)
     if not found:
         raise RigError("no_limbs")
     driven = _driven(obj, [n for names, _ in found for n in names])
     if driven:
         raise RigError("constrained", *driven[:8])
+    return roles, mapping, found
+
+
+def add_ik_controls(obj):
+    """Add (or replace) effectors, poles and IK on ``obj``'s limbs; returns the number of limbs controlled."""
+    roles, mapping, found = can_add(obj)
     _remove(obj)
     forward = Vector(mapping.forward) if mapping.forward is not None else Vector((0.0, -1.0, 0.0))
     forward_arm = (obj.matrix_world.inverted().to_3x3() @ forward).normalized()
@@ -285,7 +366,7 @@ class ANGELO_OT_add_ik_controls(bpy.types.Operator):
     bl_description = "Add hand and foot effectors with elbow and knee poles to a humanoid, found by role"
     bl_options = {'REGISTER', 'UNDO'}
 
-    armature: StringProperty(name="Armature")
+    armature: StringProperty(name="Armature", options={'SKIP_SAVE'})   # Empty: the active object.
 
     def execute(self, context):
         obj = bpy.data.objects.get(self.armature) or context.active_object
@@ -307,7 +388,7 @@ class ANGELO_OT_set_ik_fk(bpy.types.Operator):
     bl_description = "Switch a humanoid's arms and legs between IK and FK, keeping their pose"
     bl_options = {'REGISTER', 'UNDO'}
 
-    armature: StringProperty(name="Armature")
+    armature: StringProperty(name="Armature", options={'SKIP_SAVE'})   # Empty: the active object.
     mode: EnumProperty(name="Mode", items=(('IK', "IK", "Hands and feet follow their effectors"),
                                            ('FK', "FK", "The arm and leg bones are posed directly")), default='IK')
     limb: EnumProperty(name="Limbs", items=(('ALL', "All", ""), ('ARMS', "Arms", ""), ('LEGS', "Legs", "")),
@@ -348,10 +429,10 @@ def register():
     menu = (   # The chat bar's + menu (chat_destinations.RIG_GROUP).
         chat_destinations.Feature(
             "rig_ik_controls", n_("IK controls"), n_("Hand and foot effectors with elbow and knee poles, by role"),
-            glyph="skeleton", order=50, operator="angelo.add_ik_controls", owner="ik_controls"),
+            glyph="rig_ik", order=51, operator="angelo.add_ik_controls", owner="ik_controls", opens="done"),
         chat_destinations.Feature(
             "rig_ik_fk", n_("Switch IK/FK"), n_("Arms and legs between IK and FK, keeping their pose"),
-            glyph="skeleton", order=51, operator="angelo.set_ik_fk", owner="ik_controls"))
+            glyph="rig_ik_fk", order=52, operator="angelo.set_ik_fk", owner="ik_controls", opens="done"))
     for item in menu:
         chat_destinations.register(item)
 

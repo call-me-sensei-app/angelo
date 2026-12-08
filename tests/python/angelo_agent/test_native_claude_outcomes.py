@@ -81,7 +81,10 @@ class ClaudeOutcomeTests(unittest.TestCase):
     def test_existing_execution_error_remains_interrupted_not_completed(self):
         provider, context = self.provider([CUBE], {"error": "Explicit approval rejected"})
         self.assertEqual(provider.run(None, "Create", observation={}), "interrupted")
-        self.assertEqual(context.events[-1], ("message", {"role": "system", "text": "Explicit approval rejected"}))
+        from test_native_turn_recovery import stopped
+        kind, row = context.events[-1]
+        self.assertEqual((kind, row["role"], row["text"]), ("message", "system", stopped("Explicit approval rejected")))
+        self.assertIn("stopped_request", row)
 
     def test_failed_initial_scene_observation_does_not_start_a_model_round(self):
         provider, _ = self.provider([], {"success": False, "status": "inconclusive"})

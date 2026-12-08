@@ -135,6 +135,24 @@ def _settings(block, depth=1):
     return tuple(found)
 
 
+def _uses_packed(image):
+    """Whether Blender's loader reads ``image``'s packed files instead of disk (image.cc:4357,4404,4555,4691)."""
+    if len(image.packed_files) == 0 or image.source == "SEQUENCE":
+        return False
+    if image.source == "TILED" and getattr(image, "type", None) == "MULTILAYER":
+        return False
+    layout_matches = getattr(NATIVE, "packed_layout_matches", None)
+    return layout_matches is None or layout_matches(image)
+
+
+def _packed_encoded_bytes(image):
+    total = 0
+    for item in getattr(image, "packed_files", ()):
+        pf = getattr(item, "packed_file", item)
+        total += int(getattr(pf, "size", 0) or 0)
+    return total
+
+
 def _source(image, user, scene_frame, tiles, render):
     """What a read of ``image`` that holds nothing decodes, as a key: its settings, the image user and frame, each
     tile's generator settings, and its source's identity (each packed file's XXH3, else each file's settled size and
@@ -147,11 +165,11 @@ def _source(image, user, scene_frame, tiles, render):
         if image.source == "TILED":
             key.append((tile.number, tile.is_generated_tile, tile.generated_type, tuple(tile.generated_color),
                         tile.generated_width, tile.generated_height, tile.use_generated_float))
-    if len(image.packed_files) > 0:
+    if _uses_packed(image):
         packed = getattr(NATIVE, "packed", None)
         if packed is None:
             return None
-        key.append(tuple(packed(image)))
+        key.append(("packed", tuple(packed(image))))
     elif image.source in FILED or image.source in ANIMATED:
         suffixes = _views(image, render, user, tiles if image.source == "TILED" else ())
         if suffixes is None:
@@ -160,17 +178,19 @@ def _source(image, user, scene_frame, tiles, render):
         for path in image_files(image, user, scene_frame, bpy.path.abspath, suffixes=suffixes,
                                 tiles=tiles if image.source == "TILED" else None):
             _cached_file(stamps, path)
-        key.append(stamps.digest())
+        key.append(("files", stamps.digest()))
     return tuple(key)
 
 
-def _held(image, user, scene_frame, hasher, render=None):
+def _held(image, user, scene_frame, hasher, render=None, *, max_bytes=None):
     """The pixels Blender holds for ``image`` as a bake reads them, every tile (``_bpy._angelo_digest.pixels``).
 
     An image that holds nothing is decoded from its source by the read, as the bake would; that decode is remembered
     by its source and settings (``_source``), so the next export reads the same source without decoding it again,
     and any change to the source or how it is decoded is a new key. Only a read whose source stayed the same while it
-    decoded is remembered."""
+    decoded is remembered. When ``max_bytes`` is given, the native reader meters the selected buffers before decoding
+    or hashing and raises ``OverflowError`` past it. Returns the metered pixel bytes read (or 0 without the native
+    reader)."""
     tiles = [tile.number for tile in image.tiles] if image.source == "TILED" else [0]
     read = getattr(NATIVE, "pixels", None)
     if read is not None:
@@ -178,29 +198,48 @@ def _held(image, user, scene_frame, hasher, render=None):
         # open movie decoder, a multilayer file's result: ``holds``), whose read decodes the source as it is now.
         holds = getattr(NATIVE, "holds", None)
         nothing = not image.has_data and holds is not None and not holds(image)
-        source = _source(image, user, scene_frame, tiles, render) if nothing else None
-        found = _DECODED.get(source) if source is not None else None
-        if found is None:
+        meter = getattr(NATIVE, "meter", None)
+        uses_packed = _uses_packed(image)
+        estimated_bytes = 0
+        if max_bytes is not None and nothing and uses_packed and meter is not None:
+            estimated_bytes = int(meter(image, user, scene_frame, tiles, int(max_bytes)))
+        can_memoize = nothing and (max_bytes is None or not uses_packed or 2 * _packed_encoded_bytes(image) <= max_bytes)
+        source = _source(image, user, scene_frame, tiles, render) if can_memoize else None
+        entry = _DECODED.get(source) if source is not None else None
+        if entry is None:
+            if max_bytes is not None and nothing and not uses_packed and meter is not None:
+                estimated_bytes = int(meter(image, user, scene_frame, tiles, int(max_bytes)))
+            rows = (read(image, user, scene_frame, tiles, int(max_bytes))
+                    if max_bytes is not None else read(image, user, scene_frame, tiles))
             found = b"".join(_text(("held", tile, width, height, channels, is_float)) + (digest or b"none")
-                             for tile, width, height, channels, is_float, digest
-                             in read(image, user, scene_frame, tiles))
+                             for tile, width, height, channels, is_float, digest in rows)
+            returned_bytes = sum(width * height * (channels if is_float else 4) * (4 if is_float else 1)
+                                 for _tile, width, height, channels, is_float, digest in rows if digest is not None)
+            if max_bytes is None and nothing and meter is not None and getattr(image, "type", None) == "MULTILAYER":
+                estimated_bytes = int(meter(image, user, scene_frame, tiles))
+            total_bytes = max(returned_bytes, estimated_bytes)
             if source is not None and _source(image, user, scene_frame, tiles, render) == source:
-                _DECODED[source] = found
+                _DECODED[source] = (found, total_bytes)
                 while len(_DECODED) > DECODED_LIMIT:
                     _DECODED.popitem(last=False)
         else:
+            found, total_bytes = entry
+            total_bytes = max(total_bytes, estimated_bytes)
+            if max_bytes is not None and total_bytes > max_bytes:
+                raise OverflowError("image buffers exceed read budget (%d > %d bytes)" % (total_bytes, max_bytes))
             _DECODED.move_to_end(source)
         hasher.update(found)
-        return
+        return total_bytes
     # Without the native reader only a still image's one buffer is readable (``Image.pixels``, which Blender reads
     # without an image user); any other buffer is unknown, and unknown is stale.
     if (len(tiles) > 1 or image.source in ANIMATED or getattr(image, "is_multiview", False)
             or getattr(image, "type", None) == "MULTILAYER"):
         hasher.update(os.urandom(16))
-        return
+        return 0
     pixels = numpy.empty(len(image.pixels), dtype=numpy.float32)
     image.pixels.foreach_get(pixels)
     hasher.update(b"pixels" + pixels.tobytes())
+    return pixels.nbytes
 
 
 def image_key(image, user, scene_frame):

@@ -16,6 +16,7 @@
 namespace blender {
 
 struct RenderResult;
+struct ReportList;
 
 namespace compositor {
 
@@ -52,6 +53,9 @@ class FileOutput {
   Map<std::string, std::string> meta_data_;
   /* Angelo: what the File Output node built these files' paths from (BLI_angelo_writers.hh). */
   Vector<angelo_writers::Input, 16> angelo_inputs_;
+  /* Borrowed from the frame's evaluated node tree, which lives through save_file_outputs. */
+  const char *angelo_directory_setting_ = nullptr;
+  int angelo_directory_prefix_ = -1;
 
  public:
   /* Allocate and initialize the internal render result of the file output using the give
@@ -86,14 +90,17 @@ class FileOutput {
   void add_meta_data(std::string key, std::string value);
 
   /* Angelo: what the File Output node built these files' paths from (BKE_angelo_file_output_inputs). */
-  void set_angelo_inputs(Span<angelo_writers::Input> inputs)
+  void set_angelo_inputs(Span<angelo_writers::Input> inputs,
+                         const char *directory_setting,
+                         int directory_prefix)
   {
     angelo_inputs_ = Vector<angelo_writers::Input, 16>(inputs);
+    angelo_directory_setting_ = directory_setting;
+    angelo_directory_prefix_ = directory_prefix;
   }
 
-  /* Save the file to the path along with its meta data, reporting any reports to the standard
-   * output. */
-  void save(Scene *scene);
+  /* Save the file and its metadata, reporting errors to the render. */
+  void save(Scene *scene, ReportList *reports);
 };
 
 /* ------------------------------------------------------------------------------------------------
@@ -135,7 +142,7 @@ class RenderContext {
   /* Write the file outputs that were added to the context. The render pipeline code should call
    * this method after all views were evaluated to write the file outputs. See the get_file_output
    * method for more information. */
-  void save_file_outputs(Scene *scene);
+  void save_file_outputs(Scene *scene, ReportList *reports);
 };
 
 }  // namespace compositor

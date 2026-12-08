@@ -113,7 +113,7 @@ def view():
     Manual's tab build, ``studio_workspaces``, which holds the layout for its few frames), so a wait polls on."""
     from angelo_agent import chat_view, console
     area = next((a for a in window().screen.areas if console.is_chat(a)), None)
-    return chat_view._views.get(area.as_pointer(), {}) if area is not None else {}
+    return chat_view._views.get(area.session_uid, {}) if area is not None else {}
 
 
 def actions():
@@ -126,7 +126,7 @@ def press(x, y):
 
 
 def at(rect, region):
-    """The centre of a rect of a canvas that lays out in region pixels (the welcome, a card) as window pixels."""
+    """The centre of a rect of the welcome (region pixels, mirrored about the region) as window pixels."""
     return qa_hit.ipoint(qa_hit.PIXELS, region, rect)
 
 
@@ -137,8 +137,10 @@ def at_chat(rect):
 
 
 def click(action, value=None):
-    rect = next(r for r, a, v in view().get("hits", []) if a == action and (value is None or v == value))
-    press(*at_chat(rect))
+    """A person's click on the drawn control, once its place has settled (qa_input.click_settled)."""
+    import qa_input
+    find = lambda: next((r for r, a, v in view().get("hits", []) if a == action and (value is None or v == value)), None)  # noqa: E731
+    qa_input.click_settled(view, find, lambda rect: press(*at_chat(rect)))
 
 
 def click_popup(action=None, matches=None, group=None):
@@ -193,7 +195,7 @@ def plus_fold(tag):
 def click_card(action):
     from angelo_agent import card_host
     active = card_host._active
-    area = next(a for a in window().screen.areas if a.as_pointer() == active.area)
+    area = next(a for a in window().screen.areas if a.session_uid == active.area)
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in reversed(active.plan.hits) if a == action)
     press(*at(rect, region))
@@ -201,7 +203,7 @@ def click_card(action):
 
 def click_welcome(action):
     from angelo_agent import intro
-    area = next(a for a in window().screen.areas if a.as_pointer() == intro._open["area"])
+    area = next(a for a in window().screen.areas if a.session_uid == intro._open["area"])
     region = next(r for r in area.regions if r.type == 'WINDOW')
     rect = next(r for r, a, v in intro._open["plan"]["hits"] if a == action)
     press(*at(rect, region))
@@ -260,8 +262,8 @@ def top_bar_buttons_visible(path):
     import numpy
     from angelo_agent import chat_toggle, top_bar_fit
     win = window()
-    fitted = top_bar_fit.widths.get(win.as_pointer(), {})
-    if "studio" not in fitted or "flows" not in fitted or win.as_pointer() not in chat_toggle.anchors:
+    fitted = top_bar_fit.widths.get(win.session_uid, {})
+    if "studio" not in fitted or "flows" not in fitted or win.session_uid not in chat_toggle.anchors:
         return {}
     image = bpy.data.images.load(str(path), check_existing=False)
     try:
@@ -271,7 +273,7 @@ def top_bar_buttons_visible(path):
     finally:
         bpy.data.images.remove(image)
     px = (values.reshape(height, width, 4)[..., :3] * 255).round().astype(numpy.int32)
-    left, _, bottom = chat_toggle.anchors[win.as_pointer()]
+    left, _, bottom = chat_toggle.anchors[win.session_uid]
     unit = fitted["chat"][2]
     row = px[int(bottom + .1 * unit):int(bottom + 1.1 * unit)]
     flat = row.reshape(-1, 3)

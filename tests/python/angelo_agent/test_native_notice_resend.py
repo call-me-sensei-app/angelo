@@ -65,7 +65,8 @@ class Stubbed(unittest.TestCase):
         cls._modules.start()
         from angelo_agent import chat_notices, chat_welcome, console
         cls.notices, cls.console = chat_notices, console
-        cls._items = [mock.patch.object(chat_welcome, name, lambda ui, controller: [])
+        cls._items = [mock.patch.object(target, name, lambda ui, controller: [])
+                      for target in {chat_welcome, chat_notices.chat_welcome}
                       for name in ("notice_items", "sign_in_items")]
         for patch in cls._items:
             patch.start()
@@ -268,9 +269,9 @@ class EndOfTurnRows(Stubbed):
         return controller
 
     def tails(self):
-        from angelo_agent import share_refusal_notice, turn_end
+        from angelo_agent import share_refusal_notice, tool_text_notice, turn_end
         from angelo_agent.ui_text import model_notice
-        return (share_refusal_notice.row("\\\\srv\\tex"),
+        return (share_refusal_notice.row("\\\\srv\\tex"), tool_text_notice.row(),
                 {"role": "system", "turn_end": True, **model_notice(turn_end.MODEL_ACCOUNT, turn_end.NOT_RUN)})
 
     def test_the_error_card_keeps_resend_and_put_back(self):
@@ -338,16 +339,41 @@ class OwnCardKinds(Stubbed):
 
 class OnlyAClick(unittest.TestCase):
     """Nothing resends by itself: ``send_message`` runs from the person's Enter (``console.execute``) and from
-    ``chat_resend.resend``; that runs only from a notice card's pill (``chat_notices.dispatch``, which
-    ``chat_view.dispatch_action`` calls for a click). Never from a draw, layout, timer or event pump."""
+    ``chat_resend.resend`` and ``stopped_request.try_again``; those run only from a notice card's pill
+    (``chat_notices.dispatch``, which ``chat_view.dispatch_action`` calls for a click). Never from a draw, layout,
+    timer or event pump."""
 
     # The picture viewer's Send (markup_send._deliver): the person's own click there, delivered once its marked
     # picture is encoded (a timer joins the encode thread); a closed viewer's token stops it, so one click sends once.
     CALLERS = {"send_message": {("console.py", "execute"), ("chat_resend.py", "resend"),
                                 ("markup_send.py", "_deliver"),
                                 # A plan card's Go (plan_mode.rst): the operator its ticketed press runs.
-                                ("planning_controls.py", "_send")},
-               "resend": {("chat_notices.py", "dispatch")}}
+                                ("planning_controls.py", "_send"),
+                                # A stopped request's Try Again: once per notice, from its pill (stopped_request).
+                                ("stopped_request.py", "try_again")},
+               "resend": {("chat_notices.py", "dispatch")},
+               "try_again": {("chat_notices.py", "dispatch")}}
+
+    def test_the_scanner_sees_every_route(self):
+        """Bare-name and aliased imports, and hand-ons outside a call's arguments, are found (break-it F2 N-4)."""
+        source = """
+from .stopped_request import try_again as again
+from . import chat_resend as cr
+import angelo_agent.console as cons
+def a(c, v):
+    again(c, v)
+def b(c):
+    cr.resend(c, None)
+def d(c):
+    handlers = {"x": again, "y": [cr.resend]}
+def e(c):
+    c.hook = cons.send_message
+"""
+        found = {"send_message": set(), "resend": set(), "try_again": set()}
+        _Sites("probe.py", found).visit(ast.parse(source))
+        self.assertEqual(found, {"try_again": {("probe.py", "a"), ("probe.py", "d (handed on)")},
+                                 "resend": {("probe.py", "b"), ("probe.py", "d (handed on)")},
+                                 "send_message": {("probe.py", "e (handed on)")}})
 
     def test_only_a_click_or_enter_sends_again(self):
         found = {name: set() for name in self.CALLERS}
@@ -359,11 +385,16 @@ class OnlyAClick(unittest.TestCase):
 
 
 class _Sites(ast.NodeVisitor):
-    """(file, innermost function) of every call of ``send_message`` or ``chat_resend.resend``, and of every place
-    either is handed on uncalled (a timer, a handler list, a lambda's default): a hand-on counts as its own site."""
+    """(file, innermost function) of every call of ``send_message``, ``chat_resend.resend`` or
+    ``stopped_request.try_again``, and of every place one is handed on uncalled (a timer, a handler list, a dict
+    value, an assignment, a lambda's default): a hand-on counts as its own site. Imports are resolved per file, so
+    a bare-name or aliased import is the same function (break-it F2 be5cff256e9 N-4)."""
+
+    GUARDED = {"resend": "chat_resend", "try_again": "stopped_request"}   # Function -> the module that defines it.
 
     def __init__(self, name, found):
         self.name, self.found, self.functions = name, found, ["<module>"]
+        self.modules, self.bare, self.called = {}, {}, set()   # Local name -> module; local name -> function.
 
     def visit_FunctionDef(self, node):
         self.functions.append(node.name)
@@ -372,23 +403,55 @@ class _Sites(ast.NodeVisitor):
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
-    def _target(self, func):
-        name = getattr(func, "attr", getattr(func, "id", None))
-        if name == "send_message":
-            return name
-        if name == "resend" and (self.name == "chat_resend.py" or getattr(getattr(func, "value", None), "id", None)
-                                 == "chat_resend"):
-            return name
+    def visit_ImportFrom(self, node):
+        source = (node.module or "").rsplit(".", 1)[-1]
+        for alias in node.names:
+            local = alias.asname or alias.name
+            if not source:   # from . import chat_resend [as x]
+                self.modules[local] = alias.name
+            elif alias.name in self.GUARDED and self.GUARDED[alias.name] == source or alias.name == "send_message":
+                self.bare[local] = alias.name   # from .stopped_request import try_again [as x]
+            else:
+                self.modules.setdefault(local, alias.name)
+
+    def visit_Import(self, node):
+        for alias in node.names:
+            self.modules[alias.asname or alias.name.rsplit(".", 1)[-1]] = alias.name.rsplit(".", 1)[-1]
+
+    def _target(self, node):
+        if isinstance(node, ast.Name):
+            if node.id in self.bare:
+                return self.bare[node.id]
+            if node.id == "send_message" or self.GUARDED.get(node.id) == self.name[:-3]:
+                return node.id   # Its own module's function, or send_message by any route.
+            return None
+        if isinstance(node, ast.Attribute):
+            if node.attr == "send_message":
+                return node.attr
+            owner = getattr(node.value, "id", None)
+            if node.attr in self.GUARDED and self.modules.get(owner, owner) == self.GUARDED[node.attr]:
+                return node.attr
         return None
 
     def visit_Call(self, node):
         target = self._target(node.func)
         if target:
             self.found[target].add((self.name, self.functions[-1]))
-        for value in list(node.args) + [keyword.value for keyword in node.keywords]:
-            handed = self._target(value) if isinstance(value, (ast.Name, ast.Attribute)) else None
-            if handed:
-                self.found[handed].add((self.name, self.functions[-1] + " (handed on)"))
+            self.called.add(id(node.func))
+        self.generic_visit(node)
+
+    def _handed(self, node):
+        if id(node) not in self.called and isinstance(getattr(node, "ctx", None), ast.Load):
+            target = self._target(node)
+            if target:
+                self.found[target].add((self.name, self.functions[-1] + " (handed on)"))
+
+    def visit_Name(self, node):
+        self._handed(node)
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node):
+        self._handed(node)
         self.generic_visit(node)
 
 

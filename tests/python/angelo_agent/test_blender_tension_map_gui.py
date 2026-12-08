@@ -284,7 +284,7 @@ def eevee_reads_the_attribute():
     scene.render.resolution_x, scene.render.resolution_y = 64, 32
     path = OUT / "eevee-tension.png"
     scene.render.filepath = str(path)
-    with bpy.context.temp_override(window=main_window(), scene=scene):
+    with bpy.context.temp_override(window=main_window()), bpy.context.temp_override(scene=scene):
         bpy.ops.render.render(write_still=True, scene=scene.name)
     image = bpy.data.images.load(str(path))
     pixels, (width, height) = list(image.pixels), image.size

@@ -36,11 +36,12 @@ def windows_which(cmd, mode=os.F_OK | os.X_OK, path=None):
     """``shutil.which`` as Windows answers it, on any host: a POSIX ``which`` neither tries PATHEXT nor ignores the
     executable bit. Each PATH folder in order; ``cmd`` itself only when it already ends in a PATHEXT extension, else
     ``cmd`` plus each extension; names matched without case (NTFS); no executable bit; and, as for the lead's process,
-    no current-folder search first."""
+    no current-folder search first. A ``cmd`` with a folder part is looked up in that folder alone, as Python does."""
     extensions = [ext for ext in os.environ.get("PATHEXT", "").split(os.pathsep) if ext]
+    folder, cmd = os.path.split(cmd)
     lowered = cmd.lower()
     names = [cmd] if any(lowered.endswith(ext.lower()) for ext in extensions) else [cmd + ext for ext in extensions]
-    for directory in (os.environ.get("PATH", "") if path is None else path).split(os.pathsep):
+    for directory in [folder] if folder else (os.environ.get("PATH", "") if path is None else path).split(os.pathsep):
         if not (directory and os.path.isdir(directory)):
             continue
         entries = {entry.lower(): entry for entry in os.listdir(directory)}
@@ -306,7 +307,13 @@ class TakeOverTests(unittest.TestCase):
             os.environ.pop(stand_in.RUNTIME, None)
             os.environ.update(environ)
             found = Path(cli_runtime.find_executable("codex"))
-        self.assertEqual((found.parent, found.stem.lower()), (folder / "bin", "codex"))
+        # The program's folder is the one take_over put first on PATH: ``folder / "bin"``, or on Windows a folder
+        # Angelo's trust rule accepts (local_endpoint.program_root).
+        first = Path(environ["PATH"].split(os.pathsep)[0])
+        self.assertTrue(os.path.samefile(found.parent, first), (found, first))
+        self.assertEqual(found.stem.lower(), "codex")
+        if os.name != "nt":
+            self.assertEqual(first, folder / "bin")
 
 
 class HostedBatchRuntimeTests(unittest.TestCase):

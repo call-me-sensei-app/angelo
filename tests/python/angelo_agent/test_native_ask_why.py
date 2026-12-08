@@ -53,6 +53,15 @@ class CheckSelectionTests(unittest.TestCase):
                                  ("question", "task check", {"scene_unchanged": False, "reply_missing": ["Cube"]})])
         self.assertEqual(ask_why.failed_checks(None), [])
 
+    def test_a_cases_named_checks_are_asked_by_name(self):
+        """First-hour and attachment cases keep their checks by name ({name: passed}): each failed one is asked about
+        by what it looked for, never as the task's bare status."""
+        record = {"task": "attach_stl_part", "status": "completed", "host_check_passed": False,
+                  "host_check": {"success": False, "checks": {"a_new_part_is_in_the_scene": True,
+                                                              "it_is_the_attached_part": False}}}
+        self.assertEqual(ask_why.failed_checks([record]),
+                         [("attach_stl_part", "it is the attached part", {"passed": False})])
+
     def test_the_question_names_each_check_and_asks_about_the_decision_only(self):
         text = ask_why.question(ask_why.failed_checks([ONESHOT]))
         self.assertTrue(text.startswith(ask_why.HEADER))

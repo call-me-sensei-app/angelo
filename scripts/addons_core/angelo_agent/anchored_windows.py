@@ -23,8 +23,9 @@ from its volume root one component at a time with those calls, so:
 
 Data reparse points that are not name surrogates (OneDrive placeholders,
 deduplicated or compressed files) are files: they are read through a reopened
-handle that must be the same file, and are never written in place. Threat model
-and limits: doc/angelo/checkpoint_policy.rst, "Windows file anchoring".
+handle that must be the same file. Only File > Export opts into reopening a
+chosen file for an in-place write. Threat model and limits:
+doc/angelo/checkpoint_policy.rst, "Windows file anchoring".
 
 The API object is injected so host tests on any platform drive this logic with a
 stand-in (``tests/python/angelo_agent/fake_nt_files.py``).
@@ -170,6 +171,27 @@ def open_child(parent, name):
         os.close(fd)
 
 
+def open_plain_read_at(api, parent, name, *, directory):
+    """Read a single entry through a held directory. Refuse every reparse point before reading.
+
+    A None parent opens a caller-selected drive root. Other names are passed to NtCreateFile
+    relative to the held descriptor. No long-path lookup or storage-provider reopen is needed.
+    """
+    if parent is None:
+        fd = api.open_anchor(name)
+    else:
+        fd = api.open_at(parent, check_name(name), DIRECTORY_ACCESS if directory else FILE_GENERIC_READ,
+                         FILE_OPEN, FILE_DIRECTORY_FILE if directory else FILE_NON_DIRECTORY_FILE)
+    try:
+        attributes, _tag = api.attributes(fd)
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT or bool(attributes & FILE_ATTRIBUTE_DIRECTORY) != directory:
+            raise OSError(errno.ELOOP, NOT_FOLLOWED)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 class LinkInfo:
     """``lstat`` of a name-surrogate reparse point: ``os.fstat`` reports its own type, not a link."""
 
@@ -207,7 +229,9 @@ class WindowsDirectory:
             raise
 
     def info(self):
-        return os.fstat(self.fd)
+        # The NT backend has no ``handle_info``: os.fstat, as before. A stand-in models NT's own answer for a held
+        # handle (a link count of 0 once deleted) on a host whose filesystem answers otherwise (APFS keeps 2).
+        return getattr(self.api, "handle_info", os.fstat)(self.fd)
 
     def final_path(self):
         return self.api.final_path(self.fd)
@@ -221,9 +245,10 @@ class WindowsDirectory:
             os.close(fd)
         return LinkInfo(status) if _is_link(attributes, tag) else status
 
-    def open(self, name, flags, mode=0o600):
+    def open(self, name, flags, mode=0o600, *, provider_data_writes=False):
         """``openat(O_NOFOLLOW)`` returning a C runtime descriptor. ``mode`` applies through ``chmod``.
 
+        ``provider_data_writes`` lets File > Export write a picked data reparse point through its provider.
         ``O_TRUNC`` truncates only after the checks. NtCreateFile's overwrite dispositions would act first:
         on real NTFS, FILE_OVERWRITE with FILE_OPEN_REPARSE_POINT turned a symbolic link into an empty file
         before the link could be refused (it would also empty a provider placeholder).
@@ -232,7 +257,7 @@ class WindowsDirectory:
         disposition = (FILE_CREATE if flags & os.O_EXCL else FILE_OPEN_IF) if flags & os.O_CREAT else FILE_OPEN
         fd, attributes, _ = self._open(name, access, disposition, FILE_NON_DIRECTORY_FILE)
         if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
-            fd = self._reopen_data_file(fd, access, name)
+            fd = self._reopen_data_file(fd, access, name, provider_data_writes=provider_data_writes)
         if flags & os.O_TRUNC:
             try:
                 os.ftruncate(fd, 0)
@@ -241,20 +266,22 @@ class WindowsDirectory:
                 raise
         return fd
 
-    def _reopen_data_file(self, fd, access, name):
-        """A data reparse point (not a link) is read through a reopened handle that must be the same file."""
+    def _reopen_data_file(self, fd, access, name, *, provider_data_writes):
+        """Open through the storage provider and verify identity while holding the original handle."""
         try:
-            if access != FILE_GENERIC_READ:
+            if access != FILE_GENERIC_READ and not provider_data_writes:
                 raise OSError(errno.EPERM, "Angelo only reads files a storage provider manages", name)
             before = os.fstat(fd)
             reopened = self.api.reopen(fd, access)
+            try:
+                if not os.path.samestat(before, os.fstat(reopened)):
+                    raise OSError(errno.ELOOP, NOT_FOLLOWED, name)
+            except BaseException:
+                os.close(reopened)
+                raise
+            return reopened
         finally:
             os.close(fd)
-        after = os.fstat(reopened)
-        if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
-            os.close(reopened)
-            raise OSError(errno.ELOOP, NOT_FOLLOWED, name)
-        return reopened
 
     def replace(self, source, destination):
         """``renameat``: moves the verified ``source`` over ``destination`` (a link there is replaced, not followed)."""
@@ -332,10 +359,13 @@ class WindowsDirectory:
         finally:
             os.close(fd)
 
-    def remove_entry(self, name):
-        """Delete the entry itself: a file, an empty directory, or a link, junction or mount point (never its target)."""
-        fd, _, _ = self._open(name, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, allow_link=True)
+    def remove_entry(self, name, *, expected=None):
+        """Delete through the opened handle, with an optional identity check before deletion."""
+        fd, _, _ = self._open(name, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN,
+                              allow_link=expected is None)
         try:
+            if expected is not None and not os.path.samestat(expected, os.fstat(fd)):
+                raise ValueError("The entry changed before removal")
             self.api.delete(fd)
         finally:
             os.close(fd)

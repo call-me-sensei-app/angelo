@@ -71,29 +71,36 @@ def delete(ui, session_id, *, switch, dismiss_tile=None):
     """Delete ``session_id`` (``blocker`` must be None). ``switch(next_id or None)`` shows another chat when it is the
     one shown (None: a new chat); ``dismiss_tile(id)`` takes a finished worker's tile off the rail. Returns the
     Recently Deleted entry. Raises ``OSError`` when its files cannot move (the chat then stays in the list)."""
-    from . import parallel_sessions
+    from . import chat_workspace, chat_workspace_retention, parallel_sessions
     collection = ui._sessions
     record = dict(collection.records[session_id])
+    directory = ui.state_directory()
+    workspace = chat_workspace.folder(directory, session_id)
+    chat_workspace_retention.flush_saved_documents(directory, strict=True)
+    keep_workspace = (workspace is not None and workspace.exists()
+                      and chat_workspace.document_protection(keep_saved=True)(workspace))
     shown = collection.active == session_id
     if shown:
         switch(next_chat(ui, session_id))
     if dismiss_tile is not None and parallel_sessions.is_worker(session_id):
         dismiss_tile(session_id)
     controller = ui._controllers.pop(session_id, None)
+    # First: what its scripts left (a timer, a thread) opens its folder no more.
+    chat_workspace.retire(session_id)
     from .external_settings import record_deleted   # An app's next conversation starts no looser than this one.
-    record_deleted(ui.state_directory(), session_id, controller)
+    record_deleted(directory, session_id, controller)
     if controller is not None:
         controller.close()   # Its last save; nothing writes its file after this.
         collection.update(controller.state)
         record = dict(collection.records[session_id])
     # A move that fails raises with the chat still listed; closed, it is opened again when next shown
     # (``ui.get_controller``).
-    entry = conversations.delete(ui.state_directory(), record, shown=shown)
+    entry = conversations.delete(directory, record, shown=shown, keep_workspace=keep_workspace)
     collection.records.pop(session_id, None)
     collection.save()
     from . import context_folder_host
     try:   # Its folder grant ends with it (narrows in memory and C first; a failed write is logged, never undone).
-        context_folder_host.forget_chat(ui.state_directory(), session_id)
+        context_folder_host.forget_chat(directory, session_id)
     except OSError as error:
         import logging
         logging.getLogger(__name__).warning("A deleted chat's folder grant could not be saved as removed: %s", error)
@@ -119,14 +126,20 @@ def restore(ui, session_id, *, switch):
 
 def settle(ui):
     """Finish a deletion or an Undo a crash cut short, and remove what expired (``conversations``)."""
+    from . import chat_workspace, chat_workspace_retention
     directory = ui.state_directory()
     collection = ui._sessions
-    relisted = conversations.settle(directory, collection.records)
+    chat_workspace_retention.flush_saved_documents(directory, strict=True)
+    keep_workspace = chat_workspace.document_protection()
+    relisted = conversations.settle(directory, collection.records, keep_workspace=keep_workspace)
     for record in relisted:
         collection.records[record["id"]] = record
     if relisted:
         collection.save()
-    conversations.purge(directory)
+    conversations.purge(directory, keep_workspace=keep_workspace)
+    known = set(collection.records) | set(ui._controllers) | {item["record"]["id"]
+                                                              for item in conversations.entries(directory)}
+    chat_workspace.sweep(directory, known, keep_workspace=keep_workspace)
 
 
 _indexes = {}

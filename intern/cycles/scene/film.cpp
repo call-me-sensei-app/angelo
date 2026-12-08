@@ -199,6 +199,17 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_volume_transmit_denoised = PASS_UNUSED;
   kfilm->pass_volume_majorant = PASS_UNUSED;
   kfilm->pass_lightgroup = PASS_UNUSED;
+  /* Assigned below only when the pass exists. A scene whose passes are replaced (a bake after a
+   * Persistent Data render deletes the render's) must not keep the previous layout's offsets. */
+  kfilm->pass_cryptomatte = PASS_UNUSED;
+  kfilm->pass_aov_color = PASS_UNUSED;
+  kfilm->pass_aov_value = PASS_UNUSED;
+  kfilm->pass_mist = PASS_UNUSED;
+  kfilm->pass_volume_majorant_sample_count = PASS_UNUSED;
+  kfilm->pass_bake_primitive = PASS_UNUSED;
+  kfilm->pass_bake_differential = PASS_UNUSED;
+  /* The bake kernel reads the seed pass when this is not 0 (init_from_bake). */
+  kfilm->pass_bake_seed = 0;
 
   /* Mark passes as unused so that the kernel knows the pass is inaccessible. */
   kfilm->pass_denoising_albedo = PASS_UNUSED;
@@ -469,7 +480,9 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->mist_inv_depth = (mist_depth > 0.0f) ? 1.0f / mist_depth : 0.0f;
   kfilm->mist_falloff = mist_falloff;
 
-  kfilm->cryptomatte_passes = cryptomatte_passes;
+  /* The kernel writes Cryptomatte samples whenever this is set: only with the passes to hold them,
+   * or it writes at an offset outside the pass layout (past the end of the buffer). */
+  kfilm->cryptomatte_passes = have_cryptomatte ? cryptomatte_passes : CRYPT_NONE;
   kfilm->cryptomatte_depth = cryptomatte_depth;
 
   /* denoiser pass parameters */

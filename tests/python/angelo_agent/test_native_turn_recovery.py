@@ -21,7 +21,7 @@ from unittest.mock import Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from claude_protocol_fixtures import host
-from angelo_agent import plan_recovery
+from angelo_agent import plan_recovery, stopped_request
 from angelo_agent.claude_outcomes import native_result_problem
 from angelo_agent.plan_schema import lookup
 from angelo_agent.plan_recovery import FAILED_EDIT_CORRECTIONS  # noqa: E402
@@ -76,6 +76,13 @@ ROLLED_BACK = {"error_code": "VALIDATION", "success": False, "status": "failed",
 def check_schemas():
     return dict(CAPABILITIES, **lookup("CHECKS", ["mesh_manifold", "aim"]))
 
+
+
+def stopped(problem):
+    """The text of the row that ends a request the host stopped (``plan_recovery.ended_row``): the problem, in the
+    sentence that says the request stopped before it was finished."""
+    from angelo_agent import plan_recovery, ui_text
+    return ui_text.notice(plan_recovery.STOPPED, problem=problem)["text"]
 
 class LoopCase(unittest.TestCase):
     def provider(self, plans, results):
@@ -184,7 +191,37 @@ class FailedLookupTests(LoopCase):
                 provider, context = self.provider([{"reply": "", "operations": [DELEGATE, API]}], [result])
                 self.assertEqual(provider.run(None, "Ask a collaborator", observation={}), "interrupted")
                 provider._turn.assert_called_once()
-                self.assertEqual(self.messages(context)[-1], result["error"])
+                code = "DECLINED" if result["error"].startswith("The user declined") else None
+                # The person's own Decline is said to them; any other ending (an expiry too: it cannot say whether
+                # the step started) shows the stopped request's own notice.
+                self.assertEqual(self.messages(context)[-1],
+                                 stopped_request.DECISION_ROWS[code] if code else stopped(result["error"]))
+
+    def test_the_persons_decline_reads_as_what_did_not_run_in_their_language(self):
+        """A Decline ends the turn with no model reply after it: the row is the person's (translated template, what ran
+        and what did not, a way on), never the model-facing error (2026-11-26: 40 of 44 real declines ended with only
+        that English error). An expiry is not said that way: an EXPIRED result is also a step that started and then
+        ran out of time (a download that failed, a video past the chat's deadline: Codex r1 of 90d1f93ad48)."""
+        result = {"error_code": "DECLINED", "error": "The user declined this operation. Do not repeat it."}
+        row = plan_recovery.ended_row([API], type("Run", (), {"results": [result]})(), result["error"])
+        self.assertEqual((row["role"], row["text"]), ("system", stopped_request.DECISION_ROWS["DECLINED"]))
+        self.assertEqual(row["i18n"][0], stopped_request.DECISION_ROWS["DECLINED"])
+        self.assertNotIn("user", row["text"].lower())
+        self.assertEqual((row["stopped_request"]["decision"], row["stopped_request"]["reason"]),
+                         ("DECLINED", result["error"]))
+        for other in ({"error": "Document changed or turn stopped"},
+                      {"error_code": "EXPIRED", "error": "Blender operation/approval expired", "expired": True}):
+            with self.subTest(other=other):
+                row = plan_recovery.ended_row([API], type("Run", (), {"results": [other]})(), other["error"])
+                self.assertEqual(row["text"], stopped(other["error"]))
+                self.assertNotIn("decision", row["stopped_request"])
+
+    def test_a_cube_batchs_decline_is_the_persons_too(self):
+        """An all-cube plan runs as one angelo_apply_batch whose result is not in the run's results (providers): the
+        batch result passed to ended_row decides (Codex r1 MUST 3)."""
+        declined = {"error_code": "DECLINED", "error": "The user declined this operation. Do not repeat it."}
+        row = plan_recovery.ended_row([API], type("Run", (), {"results": []})(), declined["error"], None, [declined])
+        self.assertEqual(row["stopped_request"]["decision"], "DECLINED")
 
 
 class RolledBackEditTests(LoopCase):
@@ -221,7 +258,7 @@ class RolledBackEditTests(LoopCase):
         provider, context = self.provider(plans, [copy.deepcopy(ROLLED_BACK)] * (FAILED_EDIT_CORRECTIONS + 1))
         self.assertEqual(provider.run(None, "Stage 1", observation={}), "interrupted")
         self.assertEqual(provider._turn.call_count, FAILED_EDIT_CORRECTIONS + 1)
-        self.assertEqual(self.messages(context)[-1], ROLLED_BACK["error"])
+        self.assertEqual(self.messages(context)[-1], stopped(ROLLED_BACK["error"]))
 
     def test_an_edit_that_may_have_changed_the_scene_never_comes_back_as_unchanged(self):
         for results in ([dict(RAISED)], [dict(ROLLED_BACK, partial_changes_possible=True)],
@@ -330,7 +367,7 @@ class RaisedScriptTests(LoopCase):
         provider, context = self.provider(plans, [copy.deepcopy(ROLLED_BACK)] * (FAILED_EDIT_CORRECTIONS + 1))
         self.assertEqual(provider.run(None, "Stage 3", observation={}), "interrupted")
         self.assertEqual(provider._turn.call_count, CLAUDE_PLAN_REJECTIONS + FAILED_EDIT_CORRECTIONS + 1)
-        self.assertEqual(self.messages(context)[-1], ROLLED_BACK["error"])
+        self.assertEqual(self.messages(context)[-1], stopped(ROLLED_BACK["error"]))
         self.assertEqual(self.calls(provider).count("angelo_scene_program"), FAILED_EDIT_CORRECTIONS + 1)
 
     def test_only_the_executors_own_account_is_a_script_error(self):

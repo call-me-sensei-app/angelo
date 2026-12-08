@@ -22,7 +22,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from . import file_owner, shared_replace   # Standard library only, as this module is.
+from . import file_owner, nofollow, shared_replace, windows_private   # Standard library only, as this module is.
 
 # Protocol 2 (2026-10-07) changed only the HMAC domain separators below to the
 # Angelo name; a protocol 1 peer gets ``incompatible`` instead of a failed proof.
@@ -45,6 +45,8 @@ RETRY_VALUES = frozenset(RETRY.values())
 LABEL = re.compile(r"[A-Za-z0-9._-]{1,32}\Z")
 CALL_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 HEX_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+# The Windows listener's pipe (cli_pipe_windows.new_name): local namespace only, never a path or another host.
+PIPE_NAME = re.compile(r"\\\\\.\\pipe\\angelo-cli-[0-9a-f]{32}\Z")
 
 # HMAC domain separators: part of the wire contract, so changing one needs a new
 # CLI_PROTOCOL.
@@ -60,6 +62,40 @@ ENDPOINT_FILE = "endpoint.json"
 MAX_ENDPOINT_BYTES = 4096
 
 
+# What a listener says before the client has its proof (``external_cli``): the only words a client relays from a
+# server that has not yet proven the token, because anything at Angelo's address could be answering until then
+# (break-it review 1, finding 1). Fixed texts; the launcher-mismatch sentence is checked by its shape
+# (``external_build.launcher_mismatch_shaped``).
+_APPS_CARD = "Preferences > AI Providers > External AI apps"
+BUSY = "Too many local CLI connections; retry shortly"
+CLI_MISMATCH = f"This Angelo speaks CLI protocol {CLI_PROTOCOL}"
+AUTH_FAILED = "Authentication failed"
+AUTH_STALE = "Authentication failed; read the current endpoint record"
+BAD_LABEL = "Use a client label of 1-32 characters from [A-Za-z0-9._-]"
+KEY_MISSING = "This app's key is missing; connect it again in " + _APPS_CARD
+DISCONNECTED = "This app was disconnected in Angelo. Connect it again in " + _APPS_CARD
+KEY_MISMATCH = "This app's key does not match; connect it again in " + _APPS_CARD
+UNPROVEN = ("Something at Angelo's local address refused this client before proving it is the Angelo in the endpoint "
+            "record, so its words are not shown; nothing was sent. Open Angelo, check " + _APPS_CARD + ", and retry")
+_PRE_WELCOME = {"busy": {BUSY}, "unavailable": {AUTH_FAILED, AUTH_STALE, KEY_MISSING, DISCONNECTED, KEY_MISMATCH},
+                "invalid": {BAD_LABEL}, "incompatible": set()}
+_CLI_MISMATCH = re.compile(r"This Angelo speaks CLI protocol [0-9]{1,3}\Z")
+
+
+def unproven_refusal(value):
+    """A refusal received before the server proved the token, as the client may pass it on: its code and one of the
+    fixed texts above (or the launcher-mismatch sentence's shape), else ``unavailable`` with ``UNPROVEN``."""
+    from . import external_build
+    code = value.get("code") if isinstance(value, dict) else None
+    message = value.get("message") if isinstance(value, dict) else None
+    if code in _PRE_WELCOME and isinstance(message, str) and (
+            message in _PRE_WELCOME[code]
+            or (code == "incompatible" and (_CLI_MISMATCH.match(message)
+                                            or external_build.launcher_mismatch_shaped(message)))):
+        return envelope(code, message)
+    return envelope("unavailable", UNPROVEN)
+
+
 class FrameError(ValueError):
     """Malformed, oversized, slow or truncated frame. The connection must close."""
 
@@ -69,30 +105,33 @@ class UnsafePath(ValueError):
 
 
 def check_private_directory(path):
-    """Require a real directory owned by this effective user with mode 0700 or stricter."""
+    """Require a real directory owned by this effective user with mode 0700 or stricter (Windows: no reparse point,
+    and private by its access list, ``windows_private``)."""
     info = os.lstat(path)  # FileNotFoundError propagates: "not running" is not "unsafe".
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+    if windows_private.link_or_reparse(info) or not stat.S_ISDIR(info.st_mode):
         raise UnsafePath(f"{path} must be a real directory, not a link")
     if not file_owner.owned_by_this_user(path, info):
         raise UnsafePath(f"{path} is owned by another user")
-    if stat.S_IMODE(info.st_mode) & 0o077:
+    if windows_private.WINDOWS:
+        if not windows_private.private(path, info):
+            raise UnsafePath(f"{path} must be private to its owner (its access list allows other users)")
+    elif stat.S_IMODE(info.st_mode) & 0o077:
         raise UnsafePath(f"{path} must be private to its owner (mode 0700)")
     return Path(path)
 
 
 def read_endpoint(path):
     """Read an owner-only, non-link endpoint record. Never follows a symlink."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
-        descriptor = os.open(path, flags)
+        descriptor = nofollow.open(path, flags)
     except OSError as error:
         if isinstance(error, FileNotFoundError):
             raise
         raise UnsafePath(f"{path} cannot be opened safely (links are refused)") from error
     try:
         info = os.fstat(descriptor)
-        if (not stat.S_ISREG(info.st_mode) or not file_owner.owned_by_this_user(path, info)
-                or stat.S_IMODE(info.st_mode) & 0o077 or info.st_size > MAX_ENDPOINT_BYTES):
+        if not _private_file(descriptor, info) or info.st_size > MAX_ENDPOINT_BYTES:
             raise UnsafePath(f"{path} must be a small regular file readable only by its owner")
         data = os.read(descriptor, MAX_ENDPOINT_BYTES + 1)
     finally:
@@ -101,13 +140,20 @@ def read_endpoint(path):
         record = json.loads(data.decode("utf-8"), parse_constant=_reject_constant)
     except (UnicodeError, ValueError) as error:
         raise UnsafePath(f"{path} is not a valid endpoint record") from error
-    if (not isinstance(record, dict) or type(record.get("cli_protocol")) is not int
-            or not isinstance(record.get("socket"), str) or not Path(record["socket"]).is_absolute()
+    if (not isinstance(record, dict) or type(record.get("cli_protocol")) is not int or not _valid_address(record)
             or type(record.get("pid")) is not int or record["pid"] <= 0
             or not isinstance(record.get("instance"), str) or not 1 <= len(record["instance"]) <= 64
             or not isinstance(record.get("token"), str) or HEX_DIGEST.fullmatch(record["token"]) is None):
         raise UnsafePath(f"{path} is not a valid endpoint record")
     return record
+
+
+def _valid_address(record):
+    """Exactly one of an absolute ``socket`` path (POSIX) or an Angelo ``pipe`` name (Windows)."""
+    socket_path, pipe = record.get("socket"), record.get("pipe")
+    if pipe is None:
+        return isinstance(socket_path, str) and Path(socket_path).is_absolute()
+    return socket_path is None and isinstance(pipe, str) and PIPE_NAME.fullmatch(pipe) is not None
 
 
 def _reject_constant(value):
@@ -186,34 +232,34 @@ def app_proof(key, server_nonce, client_nonce):
     return _proof(_APP_CONTEXT, key, server_nonce, client_nonce)
 
 
-def _private_file(path, info):
-    """``info`` (from the open descriptor of ``path``) is a regular file only its owner can use. POSIX: this user's,
-    mode 0600 or stricter, and never a link (``O_NOFOLLOW`` refused it). Windows has neither owner ids nor mode bits
-    in ``stat``: the per-user profile folder's ACL holds it, and a link at the name is refused by ``lstat``."""
+def _private_file(descriptor, info):
+    """The opened object itself (``info`` its ``os.fstat``) is a regular file only its owner can use, judged on the
+    descriptor whose bytes are read, never through the name (which a writer's replace may have pointed at another
+    file since the open: ``nofollow`` keeps the file seen first). POSIX: this user's, mode 0600 or stricter, and
+    never a link (the open refused one). Windows has neither owner ids nor mode bits in ``stat``: no reparse point
+    of any kind, and its owner SID and access list read from that very handle
+    (``windows_private.private_descriptor``)."""
     if not stat.S_ISREG(info.st_mode):
         return False
     if hasattr(os, "geteuid"):
         return info.st_uid == os.geteuid() and not stat.S_IMODE(info.st_mode) & 0o077
-    try:
-        return not stat.S_ISLNK(os.lstat(path).st_mode)
-    except OSError:
-        return False   # Gone since it was opened: never taken for the file that was.
+    if windows_private.link_or_reparse(info):
+        return False
+    return windows_private.private_descriptor(descriptor)
 
 
 def read_key(path):
     """An owner-only app key file, read without following a link: 32 bytes, or None when missing or unsafe."""
     try:
-        descriptor = shared_replace.open_shared(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |
-                                                getattr(os, "O_NONBLOCK", 0))   # Windows: sharing delete.
+        descriptor = shared_replace.open_shared(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0),
+                                                nofollow=True)   # Windows: sharing delete.
     except OSError:
         return None
     try:
         info = os.fstat(descriptor)
-        # Both rules (merge of the C guard with the candidate): the guard's private-file test (POSIX: owner ID and
-        # mode; Windows: the profile ACL and no link) and, on Windows, the owner SID file_owner reads (POSIX's owner
-        # ID is already the first rule's, and file_owner asks it only where geteuid exists).
-        if (not _private_file(path, info) or (file_owner.WINDOWS and not file_owner.owned_by_this_user(path, info))
-                or info.st_size > MAX_KEY_FILE_BYTES):
+        # The private-file test on the descriptor whose bytes are read (POSIX: owner ID and mode; Windows: no reparse
+        # point, and the owner SID and access list from the very handle).
+        if not _private_file(descriptor, info) or info.st_size > MAX_KEY_FILE_BYTES:
             return None
         text = os.read(descriptor, MAX_KEY_FILE_BYTES + 1).decode("ascii", "replace").strip()
     finally:

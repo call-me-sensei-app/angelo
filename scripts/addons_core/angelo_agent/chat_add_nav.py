@@ -14,12 +14,17 @@ back; Tab and Shift+Tab walk every stop; Home and End jump; Return activates; Ba
 none, goes back.
 """
 
-from . import chat_add_layout, chat_destinations
-from .ui_text import n_
+from . import chat_add_layout, chat_destinations, composer_keys
+from .ui_text import iface_, n_
 
 SEARCH = n_("Search Angelo")
+SEARCH_SHORT = n_("Search", "Angelo")   # The placeholder when the whole one has no room (a narrow chat, a large
+# scale). Angelo's context: Blender's own "Search" won in German ("Suchbereich", a search area) and Arabic (too long to
+# fit, so the field showed no placeholder at all at 1.25x).
 HINT = n_("Point at anything to see what it does. Type to search.")
 NO_MATCH = n_("Nothing matches “{query}”")
+UNAVAILABLE_MODE = n_("Switch to Object Mode or check your selection first")
+UNAVAILABLE_CONTEXT = n_("Not available for the current selection or scene")
 QUERY_LIMIT = 80
 
 
@@ -28,18 +33,29 @@ def mode(popup):
 
 
 def _reset(popup):
-    popup.update(scroll=0, cursor=None, hover=None, pending=None, keyboard=False)
+    popup.pop("notice", None)
+    popup.update(scroll=0, cursor=None, cursor_key=None, hover=None, pending=None, keyboard=False)
     popup["esc_back"] = bool(popup.get("query") or popup.get("page"))
 
 
 def open_page(popup, group_id):
+    """Open ``group_id``'s page. Opened from a collapsed section's page (or More), Back returns there; from anywhere
+    else Back goes to the top level (one group's page replacing another's leaves no trail)."""
+    current = popup.get("page") or ""
+    holder = current.startswith(chat_destinations.SECTION_PAGE) or current == chat_destinations.MORE_PAGE
+    if holder and current != group_id and not popup.get("query"):
+        popup.setdefault("page_back", []).append(current)
+    else:
+        popup["page_back"] = []
     popup.update(page=group_id, query="")
     _reset(popup)
     popup["reveal_selected"] = True   # A page opens with its chosen row (a picked base mesh) in view.
 
 
 def back(popup):
-    popup["page"] = None
+    """Back one page: to the page this one was opened from, else the top level."""
+    trail = popup.get("page_back") or []
+    popup["page"] = trail.pop() if trail else None
     _reset(popup)
 
 
@@ -52,7 +68,7 @@ def _folded(text):
     return " ".join(text.replace("​", "").casefold().split())
 
 
-def search(query, chosen, fit_target, worker, shown):
+def search(query, chosen, fit_target, worker, shown, *, overflow=()):
     """Every feature and every row inside a group whose title (or whose group's title) holds ``query``, in menu order,
     as rows for the list (a group's own row opens its page). ``shown(row, key)`` is the text as drawn. A row inside a
     group carries its group's title as its subtitle, so the person sees where it lives."""
@@ -61,7 +77,7 @@ def search(query, chosen, fit_target, worker, shown):
         return []
     groups = [entry["value"] for entry in chat_destinations.entries(worker) if entry["kind"] == "group"]
     found, group = [], None
-    for row in chat_destinations.menu_rows(chosen, fit_target, set(groups), worker):
+    for row in [*overflow, *chat_destinations.menu_rows(chosen, fit_target, set(groups), worker)]:
         if row["kind"] == "group":
             group = row
         elif not row.get("depth"):
@@ -136,7 +152,7 @@ def key(popup, event, clipboard="", rtl=False):
     kind = event.type
     if rtl and kind in ('LEFT_ARROW', 'RIGHT_ARROW'):
         kind = 'RIGHT_ARROW' if kind == 'LEFT_ARROW' else 'LEFT_ARROW'
-    modifier = getattr(event, "ctrl", False) or getattr(event, "oskey", False)
+    modifier = composer_keys.primary_only(event)
     query = popup.get("query", "")
     if kind == 'ESC':
         if query:
@@ -144,7 +160,7 @@ def key(popup, event, clipboard="", rtl=False):
         elif popup.get("page"):
             back(popup)
         return None
-    if modifier and kind == 'V':
+    if composer_keys.clipboard_action(event) == "paste":
         if clipboard:
             set_query(popup, query + " ".join(clipboard.split()))
         return None
@@ -155,7 +171,8 @@ def key(popup, event, clipboard="", rtl=False):
             back(popup)
         return None
     text = getattr(event, "unicode", "") or ""
-    if text and text.isprintable() and not modifier and not (text == " " and not query):
+    if (text and text.isprintable() and not (getattr(event, "ctrl", False) or getattr(event, "oskey", False))
+            and not (text == " " and not query)):
         set_query(popup, query + text)
         return None
     stops = popup.get("stops") or []
@@ -170,12 +187,66 @@ def key(popup, event, clipboard="", rtl=False):
             moved = rows[0]   # A page's (or the results') first row, not the bar above it.
         else:
             moved = _move(stops, cursor, kind, getattr(event, "shift", False))
-        popup.update(cursor=moved, keyboard=True, hover=None)
+        popup.update(cursor=moved, keyboard=True, hover=None, cursor_key=_key(stops, moved))
         reveal(popup)
         return None
-    if kind in ('RET', 'NUMPAD_ENTER') and cursor is not None and cursor < len(stops):
-        return {"action": stops[cursor][0], "value": stops[cursor][1]}
+    if kind in ('RET', 'NUMPAD_ENTER') and not getattr(event, "is_repeat", False) and cursor is not None and cursor < len(stops):
+        keep = popup.get("cursor_key")   # The row the cursor was put on, wherever rows that arrived moved it.
+        cursor = next((i for i, stop in enumerate(stops) if tuple(stop[:2]) == keep), None) if keep else cursor
+        return {"action": stops[cursor][0], "value": stops[cursor][1]} if cursor is not None else None
     return None
+
+
+def _key(stops, index):
+    """A cursor's row by what it is (action, value), never by its place (connect_settle)."""
+    return tuple(stops[index][:2]) if index is not None and 0 <= index < len(stops) else None
+
+
+def _poll_operator(op):
+    """Poll ``op`` with the same ``INVOKE_DEFAULT`` execution context dispatch uses."""
+    poll = getattr(op, "poll", None)
+    if not callable(poll):
+        return True
+    try:
+        return bool(poll('INVOKE_DEFAULT'))
+    except TypeError:
+        return bool(poll())
+
+
+def _poll_reason_from_class(bpy_mod, group, name, context):
+    """Read-only probe of a Python operator's ``poll(cls, context)`` to capture ``cls.poll_message_set(...)``."""
+    types_mod = getattr(bpy_mod, "types", None)
+    cls = getattr(types_mod, f"{group.upper()}_OT_{name}", None) if types_mod is not None else None
+    poll_fn = getattr(cls, "poll", None)
+    func = getattr(poll_fn, "__func__", None)
+    if cls is None or not callable(func):
+        return ""
+    captured = []
+
+    class _ProbeMeta(type):
+        def __getattr__(cls_self, attr):
+            return getattr(cls, attr)
+
+    class _Probe(metaclass=_ProbeMeta):
+        @classmethod
+        def poll_message_set(cls_self, msg, *args):
+            if msg:
+                captured.append(str(msg(*args)) if callable(msg) else str(msg))
+
+    try:
+        func(_Probe, context)
+    except Exception:
+        return ""
+    return captured[-1].strip() if captured else ""
+
+
+def _unavailable_reason(bpy_mod, group, name, context):
+    """Why a + menu row's operator refused ``poll('INVOKE_DEFAULT')``, in the interface language."""
+    message = _poll_reason_from_class(bpy_mod, group, name, context)
+    if message:
+        return iface_(message)
+    current = getattr(context, "mode", "OBJECT")
+    return iface_(UNAVAILABLE_MODE if current and current != "OBJECT" else UNAVAILABLE_CONTEXT)
 
 
 def dispatch(context, controller, state, action, value):
@@ -183,6 +254,7 @@ def dispatch(context, controller, state, action, value):
     import bpy
     from . import chosen_tools
     popup = state.get("popover") or {}
+    popup.pop("notice", None)
     if action == "popup_add_group":   # A group opens as a page in the same menu.
         open_page(popup, value)
     elif action == "popup_add_back":
@@ -198,14 +270,20 @@ def dispatch(context, controller, state, action, value):
                                    for choice in getattr(controller, "chosen_tools", []) or []]
     elif action == "popup_add_open":
         operator, properties = _operator(popup, value)
-        state.pop("popover", None)
         if operator:
             group, name = operator.split(".", 1)
             # undo=True: called from Python, an operator pushes no undo step otherwise (WM_operator_call_py), so what a
             # row creates (New Flow, a template) would be lost to the next Undo. Operators without UNDO push nothing.
             from . import grant_guard   # The person's click on a row: a grant it runs takes it (grant_guard).
             ops = grant_guard.clicked() if group == "angelo" else getattr(bpy.ops, group)
-            getattr(ops, name)('INVOKE_DEFAULT', True, **dict(properties))
+            op = getattr(ops, name)
+            if not _poll_operator(op):
+                popup["notice"] = _unavailable_reason(bpy, group, name, context)
+            else:
+                state.pop("popover", None)
+                getattr(ops, name)('INVOKE_DEFAULT', True, **dict(properties))
+        else:
+            state.pop("popover", None)
     elif action == "popup_add_goal":   # A goal chip in the composer (goal_controls.choose); one per document.
         from . import goal_controls
         state.pop("popover", None)
@@ -220,6 +298,12 @@ def dispatch(context, controller, state, action, value):
         from . import planning_controls
         state.pop("popover", None)
         planning_controls.start(controller, person=True)   # The person's press: a goal held here ends, and says so.
+    elif action == "popup_add_composer":   # A composer control a narrow chat folded in (chat_destinations.FOLDED):
+        from . import chat_view   # what its toolbar control does; its popover opens above + (chat_composer).
+        state.pop("popover", None)
+        control, payload = value if isinstance(value, tuple) else (value, None)
+        chat_view.dispatch_action(context, controller, control, payload)
+        return
     elif action == "popup_add_choose":   # A tool with one option (Work on hands): one click chooses it.
         controller.chosen_tools = chosen_tools.choose(getattr(controller, "chosen_tools", []) or [], value,
                                                       chosen_tools.tool(value).options[0][0])
@@ -229,6 +313,14 @@ def dispatch(context, controller, state, action, value):
         controller.chosen_tools = chosen_tools.choose(getattr(controller, "chosen_tools", []) or [], tool_id, option,
                                                       fit_selected=bool(popup.get("fit")))
         state.pop("popover", None)
+    else:
+        from . import grant_authority, grant_guard
+        if action in grant_guard.SHIELDED:   # Shielded overflow control (Revise plan, Stop planning): runs only in
+            from . import chat_view          # its own C consent scope; an unarmed press keeps the menu open for its hint.
+            if grant_authority.granting():
+                state.pop("popover", None)
+            chat_view.dispatch_action(context, controller, action, value)
+            return
     controller.version += 1
     if context.area:
         context.area.tag_redraw()

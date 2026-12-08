@@ -704,6 +704,10 @@ struct GWL_KeyRepeatPlayload {
 
   xkb_keycode_t key_code;
 
+  /** The next press is of a key held when the keyboard entered (#GHOST_TEventKeyData::is_inherited):
+   * the immediate press sent on enter. */
+  bool inherited_once = false;
+
   /** Time this timer started. */
   uint64_t time_ms_init;
 
@@ -1232,6 +1236,11 @@ struct GWL_Seat {
 #endif
   /** The cursor location (in pixel-space) when hidden grab started (#GHOST_kGrabHide). */
   wl_fixed_t grab_lock_xy[2] = {0, 0};
+  /**
+   * The pointer's surface location when the current lock began: where the compositor keeps its
+   * cursor when the lock ends without a cursor position hint applied.
+   */
+  wl_fixed_t grab_lock_pointer_xy[2] = {0, 0};
 
   GWL_Cursor cursor;
 
@@ -1241,6 +1250,13 @@ struct GWL_Seat {
 
   /** Keys held matching `xkb_state`. */
   GWL_KeyboardDepressedState key_depressed;
+  /** Keys held when the keyboard last entered and with no event since (#GHOST_TEventKeyData::is_inherited). */
+  std::unordered_set<xkb_keycode_t> keys_inherited;
+  /** This seat's 6-bit allocated gesture id (wraps after 64 seat allocations): part of a key's
+   * physical source, so two seats' keyboards holding the same key code are two gestures
+   * (#seat_physical_key). */
+  uint32_t gesture_seat = 0;
+
 
   /**
    * Cache result of `xkb_keymap_mod_get_index`
@@ -1269,6 +1285,11 @@ struct GWL_Seat {
      * (including null checks), must lock `timer_mutex` first.
      */
     GHOST_ITimerTask *timer = nullptr;
+    /** The press of a key held at keyboard enter waits for the enter's modifiers event (the protocol
+     * sends one right after), so it names the key under the layout group the enter brings. */
+    bool enter_press_pending = false;
+    /** The repeat of the key held at enter, armed only with its press (#keyboard_handle_modifiers). */
+    struct GWL_KeyRepeatPlayload *enter_payload = nullptr;
   } key_repeat;
 
   /** Drag & Drop. */
@@ -1409,6 +1430,8 @@ static void gwl_seat_key_layout_active_state_update_mask(GWL_Seat *seat)
 #endif
 }
 
+static unsigned int seat_physical_key(const GWL_Seat *seat, xkb_keycode_t key_code);
+
 /** Callback that runs from GHOST's timer. */
 static void gwl_seat_key_repeat_timer_fn(GHOST_ITimerTask *task, uint64_t time_ms)
 {
@@ -1436,8 +1459,15 @@ static void gwl_seat_key_repeat_timer_fn(GHOST_ITimerTask *task, uint64_t time_m
     xkb_state_key_get_utf8(seat->xkb.state, payload->key_code, utf8_buf, sizeof(utf8_buf));
   }
 
-  system->pushEvent_maybe_pending(std::make_unique<GHOST_EventKey>(
-      event_ms, GHOST_kEventKeyDown, win, payload->key_data.gkey, true, utf8_buf));
+  auto event = std::make_unique<GHOST_EventKey>(
+      event_ms, GHOST_kEventKeyDown, win, payload->key_data.gkey, true, utf8_buf);
+  event->setPhysicalKey(seat_physical_key(seat, payload->key_code)); /* Whatever the layout names it. */
+  if (payload->inherited_once) {
+    payload->inherited_once = false;
+    seat->keys_inherited.erase(payload->key_code); /* Called from the keyboard handlers' thread. */
+    event->setInherited(); /* Held when the keyboard entered: a new held gesture. */
+  }
+  system->pushEvent_maybe_pending(std::move(event));
 }
 
 /**
@@ -1643,6 +1673,9 @@ struct GWL_Display {
    */
   std::vector<GWL_Output *> outputs;
   std::vector<GWL_Seat *> seats;
+  /** Monotonic counter for #GWL_Seat::gesture_seat (masked to 6 bits, so an id is not reused
+   * until 64 seat allocations wrap the counter). */
+  uint32_t seat_gesture_next = 0;
   /**
    * Support a single active seat at once, this isn't an exact or correct mapping from WAYLAND.
    * Only allow input from different seats, not full concurrent multi-seat support.
@@ -2192,8 +2225,25 @@ static void ghost_wl_display_report_error(wl_display *display)
    *
    * Exit since leaving the process open will simply flood the output and do nothing.
    * Although as the process is in a valid state, auto-save for example is possible, see: #100855.
-   */
-  ::exit(-1);
+   *
+   * Angelo: the session is kept first (#GHOST_ISystem::getDisplayLostFn: the window manager writes
+   * its session recovery file, as a normal quit does), then the process ends without `exit()`:
+   * `exit()` ran static destructors and `atexit` handlers that talk to the lost connection and its
+   * GPU contexts while other threads still used them, ending in "pure virtual method called" and a
+   * SIGSEGV (a crash report instead of the reason, and no recovery file). The compositor ended the
+   * connection when its socket closed or was reset; a protocol error (`EPROTO`) is this process's
+   * side breaking the protocol, which says something here failed (a driver's buffer, for example).
+   * Upstream's `exit(-1)` status (255) becomes 1. */
+  static bool lost = false;
+  if (!lost) { /* Once, should keeping the session itself end up here again. */
+    lost = true;
+    if (const GHOST_TDisplayLostFn display_lost_fn = GHOST_ISystem::getDisplayLostFn()) {
+      display_lost_fn(ELEM(ecode, EPIPE, ECONNRESET, ENOTCONN, ESHUTDOWN));
+    }
+  }
+  fflush(stdout);
+  fflush(stderr);
+  _exit(1);
 }
 
 bool ghost_wl_display_report_error_if_set(wl_display *display)
@@ -3459,8 +3509,9 @@ static void keyboard_depressed_state_push_events_from_change(
   for (int i = 0; i < GHOST_KEY_MODIFIER_NUM; i++) {
     for (int d = seat->key_depressed.mods[i] - key_depressed_prev.mods[i]; d < 0; d++) {
       const GHOST_TKey gkey = GHOST_KEY_MODIFIER_FROM_INDEX(i);
-      seat->system->pushEvent_maybe_pending(
-          std::make_unique<GHOST_EventKey>(event_ms, GHOST_kEventKeyUp, win, gkey, false));
+      auto event = std::make_unique<GHOST_EventKey>(event_ms, GHOST_kEventKeyUp, win, gkey, false);
+      event->setStateRepair(); /* The keyboard entered: no physical key moved. */
+      seat->system->pushEvent_maybe_pending(std::move(event));
 
       CLOG_DEBUG(LOG, "modifier (%d) up", i);
     }
@@ -3469,8 +3520,9 @@ static void keyboard_depressed_state_push_events_from_change(
   for (int i = 0; i < GHOST_KEY_MODIFIER_NUM; i++) {
     for (int d = seat->key_depressed.mods[i] - key_depressed_prev.mods[i]; d > 0; d--) {
       const GHOST_TKey gkey = GHOST_KEY_MODIFIER_FROM_INDEX(i);
-      seat->system->pushEvent_maybe_pending(
-          std::make_unique<GHOST_EventKey>(event_ms, GHOST_kEventKeyDown, win, gkey, false));
+      auto event = std::make_unique<GHOST_EventKey>(event_ms, GHOST_kEventKeyDown, win, gkey, false);
+      event->setStateRepair(); /* The keyboard entered with it held: no physical key moved. */
+      seat->system->pushEvent_maybe_pending(std::move(event));
       CLOG_DEBUG(LOG, "modifier (%d) down", i);
     }
   }
@@ -6638,6 +6690,46 @@ static void keyboard_handle_keymap(void *data,
   xkb_keymap_unref(keymap);
 }
 
+static xkb_keysym_t xkb_state_key_get_one_sym_without_modifiers(
+    xkb_state *xkb_state_empty,
+    xkb_state *xkb_state_empty_with_numlock,
+    xkb_state *xkb_state_empty_with_shift,
+    const xkb_layout_index_t layout_fallback,
+    const bool xkb_use_non_latin_workaround,
+    const xkb_keycode_t key);
+
+/**
+ * A key's physical source for the window manager's gestures (#GHOST_TEventKeyData::physical_key): its
+ * XKB key code (evdev code + 8) and the seat it came from.
+ */
+static unsigned int seat_physical_key(const GWL_Seat *seat, const xkb_keycode_t key_code)
+{
+  return (unsigned int)(key_code & 0x3ffu) | ((seat->gesture_seat & 0x3fu) << 10);
+}
+
+/**
+ * A key's identity as its physical edges have it (#keyboard_handle_key: without modifiers, under the
+ * seat's current layout group), \a fallback_sym when that names nothing.
+ */
+static GHOST_TKey keyboard_key_identity(GWL_Seat *seat,
+                                        const xkb_keycode_t key_code,
+                                        const xkb_keysym_t fallback_sym,
+                                        const uint32_t evdev_key)
+{
+  const xkb_keysym_t sym = xkb_state_key_get_one_sym_without_modifiers(
+      seat->xkb.state_empty,
+      seat->xkb.state_empty_with_numlock,
+      seat->xkb.state_empty_with_shift,
+      seat->xkb.layout_fallback,
+#ifdef USE_NON_LATIN_KB_WORKAROUND
+      seat->xkb_use_non_latin_workaround,
+#else
+      false,
+#endif
+      key_code);
+  return xkb_map_gkey_or_scan_code(sym != XKB_KEY_NoSymbol ? sym : fallback_sym, evdev_key);
+}
+
 /**
  * Enter event.
  *
@@ -6669,6 +6761,9 @@ static void keyboard_handle_enter(void *data,
    * only enabling modifiers that were previously disabled. */
   GWL_KeyboardDepressedState key_depressed_prev = seat->key_depressed;
   keyboard_depressed_state_reset(seat);
+  /* Every key held at an enter is inherited (#GHOST_TEventKeyData::is_inherited): a gesture never
+   * spans a keyboard focus change, and the key may have gone up and down elsewhere. */
+  seat->keys_inherited.clear();
 
   /* Keep track of the last held repeating key, start the repeat timer if one exists. */
   struct {
@@ -6680,6 +6775,7 @@ static void keyboard_handle_enter(void *data,
   WL_ARRAY_FOR_EACH (key, keys) {
     const xkb_keycode_t key_code = *key + EVDEV_OFFSET;
     CLOG_DEBUG(LOG, "enter (key_held=%d)", int(key_code));
+    seat->keys_inherited.insert(key_code); /* Its first event since is inherited. */
     const xkb_keysym_t sym = xkb_state_key_get_one_sym_with_fallback(
         seat->xkb.state, key_code, seat->xkb.layout_fallback);
     const GHOST_TKey gkey = xkb_map_gkey_or_scan_code(sym, *key);
@@ -6709,17 +6805,20 @@ static void keyboard_handle_enter(void *data,
     }
 
     const xkb_keycode_t key_code = repeat.key + EVDEV_OFFSET;
-    const GHOST_TKey gkey = xkb_map_gkey_or_scan_code(repeat.sym, repeat.key);
-
     GWL_KeyRepeatPlayload *key_repeat_payload = new GWL_KeyRepeatPlayload();
     key_repeat_payload->seat = seat;
     key_repeat_payload->key_code = key_code;
-    key_repeat_payload->key_data.gkey = gkey;
+    key_repeat_payload->key_data.gkey = keyboard_key_identity(seat, key_code, repeat.sym, repeat.key);
+    key_repeat_payload->inherited_once = true;
 
-    gwl_seat_key_repeat_timer_add(seat, gwl_seat_key_repeat_timer_fn, key_repeat_payload, false);
     /* Ensure there is a press event on enter so this is known to be held before any mouse
-     * button events which may use a key-binding that depends on this key being held. */
-    gwl_seat_key_repeat_timer_fn(seat->key_repeat.timer, 0);
+     * button events which may use a key-binding that depends on this key being held. It is sent, and
+     * its repeat armed, by the modifiers event the protocol sends right after this one
+     * (#keyboard_handle_modifiers), so the key is named under the layout group the enter brings and
+     * no repeat runs before (a tick under the old group would consume its inheritance unseen). */
+    delete seat->key_repeat.enter_payload;
+    seat->key_repeat.enter_payload = key_repeat_payload;
+    seat->key_repeat.enter_press_pending = true;
   }
 }
 
@@ -6741,6 +6840,14 @@ static void keyboard_handle_leave(void *data,
 
   GWL_Seat *seat = static_cast<GWL_Seat *>(data);
   seat->keyboard.wl.surface_window = nullptr;
+  seat->key_repeat.enter_press_pending = false;
+  {
+#ifdef USE_EVENT_BACKGROUND_THREAD
+    std::lock_guard lock_timer_guard{*seat->system->timer_mutex};
+#endif
+    delete seat->key_repeat.enter_payload; /* Never armed: its key left with the keyboard. */
+    seat->key_repeat.enter_payload = nullptr;
+  }
 
   {
 #ifdef USE_EVENT_BACKGROUND_THREAD
@@ -7019,16 +7126,23 @@ static void keyboard_handle_key(void *data,
 
   keyboard_depressed_state_key_event(seat, gkey, etype);
 
+  /* A key held at keyboard enter, at its first event since (#GWL_Seat::keys_inherited). */
+  const bool is_inherited = seat->keys_inherited.erase(key_code) != 0;
   if (wl_surface *wl_surface_focus = seat->keyboard.wl.surface_window) {
     GHOST_IWindow *win = ghost_wl_surface_user_data(wl_surface_focus);
-    seat->system->pushEvent_maybe_pending(
-        std::make_unique<GHOST_EventKey>(event_ms, etype, win, gkey, is_repeat, utf8_buf));
+    auto event = std::make_unique<GHOST_EventKey>(event_ms, etype, win, gkey, is_repeat, utf8_buf);
+    event->setPhysicalKey(seat_physical_key(seat, key_code));
+    if (is_inherited) {
+      event->setInherited();
+    }
+    seat->system->pushEvent_maybe_pending(std::move(event));
   }
 
   /* An existing payload means the key repeat timer is reset and will be added again. */
   if (key_repeat_payload == nullptr) {
     /* Start timer for repeating key, if applicable. */
     if ((seat->key_repeat.rate > 0) && (etype == GHOST_kEventKeyDown) &&
+        seat->keyboard.wl.surface_window != nullptr && /* No surface (closed): nothing to repeat into. */
         xkb_keymap_key_repeats(xkb_state_get_keymap(seat->xkb.state), key_code))
     {
       key_repeat_payload = new GWL_KeyRepeatPlayload();
@@ -7074,6 +7188,25 @@ static void keyboard_handle_modifiers(void *data,
 #ifdef USE_EVENT_BACKGROUND_THREAD
     std::lock_guard lock_timer_guard{*seat->system->timer_mutex};
 #endif
+    if (seat->key_repeat.enter_press_pending) {
+      /* The press of the key held at enter (#keyboard_handle_enter), now that the layout group is
+       * known: named as the key's physical edges will name it; its repeat is armed only now. */
+      seat->key_repeat.enter_press_pending = false;
+      GWL_KeyRepeatPlayload *payload = seat->key_repeat.enter_payload;
+      seat->key_repeat.enter_payload = nullptr;
+      if (payload && seat->keyboard.wl.surface_window && seat->key_repeat.rate > 0) {
+        payload->key_data.gkey = keyboard_key_identity(
+            seat, payload->key_code, XKB_KEY_NoSymbol, payload->key_code - EVDEV_OFFSET);
+        if (seat->key_repeat.timer) [[unlikely]] {
+          keyboard_handle_key_repeat_cancel(seat);
+        }
+        gwl_seat_key_repeat_timer_add(seat, gwl_seat_key_repeat_timer_fn, payload, false);
+        gwl_seat_key_repeat_timer_fn(seat->key_repeat.timer, 0);
+      }
+      else {
+        delete payload;
+      }
+    }
     if (seat->key_repeat.timer) {
       keyboard_handle_key_repeat_reset(seat, true);
     }
@@ -7663,6 +7796,9 @@ static void gwl_seat_capability_keyboard_disable(GWL_Seat *seat)
     if (seat->key_repeat.timer) {
       keyboard_handle_key_repeat_cancel(seat);
     }
+    seat->key_repeat.enter_press_pending = false; /* Its press belonged to the lost keyboard. */
+    delete seat->key_repeat.enter_payload;
+    seat->key_repeat.enter_payload = nullptr;
   }
   wl_keyboard_destroy(seat->wl.keyboard);
   seat->wl.keyboard = nullptr;
@@ -8263,6 +8399,7 @@ static void gwl_registry_wl_seat_add(GWL_Display *display, const GWL_RegistryAdd
   seat->data_source = new GWL_DataSource;
   seat->wl.seat = static_cast<wl_seat *>(
       wl_registry_bind(display->wl.registry, params.name, &wl_seat_interface, version));
+  seat->gesture_seat = display->seat_gesture_next++ & 0x3fu;
   display->seats.push_back(seat);
   wl_seat_add_listener(seat->wl.seat, &seat_listener, seat);
   gwl_registry_entry_add(display, params, static_cast<void *>(seat));
@@ -8439,6 +8576,7 @@ static void gwl_registry_wl_seat_remove(GWL_Display *display, void *user_data, c
     }
     display->seats.erase(iter);
   }
+  delete seat->key_repeat.enter_payload; /* An enter press never armed. */
   delete seat;
 }
 
@@ -11458,7 +11596,22 @@ bool GHOST_SystemWayland::window_surface_unref(const wl_surface *wl_surface)
     SURFACE_CLEAR_PTR(seat->tablet.wl.surface_window_csd_margin);
     SURFACE_CLEAR_PTR(seat->touch.wl.surface_window_csd_margin);
 #endif
-    SURFACE_CLEAR_PTR(seat->keyboard.wl.surface_window);
+    if (seat->keyboard.wl.surface_window == wl_surface) {
+      seat->keyboard.wl.surface_window = nullptr;
+      changed = true;
+      /* A key repeating into the surface that goes stops with it: no leave may follow for a destroyed
+       * surface, and a timer left running would send the old gesture's repeats to whichever window
+       * the keyboard enters next. */
+#ifdef USE_EVENT_BACKGROUND_THREAD
+      std::lock_guard lock_timer_guard{*timer_mutex};
+#endif
+      if (seat->key_repeat.timer) {
+        keyboard_handle_key_repeat_cancel(seat);
+      }
+      seat->key_repeat.enter_press_pending = false; /* Its press was for this surface. */
+      delete seat->key_repeat.enter_payload;
+      seat->key_repeat.enter_payload = nullptr;
+    }
     SURFACE_CLEAR_PTR(seat->wl.surface_window_focus_dnd);
 #ifdef WITH_INPUT_IME
     SURFACE_CLEAR_PTR(seat->ime.surface_window);
@@ -11657,6 +11810,23 @@ bool GHOST_SystemWayland::window_cursor_grab_set(const GHOST_TGrabCursorMode mod
       }
 #endif
 
+      /* The commit applies the cursor position hint before the lock is destroyed. While the
+       * window waits for a buffer of its new size, committing would pair its acknowledged state
+       * with the stale buffer (a protocol error for a maximized window on strict compositors,
+       * which close the connection): skip the hint then. The compositor keeps its cursor where
+       * the lock began, so GHOST reports that position too instead of the hinted one. */
+      if (surface_needs_commit) {
+        const GHOST_WindowWayland *win = ghost_wl_surface_user_data(wl_surface);
+        if (win && win->surface_commit_is_stale()) {
+          surface_needs_commit = false;
+          seat->pointer.xy[0] = seat->grab_lock_pointer_xy[0];
+          seat->pointer.xy[1] = seat->grab_lock_pointer_xy[1];
+          xy_motion[0] = seat->pointer.xy[0];
+          xy_motion[1] = seat->pointer.xy[1];
+          xy_motion_create_event = true;
+        }
+      }
+
       if (xy_motion_create_event) {
         /* Caller has no time-stamp. */
         const uint64_t event_ms = getMilliSeconds();
@@ -11717,6 +11887,8 @@ bool GHOST_SystemWayland::window_cursor_grab_set(const GHOST_TGrabCursorMode mod
             seat->wl.pointer,
             nullptr,
             ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
+        seat->grab_lock_pointer_xy[0] = seat->pointer.xy[0];
+        seat->grab_lock_pointer_xy[1] = seat->pointer.xy[1];
       }
       if (mode == GHOST_kGrabHide) {
         /* Set the initial position to detect any changes when un-grabbing,

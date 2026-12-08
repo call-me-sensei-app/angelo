@@ -21,7 +21,7 @@ lays out and draws; ``intro.py`` owns the clock, input and closing.
 
 import importlib
 
-from . import canvas_rtl, card_kit as kit, live_windows, ui_text, welcome_art
+from . import canvas_rtl, card_kit as kit, live_windows, ui_text, welcome_art, welcome_fit
 from .ui_text import iface_, n_
 
 # key, headline, line, pill, tooltip.
@@ -127,37 +127,68 @@ def _measure(view, text, size):
     return measure(view, text, size)
 
 
+def headline_width(view, scale, shown=None):
+    """Room for the widest unbroken part of any headline. Changing slides keeps the same layout."""
+    return max(welcome_fit.word_width(view, iface_(title), 17 * scale)
+               for _, title, _, _, _ in (slides() if shown is None else shown))
+
+
+def picture_free(width, scale):
+    return width < 520 * scale
+
+
 def layout(view, wrap, x, top, width, s, index, hover=None, alpha=1.0, compact=False, pressed=None,
-           here="director"):
+           here="director", *, headlines=None):
     """The slideshow's box under its heading, at ``x``, its heading's baseline ``top``: returns (ops, hits,
     rect, height). ``wrap(view, text, width, size)`` is the welcome's wrapper, so lines match its measurement.
 
     ``compact`` (a 3D view too short for the whole welcome, or a narrow one): no picture, and Try it with the arrows
-    on the headline's row, so the welcome still fits where its smallest scale would not."""
+    on the headline's row, so the welcome still fits where its smallest scale would not. Where a headline's word would
+    not fit beside them (a narrow welcome at a large scale, never shrunk: 2.2.0 broke "Ang|elo" at 2x), the box is
+    stacked: the headline and its line across the box, Try it with the arrows and dots on a row under them (two rows
+    when they do not fit side by side)."""
     ops, hits = [], []
-    shown = slides()
+    shown, widest = headlines if headlines is not None else (None, None)
+    if shown is None:
+        shown = slides()
+        widest = headline_width(view, s, shown)
     index %= len(shown)
-    ops.append(("text", iface_(HEADING), x, top, 12.5 * s, kit.MUTED))
+    heading = canvas_rtl.elide(iface_(HEADING), lambda part: _measure(view, part, 12.5 * s), width)
+    ops.append(("text", heading, x, top, 12.5 * s, kit.MUTED))
     box_top = top - 14 * s
-    pad = PAD * s
-    compact = compact or width < 520 * s
+    pad = welcome_fit.inset(width, PAD * s, widest, 4 * s)
+    compact = compact or picture_free(width, s)
     pic_w = 0 if compact else min(204 * s, width * 0.32)   # Small: the welcome must fit a laptop.
     pic_h = pic_w * 0.58
-    text_x = x + pad + (4 * s if compact else pic_w + GAP * s)
-    right = x + width - 20 * s
+    text_x = x + pad + (0 if compact else pic_w + GAP * s)
+    right = x + width - pad
     label = pill(shown[index][0], here)[0]
-    button_w = max(_measure(view, pill(slide[0], here)[0], 12 * s) for slide in shown) + 24 * s   # Nothing moves.
-    controls_h, arrow, dot, active, spacing = 28 * s, 26 * s, 7 * s, 20 * s, 8 * s
+    available = right - text_x
+    natural_button = max(_measure(view, pill(slide[0], here)[0], 12 * s) for slide in shown) + 24 * s
+    button_w = min(available, natural_button)
+    label = canvas_rtl.elide(label, lambda part: _measure(view, part, 12 * s), button_w - 12 * s)
+    # The picture-free layout can put the navigation on its own row. Reduce decoration if even that row is narrow.
+    nav_units = 2 * 26 + 20 + (len(shown) - 1) * (7 + 8) + 20
+    nav_scale = min(s, available / nav_units)
+    controls_h = 28 * s
+    arrow, dot, active, spacing = (unit * nav_scale for unit in (26, 7, 20, 8))
+    nav_gap = 10 * nav_scale
     dots_w = (len(shown) - 1) * (dot + spacing) + active
-    nav_w = 2 * arrow + 20 * s + dots_w
-    title_w = right - text_x - (button_w + 16 * s + nav_w + 16 * s if compact else 0)
+    nav_w = 2 * (arrow + nav_gap) + dots_w
+    beside = available - (button_w + 16 * s + nav_w + 16 * s)
+    stacked = compact and widest > beside   # A headline word would break beside the controls.
+    two_rows = button_w + 16 * s + nav_w > available
+    controls_rows = (2 * controls_h + 8 * s) if two_rows else controls_h
+    title_w = right - text_x - (button_w + 16 * s + nav_w + 16 * s if compact and not stacked else 0)
     texts = [(wrap(view, iface_(title), title_w, 17 * s), wrap(view, iface_(line), right - text_x, 13.5 * s))
              for _, title, line, _, _ in shown]
-    if compact:
+    if stacked:
+        height = max(18 * s + len(t) * 22 * s + 6 * s + len(b) * 19 * s for t, b in texts) + 14 * s + controls_rows + pad
+    elif compact:
         height = max(max(len(t) * 22 * s, controls_h) + 6 * s + len(b) * 19 * s for t, b in texts) + 2 * pad + 4 * s
     else:
         height = max(pic_h + 2 * pad, max(18 * s + len(t) * 22 * s + 6 * s + len(b) * 19 * s for t, b in texts)
-                     + 14 * s + controls_h + pad)
+                     + 14 * s + controls_rows + pad)
     rect = (x, box_top - height, width, height)
     ops.append(("shape", rect, kit.PANEL, 12 * s))
     key = shown[index][0]
@@ -165,7 +196,7 @@ def layout(view, wrap, x, top, width, s, index, hover=None, alpha=1.0, compact=F
         ops.append(("slide_picture", key, (x + pad, box_top - pad - pic_h, pic_w, pic_h), alpha))
     title, lines = texts[index]
     fade = lambda color: (color[0], color[1], color[2], color[3] * alpha)   # noqa: E731
-    if compact:   # The headline centred on the controls' row; the line under the taller of the two.
+    if compact and not stacked:   # The headline centred on the controls' row; the line under the taller of the two.
         controls_y = box_top - pad - controls_h
         ty = controls_y + controls_h / 2 - 0.36 * 17 * s + (len(title) - 1) * 11 * s
         body_top = box_top - pad - max(len(title) * 22 * s, controls_h) - 6 * s
@@ -180,8 +211,8 @@ def layout(view, wrap, x, top, width, s, index, hover=None, alpha=1.0, compact=F
     for line in lines:
         ops.append(("text", line, text_x, ty, 13.5 * s, fade(kit.MUTED)))
         ty -= 19 * s
-    button_x = right - nav_w - 16 * s - button_w if compact else text_x
-    button = (button_x, controls_y, button_w, controls_h)
+    button_x = right - nav_w - 16 * s - button_w if compact and not stacked else text_x
+    button = (button_x, controls_y + (controls_h + 8 * s if two_rows else 0), button_w, controls_h)
     state = "pressed" if pressed == ("slide_try", key) else "hover" if hover == ("slide_try", key) else None
     ops.append(("slide_button", button, label, state, alpha))
     if state == "hover":
@@ -190,12 +221,12 @@ def layout(view, wrap, x, top, width, s, index, hover=None, alpha=1.0, compact=F
     # Arrows and dots at the box's far end, on the button's row: ‹ • • • • ›.
     cy = controls_y + controls_h / 2
     nx = right - arrow
-    px = nx - 10 * s - dots_w - 10 * s - arrow
+    px = nx - 2 * nav_gap - dots_w - arrow
     ops.append(("slide_arrow", (px, cy - arrow / 2, arrow, arrow), -1, hover == ("slide_prev", None)))
     hits.append(((px, cy - arrow / 2, arrow, arrow), "slide_prev", None))
     ops.append(("slide_arrow", (nx, cy - arrow / 2, arrow, arrow), 1, hover == ("slide_next", None)))
     hits.append(((nx, cy - arrow / 2, arrow, arrow), "slide_next", None))
-    dx = px + arrow + 10 * s
+    dx = px + arrow + nav_gap
     for i in range(len(shown)):
         w = active if i == index else dot
         ops.append(("slide_dot", (dx, cy - dot / 2, w, dot), i == index, hover == ("slide_dot", i)))
@@ -205,7 +236,25 @@ def layout(view, wrap, x, top, width, s, index, hover=None, alpha=1.0, compact=F
     return ops, hits, rect, height + 14 * s
 
 
-def draw(view, op, s):
+def place(plan, x, top):
+    """Move a slide plan measured at (0, 0) to its final position without wrapping the copy again."""
+    ops, hits, rect, height = plan
+
+    def offset(rect):
+        return (rect[0] + x, rect[1] + top, *rect[2:])
+
+    moved = []
+    for op in ops:
+        if op[0] == "text":
+            moved.append((*op[:2], op[2] + x, op[3] + top, *op[4:]))
+        elif op[0] == "slide_picture":
+            moved.append((*op[:2], offset(op[2]), *op[3:]))
+        else:
+            moved.append((op[0], offset(op[1]), *op[2:]))
+    return moved, [(offset(rect), action, value) for rect, action, value in hits], offset(rect), height
+
+
+def draw(view, op, s, viewport=None):
     """Draw one of this module's own ops (``welcome_screen.draw`` hands them over)."""
     kind = op[0]
     if kind == "slide_picture":
@@ -221,7 +270,7 @@ def draw(view, op, s):
         view.text(label, x + (w - width) / 2, y + h / 2 - 0.36 * 12 * s, 12 * s, (*kit.TEXT[:3], alpha))
     elif kind == "slide_tip":
         from . import canvas_controls
-        canvas_controls.tip(view, op[1], op[2], s)
+        canvas_controls.tip(view, op[1], op[2], s, *(viewport or (None, None)))
     elif kind == "slide_arrow":   # A chevron: mirrored with the layout, so it always points where it goes.
         _, (x, y, w, h), direction, hovered = op
         view.shape(x, y, w, h, kit.LINE_HOVER if hovered else kit.LINE, w / 2)
@@ -238,7 +287,7 @@ def open_feature(window, key):
     """Try it: once the welcome's modal handler has ended (a timer), open ``key``'s feature through the opener every
     other entry uses, so it lands in that mode's home (doc/angelo/studio_entry_points.rst, "Behaviour")."""
     import bpy
-    pointer = window.as_pointer()
+    pointer = window.session_uid
 
     def run(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
         if target is None:
@@ -250,7 +299,7 @@ def open_feature(window, key):
         return None
 
     # settle: an opener may open the chat or a window; one between screens would not count and a second would open.
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, pointer, run, settle=True),
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), run, settle=True),
                             first_interval=0.05)
 
 
@@ -262,11 +311,11 @@ def _open_chat(window):
     from . import chat_toggle, chat_view, console, ui
     if chat_toggle.chat_state(window, live_windows.every_window(bpy.context.window_manager))[0] == "hidden":
         chat_toggle.show(window)
-    pointer, tries = window.as_pointer(), [40]
+    pointer, tries = window.session_uid, [40]
 
     def fill(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
         area = next((a for a in live_windows.areas(target) if console.is_chat(a)), None)
-        view = chat_view._views.get(area.as_pointer()) if area else None
+        view = chat_view._views.get(area.session_uid) if area else None
         region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
         if view is None or region is None:
             tries[0] -= 1
@@ -277,7 +326,7 @@ def _open_chat(window):
             view["focus_request"] = True
         area.tag_redraw()
         return None
-    step = live_windows.deferred(lambda: bpy.context.window_manager, pointer, fill)
+    step = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), fill)
     if step() is not None:
         bpy.app.timers.register(step, first_interval=0.05)
 
@@ -318,14 +367,14 @@ def _open_assets(window):
         return
     if director.is_director(window):
         director.request_mode(window, "MANUAL")
-    pointer, tries = window.as_pointer(), [40]
+    pointer, tries = window.session_uid, [40]
 
     def show(target):   # The live window (live_windows.deferred waits while it is between screens), or None: gone.
         if target is None or director.is_director(target) or not opener(target):
             tries[0] -= 1
             return 0.1 if target is not None and tries[0] > 0 else None
         return None
-    step = live_windows.deferred(lambda: bpy.context.window_manager, pointer, show, settle=True)   # Opens a window.
+    step = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), show, settle=True)   # Opens a window.
     if step() is not None:
         bpy.app.timers.register(step, first_interval=0.1)
 

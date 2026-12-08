@@ -505,6 +505,7 @@ void Instance::end_sync()
   light_probes.end_sync();
   sphere_probes.end_sync();
   planar_probes.end_sync();
+  main_view.end_sync();
 
   depsgraph_last_update_ = DEG_get_update_count(depsgraph);
 }
@@ -694,7 +695,12 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
 
   /* TODO: Break on RE_engine_test_break(engine) */
   double start_time = BLI_time_now_seconds();
+  bool adaptive_stopped_early = false;
   while (!sampling.finished()) {
+    if (film.adaptive_check_converged()) {
+      adaptive_stopped_early = true;
+      break;
+    }
     samples_in_flight->begin_work();
     this->render_sample();
 
@@ -710,23 +716,16 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
     samples_in_flight->end_work();
     GPU_render_step();
     sampling.update_time();
-
-#if 0
-    /* TODO(fclem) print progression. */
-    RE_engine_update_progress(engine, float(sampling.sample_index()) / float(sampling.sample_count()));
-    /* TODO(fclem): Does not currently work. But would be better to just display to 2D view like
-     * cycles does. */
-    if (G.background == false && first_read) {
-      /* Allow to preview the first sample. */
-      /* TODO(fclem): Might want to not do this during animation render to avoid too much stall. */
-      this->render_read_result(render_layer, view_name);
-      first_read = false;
-      DRW_render_context_disable(render->re);
-      /* Allow the 2D viewport to grab the ticket mutex to display the render. */
-      DRW_render_context_enable(render->re);
-    }
-#endif
   }
+
+  if (adaptive_stopped_early) {
+    std::string re_info = "Rendering " + std::to_string(sampling.sample_index()) + " / " +
+                          std::to_string(sampling.sample_count()) + " samples";
+    RE_engine_update_stats(engine, nullptr, re_info.c_str());
+  }
+  motion_blur.restore_frame();
+
+  main_view.release_cached_gbuffer();
 
   this->film.cryptomatte_sort();
 
@@ -737,6 +736,17 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
     std::string message = fmt::format(
         "Rendered {} samples in {:.6f} seconds", sampling.sample_index(), time_elapsed);
     CLOG_INFO(&Instance::log, "%s", message.c_str());
+    if (const char *stats_env = std::getenv("ANGELO_EEVEE_STATS");
+        stats_env && std::atoi(stats_env) != 0)
+    {
+      printf("[EEVEE_STATS] rendered_samples=%llu / %llu active_tiles=%d / %d elapsed=%.4fs\n",
+             (unsigned long long)sampling.sample_index(),
+             (unsigned long long)sampling.sample_count(),
+             film.adaptive_last_active_tiles(),
+             film.adaptive_total_tiles(),
+             time_elapsed);
+      fflush(stdout);
+    }
   }
 
   if (!info_.empty()) {
@@ -749,6 +759,11 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
 
 void Instance::draw_viewport()
 {
+  /* Angelo: what this view waits for (DrawEngine::angelo_preparing): its own shaders, the cases the info text
+   * reports as "Compiling …", never "Optimizing shaders …". Textures count too, should EEVEE queue them again (5.3
+   * never increments queued_textures_count). The note can stay while only shadows or reflections still use a default
+   * material, as Blender's own "Compiling shaders" line does. */
+  angelo_preparing = !is_loaded(needed_shaders);
   if (skip_render_ || !is_loaded(needed_shaders)) {
     DefaultFramebufferList *dfbl = draw_ctx->viewport_framebuffer_list_get();
     GPU_framebuffer_clear_color_depth(dfbl->default_fb, double4(0.0), 1.0f);
@@ -767,6 +782,7 @@ void Instance::draw_viewport()
   }
 
   render_sample();
+  main_view.release_cached_gbuffer();
   velocity.step_swap();
 
   if (is_viewport_compositor_used) {
@@ -780,6 +796,7 @@ void Instance::draw_viewport()
     DRW_viewport_request_redraw();
   }
 
+  angelo_preparing = materials.queued_shaders_count > 0 || materials.queued_textures_count > 0;
   if (materials.queued_shaders_count > 0 || materials.queued_textures_count > 0) {
     if (materials.queued_textures_count > 0) {
       info_append_i18n("Loading textures ({} remaining)", materials.queued_textures_count);
@@ -817,6 +834,7 @@ void Instance::draw_viewport_image_render()
     samples_in_flight->end_work();
     sampling.update_time();
   } while (!sampling.finished_viewport());
+  main_view.release_cached_gbuffer();
   velocity.step_swap();
 
   if (is_viewport_compositor_used) {
@@ -826,6 +844,7 @@ void Instance::draw_viewport_image_render()
 
 void Instance::draw(Manager & /*manager*/)
 {
+  angelo_preparing = false; /* #draw_viewport sets it; an image render waits for its shaders. */
   if (is_viewport_image_render) {
     draw_viewport_image_render();
   }

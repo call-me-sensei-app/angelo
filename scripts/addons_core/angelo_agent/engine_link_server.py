@@ -107,7 +107,8 @@ class LinkServer:
         self._departed, self._forget = {}, set()   # Info of editors that left, until their last items are handled.
         self._ids = itertools.count(1)
         self.closed = False
-        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        from . import addon_servers
+        self._listener = addon_servers.permit(socket.socket(socket.AF_INET, socket.SOCK_STREAM))   # Angelo's own.
         self._listener.bind(("127.0.0.1", 0))
         self._listener.listen(MAX_CLIENTS)
         self._thread = threading.Thread(target=self._accept, name="Angelo engine link", daemon=True)
