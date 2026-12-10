@@ -97,7 +97,7 @@ class Readiness(unittest.TestCase):
     """The status-to-chip table is pure, and the module's text-free logic is checked from its source."""
 
     def test_the_table(self):
-        source = (SOURCES / "providers_page_model.py").read_text()
+        source = (SOURCES / "providers_page_model.py").read_text(encoding="utf-8")
         namespace = {}
         start = source.index("def readiness")
         end = source.index("\ndef ", start + 1)
@@ -130,8 +130,8 @@ class Readiness(unittest.TestCase):
     def test_the_new_modules_stay_small_and_ui_py_does_not_grow(self):
         for name in ("providers_page_layout.py", "providers_page_draw.py", "providers_page_model.py",
                      "providers_page_host.py", "providers_page_team.py"):
-            self.assertLessEqual(len((SOURCES / name).read_text().splitlines()), 500, name)
-        self.assertLessEqual(len((SOURCES / "ui.py").read_text().splitlines()), 2274)
+            self.assertLessEqual(len((SOURCES / name).read_text(encoding="utf-8").splitlines()), 500, name)
+        self.assertLessEqual(len((SOURCES / "ui.py").read_text(encoding="utf-8").splitlines()), 2274)
 
 
 

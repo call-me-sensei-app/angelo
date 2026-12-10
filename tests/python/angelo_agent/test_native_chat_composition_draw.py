@@ -168,14 +168,14 @@ class ComposedDrawTests(unittest.TestCase):
 
     def draw(self, steer=False, windows=(), batches=None, *, width=800, height=600, count=0, draft="", paged=False,
              connected=True, font_size=16, changed=0, queued=False, checkpoint=None, exercise=None, extra_blocks=None,
-             row_count=None, usage_bar=0):
+             row_count=None, usage_bar=0, sent_at=None):
         """The composed draw once; ``windows``: open window stand-ins or pointers, ``batches``: chat_view's shape cache."""
         calls, rows_at_page, fallback = [], [], []
         line = NS(body=draft, current_character=len(draft))
         space = NS(font_size=font_size, history=[line], session_uid=72, as_pointer=lambda: 72)
         area = NS(as_pointer=lambda: 71, session_uid=71, spaces=NS(active=space),
                   tag_redraw=lambda: None)   # chat_covers.redraw_at_lapse redraws a lapsed shield's controls.
-        message = {"role": "user", "text": "Own message", "steer": True}
+        message = {"role": "user", "text": "Own message", "steer": True, "sent_at": sent_at}
         if checkpoint:
             message["checkpoint"] = checkpoint
         default_count = chat_history.PAGE_SIZE + 1 if paged else 1 if steer or count or queued or not connected else 0
@@ -308,7 +308,7 @@ class ComposedDrawTests(unittest.TestCase):
         modules["chat_view"] = probe
         injected = {"composed_chat_draw": probe, "bpy": probe.bpy, "gpu": probe.gpu}
         injected.update({"angelo_agent." + name: child for name, child in modules.items()})
-        wanted = {"_draw_chat", "draw_popover", "dispatch_action", "dispatch_popup", "popover_event",
+        wanted = {"_draw_chat", "_user_footer", "draw_popover", "dispatch_action", "dispatch_popup", "popover_event",
                   "show_popover", "inside"}
         if "def _popup_fast(" in (ADDON / "chat_view.py").read_text():
             wanted.add("_popup_fast")
@@ -366,6 +366,38 @@ class ComposedDrawTests(unittest.TestCase):
         captions = [args for args in calls if args[0] == "Delivered while working"]
         self.assertEqual(len(captions), 1)
         self.assertIs(captions[0][-1], tokens.MUTED)
+
+    def test_actual_draw_displays_a_sent_time_under_the_user_bubble(self):
+        from angelo_agent.ui_formats import message_time
+
+        epoch = 1765000000
+        calls, _, tokens, _ = self.draw(steer=True, sent_at=epoch)
+        clock = next(args for args in calls if args[0] == message_time({"sent_at": epoch}))
+        caption = next(args for args in calls if args[0] == "Delivered while working")
+        self.assertGreater(clock[2], caption[2], "The timestamp and caption have separate baselines")
+        self.assertIs(clock[-1], tokens.MUTED)
+
+    def test_timestamp_keeps_restore_hit_below_its_own_line(self):
+        from angelo_agent.ui_formats import message_time
+
+        epoch = 1765000000
+        calls, _, _, state = self.draw(steer=True, checkpoint="checkpoint", sent_at=epoch)
+        clock = next(args for args in calls if args[0] == message_time({"sent_at": epoch}))
+        restore, = [rect for rect, action, value in state["hits"] if (action, value) == ("restore", "checkpoint")]
+        self.assertLessEqual(restore[1] + restore[3], clock[2], "Restore never claims the timestamp's line")
+
+    def test_reply_timestamp_keeps_upstream_selection_layout_metadata(self):
+        from angelo_agent import chat_replies, ui_formats
+
+        view = NS(_font=0, _mono=0, _scale=1.0)
+        message = {"text": "Reply", "sent_at": 1765000000}
+        with mock.patch.object(chat_replies, "_view", return_value=view), \
+                mock.patch.object(chat_replies, "_layout", return_value=((), 22)):
+            block = chat_replies.block(message, "reply", "Reply", 360, 14, 22)
+        self.assertEqual(block[1]["_transcript_text"], "Reply")
+        self.assertEqual(block[1]["_transcript_layout"], (328, 14, 22, 0, 0, 1.0))
+        self.assertEqual(block[1]["_message_time"], ui_formats.message_time(message))
+        self.assertEqual(block[3], 22 + 26 + 16, "timestamp reserves its own footer line")
 
     def test_draft_chips_and_transcript_share_the_first_draw_with_history(self):
         for width, height, count, font_size, paged in ((130, 180, 2, 16, False), (84, 117, 1, 16, True),

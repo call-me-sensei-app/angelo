@@ -15,6 +15,7 @@ from .routing import CONTEXT_SEPARATOR, RENAMED_TOOLSET, TOOLSET_VERSION, valid_
 from .task_memory import new_memory, clean_memory
 from .invocations import new_invocations, clean_invocations, migrate_invocations
 from . import context_ledger, document_identity, external_access, identifiers, kept_state, session_journal, session_kept, session_saveable, session_validation
+from . import conversation_name, conversation_title
 from .journal_checks import enabled, first_difference
 from .session_guard import GuardedWriter
 from .runtime_environment import PROMPT_CACHE_TTLS
@@ -32,7 +33,8 @@ UNKEPT_NOTICE = n_("This build could not read all of this chat's saved history a
 # Top-level fields of the saved document this build understands; a later build's other fields mean "keep the file".
 KNOWN_FIELDS = frozenset({"version", "id", "provider", "native_id", "connection_id", "model", "messages", "results",
                           "updated", "options", "approval_version", "toolset_version", "runtime_sessions",
-                          "context_slot", "next_route", "task_memory", "invocations", "document_file", "external_app"})
+                          "context_slot", "next_route", "task_memory", "invocations", "document_file", "external_app",
+                          "title"})
 # Chats whose journal a worker Blender writes (worker_journal_owner, design A'): session id -> (hosted now, hand-offs so
 # far). This process never writes one while hosted, nor from a store loaded before its latest hand-off.
 HOSTED = {}
@@ -214,6 +216,9 @@ class SessionStore:
                 raw = dict(raw, native_id=None, runtime_sessions={})
                 state["native_id"] = None
             state["messages"], verified_messages = self._rows(raw["messages"])
+            # The person's own name for this chat (Rename), kept with it; without one the list shows the automatic
+            # name its first request gives (``conversation_name``). A name this build does not keep is dropped.
+            state["title"] = conversation_title.custom_title(raw.get("title"))
             state["results"] = raw.get("results", {})
             external = any(isinstance(m, dict) and m.get("request_kind") == "external_session" for m in state["messages"][:2])
             options, state["approval_version"] = migrate_saved_approval(raw.get("options"), raw.get("approval_version"),
@@ -264,6 +269,7 @@ class SessionStore:
         Explicit whitelist: never serialize runtime objects, environment, auth events or keys."""
         fields = [(key, state[key]) for key in ("version", "id", "provider", "native_id", "connection_id", "model",
                                                 "updated")]
+        fields += conversation_title.title_field(state)  # The person's own name for the chat, when it has one.
         fields.append(("options", approval_modes.as_held(state)))  # Never a policy-forced Ask; Auto only as C holds it.
         if migrated(state.get("approval_version")):
             fields.append(("approval_version", state["approval_version"]))
@@ -427,11 +433,25 @@ class SessionCollection:
         self.active = None
         # A noted change not yet written, when the index last was, and when its last save was refused (``save``).
         self._dirty, self._saved_at, self._refused_at = False, 0.0, None
+        # session id -> (the row its automatic name comes from, that name): worked out once per row, never per pump.
+        self._names = {}
         # A list it can't use is never written over as if empty (kept_state); the chats on disk are listed again.
         raw, self._state = kept_state.read(self.path)
         self.records, self.active, self._state = session_kept.index_records(self.directory, raw, self._state)
         self._kept = session_kept.take_kept_index(self.directory, self.path, self.records)  # Removed once saved.
         self._recovered = set()   # Listed again from sessions/: the saved list's title wins once it can be read.
+        # Chats saved before the list carried it: the file each works on, read from its base line once (the list's
+        # "this file" scope). Written by the next ``save_if_due``.
+        filled = 0
+        for identity, record in self.records.items():
+            if record.get("document") is not None:
+                continue
+            document = session_kept.document_of(self.directory / "sessions" / (identity + ".json"))
+            if document:
+                record["document"] = document
+                filled += 1
+        if filled:
+            self._dirty = True
         if self._state in (kept_state.UNKNOWN, kept_state.DAMAGED) or session_kept.owed(self.path):   # All on disk.
             for identity, record in session_kept.recovered_index(self.directory / "sessions").items():
                 if self.records.setdefault(identity, record) is record:
@@ -455,13 +475,35 @@ class SessionCollection:
         return state["id"]
 
     def update(self, state):
-        first_user = external_app_names.conversation_title(next((m for m in state["messages"] if isinstance(m, dict)
-                                                                 and m.get("role") == "user" and isinstance(m.get("text"), str)), None))
-        title = " ".join(first_user.split())[:64] or UNTITLED
+        """The chat list's record of ``state``, and whether it changed: its own name when the person gave it one,
+        else the automatic name its first request gives (``_automatic_name``), else "New chat"; and the file it works
+        on (``document``: the list's "this file" scope opens on those chats, ``conversations_layout.rows``)."""
+        title = conversation_title.custom_title(state.get("title")) or self._automatic_name(state) or UNTITLED
         record = {"id": state["id"], "title": title, "provider": state["provider"], "updated": state["updated"]}
+        document = state.get("document_file")
+        if isinstance(document, dict) and isinstance(document.get("path"), str) and document["path"]:
+            record["document"] = document["path"]
         changed = self.records.get(state["id"]) != record
         self.records[state["id"]] = record
         return changed
+
+    def _automatic_name(self, state):
+        """The name the chat's first request gives it (``conversation_name``), "" when it has nothing to name yet.
+
+        ``note`` reaches this for the active chat on every pump tick, so the name is kept for the row it was worked
+        out from: shortening a pasted paragraph again each tick would cost the pump, and the row never changes (a
+        name read from it does not either: ``shorten`` is deterministic)."""
+        row = conversation_name.source_row(state.get("messages") or ())
+        if row is None:
+            return ""
+        cached = self._names.get(state["id"])
+        if cached is not None and cached[0] is row:
+            return cached[1]
+        # Keep 2.3's app identity labels when no task has named an External chat yet.
+        named_row = dict(row, text=external_app_names.conversation_title(row)) if row.get("request_kind") == "external_session" else row
+        name = conversation_name.name_of(named_row)
+        self._names[state["id"]] = (row, name)
+        return name
 
     def activate(self, session_id):
         if session_id not in self.records:

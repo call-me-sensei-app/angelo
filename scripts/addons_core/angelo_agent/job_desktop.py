@@ -43,7 +43,7 @@ from . import rtl_text
 from .ui_text import iface_, join, n_
 
 NOTIFY_AFTER_SECONDS = 60
-PREFERENCES = ("job_keep_awake", "job_notifications")   # job_desktop_prefs.JobDesktopPreferences
+PREFERENCES = ("job_keep_awake", "job_notifications", "approval_notify")   # job_desktop_prefs.JobDesktopPreferences
 AWAKE_REASON = n_("Angelo is running a background job")
 ENDINGS = {"done": n_("{title} finished"), "failed": n_("{title} failed"),
            "time_budget": n_("{title} stopped at its time budget")}
@@ -199,18 +199,8 @@ def _ended(record):
     if not _desktop_allowed():
         return "automation"
     identifier, heading, body = notification(record)
-    native = _native()
-    status = native.desktop_notify(identifier, heading, body) if native is not None else "unsupported"
-    if status == "unsupported" and sys.platform.startswith("linux"):
-        from .desktop_linux import notify
-        status = notify(heading, body)   # The desktop's notification service over the session bus.
-    if status == "posted":
-        return status
-    attention = native.desktop_attention() if native is not None else "unsupported"
-    if attention != "unsupported":
-        return attention
-    from .desktop_os import flash_taskbar
-    return flash_taskbar()
+    from . import desktop_say
+    return desktop_say.say(identifier, heading, body, native_call=_native)
 
 
 def shutdown():

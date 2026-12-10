@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""New External chats inherit a ready connection/model without inheriting approval authority.
+
+Exercise the actual creation/save path with a UI double, without Blender or provider accounts.
+"""
+
+import suite_isolation  # noqa: F401  First: never sees a real provider login.
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
+import angelo_agent  # noqa: E402
+from angelo_agent.external_host import ExternalHost, EXTERNAL_PROVIDER  # noqa: E402
+from angelo_agent.new_chat_model import remember  # noqa: E402
+from angelo_agent.sessions import SessionCollection, SessionStore  # noqa: E402
+
+
+class InheritanceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = temporary.name
+        sessions = SessionCollection(self.directory)
+        environment = SimpleNamespace(state_directory=lambda: self.directory, sessions=lambda: sessions)
+        self.host = ExternalHost(environment)
+        self.host._apps = {"studio-client": {"app": "other", "approval": "READ_ONLY"}}
+        self.record = {"id": "af7d572b-de79-4eb8-9ce9-bd091b8445fd", "mode": "codex_subscription"}
+        self.shown = SimpleNamespace(state={"options": {"model": "model-a", "approval": "AUTO_BOUNDED"}},
+                                     selection_connection_id="af7d572b-de79-4eb8-9ce9-bd091b8445fd", models=[{"id": "model-a"}],
+                                     selection_models=[])
+
+    def create(self, *, shown=True, ready=True, record_error=None):
+        ui = SimpleNamespace(get_controller=lambda: self.shown if shown else None,
+                             connection_record=mock.Mock(return_value=self.record, side_effect=record_error),
+                             connection_ready=lambda record: ready)
+        with mock.patch.object(angelo_agent, "ui", ui, create=True):
+            identity = self.host.create_conversation("studio-client", approval="ASK")
+        return SessionStore(self.directory, identity).load()
+
+    def test_ready_connection_and_explicit_model_are_saved_without_loosening_approval(self):
+        state = self.create()
+        self.assertEqual(state["connection_id"], "af7d572b-de79-4eb8-9ce9-bd091b8445fd")
+        self.assertEqual(state["provider"], "codex_subscription")
+        self.assertEqual(state["model"], "model-a")
+        self.assertEqual(state["options"]["model"], "model-a")
+        self.assertEqual(state["options"]["approval"], "READ_ONLY")
+
+    def test_removed_model_is_not_inherited(self):
+        self.shown.models = [{"id": "model-b"}]
+        state = self.create()
+        self.assertEqual(state["connection_id"], "af7d572b-de79-4eb8-9ce9-bd091b8445fd")
+        self.assertNotEqual(state["options"].get("model"), "model-a")
+
+    def test_another_connections_model_is_not_inherited(self):
+        self.shown.selection_connection_id = "c032efcf-58d9-42e0-88f3-78332527e38a"
+        state = self.create()
+        self.assertNotEqual(state["options"].get("model"), "model-a")
+
+    def test_remembered_model_is_a_fallback_only_when_still_offered(self):
+        self.shown.state["options"]["model"] = ""
+        remember(self.directory, "af7d572b-de79-4eb8-9ce9-bd091b8445fd", "model-a")
+        self.assertEqual(self.create()["options"]["model"], "model-a")
+        self.shown.models = [{"id": "model-b"}]
+        self.assertNotEqual(self.create()["options"].get("model"), "model-a")
+
+    def test_absent_or_unready_connection_leaves_chat_unbound(self):
+        for options in ({"shown": False}, {"ready": False}, {"record_error": RuntimeError("unavailable")}):
+            with self.subTest(options=options):
+                state = self.create(**options)
+                self.assertFalse(state.get("connection_id"))
+                self.assertEqual(state["provider"], EXTERNAL_PROVIDER)
+                self.assertEqual(state["options"]["approval"], "READ_ONLY")
+
+
+if __name__ == "__main__":
+    unittest.main()

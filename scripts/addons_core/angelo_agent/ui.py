@@ -171,6 +171,8 @@ def choose_model_connection(controller, connection_id, model="", remember=True):
         _memory_keys.get(record["id"], ""), connection_id, models, model)
     if remember:
         remember_preferred_mode(record["mode"])
+        from .new_chat_model import remember as remember_model
+        remember_model(state_directory(), connection_id, model or "")   # The next new chat starts on it.
     refresh_connected_models()
 
 
@@ -329,10 +331,21 @@ def create_session(mode=None, connection_id=None):
     controller = show_session(identity)
     controller.state["connection_id"] = connection_id
     controller.api_key = _memory_keys.get(connection_id, "")
+    offered = catalogs().entries.get(record["id"]) if record else None
+    inherited = _inherited_model(current, connection_id, offered)
+    if inherited:   # The model the chat it replaces uses: a choice made once is not asked for again in every new chat.
+        from .chat_settings import stored_options
+        controller.state["options"] = stored_options(controller.state.get("options") | {"model": inherited})
     if record and connection_ready(record):   # Its models with it: a new chat never asks for one its connection has.
-        chat_start_states.bind_models(controller, connection_settings(record["mode"], record=record), catalogs().entries.get(record["id"]))
+        chat_start_states.bind_models(controller, connection_settings(record["mode"], record=record), offered)
     controller.save()
     return controller
+
+
+def _inherited_model(current, connection_id, offered=None):
+    """The new chat's model policy is shared and host-testable (``new_chat_model.for_chat``)."""
+    from .new_chat_model import for_chat
+    return for_chat(state_directory(), current, connection_id, offered)
 
 
 def connection_settings(mode, prefs=None, record=None):
@@ -1902,6 +1915,9 @@ def pump():
                         controller._next_binding["models"] = list(catalog.entries[controller.selection_connection_id])
                     catalog.seed(identity, controller.models)
                 _sessions.note(controller.state)  # The switcher index, written at most once a second below.
+            if housekeeping and not bpy.app.background:
+                from . import approval_attention
+                approval_attention.check(controllers, toast=approval_attention._toast)
             from .studio_tab_build import tools_wait   # Manual's tab build edits the window's areas: tools wait (capped).
             if window and controllers and not held and not tools_wait():
                 from . import agent_target_labels

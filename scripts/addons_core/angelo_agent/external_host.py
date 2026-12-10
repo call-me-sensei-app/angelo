@@ -367,6 +367,29 @@ class ExternalHost(AgentChannels):
             note = notice("Local CLI client '{label}'. It reads Angelo's status only and runs no tool: no scene, file, "
                           "memory, billing or provider changes.", label=label)
         state["messages"].append({"role": "system", **note})
+        # The choice a new chat already inherits (``ui.new_chat``): the chat on screen's ready connection and its
+        # model. An External conversation must not silently switch away from the ready connection the person chose.
+        # No shown chat or ready connection leaves it unbound; approval floors above remain unchanged.
+        try:
+            from . import ui
+            from .chat_settings import stored_options
+            from .new_chat_model import inherited_model, remembered
+            shown = ui.get_controller()
+            record = ui.connection_record(shown) if shown is not None else None
+            if record is not None and ui.connection_ready(record):
+                state["provider"] = record["mode"]
+                state["connection_id"] = record["id"]
+                models = shown.models or shown.selection_models or []
+                chosen = stored_options(shown.state.get("options")).get("model") or ""
+                model = inherited_model(chosen, shown.selection_connection_id, record["id"], models)
+                if not model:   # The chat on screen never picked one: the model the person last chose here.
+                    model = inherited_model(remembered(directory, record["id"]), record["id"], record["id"], models)
+                if model:
+                    state["model"] = model
+                    state["options"] = stored_options(state.get("options") | {"model": model})
+        except (ImportError, RuntimeError, ValueError, AttributeError, KeyError):
+            # Non-GUI hosts do not import bpy; a missing UI/ready connection leaves the chat unbound.
+            pass
         SessionStore(directory, state["id"]).save(state)
         sessions = self.env.sessions()
         sessions.update(state)

@@ -58,6 +58,8 @@ from .controller_external import ExternalRequests, bound_target
 from .trusted_scripts import TrustedScripts
 from .worker_routing import SealedFiles
 from .transcript_rows import TranscriptRows
+from .session_journal import JournalHosted
+from .session_lease import JournalLeased
 from .controller_choice import ConnectionChoice
 from .program_commit_controller import (ProgramCommitController, NativePreparation,
                                         CONTEXT_BOUND_PROGRAMS, _preparation_outcome)
@@ -210,6 +212,9 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 metrics.mark("first_text_ms")
             if kind in {"delta", "thinking"} and metrics and metrics.runtime == "codex":  # Claude counts its stream.
                 usage_meter.streamed(metrics, len(str((data or {}).get("text") or "")))
+            if (kind == "message" and (data or {}).get("role") in {"user", "assistant"}
+                    or kind == "message_complete" and (data or {}).get("text")):
+                data = dict(data, _sent_at=time.time())   # Host wall clock, not the next UI pump or a provider field.
             event_queue.put(self, kind, data or {})   # In order, never blocking or dropped (break-it 19C M-3).
 
     @property
@@ -1103,7 +1108,13 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 job.cancel()
                 if key in self.pending:
                     self.finish_tool(self.pending[key], {"error_code": 'OWNERSHIP', "error": "The delegated connection was invalidated"})
-        self.save()
+        try:
+            self.save()
+        except (JournalHosted, JournalLeased):
+            # Another Angelo process holds this chat's file (a second window on the same profile). The runtime is
+            # already invalidated in memory, and the pump's owed save writes it once that window lets go: a
+            # connection removal must not fail on another window's lease (2026-12-07, "remove the key" error).
+            self._save_owed = True
 
     def runtime_context(self):
         if (self._runtime_context is None
@@ -1693,6 +1704,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 continue
             if kind == "message":
                 message = ui_text.attach_recipe({"role": data["role"], "text": self.redact(data["text"])}, data, self.redact)
+                if data["role"] in {"user", "assistant"}:
+                    message["sent_at"] = data["_sent_at"] if "_sent_at" in data else time.time()
                 if data.get("references"):
                     message["references"] = data["references"]
                 if data.get("checkpoint"):
@@ -1735,7 +1748,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 with self.lock:
                     if item not in self._items and (kind == "delta" or data.get("text")):
                         self._items[item] = len(self.state["messages"])
-                        self.state["messages"].append({"role": "assistant", "text": ""})
+                        self.state["messages"].append({"role": "assistant", "text": "", "sent_at": time.time()})
                     # An edit plan without a reply adds no empty chat row; its results and verified summary follow.
                     message = self.state["messages"][self._items[item]] if item in self._items else {}
                     for key in ("connection_id", "provider"):
@@ -1745,6 +1758,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                         message["text"] = self._redacted_text(message["text"], message["text"] + data["text"])
                     elif data["text"]:
                         message["text"] = self._redacted_text(message.get("text", ""), data["text"])
+                        message["sent_at"] = data["_sent_at"] if "_sent_at" in data else time.time()
                     if item in self._items:
                         self._touched(self._items[item])
                 if type(data.get("plan_operations")) is bool:

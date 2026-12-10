@@ -31,6 +31,7 @@ from . import canvas_focus, chat_focus_reach, chat_key_arming, chat_welcome_scro
 from . import chat_changes, chat_selection, composer_keys
 from .chat_icons import icon  # noqa: F401  The chat's line icons (chat_icons): chat_view.icon, as before.
 from .ui_text import iface_, is_rtl, plural_
+from .ui_formats import message_time
 from .chat_changes import change_counts, file_counts
 from .chat_titles import tool_title  # Re-exported: console and ui read titles through this module.
 from .chat_hit_testing import clip_rect, clipped_hits, contains, release_active
@@ -101,6 +102,21 @@ def restore_link(width, label_width):
     ``(text x, (hit x, hit width))``, the hit covering the label with 16 px either side."""
     x = width - 16 - label_width
     return x, (x - 16, label_width + 32)
+
+
+def _user_footer(state, message, width, bottom):
+    """Time under the bubble, on its own line so it does not overlap Restore or a steering caption."""
+    clock = message_time(message)
+    if clock:
+        label = elide(clock, max(0, width - 32), 11)
+        text(label, width - 16 - measure(label, 11), bottom + 28, 11, tk.MUTED)
+    if message.get("checkpoint"):
+        label = iface_("Restore")   # Restores this message's snapshot (Restore Snapshot).
+        label_x, hit = restore_link(width, measure(label, 11))
+        text(label, label_x, bottom + 15, 11, tk.MUTED)
+        state["hits"].append(((hit[0], bottom + 4, hit[1], 20 if clock else 28), "restore", message["checkpoint"]))
+    elif (caption := chat_pending.steer_caption(message)) is not None:
+        text(caption, width - 16 - measure(caption, 11), bottom + 15, 11, tk.MUTED)
 
 
 def measure(value, size=14, font=None, scale=None, shaped=True):
@@ -376,15 +392,7 @@ def _draw_chat():
                             x = width - 16 - bubble_width
                             shape(x, bottom + 40, bubble_width, block_height - 40, tk.BUBBLE, 18)
                             chat_selection.draw_rows(_this_module(), state, key, rows, x + 16, top - line_height - 8, size, line_height)
-                            if message.get("checkpoint"):
-                                # Right-aligned by its own translated width: a fixed offset fitted English only and ran
-                                # the longer translations to the edge or past it (1.0.8 dogfood, ja/de).
-                                label = iface_("Restore")   # Restores this message's snapshot (Restore Snapshot).
-                                label_x, hit = restore_link(width, measure(label, 11))
-                                text(label, label_x, bottom + 15, 11, tk.MUTED)
-                                state["hits"].append(((hit[0], bottom + 4, hit[1], 28), "restore", message["checkpoint"]))
-                            elif (caption := chat_pending.steer_caption(message)) is not None:   # Read mid-turn: no Restore.
-                                text(caption, width - 16 - measure(caption, 11), bottom + 15, 11, tk.MUTED)
+                            _user_footer(state, message, width, bottom)
                         elif role in chat_rows.ROLES:
                             chat_rows.draw(role, message, rows, block_height, key, top, bottom, width, size, line_height, state)
                         elif role in {"native_preview", "native_job", "approval"}:

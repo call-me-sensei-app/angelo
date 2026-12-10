@@ -23,15 +23,24 @@ WORKSPACE_KEPT = n_("Moved “{title}” to Recently Deleted. Its files stay, si
 WORKSPACE_LEFT = n_("Moved “{title}” to Recently Deleted. Its folder will move there when it is no longer in use.")
 RESTORED = n_("Restored “{title}”.")
 RENAME_FAILED = n_("Couldn't rename this chat. The details are in the system console.")
+RENAMED_ELSEWHERE = n_("Another Angelo window has “{title}” open. Rename it there, or close it there first.")
 DELETE_FAILED = n_("Couldn't move this chat to Recently Deleted. The details are in the system console.")
 RESTORE_FAILED = n_("Couldn't restore this chat. The details are in the system console.")
+# A name that waits for its chat's file (another live Angelo or a worker holds it) is written this often, for this
+# long (``_write_owed``): the chat's next save takes it by itself, this is what makes the name durable at all.
+PENDING_INTERVAL = 0.5
+PENDING_SECONDS = 120
 
 
 def keep_sentence():
-    """How long a deleted chat stays restorable, in the interface language."""
+    """How long a deleted chat stays restorable, in the interface language.
+
+    ``plural_`` fills ``{count}`` from its own first argument: passing ``count=`` as well raised TypeError while the
+    Delete question was drawn, which took the row's Cancel/Delete buttons (and their hits) with it - the question
+    showed and could not be answered (2026-12-08).
+    """
     return plural_(conversations.KEEP_DAYS, "It moves to Recently Deleted, where you can restore it for {count} day.",
-                   "It moves to Recently Deleted, where you can restore it for {count} days.",
-                   count=conversations.KEEP_DAYS)
+                   "It moves to Recently Deleted, where you can restore it for {count} days.")
 
 
 def _ui():
@@ -63,18 +72,44 @@ def title_of(session_id):
 
 def rename(session_id, text):
     """``(title now shown, None)`` or ``(None, reason)``: the reason is a ``display_text.Text`` (``shown``
-    translates it)."""
+    translates it). A chat another Angelo window has open is named there, never from here (its file is that
+    window's); one open here is named at once, and its file is written when the window or worker that holds it lets
+    go (``conversations.owed``)."""
     from .session_journal import JournalHosted
+    from .session_lease import JournalLeased
     ui = _ui()
     try:
         title = conversations.rename(ui.state_directory(), ui._sessions, session_id, text,
                                      ui._controllers.get(session_id))
     except JournalHosted:
         return None, Text(rules.HOSTED, title=title_of(session_id))
+    except JournalLeased:
+        return None, Text(RENAMED_ELSEWHERE, title=title_of(session_id))
     except (OSError, ValueError) as error:
         return None, describe_error(error, RENAME_FAILED)
+    if conversations.owed(session_id):
+        _write_owed()
     _redraw()
     return title, None
+
+
+def _write_owed():
+    """Write a name that waits for its chat's file from a timer, while one waits and for at most ``PENDING_SECONDS``:
+    another live Angelo has the chat open or a worker writes it, and the chat's own file cannot be written until it
+    lets go. A timer never raises (``conversations.write_pending`` keeps what still waits)."""
+    import time
+
+    import bpy
+    started = time.monotonic()
+
+    def _retry():
+        try:
+            conversations.write_pending()
+        except Exception:   # noqa: BLE001 - a name is never worth a broken timer
+            return None
+        return PENDING_INTERVAL if conversations.owed() and time.monotonic() - started < PENDING_SECONDS else None
+
+    bpy.app.timers.register(_retry, first_interval=PENDING_INTERVAL)
 
 
 def delete(session_id):

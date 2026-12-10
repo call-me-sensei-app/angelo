@@ -22,7 +22,10 @@ and is never translated.
     format_list(items) -> str          "A, B, C" with the language's list mark ("A、B、C" in Japanese)
 """
 
+import datetime
 import math
+from functools import lru_cache
+import sys
 import time
 
 from .ui_text import iface_, n_, plural_
@@ -32,23 +35,73 @@ MONTHS = (n_("{day} January {year}"), n_("{day} February {year}"), n_("{day} Mar
           n_("{day} August {year}"), n_("{day} September {year}"), n_("{day} October {year}"),
           n_("{day} November {year}"), n_("{day} December {year}"))
 DATE_TIME = n_("{date}, {time}")
+TODAY_AT = n_("Today {time}")   # A chat list row: the day is always said (format_when).
+YESTERDAY_AT = n_("Yesterday {time}")
 PIXELS = n_("{count}K")   # A texture's size in thousands of pixels, as artists write it: 1K, 2K, 4K.
 LIST_ITEM = n_("{list}, {item}")   # One more item at a list's end: "{list}、{item}" in Japanese, "{list}، {item}" in Arabic.
 UNITS = ((1 << 30, n_("{value} GB")), (1 << 20, n_("{value} MB")), (1 << 10, n_("{value} KB")))
 
 
+@lru_cache(maxsize=1)
+def _win_clock():
+    import ctypes
+    from ctypes import wintypes
+
+    class SystemTime(ctypes.Structure):
+        _fields_ = [(key, wintypes.WORD) for key in
+                    ("year", "month", "weekday", "day", "hour", "minute", "second", "millisecond")]
+
+    library = ctypes.WinDLL("kernel32", use_last_error=True)
+    convert = library.SystemTimeToTzSpecificLocalTimeEx
+    convert.argtypes = (ctypes.c_void_p, ctypes.POINTER(SystemTime), ctypes.POINTER(SystemTime))
+    convert.restype = wintypes.BOOL
+
+    def from_epoch(epoch):
+        utc = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+        incoming = SystemTime(utc.year, utc.month, 0, utc.day, utc.hour, utc.minute, utc.second,
+                              utc.microsecond // 1000)
+        local = SystemTime()
+        # NULL selects the current Windows time zone and its historical DST rules, not the CRT's TZ override.
+        if not convert(None, ctypes.byref(incoming), ctypes.byref(local)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return local
+
+    return from_epoch
+
+
 def _local(epoch):
     try:
-        return time.localtime(epoch)
+        if sys.platform == "win32":
+            return _win_clock()(epoch)
+        t = time.localtime(epoch)
+        return datetime.datetime(*t[:6])
     except (OverflowError, OSError, ValueError, TypeError):
         return None
+
+
+def _day(moment):
+    return datetime.date(moment.year, moment.month, moment.day)
+
+
+def local_date(epoch):
+    """Calendar day in the same zone as the displayed clock, or None for invalid timestamps."""
+    moment = _local(epoch)
+    return _day(moment) if moment is not None else None
+
+
+def _clock(moment):
+    return "%02d:%02d" % (moment.hour, moment.minute)
+
+
+def _date(moment):
+    return iface_(MONTHS[moment.month - 1], day=str(moment.day), year=str(moment.year))
 
 
 def format_date(epoch):
     moment = _local(epoch)
     if moment is None:
         return ""
-    return iface_(MONTHS[moment.tm_mon - 1], day=str(moment.tm_mday), year=str(moment.tm_year))
+    return _date(moment)
 
 
 def format_day(year, month, day):
@@ -60,12 +113,16 @@ def format_day(year, month, day):
 
 def format_time(epoch):
     moment = _local(epoch)
-    return "" if moment is None else "%02d:%02d" % (moment.tm_hour, moment.tm_min)
+    return "" if moment is None else _clock(moment)
+
+
+def _date_time(moment):
+    return iface_(DATE_TIME, date=_date(moment), time=_clock(moment))
 
 
 def format_date_time(epoch):
-    date, clock = format_date(epoch), format_time(epoch)
-    return iface_(DATE_TIME, date=date, time=clock) if date else ""
+    moment = _local(epoch)
+    return "" if moment is None else _date_time(moment)
 
 
 def format_clock(epoch, now=None):
@@ -73,7 +130,30 @@ def format_clock(epoch, now=None):
     moment, today = _local(epoch), _local(time.time() if now is None else now)
     if moment is None or today is None:
         return ""
-    return format_time(epoch) if moment[:3] == today[:3] else format_date_time(epoch)
+    return _clock(moment) if _day(moment) == _day(today) else _date_time(moment)
+
+
+def format_when(epoch, now=None):
+    """When something happened, always with its day: "Today 20:02", "Yesterday 15:46", "7 December 2026, 15:46".
+
+    A chat list read the next morning cannot rely on a bare clock time: "20:02" alone never says whether it was last
+    night or the day before (2026-12-09). Same shape as ``format_clock`` otherwise; "" when it cannot be converted.
+    """
+    moment, today = _local(epoch), _local(time.time() if now is None else now)
+    if moment is None or today is None:
+        return ""
+    days = (_day(today) - _day(moment)).days
+    if days == 0:
+        return iface_(TODAY_AT, time=_clock(moment))
+    if days == 1:
+        return iface_(YESTERDAY_AT, time=_clock(moment))
+    return _date_time(moment)
+
+
+def message_time(row, now=None):
+    """A recorded message time; there is deliberately no fallback to the conversation's activity time."""
+    epoch = row.get("sent_at")
+    return format_when(epoch, now) if type(epoch) in (int, float) and 0 < epoch else ""
 
 
 def format_decimal(value, places=1):

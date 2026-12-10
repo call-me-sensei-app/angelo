@@ -23,7 +23,9 @@ from .external_agent import waiting
 from .external_app_names import display_name
 from .external_clients import APP_NAMES, AppRegistry, DEFAULT_CLIENT
 
-OFFERED = ("claude_code", "codex")   # The apps Angelo sets up in 1.0.2 (external_mcp.rst).
+# The apps Angelo sets up itself (external_mcp.rst): the two CLIs, and Claude Desktop, whose settings file Angelo
+# writes (``external_setup.settings_file``), retaining the person's explicit Connect and policy checks.
+OFFERED = ("claude_code", "codex", "claude_desktop")
 COPYABLE = ("claude_code", "codex", "claude_desktop", "cursor", "vscode", "other")   # Copy setup, Disconnect.
 from .ui_text import iface_, n_, rpt_
 
