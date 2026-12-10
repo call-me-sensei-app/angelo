@@ -36,10 +36,13 @@ GOAL_WITH_TASK = ("Sent with the task's message. Angelo's agent holds it as a go
 # Paused messages (steering.PAUSED: "Not sent" in the chat's tray): Angelo sends none of them by itself.
 NOT_SENT_WHY = {"stopped": "the person stopped the turn before them", "failed": "the turn before them ended with a "
                 "problem", "not_started": "they did not reach Angelo's agent", "relaunch": "Angelo closed before "
-                "they were sent"}
+                "they were sent", "revoked": "access for this app ended before they were sent"}
 NOT_SENT_NEXT = ("Angelo never sends them by itself: the person sends or removes them in the chat's tray in Angelo, "
                  "or send yours again with angelo_send")
-MAX_TASKS = 64   # Task ids an app's status can name (its newest); an older one reads as the conversation's.
+MAX_TASKS = 64   # Newest task ids retained per app; an older id is explicitly expired.
+# A task Angelo can no longer finish: it must say so, or an app waits for a result no turn will produce.
+EXPIRED_TASK = ("Angelo no longer follows this task: it was sent before Angelo's last restart, or more than %d newer "
+                "tasks came since. Read the conversation, or send the work again.")
 MAX_MESSAGE = 32000
 # A parked read answers a change no sooner than this after it was parked, so a reply streaming every tick costs the
 # launcher a few local reads a second, never one per tick; a turn that settles answers at once.
@@ -228,7 +231,10 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         self._owned.setdefault(label, set()).add(controller.state["id"])
         app = app_name(label, self.apps().get(label))
         words = payload["message"] + (GOAL_LINE % payload["goal"] if payload.get("goal") else "")
-        text = transcript.framed(app, words)
+        # The long frame states the security facts once per conversation; later messages use the short one, so the
+        # app's own words are not buried under six lines of framing (2026-12-09).
+        first = not any(row.get("request_kind") == "external_task" for row in controller.state.get("messages", ()))
+        text = transcript.framed(app, words, first=first)
         try:   # Attachments first: a refused one changes nothing, the model and effort included.
             references = self.env.attach(controller, payload.get("attachments") or ())
         except (OSError, ValueError) as error:
@@ -286,6 +292,8 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
 
     def _read(self, work, label, payload):
         controller = self._named(label, payload.get("conversation"))
+        if payload.get("action") == "status" and payload.get("task"):
+            controller = self._task_conversation(label, payload["task"], controller)
         if controller is None:
             return self._reply(work, None, "ok", "No conversation yet",
                                result=dict(self._state(None, label), rows=[], cursor=None, more=False))
@@ -296,9 +304,29 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
             return self._park(work, controller, label, after, wait, payload.get("detail", "brief"), extra)
         return self._answer_read(work, controller, label, after, payload.get("detail", "brief"), extra)
 
+    def _task_conversation(self, label, task, controller):
+        """The conversation ``task`` names, when it is another of this app's than ``controller`` (the app's chat moved
+        after a file or scene change since the task was sent): a task is followed across a move, never read as one
+        Angelo does not know. ``controller`` when the task names its own or a conversation this app never had here."""
+        conversation = task.rsplit(":", 1)[0] if isinstance(task, str) and ":" in task else ""
+        if not conversation or (controller is not None and controller.state["id"] == conversation):
+            return controller
+        if conversation in self._owned.get(label, ()):
+            return self.env.controllers().get(conversation) or controller
+        return controller
+
     def _live(self, controller):
-        """Whether anything can still change without the app: a turn, a pending call, a queued message."""
-        return bool(controller.turn_running() or controller.pending or len(getattr(controller, "inbox", ()) or ()))
+        """Whether anything can still change without the app: a turn, a pending call, or a message waiting to be sent.
+
+        A paused one ("Not sent": after a Stop, a failed turn, an access that ended or a relaunch) waits for the person
+        or the app's next send, so it is never what a parked read waits on: counted, it kept every status "live" and a
+        task's result from ever being answered, and an app following that task waited for a turn no one would start.
+        """
+        from .steering import PAUSED
+        inbox = getattr(controller, "inbox", None)
+        items = inbox.items() if hasattr(inbox, "items") else list(inbox or ())
+        return bool(controller.turn_running() or controller.pending
+                    or any(item.phase != PAUSED for item in items))
 
     def _park(self, work, controller, label, after, wait, detail, extra=None):
         now = time.monotonic()
@@ -326,20 +354,36 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         return self._reply(work, controller, "ok", result["turn"], result=result)
 
     def _task_status(self, controller, label, task):
-        """The ``status`` fields of ``task`` (this app's latest when unnamed) in ``controller``."""
+        """The ``status`` fields of ``task`` (this app's latest when unnamed) in ``controller``.
+
+        It always says how the task ends: ``result`` once the task's own turn is over - its reply is final even while
+        the chat works on a later message (``external_status.finished``) - and ``expired`` with the reason when no turn
+        will ever finish it (Angelo restarted, the task was never sent, its message is paused). An app stops following
+        a task on either, so neither a task outside Angelo's newest ``MAX_TASKS`` nor one the person's Stop left unsent
+        can leave a client waiting for a result that will never come.
+        """
         tasks, held = self._tasks.get(label, {}), self._held.get(label, {})
         status.settle(tasks, held, controller)   # Held messages delivered since: bound to their request's row.
         mine = [name for name in tasks if status.belongs(name, controller.state["id"])]
-        task = task if task in tasks else (mine[-1] if mine and not task else None)
+        asked, task = task, task if task in tasks else (mine[-1] if mine and not task else None)
         now = status.usage(controller)
         from .external_result import completed, cost   # Ends at the next task's start: the result's own figure (P2-4).
         mine_tasks = {name: tasks[name] for name in mine}
         found = {"task": task, "step": status.step(controller), "elapsed_seconds": status.elapsed(controller),
                  "usage": cost(mine_tasks, task, now) if task else None, "conversation_usage": now}
         row = status.task_row(task, controller, held) if task else None
-        if row is not None and not self._live(controller):
+        if row is not None and (not self._live(controller) or status.finished(controller.state["messages"], row)):
             found["result"] = completed(status.result(controller.state["messages"], row), controller.state["messages"],
                                         row, mine_tasks, task, now)
+        if asked and task is None:   # Not one of this conversation's, and none of this app's here any more.
+            found.update(task=asked, expired=True, why=EXPIRED_TASK % MAX_TASKS)
+        elif asked and row is None and asked in held:
+            item = held[asked][0]
+            from .steering import PAUSED
+            if item.phase == PAUSED:   # "Not sent": no turn will carry it, so a result would never come.
+                found.update(expired=True, not_sent={
+                    "why": not_sent_why([item.reason]),
+                    "next": "Send it again with angelo_send if you still want it"})
         return found
 
     def pump_agents(self):

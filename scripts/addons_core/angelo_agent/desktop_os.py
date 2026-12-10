@@ -229,9 +229,14 @@ def _own_windows(user, process_id):
     return found
 
 
-def flash_taskbar(platform=sys.platform):
-    """Flash Angelo's taskbar button until its window comes to the front. Returns a status word."""
-    if platform != "win32" or not windows_enabled():
+def flash_taskbar(platform=sys.platform, *, verified_only=True):
+    """Flash Angelo's taskbar button until its window comes to the front. Returns a status word.
+
+    ``verified_only`` is the background-job rule above: on Windows both calls stay off until they are verified there
+    (``doc/angelo/long_jobs.rst``, "Away from the computer"). An approval alert passes False: it only asks for
+    attention, has no effect on a running job, and every outcome is still a returned status.
+    """
+    if platform != "win32" or (verified_only and not windows_enabled()):
         return "unsupported"
     try:
         user = ctypes.WinDLL("user32")

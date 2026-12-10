@@ -25,7 +25,7 @@ import os
 import time
 
 from . import edit_tool_hold, owned_paths, owned_replace, session_lease, shared_replace
-from .steering import DELIVERING, EDITABLE, PAUSED, QUEUE, SENDING, STEER
+from .steering import DELIVERING, EDITABLE, PAUSED, QUEUE, SENDING, STEER, WAITING
 from .ui_text import iface_, n_
 
 NOW, AFTER, SEND, EDIT, REMOVE = n_("Now", "Angelo"), n_("After this turn"), n_("Send"), n_("Edit"), n_("Remove")
@@ -45,6 +45,7 @@ PAUSED_TEXT = {
     "failed": n_("The turn above ended with a problem, so this wasn't sent."),
     "not_started": n_("This message didn't reach Angelo. Send it again when you're ready."),
     "relaunch": n_("Angelo closed before this was sent."),
+    "revoked": n_("Access for the app this came from ended, so this wasn't sent. Send it again once it is back."),
 }
 MORE = n_("{count} more waiting")
 STEER_CAPTION = n_("Sent while Angelo worked")   # Under a delivered steer's bubble in the transcript.
@@ -113,7 +114,7 @@ def show_steer(controller, data):
     row is before it is drawn, saved or handed off (``Controller.redact``), as the person's own message row is."""
     if isinstance(data.get("text"), str) and type(data.get("id")) is int:
         controller._append_row({"role": "user", "text": controller.redact(data["text"]), "steer": True,
-                                "steer_id": data["id"]})
+                                "steer_id": data["id"], "sent_at": time.time()})
 
 
 def turn_ended(controller, status, *, cancelled, not_sent):
@@ -146,14 +147,23 @@ def give_back(chat):
 
 
 def dispatch_due(controller):
-    """Main thread: every waiting message as one request, once the chat is idle. True when it went out."""
-    from . import console
-    from .display_text import error_notice
+    """Main thread: every waiting message as one request, once the chat is idle. True when it went out.
+
+    An app whose access ended sends nothing here: what it left waiting is said **Not sent** (``not_sent``, reason
+    ``revoked``) instead, so the state's ``not_sent`` and a task's ``expired`` say why, and an app reading that queue
+    as work still to come is never left waiting for a turn nobody will start.
+    """
     if controller.turn_running() or not len(controller.inbox) or edit_tool_hold.running():   # Then the tool's end.
         return False
     from .external_access import revoked
-    if revoked(controller):   # The app lost its access: nothing it left waiting, no goal round, starts a turn.
+    if revoked(controller):
+        waiting = [item for item in controller.inbox.items() if item.phase == WAITING]
+        if waiting:
+            controller.inbox.not_sent(waiting, "revoked")
+            controller.version += 1
         return False
+    from . import console
+    from .display_text import error_notice
     due = controller.inbox.next_due()
     if not due:
         return False

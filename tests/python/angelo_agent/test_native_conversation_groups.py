@@ -106,9 +106,10 @@ class GroupTests(unittest.TestCase):
                    {"id": "d", "updated": at(90)}]
         found = layout.rows(records, None, {}, now=now)
         self.assertEqual([(row["kind"], row.get("label") or row["id"]) for row in found],
-                         [("new", None), ("heading", "Today"), ("chat", "a"), ("chat", "b"), ("heading", "Yesterday"),
-                          ("chat", "c"), ("heading", "Earlier"), ("chat", "d")])
-        self.assertEqual([found[i]["kind"] for i in layout.stops(found)], ["new", "chat", "chat", "chat", "chat"])
+                         [("scope", None), ("new", None), ("heading", "Today"), ("chat", "a"), ("chat", "b"),
+                          ("heading", "Yesterday"), ("chat", "c"), ("heading", "Earlier"), ("chat", "d")])
+        self.assertEqual([found[i]["kind"] for i in layout.stops(found)],
+                         ["scope", "new", "chat", "chat", "chat", "chat"])
 
     def test_search_results_and_the_deleted_page_are_not_grouped(self):
         records = [{"id": "a", "updated": at(0)}, {"id": "b", "updated": at(40)}]

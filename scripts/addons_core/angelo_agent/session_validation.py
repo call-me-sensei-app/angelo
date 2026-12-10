@@ -127,9 +127,13 @@ def index_record(record):
     if type(record) is not dict or identity(record.get("id")) is None:
         return None
     title, provider, updated = record.get("title"), record.get("provider"), record.get("updated")
-    return {"id": identity(record["id"]), "title": title if public_string(title, 64) else "Recovered chat",
+    kept = {"id": identity(record["id"]), "title": title if public_string(title, 64) else "Recovered chat",
             "provider": provider if type(provider) is str and is_coding_mode(provider) else "codex_subscription",
             "updated": updated if timestamp(updated) else 0}
+    document = record.get("document")   # The file the chat works on: the list's "this file" scope (2.2.0).
+    if public_string(document, 16384):
+        kept["document"] = document
+    return kept
 
 
 def _uncertain(message):

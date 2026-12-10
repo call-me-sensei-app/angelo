@@ -1012,6 +1012,17 @@ only while a job is queued or running.
   translated at display time, given to the system in reading order (the Arabic
   catalogue is stored in visual order; ``for_the_system``), and never sent to a
   model (the jobs block tells the model).
+* **A card that waits while Angelo is in the background is said too** (``approval_attention``; its switch,
+  ``approval_notify``, sits in the same Background jobs section, on by default). An approval card has a deadline
+  (``approval_wait.UNTIL``), so a person who is in another application can lose the step. While a card waits and
+  Angelo's window is not the front window, Angelo says "Angelo needs your approval: <the card's title>"
+  (``desktop_say``: a system notification where the platform has one, else the attention call) and beeps once on
+  Windows, where a taskbar flash alone is easy to miss. This alert asks for the taskbar flash even where the job
+  calls wait for their own Windows check (``flash_taskbar(verified_only=False)``): a flash changes nothing else, and
+  its outcome is still only a returned word. One ask per card, then at most one more every two minutes while it still
+  waits (``GAP``). Windows suppresses this alert while Angelo is in front; other desktops use their system's
+  notification presentation policy. Nothing is said once the card is answered or removed. The Windows corner card
+  does not activate itself or take keyboard focus. It runs on the UI pump, never in a background or automation run.
 * **Permission and fallbacks.** macOS asks once ever whether Angelo may post
   notifications: when the first job of a session starts, while the person is at
   the computer; the permission is read again at every job start, so a change in
@@ -1047,7 +1058,10 @@ only while a job is queued or running.
 * Every call is non-blocking and never raises into the job poll or a job's end.
   ``test_native_job_desktop`` pins the policy, the text, the fallbacks, the
   Windows structure layouts and (on macOS) the real assertion read back from
-  ``pmset``.
+  ``pmset``. ``test_native_approval_attention`` pins the approval alert's policy
+  with its platform calls replaced: one ask per card, the two-minute gap, never
+  to a person who is looking at the card, forgetting an answered one, and the
+  preference and automation switches.
 
 Texture sets
 ------------

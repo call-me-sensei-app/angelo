@@ -3,7 +3,7 @@
 """The AI Providers page's "External AI apps (MCP)" card, as data (``providers_page_model`` draws it).
 
 Angelo's own MCP server: the access switch (the CLI's) on top, then one row per
-app Angelo sets up (Claude Code and Codex), each with a button that names the
+app Angelo sets up (Claude Code, Codex and Claude Desktop), each with a button that names the
 app it connects. A connected app works through Angelo's agent: it sends it
 messages, follows its progress and sees what it sees; approvals and Stop stay
 the person's. Every string is translated here.

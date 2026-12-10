@@ -13,9 +13,10 @@ without a search is grouped by when each chat was last used, ``GROUPS``, in loca
 row but a note or a heading (``stops``).
 """
 
-import datetime
+import os
 import time
 
+from .ui_formats import local_date
 from .ui_text import iface_, n_
 
 MARGIN = 8
@@ -24,40 +25,68 @@ SEARCH = 30
 BANNER = 34
 HEADER = 44
 FOOTER = 32
-HEIGHTS = {"new": 36, "chat": 46, "rename": 58, "confirm": 76, "deleted": 46, "note": 34, "heading": 24}
+SCOPE = 34
+HEIGHTS = {"new": 36, "chat": 46, "rename": 58, "confirm": 76, "deleted": 46, "note": 34, "heading": 24,
+           "scope": SCOPE}
 GROUPS = ((0, n_("Today")), (1, n_("Yesterday")), (7, n_("Previous 7 days")), (30, n_("Previous 30 days")),
           (None, n_("Earlier")))   # (days before today, up to and including; heading)
 ACTIONS = {"new": "popup_conversations_new", "chat": "popup_conversations_open",
            "deleted": "popup_conversations_restore"}
+# The list's two scopes: the chats of the open file (each chat records the file it works on), or every chat.
+THIS_FILE = n_("This file")
+ALL_CHATS = n_("All chats")
+NO_FILE_CHATS = n_("No chats for this file yet.")
+
+
+def same_document(recorded, path):
+    """Whether a chat's recorded file is the open one (``path``): normalized separators and host case semantics.
+
+    A path names whatever file is there now; the list is a convenience, never a claim about a document (the chat's
+    own identity check is ``document_identity.same_document``). Either side empty never matches.
+    """
+    if not recorded or not path or not isinstance(recorded, str) or not isinstance(path, str):
+        return False
+    # Normalize saved separator forms, but retain the host's case semantics: distinct POSIX paths must not
+    # collapse into one file's chat list. This is list matching only, never filesystem identity.
+    return (os.path.normcase(os.path.abspath(recorded.replace("\\", "/")))
+            == os.path.normcase(os.path.abspath(path.replace("\\", "/"))))
 
 
 def shown_title(record):
-    """A chat's title as the popover draws it: its name or first request as written (the canvas shapes it), or
-    "New chat" in the interface language."""
+    """A chat's title as the popover draws it: its own name (Rename) or the automatic one its first request gives
+    (``conversation_name``), as written, or "New chat" in the interface language."""
     from .sessions import UNTITLED
     return iface_(UNTITLED) if record.get("title") == UNTITLED else record.get("title") or ""
 
 
 def group(updated, now):
     """The heading of a chat last used at ``updated`` (seconds), counted in local calendar days before ``now``."""
-    try:
-        days = (datetime.date.fromtimestamp(now) - datetime.date.fromtimestamp(updated)).days
-    except (OverflowError, OSError, ValueError, TypeError):
+    today, last_used = local_date(now), local_date(updated)
+    if today is None or last_used is None:
         return GROUPS[-1][1]
+    days = (today - last_used).days
     return next(label for limit, label in GROUPS if limit is None or days <= limit)
 
 
-def rows(records, matches, popup, deleted=(), now=None):
+def rows(records, matches, popup, deleted=(), now=None, scope="all", document=""):
     """The rows of the open page. ``records``: the chat list, newest first; ``matches``: ``[(record, snippet)]``
     for the current query (None without one); ``deleted``: Recently Deleted entries (``conversations.entries``).
-    Without a query, a ``heading`` row starts each group of days (``group``)."""
+
+    Without a query the list opens on a scope row (``file``: the chats of ``document``, the open file, else ``all``),
+    then New chat, then a ``heading`` per group of days, and only the chats that scope names; a search ignores the
+    scope and covers every chat (that is what it is for)."""
     now = time.time() if now is None else now
     if popup.get("page") == "deleted":
         found = [{"kind": "deleted", "id": item["record"]["id"], "record": item["record"], "deleted": item["deleted"]}
                  for item in deleted]
         return found or [{"kind": "note", "id": None, "label": n_("Nothing was deleted recently.")}]
-    output = [] if matches is not None else [{"kind": "new", "id": None}]
+    output = [] if matches is not None else [{"kind": "scope", "id": None, "scope": scope}, {"kind": "new", "id": None}]
     listed = matches if matches is not None else [(record, None) for record in records]
+    if matches is None and scope == "file":
+        listed = [(record, snippet) for record, snippet in listed if same_document(record.get("document"), document)]
+    if matches is None and not listed:
+        return output + [{"kind": "note", "id": None,
+                          "label": NO_FILE_CHATS if scope == "file" else n_("No chats yet.")}]
     renaming, confirming = (popup.get("rename") or (None,))[0], popup.get("confirm")
     heading = None
     for record, snippet in listed:

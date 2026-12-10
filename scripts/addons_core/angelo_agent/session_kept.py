@@ -216,6 +216,20 @@ def take_kept_index(directory, path, records):
     return taken
 
 
+def document_of(path):
+    """The file a chat's base line says it works on, or "": the chat list's "this file" scope reads it for the chats
+    saved before the list carried one (a chat file's first line is its whole document: never a transcript parsed)."""
+    import json
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            base = json.loads(handle.readline() or "{}")
+    except (OSError, ValueError, UnicodeError):
+        return ""
+    document = base.get("document_file") if isinstance(base, dict) else None
+    value = document.get("path") if isinstance(document, dict) else None
+    return value if isinstance(value, str) else ""
+
+
 def recovered_index(folder):
     """A switcher entry for every chat file in ``folder`` (``sessions/``), for a chat list that could not be read: its
     title and connection come back when it is opened. Nothing when the folder can't be listed."""

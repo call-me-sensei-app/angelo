@@ -22,6 +22,7 @@ from functools import lru_cache
 from . import canvas_controls, canvas_rtl, chat_selection, chat_tables, rtl_isolate, ui_tokens
 from .chat_tables import row_runs
 from .markdown_blocks import inline, parse
+from .ui_formats import message_time
 from .ui_text import iface_
 
 CODE_FILL = (0.071, 0.078, 0.094, 1)      # A step below the transcript, the code panel.
@@ -121,7 +122,9 @@ def block(message, key, text, width, size, line_height):
     # Parse markdown in the field's reading order, before splitting it into plain strings.
     source = rtl_isolate._source(text)
     ops, height = _layout(text if source is None else source, *inputs)
-    return "reply", dict(message, _reply_ops=ops, _transcript_text=text, _transcript_layout=inputs), (), height + 26, key, 0
+    clock = message_time(message)
+    return "reply", dict(message, _reply_ops=ops, _transcript_text=text, _transcript_layout=inputs,
+                         _message_time=clock), (), height + 26 + (16 if clock else 0), key, 0
 
 
 def _draw_runs(state, key, index, runs, x, y, size, role, line_height, row):
@@ -227,6 +230,8 @@ def draw(state, message, key, top, bottom, width, size, line_height, clip):
             view.shape(x0, top - dy - op[3], 3, op[3], QUOTE_BAR, 1.5)
         elif kind == "rule":
             view.stroke(x0, y, x0 + op[3], y, ui_tokens.LINE, 1)
+    if clock := message.get("_message_time"):
+        view.text(view.elide(clock, max(0, width - 32), 11), x0, bottom + 28, 11, ui_tokens.MUTED)
     if state.get("hover_message") == key:  # Copy the whole reply: shown on hover, as in Codex.
         view.text(iface_("Copy"), 16, bottom + 8, 11, ui_tokens.MUTED)
         state["hits"].append(((16, bottom + 3, 42, 20), "copy", message["text"]))

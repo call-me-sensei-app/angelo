@@ -50325,3 +50325,15 @@ msgstr "輕微"
 
 #~ msgid "Flesh squashes knees and elbows as they bend, and a chair, a hand or another body dents the flesh with a bulge around it."
 #~ msgstr "肉體讓膝蓋和手肘彎曲時被擠壓，椅子、手或另一個身體會把肉壓出凹陷，四周鼓起。"
+
+msgid "This chat switched models"
+msgstr "這個會話換過模型"
+
+msgid "Open a new chat, or switch back to the model this chat started with."
+msgstr "開一個新會話，或換回這個會話最初使用的模型。"
+
+msgid "Today {time}"
+msgstr "今天 {time}"
+
+msgid "Yesterday {time}"
+msgstr "昨天 {time}"

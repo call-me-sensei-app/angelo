@@ -22,4 +22,8 @@ class JobDesktopPreferences:
         name="Notify when a long background job ends", default=True,
         description="When a render, bake or export that ran for a minute or more finishes or fails, show a system "
                     "notification. Jobs you stop yourself are not announced")
+    approval_notify: BoolProperty(
+        name="Ask when an approval waits and Angelo is in the background", default=True,
+        description="While Angelo's window is not in front, flash its taskbar button (and beep on Windows) when a "
+                    "step waits for your approval: once per card, and again every two minutes while it waits")
 

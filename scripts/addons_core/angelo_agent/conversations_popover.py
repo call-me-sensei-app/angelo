@@ -56,11 +56,13 @@ def open_popover(context):
 
 
 def _start(popup):
+    import bpy
     from . import conversations, conversations_delete as rules, ui
     rules.settle(ui)
     rules.search_index(ui).forget(None)   # Checked again (one stat per chat) at the first search.
     popup.update(conversations=True, search=FieldState(editing=True), rename=None, confirm=None, banner=None,
                  page="list", cursor=None, keyboard=False, scroll=0, hover=None,
+                 scope="file" if bpy.data.filepath else "all",
                  deleted=conversations.entries(ui.state_directory()))
 
 
@@ -95,12 +97,14 @@ def _matches(ui, popup, records):
 
 
 def _draw(view, state, controller, width, height, clipping):
+    import bpy
     from . import ui
     popup = state["popover"]
     if not popup.get("conversations"):
         _start(popup)
     records = ui._sessions.ordered()
-    found = layout.rows(records, _matches(ui, popup, records), popup, popup["deleted"])
+    found = layout.rows(records, _matches(ui, popup, records), popup, popup["deleted"],
+                        scope=popup.get("scope", "all"), document=bpy.data.filepath)
     if popup.get("rows_for") != [row["id"] for row in found]:
         popup["rows_for"] = [row["id"] for row in found]
         stops = layout.stops(found)
@@ -127,7 +131,13 @@ def _draw(view, state, controller, width, height, clipping):
     with scissor_rect.clip(*view._scissor(lx, ly, lw, lh)):
         for index, (row, rect) in enumerate(zip(found, geometry["rows"])):
             if rect[1] + rect[3] > ly and rect[1] < ly + lh:
-                _row(view, state, popup, controller, index, row, rect, clip, width, height)
+                hits_at = len(state["popup_hits"])
+                try:
+                    _row(view, state, popup, controller, index, row, rect, clip, width, height)
+                except Exception:   # A failed row must not hide every other chat or leave partial controls live.
+                    del state["popup_hits"][hits_at:]
+                    import traceback
+                    traceback.print_exc()
     if geometry["max_scroll"]:
         content = lh + geometry["max_scroll"]
         thumb = max(22, lh * lh / content)
@@ -221,7 +231,7 @@ def _header(view, state, popup, rect, width, height):
     view.text(view.elide(iface_(DELETED_PAGE), hw - 44, 13), hx + 36, hy + hh - 19, 13)
     days = _keep_days()
     view.text(view.elide(plural_(days, "Chats here are removed after {count} day.",
-                                 "Chats here are removed after {count} days.", count=days), hw - 44, 11),
+                                 "Chats here are removed after {count} days."), hw - 44, 11),
               hx + 36, hy + 6, 11, ui_tokens.MUTED)
 
 
@@ -250,6 +260,23 @@ def _row(view, state, popup, controller, index, row, rect, clip, width, height):
         view.icon("plus", rx + 17, ry + rh / 2, ui_tokens.TEAL)
         view.text(iface_(NEW), rx + 34, ry + rh / 2 - 4.5, 13)
         _hit(view, state, rect, action, None, width, height, clip)
+    elif kind == "scope":
+        # Two chips across the row: this file's chats, or every chat (search ignores it and covers all).
+        gap, pad = 6, 9
+        chip = (rw - 2 * pad - gap) / 2
+        for index, (value, label) in enumerate((("file", layout.THIS_FILE), ("all", layout.ALL_CHATS))):
+            left = rx + pad + index * (chip + gap)
+            chip_rect = (left, ry + (rh - 26) / 2, chip, 26)
+            chosen = row.get("scope", "all") == value
+            lit = chosen or _lit(popup, "scope", value)
+            view.shape(*chip_rect, ui_tokens.TEAL_TINT if chosen else
+                       (ui_tokens.HIGHLIGHT if lit else ui_tokens.PANEL), 8)
+            size = 12
+            text = iface_(label)
+            view.text(view.elide(text, chip - 16, size),
+                      left + (chip - view.measure(view.elide(text, chip - 16, size), size)) / 2,
+                      ry + rh / 2 - 4, size, ui_tokens.TEAL if chosen else ui_tokens.MUTED)
+            _hit(view, state, chip_rect, "scope", value, width, height, clip)
     elif kind == "rename":
         field = (rx + 6, ry + rh - 6 - 30, rw - 12, 30)
         _field(view, field, popup["rename"][1], layout.shown_title(row["record"]), True)
@@ -260,15 +287,20 @@ def _row(view, state, popup, controller, index, row, rect, clip, width, height):
         view.text(view.elide(iface_(QUESTION, title=title), rw - 24, 13), rx + 12, ry + rh - 22, 13)
         from .conversations_ui import keep_sentence
         cancel, delete = layout.confirm_buttons(rect)
-        view.text(view.elide(keep_sentence(), rw - 24, 11), rx + 12, ry + rh - 40, 11, ui_tokens.SUBTITLE)   # On coral.
+        try:
+            keep = keep_sentence()
+        except (TypeError, ValueError, KeyError):   # A catalogue gap is no reason to lose the row's buttons.
+            keep = ""
+        if keep:
+            view.text(view.elide(keep, rw - 24, 11), rx + 12, ry + rh - 40, 11, ui_tokens.SUBTITLE)   # On coral.
         _button(view, state, popup, cancel, "cancel", row["id"], iface_(CANCEL), width, height, clip)
         _button(view, state, popup, delete, "confirm", row["id"], iface_(DELETE), width, height, clip,
                 fill=ui_tokens.CORAL, ink=ui_tokens.INK)
     elif kind == "deleted":
-        from .ui_formats import format_clock
+        from .ui_formats import format_when
         restore = (rx + rw - 8 - 76, ry + (rh - 26) / 2, 76, 26)
         view.text(view.elide(layout.shown_title(row["record"]), rw - 110, 13), rx + 12, ry + rh - 20, 13)
-        view.text(view.elide(iface_(DELETED_ON, date=format_clock(row["deleted"])), rw - 110, 11.5), rx + 12, ry + 9,
+        view.text(view.elide(iface_(DELETED_ON, date=format_when(row["deleted"])), rw - 110, 11.5), rx + 12, ry + 9,
                   11.5, ui_tokens.MUTED)
         _button(view, state, popup, restore, "restore", row["id"], iface_(RESTORE), width, height, clip)
     else:
@@ -277,7 +309,7 @@ def _row(view, state, popup, controller, index, row, rect, clip, width, height):
 
 def _chat(view, state, popup, controller, row, rect, pointed, clip, width, height):
     from . import ui
-    from .ui_formats import format_clock
+    from .ui_formats import format_when   # The row says its day, not only a clock time (2026-12-09).
     rx, ry, rw, rh = rect
     record, identity = row["record"], row["id"]
     if identity == controller.state["id"]:   # The chat on screen: a teal mark at the row's start.
@@ -290,11 +322,15 @@ def _chat(view, state, popup, controller, row, rect, pointed, clip, width, heigh
         status, color = iface_(WAITING), ui_tokens.AMBER
     elif other is not None and other.busy:
         status, color = iface_(WORKING), ui_tokens.TEAL
-    used = format_clock(record["updated"]) if record.get("updated") else ""   # 0: a chat listed again, time unknown.
+    # Always with its day: the group heading may be scrolled out of view, and a bare clock time then reads as
+    # "today" for a chat from yesterday (2026-12-09).
+    used = format_when(record["updated"]) if record.get("updated") else ""
     line = join([part for part in (status, used, row.get("snippet")) if part])
     view.text(view.elide(line, room, 11.5), rx + 14, ry + 9, 11.5, color if status and not row.get("snippet")
               else ui_tokens.MUTED)
-    _hit(view, state, rect, "open", identity, width, height, clip)
+    # While the row's buttons show, Open covers only what is left of it: a press inside two consent regions is
+    # refused as ambiguous, which made Rename and Delete do nothing (2026-12-08).
+    _hit(view, state, (rx, ry, rw - 64, rh) if pointed else rect, "open", identity, width, height, clip)
     if pointed:
         rename, delete = layout.buttons(rect)
         for button, name in ((rename, "rename"), (delete, "delete")):
@@ -367,7 +403,9 @@ def key(context, controller, state, event):
         return
     row = rows[cursor] if cursor is not None and cursor < len(rows) else None
     if event.type in {'RET', 'NUMPAD_ENTER'}:
-        if row is not None and row["kind"] in layout.ACTIONS:
+        if row is not None and row["kind"] == "scope":   # Return switches the scope the row offers.
+            dispatch(context, controller, state, PREFIX + "scope", "all" if row.get("scope") == "file" else "file")
+        elif row is not None and row["kind"] in layout.ACTIONS:
             dispatch(context, controller, state, layout.ACTIONS[row["kind"]], row["id"])
         return
     if event.type == 'F2' and row is not None and row["kind"] == "chat":
@@ -432,6 +470,8 @@ def dispatch(context, controller, state, action, value):
         record, reason = actions.restore(value)
         popup["banner"] = ("error", reason, None) if reason else None
         _follow(popup, ui)
+    elif name == "scope":
+        popup.update(scope=value if value in ("file", "all") else "all", scroll=0, cursor=None, keyboard=False)
     elif name == "deleted_page":
         popup.update(page="deleted", scroll=0, cursor=None, keyboard=False, rename=None, confirm=None)
     elif name == "back":
