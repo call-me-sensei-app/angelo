@@ -24,7 +24,8 @@ its images go to the account's provider, never that nothing is kept elsewhere.
 from .ui_text import iface_, n_, plural_
 
 ROUTES = {"FAL": "fal_storage", "TRIPO": "provider_files", "OPENAI": "inline", "GOOGLE": "inline",
-          "BYTEPLUS": "inline", "MESHY": "inline"}
+          "BYTEPLUS": "inline", "MESHY": "inline", "ALIBABA": "inline",
+          "HIGGSFIELD": "inline", "SCENARIO": "inline", "MAGNIFIC": "inline"}
 ONE_OUTPUT = n_("One output requested.")
 NOTHING_INSERTED = n_("Nothing is inserted into the scene automatically.")
 
@@ -59,9 +60,12 @@ def provider_name(mode):
     return PROVIDER_NAMES.get(provider(mode), "")
 
 
-def billing(mode, team):
-    """Who bills a job on ``mode``: the person's provider account, or their team's key through Angelo."""
+def billing(mode, team, mcp=False):
+    """Who bills a job on ``mode``: the person's provider account (API or MCP subscription), or their team's key."""
     name = provider_name(mode)
+    if mcp:
+        return (iface_("Uses your {provider} subscription (MCP), not your coding subscription.", provider=name)
+                if name else iface_("Uses your provider subscription (MCP), not your coding subscription."))
     if not name:
         return (iface_("Uses your team's provider key through Angelo.") if team
                 else iface_("Billed to this API account, not your coding subscription."))
@@ -95,22 +99,28 @@ def transfer(mode, images, videos=0):
     return [(text, 'NONE') for text in lines]
 
 
-def stop_note(mode):
+def stop_note(mode, mcp=False):
     """What Stop can do to a started video at the provider a job on ``mode`` goes to, or None."""
+    if mcp:
+        return None
     routed = provider(mode)
     if routed == "BYTEPLUS":   # byteplus_video: it never cancels a created task.
         return iface_("Stop can't cancel a video BytePlus has started: BytePlus may still bill it, and Angelo tries to "
                       "download it when it's ready.")
     if routed == "FAL":
         return iface_("Stop asks fal to cancel; a video already started may still be billed.")
+    if routed == "ALIBABA":
+        return iface_("Stop asks Alibaba Model Studio to cancel; a video already started may still be billed.")
+    if routed == "HIGGSFIELD":
+        return iface_("Stop asks Higgsfield to cancel; a video already started may still be billed.")
     return None
 
 
-def lines(mode, kind, team, images, videos=0):
+def lines(mode, kind, team, images, videos=0, mcp=False):
     """``[(sentence, icon)]`` a paid generation of ``kind`` on ``mode`` discloses after its price: who bills it,
     where its images go and, for a video, what Stop can do."""
-    found = [(billing(mode, team), 'NONE'), *transfer(mode, images, videos)]
-    note = stop_note(mode) if kind == "VIDEO" else None
+    found = [(billing(mode, team, mcp=mcp), 'NONE'), *transfer(mode, images, videos)]
+    note = stop_note(mode, mcp=mcp) if kind == "VIDEO" else None
     return found + ([(note, 'INFO')] if note else [])
 
 
@@ -148,5 +158,5 @@ def confirmation(model, kind, images, price, videos=0):
     model and account, ``price`` (its price line), who bills it, who receives its images and, for a video, what Stop
     can do there."""
     return [(iface_("{model} · {account}", model=model["name"], account=model["account"]), 'NONE'), (price, 'NONE'),
-            *lines(model.get("mode"), kind, model.get("team"), images, videos)]
+            *lines(model.get("mode"), kind, model.get("team"), images, videos, mcp=bool(model.get("mcp")))]
 

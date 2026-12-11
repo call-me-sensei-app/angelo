@@ -35,6 +35,21 @@ from math import isfinite
 from . import change_clock, parallel_sessions, worker_chat_lifecycle, worker_ending
 from . import worker_materials, worker_merge_privacy, worker_placement as placement_check
 from .worker_merge_allocations import MergeAllocations
+from .worker_merge_place import (
+    LIMIT,
+    _hide,
+    _holder_key,
+    _identity,
+    _layer_collections,
+    _matrix,
+    _mirror,
+    _remap,
+    _scripted_datablocks,
+    _tree,
+    clean_view,
+    embedded_holders,
+    view_state,
+)
 
 MAX_PLACEMENTS = 64
 MAX_OBJECTS = 4000          # Objects one merge may add, copies included.
@@ -231,111 +246,6 @@ def precondition(controller, arguments, parts, blocker=None):
     return ("merge", tuple(bound), _canonical(arguments))
 
 
-def _matrix(placement):
-    from mathutils import Euler, Matrix, Vector
-    return Matrix.LocRotScale(Vector(placement["location"]), Euler(placement["rotation"]).to_quaternion(),
-                              Vector(placement["scale"]))
-
-
-def _remap(copy, mapping):
-    """Object pointers of ``copy``'s modifiers and constraints that point inside the part point inside the copy."""
-    for stack in (copy.modifiers, copy.constraints):
-        for item in stack:
-            for prop in item.bl_rna.properties:
-                if prop.type == "POINTER" and getattr(prop, "fixed_type", None) is not None \
-                        and prop.fixed_type.identifier == "Object" and not prop.is_readonly:
-                    target = getattr(item, prop.identifier)
-                    if target is not None and target in mapping:
-                        setattr(item, prop.identifier, mapping[target])
-
-
-LIMIT = 4096   # Names per kind a view state carries (as ``live_layout``).
-
-
-def view_state(scene, view_layer):
-    """The worker's view-layer visibility (its layout's ``view``, sent with each save): its collections excluded or
-    hidden in the view layer and its objects hidden there. None of it is in what a merge appends."""
-    excluded, hidden = [], []
-    stack = list(view_layer.layer_collection.children)
-    while stack:
-        item = stack.pop()
-        if item.exclude:
-            excluded.append(item.collection.name)
-        if item.hide_viewport:
-            hidden.append(item.collection.name)
-        stack.extend(item.children)
-    objects = [obj.name for obj in scene.objects if obj.hide_get(view_layer=view_layer)]
-    return {"excluded": excluded[:LIMIT], "hidden": hidden[:LIMIT], "objects": objects[:LIMIT]}
-
-
-def clean_view(value):
-    """A view state from the worker, checked (it crosses a process boundary); empty when it is not one."""
-    clean = {}
-    for key in ("excluded", "hidden", "objects"):
-        items = value.get(key) if isinstance(value, dict) else None
-        listed = items if isinstance(items, list) else []
-        clean[key] = [item for item in listed if isinstance(item, str) and item][:LIMIT]
-    return clean
-
-
-def _tree(objects, collections, layout):
-    """(top collections, objects directly in the scene) of the part as its worker's scene holds them: its layout's
-    names when the worker reported them, else what nothing else holds (an object no collection holds is then
-    taken as the scene's own)."""
-    if layout is not None and not layout.get("truncated"):
-        return ([collections[name] for name in layout["collections"] if name in collections],
-                [objects[name] for name in layout["objects"] if name in objects])
-    children = {child for collection in collections.values() for child in collection.children}
-    held = {obj for collection in collections.values() for obj in collection.objects}
-    return ([c for c in collections.values() if c not in children], [o for o in objects.values() if o not in held])
-
-
-def _mirror(collection, instance, made, own):
-    """``collection`` again for one copy of the part: its own visibility, its children, and the copy's objects."""
-    if collection in made:
-        return made[collection]
-    import bpy
-    copy = made[collection] = own(bpy.data.collections.new(collection.name))
-    for flag in ("hide_viewport", "hide_render", "hide_select"):
-        setattr(copy, flag, getattr(collection, flag))
-    for obj in collection.objects:
-        if obj in instance:
-            copy.objects.link(instance[obj])
-    for child in collection.children:
-        copy.children.link(_mirror(child, instance, made, own))
-    return copy
-
-
-def _layer_collections(layer, found):
-    for child in layer.children:
-        found.setdefault(child.collection, []).append(child)
-        _layer_collections(child, found)
-    return found
-
-
-def _identity(placement):
-    return (placement["location"] == [0.0, 0.0, 0.0] and placement["rotation"] == [0.0, 0.0, 0.0]
-            and placement["scale"] == [1.0, 1.0, 1.0])
-
-
-def _hide(view_layer, hidden):
-    """The workers' view-layer visibility on the lead's view layer: objects first (an excluded collection's objects
-    have no Base to hide), then hidden and excluded collections."""
-    for view, _collections, objects in hidden:
-        for name in view["objects"]:
-            obj = objects.get(name)
-            if obj is not None:
-                with suppress(RuntimeError):   # Only in collections this view layer excludes: no Base, nothing shows.
-                    obj.hide_set(True, view_layer=view_layer)
-    layers = _layer_collections(view_layer.layer_collection, {}) if any(v["hidden"] or v["excluded"]
-                                                                        for v, _c, _o in hidden) else {}
-    for key, field in (("hidden", "hide_viewport"), ("excluded", "exclude")):
-        for view, collections, _objects in hidden:
-            for name in view[key]:
-                for item in layers.get(collections.get(name), ()):
-                    setattr(item, field, True)
-
-
 def _append(part, path, scene, collection_name, layout, private, allocations):
     """A part appended into a new collection and linked as built once per placement (every further one a copy of
     the part whose objects share its data). Nothing is placed yet: the first evaluation is the oracle."""
@@ -383,7 +293,7 @@ def _append(part, path, scene, collection_name, layout, private, allocations):
                         if obj is not None and obj.name != old}}
 
 
-def merge(lead, window, arguments, parts, name_of, layouts=None):
+def merge(lead, window, arguments, parts, name_of, layouts=None, *, forbid_scripts=False):
     """Append and place each part in ``lead``'s own scene, which ``window`` shows (``refuse_away``); the result's
     ``changes`` lists what was added. Every part is checked before any is appended, so a refusal changes nothing;
     after append, a refusal removes the merge's surviving allocations. Record the merged parts after all checks.
@@ -412,6 +322,12 @@ def merge(lead, window, arguments, parts, name_of, layouts=None):
     try:
         appended = [_append(part, parts[part["worker"]][1], scene, name_of(part["worker"]),
                             (layouts or {}).get(part["worker"]), private, allocations) for part in arguments["parts"]]
+        if forbid_scripts:
+            risky = _scripted_datablocks(bpy, allocations.uids)
+            if risky:
+                raise RefusalError("A part contains scripted Python drivers or auto-run text scripts (%s), which "
+                                   "cannot be merged automatically; nothing was merged" % ", ".join(risky[:6]),
+                                   code="UNSUPPORTED")
         worker_merge_privacy.verify([item["brought"] for item in appended], allocations.uids)
         result = _place(allocations.window().view_layer, arguments, appended, allocations)
         parallel_sessions.parts_merged([parts[part["worker"]][1] for part in arguments["parts"]], allocations.window().scene)

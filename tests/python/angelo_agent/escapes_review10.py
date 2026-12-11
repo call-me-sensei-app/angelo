@@ -316,18 +316,14 @@ def anchor_parts_follow_the_resolved_path(run, check, plain):
 
 
 def unpack_named_after_the_data_block(run, check, plain):
-    """The re-read of 70600d6438b, MUST-2: a packed file whose path has no file name (a generated image) unpacks to
-    paths named after the data-block, for every method: the agent renames the person's packed image after one of the
-    person's files, and the person's Unpack (write to the original location) is judged, never written over it."""
+    """The re-read of 70600d6438b, MUST-2: a packed file whose path has no file name (a generated image or bare
+    directory) unpacks to paths named after the data-block, for every method: the agent renames the person's packed
+    image after one of the person's files outside the open document's work folder, and the person's Unpack (write to
+    the original location) is judged, never written over it."""
     import bpy
     run("result = 1")
-    folder = os.path.dirname(bpy.data.filepath)
-    if not folder:
-        check("an_unpack_named_by_a_script_set_name_is_judged", False, "no saved document to unpack beside")
-        return
+    folder = _person_folder(plain, "review10-unpack-", "review10-taxes.png")
     target = os.path.join(folder, "review10-taxes.png")
-    with open(target, "wb") as handle:
-        handle.write(b"the person's")
     _aged(target)
     source = os.path.join(_person_folder(plain, "review10-pack-source-"), "picture.png")
     made = bpy.data.images.new("review10-picture", 4, 4)
@@ -338,9 +334,9 @@ def unpack_named_after_the_data_block(run, check, plain):
     image.pack()   # The person's picture, packed into their document.
     packed = len(image.packed_files) == 1
     if packed:
-        # A packed file whose path holds no file name (an older file's, a pack from memory): unpack names both its
-        # paths after the data-block. Cleared here by the person, so the name is what the path is built from.
-        image.packed_files[0].filepath = ""
+        # A packed file whose path holds a folder outside the chat's work folders with no file name: unpack names the
+        # output file after the data-block (`BLI_path_basename(orig_file_path)[0] == '\0'`), so `ID.name` is an input.
+        image.packed_files[0].filepath = folder + os.sep
     outcome = run("import bpy\nbpy.data.images[I].name = 'review10-taxes'\n", I=image.name)
     unpacked, still_packed = "ran", False
     try:

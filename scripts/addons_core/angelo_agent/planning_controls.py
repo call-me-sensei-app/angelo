@@ -201,19 +201,28 @@ def go(controller, call_id, approach, approval, notes=""):
         raise PermissionError(grant_guard.NOT_YOURS)
     plan = _check_go(controller, call_id, approach, approval)
     back = stored_options(controller.state.get("options")).get("plan_return", "ASK")
-    edited = S.marked(stored_options(controller.state.get("options")).get("plan_draft"), notes)   # Edit's copy (N2b).
+    saved_mark = stored_options(controller.state.get("options")).get("plan_draft")
+    edited = S.marked(saved_mark, notes)   # Edit's copy (N2b).
     controller.set_options(approval=approval, planning=False)   # In the press's scope: Auto is held in C as theirs.
     controller._plan_choice = S.choice_fields(call_id, approach, plan, approval, notes, edited)
+    prev_consumes = getattr(controller, "_consumes_plan_draft", True)
+    controller._consumes_plan_draft = False   # Go clears plan_draft only after send succeeds (MUST 5).
     try:
         _send(controller, S.go_text(call_id, approach, plan, approval, notes, edited,
                                     cancelled=getattr(controller, "_plan_cancelled", None) or ()))
         controller._plan_cancelled = []   # Told once, with the request that builds.
-    except Exception as error:   # noqa: BLE001 - refused: planning comes back as it was, and the person is told why.
-        controller.set_options(approval="READ_ONLY", planning=True, plan_return=back)
+        if saved_mark is not None and stored_options(controller.state.get("options")).get("plan_draft") == saved_mark:
+            controller.set_options(plan_draft=None)
+    except Exception as error:   # noqa: BLE001 - refused: planning and any Plan Edit mark come back untouched.
+        rollback = {"approval": "READ_ONLY", "planning": True, "plan_return": back}
+        if saved_mark is not None and stored_options(controller.state.get("options")).get("plan_draft") != saved_mark:
+            rollback["plan_draft"] = saved_mark
+        controller.set_options(**rollback)
         raise Refusal(Text(T.NOT_SENT, reason=error.args[0] if error.args and isinstance(error.args[0], Text)
                            else str(error)[:300])) from error
     finally:
         controller._plan_choice = None
+        controller._consumes_plan_draft = prev_consumes
     return True
 
 

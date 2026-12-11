@@ -11,7 +11,11 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <mutex>
+#include <string>
+#include <vector>
 
+#include "BLI_fileops.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLO_readfile.hh"
 #include "MEM_guardedalloc.h"
@@ -65,6 +69,84 @@
 namespace blender::ed::vse {
 
 using namespace bke::blendfile;
+
+struct SeqClipboardProvenance {
+  std::string path;
+  uint64_t dev = 0;
+  uint64_t ino = 0;
+  int64_t mtime = 0;
+  int64_t size = 0;
+  bool valid = false;
+  bool copied_by_agent = false;
+  std::vector<uint64_t> strip_bits;
+};
+
+static std::mutex g_seq_clipboard_provenance_lock;
+static SeqClipboardProvenance g_seq_clipboard_provenance;
+
+static void collect_strip_provenance_dfs(const ListBaseT<Strip> &seqbase,
+                                         std::vector<uint64_t> &out)
+{
+  for (const Strip &strip : seqbase) {
+    const uint64_t uid = strip.runtime != nullptr ? strip.runtime->session_uid.hash() : 0;
+    out.push_back(BLI_angelo_strip_provenance_snapshot(uid));
+    if (strip.type == STRIP_TYPE_META && !BLI_listbase_is_empty(&strip.seqbase)) {
+      collect_strip_provenance_dfs(strip.seqbase, out);
+    }
+  }
+}
+
+static size_t count_strips_dfs(const ListBaseT<Strip> &seqbase)
+{
+  size_t count = 0;
+  for (const Strip &strip : seqbase) {
+    ++count;
+    if (strip.type == STRIP_TYPE_META && !BLI_listbase_is_empty(&strip.seqbase)) {
+      count += count_strips_dfs(strip.seqbase);
+    }
+  }
+  return count;
+}
+
+static void restore_strip_provenance_dfs(ListBaseT<Strip> &seqbase,
+                                         const std::vector<uint64_t> &bits,
+                                         size_t &idx)
+{
+  for (Strip &strip : seqbase) {
+    if (idx < bits.size() && strip.runtime != nullptr) {
+      BLI_angelo_strip_provenance_restore(strip.runtime->session_uid.hash(), bits[idx]);
+    }
+    ++idx;
+    if (strip.type == STRIP_TYPE_META && !BLI_listbase_is_empty(&strip.seqbase)) {
+      restore_strip_provenance_dfs(strip.seqbase, bits, idx);
+    }
+  }
+}
+
+static void mark_all_strips_agent_dfs(ListBaseT<Strip> &seqbase)
+{
+  for (Strip &strip : seqbase) {
+    if (strip.runtime != nullptr) {
+      BLI_angelo_note_strip_provenance(strip.runtime->session_uid.hash(), nullptr, true);
+    }
+    if (strip.type == STRIP_TYPE_META && !BLI_listbase_is_empty(&strip.seqbase)) {
+      mark_all_strips_agent_dfs(strip.seqbase);
+    }
+  }
+}
+
+static bool seq_clipboard_stat_match(const char *filepath, const SeqClipboardProvenance &record)
+{
+  if (!record.valid || record.path != filepath) {
+    return false;
+  }
+  BLI_stat_t st = {};
+  if (BLI_stat(filepath, &st) != 0) {
+    return false;
+  }
+  return uint64_t(st.st_dev) == record.dev && uint64_t(st.st_ino) == record.ino &&
+         int64_t(st.st_mtime) == record.mtime && int64_t(st.st_size) == record.size;
+}
 
 /* -------------------------------------------------------------------- */
 /* Copy Operator Helper functions
@@ -292,6 +374,25 @@ static bool sequencer_write_copy_paste_file(Main *bmain_src,
 
   const bool retval = copy_buffer.write_as_copypaste_buffer(filepath, reports);
 
+  if (retval) {
+    /* OP1-07: Preserve per-strip provenance across VSE clipboard copy/paste. */
+    std::vector<uint64_t> snapshots;
+    collect_strip_provenance_dfs(scene_dst->ed->seqbase, snapshots);
+    BLI_stat_t st = {};
+    const bool stat_ok = BLI_stat(filepath, &st) == 0;
+    std::lock_guard<std::mutex> guard(g_seq_clipboard_provenance_lock);
+    g_seq_clipboard_provenance.path = filepath;
+    g_seq_clipboard_provenance.dev = stat_ok ? uint64_t(st.st_dev) : 0;
+    g_seq_clipboard_provenance.ino = stat_ok ? uint64_t(st.st_ino) : 0;
+    g_seq_clipboard_provenance.mtime = stat_ok ? int64_t(st.st_mtime) : 0;
+    g_seq_clipboard_provenance.size = stat_ok ? int64_t(st.st_size) : 0;
+    g_seq_clipboard_provenance.valid = stat_ok;
+    g_seq_clipboard_provenance.copied_by_agent =
+        BLI_angelo_agent_origin_active() ||
+        BLI_angelo_id_script_originated(scene_src->id.session_uid);
+    g_seq_clipboard_provenance.strip_bits = std::move(snapshots);
+  }
+
   return retval;
 }
 
@@ -473,6 +574,35 @@ wmOperatorStatus sequencer_clipboard_paste_exec(bContext *C, wmOperator *op)
   seq::AnimationBackup animation_backup = {};
   seq::animation_backup_original(scene_dst, &animation_backup);
   bool has_animation = sequencer_paste_animation(bmain_dst, scene_dst, scene_src);
+
+  /* OP1-07: Restore per-strip provenance onto clipboard strips before duplicating into scene_dst. */
+  if (!BLI_angelo_agent_origin_active()) {
+    if (BLI_angelo_file_script_wrote(filepath)) {
+      mark_all_strips_agent_dfs(scene_src->ed->seqbase);
+    }
+    else {
+      std::vector<uint64_t> snapshots;
+      bool stat_matched = false;
+      bool copied_by_agent = false;
+      {
+        std::lock_guard<std::mutex> guard(g_seq_clipboard_provenance_lock);
+        if (seq_clipboard_stat_match(filepath, g_seq_clipboard_provenance)) {
+          stat_matched = true;
+          copied_by_agent = g_seq_clipboard_provenance.copied_by_agent;
+          snapshots = g_seq_clipboard_provenance.strip_bits;
+        }
+      }
+      if (stat_matched) {
+        if (copied_by_agent || count_strips_dfs(scene_src->ed->seqbase) != snapshots.size()) {
+          mark_all_strips_agent_dfs(scene_src->ed->seqbase);
+        }
+        else {
+          size_t idx = 0;
+          restore_strip_provenance_dfs(scene_src->ed->seqbase, snapshots, idx);
+        }
+      }
+    }
+  }
 
   ListBaseT<Strip> nseqbase = {nullptr, nullptr};
   /* NOTE: seq::seqbase_duplicate_recursive() takes care of generating

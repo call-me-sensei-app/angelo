@@ -1706,6 +1706,11 @@ static const FCurve *pastebuf_find_matching_copybuf_item(const pastebuf_match_fu
   BLI_assert(ale_to_paste_into.datatype == ALE_FCURVE);
   const FCurve &fcurve_to_match = *static_cast<FCurve *>(ale_to_paste_into.data);
 
+  if (fcurve_to_match.fpt != nullptr) {
+    /* Pasting into sampled FCurves not supported. */
+    return nullptr;
+  }
+
   BLI_assert_msg(!(from_single && to_single),
                  "The from-single-to-single case is expected to be implemented as a special case "
                  "in `paste_animedit_keys()`");
@@ -2123,6 +2128,9 @@ static float paste_get_y_offset(const bAnimContext *ac,
     }
 
     case KEYFRAME_PASTE_VALUE_OFFSET_LEFT_KEY: {
+      if (fcu->bezt == nullptr || fcu->totvert == 0) {
+        return 0.0f;
+      }
       bool replace;
       const int fcu_index = BKE_fcurve_bezt_binarysearch_index(
           fcu->bezt, cfra, fcu->totvert, &replace);
@@ -2132,6 +2140,9 @@ static float paste_get_y_offset(const bAnimContext *ac,
     }
 
     case KEYFRAME_PASTE_VALUE_OFFSET_RIGHT_KEY: {
+      if (fcu->bezt == nullptr || fcu->totvert == 0) {
+        return 0.0f;
+      }
       bool replace;
       const int fcu_index = BKE_fcurve_bezt_binarysearch_index(
           fcu->bezt, cfra, fcu->totvert, &replace);
@@ -2186,6 +2197,11 @@ eKeyPasteError paste_animedit_keys(bAnimContext *ac,
     /* 1:1 match, no tricky checking, just paste. */
     bAnimListElem *ale = anim_data->first();
     FCurve *fcu = static_cast<FCurve *>(ale->data); /* destination F-Curve */
+    if (fcu->fpt != nullptr) {
+      /* Pasting into sampled FCurves not supported. */
+      return KEYFRAME_PASTE_NOWHERE_TO_PASTE;
+    }
+
     const FCurve &fcurve_in_copy_buffer =
         *keyframe_copy_buffer->keyframe_data.channelbag(0)->fcurve(0);
 

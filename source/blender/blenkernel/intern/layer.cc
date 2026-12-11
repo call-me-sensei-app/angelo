@@ -50,6 +50,7 @@
 #include "RNA_path.hh"
 
 #include "DEG_depsgraph.hh"
+#include "DEG_depsgraph_build.hh"
 #include "DEG_depsgraph_debug.hh"
 #include "DEG_depsgraph_query.hh"
 
@@ -303,7 +304,7 @@ void BKE_view_layer_free_object_content(ViewLayer *view_layer)
 
   view_layer->object_bases.free_no_destruct();
 
-  MEM_SAFE_DELETE(view_layer->runtime->object_bases_hash);
+  view_layer->runtime->free_object_bases_hash();
 
   for (LayerCollection &lc : view_layer->layer_collections.items_mutable()) {
     layer_collection_free(view_layer, &lc);
@@ -367,15 +368,23 @@ ViewLayer *BKE_view_layer_find_from_collection(const Scene *scene, LayerCollecti
 
 /* Base */
 
-static void view_layer_bases_hash_create(ViewLayer *view_layer, const bool do_base_duplicates_fix)
+static void view_layer_bases_hash_create(ViewLayer *view_layer,
+                                         const bool do_base_duplicates_fix,
+                                         const int64_t reserve_hint = 0)
 {
   static Mutex hash_lock;
 
-  if (view_layer->runtime->object_bases_hash == nullptr) {
+  if (view_layer->runtime->object_bases_hash.load(std::memory_order_acquire) == nullptr) {
     std::scoped_lock lock(hash_lock);
 
-    if (view_layer->runtime->object_bases_hash == nullptr) {
+    if (view_layer->runtime->object_bases_hash.load(std::memory_order_relaxed) == nullptr) {
       ObjectBasesMap *hash = MEM_new<ObjectBasesMap>(__func__);
+      const int64_t reserve_size = (reserve_hint > 0) ?
+                                       reserve_hint :
+                                       BLI_listbase_count(&view_layer->object_bases);
+      if (reserve_size > 0) {
+        hash->reserve(reserve_size);
+      }
 
       for (Base &base : view_layer->object_bases.items_mutable()) {
         if (base.object) {
@@ -402,8 +411,8 @@ static void view_layer_bases_hash_create(ViewLayer *view_layer, const bool do_ba
         }
       }
 
-      /* Assign pointer only after hash is complete. */
-      view_layer->runtime->object_bases_hash = hash;
+      /* Release-store pointer only after hash is complete. */
+      view_layer->runtime->object_bases_hash.store(hash, std::memory_order_release);
     }
   }
 }
@@ -412,11 +421,13 @@ Base *BKE_view_layer_base_find(ViewLayer *view_layer, Object *ob)
 {
   BLI_assert_msg((view_layer->flag & VIEW_LAYER_OUT_OF_SYNC) == 0,
                  "View layer out of sync, invoke BKE_view_layer_synced_ensure.");
-  if (!view_layer->runtime->object_bases_hash) {
+  ObjectBasesMap *hash = view_layer->runtime->object_bases_hash.load(std::memory_order_acquire);
+  if (hash == nullptr) {
     view_layer_bases_hash_create(view_layer, false);
+    hash = view_layer->runtime->object_bases_hash.load(std::memory_order_acquire);
   }
 
-  return view_layer->runtime->object_bases_hash->lookup_default(ob, nullptr);
+  return hash->lookup_default(ob, nullptr);
 }
 
 void BKE_view_layer_base_deselect_all(const Main &bmain, const Scene *scene, ViewLayer *view_layer)
@@ -1112,7 +1123,8 @@ static void layer_collection_objects_sync(ViewLayer *view_layer,
      * base pointer on file load and remember hidden state. */
     id_lib_indirect_weak_link(&cob.ob->id);
 
-    Base *base = view_layer->runtime->object_bases_hash->add_or_modify(
+    Base *base = view_layer->runtime->object_bases_hash.load(std::memory_order_relaxed)
+                     ->add_or_modify(
         cob.ob,
         [&](Base **base_p) {
           /* Create new base. */
@@ -1331,7 +1343,9 @@ static bool view_layer_objects_base_cache_validate(ViewLayer *view_layer, LayerC
       if (cob.ob == nullptr) {
         continue;
       }
-      if (!view_layer->runtime->object_bases_hash->contains(cob.ob)) {
+      if (!view_layer->runtime->object_bases_hash.load(std::memory_order_relaxed)
+               ->contains(cob.ob))
+      {
         CLOG_FATAL(
             &LOG,
             "Object '%s' from collection '%s' has no entry in view layer's object bases cache",
@@ -1415,7 +1429,7 @@ bool BKE_layer_collection_sync(const Main &bmain, const Scene *scene, ViewLayer 
   view_layer->runtime->object_bases_array_mutex.tag_dirty();
 
   /* Create object to base hash if it does not exist yet. */
-  if (!view_layer->runtime->object_bases_hash) {
+  if (view_layer->runtime->object_bases_hash.load(std::memory_order_acquire) == nullptr) {
     view_layer_bases_hash_create(view_layer, false);
   }
 
@@ -1465,7 +1479,7 @@ bool BKE_layer_collection_sync(const Main &bmain, const Scene *scene, ViewLayer 
       BLI_assert(BLI_findindex(&new_object_bases, base) == -1);
       BLI_assert(BLI_findptr(&new_object_bases, base->object, offsetof(Base, object)) == nullptr);
 #endif
-      view_layer->runtime->object_bases_hash->remove(base.object);
+      view_layer->runtime->object_bases_hash.load(std::memory_order_relaxed)->remove(base.object);
     }
   }
 
@@ -1544,7 +1558,7 @@ bool BKE_main_collection_sync_remap(const Main *bmain)
     for (ViewLayer &view_layer : scene->view_layers) {
       view_layer.runtime->object_bases_array_mutex.tag_dirty();
 
-      MEM_SAFE_DELETE(view_layer.runtime->object_bases_hash);
+      view_layer.runtime->free_object_bases_hash();
 
       /* Directly re-create the mapping here, so that we can also deal with duplicates in
        * `view_layer->object_bases` list of bases properly. This is the only place where such
@@ -2473,7 +2487,14 @@ static void layer_eval_view_layer(Depsgraph *depsgraph, Scene *scene, ViewLayer 
 
   BKE_view_layer_synced_ensure(*DEG_get_bmain(depsgraph), scene, view_layer);
   /* Compute bases cache eagerly because it will be used later. */
-  view_layer->object_bases_array();
+  const Span<Base *> bases = view_layer->object_bases_array();
+  if (DEG_view_layer_base_indices_shifted(depsgraph) &&
+      view_layer->runtime->object_bases_hash.load(std::memory_order_acquire) == nullptr)
+  {
+    /* Pre-populate object->base hash single-threaded with exact capacity so parallel
+     * OBJECT_BASE_FLAGS evaluation resolves shifted base indices in O(1) lock-free. */
+    view_layer_bases_hash_create(view_layer, false, bases.size());
+  }
 }
 
 void BKE_layer_eval_view_layer_indexed(Depsgraph *depsgraph, Scene *scene, int view_layer_index)

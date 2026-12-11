@@ -2,14 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The MOTION job: motion from words onto a character (``job_runners.Runner``'s contract; doc/angelo/ai_motion.rst).
 
-The motion model runs in Angelo's private runtime (``motion_runtime``), never in Blender: ``_start`` sends one
-request to the worker and returns; ``poll`` reads its progress; when the clip is written, ``_finish`` (main thread)
-reads it (``motion_clip``), keys it on a temporary source armature, retargets it onto the target by role
-(``retarget``: the person's own rig, Angelo IK rigs included, feet planted when the model says they touch the
-ground), removes the source, and measures the result on the target (``motion_checks``) for the receipt.
-
-The target's own action is never lost: the new action becomes the active one and the previous one is kept with a
-fake user (its name in the receipt), so the person can switch back.
+The motion model runs in Angelo's private runtime (``motion_runtime``), never in Blender: ``_start`` sends one request
+to the worker and returns; ``poll`` reads its progress; when the clip is written, ``_finish`` (main thread) reads it
+(``motion_clip``), keys it on a temporary source armature, retargets it onto the target by role (``retarget``: the
+person's own rig, Angelo IK rigs included, feet planted when the model says they touch the ground), removes the source,
+and measures the result on the target (``motion_checks``) for the receipt. The previous action is kept with a fake user.
 """
 
 from . import job_motion_spec as spec
@@ -18,7 +15,7 @@ from . import owned_paths
 from .job_manager import JobStartError
 from .job_runners import CANCELLED_NOTHING, Runner
 from .job_spec import JobRequestError
-from .motion_conditions import refusal_of, refuse_rest_position, refuse_stretched_time  # noqa: F401 - both jobs
+from .motion_conditions import (refusal_of, refuse_nla_playback, refuse_rest_position, refuse_stretched_time)  # noqa: F401
 from .ui_text import n_
 
 ENGINE, PACK = "kimodo", "kimodo"
@@ -32,7 +29,6 @@ CONTROL_ROOT = n_("{name} moves through controls of its own, so its travel stays
 SCALE_CHANGES = n_("{name}'s size or place in the world can change while it plays in a way Angelo can't follow "
                    "({why}), so its controls can't be held to the motion within 1 cm. Keep them fixed for the "
                    "motion's frames, or animate a deform-only copy (Rig > Make Game Rig).")
-
 
 # Admission refusals: the agent reads them in English, the card shows them in the person's language (``refusal``).
 REMOVED = n_("The character was removed")
@@ -73,6 +69,7 @@ def admit_rig(target):
     if "Hips" not in roles or not ({"LeftUpperLeg", "RightUpperLeg"} <= set(roles)):
         raise refusal(NOT_HUMANOID, "VALIDATION", name=name)
     refuse_rest_position(target, name)
+    refuse_nla_playback(target, name)
     return name
 
 
@@ -83,7 +80,7 @@ def control_refusal(target, error):
                    bones=", ".join(error.bones[:6]))
 
 
-def refuse_driven(target, root_motion="KEEP"):
+def refuse_driven(target, root_motion="KEEP", replacing=True):
     """What a job's rig stage decides, on ``target`` itself and at once (tests and small callers; a job runs it on
     its copy in time slices, ``MotionRunner._rig_steps``): None for a rig whose body follows its own keys, else the
     control rig's ``Plan``; refused when Angelo can't work its controls out, or for travel on the root bone."""
@@ -98,15 +95,16 @@ def refuse_driven(target, root_motion="KEEP"):
         plan = drain(control.probe_steps(target, driven))
     except control.Unsupported as error:
         raise control_refusal(target, error) from None
-    refuse_scaling(target, plan)
+    refuse_scaling(target, plan, replacing=replacing)
     return plan
 
 
-def refuse_scaling(target, plan):
+def refuse_scaling(target, plan, replacing=False, frames=None, scene=None):
     """A control rig's match is held in the world at every key: refused when ``motion_world.unbounded`` for the
     bones its motion depends on (``plan``)."""
     from . import motion_world
-    why = motion_world.unbounded(target, motion_world.plan_bones(target, plan))
+    why = motion_world.unbounded(target, motion_world.plan_bones(target, plan, replacing=replacing),
+                                 replacing=replacing, frames=frames, scene=scene)
     if why is not None:
         raise refusal(SCALE_CHANGES, "UNSUPPORTED", name=target.name, why=why)
 
@@ -119,6 +117,7 @@ class MotionRunner(Runner):
     job_type = "MOTION"
     publishes = "file"
     UNDO_STEP = "Motion from Words"   # i18n: undo history entry, named in English as Blender's own are.
+    replaces_action = True
 
     def __init__(self, window, request, workspace, target, path=None, reach=()):
         super().__init__(window, request, workspace)
@@ -216,10 +215,7 @@ class MotionRunner(Runner):
         person's scene (created on first use)."""
         if getattr(self, "_reader", None) is None:
             with self.work.override():
-                self._reader = self.work.copy_rig(self.target)
-                ad, real = self._reader.animation_data_create(), self.target.animation_data
-                if real is not None and real.action is not None:
-                    ad.action, ad.action_slot = real.action, real.action_slot
+                self._reader = self.work.copy_reader_rig(self.target)
         return self._reader
 
     def _rig_steps(self):
@@ -232,7 +228,9 @@ class MotionRunner(Runner):
         if self.request.get("root_motion") == "ROOT":
             raise refusal(CONTROL_ROOT, "UNSUPPORTED", name=self.name)
         plan = yield from control.probe_steps(self.copy, driven)
-        refuse_scaling(self.target, plan)   # Read on the person's rig: the copy has no parent.
+        from .job_motion_apply import runner_frames
+        replacing = getattr(self, "replaces_action", not getattr(self, "pinned", False))
+        refuse_scaling(self.target, plan, replacing=replacing, frames=runner_frames(self), scene=self.scene)
         return plan
 
     def _rig_probed(self):

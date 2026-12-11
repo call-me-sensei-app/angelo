@@ -8,6 +8,7 @@
 #  include "device/cuda/queue.h"
 #  include "device/cuda/util.h"
 #  include "device/device.h"
+#  include "util/set.h"
 
 #  ifdef WITH_CUDA_DYNLOAD
 #    include "cuew.h"
@@ -35,6 +36,7 @@ class CUDADevice : public GPUDevice {
   int cuDevArchitecture;
   bool first_error;
   int scene_max_shaders_ = 0;
+  uint64_t scene_kernel_features_ = ~0ULL;
 
   CUDADeviceKernels kernels;
 
@@ -62,6 +64,8 @@ class CUDADevice : public GPUDevice {
   void reserve_local_memory(uint64_t kernel_features);
 
   /* All memory types. */
+  void *host_alloc(const MemoryType type, const size_t size) override;
+  void host_free(const MemoryType type, void *host_pointer, const size_t size) override;
   void mem_alloc(device_memory &mem) override;
   void mem_copy_to(device_memory &mem) override;
   void mem_move_to_host(device_memory &mem) override;
@@ -106,6 +110,10 @@ class CUDADevice : public GPUDevice {
   int get_max_num_threads_per_multiprocessor();
 
  protected:
+  static constexpr size_t PINNED_HOST_ALLOC_MAX_BYTES = 64 * 1024;
+  unordered_set<void *> pinned_host_allocs_;
+  thread_mutex pinned_host_allocs_mutex_;
+
   bool get_device_attribute(CUdevice_attribute attribute, int *value);
   int get_device_default_attribute(CUdevice_attribute attribute, const int default_value);
 };

@@ -212,9 +212,11 @@ class AgentVisibility:
             from .chat_settings import chat_effort, clean_options, selected_model
             options = clean_options(controller.state.get("options"))
             model = selected_model(controller)
+            from . import context_folder_host
             chat.update(model=(model or {}).get("id") or options["model"], effort=chat_effort(options, model),
                         efforts=effort_choices(model), approval=options["approval"], fast=options["fast"],
-                        consents={"trusted_scripts": bool(getattr(controller, "trusted_scripts", False))})
+                        consents={"trusted_scripts": bool(getattr(controller, "trusted_scripts", False))},
+                        context_folders=context_folder_host.summary(controller))
         return {"window": self.env.window_state(), "chat": chat, "angelo": self.env.describe()}
 
 

@@ -343,10 +343,10 @@ class DeferredWiringAndProgramTests(unittest.TestCase):
         looked = plan_schema.lookup('ACTIONS', list(new_kinds))
         self.assertEqual([a['kind'] for a in looked['actions']], list(new_kinds))
 
-        # LEAN_PLAN_BUDGET_BYTES <= 2800 stays unchanged (2664 B)!
+        # LEAN_PLAN_BUDGET_BYTES <= 2800 stays tight (2685 B including deferred angelo_coach_guide).
         lean_bytes = len(json.dumps(native_plan_schema(lean=True), separators=(',', ':')).encode())
         self.assertLessEqual(lean_bytes, LEAN_PLAN_BUDGET_BYTES)
-        self.assertEqual(lean_bytes, 2664)
+        self.assertEqual(lean_bytes, 2685)
 
         # Derived checks cover custom name + location for create_lathe and create_sweep
         prog = validate_program('angelo_scene_program', {

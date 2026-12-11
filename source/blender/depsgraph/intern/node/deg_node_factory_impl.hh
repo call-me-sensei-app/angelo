@@ -34,11 +34,20 @@ template<class ModeObjectType> int DepsNodeFactoryImpl<ModeObjectType>::id_recal
 template<class ModeObjectType>
 Node *DepsNodeFactoryImpl<ModeObjectType>::create_node(const ID *id,
                                                        const char *subdata,
-                                                       const StringRef name) const
+                                                       const StringRef name,
+                                                       LinearAllocator<> *allocator) const
 {
-  Node *node = new ModeObjectType();
+  Node *node;
+  if (allocator != nullptr) {
+    node = allocator->construct<ModeObjectType>().release();
+    node->arena_allocated = true;
+  }
+  else {
+    node = new ModeObjectType();
+    node->arena_allocated = false;
+  }
   node->type = type();
-  node->name = name;
+  node->set_name(name, allocator);
   node->init(id, subdata);
   return node;
 }

@@ -10,6 +10,7 @@
 
 namespace blender::deg {
 
+struct LinkedNode;
 struct Node;
 
 /* Settings/Tags on Relationship.
@@ -33,15 +34,16 @@ enum RelationFlag {
 
 /* B depends on A (A -> B) */
 struct Relation {
-  Relation(Node *from, Node *to, const char *description) : from(from), to(to), name(description)
+  Relation(LinkedNode *from, LinkedNode *to, const char *description)
+      : from(from), to(to), name(description)
   {
   }
 
   void unlink();
 
   /* the nodes in the relationship (since this is shared between the nodes) */
-  Node *from; /* A */
-  Node *to;   /* B */
+  LinkedNode *from; /* A */
+  LinkedNode *to;   /* B */
 
   /* relationship attributes */
   const char *name; /* label for debugging */

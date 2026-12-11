@@ -106,6 +106,11 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             for handle in stage.binding["writes"]:
                 original, staged = stage.originals[handle], stage.objects[handle]
                 resources = stage.changes.get(handle, set())
+                colliders = stage.binding.get("colliders")
+                if colliders is not None and colliders.is_contact_free(original) and (
+                        "modifiers" in resources or "kind:operator_run" in resources):
+                    raise ProgramError("Contact-free FLESH edit attempted to write modifiers; refusing to preserve "
+                                       "live FLESH colliders", code='INTERNAL_ERROR')
                 if resources & {"kind:transform_apply", "kind:origin_set"} and len(original.children):
                     raise ProgramError("Applying transforms or moving the origin would move this object's live children",
                                        code='UNSUPPORTED')
@@ -236,6 +241,9 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             stage_links.commit(stage, replaced, source_map)
             from .shape_key_sync import remap_staged_drivers
             remap_staged_drivers(stage, journals, new_objects, source_map, field_journal)
+            if stage.extras.get("cloth_refit_toggles"):
+                from .cloth_refit_export import commit_staged_toggles
+                commit_staged_toggles(stage, source_map, undo_journal)
             _adopt_names(replaced, field_journal)
             apply_renames(stage, field_journal)  # action_set RENAME, after names are adopted.
             owned_identities = capture_cleanup_identities(stage.owned_ids + list(stage.context.created_ids))

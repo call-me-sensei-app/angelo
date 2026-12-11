@@ -123,21 +123,43 @@ def destination_guard(controller, workspace, check):
 
 
 def drain_before_lifetime_edit(controller, workspace, check, measured):
-    """Exercise the same drain from RNA layer removal, ID deletion and a deep scene copy."""
+    """Exercise the same drain from RNA layer removal, ID deletion, held-input remap and a deep scene copy."""
     window = ui.main_window()
     scene = window.scene
     main_thread = get_ident()
-    for edit in ("background-layer", "target-delete", "full-scene-copy"):
+    for edit in ("background-layer", "target-delete", "held-input-remap", "full-scene-copy"):
         target = fx.plane(edit + " receiver")
         surface, _group, asked = nested_material(edit + " surface")
         target.data.materials.append(surface)
         background = None
+        remap_state = None
         if edit == "background-layer":
             background = bpy.data.scenes.new("Background set for the bake")
             layer = background.view_layers[0]
             layer_name = layer.name
             background.view_layers.new("Next render layer")
             scene.background_set = background
+        elif edit == "held-input-remap":
+            cycle_col = bpy.data.collections.new("Bake remap cycle")
+            scene.collection.children.link(cycle_col)
+            cycle_col.objects.link(target)
+            home = bpy.data.collections.new("Bake remap home")
+            scene.collection.children.link(home)
+            inner = bpy.data.collections.new("Bake remap kit inner")
+            inst_inner = bpy.data.objects.new("Bake remap inst inner", None)
+            inst_inner.instance_type = 'COLLECTION'
+            inst_inner.instance_collection = cycle_col
+            inner.objects.link(inst_inner)
+            kit = bpy.data.collections.new("Bake remap kit")
+            inst_kit = bpy.data.objects.new("Bake remap inst kit", None)
+            inst_kit.instance_type = 'COLLECTION'
+            inst_kit.instance_collection = inner
+            kit.objects.link(inst_kit)
+            outer = bpy.data.objects.new("Bake remap outer", None)
+            outer.instance_type = 'COLLECTION'
+            outer.instance_collection = kit
+            home.objects.link(outer)
+            remap_state = (cycle_col, home, kit, inner, outer, inst_kit, inst_inner)
         action = saved_exposure = None
         if edit == "full-scene-copy":
             saved_exposure = scene.cycles.film_exposure
@@ -169,6 +191,14 @@ def drain_before_lifetime_edit(controller, workspace, check, measured):
                         name = target.name
                         bpy.data.objects.remove(target, do_unlink=True)
                         assert bpy.data.objects.get(name) is None
+                    elif edit == "held-input-remap":
+                        cycle_col, home, kit, _inner, outer, _inst_kit, _inst_inner = remap_state
+                        target.user_remap(outer)
+                        check("held_input_remap_broke_cycle_keeping_outer_kit",
+                              outer.instance_collection == kit
+                              and outer not in cycle_col.objects[:]
+                              and outer in home.objects[:])
+                        bpy.context.view_layer.update()
                     else:
                         staged = {node.node_tree.name for node in surface.node_tree.nodes
                                   if node.type == 'GROUP' and node.node_tree.name.startswith("Angelo Bake ")}
@@ -199,6 +229,14 @@ def drain_before_lifetime_edit(controller, workspace, check, measured):
             if background is not None:
                 scene.background_set = None
                 bpy.data.scenes.remove(background)
+            if remap_state is not None:
+                cycle_col, home, kit, inner, outer, inst_kit, inst_inner = remap_state
+                for ob in (outer, inst_kit, inst_inner):
+                    if ob.name in bpy.data.objects:
+                        bpy.data.objects.remove(ob, do_unlink=True)
+                for col in (cycle_col, home, kit, inner):
+                    if col.name in bpy.data.collections:
+                        bpy.data.collections.remove(col)
         if edit == "full-scene-copy":
             try:
                 while not no_scratch(scene):

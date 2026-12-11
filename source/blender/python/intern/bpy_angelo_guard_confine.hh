@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 /** \file
  * The confinement of agent scripts, kept in C (doc/angelo/script_confinement.rst).
  *
@@ -22,12 +24,15 @@ struct Input;
 }
 
 struct bContext;
+enum class BLI_FileOperation;
 struct ID;
 struct PointerRNA;
 struct PropertyRNA;
 struct RenderEngine;
 struct StructRNA;
 struct wmOperatorType;
+
+bool BPY_angelo_guard_move_destination_refused(const char *from, const char *to, bool *r_rename_only);
 
 /** Register the confinement's audit hook (a C callback). Call before Python starts (`BPY_python_start`). */
 void BPY_angelo_guard_confine_install();
@@ -110,6 +115,10 @@ _object *BPY_angelo_guard_defer_if_confined(_object *function);
  * timer's identity), never to call or hand out the unwrapped callable. */
 _object *BPY_angelo_guard_deferred_function(_object *value);
 
+/** Why a confined thread may never call operator `ot` by its idname alone (programs, installs,
+ * preferences, grants), checked before binding operator properties so an unconditionally denied
+ * operator fails with its operator/grant refusal rather than a path-argument refusal. */
+const char *BPY_angelo_guard_operator_id_refusal(wmOperatorType *ot);
 /** Why a confined thread may not run operator `ot` with properties `ptr` (an English refusal), or null when it may
  * or the thread is not confined: the denied operators (programs, installs, preferences, grants), every file and
  * folder path property, and the file an operator writes from context (a text's, an image's, the render output). */
@@ -123,6 +132,11 @@ const char *BPY_angelo_guard_path_property_refusal(PropertyRNA *prop, const char
  * write from it); any other string may only lead down from where a writer joins it (no `..` part, leading separator,
  * drive or share). The refusal, or null (output.cc). */
 const char *BPY_angelo_guard_output_path_refusal(const PointerRNA *ptr, PropertyRNA *prop, const char *value);
+/** A confined thread setting `ptr[key] = value` via IDProperty subscript on `OperatorProperties`,
+ * `IDPropertyWrapPtr`, or a mapped path RNA property: refusal reason, or null. */
+const char *BPY_angelo_guard_subscript_path_refusal(const PointerRNA *ptr,
+                                                    const char *key,
+                                                    const char *value);
 /* Round 3 (the re-read of f9f24cc6ffd, "the data decides, not the place"): what a writer asks. Any thread, no GIL.
  * A writer judges a write iff any input its output path is built from is script-set (`script_set` of its owner and
  * property), or its owner is script-originated, or its job started inside a script region; then it asks
@@ -145,6 +159,15 @@ bool BPY_angelo_guard_current_value_is_agent_chosen(const ID *owner,
 /** Whether the data-block `id` was created, copied, appended or linked inside a script region (by its session
  * uid): every path value it holds counts as script-set. False for null. */
 bool BPY_angelo_guard_script_originated(const ID *id);
+/** Whether `id` is ineligible to derive S1 write roots: either script-originated OR loaded from any
+ * `.blend` file while `BLI_angelo_agent_origin_active()`. False for null. */
+bool BPY_angelo_guard_derived_ineligible(const ID *id);
+/** Whether the given `bUserAssetLibrary *` was added or modified by an agent / agent modal. */
+bool BPY_angelo_guard_asset_library_script_set(const void *library);
+/** Whether the specific Sequencer strip `strip` (or its property `prop`, e.g. "directory", "filepath",
+ * "sound", "proxy.directory", "proxy.filepath") was authored by an agent script or a script-opened
+ * file-picker/modal (or its owning `scene` is script-originated). Per-strip only: never taints other strips. */
+bool BPY_angelo_guard_strip_script_set(const ID *scene, uint64_t strip_uid, const char *prop);
 /** Whether a writer may write `path` (absolute, as expanded: frame, view, extension, templates), read from the
  * property `prop` of `data` in `owner` (the tag): what the person typed into THAT property (a typed pattern covers its
  * own expansions: frames, views, camera); then, when the path itself is the script's (`steering`: the stable chat
@@ -193,8 +216,8 @@ bool BPY_angelo_guard_number_pointer_refused(const char *what);
  * confined script, a number (an older caller's `as_pointer()`). Null with a Python error set otherwise. */
 void *BPY_angelo_guard_data_arg(_object *value, const StructRNA *type, const char *what);
 
-/** Whether a confined thread (depth, no GIL) is refused `path`; `write` for any change. For the file gate. */
-bool BPY_angelo_guard_path_refused(const char *path, bool write);
+/** Whether the file gate refuses the operation on a confined thread (depth, no GIL). */
+bool BPY_angelo_guard_path_refused(const char *path, BLI_FileOperation operation, int mode);
 
 /** Blender is reading preferences (true around the add-on reset of a read that loads them, false after): a cause
  * Strict script protection may turn off for (bpy_angelo_guard_strict.cc). Main thread. */
@@ -202,6 +225,5 @@ void BPY_angelo_guard_preferences_read(bool reading);
 /** Why a confined thread may not change the RNA definition of `srna` (register, unregister, redefine or remove a
  * property of Preferences, add-on preferences or the keymap), or null (the review of a121c9a, M2). */
 const char *BPY_angelo_guard_definition_refusal(const StructRNA *srna);
-
 
 }  // namespace blender

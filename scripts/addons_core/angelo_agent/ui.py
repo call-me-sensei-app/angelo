@@ -18,7 +18,7 @@ from bpy.types import AddonPreferences, Menu, Operator
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from . import console, docking, preferences_ui, chat_popovers, chat_titles, chat_view, saved_keys_ui, state_paths, native_suggestions, team_account_ui
-from . import antigravity_provider, antigravity_signin, gemini_subscription, script_access, shared_keys_ui
+from . import antigravity_provider, antigravity_signin, gemini_subscription, mcp_sessions, script_access, shared_keys_ui
 from . import agent_runtime, camera_preview_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, pending_delivery, preference_definitions, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
 from . import agent_changes_forget, approval_wait, changes_popup, chat_changes, chat_guard, chat_pending, chat_start_states, chat_workspace_notice, conversations_ui, edit_tool_hold, goal_loop, main_wake, model_picker_ui, layout_hold, timer_jobs
 from .ui_kit import paragraph   # Dialog sentences wrap, so a longer translation is never clipped.
@@ -37,7 +37,7 @@ from .connections import ConnectionStore
 from .catalogs import ModelCatalogs
 from .api_connections import ApiConnections, clean_key
 from .provider_registry import (CODING, GENAI, GROUPS, SPECS, MODE_BY_CONNECTION, plan_terms, billing_label, runtime_kind,
-    HTTP_MODES, PROVIDER_NAMES, provider_choice_items, methods, custom_provider, is_coding, is_endpoint, is_native_signin, is_team, spec_for, uses_key)
+    HTTP_MODES, PROVIDER_NAMES, provider_choice_items, methods, custom_provider, is_coding, is_endpoint, is_mcp, is_native_signin, is_team, spec_for, uses_key)
 from .references import FILE_FILTER, FILE_TYPES
 from .storage import connection_directory as persistent_connection_directory
 from .display_text import Text, error_message, shown
@@ -185,25 +185,23 @@ def connection_status(record):
         return team_account_ui.status(record)
     if record["mode"] in HTTP_MODES:
         result = _api_connections.results.get(record["id"])
-        if result:
-            return result.message
-        if _memory_keys.get(record["id"]):
-            return Text(n_("Key configured · not verified"))
-        return saved_keys_ui.missing_key_status(record["id"]) or Text(n_("Enter API key to connect"))
+        return result.message if result else (Text(n_("Key configured · not verified")) if _memory_keys.get(record["id"]) else saved_keys_ui.missing_key_status(record["id"]) or Text(n_("Enter API key to connect")))
     if record["mode"] == "claude_api":
-        if _memory_keys.get(record["id"]):
-            return Text(n_("API key configured"))
-        return saved_keys_ui.missing_key_status(record["id"]) or Text(n_("Not connected"))
+        return Text(n_("API key configured")) if _memory_keys.get(record["id"]) else (saved_keys_ui.missing_key_status(record["id"]) or Text(n_("Not connected")))
+    if is_mcp(record["mode"]):
+        return _authentication.status.get(record["id"]) if record["id"] in _authentication.running else (mcp_sessions.connection_status(record) or _authentication.status.get(record["id"], Text(n_("Not connected"))))
     identity = record["mode"] if record["reuse_native"] else record["id"]   # Gemini: only while eligible (gated).
     return gemini_subscription.gated(record["mode"], _authentication.status.get(identity, Text(n_("Not connected"))))
 
 
 def connection_ready(record):
-    if is_endpoint(record["mode"]):   # Signed in with a seat, the endpoint still offered and the person's key in memory.
-        from . import endpoint_ui, personal_endpoint_ui   # A person's own server: the policy, and its key if it has one.
+    if is_endpoint(record["mode"]):
+        from . import endpoint_ui, personal_endpoint_ui
         return (personal_endpoint_ui if record.get("personal_endpoint") else endpoint_ui).ready(record)
-    if is_team(record["mode"]):  # Signed in with a seat, the provider offered and (coding) a grant key in memory.
+    if is_team(record["mode"]):
         return team_account_ui.ready(record) and (not is_coding(record) or bool(_memory_keys.get(record["id"])))
+    if is_mcp(record["mode"]):
+        return mcp_sessions.connection_ready(record)
     if record["mode"] in HTTP_MODES:
         result = _api_connections.results.get(record["id"])
         return bool(_memory_keys.get(record["id"]) and result and result.state == "verified" and result.models)
@@ -348,10 +346,7 @@ def connection_settings(mode, prefs=None, record=None):
         "auth_directory": connection_directory(),
     }
     if record:
-        settings["reuse_codex_login"], settings["extended_context_1m"] = record["reuse_native"], record.get("extended_context_1m") is True
-        settings["connection_id"] = None if record["reuse_native"] else record["id"]
-        settings["model"] = migrate_model(record.get("model") or "", record["mode"])
-        settings["native_profile"] = record.get("native_profile")
+        settings.update(reuse_codex_login=record["reuse_native"], extended_context_1m=record.get("extended_context_1m") is True, connection_id=None if record["reuse_native"] else record["id"], record=record, model=migrate_model(record.get("model") or "", record["mode"]), native_profile=record.get("native_profile"))
     return settings
 
 
@@ -463,7 +458,7 @@ def draw_ai_providers(layout, context):
             row = box.row()
             row.label(text=record["name"], icon='KEY_HLT' if uses_key(record["mode"]) else 'USER')
             if connection_ready(record):
-                row.label(text="Available in chat" if group == CODING else "Key verified", icon='CHECKMARK')
+                row.label(text="Available in chat" if group == CODING else ("Connected (MCP)" if is_mcp(record["mode"]) else "Key verified"), icon='CHECKMARK')
             if not spec_for(record["mode"]).get("connect_only"):   # A Connect-only subscription has no form to edit.
                 (edit := row.operator("angelo.new_connection", text="", icon='GREASEPENCIL')).connection_id, edit.group = record["id"], group
             row.operator("angelo.connection_menu", text="", icon='DOWNARROW_HLT').connection_id = record["id"]
@@ -605,7 +600,7 @@ def replace_connection_key(record, secret, check=True):   # check=False: depende
     _api_connections.invalidate(identity)
     _memory_keys[identity] = secret
     if mode and "connection_form" in globals():
-        connection_form.set_memory_route(identity, mode)
+        connection_form.set_memory_route(identity, mode, record=record)
     runtime_bindings.retire_connection(identity)   # Its children end whichever chats are open (worker chats' too).
     shared_keys_ui.share(identity, check=check)   # Connections that use this key (shared_keys) get the new one too.
 
@@ -632,16 +627,14 @@ class ANGELO_OT_new_connection(Operator):
     connection_id: StringProperty(options={'SKIP_SAVE'})
     group: EnumProperty(name="Connection group", items=GROUPS, default=CODING, update=connection_form.new_connection_group_changed)
     provider: EnumProperty(name="Provider", items=new_connection_providers, update=connection_form.new_connection_provider_changed)
-    method: EnumProperty(name="Connect with", items=[("SUBSCRIPTION", "Subscription", "Sign in through the provider"),
-                                                       ("API_KEY", "API key", "Use your own API key")], default="SUBSCRIPTION",
-                         update=connection_form.new_connection_method_changed)
+    method: EnumProperty(name="Connect with", items=[("SUBSCRIPTION", "Subscription", "Sign in through the provider"), ("API_KEY", "API key", "Use your own API key")], default="SUBSCRIPTION", update=connection_form.new_connection_method_changed)
+    region: EnumProperty(name="Region", items=connection_form.alibaba_region_items, options={'SKIP_SAVE'}, update=connection_form.new_connection_workspace_changed)
+    workspace_id: StringProperty(name="Workspace ID", description="Alibaba Cloud Model Studio workspace ID (for example llm-xxxxxxxx)", options={'SKIP_SAVE'}, update=connection_form.new_connection_workspace_changed)
     connection_name: StringProperty(name="Name", description="Optional name for this connection", options={'SKIP_SAVE'})
     api_key: StringProperty(name="API key", subtype='PASSWORD', options={'SKIP_SAVE'}, update=connection_form.new_connection_api_key_changed)
-    key_source: EnumProperty(name="API key from", items=shared_keys_ui.key_source_items, options={'SKIP_SAVE'},
-                             update=connection_form.new_connection_key_source_changed,
-                             description="One API key can serve several connections of the same account")
-    remember_key: BoolProperty(name=saved_keys_ui.TEXT.remember, default=True, options={'SKIP_SAVE'},
-                               description=saved_keys_ui.TEXT.remember_description)
+    api_secret: StringProperty(name="API secret", subtype='PASSWORD', options={'SKIP_SAVE'}, update=connection_form.new_connection_api_key_changed)
+    key_source: EnumProperty(name="API key from", items=shared_keys_ui.key_source_items, options={'SKIP_SAVE'}, update=connection_form.new_connection_key_source_changed, description="One API key can serve several connections of the same account")
+    remember_key: BoolProperty(name=saved_keys_ui.TEXT.remember, default=True, options={'SKIP_SAVE'}, description=saved_keys_ui.TEXT.remember_description)
     advanced: BoolProperty(name="Advanced", default=False, options={'SKIP_SAVE'})
     model: StringProperty(name="Model", options={'SKIP_SAVE'})
     runtime_path: StringProperty(name="Executable", subtype='FILE_PATH', options={'SKIP_SAVE'})
@@ -660,6 +653,7 @@ class ANGELO_OT_new_connection(Operator):
             self.group = spec_for(record["mode"])["group"]
             self.provider, self.method = record["provider"], record["method"]
             self.connection_name, self.model = record["name"], record.get("model") or ""
+            self.workspace_id, self.region = record.get("workspace_id") or "", record.get("region") or "ap-southeast-1"
             self.remember_key = saved_keys_ui.is_remembered(record["id"]) is not False
         self.extended_context_1m = (record.get("extended_context_1m") is True) if record else False
         choice = shared_keys_ui.initial_choice(record)
@@ -690,13 +684,11 @@ class ANGELO_OT_new_connection(Operator):
             if method == "API_KEY" and shared_keys_ui.offers_choice(self, mode):
                 layout.prop(self, "key_source")
             if method == "API_KEY" and shared_keys_ui.chosen_source(self, mode):
-                paragraph(layout, iface_("Both connections use one key and one bill; replacing the key there changes "
-                                         "it here too."), 420)
+                paragraph(layout, iface_("Both connections use one key and one bill; replacing the key there changes it here too."), 420)
             else:
-                layout.prop(self, "api_key", text="New API key" if self.connection_id else "API key")
+                connection_form.draw_key_fields(self, layout, mode)
                 terms = plan_terms(mode)
-                paragraph(layout, iface_("Leave the key blank to keep the current credential.") if self.connection_id else
-                          iface_(terms["note"]) if terms else iface_("API usage is billed to your API account."), 420)
+                paragraph(layout, iface_("Leave the key blank to keep the current credential.") if self.connection_id else iface_(terms["note"]) if terms else iface_("API usage is billed to your API account."), 420)
                 if mode == "codex_api":
                     paragraph(layout, iface_("The Codex CLI stores this key in its own OS keyring."), 420)
                 elif saved_keys_ui.available():
@@ -705,10 +697,9 @@ class ANGELO_OT_new_connection(Operator):
                     paragraph(layout, iface_("Off: memory only; enter it again after restarting."), 420)
                 else:
                     paragraph(layout, shown(saved_keys_ui.unavailable_reason()), 420)
-                if mode in HTTP_MODES:
-                    paragraph(layout, iface_("Connection checks never generate content or consume inference tokens."), 420)
-                if mode == "seedream_api":
-                    paragraph(layout, iface_("BytePlus Singapore key. Verification is deferred until generation."), 420)
+                connection_form.draw_provider_extras(self, identity, layout, mode, paragraph)
+        elif is_mcp(mode):
+            paragraph(layout, mcp_sessions.sheet_subscription_note(mode, bool(self.connection_id)), 420)
         else:
             service = "ChatGPT" if self.provider == "OPENAI" else "Claude"
             if not self.connection_id and _authentication.status.get(mode, "").startswith("Connected to "):
@@ -726,7 +717,7 @@ class ANGELO_OT_new_connection(Operator):
 
     def execute(self, context):
         bound, secret, self.api_key = connection_form.take_form_secret(self)
-        if refused := report_refusal(self):   # Before any key is replaced or record saved (the one rule).
+        if refused := report_refusal(self):
             return refused
         record = connections().records.get(self.connection_id)
         if self.connection_id and not record:
@@ -745,24 +736,26 @@ class ANGELO_OT_new_connection(Operator):
         if source or not key_mode:
             secret = ""   # The key field is hidden while another connection's key or a native sign-in is chosen.
         elif key_mode and not secret and (not record or record.get("key_from")):
-            self.report({'ERROR'}, rpt_("Enter an API key to create this connection") if not record
-                        else rpt_("Enter an API key for this connection, or choose a connection whose key it uses"))
+            self.report({'ERROR'}, rpt_("Enter an API key to create this connection") if not record else rpt_("Enter an API key for this connection, or choose a connection whose key it uses"))
             return {'CANCELLED'}
         if secret:
             try:
-                secret = connection_form.enforce_form_key(mode, secret, bound)
+                ws, reg = (record.get("workspace_id") or "", record.get("region") or "") if record else (getattr(self, "workspace_id", ""), getattr(self, "region", ""))
+                secret = connection_form.enforce_form_key(mode, secret, bound, workspace_id=ws, region=reg)
                 if record and connection_in_use(record["id"]):
                     raise RuntimeError(Text(n_("Stop this connection's active turns before replacing its API key")))
             except (ValueError, RuntimeError) as error:
                 self.report({'ERROR'}, error_message(error))
                 return {'CANCELLED'}
-        if record:
-            record["name"], record["model"], record["extended_context_1m"] = self.connection_name.strip()[:64] or record["name"], migrate_model(self.model.strip(), record["mode"]), (getattr(self, "extended_context_1m", False) is True) and self.group == CODING
-            connections().save()
-        else:
-            native_mode = "codex_subscription" if self.provider == "OPENAI" else "claude_subscription"
-            reuse = is_native_signin(mode) and self.reuse_existing and _authentication.status.get(native_mode, "").startswith("Connected to ")
-            record = connections().add(self.provider, self.method, self.connection_name, self.model, reuse_native=reuse, group=self.group, extended_context_1m=(getattr(self, "extended_context_1m", False) is True))
+        try:
+            if record:
+                connection_form.update_record_fields(self, record, migrate_model, CODING)
+                connections().save()
+            else:
+                record = connections().add(**connection_form.new_record_kwargs(self, mode, _authentication.status, is_native_signin))
+        except ValueError as error:
+            self.report({'ERROR'}, error_message(error))
+            return {'CANCELLED'}
         if self.runtime_path and preferences() and is_coding(record) and runtime_kind(record["mode"]) in ("codex", "claude"):
             setattr(preferences(), "codex_path" if runtime_kind(record["mode"]) == "codex" else "claude_path", self.runtime_path)
         mode = record["mode"]
@@ -889,10 +882,11 @@ class ANGELO_OT_connection_signin(Operator):
 
     def execute(self, context):
         record = connections().records.get(self.connection_id)
-        if not record or not is_native_signin(record["mode"]) or any((c.busy and c.state.get("connection_id") == self.connection_id)
-                or any(job.connection_id == self.connection_id for job in c.delegate_jobs.values()) for c in _controllers.values()):
-            self.report({'ERROR'}, rpt_("Stop this connection's active turns before reconnecting"))
+        if not record or not is_native_signin(record["mode"]):
             return {'CANCELLED'}
+        if refused := report_refusal(self): return refused
+        if connection_in_use(self.connection_id):
+            self.report({'ERROR'}, rpt_("Stop this connection's active turns before reconnecting")); return {'CANCELLED'}
         identity = record["mode"] if record["reuse_native"] else record["id"]
         try:
             _authentication.start(record["mode"], connection_settings(record["mode"], record=record), state_directory(), login=True, identity=identity)
@@ -956,8 +950,9 @@ class ANGELO_OT_connection_remove(Operator):
         if record and saved_keys_ui.uses_saved_key(record):
             saved_keys_ui.forget(self.connection_id)
         runtime_bindings.retire_connection(self.connection_id)   # Every worker's children of it end, a closed chat's too.
-        if record and record["mode"] == gemini_subscription.MODE:   # Its own home is signed out and removed.
+        if record and record["mode"] == gemini_subscription.MODE:
             antigravity_signin.sign_out_later(connection_settings(record["mode"], record=record))
+        elif record and is_mcp(record["mode"]): mcp_sessions.forget(record["id"], connection_directory())
         worker_consent_lead.changed()   # Its hosted chats' consent ends with the key.
         preferences_ui.redraw()
         return {'FINISHED'}
@@ -1787,6 +1782,7 @@ def pump():
                     _memory_keys.pop(identity, None)
                     saved_keys_ui.discard(identity)  # The removing instance deletes the saved key.
                     _api_connections.invalidate(identity)
+                    mcp_sessions.end_attempts(identity); mcp_sessions.settle(identity, keep=False)
                     catalogs().invalidate(identity)
                     runtime_bindings.retire_connection(identity)   # Removed by another instance: its children end here too.
                     for controller in _controllers.values():
@@ -1795,7 +1791,7 @@ def pump():
                             controller.api_key = ""
                             controller.connection_error = True
                 for identity, record in store.records.items():
-                    if record != previous.get(identity) and record["mode"] in {"codex_subscription", "codex_api", "claude_subscription"}:
+                    if record != previous.get(identity) and (record["mode"] in {"codex_subscription", "codex_api", "claude_subscription"} or (is_mcp(record["mode"]) and not bpy.app.background)):
                         scope = record["mode"] if record["reuse_native"] else identity
                         if scope not in _authentication.running:
                             try:
@@ -1839,6 +1835,8 @@ def pump():
                     if _authentication.attempt(identity) != attempt: continue
                     mode = _authentication.modes.get(identity, identity)
                     record = connections().records.get(identity)
+                    if is_mcp(mode):
+                        from . import studio; studio.redraw(); continue
                     status = _authentication.status.get(identity, "")
                     if identity == mode and native_suggestions.usable(status):
                         # Discovery only suggests; already-bound chats refresh their models.
@@ -1929,9 +1927,9 @@ def pump():
             # A sign-in failure shows Connect in the chat (chat_welcome); Preferences never opens by itself.
             _controller.setup_required = False
             if housekeeping:
-                from . import quick_connect
-                if quick_connect.pump(sys.modules[__name__]):
-                    console.redraw_chats(controllers)  # The chat's connect card.
+                from . import quick_connect, write_refusal_notice
+                if bool(quick_connect.pump(sys.modules[__name__])) | bool(write_refusal_notice.drain(controllers)):
+                    console.redraw_chats(controllers)  # The chat's connect or write-refusal card.
             for window in live_windows.windows(bpy.context.window_manager):
                 for area in live_windows.areas(window):
                     if console.is_chat(area):
@@ -1974,8 +1972,7 @@ def document_load_pre(filepath, *_args):
     view_cache.clear()
     change_feed.document_reset("load")
     agent_workspace_ui._approval_reviews.clear()
-    from .native_preview_images import clear
-    clear()
+    from .native_preview_images import clear; clear()
     agent_target_labels.clear()
     from .memory_project_ui import clear
     clear()
@@ -2011,14 +2008,14 @@ def document_save_post(_):
 
 def invalidate_workspace_state(reason):
     """Undo replaces live IDs; invalidate observations and historical handles."""
-    from . import scene_queries, agent_workspace_ui, change_feed, view_cache, agent_target_labels
+    from . import scene_queries, agent_workspace_ui, change_feed, view_cache, agent_target_labels, write_roots
     scene_queries.invalidate()
     view_cache.clear()
     change_feed.document_reset(reason)
     agent_workspace_ui._approval_reviews.clear()
-    from .native_preview_images import clear
-    clear()
+    from .native_preview_images import clear; clear()
     agent_target_labels.clear()
+    write_roots.on_undo_redo()
     for controller in tuple(c for c in _controllers.values()  # Not a worker's, bound or hosted in it (worker_mirror).
                             if not getattr(c, "remote_executor", None) and not getattr(c, "hosted_in_worker", False)):
         controller.cancel_tools("Native state changed by " + reason + "; uncommitted work was cancelled")  # i18n: tool-result error returned to the model
@@ -2090,6 +2087,7 @@ def register():
     connections()   # The sign-in checks start in start_native_checks, once the guard knows Angelo's own folders.
     # Prompt-free loads on the saved-key worker (Keychain, Credential Manager or keyring); results apply in pump().
     saved_keys_ui.start(sys.modules[__name__], background=bpy.app.background)
+    mcp_sessions.configure_host(bpy.app.background, bpy.app.translations.pgettext_iface, bpy.app.translations.locale)
     team_account_ui.register()  # A stored team sign-in resumes on its worker; team connections appear in pump().
     from . import providers_page_endpoints, providers_page_personal
     providers_page_endpoints.register()   # The organization's model servers' key sheet and Test connection.
@@ -2138,7 +2136,7 @@ def start_native_checks():
         except Exception:
             _authentication.status[mode] = Text(n_("Native runtime unavailable"))
     for record in connections().records.values():
-        if not record["reuse_native"] and record["mode"] in OWN_PROFILE_MODES:
+        if not record["reuse_native"] and (record["mode"] in OWN_PROFILE_MODES or (is_mcp(record["mode"]) and not bpy.app.background)):
             try:
                 _authentication.start(record["mode"], connection_settings(record["mode"], record=record), state_directory(), identity=record["id"])
             except Exception:
@@ -2222,8 +2220,9 @@ def unregister():
     for keymap, item in _keymaps:
         keymap.keymap_items.remove(item)
     _keymaps.clear()
-    from . import snapshot_service
+    from . import snapshot_service, write_roots
     snapshot_service.stop()  # Uncommitted ingestion is discarded; full copies stay authoritative.
+    write_roots.revoke_all()
     for controller in _controllers.values():
         controller.close()
         _sessions.update(controller.state)

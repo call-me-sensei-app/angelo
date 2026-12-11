@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "BLI_session_uid.hh"
 
 /** \file
@@ -50,7 +52,17 @@ struct ViewLayerRuntime {
   Vector<Base *> object_bases_array;
   CacheMutex object_bases_array_mutex;
 
-  ObjectBasesMap *object_bases_hash = nullptr;
+  /* Atomic acquire/release pointer so parallel `BKE_object_eval_eval_base_flags` lookups on
+   * weak-memory architectures (ARM64) never race with lazy initialization in
+   * `view_layer_bases_hash_create`. */
+  std::atomic<ObjectBasesMap *> object_bases_hash{nullptr};
+
+  void free_object_bases_hash()
+  {
+    if (ObjectBasesMap *hash = object_bases_hash.exchange(nullptr, std::memory_order_acq_rel)) {
+      MEM_delete(hash);
+    }
+  }
 };
 
 /**

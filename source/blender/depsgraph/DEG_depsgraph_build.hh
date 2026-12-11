@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include "BLI_span.hh"
 
 /* ************************************************* */
@@ -80,6 +82,35 @@ void DEG_relations_tag_update(Main *bmain);
  * #DEG_relations_tag_update when \a scene is nullptr.
  */
 void DEG_relations_tag_update_for_scene(Main *bmain, const Scene *scene);
+
+/**
+ * Angelo: descriptor for an ID removed from `Main`, carried to registered depsgraphs for
+ * fail-closed incremental removal without a full graph rebuild.
+ */
+struct DEGRemovedID {
+  const ID *id;
+  uint32_t session_uid;
+  short id_type;
+};
+
+/**
+ * Angelo: notify registered depsgraphs that the given IDs have been unlinked/removed from
+ * `bmain`, enabling incremental removal when no surviving node depends on them.
+ */
+void DEG_relations_tag_ids_removed(Main *bmain, Span<DEGRemovedID> removed_ids);
+
+/**
+ * Angelo: ensure relations update is tagged after an ID-deletion batch while preserving
+ * incremental removal mode on graphs that already received #DEG_relations_tag_ids_removed
+ * without any intervening full-rebuild tag.
+ */
+void DEG_relations_tag_update_for_deleted_ids(Main *bmain);
+
+/**
+ * Angelo: returns true when incremental removal may have shifted ViewLayer `base_index`
+ * values since the last full graph build.
+ */
+bool DEG_view_layer_base_indices_shifted(const Depsgraph *graph);
 
 /* Add Dependencies  ----------------------------- */
 

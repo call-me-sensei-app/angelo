@@ -605,7 +605,7 @@ class SeedanceVideoTests(unittest.TestCase):
                          ("byteplus", model, "720p", 10))
 
     def test_fal_seedance_2_5_flash_and_2_0_mini_and_2_5_4k(self):
-        self.assertEqual(fal_models.SCHEMAS_READ, "2026-12-03")
+        self.assertEqual(fal_models.SCHEMAS_READ, "2026-12-10")
         self.assertIn("4k", fal_models.MODELS["seedance-2.5"]["resolutions"])
         self.assertEqual(flow_prices.rate("fal_api", "seedance-2.5", "4k"), 1.84)
         self.assertEqual(flow_prices.estimate("fal_team", "seedance-2.5", {"resolution": "4k", "duration": 5}), 9.20)
@@ -630,14 +630,48 @@ class SeedanceVideoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fal_models.request("seedance-2.0-mini", "x", {"duration": 16})   # Max 15s
 
+    def test_fal_happy_wan_and_prime_capabilities_and_pricing(self):
+        for model, prefix, rates, ref_720_5_5 in (
+            ("happy-wan", "alibaba/happy-wan", {"480p": 0.05, "720p": 0.10, "1080p": 0.20}, 1.00),
+            ("happy-wan-prime", "alibaba/happy-wan/prime", {"480p": 0.068, "720p": 0.14, "1080p": 0.28}, 1.12),
+        ):
+            for mode in ("fal_api", "fal_team"):
+                for res, usd in rates.items():
+                    self.assertEqual(flow_prices.rate(mode, model, res), usd)
+                self.assertAlmostEqual(
+                    flow_prices.estimate(mode, model, {"resolution": "720p", "duration": 5, "reference_video_seconds": 5}),
+                    ref_720_5_5, places=4,
+                )
+            ep, body = fal_models.request(model, "Lanterns sway in the breeze",
+                                          {"resolution": "1080p", "duration": 45, "aspect": "21:9", "audio": True})
+            self.assertEqual((ep, body["duration"], body["aspect_ratio"], body["audio"]),
+                             (prefix + "/text-to-video", 45, "21:9", True))
+            ep_i, body_i = fal_models.request(model, "Camera glides forward", {"duration": 12}, first=URL, last=URL)
+            self.assertEqual((ep_i, body_i["start_image_url"], body_i["end_image_url"]),
+                             (prefix + "/image-to-video", URL, URL))
+            for kwargs in ({}, {"first": URL}, {"references": [URL]}):
+                with self.assertRaises(ValueError):
+                    fal_models.request(model, "", {"duration": 5}, **kwargs)   # Prompt required in all 3 modes
+            for bad_duration in (1, 46):
+                with self.assertRaises(ValueError):
+                    fal_models.request(model, "x", {"duration": bad_duration})
+            handle = fal_queue.checked_handle(prefix + "/text-to-video", {
+                "request_id": "019a1b2c-3d4e-7f80-9a1b-2c3d4e5f6a7b",
+                "status_url": "https://queue.fal.run/alibaba/happy-wan/requests/019a1b2c-3d4e-7f80-9a1b-2c3d4e5f6a7b/status",
+                "response_url": "https://queue.fal.run/alibaba/happy-wan/requests/019a1b2c-3d4e-7f80-9a1b-2c3d4e5f6a7b",
+                "cancel_url": "https://queue.fal.run/alibaba/happy-wan/requests/019a1b2c-3d4e-7f80-9a1b-2c3d4e5f6a7b/cancel",
+            })
+            self.assertEqual(handle.endpoint, prefix + "/text-to-video")
+
 
 class ThreeDModelsAndBalanceTests(unittest.TestCase):
     def test_meshy_7_1_promoted_to_default_and_legacy_kept(self):
         for mode in ("meshy_api", "meshy_team"):
             models = SPECS[mode]["models"]
-            self.assertEqual([m["id"] for m in models], ["meshy-7.1", "meshy-7"])
+            self.assertEqual([m["id"] for m in models], ["meshy-7.1", "meshy-t3-preview", "meshy-7"])
             self.assertTrue(models[0]["default"])
             self.assertFalse(models[1]["default"])
+            self.assertFalse(models[2]["default"])
 
     def test_tripo_usd_balance_and_legacy_fallback(self):
         usd_str = check_connection("tripo_api", "tcli_test", lambda r: {"code": 0, "data": {"balance_amount": "24.50", "currency": "USD"}})
@@ -846,11 +880,12 @@ class ThreeDModelsAndBalanceTests(unittest.TestCase):
 
 
 class CanonicalModelRoutesTests(unittest.TestCase):
-    def test_all_11_canonical_families_match_registry(self):
+    def test_all_canonical_families_match_registry(self):
         expected = {
             "bytedance/seedream-5.5", "bytedance/seedream-5.0-pro", "bytedance/seedream-5.0-flash",
             "bytedance/seedance-2.5", "bytedance/seedance-2.5-flash", "bytedance/seedance-2.0",
             "bytedance/seedance-2.0-fast", "bytedance/seedance-2.0-mini",
+            "alibaba/happy-wan", "alibaba/happy-wan-prime",
             "tripo/p2", "tripo/3.1", "meshy/7.1",
         }
         self.assertEqual(set(model_routes.CANONICAL_MODELS), expected)

@@ -5,7 +5,7 @@
 Run by ``run_native_suites.py --include test_blender_script_operator_time`` (BACKGROUND). Every script runs through
 ``BlenderExecutor.execute("angelo_execute_python")``. It proves in the real Blender:
 
-* a script's real ``bpy.ops`` calls are counted and named in a scene of 4,000 objects, where forty adds take over a
+* a script's real ``bpy.ops`` calls are counted and named in a scene of 4,000 objects, where eighty adds take over a
   second and the result states Blender's fact; the same objects made through ``bpy.data`` get no ``bpy_ops`` at all;
 * a script that fails after operator calls still says where its time went;
 * with the Boolean observer stacked: an applied Boolean is both measured and counted;
@@ -92,18 +92,18 @@ def script(code):
 
 def counted():
     fresh(4000)
-    result, _ms = script("import bpy\n" + CUBES % 40 + "bpy.ops.object.shade_smooth()\nresult = {'ok': True}\n")
+    result, _ms = script("import bpy\n" + CUBES % 80 + "bpy.ops.object.shade_smooth()\nresult = {'ok': True}\n")
     facts = result.get("bpy_ops") or {}
     check("real_operator_calls_are_counted_and_named",
-          result.get("success") and facts.get("calls") == 41
-          and facts.get("costliest", [[None]])[0][:2] == ["mesh.primitive_cube_add", 40]
+          result.get("success") and facts.get("calls") == 81
+          and facts.get("costliest", [[None]])[0][:2] == ["mesh.primitive_cube_add", 80]
           and ["object.shade_smooth", 1] in [row[:2] for row in facts.get("costliest", [])], result=facts)
-    check("forty_adds_at_4000_objects_take_over_a_second_and_state_the_cost_fact",
+    check("eighty_adds_at_4000_objects_take_over_a_second_and_state_the_cost_fact",
           facts.get("seconds", 0) >= script_operator_time.NOTE_SECONDS
           and facts.get("cost") == script_operator_time.COST, result=facts)
     report["observed"]["ms_per_primitive_add_at_4000"] = round(
-        sum(row[2] for row in facts.get("costliest", []) if row[0] == "mesh.primitive_cube_add") / 40 * 1000, 2)
-    report["observed"]["seconds_40_adds_at_4000"] = facts.get("seconds")
+        sum(row[2] for row in facts.get("costliest", []) if row[0] == "mesh.primitive_cube_add") / 80 * 1000, 2)
+    report["observed"]["seconds_80_adds_at_4000"] = facts.get("seconds")
     fresh(4000)
     data, ms = script("import bpy\n" + DATA % 40 + "result = {'ok': True}\n")
     check("objects_made_through_bpy_data_state_no_operators", data.get("success") and "bpy_ops" not in data,

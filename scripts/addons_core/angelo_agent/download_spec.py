@@ -32,15 +32,11 @@ FOLDER = ("assets", "downloads")
 
 DOWNLOAD_TOOLS = [{
     "name": NAME,
-    "description": "After the person approves on a card, download one file from an https link into the project's "
-                   "assets/downloads folder (an unsaved file's own temporary folder until it is saved) and return "
-                   "its path (relative to the project, or full while unsaved), the full file path, size and "
-                   "SHA-256. kind is what the file must be, checked from its bytes: texture or image (PNG, JPEG, "
-                   "WebP, TIFF, BMP, GIF, EXR, HDR, KTX2, DDS), hdri (HDR or EXR), model (glTF/GLB, FBX, OBJ, "
-                   "STL, PLY, USD, Alembic, Collada, .blend), "
-                   "audio (WAV, MP3, OGG, FLAC, AIFF, M4A) or other (any data; never a program or script). name is "
-                   "the file name to use; the extension comes from the checked type. Public addresses only, at most "
-                   "%d MB and %d seconds. The file is not opened, run or imported: import it with another tool."
+    "description": "After card approval, download 1 public https file into assets/downloads (or temp folder while "
+                   "unsaved) and return path, full path, size, SHA-256. kind checked from bytes: texture/image "
+                   "(PNG/JPEG/WebP/TIFF/BMP/GIF/EXR/HDR/KTX2/DDS), hdri (HDR/EXR), model (glTF/GLB/FBX/OBJ/STL/PLY/"
+                   "USD/Alembic/Collada/.blend), audio (WAV/MP3/OGG/FLAC/AIFF/M4A), other (data only; never scripts/"
+                   "programs). name sets filename (ext from checked type). Max %d MB / %d s. Not opened/run/imported."
                    % (MAX_BYTES // (1024 * 1024), int(TIME_LIMIT_S)),
     "inputSchema": {"type": "object", "properties": {
         "url": {"type": "string", "minLength": 9, "maxLength": MAX_URL_BYTES,

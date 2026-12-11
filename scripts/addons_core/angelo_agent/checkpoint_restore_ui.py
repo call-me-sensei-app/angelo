@@ -10,7 +10,7 @@ After a real scene load, independent failures are partial recovery, not no-ops.
 from pathlib import Path
 
 from . import change_clock, checkpoint_images, checkpoint_store_text, display_text, restored_document, save_failure, \
-    ui_text
+    ui_text, write_roots
 from .checkpoint_review_ui import checkpoint_review, mark_scene_history as _mark_scene_history, restore_outcome
 from .restore_host import (RestoreResources as _RestoreResources, diagnostic_text as _diagnostic,
                            error_text as _error, note_pixels as _note_pixels, quiesce_jobs as _quiesce_jobs,
@@ -389,3 +389,5 @@ def execute_restore(ui, operator):
             operator.report({'WARNING'}, ui_text.rpt_("An add-on's file handler raised an error during Restore; "
                                                       "see the system console for details"))
         ui._restoring_snapshot = False
+        if opened or native_ran:
+            write_roots.on_snapshot_restored(getattr(ui, 'bpy', None))

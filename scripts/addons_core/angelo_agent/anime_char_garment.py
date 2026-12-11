@@ -42,7 +42,7 @@ def _conform_outside_body(bm, body_bvh, clearance_m):
                     step = max(margin - signed, margin * 0.6)
                     v.co = v.co + (radial if pass_idx >= 5 else (norm + radial).normalized()) * step
                 pushed.add(v)
-        # Check face centroids across convex curves (bust, knee, toe) so bridging tris never clip body
+        # Check face centroids & deeply bridging edge midpoints (capped step avoids shoulder-pad spikes!)
         for f in bm.faces:
             c = f.calc_center_median()
             loc, norm, _idx, _dist = body_bvh.find_nearest(c)
@@ -58,6 +58,21 @@ def _conform_outside_body(bm, body_bvh, clearance_m):
                 for v in f.verts:
                     v.co += delta
                     pushed.add(v)
+        for e in bm.edges:
+            mid = (e.verts[0].co + e.verts[1].co) * 0.5
+            loc, norm, _idx, _dist = body_bvh.find_nearest(mid)
+            if loc is None:
+                continue
+            signed = (mid - loc).dot(norm)
+            if signed < -0.0012:
+                any_clipped = True
+                push_dir = norm if norm.length > 1e-6 else Vector((mid.x, mid.y, 0.0)).normalized()
+                if push_dir.length < 1e-6:
+                    push_dir = Vector((0.0, -1.0, 0.0))
+                delta = push_dir * min(0.006, 0.65 * (margin - signed))
+                for v in e.verts:
+                    v.co += delta
+                    pushed.add(v)
         if pass_idx == 0 and pushed:
             updates = {}
             for v in pushed:
@@ -68,6 +83,13 @@ def _conform_outside_body(bm, body_bvh, clearance_m):
                 v.co = co
         elif not any_clipped:
             break
+    # Final guaranteed vertex-clearance sweep so edge/centroid nudges never leave a vertex < margin.
+    for v in bm.verts:
+        loc, norm, _idx, _dist = body_bvh.find_nearest(v.co)
+        if loc is not None and norm.length > 1e-6:
+            signed = (v.co - loc).dot(norm)
+            if signed < margin:
+                v.co = loc + norm * margin
 
 
 def _transfer_vertex_weights(body_obj, garment_obj):
@@ -118,6 +140,17 @@ def _mask_covered_body_vertices(body_obj, garment_obj, z_min, z_max, preset):
         n = v.normal.normalized() if v.normal.length > 1e-6 else Vector((co.x, co.y, 0.0)).normalized()
         if n.length < 1e-6:
             continue
+        if preset == 'BOOTS':
+            if co.z <= z_hi:
+                hit, _hn, _hi, dist = g_bvh.ray_cast(co - n * 0.002, n, 0.14)
+                if hit is not None and dist <= 0.14:
+                    covered.append(v.index)
+                elif co.z <= z_min + 0.025:
+                    # Also cover sole/toe vertices enclosed inside the boot footprint at z ~ 0.
+                    loc, gn, _gi, gdist = g_bvh.find_nearest(co)
+                    if loc is not None and gdist <= 0.045 and (co - loc).dot(gn) <= 0.002:
+                        covered.append(v.index)
+            continue
         hit, _hn, _hi, dist = g_bvh.ray_cast(co - n * 0.002, n, 0.14)
         if hit is not None and dist <= 0.14:
             covered.append(v.index)
@@ -156,6 +189,7 @@ def _sync_garment_shape_keys(context, body_obj, garment_obj):
             dst_kb = garment_obj.shape_key_add(name=src_kb.name, from_mix=False)
             dst_kb.slider_min = src_kb.slider_min
             dst_kb.slider_max = src_kb.slider_max
+            dst_kb.value = src_kb.value
             for g_idx, b_idx in enumerate(nearest):
                 delta = src_kb.data[b_idx].co - basis.data[b_idx].co
                 dst_kb.data[g_idx].co = garment_obj.data.vertices[g_idx].co + delta
@@ -224,9 +258,16 @@ def create_anime_garment_fit(context, body_obj, params, custom_garment_obj=None)
             z_min, z_max = (min(zs), max(zs)) if zs else (0.0, 1.0)
         else:
             uv_layer = bm.loops.layers.uv.new('UVMap')
-            z_min, z_max = build_garment_preset_bmesh(bm, torso_bvh, body_bvh, lm, params, uv_layer)
+            body_verts = [v.co.copy() for v in body_obj.data.vertices]
+            z_min, z_max = build_garment_preset_bmesh(
+                bm, torso_bvh, body_bvh, lm, params, uv_layer, body_verts=body_verts,
+            )
 
         _conform_outside_body(bm, body_bvh, clearance_m)
+        if preset == 'BOOTS':
+            for v in bm.verts:
+                if v.co.z < -0.006:
+                    v.co.z = -0.006
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         bm.to_mesh(mesh)
     finally:

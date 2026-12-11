@@ -227,6 +227,17 @@ def industry_compatible(checks):
         checks["its_duplicate_key_is_blenders_own_answer"] = bool(theirs) and theirs in ours
         checks["its_duplicate_key_differs_from_the_defaults"] = (
             list(ours[:1]) != state["keys"]["default"]["object_duplicate:object.duplicate_move"]["shown"][:1])
+        # Industry Compatible: Move/Bevel resolve via Active Tool shortcuts (wm.tool_set_by_id) and Delete via confirm.
+        ic_row = {"role": "activity", "tool": "angelo_scene_program", "arguments": {"operations": [
+            {"kind": "transform", "parameters": {"location": [0, 0, 1]}},
+            {"kind": "mesh_bevel", "parameters": {"edge_indices": [0], "offset": 0.01}},
+            {"kind": "object_delete", "parameters": {}},
+        ]}}
+        ic_steps = {s.kind: s for s in learn_cards.steps(ic_row, lookup)}
+        state["keys"]["industry_compatible_tools"] = {k: list(s.keys) for k, s in ic_steps.items()}
+        checks["ic_move_resolves_tool_key"] = bool(ic_steps["transform"].keys)
+        checks["ic_bevel_resolves_tool_key"] = bool(ic_steps["mesh_bevel"].keys)
+        checks["ic_object_delete_resolves_key"] = bool(ic_steps["object_delete"].keys)
     finally:
         folder = next(Path(folder) for folder in presets if (Path(folder) / "Blender.py").exists())
         bpy.ops.preferences.keyconfig_activate(filepath=str(folder / "Blender.py"))
@@ -300,6 +311,100 @@ def operator_run_card(checks):
         and step.title != step.path[-1]
 
 
+def v240_live_fixes(checks):
+    """Live Blender 5.3 checks for v2.4.0 Learn Mode route, keymap, settings, handle and feature_guide fixes."""
+    from angelo_agent import capabilities_host, feature_guide
+    lookup = learn_resolver.Lookup()
+    # 1. Modifier shortcuts (report=True ignored in Lookup._is): Apply & Remove resolve real keys.
+    mod_row = {"role": "activity", "tool": "angelo_scene_program", "arguments": {"operations": [
+        {"kind": "modifier_apply", "parameters": {"modifier": "Bevel"}},
+        {"kind": "modifier_remove", "parameters": {"modifier": "Bevel"}},
+        {"kind": "operator_run", "parameters": {"operator": "constraint.apply"}},
+        {"kind": "operator_run", "parameters": {"operator": "constraint.delete"}},
+        {"kind": "operator_run", "parameters": {"operator": "grease_pencil.select_linked"}},
+    ]}}
+    mod_steps = learn_cards.steps(mod_row, lookup)
+    state["keys"]["v240_fixed"] = {s.title: list(s.keys) for s in mod_steps}
+    checks["modifier_apply_has_shortcut"] = bool(mod_steps[0].keys)
+    checks["modifier_remove_has_shortcut"] = bool(mod_steps[1].keys)
+    checks["constraint_apply_has_shortcut"] = bool(mod_steps[2].keys)
+    checks["constraint_delete_has_shortcut"] = bool(mod_steps[3].keys)
+    checks["grease_pencil_select_linked_has_shortcut"] = bool(mod_steps[4].keys)
+    # 2. collection_link MOVE / LINK popup menus resolve M / Shift+M and menu path.
+    col_row = {"role": "activity", "tool": "angelo_scene_program", "arguments": {"operations": [
+        {"kind": "collection_link", "parameters": {"mode": "MOVE", "collection": "Props"}},
+        {"kind": "collection_link", "parameters": {"mode": "LINK", "collection": "Props"}},
+    ]}}
+    col_move, col_link = learn_cards.steps(col_row, lookup)
+    state["keys"]["collection_link"] = {"move": list(col_move.keys), "link": list(col_link.keys)}
+    checks["collection_move_has_shortcut"] = bool(col_move.keys) and len(col_move.path) >= 3
+    checks["collection_link_has_shortcut"] = bool(col_link.keys) and col_link.keys != col_move.keys
+    # 3. bone_set teaches Pose Mode (with R shortcut) and never Object Mode.
+    bone_row = {"role": "activity", "tool": "angelo_scene_program", "arguments": {"operations": [
+        {"kind": "bone_set", "target": "HeroRig", "parameters": {"bone": "Arm.L", "rotation": [0, 0, 1.5707963]}},
+        {"kind": "bone_set", "target": "HeroRig", "parameters": {"bone": "Arm.L", "rotation_mode": "XYZ"}},
+    ]}}
+    bone_rot, bone_cfg = learn_cards.steps(bone_row, lookup)
+    pose_label = lookup.mode_label("POSE")
+    checks["bone_set_pose_rotation_is_pose_mode_with_key"] = (
+        bone_rot.needs[0] == pose_label and bool(bone_rot.keys) and any("Arm.L" in n for n in bone_rot.needs)
+        and bool(bone_rot.settings))
+    checks["bone_set_pose_config_is_pose_mode"] = bone_cfg.needs[0] == pose_label and bool(bone_cfg.settings)
+    # 4. create_primitive(PIPE) builds 2 steps without KeyError.
+    pipe_row = {"role": "activity", "tool": "angelo_scene_program", "arguments": {"operations": [
+        {"kind": "create_primitive", "parameters": {
+            "primitive": "PIPE", "outer_radius": 0.5, "inner_radius": 0.3, "depth": 1.0, "segments": 24}}
+    ]}}
+    pipe_steps = learn_cards.steps(pipe_row, lookup)
+    checks["create_primitive_pipe_two_steps_with_thickness"] = (
+        len(pipe_steps) == 2 and bool(pipe_steps[0].settings) and bool(pipe_steps[1].settings))
+    # 5. Trimmed enum labels, Shader/Geometry Node editor labels, UV menu key, live handle -> object name, Angelo UI paths.
+    set_mode(OBJECT)
+    cube = bpy.context.view_layer.objects.active
+    uid = getattr(cube, "angelo_uid", None)
+    handle = f"scn:{bpy.context.scene.name}:{uid}" if uid else cube.name
+    rich_row = {"role": "activity", "tool": "angelo_scene_program", "arguments": {"operations": [
+        {"kind": "armature_bind", "target": handle, "parameters": {}},
+        {"kind": "shader_nodes", "target": handle, "parameters": {
+            "name": "Metal", "nodes": [{"type": "ShaderNodeBsdfPrincipled", "inputs": {"Metallic": 1.0}}]}},
+        {"kind": "geometry_nodes", "target": handle, "parameters": {
+            "name": "Scatter", "nodes": [{"type": "GeometryNodeDistributePointsOnFaces"}]}},
+        {"kind": "uv_unwrap", "target": handle, "parameters": {"method": "ANGLE_BASED"}},
+        {"kind": "material_principled", "target": handle, "parameters": {
+            "name": "Paint", "inputs": {"Base Color": [0.8, 0.2, 0.1, 1.0], "Roughness": 0.3}}},
+        {"kind": "stylized_hair_panel", "parameters": {"scalp": handle, "preset": "FRONT_BANGS", "width": 0.18}},
+        {"kind": "cloth_refit_avatar", "parameters": {"garment": handle, "ease_mm": 5.0}},
+        {"kind": "anime_character_base", "parameters": {"body_type": "TEEN", "height_m": 1.62}},
+    ]}}
+    rich = {s.kind: s for s in learn_cards.steps(rich_row, lookup)}
+    checks["armature_bind_label_has_no_leading_space"] = (
+        bool(rich["armature_bind"].path) and not rich["armature_bind"].path[-1].startswith(" "))
+    checks["shader_nodes_uses_shader_editor_label"] = (
+        bool(rich["shader_nodes"].path) and "Shader" in rich["shader_nodes"].path[0] and bool(rich["shader_nodes"].settings))
+    checks["geometry_nodes_uses_geo_editor_label"] = (
+        bool(rich["geometry_nodes"].path) and "Geometry" in rich["geometry_nodes"].path[0]
+        and bool(rich["geometry_nodes"].settings))
+    checks["uv_unwrap_opens_uv_menu_in_view3d"] = bool(rich["uv_unwrap"].opens)
+    checks["live_handle_resolves_target_object_name"] = any(cube.name in pill for pill in rich["material_principled"].needs)
+    checks["material_principled_shows_concrete_settings"] = len(rich["material_principled"].settings) >= 2
+    checks["angelo_native_kinds_have_ui_paths_and_settings"] = all(
+        rich[k].path[:1] == ("+",) and bool(rich[k].settings)
+        for k in ("stylized_hair_panel", "cloth_refit_avatar", "anime_character_base"))
+    # 6. capabilities_host detects C++ mesh.bevel_edit & exposes authoritative v2.4.0 flesh + learn guides.
+    avail = capabilities_host._available_operators()
+    checks["capabilities_host_detects_cpp_bevel_edit"] = "mesh.bevel_edit" in avail
+    bevel_cap = capabilities_host.agent_capabilities("FEATURES", ["bevel_edit"])
+    checks["bevel_edit_is_discoverable_live"] = (
+        not bevel_cap.get("unknown_names") and [f["name"] for f in bevel_cap.get("features", ())] == ["bevel_edit"])
+    flesh_cap = capabilities_host.agent_capabilities("FEATURES", ["flesh"])
+    flesh_entries = flesh_cap.get("features", ())
+    checks["flesh_guide_is_single_authoritative_v240"] = (
+        len(flesh_entries) == 1 and "0 push-out only" in flesh_entries[0]["agent"]
+        and "joint_bulge" in flesh_entries[0]["agent"])
+    guide_ids = [g.id for g in feature_guide.GUIDES]
+    checks["feature_guide_ids_are_unique"] = len(guide_ids) == len(set(guide_ids))
+
+
 def save():
     REPORT.write_text(json.dumps(state, indent=2, default=str))
 
@@ -326,7 +431,8 @@ def tick():
         checks = state["checks"]
         for name, step in (("exists", everything_exists), ("default_keys", lambda c: keys_agree(c, "default")),
                            ("keys_by_property", keys_by_property), ("menu_keys", menu_keys), ("rebinding", rebinding), ("industry", industry_compatible),
-                           ("languages", languages), ("card", whole_card), ("operator_run", operator_run_card)):
+                           ("languages", languages), ("card", whole_card), ("operator_run", operator_run_card),
+                           ("v240_live_fixes", v240_live_fixes)):
             state["phase"] = name
             step(checks)
             save()

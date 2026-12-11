@@ -414,6 +414,9 @@ Verdict walk(const std::wstring &full, const bool follow_last, Walker &walker)
         }
         continue;
       case Probe::Kind::Link:
+        if (walker.on_link) {
+          walker.on_link(candidate, pending.empty());
+        }
         break;
     }
     if (++links > walker.link_limit) {

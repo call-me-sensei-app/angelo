@@ -544,6 +544,19 @@ void BlenderSession::render_frame_finish()
   full_buffer_files_.clear();
 }
 
+static void bake_setup_aov_passes(Scene *scene, const char *const *aov_names, const int aov_num)
+{
+  /* Angelo: additional ShaderNodeOutputAOV color passes baked in the same session. */
+  for (int a = 0; a < aov_num; a++) {
+    Pass *aov_pass = scene->create_node<Pass>();
+    aov_pass->set_name(ustring(aov_names[a]));
+    aov_pass->set_type(PASS_AOV_COLOR);
+  }
+  if (aov_num > 0) {
+    scene->film->tag_modified();
+  }
+}
+
 static bool bake_setup_pass(Scene *scene, const string &bake_type, const int bake_filter)
 {
   Integrator *integrator = scene->integrator;
@@ -681,6 +694,7 @@ static bool bake_setup_pass(Scene *scene, const string &bake_type, const int bak
   pass->set_name(ustring("Combined"));
   pass->set_type(type);
   pass->set_include_albedo(include_albedo);
+  film->tag_modified();
 
   /* Disable direct indirect light for performance when not needed. */
   integrator->set_use_direct_light(use_direct_light);
@@ -760,6 +774,19 @@ void BlenderSession::bake(blender::Depsgraph &b_depsgraph_,
   session->set_output_driver(make_unique<BlenderOutputDriver>(b_engine));
   session->full_buffer_written_cb = [&](string_view filename) { full_buffer_written(filename); };
 
+  /* Angelo: pre-populate bake AOV passes on scene->passes BEFORE sync_data(), because
+   * sync_materials() simplifies ShaderGraphs eagerly in non-preview mode and OutputAOVNode::
+   * simplify_settings() queries Film::get_aov_offset() against scene->passes. */
+  if (b_engine.bake.aov_num > 0) {
+    const vector<Pass *> &existing_passes = scene->passes;
+    scene->delete_nodes(set<Pass *>(existing_passes.begin(), existing_passes.end()));
+    for (int a = 0; a < b_engine.bake.aov_num; a++) {
+      Pass *aov_pass = scene->create_node<Pass>();
+      aov_pass->set_name(ustring(b_engine.bake.aov_names[a]));
+      aov_pass->set_type(PASS_AOV_COLOR);
+    }
+  }
+
   /* Sync scene. */
   sync->set_bake_target(b_object, *b_depsgraph);
   sync->sync_camera(*b_render, width, height, "");
@@ -794,6 +821,9 @@ void BlenderSession::bake(blender::Depsgraph &b_depsgraph_,
    * used as that on the Blender side. */
   if (!bake_setup_pass(scene, bake_type, bake_filter)) {
     session->cancel(true);
+  }
+  else if (b_engine.bake.aov_num > 0) {
+    bake_setup_aov_passes(scene, b_engine.bake.aov_names, b_engine.bake.aov_num);
   }
 
   /* Always use transparent background for baking. */

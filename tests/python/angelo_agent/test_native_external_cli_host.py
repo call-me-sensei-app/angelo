@@ -255,7 +255,7 @@ class ExternalHostTests(unittest.TestCase):
     def test_status_and_session_new_through_the_real_listener(self):
         status = self.cli("status")
         self.assertEqual((status["code"], status["result"]["conversation"]), ("ok", None))
-        self.assertEqual(status["result"]["commands"], ["status", "session new"])
+        self.assertEqual(status["result"]["commands"], ["status", "session new", "tools", "call"])
         rotated = self.cli("session", "new")
         self.assertEqual(rotated["code"], "ok")
         controller = self.conversation()
@@ -269,9 +269,8 @@ class ExternalHostTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             controller.send("hello")   # A CLI label's conversation never starts a model turn.
 
-    def test_no_client_runs_a_tool(self):
-        """2.0.1 (break-it review S5): ``call`` and the tool catalogue are refused for every client, before any
-        controller, and the refusal is audited."""
+    def test_keyless_client_cannot_run_tools(self):
+        """A keyless CLI label without an app key cannot run tools or read the catalogue; the refusal is audited."""
         with patch.object(Controller, "request_tool", side_effect=AssertionError("reached the controller")):
             for request in ({"command": "call", "args": {"tool": "angelo_scene_search", "arguments": {}, "id": "r"}},
                             {"command": "call", "args": {"tool": "angelo_memory_read", "arguments": {}}},
@@ -280,7 +279,7 @@ class ExternalHostTests(unittest.TestCase):
                             {"command": "tools", "args": {}}):
                 answer = self.raw(request)
                 self.assertEqual((answer["code"], answer["exit"]), ("refused", 4), request)
-                self.assertIn("through Angelo's own agent", answer["message"])
+                self.assertIn("Connect this app", answer["message"])
         self.assertEqual(self.executor.calls, [])
         audit = (Path(self.state) / "cli" / "audit.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertTrue(any(json.loads(line).get("command") == "call" and json.loads(line).get("code") == "refused"

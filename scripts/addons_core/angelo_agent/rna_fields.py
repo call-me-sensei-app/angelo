@@ -6,8 +6,10 @@ dependency link walk follows (``program_dependencies._walk_links``, custom-link 
 The declarations come from the ``bl_rna`` passed in. Host tests use plain declarations.
 """
 
+import contextlib
 from functools import partial
-from types import BuiltinFunctionType
+import threading
+from types import BuiltinFunctionType, MappingProxyType
 
 from . import exact_fence
 from .display_text import Text
@@ -34,12 +36,64 @@ def _effective_declarations(rna):
     props = rna.properties
     # Blender enumerates base declarations first, but attribute lookup prefers
     # the most derived one. Replace shadowed declarations before filtering any field.
-    return props if isinstance(props, dict) else {prop.identifier: prop for prop in props}
+    return MappingProxyType(dict(props) if isinstance(props, dict) else {prop.identifier: prop for prop in props})
+
+
+_DECL_LOCAL = threading.local()
+
+
+@contextlib.contextmanager
+def declaration_memo():
+    """Share immutable RNA property declaration maps across one synchronous read span without opening an exact fence.
+
+    Unlike ``exact_fence.fence()``, this installs no native callback/enum scope (dynamic enum reads keep returning
+    their normal values) and lives strictly until the ``with`` block exits.
+    """
+    existing = getattr(_DECL_LOCAL, "tables", None)
+    if existing is not None:
+        yield None
+        return
+    tables = {}
+    _DECL_LOCAL.tables = tables
+    try:
+        yield None
+    finally:
+        _DECL_LOCAL.tables = None
 
 
 def property_declarations(rna, *, group=False):
-    """Declarations by effective identifier, in RNA order, shared within an exact fence."""
-    return exact_fence.table("declarations", rna, _effective_declarations, registered=group)
+    """Declarations by effective identifier, in RNA order, shared within an exact fence or declaration_memo."""
+    if exact_fence.current() is not None:
+        return exact_fence.table("declarations", rna, _effective_declarations, registered=group)
+    tables = getattr(_DECL_LOCAL, "tables", None)
+    if tables is None:
+        return _effective_declarations(rna)
+    gen = exact_fence.declaration_generation()
+    if not group and getattr(rna, "is_runtime", True) is not False:
+        ptr = rna.as_pointer() if PropertyGroup and hasattr(rna, "as_pointer") else None
+        if ptr is None:
+            return _effective_declarations(rna)
+        rg_key = ("rg", gen, ptr)
+        is_reg = tables.get(rg_key)
+        if is_reg is None:
+            is_reg = tables[rg_key] = bool(_angelo_registered_group(rna))
+        if not is_reg:
+            return _effective_declarations(rna)
+        key = ("decl", gen, "ptr", ptr)
+    elif group:
+        ptr = rna.as_pointer()
+        if not ptr:
+            return _effective_declarations(rna)
+        key = ("decl", gen, "ptr", ptr)
+    else:
+        identifier = getattr(rna, "identifier", None)
+        if not isinstance(identifier, str) or not identifier:
+            return _effective_declarations(rna)
+        key = ("decl", gen, "id", identifier)
+    found = tables.get(key)
+    if found is None:
+        found = tables[key] = _effective_declarations(rna)
+    return found
 
 
 def registered_group(rna):

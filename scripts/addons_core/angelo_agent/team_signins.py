@@ -404,14 +404,14 @@ def left(entry, sid, now, any_left):
             # fingerprints, which still tell a window holding its last token whose it was; spent marks all stay.
 
 
-def successor_live(entry, sid):
+def successor_live(entry, sid, ended_files=frozenset()):
     """Whether a sign-in on ``sid``'s replacement chain (``replaced_by``, followed to its end) is not ended: its windows
     wait for that one (it may hold the only live token), however many replacements came between."""
     seen = {sid}
     sid = (entry["signins"].get(sid) or {}).get("replaced_by", "")
     while sid and sid not in seen:
         seen.add(sid)
-        if state(entry, sid) != ENDED:
+        if state(entry, sid, ended_files) != ENDED:
             return True
         sid = (entry["signins"].get(sid) or {}).get("replaced_by", "")
     return False

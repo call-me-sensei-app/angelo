@@ -668,6 +668,257 @@ class GltfFastParityTest(unittest.TestCase):
         self.assertEqual(len(exporter.glTF.buffers), 1)
 
 
+def _make_pattern_image(name, width, height, *, seed=0, alpha=True, float_buffer=False,
+                        colorspace='sRGB', alpha_val=1.0, save_path=None):
+    import numpy as np
+    img = bpy.data.images.new(name, width=width, height=height, alpha=alpha, float_buffer=float_buffer)
+    img.colorspace_settings.name = colorspace
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+    r = ((xs * (1.0 / max(1, width)) + 0.13 * seed) % 1.0)
+    g = ((ys * (1.0 / max(1, height)) + 0.29 * seed) % 1.0)
+    b = (((xs + ys) * (0.5 / max(1, width + height)) + 0.47 * seed) % 1.0)
+    if callable(alpha_val):
+        a = alpha_val(xs, ys)
+    else:
+        a = np.full((height, width), float(alpha_val), dtype=np.float32)
+    buf = np.stack([r, g, b, a], axis=-1).astype(np.float32).ravel()
+    img.pixels.foreach_set(buf)
+    if save_path is not None:
+        img.filepath_raw = str(save_path)
+        img.file_format = 'PNG'
+        img.save()
+    return img
+
+
+def _build_pbr_textured_scene(tmp_dir, *, save_on_disk=False, mismatch_sizes=False,
+                              transparent_alpha=False, rgb2bw_alpha=False, float_tex=False,
+                              duplicate_images=False):
+    import numpy as np
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8)
+    obj = bpy.context.active_object
+    mat = bpy.data.materials.new("TexMat")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes["Principled BSDF"]
+
+    def add_tex(img, loc):
+        node = nt.nodes.new("ShaderNodeTexImage")
+        node.image = img
+        node.location = loc
+        return node
+
+    a_fn = (lambda xs, ys: np.clip(xs / 64.0, 0.0, 1.0)) if transparent_alpha else 1.0
+    alb = _make_pattern_image(
+        "Alb", 64, 64, seed=1, alpha=True, float_buffer=float_tex,
+        alpha_val=a_fn, save_path=(pathlib.Path(tmp_dir) / "alb.png") if save_on_disk else None,
+    )
+    alb_node = add_tex(alb, (-400, 300))
+    nt.links.new(alb_node.outputs["Color"], bsdf.inputs["Base Color"])
+    if transparent_alpha:
+        nt.links.new(alb_node.outputs["Alpha"], bsdf.inputs["Alpha"])
+    elif rgb2bw_alpha:
+        mask = _make_pattern_image(
+            "Mask", 64, 64, seed=7, alpha=True,
+            alpha_val=lambda xs, ys: np.clip(ys / 64.0, 0.0, 1.0),
+        )
+        mask.alpha_mode = 'STRAIGHT'
+        mask_node = add_tex(mask, (-400, 180))
+        nt.links.new(mask_node.outputs["Color"], bsdf.inputs["Alpha"])
+
+    met_sz = (32, 32) if mismatch_sizes else (64, 64)
+    met = _make_pattern_image(
+        "Met", met_sz[0], met_sz[1], seed=2, alpha=False, colorspace='Non-Color',
+        save_path=(pathlib.Path(tmp_dir) / "met.png") if save_on_disk else None,
+    )
+    rgh = _make_pattern_image(
+        "Rgh", 64, 64, seed=3, alpha=False, colorspace='Non-Color',
+        save_path=(pathlib.Path(tmp_dir) / "rgh.png") if save_on_disk else None,
+    )
+    nrm = _make_pattern_image(
+        "Nrm", 64, 64, seed=4, alpha=False, colorspace='Non-Color',
+        save_path=(pathlib.Path(tmp_dir) / "nrm.png") if save_on_disk else None,
+    )
+    nt.links.new(add_tex(met, (-400, 50)).outputs["Color"], bsdf.inputs["Metallic"])
+    nt.links.new(add_tex(rgh, (-400, -100)).outputs["Color"], bsdf.inputs["Roughness"])
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nt.links.new(add_tex(nrm, (-600, -250)).outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    obj.data.materials.append(mat)
+
+    if duplicate_images:
+        # Second object/material referencing a distinct Image datablock with identical pixels & base name.
+        bpy.ops.mesh.primitive_cube_add(location=(3.0, 0.0, 0.0))
+        obj2 = bpy.context.active_object
+        mat2 = bpy.data.materials.new("TexMatDup")
+        mat2.use_nodes = True
+        nt2 = mat2.node_tree
+        bsdf2 = nt2.nodes["Principled BSDF"]
+        dup_img = _make_pattern_image("Alb.png", 64, 64, seed=1, alpha=True, alpha_val=1.0)
+        n2 = nt2.nodes.new("ShaderNodeTexImage")
+        n2.image = dup_img
+        nt2.links.new(n2.outputs["Color"], bsdf2.inputs["Base Color"])
+        obj2.data.materials.append(mat2)
+
+
+class GltfFastImageParityTest(unittest.TestCase):
+    """Byte-for-byte parity tests for native parallel glTF texture encoding vs stock Python."""
+
+    def _assert_tex_parity(self, name, build_fn, export_kwargs):
+        from io_scene_gltf2.blender.exp.material import encode_image
+        with tempfile.TemporaryDirectory() as tmp:
+            fast_path = pathlib.Path(tmp) / f"{name}_fast.glb"
+            stock_path = pathlib.Path(tmp) / f"{name}_stock.glb"
+            old_env = os.environ.get("ANGELO_GLTF_DISABLE_FAST_PATH")
+            try:
+                os.environ.pop("ANGELO_GLTF_DISABLE_FAST_PATH", None)
+                encode_image._LAST_IMAGE_FAST_PATH_USED = None
+                _clear_scene()
+                build_fn(tmp)
+                _export_glb_now(fast_path, **export_kwargs)
+                self.assertTrue(
+                    encode_image._LAST_IMAGE_FAST_PATH_USED,
+                    f"Expected native image fast path to run for {name}",
+                )
+
+                os.environ["ANGELO_GLTF_DISABLE_FAST_PATH"] = "1"
+                encode_image._LAST_IMAGE_FAST_PATH_USED = None
+                _clear_scene()
+                build_fn(tmp)
+                _export_glb_now(stock_path, **export_kwargs)
+                self.assertFalse(encode_image._LAST_IMAGE_FAST_PATH_USED)
+            finally:
+                if old_env is None:
+                    os.environ.pop("ANGELO_GLTF_DISABLE_FAST_PATH", None)
+                else:
+                    os.environ["ANGELO_GLTF_DISABLE_FAST_PATH"] = old_env
+
+            self.assertEqual(
+                fast_path.read_bytes(),
+                stock_path.read_bytes(),
+                f"{name}: native textured GLB differs from stock",
+            )
+
+    def test_dirty_pbr_png_parity(self):
+        self._assert_tex_parity(
+            "dirty_pbr_png",
+            lambda tmp: _build_pbr_textured_scene(tmp),
+            {"export_image_format": "AUTO"},
+        )
+
+    def test_dirty_pbr_webp_parity(self):
+        self._assert_tex_parity(
+            "dirty_pbr_webp",
+            lambda tmp: _build_pbr_textured_scene(tmp),
+            {"export_image_format": "WEBP", "export_image_quality": 75},
+        )
+
+    def test_dirty_pbr_webp_lossless_parity(self):
+        self._assert_tex_parity(
+            "dirty_pbr_webp_lossless",
+            lambda tmp: _build_pbr_textured_scene(tmp),
+            {"export_image_format": "WEBP", "export_image_quality": 100},
+        )
+
+    def test_dirty_pbr_jpeg_parity(self):
+        self._assert_tex_parity(
+            "dirty_pbr_jpeg",
+            lambda tmp: _build_pbr_textured_scene(tmp),
+            {"export_image_format": "JPEG", "export_image_quality": 82},
+        )
+
+    def test_mismatched_orm_sizes_parity(self):
+        self._assert_tex_parity(
+            "mismatched_orm_sizes",
+            lambda tmp: _build_pbr_textured_scene(tmp, mismatch_sizes=True),
+            {"export_image_format": "AUTO"},
+        )
+
+    def test_transparent_and_rgb2bw_alpha_parity(self):
+        self._assert_tex_parity(
+            "transparent_alpha",
+            lambda tmp: _build_pbr_textured_scene(tmp, transparent_alpha=True),
+            {"export_image_format": "AUTO"},
+        )
+        self._assert_tex_parity(
+            "rgb2bw_alpha",
+            lambda tmp: _build_pbr_textured_scene(tmp, rgb2bw_alpha=True),
+            {"export_image_format": "AUTO"},
+        )
+
+    def test_saved_on_disk_passthrough_and_reencode_parity(self):
+        self._assert_tex_parity(
+            "saved_png_passthrough",
+            lambda tmp: _build_pbr_textured_scene(tmp, save_on_disk=True),
+            {"export_image_format": "AUTO"},
+        )
+        self._assert_tex_parity(
+            "saved_png_to_webp",
+            lambda tmp: _build_pbr_textured_scene(tmp, save_on_disk=True),
+            {"export_image_format": "WEBP", "export_image_quality": 80},
+        )
+        self._assert_tex_parity(
+            "saved_png_to_jpeg",
+            lambda tmp: _build_pbr_textured_scene(tmp, save_on_disk=True),
+            {"export_image_format": "JPEG", "export_image_quality": 85},
+        )
+
+    def test_float_texture_and_duplicate_dedup_parity(self):
+        self._assert_tex_parity(
+            "float_tex_png",
+            lambda tmp: _build_pbr_textured_scene(tmp, float_tex=True),
+            {"export_image_format": "AUTO"},
+        )
+        self._assert_tex_parity(
+            "duplicate_dedup",
+            lambda tmp: _build_pbr_textured_scene(tmp, duplicate_images=True),
+            {"export_image_format": "AUTO"},
+        )
+
+    def test_gltf_separate_and_unused_images_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fast_dir = pathlib.Path(tmp) / "fast"
+            stock_dir = pathlib.Path(tmp) / "stock"
+            fast_dir.mkdir()
+            stock_dir.mkdir()
+            old_env = os.environ.get("ANGELO_GLTF_DISABLE_FAST_PATH")
+            try:
+                os.environ.pop("ANGELO_GLTF_DISABLE_FAST_PATH", None)
+                _clear_scene()
+                _build_pbr_textured_scene(tmp)
+                _make_pattern_image("UnusedTex", 32, 32, seed=9, alpha=False)
+                _export_glb_now(
+                    fast_dir / "scene.gltf",
+                    export_format="GLTF_SEPARATE",
+                    export_unused_images=True,
+                )
+
+                os.environ["ANGELO_GLTF_DISABLE_FAST_PATH"] = "1"
+                _clear_scene()
+                _build_pbr_textured_scene(tmp)
+                _make_pattern_image("UnusedTex", 32, 32, seed=9, alpha=False)
+                _export_glb_now(
+                    stock_dir / "scene.gltf",
+                    export_format="GLTF_SEPARATE",
+                    export_unused_images=True,
+                )
+            finally:
+                if old_env is None:
+                    os.environ.pop("ANGELO_GLTF_DISABLE_FAST_PATH", None)
+                else:
+                    os.environ["ANGELO_GLTF_DISABLE_FAST_PATH"] = old_env
+
+            fast_files = sorted(p.name for p in fast_dir.iterdir())
+            stock_files = sorted(p.name for p in stock_dir.iterdir())
+            self.assertEqual(fast_files, stock_files)
+            for fname in fast_files:
+                self.assertEqual(
+                    (fast_dir / fname).read_bytes(),
+                    (stock_dir / fname).read_bytes(),
+                    f"GLTF_SEPARATE file {fname} differs from stock",
+                )
+
+
 def main():
     argv = [sys.argv[0]]
     if '--' in sys.argv:

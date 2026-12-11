@@ -1060,22 +1060,32 @@ void DEG_ids_clear_recalc(Depsgraph *depsgraph, const bool backup)
     if (deg_graph->is_active) {
       deg_graph_clear_id_recalc_flags(id_node->id_orig);
     }
-    id_node->in_dirty_ids = false;
   };
 
-  /* Exchange BEFORE scanning `id_nodes` so any concurrent off-main-thread
-   * `has_untracked_recalc_ids.store(true, release)` during the scan is never lost. */
-  if (deg_graph->has_untracked_recalc_ids.exchange(false, std::memory_order_acq_rel)) {
+  /* Atomically steal `dirty_id_nodes` and exchange `has_untracked_recalc_ids` under `lock` so
+   * concurrent main-thread `mark_id_node_dirty()` calls on a render worker's registered depsgraph
+   * can never race with iteration or buffer deallocation (and large post-build buffers are
+   * automatically released when `local_dirty` goes out of scope). */
+  deg::Depsgraph::IDDepsNodes local_dirty;
+  BLI_spin_lock(&deg_graph->lock);
+  const bool full_scan = deg_graph->has_untracked_recalc_ids.exchange(
+      false, std::memory_order_acq_rel);
+  local_dirty = std::move(deg_graph->dirty_id_nodes);
+  deg_graph->dirty_id_nodes = {};
+  for (deg::IDNode *id_node : local_dirty) {
+    id_node->in_dirty_ids = false;
+  }
+  BLI_spin_unlock(&deg_graph->lock);
+
+  if (full_scan) {
     for (deg::IDNode *id_node : deg_graph->id_nodes) {
       clear_id_node(id_node);
     }
-    deg_graph->dirty_id_nodes.clear();
   }
   else {
-    for (deg::IDNode *id_node : deg_graph->dirty_id_nodes) {
+    for (deg::IDNode *id_node : local_dirty) {
       clear_id_node(id_node);
     }
-    deg_graph->dirty_id_nodes.clear();
   }
 
   if (backup) {

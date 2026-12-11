@@ -243,6 +243,11 @@ class ProgramVerificationMixin:
                 item["instances"] = fact
             if not instances.own_box_known(obj):   # A curve the stage never evaluated: its data's padded box.
                 del item["bounds"]
+            elif handle is not None:
+                colliders = stage.binding.get("colliders")
+                if colliders is not None and colliders.is_contact_free(stage.originals[handle]):
+                    # Contact-free stage skipped Flesh colliders: omit bounds rather than reporting un-contacted bounds.
+                    item.pop("bounds", None)
             if obj.type == "MESH":
                 item["mesh_counts"] = {"vertices": len(obj.data.vertices), "edges": len(obj.data.edges), "faces": len(obj.data.polygons)}
             elif obj.type == "ARMATURE":

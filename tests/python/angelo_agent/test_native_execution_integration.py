@@ -58,13 +58,16 @@ class ExecutionIntegrationTests(unittest.TestCase):
 
     def test_compacted_input_schemas_reproduce_original_constraints(self):
         from angelo_agent.flow_tool_spec import declared_form
-        from angelo_agent.plan_schema import codex_arguments
+        from angelo_agent.plan_schema import codex_arguments, model_schema
+        from angelo_agent.schema_compaction import compact_nullable_scalars, factor_object_oneof
         for tool,advertised in zip(map(declared_form,TOOLS),dynamic_tools()):  # The every-turn form (flow_tool_spec).
             self.assertEqual(tool['name'],advertised['name'])
             # Program and verification items defer kinds/checks; every other tool is exact.
             expected = codex_arguments(tool)
             self.assertEqual(expected == tool['inputSchema'], tool['name'] not in {'angelo_scene_program','angelo_scene_verify'})
-            self.assertEqual(expected,expand_refs(advertised['inputSchema'],advertised['inputSchema']))
+            factored = compact_nullable_scalars(factor_object_oneof(model_schema(expected)))
+            expanded = compact_nullable_scalars(expand_refs(advertised['inputSchema'],advertised['inputSchema']))
+            self.assertEqual(factored,expanded)
         first=native_plan_schema()
         second=native_plan_schema()
         self.assertEqual(first,second)

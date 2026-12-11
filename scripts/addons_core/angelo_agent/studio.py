@@ -283,11 +283,13 @@ def select_tab(state, kind):
 
 
 def click(context, state, action, value, rect):
-    from . import studio_video_ui
+    from . import studio_provider_ui, studio_video_ui
     if action.startswith("wf_"):
         workflow_run.click(context, state, action, value, rect)
     elif action.startswith("video_"):
         studio_video_ui.click(context, state, action, value, rect)
+    elif action.startswith("sp_"):
+        studio_provider_ui.click(context, state, action, value, rect)
     elif action == "tab":
         select_tab(state, value)
     elif action == "collapse":
@@ -403,8 +405,9 @@ def pump():
         edit_tool_hold.note_waiting()   # A fit's or a generation's result waits to land.
     changed = _jobs.pump() if _jobs and not held else False
     if _jobs and not held:
-        from . import studio_video, ui
+        from . import studio_provider_ui, studio_video, ui
         changed = studio_video.tick(_library, _jobs, ui.generation_binding) or changed
+        changed = studio_provider_ui.tick(_views, _library) or changed
     while not held and not _enhancement_events.empty():   # A fit writes a node group and an Undo step: it waits.
         pointer, result = _enhancement_events.get_nowait()
         if _enhancements.pop(pointer, None) is None:
@@ -443,8 +446,6 @@ from .studio_asset_ops import (  # noqa: E402,F401
 from .studio_library_ops import classes as LIBRARY_CLASSES  # noqa: E402
 from .studio_video import CLASSES as VIDEO_CLASSES  # noqa: E402
 from .media_drop import classes as MEDIA_CLASSES  # noqa: E402
-
-
 CLASSES = (ANGELO_OT_studio_input, ANGELO_OT_studio_files, ANGELO_FH_studio, ANGELO_OT_studio_url,
            ANGELO_OT_studio_folder, ANGELO_OT_studio_prompt, ANGELO_OT_studio_generate, ANGELO_OT_studio_enhance,
            ANGELO_OT_enhancer_settings, ANGELO_OT_enhancer_refresh, ANGELO_OT_studio_asset, ANGELO_OT_studio_asset_action,

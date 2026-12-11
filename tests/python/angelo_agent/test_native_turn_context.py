@@ -225,6 +225,24 @@ class OrderingAndRevisionTests(TurnContextFixture):
         empty = turn_context.prepare(make_window([]), "chat-empty").observation
         self.assertEqual((empty["objects"], empty["active_object"], empty["mode"]), ([], None, "OBJECT"))
 
+    def test_coach_mode_is_injected_only_when_coaching(self):
+        from angelo_agent import learn_option
+        self.addCleanup(learn_option.reset)
+        learn_option.reset()
+        off_obs = self.prepare("chat-coach").observation
+        self.assertNotIn("coach_mode", off_obs)
+        chat = SimpleNamespace(state={"id": "chat-coach"})
+        learn_option.set_mode(chat, learn_option.MODE_WATCH, persist=False)
+        watch_obs = self.prepare("chat-coach").observation
+        self.assertNotIn("coach_mode", watch_obs)
+        self.assertEqual(len(json.dumps(off_obs, separators=(",", ":"))),
+                         len(json.dumps(watch_obs, separators=(",", ":"))))
+        learn_option.set_mode(chat, learn_option.MODE_COACH, persist=False)
+        coach_obs = self.prepare("chat-coach").observation
+        self.assertEqual(coach_obs.get("coach_mode"), "COACH")
+        learn_option.set_mode(chat, learn_option.MODE_OFF, persist=False)
+        self.assertNotIn("coach_mode", self.prepare("chat-coach").observation)
+
 
 class MentionTests(TurnContextFixture):
     """Objects the user's message names literally get bounded exact revisions."""

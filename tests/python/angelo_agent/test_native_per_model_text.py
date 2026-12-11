@@ -55,8 +55,9 @@ class PerModelTextTests(unittest.TestCase):
         # RETOPOLOGY and its faces and symmetry in the job arguments (toolset 57, retopology.rst): +77 B, 14,466.
         # UV_LAYOUT and its layout in the job arguments (toolset 58, uv_layout.rst): +268 B, 14,734.
         # What the FEATURES family holds, a fact (toolset 62, flesh.rst "The agent"): +85 B, 14,890 -> 15,696 on merged v2.3.0.
+        # v2.4.0 opt-r2 lossless prompt tightening: 15,696 -> 12,997 B (-2,699 B).
         self.assertEqual(digest(providers.CLAUDE_INSTRUCTIONS + CLAUDE_PLAN_INSTRUCTIONS + claude_tail(None)),
-                         ("94b79f7f0840", 15696))   # Plan mode's clause + gap-bake +215 + Flesh FEATURES +85 = 15,696.
+                         ("bbaabcfdefc2", 12997))
         # Candidate L (12-01): gap-bake's light_maps and node_maps in the job arguments, +215 B: 15,611.
         # BAKE_MAPS's mesh_maps, atlas and pairs in the job arguments (toolset 62, long_jobs.rst): +161 B, 14,966 (pack_files: +21).
         # A pair's objects as pointers, string|{object:string} (test_native_schema_consistency): +55 B, 15,021.
@@ -119,8 +120,12 @@ class PerModelTextTests(unittest.TestCase):
         # Bake pieces (toolset 62): +161 B. MOTION: +258 B. Lighting/node maps: +215 B -> 27,353 / 27,382.
         # v2.3.0 integrated Wave 2 + 2.5 (toolset 67): region crop rect + deferred kinds/checks/tools -> 27,862 / 27,891.
         # v2.3.0 Wave 4 + Wave 5 (anim_layer + 3 wrapped kinds: 96 kinds): measured 28,198 / 28,227.
-        self.assertEqual(digest(text), ("9bb1126ef284", 28198))
-        self.assertLessEqual(len(text.encode()), 28300)
+        # v2.4.0 Track 1 Stylized Hair Toolkit (4 deferred kinds: 100 kinds): measured 28,285 / 28,314 (+87 B).
+        # v2.4.0 Track 2 Clothing Refit (3 deferred kinds: 103 kinds): measured 28,358 / 28,387 (+73 B).
+        # v2.4.0 opt-r2 lossless prompt tightening: 28,358 -> 24,863 B (-3,495 B); limit 24,920 / 24,950.
+        # v2.4.0 Stylized Hair Spec-Only builder (stylized_hair_spec, +1 deferred kind -> 104 kinds): +20 B -> 24,883 / 24,912 B.
+        self.assertEqual(digest(text), ("be7721e4e28e", 24883))
+        self.assertLessEqual(len(text.encode()), 24920)
         # On a runtime that shows tools' pictures without image() (image_proof.codex_guidance): that sentence only,
         # +29 B. Every other runtime keeps the text above. The release the API facts name (Blender 5.3): +0 B, 26,137.
         forwarded = providers.codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
@@ -132,8 +137,8 @@ class PerModelTextTests(unittest.TestCase):
         automatic = ("adds one data:image URL per further line, each shown to you automatically;\n"
                      "image(url) is optional (its second argument")
         self.assertEqual(forwarded, text.replace(manual, automatic))
-        self.assertEqual(len(forwarded.encode()), 28227)  # Same native policy, plus only the 29B picture fact.
-        self.assertLessEqual(len(forwarded.encode()), 28330)
+        self.assertEqual(len(forwarded.encode()), 24912)  # Same native policy, plus only the 29B picture fact.
+        self.assertLessEqual(len(forwarded.encode()), 24950)
 
     def test_deferred_sculpt_policy_arrives_before_any_family_lookup(self):
         from itertools import product
@@ -150,7 +155,7 @@ class PerModelTextTests(unittest.TestCase):
                 self.assertNotIn("mesh_revision", codex_tail(None, deferred=True, team=team))
                 # A non-sculpt lookup receives the same initial policy; no family request is required.
                 if plan:
-                    self.assertLessEqual(len(text.encode()), 28330 if forwarded else 28300)
+                    self.assertLessEqual(len(text.encode()), 24950 if forwarded else 24920)
         restricted = set(COLLABORATOR_TOOLS) - set(SCULPT_NAMES)
         self.assertNotIn(SCULPT_SENTENCE, codex_tail(restricted, deferred=True, team=False))
         for name in SCULPT_NAMES:
@@ -172,7 +177,8 @@ class PerModelTextTests(unittest.TestCase):
         # The equivalent concise delegation policy saves83B; full Sculpt guidance is unchanged.
         # The release the API facts name, Blender 5.3 (blender_release.RELEASE): +0 B, 15,774.
         # 15,774 -> 15,875 (toolset 63, renumbered at integration): the same Folder as context sentence after the file tools' line, +101 B.
-        self.assertEqual(digest(providers.INSTRUCTIONS), ("e03349d788c3", 15875))
+        # v2.4.0 opt-r2 lossless prompt tightening: 15,875 -> 13,240 B (-2,635 B).
+        self.assertEqual(digest(providers.INSTRUCTIONS), ("cb4336b8abe8", 13240))
 
     def test_every_runtime_text_states_each_shared_fact_once(self):
         from angelo_agent.agent_guidance import BLENDER_API_FACTS

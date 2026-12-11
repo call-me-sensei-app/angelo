@@ -18,7 +18,10 @@ from unittest.mock import patch
 import angelo_guard_twin as twin
 from test_native_grant_operators import AUDIT, GuardCase, operator
 
-SPOT = (0x1000, 300, 200, 120, 24)
+WINDOW_ADDR = 0x1000
+WINDOW_UID = 17
+RAW_SPOT = (WINDOW_ADDR, 300, 200, 120, 24)
+SPOT = (WINDOW_UID, 300, 200, 120, 24)
 
 
 class AFastPressIsAnsweredWithAHint(GuardCase):
@@ -26,6 +29,9 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
         self.assertIsNotNone(self.guard, "no grant guard")
         twin.reset()
         self.addCleanup(twin.reset)
+        import bpy
+        self.window = SimpleNamespace(as_pointer=lambda: WINDOW_ADDR, session_uid=WINDOW_UID, screen=object())
+        bpy.context.window_manager.windows = [self.window]
         from angelo_agent import grant_hints
         self.hints = grant_hints
         self.shown = []
@@ -45,7 +51,7 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
         for idname in AUDIT:
             with self.subTest(operator=idname):
                 self.shown.clear()
-                twin.unarmed_press("canvas.approve", self.guard.value_digest("call"), SPOT)
+                twin.unarmed_press("canvas.approve", self.guard.value_digest("call"), RAW_SPOT)
                 outcome = self.guard.ticketed("canvas.", "approve", "call", self.execute, idname)
                 self.assertEqual(outcome[:2], ({'CANCELLED'}, []), "nothing granted")
                 self.assertEqual(outcome[2], [], "no error report")
@@ -54,11 +60,12 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
     def test_a_key_before_its_control_armed_refuses_quietly_and_hints_to_press_again(self):
         """Return on a control the person Tabbed to that just came into view: C records the key there (the spot's
         last field), the operator refuses without "Only your own click…", and the key's hint shows (2.2.0)."""
+        raw_key_spot = RAW_SPOT + (True,)
         key_spot = SPOT + (True,)
         for idname in AUDIT:
             with self.subTest(operator=idname):
                 self.shown.clear()
-                twin.unarmed_press("canvas.plan_go", self.guard.value_digest("go"), key_spot)
+                twin.unarmed_press("canvas.plan_go", self.guard.value_digest("go"), raw_key_spot)
                 outcome = self.guard.ticketed("canvas.", "plan_go", "go", self.execute, idname)
                 self.assertEqual(outcome[:2], ({'CANCELLED'}, []), "nothing granted")
                 self.assertEqual(outcome[2], [], "no error report")
@@ -69,7 +76,7 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
         C recorded for it shows; a key C recorded nothing for (not the person's) shows none."""
         self.hints.key_refused("canvas.", "approve", "call")
         self.assertEqual(self.shown, [], "no record: no hint")
-        twin.unarmed_press("canvas.approve", self.guard.value_digest("call"), SPOT + (True,))
+        twin.unarmed_press("canvas.approve", self.guard.value_digest("call"), RAW_SPOT + (True,))
         self.hints.key_refused("canvas.", "approve", "call")
         self.assertEqual(self.shown, [SPOT + (True,)])
         self.hints.key_refused("canvas.", "approve", "call")
@@ -102,7 +109,7 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
         patcher = patch.object(guard, "focus", lambda *args: asked.append(args) or bool(holds))   # was asked.
         patcher.start()
         self.addCleanup(patcher.stop)
-        window = live_windows.Address(SPOT[0])
+        window = self.window
         grant_focus.report(SimpleNamespace(focus=lambda *a: True), window, "chat:1", "canvas.approve", digest,
                            regions, False)   # C took it at the draw (the person's Tab); it dropped it since, unredrawn.
         for idname in AUDIT:
@@ -113,7 +120,7 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
                 self.assertEqual(self.shown, [SPOT + ("tab",)])
                 # C is asked about exactly that focus (Claude review of 0f143cd8ea6, NIT-3): window, surface, control,
                 # value and whether it moves, as the draw reported it.
-                self.assertEqual(asked[-1], (SPOT[0], "chat:1", "canvas.approve", digest, False))
+                self.assertEqual(asked[-1], (WINDOW_ADDR, "chat:1", "canvas.approve", digest, False))
         self.shown.clear()
         self.hints.key_answer(window, "chat:1", "canvas.approve", "call", self.execute, next(iter(AUDIT)), hint=None)
         self.assertEqual(self.shown, [SPOT], "a text field's Return: the click hint")
@@ -134,7 +141,7 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
         self.assertEqual(self.shown, [])
 
     def test_a_click_reaching_no_grant_shows_no_hint(self):
-        twin.unarmed_press("canvas.details", self.guard.value_digest(None), SPOT)
+        twin.unarmed_press("canvas.details", self.guard.value_digest(None), RAW_SPOT)
         self.assertEqual(self.guard.ticketed("canvas.", "details", None, lambda: "opened"), "opened")
         self.assertEqual(self.shown, [])
 
@@ -142,7 +149,7 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
         for idname in AUDIT:
             with self.subTest(operator=idname):
                 self.shown.clear()
-                twin.unarmed_press(idname, "", SPOT)
+                twin.unarmed_press(idname, "", RAW_SPOT)
                 self.assertEqual(self.execute(idname), ({'CANCELLED'}, [], []))
                 self.assertEqual(self.shown, [SPOT])
 
@@ -159,7 +166,7 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
         it gets is NOT_YOURS), and the person's record stays for their own press (the review of 69d589a, NIT)."""
         from angelo_agent import agent_tool_scope
         idname = next(iter(AUDIT))
-        twin.unarmed_press(idname, "", SPOT)
+        twin.unarmed_press(idname, "", RAW_SPOT)
         with agent_tool_scope.agent_tool():
             self.assertIn(self.guard.NOT_YOURS, self.execute(idname)[2])
         self.assertEqual(self.shown, [])
@@ -168,13 +175,13 @@ class AFastPressIsAnsweredWithAHint(GuardCase):
 
     def test_another_buttons_press_is_not_this_operators(self):
         idname = next(iter(AUDIT))
-        twin.unarmed_press("angelo.some_other_operator", "", SPOT)
+        twin.unarmed_press("angelo.some_other_operator", "", RAW_SPOT)
         self.assertIn(self.guard.NOT_YOURS, self.execute(idname)[2])
         self.assertEqual(self.shown, [])
 
     def test_a_refused_setting_change_hints_on_its_checkbox(self):
         from angelo_agent import grant_guard
-        twin.unarmed_press("prop.allow_local_cli", "", SPOT)
+        twin.unarmed_press("prop.allow_local_cli", "", RAW_SPOT)
         prefs = SimpleNamespace(allow_local_cli=True)
         with patch.dict(grant_guard._accepted, {"allow_local_cli": False}):
             grant_guard.setting("allow_local_cli")(prefs, None)

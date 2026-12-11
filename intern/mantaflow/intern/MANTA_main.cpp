@@ -39,6 +39,14 @@ using std::to_string;
 
 namespace blender {
 
+void manta_cache_directory(char (&directory)[FILE_MAX], const char *base, const char *subdirectory);
+
+void manta_cache_directory(char (&directory)[FILE_MAX], const char *base, const char *subdirectory)
+{
+  BLI_path_join(directory, sizeof(directory), base, subdirectory);
+  BLI_path_make_safe(directory);
+}
+
 atomic<int> MANTA::solverID(0);
 int MANTA::with_debug(0);
 
@@ -1643,11 +1651,8 @@ bool MANTA::bakeData(FluidModifierData *fmd, int framenr)
 
   string volume_format = getCacheFileEnding(fds->cache_data_format);
 
-  BLI_path_join(cacheDirData, sizeof(cacheDirData), fds->cache_directory, FLUID_DOMAIN_DIR_DATA);
-  BLI_path_join(
-      cacheDirGuiding, sizeof(cacheDirGuiding), fds->cache_directory, FLUID_DOMAIN_DIR_GUIDE);
-  BLI_path_make_safe(cacheDirData);
-  BLI_path_make_safe(cacheDirGuiding);
+  manta_cache_directory(cacheDirData, fds->cache_directory, FLUID_DOMAIN_DIR_DATA);
+  manta_cache_directory(cacheDirGuiding, fds->cache_directory, FLUID_DOMAIN_DIR_GUIDE);
 
   ss.str("");
   ss << "bake_fluid_data_" << mCurrentID << "('" << escapePath(cacheDirData) << "', " << framenr
@@ -1673,9 +1678,7 @@ bool MANTA::bakeNoise(FluidModifierData *fmd, int framenr)
 
   string volume_format = getCacheFileEnding(fds->cache_data_format);
 
-  BLI_path_join(
-      cacheDirNoise, sizeof(cacheDirNoise), fds->cache_directory, FLUID_DOMAIN_DIR_NOISE);
-  BLI_path_make_safe(cacheDirNoise);
+  manta_cache_directory(cacheDirNoise, fds->cache_directory, FLUID_DOMAIN_DIR_NOISE);
 
   ss.str("");
   ss << "bake_noise_" << mCurrentID << "('" << escapePath(cacheDirNoise) << "', " << framenr
@@ -1702,8 +1705,7 @@ bool MANTA::bakeMesh(FluidModifierData *fmd, int framenr)
   string volume_format = getCacheFileEnding(fds->cache_data_format);
   string mesh_format = getCacheFileEnding(fds->cache_mesh_format);
 
-  BLI_path_join(cacheDirMesh, sizeof(cacheDirMesh), fds->cache_directory, FLUID_DOMAIN_DIR_MESH);
-  BLI_path_make_safe(cacheDirMesh);
+  manta_cache_directory(cacheDirMesh, fds->cache_directory, FLUID_DOMAIN_DIR_MESH);
 
   ss.str("");
   ss << "bake_mesh_" << mCurrentID << "('" << escapePath(cacheDirMesh) << "', " << framenr << ", '"
@@ -1729,11 +1731,7 @@ bool MANTA::bakeParticles(FluidModifierData *fmd, int framenr)
   string volume_format = getCacheFileEnding(fds->cache_data_format);
   string resumable_cache = !(fds->flags & FLUID_DOMAIN_USE_RESUMABLE_CACHE) ? "False" : "True";
 
-  BLI_path_join(cacheDirParticles,
-                sizeof(cacheDirParticles),
-                fds->cache_directory,
-                FLUID_DOMAIN_DIR_PARTICLES);
-  BLI_path_make_safe(cacheDirParticles);
+  manta_cache_directory(cacheDirParticles, fds->cache_directory, FLUID_DOMAIN_DIR_PARTICLES);
 
   ss.str("");
   ss << "bake_particles_" << mCurrentID << "('" << escapePath(cacheDirParticles) << "', "
@@ -1759,9 +1757,7 @@ bool MANTA::bakeGuiding(FluidModifierData *fmd, int framenr)
   string volume_format = getCacheFileEnding(fds->cache_data_format);
   string resumable_cache = !(fds->flags & FLUID_DOMAIN_USE_RESUMABLE_CACHE) ? "False" : "True";
 
-  BLI_path_join(
-      cacheDirGuiding, sizeof(cacheDirGuiding), fds->cache_directory, FLUID_DOMAIN_DIR_GUIDE);
-  BLI_path_make_safe(cacheDirGuiding);
+  manta_cache_directory(cacheDirGuiding, fds->cache_directory, FLUID_DOMAIN_DIR_GUIDE);
 
   ss.str("");
   ss << "bake_guiding_" << mCurrentID << "('" << escapePath(cacheDirGuiding) << "', " << framenr
@@ -1816,12 +1812,10 @@ bool MANTA::exportSmokeScript(FluidModifierData *fmd)
 
   FluidDomainSettings *fds = fmd->domain;
 
-  BLI_path_join(cacheDir, sizeof(cacheDir), fds->cache_directory, FLUID_DOMAIN_DIR_SCRIPT);
-  BLI_path_make_safe(cacheDir);
+  manta_cache_directory(cacheDir, fds->cache_directory, FLUID_DOMAIN_DIR_SCRIPT);
   /* Create 'script' subdir if it does not exist already */
   BLI_dir_create_recursive(cacheDir);
   BLI_path_join(cacheDirScript, sizeof(cacheDirScript), cacheDir, FLUID_DOMAIN_SMOKE_SCRIPT);
-  BLI_path_make_safe(cacheDir);
 
   bool noise = fds->flags & FLUID_DOMAIN_USE_NOISE;
   bool heat = fds->active_fields & FLUID_DOMAIN_ACTIVE_HEAT;
@@ -1947,8 +1941,7 @@ bool MANTA::exportLiquidScript(FluidModifierData *fmd)
 
   FluidDomainSettings *fds = fmd->domain;
 
-  BLI_path_join(cacheDir, sizeof(cacheDir), fds->cache_directory, FLUID_DOMAIN_DIR_SCRIPT);
-  BLI_path_make_safe(cacheDir);
+  manta_cache_directory(cacheDir, fds->cache_directory, FLUID_DOMAIN_DIR_SCRIPT);
   /* Create 'script' subdir if it does not exist already */
   BLI_dir_create_recursive(cacheDir);
   BLI_path_join(cacheDirScript, sizeof(cacheDirScript), cacheDir, FLUID_DOMAIN_LIQUID_SCRIPT);
@@ -2521,8 +2514,7 @@ bool MANTA::hasGuiding(FluidModifierData *fmd, int framenr, bool sourceDomain)
 string MANTA::getDirectory(FluidModifierData *fmd, string subdirectory)
 {
   char directory[FILE_MAX];
-  BLI_path_join(directory, sizeof(directory), fmd->domain->cache_directory, subdirectory.c_str());
-  BLI_path_make_safe(directory);
+  manta_cache_directory(directory, fmd->domain->cache_directory, subdirectory.c_str());
   return directory;
 }
 

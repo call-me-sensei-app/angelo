@@ -85,13 +85,13 @@ class Host:
 
 
 def request(card, scene=None, scope=None):
-    """Show ``card`` when nothing else is showing; otherwise queue it (a corner card yields to a more important one).
-    ``scope``: a launcher's one scene (``card_scene.resolve``), bound whatever window asks; ``scene``: the scene the
-    card belongs to when it is asked for from a timer or a job (``card_scene.bind``)."""
+    """Show ``card`` when nothing else shows, else queue it (one card of each kind active or waiting)."""
     global _sequence
     _queue[:] = [item for item in _queue if item[2].kind != card.kind]   # One card of each kind waits at most.
     if _active is not None and _active.card.kind == card.kind:
-        return
+        if _active.card.modal:
+            return
+        close("replaced")
     card_scene.bind(card, scene, scope)   # The window a person's event asked from, and its scene (card_scene).
     _sequence += 1
     _queue.append((-card.priority, _sequence, card))
@@ -267,11 +267,7 @@ def _draw():
         ui, card = state.ui, state.card
         ui.focus = ui.focus if state.keyboard else None
         scale = bpy.context.preferences.system.ui_scale
-        # A font reload can hand back the same ID: its count lays the card out again (text measured meanwhile was 0
-        # wide). Card text is translated as the card is laid out, so the interface language is part of the key: a
-        # cached plan kept a card in the language it opened in after a switch (1.0.5 screenshot review: an English
-        # start panel in an Arabic interface, mirrored at draw time but never translated). Its colours make the
-        # theme's variant one too.
+        # Font reload count, interface language, and theme variant invalidate cached layouts immediately.
         key = (region.width, region.height, card_input.measure(ui, area, region), scale, ui.hover, ui.pressed, ui.focus,
                tuple(sorted(ui.scroll.items())), tuple(sorted((getattr(ui, "list_highlights", None) or {}).items())),
                tuple(sorted((k, v) for k, v in (getattr(ui, "list_keys", None) or {}).items() if k != "closed")),

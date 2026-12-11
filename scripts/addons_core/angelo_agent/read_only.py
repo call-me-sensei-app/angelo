@@ -37,13 +37,21 @@ def seal(namespace, *names, memo=None):
         namespace[name] = frozen(namespace[name], memo)
 
 
+_PRIMITIVES = (str, int, float, bool)
+
+
 def thawed(value):
     """A fresh plain copy of a ``frozen`` value (dicts and lists, as registered): for a validator that builds its
     result from the schema (defaults copied in, values compared with ``==``), each call its own copy."""
+    kind = type(value)
+    if kind is MappingProxyType or kind is dict:
+        return {key: thawed(item) for key, item in value.items()}
+    if kind is tuple:
+        return [thawed(item) for item in value]
+    if value is None or kind in _PRIMITIVES:
+        return value
     if isinstance(value, Mapping):
         return {key: thawed(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [thawed(item) for item in value]
     return value
 
 

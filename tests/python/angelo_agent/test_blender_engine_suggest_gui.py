@@ -199,9 +199,9 @@ def tick():
             state["features_offered"] = [item["name"] for item in index["features"]]
             check("index_lists_engine_link", "engine_link" in state["features_offered"])
             from angelo_agent import feature_guide
+            available = capabilities_host._available_operators()
             absent = [guide.id for guide in feature_guide.GUIDES if guide.requires
-                      and not all(getattr(bpy.types, op.split(".")[0].upper() + "_OT_" + op.split(".")[1], None)
-                                  for op in guide.requires)]
+                      and not all(op in available for op in guide.requires)]
             check("index_omits_features_this_build_lacks", not set(absent) & set(state["features_offered"]))
             press("later")
             card_host.check_area()

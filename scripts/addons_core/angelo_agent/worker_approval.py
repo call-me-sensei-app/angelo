@@ -75,6 +75,29 @@ def merge_facts(lead_id=""):
         found[number] = None if number in seen else entry
         seen.add(number)
     found = {number: entry for number, entry in found.items() if entry is not None}
+    if lead_id:
+        try:
+            from . import ui
+            lead_ctrl = ui._controllers.get(lead_id)
+            ext = getattr(lead_ctrl, "_external_merge", None)
+            if isinstance(ext, dict):
+                ext_parts = ext.get("parts") or {}
+                ext_names = ext.get("names") or {}
+                ext_counts = ext.get("counts") or {}
+                for number, (_chat, path) in ext_parts.items():
+                    if number in found:
+                        continue
+                    try:
+                        before = parallel_sessions.part_in_file(path, lead_ctrl)
+                    except ImportError:
+                        before = False
+                    found[number] = {
+                        "name": ext_names.get(number) or "",
+                        "objects": int(ext_counts.get(number) or 0),
+                        "merged_before": before,
+                    }
+        except (ImportError, AttributeError):
+            pass
     try:
         import bpy
         found["target"] = bpy.path.basename(bpy.data.filepath) or None

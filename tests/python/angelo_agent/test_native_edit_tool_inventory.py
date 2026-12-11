@@ -215,6 +215,13 @@ REVIEWED = {
     ('render_region.py', 'ANGELO_OT_render_region.execute', 'timer', 'lambda: _draw_when_shown(held)'): UI,
     ('render_region_pills.py', '_ensure_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): INPUT,
     ('render_region_pills.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
+    ('script_confinement_startup.py', 'register_app_folders', 'handler-loop', '(handlers.load_post, handlers.save_post)'): LIFECYCLE,
+    ('script_confinement_startup.py', 'refresh_active_roots', 'timer', '_settle_active_roots'): (
+        "republishes confined-script write roots once an agent modal ends: reads RNA file-path strings and "
+        "Preferences only; never edits or reads mesh/edit data"),
+    ('write_roots_hooks.py', 'register', 'timer', '_deferred_init'): (
+        "finishes write-roots Preferences and document path scan once Blender leaves RestrictBlend: reads RNA "
+        "file-path strings only; never edits or reads mesh/edit data"),
     ('session_rail_input.py', 'register', 'handler:load_post', '_document_loaded'): LIFECYCLE,
     ('session_rail_input.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('session_rail_input.py', 'register', 'handler:depsgraph_update_post', '_depsgraph_changed'): MARK,
@@ -259,6 +266,7 @@ REVIEWED = {
     ('update_restart_handoff.py', 'launch', 'timer', 'restart._poll_installer'): PROCESS,
     ('update_ui.py', 'register', 'timer', 'tick'): UI,
     ('update_ui.py', 'register', 'timer', '_ready_tick'): UI,
+    ('model_catalog_sync.py', 'register', 'timer', 'tick'): UI,
     ('uv_checker_card.py', 'UVCheckerCard.opened', 'handler:depsgraph_update_post', '_mark_stale'): MARK,
     ('uv_inspect.py', 'ANGELO_OT_uv_inspect.execute', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): CLICK,   # Opens UV Editing after the person's click: a workspace, no data.
     ('video_encode_child.py', 'encode', 'handler:frame_change_pre', 'check_parent'): CHILD,
@@ -327,7 +335,16 @@ REVIEWED = {
         "draws the foliage brush circle and HUD in its 3D view from the tool's settings and its system's layer "
         "names; edits nothing"),
     ('scatter_paint_ui.py', 'start', 'timer',
-     'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.Address(w'): CLICK,
+     'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
+    ('anime_ui.py', '_open_hair_card', 'timer',
+     'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
+    ('hair_sculpt_tool.py', 'ANGELO_OT_stylized_hair_draw.invoke', 'draw', 'draw_mod.draw_3d'): (
+        "draws the stylized hair guide stroke and weld snap preview in its 3D view from the tool's own stroke state; "
+        "edits nothing"),
+    ('hair_sculpt_tool.py', 'ANGELO_OT_stylized_hair_draw.invoke', 'draw', 'draw_mod.draw_hud'): (
+        "draws the stylized hair tool's HUD text in its 3D view from the tool's own settings; edits nothing"),
+    ('hair_sculpt_tool.py', 'start', 'timer',
+     'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
     # A worker merge's own import (worker_merge_allocations.MergeAllocations.importing): its blend_import handlers
     # count nesting and read Main's ID inventory before and after the loader, inside that one call; they write no
     # data and run only while the merge's import runs.
@@ -411,6 +428,26 @@ REVIEWED = {
         "geometry or a transform changed; reads only the update list, edits nothing"),
     ('pixel_art_paint.py', 'register', 'handler:load_post', '_forget_all'): LIFECYCLE,
     ('pixel_art_paint.py', 'register', 'handler:undo_post', '_forget_all'): LIFECYCLE,
+    ('conversations_ui.py', '_write_owed', 'timer', '_retry'): PROCESS,
+    ('learn_viewport_guide.py', '_set_handlers', 'draw', '_draw_2d'): DRAW,
+    ('learn_viewport_guide.py', '_set_handlers', 'draw', '_draw_3d'): (
+        "draws Angelo's Coach 3D viewport guide overlay and an optional highlight object's bounding box; never edits "
+        "scene or edit-mode data"),
+    ('learn_viewport_guide.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    # Stylized Hair Live Curve↔Mesh sync (2.4.0): flag-only depsgraph marker queues an edit_tool_hold.guarded timer.
+    ('hair_sculpt_live.py', 'register', 'handler:depsgraph_update_post', '_mark_live_dirty'): (
+        "marks live hair walls dirty when their source guide curves change and schedules an edit_tool_hold.guarded "
+        "rebuild timer; never edits scene data inside the depsgraph handler"),
+    ('hair_sculpt_live.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('hair_profile_editor.py', 'ANGELO_OT_stylized_hair_profile_editor.invoke', 'draw', '_draw_editor_overlay'): (
+        "draws the 2D hair profile canvas overlay from the operator's own 2D stage points; reads no scene data"),
+    ('hair_profile_editor.py', 'start', 'timer',
+     'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
+    ('hair_sculpt_inspect.py', 'set_inspect_mode', 'draw', '_draw_inspect_3d'): (
+        "draws cached hair topology, normal-comb, and layer lines computed on operator run; reads no scene data during draw"),
+    ('hair_sculpt_inspect.py', 'set_inspect_mode', 'draw', '_draw_inspect_hud'): (
+        "draws cached hair inspection HUD metrics from module state; reads no scene data during draw"),
+    ('hair_sculpt_inspect.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
 }
 
 
@@ -454,6 +491,13 @@ REVIEWED_MODALS = {
     ('scatter_paint_ui.py', 'ANGELO_OT_scatter_paint'): (
         "the person's own foliage paint brush: it paints, erases or thins only on their pointer presses and moves, "
         "ends with its view, scene or view layer, and passes timers and window events on (overlay_passes)"),
+    ('hair_sculpt_tool.py', 'ANGELO_OT_stylized_hair_draw'): (
+        "the person's own stylized hair drawing tool: it draws guide curves, bridges walls and thickens only on their "
+        "pointer presses, moves and hotkeys, ends with its view, scene or view layer, and passes timers and window "
+        "events on (overlay_passes)"),
+    ('hair_profile_editor.py', 'ANGELO_OT_stylized_hair_profile_editor'): (
+        "the person's own 2D hair profile canvas editor: edits profile vertices only on their pointer drags, clicks, "
+        "and keys; ends cleanly via cancel() and passes timers and window events on (overlay_passes)"),
 }
 
 

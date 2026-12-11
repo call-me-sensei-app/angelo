@@ -124,16 +124,35 @@ def execute(context, is_interactive=False):
     return {'FINISHED'}
 
 
-def send_message(controller, text, references=None, *, run_chosen_tools=True, submission=None):
+def send_message(controller, text, references=None, *, run_chosen_tools=True, submission=None, from_plan=False):
     """The person sends ``text`` (Enter, the send arrow, a card's Resend): while the chat's turn runs it is steered
     into the turn at its next safe step or queued after it (``chat_pending.hold``), never refused for the turn and
     never preparing a connection under it; otherwise it starts a request (``submit``). Raises what refused it.
     ``references``: the pictures it carries (default: the message box's)."""
-    from . import chat_pending
+    from . import chat_pending, planning_state
     policy = {} if run_chosen_tools else {"run_chosen_tools": False}
+    if from_plan:
+        policy["from_plan"] = True
     if controller.turn_running() or edit_tool_hold.running():   # The person's editing tool: it waits in the tray.
+        state = getattr(controller, "state", None) if isinstance(getattr(controller, "state", None), dict) else {}
+        options = state.get("options") if isinstance(state.get("options"), dict) else {}
+        composer_send = (submission is None and run_chosen_tools and references is None
+                         and getattr(controller, "_consumes_plan_draft", True)
+                         and getattr(controller, "_plan_choice", None) is None)
+        draft_mark = options.get("plan_draft") if composer_send else None
+        tainted_draft = bool(draft_mark) and planning_state.marked(draft_mark, text)
+        tainted_history = (not from_plan and not tainted_draft
+                           and planning_state.from_plan_for_text(state.get("messages"), text))
+        if from_plan or tainted_draft or tainted_history:
+            policy["from_plan"] = True
+            plan_mark = (planning_state.merge_marks(draft_mark, None, draft=text) if tainted_draft
+                         else planning_state.mark_for_text(text, messages=state.get("messages"), draft=text))
+            if plan_mark is not None:
+                policy["plan_mark"] = plan_mark
         item = chat_pending.hold(controller, text, references, **policy,
                                  **({"separate": True} if submission is not None else {}))
+        if composer_send and draft_mark is not None and hasattr(controller, "set_options"):
+            controller.set_options(plan_draft=None)   # Edit's mark travels with the held steer/queue item now.
         if submission is not None:
             submission.queued(item)   # Explicit inbox admission, not an API-return delivery guess.
         return item
@@ -199,6 +218,19 @@ def submit(controller, text, references=None, *, pending=(), unsent=None, run_ch
                 folders = context_folder_host.observation(controller)
                 if folders is not None:
                     turn.observation["context_folders"] = folders
+                from . import write_roots
+                consumes_draft = (not pending and run_chosen_tools and submission is None and references is None
+                                  and send_options.get("host_request") is None
+                                  and send_options.get("host_kind") is None
+                                  and getattr(controller, "_consumes_plan_draft", True)
+                                  and getattr(controller, "_plan_choice", None) is None)
+                write_roots.on_person_message(
+                    controller, text,
+                    host_request=send_options.get("host_request"),
+                    host_kind=send_options.get("host_kind"),
+                    from_plan=bool(send_options.get("from_plan")),
+                    consumes_draft=consumes_draft,
+                )
             # Web exports read back in the background since the last request (web_readback), once.
             readbacks = sys.modules.get(__package__ + ".web_readback")
             finished = readbacks.for_request(controller) if readbacks is not None else None

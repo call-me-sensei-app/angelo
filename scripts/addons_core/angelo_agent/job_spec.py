@@ -138,16 +138,13 @@ JOB_TOOLS = [
     {
         "name": "angelo_job_start",
         "description": (
-            "Start a render, bake, USD/Alembic export or UV layout as a background Blender job after the person "
-            "approves it. Returns a job ID immediately. Later messages report progress/results in a jobs block. Never "
-            "sleep or poll; angelo_view (image LAST_JOB) waits for a render picture. One job runs at a time; "
-            "queue=true queues behind it. Scene changes are refused while a job runs. output is a workspace-relative path "
-            "(a file, or a folder for an animation, several views or baked images). A job never overwrites: a taken "
-            "name gets the next free one (<name>-<job>), which the result names. "
-            "resolution, samples and frames apply to this job only. format SCENE keeps the scene's own image "
-            "settings; name is the frame pattern (sh010.####). RENDER_REGION re-renders region (as angelo_view's) over the last "
-            "render in the Render Result, keeping every pass outside it. BAKE_TEXTURE with sources bakes those objects "
-            "onto target; image is the image to bake into, or resolution makes a new one. " + bake_maps_spec.DESCRIPTION
+            "Start background render/bake/USD/Alembic/UV/retopo/motion job after approval. Returns job ID immediately "
+            "(updates in jobs block; never sleep/poll; angelo_view image LAST_JOB waits for renders). 1 runs at a time "
+            "(queue=true queues); scene edits refused while active. output=workspace-relative path (<name>-<job> if "
+            "taken). resolution/samples/frames apply to this job; format SCENE keeps scene settings; name=frame "
+            "pattern (sh010.####). RENDER_REGION re-renders region (as angelo_view's [l,t,r,b] top-left) over Render Result, "
+            "keeping every pass outside it. BAKE_TEXTURE with sources bakes onto "
+            "target into image/new image at resolution. " + bake_maps_spec.DESCRIPTION
             + job_retopology_spec.DESCRIPTION + job_uv_layout_spec.DESCRIPTION + job_motion_spec.DESCRIPTION
             + fields_by_kind()),
         "inputSchema": {"type": "object", "properties": {
@@ -182,8 +179,8 @@ JOB_TOOLS = [
     },
     {
         "name": "angelo_job_cancel",
-        "description": ("Cancel a queued or running job this conversation started. Needs no approval: it only stops "
-                        "approved work and restores what the job changed (completed animation frames are kept)."),
+        "description": ("Cancel a queued/running job started by this chat (no approval; restores temp scene "
+                        "changes, keeps completed animation frames)."),
         "inputSchema": {"type": "object", "properties": {"job": {"type": "string", "pattern": JOB_ID.pattern}},
                         "required": ["job"], "additionalProperties": False},
         # Changes no scene data or files beyond undoing the job's own temporary changes.

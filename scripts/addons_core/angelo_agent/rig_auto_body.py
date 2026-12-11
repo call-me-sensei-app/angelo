@@ -282,11 +282,19 @@ class Body:
         self.height = float(turned[:, 2].max()) - self.floor
         if self.height <= 0.0:
             raise ValueError("the mesh has no height")
-        # The midline: the middle of the trunk's width, measured in the band where only the trunk is (hips to chest).
+        # The midline: the middle of the trunk's width, measured in the waist/chest band where only the trunk sits
+        # (keeping a tight core window so hanging A-pose arms never bias the percentiles).
         z = turned[:, 2] - self.floor
-        trunk = turned[(z > 0.5 * self.height) & (z < 0.62 * self.height)]
+        trunk = turned[(z > 0.54 * self.height) & (z < 0.68 * self.height)]
         middle = trunk if len(trunk) >= 16 else turned
-        self.middle = float(np.median(middle[:, 0]))
+        med_x = float(np.median(middle[:, 0]))
+        core = middle[np.abs(middle[:, 0] - med_x) < 0.14 * self.height]
+        if len(core) < 16:
+            core = middle
+        self.middle = float(np.mean([
+            0.5 * (float(np.percentile(core[:, 0], p)) + float(np.percentile(core[:, 0], 100 - p)))
+            for p in (2, 5, 10)
+        ]))
         self.points = turned - np.array([self.middle, 0.0, self.floor])
         self._doubt = False   # upright_doubt, measured once
         self._sections = None

@@ -100,10 +100,13 @@ def sequence(client, args, report):
                                          "clientInfo": {"name": "angelo-agent-live-check", "version": "1"}})["result"]
     tools = {tool["name"] for tool in client.request("tools/list")["result"]["tools"]}
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-    from angelo_agent.tool_specs import TOOL_MAP
-    check("only_the_agent_tools", AGENT_TOOLS <= tools and not tools & set(TOOL_MAP), sorted(tools))
-    check("instructions_hand_work_to_angelos_agent", "angelo_send" in init["instructions"]
-          and "You don't edit the scene yourself" in init["instructions"]
+    from angelo_agent.external_clients import DIRECT_TOOLS, NEVER_FOR_APPS
+    from angelo_agent.external_mcp_tools import PART_NAMES
+    check("agent_and_direct_tools_present",
+          AGENT_TOOLS <= tools and DIRECT_TOOLS <= tools and PART_NAMES <= tools and not (tools & NEVER_FOR_APPS),
+          sorted(tools))
+    check("instructions_describe_direct_and_agent_tools", "angelo_send" in init["instructions"]
+          and "Direct tools" in init["instructions"]
           and "Blender MCP" not in init["instructions"])
     settings = value(client.call("angelo_settings"))
     models = [m["id"] for m in settings.get("models") or () if m.get("connection_id") == args.connection]

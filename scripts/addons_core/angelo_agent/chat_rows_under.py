@@ -120,7 +120,7 @@ def draw(view, message, rows, block_height, top, bottom, width, size, line_heigh
                                  line_height)
         preview_height += message["_flow_card"] + 12
     said = _draw_line(view, message.get("_line"), 16 + indent + 24, top - ROW, width - 16, size, line_height, state)
-    learned = learn_rows.draw_under(view, message, 16 + indent + 8, top - ROW - 2 - said, width, state) + said
+    learned = learn_rows.draw_under(view, message, 16 + indent + 8, top - ROW - 2 - said, width, state, indent) + said
     if rows:
         _fill(16 + indent + 8, bottom + 12 + preview_height, width - 40 - indent,
               block_height - ROW - 8 - preview_height - learned, tk.DETAIL_FILL, 8)

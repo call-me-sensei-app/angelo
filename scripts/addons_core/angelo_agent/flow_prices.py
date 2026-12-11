@@ -16,7 +16,8 @@ Assumptions, so a reader can check them against the sources:
   texture) has no surcharge, so a textured task costs the standard-texture price.
 * Meshy publishes no per-credit API rate; $0.02 is its Pro plan's rate
   ($20 / 1,000 credits), the plan the API requires, so other plans cost less.
-  Textured text-to-3D is a 20-credit preview plus a 10-credit refine.
+  Meshy 7 / 7.1 textured text-to-3D is a 20-credit preview plus a 10-credit refine;
+  Meshy T3 Preview is a single 10-credit geometry or 20-credit textured call.
 * Seedream 5.5 and 5.0 Pro on BytePlus ModelArk are priced by actual output pixel tier
   plus per-input-image charges (5.5: $0.008 per input; 5.0 Pro: first input free, $0.003 each
   additional input). Seedream 5.0 Flash is flat $0.018 within its supported pixel bounds.
@@ -34,16 +35,23 @@ Assumptions, so a reader can check them against the sources:
   ($0.15 with audio) at every resolution. MiniMax H3 Max's pages showed a 35%
   promotion "ending October 31"; these are the list prices they give for after it, since Angelo 1.0.8 ships
   then. Its per-request reference allowance covers Studio's four references, so none adds a charge.
+  HappyWan and HappyWan Prime rows carry their list prices (ignoring the temporary 50% intro offer ending
+  2026-12-14); HappyWan bills reference-video seconds at 1.0x the output rate and HappyWan Prime at 0.6x
+  the output rate while keeping generated output seconds at 1.0x.
 """
 
 AS_OF = "2026-10-08"
-FAL_AS_OF = "2026-12-03"
+FAL_AS_OF = "2026-12-10"
 BYTEPLUS_AS_OF = "2026-12-03"
+ALIBABA_AS_OF = "2026-12-10"
+HIGGSFIELD_AS_OF = "2026-12-10"
 FAL_3D_AS_OF = "2026-12-01"
 
 OPENAI = "https://developers.openai.com/api/docs/guides/image-generation#calculating-costs"
 GEMINI = "https://ai.google.dev/gemini-api/docs/pricing"
 SEEDREAM = "https://docs.byteplus.com/en/docs/ModelArk/1544106"
+ALIBABA = "https://www.alibabacloud.com/help/en/model-studio/models"
+HIGGSFIELD = "https://docs.higgsfield.ai/"
 TRIPO = "https://developers.tripo3d.ai/en/pricing"
 MESHY = "https://docs.meshy.ai/api/pricing.md"
 
@@ -124,6 +132,7 @@ PRICES = {
         "source": TRIPO},
     ("meshy_api", "meshy-7"): {"estimate": _textured(0.60, 0.40), "source": MESHY},
     ("meshy_api", "meshy-7.1"): {"estimate": _textured(0.60, 0.40), "source": MESHY},
+    ("meshy_api", "meshy-t3-preview"): {"estimate": _textured(0.40, 0.20), "source": MESHY, "as_of": "2026-12-10"},
 }
 
 
@@ -131,18 +140,27 @@ def _per_second(rates, audio_rates=None, reference_rates=None, reference_audio_r
     """USD per second by resolution (``""`` when the model has none), with or without audio, or in reference mode.
 
     ``video_input`` prices a reference video (``options["reference_video_seconds"]``, its length): "seedance" bills
-    0.6 times the rate over the input and output seconds together (Seedance's pages), "flat" bills the output only
-    (Wan), and None makes it unknown (H3 Max bills a video's reference tokens, which Angelo can't count)."""
+    0.6 times the rate over the input and output seconds together (Seedance's pages), a number bills that factor over
+    both, a ``(output_factor, input_factor)`` tuple applies separate factors (HappyWan Prime: 1.0x output + 0.6x
+    input), "flat" bills the output only (Wan 3.0), and None makes it unknown (H3 Max bills video reference tokens)."""
     def estimate(options, references):
         given = options.get("reference_video_seconds")   # A negative length: the file's length couldn't be read.
-        factor = 0.6 if video_input == "seedance" else video_input if isinstance(video_input, (int, float)) else None
+        if video_input == "seedance":
+            factors = (0.6, 0.6)
+        elif isinstance(video_input, tuple):
+            factors = video_input
+        elif isinstance(video_input, (int, float)):
+            factors = (video_input, video_input)
+        else:
+            factors = None
         if given:
-            if video_input is None or (factor is not None and (not isinstance(given, (int, float)) or given < 0)):
+            if video_input is None or (factors is not None and (not isinstance(given, (int, float)) or given < 0)):
                 return None
-            if factor is not None:
+            if factors is not None:
                 base = plain(dict(options, duration=1), references)
                 duration = options.get("duration")
-                return None if base is None or type(duration) is not int else round(base * factor * (duration + given), 4)
+                return (None if base is None or type(duration) is not int
+                        else round(base * (factors[0] * duration + factors[1] * given), 4))
         return plain(options, references)
 
     def plain(options, references):
@@ -190,6 +208,9 @@ PRICES.update({
     **_fal("kling-o3-pro", "fal-ai/kling-video/o3/pro/text-to-video", *_KLING(0.112, 0.14)),
     **_fal("kling-o3-standard", "fal-ai/kling-video/o3/standard/text-to-video", *_KLING(0.084, 0.112)),
     **_fal("wan-3.0", "alibaba/wan-3.0/text-to-video", {"480p": 0.05, "720p": 0.10, "1080p": 0.20}, video_input="flat"),
+    **_fal("happy-wan", "alibaba/happy-wan/text-to-video", {"480p": 0.05, "720p": 0.10, "1080p": 0.20}, video_input=1.0),
+    **_fal("happy-wan-prime", "alibaba/happy-wan/prime/text-to-video", {"480p": 0.068, "720p": 0.14, "1080p": 0.28},
+           video_input=(1.0, 0.6)),
 })
 
 
@@ -218,6 +239,45 @@ PRICES.update({
     **_byteplus("dreamina-seedance-2-0-mini-260615", {"480p": 3.5, "720p": 3.5}),
     **_byteplus("dreamina-seedance-2-5-260628", {"480p": 10.70, "720p": 10.70, "1080p": 11.7}),
     **_byteplus("dreamina-seedance-2-5-flash-261115", {"480p": 7.0, "720p": 7.0}),
+})
+
+
+def _alibaba(model, rates):
+    per_second = _per_second(rates)
+    from . import fal_models
+    return {("model_studio_api", model): {
+        "estimate": lambda options, references: per_second(
+            dict(fal_models.defaults(model), **fal_models.fitted_options(model, fal_models.TEXT, options)), references),
+        "rate": lambda options, references: per_second(dict(options, duration=1), references),
+        "source": ALIBABA, "as_of": ALIBABA_AS_OF}}
+
+
+# Alibaba Cloud Model Studio Singapore (ap-southeast-1) list prices per second (2026-12-10); audio costs nothing extra.
+PRICES.update({
+    **_alibaba("happywan", {"480p": 0.05, "720p": 0.10, "1080p": 0.20}),
+    **_alibaba("happywan-prime", {"480p": 0.068, "720p": 0.14, "1080p": 0.28}),
+})
+
+
+def _higgsfield_video(model, rates, video_input=None):
+    per_second = _per_second(rates, video_input=video_input)
+    from . import fal_models
+    mode = fal_models.TEXT if fal_models.capabilities(model, fal_models.TEXT) else fal_models.REFERENCE
+    return {("higgsfield_api", model): {
+        "estimate": lambda options, references: per_second(
+            dict(fal_models.defaults(model, mode), **fal_models.fitted_options(model, mode, options)), references),
+        "rate": lambda options, references: per_second(dict(options, duration=1, reference_video_seconds=0), references),
+        "source": HIGGSFIELD, "as_of": HIGGSFIELD_AS_OF}}
+
+
+# Higgsfield published per-second / per-image estimates (2026-12-10).
+PRICES.update({
+    **_higgsfield_video("hf-happy-wan", {"480p": 0.05, "720p": 0.10, "1080p": 0.20}, video_input=1.0),
+    **_higgsfield_video("hf-happy-wan-prime", {"480p": 0.068, "720p": 0.14, "1080p": 0.28}, video_input=(1.0, 0.6)),
+    **_higgsfield_video("hf-genjutsu-motion", {"480p": 0.08, "720p": 0.14, "1080p": 0.24}),
+    **_higgsfield_video("hf-dop-turbo", {"720p": 0.08, "1080p": 0.16}),
+    ("higgsfield_api", "hf-soul-2"): {"estimate": _by_resolution({"720p": 0.05, "1080p": 0.09}), "source": HIGGSFIELD, "as_of": HIGGSFIELD_AS_OF},
+    ("higgsfield_api", "hf-soul-cinema"): {"estimate": _by_resolution({"720p": 0.05, "1080p": 0.09}), "source": HIGGSFIELD, "as_of": HIGGSFIELD_AS_OF},
 })
 PRICES[("fal_api", "trellis-2")] = {"estimate": lambda options, references: 0.30 if references <= 1 else None,
                                     "source": _fal_page("fal-ai/trellis-2"), "as_of": FAL_AS_OF}
@@ -250,17 +310,45 @@ def _fal_image_prices():
 PRICES.update(_fal_image_prices())
 
 
+def _catalog_price(service, model, options):
+    from . import model_catalog_feed
+    active = model_catalog_feed.active_catalog()
+    if active is None:
+        return None, None
+    entry = active.model(service, model)
+    if entry is None:
+        return None, None
+    unit = entry.price_for((options or {}).get("resolution"))
+    if unit is None:
+        return None, active.as_of
+    if entry.kind == "VIDEO":
+        duration = (options or {}).get("duration")
+        if type(duration) is not int:
+            duration = 5 if 5 in entry.durations else (entry.durations[0] if entry.durations else None)
+        return (None if type(duration) is not int else round(unit * duration, 4)), active.as_of
+    return round(unit, 4), active.as_of
+
+
 def estimate(mode, model, options, references=0):
     """Estimated USD for one generation of ``model`` on a personal or team ``mode`` with ``options``, or None."""
     from .provider_registry import service_mode
-    entry = PRICES.get((service_mode(mode), model))
+    service = service_mode(mode)
+    override, _date = _catalog_price(service, model, options)
+    if override is not None:
+        return override
+    entry = PRICES.get((service, model))
     return None if entry is None else entry["estimate"](options, references)
 
 
 def rate(mode, model, resolution="", audio=False, references=0):
     """USD per second of a video model at ``resolution``, or None (a model without per-second rows, an unknown one)."""
     from .provider_registry import service_mode
-    entry = PRICES.get((service_mode(mode), model))
+    service = service_mode(mode)
+    from . import model_catalog_feed
+    override = model_catalog_feed.price_override(service, model, resolution or None)
+    if override is not None:
+        return override
+    entry = PRICES.get((service, model))
     return None if entry is None or "rate" not in entry else entry["rate"]({"resolution": resolution, "audio": audio},
                                                                          references)
 
@@ -268,7 +356,12 @@ def rate(mode, model, resolution="", audio=False, references=0):
 def as_of(mode, model):
     """The date of the row that prices ``model`` (``AS_OF`` for the image and 3D table)."""
     from .provider_registry import service_mode
-    return PRICES.get((service_mode(mode), model), {}).get("as_of", AS_OF)
+    service = service_mode(mode)
+    from . import model_catalog_feed
+    active = model_catalog_feed.active_catalog()
+    if active is not None and active.model(service, model) is not None and active.as_of:
+        return active.as_of
+    return PRICES.get((service, model), {}).get("as_of", AS_OF)
 
 
 def price(node):

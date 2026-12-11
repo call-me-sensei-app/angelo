@@ -150,19 +150,17 @@ def steps():
     state["details"]["forearm_max_before"] = before
     state["details"]["marked"] = listed_names
     # Limit While Posing from the panel's toggle (its operator as the button runs it). On the generated Rigify rig the
-    # person poses its controls and Angelo reads twist on the joints they turn, so no deforming bone qualifies: the
-    # toggle refuses (an error the person sees) and adds nothing. On a rig posed by its own bones, each bone hanging
-    # from its role parent's bone gets the native Swing Twist (Y) limit, and the panel shows the toggle on.
+    # toggle installs driven Swing Twist (Y) limits onto the aligned FK controls (forearm_fk.L/R, hand_fk.L/R, etc.),
+    # driven live from the DEF-* ranges. On a rig posed by its own bones, each direct bone gets the native limit.
     from angelo_agent import rig_twist_pose
     with bpy.context.temp_override(window=window(), object=rig, active_object=rig):
         bpy.ops.angelo.set_twist_limits('EXEC_DEFAULT', True, armature=rig_name)
-        try:
-            refused = bpy.ops.angelo.twist_limits_posing('EXEC_DEFAULT', True, armature=rig_name, enable=True)
-        except RuntimeError as error:   # An ERROR report raises from Python: the refusal itself.
-            refused = str(error)
+        rigify_posing = bpy.ops.angelo.twist_limits_posing('EXEC_DEFAULT', True, armature=rig_name, enable=True)
     rig = bpy.data.objects[rig_name]
-    check("posing_toggle_refused_on_rigify", isinstance(refused, str) and not rig_twist_pose.enabled(rig),
-          {"result": refused})
+    rigify_limited = [pb.name for pb, _c in rig_twist_pose.owned(rig)]
+    check("posing_toggle_works_on_rigify", rigify_posing == {'FINISHED'} and rig_twist_pose.enabled(rig)
+          and "forearm_fk.L" in rigify_limited and "hand_fk.L" in rigify_limited,
+          {"result": str(rigify_posing), "limited": sorted(rigify_limited)})
     from qa_humanoid import humanoid
     roles = ["Hips", "Spine", "Chest", "Neck", "Head"] + [side + part for side in ("Left", "Right") for part in (
         "Shoulder", "UpperArm", "LowerArm", "Hand", "UpperLeg", "LowerLeg", "Foot", "Toes")]

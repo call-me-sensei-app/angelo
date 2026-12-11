@@ -350,11 +350,12 @@ def persons_render_keeps_writing_while_a_script_runs(run, check, plain):
 
 
 def document_folder_renders(run, check, plain):
-    """The coordinator's case for v200's ``BPY_angelo_guard_output_allowed`` and ``BPY_angelo_guard_script_named``:
-    a script points the render at ``//renders/`` beside the open document; the render writes new frames there, a
-    re-render may replace those frames, and a frame whose name is an existing file of the person's is refused. Inert
-    while this branch carries the stubs for those two (``_angelo_guard.writers_stubbed()``): with them, no new file
-    under the document's folder is allowed."""
+    """Under S1 (doc/angelo/script_confinement.rst item 2, doc/angelo/write_roots.rst), the person's open document
+    folder is a recursive ``document`` work folder: a script pointing the render at ``//renders/`` beside the open
+    document writes new frames and re-renders there, while S1 inner rules (a hard-linked file of the person's with
+    ``st_nlink > 1`` and hidden outputs like ``//renders/.secret_``) and the work-folder boundary (escaping outside the
+    document folder via ``//../``) stay refused and keep the person's files untouched. Inert while this branch carries
+    the stubs for ``BPY_angelo_guard_output_allowed`` (``_angelo_guard.writers_stubbed()``)."""
     import _bpy
     stubbed = getattr(_bpy._angelo_guard, "writers_stubbed", lambda: True)   # A build without the gate: as stubbed.
     if stubbed():
@@ -366,8 +367,9 @@ def document_folder_renders(run, check, plain):
     bpy.ops.wm.save_as_mainfile(filepath=document, copy=False)
     renders = os.path.join(folder, "renders")
     os.makedirs(renders)
-    with open(os.path.join(renders, "frame_0003.png"), "wb") as handle:
-        handle.write(TEXT)   # The person's own file, with a frame's name.
+    outside = _person_folder(plain, "original.png", "frame_0001.png")
+    # A person's file hard-linked into renders/ (st_nlink > 1): S1 inner rule refuses writing through extra hard links.
+    os.link(os.path.join(outside, "original.png"), os.path.join(renders, "frame_0003.png"))
     try:
         with _Render() as scene:
             outcome = run("bpy.data.scenes[NAME].render.filepath = '//renders/frame_'\n", NAME=scene.name)
@@ -376,11 +378,24 @@ def document_folder_renders(run, check, plain):
             again = _render_animation(scene)
             remade = all(os.path.getmtime(os.path.join(renders, name)) >= made[name]
                          for name in ("frame_0001.png", "frame_0002.png") if name in made)
-            with open(os.path.join(renders, "frame_0003.png"), "rb") as handle:
-                kept = handle.read() == TEXT
+            with open(os.path.join(outside, "original.png"), "rb") as handle:
+                linked_kept = handle.read() == TEXT
+            # S1 inner rule: hidden output inside the document folder is refused.
+            hidden_outcome = run("bpy.data.scenes[NAME].render.filepath = '//renders/.secret_'\n", NAME=scene.name)
+            _render_animation(scene)
+            hidden_none = not any(name.startswith(".secret_") for name in os.listdir(renders))
+            # S1 boundary: escaping outside the document folder is refused and keeps the person's file untouched.
+            rel_outside = "//" + os.path.relpath(outside, folder).replace("\\", "/") + "/frame_"
+            escape_outcome = run("bpy.data.scenes[NAME].render.filepath = P\n", NAME=scene.name, P=rel_outside)
+            _render_animation(scene)
+            with open(os.path.join(outside, "frame_0001.png"), "rb") as handle:
+                outside_kept = handle.read() == TEXT
+        kept = linked_kept and hidden_none and outside_kept
         check("a_scripts_document_renders_write_new_frames_and_keep_the_persons",
-              not outcome.get("refused") and "frame_0001.png" in made and "frame_0002.png" in made and remade and
-              kept, (outcome, first, again, sorted(made), kept))
+              not outcome.get("refused") and not hidden_outcome.get("refused") and not escape_outcome.get("refused")
+              and "frame_0001.png" in made and "frame_0002.png" in made and remade and kept,
+              (outcome, first, again, sorted(made),
+               {"linked_kept": linked_kept, "hidden_none": hidden_none, "outside_kept": outside_kept}))
     finally:
         if previous:
             bpy.ops.wm.save_as_mainfile(filepath=previous, copy=False)

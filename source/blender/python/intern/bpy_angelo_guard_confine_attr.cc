@@ -12,12 +12,15 @@
 
 #include <cstring>
 #include <initializer_list>
+#include <memory>
+#include <new>
 #include <utility>
 #include <vector>
 
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_journal.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 
 namespace blender::angelo_guard {
 
@@ -32,11 +35,14 @@ struct ConfinedAttr {
    * chat at the top of a thread (an operator or panel the person runs later keeps its own chat's folder), and for no
    * chat inside another chat's region (`run_chat_for`; the break-it of 20b6e6f205f, MUST-1 and NIT-3). */
   int chat;
+  WritePin pin;
 };
 
 static PyObject *attr_get(PyObject *self, PyObject *object, PyObject *type)
 {
-  PyObject *original = ((ConfinedAttr *)self)->original;
+  const auto *attr = reinterpret_cast<const ConfinedAttr *>(self);
+  const WritePinScope scope(attr->pin);
+  PyObject *original = attr->original;
   descrgetfunc get = Py_TYPE(original)->tp_descr_get;
   PyObject *bound;
   const char *kind = Py_TYPE(original)->tp_name;
@@ -69,6 +75,7 @@ static PyObject *attr_get(PyObject *self, PyObject *object, PyObject *type)
 
 static int attr_set(PyObject *self, PyObject *object, PyObject *value)
 {
+  const WritePinScope scope(reinterpret_cast<ConfinedAttr *>(self)->pin);
   PyObject *original = ((ConfinedAttr *)self)->original;
   descrsetfunc set = Py_TYPE(original)->tp_descr_set;
   if (set == nullptr) {
@@ -91,6 +98,7 @@ static PyObject *attr_call(PyObject *self, PyObject *args, PyObject *kwargs)
     return nullptr;
   }
   const RunChat chat_scope(run_chat_for(((ConfinedAttr *)self)->chat, confined_now()));
+  const WritePinScope scope(reinterpret_cast<ConfinedAttr *>(self)->pin);
   const RegionMark mark = region_enter();
   PyObject *result = PyObject_Call(((ConfinedAttr *)self)->original, args, kwargs);
   region_leave(mark, nullptr);
@@ -113,6 +121,7 @@ static void attr_dealloc(PyObject *self)
 {
   PyObject_GC_UnTrack(self);
   attr_clear(self);
+  std::destroy_at(&reinterpret_cast<ConfinedAttr *>(self)->pin);
   Py_TYPE(self)->tp_free(self);
 }
 
@@ -146,6 +155,13 @@ int attr_types_ready()
 
 PyObject *confined_attr_new(PyObject *original)
 {
+  WritePin pin;
+  try {
+    pin = inherit_write_pin();
+  }
+  catch (const std::bad_alloc &) {
+    return PyErr_NoMemory();
+  }
   PyTypeObject *type = Py_TYPE(original)->tp_descr_set ? &confined_data_attr_type : &confined_attr_type;
   ConfinedAttr *attr = PyObject_GC_New(ConfinedAttr, type);
   if (attr == nullptr) {
@@ -153,6 +169,7 @@ PyObject *confined_attr_new(PyObject *original)
   }
   attr->original = Py_NewRef(original);
   attr->chat = code_run_chat();
+  std::construct_at(&attr->pin, std::move(pin));
   PyObject_GC_Track((PyObject *)attr);
   return (PyObject *)attr;
 }

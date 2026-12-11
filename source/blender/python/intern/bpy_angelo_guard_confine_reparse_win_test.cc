@@ -23,8 +23,13 @@
 #  pragma comment(lib, "netapi32.lib") /* NetUseEnum, also where the fail-first base doesn't link it. */
 #  include <winioctl.h>
 
+#  include <algorithm>
+#  include <array>
+#  include <chrono>
 #  include <cstdio>
 #  include <cstdlib>
+#  include <filesystem>
+#  include <fstream>
 #  include <string>
 #  include <vector>
 
@@ -350,6 +355,52 @@ TEST_F(ConfinementLinksOnDisk, ordinary_folders_and_names_are_untouched)
   CreateDirectoryW((root_ + L"\\local").c_str(), nullptr);
   ASSERT_TRUE(symlink(root_ + L"\\to-local", root_ + L"\\local"));
   EXPECT_EQ(folders_.judge(utf8(root_ + L"\\to-local\\x.txt"), false), Refusal::None);
+}
+
+TEST_F(ConfinementLinksOnDisk, git_write_gate_plain_and_junction_timing)
+{
+  const std::wstring repo = root_ + L"\\project";
+  const std::wstring alias = root_ + L"\\project-junction";
+  ASSERT_TRUE(CreateDirectoryW(repo.c_str(), nullptr));
+  ASSERT_TRUE(CreateDirectoryW((repo + L"\\.git").c_str(), nullptr));
+  ASSERT_TRUE(junction(alias, L"\\??\\" + repo));
+  {
+    std::ofstream config{std::filesystem::path(repo + L"\\.git\\config")};
+    config << "[core]\n  hooksPath = hooks\n";
+    config.close();
+    ASSERT_TRUE(config);
+  }
+
+  const auto sample = [&](const std::string &label, const std::string &path, const Change change) {
+    using Clock = std::chrono::steady_clock;
+    ASSERT_EQ(folders_.judge(path, true), Refusal::None);
+    std::array<int64_t, 128> times;
+    for (int64_t &time : times) {
+      const auto start = Clock::now();
+      const Refusal verdict = folders_.judge(path, true, -1, false, change);
+      time = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+      ASSERT_EQ(verdict, Refusal::None);
+    }
+    std::sort(times.begin(), times.end());
+    const auto median = times[times.size() / 2];
+    const auto p95 = times[times.size() * 95 / 100];
+    std::printf("Git startup %s: median %lld ns/write, p95 %lld ns/write\n",
+                label.c_str(), static_cast<long long>(median), static_cast<long long>(p95));
+    RecordProperty(label + "_median_ns", std::to_string(median));
+    RecordProperty(label + "_p95_ns", std::to_string(p95));
+  };
+  for (const bool strict : {false, true}) {
+    lookups_walk_always(strict);
+    ASSERT_EQ(folders_.judge(utf8(alias + L"\\hooks\\commit"), true), Refusal::OsStartup);
+    for (const auto &[operation, change] : {std::pair("content", Change::Content),
+                                           std::pair("metadata", Change::Metadata),
+                                           std::pair("move_destination", Change::Moved)})
+    {
+      const std::string label = std::string(strict ? "strict_" : "default_") + operation;
+      sample(label + "_plain", utf8(repo + L"\\ordinary.txt"), change);
+      sample(label + "_junction", utf8(alias + L"\\ordinary.txt"), change);
+    }
+  }
 }
 
 }  // namespace blender::angelo_guard::tests

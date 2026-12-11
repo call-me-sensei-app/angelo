@@ -10,16 +10,12 @@
 
 #include <Python.h>
 
-#include <cstring>
-#include <string>
+#include <memory>
+#include <new>
 #include <utility>
-#include <vector>
 
-#include "bpy_angelo_guard_authority.hh"
 #include "bpy_angelo_guard_confine_intern.hh"
-#include "bpy_angelo_guard_confine_journal.hh"
-#include "bpy_angelo_guard_confine_paths.hh"
-#include "bpy_angelo_guard_sha256.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 
 namespace blender::angelo_guard {
 
@@ -33,6 +29,7 @@ struct Deferred {
   /** The chat whose code made it (`code_run_chat`: its region's, when every agent frame there was that chat's):
    * standing code keeps its own chat's folder, never another's (`run_chat_for`). */
   int chat;
+  WritePin pin;
 };
 
 static PyObject *deferred_call(PyObject *self, PyObject *args, PyObject *kwargs)
@@ -41,9 +38,11 @@ static PyObject *deferred_call(PyObject *self, PyObject *args, PyObject *kwargs)
   if (native_stack_check() < 0) {
     return nullptr;
   }
-  const RunChat chat_scope(run_chat_for(((Deferred *)self)->chat, confined_now()));
+  const auto *deferred = reinterpret_cast<const Deferred *>(self);
+  const RunChat chat_scope(run_chat_for(deferred->chat, confined_now()));
+  const WritePinScope scope(deferred->pin);
   const RegionMark mark = region_enter();
-  PyObject *result = PyObject_Call(((Deferred *)self)->function, args, kwargs);
+  PyObject *result = PyObject_Call(deferred->function, args, kwargs);
   region_leave(mark, nullptr);
   return result;
 }
@@ -64,6 +63,7 @@ static void deferred_dealloc(PyObject *self)
 {
   PyObject_GC_UnTrack(self);
   deferred_clear(self);
+  std::destroy_at(&reinterpret_cast<Deferred *>(self)->pin);
   Py_TYPE(self)->tp_free(self);
 }
 
@@ -100,6 +100,7 @@ static Py_hash_t deferred_hash(PyObject *self)
   if (native_stack_check() < 0) {
     return -1;
   }
+  const WritePinScope scope(reinterpret_cast<Deferred *>(self)->pin);
   depth++; /* The function's own `__hash__` is the script's: confined (N3). */
   const Py_hash_t hash = PyObject_Hash(((Deferred *)self)->function);
   depth--;
@@ -135,6 +136,13 @@ PyObject *defer(PyObject *function)
      * when every region that handed it on was that chat's (the review of 84b94a1a65c, S2). */
     chat = 0;
   }
+  WritePin pin;
+  try {
+    pin = inherit_write_pin();
+  }
+  catch (const std::bad_alloc &) {
+    return PyErr_NoMemory();
+  }
   Deferred *self = PyObject_GC_New(Deferred, &deferred_type);
   if (self == nullptr) {
     return nullptr;
@@ -142,6 +150,7 @@ PyObject *defer(PyObject *function)
   Py_INCREF(function);
   self->function = function;
   self->chat = chat;
+  std::construct_at(&self->pin, std::move(pin));
   PyObject_GC_Track((PyObject *)self);
   return (PyObject *)self;
 }

@@ -861,7 +861,8 @@ class ToolContractTest(unittest.TestCase):
     def test_open_file_takes_a_file_and_caps(self):
         tool = next(tool for tool in AGENT_TOOLS if tool["name"] == "angelo_open_file")
         properties = tool["inputSchema"]["properties"]
-        self.assertEqual(set(properties), {"file", "caps"})
+        self.assertEqual(set(properties), {"file", "mode", "output", "in_place", "caps"})
+        self.assertEqual(properties["mode"]["enum"], ["hidden", "background"])
         self.assertEqual(set(properties["caps"]["properties"]), {"minutes", "usd", "tokens"})
 
 

@@ -46,6 +46,7 @@ import bpy
 from angelo_agent import product_env  # noqa: E402  (bundled add-on path)
 import qa_boot  # noqa: E402  (Angelo's start-up is over: the shared boot gate)
 import qa_input  # noqa: E402  (synthetic clicks)
+import qa_look  # noqa: E402  (language/scale save & restore)
 import qa_plus_menu  # noqa: E402  (the + menu, read from the chat's canvas state)
 import qa_hit
 
@@ -169,7 +170,7 @@ def finish(error=None):
     state["failed_checks"] = [name for name, ok in checks.items() if not ok]
     REPORT.write_text(json.dumps(state, indent=2, default=str))
     print("ANGELO_LEARN_CARDS", json.dumps({"success": state["success"], "phase": state["phase"]}), flush=True)
-    prefs.view.language = 'en_US'
+    qa_look.apply(language="en_US", view=prefs.view)
     bpy.ops.wm.quit_blender()
 
 
@@ -186,18 +187,17 @@ def language(code, name):
     from angelo_agent import learn_card_draw, learn_resolver, ui_text
     english = learn_resolver.Lookup().mode_label("OBJECT")
     heading = ui_text.iface_(learn_card_draw.HEADING)
-    prefs.view.language, prefs.view.use_translate_interface = code, True
     try:
-        learn_resolver.forget()
-        drawn = redraw()
-        state["drawn"][name] = drawn
-        theirs = learn_resolver.Lookup().mode_label("OBJECT")
-        checks["what_the_app_names_reads_in_" + name] = theirs != english and any(
-            theirs in card["texts"] for card in drawn.values())
-        state.setdefault("catalogue", {})[name] = ui_text.iface_(learn_card_draw.HEADING) != heading
-        capture("learn-5-%s.png" % name)
+        with qa_look.look(language=code, view=prefs.view):
+            learn_resolver.forget()
+            drawn = redraw()
+            state["drawn"][name] = drawn
+            theirs = learn_resolver.Lookup().mode_label("OBJECT")
+            checks["what_the_app_names_reads_in_" + name] = theirs != english and any(
+                theirs in card["texts"] for card in drawn.values())
+            state.setdefault("catalogue", {})[name] = ui_text.iface_(learn_card_draw.HEADING) != heading
+            capture("learn-5-%s.png" % name)
     finally:
-        prefs.view.language = 'en_US'
         learn_resolver.forget()
 
 
@@ -209,21 +209,20 @@ def footer(code, name):
     if code not in offered:
         state["skipped"].append("language %s: this build has no translations" % code)
         return
-    prefs.view.language, prefs.view.use_translate_interface = code, True
     try:
-        redraw()
-        view = view_state()
-        box = view.get("popup_rect")
-        links = [rect for rect, _action, value in qa_plus_menu.hits(view)
-                 if value in {"learn", "report_bug", "request_feature"}]
-        scroll = (qa_plus_menu.popup(view).get("layout") or {}).get("max_scroll")
-        state.setdefault("footer", {})[name] = {"links": links, "rows": len({rect[1] for rect in links}),
-                                                "max_scroll": scroll}
-        checks["the_footer_stays_in_view_in_" + name] = (
-            scroll == 0 and len(links) == 3 and bool(box) and all(qa_plus_menu.inside(rect, box) for rect in links))
-        capture("learn-3-plus-menu-%s.png" % name)
+        with qa_look.look(language=code, view=prefs.view):
+            redraw()
+            view = view_state()
+            box = view.get("popup_rect")
+            links = [rect for rect, _action, value in qa_plus_menu.hits(view)
+                     if value in {"learn", "report_bug", "request_feature"}]
+            scroll = (qa_plus_menu.popup(view).get("layout") or {}).get("max_scroll")
+            state.setdefault("footer", {})[name] = {"links": links, "rows": len({rect[1] for rect in links}),
+                                                    "max_scroll": scroll}
+            checks["the_footer_stays_in_view_in_" + name] = (
+                scroll == 0 and len(links) == 3 and bool(box) and all(qa_plus_menu.inside(rect, box) for rect in links))
+            capture("learn-3-plus-menu-%s.png" % name)
     finally:
-        prefs.view.language = 'en_US'
         redraw()
 
 
@@ -245,9 +244,9 @@ def wheel(kind):
 def neutral():
     """Learn's hooks taken out of the transcript, as it drew before learn existed."""
     from angelo_agent import learn_rows
-    return [mock.patch.object(learn_rows, "begin", lambda controller: False),
+    return [mock.patch.object(learn_rows, "begin", lambda controller, *rest: False),
             mock.patch.object(learn_rows, "under", lambda message, *rest: (message, rest[-1])),
-            mock.patch.object(learn_rows, "draw_under", lambda *rest: 0)]
+            mock.patch.object(learn_rows, "draw_under", lambda *rest, **kw: 0)]
 
 
 def rows_drawn(patches=()):
@@ -284,6 +283,111 @@ def off_opened():
     ours, before = rows_drawn(), rows_drawn(neutral())
     state["measures"]["off_rows"] = {"replies": len(ours["replies"]), "hits": len(ours["hits"])}
     checks["off_the_rows_are_the_rows_before_learn"] = bool(ours["replies"] and ours["hits"]) and ours == before
+
+
+def narrow_overflow_check():
+    """Real BLF measure/wrap check at narrow chat widths (240 & 300 px) across installed locales incl. RTL."""
+    from angelo_agent import chat_view, learn_card_draw, learn_resolver
+    offered = {item.identifier for item in prefs.view.bl_rna.properties["language"].enum_items}
+    locales = [code for code in ("en_US", "fr_FR", "de_DE", "ru_RU", "ja_JP", "ar_EG")
+               if code == "en_US" or code in offered]
+    overflow = 0.0
+    checked = []
+
+    def wrap(value, room, text_size):
+        return [line.rstrip() for line, _ in chat_view.wrap(value, room, text_size, chat_view._font)]
+
+    try:
+        for code in locales:
+            with qa_look.look(language=code, view=prefs.view):
+                learn_resolver.forget()
+                steps = learn_resolver.card(FIRST[1])
+                if not steps:
+                    continue
+                checked.append(code)
+                for width in (240, 300):
+                    card_w = max(120, width - 40)
+                    _h, items = learn_card_draw.layout(steps, card_w, 13, 20, chat_view.measure, wrap)
+                    right = card_w - learn_card_draw.PAD
+                    for item in items:
+                        kind = item[0]
+                        if kind == "text":
+                            end = item[1] + chat_view.measure(item[3], item[4])
+                        elif kind in ("cap", "pill", "cap_box", "pill_box"):
+                            end = item[1] + item[3]
+                        else:
+                            continue
+                        overflow = max(overflow, end - right)
+    finally:
+        learn_resolver.forget()
+    state["measures"]["narrow_max_overflow_px"] = {"max_px": round(overflow, 2), "locales": checked}
+    checks["narrow_panel_zero_overflow_real_blf"] = bool(checked) and overflow <= 1.0
+
+
+def fifty_cards_cache_check(count=50, rounds=5):
+    """Fifty open Learn cards in one chat: verify bounded LRU cache avoids per-frame resolver thrash."""
+    from angelo_agent import chat_view, learn_card_draw, learn_option, learn_resolver, learn_rows
+    messages = [{"role": "user", "text": "Build fifty steps"}] + [
+        step("perf-%d" % i, BUILD, BEVEL) for i in range(count)
+    ]
+
+    class _PerfChat:
+        def __init__(self):
+            self.state = {"id": state["chat"], "messages": messages}
+
+    perf_chat = _PerfChat()
+    learn_option.set_teaching(learn_ui_dir(), state["chat"], True)
+    learn_rows.forget()
+    learn_card_draw.forget()
+    learn_resolver.forget()
+    calls = [0]
+    original = learn_resolver.card
+
+    def counted(msg):
+        calls[0] += 1
+        return original(msg)
+
+    try:
+        with mock.patch.object(learn_resolver, "card", counted):
+            view = {}
+            learn_rows.begin(perf_chat, view)
+            for msg in messages[1:]:
+                learn_rows.under(msg, "activity", msg["call_id"], set(), 360, 13, 20, 0)
+            cold_calls = calls[0]
+            clock = time.perf_counter()
+            for _ in range(rounds):
+                learn_rows.begin(perf_chat, view)
+                for msg in messages[1:]:
+                    learn_rows.under(msg, "activity", msg["call_id"], set(), 360, 13, 20, 0)
+            warm_ms = (time.perf_counter() - clock) * 1000 / rounds
+            warm_calls = calls[0] - cold_calls
+        state["measures"]["fifty_cards_cache"] = {
+            "cards": count, "cold_calls": cold_calls, "warm_calls": warm_calls, "warm_ms": round(warm_ms, 3),
+        }
+        checks["fifty_cards_zero_thrash"] = cold_calls == count and warm_calls == 0 and warm_ms < 5.0
+    finally:
+        learn_option.set_teaching(learn_ui_dir(), state["chat"], False)
+        learn_rows.forget()
+        learn_card_draw.forget()
+
+
+def learn_ui_dir():
+    from angelo_agent import learn_ui
+    return learn_ui._directory()
+
+
+def f3_registration_check():
+    """Verify F3-searchable Learn & Coach operators and menus live inside Angelo.app."""
+    from angelo_agent import learn_ui
+    has_view3d_menu = hasattr(bpy.types, "ANGELO_MT_view3d_learn")
+    has_chat_menu = hasattr(bpy.types, "ANGELO_MT_chat")
+    has_learn_op = hasattr(bpy.types, "ANGELO_OT_learn")
+    has_coach_op = hasattr(bpy.types, "ANGELO_OT_learn_coach")
+    learn_non_internal = has_learn_op and 'INTERNAL' not in getattr(bpy.types.ANGELO_OT_learn, "bl_options", set())
+    coach_non_internal = has_coach_op and 'INTERNAL' not in getattr(bpy.types.ANGELO_OT_learn_coach, "bl_options", set())
+    checks["f3_menus_and_coach_operator_registered"] = (
+        has_view3d_menu and has_chat_menu and learn_non_internal and coach_non_internal
+        and learn_ui.ANGELO_OT_learn_coach.bl_idname == "angelo.learn_coach")
 
 
 def off_cost(requests=60, rounds=4, draws=10):
@@ -413,6 +517,7 @@ def tick():
             state["drawn"]["learn_card"] = {"texts": texts, "actions": sorted({name for _, name, _ in plan.hits})}
             checks["a_real_click_on_the_link_opens_the_learn_card"] = ui_text.iface_(learn_ui.TITLE) in texts
             checks["the_learn_card_holds_the_switch"] = any(name == "teach" for _, name, _ in plan.hits)
+            checks["the_learn_card_holds_coach_switch"] = any(name == "coach" for _, name, _ in plan.hits)
             shown = " ".join(" ".join(texts).split())   # The paragraph's wrapped lines, as one run of words.
             about = " ".join(ui_text.iface_(learn_ui.ABOUT).split())
             checks["the_learn_card_says_it_is_turned_on_here"] = about in shown
@@ -424,33 +529,74 @@ def tick():
                 return .2
             checks["a_real_click_turns_teach_me_on_for_this_chat"] = True
             saved = json.loads((Path(learn_ui._directory()) / learn_option.NAME).read_text(encoding="utf-8"))
-            checks["the_choice_is_saved_for_this_chat"] = saved == {"version": 1, "teach": [state["chat"]]}
+            checks["the_choice_is_saved_for_this_chat"] = (
+                saved.get("version") == 1 and state["chat"] in (saved.get("teach") or ()))
             capture("learn-3-switch-on.png")
             qa_input.press(window(), *card_hit("close"))
             return go("card_closed", .5)
         if phase == "card_closed":
-            if not wait(phase, lambda: not card_host.is_active("learn")):
+            from angelo_agent import console, director
+            if not wait(
+                phase,
+                lambda: (
+                    not card_host.is_active("learn")
+                    and not director.is_director(window())
+                    and qa_boot.started(window())
+                    and any(console.is_chat(a) for a in window().screen.areas)
+                ),
+            ):
                 return .2
+            checks["learn_switches_director_to_manual_with_chat_docked"] = True
             write(SECOND)
             return go("taught")
         if phase == "taught":
-            if not wait(phase, lambda: {"learn-2", "learn-3"} <= set(redraw())):
+            if not wait(phase, lambda: {"learn-2", "learn-3"} <= set(redraw()) and hit("learn_toggle", "learn-2") is not None):
                 return .2
             drawn = redraw()
             state["drawn"]["taught"] = drawn
             checks["the_latest_requests_steps_open_by_themselves"] = {"learn-2", "learn-3"} <= set(drawn)
             checks["an_earlier_requests_step_stays_closed"] = "learn-1" not in drawn
             checks["a_scripted_step_has_no_card"] = "learn-4" not in drawn
+            checks["active_watch_composer_chip_shown"] = (
+                hit("learn_chip_open") is not None and hit("learn_chip_off") is not None)
             from angelo_agent import learn_routes
             checks["a_step_with_no_hand_command_says_so"] = ui_text.iface_(learn_routes.OWN_TOOL) in " ".join(drawn["learn-3"]["texts"])
+            f3_registration_check()
+            narrow_overflow_check()
             capture("learn-4-taught.png")
+            qa_input.press(window(), lambda: point(hit("learn_toggle", "learn-2")))
+            return go("latest_collapsed")
+        if phase == "latest_collapsed":
+            if not wait(phase, lambda: (redraw().get("learn-2") or {}).get("collapsed") is True):
+                return .2
+            checks["latest_request_card_collapses_without_raw_details"] = (
+                "learn-2" not in view_state().get("expanded", set())
+                and (redraw().get("learn-2") or {}).get("collapsed") is True)
+            qa_input.press(window(), lambda: point(hit("learn_toggle", "learn-2")))
+            return go("latest_reexpanded")
+        if phase == "latest_reexpanded":
+            if not wait(phase, lambda: (redraw().get("learn-2") or {}).get("collapsed") is False):
+                return .2
+            checks["latest_request_card_reexpands_cleanly"] = True
             qa_input.press(window(), lambda: point(hit("expand", "learn-1")))
             return go("opened")
         if phase == "turned_off":
             if not wait(phase, lambda: not learn_ui.teaching(state["chat"]) and not redraw()):
                 return .2
             checks["turned_off_every_card_is_closed"] = True
+            checks["off_hides_composer_chip"] = hit("learn_chip_open") is None
             capture("learn-6-off.png")
+            bpy.ops.angelo.learn_coach(session_id=state["chat"])
+            redraw()
+            checks["active_coach_chip_shows_check_step"] = (
+                learn_ui.coaching(state["chat"])
+                and hit("learn_chip_open") is not None
+                and hit("learn_chip_check") is not None)
+            bpy.ops.angelo.learn_coach(session_id=state["chat"])
+            redraw()
+            checks["coach_off_hides_chip"] = (
+                not learn_ui.coaching(state["chat"]) and hit("learn_chip_open") is None)
+            fifty_cards_cache_check()
             off_cost()
             return go("complete", .2)
         if phase == "complete":

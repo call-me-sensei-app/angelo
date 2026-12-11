@@ -79,9 +79,9 @@ def compact(context, director, labels):
     lefts = left_widths(text, menu_labels(), workspace, unit, len(context.blend_data.workspaces))
     widths = right_widths(button, labels, director, unit)
     level = level_for(lefts, widths, context.window.width)
-    pointer = context.window.session_uid   # A new record each time (a suite keeps the last one it read).
-    room = rooms[pointer] = dict(rooms.get(pointer, {}), level=level, left=round(lefts[level]),
-                                 right=round(widths[level]), width=context.window.width)
+    uid = context.window.session_uid   # A new record each time (a suite keeps the last one it read).
+    room = rooms[uid] = dict(rooms.get(uid, {}), level=level, left=round(lefts[level]),
+                             right=round(widths[level]), width=context.window.width)
     region = context.region   # Each side as the last layout sized it, for the GUI suites to hold the model to.
     if region is not None and region.type == 'HEADER':
         room["right_drawn" if region.alignment == 'RIGHT' else "left_drawn"] = region.width

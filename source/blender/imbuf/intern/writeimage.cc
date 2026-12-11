@@ -47,7 +47,7 @@ bool IMB_save_image(ImBuf *ibuf, const char *filepath, ImBufFlags flags)
   /* Angelo: image writers open their files themselves (OpenImageIO, not BLI): the confinement's file gate is asked
    * here (doc/angelo/script_confinement.rst). */
   if (const BLI_FileGate *gate = BLI_fileops_gate_get()) {
-    if (gate->refused(filepath, true)) {
+    if (gate->refused(filepath, BLI_FileOperation::CreateFile, 0666)) {
       errno = EACCES;
       return false;
     }

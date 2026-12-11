@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Bake identity cases run by the GUI agent-start suite, with no model or provider."""
 
+import os
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -398,7 +399,8 @@ def sampled_inputs_change_between_steps(controller, workspace, check):
             return next_bake(runner)
 
         try:
-            with patch.object(TextureSetRunner, "_next", hold_between_steps):
+            with patch.dict(os.environ, {"ANGELO_BAKE_DISABLE_AOV": "1"}), patch.object(
+                    TextureSetRunner, "_next", hold_between_steps):
                 call, _executor, replies = review(controller, label, target, [], format="OPEN_EXR")
                 record = approve(controller, call, replies)
                 for _ in wait_for_job(controller, record, replies):
@@ -642,7 +644,8 @@ def outliner_cosmetic_renames(controller, workspace, check):
                 return
             return next_bake(runner)
 
-        with patch.object(TextureSetRunner, "_next", hold_between_steps):
+        with patch.dict(os.environ, {"ANGELO_BAKE_DISABLE_AOV": "1"}), patch.object(
+                TextureSetRunner, "_next", hold_between_steps):
             call, _executor, replies = review(controller, label, target, [], format="OPEN_EXR")
             record = approve(controller, call, replies)
             for _ in wait_for_job(controller, record, replies):
@@ -818,7 +821,8 @@ def collection_name_order_batch_rename(controller, workspace, check):
                     return
                 return next_bake(runner)
 
-            with patch.object(TextureSetRunner, "_next", hold_between_steps):
+            with patch.dict(os.environ, {"ANGELO_BAKE_DISABLE_AOV": "1"}), patch.object(
+                    TextureSetRunner, "_next", hold_between_steps):
                 call, _executor, replies = review(
                     controller, case, target, [], format="OPEN_EXR",
                     sources=[object_handle(source)], extrusion=0.2, ray_distance=0.4)

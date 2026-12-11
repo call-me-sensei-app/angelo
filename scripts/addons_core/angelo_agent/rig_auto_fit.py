@@ -101,6 +101,8 @@ def reference(bones):
     ends = np.array([e for n in face for e in p[n]]) if face else np.zeros((0, 3))
     ref["head_half_width"] = float(np.abs(ends[:, 0]).max()) if len(ends) else None
     ref["head_front"] = float(ends[:, 1].min()) if len(ends) else None
+    ref["face_z_min"] = float(ends[:, 2].min()) if len(ends) else None
+    ref["face_z_max"] = float(ends[:, 2].max()) if len(ends) else None
     floor = min(float(min(h[2], t[2])) for h, t in p.values())
     ref["height"] = float(ref["HEAD_TOP"][2]) - floor
     return ref
@@ -160,14 +162,36 @@ def fit(bones, measured, measures=None):
             "head": Map(ref["HEAD_BASE"], ref["HEAD_TOP"], head_base, m["HEAD_TOP"])}
     stretch = np.eye(3)
     head_map = maps["head"]
-    if ref["head_half_width"] and "head_half_width" in measures:
-        stretch[0, 0] = measures["head_half_width"] / (head_map.scale * ref["head_half_width"])
-    if ref["head_front"] is not None and "head_front" in measures:
-        depth_ref = head_map.scale * (ref["HEAD_BASE"][1] - ref["head_front"])
-        depth = head_base[1] - measures["head_front"]
-        if depth_ref > 1e-9 and depth > 1e-9:
-            stretch[1, 1] = depth / depth_ref
-    maps["face"] = Map(ref["HEAD_BASE"], ref["HEAD_TOP"], head_base, m["HEAD_TOP"], stretch)
+    if ref["face_z_min"] is not None and "CHIN" in m and "chin" in measures and span > 0:
+        # Seat Rigify's face cage cleanly inside [chin_z .. head_top_z] so jaw/chin bones never hang into the neck.
+        chin_z = max(float(m["CHIN"][2]), float(m["NECK"][2]) + 0.08 * span)
+        top_z = float(m["HEAD_TOP"][2]) - 0.015 * max(float(m["HEAD_TOP"][2]) - chin_z, 1e-6)
+        if top_z > chin_z + 1e-4:
+            ref_bot = np.array([0.0, ref["HEAD_BASE"][1], ref["face_z_min"]])
+            ref_top = np.array([0.0, ref["HEAD_BASE"][1], ref["face_z_max"]])
+            tgt_bot = np.array([head_base[0], head_base[1], chin_z])
+            tgt_top = np.array([m["HEAD_TOP"][0], m["HEAD_TOP"][1], top_z])
+            face_base_map = Map(ref_bot, ref_top, tgt_bot, tgt_top)
+            if ref["head_half_width"] and "head_half_width" in measures:
+                stretch[0, 0] = min(0.90 * measures["head_half_width"] / (face_base_map.scale * ref["head_half_width"]),
+                                    1.35)
+            if ref["head_front"] is not None and "head_front" in measures:
+                depth_ref = face_base_map.scale * (ref["HEAD_BASE"][1] - ref["head_front"])
+                depth = head_base[1] - measures["head_front"]
+                if depth_ref > 1e-9 and depth > 1e-9:
+                    stretch[1, 1] = min(0.92 * depth / depth_ref, 1.35)
+            maps["face"] = Map(ref_bot, ref_top, tgt_bot, tgt_top, stretch)
+        else:
+            maps["face"] = head_map
+    else:
+        if ref["head_half_width"] and "head_half_width" in measures:
+            stretch[0, 0] = measures["head_half_width"] / (head_map.scale * ref["head_half_width"])
+        if ref["head_front"] is not None and "head_front" in measures:
+            depth_ref = head_map.scale * (ref["HEAD_BASE"][1] - ref["head_front"])
+            depth = head_base[1] - measures["head_front"]
+            if depth_ref > 1e-9 and depth > 1e-9:
+                stretch[1, 1] = depth / depth_ref
+        maps["face"] = Map(ref["HEAD_BASE"], ref["HEAD_TOP"], head_base, m["HEAD_TOP"], stretch)
     part = {}
     for name in ("spine", "spine.001", "spine.002", "spine.003", "pelvis.L", "pelvis.R", "breast.L", "breast.R"):
         part[name] = "torso"
@@ -209,6 +233,7 @@ def fit(bones, measured, measures=None):
         else:
             head, tail = mapping.point(bone["head"]), mapping.point(bone["tail"])
         out[name] = (head, tail, mapping.axis(bone["z_axis"]))
+    _seat_hands(bones, out, m, measures)
     # Connected children start where their parent ends (Rigify chains are connected).
     for name, bone in bones.items():
         parent = bone["parent"]
@@ -216,3 +241,116 @@ def fit(bones, measured, measures=None):
             head, tail, axis = out[name]
             out[name] = (out[parent][1], tail, axis)
     return out, notes
+
+
+def _chain_ratios(bones, names):
+    lens = [float(np.linalg.norm(np.asarray(bones[n]["tail"], float) - np.asarray(bones[n]["head"], float)))
+            for n in names]
+    total = sum(lens)
+    return [l / total for l in lens] if total > 1e-9 else [1.0 / len(names)] * len(names)
+
+
+def _seat_hands(bones, out, m, measures):
+    """Seat palm, knuckles, and finger phalanges onto the measured mesh palm plane / separated 5-finger shafts
+    so curved Rigify metarig knuckles never float above flat hands (even when fingertip markers are set)."""
+    from . import rig_auto_fingers as F
+    palm_digits = (("INDEX", "palm.01"), ("MIDDLE", "palm.02"), ("RING", "palm.03"), ("PINKY", "palm.04"))
+    for s in SIDES:
+        hf = measures.get("hand_fit_" + s)
+        if not hf or ("hand." + s) not in out:
+            continue
+        wrist, hand_tip = m["WRIST_" + s], m["HAND_TIP_" + s]
+        vec = hand_tip - wrist
+        length = float(np.linalg.norm(vec))
+        if length < 1e-6:
+            continue
+        along = vec / length
+        across = np.asarray(hf["across"], float)
+        dorsal = np.asarray(hf["dorsal"], float)
+        arch = float(hf["arch"])
+        f_det = hf.get("fingers")
+        if f_det:
+            palm_z = -dorsal   # Rigify fingers & palms curl toward +Z = palm normal (-dorsal).
+            hand_z = -across   # Rigify hand.L/R +Z points toward thumb side (-across).
+            mid_k = f_det["MIDDLE"][0] if "MIDDLE" in f_det else wrist + 0.48 * length * along
+            out["hand." + s] = (wrist, wrist + 0.45 * (mid_k - wrist), hand_z)
+            for digit, palm_base in palm_digits:
+                if digit not in f_det:
+                    continue
+                k_pt, t_det = np.asarray(f_det[digit][0], float), np.asarray(f_det[digit][1], float)
+                tip_key = ("HAND_TIP_" + s) if digit == "MIDDLE" else ("%s_TIP_%s" % (digit, s))
+                t_pt = np.asarray(m[tip_key], float) if (digit != "MIDDLE" and tip_key in m) else t_det
+                if digit == "MIDDLE" and np.linalg.norm(hand_tip - t_det) > 0.015 * length:
+                    # Respect explicitly moved HAND_TIP marker.
+                    t_pt = hand_tip
+                palm_name = "%s.%s" % (palm_base, s)
+                if palm_name in out:
+                    out[palm_name] = (wrist + 0.30 * (k_pt - wrist), k_pt, palm_z)
+                chain = ["%s.%02d.%s" % (F.CHAINS[digit], k, s) for k in (1, 2, 3)]
+                if all(c in out for c in chain):
+                    ratios = _chain_ratios(bones, chain)
+                    flen = float(np.linalg.norm(t_pt - k_pt))
+                    # Subtle 0.4% dorsal arch keeps bones dead-center while deterministically orienting
+                    # Rigify super_finger's automatic +X curl axis palmward (-dorsal).
+                    bend = (0.0, 0.005 * flen, 0.003 * flen, 0.0)
+                    pts = [k_pt]
+                    acc = 0.0
+                    for idx_r, r in enumerate(ratios, 1):
+                        acc += r
+                        pts.append(k_pt + acc * (t_pt - k_pt) + bend[idx_r] * dorsal)
+                    for c, a, b in zip(chain, pts, pts[1:]):
+                        out[c] = (a, b, palm_z)
+            if "THUMB" in f_det:
+                t_base, t_det = np.asarray(f_det["THUMB"][0], float), np.asarray(f_det["THUMB"][1], float)
+                t_key = "THUMB_TIP_" + s
+                t_tip = np.asarray(m[t_key], float) if t_key in m else t_det
+                chain = ["thumb.%02d.%s" % (k, s) for k in (1, 2, 3)]
+                if all(c in out for c in chain):
+                    ratios = _chain_ratios(bones, chain)
+                    tz = 0.75 * across - 0.55 * dorsal
+                    tz /= max(float(np.linalg.norm(tz)), 1e-12)
+                    tlen = float(np.linalg.norm(t_tip - t_base))
+                    bend = (0.0, 0.005 * tlen, 0.003 * tlen, 0.0)
+                    pts = [t_base]
+                    acc = 0.0
+                    for idx_r, r in enumerate(ratios, 1):
+                        acc += r
+                        pts.append(t_base + acc * (t_tip - t_base) - bend[idx_r] * tz)
+                    for c, a, b in zip(chain, pts, pts[1:]):
+                        out[c] = (a, b, tz)
+        else:
+            # Mitten/box hand without separated fingers: smoothly remove excess metarig dorsal arch with sin(pi*t)
+            # per-chain so knuckles seat inside the hand mesh while wrist (t=0) and EVERY fingertip (t=1) stay exact.
+            knuckle_names = ["%s.01.%s" % (F.CHAINS[d], s) for d in ("INDEX", "MIDDLE", "RING", "PINKY")
+                             if ("%s.01.%s" % (F.CHAINS[d], s)) in out]
+            if not knuckle_names:
+                continue
+            ref_arch = float(np.median([float((out[n][0] - wrist) @ dorsal) for n in knuckle_names]))
+            delta = arch - ref_arch
+            if abs(delta) < 1e-4:
+                continue
+            # Per-finger tip projection along the hand axis so each chain's own tip hits t = 1 (zero shift).
+            chain_len = {}
+            for d, base in F.CHAINS.items():
+                if d == "THUMB":
+                    continue
+                tip_bone = "%s.03.%s" % (base, s)
+                if tip_bone in out:
+                    cl = max(float((out[tip_bone][1] - wrist) @ along), 1e-6)
+                    for k in (1, 2, 3):
+                        chain_len["%s.%02d.%s" % (base, k, s)] = cl
+            for d, pb in palm_digits:
+                pn = "%s.%s" % (pb, s)
+                fn = "%s.01.%s" % (F.CHAINS[d], s)
+                if pn in out and fn in chain_len:
+                    chain_len[pn] = chain_len[fn]
+
+            def _shift(pt, span):
+                t = float(np.clip((pt - wrist) @ along / span, 0.0, 1.0))
+                return pt + np.sin(np.pi * t) * delta * dorsal
+
+            for name in _descendants(bones, "hand." + s):
+                if name in out and not name.startswith("thumb."):
+                    span = chain_len.get(name, length)
+                    h_pt, t_pt, ax = out[name]
+                    out[name] = (_shift(h_pt, span), _shift(t_pt, span), ax)

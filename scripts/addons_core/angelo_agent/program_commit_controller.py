@@ -11,7 +11,7 @@ import copy
 import time
 from dataclasses import dataclass
 
-from . import grant_authority, program_context, stage_recheck
+from . import coach_controls, grant_authority, program_context, stage_recheck
 from .chat_settings import clean_options
 from .refusal_codes import RefusalError, error_result
 from .stale_binding import same as same_binding
@@ -117,8 +117,8 @@ class ProgramCommitController:
             raise RefusalError("The original staged invocation or approval changed during native preparation", code="OWNERSHIP")
         if not self._tool_available(call, document):
             raise RefusalError("The staged invocation was revoked during native preparation", code="CANCELLED")
-        if clean_options(self.state.get("options"))["approval"] == "READ_ONLY":
-            raise RefusalError("This chat is read-only; the typed edit was not applied", code="READ_ONLY")
+        if coach_controls.is_read_only(self):
+            raise RefusalError(coach_controls.read_only_error(self, "This chat is read-only; the typed edit was not applied"), code="READ_ONLY")
         if preparation.result is not None and not (restaging and preparation.restaging):
             raise RefusalError("Native preparation was already refused", code="CANCELLED")
 
@@ -418,8 +418,8 @@ class ProgramCommitController:
                 or job is None or not job.ready_to_commit or job.closed or call.committing
                 or getattr(job, "invocation_id", None) != call.id):
             return {"error_code": 'OWNERSHIP', "error": "The exact authorized stage is not ready to commit", "scene_changed": False}
-        if clean_options(self.state.get("options"))["approval"] == "READ_ONLY":
-            result = {"error_code": 'READ_ONLY', "error": "This chat is read-only; the staged change was discarded", "scene_changed": False}
+        if coach_controls.is_read_only(self):
+            result = {"error_code": 'READ_ONLY', "error": coach_controls.read_only_error(self, "This chat is read-only; the staged change was discarded"), "scene_changed": False}
             self.finish_tool(call, result)
             return result
         # From the fresh precondition through the journal write to the job's own first

@@ -174,6 +174,23 @@ struct DictionaryEntryParser {
     return get_array(IDP_KEY_VALUE);
   }
 
+  std::optional<Vector<int8_t>> get_array_bool_value() const
+  {
+    const ArrayValue *array = get_array(IDP_KEY_VALUE);
+    if (array == nullptr) {
+      return std::nullopt;
+    }
+    Vector<int8_t> result;
+    result.reserve(array->elements().size());
+    for (const std::shared_ptr<Value> &element : array->elements()) {
+      if (element->type() != eValueType::Boolean) {
+        return std::nullopt;
+      }
+      result.append(element->as_boolean_value()->value() ? 1 : 0);
+    }
+    return result;
+  }
+
   std::optional<Vector<int32_t>> get_array_int_value() const
   {
     return get_array_primitive<int32_t, IntValue>(IDP_KEY_VALUE);
@@ -519,6 +536,13 @@ class IDPArraySerializer : public IDPropertySerializer {
 
     ArrayValue &array = *result->append_array(IDP_KEY_VALUE);
     switch (static_cast<eIDPropertyType>(id_property->subtype)) {
+      case IDP_BOOLEAN: {
+        int8_t *values = IDP_array_bool_get(id_property);
+        for (int8_t value : Span<int8_t>(values, id_property->len)) {
+          array.append(std::make_shared<BooleanValue>(value != 0));
+        }
+        break;
+      }
       case IDP_INT: {
         int32_t *values = IDP_array_int_get(id_property);
         add_values<int32_t, IntValue>(array, Span<int32_t>(values, id_property->len));
@@ -535,12 +559,14 @@ class IDPArraySerializer : public IDPropertySerializer {
         break;
       }
       case IDP_GROUP: {
-        IDProperty *values = static_cast<IDProperty *>(IDP_array_voidp_get(id_property));
-        add_values(array, Span<IDProperty>(values, id_property->len));
+        /* Arrays of groups store pointers to the groups. */
+        const IDProperty *const *values = static_cast<const IDProperty *const *>(
+            IDP_array_voidp_get(id_property));
+        add_values(array, Span<const IDProperty *>(values, id_property->len));
         break;
       }
       default: {
-        /* IDP_ARRAY only supports IDP_INT, IDP_FLOAT, IDP_DOUBLE and IDP_GROUP. */
+        /* IDP_ARRAY only supports IDP_BOOLEAN, IDP_INT, IDP_FLOAT, IDP_DOUBLE and IDP_GROUP. */
         BLI_assert_unreachable();
         break;
       }
@@ -559,12 +585,16 @@ class IDPArraySerializer : public IDPropertySerializer {
     }
 
     switch (*property_subtype) {
+      case IDP_BOOLEAN:
+        return idprop_array_bool_from_value(entry_reader);
       case IDP_INT:
         return idprop_array_int_from_value(entry_reader);
       case IDP_FLOAT:
         return idprop_array_float_from_value(entry_reader);
       case IDP_DOUBLE:
         return idprop_array_double_from_value(entry_reader);
+      case IDP_GROUP:
+        return idprop_array_group_from_value(entry_reader);
       default:
         return nullptr;
     }
@@ -584,16 +614,96 @@ class IDPArraySerializer : public IDPropertySerializer {
     }
   }
 
-  void add_values(ArrayValue &array, Span<IDProperty> values) const
+  void add_values(ArrayValue &array, Span<const IDProperty *> values) const
   {
-    for (const IDProperty &id_property : values) {
+    for (const IDProperty *id_property : values) {
+      if (id_property == nullptr) {
+        continue;
+      }
       const IDPropertySerializer &value_serializer = serializer_for(
-          static_cast<eIDPropertyType>(id_property.type));
+          static_cast<eIDPropertyType>(id_property->type));
       if (!value_serializer.supports_serializing()) {
         continue;
       }
-      array.append(value_serializer.idprop_to_dictionary(&id_property));
+      array.append(value_serializer.idprop_to_dictionary(id_property));
     }
+  }
+
+  std::unique_ptr<IDProperty, IDPropertyDeleter> idprop_array_bool_from_value(
+      DictionaryEntryParser &entry_reader) const
+  {
+    BLI_assert(*(entry_reader.get_type()) == IDP_ARRAY);
+    BLI_assert(*(entry_reader.get_subtype()) == IDP_BOOLEAN);
+    std::optional<std::string> name = entry_reader.get_name();
+    if (!name.has_value()) {
+      return nullptr;
+    }
+    std::optional<Vector<int8_t>> extracted_value = entry_reader.get_array_bool_value();
+    if (!extracted_value.has_value()) {
+      return nullptr;
+    }
+    IDPropertyTemplate prop_template{0};
+    prop_template.array.len = extracted_value->size();
+    prop_template.array.type = IDP_BOOLEAN;
+    std::unique_ptr<IDProperty, IDPropertyDeleter> result(
+        IDP_New(IDP_ARRAY, &prop_template, name->c_str()));
+    if (!result) {
+      return nullptr;
+    }
+    if (!extracted_value->is_empty()) {
+      memcpy(IDP_array_bool_get(result.get()),
+             extracted_value->data(),
+             extracted_value->size() * sizeof(int8_t));
+    }
+    return result;
+  }
+
+  std::unique_ptr<IDProperty, IDPropertyDeleter> idprop_array_group_from_value(
+      DictionaryEntryParser &entry_reader) const
+  {
+    BLI_assert(*(entry_reader.get_type()) == IDP_ARRAY);
+    BLI_assert(*(entry_reader.get_subtype()) == IDP_GROUP);
+    std::optional<std::string> name = entry_reader.get_name();
+    if (!name.has_value()) {
+      return nullptr;
+    }
+    const ArrayValue *array = entry_reader.get_array_value();
+    if (array == nullptr) {
+      return nullptr;
+    }
+
+    Vector<std::unique_ptr<IDProperty, IDPropertyDeleter>> groups;
+    groups.reserve(array->elements().size());
+    for (const std::shared_ptr<Value> &element : array->elements()) {
+      if (element->type() != eValueType::Dictionary) {
+        continue;
+      }
+      IDProperty *subproperty = idprop_from_value(*element->as_dictionary_value());
+      if (subproperty == nullptr) {
+        continue;
+      }
+      if (subproperty->type != IDP_GROUP) {
+        IDP_FreeProperty(subproperty);
+        continue;
+      }
+      groups.append(std::unique_ptr<IDProperty, IDPropertyDeleter>(subproperty));
+    }
+
+    IDPropertyTemplate prop_template{0};
+    prop_template.array.len = groups.size();
+    prop_template.array.type = IDP_GROUP;
+    std::unique_ptr<IDProperty, IDPropertyDeleter> result(
+        IDP_New(IDP_ARRAY, &prop_template, name->c_str()));
+    if (!result) {
+      return nullptr;
+    }
+    if (!groups.is_empty()) {
+      IDProperty **dst = static_cast<IDProperty **>(IDP_array_voidp_get(result.get()));
+      for (const int64_t i : groups.index_range()) {
+        dst[i] = groups[i].release();
+      }
+    }
+    return result;
   }
 
   std::unique_ptr<IDProperty, IDPropertyDeleter> idprop_array_int_from_value(
@@ -669,6 +779,9 @@ class IDPGroupSerializer : public IDPropertySerializer {
     for (IDProperty &sub_property : id_property->data.group) {
       const IDPropertySerializer &sub_property_serializer = serializer_for(
           static_cast<eIDPropertyType>(sub_property.type));
+      if (!sub_property_serializer.supports_serializing()) {
+        continue;
+      }
       array->append(sub_property_serializer.idprop_to_dictionary(&sub_property));
     }
 
@@ -780,7 +893,7 @@ static const IDPropertySerializer &serializer_for(eIDPropertyType property_type)
       return IDP_SERIALIZER_GROUP;
 
     default:
-      BLI_assert_msg(false, "Trying to convert an unsupported/unknown property type to a string");
+      /* Callers check #supports_serializing before serializing. */
       return IDP_SERIALIZER_UNKNOWN;
   }
 }

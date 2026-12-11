@@ -219,8 +219,8 @@ def paired_fence(window, settled=None):
 
 
 def _window_key(window):
-    pointer = getattr(window, "as_pointer", None)
-    return pointer() if callable(pointer) else id(window)
+    uid = getattr(window, "session_uid", None)
+    return uid if isinstance(uid, int) else id(window)
 
 
 def _stage_graph(stage):

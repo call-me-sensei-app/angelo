@@ -647,6 +647,10 @@ def point_cache_boundary_failures(script, check, workspace, out, skipped=None):
     cache_dir = project_dir / "blendcache_project"
 
     # 1. Refused clear at the start of synchronous point-cache bake.
+    # Under S1 the open person document folder (`project_dir`) is an admitted document write root, so
+    # test refused clear on an external disk cache outside `project_dir` whose filepath an agent steered.
+    refused_dir = Path(out) / "ptcache-refused-clear"
+    refused_dir.mkdir(parents=True, exist_ok=True)
     bpy.ops.mesh.primitive_plane_add()
     clear_obj = bpy.context.object
     clear_obj.name = "RefusedClearCloth"
@@ -657,13 +661,19 @@ def point_cache_boundary_failures(script, check, workspace, out, skipped=None):
     try:
         for frame in (1, 2, 3):
             scene.frame_set(frame)
-        before = {p: p.read_bytes() for p in cache_dir.glob("Clear Fabric_*.bphys")}
+        for src in cache_dir.glob("Clear Fabric_*.bphys"):
+            (refused_dir / src.name).write_bytes(src.read_bytes())
+        clear_cache.filepath = str(refused_dir)
+        clear_cache.use_external = True
+        before = {p: p.read_bytes() for p in refused_dir.glob("Clear Fabric_*.bphys")}
         check("ptcache_refused_clear_seeded_frames",
               bool(before) and all(b.startswith(b"BPHYSICS") for b in before.values()))
         steered = _steer(script, "a", "ptcache-refused-clear",
-                         "bpy.data.objects['RefusedClearCloth'].modifiers['Cloth'].point_cache.name",
-                         "Clear Preview", "Clear Fabric")
-        check("ptcache_refused_clear_steered", steered)
+                         "bpy.data.objects['RefusedClearCloth'].modifiers['Cloth'].point_cache.filepath",
+                         str(workspace / "clear-preview"), str(refused_dir))
+        with bpy.context.temp_override(point_cache=clear_cache):
+            bpy.ops.ptcache.free_bake()
+        check("ptcache_refused_clear_steered", steered and not clear_cache.is_baked)
         with bpy.context.temp_override(point_cache=clear_cache):
             result = _run_op(lambda: bpy.ops.ptcache.bake('EXEC_DEFAULT', bake=True))
         check("ptcache_refused_clear_reports_and_preserves_frames",

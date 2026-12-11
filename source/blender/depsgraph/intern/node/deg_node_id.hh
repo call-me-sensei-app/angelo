@@ -8,13 +8,17 @@
 
 #pragma once
 
+#include <memory>
+
 #include "intern/node/deg_node.hh"
 
 #include "DNA_ID.h"
 
 #include "BLI_map.hh"
+#include "BLI_span.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_sys_types.hh"
+#include "BLI_vector.hh"
 
 namespace blender::deg {
 
@@ -80,12 +84,43 @@ struct IDNode : public Node {
    * which could be "stale" pointer. */
   uint id_orig_session_uid;
 
+  /* Compact storage for components of an IDNode. Plain objects have ~10 unnamed components,
+   * so a dense pointer vector + 64-bit type bitmask avoids a ~1.1 KiB hash map per IDNode.
+   * IDs with > 16 components (e.g. armatures with many bones) lazily upgrade to #lookup_map. */
+  struct ComponentsMap {
+    Vector<ComponentNode *, 0> all_components;
+    std::unique_ptr<Map<ComponentIDKey, ComponentNode *>> lookup_map;
+    uint64_t unnamed_types_mask = 0;
+
+    Span<ComponentNode *> values() const
+    {
+      return all_components.as_span();
+    }
+
+    bool is_empty() const
+    {
+      return all_components.is_empty();
+    }
+
+    int64_t size() const
+    {
+      return all_components.size();
+    }
+
+    ComponentNode *lookup_default(const ComponentIDKey &key, ComponentNode *default_val) const;
+    void add_new(const ComponentIDKey &key, ComponentNode *comp_node);
+    void clear();
+  };
+
+  /* Owning depsgraph (null in standalone unit tests without a graph). */
+  Depsgraph *owner_graph = nullptr;
+
   /* Evaluated data-block.
    * Will be covered by the copy-on-evaluation system if the ID Type needs it. */
   ID *id_cow;
 
-  /* Hash to make it faster to look up components. */
-  Map<ComponentIDKey, ComponentNode *> components;
+  /* Components owned by this IDNode. */
+  ComponentsMap components;
 
   /* Additional flags needed for scene evaluation.
    * TODO(sergey): Only needed for until really granular updates
@@ -130,6 +165,9 @@ struct IDNode : public Node {
 
   /* Present in `Depsgraph::dirty_id_nodes` for sparse recalc clearing. */
   bool in_dirty_ids;
+
+  /* Transient marker used during O(N) single-pass incremental removal compaction. */
+  bool is_being_removed = false;
 
   /* Accumulate recalc flags from multiple update passes. */
   int id_cow_recalc_backup;

@@ -14,11 +14,7 @@
 #include <cstring>
 #include <string>
 
-#include "BKE_blender_project.hh"
 #include "BKE_context.hh"
-#include "BKE_image_format.hh"
-#include "BKE_main.hh"
-#include "BKE_path_templates.hh"
 
 #include "BLI_angelo_writers.hh"
 #include "BLI_listbase.hh"
@@ -43,42 +39,25 @@
 #include "bpy_angelo_guard_confine_changes.hh"
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
+#include "bpy_angelo_guard_confine_writer_ops.hh"
 
 namespace blender {
 
 using namespace angelo_guard;
 
-/** The absolute form of a path as Blender's writers read it (`//` is the open file's folder). */
-static std::string absolute_path(const char *value)
-{
-  char path[FILE_MAX];
-  STRNCPY(path, value);
-  BLI_path_abs(path, BKE_main_blendfile_path_from_global());
-  return path;
-}
-
 /** `change`: what the record keeps of it. A file an operator only reads, or a path a script sets, is NAMED (code read
  * from it later is the script's; never its authorship): only what a writer writes is the script's file (the
  * coordinator's ruling on the re-read of f9f24cc6ffd; the write itself is recorded where it happens, too). */
-static const char *judge_written(const char *value, const Change change = Change::Named)
+static const char *judge_written(const char *value,
+                                 const Change change = Change::Named,
+                                 const WriteIntent intent = WriteIntent::NonExecutable)
 {
   if (value == nullptr || value[0] == '\0') {
     return nullptr;
   }
-  const std::string path = absolute_path(value);
-  switch (folders().judge(path, true, -1, false, change)) {
-    case Refusal::Private:
-      return PRIVATE;
-    case Refusal::Startup:
-      return STARTUP;
-    case Refusal::ToolOutput:
-      return TOOL_OUTPUT;
-    case Refusal::Network:
-      return NETWORK;
-    case Refusal::None:
-      break;
-  }
-  return nullptr;
+  const std::string path = operator_absolute_path(value);
+  return path_refusal_reason(folders().judge(path, true, -1, false, change, PathUse::Script, intent));
 }
 
 static bool path_subtype(PropertyRNA *prop)
@@ -108,6 +87,12 @@ const char *BPY_angelo_guard_path_property_refusal(PropertyRNA *prop, const char
   if (kind == RNAPlace::None || !confined_now()) {
     return nullptr;
   }
+  if (path_subtype(prop)) {
+    return judge_written(value,
+                         Change::Named,
+                         RNA_property_subtype(prop) == PROP_DIRPATH ? WriteIntent::Directory :
+                                                                    WriteIntent::NonExecutable);
+  }
   switch (kind) {
     case RNAPlace::Network:
       return value != nullptr && value[0] != '\0' ? NETWORK : nullptr;
@@ -117,6 +102,41 @@ const char *BPY_angelo_guard_path_property_refusal(PropertyRNA *prop, const char
       return value && angelo_writers::leaves_its_folder(value) ? WRITE : nullptr;
     case RNAPlace::None:
       return nullptr;
+  }
+  return nullptr;
+}
+
+const char *BPY_angelo_guard_subscript_path_refusal(const PointerRNA *ptr,
+                                                    const char *key,
+                                                    const char *value)
+{
+  if (!BLI_fileops_confine_possible() || ptr == nullptr || ptr->type == nullptr || key == nullptr ||
+      value == nullptr || value[0] == '\0')
+  {
+    return nullptr;
+  }
+  if (PropertyRNA *prop = RNA_struct_type_find_property(ptr->type, key)) {
+    if (const char *refusal = BPY_angelo_guard_path_property_refusal(prop, value)) {
+      return refusal;
+    }
+    if (const char *refusal = BPY_angelo_guard_output_path_refusal(ptr, prop, value)) {
+      return refusal;
+    }
+  }
+  if ((RNA_struct_is_a(ptr->type, RNA_OperatorProperties) ||
+       RNA_struct_is_a(ptr->type, RNA_IDPropertyWrapPtr)) &&
+      (STREQ(key, "filepath") || STREQ(key, "directory") || STREQ(key, "filename")))
+  {
+    if (!confined_now()) {
+      return nullptr;
+    }
+    if (STREQ(key, "filename")) {
+      return angelo_writers::leaves_its_folder(value) ? WRITE : nullptr;
+    }
+    return judge_written(value,
+                         Change::Named,
+                         STREQ(key, "directory") ? WriteIntent::Directory :
+                                                   WriteIntent::NonExecutable);
   }
   return nullptr;
 }
@@ -305,105 +325,14 @@ const char *BPY_angelo_guard_load_time_refusal(PointerRNA *ptr, PropertyRNA *pro
   return AUTORUN;
 }
 
-/** Whether a Blender writer may write `value` for Angelo's own code: the open document over itself, or where C says
- * Angelo may write (writable.cc). */
-static bool angelo_may_write(const char *value)
+const char *BPY_angelo_guard_operator_id_refusal(wmOperatorType *ot)
 {
-  if (value == nullptr || value[0] == '\0') {
-    return true;
-  }
-  const std::string path = absolute_path(value);
-  const char *document = BKE_main_blendfile_path_from_global();
-  if (document != nullptr && document[0] != '\0' && BLI_path_cmp(document, path.c_str()) == 0) {
-    return true; /* Saving the open document to its own path. */
-  }
-  return may_write(path);
-}
-
-/** A writer operator Angelo's own (unconfined) Python called: every file or folder it is given must be one C says
- * Angelo may write, whatever Python state named it (the review of piece 10, ruling 5). A writer is an operator whose
- * file browser saves (`check_existing` defaults on: `FILE_SAVE`, Python's `ExportHelper`), every exporter included,
- * decided here for all of them rather than per operator. */
-/** What a render writes for the scene's current frame: `render.filepath` with its frame, extension and template
- * values (the scene's and its camera's names now). Empty when it can't be expanded. */
-static std::string render_output_now(Main *bmain, Scene *scene)
-{
-  bke::path_templates::VariableMap variables;
-  BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
-    BKE_add_template_variables_general(variables, &scene->id, project);
-  });
-  BKE_add_template_variables_for_render_path(variables, *scene);
-  char filepath[FILE_MAX];
-  const Vector<bke::path_templates::Error> errors = BKE_image_path_from_imformat(filepath,
-                                                                                 scene->r.pic,
-                                                                                 BKE_main_blendfile_path(bmain),
-                                                                                 &variables,
-                                                                                 scene->r.cfra,
-                                                                                 &scene->r.im_format,
-                                                                                 (scene->r.scemode & R_EXTENSION) != 0,
-                                                                                 true,
-                                                                                 nullptr);
-  return errors.is_empty() ? std::string(filepath) : std::string();
-}
-
-/** Blender's render writers write the scene's own output path (`render.filepath`), a value from scene data. */
-static const char *render_writer_refusal(bContext *C, wmOperatorType *ot, PointerRNA *ptr)
-{
-  if (!STREQ(ot->idname, "RENDER_OT_render") && !STREQ(ot->idname, "RENDER_OT_opengl")) {
+  if (!BLI_fileops_confine_possible() || ot == nullptr || !confined_now()) {
     return nullptr;
   }
-  const bool writes = (RNA_struct_find_property(ptr, "write_still") && RNA_boolean_get(ptr, "write_still")) ||
-                      (RNA_struct_find_property(ptr, "animation") && RNA_boolean_get(ptr, "animation"));
-  Scene *scene = CTX_data_scene(C);
-  if (!writes || scene == nullptr || scene->r.pic[0] == '\0') {
-    return nullptr;
-  }
-  if (strchr(scene->r.pic, '{') != nullptr) {
-    /* Template values (the scene's or camera's name) are data a script changes without setting this path: what it
-     * expands to now is judged, never the text the person typed (the re-read of 9dcfb883ebb, SHOULD-3). */
-    const std::string now = render_output_now(CTX_data_main(C), scene);
-    return !now.empty() && may_write(now) ? nullptr : WRITE;
-  }
-  /* The person's own output path counts here, for this property only (the re-review of piece 10, SHOULD 2). */
-  const std::string tag = typed_tag(&scene->id, &scene->r, "filepath");
-  return may_write_for(absolute_path(scene->r.pic), &tag) ? nullptr : WRITE;
-}
-
-static const char *writer_refusal(PointerRNA *ptr)
-{
-  PropertyRNA *check = RNA_struct_find_property(ptr, "check_existing");
-  if (check == nullptr || RNA_property_type(check) != PROP_BOOLEAN || !RNA_property_boolean_get_default(ptr, check)) {
-    return nullptr;
-  }
-  std::string directory;
-  bool refused = false;
-  RNA_STRUCT_BEGIN (ptr, prop) { /* `break`, never `return`: the macro's end frees its iterator. */
-    if (RNA_property_type(prop) == PROP_STRING && path_subtype(prop)) {
-      const std::string value = RNA_property_string_get(ptr, prop);
-      if (!angelo_may_write(value.c_str())) {
-        refused = true;
-        break;
-      }
-      if (STREQ(RNA_property_identifier(prop), "directory")) {
-        directory = value;
-      }
-    }
-  }
-  RNA_STRUCT_END;
-  if (!refused && !directory.empty()) {
-    PropertyRNA *files = RNA_struct_find_property(ptr, "files");
-    if (files != nullptr && RNA_property_type(files) == PROP_COLLECTION) {
-      RNA_PROP_BEGIN (ptr, item, files) {
-        const std::string joined = directory + SEP_STR + RNA_string_get(&item, "name");
-        if (!angelo_may_write(joined.c_str())) {
-          refused = true;
-          break;
-        }
-      }
-      RNA_PROP_END;
-    }
-  }
-  return refused ? WRITE : nullptr;
+  char py_idname[OP_MAX_TYPENAME];
+  WM_operator_py_idname(py_idname, ot->idname);
+  return BPY_angelo_guard_operator_refusal_id(ot->idname, py_idname);
 }
 
 const char *BPY_angelo_guard_operator_refusal(bContext *C, wmOperatorType *ot, PointerRNA *ptr)
@@ -449,7 +378,9 @@ const char *BPY_angelo_guard_operator_refusal(bContext *C, wmOperatorType *ot, P
   RNA_STRUCT_BEGIN (ptr, prop) {
     if (RNA_property_type(prop) == PROP_STRING && path_subtype(prop)) {
       const std::string value = RNA_property_string_get(ptr, prop);
-      found = judge_written(value.c_str(), named_as);
+      const WriteIntent intent = RNA_property_subtype(prop) == PROP_DIRPATH ? WriteIntent::Directory :
+                                                                            WriteIntent::NonExecutable;
+      found = judge_written(value.c_str(), named_as, intent);
       if (found) {
         break;
       }
@@ -497,7 +428,7 @@ const char *BPY_angelo_guard_operator_refusal(bContext *C, wmOperatorType *ot, P
   if (STREQ(ot->idname, "RENDER_OT_render") || STREQ(ot->idname, "RENDER_OT_opengl")) {
     const bool writes = (RNA_struct_find_property(ptr, "write_still") && RNA_boolean_get(ptr, "write_still")) ||
                         (RNA_struct_find_property(ptr, "animation") && RNA_boolean_get(ptr, "animation"));
-    if (const Scene *scene = CTX_data_scene(C); writes && scene) {
+    if (const Scene *scene = render_target_scene(C, ot, ptr); writes && scene) {
       if (const char *refusal = judge_written(scene->r.pic, Change::Content)) {
         return refusal;
       }

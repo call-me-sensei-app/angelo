@@ -31,12 +31,10 @@ def _checks_schema():
 
 def tools():
     return [{"name": "angelo_scene_program", "description":
-             "Run 1-32 closed native Blender actions on isolated staged copies. Declare every existing object once "
-             "by its document-scoped handle and exact revision: write_set for objects the program changes (also "
-             "checked as read), read_set for the others; both default to empty. APPLY validates then requests one undoable "
-             "commit; PREVIEW retains an isolated visual preview without live edits. Stop discards only uncommitted "
-             "staged work at bounded quantum boundaries (at most 8 actions or 4 ms action time; "
-             "individual kernels may exceed that time). No scripts, external calls, billing or automatic recovery.",
+             "Run 1-32 closed native Blender actions on staged copies. Declare existing objects once (handle+revision): "
+             "write_set for edited objects (also read-checked), read_set for others (default []). "
+             "APPLY validates then requests 1 undoable commit; PREVIEW stages an isolated preview. "
+             "Stop discards uncommitted work at quantum bounds (<=8 actions or 4 ms). No scripts, external calls, billing or auto-recovery.",
              "inputSchema": {"type": "object", "properties": {
                  "mode": {"type": "string", "enum": ["APPLY", "PREVIEW"]},
                  RECOVERY_FIELD: CITATION_SCHEMA,
@@ -44,9 +42,9 @@ def tools():
                  "operations": {"type": "array", "minItems": 1, "maxItems": MAX_OPERATIONS,
                                 "items": _operation_schema()},
                  "expected_checks": {"type": "array", "maxItems": MAX_CHECKS, "items": _checks_schema(),
-                                     "description": "Only requested results no operation states (dimensions "
-                                                    "after a scale or modifier, counts, relations). The host checks "
-                                                    "what the operations imply itself: never restate it."},
+                                     "description": "Only requested results no operation states (post-modifier/scale "
+                                                    "dimensions, counts, relations). The host checks what the "
+                                                    "operations imply itself: never restate it."},
                  "post_views": POST_VIEWS_SCHEMA},
                  "required": ["mode", "operations"], "additionalProperties": False},
              "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}}] + [
@@ -56,9 +54,9 @@ def tools():
                          "required": ["preview_id"], "additionalProperties": False},
          "annotations": {"readOnlyHint": readonly, "destructiveHint": False, "openWorldHint": False}}
         for name, readonly, description in (
-            ("angelo_inspect_preview", True, "Inspect this conversation's retained staged preview and its delta; no live edits."),
-            ("angelo_accept_preview", False, "Accept this conversation's exact retained preview only after fresh revision checks. Commit with one Blender Undo step; a stale preview is discarded instead of overwriting manual edits."),
-            ("angelo_discard_preview", False, "Discard this conversation's retained preview and release temporary data. Does not undo any committed work."))]
+            ("angelo_inspect_preview", True, "Inspect this chat's retained staged preview and delta (no live edits)."),
+            ("angelo_accept_preview", False, "Commit this chat's exact retained preview after fresh revision checks (1 Undo; stale previews discard instead of overwriting manual edits)."),
+            ("angelo_discard_preview", False, "Discard this chat's retained preview and temp data (does not undo committed work)."))]
 
 
 PROGRAM_TOOLS = tools()

@@ -137,10 +137,16 @@ class QueueTests(HostCase):
         self.assertEqual([c.kind for c in self.host.queued()], ["crash"])
 
     def test_request_deduplicates_against_active_card_of_same_kind(self):
+        first_modal = self.show(FakeCard("dup_modal", True, 50))
+        self.host.request(FakeCard("dup_modal", True, 50))
+        self.assertIs(self.host.active_card(), first_modal)
+        self.assertEqual(self.host.queued(), [], "same modal kind already active must not queue behind itself")
+        self.host.close("done")
         first = self.show(FakeCard("anime", False, 30))
-        self.host.request(FakeCard("anime", False, 30))
-        self.assertIs(self.host.active_card(), first)
-        self.assertEqual(self.host.queued(), [], "same kind already active must not queue behind itself")
+        second = FakeCard("anime", False, 30)
+        self.host.request(second)
+        self.assertEqual(self.host.queued(), [second], "non-modal replaces active without requeueing old card")
+        self.assertIsNot(self.host.active_card(), first)
 
     def test_motion_card_editor_fields_blurs_prompt_steps(self):
         from angelo_agent import card_host_input, ui_kit_field as field

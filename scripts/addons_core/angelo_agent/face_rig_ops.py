@@ -151,7 +151,8 @@ class ANGELO_OT_face_markers(bpy.types.Operator):
                 raise fb.FaceError(Text(n_("The face cannot look along the head's up: choose another axis for one "
                                            "of them")))
             found = finder.propose(gathered.points, gathered.triangles, up / np.linalg.norm(up),
-                                   None if front is None else to_head @ np.array(front))
+                                   None if front is None else to_head @ np.array(front),
+                                   hints=fb.anime_hints(head))
         except (fb.FaceError, ValueError) as error:
             self.report({"ERROR"}, error_message(error))
             return {"CANCELLED"}
@@ -225,7 +226,8 @@ class ANGELO_OT_face_expressions(bpy.types.Operator):
                     raise fb.FaceError(iface_("No face markers: run Find Face Landmarks first"))
                 marks = spec.validate(read)
             gathered = fb.Gathered(head, others)
-            found, radius, lids, part_notes = parts.classify(gathered.points, gathered.triangles, marks, gathered.same)
+            found, radius, lids, part_notes = parts.classify(
+                gathered.points, gathered.triangles, marks, gathered.same, kit=fb.anime_kit(gathered))
             offsets, notes = shapes.generate(gathered.points, marks, found, radius, lids)
             plan, outside = fb.plan_keys(gathered, offsets)
         except (fb.FaceError, ValueError) as error:

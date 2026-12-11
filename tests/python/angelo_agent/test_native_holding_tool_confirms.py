@@ -39,6 +39,8 @@ CLASSES = {"angelo.accept_native_preview": "grant", "angelo.flow_menu": "pointer
            "angelo.light_place": "pointer only",   # Light Positioning: a click keeps it, Esc puts it back.
            "angelo.pixel_paint": "pointer only",   # Pixel Pencil: pointer paints/releases, Esc/RMB end; no key commits.
            "angelo.scatter_paint": "ends only",    # Scatter Paint: strokes commit on release; Return/Enter only end it.
+           "angelo.stylized_hair_draw": "pointer only",  # Stylized Hair Draw: LMB/hotkeys draw/bridge/thicken; no Return/Enter.
+           "angelo.stylized_hair_profile_editor": "pointer only",  # 2D Hair Profile Editor: Apply/Cancel buttons; no Return/Enter.
            "angelo.helper_wheel": "refuses agents, hover"}   # Quick Helpers wheel: agent invoke refused; hover starts None.
 KEYS = ("'RET'", "'NUMPAD_ENTER'", '"RET"', '"NUMPAD_ENTER"')
 

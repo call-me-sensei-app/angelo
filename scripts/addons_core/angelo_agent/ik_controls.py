@@ -147,17 +147,23 @@ def switches(obj, limb):
             obj.pose.bones[limb["end"]].constraints[ROT_NAME]]
 
 
-def pole_place(limb, pose, pole_matrix):
+def pole_place(limb, pose, pole_matrix, fallback_dir=None):
     """The pole's armature-space matrix for a limb posed as ``pose`` ({bone: armature-space matrix}): off the elbow or
-    knee on the side the limb bends, half the limb's length out, so IK bends it the same way. A straight limb keeps
-    ``pole_matrix``'s place."""
+    knee on the side the limb bends, half the limb's length out, so IK bends it the same way. A straight limb uses
+    ``fallback_dir`` (the anatomical rest bend turned with the upper bone) when given, else keeps ``pole_matrix``."""
     mid, base = pose[limb["lower"]].translation, pose[limb["upper"]].translation
     tip = pose[limb["end"]].translation
-    along = (tip - base).normalized()
+    span = tip - base
+    along = span.normalized() if span.length > 1e-9 else Vector((0.0, 0.0, -1.0))
     bend = (mid - base) - along * (mid - base).dot(along)
     out = pole_matrix.copy()
-    if bend.length > 5e-3 * max((tip - base).length, 1e-9):
-        out.translation = mid + bend.normalized() * ((mid - base).length + (tip - mid).length) * 0.5
+    half = ((mid - base).length + (tip - mid).length) * 0.5
+    if bend.length > 5e-3 * max(span.length, 1e-9):
+        out.translation = mid + bend.normalized() * half
+    elif fallback_dir is not None:
+        fb = fallback_dir - along * fallback_dir.dot(along)
+        if fb.length > 1e-6:
+            out.translation = mid + fb.normalized() * half
     return out
 
 
@@ -225,15 +231,26 @@ def add_ik_controls(obj):
             pole.tail = pole.head + Vector((0.0, 0.0, 0.05 * length))
             effector.parent = edit[anchor] if anchor else None
             pole.parent = edit[hips] if hips else effector.parent
-            # The mechanism: exact rest copies of the limb's bones (so following them moves nothing at rest),
-            # its own tip at the end's joint (joints, not tails: an imported rig's tails point anywhere).
-            m_upper = new_bone(edit, "MCH_IK_" + upper, edit[upper].matrix.copy(), edit[upper].length)
-            m_lower = new_bone(edit, "MCH_IK_" + lower, edit[lower].matrix.copy(), edit[lower].length)
+            # The mechanism: exact rest copies of the limb's bones sized to the full joint-to-joint segment lengths
+            # (hip->knee, knee->ankle; shoulder->elbow, elbow->wrist) so multi-segment deform rigs (e.g. 2-segment
+            # Rigify game rigs) solve with true limb reach; connected when tails meet heads.
+            u_span, l_span = mid - base, tip - mid
+            u_axis = edit[upper].matrix.to_3x3().col[1].normalized()
+            l_axis = edit[lower].matrix.to_3x3().col[1].normalized()
+            cos_tol = math.cos(math.radians(10.0))
+            u_len = u_span.length if u_span.length > 1e-6 and u_span.normalized().dot(u_axis) > cos_tol else edit[upper].length
+            l_len = l_span.length if l_span.length > 1e-6 and l_span.normalized().dot(l_axis) > cos_tol else edit[lower].length
+            m_upper = new_bone(edit, "MCH_IK_" + upper, edit[upper].matrix.copy(), u_len)
+            m_lower = new_bone(edit, "MCH_IK_" + lower, edit[lower].matrix.copy(), l_len)
             m_tip = new_bone(edit, "MCH_IK_" + end, edit[end].matrix.copy(), edit[end].length)
             m_upper.parent, m_lower.parent, m_tip.parent = edit[upper].parent, m_upper, m_lower
             for bone in (effector, pole, m_upper, m_lower, m_tip):
                 bone.use_deform = False
                 bone.use_connect = False
+            if (m_upper.tail - m_lower.head).length < 1e-3 * max(length, 1e-6):
+                m_lower.use_connect = True
+            if (m_lower.tail - m_tip.head).length < 1e-3 * max(length, 1e-6):
+                m_tip.use_connect = True
             made.append((upper, lower, end, effector.name, pole.name, (m_upper.name, m_lower.name, m_tip.name),
                          (mid - base).cross(bend)))
     for upper, lower, end, effector, pole, mechanism, hinge_axis in made:

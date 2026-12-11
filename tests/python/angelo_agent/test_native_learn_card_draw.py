@@ -62,6 +62,22 @@ def boxes(items):
         elif item[0] in ("cap", "pill"):
             _, x, y, wide, high, value, _size = item
             found.append((x, x + wide, y, y + high, value))
+        elif item[0] in ("cap_box", "pill_box"):
+            _, x, y, wide, high = item
+            found.append((x, x + wide, y, y + high, item[0]))
+    return found
+
+
+def text_boxes(items):
+    """(left, right, top, bottom, value) of text, single-line caps, and single-line pills (excludes container boxes)."""
+    found = []
+    for item in items:
+        if item[0] == "text":
+            _, x, base, value, size, _role = item
+            found.append((x, x + measure(value, size), base - size, base + size * 0.3, value))
+        elif item[0] in ("cap", "pill"):
+            _, x, y, wide, high, value, _size = item
+            found.append((x, x + wide, y, y + high, value))
     return found
 
 
@@ -77,9 +93,9 @@ class Layout(unittest.TestCase):
                     self.assertLessEqual(bottom, height, value)
 
     def test_nothing_overlaps_on_a_line(self):
-        for width in (640, 300):
+        for width in (640, 300, 240):
             _height, items = draw.layout(CARD, width, 14, LINE, measure, wrap)
-            placed = boxes(items)
+            placed = text_boxes(items)
             for index, first in enumerate(placed):
                 for second in placed[index + 1:]:
                     rows_meet = first[2] < second[3] - 4 and second[2] < first[3] - 4
@@ -110,6 +126,8 @@ class Layout(unittest.TestCase):
         _height, narrow = draw.layout((BEVEL,), 170, 14, LINE, measure, wrap)
         ys = sorted({item[2] for item in narrow if item[0] == "cap"})
         self.assertGreater(len(ys), 1, "the second key cap takes a new line")
+        self.assertTrue(any(item[0] == "text" and item[3] == draw.OR for item in wide),
+                        "alternative key caps show 'or' between them")
 
     def test_no_shortcut_is_said_only_for_a_command_without_any_key(self):
         no_key = draw.NO_KEY
@@ -148,6 +166,92 @@ class Layout(unittest.TestCase):
         for width in range(draw.MAX_PLANS + 8):
             draw.plan(CARD, 200 + width, 14, LINE, measure, wrap)
         self.assertLessEqual(len(draw._plans), draw.MAX_PLANS)
+        self.assertGreaterEqual(draw.MAX_PLANS, 256)
+
+    def test_narrow_panel_zero_overflow_across_all_locales_and_rtl(self):
+        """P1-2: Narrow 240-360 px panels never overflow for long French/Russian/Japanese/German/Arabic/English text."""
+        from unittest import mock
+
+        locales = {
+            "fr_FR": (
+                "Aucun raccourci dans votre ensemble de raccourcis",
+                Step("keyframe_delete", 0, "Supprimer des images clés", (),
+                     ("Vue 3D", "Objet", "Animation", "Supprimer les images clés actives (tous les calques)"), (),
+                     (("Largeur du biseau", "12,5 cm, -50 cm, 1,25 m"), ("Segments", "3")),
+                     ("Mode Édition", "Sélectionner « Personnage_Corps_HauteResolution_001 »"), "", True),
+            ),
+            "ru_RU": (
+                "Нет сочетания клавиш в вашей раскладке",
+                Step("mesh_bevel", 0, "Фаска", (),
+                     ("3D-вид", "Ребро", "Фаска рёбер", "Подразделение поверхности"), (),
+                     (("Останавливаться при наслоении", "Вкл."), ("Смещение", "12.5 см, -50 см, 1.25 м")),
+                     ("Режим редактирования", "Выделено 8 рёбер"), "", True),
+            ),
+            "ja_JP": (
+                "キーマップにショートカットがありません",
+                Step("keyframe_delete", 0, "キーフレーム削除", (),
+                     ("3Dビューポート", "オブジェクト", "アクティブキーフレームを削除（全レイヤー）"), (),
+                     (("ベベル幅", "12.5 cm、-50 cm、1.25 m"),),
+                     ("編集モード", "面が3個選択されています"), "", True),
+            ),
+            "de_DE": (
+                "Kein Tastenkürzel in Ihrer Tastenbelegung",
+                Step("modifier_add", 0, "Modifikator hinzufügen", (),
+                     ("Eigenschaften", "Modifikatoren", "Unterteilungsoberfläche"), (),
+                     (("Überlappung begrenzen", "Ein"), ("Position", "12,5 cm, -50 cm, 1,25 m")),
+                     ("Objektmodus", "Körper_Charakter_Hauptnetz_001"), "", True),
+            ),
+            "ar_EG": (
+                "لا يوجد اختصار في خريطة المفاتيح الخاصة بك",
+                Step("mesh_bevel", 0, "شطف الحواف", ("⌘ B", "⌃ B"),
+                     ("منفذ العرض ثلاثي الأبعاد", "حافة", "شطف الحواف المحددة في الشبكة"), (),
+                     (("إزاحة الشطف", "12.5 سم، -50 سم، 1.25 م"), ("تقييد التداخل", "تشغيل")),
+                     ("وضع التحرير", "تم تحديد 8 حواف على المجسم الرئيسي"), "", True),
+            ),
+            "en_US": (
+                "No shortcut in your keymap",
+                Step("transform", 0, "Move", (),
+                     ("3D Viewport", "Object", "Transform", "Move Along Active Selection Normal Axis"), (),
+                     (("Delta Location", "12.5 cm, -50 cm, 1.25 m"),),
+                     ("Object Mode", "Character_Body_HighPoly_Subsurf_001"), "", True),
+            ),
+        }
+        for locale, (no_key_text, step) in locales.items():
+            with mock.patch.object(draw, "iface_", lambda msg, *a, _nk=no_key_text, **kw: _nk if msg == draw.NO_KEY else (
+                    msg.format(**kw) if kw else msg)):
+                for width in (220, 240, 280, 300, 360):
+                    with self.subTest(locale=locale, width=width):
+                        height, items = draw.layout((step,), width, 12, LINE, measure, wrap)
+                        for left, right, top, bottom, value in boxes(items):
+                            self.assertGreaterEqual(left, draw.PAD - 0.5, f"{locale}@{width}: {value}")
+                            self.assertLessEqual(right, width - draw.PAD + 0.5, f"{locale}@{width}: {value}")
+                            self.assertGreaterEqual(top, 0, f"{locale}@{width}: {value}")
+                            self.assertLessEqual(bottom, height + 0.5, f"{locale}@{width}: {value}")
+                        placed = text_boxes(items)
+                        for idx, first in enumerate(placed):
+                            for second in placed[idx + 1:]:
+                                rows_meet = first[2] < second[3] - 4 and second[2] < first[3] - 4
+                                cols_meet = first[0] < second[1] - 0.01 and second[0] < first[1] - 0.01
+                                self.assertFalse(rows_meet and cols_meet, f"{locale}@{width}: {first[4]} vs {second[4]}")
+                        self.assertEqual(sum(1 for i in items if i[0] == "next"), len(step.path) - 1)
+
+    def test_collapsed_card_layout_is_compact_and_toggleable(self):
+        full_h, full_items = draw.layout(CARD, 300, 12, LINE, measure, wrap, collapsed=False)
+        small_h, small_items = draw.layout(CARD, 300, 12, LINE, measure, wrap, collapsed=True)
+        self.assertLess(small_h, full_h / 4)
+        self.assertLessEqual(small_h, 48)
+        self.assertTrue(any(i[0] == "toggle" and i[3] is True for i in full_items))
+        self.assertTrue(any(i[0] == "toggle" and i[3] is False for i in small_items))
+        for left, right, top, bottom, value in boxes(small_items):
+            self.assertGreaterEqual(left, draw.PAD - 0.5, value)
+            self.assertLessEqual(right, 300 - draw.PAD + 0.5, value)
+        # Plan cache distinguishes collapsed vs expanded and scale/font.
+        self.addCleanup(draw.forget)
+        p_open = draw.plan(CARD, 300, 12, LINE, measure, wrap, scale=1.0, font=0, collapsed=False)
+        p_closed = draw.plan(CARD, 300, 12, LINE, measure, wrap, scale=1.0, font=0, collapsed=True)
+        p_scaled = draw.plan(CARD, 300, 12, LINE, measure, wrap, scale=1.5, font=0, collapsed=False)
+        self.assertIsNot(p_open, p_closed)
+        self.assertIsNot(p_open, p_scaled)
 
 
 class Rows(unittest.TestCase):

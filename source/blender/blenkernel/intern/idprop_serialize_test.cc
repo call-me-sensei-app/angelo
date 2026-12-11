@@ -436,4 +436,68 @@ TEST_F(IDPropertySerializeTest, convert_idp_group_from_value)
   IDP_FreeProperty(id_property);
 }
 
+TEST_F(IDPropertySerializeTest, convert_idp_array_bool_roundtrip)
+{
+  /* OP1-33: IDP_ARRAY of IDP_BOOLEAN round-trip serialization. */
+  IDPropertyTemplate prop_template{0};
+  prop_template.array.len = 3;
+  prop_template.array.type = IDP_BOOLEAN;
+  std::unique_ptr<IDProperty, IDPropertyDeleter> property(
+      IDP_New(IDP_ARRAY, &prop_template, "bool_flags"));
+  ASSERT_NE(property, nullptr);
+  int8_t *vals = IDP_array_bool_get(property.get());
+  vals[0] = 1;
+  vals[1] = 0;
+  vals[2] = 1;
+
+  std::unique_ptr<ArrayValue> serialized = convert_to_serialize_values(property.get());
+  ASSERT_NE(serialized, nullptr);
+  std::unique_ptr<Value> reparsed = parse_json(to_json(*serialized));
+  ASSERT_NE(reparsed, nullptr);
+
+  std::unique_ptr<IDProperty, IDPropertyDeleter> restored(convert_from_serialize_value(*reparsed));
+  ASSERT_NE(restored, nullptr);
+  EXPECT_EQ(restored->type, IDP_ARRAY);
+  EXPECT_EQ(restored->subtype, IDP_BOOLEAN);
+  ASSERT_EQ(restored->len, 3);
+  const int8_t *restored_vals = IDP_array_bool_get(restored.get());
+  EXPECT_EQ(restored_vals[0], 1);
+  EXPECT_EQ(restored_vals[1], 0);
+  EXPECT_EQ(restored_vals[2], 1);
+}
+
+TEST_F(IDPropertySerializeTest, convert_idp_array_group_roundtrip)
+{
+  /* OP1-33: IDP_ARRAY of IDP_GROUP round-trip serialization. */
+  IDPropertyTemplate prop_template{0};
+  prop_template.array.len = 2;
+  prop_template.array.type = IDP_GROUP;
+  std::unique_ptr<IDProperty, IDPropertyDeleter> property(
+      IDP_New(IDP_ARRAY, &prop_template, "group_items"));
+  ASSERT_NE(property, nullptr);
+  IDProperty **arr = static_cast<IDProperty **>(IDP_array_voidp_get(property.get()));
+  arr[0] = create_group("item0").release();
+  IDP_AddToGroup(arr[0], create("label", "first").release());
+  arr[1] = create_group("item1").release();
+  IDP_AddToGroup(arr[1], create("count", 7).release());
+
+  std::unique_ptr<ArrayValue> serialized = convert_to_serialize_values(property.get());
+  ASSERT_NE(serialized, nullptr);
+  std::unique_ptr<Value> reparsed = parse_json(to_json(*serialized));
+  ASSERT_NE(reparsed, nullptr);
+
+  std::unique_ptr<IDProperty, IDPropertyDeleter> restored(convert_from_serialize_value(*reparsed));
+  ASSERT_NE(restored, nullptr);
+  EXPECT_EQ(restored->type, IDP_ARRAY);
+  EXPECT_EQ(restored->subtype, IDP_GROUP);
+  ASSERT_EQ(restored->len, 2);
+  IDProperty **restored_arr = static_cast<IDProperty **>(IDP_array_voidp_get(restored.get()));
+  ASSERT_NE(restored_arr[0], nullptr);
+  ASSERT_NE(restored_arr[1], nullptr);
+  EXPECT_EQ(StringRef(restored_arr[0]->name), "item0");
+  test_idprop(IDP_GetPropertyFromGroup(restored_arr[0], "label"), "label", StringRef("first"));
+  EXPECT_EQ(StringRef(restored_arr[1]->name), "item1");
+  test_idprop(IDP_GetPropertyFromGroup(restored_arr[1], "count"), "count", 7);
+}
+
 }  // namespace blender::bke::idprop::tests

@@ -231,7 +231,8 @@ def render_case():
     render.use_multiview = True
     render.views_format = 'STEREO_3D'
     render.image_settings.views_format = 'INDIVIDUAL'
-    render.filepath = "//frames/"
+    folder = OUT / "artist-frames"
+    render.filepath = str(folder) + "/"
     save("artist-original")
     controller = Controller(ui.state_directory(), session_id=CHAT)
     controller.set_options(approval="ASK")
@@ -240,14 +241,14 @@ def render_case():
         scratch = chat_workspace.ensure(ui.state_directory(), CHAT)
         preview = str(scratch / "preview.png")
         yield from approved_script(controller, "choose-preview", "scene.render.filepath = " + repr(preview))
-        project = save("artist-save-as")
+        save("artist-save-as")
         check("save_as_left_the_preview_setting", render.filepath == preview)
-        yield from approved_script(controller, "put-back-sequence", "scene.render.filepath = '//frames/'")
+        yield from approved_script(controller, "put-back-sequence",
+                                   "scene.render.filepath = " + repr(str(folder) + "/"))
     finally:
         ui._controllers.pop(CHAT, None)
         controller.close()
 
-    folder = project / "frames"
     folder.mkdir()
     frames = [folder / f"0001{view.file_suffix}.png" for view in render.views if view.use]
     check("fixture_has_individual_stereo_views", len(frames) == 2, frames)
@@ -261,15 +262,16 @@ def render_case():
     yield from pick_existing(render, "filepath", folder)
     refused_plain(output, "picking_the_agents_folder_does_not_confirm_it")
     check("frames_stay_old_after_both_refused_retries", all(p.read_bytes() == ARTIST for p in frames))
-    yield from retype(render, "filepath", "//takes/")
-    taken = [project / "takes" / p.name for p in frames]
+    takes_dir = OUT / "artist-takes"
+    yield from retype(render, "filepath", str(takes_dir) + "/")
+    taken = [takes_dir / p.name for p in frames]
     check("another_typed_path_writes_both_views", output() == {'FINISHED'}
           and all(p.read_bytes().startswith(PNG) for p in taken)
           and all(p.read_bytes() == ARTIST for p in frames), taken)
 
-    # Agent-copied scene moving animation output from filename prefix (`//shots/take`) into folder
-    # (`//shots/take/`): frame 1 moves from `shots/take0001.png` to `shots/take/0001.png` and replaces
-    # an existing frame at the new destination.
+    # Agent-copied scene moving animation output from filename prefix (`artist-shots/take`) into folder
+    # (`artist-shots/take/`): frame 1 moves from `artist-shots/take0001.png` to `artist-shots/take/0001.png`
+    # and replaces an existing frame at the new destination.
     prefix_base = bpy.data.scenes.new("ArtistPrefixBase")
     if scene.camera is not None:
         prefix_base.collection.objects.link(scene.camera)
@@ -282,11 +284,11 @@ def render_case():
     prefix_base.render.image_settings.file_format = 'PNG'
     prefix_base.render.use_file_extension = True
     prefix_base.render.use_overwrite = True
-    prefix_base.render.filepath = "//shots/take"
+    shots_dir = OUT / "artist-shots"
+    take_dir = shots_dir / "take"
+    prefix_base.render.filepath = str(take_dir)
     run_script("copy-prefix-scene", "bpy.data.scenes['ArtistPrefixBase'].copy().name = 'AgentCopiedPrefix'")
     copied_scene = bpy.data.scenes["AgentCopiedPrefix"]
-    shots_dir = project / "shots"
-    take_dir = shots_dir / "take"
     take_dir.mkdir(parents=True)
     prefix_frame = shots_dir / "take0001.png"
     folder_frame = take_dir / "0001.png"
@@ -299,29 +301,30 @@ def render_case():
         refused_plain(copied_output, "copied_prefix_scene_refuses_inherited_frame")
         check("copied_prefix_refusal_preserves_both_frames",
               prefix_frame.read_bytes() == ARTIST and folder_frame.read_bytes() == ARTIST)
-        yield from retype(copied_scene.render, "filepath", "//shots/take/")
+        yield from retype(copied_scene.render, "filepath", str(take_dir) + "/")
         check("prefix_to_folder_animation_overwrites_existing_frame",
               copied_output() == {'FINISHED'} and folder_frame.read_bytes().startswith(PNG)
               and prefix_frame.read_bytes() == ARTIST)
 
         # Save As with `{blend_name}`: confirmation from `Shot-v1.blend` must not carry to
-        # `Shot-v2.blend` via an equivalent text edit (`//renders/{blend_name}//`).
+        # `Shot-v2.blend` via an equivalent text edit (`artist-renders/{blend_name}//`).
         shot_dir = OUT / "save-as-template"
         shot_dir.mkdir(exist_ok=True)
+        renders_dir = OUT / "artist-renders"
         check("save_as_v1_saved",
               bpy.ops.wm.save_as_mainfile(filepath=str(shot_dir / "Shot-v1.blend"),
                                           check_existing=False, relative_remap=False) == {'FINISHED'})
-        yield from retype(copied_scene.render, "filepath", "//renders/{blend_name}/")
+        yield from retype(copied_scene.render, "filepath", str(renders_dir) + "/{blend_name}/")
         check("save_as_v1_render_writes_v1_frame",
               copied_output() == {'FINISHED'}
-              and (shot_dir / "renders" / "Shot-v1" / "0001.png").read_bytes().startswith(PNG))
-        v2_frame = shot_dir / "renders" / "Shot-v2" / "0001.png"
+              and (renders_dir / "Shot-v1" / "0001.png").read_bytes().startswith(PNG))
+        v2_frame = renders_dir / "Shot-v2" / "0001.png"
         v2_frame.parent.mkdir(parents=True, exist_ok=True)
         v2_frame.write_bytes(ARTIST)
         check("save_as_v2_saved",
               bpy.ops.wm.save_as_mainfile(filepath=str(shot_dir / "Shot-v2.blend"),
                                           check_existing=False, relative_remap=False) == {'FINISHED'})
-        yield from retype(copied_scene.render, "filepath", "//renders/{blend_name}//")
+        yield from retype(copied_scene.render, "filepath", str(renders_dir) + "/{blend_name}//")
         refused_plain(copied_output, "save_as_equivalent_edit_does_not_carry_confirmation")
         check("save_as_refusal_preserves_v2_frame", v2_frame.read_bytes() == ARTIST)
     finally:
@@ -374,7 +377,11 @@ def fluid_case():
 
 def compositor_case():
     scene = render_settings()
-    project = save("passes-project")
+    save("passes-project")
+    passes_root = OUT / "artist-passes"
+    passes_person_root = OUT / "artist-passes-person"
+    passes_copied_root = OUT / "artist-passes-copied"
+    passes_copied_person = OUT / "artist-passes-copied-person"
     scene.render.compositor_device = 'CPU'
     scene.render.use_compositing = True
     tree = bpy.data.node_groups.new("Writer Passes", 'CompositorNodeTree')
@@ -387,10 +394,10 @@ def compositor_case():
         node.format.media_type, node.format.file_format = 'IMAGE', 'PNG'
         node.file_output_items.new('RGBA', "Beauty")
         tree.links.new(layers.outputs["Image"], node.inputs["Beauty"])
-        node.directory = "//passes/{scene_name}/"
+        node.directory = str(passes_root) + "/{scene_name}/"
         node.file_name = "lights/" + name
     check("artist_wrote_the_nested_passes", bpy.ops.render.render() == {'FINISHED'})
-    files = sorted((project / "passes" / scene.name / "lights").glob("*.png"))
+    files = sorted((passes_root / scene.name / "lights").glob("*.png"))
     check("fixture_resolved_the_directory_and_both_filenames", len(files) == 2, files)
     retained, target = files
     scratch = chat_workspace.ensure(ui.state_directory(), CHAT)
@@ -405,13 +412,13 @@ def compositor_case():
     refused_plain(bpy.ops.render.render, "retyping_the_agents_directory_does_not_confirm_it")
     check("both_passes_stay_old_after_the_retype", all(p.read_bytes() == ARTIST for p in files))
     for node in nodes:
-        yield from retype(node, "directory", "//passes-person/{scene_name}/")
-    written = [project / "passes-person" / scene.name / "lights" / p.name for p in files]
+        yield from retype(node, "directory", str(passes_person_root) + "/{scene_name}/")
+    written = [passes_person_root / scene.name / "lights" / p.name for p in files]
     check("another_typed_directory_writes_both_nodes", bpy.ops.render.render() == {'FINISHED'}
           and all(p.read_bytes().startswith(PNG) for p in written)
           and all(p.read_bytes() == ARTIST for p in files), written)
 
-    # Agent-copied compositor group with a templated File Output directory (`//passes-copied/{scene_name}/`):
+    # Agent-copied compositor group with a templated File Output directory (`artist-passes-copied/{scene_name}/`):
     # opening the file browser expands the folder and accepting it stores the literal path, which resolves
     # to the same destination and must stay refused without overwriting existing passes.
     copied_base = bpy.data.node_groups.new("Artist Templated Passes", 'CompositorNodeTree')
@@ -422,11 +429,11 @@ def compositor_case():
     c_file.format.media_type, c_file.format.file_format = 'IMAGE', 'PNG'
     c_file.file_output_items.new('RGBA', "Beauty")
     copied_base.links.new(c_layers.outputs["Image"], c_file.inputs["Beauty"])
-    c_file.directory = "//passes-copied/{scene_name}/"
+    c_file.directory = str(passes_copied_root) + "/{scene_name}/"
     c_file.file_name = "lights/key-"
     scene.compositing_node_group = copied_base
     check("artist_wrote_copied_templated_pass", bpy.ops.render.render() == {'FINISHED'})
-    copied_folder = project / "passes-copied" / scene.name
+    copied_folder = passes_copied_root / scene.name
     copied_passes = sorted((copied_folder / "lights").glob("*.png"))
     check("copied_template_pass_exists", len(copied_passes) == 1, copied_passes)
     copied_pass = copied_passes[0]
@@ -443,10 +450,10 @@ bpy.context.scene.compositing_node_group = copy
     yield from pick_existing(copied_node, "directory", copied_folder, allow_template_expansion=True)
     refused_plain(bpy.ops.render.render, "picking_expanded_templated_directory_stays_refused")
     check("picking_expanded_templated_directory_preserved_pass", copied_pass.read_bytes() == ARTIST)
-    new_copied_pass = project / "passes-copied-person" / "lights" / copied_pass.name
+    new_copied_pass = passes_copied_person / "lights" / copied_pass.name
     new_copied_pass.parent.mkdir(parents=True, exist_ok=True)
     new_copied_pass.write_bytes(b"Artist's previous pass at new directory")
-    yield from retype(copied_node, "directory", "//passes-copied-person/")
+    yield from retype(copied_node, "directory", str(passes_copied_person) + "/")
     check("new_directory_on_copied_group_writes_pass",
           bpy.ops.render.render() == {'FINISHED'}
           and new_copied_pass.read_bytes().startswith(PNG)
@@ -457,7 +464,7 @@ bpy.context.scene.compositing_node_group = copy
     delivery_scene = bpy.data.scenes.new("Delivery")
     delivery_own = bpy.data.node_groups.new("Delivery Own Passes", 'CompositorNodeTree')
     delivery_scene.compositing_node_group = delivery_own
-    delivery_pass = project / "passes-copied" / "Delivery" / "lights" / copied_pass.name
+    delivery_pass = passes_copied_root / "Delivery" / "lights" / copied_pass.name
     delivery_pass.parent.mkdir(parents=True, exist_ok=True)
     delivery_pass.write_bytes(b"Artist's existing Delivery pass")
     run_script("copy-shot-only-compositor", """
@@ -467,7 +474,7 @@ bpy.context.scene.compositing_node_group = copy
 """)
     shot_only_node = next(n for n in bpy.data.node_groups["Agent Shot Only Passes"].nodes
                           if n.bl_idname == 'CompositorNodeOutputFile')
-    yield from retype(shot_only_node, "directory", "//passes-copied/Delivery/")
+    yield from retype(shot_only_node, "directory", str(passes_copied_root / "Delivery") + "/")
     check("unrelated_scene_does_not_block_new_directory",
           bpy.ops.render.render() == {'FINISHED'}
           and delivery_pass.read_bytes().startswith(PNG)
@@ -482,7 +489,7 @@ bpy.data.scenes['Delivery'].compositing_node_group = copy
 """)
     shared_node = next(n for n in bpy.data.node_groups["Agent Shared Passes"].nodes
                        if n.bl_idname == 'CompositorNodeOutputFile')
-    yield from retype(shared_node, "directory", "//passes-copied/Delivery/")
+    yield from retype(shared_node, "directory", str(passes_copied_root / "Delivery") + "/")
     refused_plain(bpy.ops.render.render, "shared_scene_directory_change_stays_refused")
     check("shared_scene_refusal_preserves_delivery_pass", delivery_pass.read_bytes() == ARTIST)
 
@@ -582,8 +589,12 @@ def point_case():
     check("artist_left_real_internal_point_cache_frames", before and all(b.startswith(b"BPHYSICS") for b in before.values()))
     cache.use_disk_cache = False
     folder.mkdir(exist_ok=True)
+    backup1 = OUT / "point-backup-1"
+    backup1.mkdir(exist_ok=True)
     for path, content in before.items():
         path.write_bytes(content)
+        # S1 inner rule: an existing artist file with st_nlink > 1 stays refused inside the document folder.
+        os.link(path, backup1 / path.name)
     run_script("enable-disk-during-update", "bpy.context.object.modifiers[0].point_cache.use_disk_cache = True")
     check("a_refused_conversion_keeps_the_cache_in_memory", not cache.use_disk_cache and
           all(path.read_bytes() == content for path, content in before.items()))
@@ -593,6 +604,10 @@ def point_case():
     check("memory_frames_survived_the_refused_conversion", cache.use_disk_cache and
           all(path.read_bytes().startswith(b"BPHYSICS") for path in before))
     before = {p: p.read_bytes() for p in before}
+    backup2 = OUT / "point-backup-2"
+    backup2.mkdir(exist_ok=True)
+    for path in before:
+        os.link(path, backup2 / path.name)
     steer("put-back-cache-name", "bpy.context.object.modifiers[0].point_cache.name",
           "Agent Preview", cache.name)
     with bpy.context.temp_override(point_cache=cache):
@@ -636,12 +651,25 @@ def paint_case():
     check("paint_bake_job_started", bpy.ops.dpaint.bake() == {'FINISHED'})
     reports = yield from wait_for(lambda: [r for r in _angelo_jobs.window_reports()[count:]
                                            if target.name in r[1]], "report the refused paint frame")
-    check("paint_frame_refusal_kept_the_previous_image", any(GUIDANCE in r[1] for r in reports)
+    check("paint_frame_refusal_kept_the_previous_image",
+          any(PLAIN in r[1] and GUIDANCE not in r[1] for r in reports)
           and target.read_bytes() == ARTIST, reports)
     yield from retype(surface, "image_output_path")
+    count = len(_angelo_jobs.window_reports())
+    check("retyped_paint_directory_bake_started", bpy.ops.dpaint.bake() == {'FINISHED'})
+    reports = yield from wait_for(lambda: [r for r in _angelo_jobs.window_reports()[count:]
+                                           if target.name in r[1]], "report the refused retyped paint frame")
+    check("retyping_the_agents_paint_path_does_not_confirm_it",
+          any(PLAIN in r[1] and GUIDANCE not in r[1] for r in reports)
+          and target.read_bytes() == ARTIST, reports)
+    person_folder = OUT / "artist-paint-person"
+    person_target = person_folder / "paint" / "coverage0001.png"
+    yield from retype(surface, "image_output_path", str(person_folder))
     check("confirmed_paint_directory_bake_started", bpy.ops.dpaint.bake() == {'FINISHED'})
-    yield from wait_for(lambda: target.read_bytes().startswith(PNG), "rewrite the paint frame after confirmation")
-    check("confirmed_paint_directory_rewrote_the_image", target.read_bytes().startswith(PNG))
+    yield from wait_for(lambda: person_target.is_file() and person_target.read_bytes().startswith(PNG),
+                        "write the paint frame after setting a new directory")
+    check("confirmed_paint_directory_wrote_the_new_image",
+          person_target.read_bytes().startswith(PNG) and target.read_bytes() == ARTIST)
 
 
 CASES = {"render": render_case, "fluid": fluid_case, "compositor": compositor_case,

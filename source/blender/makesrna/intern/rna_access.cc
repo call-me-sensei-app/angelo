@@ -23,6 +23,7 @@
 #include "DNA_ID.h"
 #include "DNA_anim_types.h"
 #include "DNA_scene_types.h"
+#include "DNA_sequence_types.h"
 #include "DNA_windowmanager_types.h"
 
 #include "BLI_angelo_writers.hh"
@@ -62,6 +63,8 @@
 #include "RNA_path.hh"
 #include "RNA_prototypes.hh"
 #include "RNA_types.hh"
+
+#include "SEQ_sequencer.hh"
 
 #include "UI_resources.hh"
 
@@ -3094,23 +3097,46 @@ class AngeloPropertyEdit {
   }
 };
 
+static void angelo_note_strip_rna_set(const PointerRNA *ptr, const char *identifier, bool is_agent);
+
 void AngeloPropertyEdit::begin(PropertyRNA *prop, const char *identifier, const bool updating)
 {
-  if (!BLI_fileops_confine_possible()) {
+  const bool origin_possible = BLI_fileops_confine_possible() ||
+                               BLI_fileops_agent_origin_possible();
+  const bool agent_active = origin_possible && BLI_angelo_agent_origin_active();
+  if (!updating &&
+      (origin_possible || BLI_fileops_strip_taint_any.load(std::memory_order_relaxed)) &&
+      ptr_.owner_id != nullptr && ptr_.owner_id->id_type() == ID_SCE)
+  {
+    const char *id_name = identifier != nullptr ? identifier : RNA_property_identifier(prop);
+    angelo_note_strip_rna_set(&ptr_, id_name, agent_active);
+  }
+  if (!origin_possible) {
     return;
   }
   const BLI_FileGate *file_gate = BLI_fileops_gate_get();
-  if (!ptr_.owner_id || !file_gate || !file_gate->confined || !file_gate->confined()) {
+  if (!ptr_.owner_id || !file_gate) {
+    return;
+  }
+  const bool confined = file_gate->confined != nullptr && file_gate->confined();
+  if (!confined && !agent_active) {
     return;
   }
   if (identifier == nullptr) {
     identifier = RNA_property_identifier(prop);
   }
+  if (!confined && updating) {
+    return;
+  }
   prop_ = rna_ensure_property(prop);
   writer_gate_ = angelo_writers::gate_get();
   if (writer_gate_ && writer_gate_->property_edit_begin && writer_gate_->property_edit_end) {
     using angelo_writers::PropertyEditKind;
-    const PropertyEditKind store = prop_->update ? PropertyEditKind::StoreWithUpdate : PropertyEditKind::Store;
+    /* OP1-09: Agent-opened modals/file-pickers (!confined && agent_active) still record a chat=0
+     * vote into properties_set so native writers judge their paths. Use Store (never StoreWithUpdate)
+     * outside a confined region so no pending_store lingers without a region_leave flush. */
+    const PropertyEditKind store = (confined && prop_->update) ? PropertyEditKind::StoreWithUpdate :
+                                                                 PropertyEditKind::Store;
     const PropertyEditKind kind = updating ? PropertyEditKind::Update : store;
     edit_ = writer_gate_->property_edit_begin(ptr_, identifier, kind);
   }
@@ -3334,18 +3360,110 @@ bool RNA_property_boolean_get(PointerRNA *ptr, PropertyRNA *prop)
   return value;
 }
 
+static const Strip *angelo_find_strip_for_proxy_in_list(const ListBaseT<Strip> &list,
+                                                        const StripProxy *proxy)
+{
+  for (const Strip &strip : list) {
+    if (strip.data != nullptr && strip.data->proxy == proxy) {
+      return &strip;
+    }
+    if (!BLI_listbase_is_empty(&strip.seqbase)) {
+      if (const Strip *nested = angelo_find_strip_for_proxy_in_list(strip.seqbase, proxy)) {
+        return nested;
+      }
+    }
+  }
+  return nullptr;
+}
+
+static const Strip *angelo_strip_from_ptr(const PointerRNA *ptr, bool *r_is_proxy)
+{
+  *r_is_proxy = false;
+  if (ptr == nullptr || ptr->type == nullptr || ptr->data == nullptr ||
+      ptr->owner_id == nullptr || ptr->owner_id->id_type() != ID_SCE)
+  {
+    return nullptr;
+  }
+  if (RNA_struct_is_a(ptr->type, RNA_Strip)) {
+    return static_cast<const Strip *>(ptr->data);
+  }
+  if (RNA_struct_is_a(ptr->type, RNA_StripProxy)) {
+    *r_is_proxy = true;
+    for (const AncestorPointerRNA &anc : ptr->ancestors) {
+      if (anc.type != nullptr && anc.data != nullptr && RNA_struct_is_a(anc.type, RNA_Strip)) {
+        return static_cast<const Strip *>(anc.data);
+      }
+    }
+    const Scene *scene = reinterpret_cast<const Scene *>(ptr->owner_id);
+    if (scene->ed != nullptr) {
+      return angelo_find_strip_for_proxy_in_list(scene->ed->seqbase,
+                                                 static_cast<const StripProxy *>(ptr->data));
+    }
+  }
+  return nullptr;
+}
+
+static void angelo_note_strip_rna_set(const PointerRNA *ptr,
+                                      const char *identifier,
+                                      const bool is_agent)
+{
+  if (identifier == nullptr) {
+    return;
+  }
+  if (!STREQ(identifier, "directory") && !STREQ(identifier, "filepath") &&
+      !STREQ(identifier, "sound"))
+  {
+    return;
+  }
+  bool is_proxy = false;
+  const Strip *strip = angelo_strip_from_ptr(ptr, &is_proxy);
+  if (strip == nullptr || strip->runtime == nullptr) {
+    return;
+  }
+  const uint64_t strip_uid = strip->runtime->session_uid.hash();
+  if (is_proxy) {
+    if (STREQ(identifier, "filepath")) {
+      /* rna_Strip_proxy_filepath_set splits into both proxy->dirpath and proxy->filename. */
+      BLI_angelo_note_strip_provenance(strip_uid, "proxy.filepath", is_agent);
+      BLI_angelo_note_strip_provenance(strip_uid, "proxy.directory", is_agent);
+    }
+    else {
+      const std::string key = std::string("proxy.") + identifier;
+      BLI_angelo_note_strip_provenance(strip_uid, key.c_str(), is_agent);
+      if (is_agent && STREQ(identifier, "directory")) {
+        /* StripProxy.filepath joins proxy->dirpath + proxy->filename. */
+        BLI_angelo_note_strip_provenance(strip_uid, "proxy.filepath", true);
+      }
+    }
+  }
+  else {
+    BLI_angelo_note_strip_provenance(strip_uid, identifier, is_agent);
+  }
+}
+
 /** Angelo: any property an agent script sets (a number, a choice, a pointer, a collection's items, as well as a
  * string: an output's format, size or camera feed its path too) is the script's, by its data-block and property:
  * a writer whose output is built from such data judges the write (doc/angelo/script_confinement.rst, "Output paths
  * in data"; the re-read of f9f24cc6ffd). No list of types: whatever a script set. */
 static void angelo_note_property_set(const PointerRNA *ptr, PropertyRNA *prop)
 {
-  if (!BLI_fileops_confine_possible()) {
-    return; /* No thread is confined: one load, before the gate's call (every set, every element). */
+  const bool origin_possible = BLI_fileops_confine_possible() ||
+                               BLI_fileops_agent_origin_possible();
+  if (!origin_possible && !BLI_fileops_strip_taint_any.load(std::memory_order_relaxed)) {
+    return; /* No thread is confined or in an agent modal, and no strip is tainted: fast path. */
+  }
+  const bool agent_active = origin_possible && BLI_angelo_agent_origin_active();
+  if (ptr != nullptr && prop != nullptr && ptr->owner_id != nullptr &&
+      ptr->owner_id->id_type() == ID_SCE)
+  {
+    angelo_note_strip_rna_set(ptr, RNA_property_identifier(prop), agent_active);
+  }
+  if (!agent_active) {
+    return;
   }
   const BLI_FileGate *gate = BLI_fileops_gate_get();
-  if (gate != nullptr && gate->script_property_set != nullptr && ptr != nullptr && ptr->owner_id != nullptr &&
-      prop != nullptr && gate->confined != nullptr && gate->confined())
+  if (gate != nullptr && gate->script_property_set != nullptr && ptr != nullptr &&
+      ptr->owner_id != nullptr && prop != nullptr)
   {
     /* The instance distinguishes sibling data, and the type distinguishes unrelated properties such
      * as a strip's filepath and the render's. */

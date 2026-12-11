@@ -38,6 +38,32 @@ void CUDADeviceKernels::load(CUDADevice *device)
     }
   }
 
+  /* Optionally load the higher-occupancy simple surface shading kernel when present in the
+   * compiled CUDA module. Older prebuilt cubins without it fall back cleanly to shade_surface. */
+  {
+    CUDADeviceKernel &simple_kernel = kernels_[int(DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_SIMPLE)];
+    const std::string function_name = std::string("kernel_gpu_") +
+                                      device_kernel_as_string(
+                                          DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_SIMPLE);
+    if (cuModuleGetFunction(&simple_kernel.function, cuModule, function_name.c_str()) ==
+            CUDA_SUCCESS &&
+        simple_kernel.function != nullptr)
+    {
+      cuda_device_assert(device,
+                         cuFuncSetCacheConfig(simple_kernel.function, CU_FUNC_CACHE_PREFER_L1));
+      cuda_device_assert(device,
+                         cuOccupancyMaxPotentialBlockSize(&simple_kernel.min_blocks,
+                                                          &simple_kernel.num_threads_per_block,
+                                                          simple_kernel.function,
+                                                          nullptr,
+                                                          0,
+                                                          0));
+    }
+    else {
+      simple_kernel.function = nullptr;
+    }
+  }
+
   loaded = true;
 }
 

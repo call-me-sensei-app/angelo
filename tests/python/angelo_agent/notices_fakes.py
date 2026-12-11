@@ -261,7 +261,7 @@ def build():
     for name in ("STATUSBAR_HT_header", "TOPBAR_MT_help", "TOPBAR_HT_upper_bar", "ANGELO_MT_workspace_mode"):
         setattr(bpy_types, name, Header())
     bpy_props = types.ModuleType("bpy.props")
-    for name in ("StringProperty", "BoolProperty", "EnumProperty", "IntProperty"):
+    for name in ("StringProperty", "BoolProperty", "EnumProperty", "IntProperty", "FloatProperty"):
         setattr(bpy_props, name, lambda **kwargs: kwargs)
     bpy.types, bpy.props = bpy_types, bpy_props
     bpy.app = types.ModuleType("bpy.app")

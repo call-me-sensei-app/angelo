@@ -11,6 +11,7 @@
 #include <cctype>
 
 #include "BLI_angelo_writers.hh"
+#include "BLI_fileops.hh"
 
 namespace blender::angelo_writers {
 
@@ -54,7 +55,7 @@ bool leaves_its_folder(const std::string_view text)
 
 Job job_begin()
 {
-  Job job{false, true, 0, 0};
+  Job job{false, true, 0, 0, nullptr, nullptr};
   if (const Gate *gate = gate_get()) {
     job.inside = gate->inside() || gate->regions() > 0;
     job.own = gate->own != nullptr ? gate->own() : 0;
@@ -73,9 +74,50 @@ JobScope::~JobScope()
   thread_job = previous_;
 }
 
+/** A job begun inside a confined run carries that run's frozen verified pin; a person-started job
+ * captures a verified job-scoped root set on the main thread when it starts so unrelated main-thread
+ * edits never touch or block it. */
+static void *bind_run_pin(const Job &job, const BLI_FileGate *&bound_gate)
+{
+  const BLI_FileGate *gate = BLI_fileops_gate_get();
+  if (gate == nullptr || gate->bind_job == nullptr) {
+    return nullptr;
+  }
+  if (!job.inside) {
+    if (gate->bind_person_job != nullptr) {
+      gate->bind_person_job(&job);
+      bound_gate = gate;
+    }
+    return nullptr;
+  }
+  if (gate->capture_job == nullptr) {
+    return nullptr;
+  }
+  void *pin = gate->capture_job();
+  if (pin != nullptr) {
+    gate->bind_job(&job, pin);
+    bound_gate = gate;
+  }
+  return pin;
+}
+
+static void unbind_run_pin(const Job &job, const BLI_FileGate *gate, void *pin)
+{
+  if (gate == nullptr) {
+    return;
+  }
+  if (gate->bind_job != nullptr) {
+    gate->bind_job(&job, nullptr);
+  }
+  if (pin != nullptr && gate->release_job != nullptr) {
+    gate->release_job(pin);
+  }
+}
+
 OwnJob::OwnJob() : job_(job_begin()), active_(thread_job == nullptr), previous_(thread_job)
 {
   if (active_) {
+    pin_ = bind_run_pin(job_, pin_gate_);
     thread_job = &job_;
   }
 }
@@ -84,17 +126,35 @@ OwnJob::~OwnJob()
 {
   if (active_) {
     thread_job = previous_;
+    unbind_run_pin(job_, pin_gate_, pin_);
   }
 }
 
-HeldJob::HeldJob() : job_(job_begin()) {}
+HeldJob::HeldJob() : job_(job_begin())
+{
+  pin_ = bind_run_pin(job_, pin_gate_);
+}
+
+HeldJob::~HeldJob()
+{
+  unbind_run_pin(job_, pin_gate_, pin_);
+}
 
 const Job *current_job()
 {
   return thread_job;
 }
 
-RefusalScope::RefusalScope() : job_(thread_job ? *thread_job : job_begin()), scope_(&job_)
+static Job refusal_job(const Job *outer)
+{
+  Job job = outer ? *outer : job_begin();
+  if (outer != nullptr && job.pin_owner == nullptr) {
+    job.pin_owner = outer;
+  }
+  return job;
+}
+
+RefusalScope::RefusalScope() : job_(refusal_job(thread_job)), scope_(&job_)
 {
   job_.refusals = this;
 }

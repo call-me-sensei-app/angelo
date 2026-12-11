@@ -55,16 +55,16 @@ _layouts = {}    # worker chat session id -> its newest layout (``live_layout``)
 _released = [False]
 
 
-def workers_of(lead_id):
-    return list(_started.get(lead_id, ()))
-
-
-def _slug(name):
-    return re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")[:32] or "part"
+def workers_of(lead_id): return list(_started.get(lead_id, ()))
+def _slug(name): return re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")[:32] or "part"
+def _lead_of(session): return next((lead for lead, sessions in _started.items() if session in sessions), None)
+def _forget_chat(session_id):
+    from . import ui
+    ui._controllers.pop(session_id, None)
+def reset_for_register(): _released[0] = False
 
 
 def _running():
-    """Worker chats with a live worker: not ended, not parked (``worker_queue``: a done one's stopped)."""
     from . import parallel_sessions, worker_queue
     return [s for s in parallel_sessions.workers() if not parallel_sessions.ended(s) and s not in worker_queue.parked]
 
@@ -138,10 +138,6 @@ def merge_blocker(chat):
     return "it is still working"
 
 
-def _lead_of(session):
-    return next((lead for lead, sessions in _started.items() if session in sessions), None)
-
-
 def _last_turn_failed(chat):
     """Whether the worker's last turn did not complete: its last request receipt's status (every ending writes one:
     completed, failed, interrupted), so a stop after a streamed line counts too (break-it E2E-5 M-3). A chat with no
@@ -158,33 +154,29 @@ def _last_turn_failed(chat):
 
 
 def keep_layout(session_id, layout):
-    """A worker chat's newest layout, kept as it leaves its worker (``worker_routing.unbind``): a merge after that
-    still knows its tree and view-layer state (break-it E2E-3 L-6)."""
-    if layout is not None:
-        _layouts[session_id] = layout
+    if layout is not None: _layouts[session_id] = layout
 
 
 def layouts_of(lead):
     """{worker number: its newest layout} of ``lead``'s workers, kept after a worker ends (a merge after Undo)."""
     from . import ui, worker_routing
-    found = {}
+    ext = getattr(lead, "_external_merge", None)
+    found = dict(ext["layouts"]) if isinstance(ext, dict) and isinstance(ext.get("layouts"), dict) else {}
     for session in _started.get(lead.state["id"], ()):
         executor = worker_routing.bound(ui._controllers.get(session)) if session in ui._controllers else None
         if executor is not None and getattr(executor, "part_layout", None) is not None:
             _layouts[session] = executor.part_layout
-        if session in _parts and session in _layouts:
-            found[_parts[session][0]] = _layouts[session]
+        if session in _parts and session in _layouts: found[_parts[session][0]] = _layouts[session]
     return found
 
 
 def parts_of(lead):
     """{worker number: (its chat while it is still in Angelo, or None; its part file)} of ``lead``'s workers."""
     from . import ui
-    found = {}
+    ext = getattr(lead, "_external_merge", None)
+    found = dict(ext["parts"]) if isinstance(ext, dict) and isinstance(ext.get("parts"), dict) else {}
     for session in _started.get(lead.state["id"], ()):
-        if session in _parts:
-            number, _name, path = _parts[session]
-            found[number] = (ui._controllers.get(session), path)
+        if session in _parts: found[_parts[session][0]] = (ui._controllers.get(session), _parts[session][2])
     return found
 
 
@@ -361,14 +353,28 @@ def _wait(lead, seconds):
 def _merge(lead, arguments, window):
     """Merge on the main thread, inside the approved-change Undo operator; merged workers stop."""
     from . import parallel_sessions, worker_merge, worker_merge_gate, worker_routing
+    from .refusal_codes import RefusalError
+    try:
+        import bpy as _bpy
+        edit = getattr(getattr(getattr(_bpy, "context", None), "preferences", None), "edit", None)
+    except ImportError: edit = None
+    if edit is not None and (not getattr(edit, "use_global_undo", True) or int(getattr(edit, "undo_steps", 1)) < 1):
+        err = RefusalError("The Global Undo setting in Blender is off or Undo Steps is 0, so this merge cannot be "
+                           "recorded as an Undo step; nothing was merged", code="UNSUPPORTED")
+        err.partial_changes_possible = False; raise err
+    ext = getattr(lead, "_external_merge", None)
+    forbid_scripts = bool(isinstance(ext, dict) and ext.get("forbid_scripts"))
     parts, layouts = parts_of(lead), layouts_of(lead)
-    names = {_parts[session][0]: _parts[session][1] for session in _started.get(lead.state["id"], ()) if session in _parts}
+    names = dict(ext["names"]) if isinstance(ext, dict) and isinstance(ext.get("names"), dict) else {}
+    names.update({_parts[s][0]: _parts[s][1] for s in _started.get(lead.state["id"], ()) if s in _parts})
     sessions, paths = worker_merge_gate.targets(lead, arguments)
     for session in sessions:
         parallel_sessions.merging(session)   # Each tile says Merging, then Merged once its part is in.
     try:   # A': read under the holds and leases asked before it ran (worker_merge_gate, C10); off, nothing is sent.
         with worker_merge_gate.guard(lead, sessions, paths):
-            result = worker_merge.merge(lead, window, arguments, parts, lambda n: names.get(n, "Part %d" % n), layouts)
+            name_fn = lambda n: names.get(n, "Part %d" % n)
+            result = (worker_merge.merge(lead, window, arguments, parts, name_fn, layouts, forbid_scripts=True)
+                      if forbid_scripts else worker_merge.merge(lead, window, arguments, parts, name_fn, layouts))
     except BaseException as error:   # Refused for another merge under way: its tiles stay that merge's.
         for session in () if getattr(error, "merging_elsewhere", False) else sessions:
             parallel_sessions.merge_failed(session)
@@ -396,11 +402,6 @@ def _merge(lead, arguments, window):
         elif chat is not None:   # Parked (its worker stopped when done): ended too, never relaunched (19A M-3).
             worker_queue.end_parked(chat.state["id"], worker_queue.MERGED, worker_routing.END_MERGED)
     return result
-
-
-def _forget_chat(session_id):
-    from . import ui
-    ui._controllers.pop(session_id, None)
 
 
 def _new_chat(lead):
@@ -486,15 +487,7 @@ def cancel_starts(lead=None):
 
 
 def release():
-    """The add-on ends: no queued start binds after this, and launching workers stop once ready."""
     import bpy
     from . import worker_queue
-    _released[0] = True
-    cancel_starts()
-    worker_queue.release()
-    if bpy.app.timers.is_registered(_tick):
-        bpy.app.timers.unregister(_tick)
-
-
-def reset_for_register():
-    _released[0] = False
+    _released[0] = True; cancel_starts(); worker_queue.release()
+    if bpy.app.timers.is_registered(_tick): bpy.app.timers.unregister(_tick)

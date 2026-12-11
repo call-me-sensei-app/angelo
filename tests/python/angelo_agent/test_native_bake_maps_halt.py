@@ -963,6 +963,28 @@ class RestoreWithoutContextTests(unittest.TestCase):
         jobs_idx = jobs_cc.index('STREQ(action, "HOLD_AFTER_COMMIT")')
         self.assertIn('require_event_simulate("bake_inputs")', jobs_cc[jobs_idx:jobs_idx + 220])
 
+    def test_lib_remap_drains_bake_before_clearing_changed_links(self):
+        """BKE_libblock_remap_multiple_locked must drain any running bake holding a remapped ID (with Main unlocked)
+        strictly before clearing remap_changed_links() and running libblock_remap_data(), so nested teardown remaps
+        cannot poison the outer remap's instancing-cycle repair."""
+        root = HERE.parents[2]
+        remap_cc = (root / "source/blender/blenkernel/intern/lib_remap.cc").read_text(encoding="utf-8")
+        start = remap_cc.index("void BKE_libblock_remap_multiple_locked(")
+        end = remap_cc.index("void BKE_libblock_remap_multiple_raw(", start)
+        body = remap_cc[start:end]
+        unlock_idx = body.index("BKE_main_unlock(bmain);")
+        drain_idx = body.index("bake_before_id_edit(bmain, *old_id, BakeInputEdit::Remap);")
+        lock_idx = body.index("BKE_main_lock(bmain);")
+        clear_idx = body.index("remap_changed_links_clear();")
+        remap_idx = body.index("libblock_remap_data(")
+        fix_idx = body.index("BKE_main_collections_instancing_cycles_fix(")
+        self.assertLess(unlock_idx, drain_idx)
+        self.assertLess(drain_idx, lock_idx)
+        self.assertLess(lock_idx, clear_idx)
+        self.assertLess(clear_idx, remap_idx)
+        self.assertLess(remap_idx, fix_idx)
+        self.assertIn("&remap_changed_links()", body[fix_idx:fix_idx + 240])
+
 
 if __name__ == "__main__":
     unittest.main()

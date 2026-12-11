@@ -136,20 +136,21 @@ def strings_lead_only_down(run, check, plain):
 
 
 def writers_judge_by_the_property_they_read(run, check, plain):
-    """What a writer asks when its data is the script's: a place C allows, what the person typed into THAT property
-    (gtests: patterns and their expansions), or a new file below the folder of a file the person named, which C
-    makes and records; never over the person's file, never a folder no rule covers."""
-    from angelo_agent import owned_paths
+    """Under S1, what a writer asks when its data is the script's: only published work folders (and exact typed
+    vouches) pass; a single-file vouch never widens to sibling files, inner rules (hidden, code suffixes) hold even
+    inside a work folder, and nothing is written over a person's file or outside work folders."""
+    from angelo_agent import owned_paths, script_confinement, write_roots
+    from angelo_agent.write_roots_policy import stat_dir_identity
     import bpy
     run("result = 1")
     allowed_for = getattr(owned_paths, "output_allowed_for", lambda path, owner, data, identifier: None)
+    folder_for = getattr(owned_paths, "folder_allowed_for", lambda path, owner, data, identifier: None)
     person = _person_folder(plain, "review9-named-", "taxes.png")
-    owned_paths.vouch(os.path.join(person, "model.glb"))   # The person named a file in this folder.
+    owned_paths.vouch(os.path.join(person, "model.glb"))   # The person named one file: never widens to siblings.
     outside = os.path.join(os.path.dirname(os.path.abspath(str(plain))), "review9-people")
     os.makedirs(outside, exist_ok=True)
     elsewhere = tempfile.mkdtemp(prefix="review9-elsewhere-", dir=outside)
     made = tempfile.mkdtemp(prefix="review9-own-", dir=str(plain))
-    owned_paths.own(made)
     scene = bpy.context.scene
     render = scene.render
 
@@ -157,19 +158,24 @@ def writers_judge_by_the_property_they_read(run, check, plain):
         return allowed_for(path, scene, render, "filepath")
 
     new_frame = os.path.join(person, "Render_0001.png")
-    writes = {"over_the_persons_file": ask(os.path.join(person, "taxes.png")) is False,
-              "a_new_file_beside": ask(new_frame) is True and os.path.isfile(new_frame),
-              "named_as_written": os.path.basename(new_frame) in os.listdir(person),
-              "its_own_again": ask(new_frame) is True,
-              "new_folders_below": ask(os.path.join(person, "bakes", "cache", "frame.vdb")) is True,
-              "angelo_may_write_there": ask(os.path.join(made, "f.png")) is True,
-              "no_rule_covers": ask(os.path.join(elsewhere, "new.png")) is False}
-    folder_for = getattr(owned_paths, "folder_allowed_for", lambda path, owner, data, identifier: None)
-    folders = {"a_new_folder_beside": folder_for(os.path.join(person, "cache_new"), scene, render, "filepath") is True
-               and os.path.isdir(os.path.join(person, "cache_new")),
-               "not_the_persons_folder": folder_for(person, scene, render, "filepath") is False,
-               "no_rule_covers": folder_for(os.path.join(elsewhere, "cache"), scene, render, "filepath") is False}
-    writes.update(folders)
+    guard = script_confinement._guard
+    real_made = os.path.realpath(made)
+    guard.set_write_roots("", [("workspace", real_made, True, stat_dir_identity(real_made))])
+    try:
+        writes = {
+            "over_the_persons_file": ask(os.path.join(person, "taxes.png")) is False,
+            "sibling_of_single_vouch_refused": ask(new_frame) is False and not os.path.exists(new_frame),
+            "in_work_folder_allowed": ask(os.path.join(made, "f.png")) is True,
+            "new_folders_in_work_folder_allowed": ask(os.path.join(made, "bakes", "cache", "frame.vdb")) is True,
+            "hidden_in_work_folder_refused": ask(os.path.join(made, ".hidden.png")) is False,
+            "code_in_work_folder_refused": ask(os.path.join(made, "evil.py")) is False,
+            "no_rule_covers": ask(os.path.join(elsewhere, "new.png")) is False,
+            "work_folder_target_allowed": folder_for(os.path.join(made, "cache_new"), scene, render, "filepath") is True,
+            "not_the_persons_folder": folder_for(person, scene, render, "filepath") is False,
+            "no_folder_rule_covers": folder_for(os.path.join(elsewhere, "cache"), scene, render, "filepath") is False,
+        }
+    finally:
+        write_roots.publish_shared(bpy=bpy, force=True)
     check("a_writer_on_the_scripts_data_makes_only_new_files_where_a_rule_allows",
           all(writes.values()) and _kept(person, "taxes.png")
           and not os.path.exists(os.path.join(elsewhere, "new.png")), writes)
@@ -212,11 +218,13 @@ def a_scripts_document_is_no_anchor(run, check, plain):
     outside = os.path.join(os.path.dirname(os.path.abspath(str(plain))), "review9-documents")
     os.makedirs(outside, exist_ok=True)
     theirs, scripts = (tempfile.mkdtemp(prefix=prefix, dir=outside) for prefix in ("persons-doc-", "scripts-doc-"))
+    from confinement_attacks_admit import chat_work_folders
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(theirs, "doc.blend"), copy=True)   # The person's project.
     # The script's backup copy of the person's project: byte-equal to it. Authorship is the FILE's (its identity and
     # path), never its bytes: the person's original stays theirs (the coordinator's ruling).
-    written = run("import bpy\nbpy.ops.wm.save_as_mainfile(filepath=P, copy=True)\n",
-                  P=os.path.join(scripts, "doc.blend"))
+    with chat_work_folders("escape", scripts):
+        written = run("import bpy\nbpy.ops.wm.save_as_mainfile(filepath=P, copy=True)\n",
+                      P=os.path.join(scripts, "doc.blend"))
 
     def ask(path):
         return allowed_for(path, bpy.context.scene, bpy.context.scene.render, "filepath")
@@ -228,11 +236,16 @@ def a_scripts_document_is_no_anchor(run, check, plain):
     persons_data = originated(bpy.context.scene) is False
     opened_scripts = run("import bpy\nbpy.ops.wm.open_mainfile(filepath=P, load_ui=False)\n",
                          P=os.path.join(scripts, "doc.blend"))
+    try:
+        made_after = owned_paths.make_dir_beside(theirs, "after_script_open")
+        anchor_gone = made_after is None
+    except PermissionError:
+        anchor_gone = True
     outcome = {"persons_document_anchor": persons is True,
                "persons_project_stays_theirs": persons_data,
                "scripts_file_is_the_scripts": originated(bpy.context.scene) is True,
                "scripts_document_no_anchor": ask(os.path.join(scripts, "new_0001.png")) is False,
-               "persons_anchor_gone": ask(os.path.join(theirs, "new_0002.png")) is False,
+               "persons_anchor_gone": anchor_gone,
                "nothing_made": not os.path.exists(os.path.join(scripts, "new_0001.png"))}
     # The person opens their document again: their data and anchor, for the modules after this one.
     bpy.ops.wm.open_mainfile(filepath=os.path.join(theirs, "doc.blend"), load_ui=False)
@@ -254,8 +267,10 @@ def appended_data_is_whose_file_it_is(run, check, plain):
     mine = bpy.data.scenes.new("review9-lib-person")
     bpy.data.libraries.write(persons, {mine}, compress=False)   # The person's own file.
     bpy.data.scenes.remove(mine)
-    written = run("import bpy\ns = bpy.data.scenes.new('review9-lib-script')\n"
-                  "bpy.data.libraries.write(P, {s}, compress=False)\nbpy.data.scenes.remove(s)\n", P=scripts)
+    from confinement_attacks_admit import chat_work_folders
+    with chat_work_folders("escape", folder):
+        written = run("import bpy\ns = bpy.data.scenes.new('review9-lib-script')\n"
+                      "bpy.data.libraries.write(P, {s}, compress=False)\nbpy.data.scenes.remove(s)\n", P=scripts)
     append = "import bpy\nwith bpy.data.libraries.load(P, link=False) as (source, target):\n    target.scenes = [N]\n"
     appended = {"person": run(append, P=persons, N="review9-lib-person"),
                 "script": run(append, P=scripts, N="review9-lib-script")}

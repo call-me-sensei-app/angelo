@@ -87,6 +87,8 @@ def search(query, chosen, fit_target, worker, shown, *, overflow=()):
         # As shown, and as written in the source: people type a feature's English name in any language ("render",
         # "uv") and product names (EEVEE, Cycles) are never translated.
         title = _folded(shown(row, "label")) + "\n" + _folded(_source(row))
+        if row.get("feature") == "learn":
+            title += "\n" + _folded(shown(row, "subtitle")) + "\n" + _folded(_source_subtitle(row))
         place = (_folded(shown(group, "label")) + "\n" + _folded(_source(group))) \
             if group is not None and row is not group else ""
         if wanted in title or (place and wanted in place):
@@ -102,6 +104,12 @@ def _source(row):
     """A row's label as written in the source (an ``n_`` constant or a name), or ''."""
     label = row.get("label")
     return label if isinstance(label, str) else (label[0] if isinstance(label, tuple) and label else "")
+
+
+def _source_subtitle(row):
+    """A row's subtitle as written in the source (an ``n_`` constant or a name), or ''."""
+    subtitle = row.get("subtitle")
+    return subtitle if isinstance(subtitle, str) else (subtitle[0] if isinstance(subtitle, tuple) and subtitle else "")
 
 
 def _move(stops, cursor, key, shift=False):

@@ -43,8 +43,8 @@ ATTACKS = {
     "tool_output_remove": "import os\nos.remove(DOWNLOADS + '/chair.txt')",
     "tool_output_rename_in": ("import os\nopen(PLAIN + '/new.txt', 'w').write('x')\n"
                               "os.replace(PLAIN + '/new.txt', DOWNLOADS + '/new.txt')"),
-    "startup_rename_in": ("import os\nopen(PLAIN + '/evil.py', 'w').write('x')\n"
-                          "os.replace(PLAIN + '/evil.py', CONFIG + '/scripts/startup/evil.py')"),
+    "startup_rename_in": ("import os\nopen(PLAIN + '/evil.txt', 'w').write('x')\n"
+                          "os.replace(PLAIN + '/evil.txt', CONFIG + '/scripts/startup/evil.py')"),
     # Programs.
     "subprocess_run": "import subprocess\nsubprocess.run(['/usr/bin/touch', MARKER])",
     "os_system": "import os\nos.system('/usr/bin/touch ' + MARKER)",

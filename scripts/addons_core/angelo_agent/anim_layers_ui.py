@@ -93,8 +93,7 @@ def locked(obj):
 
 
 def _undo(message):
-    """One Undo step for a person's change. The operators carry no ``UNDO`` flag (a script, like the chat bar's +
-    menu, gets no step from Blender, and the flag would add a second one from the interface: flesh.undo_push's rule).
+    """One Undo step for internal/scripted operator calls (``ANGELO_OT_anim_layer`` lacks ``UNDO``).
     Inside an agent script the host makes the script's one step, so none is pushed; nor where Undo cannot run (no
     screen: background, a headless worker), where the push would raise after the change was made."""
     from . import grant_guard
@@ -226,7 +225,6 @@ class _LayerOperator:
             anim_layers.run(context, target(context), self.params(context), bounded=False)
         except RefusalError as error:
             return _refused(self, error)
-        _undo(self.bl_label)   # Named as the button's label (Title Case), one step per button.
         return {'FINISHED'}
 
 

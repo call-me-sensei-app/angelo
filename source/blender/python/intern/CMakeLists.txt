@@ -78,6 +78,9 @@ set(SRC
   bpy_angelo_guard_authority_surfaces_py.cc
   bpy_angelo_guard_authority_wm.cc
   bpy_angelo_guard_confine.cc
+  bpy_angelo_guard_confine_file_gate.cc
+  bpy_angelo_guard_confine_module.cc
+  bpy_angelo_guard_confine_refusals.cc
   bpy_angelo_guard_strict.cc
   bpy_angelo_guard_confine_attr.cc
   bpy_angelo_guard_confine_automount.cc
@@ -89,12 +92,28 @@ set(SRC
   bpy_angelo_guard_confine_chats_code.cc
   bpy_angelo_guard_confine_folder_records.cc
   bpy_angelo_guard_confine_folders.cc
+  bpy_angelo_guard_confine_judge.cc
+  bpy_angelo_guard_confine_git.cc
+  bpy_angelo_guard_confine_git_config.cc
+  bpy_angelo_guard_confine_git_index.cc
+  bpy_angelo_guard_confine_git_inventory.cc
+  bpy_angelo_guard_confine_git_policy.cc
+  bpy_angelo_guard_confine_git_watch.cc
+  bpy_angelo_guard_confine_command_roots.cc
+  bpy_angelo_guard_confine_startup.cc
+  bpy_angelo_guard_confine_startup_aliases.cc
+  bpy_angelo_guard_confine_startup_boundary.cc
+  bpy_angelo_guard_confine_startup_names.cc
+  bpy_angelo_guard_confine_startup_runtime.cc
   bpy_angelo_guard_confine_hook.cc
+  bpy_angelo_guard_confine_hook_events.cc
+  bpy_angelo_guard_confine_hook_files.cc
   bpy_angelo_guard_confine_journal.cc
   bpy_angelo_guard_confine_journal_planted.cc
   bpy_angelo_guard_confine_links.cc
   bpy_angelo_guard_confine_moves.cc
   bpy_angelo_guard_confine_wrap_move.cc
+  bpy_angelo_guard_confine_wrap_references.cc
   bpy_angelo_guard_confine_wrap_cycles.cc
   bpy_angelo_guard_confine_tree.cc
   bpy_angelo_guard_confine_leftovers.cc
@@ -103,6 +122,7 @@ set(SRC
   bpy_angelo_guard_confine_output.cc
   bpy_angelo_guard_confine_callbacks.cc
   bpy_angelo_guard_confine_carriers.cc
+  bpy_angelo_guard_confine_path_info.cc
   bpy_angelo_guard_confine_paths.cc
   bpy_angelo_guard_confine_modules.cc
   bpy_angelo_guard_confine_native_init.cc
@@ -121,6 +141,13 @@ set(SRC
   bpy_angelo_guard_confine_writable_python.cc
   bpy_angelo_guard_confine_writable_vouches.cc
   bpy_angelo_guard_confine_writers.cc
+  bpy_angelo_guard_confine_writer_ops.cc
+  bpy_angelo_guard_confine_write_parent.cc
+  bpy_angelo_guard_confine_write_api.cc
+  bpy_angelo_guard_confine_write_bases.cc
+  bpy_angelo_guard_confine_write_policy.cc
+  bpy_angelo_guard_confine_write_live.cc
+  bpy_angelo_guard_confine_write_roots.cc
   bpy_angelo_guard_confine_ctypes.cc
   bpy_angelo_guard_confine_defs.cc
   bpy_angelo_guard_confine_pointers.cc
@@ -148,6 +175,7 @@ set(SRC
   bpy_angelo_guard_confine_provenance.cc
   bpy_angelo_guard_confine_record.cc
   bpy_angelo_guard_confine_remote.cc
+  bpy_angelo_guard_confine_remote_lookup.cc
   bpy_angelo_guard_confine_region.cc
   bpy_angelo_guard_confine_resume.cc
   bpy_angelo_guard_confine_roots.cc
@@ -156,6 +184,8 @@ set(SRC
   bpy_angelo_guard_confine_types.cc
   bpy_angelo_guard_confine_wrap.cc
   bpy_angelo_guard_confine_wrap_io.cc
+  bpy_angelo_guard_confine_wrap_descriptors.cc
+  bpy_angelo_guard_confine_wrap_handles.cc
   bpy_angelo_guard_confine_wrap_lookup.cc
   bpy_angelo_guard_confine_wrap_lookup_entry.cc
   bpy_angelo_guard_confine_wrap_native.cc
@@ -186,6 +216,7 @@ set(SRC
   bpy_geometry_set.cc
   bpy_gizmo_wrap.cc
   bpy_gltf_fast.cc
+  bpy_gltf_fast_images.cc
   bpy_inline_shader_nodes.cc
   bpy_interface.cc
   bpy_interface_atexit.cc
@@ -284,9 +315,22 @@ set(SRC
   bpy_angelo_guard_confine_pipeline.hh
   bpy_angelo_guard_confine_record.hh
   bpy_angelo_guard_confine_remote.hh
+  bpy_angelo_guard_confine_root_keys.hh
+  bpy_angelo_guard_confine_git.hh
+  bpy_angelo_guard_confine_git_config.hh
+  bpy_angelo_guard_confine_git_index.hh
+  bpy_angelo_guard_confine_git_policy.hh
+  bpy_angelo_guard_confine_git_watch.hh
+  bpy_angelo_guard_confine_hook_events.hh
+  bpy_angelo_guard_confine_startup.hh
   bpy_angelo_guard_confine_vouches.hh
   bpy_angelo_guard_confine_winpath.hh
   bpy_angelo_guard_confine_writable_intern.hh
+  bpy_angelo_guard_confine_writer_ops.hh
+  bpy_angelo_guard_confine_write_parent.hh
+  bpy_angelo_guard_confine_write_api.hh
+  bpy_angelo_guard_confine_write_roots.hh
+  bpy_angelo_guard_confine_wrap_io.hh
   bpy_angelo_guard_sha256.hh
   bpy_app.hh
   bpy_app_alembic.hh
@@ -397,7 +441,12 @@ endif()
 
 if(WIN32)
   # NetUseEnum: the shares Windows has connected now (bpy_angelo_guard_confine_remote.cc).
-  list(APPEND LIB netapi32)
+  list(APPEND SRC
+    bpy_angelo_guard_confine_tasks_win.cc
+    bpy_angelo_guard_confine_tasks_win.hh
+  )
+  # Task Scheduler's read-only COM client for per-user startup targets.
+  list(APPEND LIB netapi32 taskschd)
 endif()
 
 # Desktop notifications for background jobs (`bpy_angelo_desktop.hh`); a stub elsewhere.
@@ -671,6 +720,11 @@ if(WITH_GTESTS)
     bpy_angelo_guard_confine_owned_test.cc
     bpy_angelo_guard_confine_tree_test.cc
     bpy_angelo_guard_confine_paths_test.cc
+    tests/bpy_angelo_guard_confine_tasks_win_test.cc
+    tests/bpy_angelo_guard_confine_write_roots_test.cc
+    bpy_angelo_guard_confine_startup_boundary_test.cc
+    bpy_angelo_guard_confine_startup_cost_test.cc
+    bpy_angelo_guard_confine_startup_test.cc
     bpy_angelo_guard_confine_remote_test.cc
     bpy_angelo_guard_confine_reparse_win_test.cc
     bpy_angelo_guard_confine_vouches_test.cc

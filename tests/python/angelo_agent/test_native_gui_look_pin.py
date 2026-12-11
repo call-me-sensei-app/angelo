@@ -35,7 +35,7 @@ RATCHET = {
     "test_blender_file_browser_before_refresh.py": 2, "test_blender_first_run.py": 2,
     "test_blender_flow_node_rows.py": 2, "test_blender_flow_node_theme.py": 3, "test_blender_flow_setup_states.py": 4,
     "test_blender_goal_gui.py": 3, "test_blender_gpu_subdivision_status_gui.py": 2,
-    "test_blender_job_card.py": 4, "test_blender_learn_cards.py": 7, "test_blender_learn_routes.py": 4,
+    "test_blender_job_card.py": 4, "test_blender_learn_routes.py": 4,
     "test_blender_legacy_migration.py": 4, "test_blender_markup_director_gui.py": 2,
     "test_blender_node_drop_targets.py": 4, "test_blender_plan_gui.py": 3,
     "test_blender_plan_progress.py": 4, "test_blender_plus_menu_audit.py": 5,

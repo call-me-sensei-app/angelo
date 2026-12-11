@@ -294,6 +294,11 @@ class BevelEditCard(kit.BaseCard):
         self.width_field.text = self._width_text()
 
     def act(self, action, value, host):
+        if action in {"cancel", "close", "dismiss"}:
+            if self.source is not None:
+                self.source.cancel()
+            host.close("cancelled")
+            return
         if self.source is None:
             return
         if self.launch is not None and hasattr(host, "state") and host.state.area != self.launch.area_pointer:
@@ -326,10 +331,6 @@ class BevelEditCard(kit.BaseCard):
                 return
         elif action in {"collapse", "expand"}:
             self.fold.toggle()
-        elif action in {"cancel", "close", "dismiss"}:
-            self.source.cancel()
-            host.close("cancelled")
-            return
         self._version += 1
         host.redraw()
 

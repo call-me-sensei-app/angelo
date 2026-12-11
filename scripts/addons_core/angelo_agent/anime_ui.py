@@ -16,15 +16,17 @@ from .display_text import operator_reason
 from .ui_text import iface_, n_, plural_
 
 TITLE = n_("Anime & Stylized")
-WHY = n_("Cel shaders, inverted-hull outlines, smooth face normals, line art, hair strands and 3-point anime lighting")
+WHY = n_("Cel shaders, outlines, face normals, line art, hair highlights and lighting")
 GLYPH = "anime_style"
 FAILED = n_("That action could not run")
+NEED_OBJECT_OR_POSE = n_("Switch to Object or Pose Mode to open the Stylized Hair Toolkit")
 APPLIED_CEL = n_("Applied {style} ({bands}) to {objects}")
 APPLIED_OUTLINE = n_("Applied inverted-hull outline to {objects}")
 APPLIED_NORMALS_MOD = n_("Added live ellipsoidal normals to {objects}")
 APPLIED_NORMALS_BAKE = n_("Baked ellipsoidal normals onto {objects}")
 ADDED_LINEART = n_("Added GPv3 Line Art ({name})")
 ADDED_HAIR = n_("Added stylized hair strand ({name})")
+APPLIED_HAIR_HIGHLIGHT = n_("Applied anime hair highlight to {objects}")
 ADDED_LIGHTING = n_("Set up 3-point anime lighting")
 
 
@@ -66,20 +68,33 @@ class Live:
         return resolved
 
     def snapshot(self):
+        from . import hair_sculpt_ops
+        from .hair_sculpt_spec import WALL_TAG
         _window, scene, layer = self._scene_and_layer()
         meshes = self._resolve_meshes(layer)
         engine = getattr(getattr(scene, "render", None), "engine", "BLENDER_EEVEE") if scene else "BLENDER_EEVEE"
         screen = keep.view_screen(meshes) if meshes else keep.NOTHING
-        return card_mod.Snapshot(names=tuple(obj.name for obj in meshes), engine=engine, keep_clear=screen)
+        char_only = bool(meshes) and all(hair_sculpt_ops.is_character_mesh(o) and not o.get(WALL_TAG) for o in meshes)
+        return card_mod.Snapshot(
+            names=tuple(obj.name for obj in meshes), engine=engine, keep_clear=screen, character_only=char_only,
+        )
 
     def apply(self, action, options, host):
         from . import card_scene
         window, scene, layer = self._scene_and_layer(host)
         if scene is None or layer is None:
             return False, iface_(card_scene.SCENE_GONE)
+        if action == "open_hair_toolkit":
+            active = getattr(layer.objects, "active", None)
+            active_mode = getattr(active, "mode", "OBJECT") if active is not None else "OBJECT"
+            in_edit = bool(getattr(getattr(active, "data", None), "is_editmode", False)) if active is not None else False
+            if in_edit or active_mode not in {"OBJECT", "POSE"}:
+                return False, iface_(NEED_OBJECT_OR_POSE)
+            return _open_hair_card(window, scene, layer)
         meshes = self._resolve_meshes(layer)
         outer = {"window": window} if window is not None else {}
-        area = next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None) if window else None
+        area = (next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None)
+                if (window is not None and not bpy.app.background) else None)
         if area is not None:
             outer["area"] = area
         inner = {"scene": scene, "view_layer": layer}
@@ -103,7 +118,64 @@ class Live:
                 return False, operator_reason(error)
         if not (result & {"FINISHED"}):
             return False, iface_(FAILED)
+        if action == "apply_hair_highlight":
+            from . import hair_sculpt_ops
+            return True, _feedback(action, options, hair_sculpt_ops.last_result())
         return True, _feedback(action, options, ops.last_result())
+
+
+def _open_hair_card(window, scene=None, view_layer=None):
+    if window is None or bpy.app.background:
+        inner = {}
+        if scene is not None:
+            inner["scene"] = scene
+        if view_layer is not None:
+            inner["view_layer"] = view_layer
+        try:
+            with bpy.context.temp_override(**inner):
+                if not bpy.ops.angelo.stylized_hair_card.poll():
+                    return False, iface_(NEED_OBJECT_OR_POSE)
+                result = bpy.ops.angelo.stylized_hair_card("EXEC_DEFAULT")
+        except (ReferenceError, RuntimeError) as error:
+            return False, operator_reason(error)
+        return (True, "") if (result & {"FINISHED"}) else (False, iface_(FAILED))
+    area = next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None)
+    outer_chk = {"window": window, **({"area": area} if area is not None else {})}
+    inner_chk = {k: v for k, v in (("scene", scene), ("view_layer", view_layer)) if v is not None}
+    try:
+        with bpy.context.temp_override(**outer_chk), bpy.context.temp_override(**inner_chk):
+            if not bpy.ops.angelo.stylized_hair_card.poll():
+                return False, iface_(NEED_OBJECT_OR_POSE)
+    except (ReferenceError, RuntimeError, TypeError):
+        pass
+    window_uid = window.session_uid
+    scene_uid = scene.session_uid if scene is not None else 0
+    view_layer_name = view_layer.name if view_layer is not None else ""
+
+    def run(target):
+        if target is None:
+            return None
+        bound_scene = (next((s for s in bpy.data.scenes if s.session_uid == scene_uid), None)
+                       if scene_uid else target.scene)
+        if bound_scene is None:
+            return None
+        bound_layer = bound_scene.view_layers.get(view_layer_name) if view_layer_name else target.view_layer
+        if bound_layer is None:
+            return None
+        area = next((a for a in live_windows.areas(target) if a.type == "VIEW_3D"), None)
+        outer = {"window": target, **({"area": area} if area is not None else {})}
+        inner = {"scene": bound_scene, "view_layer": bound_layer}
+        try:
+            with bpy.context.temp_override(**outer), bpy.context.temp_override(**inner):
+                if bpy.ops.angelo.stylized_hair_card.poll():
+                    bpy.ops.angelo.stylized_hair_card("INVOKE_DEFAULT")
+        except (ReferenceError, RuntimeError):
+            pass
+        return None
+    bpy.app.timers.register(
+        live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(window_uid), run),
+        first_interval=0.0)
+    return True, ""
 
 
 def _invoke_op(action, options):
@@ -117,6 +189,8 @@ def _invoke_op(action, options):
         return bpy.ops.angelo.anime_lineart("EXEC_DEFAULT", True)
     if action == "add_hair":
         return bpy.ops.angelo.anime_hair_strand("EXEC_DEFAULT", True)
+    if action == "apply_hair_highlight":
+        return bpy.ops.angelo.stylized_hair_highlight("EXEC_DEFAULT", True, preset="CRISP_COMB")
     return bpy.ops.angelo.anime_lighting("EXEC_DEFAULT", True)
 
 
@@ -135,13 +209,15 @@ def _feedback(action, options, receipt):
         return iface_(ADDED_LINEART, name=receipt.get("object", "AnimeLineArt"))
     if action == "add_hair":
         return iface_(ADDED_HAIR, name=receipt.get("object", "AnimeHairStrand"))
+    if action == "apply_hair_highlight":
+        return iface_(APPLIED_HAIR_HIGHLIGHT, objects=objs)
     return iface_(ADDED_LIGHTING)
 
 
 class ANGELO_OT_anime_card(bpy.types.Operator):
     bl_idname = "angelo.anime_card"
     bl_label = "Anime & Stylized"
-    bl_description = "Cel shaders, inverted-hull outlines, smooth face normals, line art, hair strands and 3-point anime lighting"
+    bl_description = "Cel shaders, outlines, smooth face normals, line art, hair highlights and 3-point anime lighting"
     bl_options = {"REGISTER"}
 
     def execute(self, context):

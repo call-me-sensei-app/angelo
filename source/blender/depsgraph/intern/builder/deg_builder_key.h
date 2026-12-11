@@ -130,8 +130,8 @@ struct PersistentOperationKey : public OperationKey {
 
     /* Copy names over to our object, so that the key stays valid even after the `operation_node`
      * is destroyed. */
-    component_name_storage_ = component_node->name;
-    name_storage_ = operation_node->name;
+    component_name_storage_ = component_node->name.c_str();
+    name_storage_ = operation_node->name.c_str();
 
     /* Assign fields used by the #OperationKey API. */
     id = id_node->id_orig;

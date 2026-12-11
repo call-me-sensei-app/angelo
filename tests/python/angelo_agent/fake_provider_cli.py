@@ -71,7 +71,7 @@ from pathlib import Path
 MARKER = "fake-signed-in"
 # The tested ceilings in angelo_agent.cli_runtime.RUNTIMES: a fixture inside the
 # tested range gets no version notice and passes the Codex floor check.
-CLAUDE_VERSION = "2.1.301"
+CLAUDE_VERSION = "2.1.337"
 CODEX_VERSION = "0.162.0"
 CLAUDE_MODELS = [
     {"value": "default", "displayName": "Default (recommended)", "description": "Fixture model list",

@@ -50,7 +50,7 @@ AUDIT = {
     "angelo.trusted_scripts": False, "angelo.set_approval": False,
     "angelo.approve": True, "angelo.apply_approved_tool": True,
     "angelo.ai_render": False, "angelo.flow_run": False, "angelo.studio_generate": False,
-    "angelo.studio_enhance": False, "angelo.shot_to_video": False,
+    "angelo.studio_enhance": False, "angelo.shot_to_video": False, "angelo.magnific_finish": False,
     "angelo.import_blender_settings": False, "angelo.godot_link_install": False, "angelo.godot_link": False,
     "angelo.render_engine_setup": False,
     # Found by the grant inventory (v210-features, 2026-11-15): approving the staged scene edit, the microphone to the
@@ -105,6 +105,7 @@ ENTRY_FOR = {
     "angelo.ai_render": (["ai_render.start"], "AiRenderCard"),   # Its card's Render starts it.
     "angelo.flow_run": (["flow_host.start_run"], "start_run"),
     "angelo.studio_generate": (["studio_ops.start_job"], "start_job"),
+    "angelo.magnific_finish": (["studio_ops.start_job"], "start_finish"),
     "angelo.studio_enhance": (["studio_enhance.enhance_native", "studio_generation.enhance_gemini"], "enhance_"),
     "angelo.shot_to_video": (["shot_capture.start"], "shot_capture.start"),
     "angelo.import_blender_settings": (["settings_import_ui._run_import"], "timers.register"),   # Runs it next tick.

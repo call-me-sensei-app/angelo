@@ -12,7 +12,7 @@ import math
 
 import numpy as np
 
-from . import hand_contact as C, hand_prop_digits as D
+from . import hand_contact as C, hand_prop_digits as D, hand_prop_settle as Z
 from .hand_rig import clamp
 
 SELF_SEP_STEP = 1.5        # degrees per self-collision separation step
@@ -98,7 +98,7 @@ def _thumb_finger_collision_checker(solver, deformer, fingers_posed, finger_surf
     return check
 
 
-def _rank_thumb_cmc(solver, deformer, prop_contact, angles, grip_style, warm_cmc):
+def _rank_thumb_cmc(solver, deformer, prop_contact, angles, grip_style, warm_cmc, finger_tip_target=None):
     """Fast CMC grid scored by vectorized SDF queries using exact ``hand_inherit`` FK probe points."""
     hand, limits, r = solver.hand, solver.limits, solver.r
     thumb = hand.thumb.joints
@@ -106,8 +106,10 @@ def _rank_thumb_cmc(solver, deformer, prop_contact, angles, grip_style, warm_cmc
     f_lo, f_hi = limits[j0]["flex"]
     s_lo, s_hi = limits[j0]["spread"]
     t_lo, t_hi = limits[j0]["twist"]
-    flex_grid = np.linspace(f_lo, f_hi, 5)
-    spread_grid = np.linspace(s_lo, s_hi, 5)
+    f_start = max(f_lo, 0.0) if grip_style != "SURFACE" else f_lo
+    s_start = max(s_lo, 5.0) if grip_style != "SURFACE" else s_lo
+    flex_grid = np.linspace(f_start, f_hi, 5)
+    spread_grid = np.linspace(s_start, s_hi, 6)
     if t_hi - t_lo > 2.0:
         lo_tw, hi_tw = max(t_lo, -20.0), min(t_hi, 20.0)
         twist_grid = np.linspace(lo_tw, hi_tw, 3) if hi_tw >= lo_tw else [0.5 * (t_lo + t_hi)]
@@ -122,7 +124,6 @@ def _rank_thumb_cmc(solver, deformer, prop_contact, angles, grip_style, warm_cmc
         for sp in spread_grid:
             for tw in twist_grid:
                 raw_cands.append((float(fl), float(sp), float(tw)))
-    # Clamp EVERY candidate to limits[j0] BEFORE deduplicating and ranking.
     cmc_cands, seen_c = [], set()
     for cand in raw_cands:
         cl = clamp(cand, limits[j0])
@@ -134,13 +135,14 @@ def _rank_thumb_cmc(solver, deformer, prop_contact, angles, grip_style, warm_cmc
     probe_pts = []
     trial = dict(angles)
     for idx_j in range(1, len(thumb)):
-        trial[thumb[idx_j]] = clamp((20.0 if idx_j == 1 else 0.0, 0.0, 0.0), limits[thumb[idx_j]])
+        trial[thumb[idx_j]] = clamp((20.0 if idx_j == 1 else 10.0, 0.0, 0.0), limits[thumb[idx_j]])
     for cand in cmc_cands:
         trial[j0] = cand
         p_mid, p_tip = deformer.bone_probes(0, trial)
         probe_pts.append(p_mid)
         probe_pts.append(p_tip)
     probe_arr = np.asarray(probe_pts, dtype=np.float64)
+    tip_arr = probe_arr[1::2]
     if prop_contact.prop is not None and not prop_contact.prop.empty:
         sd_all, _, _ = prop_contact.prop.signed_distance(
             probe_arr, reach=prop_contact.reach_m, max_back_depth=prop_contact.max_back_m,
@@ -163,26 +165,30 @@ def _rank_thumb_cmc(solver, deformer, prop_contact, angles, grip_style, warm_cmc
         if grip_style == "SURFACE":
             comfort = 0.04 * (abs(fl) + abs(sp) + abs(tw))
         else:
-            comfort = 0.01 * abs(tw) + 0.004 * abs(sp - 35.0) + 0.003 * abs(fl - 20.0)
+            comfort = (0.012 * abs(tw) + 0.05 * max(0.0, 2.0 - fl) + 0.08 * max(0.0, 12.0 - sp)
+                       + 0.004 * abs(sp - 38.0) + 0.003 * abs(fl - 22.0))
+        if grip_style == "PINCH" and finger_tip_target is not None:
+            comfort += 0.55 * float(np.linalg.norm(tip_arr[idx] - finger_tip_target)) / max(r, 1e-9)
         if warm_cmc is not None and idx == 0:
-            comfort -= 0.08  # Gentle temporal continuity tie-breaker.
+            comfort -= 0.08
         return dist_term + comfort
 
     ranked = sorted(range(len(cmc_cands)), key=kin_score)
     seeds, seen = [], set()
     for idx in ranked:
         c = cmc_cands[idx]
-        basin = (round(c[0] / 18.0), round(c[1] / 18.0))
+        basin = (round(c[0] / 16.0), round(c[1] / 16.0))
         if basin in seen and len(seeds) >= 2:
             continue
         seen.add(basin)
         seeds.append(c)
-        if len(seeds) >= 6:
+        if len(seeds) >= 8:
             break
     return seeds
 
 
-def wrap_thumb(solver, deformer, prop_contact, angles, target_sd, grip_style, max_curl, warm_cmc):
+def wrap_thumb(solver, deformer, prop_contact, angles, target_sd, grip_style, max_curl, warm_cmc,
+               ignore_fingers=None, finger_tip_target=None):
     """Optimize thumb CMC opposition + progressive MCP -> IP wrap with prop, palm and finger stops."""
     hand, limits = solver.hand, solver.limits
     thumb = hand.thumb.joints
@@ -192,7 +198,8 @@ def wrap_thumb(solver, deformer, prop_contact, angles, target_sd, grip_style, ma
         return ["no_skin"] * len(thumb)
     if solver.out_of_time("wrapping thumb"):
         return ["budget"] * len(thumb)
-    finger_indices = [k for k in range(len(hand.digits)) if k != 0]
+    skip = set(ignore_fingers or ())
+    finger_indices = [k for k in range(len(hand.digits)) if k != 0 and k not in skip]
     fingers_posed = solver.pose(angles)
     finger_surfaces = {k: solver.contact.surface(fingers_posed.positions, k) for k in finger_indices}
     finger_axes = {k: solver.contact.axes(k, fingers_posed.posed) for k in finger_indices}
@@ -217,7 +224,9 @@ def wrap_thumb(solver, deformer, prop_contact, angles, target_sd, grip_style, ma
         solver, deformer, fingers_posed, finger_surfaces, finger_axes,
         thumb_elig, finger_elig, thumb_tris_local,
     )
-    seeds = _rank_thumb_cmc(solver, deformer, prop_contact, angles, grip_style, warm_cmc)
+    if finger_tip_target is None and len(hand.digits) > 1 and 1 not in skip:
+        _, finger_tip_target = deformer.bone_probes(1, angles)
+    seeds = _rank_thumb_cmc(solver, deformer, prop_contact, angles, grip_style, warm_cmc, finger_tip_target)
     j0 = thumb[0]
     sb_mask0 = prop_contact.digit_self_body_mask[0]
 
@@ -226,22 +235,34 @@ def wrap_thumb(solver, deformer, prop_contact, angles, target_sd, grip_style, ma
         trial[j0] = clamp(cmc_angle, limits[j0])
         for j in thumb[1:]:
             trial[j] = (0.0, 0.0, 0.0)
-        u_st = D.unclip_digit(solver, deformer, prop_contact, 0, trial, target_sd)
-        if u_st == "budget":
-            return None
-        stops = ["cmc"]
-        for i in range(1, len(thumb)):
-            if solver.out_of_time("wrapping thumb"):
-                stops.extend(["budget"] * (len(thumb) - len(stops)))
+        # Keep MCP/IP from hyperextending negatively during wrap unless needed to clear initial clip.
+        saved_lo = {}
+        if grip_style != "SURFACE":
+            for j in thumb[1:]:
+                lo_j, hi_j = limits[j]["flex"]
+                if lo_j < 0.0:
+                    saved_lo[j] = (lo_j, hi_j)
+                    limits[j] = dict(limits[j], flex=(0.0, hi_j))
+        try:
+            u_st = D.unclip_digit(solver, deformer, prop_contact, 0, trial, target_sd)
+            if u_st == "budget":
                 return None
-            hi_f = limits[thumb[i]]["flex"][1]
-            if max_curl is not None:
-                hi_f = min(hi_f, float(max_curl))
-            st = D.sweep_joint(solver, deformer, prop_contact, 0, i, trial, target_sd,
-                               hi_f, extra_blocked=self_check, check_palm=True)
-            stops.append(st)
-            if st == "budget":
-                return None
+            stops = ["cmc"]
+            for i in range(1, len(thumb)):
+                if solver.out_of_time("wrapping thumb"):
+                    stops.extend(["budget"] * (len(thumb) - len(stops)))
+                    return None
+                hi_f = limits[thumb[i]]["flex"][1]
+                if max_curl is not None:
+                    hi_f = min(hi_f, float(max_curl))
+                st = D.sweep_joint(solver, deformer, prop_contact, 0, i, trial, target_sd,
+                                   hi_f, extra_blocked=self_check, check_palm=True)
+                stops.append(st)
+                if st == "budget":
+                    return None
+        finally:
+            for j, span in saved_lo.items():
+                limits[j] = dict(limits[j], flex=span)
         pts = deformer.deform(0, trial)
         m = prop_contact.measure_points(pts, self_body_mask=sb_mask0)
         sd_prop = m["contact_sd_radii"]
@@ -255,8 +276,9 @@ def wrap_thumb(solver, deformer, prop_contact, angles, target_sd, grip_style, ma
         dist_gap = max(0.0, dist_sd - target_sd) if math.isfinite(dist_sd) else 50.0
         pen = max(0.0, target_sd - sd_prop) if math.isfinite(sd_prop) else 0.0
         infeasible = 0.0 if (not self_hit and not palm_hit and pen <= 0.05) else 200.0
+        opp = Z.thumb_opposition_cost(solver, deformer, prop_contact, trial, grip_style, finger_tip_target)
         score = (infeasible + 100.0 * pen + (40.0 if self_hit else 0.0) + (60.0 * palm_d if palm_hit else 0.0)
-                 + 4.0 * gap + 1.2 * dist_gap + 0.008 * abs(trial[j0][2]) + 0.002 * abs(trial[j0][0]))
+                 + 4.0 * gap + 1.2 * dist_gap + opp)
         return score, trial, stops, m["max_vertex_depth_radii"], gap
 
     best = None
@@ -270,10 +292,9 @@ def wrap_thumb(solver, deformer, prop_contact, angles, target_sd, grip_style, ma
             best = res
     if best is None:
         return ["budget"] * len(thumb)
-    if best[4] > D.CONTACT_BAND and not solver.out_of_time("polishing thumb"):
+    if (best[4] > D.CONTACT_BAND or best[0] > 1.2) and not solver.out_of_time("polishing thumb"):
         for step in (6.0, 2.5):
-            improved = True
-            while improved and not solver.out_of_time("polishing thumb"):
+            for _ in range(3):
                 improved = False
                 base_cmc = best[1][j0]
                 for ax in (0, 1):
@@ -289,6 +310,8 @@ def wrap_thumb(solver, deformer, prop_contact, angles, target_sd, grip_style, ma
                         if res is not None and res[0] < best[0] - 0.05:
                             best = res
                             improved = True
+                if not improved or solver.out_of_time("polishing thumb"):
+                    break
     for j in thumb:
         angles[j] = best[1][j]
     stops = list(best[2])

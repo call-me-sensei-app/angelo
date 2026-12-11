@@ -10,9 +10,9 @@ the same operators the stock page used.
 
 import sys
 
-from . import gemini_subscription, managed_policy
+from . import gemini_subscription, managed_policy, providers_page_groups as page_groups
 from .display_text import Text, shown
-from .provider_registry import (CODING, GENAI, PROVIDER_NAMES, billing_label, enabled_in_feed, is_native_signin,
+from .provider_registry import (CODING, GENAI, PROVIDER_NAMES, billing_label, enabled_in_feed, is_mcp, is_native_signin,
                                 plan_terms, spec_for)
 from .ui_text import iface_, join, n_, plural_
 from .rna_fields import property_declarations
@@ -38,16 +38,20 @@ FORGET_CHANGES_DOES = n_("Load the code in a folder you choose as your own again
 DESCRIPTION_NO_COLLABORATORS = n_("Models that work in Angelo with you. Every connected account is a choice in the chat.")
 
 
-def readiness(ready, status, group, was_ready=False):
+def readiness(ready, status, group, was_ready=False, mode=None):
     """``(label, tone, spinner)`` for a connection's chip, from data the page already holds."""
     if ready:
-        return (n_("Available in chat") if group == CODING else n_("Key verified")), "teal", False
+        if group == CODING:
+            return n_("Available in chat"), "teal", False
+        return (n_("Connected (MCP)") if mode and is_mcp(mode) else n_("Key verified")), "teal", False
     low = status.lower()
     if "checking" in low or "signing in" in low or "verifying" in low or "complete sign-in" in low:
         return n_("Checking…"), "muted", True
     if "expired" in low or (was_ready and low.startswith("not connected")):
         return n_("Sign-in expired"), "amber", False
     if "rejected" in low or "invalid" in low or "unauthorized" in low or "401" in low:
+        if mode and is_mcp(mode):
+            return n_("Sign-in expired"), "amber", False
         return n_("Key rejected"), "coral", False
     if "credit" in low or "quota" in low or "balance" in low:
         return n_("Needs credits"), "amber", False
@@ -73,7 +77,7 @@ def _connection_row(ui, record, group):
     status = shown(ui.connection_status(record))
     if ready:
         _was_ready.add(record["id"])
-    label, tone, spin = readiness(ready, str(ui.connection_status(record)), group, record["id"] in _was_ready)
+    label, tone, spin = readiness(ready, str(ui.connection_status(record)), group, record["id"] in _was_ready, record["mode"])
     facts = []
     if group == CODING:
         models = ui.catalogs().entries.get(record["id"], [])
@@ -102,9 +106,11 @@ def _connection_row(ui, record, group):
     if terms:
         facts.append(("info", iface_(terms["note"]), "muted"))
     chip = (iface_(label), tone, spin)
+    subtitle = (page_groups.media_status_line(record["provider"], status) if group == GENAI
+                else iface_("{provider} · {status}", provider=PROVIDER_NAMES[record["provider"]], status=status))
     return {"kind": "connection", "tile": PROVIDER_NAMES[record["provider"]][:1].upper(), "dot": tone if tone != "muted" or not ready else "teal",
             "name": record["name"], "tag": iface_(billing_label(record["mode"])),
-            "lines": [iface_("{provider} · {status}", provider=PROVIDER_NAMES[record["provider"]], status=status)],
+            "lines": [subtitle],
             "facts": facts, "chip": chip, "fix": None if ready else _fix((label, tone), record, ui),
             "icons": ([] if spec_for(record["mode"]).get("connect_only") else [("pencil", "edit", record["id"], EDIT_TIP)])
             + [("more", "menu", record["id"], MORE_TIP)]}   # A Connect-only subscription has no form to edit.
@@ -163,6 +169,7 @@ def _attention(ui, policy):
             (not policy.allow_add_on_servers, iface_("Add-ons that accept connections")),
             (not policy.allow_collaborators, iface_("Collaborators")),
             (not policy.allow_personal_connections, iface_("Personal connections")),
+            (not policy.allow_personal_media_connections, iface_("Personal media connections")),
             (not policy.allow_voice, iface_("Voice"))) if flag]
         from . import team_account_ui
         # The policies the External AI apps card explains are buttons to it (providers_page_jump); the rest say where.
@@ -320,11 +327,11 @@ def build(ui, prefs):
     records = visible_records(ui, store)
     coding = [r for r in records if spec_for(r["mode"])["group"] == CODING]
     gemini = gemini_row(ui, policy, team_account_ui.account()) if personal else None
-    sections = []
+    coding_sections, media_sections = [], []
     from .providers_page_endpoints import section as endpoint_section   # The organization's own servers first.
     endpoints = endpoint_section()
     if endpoints:
-        sections.append(endpoints)
+        coding_sections.append(endpoints)
     from .providers_page_personal import section as personal_section
     from .providers_page_personal import locked as personal_locked
     # The person's own model servers count as coding connections; while a policy keeps them off, the section says so.
@@ -336,40 +343,49 @@ def build(ui, prefs):
             rows = suggestions + [{"kind": "connection", "glyph": "plus", "name": iface_("Use an API key"),
                                    "lines": [iface_("Anthropic, OpenAI, Gemini, Grok and more. API usage is billed to your API account.")],
                                    "buttons": [(iface_("Add a key…"), "add", CODING, "secondary")]}]
-            sections.append({"title": iface_("Get started"), "description": iface_("Connect an account to start chatting. "
-                             "Nothing is added until you choose."), "rows": rows})
-        for group in (CODING, GENAI):
-            rows = [] if group != CODING or first_run else list(suggestions)
-            rows += [_connection_row(ui, r, group) for r in records if spec_for(r["mode"])["group"] == group]
-            description = DESCRIPTIONS[group] if group == GENAI or policy.allow_collaborators else DESCRIPTION_NO_COLLABORATORS
-            section = {"title": iface_(TITLES[group]), "description": iface_(description), "rows": rows,
-                       "add": (iface_("Add"), "add", group)}
-            if not rows and group == CODING and not (own and own["rows"]):
-                section["empty"] = iface_("No coding agent yet. Connect one above, or add an API key.")
-            if gemini and group == CODING:
-                rows.append(gemini)
-            if group == GENAI and not rows:
-                section["chips"] = [(iface_("Add a key for {service}", service=name), "add", GENAI)
-                                    for name in ("Gemini", "Tripo", "Meshy")]
-            sections.append(section)
-            if group == CODING and own:   # The person's own model servers, beside their other coding connections.
-                sections.append(own)
-    if own and not personal:
-        sections.append(own)
-    sections.append(_permissions(prefs, policy))
-    sections.append(_background_jobs(prefs))
-    sections.append(_parallel_edit(prefs))
-    sections.append(_enhance(ui))
+            coding_sections.append({"title": iface_("Get started"), "description": iface_("Connect an account to start chatting. "
+                                    "Nothing is added until you choose."), "rows": rows})
+        coding_rows = ([] if first_run else list(suggestions)) + [_connection_row(ui, r, CODING) for r in coding]
+        c_desc = DESCRIPTIONS[CODING] if policy.allow_collaborators else DESCRIPTION_NO_COLLABORATORS
+        c_sec = {"title": iface_(TITLES[CODING]), "description": iface_(c_desc), "rows": coding_rows,
+                 "add": (iface_("Add"), "add", CODING)}
+        if not coding_rows and not (own and own["rows"]):
+            c_sec["empty"] = iface_("No coding agent yet. Connect one above, or add an API key.")
+        if gemini:
+            coding_rows.append(gemini)
+        coding_sections.append(c_sec)
+        if own:   # The person's own model servers, beside their other coding connections.
+            coding_sections.append(own)
+        if connection_access.personal_media_allowed():
+            media_pairs = [(r, _connection_row(ui, r, GENAI)) for r in records if spec_for(r["mode"])["group"] == GENAI]
+            m_rows = page_groups.group_media_rows(media_pairs)
+            m_sec = {"title": iface_(TITLES[GENAI]), "description": iface_(DESCRIPTIONS[GENAI]), "rows": m_rows,
+                     "add": (iface_("Add"), "add", GENAI)}
+            if not m_rows:
+                m_sec["chips"] = [(iface_("Add a key for {service}", service=name), "add", GENAI)
+                                  for name in ("Gemini", "Tripo", "Meshy")]
+            media_sections.append(m_sec)
+    elif own:
+        coding_sections.append(own)
+    media_sections.append(_enhance(ui))
     from . import fab_ui
-    sections.append(fab_ui.preferences_section(prefs))
+    media_sections.append(fab_ui.preferences_section(prefs))
+    agent_sections = [_permissions(prefs, policy), _background_jobs(prefs), _parallel_edit(prefs)]
     from . import providers_page_external
-    sections.append(providers_page_external.section(ui, prefs, policy))
+    ext_sections = [providers_page_external.section(ui, prefs, policy)]
+    sections = (
+        page_groups.tag_group(coding_sections, *page_groups.GROUP_CODING)
+        + page_groups.tag_group(media_sections, *page_groups.GROUP_MEDIA)
+        + page_groups.tag_group(agent_sections, *page_groups.GROUP_AGENT)
+        + page_groups.tag_group(ext_sections, *page_groups.GROUP_EXTERNAL)
+    )
     hero = {"title": iface_("AI Providers"), "banner": banner_ready(),
             "purpose": iface_("The accounts Angelo's agent works with. Each chat uses the one you choose, never a fallback.")}
     if personal:
         hero["add"] = iface_("Add connection")
         hero["add_style"] = "secondary" if first_run else "primary"
-    return {"hero": hero, "attention": _attention(ui, policy), "team": team, "sections": sections,
+    return {"hero": hero, "nav": page_groups.nav_for(sections), "attention": _attention(ui, policy), "team": team,
+            "sections": sections,
             "trust": iface_("Keys are never written to preferences, .blend files, logs or chats. Removing a connection "
                             "erases its saved key, not your provider account.")}
 
@@ -430,7 +446,7 @@ def ui_module():
 def summary(model):
     """Closed page facts retained by the host for UI inspection; no connection objects or state mutation."""
     return {"sections": [s["title"] for s in model.get("sections", ())],
-            "rows": [r.get("name") for s in model.get("sections", ()) for r in s.get("rows", ())],
+            "rows": [r.get("name") for s in model.get("sections", ()) for r in s.get("rows", ()) if r.get("kind") != "divider"],
             "chips": [r["chip"][0] for s in model.get("sections", ()) for r in s.get("rows", ()) if r.get("chip")],
             "team": (model.get("team") or {}).get("title"), "slim_team": bool((model.get("team") or {}).get("slim")),
             "attention": [n["title"] for n in model.get("attention", ())], "add": model["hero"].get("add")}

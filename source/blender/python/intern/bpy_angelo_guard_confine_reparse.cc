@@ -336,7 +336,9 @@ bool dos_device(const std::wstring &full)
   return false;
 }
 
-links::Verdict links_walk(const std::wstring &path, const bool follow_last)
+links::Verdict links_walk(const std::wstring &path,
+                          const bool follow_last,
+                          const std::function<void(const std::wstring &, bool)> &on_link)
 {
   const std::wstring full = full_path(path);
   if (full.empty()) {
@@ -356,6 +358,7 @@ links::Verdict links_walk(const std::wstring &path, const bool follow_last)
   }
   links::Walker walker;
   walker.probe = probe_component;
+  walker.on_link = on_link;
   walker.share_ok = [](const std::wstring &share) {
     if (noting_root_links > 0) {
       note_connected(share);

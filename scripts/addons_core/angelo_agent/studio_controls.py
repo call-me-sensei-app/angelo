@@ -23,9 +23,37 @@ def capabilities(mode, model=""):
             return controls(model)
         from .fal_3d import controls
         return controls(model)
+    if mode == "higgsfield_api":
+        from .higgsfield_models import image_controls
+        return image_controls(model)
+    if mode == "scenario_api":
+        from . import scenario_models
+        info = scenario_models.MODELS[scenario_models.DEFAULT_MODEL]
+        return {"aspect": list(info["aspects"]), "resolution": list(info["resolutions"]), "references_max": 1,
+                "scenario_model_id": "Optional Scenario model ID", "loras": "Optional up to 5 LoRAs (id:weight)",
+                "project_id": "Optional Scenario project ID", "negative_prompt": "Optional negative prompt",
+                "guidance": "Optional guidance scale (1.0–20.0)", "steps": "Optional inference steps (1–60)",
+                "seed": "Optional non-negative integer seed", "strength": "Optional img2img strength (0.05–1.0)"}
+    if mode == "magnific_api":
+        from . import magnific_models
+        info = magnific_models.spec(model)
+        out = {"references_min": info["min_images"], "references_max": info["max_images"]}
+        out.update({k: list(v) if isinstance(v, tuple) else v for k, v in info["defaults"].items()})
+        if model == "magnific-upscale-creative":
+            out["scale_factor"] = list(magnific_models.CREATIVE_SCALES)
+            out["optimized_for"] = list(magnific_models.OPTIMIZED_FOR)
+        elif model == "magnific-upscale-precision":
+            out["flavor"] = list(magnific_models.PRECISION_FLAVORS)
+        elif model == "magnific-relight":
+            out["style"] = list(magnific_models.RELIGHT_STYLES)
+        elif model == "magnific-style-transfer":
+            out["flavor"] = list(magnific_models.STYLE_FLAVORS)
+            out["engine"] = list(magnific_models.STYLE_ENGINES)
+        return out
     if mode in {"tripo_api", "meshy_api"}:
         return {"polycount": {"minimum": 48 if mode == "tripo_api" else 100,
-            "maximum": (50000 if model.startswith("P2-") else 1500000) if mode == "tripo_api" else 300000},
+            "maximum": ((50000 if model.startswith("P2-") else 1500000) if mode == "tripo_api"
+                        else 15000 if model.startswith("meshy-t3") else 300000)},
             "texture": [False, True], "references_max": 1}
     resolutions = (list(SEEDREAM_IMAGE_CONTROLS[model]["resolution"])
                    if mode == "seedream_api" and model in SEEDREAM_IMAGE_CONTROLS
@@ -56,6 +84,13 @@ def generation_options(mode, model, supplied):
         defaults["size"] = ""
         if "background" in controls:
             defaults["background"] = "auto"
+    elif mode == "higgsfield_api" and kind == "IMAGE":
+        defaults = {"aspect": "1:1", "resolution": "1080p", "soul_id": ""}
+    elif mode == "scenario_api":
+        defaults = {"aspect": "1:1", "resolution": "1K"}
+    elif mode == "magnific_api":
+        from . import magnific_models
+        defaults = dict(magnific_models.spec(model)["defaults"])
     options = dict(defaults, **supplied)
     for key, value in options.items():
         constraint = controls[key]

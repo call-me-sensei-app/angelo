@@ -214,20 +214,27 @@ const char *operationCodeAsString(OperationCode opcode)
 }
 
 OperationNode::OperationNode()
-    : num_links_pending(0), scheduled(false), in_dirty_ops(false), name_tag(-1), flag(0)
+    : num_links_pending(0),
+      name_tag(-1),
+      flag(0),
+      opcode(OperationCode::OPERATION),
+      scheduled(false),
+      in_dirty_ops(false),
+      is_being_removed(false)
 {
 }
 
 std::string OperationNode::identifier() const
 {
-  return std::string(operationCodeAsString(opcode)) + "(" + name + ")";
+  return std::string(operationCodeAsString(opcode)) + "(" + name.c_str() + ")";
 }
 
 std::string OperationNode::full_identifier() const
 {
-  std::string owner_str = owner->owner->name;
+  std::string owner_str = owner->owner->name.c_str();
   if (owner->type == NodeType::BONE || !owner->name.empty()) {
-    owner_str += "/" + owner->name;
+    owner_str += "/";
+    owner_str += owner->name.c_str();
   }
   return owner_str + "/" + identifier();
 }

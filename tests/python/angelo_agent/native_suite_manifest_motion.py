@@ -44,8 +44,15 @@ MOTION_SUITES = (
           "scale keyed 1 to 2 whatever the playhead, at the scale a replaced action leaves; a turn stretches nothing; "
           "a driver on scale, any constraint (a Copy Scale keyed on later, a Copy Rotation) and a bone parent on a "
           "moving armature are named for the rig stage to refuse; the independent turn is the short way round",
-          Report("motion-world.json"),
+          Report("motion-world.json"), serial=True,
           notes="Background; one-bone rigs; no model, GPU, account or network."),
+    Suite("test_blender_motion_polish_regressions.py", BACKGROUND,
+          "Humanoid motion/retargeting polish regressions: SOMA identity rest neutral head/pelvis/shoulders/wrists on "
+          "Rigify and 2-segment FK rigs, full-length 2-segment FK IK sizing, near-straight control-rig bake without "
+          "soft-IK false failures, clip contact vertical floor Z lock under pin_root drift, clavicle breast exclusion, "
+          "keyed external Rigify torso tracking, and grounded FK seam steps",
+          Report("motion-polish-regressions.json"),
+          notes="Background; procedural Rigify and FK rigs; no model, GPU, account or network."),
     Suite("test_blender_motion_between_control.py", BACKGROUND,
           "The In-between's control-rig checks through the rig's own solve: each body bone within the box its two "
           "ends span, including scale, limb root, ill-conditioned IK knee fallback, fractional-time seam continuity "

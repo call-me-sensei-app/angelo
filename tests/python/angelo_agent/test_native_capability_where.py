@@ -76,10 +76,11 @@ class WhereTests(unittest.TestCase):
         from angelo_agent import feature_guide
         guides = {guide.id: guide for guide in feature_guide.GUIDES}
         for feature, operator in (("helpers", "distribute"), ("helpers", "place_origin"),   # A "/" list.
-                                  ("shape_keys", "shape_key_cleanup"), ("detail_kit", "detail_cables"),
+                                  ("cloth_refit", "cloth_refit_clipping"), ("detail_kit", "detail_cables"),
                                   ("camera_look", "camera_look"), ("rigging", "pose_body"),   # Bare, called.
                                   ("anime_toolkit", "anime_outline"), ("anime_toolkit", "anime_lighting"),   # ", and".
-                                  ("shape_keys", "shape_key_sort"), ("shape_keys", "shape_key_preset_save")):   # Each
+                                  ("cloth_refit", "cloth_refit_export"), ("shape_keys", "shape_key_preset_load"),
+                                  ("shape_keys", "shape_key_preset_save")):   # Each
             # prefixed in a ", " list: the next bpy.ops.angelo. is never taken for a list's element.
             self.assertIn(operator, W.operators_of(guides[feature]), (feature, operator))
         for guide in feature_guide.GUIDES:

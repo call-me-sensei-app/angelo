@@ -155,21 +155,25 @@ class CatalogTests(unittest.TestCase):
         from angelo_agent.tool_specs import TOOL_MAP
         answer = app_tools()
         names = {tool["name"] for tool in answer["tools"]}
-        self.assertEqual(names, {"angelo_send", "angelo_read", "angelo_status", "angelo_stop", "angelo_image",
-                                 "angelo_scene", "angelo_viewport", "angelo_settings", "angelo_new_chat",
-                                 # Angelo without its window (external_mcp_hidden, mcp_headless_window.rst).
-                                 "angelo_open_file", "angelo_file_status", "angelo_close_file", "angelo_show",
-                                 "angelo_answer_approval",
-                                 # Read-only visibility (external_mcp_visibility, test_native_external_visibility).
-                                 "angelo_look", "angelo_window", "angelo_state", "angelo_usage"})
-        self.assertEqual(names, NAMES)
-        self.assertFalse(names & set(TOOL_MAP), "an app never calls Angelo's own tools")
+        from angelo_agent.external_clients import DIRECT_EXCLUDED
+        from angelo_agent.external_mcp_tools import AGENT_NAMES, ALL_NAMES, DIRECT_NAMES, PART_NAMES
+        self.assertEqual(AGENT_NAMES, {"angelo_send", "angelo_read", "angelo_status", "angelo_stop", "angelo_image",
+                                       "angelo_scene", "angelo_viewport", "angelo_settings", "angelo_new_chat",
+                                       # Angelo without its window (external_mcp_hidden, mcp_headless_window.rst).
+                                       "angelo_open_file", "angelo_file_status", "angelo_close_file", "angelo_show",
+                                       "angelo_answer_approval",
+                                       # Read-only visibility (external_mcp_visibility, test_native_external_visibility).
+                                       "angelo_look", "angelo_window", "angelo_state", "angelo_usage"})
+        self.assertEqual(names, ALL_NAMES)
+        self.assertTrue(AGENT_NAMES < names and PART_NAMES < names and DIRECT_NAMES < names)
+        self.assertFalse(names & DIRECT_EXCLUDED, "workspace and private tools are never offered to an app")
         for tool in answer["tools"]:
             self.assertEqual(tool["inputSchema"]["type"], "object", tool["name"])
-            self.assertFalse(tool["inputSchema"].get("additionalProperties", True), tool["name"])
+            if tool["name"] in AGENT_NAMES | PART_NAMES:
+                self.assertFalse(tool["inputSchema"].get("additionalProperties", True), tool["name"])
             self.assertTrue(tool["description"])
         self.assertNotIn("Blender MCP", answer["instructions"], "Angelo never mentions another MCP server")
-        self.assertIn("never you", answer["instructions"])
+        self.assertIn("belong to the person in Angelo", answer["instructions"])
         # Codex repeats the instructions in every tool's description: they stay short.
         self.assertLess(len(answer["instructions"].encode("utf-8")), 2000)
 

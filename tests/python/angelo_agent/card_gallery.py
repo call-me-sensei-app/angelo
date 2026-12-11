@@ -468,6 +468,16 @@ def _anime(stack):
     return anime_card.AnimeCard(source)
 
 
+def _stylized_hair(stack):
+    from angelo_agent import hair_card
+    _patch(stack, hair_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = hair_card.Snapshot(
+        names=("Head", "HairGuide.001", "HairGuide.002"), curve_count=2, mesh_count=1, wall_count=1,
+    )
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, ""))
+    return hair_card.HairCard(source)
+
+
 def _hand_grab(stack):
     from angelo_agent import hand_grab_card
     snap = hand_grab_card.Snapshot(armature="HeroRig", props=("Sword",), frame_start=1, frame_end=48)
@@ -484,6 +494,18 @@ def _shape_keys(stack):
     )
     source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, ""))
     return shape_key_card.ShapeKeyCard(source)
+
+
+def _cloth_refit(stack):
+    from angelo_agent import cloth_refit_card
+    _patch(stack, cloth_refit_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = cloth_refit_card.Snapshot(
+        body_name="AvatarBody", garment_name="Jacket", armature_name="AvatarRig",
+        garment_verts=1420, selected_count=2,
+        clipping_summary="Pose sweep clean on Jacket: 0 clipped vertices across 5 poses",
+    )
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, ""), swap=_noop)
+    return cloth_refit_card.ClothRefitCard(source)
 
 
 def _flesh(stack):
@@ -505,6 +527,7 @@ FACTORIES = {
     ("headless_busy_card", "BusyCard"): _headless_busy,
     ("addon_server_notice", "AddOnServerCard"): _addon_server,
     ("anime_card", "AnimeCard"): _anime,
+    ("hair_card", "HairCard"): _stylized_hair,
     ("flesh_card", "FleshCard"): _flesh,
     ("motion_between_card", "BetweenCard"): _between,
     ("moved_state_notice", "MovedChatsCard"): _moved_chats,
@@ -540,6 +563,7 @@ FACTORIES = {
     ("settings_import_card", "ImportCard"): _import,
     ("setup_card", "SetupCard"): _setup,
     ("shape_key_card", "ShapeKeyCard"): _shape_keys,
+    ("cloth_refit_card", "ClothRefitCard"): _cloth_refit,
     ("skeleton_report_card", "SkeletonReportCard"): _skeleton,
     ("sky_card", "SkyCard"): _sky,
     ("start_card", "StartCard"): _start,

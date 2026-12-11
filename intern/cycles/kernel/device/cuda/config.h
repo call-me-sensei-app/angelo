@@ -28,6 +28,8 @@
 #  else
 #    define GPU_KERNEL_MAX_REGISTERS 48
 #  endif
+#  define GPU_KERNEL_BLOCK_NUM_THREADS_SIMPLE GPU_KERNEL_BLOCK_NUM_THREADS
+#  define GPU_KERNEL_MAX_REGISTERS_SIMPLE GPU_KERNEL_MAX_REGISTERS
 
 /* 7.x, 8.x, 12.x */
 #elif __CUDA_ARCH__ <= 1299
@@ -39,6 +41,10 @@
 /* tunable parameters */
 #  define GPU_KERNEL_BLOCK_NUM_THREADS 384
 #  define GPU_KERNEL_MAX_REGISTERS 168
+/* Higher-occupancy launch bounds for integrator_shade_surface_simple (3 blocks/SM = 576
+ * threads/SM vs 1 block/SM = 384 threads/SM on Volta/Turing/Ampere/Ada/Blackwell). */
+#  define GPU_KERNEL_BLOCK_NUM_THREADS_SIMPLE 192
+#  define GPU_KERNEL_MAX_REGISTERS_SIMPLE 112
 
 /* unknown architecture */
 #else

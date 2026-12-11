@@ -140,11 +140,14 @@ entry that states the measured size (doc/angelo/agent_integration.rst).
 # and 6 Anime Character Pipeline deferred kinds (+120 B; measured 59,032 B).
 # Wave 5 adds anim_layer (+13 B) and 3 wrapped kinds body_pose, root_motion_extract, rig_retarget (+49 B; wrapped_ops.rst).
 # Default lean plan schema envelope stays UNCHANGED <= 2,800 B (2,664 B OFF / 2,734 B ON; +0 B).
-PLAN_BUDGET_BYTES = 59200
-# v2.3.0 default lean plan schema envelope (2,664 B OFF / 2,734 B ON) + TypeScript reference in instructions
-# (96 action kinds + Wave 4 Track 5 TS signatures + Anime Character Pipeline + Wave 5): total Claude prefix ~40.1 KB OFF.
+# v2.4.0 Track 1 Stylized Hair Toolkit (+4 deferred kinds: measured 59,263 B legacy ON; lean stays <= 2,800 B, +0 B).
+# v2.4.0 Track 2 Clothing Refit (+3 deferred kinds: cloth_refit_avatar/clipping_fix/export_toggle;
+# measured 59,339 B legacy ON; lean stays 2,664 B OFF / 2,734 B ON, +0 B).
+PLAN_BUDGET_BYTES = 59380
+# v2.4.0 opt-r2: schema factoring (factor_object_oneof) + lossless description tightening + prompt/reference prose tightening:
+# lean plan schema stays 2,664 B OFF / 2,734 B ON; Claude lean appended instructions drop 37,096 -> 34,268 B OFF (34,829 B ON incl. lead announcement).
 LEAN_PLAN_BUDGET_BYTES = 2800
-CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 38100
+CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 34900
 # Claude's instructions with the plan.
 # Raised 10,680 -> 10,720: the background-job sentence took the instructions 10,617 -> 10,714 B
 # (+97, measured; long_jobs.rst, "Model-visible bytes").
@@ -180,8 +183,8 @@ CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 38100
 # BAKE_MAPS' targets and pack_files in its kind line (+258 B; the MOTION line was measured on v5 as +152 and +108).
 # Integration restamp (candidate L 12-01): measured 16,136 B on the merged tree = ai-motion's 15,921 + gap-bake's +215
 # (light_maps and node_maps in angelo_job_start's arguments); both in BUDGET-LEDGER-2.2.0.md.
-# Wave 5B Flesh adds the 85 B FEATURES fact clause (measured 16,221 B).
-CLAUDE_INSTRUCTION_BUDGET_BYTES = 16225
+# v2.4.0 opt-r2 lossless instruction prose tightening (measured 12,903 B + parallel ON <= 13,550 B).
+CLAUDE_INSTRUCTION_BUDGET_BYTES = 13550
 # Every tool declared in full, as voice and external Codex threads declare them.
 # Raised 100,000 -> 101,200 with toolset 37: angelo_view's description states what each picture
 # shows, costs and leaves out (+1,632 B) and its schema gains region, image and frame (+256 B):
@@ -304,4 +307,13 @@ CLAUDE_INSTRUCTION_BUDGET_BYTES = 16225
 # Then 115,000 -> 114,889, measured 114,968 -> 114,857 (-111; 2.3.0, coordinator's 2.2.0 L follow-up): BAKE_MAPS's
 # declaration keeps only what the schema cannot say about light_maps passes; the finer pass rules are refused with
 # their fix by check_light (long_jobs.rst, "Lighting maps"), never a wrong map. The same 32 B headroom.
-DECLARED_TOOLS_BUDGET_BYTES = 114889
+# v2.4.0 integrated 103 kinds (Track 1 Stylized Hair + Track 2 Clothing Refit + Track 8 schema compaction):
+# measured 99,683 B (-15,174 B / -13.2% vs R13e's 114,857 B despite +7 new action kinds).
+# v2.4.0 opt-r2: factor_object_oneof + lossless tool description tightening: measured 92,024 B (-7,659 B); ratchet budget down.
+# v2.4.0 audit fix (L8-08..L8-13): restore safety & behavioral qualifiers on angelo_execute_python, angelo_view,
+# angelo_job_start, angelo_rig_hand_inspect, angelo_flow_run, angelo_sculpt_batch, angelo_scene_object/delta,
+# angelo_memory_update, and angelo_goal: measured 92,514 B (+490 B, still -7,169 B vs pre-R2).
+# v2.4.0 Track 4 (learn-viewport-guide): deferred read-only angelo_coach_guide tool (SHOW/CLEAR/HAIR_PRESET/
+# MEASURE_FIT, 3D reference curves/ribbons/arrows/rings/boxes/spheres/points, step progress & shortcut HUD):
+# measured 93,856 B (+1,342 B; still -21,001 B / -18.3% below v2.3.0's 114,857 B; lean plan +21 B = 2,685 B OFF / 2,755 B ON).
+DECLARED_TOOLS_BUDGET_BYTES = 93940

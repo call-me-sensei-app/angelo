@@ -131,6 +131,7 @@ class Layers(unittest.TestCase):
         self.assertTrue(L.absolute_refused(_rig(_layer("Base", ["loc"]), _layer("Upper", [], solo=True))),
                         "the bottom layer doesn't play")
         self.assertTrue(L.absolute_refused(_rig(base, _layer("Upper", ["loc"], solo=True))), "both soloed, both keyed")
+        # A muted layer with solo=True does NOT silence unmuted Base (action_layers.cc action_has_solo_layer).
         self.assertFalse(L.absolute_refused(_rig(_layer("Base", ["loc"]), _layer("Ghost", ["loc"], mute=True,
                                                                                  solo=True))),
                          "a muted layer's solo hides nothing")
@@ -175,6 +176,29 @@ class Layers(unittest.TestCase):
             anim_channels.absolute_channelbag(linked)
         self.assertEqual(raised.exception.code, "ACTION_LINKED")
 
+    def test_upper_layer_with_only_muted_or_empty_curves_is_admitted(self):
+        muted_curve = NS(data_path="location", mute=True, is_empty=False)
+        empty_curve = NS(data_path="location", mute=False, is_empty=True)
+        self.assertFalse(L.absolute_refused(_rig(_layer("Base", ["loc"]), _layer("Upper", [muted_curve, empty_curve]))))
+
+    def test_upper_layer_with_unresolved_path_is_admitted_and_base_is_not_scanned(self):
+        scanned = []
+
+        class _Guard:
+            def __len__(self):
+                return 1
+
+            def __iter__(self):
+                scanned.append(True)
+                yield "loc"
+
+        base = _layer("Base", [])
+        base.strips[0].bag.fcurves = _Guard()
+        upper = _layer("Upper", [NS(data_path='["deleted"]', array_index=0, mute=False, is_empty=False)])
+        rig = _rig(base, upper)
+        rig.path_resolve = lambda p: (_ for _ in ()).throw(ValueError(p))
+        self.assertFalse(L.absolute_refused(rig))
+        self.assertEqual(scanned, [])
     def test_no_action_or_no_layer(self):
         self.assertFalse(L.absolute_refused(NS(animation_data=None)))
         self.assertEqual(L.bags(NS(animation_data=None)), [])

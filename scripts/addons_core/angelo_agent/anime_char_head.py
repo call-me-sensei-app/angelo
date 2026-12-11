@@ -62,7 +62,7 @@ def head_surface_point(theta, t, prop):
     x = rx * r_lat * sx * x_profile
     y = ry * r_lat * sy * (1.0 + occiput)
 
-    chin_y_pull = lower_chin * front_w * (0.040 + 0.045 * chin_sharp) * math.exp(-((t - 0.13) / 0.14) ** 2)
+    chin_y_pull = lower_chin * front_w * (0.060 + 0.048 * chin_sharp) * math.exp(-((t - 0.11) / 0.12) ** 2)
     y -= ry * chin_y_pull
     z_local = rz * (z_eff - v_chin * 0.20)
 
@@ -81,34 +81,34 @@ def head_surface_point(theta, t, prop):
     d_th = (abs_th - eye_th) / (0.24 * prop['eye_scale'])
     d_et = (t - eye_t) / (0.092 * prop['eye_scale'])
     socket = math.exp(-(d_th * d_th + d_et * d_et)) * front_w
-    y += ry * 0.085 * socket
+    y += ry * 0.096 * socket
 
-    # Gentle brow ridge above sockets
+    # Gentle brow ridge overhang above sockets
     brow_g = math.exp(-((abs_th - eye_th * 0.95) / 0.30) ** 2) * math.exp(-((t - (eye_t + 0.13)) / 0.055) ** 2)
-    y -= ry * 0.030 * brow_g * front_w
+    y -= ry * 0.036 * brow_g * front_w
 
-    # Crisp dainty anime nose bridge & slightly upturned tip (survives Catmull-Clark subdiv for 3/4 & side silhouette!)
+    # Petite dainty anime nose bridge & softly upturned tip (zero bird-beak in side profile!)
     nose_t = _clamp((prop['nose_z'] - (cz - rz)) / max(2.0 * rz, 1e-4), 0.15, 0.55)
-    nasion = math.exp(-(abs_th / 0.16) ** 2) * math.exp(-((t - (eye_t + 0.02)) / 0.06) ** 2)
-    y += ry * 0.048 * nasion * front_w
-    nose_lat = math.exp(-(abs_th / 0.155) ** 2)
-    nose_tip_g = math.exp(-((t - nose_t) / 0.062) ** 2)
-    nose_bridge_g = 0.52 * math.exp(-((t - (nose_t + 0.075)) / 0.058) ** 2)
-    nose_amp = 0.225 + 0.145 * nose_h
+    nasion = math.exp(-(abs_th / 0.15) ** 2) * math.exp(-((t - (eye_t + 0.02)) / 0.058) ** 2)
+    y += ry * 0.032 * nasion * front_w
+    nose_lat = math.exp(-(abs_th / 0.115) ** 2)
+    nose_tip_g = math.exp(-((t - nose_t) / 0.045) ** 2)
+    nose_bridge_g = 0.36 * math.exp(-((t - (nose_t + 0.072)) / 0.050) ** 2)
+    nose_amp = 0.108 + 0.062 * nose_h
     y -= ry * nose_amp * nose_lat * (nose_tip_g + nose_bridge_g) * front_w
-    z_local += rz * (0.024 + 0.016 * nose_h) * nose_lat * nose_tip_g * front_w
-    # Delicate philtrum recess right below nose tip so 3/4 & side profile has crisp anime contour
-    philtrum = math.exp(-(abs_th / 0.18) ** 2) * math.exp(-((t - (nose_t - 0.065)) / 0.038) ** 2)
-    y += ry * 0.044 * philtrum * front_w
+    z_local += rz * (0.015 + 0.010 * nose_h) * nose_lat * nose_tip_g * front_w
+    # Delicate philtrum recess right below nose tip
+    philtrum = math.exp(-(abs_th / 0.16) ** 2) * math.exp(-((t - (nose_t - 0.060)) / 0.032) ** 2)
+    y += ry * 0.032 * philtrum * front_w
 
-    # Delicate anime lip contour & chin cleft
+    # Defined anime S-curve lip contour & gentle labiomental chin cleft
     mouth_t = _clamp((prop['mouth_z'] - (cz - rz)) / max(2.0 * rz, 1e-4), 0.08, 0.35)
-    lip_w = math.exp(-(abs_th / 0.22) ** 2) * front_w
-    upper_lip = math.exp(-((t - (mouth_t + 0.026)) / 0.022) ** 2)
-    mouth_crease = math.exp(-((t - mouth_t) / 0.016) ** 2)
-    lower_lip = math.exp(-((t - (mouth_t - 0.026)) / 0.022) ** 2)
-    chin_cleft = math.exp(-((t - (mouth_t - 0.065)) / 0.026) ** 2)
-    y -= ry * (0.028 * upper_lip - 0.020 * mouth_crease + 0.026 * lower_lip - 0.018 * chin_cleft) * lip_w
+    lip_w = math.exp(-(abs_th / 0.21) ** 2) * front_w
+    upper_lip = math.exp(-((t - (mouth_t + 0.028)) / 0.022) ** 2)
+    mouth_crease = math.exp(-((t - mouth_t) / 0.015) ** 2)
+    lower_lip = math.exp(-((t - (mouth_t - 0.028)) / 0.023) ** 2)
+    chin_cleft = math.exp(-((t - (mouth_t - 0.066)) / 0.025) ** 2)
+    y -= ry * (0.054 * upper_lip - 0.030 * mouth_crease + 0.048 * lower_lip - 0.026 * chin_cleft) * lip_w
 
     return Vector((x, y, cz + z_local))
 
@@ -132,13 +132,13 @@ def _back_head_uv(co, prop):
 
 
 def _add_stylized_ears(bm, head_rings, prop, uv_layer, vgroup_sets):
-    """Extrude symmetric all-quad stylized anime ears directly from side head patches."""
+    """Extrude tucked, rounded all-quad anime ears aligned between nose tip & upper eyelid."""
     rx, ry, rz = prop['head_rx'], prop['head_ry'], prop['head_rz']
-    r_lo, r_hi = 6, 8
-    ear_len, ear_back = rx * 0.20, ry * 0.12
+    r_lo, r_hi = 7, 9
+    ear_len, ear_back = rx * 0.095, ry * 0.145
 
     for side in (1, -1):
-        k_seq = (8, 9, 10) if side == 1 else (22, 23, 24)
+        k_seq = (9, 10, 11) if side == 1 else (21, 22, 23)
         patch_verts = {head_rings[r][k] for r in range(r_lo, r_hi + 1) for k in k_seq}
         remove_faces = [f for f in bm.faces if all(v in patch_verts for v in f.verts)]
         if len(remove_faces) != 4:
@@ -148,15 +148,15 @@ def _add_stylized_ears(bm, head_rings, prop, uv_layer, vgroup_sets):
 
         if side == 1:
             loop = [
-                head_rings[r_lo][8], head_rings[r_lo][9], head_rings[r_lo][10],
-                head_rings[r_lo + 1][10], head_rings[r_hi][10],
-                head_rings[r_hi][9], head_rings[r_hi][8], head_rings[r_lo + 1][8],
+                head_rings[r_lo][9], head_rings[r_lo][10], head_rings[r_lo][11],
+                head_rings[r_lo + 1][11], head_rings[r_hi][11],
+                head_rings[r_hi][10], head_rings[r_hi][9], head_rings[r_lo + 1][9],
             ]
         else:
             loop = [
-                head_rings[r_lo][24], head_rings[r_lo][23], head_rings[r_lo][22],
-                head_rings[r_lo + 1][22], head_rings[r_hi][22],
-                head_rings[r_hi][23], head_rings[r_hi][24], head_rings[r_lo + 1][24],
+                head_rings[r_lo][23], head_rings[r_lo][22], head_rings[r_lo][21],
+                head_rings[r_lo + 1][21], head_rings[r_hi][21],
+                head_rings[r_hi][22], head_rings[r_hi][23], head_rings[r_lo + 1][23],
             ]
         inner_v = head_rings[r_lo + 1][k_seq[1]]
         if inner_v.is_valid and not inner_v.link_faces:
@@ -164,16 +164,23 @@ def _add_stylized_ears(bm, head_rings, prop, uv_layer, vgroup_sets):
 
         center = sum((v.co for v in loop), Vector()) / len(loop)
         rings = [loop]
-        for out_f, back_f, scale_f, z_lift in ((0.42, 0.35, 1.05, 0.0), (0.86, 0.80, 0.94, 0.04 * rz),
-                                               (1.00, 1.05, 0.62, 0.06 * rz)):
+        # Tuck pinna gracefully back along skull with rounded vertical helix & soft lobe (zero goblin fins!).
+        for out_f, back_f, scale_z, scale_y, z_lift in (
+            (0.45, 0.34, 1.06, 0.88, 0.004 * rz),
+            (0.84, 0.72, 1.12, 0.78, 0.018 * rz),
+            (0.88, 0.92, 0.76, 0.46, 0.012 * rz),
+        ):
             new_ring = []
             for idx_v, v in enumerate(loop):
-                rel = (v.co - center) * scale_f
-                upper_w = 1.0 if rel.z >= 0 else 0.72
+                rel = v.co - center
+                rel_s = Vector((rel.x * 0.75, rel.y * scale_y, rel.z * scale_z))
+                # Upper helix sweeps slightly wider than tucked lower earlobe
+                upper_w = 1.05 if rel.z >= 0 else 0.65
                 offset = Vector((side * ear_len * out_f * upper_w, ear_back * back_f, z_lift))
+                # Gentle forward concha cupping on front edge verts
                 if idx_v in (0, 6, 7) and out_f > 0.5:
-                    offset.y += ry * 0.03
-                nv = bm.verts.new(center + rel + offset)
+                    offset.y += ry * 0.035
+                nv = bm.verts.new(center + rel_s + offset)
                 vgroup_sets['angelo_head'].add(nv)
                 new_ring.append(nv)
             rings.append(new_ring)
@@ -191,8 +198,8 @@ def _add_stylized_ears(bm, head_rings, prop, uv_layer, vgroup_sets):
         _, cap_inner = cap_ring_with_quad_grid(
             bm, rings[-1],
             lambda u, v, coons, _s=side: coons + Vector((
-                _s * ear_len * 0.12 * math.sin(math.pi * u) * math.sin(math.pi * v),
-                ear_back * 0.08 * math.sin(math.pi * u) * math.sin(math.pi * v), 0.0,
+                _s * ear_len * 0.06 * math.sin(math.pi * u) * math.sin(math.pi * v),
+                ear_back * 0.06 * math.sin(math.pi * u) * math.sin(math.pi * v), 0.0,
             )),
             uv_layer, lambda _co, _ub=u_base: (_ub + 0.03, 0.37), reverse=(side == -1),
         )
@@ -256,11 +263,12 @@ def build_anime_head(bm, prop, uv_layer, vgroup_sets):
     _add_stylized_ears(bm, head_rings, prop, uv_layer, vgroup_sets)
 
     eye_x, eye_z, eye_w, eye_h, mouth_z = prop['eye_x'], prop['eye_z'], prop['eye_w'], prop['eye_h'], prop['mouth_z']
+    neck_excl = set(neck_ring) | set(sub_ring)
     for v in vgroup_sets['angelo_head']:
         if not v.is_valid:
             continue
         co = v.co
-        if co.y < 0.08 * ry and co.z >= prop['chin_z'] - 0.04 * rz:
+        if v not in neck_excl and co.y < 0.08 * ry and co.z >= prop['chin_z'] - 0.04 * rz:
             vgroup_sets['angelo_face'].add(v)
         if co.z > cz + 0.16 * rz or (co.y > 0.02 * ry and co.z > cz - 0.55 * rz):
             vgroup_sets['angelo_scalp'].add(v)

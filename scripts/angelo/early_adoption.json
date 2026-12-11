@@ -65,6 +65,162 @@
         "source/blender/blenkernel/BKE_collection.hh",
         "source/blender/blenkernel/intern/collection.cc"
       ]
+    },
+    {
+      "id": "autocomplete-utf8-trim",
+      "title": "Search autocomplete trims shared prefix to a whole UTF-8 character instead of splitting multi-byte sequences",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "0930a385e9df3278540d47f5330d27abe35467de"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync backport c61f2a0011e2 (5.3 adaptation: AutoComplete::truncate is char* rather than 5.4 MutableCStr)",
+      "paths": [
+        "source/blender/editors/include/UI_interface_c.hh",
+        "source/blender/editors/interface/interface.cc",
+        "source/blender/editors/interface/regions/interface_region_search.cc",
+        "source/blender/editors/space_file/filesel.cc"
+      ]
+    },
+    {
+      "id": "gpu-shader-tool-comment-crash",
+      "title": "GPU shader tool single-pass comment stripping and early error return prevent crash on /* inside // comments or unclosed /* (#166395)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "51b5668e16b19e2f9a10c8e620f099f3316d53ae"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-pick 1110a3ac045e",
+      "paths": [
+        "source/blender/gpu/shader_tool/processor.cc",
+        "source/blender/gpu/shader_tool/tests/parser_test.cc"
+      ]
+    },
+    {
+      "id": "mesh-orco-cage-final-identity",
+      "title": "Keep cage and final mesh pointer identical when adding ORCO layer in editbmesh_calc_modifiers (#167568)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "9ac756103b7e6a20eb5e88f4b297a322036e13db"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-pick ecc85d7b3a96",
+      "paths": [
+        "source/blender/blenkernel/intern/mesh_data_update.cc"
+      ]
+    },
+    {
+      "id": "editmesh-mat-nr-undo-and-remap",
+      "title": "Preserve EditMesh::mat_nr across edit-mesh undo steps and material slot remapping (!167641)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "16ab042480d47a3148eac83a017b34e54a9ab708",
+        "d895ae20319aa56176cc965550de030528d90933"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-picks d52f3f52a217 and 5703349a59de",
+      "paths": [
+        "source/blender/editors/mesh/editmesh_undo.cc",
+        "source/blender/blenkernel/intern/mesh.cc"
+      ]
+    },
+    {
+      "id": "eevee-world-direction-precision",
+      "title": "EEVEE world coordinate screen transform uses normal_world_to_view to avoid precision loss far from origin (#167590)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "c0da0d2eb6e66a8a66b6afd8a082d3494ea9217d"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-pick 823db14c80d5",
+      "paths": [
+        "source/blender/draw/engines/eevee/shaders/eevee_nodetree_lib.bsl.hh"
+      ]
+    },
+    {
+      "id": "cycles-interactive-motion-fov-pre",
+      "title": "Preserve Cycles camera fov_pre during interactive denoiser motion pass sync (#167154)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "d34a7824f5c186a3a766a2bcc352782e328dfeb7"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-pick 4f46b19d0768",
+      "paths": [
+        "intern/cycles/blender/camera.cpp"
+      ]
+    },
+    {
+      "id": "idprop-serialize-group-array-and-unsupported",
+      "title": "Fix out-of-bounds read serializing IDP_ARRAY of IDP_GROUP pointers and crash on unsupported child properties in IDPGroupSerializer",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "bfd1748f4fd6c4351e838f896edb9986ed811587",
+        "6293f2f7d23a2d8b9ad3b1ce41f72e209dc63e41"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-picks 265c18102bc6 and cccae6331298",
+      "paths": [
+        "source/blender/blenkernel/intern/idprop_serialize.cc"
+      ]
+    },
+    {
+      "id": "anim-paste-sampled-fcurve-crash",
+      "title": "Guard keyframe paste against null BezTriple array on sampled F-Curves (#167530)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "3cd827a1a5de7a9659a2a7b8fbb7cd745e9dd1d0"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-pick d533e93ef1ac",
+      "paths": [
+        "source/blender/editors/animation/keyframes_general.cc"
+      ]
+    },
+    {
+      "id": "subsurf-custom-normals-wrapper-check",
+      "title": "Check BKE_subsurf_modifier_use_custom_loop_normals when caching subsurf mesh wrapper settings (#129335)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "f51dd46512625d3228d45ad108c01cc4e152eb22"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-pick 083909c6da3c",
+      "paths": [
+        "source/blender/modifiers/intern/MOD_subsurf.cc"
+      ]
+    },
+    {
+      "id": "cycles-final-render-display-mutex",
+      "title": "Ensure Cycles final render display update and draw are mutually exclusive via engine GPU context mutex (!167686)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "799a143d38f34cfb1c4b44d83a2ca247c1b28baf"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-pick 8e87e5e08166",
+      "paths": [
+        "intern/cycles/blender/display_driver.cpp",
+        "source/blender/render/RE_engine.h",
+        "source/blender/render/intern/engine.cc"
+      ]
+    },
+    {
+      "id": "guardedalloc-size-overhead-overflow",
+      "title": "Prevent size_t integer overflow in guarded and lockfree allocators when adding header/tail/alignment overhead (!167688)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "46f4595df1ac1c22ae23af37220bc5f626bd723b"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-pick e297b657dee8",
+      "paths": [
+        "intern/guardedalloc/intern/mallocn_guarded_impl.cc",
+        "intern/guardedalloc/intern/mallocn_intern.hh",
+        "intern/guardedalloc/intern/mallocn_lockfree_impl.cc",
+        "intern/guardedalloc/tests/guardedalloc_overflow_test.cc"
+      ]
+    },
+    {
+      "id": "vse-compositor-mask-transform-pivot",
+      "title": "Preserve strip transform pivot when mapping VSE compositor masks into strip space (#166969)",
+      "upstream_version": "5.4",
+      "upstream_commits": [
+        "0514def578cce4a5383bb09887d2ddf9895eb7eb"
+      ],
+      "angelo": "2.4.0: feature/v2.4.0-upstream-53-sync clean cherry-pick 0b08c8398808",
+      "paths": [
+        "source/blender/sequencer/intern/render.cc"
+      ]
     }
   ]
 }

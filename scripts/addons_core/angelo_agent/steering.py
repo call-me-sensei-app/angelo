@@ -54,6 +54,8 @@ class Pending:
     send_options: dict = field(default_factory=dict)   # Angelo's own follow-up: how its request is sent.
     run_chosen_tools: bool = True   # Exact retry: no unrelated composer choices (tools, or its draft goal).
     separate: bool = False   # An exact retry owns one whole request, never a steer or a joined pending message.
+    from_plan: bool = False  # Provenance of a Plan Edit draft (carried through steer, queue, resend, restore).
+    plan_mark: object = None  # Original Edit provenance mark so editing/trimming back preserves every copied step.
     row: object = None   # The transcript row of the request that carried it (chat_pending.dispatch_due), once sent.
     usage_start: object = None   # An app's conversation's usage when that request went (external_status.settle).
     id: int = field(default_factory=lambda: next(_ids))
@@ -106,16 +108,21 @@ class Inbox:
     # The person ---------------------------------------------------------------------------------------------------
 
     def hold(self, text, references=(), *, steerable=True, label="", send_options=None,
-             run_chosen_tools=True, separate=False):
+             run_chosen_tools=True, separate=False, from_plan=False, plan_mark=None):
         """Keep a message sent during a turn: a steer when the turn can take one, else queued. ``label``: Angelo's
         own follow-up (``Pending.host``), sent as ``send_options`` say."""
-        if type(run_chosen_tools) is not bool or type(separate) is not bool:
+        if type(run_chosen_tools) is not bool or type(separate) is not bool or type(from_plan) is not bool:
             raise TypeError("Pending request policy must be boolean")
         references = [dict(r) for r in references][:MAX_REFERENCES]
         if not isinstance(text, str) or len(text) > MAX_TEXT or (not text.strip() and not references):
             raise ValueError("A pending message is 1-32000 characters or a picture")
+        cleaned_mark = None
+        if from_plan and plan_mark is not None:
+            from .planning_state import clean_mark
+            cleaned_mark = clean_mark(plan_mark)
         item = Pending(text, references, label=label, send_options=dict(send_options or {}),
-                       run_chosen_tools=run_chosen_tools, separate=separate)
+                       run_chosen_tools=run_chosen_tools, separate=separate,
+                       from_plan=from_plan, plan_mark=cleaned_mark)
         item.mode = STEER if steerable and item.can_steer else QUEUE
         with self._lock:
             if len(self._items) >= MAX_PENDING:
@@ -255,7 +262,8 @@ class Inbox:
             due = []
             for item in (item for item in self._items if item.phase == WAITING):
                 if (item.host or item.separate or (due and (due[-1].host or due[-1].separate
-                                                          or item.run_chosen_tools != due[-1].run_chosen_tools))):
+                                                          or item.run_chosen_tools != due[-1].run_chosen_tools
+                                                          or item.from_plan != due[-1].from_plan))):
                     if not due:
                         due.append(item)
                     break
@@ -302,11 +310,14 @@ class Inbox:
         with self._lock:
             return [{"text": item.text, "references": item.references, "mode": item.mode,
                      **({"run_chosen_tools": False} if not item.run_chosen_tools else {}),
-                     **({"separate": True} if item.separate else {})}
+                     **({"separate": True} if item.separate else {}),
+                     **({"from_plan": True} if item.from_plan else {}),
+                     **({"plan_mark": item.plan_mark} if item.from_plan and item.plan_mark else {})}
                     for item in self._items if not item.host]   # Angelo's follow-ups belong to this session only.
 
     def load(self, records, reason):
         """A relaunch's pending messages: back paused, never sent by themselves. Malformed entries are skipped."""
+        from .planning_state import clean_mark
         kept = []
         for record in records if isinstance(records, list) else ():
             if not isinstance(record, dict):
@@ -316,10 +327,13 @@ class Inbox:
                     or not all(isinstance(r, dict) for r in references) or (not text.strip() and not references)):
                 continue
             run_tools, separate = record.get("run_chosen_tools", True), record.get("separate", False)
-            if type(run_tools) is not bool or type(separate) is not bool:
+            from_plan = record.get("from_plan", False)
+            if type(run_tools) is not bool or type(separate) is not bool or type(from_plan) is not bool:
                 continue
+            plan_mark = clean_mark(record.get("plan_mark")) if from_plan else None
             item = Pending(text, [dict(r) for r in references][:MAX_REFERENCES], phase=PAUSED, reason=reason,
-                           run_chosen_tools=run_tools, separate=separate)
+                           run_chosen_tools=run_tools, separate=separate,
+                           from_plan=from_plan, plan_mark=plan_mark)
             item.mode = STEER if mode == STEER and item.can_steer else QUEUE
             kept.append(item)
         with self._lock:

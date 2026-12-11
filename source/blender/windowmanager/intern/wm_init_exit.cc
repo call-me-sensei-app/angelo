@@ -115,6 +115,7 @@
 #include "ED_keyframes_edit.hh"
 #include "ED_keyframing.hh"
 #include "ED_node.hh"
+#include "ED_object.hh"
 #include "ED_render.hh"
 #include "ED_screen.hh"
 #include "ED_space_api.hh"
@@ -850,6 +851,7 @@ void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_
   RE_engines_exit();
 
   ED_preview_free_dbase(); /* Frees a Main dbase, before #BKE_blender_free! */
+  ed::object::angelo_bake_inputs_exit();
   ed::asset::list::storage_exit();
 
   BKE_tracking_clipboard_free();

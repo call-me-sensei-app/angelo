@@ -38,9 +38,9 @@ CLASSIFIED = {
         "Tracks the Windows socket handle returned by the maker while the socket holds it.",
     (PYTHON_INTERNAL + "bpy_angelo_guard_confine_made.cc", "socket_detach", "PyLong_AsVoidPtr(number)"):
         "Keeps track of the Windows socket handle when its Python holder detaches.",
-    (PYTHON_INTERNAL + "bpy_angelo_guard_confine_wrap_io.cc", "judge_handle", "PyLong_AsVoidPtr(value)"):
+    (PYTHON_INTERNAL + "bpy_angelo_guard_confine_wrap_handles.cc", "judge_handle", "PyLong_AsVoidPtr(indexed)"):
         "Judges which file a Windows kernel handle has open.",
-    (PYTHON_INTERNAL + "bpy_angelo_guard_confine_wrap_io.cc", "handle_call", "PyLong_AsVoidPtr(closed)"):
+    (PYTHON_INTERNAL + "bpy_angelo_guard_confine_wrap_handles.cc", "handle_call", "PyLong_AsVoidPtr(closed)"):
         "Forgets the Windows kernel handle on successful close.",
     (PYTHON_INTERNAL + "bpy_angelo_guard_confine_pointers.cc", "BPY_angelo_guard_data_arg", "PyLong_AsVoidPtr(value)"):
         "Legacy numeric input is accepted only outside a confined script.",

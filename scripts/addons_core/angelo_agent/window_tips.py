@@ -132,7 +132,7 @@ def _frame_context(context):
         style = tuple(read_style())
     font_revision = (style, view.font_path_ui, view.text_hinting,
                      view.use_text_antialiasing, view.use_text_render_subpixelaa, view.language)
-    return (window.as_pointer(), window.width, window.height, region.as_pointer(), region.x, region.y,
+    return (window.session_uid, window.width, window.height, region.session_uid, region.x, region.y,
             system.dpi, system.pixel_size, system.ui_scale, font_revision)
 
 

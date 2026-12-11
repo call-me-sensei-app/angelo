@@ -687,18 +687,22 @@ def save_as_and_unrestorable(chat):
     """A script that saves as another file: the part stays the worker's file and has the script's data. A raise
     Undo cannot restore (pixels): kept and saved, as the lead keeps it."""
     seed(chat)
-    other = OUT / "elsewhere.blend"
-    code = ("import bpy\nscene.collection.objects.link(bpy.data.objects.new('QA Moved', bpy.data.meshes.new('M')))\n"
-            "bpy.ops.wm.save_as_mainfile(filepath=%r)\nresult = {'saved_as': bpy.data.filepath}\n" % str(other))
-    result = run_reviewed(chat, code, "Save as another file")
-    state = probe(chat)
-    check("save_as_ran", result.get("success") is True and other.is_file(), result)
-    check("after_save_as_the_part_is_still_the_workers_file", same_file(state["filepath"], chat.part), state)
-    check("after_save_as_the_part_has_the_scripts_data", "QA Moved" in part_objects(chat), part_objects(chat))
-    check("after_save_as_the_chat_keeps_its_document", chat.controller.document_invalid is False)
-    seed(chat, "QA Later")
-    check("a_later_edit_saves_the_part_never_the_other_file", "QA Later" in part_objects(chat)
-          and "QA Later" not in file_objects(other), {"part": part_objects(chat), "other": file_objects(other)})
+    other = PARTS / "elsewhere.blend"
+    other.unlink(missing_ok=True)
+    try:
+        code = ("import bpy\nscene.collection.objects.link(bpy.data.objects.new('QA Moved', bpy.data.meshes.new('M')))\n"
+                "bpy.ops.wm.save_as_mainfile(filepath=%r)\nresult = {'saved_as': bpy.data.filepath}\n" % str(other))
+        result = run_reviewed(chat, code, "Save as another file")
+        state = probe(chat)
+        check("save_as_ran", result.get("success") is True and other.is_file(), result)
+        check("after_save_as_the_part_is_still_the_workers_file", same_file(state["filepath"], chat.part), state)
+        check("after_save_as_the_part_has_the_scripts_data", "QA Moved" in part_objects(chat), part_objects(chat))
+        check("after_save_as_the_chat_keeps_its_document", chat.controller.document_invalid is False)
+        seed(chat, "QA Later")
+        check("a_later_edit_saves_the_part_never_the_other_file", "QA Later" in part_objects(chat)
+              and "QA Later" not in file_objects(other), {"part": part_objects(chat), "other": file_objects(other)})
+    finally:
+        other.unlink(missing_ok=True)
     chat.new_request()
     code = ("import bpy\nimg = bpy.data.images.new('QA Px', 4, 4)\nimg.pixels[0] = 1.0\n"
             "scene.collection.objects.link(bpy.data.objects.new('QA Kept', bpy.data.meshes.new('K')))\n"

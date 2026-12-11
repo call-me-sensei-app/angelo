@@ -35,6 +35,8 @@
 #include "BLI_listbase.hh"
 #include "BLI_map.hh"
 #include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_array.hh"
 #include "BLI_math_vector_types.hh"
@@ -42,6 +44,7 @@
 #include "BLI_string.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_string_utf8.hh"
+#include "BLI_task.hh"
 #include "BLI_threads.hh"
 #include "BLI_time.hh"
 
@@ -113,6 +116,8 @@ static void bake_set_props(wmOperator *op, Scene *scene);
  * coverage pass (`COVERAGE`) is baked by no engine: its image gets 1 at every texel the bake's own passes take a
  * result for (the target's texels, or those whose rays hit a source when baking from them) and 0 elsewhere, written
  * as the passes are, margin included: the texels these passes cover, whatever their alpha holds. */
+enum class AngeloPassKind { Standard, Aov, LowPosition, LowNormal };
+
 struct AngeloBakePass {
   eScenePassType pass_type;
   int pass_filter;
@@ -123,6 +128,9 @@ struct AngeloBakePass {
    * took, the margin never extending them (in high to low a texel whose rays missed is outside the writer's mask,
    * so the margin fills it from its hit neighbours). */
   bool hits = false;
+  /* Angelo: single-session multi-AOV passes (AOV) and direct C++ low-poly geometry passes (LOW_POSITION, LOW_NORMAL). */
+  AngeloPassKind kind = AngeloPassKind::Standard;
+  std::string aov_name;
 };
 
 struct AngeloImageBaseline {
@@ -207,6 +215,12 @@ static thread_local const ID *bake_refreshing_image = nullptr;
 void angelo_bake_inputs_set_copy_restorer(AngeloBakeCopyRestoreFn fn)
 {
   bake_copy_restorer.store(fn, std::memory_order_release);
+}
+
+void angelo_bake_inputs_exit()
+{
+  std::scoped_lock lock(bake_inputs_mutex);
+  bake_inputs.clear();
 }
 
 static bool bake_owns_worker(const BakeInputWatch &watch)
@@ -723,6 +737,9 @@ struct BakeAPIRender {
   std::shared_ptr<Map<const ID *, AngeloImageBaseline>> angelo_baseline;
   AngeloPendingTiles *angelo_pending_tiles = nullptr;
   bool angelo_clear_pending = false;
+  /* Angelo: original margin_type before tangent-space NORMAL forces R_BAKE_EXTEND, so non-normal AOV/geometry
+   * companion passes in a multi-pass bake keep the caller's margin type and replay TextureMarginReplay. */
+  eBakeMarginType angelo_pass_margin_type = R_BAKE_EXTEND;
 };
 
 /* callbacks */
@@ -2903,6 +2920,35 @@ static void angelo_passes_parse(BakeAPIRender *bkr, const std::string &text)
           {SCE_PASS_EMIT, 0, image, image ? image->id.session_uid : 0, true, fields[1] == "HITS"});
       continue;
     }
+    if (fields.size() == 3 && fields[0] == "AOV" && !fields[1].empty()) {
+      Image *image = static_cast<Image *>(
+          BLI_findstring(&bkr->main->images, fields[2].c_str(), offsetof(ID, name) + 2));
+      bkr->angelo_passes.append({SCE_PASS_EMIT,
+                                 0,
+                                 image,
+                                 image ? image->id.session_uid : 0,
+                                 false,
+                                 false,
+                                 AngeloPassKind::Aov,
+                                 fields[1]});
+      continue;
+    }
+    if (fields.size() == 3 && (fields[0] == "LOW_POSITION" || fields[0] == "LOW_NORMAL") &&
+        fields[1].empty())
+    {
+      Image *image = static_cast<Image *>(
+          BLI_findstring(&bkr->main->images, fields[2].c_str(), offsetof(ID, name) + 2));
+      bkr->angelo_passes.append({SCE_PASS_EMIT,
+                                 0,
+                                 image,
+                                 image ? image->id.session_uid : 0,
+                                 false,
+                                 false,
+                                 fields[0] == "LOW_NORMAL" ? AngeloPassKind::LowNormal :
+                                                             AngeloPassKind::LowPosition,
+                                 ""});
+      continue;
+    }
     int type = 0;
     if (fields.size() != 3 ||
         !RNA_enum_value_from_identifier(rna_enum_bake_pass_type_items, fields[0].c_str(), &type))
@@ -3069,16 +3115,26 @@ static bool angelo_passes_check(const BakeAPIRender *bkr, ReportList *reports)
     BKE_report(reports, RPT_ERROR, "A multi-pass bake bakes onto one object");
     return false;
   }
-  if (bkr->angelo_passes[0].coverage) {
+  if (bkr->angelo_passes[0].coverage || bkr->angelo_passes[0].kind != AngeloPassKind::Standard) {
     BKE_report(reports, RPT_ERROR, "A multi-pass bake's first pass is a bake pass");
     return false;
   }
-  for (const AngeloBakePass &pass : bkr->angelo_passes) {
-    if (ELEM(pass.pass_type, SCE_PASS_NORMAL, SCE_PASS_UV)) {
+  const bool normal_primary = (bkr->angelo_passes[0].pass_type == SCE_PASS_NORMAL);
+  for (int idx = 0; idx < bkr->angelo_passes.size(); idx++) {
+    const AngeloBakePass &pass = bkr->angelo_passes[idx];
+    if (pass.pass_type == SCE_PASS_UV) {
       BKE_report(reports, RPT_ERROR, "A multi-pass bake takes no normal or UV pass");
       return false;
     }
-    if (pass.coverage) {
+    if (pass.pass_type == SCE_PASS_NORMAL && idx > 0) {
+      BKE_report(reports, RPT_ERROR, "A multi-pass bake takes no normal or UV pass");
+      return false;
+    }
+    if (normal_primary && idx > 0 && !pass.coverage && pass.kind == AngeloPassKind::Standard) {
+      BKE_report(reports, RPT_ERROR, "A multi-pass bake takes no normal or UV pass");
+      return false;
+    }
+    if (pass.coverage || pass.kind != AngeloPassKind::Standard) {
       continue;
     }
     if (!bake_pass_filter_check(pass.pass_type, pass.pass_filter, reports)) {
@@ -3151,8 +3207,9 @@ static bool angelo_pass_targets(const BakeAPIRender *bkr,
       return false;
     }
   }
-  /* A coverage pass: 1 or 0 in every component, never colour managed. */
-  targets->is_noncolor = pass.coverage || is_noncolor_pass(pass.pass_type);
+  /* A coverage, AOV or low-poly geometry pass: linear float data, never colour managed. */
+  targets->is_noncolor = pass.coverage || pass.kind != AngeloPassKind::Standard ||
+                         is_noncolor_pass(pass.pass_type);
   targets->channels_num = pass.coverage ? 4 : RE_pass_depth(pass.pass_type);
   targets->result = MEM_new_array_zeroed<float>(size_t(targets->channels_num) * targets->pixels_num,
                                                 "bake pass pixels");
@@ -3169,6 +3226,69 @@ static void angelo_coverage_fill(const BakeTargets &targets, const BakePixel *pi
     float *texel = targets.result + i * 4;
     texel[0] = texel[1] = texel[2] = texel[3] = value;
   }
+}
+
+/** Angelo: evaluate low-poly world position or world normal directly from the populated low-poly
+ * bake pixels and evaluated mesh in C++, avoiding two full Cycles bake sessions for high-to-low height. */
+static void angelo_low_geometry_fill(const BakeTargets &targets,
+                                     const BakePixel *pixels,
+                                     Mesh *mesh_eval,
+                                     const float mat_low[4][4],
+                                     const bool is_normal)
+{
+  const int tottri = poly_to_tri_count(mesh_eval->faces_num, mesh_eval->corners_num);
+  Array<int3> corner_tris(tottri);
+  const Span<float3> positions = mesh_eval->vert_positions();
+  const Span<int> corner_verts = mesh_eval->corner_verts();
+  bke::mesh::corner_tris_calc(positions, mesh_eval->faces(), corner_verts, corner_tris);
+  const Span<float3> corner_normals = is_normal ? mesh_eval->corner_normals() : Span<float3>{};
+  float imat_low[4][4];
+  if (is_normal) {
+    invert_m4_m4(imat_low, mat_low);
+  }
+  threading::parallel_for(IndexRange(targets.pixels_num), 4096, [&](const IndexRange range) {
+    for (const int64_t i : range) {
+      float *texel = targets.result + i * 4;
+      const BakePixel &px = pixels[i];
+      if (px.primitive_id < 0 || px.primitive_id >= tottri || px.is_margin) {
+        texel[0] = texel[1] = texel[2] = texel[3] = 0.0f;
+        continue;
+      }
+      const int3 &tri = corner_tris[px.primitive_id];
+      const float u = px.uv[0];
+      const float v = px.uv[1];
+      const float w = 1.0f - u - v;
+      if (is_normal) {
+        float n[3];
+        const float3 &n0 = corner_normals[tri[0]];
+        const float3 &n1 = corner_normals[tri[1]];
+        const float3 &n2 = corner_normals[tri[2]];
+        n[0] = u * n0[0] + v * n1[0] + w * n2[0];
+        n[1] = u * n0[1] + v * n1[1] + w * n2[1];
+        n[2] = u * n0[2] + v * n1[2] + w * n2[2];
+        mul_transposed_mat3_m4_v3(imat_low, n);
+        normalize_v3(n);
+        texel[0] = n[0];
+        texel[1] = n[1];
+        texel[2] = n[2];
+        texel[3] = 1.0f;
+      }
+      else {
+        float p[3];
+        const float3 &p0 = positions[corner_verts[tri[0]]];
+        const float3 &p1 = positions[corner_verts[tri[1]]];
+        const float3 &p2 = positions[corner_verts[tri[2]]];
+        p[0] = u * p0[0] + v * p1[0] + w * p2[0];
+        p[1] = u * p0[1] + v * p1[1] + w * p2[1];
+        p[2] = u * p0[2] + v * p1[2] + w * p2[2];
+        mul_m4_v3(mat_low, p);
+        texel[0] = p[0];
+        texel[1] = p[1];
+        texel[2] = p[2];
+        texel[3] = 1.0f;
+      }
+    }
+  });
 }
 
 /** A multi-pass bake's outcome on its first pass image, on the main thread once it ended: `angelo_bake_complete`
@@ -3248,6 +3368,7 @@ static bool angelo_bake_passes(const BakeAPIRender *bkr,
                                Object *ob_low,
                                Object *ob_low_eval,
                                Mesh *me_low_eval,
+                               Mesh *me_low_geom,
                                const BakeHighPolyData *highpoly,
                                const int highpoly_num,
                                const BakePixel *pixel_array_low,
@@ -3290,9 +3411,16 @@ static bool angelo_bake_passes(const BakeAPIRender *bkr,
   const int objects_num = bkr->is_selected_to_active ? highpoly_num : 1;
   /* Progress slots: one per (source, baked pass), then one for writing every pass. A pass k of n starts at k/(n+1). */
   BakeAPIRender *progress = const_cast<BakeAPIRender *>(bkr);
+  Vector<const char *> aov_names;
+  Vector<float *> aov_results;
   int baked_num = 0;
-  for (const AngeloBakePass &pass : bkr->angelo_passes) {
-    baked_num += pass.coverage ? 0 : 1;
+  for (int p = 0; p < passes_num; p++) {
+    const AngeloBakePass &pass = bkr->angelo_passes[p];
+    if (pass.kind == AngeloPassKind::Aov && ok) {
+      aov_names.append(pass.aov_name.c_str());
+      aov_results.append(targets[p].result);
+    }
+    baked_num += (pass.coverage || pass.kind != AngeloPassKind::Standard) ? 0 : 1;
   }
   const float slots = float(objects_num * baked_num + 1);
   int slot = 0;
@@ -3306,6 +3434,9 @@ static bool angelo_bake_passes(const BakeAPIRender *bkr,
       if (pass.coverage) {
         continue; /* No engine bakes it: #angelo_coverage_fill. */
       }
+      if (pass.kind != AngeloPassKind::Standard) {
+        continue; /* AOV passes ride on pass 0; low-poly geometry is evaluated directly in C++. */
+      }
       Object *object = bkr->is_selected_to_active ? highpoly[i].ob_eval : ob_low_eval;
       progress->angelo_progress_base = float(slot++) / slots;
       progress->angelo_progress_span = 1.0f / slots;
@@ -3316,16 +3447,33 @@ static bool angelo_bake_passes(const BakeAPIRender *bkr,
       for (int k = 0; k < targets[p].images_num; k++) {
         targets[p].images[k].render_layer_name[0] = '\0';
       }
-      ok = RE_bake_engine(re,
-                          depsgraph,
-                          object,
-                          bkr->is_selected_to_active ? i : 0,
-                          bkr->is_selected_to_active ? pixel_array_high : pixel_array_low,
-                          &targets[p],
-                          pass.pass_type,
-                          pass.pass_filter,
-                          targets[p].result,
-                          keep);
+      if (p == 0 && !aov_names.is_empty()) {
+        ok = RE_bake_engine(re,
+                            depsgraph,
+                            object,
+                            bkr->is_selected_to_active ? i : 0,
+                            bkr->is_selected_to_active ? pixel_array_high : pixel_array_low,
+                            &targets[p],
+                            pass.pass_type,
+                            pass.pass_filter,
+                            targets[p].result,
+                            keep,
+                            aov_names.data(),
+                            aov_results.data(),
+                            int(aov_names.size()));
+      }
+      else {
+        ok = RE_bake_engine(re,
+                            depsgraph,
+                            object,
+                            bkr->is_selected_to_active ? i : 0,
+                            bkr->is_selected_to_active ? pixel_array_high : pixel_array_low,
+                            &targets[p],
+                            pass.pass_type,
+                            pass.pass_filter,
+                            targets[p].result,
+                            keep);
+      }
       if (!ok) {
         BKE_reportf(reports,
                     RPT_ERROR,
@@ -3338,9 +3486,98 @@ static bool angelo_bake_passes(const BakeAPIRender *bkr,
   if (ok && bake_has_been_canceled(bkr)) {
     ok = false;
   }
+  /* Angelo: when pass 0 is NORMAL (multi-AOV PBR bake), convert its world-space normals to the
+   * requested space before writing. */
+  if (ok && bkr->angelo_passes[0].pass_type == SCE_PASS_NORMAL) {
+    switch (bkr->normal_space) {
+      case R_BAKE_SPACE_WORLD: {
+        if (!((bkr->normal_swizzle[0] == R_BAKE_POSX) && (bkr->normal_swizzle[1] == R_BAKE_POSY) &&
+              (bkr->normal_swizzle[2] == R_BAKE_POSZ)))
+        {
+          RE_bake_normal_world_to_world(pixel_array_low,
+                                        targets[0].pixels_num,
+                                        targets[0].channels_num,
+                                        targets[0].result,
+                                        bkr->normal_swizzle);
+        }
+        break;
+      }
+      case R_BAKE_SPACE_OBJECT: {
+        RE_bake_normal_world_to_object(pixel_array_low,
+                                       targets[0].pixels_num,
+                                       targets[0].channels_num,
+                                       targets[0].result,
+                                       ob_low_eval,
+                                       bkr->normal_swizzle);
+        break;
+      }
+      case R_BAKE_SPACE_TANGENT: {
+        if (bkr->is_selected_to_active) {
+          RE_bake_normal_world_to_tangent(pixel_array_low,
+                                          targets[0].pixels_num,
+                                          targets[0].channels_num,
+                                          targets[0].result,
+                                          me_low_eval,
+                                          bkr->normal_swizzle,
+                                          ob_low_eval->object_to_world().ptr());
+        }
+        else {
+          Mesh *me_nores = nullptr;
+          ModifierData *md = nullptr;
+          ModifierMode mode = ModifierMode(0);
+          Array<BakePixel> nores_pixels;
+          const BakePixel *tangent_pixels = pixel_array_low;
+
+          BKE_object_eval_reset(ob_low_eval);
+          md = BKE_modifiers_findby_type(ob_low_eval, eModifierType_Multires);
+          if (md) {
+            mode = md->mode;
+            md->mode &= ~eModifierMode_Render;
+            me_nores = BKE_mesh_new_from_object(nullptr, ob_low_eval, false, false, true);
+            if (me_nores->uv_map_names().is_empty()) {
+              BKE_reportf(reports,
+                          RPT_ERROR,
+                          "No UV map found in the evaluated object \"%s\"",
+                          ob_low->id.name + 2);
+              BKE_id_free(nullptr, &me_nores->id);
+              md->mode = mode;
+              ok = false;
+              break;
+            }
+            nores_pixels.reinitialize(targets[0].pixels_num);
+            bake_targets_populate_pixels(bkr, &targets[0], ob_low, me_nores, nores_pixels.data());
+            tangent_pixels = nores_pixels.data();
+          }
+          RE_bake_normal_world_to_tangent(tangent_pixels,
+                                          targets[0].pixels_num,
+                                          targets[0].channels_num,
+                                          targets[0].result,
+                                          me_nores ? me_nores : me_low_eval,
+                                          bkr->normal_swizzle,
+                                          ob_low_eval->object_to_world().ptr());
+          if (md) {
+            BKE_id_free(nullptr, &me_nores->id);
+            md->mode = mode;
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
   for (int p = 0; p < passes_num && ok; p++) {
     if (bkr->angelo_passes[p].coverage) {
       angelo_coverage_fill(targets[p], bkr->is_selected_to_active ? pixel_array_high : pixel_array_low);
+    }
+    else if (bkr->angelo_passes[p].kind == AngeloPassKind::LowPosition ||
+             bkr->angelo_passes[p].kind == AngeloPassKind::LowNormal)
+    {
+      angelo_low_geometry_fill(targets[p],
+                               pixel_array_low,
+                               me_low_geom,
+                               ob_low_eval->object_to_world().ptr(),
+                               bkr->angelo_passes[p].kind == AngeloPassKind::LowNormal);
     }
   }
   /* Every pass writes into images of the same tiles, sizes and texels: the margin around the faces is found for the
@@ -3356,14 +3593,18 @@ static bool angelo_bake_passes(const BakeAPIRender *bkr,
     }
     BakeAPIRender pass_bkr = *bkr;
     pass_bkr.angelo_margins = &margins;
+    pass_bkr.pass_type = bkr->angelo_passes[p].pass_type;
+    pass_bkr.pass_filter = bkr->angelo_passes[p].pass_filter;
+    pass_bkr.margin_type = (pass_bkr.pass_type == SCE_PASS_NORMAL &&
+                            bkr->normal_space == R_BAKE_SPACE_TANGENT) ?
+                               R_BAKE_EXTEND :
+                               bkr->angelo_pass_margin_type;
     if (bkr->angelo_passes[p].hits) {
       pass_bkr.margin = 0; /* The hits as the bake found them, before any margin. */
     }
     if (bkr->angelo_passes[p].coverage) {
       pass_bkr.is_clear = true; /* A mask replaces its whole buffer: no earlier value stays at a texel it skips. */
     }
-    pass_bkr.pass_type = bkr->angelo_passes[p].pass_type;
-    pass_bkr.pass_filter = bkr->angelo_passes[p].pass_filter;
     ok = bake_targets_output(
         &pass_bkr, &targets[p], ob_low, ob_low_eval, me_low_eval, const_cast<BakePixel *>(pixel_array_low), reports);
     for (const uint32_t uid : pass_bkr.angelo_stale) { /* The pass's copy collected them: the bake's own. */
@@ -3919,6 +4160,8 @@ static bool bake(const BakeAPIRender *bkr,
                               ob_low,
                               ob_low_eval,
                               me_low_eval,
+                              (ob_cage == nullptr && me_cage_eval != nullptr) ? me_cage_eval :
+                                                                                me_low_eval,
                               highpoly,
                               highpoly_num,
                               pixel_array_low,
@@ -3955,6 +4198,7 @@ static bool bake(const BakeAPIRender *bkr,
                               depsgraph,
                               ob_low,
                               ob_low_eval,
+                              me_low_eval,
                               me_low_eval,
                               nullptr,
                               0,
@@ -4225,6 +4469,7 @@ static void bake_init_api_data(wmOperator *op, bContext *C, BakeAPIRender *bkr)
     bkr->save_mode = R_BAKE_SAVE_INTERNAL;
   }
 
+  bkr->angelo_pass_margin_type = bkr->margin_type;
   if (((bkr->pass_type == SCE_PASS_NORMAL) && (bkr->normal_space == R_BAKE_SPACE_TANGENT)) ||
       bkr->pass_type == SCE_PASS_UV)
   {

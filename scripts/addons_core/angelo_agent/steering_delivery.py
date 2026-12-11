@@ -72,11 +72,15 @@ def with_steers(prompt, texts):
     return prompt + "".join("\n\n" + STEER_HEADING + "\n" + text for text in texts)
 
 
+def _steer_payload(item):
+    return {"id": item.id, "text": item.text, **({"from_plan": True} if getattr(item, "from_plan", False) else {})}
+
+
 def shown(context, items):
     """A host-written round carrying ``items`` was written: their rows go in now, before its answer."""
     inbox = _inbox(context)
     for item in inbox.mark(items, shown=True) if inbox is not None and items else ():
-        context.emit("steer_shown", {"id": item.id, "text": item.text})
+        context.emit("steer_shown", _steer_payload(item))
 
 
 def settle(context, items, answered):
@@ -93,7 +97,7 @@ def settle(context, items, answered):
         gone = inbox.delivered(reached)
         for item in gone:
             if not item.shown:
-                context.emit("steer_shown", {"id": item.id, "text": item.text})
+                context.emit("steer_shown", _steer_payload(item))
         _count(context, len(gone))
 
 
@@ -168,7 +172,7 @@ def codex_event(context, method, params, plan=None):
     if method in MODEL_OUTPUT or method == "item/started" and kind in MODEL_ITEMS:
         read = [entry for entry in inbox.delivering() if getattr(entry, "seen", False)]
         for entry in inbox.delivered(read):
-            context.emit("steer_shown", {"id": entry.id, "text": entry.text})
+            context.emit("steer_shown", _steer_payload(entry))
         _count(context, len(read))
         if read and plan is not None:
             plan.steered = len(plan.messages)

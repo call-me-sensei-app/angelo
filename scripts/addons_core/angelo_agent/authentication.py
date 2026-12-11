@@ -133,19 +133,20 @@ class NativeAuthentication:
 
     def start(self, mode, settings, state_dir, login=False, identity=None, api_key="", continuation=None):
         owned_paths.require_writable(Path(state_dir)).mkdir(parents=True, exist_ok=True, mode=0o700)
-        gemini = mode == GEMINI   # No sign-in command: the ACP exchange of antigravity_signin, on this thread too.
-        if gemini and api_key:
+        from .provider_registry import GENAI, is_mcp
+        gemini, mcp = mode == GEMINI, is_mcp(mode)
+        if (gemini or mcp) and api_key:
             raise ValueError("API keys are configured separately from subscription sign-in")
         if api_key:
             from . import credential_binding
             api_key = credential_binding.clean_key(api_key, mode=mode)
-        if (login or api_key) and not gemini:   # A sign-in uses the personal connection (Gemini's checks its own):
-            from .connection_access import personal_refusal_now   # refused, its status says why; nothing raises
-            if (refusal := personal_refusal_now()) is not None:   # through a modal (2.2.0 final audit). A status
-                with self.lock:                                    # check reads only and runs as before.
+        if (login or api_key or mcp) and not gemini:
+            from .connection_access import personal_refusal_now
+            if (refusal := personal_refusal_now(GENAI if mcp else None)) is not None:
+                with self.lock:
                     self.status[identity or mode] = refusal
                 return None
-        command, env = (None, None) if gemini else native_auth_command(mode, settings, state_dir, login, bool(api_key))
+        command, env = (None, None) if (gemini or mcp) else native_auth_command(mode, settings, state_dir, login, bool(api_key))
         identity = identity or mode
         with self.lock:
             if identity in self.running or self.closed:
@@ -158,19 +159,28 @@ class NativeAuthentication:
             self._cancelled.pop(identity, None)
             self.modes[identity] = mode
             self.running.add(identity)
-            self.status[identity] = "Saving API credential…" if api_key else "Complete sign-in in your browser…" if login else "Checking native sign-in…"
+            from .display_text import Text
+            from .ui_text import n_
+            self.status[identity] = ("Saving API credential…" if api_key
+                                     else "Complete sign-in in your browser…" if login
+                                     else Text(n_("Checking MCP connection…")) if mcp else "Checking native sign-in…")
 
         def run():
             process, status, logged_in = None, "Native runtime unavailable; check its executable path", False
             try:
                 with self.lock:
                     cancelled = self.closed or self._cancelled.get(identity) == attempt
-                if not cancelled and gemini:
+                if not cancelled and (gemini or mcp):
                     def stopped():   # Cancel, close or a newer attempt: its mark is never published.
                         with self.lock:
                             return (self.closed or self._cancelled.get(identity) == attempt
                                     or self._attempts.get(identity) != attempt)
-                    status, logged_in = gemini_exchange(settings, state_dir, login, stopped)
+                    if mcp:
+                        from . import mcp_sessions
+                        rec = settings.get("record") or {"id": identity, "mode": mode}
+                        status, logged_in = mcp_sessions.exchange(rec, settings.get("auth_directory") or state_dir, login, stopped)
+                    else:
+                        status, logged_in = gemini_exchange(settings, state_dir, login, stopped)
                 elif not cancelled:
                     # Provider-owned browser flow; cancellation never closes a browser window.
                     process = launch(command, env=env, cwd=str(state_dir), stdin=subprocess.PIPE if api_key else subprocess.DEVNULL,
@@ -230,6 +240,11 @@ class NativeAuthentication:
                 if self.modes.get(identity) == GEMINI and (cancelled or logged_in):   # Applied under Cancel's fence:
                     from . import antigravity_signin                                   # a sign-in it published is
                     antigravity_signin.settle(identity, keep=logged_in)               # kept, or withdrawn if cancelled.
+                elif cancelled and self.modes.get(identity):
+                    from .provider_registry import is_mcp
+                    if is_mcp(self.modes[identity]):
+                        from . import mcp_sessions
+                        mcp_sessions.settle(identity, keep=False)
             changes.append(AuthChange(identity, logged_in, attempt))
 
     def cancel(self, identity, *, attempt=None):
@@ -243,9 +258,14 @@ class NativeAuthentication:
             if process and process.poll() is None:
                 process.terminate()
             gemini = self.modes.get(identity) == GEMINI
+            from .provider_registry import is_mcp
+            mcp = bool(self.modes.get(identity) and is_mcp(self.modes[identity]))
         if gemini:   # Its ACP processes are antigravity_signin's own: they end too.
             from . import antigravity_signin
             antigravity_signin.end_attempts(identity)
+        if mcp:
+            from . import mcp_sessions
+            mcp_sessions.end_attempts(identity)
         return current is not None or process is not None
 
     def close(self):
@@ -254,8 +274,9 @@ class NativeAuthentication:
             for process in self.processes.values():
                 if process.poll() is None:
                     process.terminate()
-        from . import antigravity_signin
+        from . import antigravity_signin, mcp_sessions
         antigravity_signin.end_all()
+        mcp_sessions.end_all(clear_sessions=True)
 
 
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)

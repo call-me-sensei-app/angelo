@@ -802,8 +802,9 @@ def refusals_case():
             job.cancel()
         contact.objects.unlink(heavy)
 
-    # SHOULD 4 & tk-flesh10 SHOULD 5: First-in-stack Flesh Apply + object_place_on_surface with Fit Length Array
-    # collider leaves live mesh, modifier stack, and location intact:
+    # SHOULD 4 & tk-flesh10 SHOULD 5: First-in-stack Flesh Apply + object_place_on_surface with an unstageable
+    # collider (Array with start_cap; first-modifier FIT_LENGTH alone is bounded in 2.4.0) leaves live mesh,
+    # modifier stack, and location intact:
     body.modifiers.remove(smooth)
     body.modifiers.new("Flesh", "FLESH").collection = contact
     floor = grid(live, "Floor Plane", size=4.0, cuts=2)
@@ -812,6 +813,7 @@ def refusals_case():
     arr_col.location.z = 1.05
     arr_mod = arr_col.modifiers.new("Array", "ARRAY")
     arr_mod.fit_type = "FIT_LENGTH"
+    arr_mod.start_cap = floor
     window.view_layer.update()
     vertices = len(body.data.vertices)
     orig_mesh = body.data

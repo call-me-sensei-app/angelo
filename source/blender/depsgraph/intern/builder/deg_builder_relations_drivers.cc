@@ -111,7 +111,7 @@ bool DriverDescriptor::resolve_rna()
       id_ptr_, fcu_->rna_path().c_str(), &pointer_rna_, &property_rna_);
 }
 
-static bool is_reachable(const Node *const from, const Node *const to)
+static bool is_reachable(const LinkedNode *const from, const LinkedNode *const to)
 {
   if (from == to) {
     return true;
@@ -119,12 +119,12 @@ static bool is_reachable(const Node *const from, const Node *const to)
 
   /* Perform a graph walk from 'to' towards its incoming connections.
    * Walking from 'from' towards its outgoing connections is 10x slower on the Spring rig. */
-  std::deque<const Node *> queue;
-  Set<const Node *> seen;
+  std::deque<const LinkedNode *> queue;
+  Set<const LinkedNode *> seen;
   queue.push_back(to);
   while (!queue.empty()) {
     /* Visit the next node to inspect. */
-    const Node *visit = queue.back();
+    const LinkedNode *visit = queue.back();
     queue.pop_back();
 
     if (visit == from) {
@@ -133,7 +133,7 @@ static bool is_reachable(const Node *const from, const Node *const to)
 
     /* Queue all incoming relations that we haven't seen before. */
     for (Relation *relation : visit->inlinks) {
-      const Node *prev_node = relation->from;
+      const LinkedNode *prev_node = relation->from;
       if (seen.add(prev_node)) {
         queue.push_back(prev_node);
       }
@@ -224,12 +224,12 @@ void DepsgraphRelationBuilder::build_driver_relations(IDNode *id_node)
            *     A -> B -> C
            * and investigating a potential connection C->A. Because A->C is an
            * existing transitive connection, adding C->A would create a cycle. */
-          if (is_reachable(op_to, op_from)) {
+          if (is_reachable(op_to->get_exit_operation(), op_from->get_entry_operation())) {
             continue;
           }
 
           /* No need to directly connect this node if there is already a transitive connection. */
-          if (is_reachable(op_from, op_to)) {
+          if (is_reachable(op_from->get_exit_operation(), op_to->get_entry_operation())) {
             break;
           }
         }

@@ -224,7 +224,11 @@ def dispatch(context, controller, state, action, value):
         current = _drafts(context.area)
         text = _edit_text(plan, index) if not current.strip() else current.rstrip() + "\n\n" + _edit_text(plan, index)
         _drafts(context.area, (text, len(text)))   # The caret is a character index (drafts).
-        controller.set_options(plan_draft=S.edit_mark(call_id, plan, index))   # The draft's provenance (S2, N2b).
+        existing = ((controller.state.get("options") or {}).get("plan_draft")
+                    if isinstance(getattr(controller, "state", None), dict) else None)
+        prior = existing if (current.strip() and S.marked(existing, current)) else None
+        mark = S.merge_marks(prior, S.edit_mark(call_id, plan, index, draft=text), draft=text)
+        controller.set_options(plan_draft=mark)   # Bound to this draft text (MUST 5).
         return True
     if action == GO:   # The grant operator, in this press's own C scope (grant_guard.by_click opened it).
         call_id, index, setting = value

@@ -32,6 +32,8 @@ FRAME_LABELS = {"video_first": n_("First frame"), "video_last": n_("Last frame")
 ADD_FRAME = {"video_first": n_("Add first frame…"), "video_last": n_("Add last frame…")}
 PRIVACY = n_("Frames and references upload to fal (unlisted links) when you generate.")
 INLINE = n_("Images go to BytePlus inside the request; nothing is uploaded elsewhere.")   # byteplus_video's way.
+INLINE_ALIBABA = n_("Images go to Alibaba Model Studio inside the request; nothing is uploaded elsewhere.")
+INLINE_HIGGSFIELD = n_("Images go to Higgsfield inside the request; nothing is uploaded elsewhere.")
 RENDERING = n_("Rendering the camera's view…")
 NOT_RENDERED = n_("The camera's view couldn't be rendered")
 REFERENCE_VIDEO = n_("Reference video")
@@ -120,7 +122,7 @@ def rate_note(mode, model, resolution=""):
     providers (Seedance on fal and on BytePlus) reads side by side; "" when the price is unknown."""
     if not fal_models.is_video_model(model):
         return ""
-    found = fal_models.capabilities(model, fal_models.TEXT)
+    found = fal_models.capabilities(model, fal_models.TEXT) or fal_models.capabilities(model, fal_models.REFERENCE)
     resolution = resolution if resolution in found["resolutions"] else fal_models.defaults(model)["resolution"]
     per_second = flow_prices.rate(mode, model, resolution)
     if per_second is None:
@@ -193,7 +195,7 @@ def frames(state, model, px, cw, top):
         button(state, (px, top, fit(iface_("Image"), 12, True, 90), 30), iface_("Image"), "reference", icon="plus")
         top = studio_media_tiles.reference_tiles(state, px, cw, top)
     top -= 22
-    privacy = {"BYTEPLUS": INLINE, "FAL": PRIVACY}.get(provider(model))   # None: no provider named, nothing said.
+    privacy = {"BYTEPLUS": INLINE, "ALIBABA": INLINE_ALIBABA, "HIGGSFIELD": INLINE_HIGGSFIELD, "FAL": PRIVACY}.get(provider(model))
     if privacy:
         top -= paragraph(iface_(privacy), px, top, cw, 10, MUTED, 3) - 12
     return top

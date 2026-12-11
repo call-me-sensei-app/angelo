@@ -34,6 +34,9 @@ EVALUATION_SETTINGS = SUBDIVISION_SETTINGS + TIME_SETTINGS   # RenderSettings, i
 # Per vertex the total is 3*C + (2*C+2)*2*C + C*(1+C), or C*(5*C+8).
 CONTACT_PASS_SCANS, EXIT_STEPS_PER_COLLIDER, EXIT_EXTRA_STEPS = 3, 2, 2
 EXIT_SCANS_PER_STEP, FALLBACK_NEAREST_PER_COLLIDER, FALLBACK_SCANS_PER_COLLIDER = 2, 1, 1
+# Conservative weight for cheap AABB rejections (inside_bounds / segment box test, 6 float compares)
+# versus heavy BVH queries (BLI_bvhtree_find_nearest / BLI_bvhtree_ray_cast): 16 box rejects = 1 check.
+AABB_CHECK_DIVISOR = 16
 
 
 def flesh_contact_checks(vertices, colliders):
@@ -42,6 +45,60 @@ def flesh_contact_checks(vertices, colliders):
     checks_per_collider = (CONTACT_PASS_SCANS + exit_steps * EXIT_SCANS_PER_STEP
                            + FALLBACK_NEAREST_PER_COLLIDER + FALLBACK_SCANS_PER_COLLIDER * colliders)
     return vertices * colliders * checks_per_collider
+
+
+def flesh_contact_checks_culled(vertices, total_colliders, pass1_colliders,
+                                blocking_colliders=None, pass3_colliders=None):
+    """Per-collider AABB culling-aware contact charge bound matching ``MOD_flesh.cc``'s ``deform_contact``.
+
+    * When ``pass1_colliders == 0`` (no collider overlaps Pass 1's expanded body AABB): Pass 1 rejects every
+      collider at ``inside_bounds`` (0 BVH queries), ``contact`` is empty, and Passes 2 & 3 never execute.
+      Charges ``vertices * total_colliders`` (linear in collider count).
+    * When ``pass1_colliders > 0``: charges full weight (1) for every possible BVH query (``pass1_colliders``
+      in Pass 1, ``blocking_colliders`` in Pass 3 entry and fallback outer, ``pass3_colliders`` in Pass 3
+      exit rays/clearance and fallback ``judge_clearance``) plus ``ceil(aabb_rejects / AABB_CHECK_DIVISOR)``
+      for every AABB rejection loop iteration across Passes 1, 2 and 3.
+    * When all colliders can overlap in every pass (or bounds are statically unprovable), reduces exactly to
+      ``flesh_contact_checks(vertices, total_colliders)``.
+    """
+    if total_colliders <= 0 or vertices <= 0:
+        return 0
+    k1 = max(0, min(pass1_colliders, total_colliders))
+    if k1 == 0:
+        return vertices * total_colliders
+    kb = total_colliders if blocking_colliders is None else max(k1, min(blocking_colliders, total_colliders))
+    k3 = total_colliders if pass3_colliders is None else max(kb, min(pass3_colliders, total_colliders))
+    if k1 == total_colliders and kb == total_colliders and k3 == total_colliders:
+        return flesh_contact_checks(vertices, total_colliders)
+    exit_steps = EXIT_STEPS_PER_COLLIDER * total_colliders + EXIT_EXTRA_STEPS
+    bvh_per_vertex = (
+        k1
+        + kb
+        + exit_steps * EXIT_SCANS_PER_STEP * k3
+        + kb * (FALLBACK_NEAREST_PER_COLLIDER + FALLBACK_SCANS_PER_COLLIDER * k3)
+    )
+    aabb_per_vertex = (
+        (total_colliders - k1)
+        + total_colliders
+        + (total_colliders - kb)
+        + exit_steps * EXIT_SCANS_PER_STEP * (total_colliders - k3)
+        + (total_colliders - kb)
+        + kb * (total_colliders - k3)
+    )
+    culled_cost = (aabb_per_vertex + AABB_CHECK_DIVISOR - 1) // AABB_CHECK_DIVISOR
+    return min(flesh_contact_checks(vertices, total_colliders),
+               vertices * (bvh_per_vertex + culled_cost))
+
+
+def flesh_contact_checks_for_modifier(body, modifier, members, vertices, count):
+    """Compute the culling-aware contact charge for ``body``'s ``modifier`` against ``members``."""
+    if count <= 0 or vertices <= 0:
+        return 0
+    from .flesh_bounds import classify_flesh_colliders
+    total, k1, kb, k3 = classify_flesh_colliders(body, modifier, members, COLLIDER_KINDS)
+    if total <= 0:
+        return 0
+    return flesh_contact_checks_culled(vertices, total, k1, kb, k3)
 
 
 def free_profile_handles(modifier):
@@ -75,16 +132,30 @@ def collider_modifier_problem(modifier):
     return None
 
 
-def collider_modifier_factor(obj, modifier, subdivision_factor, bevel_factor, first=False, extents=None):
+def collider_modifier_factor(obj, modifier, subdivision_factor, bevel_factor, first=False, extents=None,
+                             *, box=None, exact=False):
     """``(factor, replaced)``: how many times ``modifier`` (``collider_modifier_problem`` passed) can grow ``obj``'s
     loop-scale bound ``max(V, 2E, 4F, L)``, from the counts Blender builds, or the bound a Remesh can replace it with
     (``first``: no enabled modifier before it in the stack being charged). A Remesh can also pass its input through
     (MOD_remesh returns it when the grid fails), so the caller keeps the larger of the two. ``extents`` shares a
-    Voxel Remesh's input extents within one pass. Refuses a setting past the bounded capability."""
+    Voxel Remesh's input extents within one pass. ``box``/``exact`` carry propagated local-space extents from earlier
+    modifiers when available. Refuses a setting past the bounded capability."""
     kind = modifier.type
     if kind == "REMESH":
-        return 1, _remesh_bound(obj, modifier, first, {} if extents is None else extents)
-    return _factor(obj, modifier, subdivision_factor, bevel_factor), None
+        return 1, _remesh_bound(obj, modifier, first, {} if extents is None else extents, box=box)
+    return _factor(obj, modifier, subdivision_factor, bevel_factor, first=first, extents=extents,
+                   box=box, exact=exact), None
+
+
+def _stack_needs_extents(obj):
+    for mod in obj.modifiers:
+        if not (getattr(mod, "show_viewport", True) or getattr(mod, "show_render", True)):
+            continue
+        if mod.type == "REMESH" and getattr(mod, "mode", "VOXEL") == "VOXEL":
+            return True
+        if mod.type == "ARRAY" and getattr(mod, "fit_type", "FIXED_COUNT") != "FIXED_COUNT":
+            return True
+    return False
 
 
 def collider_stack_bound(obj, base, subdivision_factor, bevel_factor, limit, refuse):
@@ -92,15 +163,38 @@ def collider_stack_bound(obj, base, subdivision_factor, bevel_factor, limit, ref
     stage) and the render stack (the live collider renders), each over its enabled modifiers in order (tk-flesh4
     MUST 2: a Remesh off in the viewport passes the Subdivision after it the whole input). ``refuse()`` past
     ``limit``."""
+    from .flesh_bounds import EMPTY, local_mesh_extents, propagate_modifier_box, world_matrix
+
     extents, bounds = {}, []
+    track_box = _stack_needs_extents(obj)
+    base_box, base_exact, obj_world = None, False, None
+    if track_box and not virtual_deform(obj):
+        has_voxel = any(m.type == "REMESH" and getattr(m, "mode", "VOXEL") == "VOXEL"
+                        and (getattr(m, "show_viewport", True) or getattr(m, "show_render", True))
+                        for m in obj.modifiers)
+        base_box, base_exact = local_mesh_extents(obj, strict_keys=has_voxel)
+        obj_world = world_matrix(obj)
     for visible in ("show_viewport", "show_render"):
         bound, first = base, True
-        for modifier in obj.modifiers:
+        cur_box, cur_exact = base_box, base_exact
+        for modifier in getattr(obj, "modifiers", None) or ():
             if not getattr(modifier, visible, True):
                 continue
-            factor, replaced = collider_modifier_factor(obj, modifier, subdivision_factor, bevel_factor,
-                                                        first=first, extents=extents)
+            factor, replaced = collider_modifier_factor(
+                obj, modifier, subdivision_factor, bevel_factor,
+                first=first, extents=extents, box=cur_box, exact=cur_exact)
             bound = max(bound, replaced if replaced is not None else 0) * factor
+            if track_box and cur_box is not None:
+                if modifier.type == "REMESH":
+                    cur_box, cur_exact = None, False
+                elif modifier.type == "ARRAY":
+                    cur_box, cur_exact = propagate_modifier_box(
+                        obj, modifier, cur_box, cur_exact, obj_world=obj_world, array_count=factor)
+                else:
+                    cur_box, cur_exact = propagate_modifier_box(
+                        obj, modifier, cur_box, cur_exact, obj_world=obj_world)
+            elif track_box and cur_box == EMPTY:
+                pass
             first = False
             if bound > limit:
                 refuse()
@@ -116,131 +210,72 @@ def virtual_deform(obj):
             and getattr(obj, "parent_type", "OBJECT") not in {"OBJECT", "VERTEX", "VERTEX_3", "BONE"})
 
 
-def _remesh_bound(obj, modifier, first, extents):
-    """Voxel: <= 3 quads/cell over local extents padded by 4 cells per axis; octree: fixed ``2^depth`` grid."""
+def _remesh_bound(obj, modifier, first, extents, *, box=None):
+    """Voxel: <= 3 quads/cell over local extents padded by 4 cells per axis; octree: fixed ``2^depth`` grid.
+
+    Admits Voxel Remesh as the first enabled modifier OR after an extent-bounded modifier prefix (e.g. Mirror,
+    Subdivision Surface, pure-translation Array, Triangulate, Edge Split, Decimate UNSUBDIV/DISSOLVE, Weld, Mask,
+    Build, Smooth with factor in [0, 1]); refuses after extent-unbounded modifiers or virtual parent deformation.
+    """
     import math
+    from .flesh_bounds import EMPTY
     from .refusal_codes import RefusalError
     name = obj.name[:64]
     if modifier.mode != "VOXEL":
-        return 12 * (2 ** modifier.octree_depth + 1) ** 3
-    if not first or virtual_deform(obj):
+        depth = int(modifier.octree_depth)
+        if depth < 0:
+            raise RefusalError("FLESH collider %r: Remesh octree depth must be non-negative" % name, code="VALIDATION")
+        if depth > 20:
+            raise RefusalError("FLESH collider %r: Remesh octree depth exceeds the bounded native capability" % name,
+                               code="LIMIT_EXCEEDED")
+        return 12 * (2 ** depth + 1) ** 3
+    if virtual_deform(obj) or (not first and box is None):
         raise RefusalError("FLESH collider %r: a Voxel Remesh after other modifiers (or after its parent deforms it) "
                            "is not supported in this version (its input's extents are not known before evaluation)"
                            % name, code="UNSUPPORTED")
-    if not modifier.voxel_size > 0:
-        raise RefusalError("FLESH collider %r: Remesh voxel size must be positive" % name, code="VALIDATION")
-    if "box" not in extents:
-        extents["box"] = _local_extents(obj)
-    low, high = extents["box"]
+    voxel_size = getattr(modifier, "voxel_size", 0.0)
+    if (not isinstance(voxel_size, (int, float)) or isinstance(voxel_size, bool)
+            or not math.isfinite(voxel_size) or voxel_size <= 0.0):
+        raise RefusalError("FLESH collider %r: Remesh voxel size must be a finite positive number" % name,
+                           code="VALIDATION")
+    voxel_size = float(voxel_size)
+    if first:
+        if "box" not in extents:
+            extents["box"] = _local_extents(obj)
+        low, high = extents["box"]
+    elif box == EMPTY:
+        low, high = None, None
+    else:
+        low, high = box
     if low is None:
         return 0
     cells = 1
     for axis in range(3):
-        cells *= math.ceil((high[axis] - low[axis]) / modifier.voxel_size) + 4
+        lo_a, hi_a = float(low[axis]), float(high[axis])
+        if not (math.isfinite(lo_a) and math.isfinite(hi_a)):
+            raise RefusalError("FLESH collider %r: Remesh input extents are not finite" % name, code="VALIDATION")
+        span = hi_a - lo_a
+        if not math.isfinite(span) or span < 0.0:
+            raise RefusalError("FLESH collider %r: Remesh input extents are not finite" % name, code="VALIDATION")
+        try:
+            ratio = span / voxel_size
+        except OverflowError as err:
+            raise RefusalError("FLESH collider %r: Remesh voxel size is too small to bound safely" % name,
+                               code="LIMIT_EXCEEDED") from err
+        if not math.isfinite(ratio) or ratio > 1e9:
+            raise RefusalError("FLESH collider %r: Remesh voxel count exceeds the bounded native capability" % name,
+                               code="LIMIT_EXCEEDED")
+        cells *= math.ceil(ratio) + 4
     return 12 * cells
 
 
-def _coordinates(points):
-    import numpy
-    if hasattr(points, "foreach_get"):   # Blender's own float buffer, copied once.
-        values = numpy.empty(len(points) * 3, dtype=numpy.float32)
-        points.foreach_get("co", values)
-        return values.reshape(-1, 3).astype(numpy.float64)
-    return numpy.array([tuple(point.co) for point in points], dtype=numpy.float64).reshape(-1, 3)
+from .action_flesh_extents import (
+    _coordinates, _local_extents, _spline_positions, _vertex_group_weights,
+    curve_collider_work, surface_collider_work,
+)
 
 
-def _vertex_group_weights(obj, name, count):
-    """Blender's ``get_weights_array`` (key.cc:791): ``("full", None)`` when unnamed or missing on ``obj``;
-    ``("weights", col)`` from vertex weights; ``("uniform_0_or_1", None)`` when named group exists with no vertex
-    entries (dvert may be null -> 1 or empty -> 0); ``("hull", None)`` for stand-ins without ``vertex_groups``."""
-    import numpy
-    if not name:
-        return "full", None
-    groups = getattr(obj, "vertex_groups", None)
-    if groups is None:
-        return "hull", None
-    group = (groups.get(name) if hasattr(groups, "get")
-             else next((item for item in groups if getattr(item, "name", None) == name), None))
-    if group is None:
-        return "full", None
-    group_index, weights, has_any = group.index, numpy.zeros(count, dtype=numpy.float64), False
-    for index, vertex in enumerate(obj.data.vertices):
-        for item in getattr(vertex, "groups", ()):
-            has_any = True
-            if item.group == group_index:
-                weights[index] = item.weight
-                break
-    return ("weights", weights.reshape(-1, 1)) if has_any else ("uniform_0_or_1", None)
-
-
-def _local_extents(obj):
-    """``(low, high)`` per axis of the mesh a first Voxel Remesh receives in local space (key.cc), or ``(None, None)``.
-    Applies actual vertex group weights and Blender's missing-group full-weight fallback (tk-flesh9 MUST 2)."""
-    import numpy
-    from .refusal_codes import RefusalError
-    mesh = obj.data
-    count = len(mesh.vertices)
-    if not count:
-        return None, None
-    key = getattr(mesh, "shape_keys", None)
-    blocks = list(getattr(key, "key_blocks", None) or ()) if key is not None else []
-    if not blocks:
-        low = high = _coordinates(mesh.vertices)
-    elif getattr(obj, "show_only_shape_key", False):
-        locked = getattr(obj, "active_shape_key", None)
-        locked = key.reference_key if (locked is None or locked.mute) else locked
-        points = _coordinates(locked.data)
-        if getattr(locked, "vertex_group", "") and locked != key.reference_key:
-            kind, weights = _vertex_group_weights(obj, locked.vertex_group, count)
-            if kind == "full":
-                low = high = points
-            else:
-                base = _coordinates(key.reference_key.data)
-                if kind == "weights" and len(weights) == len(points):
-                    low = high = base + weights * (points - base)
-                elif kind == "uniform_0_or_1":
-                    span = numpy.maximum(points.max(axis=0) - points.min(axis=0), base.max(axis=0) - base.min(axis=0))
-                    return [0.0, 0.0, 0.0], span.tolist()
-                else:
-                    low, high = numpy.minimum(points, base), numpy.maximum(points, base)
-        else:
-            low = high = points
-    elif not key.use_relative:
-        if any(block.interpolation != "KEY_LINEAR" for block in blocks):
-            raise RefusalError("FLESH collider %r: a Voxel Remesh over absolute shape keys with curved "
-                               "interpolation is not supported in this version" % obj.name[:64], code="UNSUPPORTED")
-        low = high = _coordinates(blocks[0].data)
-        for block in blocks[1:]:
-            points = _coordinates(block.data)
-            low, high = numpy.minimum(low, points), numpy.maximum(high, points)
-    else:
-        reference = key.reference_key
-        base = _coordinates(reference.data)
-        low, high, uniform_terms, weight_cache = base.copy(), base.copy(), [], {}
-        for block in blocks:
-            if block == reference or block.mute or not block.value or block.relative_key is None:
-                continue
-            term = block.value * (_coordinates(block.data) - _coordinates(block.relative_key.data))
-            vg_name = getattr(block, "vertex_group", "")
-            if vg_name not in weight_cache:
-                weight_cache[vg_name] = _vertex_group_weights(obj, vg_name, count)
-            kind, weights = weight_cache[vg_name]
-            if kind == "full" or (kind == "weights" and len(weights) == len(term)):
-                delta = term if kind == "full" else weights * term
-                low, high = low + delta, high + delta
-            elif kind == "uniform_0_or_1":
-                uniform_terms.append(term)
-            else:
-                low, high = low + numpy.minimum(term, 0.0), high + numpy.maximum(term, 0.0)
-        if uniform_terms:
-            delta = sum(uniform_terms)
-            span = numpy.maximum(high.max(axis=0) - low.min(axis=0),
-                                 (high + delta).max(axis=0) - (low + delta).min(axis=0))
-            return [0.0, 0.0, 0.0], span.tolist()
-    return low.min(axis=0).tolist(), high.max(axis=0).tolist()
-
-
-def _factor(obj, modifier, subdivision_factor, bevel_factor):
+def _factor(obj, modifier, subdivision_factor, bevel_factor, *, first=False, extents=None, box=None, exact=False):
     from .refusal_codes import RefusalError
     kind, name = modifier.type, obj.name[:64]
     if kind in FIXED_FACTORS:
@@ -270,104 +305,12 @@ def _factor(obj, modifier, subdivision_factor, bevel_factor):
         return bevel_factor(modifier.segments,
                             (modifier.miter_outer, modifier.miter_inner) != ("MITER_SHARP", "MITER_SHARP"))
     if kind == "ARRAY":
-        if getattr(modifier, "start_cap", None) is not None or getattr(modifier, "end_cap", None) is not None:
-            raise RefusalError("FLESH collider %r: Array caps are not supported on a Flesh collider in this version"
-                               % name, code="UNSUPPORTED")
-        if modifier.fit_type != "FIXED_COUNT":
-            raise RefusalError("FLESH collider %r: an Array fitted to a length or a curve is not supported on a Flesh "
-                               "collider in this version" % name, code="UNSUPPORTED")
-        if modifier.count > MAX_COLLIDER_ARRAY_COUNT:
-            raise RefusalError("FLESH collider %r: Array count exceeds the bounded native capability (up to %d)"
-                               % (name, MAX_COLLIDER_ARRAY_COUNT), code="LIMIT_EXCEEDED")
-        return modifier.count
+        from .flesh_bounds import array_count_bound, local_mesh_extents
+        if modifier.fit_type != "FIXED_COUNT" and box is None and first and not virtual_deform(obj):
+            box, exact = local_mesh_extents(obj, strict_keys=False)
+        return array_count_bound(obj, modifier, box, exact)
     return 1   # A deform type: the vertex count and topology stay the input's.
 
-
-def curve_collider_work(obj):
-    """Modifier-free Curve collider loop-scale mesh bound from spline positions, ring points, caps, and emitted fills."""
-    from .refusal_codes import RefusalError
-    data, name = obj.data, obj.name[:64]
-    mode = getattr(data, "bevel_mode", "ROUND")
-    profile = data.bevel_object if mode == "OBJECT" else None
-    helpers = [helper for helper in (profile, data.taper_object) if helper is not None]
-    unsupported = ("its modifiers" if len(obj.modifiers) else
-                   "a profile bevel" if mode == "PROFILE" else
-                   "a bevel or taper object that is not a modifier-free Curve"
-                   if any(helper.type != "CURVE" or len(helper.modifiers) for helper in helpers) else None)
-    fill_mode = getattr(data, "fill_mode", "NONE")
-    two_d = getattr(data, "dimensions", "3D") == "2D" and fill_mode != "NONE"
-    if unsupported:
-        raise RefusalError("FLESH collider %r: a Curve collider with %s is not supported in this version"
-                           % (name, unsupported), code="UNSUPPORTED")
-    delaunay = getattr(data, "fill_solver", "CDT") != "SWEEP_LINE"
-    fill_side = lambda outline: 12 * (outline + (outline * (outline - 1) // 2 if delaunay else 0))
-    fill = lambda outline: 2 * fill_side(outline)
-    if profile is not None:   # Its outline's samples are each ring's points (curve_bevel_make_from_object); a
-        ring = max(1, sum(_spline_positions(profile.data, spline) for spline in profile.data.splines))   # taper
-        swept = (getattr(profile.data, "extrude", 0.0) == 0.0 and getattr(profile.data, "bevel_depth", 0.0) == 0.0
-                 and len(profile.data.splines) > 0)
-    else:   # object scales the rings it makes without adding any (tk-flesh4 MUST 6).
-        ring = 4 * (data.bevel_resolution + 1) + 2 if data.bevel_depth > 0 else (2 if data.extrude > 0 else 1)
-        swept = data.bevel_depth != 0.0 or data.extrude != 0.0
-    total, groups, cyclic_groups = 0, {}, {}
-    for spline in data.splines:
-        positions = _spline_positions(data, spline)
-        group = getattr(spline, "material_index", 0)
-        groups[group] = groups.get(group, 0) + positions
-        if getattr(spline, "use_cyclic_u", False):
-            cyclic_groups[group] = cyclic_groups.get(group, 0) + positions
-        total += 4 * positions * (ring + 2) + 10 * ring + 8   # Caps: two ring n-gons and their corners (Fable).
-        if profile is not None and getattr(data, "use_fill_caps", False) and not getattr(spline, "use_cyclic_u", False):
-            # Fill Caps fills the profile's outlines at each end of an open path, each end its own fill (displist.cc
-            # curve_to_displist), so a crossing profile is charged per end (review tk-flesh7 MUST 2).
-            total += 2 * fill(ring)
-    if two_d:
-        if swept:
-            # Sweep branch (displist.cc:170,247,1563): open profiles (and 2-sample cyclic Poly/Bezier -> DL_SEGM) fill.
-            def _open_profile(s):
-                if not getattr(s, "use_cyclic_u", False) or (getattr(s, "type", "") == "POLY" and len(s.points) == 2):
-                    return True
-                if getattr(s, "type", "") == "BEZIER" and len(s.bezier_points) == 2:
-                    r0 = max(getattr(s, "resolution_u", 1), 1)
-                    r = min(r0, getattr(profile.data, "render_resolution_u", 0) or r0)
-                    a, b = s.bezier_points
-                    return (1 if getattr(a, "handle_right_type", "") == "VECTOR" and getattr(b, "handle_left_type", "") == "VECTOR" else r) + (
-                        1 if getattr(b, "handle_right_type", "") == "VECTOR" and getattr(a, "handle_left_type", "") == "VECTOR" else r) == 2
-                return False
-            open_parts = sum(_open_profile(s) for s in profile.data.splines) if profile is not None else 1
-            sides = 2 if fill_mode == "BOTH" else (1 if fill_mode in ("FRONT", "BACK") else 0)
-            if open_parts and sides:
-                for outline in cyclic_groups.values():
-                    total += sides * fill_side(open_parts * outline)
-        else:
-            for outline in groups.values():
-                total += fill(outline)
-    return total
-
-
-def _spline_positions(data, spline):
-    """The points Blender samples along a curve spline: a Bezier's or NURBS's points times the larger of its viewport
-    and render resolutions (A4), plus one; a Poly's points."""
-    points = len(spline.bezier_points) if spline.type == "BEZIER" else len(spline.points)
-    if spline.type == "POLY":
-        return points
-    return points * max(spline.resolution_u, getattr(data, "render_resolution_u", 0) or 0, 1) + 1
-
-
-def surface_collider_work(obj):
-    """A modifier-free NURBS Surface collider's mesh bound: per spline a grid of ``nu × nv`` points (points times
-    the resolution along each direction, plus one), quads between them: ``4·nu·nv + 2·(nu + nv) + 8``."""
-    from .refusal_codes import RefusalError
-    if len(obj.modifiers):
-        raise RefusalError("FLESH collider %r: a Surface collider with modifiers is not supported in this version"
-                           % obj.name[:64], code="UNSUPPORTED")
-    total = 0
-    for spline in obj.data.splines:
-        data = obj.data   # Held at the larger of the viewport and render resolutions (A4).
-        nu = spline.point_count_u * max(1, spline.resolution_u, getattr(data, "render_resolution_u", 0) or 0) + 1
-        nv = spline.point_count_v * max(1, spline.resolution_v, getattr(data, "render_resolution_v", 0) or 0) + 1
-        total += 4 * nu * nv + 2 * (nu + nv) + 8
-    return total
 
 
 def collider_scene_settings(scene):
@@ -391,7 +334,7 @@ def scene_member_ids(scene, work):
 
 def object_collection_pointers(obj):
     """The registered modifier, field and collection links in this stack, in order, with nulls omitted."""
-    for modifier in obj.modifiers:
+    for modifier in getattr(obj, "modifiers", None) or ():
         for field in MODIFIER_OBJECT_COLLECTIONS.get(modifier.type, ()):
             collection = getattr(modifier, field, None)
             if collection is not None:

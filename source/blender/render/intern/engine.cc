@@ -298,6 +298,11 @@ static RenderResult *render_result_from_bake(
                               render_layer_add_pass(rr, rl, 1, "BakeSeed", "", "X", true) :
                               nullptr;
 
+  /* Angelo: additional color AOV passes captured in the same single bake pass. */
+  for (int a = 0; a < engine->bake.aov_num; a++) {
+    render_layer_add_pass(rr, rl, 4, engine->bake.aov_names[a], "", "RGBA", true);
+  }
+
   /* Fill render passes from bake pixel array, to be read by the render engine. */
   for (int ty = 0; ty < h; ty++) {
     size_t offset = ty * w;
@@ -397,6 +402,35 @@ static void render_result_to_bake(RenderEngine *engine, RenderResult *rr)
       pass_rect += channels_num;
       bake_result += channels_num;
       bake_pixel++;
+    }
+  }
+
+  /* Angelo: copy additional AOV passes captured alongside Combined in the same bake. */
+  for (int a = 0; a < engine->bake.aov_num; a++) {
+    RenderPass *apass = RE_pass_find_by_name(rl, engine->bake.aov_names[a], "");
+    if (!apass || !apass->ibuf || !apass->ibuf->float_data()) {
+      bake_result_misplaced(engine);
+      return;
+    }
+    float *aov_result = engine->bake.aov_results[a] + image->offset * 4;
+    for (int ty = 0; ty < h; ty++) {
+      const size_t offset = ty * w;
+      const size_t bake_offset = (y + ty) * image->width + x;
+
+      const float *src = apass->ibuf->float_data() + offset * 4;
+      const BakePixel *bake_pixel = pixels + bake_offset;
+      float *dst = aov_result + bake_offset * 4;
+
+      for (int tx = 0; tx < w; tx++) {
+        if (bake_pixel->primitive_id != -1 && bake_pixel->object_id == engine->bake.object_id &&
+            !bake_pixel->is_margin)
+        {
+          memcpy(dst, src, 4 * sizeof(float));
+        }
+        src += 4;
+        dst += 4;
+        bake_pixel++;
+      }
     }
   }
 }
@@ -889,7 +923,10 @@ bool RE_bake_engine(Render *re,
                     const eScenePassType pass_type,
                     const int pass_filter,
                     float result[],
-                    RenderEngine **kept_engine)
+                    RenderEngine **kept_engine,
+                    const char *const aov_names[],
+                    float *const aov_results[],
+                    const int aov_num)
 {
   RenderEngineType *type = RE_engines_find(re->r.engine);
   RenderEngine *engine;
@@ -952,6 +989,9 @@ bool RE_bake_engine(Render *re,
     engine->bake.pixels = pixel_array;
     engine->bake.result = result;
     engine->bake.object_id = object_id;
+    engine->bake.aov_names = aov_names;
+    engine->bake.aov_results = aov_results;
+    engine->bake.aov_num = aov_num;
     /* Angelo: which texels a result reached (#render_result_to_bake). A renderer that delivers none for some (a
      * scene whose sample range leaves the bake no samples, a tile never written) would leave them zero as if baked. */
     Array<bool> delivered(targets->pixels_num, false);
@@ -1592,7 +1632,10 @@ bool RE_engine_gpu_context_enable(RenderEngine *engine)
 {
   engine->gpu_restore_context = false;
   if (engine->use_drw_render_context) {
+    /* Lock after enabling, since the draw manager lock is taken first by the main thread when
+     * using the main context workaround. */
     DRW_render_context_enable(engine->re);
+    BLI_mutex_lock(&engine->blender_gpu_context_mutex);
     return true;
   }
   if (engine->system_gpu_context) {
@@ -1615,6 +1658,7 @@ bool RE_engine_gpu_context_enable(RenderEngine *engine)
 void RE_engine_gpu_context_disable(RenderEngine *engine)
 {
   if (engine->use_drw_render_context) {
+    BLI_mutex_unlock(&engine->blender_gpu_context_mutex);
     DRW_render_context_disable(engine->re);
   }
   else {
@@ -1633,25 +1677,15 @@ void RE_engine_gpu_context_disable(RenderEngine *engine)
 
 void RE_engine_gpu_context_lock(RenderEngine *engine)
 {
-  if (engine->use_drw_render_context) {
-    /* Locking already handled by the draw manager. */
-  }
-  else {
-    if (engine->system_gpu_context) {
-      BLI_mutex_lock(&engine->blender_gpu_context_mutex);
-    }
+  if (engine->use_drw_render_context || engine->system_gpu_context) {
+    BLI_mutex_lock(&engine->blender_gpu_context_mutex);
   }
 }
 
 void RE_engine_gpu_context_unlock(RenderEngine *engine)
 {
-  if (engine->use_drw_render_context) {
-    /* Locking already handled by the draw manager. */
-  }
-  else {
-    if (engine->system_gpu_context) {
-      BLI_mutex_unlock(&engine->blender_gpu_context_mutex);
-    }
+  if (engine->use_drw_render_context || engine->system_gpu_context) {
+    BLI_mutex_unlock(&engine->blender_gpu_context_mutex);
   }
 }
 

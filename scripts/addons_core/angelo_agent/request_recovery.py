@@ -53,19 +53,23 @@ import copy
 import json
 import re
 import threading
-from itertools import islice
-import math
-from types import MappingProxyType
 
 from . import field_encodings
 from .job_spec import RENDERS
 from .refusal_codes import RefusalError, STALE_CODES, refusal_code, refusal_details
 from .model_steps import ModelSteps
 from .recovery_evidence import MAX_BYTES, MAX_RECORDS
+from .request_recovery_defer import (
+    READ_TOOLS,
+    _bindings,
+    _writes,
+    defer_read as _defer_read,
+    recovery_value,
+    shown_targets,
+)
 
 FIELD = "recovery_observation"
 CITATION_SCHEMA = {"type": "string", "pattern": "^recovery:[a-f0-9]{32}$"}
-READ_TOOLS = ("angelo_scene_object", "angelo_scene_settings")
 # A cut-off request's continuation (crash_resume): one target, read by any scene read the model receives.
 CONTINUE_TARGET = "scene"
 CONTINUE_REASON = ("Angelo closed while this request ran, and a step may have applied with no final read-back. Scene edits "
@@ -137,51 +141,12 @@ def citation(value):
     return value
 
 
-def _bindings(arguments):
-    found = {row["handle"]: row["revision"] for key in ("read_set", "write_set")
-             for row in arguments.get(key, ()) if isinstance(row, dict) and "handle" in row and "revision" in row}
-    if isinstance(arguments.get("target"), str) and isinstance(arguments.get("revision"), str):
-        found[arguments["target"]] = arguments["revision"]
-    return found
-
-
-def _writes(arguments):
-    rows = [row["handle"] for row in arguments.get("write_set", ()) if isinstance(row, dict) and "handle" in row]
-    return rows + ([arguments["target"]] if isinstance(arguments.get("target"), str) else [])
-
-
-def shown_targets(tool, result):
-    """The targets a read showed the model, and the ones it found deleted or expired.
-
-    Only what the result itself lists counts: a detail's object, a search's rows, the settings' scene, a turn
-    observation's object rows and scene entry. Captures the host took while reading (a search scans every
-    object) supply before/after values, never the fact that the model saw a target.
-    """
-    shown, gone = set(), set()
-    if not isinstance(result, dict):
-        return shown, gone
-    if result.get("error"):
-        # A read of a deleted or expired handle (scene_queries.resolve_object) is that target's current state.
-        if tool in READ_TOOLS and refusal_code(result) == "STALE_REVISION":
-            gone.update(handle for handle in refusal_details(result).get("handles") or () if isinstance(handle, str))
-        return shown, gone
-    if tool == "angelo_scene_object":
-        shown.add(result.get("object"))
-    elif tool == "angelo_scene_settings":
-        shown.add(result.get("handle"))
-    elif tool in ("angelo_scene_search", None):  # None: a turn observation (turn_context).
-        key = "object" if tool else "handle"
-        shown.update(row.get(key) for row in result.get("objects") or () if isinstance(row, dict))
-        if tool is None and isinstance(result.get("scene_settings"), dict):
-            shown.add(result["scene_settings"].get("handle"))
-    return {handle for handle in shown if isinstance(handle, str)}, gone
-
-
 class RecoveryBarrier(ModelSteps):
     def __init__(self, naming=None, restorable=None):
         self._lock = threading.RLock()
         self.naming = naming  # name -> the name the chat's model calls (recovery_reads.namer); None: as is.
         self.restorable = restorable  # () -> whether Restore takes the chat's request snapshots; None: it does.
+        self._reset_epoch = 0
         self.clear()
 
     def _restorable(self):
@@ -197,6 +162,7 @@ class RecoveryBarrier(ModelSteps):
 
     def clear(self):
         with self._lock:
+            self._reset_epoch = getattr(self, "_reset_epoch", 0) + 1
             self.records = OrderedDict()
             self.pending = None
             self.closed_hold = None  # The last hold that closed: what it showed, and the step its reads completed in.
@@ -458,6 +424,10 @@ class RecoveryBarrier(ModelSteps):
             self.observe(records if not result.get("error") else {}, shown, gone)
             return self.annotate_read(result, shown | gone)
 
+    def defer_read(self, tool, records, result, *, require_complete_report=True):
+        """Compute a read's recovery annotation without mutating barrier state until delivery."""
+        return _defer_read(self, tool, records, result, require_complete_report=require_complete_report)
+
     def annotate_read(self, result, shown=()):
         """A read's result with the open recovery: always while holding, else when it read a target.
 
@@ -475,24 +445,3 @@ class RecoveryBarrier(ModelSteps):
             if complete and not pending["holding"]:
                 self.pending = None  # A hold closes at the first edit of a later step (check).
             return annotated
-
-
-def recovery_value(value, depth=0, remaining=None):
-    """Keep useful JSON recovery metadata without invoking arbitrary reprs."""
-    if remaining is None:
-        remaining = [2048]
-    if depth > 8 or remaining[0] <= 0:
-        return None
-    remaining[0] -= 1
-    if value is None or type(value) in (str, bool):
-        return value
-    if type(value) is int:
-        return value if value.bit_length() <= 4096 else None
-    if type(value) is float:
-        return value if math.isfinite(value) else None
-    if isinstance(value, (dict, MappingProxyType)):
-        return {key: recovery_value(item, depth + 1, remaining)
-                for key, item in islice(value.items(), 256) if isinstance(key, str)}
-    if isinstance(value, (tuple, list)):
-        return [recovery_value(item, depth + 1, remaining) for item in value[:256]]
-    return None

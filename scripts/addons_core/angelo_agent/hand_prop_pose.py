@@ -140,6 +140,45 @@ def solve_hand_grab(hand_skin, prop_surface, *, mode="WRAP", grip_style="AUTO", 
                     solver, deformer, prop_contact, angles, target_sd, grip_style, max_curl, cmc_hint,
                 )
                 deformer.sync(angles)
+                # PINCH co-optimization: if the index blocked the thumb before prop contact, try solving thumb first
+                # (with index briefly clear) and re-wrapping index onto the opposing side of the prop.
+                if grip_style == "PINCH" and 1 in active_set and not solver.out_of_time("co-optimizing pinch"):
+                    sd_t, _, _ = D.digit_sd(deformer, prop_contact, 0, angles)
+                    sd_i, _, _ = D.digit_sd(deformer, prop_contact, 1, angles)
+                    if not (math.isfinite(sd_t) and sd_t <= target_sd + D.CONTACT_BAND):
+                        saved_angles, saved_stops = dict(angles), {k: list(v) for k, v in joint_stops.items()}
+                        _, idx_tip = deformer.bone_probes(1, angles)
+                        alt = dict(angles)
+                        for j in hand.digits[0].joints:
+                            alt[j] = start_angles[j]
+                        for j in hand.digits[1].joints:
+                            alt[j] = start_angles[j]
+                        j_idx0 = hand.digits[1].joints[0]
+                        D.set_joint(alt, j_idx0, 1, max(solver.limits[j_idx0]["spread"][0], -10.0), solver.limits)
+                        deformer.sync(alt)
+                        alt_t_stops = T.wrap_thumb(
+                            solver, deformer, prop_contact, alt, target_sd, grip_style, max_curl, cmc_hint,
+                            ignore_fingers=(1,), finger_tip_target=idx_tip,
+                        )
+                        deformer.sync(alt)
+                        alt_i_stops = D.wrap_finger(
+                            solver, deformer, prop_contact, 1, alt, target_sd, grip_style, spread_to_fit, max_curl,
+                        )
+                        deformer.sync(alt)
+                        sd_t2, _, _ = D.digit_sd(deformer, prop_contact, 0, alt)
+                        sd_i2, _, _ = D.digit_sd(deformer, prop_contact, 1, alt)
+                        hit1 = int(math.isfinite(sd_t) and sd_t <= target_sd + D.CONTACT_BAND) + int(
+                            math.isfinite(sd_i) and sd_i <= target_sd + D.CONTACT_BAND)
+                        hit2 = int(math.isfinite(sd_t2) and sd_t2 <= target_sd + D.CONTACT_BAND) + int(
+                            math.isfinite(sd_i2) and sd_i2 <= target_sd + D.CONTACT_BAND)
+                        if hit2 > hit1 or (hit2 == hit1 and (sd_t2 + sd_i2) < (sd_t + sd_i) - 0.1):
+                            angles.update(alt)
+                            joint_stops[0], joint_stops[1] = alt_t_stops, alt_i_stops
+                            deformer.sync(angles)
+                        else:
+                            angles.update(saved_angles)
+                            joint_stops.update(saved_stops)
+                            deformer.sync(angles)
         if not solver.out_of_time("separating fingers"):
             T.separate_self_collisions(solver, deformer, prop_contact, active, angles, target_sd)
     if mode in ("WRAP", "RESOLVE"):
@@ -221,7 +260,7 @@ def solve_hand_grab(hand_skin, prop_surface, *, mode="WRAP", grip_style="AUTO", 
     complete = solver.ran_out is None and not any("budget" in joint_stops[k] for k in active)
     palm = Z.palm_depth(prop_contact, hand_skin, posed.positions) if mode in ("WRAP", "RESOLVE") else (0.0, 0.0)
     raw = {hand.digits[k].role: prop_report[k]["max_vertex_depth_finger_radii"] for k in active}
-    status, past_clearance = Z.verdict(mode, digit_summaries, target_sd, palm, raw)
+    status, past_clearance = Z.verdict(mode, digit_summaries, target_sd, palm, raw, grip_style=grip_style)
     written_joints = [
         j for k in active
         if "no_skin" not in joint_stops[k] and "budget" not in joint_stops[k]

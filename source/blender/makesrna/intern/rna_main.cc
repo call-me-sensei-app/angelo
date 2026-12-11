@@ -60,6 +60,7 @@ static const EnumPropertyItem rna_enum_ocio_config_source_items[] = {
 
 #  include "BKE_blender_project.hh"
 #  include "BKE_global.hh"
+#  include "BKE_lib_id.hh"
 #  include "BKE_main.hh"
 #  include "BKE_mesh.hh"
 
@@ -208,52 +209,64 @@ static PointerRNA rna_Main_blender_project_get(PointerRNA *ptr)
   });
 }
 
-#  define RNA_MAIN_LISTBASE_FUNCS_DEF(_listbase_name) \
+#  define RNA_MAIN_LISTBASE_FUNCS_DEF(_listbase_name, _id_code) \
     static void rna_Main_##_listbase_name##_begin(CollectionPropertyIterator *iter, \
                                                   PointerRNA *ptr) \
     { \
       rna_iterator_listbase_begin(iter, ptr, &((Main *)ptr->data)->_listbase_name, nullptr); \
+    } \
+    static bool rna_Main_##_listbase_name##_lookup_string( \
+        PointerRNA *ptr, const char *key, PointerRNA *r_ptr) \
+    { \
+      Main *bmain = static_cast<Main *>(ptr->data); \
+      ID *id = BKE_libblock_find_name(bmain, _id_code, key, std::nullopt); \
+      if (id == nullptr) { \
+        *r_ptr = {}; \
+        return false; \
+      } \
+      *r_ptr = RNA_id_pointer_create(id); \
+      return true; \
     }
 
-RNA_MAIN_LISTBASE_FUNCS_DEF(actions)
-RNA_MAIN_LISTBASE_FUNCS_DEF(armatures)
-RNA_MAIN_LISTBASE_FUNCS_DEF(brushes)
-RNA_MAIN_LISTBASE_FUNCS_DEF(cachefiles)
-RNA_MAIN_LISTBASE_FUNCS_DEF(cameras)
-RNA_MAIN_LISTBASE_FUNCS_DEF(collections)
-RNA_MAIN_LISTBASE_FUNCS_DEF(curves)
-RNA_MAIN_LISTBASE_FUNCS_DEF(fonts)
-RNA_MAIN_LISTBASE_FUNCS_DEF(gpencils)
-RNA_MAIN_LISTBASE_FUNCS_DEF(grease_pencils)
-RNA_MAIN_LISTBASE_FUNCS_DEF(hair_curves)
-RNA_MAIN_LISTBASE_FUNCS_DEF(images)
-RNA_MAIN_LISTBASE_FUNCS_DEF(lattices)
-RNA_MAIN_LISTBASE_FUNCS_DEF(libraries)
-RNA_MAIN_LISTBASE_FUNCS_DEF(lightprobes)
-RNA_MAIN_LISTBASE_FUNCS_DEF(lights)
-RNA_MAIN_LISTBASE_FUNCS_DEF(linestyles)
-RNA_MAIN_LISTBASE_FUNCS_DEF(masks)
-RNA_MAIN_LISTBASE_FUNCS_DEF(materials)
-RNA_MAIN_LISTBASE_FUNCS_DEF(meshes)
-RNA_MAIN_LISTBASE_FUNCS_DEF(metaballs)
-RNA_MAIN_LISTBASE_FUNCS_DEF(movieclips)
-RNA_MAIN_LISTBASE_FUNCS_DEF(nodetrees)
-RNA_MAIN_LISTBASE_FUNCS_DEF(objects)
-RNA_MAIN_LISTBASE_FUNCS_DEF(paintcurves)
-RNA_MAIN_LISTBASE_FUNCS_DEF(palettes)
-RNA_MAIN_LISTBASE_FUNCS_DEF(particles)
-RNA_MAIN_LISTBASE_FUNCS_DEF(pointclouds)
-RNA_MAIN_LISTBASE_FUNCS_DEF(scenes)
-RNA_MAIN_LISTBASE_FUNCS_DEF(screens)
-RNA_MAIN_LISTBASE_FUNCS_DEF(shapekeys)
-RNA_MAIN_LISTBASE_FUNCS_DEF(sounds)
-RNA_MAIN_LISTBASE_FUNCS_DEF(speakers)
-RNA_MAIN_LISTBASE_FUNCS_DEF(texts)
-RNA_MAIN_LISTBASE_FUNCS_DEF(textures)
-RNA_MAIN_LISTBASE_FUNCS_DEF(volumes)
-RNA_MAIN_LISTBASE_FUNCS_DEF(wm)
-RNA_MAIN_LISTBASE_FUNCS_DEF(workspaces)
-RNA_MAIN_LISTBASE_FUNCS_DEF(worlds)
+RNA_MAIN_LISTBASE_FUNCS_DEF(actions, ID_AC)
+RNA_MAIN_LISTBASE_FUNCS_DEF(armatures, ID_AR)
+RNA_MAIN_LISTBASE_FUNCS_DEF(brushes, ID_BR)
+RNA_MAIN_LISTBASE_FUNCS_DEF(cachefiles, ID_CF)
+RNA_MAIN_LISTBASE_FUNCS_DEF(cameras, ID_CA)
+RNA_MAIN_LISTBASE_FUNCS_DEF(collections, ID_GR)
+RNA_MAIN_LISTBASE_FUNCS_DEF(curves, ID_CU_LEGACY)
+RNA_MAIN_LISTBASE_FUNCS_DEF(fonts, ID_VF)
+RNA_MAIN_LISTBASE_FUNCS_DEF(gpencils, ID_GD_LEGACY)
+RNA_MAIN_LISTBASE_FUNCS_DEF(grease_pencils, ID_GP)
+RNA_MAIN_LISTBASE_FUNCS_DEF(hair_curves, ID_CV)
+RNA_MAIN_LISTBASE_FUNCS_DEF(images, ID_IM)
+RNA_MAIN_LISTBASE_FUNCS_DEF(lattices, ID_LT)
+RNA_MAIN_LISTBASE_FUNCS_DEF(libraries, ID_LI)
+RNA_MAIN_LISTBASE_FUNCS_DEF(lightprobes, ID_LP)
+RNA_MAIN_LISTBASE_FUNCS_DEF(lights, ID_LA)
+RNA_MAIN_LISTBASE_FUNCS_DEF(linestyles, ID_LS)
+RNA_MAIN_LISTBASE_FUNCS_DEF(masks, ID_MSK)
+RNA_MAIN_LISTBASE_FUNCS_DEF(materials, ID_MA)
+RNA_MAIN_LISTBASE_FUNCS_DEF(meshes, ID_ME)
+RNA_MAIN_LISTBASE_FUNCS_DEF(metaballs, ID_MB)
+RNA_MAIN_LISTBASE_FUNCS_DEF(movieclips, ID_MC)
+RNA_MAIN_LISTBASE_FUNCS_DEF(nodetrees, ID_NT)
+RNA_MAIN_LISTBASE_FUNCS_DEF(objects, ID_OB)
+RNA_MAIN_LISTBASE_FUNCS_DEF(paintcurves, ID_PC)
+RNA_MAIN_LISTBASE_FUNCS_DEF(palettes, ID_PAL)
+RNA_MAIN_LISTBASE_FUNCS_DEF(particles, ID_PA)
+RNA_MAIN_LISTBASE_FUNCS_DEF(pointclouds, ID_PT)
+RNA_MAIN_LISTBASE_FUNCS_DEF(scenes, ID_SCE)
+RNA_MAIN_LISTBASE_FUNCS_DEF(screens, ID_SCR)
+RNA_MAIN_LISTBASE_FUNCS_DEF(shapekeys, ID_KE)
+RNA_MAIN_LISTBASE_FUNCS_DEF(sounds, ID_SO)
+RNA_MAIN_LISTBASE_FUNCS_DEF(speakers, ID_SPK)
+RNA_MAIN_LISTBASE_FUNCS_DEF(texts, ID_TXT)
+RNA_MAIN_LISTBASE_FUNCS_DEF(textures, ID_TE)
+RNA_MAIN_LISTBASE_FUNCS_DEF(volumes, ID_VO)
+RNA_MAIN_LISTBASE_FUNCS_DEF(wm, ID_WM)
+RNA_MAIN_LISTBASE_FUNCS_DEF(workspaces, ID_WS)
+RNA_MAIN_LISTBASE_FUNCS_DEF(worlds, ID_WO)
 
 #  undef RNA_MAIN_LISTBASE_FUNCS_DEF
 
@@ -329,6 +342,7 @@ struct MainCollectionDef {
   const char *identifier;
   const char *type;
   const char *iter_begin;
+  const char *lookup_string;
   const char *name;
   const char *description;
   CollectionDefFunc *func;
@@ -415,206 +429,252 @@ void RNA_def_main(BlenderRNA *brna)
       {"cameras",
        "Camera",
        "rna_Main_cameras_begin",
+       "rna_Main_cameras_lookup_string",
        "Cameras",
        "Camera data-blocks",
        RNA_def_main_cameras},
       {"scenes",
        "Scene",
        "rna_Main_scenes_begin",
+       "rna_Main_scenes_lookup_string",
        "Scenes",
        "Scene data-blocks",
        RNA_def_main_scenes},
       {"objects",
        "Object",
        "rna_Main_objects_begin",
+       "rna_Main_objects_lookup_string",
        "Objects",
        "Object data-blocks",
        RNA_def_main_objects},
       {"materials",
        "Material",
        "rna_Main_materials_begin",
+       "rna_Main_materials_lookup_string",
        "Materials",
        "Material data-blocks",
        RNA_def_main_materials},
       {"node_groups",
        "NodeTree",
        "rna_Main_nodetrees_begin",
+       "rna_Main_nodetrees_lookup_string",
        "Node Groups",
        "Node group data-blocks",
        RNA_def_main_node_groups},
       {"meshes",
        "Mesh",
        "rna_Main_meshes_begin",
+       "rna_Main_meshes_lookup_string",
        "Meshes",
        "Mesh data-blocks",
        RNA_def_main_meshes},
       {"lights",
        "Light",
        "rna_Main_lights_begin",
+       "rna_Main_lights_lookup_string",
        "Lights",
        "Light data-blocks",
        RNA_def_main_lights},
       {"libraries",
        "Library",
        "rna_Main_libraries_begin",
+       "rna_Main_libraries_lookup_string",
        "Libraries",
        "Library data-blocks",
        RNA_def_main_libraries},
       {"screens",
        "Screen",
        "rna_Main_screens_begin",
+       "rna_Main_screens_lookup_string",
        "Screens",
        "Screen data-blocks",
        RNA_def_main_screens},
       {"window_managers",
        "WindowManager",
        "rna_Main_wm_begin",
+       "rna_Main_wm_lookup_string",
        "Window Managers",
        "Window manager data-blocks",
        RNA_def_main_window_managers},
       {"images",
        "Image",
        "rna_Main_images_begin",
+       "rna_Main_images_lookup_string",
        "Images",
        "Image data-blocks",
        RNA_def_main_images},
       {"lattices",
        "Lattice",
        "rna_Main_lattices_begin",
+       "rna_Main_lattices_lookup_string",
        "Lattices",
        "Lattice data-blocks",
        RNA_def_main_lattices},
       {"curves",
        "Curve",
        "rna_Main_curves_begin",
+       "rna_Main_curves_lookup_string",
        "Curves",
        "Curve data-blocks",
        RNA_def_main_curves},
       {"metaballs",
        "MetaBall",
        "rna_Main_metaballs_begin",
+       "rna_Main_metaballs_lookup_string",
        "Metaballs",
        "Metaball data-blocks",
        RNA_def_main_metaballs},
       {"fonts",
        "VectorFont",
        "rna_Main_fonts_begin",
+       "rna_Main_fonts_lookup_string",
        "Vector Fonts",
        "Vector font data-blocks",
        RNA_def_main_fonts},
       {"textures",
        "Texture",
        "rna_Main_textures_begin",
+       "rna_Main_textures_lookup_string",
        "Textures",
        "Texture data-blocks",
        RNA_def_main_textures},
       {"brushes",
        "Brush",
        "rna_Main_brushes_begin",
+       "rna_Main_brushes_lookup_string",
        "Brushes",
        "Brush data-blocks",
        RNA_def_main_brushes},
       {"worlds",
        "World",
        "rna_Main_worlds_begin",
+       "rna_Main_worlds_lookup_string",
        "Worlds",
        "World data-blocks",
        RNA_def_main_worlds},
       {"collections",
        "Collection",
        "rna_Main_collections_begin",
+       "rna_Main_collections_lookup_string",
        "Collections",
        "Collection data-blocks",
        RNA_def_main_collections},
       {"shape_keys",
        "Key",
        "rna_Main_shapekeys_begin",
+       "rna_Main_shapekeys_lookup_string",
        "Shape Keys",
        "Shape Key data-blocks",
        nullptr},
-      {"texts", "Text", "rna_Main_texts_begin", "Texts", "Text data-blocks", RNA_def_main_texts},
+      {"texts",
+       "Text",
+       "rna_Main_texts_begin",
+       "rna_Main_texts_lookup_string",
+       "Texts",
+       "Text data-blocks",
+       RNA_def_main_texts},
       {"speakers",
        "Speaker",
        "rna_Main_speakers_begin",
+       "rna_Main_speakers_lookup_string",
        "Speakers",
        "Speaker data-blocks",
        RNA_def_main_speakers},
       {"sounds",
        "Sound",
        "rna_Main_sounds_begin",
+       "rna_Main_sounds_lookup_string",
        "Sounds",
        "Sound data-blocks",
        RNA_def_main_sounds},
       {"armatures",
        "Armature",
        "rna_Main_armatures_begin",
+       "rna_Main_armatures_lookup_string",
        "Armatures",
        "Armature data-blocks",
        RNA_def_main_armatures},
       {"actions",
        "Action",
        "rna_Main_actions_begin",
+       "rna_Main_actions_lookup_string",
        "Actions",
        "Action data-blocks",
        RNA_def_main_actions},
       {"particles",
        "ParticleSettings",
        "rna_Main_particles_begin",
+       "rna_Main_particles_lookup_string",
        "Particles",
        "Particle data-blocks",
        RNA_def_main_particles},
       {"palettes",
        "Palette",
        "rna_Main_palettes_begin",
+       "rna_Main_palettes_lookup_string",
        "Palettes",
        "Palette data-blocks",
        RNA_def_main_palettes},
       {"annotations",
        "Annotation",
        "rna_Main_gpencils_begin",
+       "rna_Main_gpencils_lookup_string",
        "Annotation",
        "Annotation data-blocks (legacy Grease Pencil)",
        RNA_def_main_annotations},
       {"grease_pencils",
        "GreasePencil",
        "rna_Main_grease_pencils_begin",
+       "rna_Main_grease_pencils_lookup_string",
        "Grease Pencil",
        "Grease Pencil data-blocks",
        RNA_def_main_grease_pencil},
       {"movieclips",
        "MovieClip",
        "rna_Main_movieclips_begin",
+       "rna_Main_movieclips_lookup_string",
        "Movie Clips",
        "Movie Clip data-blocks",
        RNA_def_main_movieclips},
-      {"masks", "Mask", "rna_Main_masks_begin", "Masks", "Masks data-blocks", RNA_def_main_masks},
+      {"masks",
+       "Mask",
+       "rna_Main_masks_begin",
+       "rna_Main_masks_lookup_string",
+       "Masks",
+       "Masks data-blocks",
+       RNA_def_main_masks},
       {"linestyles",
        "FreestyleLineStyle",
        "rna_Main_linestyles_begin",
+       "rna_Main_linestyles_lookup_string",
        "Line Styles",
        "Line Style data-blocks",
        RNA_def_main_linestyles},
       {"cache_files",
        "CacheFile",
        "rna_Main_cachefiles_begin",
+       "rna_Main_cachefiles_lookup_string",
        "Cache Files",
        "Cache Files data-blocks",
        RNA_def_main_cachefiles},
       {"paint_curves",
        "PaintCurve",
        "rna_Main_paintcurves_begin",
+       "rna_Main_paintcurves_lookup_string",
        "Paint Curves",
        "Paint Curves data-blocks",
        RNA_def_main_paintcurves},
       {"workspaces",
        "WorkSpace",
        "rna_Main_workspaces_begin",
+       "rna_Main_workspaces_lookup_string",
        "Workspaces",
        "Workspace data-blocks",
        RNA_def_main_workspaces},
       {"lightprobes",
        "LightProbe",
        "rna_Main_lightprobes_begin",
+       "rna_Main_lightprobes_lookup_string",
        "Light Probes",
        "Light Probe data-blocks",
        RNA_def_main_lightprobes},
@@ -625,22 +685,25 @@ void RNA_def_main(BlenderRNA *brna)
       {"hair_curves",
        "Curves",
        "rna_Main_hair_curves_begin",
+       "rna_Main_hair_curves_lookup_string",
        "Hair Curves",
        "Hair curve data-blocks",
        RNA_def_main_hair_curves},
       {"pointclouds",
        "PointCloud",
        "rna_Main_pointclouds_begin",
+       "rna_Main_pointclouds_lookup_string",
        "Point Clouds",
        "Point cloud data-blocks",
        RNA_def_main_pointclouds},
       {"volumes",
        "Volume",
        "rna_Main_volumes_begin",
+       "rna_Main_volumes_lookup_string",
        "Volumes",
        "Volume data-blocks",
        RNA_def_main_volumes},
-      {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
+      {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
   };
 
   int i;
@@ -699,7 +762,7 @@ void RNA_def_main(BlenderRNA *brna)
                                       "rna_iterator_listbase_get",
                                       nullptr,
                                       nullptr,
-                                      nullptr,
+                                      lists[i].lookup_string,
                                       nullptr);
     RNA_def_property_ui_text(prop, lists[i].name, lists[i].description);
 

@@ -345,7 +345,8 @@ class WorkerChatHost:
         def start():
             # Explicit request snapshots are admitted by Controller.send before any composer changes.
             chat.send(text, host_request=request.get("host_request"), host_kind=request.get("host_kind"),
-                      references=[dict(reference) for reference in attachments if isinstance(reference, dict)])
+                      references=[dict(reference) for reference in attachments if isinstance(reference, dict)],
+                      from_plan=request.get("from_plan") is True, consumes_draft=request.get("consumes_draft", True) is True)
         self.arrivals.send(chat, request, start)   # In the person's order with their Stops (C5).
         # Actual post-send identity, in the existing request-id-correlated answer. Display frames alone
         # cannot prove which local Send started their turn. No authority or classification is added.

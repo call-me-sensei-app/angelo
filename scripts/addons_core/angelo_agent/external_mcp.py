@@ -31,8 +31,9 @@ from . import cli_client, external_places
 from . import external_cli_protocol as protocol
 from .external_clients import AppRegistry, record_reported
 from .external_mcp_agent import AgentTools
+from .external_mcp_direct import DirectTools
 from .external_mcp_hidden import HIDDEN_NAMES, HiddenTools
-from .external_mcp_tools import AGENT_NAMES, app_tools
+from .external_mcp_tools import AGENT_NAMES, ALL_NAMES, DIRECT_NAMES, PART_NAMES, app_tools
 
 SERVER_NAME = "angelo"
 SERVER_TITLE = "Angelo (Hyperbond Studio)"
@@ -49,21 +50,28 @@ def _version():
         return "1"
 
 
-class Server(AgentTools, HiddenTools):
+class Server(AgentTools, DirectTools, HiddenTools):
     def __init__(self, client, state_directory, stdout=None):
         self.client, self.state = client, Path(state_directory)
         self.stdout = stdout or sys.stdout
         self._write_lock = threading.Lock()
         self._cancelled = set()
+        self._delivery_hooks = {}
+        self._transport_local = threading.local()
         self._lock = threading.Lock()
 
     # Transport ------------------------------------------------------------------------------------
 
-    def send(self, message):
+    def send(self, message, *, on_sent=None):
         line = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
         with self._write_lock:
             self.stdout.write(line + "\n")
             self.stdout.flush()
+            if callable(on_sent):
+                try:
+                    on_sent()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def serve(self, stdin=None):
         stdin = stdin or sys.stdin
@@ -147,15 +155,37 @@ class Server(AgentTools, HiddenTools):
             self.send({"jsonrpc": "2.0", "method": "notifications/progress",
                        "params": {"progressToken": token, "progress": count, "message": message}})
 
+    def _defer_transport_delivery(self):
+        return bool(getattr(self._transport_local, "active", False))
+
+    def _register_delivery_hook(self, identity, hook):
+        if callable(hook):
+            with self._lock:
+                self._delivery_hooks[json.dumps(identity)] = hook
+
+    def _pop_delivery_hook(self, key):
+        with self._lock:
+            return self._delivery_hooks.pop(key, None)
+
+    def _sync_sent_delivery(self):
+        """Wait for any in-flight stdout write and its ``on_sent`` read-delivery credit to finish."""
+        with self._write_lock:
+            pass
+
     def _call(self, identity, params):
+        key = json.dumps(identity)
+        self._transport_local.active = True
         try:
             result = self.call(identity, params)
         except Exception as error:  # noqa: BLE001 - every call is answered; the error is the result.
             result = _text_error("Angelo's MCP launcher failed: %s: %s" % (type(error).__name__, error))
+        finally:
+            self._transport_local.active = False
+        hook = self._pop_delivery_hook(key)
         if result is not None and not self._cancelled_request(identity):
-            self.send({"jsonrpc": "2.0", "id": identity, "result": result})
+            self.send({"jsonrpc": "2.0", "id": identity, "result": result}, on_sent=hook)
         with self._lock:   # Its call ended: the cancellation is spent, so the set never grows past the open calls.
-            self._cancelled.discard(json.dumps(identity))
+            self._cancelled.discard(key)
 
     def request(self, request, wait=0.0):
         """One request to Angelo over the private socket, proving this app's key; the envelope it answers."""
@@ -167,8 +197,10 @@ class Server(AgentTools, HiddenTools):
     def call(self, identity, params):
         name, arguments = params.get("name"), params.get("arguments")
         arguments = arguments if isinstance(arguments, dict) else {}
-        if name not in AGENT_NAMES:
-            return _text_error("Unknown tool %r: Angelo offers %s" % (name, ", ".join(sorted(AGENT_NAMES))))
+        if name not in ALL_NAMES:
+            return _text_error("Unknown tool %r: call tools/list for Angelo's available tools" % (name,))
+        if name in DIRECT_NAMES or name in PART_NAMES:
+            return self.direct(identity, name, arguments, params)
         if name in HIDDEN_NAMES:   # Angelo without its window (doc/angelo/mcp_headless_window.rst).
             result = self.hidden_tool(name, arguments)
             if result is not None:

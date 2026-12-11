@@ -41,7 +41,7 @@ def target(name, with_png=True):
     return picture, palette
 
 
-def refusal_at_palette(picture, palette):
+def refusal_at_palette(picture, palette, *, refuse_restore=False):
     attempts = []
     told = []
 
@@ -51,6 +51,8 @@ def refusal_at_palette(picture, palette):
         if path == palette:
             assert picture.read_bytes().startswith(PNG_SIGNATURE), "the PNG must already have landed"
             raise PermissionError(errno.EACCES, "fixture: palette reader holds the entry", destination)
+        if refuse_restore and path == picture and palette in attempts:
+            raise OSError(errno.EIO, "fixture: PNG restoration failed", destination)
         os.replace(source, destination)
 
     def windows_rename(source, destination):
@@ -91,21 +93,51 @@ def after_second_replacement_refused(image):
                 picture_saved = getattr(error, "export_picture_saved", False)
             else:
                 raise AssertionError("refusal at palette publication was swallowed")
+        if with_png:
+            png_restored = (picture.read_bytes() == OLD_PNG and attempts[-1] == picture
+                            and (owned_paths._GUARD is None or not owned_paths.owned(str(picture))))
+        else:
+            png_restored = not picture.exists()
         checks[picture.parent.name] = (
             attempts[0] == picture and palette in attempts
             and [Path(p) for p in told] == [palette]
-            and Path(failed_path) == palette and picture_saved is True
+            and Path(failed_path) == palette and picture_saved is False
             and visible_during_encode == [with_png]
-            and picture.read_bytes().startswith(PNG_SIGNATURE)
+            and png_restored
             and palette.read_bytes() == OLD_PALETTE
             and not list(picture.parent.glob("*.part")))
+
+    # Brand-new PNG + brand-new palette: failure after PNG publication removes BOTH files cleanly.
+    new_png, new_gpl = target("new-pair", with_png=False)
+    new_gpl.unlink()
+    orig_publish = px._Output.publish
+
+    def fail_new_palette(output, also_verify=None):
+        if Path(output.destination.path) == new_gpl:
+            assert new_png.exists(), "the PNG must have landed before palette publication"
+            raise OSError(errno.EIO, "fixture: new palette publish failed", output.destination.path)
+        return orig_publish(output, also_verify=also_verify)
+
+    with mock.patch.object(px._Output, "publish", autospec=True, side_effect=fail_new_palette):
+        try:
+            px.export("Tiles", image, str(new_png), 2, str(new_gpl))
+        except OSError as error:
+            new_pair_failed = getattr(error, "export_failed_path", None)
+            new_pair_saved = getattr(error, "export_picture_saved", True)
+        else:
+            raise AssertionError("new palette failure was swallowed")
+    checks["new_pair_rollback_leaves_neither_file"] = (
+        Path(new_pair_failed) == new_gpl and new_pair_saved is False
+        and not new_png.exists() and not new_gpl.exists()
+        and not list(new_png.parent.glob("*.part")))
 
     # Exercise the real operator report + refused-save card when palette replacement fails after PNG lands.
     obj, _node = mesh_with_image("Palette refusal operator", image)
     bpy.context.view_layer.objects.active = obj
     picture, palette = target("operator-palette-refusal", with_png=False)
     palette.unlink()
-    assert bpy.ops.angelo.pixel_art_export(filepath=str(picture), scale=2, write_palette=True) == {"FINISHED"}
+    assert bpy.ops.angelo.pixel_art_export(filepath=str(picture), scale=1, write_palette=True) == {"FINISHED"}
+    old_png_bytes = picture.read_bytes()
     old_palette_bytes = palette.read_bytes()
     attempts, told, patches = refusal_at_palette(picture, palette)
     message = ""
@@ -116,10 +148,12 @@ def after_second_replacement_refused(image):
             bpy.ops.angelo.pixel_art_export(filepath=str(picture), scale=2, write_palette=True)
         except RuntimeError as error:
             message = str(error)
-    checks["operator_palette_refusal_reports_both_and_notifies_card"] = (
-        f"Saved {picture.name}, but couldn't save {palette.name}." in message
+    checks["operator_palette_refusal_rolls_back_and_notifies_card"] = (
+        f"Couldn't save the Pixel Art export for {palette.name}." in message
+        and f"Saved {picture.name}" not in message
         and [Path(p) for p in told] == [palette]
-        and picture.read_bytes().startswith(PNG_SIGNATURE)
+        and picture.read_bytes() == old_png_bytes
+        and owned_paths.owned(str(picture))
         and palette.read_bytes() == old_palette_bytes
         and not list(picture.parent.glob("*.part")))
 
@@ -416,6 +450,92 @@ def shared_colour_reads():
         check_colour_reads(label, image, expected)
 
 
+def rollback_failure_is_reported(image):
+    from contextlib import ExitStack
+    picture, palette = target("restore-refused", with_png=False)
+    palette.unlink()
+    px.export("Tiles", image, str(picture), 1, str(palette))   # Set up an Angelo-created palette.
+    previous = picture.read_bytes()
+    obj, _node = mesh_with_image("Restore refused", image)
+    bpy.context.view_layer.objects.active = obj
+    attempts, _told, patches = refusal_at_palette(picture, palette, refuse_restore=True)
+    with ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        try:
+            bpy.ops.angelo.pixel_art_export(filepath=str(picture), scale=2)
+        except RuntimeError as error:
+            message = str(error)
+        else:
+            message = ""
+    leftovers = list(picture.parent.glob("*.part"))
+    checks["restore_failure_names_outputs_and_keeps_the_previous_png"] = (
+        attempts[0] == picture and palette in attempts and attempts[-1] == picture
+        and "Couldn't restore or clean up the Pixel Art export" in message
+        and picture.name in message and palette.name in message and len(leftovers) == 1
+        and leftovers[0].name in message and leftovers[0].read_bytes() == previous)
+
+    # Second-actor concurrent edit at PNG between PNG publish and palette failure must not be clobbered.
+    concurrent_png, concurrent_gpl = target("concurrent-png-edit", with_png=True)
+    approval = sibling_files.Confirmation((sibling_files.observe(concurrent_gpl),))
+    real_replace = shared_replace.replace
+
+    def interloper_then_refuse(source, destination, *args, **kwargs):
+        if Path(destination) == concurrent_gpl:
+            other = concurrent_png.parent / "other.png"
+            other.write_bytes(b"concurrent actor png")
+            other.replace(concurrent_png)
+            raise shared_replace.Refused(errno.EACCES, "fixture: palette held", destination)
+        return real_replace(source, destination, *args, **kwargs)
+
+    with mock.patch.object(shared_replace, "replace", side_effect=interloper_then_refuse):
+        try:
+            px.export("Tiles", image, str(concurrent_png), 2, str(concurrent_gpl), approval)
+        except px.RecoveryFailed as error:
+            left = list(concurrent_png.parent.glob("*.part"))
+            checks["second_actor_png_not_clobbered_by_rollback"] = (
+                concurrent_png.read_bytes() == b"concurrent actor png"
+                and concurrent_gpl.read_bytes() == OLD_PALETTE
+                and len(left) == 1 and left[0].read_bytes() == OLD_PNG
+                and str(concurrent_png) in error.paths and str(left[0]) in error.paths)
+        else:
+            checks["second_actor_png_not_clobbered_by_rollback"] = False
+
+
+def failed_removal_is_reported(image):
+    picture, palette = target("new-palette-kept")
+    palette.unlink()
+    remove = shared_replace.remove
+    publish_new = shared_replace.publish_new
+    tripped = [False]
+
+    def cannot_remove(path, **kwargs):
+        if Path(path) == palette:
+            raise OSError(errno.EACCES, "fixture: cleanup cannot remove the new palette", path)
+        return remove(path, **kwargs)
+
+    # New palettes stage to a .part file and publish to `palette` during colours.publish(); fail once right
+    # after `palette` lands on disk (works on both POSIX os.link+os.unlink and Windows os.rename) so rollback
+    # must reconcile `palette`, hit `cannot_remove`, and report RecoveryFailed.
+    def fail_after_palette_publish(source, destination, *args, **kwargs):
+        result = publish_new(source, destination, *args, **kwargs)
+        if not tripped[0] and Path(destination) == palette and palette.is_file():
+            tripped[0] = True
+            raise OSError(errno.EIO, "fixture: publish fault after palette appeared", source)
+        return result
+
+    with mock.patch.object(shared_replace, "publish_new", side_effect=fail_after_palette_publish), \
+            mock.patch.object(shared_replace, "remove", side_effect=cannot_remove):
+        try:
+            px.export("Tiles", image, str(picture), 2, str(palette))
+        except px.RecoveryFailed as error:
+            checks["new_palette_cleanup_failure_names_the_file"] = (
+                str(palette) in error.failures and picture.read_bytes() == OLD_PNG
+                and palette.is_file() and not list(picture.parent.glob("*.part")))
+        else:
+            checks["new_palette_cleanup_failure_names_the_file"] = False
+
+
 def refuses_before_a_reservation():
     picture = OUT / "unreadable.png"
     # A lazy file Image can exist without any buffer. Use an independent test double for the oversize boundary
@@ -502,6 +622,8 @@ try:
     image = bpy.data.images.new("Tiles", 19, 11, alpha=True)
     hard_links_refused_before_reservation(image)
     after_second_replacement_refused(image)
+    rollback_failure_is_reported(image)
+    failed_removal_is_reported(image)
     native_descriptor_count_flat_across_reexports(image)
     refuses_before_a_reservation()
     source_identity(image)

@@ -389,6 +389,8 @@ static bool reuse_bmain_move_id(ReuseOldBMainData *reuse_data,
   }
   else {
     id_sort_by_name(new_lb, id, nullptr);
+    BKE_main_id_name_lookup_invalidate_type(*old_bmain, id->id_type());
+    BKE_main_id_name_lookup_invalidate_type(*new_bmain, id->id_type());
   }
   BKE_lib_libblock_session_uid_renew(id);
 
@@ -1483,6 +1485,19 @@ void BKE_blendfile_read_make_empty(bContext *C)
  * the app-template overrides.
  * \{ */
 
+/** Take ownership of the read preferences, or free them if the read was invalidated. */
+static UserDef *blendfile_userdef_take_valid(BlendFileData *bfd)
+{
+  UserDef *userdef = bfd->user;
+  bfd->user = nullptr;
+  if (bfd->main->is_read_invalid) {
+    BKE_blender_userdef_data_free(userdef, false);
+    MEM_delete(userdef);
+    return nullptr;
+  }
+  return userdef;
+}
+
 UserDef *BKE_blendfile_userdef_read(const char *filepath, ReportList *reports)
 {
   BlendFileData *bfd;
@@ -1495,7 +1510,7 @@ UserDef *BKE_blendfile_userdef_read(const char *filepath, ReportList *reports)
       filepath, BLO_READ_SKIP_ALL & ~BLO_READ_SKIP_USERDEF, &blend_file_read_reports);
   if (bfd) {
     if (bfd->user) {
-      userdef = bfd->user;
+      userdef = blendfile_userdef_take_valid(bfd);
     }
     BKE_main_free(bfd->main);
     MEM_delete(bfd);
@@ -1515,7 +1530,7 @@ UserDef *BKE_blendfile_userdef_read_from_memory(const void *file_buf,
       file_buf, file_buf_size, BLO_READ_SKIP_ALL & ~BLO_READ_SKIP_USERDEF, reports);
   if (bfd) {
     if (bfd->user) {
-      userdef = bfd->user;
+      userdef = blendfile_userdef_take_valid(bfd);
     }
     BKE_main_free(bfd->main);
     MEM_delete(bfd);

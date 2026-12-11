@@ -307,9 +307,12 @@ void DepsgraphRelationBuilder::build_rig(Object *object)
   /* Run cleanup even when there are no bones. */
   add_relation(pose_init_ik_key, pose_cleanup_key, "Init -> Cleanup");
   /* Relation to the instance, so that instancer can use pose of this object. */
-  add_relation(ComponentKey(&object->id, NodeType::EVAL_POSE),
-               OperationKey{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE},
-               "Transform -> Instance");
+  const OperationKey instance_key{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE};
+  if (find_node(instance_key) != nullptr) {
+    add_relation(ComponentKey(&object->id, NodeType::EVAL_POSE),
+                 instance_key,
+                 "Transform -> Instance");
+  }
 
   /* IK Solvers.
    *

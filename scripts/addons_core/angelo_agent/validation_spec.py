@@ -25,79 +25,10 @@ MAX_UV_LAYERS = 16
 MAX_BONES = 4096
 MAX_ANIMATION_CURVES = 96
 MAX_KEYFRAMES = 8192
-LABEL = {"type": "string", "minLength": 1, "maxLength": 64}
-TARGET = {"type": "string", "minLength": 1, "maxLength": 128}
-OBJECT_TYPES = ("MESH", "CURVE", "SURFACE", "META", "FONT", "ARMATURE", "LATTICE", "EMPTY", "CAMERA", "LIGHT", "LIGHT_PROBE", "SPEAKER", "VOLUME", "POINTCLOUD", "CURVES", "GREASEPENCIL")
-NUMBER = {"type": "number", "minimum": -100000, "maximum": 100000}
-POSITIVE = {"type": "number", "minimum": 0.000001, "maximum": 10000}
-TOLERANCE = {"type": "number", "minimum": 0, "maximum": 100}
-VECTOR = {"type": "array", "items": NUMBER, "minItems": 3, "maxItems": 3}
-DIMENSIONS = {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 10000}, "minItems": 3, "maxItems": 3}
-BOOL = {"type": "boolean"}
-
-
-def _integer(low, high):
-    return {"type": "integer", "minimum": low, "maximum": high}
-
-
-def _enum(*values):
-    return {"type": "string", "enum": list(values)}
-
-
-def _check(kind, properties, required=None):
-    """A check variant; ``required`` defaults to every property but ``tolerance`` (check_defaults)."""
-    values = {"kind": {"const": kind}, **properties}
-    required = [name for name in properties if name != "tolerance"] if required is None else required
-    return {"type": "object", "properties": values, "required": ["kind", *required], "additionalProperties": False}
-
-
-# This is intentionally a tiny property allowlist, not arbitrary RNA traversal.
-MODIFIER_PROPERTIES = {
-    "BEVEL": {"width": {"type": "number", "minimum": 0, "maximum": 100},
-              "segments": _integer(1, 8), "limit_method": _enum("NONE", "ANGLE", "WEIGHT", "VGROUP"),
-              "angle_limit": {"type": "number", "minimum": 0, "maximum": math.pi},
-              "affect": _enum("EDGES", "VERTICES"), "use_clamp_overlap": BOOL},
-    "SUBSURF": {"levels": _integer(0, 3), "render_levels": _integer(0, 6),
-                "subdivision_type": _enum("CATMULL_CLARK", "SIMPLE")},
-    "SOLIDIFY": {"thickness": {"type": "number", "minimum": -100, "maximum": 100},
-                 "offset": {"type": "number", "minimum": -1, "maximum": 1}, "use_even_offset": BOOL},
-    "ARRAY": {"count": _integer(1, 1024), "use_relative_offset": BOOL, "use_constant_offset": BOOL,
-              "relative_offset_displace": VECTOR, "constant_offset_displace": VECTOR, "use_merge_vertices": BOOL,
-              "merge_threshold": {"type": "number", "minimum": 0, "maximum": 1}},
-    "MIRROR": {"use_axis": {"type": "array", "items": BOOL, "minItems": 3, "maxItems": 3},
-               "use_clip": BOOL, "use_mirror_merge": BOOL,
-               "merge_threshold": {"type": "number", "minimum": 0, "maximum": 1}},
-    "DECIMATE": {"decimate_type": _enum("COLLAPSE", "UNSUBDIV", "DISSOLVE"),
-                 "ratio": {"type": "number", "minimum": 0.0001, "maximum": 1}, "iterations": _integer(0, 32),
-                 "angle_limit": {"type": "number", "minimum": 0, "maximum": math.pi}, "use_symmetry": BOOL,
-                 "symmetry_axis": _enum("X", "Y", "Z")},
-    "WEIGHTED_NORMAL": {"keep_sharp": BOOL, "weight": _integer(1, 100),
-                        "mode": _enum("FACE_AREA", "CORNER_ANGLE", "FACE_AREA_WITH_ANGLE"),
-                        "thresh": {"type": "number", "minimum": 0, "maximum": 10}, "use_face_influence": BOOL},
-    "TRIANGULATE": {"quad_method": _enum("BEAUTY", "FIXED", "FIXED_ALTERNATE", "SHORTEST_DIAGONAL", "LONGEST_DIAGONAL"),
-                    "ngon_method": _enum("BEAUTY", "CLIP"), "min_vertices": _integer(4, 255), "keep_custom_normals": BOOL},
-    "ARMATURE": {"use_deform_preserve_volume": BOOL, "use_vertex_groups": BOOL},
-    "SHRINKWRAP": {"wrap_method": _enum("NEAREST_SURFACEPOINT", "PROJECT", "NEAREST_VERTEX", "TARGET_PROJECT"),
-                   "wrap_mode": _enum("ON_SURFACE", "INSIDE", "OUTSIDE", "OUTSIDE_SURFACE", "ABOVE_SURFACE"),
-                   "offset": {"type": "number", "minimum": -100, "maximum": 100}},
-    "DISPLACE": {"strength": {"type": "number", "minimum": -100, "maximum": 100},
-                 "mid_level": {"type": "number", "minimum": 0, "maximum": 1},
-                 "direction": _enum("X", "Y", "Z", "NORMAL", "CUSTOM_NORMAL", "RGB_TO_XYZ"), "space": _enum("LOCAL", "GLOBAL")},
-    "SCREW": {"angle": {"type": "number", "minimum": -4 * math.pi, "maximum": 4 * math.pi}, "steps": _integer(1, 10000),
-              "render_steps": _integer(1, 10000), "screw_offset": {"type": "number", "minimum": -100, "maximum": 100},
-              "iterations": _integer(1, 10000), "axis": _enum("X", "Y", "Z"), "use_merge_vertices": BOOL,
-              "merge_threshold": {"type": "number", "minimum": 0, "maximum": 1}, "use_normal_calculate": BOOL,
-              "use_normal_flip": BOOL, "use_smooth_shade": BOOL},
-    "CURVE": {"deform_axis": _enum("POS_X", "POS_Y", "POS_Z", "NEG_X", "NEG_Y", "NEG_Z")},
-    "BOOLEAN": {"operation": _enum("DIFFERENCE", "UNION", "INTERSECT"), "solver": _enum("EXACT", "FLOAT", "MANIFOLD"),
-                "use_self": BOOL, "use_hole_tolerant": BOOL},
-    "REMESH": {"mode": _enum("VOXEL", "SMOOTH", "SHARP", "BLOCKS"),
-               "voxel_size": {"type": "number", "minimum": 0, "maximum": 100}, "octree_depth": _integer(1, 24),
-               "scale": {"type": "number", "minimum": 0, "maximum": 1}, "use_remove_disconnected": BOOL,
-               "use_smooth_shade": BOOL},
-}
-for _properties in MODIFIER_PROPERTIES.values():
-    _properties.update(show_viewport=BOOL, show_render=BOOL)
+from .validation_spec_tables import (
+    BOOL, DIMENSIONS, LABEL, MODIFIER_PROPERTIES, NUMBER, OBJECT_TYPES,
+    POSITIVE, TARGET, TOLERANCE, VECTOR, _check, _enum, _integer,
+)
 
 CHECK_VARIANTS = [
     _check("dimensions", {"target": TARGET, "expected": DIMENSIONS, "tolerance": TOLERANCE,
@@ -257,6 +188,34 @@ VALIDATED_CHECKS = read_only.frozen(CHECKS_SCHEMA)   # What validate_checks read
 CHECK_KINDS = frozenset(v["properties"]["kind"]["const"] for v in CHECK_VARIANTS)
 
 
+def _index_check_variants(variants):
+    by_kind, by_modifier = {}, {}
+    for variant in variants:
+        props = variant["properties"]
+        kind = props["kind"]["const"]
+        by_kind.setdefault(kind, []).append(variant)
+        if kind == "modifier" and "type" in props and "const" in props["type"]:
+            by_modifier[props["type"]["const"]] = variant
+    return (read_only.frozen({k: tuple(v) for k, v in by_kind.items()}), read_only.frozen(by_modifier))
+
+
+_VALIDATED_BY_KIND, _VALIDATED_MODIFIER = _index_check_variants(VALIDATED_CHECKS["items"]["oneOf"])
+
+
+def _check_variants_for(check):
+    if type(check) is not dict:
+        return ()
+    kind = check.get("kind")
+    if type(kind) is not str:
+        return ()
+    if kind == "modifier":
+        mod_type = check.get("type")
+        if type(mod_type) is str and mod_type in _VALIDATED_MODIFIER:
+            return (_VALIDATED_MODIFIER[mod_type],)
+        return ()
+    return _VALIDATED_BY_KIND.get(kind, ())
+
+
 def _range_text(schema):
     low, high = schema.get("minimum"), schema.get("maximum")
     if low is not None and high is not None:
@@ -330,12 +289,30 @@ def validate_checks(checks):
     """Strictly validate 1-32 assertions without consulting or changing Blender."""
     from .action_properties import canonical, screen_values
     from .open_values import long_handle, wrapped
-    checks_schema = read_only.thawed(VALIDATED_CHECKS)   # As registered: a plain copy for this call.
-    checks = [wrapped(check, checks_schema["items"], long_handle) for check in checks] if isinstance(checks, list) else checks
-    for check in checks if isinstance(checks, list) else ():  # A long handle in a map of values is an object.
+    if type(checks) is not list:
+        raise ValueError("checks requires array")
+    if not 1 <= len(checks) <= MAX_CHECKS:
+        raise ValueError("checks requires a list of " + bounds(1, MAX_CHECKS, "items", len(checks)))
+    matched = [_check_variants_for(check) for check in checks]
+    wrapped_checks = [wrapped(check, variants[0], long_handle) if len(variants) == 1 else check
+                      for check, variants in zip(checks, matched)]
+    for check in wrapped_checks:  # A long handle in a map of values is an object.
         if isinstance(check, dict) and check.get("kind") == "property":
             screen_values(check.get("values"))  # Typed reason for a path outside the allow-list.
-    result = validate_value(checks, checks_schema, "checks")
+    result = []
+    for index, (check, variants) in enumerate(zip(wrapped_checks, matched)):
+        path = "checks[%d]" % index
+        if not variants:
+            raise ValueError(path + " does not match a supported closed schema")
+        matches = []
+        for variant in variants:
+            try:
+                matches.append(validate_value(check, read_only.thawed(variant), path))
+            except ValueError:
+                pass
+        if len(matches) != 1:
+            raise ValueError(path + " does not match a supported closed schema")
+        result.append(matches[0])
     for index, check in enumerate(result):
         if check["kind"] == "keyframes":
             check.setdefault("index", -1)
@@ -447,11 +424,10 @@ def check_references(check):
 
 VALIDATION_TOOLS = [{
     "name": "angelo_scene_verify",
-    "description": "Verify 1-32 closed predicates against exact observed object handles and revisions. "
-                   "Read-only aggregate base-mesh measurements (dimensions include modifiers, as observed); no "
-                   "geometry dumps, evaluated modifier meshes, "
+    "description": "Verify 1-32 closed predicates against observed handles and revisions. Read-only base-mesh "
+                   "measurements (dimensions include modifiers); no geometry dumps, evaluated modifier meshes, "
                    "frame changes, arbitrary predicates or retries. Unsupported/over-budget checks are inconclusive, "
-                   "never passing. Direct animation channels do not prove constrained/NLA/world-space output.",
+                   "never passing; direct animation does not prove constrained/NLA/world output.",
     "inputSchema": {"type": "object", "properties": {
         "read_set": {"type": "array", "maxItems": 64, "items": {
             "type": "object", "properties": {

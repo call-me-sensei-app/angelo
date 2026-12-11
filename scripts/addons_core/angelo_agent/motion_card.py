@@ -75,6 +75,9 @@ class MotionCard(kit.BaseCard):
     def where_object(self):
         return self._where.get()
 
+    def editor_fields(self):
+        return (fs for fs, _ in self.steps)
+
     # -- state ---------------------------------------------------------------------------------------------
     def _check(self):
         from . import motion_capability, motion_install, motion_models, motion_runtime
@@ -402,9 +405,6 @@ class MotionCard(kit.BaseCard):
         return b
 
     # -- input ---------------------------------------------------------------------------------------------
-    def editor_fields(self):
-        return (fs for fs, _ in self.steps)
-
     def key_event(self, event, host):
         if self.phase != "compose":
             return False

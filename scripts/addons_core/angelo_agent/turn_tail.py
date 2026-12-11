@@ -7,8 +7,10 @@ A turn's end can add rows after its last words (``turn_end.end_turn_calls``): th
 ``person_only``). They come before the turn's outcome is recorded (``Controller.turn_outcome``), so a failed turn's
 error row is no longer the chat's last row. What reads "the latest failure" (Put back ``drafts.failed_request``,
 Resend ``chat_resend``, the error card's own pills ``chat_blocks``/``chat_notices``, the rail's failed mark
-``session_rail_draw``) asks here instead of ``rows[-1]`` (review of 04c159c S5). A row added after the outcome still
-makes the outcome's row count stale, so a later row hides the failure's buttons as before.
+``session_rail_draw``) asks here instead of ``rows[-1]`` (review of 04c159c S5). A later non-notice row added
+after the outcome still makes the outcome's row count stale and hides the failure's buttons, while trailing
+person-only write-refusal cards and grant outcomes (``write_refusal_notice.is_write_notice``) preserve retry
+controls (``drafts.failed_request``).
 
 No ``bpy``: host-testable.
 """

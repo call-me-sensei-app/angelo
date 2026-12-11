@@ -99,11 +99,7 @@ class Workspace:
         copy = rig.copy()
         from .motion_job_safety import own_copy
         copy.data = own_copy(rig.data)   # Never an override the job would write into (hardening r1 MUST 2).
-        # Always posed: a copy made (or read, as a lazy pose reader is) while the person shows Rest Position would
-        # play rest matrices; the job measures the poses the action keys, and refuses to publish while the person's
-        # rig shows Rest Position (motion_conditions; r7 MUST 6). A rig whose armature animates Pose Position, in any
-        # spelling, is refused wherever poses are read (motion_conditions; r10/r11 MUST 4); its other armature
-        # animation plays on the copy as on the rig (a custom property a driver reads: r11 MUST 5).
+        # Always posed (Rest Position plays rest matrices; motion_conditions refuses Rest/animated Pose Position).
         copy.data.pose_position = 'POSE'
         _point_drivers_at(copy, rig)   # Its drivers read the copy, never the person's rig (r12 MUST 4).
         for item in (copy, copy.data):
@@ -112,12 +108,39 @@ class Workspace:
         if copy.animation_data is not None:
             copy.animation_data.action = None
         # Unparented where the rig is now: nothing of the person's (an animated root, a prop) evaluates for it.
-        world = rig.matrix_world.copy()
-        copy.parent = None
-        copy.matrix_world = world
+        world, was_parented = rig.matrix_world.copy(), rig.parent is not None
+        copy.parent, copy.matrix_world = None, world
         self.scene.collection.objects.link(copy)
-        apply_values(copy, values or {})
+        # On a parented rig, object-level transform curves are parent-local; never apply them in world space!
+        filtered = ({k: v for k, v in values.items() if k[0] not in _OBJECT_COPY_PROPS}
+                    if (was_parented and values) else (values or {}))
+        apply_values(copy, filtered)
         self.view_layer.update()
+        return copy
+
+    def copy_reader_rig(self, rig):
+        """Copy ``rig`` with its active Action bound, preserving a static parent frame in ``self.scene``."""
+        copy = self.copy_rig(rig)
+        if rig.parent is not None:
+            try:
+                p_world = (rig.parent.matrix_world.copy() if getattr(rig, "parent_type", "OBJECT") == 'OBJECT'
+                           else rig.matrix_world @ rig.matrix_local.inverted())
+            except (ValueError, AttributeError, TypeError):
+                p_world = None
+            if p_world is not None:
+                carrier = bpy.data.objects.new(rig.name + "_parent", None)
+                carrier.matrix_world = p_world
+                self.link(carrier)
+                copy.parent, copy.parent_type = carrier, 'OBJECT'
+                copy.matrix_parent_inverse = rig.matrix_parent_inverse.copy()
+                for prop in _OBJECT_COPY_PROPS:
+                    val = getattr(rig, prop, None)
+                    if val is not None:
+                        setattr(copy, prop, val.copy() if hasattr(val, "copy") else val)
+                self.view_layer.update()
+        ad, real = copy.animation_data_create(), rig.animation_data
+        if real is not None and real.action is not None:
+            ad.action, ad.action_slot = real.action, real.action_slot
         return copy
 
     def own(self, collection):
@@ -269,6 +292,10 @@ class Workspace:
         _rates.pop(self._rate_key, None)
 
 
+_OBJECT_COPY_PROPS = (
+    "location", "rotation_mode", "rotation_euler", "rotation_quaternion", "rotation_axis_angle", "scale",
+    "delta_location", "delta_rotation_euler", "delta_rotation_quaternion", "delta_scale",
+)
 _TRANSFORM = re.compile(r'^pose\.bones\["(?:[^"\\]|\\.)*"\]\.(location|rotation_quaternion|rotation_euler|'
                         r'rotation_axis_angle|scale)$')
 _REST = {"location": (0.0, 0.0, 0.0), "rotation_quaternion": (1.0, 0.0, 0.0, 0.0), "rotation_euler": (0.0, 0.0, 0.0),

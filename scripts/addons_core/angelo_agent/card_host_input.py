@@ -63,11 +63,9 @@ def sync(state, region=None):
 def rebased(state):
     """A drag let go (``release_action``) is anchored where its card is drawn now: on the layout its last move made."""
     if getattr(state, "rebase", False) and state.plan is not None:
-        state.rebase = False
-        drag = getattr(state.card, "drag", None)
-        if callable(drag):
-            x, y, _w, h = state.plan.card
-            drag(x, y + h)
+        state.rebase, (x, y, _w, h) = False, state.plan.card
+        if callable(getattr(state.card, "drag", None)):
+            state.card.drag(x, y + h)
 
 
 def _cover(window, region, rect):

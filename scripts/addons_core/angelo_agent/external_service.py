@@ -2,18 +2,40 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Per-connection CLI command handling on the service thread (never ``bpy``).
 
-``RequestService.handle`` turns one authenticated request into one envelope. ``status``, ``session new`` and a
-connected app's ``agent`` commands become ``Work`` for the host's main-thread drain and are awaited with bounded
-timeouts (``busy`` when the host never claimed it), never an invented result. No client runs a tool: since 2.0.1
-``call`` and the tool catalogue are refused for every client, an external agent works through Angelo's agent
-(doc/angelo/external_mcp.rst; doc/angelo/external_cli.rst).
+``RequestService.handle`` turns one authenticated request into one envelope. ``status``, ``session new``,
+a connected app's ``agent`` commands, and direct ``call`` / ``tools`` requests become ``Work`` for the host's
+main-thread drain and are awaited with bounded timeouts (``busy`` when the host never claimed it), never an
+invented result. Keyless CLI labels without an app key keep ``status`` and ``session new`` only; connected
+apps prove their key to call tools directly or talk to Angelo's agent (doc/angelo/external_mcp.rst;
+doc/angelo/external_cli.rst).
 """
 
+import threading
 import uuid
 
 from . import external_cli_protocol as protocol, main_wake
 from .external_requests import MAIN_THREAD_TIMEOUT, RateLimiter, Work, WorkQueue, _digest, default_roots, project
 from .routing import TOOLSET_VERSION
+
+_delivery_local = threading.local()
+
+
+def begin_delivery_capture(hooks):
+    previous = getattr(_delivery_local, "hooks", None)
+    _delivery_local.hooks = hooks
+    return previous
+
+
+def end_delivery_capture(previous):
+    _delivery_local.hooks = previous
+
+
+def register_delivery_hook(hook):
+    hooks = getattr(_delivery_local, "hooks", None)
+    if hooks is not None:
+        hooks.append(hook)
+        return True
+    return False
 
 # A connected app's commands to Angelo's agent (external_agent); one read never outlasts an MCP client's tool timeout.
 MAX_MESSAGE = 32000
@@ -82,22 +104,82 @@ class RequestService:
             return self._main_thread(Work("session_new", client, {}), client)
         if command == "agent":
             return self._agent(args, client)
-        if command == "call":   # No client runs a tool (2.0.1); the refusal is audited, as calls were.
-            if self.audit is not None:
-                tool = args.get("tool") if isinstance(args.get("tool"), str) and len(args["tool"]) <= 96 else None
-                self.audit.record(label=client.label, peer_uid=client.peer.uid, peer_pid=client.peer.pid,
-                                  command="call", tool=tool, call_id=None,
-                                  arguments_sha256=_digest(args.get("arguments")), code="refused")
-            return self._envelope("refused", NO_TOOL_CALLS, client)
-        return self._envelope("invalid", "Unknown command; use status, session new or agent", client)
+        if command == "call":
+            return self._call(args, client)
+        return self._envelope("invalid", "Unknown command; use status, session new, tools, call or agent", client)
 
     def _tools(self, args, client):
+        if not client.app:
+            return self._envelope("refused", CONNECT_FOR_TOOLS, client)
+        from .external_mcp_tools import app_tools
+        catalog = app_tools()
         if args.get("presentation") == "mcp":
-            if not client.app:
-                return self._envelope("refused", "Connect this app in Angelo first", client)
-            from .external_mcp_tools import app_tools
-            return self._envelope("ok", "Tools for this app", client, result=app_tools())
-        return self._envelope("refused", NO_TOOL_CALLS, client)
+            return self._envelope("ok", "Tools for this app", client, result=catalog)
+        return self._envelope("ok", "Direct tools for this app", client, result={"tools": catalog["tools"]})
+
+    def _audit_call(self, client, tool, call_id, arguments, code):
+        if self.audit is not None:
+            safe_tool = tool if isinstance(tool, str) and len(tool) <= 96 else None
+            safe_id = call_id if isinstance(call_id, str) and protocol.CALL_ID.fullmatch(call_id) else None
+            self.audit.record(label=client.label, peer_uid=client.peer.uid, peer_pid=client.peer.pid,
+                              command="call", tool=safe_tool, call_id=safe_id,
+                              arguments_sha256=_digest(arguments), code=code)
+
+    def _call(self, args, client):
+        """A connected app's direct typed tool call (or parallel part lifecycle call) on the main thread."""
+        from . import headless_window_app
+        from .external_clients import DIRECT_READ_TOOLS, DIRECT_TOOLS
+        from .external_mcp_tools import PART_NAMES
+        tool = args.get("tool")
+        arguments = args.get("arguments", {})
+        call_id = args.get("id")
+        if not client.app:
+            self._audit_call(client, tool, call_id, arguments, "refused")
+            return self._envelope("refused", CONNECT_FOR_TOOLS, client)
+        if not isinstance(tool, str) or not tool or len(tool) > 96:
+            self._audit_call(client, tool, call_id, arguments, "invalid")
+            return self._envelope("invalid", "tool must be a non-empty tool name", client)
+        if tool not in DIRECT_TOOLS and tool not in PART_NAMES:
+            code = "refused" if tool.startswith("angelo_") else "invalid"
+            self._audit_call(client, tool, call_id, arguments, code)
+            return self._envelope(code, f"Tool {tool!r} is not available for direct external calls", client)
+        if not isinstance(arguments, dict):
+            self._audit_call(client, tool, call_id, arguments, "invalid")
+            return self._envelope("invalid", "arguments must be a JSON object", client)
+        if call_id is None:
+            call_id = uuid.uuid4().hex
+        elif not isinstance(call_id, str) or not protocol.CALL_ID.fullmatch(call_id):
+            self._audit_call(client, tool, call_id, arguments, "invalid")
+            return self._envelope("invalid", "id must be 1-128 characters from [A-Za-z0-9._:-]", client)
+        wait = args.get("wait", 25.0)
+        if type(wait) not in {int, float} or not 0 <= wait <= MAX_AGENT_WAIT:
+            self._audit_call(client, tool, call_id, arguments, "invalid")
+            return self._envelope("invalid", f"wait must be 0-{MAX_AGENT_WAIT:g} seconds", client)
+        part = args.get("part")
+        if part is not None and (not isinstance(part, str) or not protocol.valid_label(part)):
+            self._audit_call(client, tool, call_id, arguments, "invalid")
+            return self._envelope("invalid", "part must be 1-32 characters from [A-Za-z0-9._-]", client)
+        if not self.limiter.allow(client.label):
+            self._audit_call(client, tool, call_id, arguments, "busy")
+            return self._envelope("busy", "Too many calls from this app; retry shortly", client)
+        if tool not in DIRECT_READ_TOOLS and tool != "angelo_part_list":
+            headless_window_app.arm()
+        payload = {"tool": tool, "arguments": arguments, "id": call_id, "wait": float(wait), "part": part}
+        work = Work("call", client, payload)
+        if not self.work.submit(work):
+            self._audit_call(client, tool, call_id, arguments, "busy")
+            return self._envelope("busy", "Angelo's queue is full; retry shortly", client)
+        main_wake.wake()
+        if not work.wait_claimed(self.main_thread_timeout) and work.abandon():
+            self._audit_call(client, tool, call_id, arguments, "busy")
+            return self._envelope("busy", "Angelo's main thread did not respond in time; nothing was done", client)
+        if not work.wait(self.main_thread_timeout + payload["wait"]):
+            self._audit_call(client, tool, call_id, arguments, "pending")
+            return self._envelope("pending", f"{tool} is still running; poll again with the same id", client,
+                                  result={"call_id": call_id, "tool": tool, "state": "running"})
+        envelope = self._finish(work, client)
+        self._audit_call(client, tool, call_id, arguments, envelope.get("code", "unknown"))
+        return envelope
 
     def _main_thread(self, work, client):
         if not self.work.submit(work):
@@ -113,9 +195,15 @@ class RequestService:
         response = dict(work.response)
         code, message = response.pop("code"), response.pop("message")
         result = response.pop("result", None)
+        on_delivered = response.pop("on_delivered", None)
         roots = tuple(response.pop("projection_roots", ())) + default_roots()
         if result is not None:
             result = project(result, roots)
+        if callable(on_delivered) and not register_delivery_hook(on_delivered):
+            try:
+                on_delivered()
+            except Exception:  # noqa: BLE001
+                pass
         return self._envelope(code, message, client, result=result, **response)
 
     def _agent(self, args, client):
@@ -210,6 +298,6 @@ class RequestService:
         return self._finish(work, client)
 
 
-NO_TOOL_CALLS = ("Angelo runs no tool for an outside program (2.0.1): an external agent works through Angelo's own "
-                 "agent. Connect it in Angelo (Preferences > AI Providers > External AI apps); it then sends Angelo's "
-                 "agent messages (angelo_send) and reads its progress (angelo_status, angelo_read)")
+CONNECT_FOR_TOOLS = ("Connect this app in Angelo (Preferences > AI Providers > External AI apps) to call Angelo "
+                     "tools directly, or run `angelo --file <path.blend> call <tool> ...` in background mode.")
+NO_TOOL_CALLS = CONNECT_FOR_TOOLS

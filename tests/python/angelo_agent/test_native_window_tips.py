@@ -115,8 +115,8 @@ class WindowTipEdges(unittest.TestCase):
 
     def test_cached_renewal_reuses_rows_only_in_the_same_draw_context(self):
         window = Recorder()
-        window.as_pointer, window.width, window.height = lambda: 8, 600, 480
-        region = SimpleNamespace(as_pointer=lambda: 9, x=120, y=30, width=60, height=240)
+        window.as_pointer, window.session_uid, window.width, window.height = lambda: 8, 8, 600, 480
+        region = SimpleNamespace(as_pointer=lambda: 9, session_uid=9, x=120, y=30, width=60, height=240)
         stubs = blender(window, region, Matrix())
         system = SimpleNamespace(dpi=99, pixel_size=1, ui_scale=1.0)
         view = SimpleNamespace(font_path_ui="", text_hinting='AUTO', use_text_antialiasing=True,
@@ -343,7 +343,7 @@ class CanvasTipTests(unittest.TestCase):
         import angelo_agent
         from angelo_agent import grant_hints
 
-        window, region = Recorder(), SimpleNamespace(x=0, y=0, width=96, height=240, as_pointer=lambda: 7)
+        window, region = Recorder(), SimpleNamespace(x=0, y=0, width=96, height=240, as_pointer=lambda: 7, session_uid=7)
         view = self.view()
         view.ui_scale = lambda: 1.0
         with mock.patch.dict(sys.modules, blender(window, region, Matrix())), \

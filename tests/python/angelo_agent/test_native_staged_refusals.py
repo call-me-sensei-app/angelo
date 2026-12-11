@@ -326,8 +326,10 @@ class StageGuardRefusalTests(unittest.TestCase):
         # MUST 6: an octree Remesh holds its fixed grid after any bounded prefix.
         sharp = mod('REMESH', mode='SHARP', octree_depth=3)
         self.assertEqual(kernel.flesh_collider_work([remeshed(mod('MIRROR', **mirror), sharp)])[0], 12 * 9 ** 3)
+        bad_curve = NS(name='BadCurve', type='CURVE', modifiers=[mod('SUBSURF')])
         refusals = [(capped, 'UNSUPPORTED', 'Array caps'),
-                    (mod('ARRAY', fit_type='FIT_LENGTH', count=2), 'UNSUPPORTED', 'fitted'),
+                    (mod('ARRAY', fit_type='FIT_CURVE', fit_length=10.0, use_constant_offset=True,
+                         constant_offset_displace=(1.0, 0.0, 0.0), curve=bad_curve), 'UNSUPPORTED', 'fitted'),
                     (mod('ARRAY', fit_type='FIXED_COUNT', count=2048), 'LIMIT_EXCEEDED', 'Array count'),
                     (mod('MULTIRES', levels=1), 'UNSUPPORTED', 'sculpt displacement'),
                     (mod('NODES'), 'UNSUPPORTED', 'Geometry Nodes'), (mod('BOOLEAN'), 'UNSUPPORTED', 'operands'),
@@ -337,8 +339,12 @@ class StageGuardRefusalTests(unittest.TestCase):
                 with self.assertRaisesRegex(RefusalError, words) as raised:
                     kernel.flesh_collider_work([chair(refused)])
                 self.assertEqual(refusal_code(raised.exception), code)
+        # v2.4.0 Flesh unblocks: Voxel Remesh after an extent-bounded Mirror is now soundly bounded, while
+        # Voxel Remesh after an extent-unbounded modifier (e.g. Displace) still refuses as UNSUPPORTED.
+        self.assertGreater(kernel.flesh_collider_work([remeshed(mod('MIRROR', **mirror), voxel)])[0], 0)
+        unbounded_displace = mod('DISPLACE', strength=1.0, mid_level=0.5, direction='NORMAL', space='LOCAL')
         with self.assertRaisesRegex(RefusalError, 'Remesh after other modifiers') as raised:
-            kernel.flesh_collider_work([remeshed(mod('MIRROR', **mirror), voxel)])
+            kernel.flesh_collider_work([remeshed(unbounded_displace, voxel)])
         self.assertEqual(refusal_code(raised.exception), 'UNSUPPORTED')
         surface = NS(type='SURFACE', name='Sheet', modifiers=[], data=NS(splines=[NS(
             point_count_u=4, point_count_v=4, resolution_u=4, resolution_v=4)]))

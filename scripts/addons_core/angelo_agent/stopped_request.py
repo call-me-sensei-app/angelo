@@ -335,11 +335,17 @@ def ways_out(message, stopped):
     return tuple(actions)
 
 
+def _request_row_of(rows, index):
+    from .request_rows import own_words, starts_request
+    request = next((row for row in reversed(rows[:index]) if starts_request(row)), None)
+    return request if own_words(request) else None
+
+
 def request_of(rows, index):
     """``(text, references)`` of the person's request the row at ``index`` ended, or None (not the person's own)."""
-    from .request_rows import IMAGE_ONLY_TEXT, own_words, starts_request
-    request = next((row for row in reversed(rows[:index]) if starts_request(row)), None)
-    if not own_words(request):
+    from .request_rows import IMAGE_ONLY_TEXT
+    request = _request_row_of(rows, index)
+    if request is None:
         return None
     text = str(request.get("text") or "")
     return ("" if text == IMAGE_ONLY_TEXT else text), [dict(r) for r in request.get("references") or ()
@@ -365,11 +371,14 @@ def try_again(controller, value):
     if row is None or row.get("tried_again") or row["stopped_request"].get("decision") == "DECLINED":
         return False   # After a Decline there is no Try Again (ways_out): never resend the declined step.
     rows = controller.state["messages"]
-    found = request_of(rows, next(index for index, item in enumerate(rows) if item is row))
-    if found is None:
+    row_index = next(index for index, item in enumerate(rows) if item is row)
+    request = _request_row_of(rows, row_index)
+    found = request_of(rows, row_index)
+    if found is None or request is None:
         return False
     row["tried_again"] = True   # One click, one request: the row's buttons go with it.
-    console.send_message(controller, found[0], found[1], run_chosen_tools=False)
+    console.send_message(controller, found[0], found[1], run_chosen_tools=False,
+                         **({"from_plan": True} if request.get("from_plan") is True else {}))
     return True
 
 

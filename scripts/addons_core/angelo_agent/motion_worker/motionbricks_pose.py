@@ -245,8 +245,14 @@ def foot_slide(positions, contacts):
     return worst
 
 
-LEGS = (("LeftLeg", "LeftShin", "LeftFoot"), ("RightLeg", "RightShin", "RightFoot"))
+LEGS = (("LeftLeg", "LeftShin", "LeftFoot", "LeftToeBase"),
+        ("RightLeg", "RightShin", "RightFoot", "RightToeBase"))
 RAMP = 3   # Frames over which a foot lock fades in and out.
+
+
+def _smooth(u):
+    u = 0.0 if u <= 0.0 else (1.0 if u >= 1.0 else u)
+    return u * u * (3.0 - 2.0 * u)
 
 
 def _between(u, v):
@@ -270,64 +276,117 @@ def _stretches(flags):
     return out
 
 
+def _solve_leg_ik(rotations, positions, f, h, k, a, upper, lower, goal):
+    """Two-bone IK solving hip/knee rotations at frame ``f`` so ankle reaches ``goal``, with straight-leg knee
+    fallback along the thigh's forward (+Z) direction so straight legs never pop."""
+    hip, knee, ankle = positions[f, h], positions[f, k], positions[f, a]
+    reach = goal - hip
+    dist = float(np.linalg.norm(reach))
+    length = float(np.clip(dist, 1e-6, (upper + lower) * 0.999))
+    along = reach / max(dist, 1e-12)
+    bend = (knee - hip) - ((knee - hip) @ along) * along
+    if np.linalg.norm(bend) < 1e-6:
+        fwd = rotations[f, h] @ np.array([0.0, 0.0, 1.0])
+        bend = fwd - (fwd @ along) * along
+        if np.linalg.norm(bend) < 1e-6:
+            return
+    bend /= np.linalg.norm(bend)
+    x = (upper ** 2 - lower ** 2 + length ** 2) / (2.0 * length)
+    new_knee = hip + along * x + bend * math.sqrt(max(upper ** 2 - x ** 2, 0.0))
+    new_ankle = hip + along * length
+    turn_hip = _between(knee - hip, new_knee - hip)
+    rotations[f, h] = turn_hip @ rotations[f, h]
+    turned_lower = turn_hip @ (ankle - knee)
+    rotations[f, k] = _between(turned_lower, new_ankle - new_knee) @ turn_hip @ rotations[f, k]
+
+
 def lock_feet(root, rotations, contacts):
-    """Each ankle held in place while its contact label says it's on the ground: on a contact stretch the ankle goes
-    to the stretch's average place (or exactly where it is at the motion's first or last frame when the stretch
-    touches it, so the two corrected ends never move), reached by a two-bone solve of hip, knee and ankle that keeps
-    the knee's bend direction; the hold fades in and out over ``RAMP`` frames. Returns new rotations."""
+    """Hold each ankle and toe-only roll-over stretch in place while its contact label says it touches the ground:
+    Pass 1 locks ankles on ankle stretches (interpolating orientation across full-span stretches, preserving
+    non-overwriting ramp weights, and propagating ankle rotation deltas to child ToeBase so local toe angles stay
+    undistorted); Pass 2 locks toe balls on toe-only push-off/landing stretches while allowing the heel to roll."""
     rotations = rotations.copy()
     count = len(root)
-    for (hip_name, knee_name, ankle_name), column in zip(LEGS, (CONTACTS.index("LeftFoot"),
-                                                                 CONTACTS.index("RightFoot"))):
-        h, k, a = JOINTS.index(hip_name), JOINTS.index(knee_name), JOINTS.index(ankle_name)
+    for hip_name, knee_name, ankle_name, toe_name in LEGS:
+        h, k = JOINTS.index(hip_name), JOINTS.index(knee_name)
+        a, t = JOINTS.index(ankle_name), JOINTS.index(toe_name)
+        col_a, col_t = CONTACTS.index(ankle_name), CONTACTS.index(toe_name)
+        upper = float(np.linalg.norm(SOMA_REST[k] - SOMA_REST[h]))
+        lower = float(np.linalg.norm(SOMA_REST[a] - SOMA_REST[k]))
         positions = forward_kinematics(root, rotations)
-        upper = np.linalg.norm(SOMA_REST[k] - SOMA_REST[h])
-        lower = np.linalg.norm(SOMA_REST[a] - SOMA_REST[k])
         target = positions[:, a].copy()
-        facing = rotations[:, a].copy()   # The foot's own orientation, held with the ankle (the toes stay put).
+        facing = rotations[:, a].copy()
         weight = np.zeros(count)
-        for first, last in _stretches(contacts[:, column]):
+        ankle_on = np.asarray(contacts[:, col_a], dtype=bool)
+        for first, last in _stretches(ankle_on):
             track = positions[first:last + 1, a]
+            span = max(len(track) - 1, 1)
             if first == 0 and last == count - 1:
-                held = np.linspace(track[0], track[-1], len(track))
-                pose = None
+                ws = np.array([_smooth(i / span) for i in range(len(track))])
+                held = track[0][None] * (1.0 - ws[:, None]) + track[-1][None] * ws[:, None]
+                d_rot = log_rot(rotations[0, a].T @ rotations[-1, a])
+                pose_arr = np.array([rotations[0, a] @ exp_rot(d_rot * w) for w in ws])
             elif first == 0:
-                held, pose = np.repeat(track[:1], len(track), axis=0), rotations[0, a]
+                held = np.repeat(track[:1], len(track), axis=0)
+                pose_arr = np.repeat(rotations[0:1, a], len(track), axis=0)
             elif last == count - 1:
-                held, pose = np.repeat(track[-1:], len(track), axis=0), rotations[-1, a]
+                held = np.repeat(track[-1:], len(track), axis=0)
+                pose_arr = np.repeat(rotations[-1:, a], len(track), axis=0)
             else:
                 held = np.repeat(track.mean(axis=0, keepdims=True), len(track), axis=0)
-                pose = rotations[(first + last) // 2, a]
-            target[first:last + 1] = held
-            if pose is not None:
-                facing[max(0, first - RAMP):min(count, last + RAMP + 1)] = pose
+                mid = (first + last) // 2
+                pose_arr = np.repeat(rotations[mid:mid + 1, a], len(track), axis=0)
             for f in range(max(0, first - RAMP), min(count, last + RAMP + 1)):
                 inside = first <= f <= last
-                fade = 1.0 if inside else 1.0 - min(abs(f - first), abs(f - last)) / (RAMP + 1.0)
-                if not inside:   # Outside the stretch: ease toward the nearest held place.
-                    target[f] = held[0] if f < first else held[-1]
-                weight[f] = max(weight[f], fade)
+                u = 1.0 if inside else 1.0 - min(abs(f - first), abs(f - last)) / (RAMP + 1.0)
+                fade = _smooth(u)
+                if fade > weight[f]:
+                    weight[f] = fade
+                    target[f] = held[f - first] if inside else (held[0] if f < first else held[-1])
+                    facing[f] = pose_arr[f - first] if inside else (pose_arr[0] if f < first else pose_arr[-1])
         for f in range(count):
             if weight[f] <= 0.0 or f in (0, count - 1):
                 continue
-            hip, knee, ankle = positions[f, h], positions[f, k], positions[f, a]
-            goal = ankle + (target[f] - ankle) * weight[f]
-            reach = goal - hip
-            length = float(np.clip(np.linalg.norm(reach), 1e-6, (upper + lower) * 0.999))
-            along = reach / max(np.linalg.norm(reach), 1e-12)
-            bend = (knee - hip) - ((knee - hip) @ along) * along
-            if np.linalg.norm(bend) < 1e-9:
+            goal = positions[f, a] + (target[f] - positions[f, a]) * weight[f]
+            _solve_leg_ik(rotations, positions, f, h, k, a, upper, lower, goal)
+            delta_a = exp_rot(log_rot(facing[f] @ rotations[f, a].T) * weight[f])
+            rotations[f, a] = delta_a @ rotations[f, a]
+            rotations[f, t] = delta_a @ rotations[f, t]
+        positions = forward_kinematics(root, rotations)
+        toe_only = np.asarray(contacts[:, col_t], dtype=bool) & ~ankle_on
+        toe_off = SOMA_REST[t] - SOMA_REST[a]
+        t_target = positions[:, t].copy()
+        t_weight = np.zeros(count)
+        for first, last in _stretches(toe_only):
+            p_left = positions[first - 1, t] if first > 0 and ankle_on[first - 1] else (
+                positions[0, t] if first == 0 else None)
+            p_right = positions[last + 1, t] if last + 1 < count and ankle_on[last + 1] else (
+                positions[-1, t] if last == count - 1 else None)
+            n_sub = last - first + 1
+            if p_left is not None and p_right is not None:
+                ws = np.array([_smooth((i + 1) / (n_sub + 1)) for i in range(n_sub)])
+                held_t = p_left[None] * (1.0 - ws[:, None]) + p_right[None] * ws[:, None]
+            elif p_left is not None:
+                held_t = np.repeat(p_left[None], n_sub, axis=0)
+            elif p_right is not None:
+                held_t = np.repeat(p_right[None], n_sub, axis=0)
+            else:
+                held_t = np.repeat(positions[first:last + 1, t].mean(axis=0, keepdims=True), n_sub, axis=0)
+            for f in range(max(0, first - RAMP), min(count, last + RAMP + 1)):
+                if ankle_on[f]:
+                    continue
+                inside = first <= f <= last
+                u = 1.0 if inside else 1.0 - min(abs(f - first), abs(f - last)) / (RAMP + 1.0)
+                fade = _smooth(u)
+                if fade > t_weight[f]:
+                    t_weight[f] = fade
+                    t_target[f] = held_t[f - first] if inside else (held_t[0] if f < first else held_t[-1])
+        for f in range(count):
+            if t_weight[f] <= 0.0 or f in (0, count - 1) or ankle_on[f]:
                 continue
-            bend /= np.linalg.norm(bend)
-            x = (upper ** 2 - lower ** 2 + length ** 2) / (2.0 * length)
-            new_knee = hip + along * x + bend * math.sqrt(max(upper ** 2 - x ** 2, 0.0))
-            new_ankle = hip + along * length
-            turn_hip = _between(knee - hip, new_knee - hip)
-            rotations[f, h] = turn_hip @ rotations[f, h]
-            turned_lower = turn_hip @ (ankle - knee)
-            rotations[f, k] = _between(turned_lower, new_ankle - new_knee) @ turn_hip @ rotations[f, k]
-            toward = log_rot(facing[f] @ rotations[f, a].T) * weight[f]
-            rotations[f, a] = exp_rot(toward) @ rotations[f, a]
+            goal_toe = positions[f, t] + (t_target[f] - positions[f, t]) * t_weight[f]
+            goal_ankle = goal_toe - (rotations[f, a] @ toe_off)
+            _solve_leg_ik(rotations, positions, f, h, k, a, upper, lower, goal_ankle)
     return rotations
 
 
@@ -351,7 +410,8 @@ def correct_endpoints(root, rotations, start, end):
     p_start, p_end = np.asarray(start[0]) - root[0], np.asarray(end[0]) - root[-1]
     out_root, out_local = root.copy(), local.copy()
     for f in range(n):
-        w_end = f / (n - 1) if n > 1 else 1.0
+        u = f / (n - 1) if n > 1 else 1.0
+        w_end = _smooth(u)
         w_start = 1.0 - w_end
         out_root[f] = root[f] + p_start * w_start + p_end * w_end
         for j in range(J):

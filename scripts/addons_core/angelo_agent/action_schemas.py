@@ -19,7 +19,7 @@ from . import (
     action_w4_registry as _w4, action_world_spec as _world_s, anim_spec as _anim_s, anim_structure_spec as _anim_st,
     batch_spec as _batch_s, generic_settings as _gen_s, hand_grab_spec as _hand_s,
     material_rules as _mat_r, node_edit_spec as _node_s, particle_rules as _part_r,
-    rna_rules as _rna_r, shape_key_spec as _sk_s,
+    rna_rules as _rna_r, shape_key_spec as _sk_s, cloth_refit_spec as _cloth_s,
 )
 from .action_camera_light_spec import CAMERA_LIGHT_SCHEMAS, CAMERA_LIGHT_CREATE_KINDS, CAMERA_LIGHT_CAPABILITIES
 from .action_properties import (PROPERTY_SET_SCHEMA, PROPERTY_PATHS, OBJECT as _OBJECT_OWNER, SCENE as _SCENE_OWNER,
@@ -69,8 +69,7 @@ UV_MAP = dict(text(), description="Left out: the active UV map")
 # filled each into the canonical program and the kernel wrote it over the object's own value (so a Bevel's
 # width 0.2 became 0.05 when a call set only its segments; a material edit that set only Roughness turned a red metal
 # grey). The kinds' descriptions and lookups carry this note (plan_schema, action_catalog, codex_reference).
-SETTINGS_NOTE = ("Settings and inputs you leave out stay as they are; a new modifier, constraint or material keeps "
-                 "Blender's own defaults for them.")
+SETTINGS_NOTE = "Omitted settings/inputs stay unchanged; new modifiers, constraints, or materials keep Blender defaults."
 # Each typed modifier's settings, with their ranges and no defaults (SETTINGS_NOTE).
 MODIFIER_SETTINGS = {
     'BEVEL': obj({'width': number(0.000001, 100), 'segments': integer(1, 8), 'limit_method': enum(['ANGLE', 'NONE']),
@@ -358,7 +357,7 @@ PARAMETER_SCHEMAS = {
     'batch': BATCH_SCHEMA,
     'object_align': OBJECT_ALIGN_SCHEMA, 'mesh_boolean': MESH_BOOLEAN_SCHEMA,
     'pattern_linear': PATTERN_LINEAR_SCHEMA, 'pattern_radial': PATTERN_RADIAL_SCHEMA,
-    **ANIME_SCHEMAS, **_w4.W4_SCHEMAS,
+    **ANIME_SCHEMAS, **_w4.W4_SCHEMAS, **_cloth_s.CLOTH_REFIT_SCHEMAS,
 }
 INDEXED_KINDS = frozenset({'mesh_extrude', 'mesh_inset', 'mesh_bevel', 'mesh_merge_by_distance', 'mesh_subdivide', 'mesh_delete',
                            'mesh_recalculate_normals', 'material_principled', 'shader_nodes', 'material_assign', 'uv_project',
@@ -430,7 +429,7 @@ _mutations = {
     'operator_run': ('object', 'data'),
     'node_edit': ('object', 'node_trees', 'world_nodes'),
     'batch': ('object', 'transforms'), 'object_align': ('object', 'transforms'),
-    'pattern_linear': ('object', 'mesh'), 'pattern_radial': ('object', 'mesh'), **ANIME_MUTATIONS, **_w4.W4_MUTATIONS,
+    'pattern_linear': ('object', 'mesh'), 'pattern_radial': ('object', 'mesh'), **ANIME_MUTATIONS, **_w4.W4_MUTATIONS, **_cloth_s.CLOTH_REFIT_MUTATIONS,
 }
 for _kind in PARAMETER_SCHEMAS:
     if (_kind.startswith('mesh_') or _kind.startswith('uv_')) and _kind not in _mutations:

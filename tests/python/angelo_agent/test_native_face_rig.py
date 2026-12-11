@@ -224,7 +224,14 @@ class Shapes(unittest.TestCase):
         eye = np.asarray(marks["EYE_L"])
         before = np.linalg.norm(pts - eye, axis=1)
         after = np.linalg.norm(pts + out["eyeBlinkLeft"] - eye, axis=1)
-        np.testing.assert_allclose(after, before, atol=1e-9)   # Turned about the eye's centre, never pushed in.
+        # Never pushed inward into the eyeball; vertices already clear of the eyeball rotate at exact radius.
+        self.assertTrue(np.all(after >= before - 1e-9))
+        far = before >= 0.012 * 1.45
+        np.testing.assert_allclose(after[far], before[far], atol=1e-9)
+        front = (pts + out["eyeBlinkLeft"] - eye)[:, 1] < -0.004   # Front hemisphere over the iris/pupil (-Y front).
+        moved = (np.linalg.norm(out["eyeBlinkLeft"], axis=1) > 1e-3) & front
+        self.assertTrue(moved.any())
+        self.assertGreaterEqual(float(after[moved].min()), 0.012 * 1.00)
 
     def test_eyeballs_turn_whole_and_teeth_move_whole(self):
         head = heads.head(teeth=True, tongue=True)

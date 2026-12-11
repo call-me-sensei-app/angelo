@@ -1,10 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The confinement's audit hook (script_confinement, doc/angelo/script_confinement.rst), built once by ``build``.
+"""Python stand-in for script confinement, built once by ``build`` (doc/angelo/script_confinement.rst).
 
-Everything the hook calls is bound in ``build``'s closure when it runs: the system calls, the builtins, the event
-tables and the refusals as they are then, so a script that rebinds a module name, ``os.path`` or a builtin changes
-nothing the hook relies on. Nothing outside the hook holds the hook itself, its taint tables or its snapshots.
+Uses resolved path checks and STARTUP for registered startup paths; everything called is bound in ``build``'s
+closure so script rebinds change nothing it relies on.
 """
 
 import functools
@@ -14,8 +13,7 @@ import uuid
 
 from .script_confinement import (DRIVER, EXTENSIONS, FILE_EVENTS, GENERIC, GUARD, GUARD_EVENTS, GUARDED_ATTRIBUTES,
                                  MARK, NATIVE, NETWORK, PRIVATE, PROCESS_EVENTS, PROGRAMS, STARTUP,
-                                 TOOL_OUTPUT, UNREADABLE_PATH,
-                                 THREAD_EVENTS, WRITE_FLAGS, ScriptConfined)
+                                 TOOL_OUTPUT, UNREADABLE_PATH, THREAD_EVENTS, ScriptConfined)
 
 
 def build(checks, parts):
@@ -23,22 +21,20 @@ def build(checks, parts):
     import _thread
     import os
     resolve, sep, windows = checks.resolve, checks.sep, checks.on_windows
-    private_roots, write_roots, trusted_roots, tool_roots = checks.roots(), checks.roots(), checks.roots(), \
-        checks.roots()
-    open_names, key = set(), checks.key
-    chat_parents = checks.roots()   # Each holds one folder per chat; a run opens only its own chat's (``run_chat``).
-    family = checks.families()
+    private_roots, write_roots, trusted_roots, tool_roots, discovery_roots = (checks.roots() for _ in range(5))
+    open_names, key, chat_parents, family = set(), checks.key, checks.roots(), checks.families()
     from .script_confinement_moves import MOVED_PROTECTED as moved_protected, build as build_moves
-    moved_refusal = build_moves(key, sep, (private_roots, write_roots, tool_roots), family,
+    moved_refusal = build_moves(key, sep, (private_roots, write_roots, discovery_roots, tool_roots), family,
                                 lambda resolved: own_chat_folder(resolved), open_names, GUARD)
     getframe, _isinstance, _str, _bytes, _int, _type = sys._getframe, isinstance, str, bytes, int, type
     _fsdecode, _split = os.fsdecode, os.path.split
+    _isdir, _join, _basename = os.path.isdir, os.path.join, os.path.basename
     _id, _len, _OSError, _TypeError, _ValueError = id, len, OSError, TypeError, ValueError
     _getattr, _any, _AttributeError, _zip, _Exception = getattr, any, AttributeError, zip, Exception
     Refusal, function_type, partial, module_type = ScriptConfined, _type(build), functools.partial, _type(sys)
     code_type = _type(build.__code__)
     # Constants as they are now: a script that rebinds this module's names changes nothing the hook reads.
-    mark, driver, generic, extensions, write_flags = MARK, DRIVER, GENERIC, EXTENSIONS, WRITE_FLAGS
+    mark, driver, generic, extensions = MARK, DRIVER, GENERIC, EXTENSIONS
     file_events, process_events, guard_events = dict(FILE_EVENTS), PROCESS_EVENTS, GUARD_EVENTS
     thread_events, guarded_attributes = THREAD_EVENTS, GUARDED_ATTRIBUTES
     private_reason, programs, native, guard, startup = PRIVATE, PROGRAMS, NATIVE, GUARD, STARTUP
@@ -85,7 +81,8 @@ def build(checks, parts):
     def defer_function(function):
         if _isinstance(function, partial) and function.func is confined_call:
             return function
-        wrapped = partial(confined_call, function)
+        pin = _getattr(local, "write_pin", None)
+        wrapped = partial(confined_call, write_policy.bind_pin(local, pin, function) if pin is not None else function)
         try:
             wrapped.__dict__.update(_getattr(function, "__dict__", {}))   # bpy.app.handlers.persistent and the like.
         except (_TypeError, _AttributeError):
@@ -122,7 +119,11 @@ def build(checks, parts):
     def refuse(reason, what=""):
         raise Refusal(reason, what if _isinstance(what, _str) else "")
 
-    def judge_path(value, role, dir_fd, event):
+    from .write_roots_standin import StandinWriteRoots
+    write_policy = StandinWriteRoots(checks, is_confined, refuse, guard)
+    flags_write, flags_create = write_policy.flags_write, write_policy.flags_create
+
+    def judge_path(value, role, dir_fd, event, mode=None, is_create=False):
         if role == "move" and not _isinstance(value, (_str, _bytes)):
             refuse(unreadable_path, event)   # Past the ``shutil.move`` wrapper, which makes paths text.
         if role == "db":
@@ -160,7 +161,8 @@ def build(checks, parts):
             refuse(private_reason, resolved)
         if role == "move":   # Carries what it holds to a path no root names (C: ``Folders::move_refusal``).
             role = "w"
-            if (private_roots.above(resolved) or write_roots.above(resolved) or tool_roots.above(resolved)
+            if (private_roots.above(resolved) or write_roots.above(resolved) or discovery_roots.above(resolved)
+                    or tool_roots.above(resolved)
                     or family.parent_within(resolved)):
                 refuse(moved_protected, resolved)
             text = value if _isinstance(value, _str) else _fsdecode(value)
@@ -175,19 +177,28 @@ def build(checks, parts):
             if reason is not None:
                 refuse(reason, resolved)
         if role == "target" and (private_roots.above(resolved) or write_roots.above(resolved)
-                                 or tool_roots.above(resolved)):
+                                 or discovery_roots.above(resolved) or tool_roots.above(resolved)):
             refuse(private_reason, resolved)
-        if role in ("w", "src", "target") and write_roots.holds(resolved, chain):
+        if role == "move_to":
+            if write_roots.above(resolved) or discovery_roots.above(resolved):
+                refuse(startup, resolved)
+            if tool_roots.above(resolved):
+                refuse(tool_output, resolved)
+            role = "w"
+        if role in ("w", "src", "target") and (write_roots.holds(resolved, chain)
+                                                or discovery_roots.holds(resolved, chain)):
             refuse(startup, resolved)
         if role in ("w", "src", "target") and tool_roots.holds(resolved, chain):
             refuse(tool_output, resolved)
+        if role == "w" and write_policy.active:
+            write_policy.check_write(resolved, event, _getattr(local, "write_pin", None), mode,
+                                     is_create=is_create, raw=value, dir_fd=dir_fd)
 
     def open_writes(args):
         mode = args[1] if _len(args) > 1 else None
         if _isinstance(mode, _str):
             return _any(letter in mode for letter in "wax+")
-        flags = args[2] if _len(args) > 2 else 0
-        return _isinstance(flags, _int) and bool(flags & write_flags)
+        return flags_write(args[2] if _len(args) > 2 else 0)
 
     def judge(event, args):
         if event in file_events:
@@ -199,7 +210,14 @@ def build(checks, parts):
                     dir_fd = None
                 if role == "open":
                     role = "w" if open_writes(args) else "r"
-                judge_path(args[index], role, dir_fd, event)
+                value = args[index]
+                if role == "move_to" and event == "shutil.move":
+                    if not _isinstance(value, (_str, _bytes)):
+                        refuse(unreadable_path, event)
+                    if _isdir(value):
+                        value = _join(_fsdecode(value), _basename(_fsdecode(args[0]).rstrip(sep + "/")))
+                mode = args[1] if event == "os.chmod" and _len(args) > 1 and _isinstance(args[1], _int) else None
+                judge_path(value, role, dir_fd, event, mode)
         elif event == "os.add_dll_directory":   # An installed package's own folder only (as in C): nothing planted.
             if not (args and installed_file(fspath_or_none(args[0]))):
                 refuse(native, event)
@@ -302,6 +320,7 @@ def build(checks, parts):
             except _Exception:   # noqa: BLE001 - a snapshot that fails leaves its end nothing to do.
                 snapshots.append(None)
         local.snapshots = snapshots
+        local.write_pin = write_policy.pin_from_stack(getframe)
         local.pending = True
 
     def finish(args):
@@ -315,6 +334,7 @@ def build(checks, parts):
             if not _getattr(local, "pending", False):
                 return
             local.pending = False   # The script has ended; its sweep runs as Angelo.
+            local.write_pin = None
             findings = []
             for (_begin, end), snapshot in _zip(sweeps, _getattr(local, "snapshots", ())):
                 if snapshot is not None:
@@ -344,35 +364,31 @@ def build(checks, parts):
         finally:
             local.busy = False
 
-    def add_roots(private=(), write_only=(), families=(), trusted=(), tool_output=()):
-        for folder in private:
-            private_roots.add(folder)
-        for folder in write_only:
-            write_roots.add(folder)
+    def add_roots(private=(), write_only=(), families=(), trusted=(), tool_output=(), *, discovery=None):
+        for group, items in ((private_roots, private), (write_roots, write_only),
+                             (trusted_roots, trusted), (tool_roots, tool_output)):
+            for folder in items:
+                group.add(folder)
         for parent, prefix in families:
             family.add(parent, prefix)
-        for folder in trusted:
-            trusted_roots.add(folder)
-        for folder in tool_output:
-            tool_roots.add(folder)
+        if discovery is not None:
+            discovery_roots.reset(discovery)
 
     def own_chat_folder(resolved):
-        """The key of the own folder of the chat this run is for (``run_chat``) when it holds ``resolved``, else None:
-        no other chat's (as in C: Folders::chat_parents)."""
+        """Key of this run's chat workspace holding ``resolved``, else None (C: Folders::chat_parents)."""
         chat = _getattr(local, "chat", "")
         if not chat:
             return None
-        path_key = key(resolved)
+        path_key, chat_key = key(resolved), key(chat)
         for root in chat_parents.keys:
-            own = (root if root.endswith(sep) else root + sep) + key(chat)
+            own = (root if root.endswith(sep) else root + sep) + chat_key
             if path_key == own or path_key.startswith(own + sep):
                 return own
         return None
 
     def private_here(resolved, chain):
-        """Private: in a private folder, unless in the own folder of the chat this run is for (``run_chat``); there
-        only a private folder at or below it, a family, or a folder below it with a private name."""
-        opened = own_chat_folder(resolved)
+        """Private unless inside this chat's own folder or a trusted write-only folder; deeper private/family/names stay private."""
+        opened = own_chat_folder(resolved) or (trusted_roots.deepest(resolved) if write_roots.holds(resolved, chain) else None)
         if opened is None:
             return private_roots.holds(resolved, chain) or family.holds(resolved)
         parent = opened[:opened.rstrip(sep).rfind(sep)] or sep
@@ -380,20 +396,16 @@ def build(checks, parts):
         return (family.holds(resolved) or _any(part in open_names for part in below if part)
                 or private_roots.inside_of(resolved, opened, chain, checks.ancestors(parent)))
 
-    def add_chat_workspaces(parents, private_names):
+    def add_chat_workspaces_guarded(parents, private_names):
+        if on_stack(2):
+            refuse(guard, "add_chat_workspaces")
         for name in private_names:
             open_names.add(key(name))
         for folder in parents:
             chat_parents.add(folder)
 
-    def add_chat_workspaces_guarded(*args, **kwargs):
-        if on_stack(2):
-            refuse(guard, "add_chat_workspaces")
-        add_chat_workspaces(*args, **kwargs)
-
     def run_chat(chat):
-        """The executor's runner only (``_run_python``), before the script starts: the run is for ``chat``, a chat
-        id or "" (none). Only this thread's run gets it; what the script leaves to run later gets no chat's folder."""
+        """Executor-only: bind this thread's run to canonical UUID ``chat`` (or none); deferred work gets none."""
         if on_stack(2):
             refuse(guard, "run_chat")
         try:
@@ -403,16 +415,13 @@ def build(checks, parts):
 
     def add_roots_guarded(*args, **kwargs):
         if on_stack(2):
-            refuse(guard, "add_roots")   # Only Angelo's own code adds folders; adding never removes one.
+            refuse(guard, "add_roots")   # Only Angelo's own code can register folders.
         add_roots(*args, **kwargs)
 
-    # Work started while confined runs confined: a thread's function gets the trampoline (backed by the audit check
-    # above, which refuses any other thread start from a confined thread).
+    # Work started while confined runs confined (backed by the thread audit check above).
     def start_wrapper(original):
         def start(function, *args, **kwargs):
-            if is_confined():
-                function = defer_function(function)
-            return original(function, *args, **kwargs)
+            return original(defer_function(function) if is_confined() else function, *args, **kwargs)
         return start
 
     for module, name in ((_thread, "start_new_thread"), (_thread, "start_new"), (_thread, "start_joinable_thread"),
@@ -424,8 +433,7 @@ def build(checks, parts):
             wrapper._angelo_confined = True
             setattr(module, name, wrapper)
 
-    # 3.13 does not audit ``_posixsubprocess.fork_exec`` (subprocess audits before calling it): a direct call would
-    # start a program unseen.
+    # 3.13 does not audit ``_posixsubprocess.fork_exec``: refuse direct calls while confined.
     try:
         import _posixsubprocess
     except ImportError:
@@ -440,42 +448,38 @@ def build(checks, parts):
         guarded_fork_exec._angelo_confined = True
         _posixsubprocess.fork_exec = guarded_fork_exec
 
-    # ``os.open`` audits its path but not its ``dir_fd``: resolve the folder a descriptor names (private folders are
-    # held open, ``private_roots.hold``).
+    # ``os.open`` audits its path but not ``dir_fd``: resolve ``dir_fd`` and apply write-root checks.
     raw_open = os.open
     if not getattr(raw_open, "_angelo_confined", False):
         def guarded_open(path, flags, mode=0o777, *, dir_fd=None):
-            if dir_fd is not None and is_confined():
+            writing = flags_write(flags)
+            if is_confined() and (dir_fd is not None or (write_policy.active and writing)):
                 local.busy = True
                 try:
-                    judge_path(path, "w" if flags & write_flags else "r", dir_fd, "os.open")
+                    creating = flags_create(flags)
+                    judge_path(path, "w" if writing else "r", dir_fd, "os.open", mode if creating else None, creating)
                 finally:
                     local.busy = False
             return raw_open(path, flags, mode, dir_fd=dir_fd)
         guarded_open._angelo_confined = True
         for capability in (os.supports_dir_fd, os.supports_fd, os.supports_follow_symlinks):
-            if raw_open in capability:   # What it accepts, as ``os.open`` said: callers test by identity.
+            if raw_open in capability:   # Callers test capability membership by identity.
                 capability.add(guarded_open)
         os.open = guarded_open
         system = sys.modules.get("nt" if os.name == "nt" else "posix")
         if system is not None and getattr(system, "open", None) is raw_open:
             system.open = guarded_open
 
-    # ``shutil.move`` raises its event with its arguments as given, then falls back to a copy when its rename is refused:
-    # the paths become text first (``os.fspath``, judged as the script's own code), so the event's check reads them
-    # (C: bpy_angelo_guard_confine_wrap_move.cc).
+    # ``shutil.move`` converts PathLike arguments via ``os.fspath`` first so the audit check sees text (C: wrap_move.cc).
     import shutil
     raw_move = shutil.move
     if not getattr(raw_move, "_angelo_confined", False):
         _fspath = os.fspath
 
         def guarded_move(src, dst, *args, **kwargs):
-            if not is_confined():
-                return raw_move(src, dst, *args, **kwargs)
-            if not _isinstance(src, (_str, _bytes)):
-                src = _fspath(src)
-            if not _isinstance(dst, (_str, _bytes)):
-                dst = _fspath(dst)
+            if is_confined():
+                src = src if _isinstance(src, (_str, _bytes)) else _fspath(src)
+                dst = dst if _isinstance(dst, (_str, _bytes)) else _fspath(dst)
             return raw_move(src, dst, *args, **kwargs)
         guarded_move._angelo_confined = True
         shutil.move = guarded_move
@@ -483,5 +487,8 @@ def build(checks, parts):
     parts.update(confined=is_confined, defer=defer_function, add_roots=add_roots_guarded, confined_call=confined_call,
                  add_chat_workspaces=add_chat_workspaces_guarded, run_chat=run_chat,
                  agent_code=agent_code, armed=lambda: armed[0], set_sweep=set_sweep,
-                 check_path=check_path, installed_file=installed_file)
+                 check_path=check_path, installed_file=installed_file,
+                 set_write_roots=write_policy.set_write_roots, clear_write_roots=write_policy.clear_write_roots,
+                 set_live_verifier=write_policy.set_live_verifier, freeze_job_pin=write_policy.freeze_job_pin,
+                 writes_refused=write_policy.writes_refused, judge_path=write_policy.judge_path)
     sys.addaudithook(hook)

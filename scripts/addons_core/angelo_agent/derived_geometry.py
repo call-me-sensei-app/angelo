@@ -73,6 +73,10 @@ GEOMETRY_KEEPS = frozenset({
     "anime_cel_shader", "anime_outline", "anime_face_normals", "anime_hair_strand", "scene_studio_setup",
     "anime_character_base", "anime_eye_kit", "anime_hair_style", "anime_face_sdf_shader",
     "anime_garment_fit", "anime_character_check",
+    "stylized_hair_panel", "stylized_hair_wall", "stylized_hair_braid", "stylized_hair_highlight",
+    "stylized_hair_spec",
+    # Profile-free avatar clothing refit ops (quantitative penetration/weight/export receipts).
+    "cloth_refit_avatar", "cloth_refit_clipping_fix", "cloth_refit_export_toggle",
 })
 # property_set (and property_keyframe) data paths that rewrite points beside the value they state, and how.
 # test_blender_geometry_measures sweeps every settable curve, lattice and mesh data setting and pins this table.

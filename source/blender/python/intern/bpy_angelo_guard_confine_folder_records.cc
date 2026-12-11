@@ -30,7 +30,9 @@ bool Folders::compactable(const std::string &folder_key) const
 {
   /* A folder recorded whole must hold none of Angelo's roots (a home folder holds the state folder, the chat's
    * workspace is a root itself): everything below it would count as a script's. */
-  for (const Roots *roots : {&private_roots, &startup_roots, &tool_roots, &chat_parents, &trusted_roots}) {
+  for (const Roots *roots :
+       {&private_roots, &startup_roots, &os_startup_roots, &tool_roots, &chat_parents, &trusted_roots})
+  {
     if (roots->above(folder_key)) {
       return false;
     }

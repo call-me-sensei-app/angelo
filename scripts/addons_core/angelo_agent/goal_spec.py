@@ -44,14 +44,11 @@ _VECTOR = {"type": "array", "items": {"type": "number"}}
 GOAL_TOOLS = [{
     "name": TOOL_NAME,
     "description": (
-        "Hold a goal across turns, only when the person asks for work to continue until a condition holds. Angelo "
-        "measures it after each of your turns and continues this chat with the result until it passes, makes no "
-        "progress, or its budget (shown to the person) runs out. measure: an attached image's reference_id, a free "
-        "camera at the image's viewpoint and targets (VISIBLE: visible meshes in that view; COLLECTION:<name>) give "
-        "an outline overlap that must reach the person's threshold; checks (angelo_scene_verify kinds) pass when "
-        "all pass; no measure: your judgment. The measure locks after its first measured round. MEASURE returns it "
-        "now. STOP: DONE or BLOCKED ends the goal, NEEDS_INPUT pauses it; message is shown to the person. "
-        + fields_by_action()),
+        "Hold a cross-turn goal, only when the person asks work to continue until a condition holds. Angelo measures "
+        "after each turn until pass, no progress, or budget end. measure: {reference (attached image id), camera "
+        "(free camera at the image's viewpoint), targets (VISIBLE or COLLECTION:<name>)} for outline overlap; {checks} (angelo_scene_verify "
+        "kinds) pass when all pass; none=your judgment. The measure locks after its first measured round. MEASURE checks now. STOP: DONE/BLOCKED "
+        "ends, NEEDS_INPUT pauses; message shows to user. " + fields_by_action()),
     "inputSchema": {"type": "object", "properties": {
         "action": {"type": "string", "enum": list(ACTIONS)},
         "objective": {"type": "string", "maxLength": MAX_TEXT},

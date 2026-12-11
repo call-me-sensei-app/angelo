@@ -237,7 +237,9 @@ def run_in_suite(run, check, skip, script_confinement, parent):
     for a later case's new folder, which the confinement would then refuse as the root (the loader cases did, at
     random, when this removed them). ``parent`` is the run's own output folder."""
     import tempfile
+    from confinement_attacks_admit import publish_chat_roots
     work = os.path.realpath(tempfile.mkdtemp(prefix="angelo-protected-moves-", dir=parent))
+    publish_chat_roots("suite", work)
     roots, _paths = fixture(work)
     script_confinement.install(private=roots["private"], write_only=roots["write_only"],
                                families=roots["families"], tool_output=roots["tool_output"])
@@ -245,15 +247,20 @@ def run_in_suite(run, check, skip, script_confinement, parent):
         script_confinement.open_chat_workspaces(folder, names)
     check("protected_moves_judged_by_the_c_guard", script_confinement.native())
 
-    def run_for_chat(source, **names):   # The cases' chat: its own folder is the open one.
-        return run(source, _call_id=CALL, **names)
-    run_protected_move_cases(run_for_chat, check, skip, work)
-    outcome = run("import os\nos.rename(SRC, DST)", SRC=os.path.join(work, "tmp"),
-                  DST=os.path.join(work, "plain", "moved-for-reason"))
-    check("protected_move_refusal_says_why", "holds a folder Angelo protects" in str(outcome.get("refused")),
-          outcome)
-    _cycles_cases(run, check, skip, work)
-    _staging_cases(run_for_chat, check, skip, work)
+    from confinement_attacks_admit import clear_chat_roots, publish_chat_roots
+    publish_chat_roots(CHAT, work, _paths["workspace"])
+    try:
+        def run_for_chat(source, **names):   # The cases' chat: its own folder is the open one.
+            return run(source, _call_id=CALL, **names)
+        run_protected_move_cases(run_for_chat, check, skip, work)
+        outcome = run("import os\nos.rename(SRC, DST)", SRC=os.path.join(work, "tmp"),
+                      DST=os.path.join(work, "plain", "moved-for-reason"))
+        check("protected_move_refusal_says_why", "holds a folder Angelo protects" in str(outcome.get("refused")),
+              outcome)
+        _cycles_cases(run, check, skip, work)
+        _staging_cases(run_for_chat, check, skip, work)
+    finally:
+        clear_chat_roots(CHAT)
 
 
 def one_tx(folder):
@@ -485,8 +492,10 @@ def _staging_cases(run, check, skip, work):
     import uuid
     from pathlib import Path
     from angelo_agent import chat_workspace, files, job_outputs, owned_paths, private_roots, ui
+    from confinement_attacks_admit import publish_chat_roots
     state = Path(ui.state_directory())
     chat = Path(chat_workspace.ensure(state, CHAT))   # As Controller makes it (its parent registered at install).
+    publish_chat_roots(CHAT, chat)
     workspace = files.FileWorkspace(chat, own=chat, excluded=private_roots.private_roots(
         str(state), ui.connection_directory(), ()))
     check("job_staging_root_is_the_chat_workspace", workspace.own and owned_paths.may_write(workspace.root),

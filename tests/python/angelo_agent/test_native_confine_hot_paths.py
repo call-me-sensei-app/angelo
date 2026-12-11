@@ -186,7 +186,9 @@ class HotPathTests(unittest.TestCase):
         self.assertIn("counted_codes->insert(code).second", bodies["code_count"])
         self.assertIn("counted_codes->erase(code) != 0", bodies["code_uncount"])
         self.assertIn("PyCode_AddWatcher(agent_code_watch)", bodies["agent_code_watch_install"])
-        self.assertIn("agent_code_watch_install()", bodies["BPY_angelo_guard_confine_add"])
+        self.assertIn("agent_code_watch_install()", bodies["initialize_agent_code_tracking"])
+        module = (SOURCE / "python/intern/bpy_angelo_guard_confine_module.cc").read_text(encoding="utf-8")
+        self.assertIn("initialize_agent_code_tracking();", dict(functions(module))["BPY_angelo_guard_confine_add"])
         # Taint: the whole tree of nested code, however deep, into the same set (counted, released on DESTROY).
         # Each item also takes the chat whose code made it, when it has none (each chat's folder).
         taint = bodies["taint"]
@@ -286,7 +288,7 @@ class HotPathTests(unittest.TestCase):
         self.assertIn('strcmp(event, "import") == 0 && interpreters_module(args)', first)
         self.assertEqual(first.count("confine_ask_always()"), 3, first)
         self.assertEqual(body.count("PyInterpreterState_Main()"), 1, "Main() once, cached (one call per event)")
-        install = dict(functions((SOURCE / "python/intern/bpy_angelo_guard_confine.cc").read_text(
+        install = dict(functions((SOURCE / "python/intern/bpy_angelo_guard_confine_file_gate.cc").read_text(
             encoding="utf-8")))["BPY_angelo_guard_confine_install"]
         self.assertIn("PySys_AddAuditHook(hook, nullptr)", install)   # Before Python starts: no interpreter unseen.
         manifest = (Path(__file__).resolve().parent / "native_suite_manifest.py").read_text(encoding="utf-8")
@@ -336,7 +338,8 @@ class HotPathTests(unittest.TestCase):
         self.assertTrue(matches("x._lsprof", "", extension=True, table=natives))   # Made by _imp: an extension.
         self.assertTrue(matches("readline", "", extension=False, table=natives))   # Full name: always.
         hook = (SOURCE / "python/intern/bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
-        bodies = dict(functions(hook))
+        rules = (SOURCE / "python/intern/bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
+        bodies = dict(functions(hook + rules))
         self.assertIn("module_is_one_of(name, file, extension_origin(file), INTERPRETER_MODULES)",
                       bodies["interpreters_module"])
         self.assertIn("module_is_one_of(name, file, extension_origin(file), NATIVE_FILE_MODULES)",
@@ -360,7 +363,8 @@ class HotPathTests(unittest.TestCase):
         character (the full list pinned), and an event whose first character starts no name in `events()` or
         `FAMILY_PREFIXES` returns before the table is hashed; the filter is built from those same lists."""
         hook_source = (SOURCE / "python/intern/bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
-        bodies = dict(functions(hook_source))
+        rules = (SOURCE / "python/intern/bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
+        bodies = dict(functions(hook_source + rules))
         body = bodies["hook"]
         before_table = body[:body.index("const auto &table = events();")]
         compared = re.findall(r'str(?:n)?cmp\(event, "([^"]+)"', before_table)

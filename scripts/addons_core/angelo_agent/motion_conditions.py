@@ -59,15 +59,27 @@ def refuse_rest_position(target, name):
 
 
 def _animated_pose_position(data):
-    ad = data.animation_data
+    ad = getattr(data, "animation_data", None)
     if ad is None:
         return False
-    if any(_sets_pose_position(d.data_path) for d in ad.drivers):
+    if any(_sets_pose_position(d.data_path) for d in getattr(ad, "drivers", ())):
         return True
-    actions = [ad.action] + ([a for t in ad.nla_tracks for a in _strip_actions(t.strips)] if ad.use_nla else [])
-    return any(_sets_pose_position(curve.data_path) for action in actions if action is not None
-               for layer in action.layers for strip in layer.strips for bag in strip.channelbags
-               for curve in bag.fcurves)
+    actions = [getattr(ad, "action", None), getattr(ad, "action_tweak_storage", None)]
+    if getattr(ad, "use_nla", True) or getattr(ad, "use_tweak_mode", False):
+        actions += [a for t in getattr(ad, "nla_tracks", ()) for a in _strip_actions(getattr(t, "strips", ()))]
+    for action in actions:
+        if action is None:
+            continue
+        layers = list(getattr(action, "layers", ()))
+        if layers:
+            for layer in layers:
+                for strip in getattr(layer, "strips", ()):
+                    for bag in getattr(strip, "channelbags", ()):
+                        if any(_sets_pose_position(curve.data_path) for curve in bag.fcurves):
+                            return True
+        elif any(_sets_pose_position(curve.data_path) for curve in getattr(action, "fcurves", ())):
+            return True
+    return False
 
 
 def _sets_pose_position(path):
@@ -98,12 +110,47 @@ def job_fps(runner):
     return rate if rate is not None else fps(runner.scene)
 
 
+NLA_SUPPRESSED = (   # i18n: refusal template for card display; locale catalogs frozen on this branch.
+    "{name}'s NLA suppresses its active Action (soloed track or tweak mode): clear NLA solo or exit tweak mode, "
+    "then try again"
+)
+NLA_TRACKS_PLAY = (   # i18n: refusal template for card display; locale catalogs frozen on this branch.
+    "{name}'s NLA plays active strips with its Action: mute or disable NLA tracks on FK rigs (or remove NLA strips "
+    "on control rigs), then try again"
+)
+
+
+def refuse_nla_playback(target, name):
+    """Refused when NLA suppresses or blends the rig's (or its armature data's) active Action: tweak mode or stale
+    ``action_tweak_storage``, animated NLA, soloed track (even empty/muted), or unmuted NLA strips while ``use_nla``
+    is on. Checked at admission and immediately before hand-over for both FK and control rigs."""
+    from .job_motion import refusal
+    from .motion_layers import nla_animated
+    owners = (target, getattr(target, "data", None))
+    for owner in owners:
+        ad = getattr(owner, "animation_data", None)
+        if ad is None:
+            continue
+        if getattr(ad, "use_tweak_mode", False) or getattr(ad, "action_tweak_storage", None) is not None:
+            raise refusal(NLA_SUPPRESSED, "VALIDATION", name=name)
+        if nla_animated(ad):
+            raise refusal(NLA_TRACKS_PLAY, "UNSUPPORTED", name=name)
+        if not getattr(ad, "use_nla", True):
+            continue
+        tracks = getattr(ad, "nla_tracks", ())
+        if any(getattr(t, "is_solo", False) for t in tracks):
+            raise refusal(NLA_SUPPRESSED, "VALIDATION", name=name)
+        if any(not getattr(t, "mute", False) and len(getattr(t, "strips", ())) for t in tracks):
+            raise refusal(NLA_TRACKS_PLAY, "UNSUPPORTED", name=name)
+
+
 def hold(runner):
     """Every condition above, on the job's own scene and rig, as admission refuses them."""
     from .job_motion import refusal
     scene = runner.scene
     refuse_stretched_time(scene)
     refuse_rest_position(runner.target, runner.target.name)
+    refuse_nla_playback(runner.target, runner.target.name)
     old, new = job_fps(runner), fps(scene)
     disturbed = getattr(getattr(runner, "work", None), "rate_disturbed", None)
     if disturbed is not None:   # Set on the work scene during a slice (r11 MUST 3), whatever the ratio (r12 MUST 2).

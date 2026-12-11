@@ -28,8 +28,7 @@ import re
 
 from . import canvas_controls, chat_resend, chat_welcome, document_offer, document_scene, drafts, first_run
 from . import chat_workspace_notice, context_folder_host, crash_resume_ui, notice_kinds, project_rules_host, session_page
-from . import share_refusal_notice
-from . import stopped_request
+from . import share_refusal_notice, stopped_request, write_refusal_notice
 from . import tool_text_notice, turn_tail, ui_kit_status
 from .ui_text import display_notice, iface_, n_, plural_
 
@@ -72,6 +71,11 @@ _OWN = {document_scene.CHANGED: ("warn", ((n_("New chat"), NEW_CHAT),),
                                      chat_workspace_notice.stands),
         # A network share an agent script was refused, named to the person only (share_refusal_notice).
         share_refusal_notice.ONE: ("warn", (), None),
+        # A folder an agent script was refused writing, named to the person only (write_refusal_notice).
+        write_refusal_notice.REFUSED: ("warn", (), None),
+        write_refusal_notice.NON_GRANTABLE: ("warn", (), None),
+        write_refusal_notice.ALLOWED: ("info", (), None),
+        write_refusal_notice.FOLDER_CHANGED: ("warn", (), None),
         # A reply that was only a tool call written as text, named to the person only (tool_text_notice).
         tool_text_notice.WROTE_CALL: ("warn", (), None)}
 _FOLDER_CARDS = (context_folder_host.ATTACHED, context_folder_host.ATTACHED_BEFORE)
@@ -218,6 +222,7 @@ def _card(message, key, latest, ui, controller, expanded):
     own_value = chat_workspace_notice.card_moves(message) if _template(message) == chat_workspace_notice.CARD else None
     items += [(iface_(label), action, own_value) for label, action in _own_actions(message, controller)[1]]
     body = _folder_card(message, controller, items, body)
+    _write_refusal_card(message, controller, items)
     actions = tuple((action, value, label, "secondary") for label, action, value in items)
     closable = _CLOSABLE.get(_template(message))
     return dict(kind=mark, title=title, body=body, actions=actions, details=details or None,
@@ -238,6 +243,15 @@ def _folder_card(message, controller, items, body):
         items.append((iface_("Make working folder"), context_folder_host.WORKING_ACTION, record["id"]))
     items.append((iface_("Remove"), context_folder_host.REMOVE_ACTION, record["id"]))
     return iface_(context_folder_host.WORKING_LINE if record["working"] else context_folder_host.REFERENCE_LINE)
+
+
+def _write_refusal_card(message, controller, items):
+    """A write-refusal card's one-click grant button while its folder is still ungranted for this chat."""
+    offer = write_refusal_notice.card_offer(controller, message)
+    if offer is not None:
+        offer_id, label = offer
+        items.append((iface_(write_refusal_notice.ALLOW_BUTTON, folder=label),
+                      write_refusal_notice.ALLOW_ACTION, offer_id))
 
 
 def block(message, key, latest, ui, controller, width, size, line_height, expanded):
@@ -304,6 +318,8 @@ def dispatch(context, controller, state, action, value):
         chat_workspace_notice.show(controller, value)
     elif action == chat_workspace_notice.CLOSE:
         chat_workspace_notice.close(controller, value)
+    elif action == write_refusal_notice.ALLOW_ACTION and isinstance(value, str):
+        write_refusal_notice.allow(controller, value)   # In this press's own C scope (grant_guard.by_click).
     elif action == crash_resume_ui.ACTION:
         from . import ui
         crash_resume_ui.continue_request(controller, ui)

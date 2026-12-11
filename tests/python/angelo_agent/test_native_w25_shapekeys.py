@@ -324,10 +324,10 @@ class SchemaAndCatalogTests(unittest.TestCase):
         chk = plan_schema.lookup("CHECKS", ["shape_key_audit"])
         self.assertEqual(len(chk["checks"]), 1)
         lean_bytes = len(json.dumps(native_plan_schema(lean=True), separators=(",", ":"), ensure_ascii=False).encode())
-        # 2,618 base + 23 B deferred angelo_rig_hand_grab + 23 B deferred angelo_engine_export = 2,664 B
-        # (still <= 2,800 B LEAN_PLAN_BUDGET_BYTES).
+        # 2,618 base + 23 B deferred angelo_rig_hand_grab + 23 B deferred angelo_engine_export
+        # + 21 B deferred angelo_coach_guide = 2,685 B (still <= 2,800 B LEAN_PLAN_BUDGET_BYTES).
         self.assertLessEqual(lean_bytes, 2800)
-        self.assertEqual(lean_bytes, 2664)
+        self.assertEqual(lean_bytes, 2685)
 
     def test_sync_cleanup_batch_and_audit_validation(self):
         op_sync = validate_operation({
@@ -511,7 +511,7 @@ class ShapeKeyPresetSharedReplaceTests(unittest.TestCase):
                                      side_effect=mod.shared_replace.Refused("held by reader")):
                     with self.assertRaises(mod.shared_replace.Refused):
                         mod.save_preset_file(obj, str(target))
-                leftovers = [p for p in root.iterdir() if p.name.startswith(".angelo_preset_")]
+                leftovers = [p for p in root.iterdir() if p.name.startswith("angelo_preset_")]
                 self.assertEqual(leftovers, [], "failed shared_replace.replace must unlink temp file")
 
                 # Construct an otherwise valid JSON preset padded with legal trailing whitespace past MAX_PRESET_BYTES.
@@ -664,13 +664,13 @@ class ShapeKeyPresetSharedReplaceTests(unittest.TestCase):
                     self.assertEqual(parsed["name"], "ConfinedSaved")
                     self.assertAlmostEqual(parsed["values"]["Smile"], 0.72)
                     self.assertTrue(parsed["mutes"]["Smile"])
-                    self.assertEqual([p for p in workspace.iterdir() if p.name.startswith(".angelo_preset_")], [])
+                    self.assertEqual([p for p in workspace.iterdir() if p.name.startswith("angelo_preset_")], [])
 
                     with self.assertRaises(_FakeScriptConfined) as raised:
                         mod.save_preset_file(obj, str(private), name="Blocked")
                     self.assertEqual(raised.exception.reason, "private")
                     self.assertEqual(private.read_text(encoding="utf-8"), '{"untouched": true}')
-                    self.assertEqual([p for p in private_dir.iterdir() if p.name.startswith(".angelo_preset_")], [])
+                    self.assertEqual([p for p in private_dir.iterdir() if p.name.startswith("angelo_preset_")], [])
                 self.assertEqual([dst for _, dst in native_calls], [allowed, private])
 
         self._with_audit(_run)

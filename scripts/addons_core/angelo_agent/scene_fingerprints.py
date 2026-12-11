@@ -373,8 +373,10 @@ class ObjectFingerprinter:
             # Which Flesh collider input stopped the revision, why, and the way out (review tk-flesh6 MUST 5).
             summary["flesh_blockers"] = {
                 "inputs": captured["flesh_blockers"],
-                "note": ("A typed edit of this body reads these collider inputs: remove the collider from its "
-                         "collection, detach that Flesh first (flesh_detach), or make the change with a script.")}
+                "note": ("A contact-dependent typed edit of this body reads these collider inputs: remove the "
+                         "collider from its collection, detach that Flesh first (flesh_detach), use flesh_detach "
+                         "for a contact-free APPLY edit (materials, rename, visibility, collections, display "
+                         "properties), or make the change with a script.")}
         if not exact and blocked:
             # Skipping one collider edge never excuses a limitation on the body itself or on a dependency
             # still reached by another edge. Recheck that portion in the same observation budget.
@@ -384,8 +386,9 @@ class ObjectFingerprinter:
                 remember_detach_scope(projected["summary"]["object_revision"], blocked)
                 summary["flesh_detach"] = {
                     "handle": handle, "revision": projected["summary"]["object_revision"], "modifiers": list(blocked),
-                    "note": ("Use in write_set with leading modifier_configure (colliders set to null) or modifier_remove "
-                             "for every listed modifier.")}
+                    "note": ("Use in write_set with leading modifier_configure (colliders set to null) or "
+                             "modifier_remove for every listed modifier, or with a contact-free APPLY edit "
+                             "(materials, rename, visibility, collections, display/material properties).")}
         if native_transform is not None:
             encodings["transform"] = field_encodings.NATIVE_TRANSFORM   # As the native fast pass's.
         # An inexact capture never proved the object frame-independent: its context holds the frame regardless.

@@ -344,6 +344,7 @@ class View3DAngeloMenuTests(unittest.TestCase):
                 "angelo.uv_layout", "angelo.skeleton_check", "angelo.splat_to_mesh",
                 "angelo.export_splat_ply", "angelo.fit_collision", "angelo.shape_cut",
                 "angelo.pose_body", "angelo.auto_rig", "angelo.bake_maps", "angelo.retopology",
+                "angelo.learn", "angelo.learn_coach",
             }
             self.assertEqual(sorted(required - ops_collected), [], "Missing documented F3 operators")
 
@@ -396,6 +397,18 @@ class View3DAngeloMenuTests(unittest.TestCase):
         face_doc = (ROOT / "doc/angelo/face_expressions.rst").read_text(encoding="utf-8")
         self.assertIn("View --> Angelo --> Rig --> Face Expressions", face_doc)
         self.assertIn("Stop and Key", face_doc)
+
+    def test_learn_and_coach_operators_are_not_internal_and_hook_chat_menu(self):
+        source = (ADDON / "learn_ui.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        for cls_name in ("ANGELO_OT_learn", "ANGELO_OT_learn_coach"):
+            cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls_name)
+            options = next((n.value for n in cls.body if isinstance(n, ast.Assign)
+                            and any(getattr(t, "id", "") == "bl_options" for t in n.targets)), None)
+            if options is not None:
+                self.assertNotIn("INTERNAL", ast.literal_eval(options), cls_name)
+        self.assertIn("ANGELO_MT_chat", source)
+        self.assertIn("_draw_chat_menu", source)
 
 
 class KeyRefusalTranslationTests(unittest.TestCase):

@@ -16,7 +16,7 @@ import json
 import socket
 import threading
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from .references import MIME
 from .studio_state import Templated
@@ -96,11 +96,23 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 
+def admitted_service_host(host):
+    """Whether ``host`` is an admitted provider API host (fixed ``SERVICE_HOSTS`` or Alibaba workspace host)."""
+    if host in SERVICE_HOSTS:
+        return True
+    from . import alibaba_models
+    return alibaba_models.is_workspace_host(host)
+
+
 def service_name(url):
     provider = gateway_provider(url)
     if provider:
         return PROVIDER_NAMES[provider] + " (through your Angelo team)"
-    return SERVICE_NAMES.get(urlsplit(url).hostname, "The provider")
+    host = urlsplit(url).hostname
+    if host in SERVICE_NAMES:
+        return SERVICE_NAMES[host]
+    from . import alibaba_models
+    return "Alibaba Model Studio" if alibaba_models.is_workspace_host(host) else "The provider"
 
 
 def _sentence(detail):
@@ -131,9 +143,11 @@ def _error_body(response):
         return b""
 
 
-def request_bytes(url, *, body=None, headers=None, limit=MAX_JSON, timeout=180, service=False, method=None, accept=(200, 201)):
+def request_bytes(url, *, body=None, headers=None, limit=MAX_JSON, timeout=180, service=False, method=None,
+                  accept=(200, 201), follow_redirects=0):
     """GET (or POST with ``body``) unless ``method`` names another verb (fal's cancel is a PUT); ``accept`` lists the
-    success statuses (fal's queue answers 202 while a request runs)."""
+    success statuses (fal's queue answers 202 while a request runs). ``follow_redirects`` only applies to
+    unauthenticated public CDN GET downloads (``service=False``), re-pinning every hop via ``public_url``."""
     # A team request goes to the configured gateway origin (team_endpoints);
     # plain http only when the person configured a loopback development gateway.
     gateway = gateway_for_url(url) if service else None
@@ -142,7 +156,7 @@ def request_bytes(url, *, body=None, headers=None, limit=MAX_JSON, timeout=180, 
         connection = http.client.HTTPConnection(gateway.host, gateway.port, timeout=timeout)
     else:
         parsed = public_url(url)
-        if service and gateway is None and parsed.hostname not in SERVICE_HOSTS:
+        if service and gateway is None and not admitted_service_host(parsed.hostname):
             raise GenerationError(n_("This is not an admitted provider endpoint"))
         # Resolve once and pin the actual socket, preventing DNS rebinding to a
         # local service. No redirect or implicit proxy can receive an API key.
@@ -155,6 +169,15 @@ def request_bytes(url, *, body=None, headers=None, limit=MAX_JSON, timeout=180, 
         connection.request(method or ("POST" if body is not None else "GET"), path, body=body, headers=headers or {})
         response = connection.getresponse()
         if response.status not in accept:
+            if (follow_redirects > 0 and not service and body is None and method in (None, "GET")
+                    and not credential_values(headers) and response.status in {301, 302, 303, 307, 308}):
+                location = response.getheader("Location")
+                if location:
+                    nxt = urljoin(url, location.strip())
+                    public_url(nxt)
+                    connection.close()
+                    return request_bytes(nxt, limit=limit, timeout=timeout, service=False, accept=accept,
+                                         follow_redirects=follow_redirects - 1)
             # Only an admitted service's structured error is surfaced, sanitized
             # and bounded; asset/CDN bodies and request data are never shown.
             if not service:

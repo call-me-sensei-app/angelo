@@ -139,7 +139,7 @@ def _pending(controller, shown=()):
 
 
 def _tray(controller, shown):
-    from . import chat_composer, chat_goal, chat_guard, chosen_tools, planning_card
+    from . import chat_composer, chat_goal, chat_guard, chosen_tools, learn_chip, planning_card
     goal = chat_guard.call("The goal chip", chat_goal.chip_parts, controller, default=None)
     if goal is not None:
         title = goal["title"]
@@ -162,6 +162,16 @@ def _tray(controller, shown):
         if (close, close_value) not in shown:
             label = iface_("Stop") if close == planning_card.CHIP + "_stop" else iface_("Dismiss")
             yield _row(label, close, close_value, title)
+    learn = chat_guard.call("The learn chip", learn_chip.chip_parts, controller, default=None)
+    if learn is not None:
+        title = learn["title"]
+        if ("learn_chip_open", None) not in shown:
+            yield _row(iface_(learn_chip.OPEN_OPTIONS), "learn_chip_open", None, title)
+        for label, action, value, _tip in learn["buttons"]:
+            if (action, value) not in shown:
+                yield _row(label, action, value, title)
+        if ("learn_chip_off", None) not in shown:
+            yield _row(iface_(learn_chip.TURN_OFF), "learn_chip_off", None, title)
     store = getattr(controller, "references", None)
     for index, item in enumerate(getattr(controller, "attachments", ()) or ()):
         problem = store.problem(item) if store is not None and hasattr(store, "problem") else None

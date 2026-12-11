@@ -186,7 +186,7 @@ def main():
 
     def nodes(frame_):
         document, _binary = live.read_glb(frame_[2])
-        return document, {node["extras"][live.KEY]: node for node in document["nodes"]}
+        return document, {node["extras"][live.KEY]: node for node in document.get("nodes", [])}
 
     first, _ = frame()
     document, keyed = nodes(first)

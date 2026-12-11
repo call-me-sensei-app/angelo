@@ -28,6 +28,7 @@
 #include "BLI_compiler_attrs.hh"
 #include "BLI_map.hh"
 #include "BLI_math_matrix_types.hh"
+#include "BLI_mutex.hh"
 #include "BLI_set.hh"
 #include "BLI_sys_types.hh"
 #include "BLI_utility_mixins.hh"
@@ -45,6 +46,7 @@ struct ID;
 struct IDNameLib_Map;
 struct ImBuf;
 struct Library;
+struct MainIDNameLookup;
 struct ReportList;
 struct UniqueName_Map;
 struct Scene;
@@ -481,6 +483,15 @@ struct Main : NonCopyable, NonMovable {
    * linked data ones.
    */
   UniqueName_Map *name_map_global = nullptr;
+
+  /**
+   * Angelo: lazy per-ID-type hash table accelerating #BKE_libblock_find_name and
+   * `bpy.data.<collection>["name"]` from O(N) to O(1) when a list exceeds 16 entries.
+   * Guarded by #id_name_lookup_mutex (separate from #Main::lock because
+   * #BKE_id_new_name_validate calls #BKE_libblock_find_name while holding #Main::lock).
+   */
+  MainIDNameLookup *id_name_lookup = nullptr;
+  Mutex id_name_lookup_mutex;
 
   MainLock *lock = nullptr;
 

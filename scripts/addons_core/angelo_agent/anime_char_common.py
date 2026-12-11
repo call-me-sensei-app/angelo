@@ -24,7 +24,10 @@ def _lerp(a, b, t):
 
 
 def _smoothstep(edge0, edge1, x):
-    t = _clamp((x - edge0) / max(edge1 - edge0, 1e-8), 0.0, 1.0)
+    span = edge1 - edge0
+    if abs(span) < 1e-8:
+        return 1.0 if x >= edge1 else 0.0
+    t = _clamp((x - edge0) / span, 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
 
 
@@ -50,7 +53,7 @@ def compute_proportions(params):
         neck_rx = head_h * _lerp(0.144, 0.150, chibi_t)
         shoulder_base, waist_base, hip_base, bust_base = 0.69, 0.41, 0.52, 0.14
     else:  # FEMALE
-        neck_rx = head_h * _lerp(0.126, 0.145, chibi_t)
+        neck_rx = head_h * _lerp(0.138, 0.148, chibi_t)
         shoulder_base, waist_base, hip_base, bust_base = 0.60, 0.355, 0.545, 0.35
 
     neck_ry = neck_rx * 0.96

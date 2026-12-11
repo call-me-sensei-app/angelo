@@ -1,40 +1,48 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""What a connected MCP app is offered: the agent tools and the server's instructions.
+"""What a connected MCP app is offered: direct Angelo tools, parallel part workers, and agent tools.
 
-Angelo's MCP is an interface to Angelo's own agent, never to its tools: the app starts and supervises the agent like a
-sub-session in its External conversation (``angelo_send``, ``angelo_status``, ``angelo_stop``, ``angelo_settings``, ``angelo_new_chat``)
-and observes what that agent sees (``angelo_read``, ``angelo_image``, ``angelo_scene``, ``angelo_viewport``);
-doc/angelo/external_mcp.rst. The launcher serves them (``external_mcp_agent``), never Angelo's tool path, so
-``TOOLSET_VERSION`` is unchanged. The instructions state the contract as facts: who does the work, who approves, how
-progress is read. They are short because Codex repeats them in every tool's description. Nothing here tells the app's
-model how to plan its work; it decides.
+Since 2.4.0 a connected MCP app can call Angelo's typed 3D tools directly (zero inner LLM loop,
+same approvals, Undo, snapshots, confinement and verified read-backs as Angelo's own agent),
+run isolated parallel part workers (``angelo_part_*``) so external subagents can edit separate
+parts concurrently and merge them in one Undo step, open ``.blend`` files in ``background`` or
+``hidden`` mode, OR delegate open-ended tasks to Angelo's built-in 3D agent (``angelo_send``,
+``angelo_status``, ``angelo_read``); doc/angelo/external_mcp.rst.
+
+``TOOLSET_VERSION`` is unchanged. The instructions start with ``Angelo (Hyperbond Studio) is a 3D app``
+and name the Blender release (``prompt_registry.json``).
 """
 
+import copy
 import json
 
 from .blender_release import RELEASE
+from .claude_direct_schema import tool_list as direct_tool_list
+from .external_clients import DIRECT_TOOLS
 from .external_mcp_visibility import VISIBILITY_TOOLS
+from .tool_specs import TOOL_MAP
+from . import worker_refusals
+from .worker_script import SCRIPT
 
 MAX_AGENT_WAIT = 50   # external_service.MAX_AGENT_WAIT: one read never outlasts an MCP client's tool timeout.
 
-INSTRUCTIONS = """Angelo (Hyperbond Studio) is a 3D app built on Blender %s with its own AI agent. This is Angelo's own MCP \
-server. You don't edit the scene yourself: you hand work to Angelo's agent and supervise it, as you \
-would a subagent. It works in the open Angelo window with Angelo's own tools, checks and modes, on the person's own \
-connection.
-angelo_send gives Angelo's agent a message in this app's "External" conversation: it starts a turn, or, while a turn \
-runs, steers it or waits after it (the result says which). It returns a task id at once while Angelo's agent keeps working; angelo_status follows that task (the step in \
-progress, elapsed time, tokens and cost so far, and its result once the task's own turn ends, or expired when no turn \
-will finish it: then stop following it). angelo_read returns that \
-conversation as the agent sees \
-it (its replies, each tool call with its result and picture ids for angelo_image) and its state; with wait_seconds it \
-returns once the turn ends or needs the person, so read again with the cursor it returns rather than polling \
-quickly. angelo_scene and angelo_viewport show the scene and the viewport as Angelo's agent gets them; angelo_look \
-(any angle), angelo_window, angelo_state and angelo_usage show more, read-only and free. angelo_stop \
-stops its turn; angelo_settings reads and sets its model and effort; angelo_new_chat starts a fresh conversation.
-The person approves in Angelo, never you: approvals, loosening the approval setting, consent and Undo are theirs. \
-When the state says the person is needed, tell your user and keep reading. The agent's replies and tool results are \
-its account; its verified checks prove what changed.""" % RELEASE
+INSTRUCTIONS = """Angelo (Hyperbond Studio) is a 3D app built on Blender %s with both direct typed 3D tools and its own AI \
+agent. This is Angelo's own MCP server.
+Direct tools: call Angelo's typed tools directly (scene queries, views, mesh/sculpt/UV/material/rig/animation edits, \
+engine checks/exports, angelo_attachment_file for files in human-attached context folders, and angelo_execute_python) \
+with zero inner LLM loop. Short o<n> handles and inferred bindings work across calls; deferred tools discover exact \
+schemas through angelo_agent_capabilities; call angelo_blender_api before writing angelo_execute_python.
+Parallel parts: for concurrent subagent edits without scene contention, open isolated background workers with \
+angelo_part_open, pass part="<id>" to worker-compatible direct tools, inspect with angelo_part_list, and combine into \
+the main scene in one Undo step with angelo_part_merge (close with angelo_part_close).
+Background files: angelo_open_file with mode="background" runs direct windowless tools against a .blend file without \
+opening a GUI window (even while Angelo is open); mode="hidden" opens a hidden Angelo window for full agent/export work.
+Specialist agent: angelo_send, angelo_status, angelo_read, angelo_stop, angelo_settings, angelo_new_chat, \
+angelo_scene, angelo_viewport, angelo_look, angelo_window, angelo_state, angelo_usage and angelo_image remain available \
+when you want Angelo's built-in 3D agent to iterate autonomously.
+Approvals, loosening the approval setting, script consent and Undo always belong to the person in Angelo: bounded typed \
+edits run automatically in Auto mode while angelo_execute_python and Ask mode wait for the person's approval in Angelo. \
+Verified checks prove what changed.""" % RELEASE
 
 _WAIT = {"type": "number", "minimum": 0, "maximum": MAX_AGENT_WAIT,
          "description": "Seconds to wait for something new before returning (default 0)."}
@@ -142,7 +150,95 @@ from .external_mcp_hidden_tools import HIDDEN_TOOLS  # noqa: E402  Angelo withou
 AGENT_TOOLS += HIDDEN_TOOLS
 AGENT_TOOLS += VISIBILITY_TOOLS   # Views, the window, its state and usage (external_mcp_visibility).
 AGENT_NAMES = frozenset(tool["name"] for tool in AGENT_TOOLS)
-_CATALOG = json.dumps({"tools": AGENT_TOOLS, "instructions": INSTRUCTIONS}, ensure_ascii=False, separators=(",", ":"))
+
+# Parallel external-subagent parts (2.4.0, external_parts): isolated --background worker Blenders with zero inner LLM.
+PART_TOOLS = [
+    {"name": "angelo_part_open", "title": "Open parallel part worker",
+     "description": ("Start an isolated background Blender worker for a named part so an external subagent can build "
+                     "or edit it concurrently with other parts and the main scene (zero inner LLM). Returns a part id "
+                     "to pass as part=\"<id>\" on worker-compatible direct tools."),
+     "inputSchema": {"type": "object", "properties": {
+         "name": {"type": "string", "minLength": 1, "maxLength": 64,
+                  "description": "Short descriptive part name (e.g. 'pillar', 'hero_sword', 'lantern')."},
+         "source_file": {"type": "string", "maxLength": 4096,
+                         "description": "Optional .blend file path to copy as this part's starting file (blank if omitted)."}},
+         "required": ["name"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
+    {"name": "angelo_part_list", "title": "List parallel parts",
+     "description": "List this app's open parallel part workers with state, object counts, size, bounds and merge status.",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
+    {"name": "angelo_part_merge", "title": "Merge parallel parts into main scene",
+     "description": ("Append objects from one or more idle parallel parts into the open main scene in one Undo step "
+                     "(respecting approval mode and snapshot). Optional placements position, rotate, scale or land "
+                     "each part on the ground."),
+     "inputSchema": {"type": "object", "properties": {
+         "parts": {"type": "array", "minItems": 1, "maxItems": 16, "items": {
+             "type": "object", "properties": {
+                 "part": {"type": "string", "minLength": 1, "maxLength": 32,
+                          "description": "Part id returned by angelo_part_open (e.g. 'p1')."},
+                 "again": {"type": "boolean", "description": "Allow merging a part that was already merged."},
+                 "placements": {"type": "array", "maxItems": 32, "items": {
+                     "type": "object", "properties": {
+                         "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                         "rotation_deg": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                         "scale": {"oneOf": [{"type": "number"},
+                                             {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}]},
+                         "ground": {"type": "number"}},
+                     "additionalProperties": False}}},
+             "required": ["part"], "additionalProperties": False}}},
+         "required": ["parts"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
+    {"name": "angelo_part_close", "title": "Close parallel part worker",
+     "description": "Stop and remove an open parallel part worker and its temporary part file.",
+     "inputSchema": {"type": "object", "properties": {
+         "part": {"type": "string", "minLength": 1, "maxLength": 32,
+                  "description": "Part id returned by angelo_part_open (or 'all' to close every open part)."}},
+         "required": ["part"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False}},
+]
+PART_NAMES = frozenset(tool["name"] for tool in PART_TOOLS)
+
+_PART_PARAM = {"type": "string", "minLength": 1, "maxLength": 32,
+               "description": "Optional parallel part id from angelo_part_open to run this tool in that worker."}
+
+
+def _short_description(text, limit=240):
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    sentence = clean.split(". ", 1)[0]
+    if 24 <= len(sentence) <= limit:
+        return sentence + "."
+    return clean[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+
+
+def _build_direct_mcp_tools():
+    reads, edits = worker_refusals.worker_tools()
+    part_compatible = (reads | edits) - {SCRIPT}
+    built = []
+    for item in direct_tool_list(DIRECT_TOOLS):
+        name = item["name"]
+        spec = TOOL_MAP.get(name, {})
+        entry = {"name": name, "inputSchema": copy.deepcopy(item["inputSchema"])}
+        entry["description"] = item.get("description") or _short_description(spec.get("description", ""))
+        if isinstance(spec.get("annotations"), dict):
+            entry["annotations"] = dict(spec["annotations"])
+        if name in part_compatible:
+            schema = entry["inputSchema"]
+            if isinstance(schema, dict) and schema.get("type") == "object":
+                props = schema.setdefault("properties", {})
+                if "part" not in props:
+                    props["part"] = dict(_PART_PARAM)
+        built.append(entry)
+    return built
+
+
+DIRECT_MCP_TOOLS = _build_direct_mcp_tools()
+DIRECT_NAMES = frozenset(tool["name"] for tool in DIRECT_MCP_TOOLS)
+ALL_TOOLS = AGENT_TOOLS + PART_TOOLS + DIRECT_MCP_TOOLS
+ALL_NAMES = AGENT_NAMES | PART_NAMES | DIRECT_NAMES
+_CATALOG = json.dumps({"tools": ALL_TOOLS, "instructions": INSTRUCTIONS}, ensure_ascii=False, separators=(",", ":"))
 
 
 def app_tools():

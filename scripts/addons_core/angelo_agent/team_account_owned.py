@@ -185,7 +185,9 @@ class OwnedSignIn(StoreFence, EndingTasks, SweepTasks):
         files = self._ended_files()
         try:
             entry = self._record.entry()
-        except RecordError:   # No evidence of an ending: the last answer for this sign-in stands.
+        except RecordError:   # Record unreadable: an explicit ending file for this sid still decides; else last answer.
+            if sid in files:
+                return True, bool(files[sid][1])
             return cached[2] if cached is not None else (False, False)
         content = (entry["gen"], entry["endings"],
                    tuple(sorted((key, files[key][1]) for key in files if key != "*")),
@@ -193,6 +195,12 @@ class OwnedSignIn(StoreFence, EndingTasks, SweepTasks):
         if cached is not None and cached[1] == content:
             self._remember_ended(asked, (signature, content, cached[2]))
             return cached[2]
+        answer = self._sid_ended_in(sid, entry, files, replaced=replaced, pending_value=pending_value)
+        self._remember_ended(asked, (signature, content, answer))
+        return answer
+
+    def _sid_ended_in(self, sid, entry, files, *, replaced=False, pending_value=None):
+        """``(ended, signed_out)`` for sign-in ``sid`` from one files-first ``(entry, files)`` snapshot."""
         written = files.get("*", ())
         if sid in files:
             ended = True
@@ -209,14 +217,12 @@ class OwnedSignIn(StoreFence, EndingTasks, SweepTasks):
             by_sign_out = self._signed_out_since(value, entry, written)
             receipts = entry["signouts"]
             ended = ((value["ended"] is not None and (replaced or not value["replaced"]
-                                                      or not team_signins.successor_live(entry, sid)))
+                                                      or not team_signins.successor_live(entry, sid, files)))
                      or any(team_signins.covers(key, receipts[key]["t"] if key in receipts else at, value)
                             for key, at in written)
                      or (replaced and team_signins.state(entry, sid, files) != team_signins.CURRENT))
             signed_out = ended and (by_sign_out or team_signins.why_ended(entry, sid) == "sign_out")
-        answer = (ended, signed_out)
-        self._remember_ended(asked, (signature, content, answer))
-        return answer
+        return ended, signed_out
 
     def _remember_ended(self, asked, answer):   # A few questions at once (handout, key, pending); bounded.
         cache = dict(self._ended_cache or {})

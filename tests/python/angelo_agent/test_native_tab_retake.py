@@ -18,8 +18,9 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import canvas_focus, grant_focus, grant_hints, live_windows  # noqa: E402
 from angelo_agent.grant_guard import value_digest  # noqa: E402
 
-WINDOW = 7   # The address grant_focus stores for the window.
-W = live_windows.Address(WINDOW)   # How a caller names it: a window key says its kind.
+WINDOW = 7   # The session number grant_focus stores for the window.
+W = live_windows.Session(WINDOW)   # How a caller names it: a window key says its kind.
+LIVE_W = SimpleNamespace(session_uid=WINDOW, as_pointer=lambda: 0x7000)
 A = ((10, 100, 200, 40), "approve", "call")
 B = ((10, 50, 200, 40), "review", "call")
 HITS = [A, B]
@@ -85,11 +86,11 @@ class PromiseTests(unittest.TestCase):
 
     def test_forgetting_a_surface_across_windows_clears_only_that_surface(self):
         grant_focus.promise(W, "providers", "sheet.submit", value_digest(None))
-        grant_focus.promise(live_windows.Address(8), "providers", "sheet.submit", value_digest(None))
+        grant_focus.promise(live_windows.Session(8), "providers", "sheet.submit", value_digest(None))
         grant_focus.promise(W, "card", "card.submit", value_digest((1, None)))
         grant_focus.forget(None, "providers")
         self.assertFalse(grant_focus.retakes(W, "providers", "sheet.submit", value_digest(None)))
-        self.assertFalse(grant_focus.retakes(live_windows.Address(8), "providers", "sheet.submit", value_digest(None)))
+        self.assertFalse(grant_focus.retakes(live_windows.Session(8), "providers", "sheet.submit", value_digest(None)))
         self.assertTrue(grant_focus.retakes(W, "card", "card.submit", value_digest((1, None))))
 
     @staticmethod
@@ -286,7 +287,7 @@ class ReportTests(unittest.TestCase):
 
     def report(self, idname, digest, held=True):
         guard = SimpleNamespace(focus=lambda *args: held)
-        return grant_focus.report(guard, W, "chat:1", idname, digest, [(10, 100, 200, 40, idname, digest, False)],
+        return grant_focus.report(guard, LIVE_W, "chat:1", idname, digest, [(10, 100, 200, 40, idname, digest, False)],
                                   False)
 
     def test_c_holding_the_hinted_control_again_spends_its_promise(self):
@@ -300,7 +301,7 @@ class ReportTests(unittest.TestCase):
 
     def test_a_closed_windows_records_are_pruned(self):
         grant_focus.promise(W, "chat:1", "canvas.approve", value_digest("call"))
-        grant_focus.promise(live_windows.Address(8), "chat:2", "canvas.approve", value_digest("call"))
+        grant_focus.promise(live_windows.Session(8), "chat:2", "canvas.approve", value_digest("call"))
         grant_focus._shown[(8, "chat:2")] = ("canvas.approve", value_digest("call"), None, False)
         live = SimpleNamespace(app=(), context=SimpleNamespace(window_manager=SimpleNamespace(
             windows=[SimpleNamespace(as_pointer=lambda: WINDOW, session_uid=WINDOW)])))
@@ -349,7 +350,7 @@ class ReportTests(unittest.TestCase):
             #    window 9's promise stays until it settles.
             grant_focus.promise(W, "chat:1", "canvas.approve", value_digest("call"), region=101)
             grant_focus.promise(W, "providers", "sheet.submit", value_digest(None), region=202)
-            grant_focus.promise(live_windows.Address(9), "providers", "sheet.submit", value_digest(None), region=909)
+            grant_focus.promise(live_windows.Session(9), "providers", "sheet.submit", value_digest(None), region=909)
             self.report("canvas.review", value_digest("call"))
             self.assertEqual(area_calls, [WINDOW, 9], "region promises trigger live_windows.areas scan")
             self.assertEqual(len(region_reads), 1, "region inventory read once when a region promise exists")

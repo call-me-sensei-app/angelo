@@ -35,9 +35,9 @@ def _animated():
         for block in blocks:
             if not isinstance(block, bpy.types.ID):
                 break
-            if block.as_pointer() in seen:
+            if block.session_uid in seen:
                 continue
-            seen.add(block.as_pointer())
+            seen.add(block.session_uid)
             yield block
             embedded = getattr(block, "node_tree", None)
             if isinstance(embedded, bpy.types.NodeTree) and embedded.is_embedded_data:

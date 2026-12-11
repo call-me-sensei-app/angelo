@@ -179,9 +179,17 @@ def encode_one(prepared, job, cancelled=lambda: False):
 
 
 def write_set(work, cancelled=lambda: False):
-    """Write one target's files in this thread (``prepare``, then each file); returns ``(entries, facts)``."""
+    """Write one target's files (``prepare``, then each file in parallel when multiple files exist); returns
+    ``(entries, facts)``."""
     prepared = prepare(work, cancelled)
     if prepared is None:
         return [], {}
-    entries = [entry for job in prepared["jobs"] for entry in encode_one(prepared, job, cancelled)]
+    jobs = prepared["jobs"]
+    if len(jobs) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(WORKERS, len(jobs))) as pool:
+            futures = [pool.submit(encode_one, prepared, job, cancelled) for job in jobs]
+            entries = [entry for fut in futures for entry in fut.result()]
+    else:
+        entries = [entry for job in jobs for entry in encode_one(prepared, job, cancelled)]
     return entries, prepared["facts"]

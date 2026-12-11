@@ -14,6 +14,13 @@ from mathutils import Matrix
 
 from . import action_anime_helpers as helpers, action_anime_shaders as shaders, live_target, material_display_sync
 from .action_camera_light_spec import look_at_euler
+from .anime_char_card_helpers import (
+    assign_cel_material as _assign_cel_material,
+    lighting_aim_point,
+    resolve_head_ellipsoid,
+    sample_object_linear_color,
+)
+from .anime_char_shaders import default_anime_shadow_srgb, srgb_to_linear_rgba
 from .refusal_codes import RefusalError
 from .ui_text import n_, plural_, rpt_
 
@@ -89,10 +96,6 @@ def _require_writable_meshes(meshes):
     return ""
 
 
-def _outline_modifiers(obj):
-    return [m for m in obj.modifiers if m.type == "SOLIDIFY" and m.material_offset > 0]
-
-
 def _unique_name(collection, base):
     candidate = base[:64]
     if collection.get(candidate) is None:
@@ -112,33 +115,6 @@ def _target_collection(context):
         if col.library is None and getattr(col, "override_library", None) is None:
             return col
     return context.scene.collection
-
-
-def _assign_cel_material(obj, material):
-    mesh = obj.data
-    outline_mods = _outline_modifiers(obj)
-    ink_slot = (len(mesh.materials) - 1) if (outline_mods and len(mesh.materials) > 0) else None
-    if ink_slot is not None:
-        if len(mesh.materials) == 2 and mesh.materials[0] is None:
-            slot = 0
-            mesh.materials[0] = material
-        else:
-            if len(mesh.materials) >= 32:
-                raise RefusalError("Exceeded maximum of 32 material slots", code="VALIDATION")
-            ink_mat = mesh.materials[ink_slot]
-            mesh.materials.append(ink_mat)
-            mesh.materials[ink_slot] = material
-            slot = ink_slot
-            for mod in outline_mods:
-                mod.material_offset = ink_slot + 1
-    else:
-        if len(mesh.materials) >= 32:
-            raise RefusalError("Exceeded maximum of 32 material slots", code="VALIDATION")
-        slot = len(mesh.materials)
-        mesh.materials.append(material)
-    for poly in mesh.polygons:
-        poly.material_index = slot
-    obj.active_material_index = slot
 
 
 class ANGELO_OT_anime_cel_shader(bpy.types.Operator):
@@ -163,12 +139,23 @@ class ANGELO_OT_anime_cel_shader(bpy.types.Operator):
             self.report({"ERROR"}, err)
             return {"CANCELLED"}
         live = _LiveContext(context.scene)
+        eff_style = self.style
+        if (eff_style == "EEVEE_CEL" and context.scene.render.engine == "CYCLES"
+                and not self.properties.is_property_set("style")):
+            eff_style = "CYCLES_TOON"
+        sampled = sample_object_linear_color(meshes[0])
+        if sampled is not None:
+            base_col = sampled
+            sh_col = [sampled[0] * 0.56, sampled[1] * 0.48, min(1.0, sampled[2] * 0.64 + 0.02), sampled[3]]
+        else:
+            base_col = list(srgb_to_linear_rgba([0.96, 0.84, 0.78, 1.0]))
+            sh_col = list(srgb_to_linear_rgba(default_anime_shadow_srgb([0.96, 0.84, 0.78, 1.0])))
         params = {
-            "style": self.style, "bands": int(self.bands),
-            "base_color": [0.95, 0.78, 0.72, 1.0], "shadow_color": [0.58, 0.42, 0.52, 1.0],
+            "style": eff_style, "bands": int(self.bands),
+            "base_color": base_col, "shadow_color": sh_col,
             "highlight_color": None, "shadow_threshold": 0.45, "shadow_softness": 0.02,
             "highlight_threshold": 0.85, "highlight_softness": 0.03,
-            "rim_color": [1.0, 0.96, 0.92, 1.0], "rim_strength": float(self.rim_strength),
+            "rim_color": list(srgb_to_linear_rgba([1.0, 0.96, 0.92, 1.0])), "rim_strength": float(self.rim_strength),
             "rim_threshold": 0.65, "rim_softness": 0.05,
             "hair_specular": bool(self.hair_specular), "base_texture": None,
         }
@@ -182,7 +169,7 @@ class ANGELO_OT_anime_cel_shader(bpy.types.Operator):
         except (RefusalError, ValueError, RuntimeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
-        _set_result({"action": "cel", "count": len(meshes), "style": self.style, "bands": int(self.bands),
+        _set_result({"action": "cel", "count": len(meshes), "style": eff_style, "bands": int(self.bands),
                      "material": material.name})
         self.report({"INFO"}, rpt_("Applied cel shader to {objects}",
                                    objects=plural_(len(meshes), "{count} mesh", "{count} meshes")))
@@ -195,7 +182,7 @@ class ANGELO_OT_anime_outline(bpy.types.Operator):
     bl_description = "Add an inverted-hull ink outline modifier and shadowless ink material for EEVEE and Cycles"
     bl_options = {"REGISTER", "UNDO"}
 
-    thickness: bpy.props.FloatProperty(name="Thickness", default=0.008, min=0.0005, max=0.5, unit="LENGTH")
+    thickness: bpy.props.FloatProperty(name="Thickness", default=0.0020, min=0.0005, max=0.5, unit="LENGTH")
 
     @classmethod
     def poll(cls, context):
@@ -208,7 +195,7 @@ class ANGELO_OT_anime_outline(bpy.types.Operator):
             self.report({"ERROR"}, err)
             return {"CANCELLED"}
         live = _LiveContext(context.scene)
-        ink_color = (0.03, 0.02, 0.04, 1.0)
+        ink_color = (0.022, 0.015, 0.030, 1.0)
         try:
             for obj in meshes:
                 mesh = obj.data
@@ -236,7 +223,11 @@ class ANGELO_OT_anime_outline(bpy.types.Operator):
                 mod.thickness = -float(self.thickness)
                 mod.offset = -1.0
                 mod.use_flip_normals = True
-                mod.use_even_offset = True
+                mod.use_even_offset = False
+                if hasattr(mod, "thickness_clamp"):
+                    mod.thickness_clamp = 0.5
+                if hasattr(mod, "use_quality_normals"):
+                    mod.use_quality_normals = True
                 mod.use_rim = False
                 mod.material_offset = ink_slot
         except (RefusalError, ValueError, RuntimeError) as error:
@@ -271,14 +262,23 @@ class ANGELO_OT_anime_face_normals(bpy.types.Operator):
         try:
             for obj in meshes:
                 mesh = obj.data
-                center, radii = helpers.fit_ellipsoid(mesh, None, None, None)
+                center, radii, mask_vg, weights = resolve_head_ellipsoid(obj)
                 mesh.shade_smooth()
+                if hasattr(obj, "shadow_terminator_geometry_offset"):
+                    obj.shadow_terminator_geometry_offset = max(float(obj.shadow_terminator_geometry_offset), 0.15)
                 mod_name = "AnimeFaceNormals"
                 existing = obj.modifiers.get(mod_name)
                 if self.apply_bake:
                     vert_ellip = [helpers.ellipsoid_normal(v.co, center, radii) for v in mesh.vertices]
-                    loop_normals = [(float(vert_ellip[lp.vertex_index].x), float(vert_ellip[lp.vertex_index].y),
-                                     float(vert_ellip[lp.vertex_index].z)) for lp in mesh.loops]
+                    loop_normals = []
+                    for lp in mesh.loops:
+                        vi = lp.vertex_index
+                        en = vert_ellip[vi]
+                        if weights is not None and weights[vi] < 0.999:
+                            w = max(0.0, min(1.0, weights[vi])) * 0.90
+                            blended = mesh.vertices[vi].normal.lerp(en, w)
+                            en = blended.normalized() if blended.length > 1e-6 else en
+                        loop_normals.append((float(en.x), float(en.y), float(en.z)))
                     mesh.normals_split_custom_set(loop_normals)
                     if existing is not None and existing.type == "DATA_TRANSFER":
                         obj.modifiers.remove(existing)
@@ -309,7 +309,8 @@ class ANGELO_OT_anime_face_normals(bpy.types.Operator):
                 mod.use_loop_data = True
                 mod.data_types_loops = {"CUSTOM_NORMAL"}
                 mod.loop_mapping = "POLYINTERP_NEAREST"
-                mod.mix_factor = 1.0
+                mod.mix_factor = 0.88 if mask_vg is not None else 1.0
+                mod.vertex_group = mask_vg.name if mask_vg is not None else ""
         except (RefusalError, ValueError, RuntimeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -423,22 +424,35 @@ class ANGELO_OT_anime_lighting(bpy.types.Operator):
     def execute(self, context):
         col = _target_collection(context)
         active = getattr(context, "active_object", None)
-        aim = tuple(active.matrix_world.translation) if active is not None else (0.0, 0.0, 1.0)
+        aim = lighting_aim_point(active)
         specs = (
-            ("Anime_KeyLight", (4.0, -4.0, 6.0), 3.5, (1.0, 0.97, 0.93), math.radians(1.0), True),
-            ("Anime_FillLight", (-4.5, -3.0, 2.5), 0.8, (0.72, 0.82, 1.0), math.radians(30.0), False),
-            ("Anime_RimLight", (-3.0, 4.5, 3.5), 2.5, (1.0, 0.95, 0.88), math.radians(5.0), False),
+            ("Anime_KeyLight", (3.8, -4.2, 4.0), 2.2, (1.0, 0.98, 0.95), math.radians(1.5), True),
+            ("Anime_FillLight", (-4.5, -2.5, 2.2), 0.35, (0.76, 0.85, 1.0), math.radians(35.0), False),
+            ("Anime_RimLight", (-2.5, 4.5, 3.2), 1.1, (1.0, 0.96, 0.90), math.radians(6.0), False),
         )
         names = []
         try:
             for base_name, loc, energy, color, angle, use_shadow in specs:
                 existing = context.scene.objects.get(base_name)
-                if existing is not None and existing.type == "LIGHT" and existing.library is None:
+                if existing is None:
+                    existing = next((
+                        o for o in context.scene.objects
+                        if o.type == "LIGHT" and o.get("angelo_anime_light_role") == base_name
+                    ), None)
+                if (existing is not None and existing.type == "LIGHT"
+                        and existing.library is None and getattr(existing, "override_library", None) is None):
                     light_obj, light_data = existing, existing.data
+                    if (light_data is None or light_data.library is not None
+                            or getattr(light_data, "override_library", None) is not None
+                            or getattr(light_data, "users", 1) > 1):
+                        light_data = bpy.data.lights.new(_unique_name(bpy.data.lights, base_name), "SUN")
+                        light_obj.data = light_data
                 else:
-                    light_data = bpy.data.lights.new(base_name, "SUN")
-                    light_obj = bpy.data.objects.new(base_name, light_data)
+                    light_name = _unique_name(bpy.data.objects, base_name)
+                    light_data = bpy.data.lights.new(light_name, "SUN")
+                    light_obj = bpy.data.objects.new(light_name, light_data)
                     col.objects.link(light_obj)
+                light_obj["angelo_anime_light_role"] = base_name
                 light_data.type = "SUN"
                 light_data.energy = energy
                 light_data.color = color
@@ -447,8 +461,6 @@ class ANGELO_OT_anime_lighting(bpy.types.Operator):
                 light_obj.location = loc
                 light_obj.rotation_mode = "XYZ"
                 light_obj.rotation_euler = look_at_euler(loc, aim)
-                if light_obj.name not in context.scene.objects:
-                    col.objects.link(light_obj)
                 names.append(light_obj.name)
         except (ValueError, RuntimeError) as error:
             self.report({"ERROR"}, str(error))

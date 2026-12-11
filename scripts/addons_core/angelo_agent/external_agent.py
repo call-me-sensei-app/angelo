@@ -55,7 +55,6 @@ class AgentUi:
     is Angelo's ``ui`` module); tests substitute a bpy-free double."""
 
     def attach(self, controller, attachments):
-        """The app's attachments as the conversation's own references (``external_attach``)."""
         from .external_attach import attach
         return attach(self, controller, attachments)
 
@@ -83,7 +82,6 @@ class AgentUi:
         controller.stop()
 
     def models(self, controller):
-        """The models the person has connected, as the chat's model picker lists them (``ui.model_choices``)."""
         return self.ui.model_choices(controller)
 
     def models_loading(self, controller):
@@ -166,6 +164,11 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         mode = clean_options(old.state.get("options"))["approval"]
         record_end(self.env.state_directory(), label, old.state, goal_loop.goal_of(old))
         identity = self.create_conversation(label, previous=old.state["id"], approval=mode)
+        new_controller = self.conversation(label, create=False)
+        try:
+            from . import context_folder_host
+            context_folder_host.inherit(old, new_controller)
+        except Exception: pass  # noqa: BLE001 - inheriting folders never breaks conversation rotation.
         old.emit("message", {"role": "system", **notice(template, label=label, identity=identity)})
         _end_page(old.state["id"], "moved")
         self._owned.setdefault(label, set()).add(identity)
@@ -220,6 +223,10 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         controller, moved, error = self._current(label)
         if error:
             return self._reply(work, controller, *error, result=self._state(controller, label))
+        if getattr(controller, "_external_direct", False):
+            return self._reply(work, controller, "busy",
+                               "A direct tool call is currently running on this conversation; wait for it to finish "
+                               "before sending a message to Angelo's agent", result=self._state(controller, label))
         self._owned.setdefault(label, set()).add(controller.state["id"])
         app = app_name(label, self.apps().get(label))
         words = payload["message"] + (GOAL_LINE % payload["goal"] if payload.get("goal") else "")
@@ -394,12 +401,14 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         model = selected_model(controller)
         models = self.env.models(controller)
         loading, error = self.env.models_loading(controller) if not models else (False, "")
+        from . import context_folder_host
         result = dict(self._state(controller, label), model=(model or {}).get("id") or options["model"],
                       effort=chat_effort(options, model), efforts=effort_choices(model), approval=options["approval"],
                       fast=options["fast"], models=[{key: m.get(key) for key in ("id", "name", "connection_id",
                                                                                    "connection_name", "billing")}
                                                     for m in models],
-                      consents={"trusted_scripts": bool(getattr(controller, "trusted_scripts", False))})
+                      consents={"trusted_scripts": bool(getattr(controller, "trusted_scripts", False))},
+                      context_folders=context_folder_host.summary(controller))
         if not models:   # Never an empty list the app can't tell from "nothing connected": say which it is.
             result["models_loading"], result["models_error"] = loading, error
         if needs:
@@ -464,27 +473,23 @@ def conversation_state(controller, asked_goal=None):
                                                      "question with angelo_send first if it asked one)")
     elif asked_goal:   # The agent holds none yet: the app's own goal, as it sent it.
         state["goal"] = {"status": "with_task", "objective": asked_goal, "note": GOAL_WITH_TASK}
+    from . import context_folder_host
+    if (folders := context_folder_host.summary(controller)):
+        state["context_folders"] = folders
     return state
 
 
 def _shown(controller, call, recent=64):
-    """Whether ``call``'s activity row is in the transcript (its newest rows): only then does an app read it waiting."""
-    messages = controller.state.get("messages", ())
-    return any(message.get("call_id") == call.id for message in messages[-recent:])
+    return any(message.get("call_id") == call.id for message in controller.state.get("messages", ())[-recent:])
 
 
 def _end_page(identity, why):
-    """The conversation's live session page ends with its session (``session_page``, when this build has it)."""
-    try:
-        from . import session_page
-    except ImportError:
-        return
+    try: from . import session_page
+    except ImportError: return
     session_page.close(identity, why)
 
 
 def waiting(controllers, active_id, chat_shown=True):
-    """External subset of unseen cards; a hidden active chat is unseen too."""
     from .approval_wait import unseen
-    return [(controller.external_client, controller.state["id"])
-            for controller in unseen(controllers, active_id, chat_shown)
-            if getattr(controller, "external_client", "")]
+    return [(c.external_client, c.state["id"]) for c in unseen(controllers, active_id, chat_shown)
+            if getattr(c, "external_client", "")]

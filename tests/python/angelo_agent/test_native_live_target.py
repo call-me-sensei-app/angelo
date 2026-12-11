@@ -282,7 +282,14 @@ DICTIONARIES = {("character_compose.py", "override['window'] = window"),
                 # temp_override keywords for the reorder that follows in the same call
                 # (shape_key_tools._sort_keys_by_category).
                 ("shape_key_tools.py", "override['scene'] = scene"),
-                ("shape_key_tools.py", "override['view_layer'] = view_layer")}
+                ("shape_key_tools.py", "override['view_layer'] = view_layer"),
+                # temp_override keywords for learn_hair_guide invoked synchronously in the same call.
+                ("hair_card.py", "override['window'] = window"),
+                ("hair_card.py", "override['scene'] = scene"),
+                ("hair_card.py", "override['view_layer'] = layer"),
+                # temp_override keywords for stylized_hair_card invoked synchronously in anime_ui._open_hair_card.
+                ("anime_ui.py", "inner['scene'] = scene"),
+                ("anime_ui.py", "inner['view_layer'] = view_layer")}
 # Closures over a window, scene or view layer that run within the call that made them (sort keys, draw and read
 # helpers, an operator's own import): never deferred to a timer, a lane or a callback.
 SYNCHRONOUS = {
@@ -307,6 +314,8 @@ SYNCHRONOUS = {
     ("providers_page_host.py", "_sheet_event"),   # The sheet's key/popover acts run within the event.
     ("scene_queries.py", "object_revision"),   # exact_fence.check runs it at once; the fence keeps results only.
     ("root_motion.py", "extract_root_motion"),   # keyed_snapshot.restore_after_rewrite calls its evaluate at once.
+    ("cloth_refit_clipping.py", "detect_and_fix_clipping"),   # _run_rest_push runs synchronously within the call.
+    ("cloth_refit_clipping.py", "_sweep_poses"),   # _eval_one runs synchronously within _sweep_poses.
 }
 # Generators holding one in their frame, and why that is safe.
 GENERATORS = {
@@ -332,6 +341,7 @@ GENERATORS = {
                                      "(live_target attributes); never read after",
     ("card_scene.py", "asking"): "a context manager within one card action; it keeps live_target.window_ref and "
                                  "deletes its argument before the yield",
+    ("write_roots_scan.py", "_iter_output_file_nodes"): "consumed synchronously within one scene write-roots scan",
 }
 NAMES = {"window", "scene", "view_layer", "layer"}
 FIELDS = {"window", "scene", "view_layer", "screen"}

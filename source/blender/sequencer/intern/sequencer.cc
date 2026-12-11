@@ -22,6 +22,7 @@
 #include "DNA_sound_types.h"
 
 #include "BLI_assert.hh"
+#include "BLI_fileops.hh"
 #include "BLI_listbase.hh"
 #include "BLI_map.hh"
 #include "BLI_path_utils.hh"
@@ -133,6 +134,9 @@ Strip *strip_alloc(ListBaseT<Strip> *lb, int timeline_frame, int channel, StripT
   Strip *strip = MEM_new<Strip>("addseq");
   strip->runtime = MEM_new<StripRuntime>(__func__);
   relations_session_uid_generate(strip);
+  if (BLI_angelo_agent_origin_active()) {
+    BLI_angelo_note_strip_provenance(strip->runtime->session_uid.hash(), nullptr, true);
+  }
   BLI_addtail(lb, strip);
 
   *(reinterpret_cast<short *>(strip->name)) = ID_SEQ;
@@ -658,6 +662,15 @@ static Strip *strip_duplicate(StripDuplicateContext &ctx,
 
   if ((ctx.copy_flag & LIB_ID_CREATE_NO_MAIN) == 0) {
     relations_session_uid_generate(strip_new);
+    if (BLI_angelo_agent_origin_active() ||
+        (ctx.scene_src != nullptr && BLI_angelo_id_script_originated(ctx.scene_src->id.session_uid)))
+    {
+      BLI_angelo_note_strip_provenance(strip_new->runtime->session_uid.hash(), nullptr, true);
+    }
+    else if (strip->runtime != nullptr) {
+      BLI_angelo_copy_strip_provenance(strip->runtime->session_uid.hash(),
+                                       strip_new->runtime->session_uid.hash());
+    }
   }
   else {
     strip_new->runtime->session_uid = strip->runtime->session_uid;
@@ -982,6 +995,17 @@ static bool strip_write_data_cb(Strip *strip, void *userdata)
     writer->write_struct_array(size, strip->retiming_keys);
   }
 
+  /* Angelo (S1 r5 MUST 4, OP1-07/OP1-29): preserve strip session UID and per-strip provenance
+   * snapshot across memfile Undo/Redo so alternating-author edits cannot launder provenance. */
+  if (writer->is_undo() && strip->runtime != nullptr && strip->runtime->session_uid.is_generated())
+  {
+    SessionUID undo_payload[2] = {};
+    undo_payload[0] = strip->runtime->session_uid;
+    undo_payload[1].uid_ = BLI_angelo_strip_provenance_snapshot(
+        strip->runtime->session_uid.hash());
+    writer->write_struct_array_at_address(2, strip->runtime, undo_payload);
+  }
+
   return true;
 }
 
@@ -994,9 +1018,31 @@ static bool strip_read_data_cb(Strip *strip, void *user_data)
 {
   BlendDataReader *reader = static_cast<BlendDataReader *>(user_data);
 
+  /* Angelo (S1 r5 MUST 4, OP1-07/OP1-29): restore strip session UID and exact provenance flags
+   * across memfile Undo/Redo without MEM_delete (blo_read_struct_no_us_impl lets readfile free
+   * the temporary block automatically on cleanup with no dangling datamap entry). */
+  SessionUID preserved_uid = {};
+  uint64_t preserved_provenance = 0;
+  if (BLO_read_data_is_undo(reader) && strip->runtime != nullptr) {
+    const SessionUID *saved = static_cast<const SessionUID *>(
+        blo_read_struct_no_us_impl(reader, strip->runtime, sizeof(SessionUID) * 2));
+    if (saved != nullptr) {
+      preserved_uid = saved[0];
+      preserved_provenance = saved[1].uid_;
+    }
+  }
+
   strip->runtime = MEM_new<StripRuntime>(__func__);
-  /* Do as early as possible, so that other parts of reading can rely on valid session UID. */
-  relations_session_uid_generate(strip);
+  if (preserved_uid.is_generated()) {
+    strip->runtime->session_uid = preserved_uid;
+    if (preserved_provenance != 0) {
+      BLI_angelo_strip_provenance_restore(preserved_uid.hash(), preserved_provenance);
+    }
+  }
+  else {
+    /* Do as early as possible, so that other parts of reading can rely on valid session UID. */
+    relations_session_uid_generate(strip);
+  }
 
   BLO_read_struct(reader, Strip, &strip->input1);
   BLO_read_struct(reader, Strip, &strip->input2);

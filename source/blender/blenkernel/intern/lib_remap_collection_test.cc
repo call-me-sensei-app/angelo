@@ -13,6 +13,8 @@
  * entry) and every distinct remap was tagged instead.
  */
 
+#include <atomic>
+
 #include "testing/testing.h"
 
 #include "DNA_collection_types.h"
@@ -153,6 +155,180 @@ TEST_F(LibRemapCollectionTest, full_remap_onto_an_object_already_in_the_collecti
   EXPECT_EQ(scene.count(scene.b), 1);
   EXPECT_TRUE(BKE_collection_has_object(scene.collection, scene.b));
   EXPECT_FALSE(BKE_collection_has_object(scene.collection, scene.a));
+}
+
+namespace {
+
+struct ScopedBakeDrainHooks {
+  using DrainFn = void (*)(Main *, const ID &, id::BakeInputEdit, void *);
+
+  static ScopedBakeDrainHooks *active;
+
+  const ID *held = nullptr;
+  DrainFn on_drain = nullptr;
+  void *user_data = nullptr;
+  const id::BakeInputHooks *previous = nullptr;
+
+  static void noop_tag(Main * /*bmain*/, const ID & /*id*/) {}
+  static void noop_tag_rename(Main * /*bmain*/, const ID & /*id*/) {}
+  static bool holds_id(Main * /*bmain*/, const ID &id)
+  {
+    return active != nullptr && active->held == &id;
+  }
+  static bool before_id_edit(Main *bmain, const ID &id, const id::BakeInputEdit edit)
+  {
+    if (active != nullptr && active->on_drain != nullptr) {
+      active->on_drain(bmain, id, edit, active->user_data);
+    }
+    return true;
+  }
+  static bool noop_before_export(id::BakeExportIDs /*visit*/,
+                                 const Main * /*bmain*/,
+                                 ReportList * /*reports*/)
+  {
+    return true;
+  }
+  static void noop_before_layer_edit(const ViewLayer & /*layer*/, id::BakeInputEdit /*edit*/) {}
+  static void noop_after_main_replacement(const Main & /*bmain*/) {}
+
+  static constexpr id::BakeInputHooks hooks = {
+      noop_tag,
+      noop_tag_rename,
+      holds_id,
+      before_id_edit,
+      noop_before_export,
+      noop_before_layer_edit,
+      noop_after_main_replacement,
+  };
+
+  ScopedBakeDrainHooks(const ID *held_id, DrainFn drain_fn, void *data)
+      : held(held_id), on_drain(drain_fn), user_data(data)
+  {
+    active = this;
+    previous = id::bake_input_hooks.exchange(&hooks, std::memory_order_acq_rel);
+  }
+
+  ~ScopedBakeDrainHooks()
+  {
+    id::bake_input_hooks.store(previous, std::memory_order_release);
+    active = nullptr;
+  }
+};
+
+ScopedBakeDrainHooks *ScopedBakeDrainHooks::active = nullptr;
+
+}  // namespace
+
+TEST_F(LibRemapCollectionTest, bake_drain_runs_before_remap_rewrites_held_id)
+{
+  TwoObjectCollection scene;
+  struct State {
+    TwoObjectCollection *scene;
+    int calls = 0;
+    bool had_old_before_remap = false;
+    bool had_new_before_remap = false;
+    id::BakeInputEdit edit = id::BakeInputEdit::Remove;
+  } state{&scene};
+
+  ScopedBakeDrainHooks guard(
+      &scene.a->id,
+      [](Main * /*bmain*/, const ID &id, const id::BakeInputEdit edit, void *data) {
+        State *s = static_cast<State *>(data);
+        s->calls++;
+        s->edit = edit;
+        EXPECT_EQ(&id, &s->scene->a->id);
+        s->had_old_before_remap = BKE_collection_has_object(s->scene->collection, s->scene->a);
+        s->had_new_before_remap = BKE_collection_has_object(s->scene->collection,
+                                                            s->scene->outside);
+      },
+      &state);
+
+  BKE_libblock_remap(scene.bmain, scene.a, scene.outside, ID_REMAP_SKIP_INDIRECT_USAGE);
+
+  EXPECT_EQ(state.calls, 1);
+  EXPECT_EQ(state.edit, id::BakeInputEdit::Remap);
+  EXPECT_TRUE(state.had_old_before_remap);
+  EXPECT_FALSE(state.had_new_before_remap);
+  EXPECT_TRUE(BKE_collection_has_object(scene.collection, scene.outside));
+  EXPECT_FALSE(BKE_collection_has_object(scene.collection, scene.a));
+}
+
+TEST_F(LibRemapCollectionTest,
+       nested_teardown_remap_during_bake_drain_does_not_poison_outer_cycle_repair)
+{
+  /* Test both collection creation orders: BKE_main_collections_instancing_cycles_fix picks the
+   * last edge on the cycle present in remap_changed_links(). If remap_changed_links_clear() ran
+   * before the bake drain, the nested teardown remap (b_old -> b, rewriting inst_a -> b) would
+   * stay in remap_changed_links() and cause at least one orientation to cut inst_a instead of
+   * inst_b (the link rewritten by the outer remap a_old -> a). */
+  for (const bool reverse_creation : {false, true}) {
+    Main *bmain = BKE_main_new();
+    G.main = bmain;
+    Collection *a = nullptr;
+    Collection *b = nullptr;
+    if (reverse_creation) {
+      b = BKE_collection_add(bmain, nullptr, "B");
+      a = BKE_collection_add(bmain, nullptr, "A");
+    }
+    else {
+      a = BKE_collection_add(bmain, nullptr, "A");
+      b = BKE_collection_add(bmain, nullptr, "B");
+    }
+    Collection *a_old = BKE_collection_add(bmain, nullptr, "A_Old");
+    Collection *b_old = BKE_collection_add(bmain, nullptr, "B_Old");
+
+    Object *inst_a = BKE_object_add_only_object(bmain, OB_EMPTY, "InstA");
+    inst_a->transflag |= OB_DUPLICOLLECTION;
+    inst_a->instance_collection = b_old;
+    EXPECT_TRUE(BKE_collection_object_add(bmain, a, inst_a));
+
+    Object *inst_b = BKE_object_add_only_object(bmain, OB_EMPTY, "InstB");
+    inst_b->transflag |= OB_DUPLICOLLECTION;
+    inst_b->instance_collection = a_old;
+    EXPECT_TRUE(BKE_collection_object_add(bmain, b, inst_b));
+
+    BKE_main_id_refcount_recompute(bmain, false);
+
+    struct DrainState {
+      Collection *b_old;
+      Collection *b;
+      Object *inst_b;
+      Collection *a_old;
+      int calls = 0;
+      ScopedBakeDrainHooks *guard = nullptr;
+    } state{b_old, b, inst_b, a_old};
+
+    {
+      ScopedBakeDrainHooks guard(
+          &a_old->id,
+          [](Main *drain_main, const ID & /*id*/, const id::BakeInputEdit edit, void *data) {
+            DrainState *s = static_cast<DrainState *>(data);
+            s->calls++;
+            EXPECT_EQ(edit, id::BakeInputEdit::Remap);
+            EXPECT_EQ(s->inst_b->instance_collection, s->a_old);
+            /* Disarm before the nested teardown remap so it does not re-enter the drain hook. */
+            s->guard->held = nullptr;
+            BKE_libblock_remap(drain_main, s->b_old, s->b, ID_REMAP_SKIP_INDIRECT_USAGE);
+          },
+          &state);
+      state.guard = &guard;
+
+      BKE_libblock_remap(bmain, a_old, a, ID_REMAP_SKIP_INDIRECT_USAGE);
+    }
+
+    EXPECT_EQ(state.calls, 1) << "reverse_creation=" << reverse_creation;
+    EXPECT_EQ(inst_b->instance_collection, nullptr) << "reverse_creation=" << reverse_creation;
+    EXPECT_EQ(inst_a->instance_collection, b) << "reverse_creation=" << reverse_creation;
+
+    const int a_users = a->id.us;
+    const int b_users = b->id.us;
+    BKE_main_id_refcount_recompute(bmain, false);
+    EXPECT_EQ(a->id.us, a_users) << "reverse_creation=" << reverse_creation;
+    EXPECT_EQ(b->id.us, b_users) << "reverse_creation=" << reverse_creation;
+
+    BKE_main_free(bmain);
+    G.main = nullptr;
+  }
 }
 
 }  // namespace blender::bke::tests

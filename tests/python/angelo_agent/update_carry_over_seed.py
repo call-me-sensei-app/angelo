@@ -109,8 +109,13 @@ def seed():
                        "messages": len(chat["messages"]), "native_id": chat["native_id"]})
     chats.save()
     first = seeded[0]["id"]
-    workspace = state / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
+    try:
+        from angelo_agent import chat_workspace
+    except ImportError:
+        workspace = state / "workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+    else:
+        workspace = chat_workspace.ensure(state, first)
     (workspace / "notes.md").write_text("before the request")
     snapshots = CheckpointStore(state, first)
     record, path = snapshots.reserve(str(scene))
@@ -124,6 +129,7 @@ def seed():
         recent.write(str(scene) + "\n")   # A background save lists nothing; a person's scene is in their recent files.
     return {"success": True, "state": str(state), "config": bpy.utils.user_resource('CONFIG'),
             "version": "%d.%d" % bpy.app.version[:2], "chats": seeded, "scene": str(scene),
+            "workspace": str(workspace.resolve()),
             "snapshot": {"chat": first, "id": record["id"], "sha256": hashlib.sha256(data).hexdigest()},
             "preferences": [list(item) for item in PREFERENCES], "attachment_sha256": hashlib.sha256(PNG).hexdigest(),
             "preference_values": update_carry_over_prefs.values(bpy.context.preferences, bpy.context.window_manager.keyconfigs.user),

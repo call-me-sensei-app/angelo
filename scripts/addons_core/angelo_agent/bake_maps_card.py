@@ -2,35 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The Bake Maps card (``card_host``): every PBR map of the selected objects as a texture set, in one click.
 
-Contract: doc/angelo/long_jobs.rst, "Texture sets". Opened by ``angelo.bake_maps``
-from the chat bar's + menu and F3. Drawn with ``card_kit``, three phases like the
-AI render card:
-
-* **compose** (centred, modal): the selected meshes, each baked on its own or,
-  with two or more selected, high to low: pairs read from their names
-  (``bake_maps_names.pair_by_name``: "Crate_low" from "Crate_high") or else the
-  others onto the active one, with distances Angelo measures unless the scene's
-  cage or extrusion is set; one texture set for every object; every map the
-  materials use or a chosen list, and the mesh maps; packing, size, file format
-  and 16 bits, margin, and a baked material. Bake is the person's approval of
-  exactly that job (as F12 is a render's).
-* **running** (the 3D view's corner, non-modal): the job's own progress; Stop
-  cancels it, Close leaves it running (its chat card and status bar item stay).
-* **done / failed** (corner): Open Folder, Use Baked Material (assigns it to the
-  object, one Undo step), or the reason.
-
-It holds the objects it bakes by identity (``card_identity``; doc/angelo/ui_kit.rst, "Cards hold user data by
-identity"): a renamed one is followed, a deleted one refuses Bake and Use Baked Material with its name, and another
-object that takes an old name, in any scene, is never baked or given the material.
-
-It acts on the objects it bakes, so it keeps clear of them (``card_keep_clear``,
-read as it draws): composing, it stands where it hides least of them
-(``place_beside``); in the corner it opens folded to a title saying what it holds
-when every corner would hide too much of them (``bake_maps_card_corner``,
-``card_fold``).
-
-The job is the agent's ``BAKE_MAPS`` (``job_bake_maps``), started through the same
-manager, so it shares one queue, Cancel and the chat's job card.
+Contract: doc/angelo/long_jobs.rst, "Texture sets". Opened by ``angelo.bake_maps`` from the chat bar's + menu
+and F3; headless and scripted calls run synchronously via ``bake_maps_headless``. Holds target objects by
+identity (``card_identity``), keeps clear of them (``card_keep_clear``), and starts ``BAKE_MAPS`` jobs through
+the shared ``job_bake_maps`` manager.
 """
 
 import bpy
@@ -426,14 +401,11 @@ def _poll(card, host):
 
 
 class ANGELO_OT_bake_maps_note(Operator):
-    """The texture-set job's own report after each bake: Blender's bake reports that its map was "saved to internal
-    image, save it externally or pack it", which is about the job's scratch image, removed at once; the latest report
-    is the one the top bar shows, so this one replaces it. Modal for one timer tick: Angelo shows a report only from
-    an operator it runs itself (one that Python calls has its reports printed, never shown)."""
-    bl_description = ""   # No tooltip. Blender shows a class docstring as one; this one is a note for developers.
+    """Replaces Blender's internal-image bake report in the top bar for one timer tick."""
+    bl_description = ""
     bl_idname = "angelo.bake_maps_note"
     bl_label = "Bake Maps Progress"
-    bl_options = {'INTERNAL'} | modal_options(bl_idname)   # Auto-save never waits for it (input_policy).
+    bl_options = {'INTERNAL'} | modal_options(bl_idname)
 
     done: bpy.props.IntProperty(options={'SKIP_SAVE'})
     total: bpy.props.IntProperty(options={'SKIP_SAVE'})
@@ -444,7 +416,7 @@ class ANGELO_OT_bake_maps_note(Operator):
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
-        if event.type != 'TIMER':   # Passes every event on: it only waits for its own tick.
+        if event.type != 'TIMER':
             return {'PASS_THROUGH'}
         from .ui_text import rpt_
         context.window_manager.event_timer_remove(self._timer)
@@ -453,24 +425,29 @@ class ANGELO_OT_bake_maps_note(Operator):
         return {'FINISHED'}
 
     def cancel(self, context):
-        """Blender ends it before its tick (a file loads, its window closes): its timer goes with it."""
         try:
             context.window_manager.event_timer_remove(self._timer)
-        except Exception:   # Freed with its window already.
+        except Exception:
             pass
 
 
+from . import bake_maps_headless
+
+
+@bake_maps_headless.attach_props
 class ANGELO_OT_bake_maps(Operator):
     bl_idname = "angelo.bake_maps"
     bl_label = "Bake Maps"
     bl_description = ("Bake every PBR map the selected objects' materials use (base color, metallic, roughness, "
-                      "normal, emission, alpha, AO, height) into a texture set, as a background job")
+                      "normal, emission, alpha, AO, height) into a texture set")
 
     def execute(self, context):
+        if bake_maps_headless.wants_headless(self):
+            return bake_maps_headless.execute_operator(self, context)
         from . import card_host, card_scene
         if card_host.is_active("bake_maps"):
             return {'FINISHED'}
-        try:   # The meshes of one scene, the scene its card then bakes in.
+        try:
             scope = card_scene.resolve(context)
             meshes, active = selection(scope)
             scope.take(meshes)
@@ -484,9 +461,10 @@ class ANGELO_OT_bake_maps(Operator):
 
 def register():
     from . import chat_destinations
-    bpy.utils.register_class(ANGELO_OT_bake_maps)
+    if not ANGELO_OT_bake_maps.is_registered:
+        bpy.utils.register_class(ANGELO_OT_bake_maps)
     bpy.utils.register_class(ANGELO_OT_bake_maps_note)
-    chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
+    chat_destinations.register(chat_destinations.Feature(
         "bake_maps", n_("Bake maps…"), n_("Every PBR map of the selection as a texture set, packed for your engine"),
         glyph="bake_maps", order=24, section=chat_destinations.CREATE, operator="angelo.bake_maps",
         owner="bake_maps_card", opens="card"))
@@ -496,4 +474,5 @@ def unregister():
     from . import chat_destinations
     chat_destinations.unregister("bake_maps")
     bpy.utils.unregister_class(ANGELO_OT_bake_maps_note)
-    bpy.utils.unregister_class(ANGELO_OT_bake_maps)
+    if ANGELO_OT_bake_maps.is_registered:
+        bpy.utils.unregister_class(ANGELO_OT_bake_maps)

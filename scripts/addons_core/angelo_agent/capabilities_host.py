@@ -9,21 +9,33 @@ import bpy
 
 
 def _runtime_facts():
-    """This build's feature availability, without the catalog runtime_capabilities repeats."""
-    from .action_kernels import runtime_capabilities
-    runtime = runtime_capabilities()
-    return {key: runtime[key] for key in ('runtime_features', 'unavailable_in_this_build')}
+    """This build's feature availability without importing action_kernels or copying the full action catalog."""
+    opensubdiv = bool(bpy.app.build_options.opensubdiv)
+    return {
+        'runtime_features': {'opensubdiv': opensubdiv},
+        'unavailable_in_this_build': [] if opensubdiv else [
+            'modifier SUBSURF with nonzero levels',
+            'geometry node SUBDIVIDE_MESH with nonzero Level'],
+    }
 
 
 def _available_operators():
-    """The guide's required operators this build registers (a feature from an unmerged branch is offered only where
-    its operator is)."""
-    from . import feature_guide
+    """The guide's required operators this build registers (C++ and Python operators alike)."""
+    from . import api_lookup, feature_guide
     wanted = {name for guide in feature_guide.GUIDES for name in guide.requires}
     available = set()
-    for idname in wanted:   # bpy.ops answers any name, registered or not; a registered class is in bpy.types.
-        module, _, operator = idname.partition(".")
-        if getattr(bpy.types, module.upper() + "_OT_" + operator, None) is not None:
+    for idname in wanted:
+        module, sep, operator = idname.partition(".")
+        if not sep:
+            continue
+        found = False
+        try:
+            found = api_lookup._operator(bpy, idname) is not None
+        except AttributeError:
+            found = False
+        if not found:
+            found = getattr(bpy.types, module.upper() + "_OT_" + operator, None) is not None
+        if found:
             available.add(idname)
     return available
 

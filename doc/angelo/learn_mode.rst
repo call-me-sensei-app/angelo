@@ -5,10 +5,23 @@
 Learn mode
 ##########
 
-Learn mode shows how a person does by hand what Angelo just did. Its first part is the **how-to card**: for a step
-Angelo made with typed operations, the command a person would use, its keys in their own keymap, where it is in the
-menus, the settings Angelo used and what must be true first. This document is the contract of the card: its data,
-where it shows in the transcript, its drawing, the per-chat option and the + menu entry.
+Learn mode has three modes (``learn_option.MODES``), off by default:
+
+* **Off** (``MODE_OFF``): strictly opt-in; no how-to cards render, no coach prompt or turn-context field is sent,
+  and zero learn code runs on the draw or request path.
+* **Guide me step-by-step** (``MODE_COACH``): interactive **Coach Mode**. Angelo enters a read-only scene boundary
+  (without overwriting the chat's saved approval preference), dynamically designs a custom step-by-step lesson for
+  whatever the person asks to learn, draws glowing 3D reference shapes directly in the 3D Viewport via read-only
+  ``angelo_coach_guide``, gives one concrete manual step at a time, and verifies the person's manual edits before
+  advancing.
+* **Teach as you work** (``MODE_WATCH``): passive **how-to cards**. Under each typed edit Angelo makes (including
+  accepted staged previews), a card shows the command a person would use, its keys in their own keymap, where it is
+  in the menus, the settings Angelo used and what must be true first.
+
+Enabling either ``MODE_WATCH`` or ``MODE_COACH`` while in Director Mode automatically switches the window into
+Manual layout (``director_layout.ensure_manual_for_learn``) so 3D Viewport headers, Properties, and menus referenced
+by steps and cards are immediately visible. This document is the contract of all three modes, the how-to card, the
+Coach Mode boundary, and persistence.
 
 .. contents::
    :local:
@@ -45,6 +58,15 @@ typed step of every saved chat therefore has a card, and with no row open no lea
    * - ``learn_resolver.py``
      - ``Lookup``: what the running app calls a command, where it is and which keys are bound to it now.
        ``card(message)`` builds a row's card with it and keeps recent ones briefly.
+   * - ``learn_option.py``
+     - Per-chat and default-across-new-chats Learn Mode state (``MODE_OFF``, ``MODE_WATCH``, ``MODE_COACH``),
+       persisted in ``learn.json``; triggers ``director_layout.ensure_manual_for_learn()`` when entering Watch or
+       Coach and clears active viewport trace overlays (``learn_viewport_guide.clear()``) when leaving Coach. No
+       Blender at import.
+   * - ``coach_controls.py``
+     - Runtime Coach Mode boundary: read-only tool enforcement across Claude and Codex without mutating stored
+       approval options, ``coach_mode`` turn-context injection (0 bytes when Off or Watch), ``COACH_NOTE`` guidance
+       delivered via ``approval_note``, and preview-accept operations retention. No Blender at import.
 
 Where a card shows
 ==================
@@ -57,8 +79,11 @@ by ``test_blender_learn_cards``). Learn has no timer or handler, nothing on the 
 
 With it on, a card shows under the step's row, above its technical details, inside the row's own block. A step has a
 card when it is a typed edit that **happened**: a planned, declined, failed, previewed or reverted step did nothing to
-learn from, and a scripted step is its script. The steps of the chat's latest request are open by themselves and kept
-out of a folded work group (``_attached``); an earlier request's step shows its card when the person opens it.
+learn from, and a scripted step is its script. When the person accepts a staged preview (``angelo_accept_preview``),
+``controller`` retains the staged program/recipe operations metadata on the committed activity row
+(``arguments["program"]``) so Learn cards survive preview acceptance. The steps of the chat's latest request are open
+by themselves and kept out of a folded work group (``_attached``); an earlier request's step shows its card when the
+person opens it.
 
 A card reads top to bottom, one block per hand command: its name and its keys as key caps (or "No shortcut in your
 keymap"); the key that opens one of its menus; where it is, as breadcrumbs; the settings Angelo used; what must be
@@ -71,26 +96,38 @@ does.
 
 A card that fails to build never stops its row: the failure is noted (``chat_guard``) and the row draws without it.
 
-Teach me as you work
-====================
+Modes, Coach Mode, and Director transition
+==========================================
 
-A per-chat choice of the person's (``learn_option``, ``learn_ui``), off by default. With it on, the how-to cards of
-that chat's latest request are open by themselves and an earlier step's card shows when it is opened; with it off, no
-card shows anywhere. Chat bar :menuselection:`+ --> Learn` and the Learn card's switch are its only entry points.
+Learn Mode is controlled per chat with an optional persistent default across new chats (``learn_option``):
 
-* **Where**: chat bar :menuselection:`+ --> Learn`, a link in the menu's footer beside Report a bug (registered in
-  ``chat_destinations`` by ``learn_ui``; a tile of its own would push the menu's last row out of view at laptop sizes
-  in every language, which ``test_native_chat_add_layout`` refuses). It opens the Learn card (``card_host``): what
-  learning with Angelo is, and the switch for the chat on screen. Also operator search (``angelo.learn``). The switch
-  runs ``angelo.learn_teach`` with the chat's id, so it acts on the chat the card was opened for.
-* **More rows**: another module adds rows under the switch with ``learn_ui.add_rows(provider)`` (the lessons do); a
-  click closes the card and runs the row's operator.
-* **Kept** in ``learn.json`` in the state folder (``{"version": 1, "teach": [chat id, ...]}``, at most 512 chats,
-  oldest dropped first), read once at register and answered from memory afterwards, so the transcript's draw does no
-  disk work. It is deliberately **not** one of a chat's options (``chat_settings.stored_options``): those travel to
-  workers and into cache keys, and this is a view setting. A build that does not know the file ignores it.
-* **No model reads or changes it.** It is not in the turn context, a tool or an instruction. The agent learns that the
-  feature exists only from its ``feature_guide`` entry, when it looks features up.
+* **Public API** (``learn_option``): ``MODE_OFF``, ``MODE_WATCH``, ``MODE_COACH``, ``MODES``; ``mode(controller)``,
+  ``enabled(controller)``, ``coaching(controller)``, ``set_mode(controller, new_mode, *, persist=True)``,
+  ``toggle(controller)`` (``OFF <-> WATCH`` or ``COACH -> OFF``), ``cycle(controller)``
+  (``OFF -> COACH -> WATCH -> OFF``), and ``reset()`` / ``clear_caches()``. Legacy ``teaching``, ``teaching_now``,
+  and ``set_teaching`` remain 100% compatible.
+* **Kept** in ``learn.json`` in the state folder (``{"version": 1, "teach": [...]}``, plus optional ``"coach"``,
+  ``"off"``, and ``"default"`` keys omitted when empty/``OFF``; at most 512 chats, oldest dropped first), read once at
+  register and answered from memory afterwards so transcript drawing does no disk work. It is deliberately **not**
+  stored inside ``chat_settings.stored_options`` so it never alters worker options or prompt-cache keys.
+* **Director -> Manual transition** (``director_layout.ensure_manual_for_learn``): Director Mode hides 3D Viewport
+  headers and closes the Properties editor. Entering ``WATCH`` or ``COACH`` while in Director Mode automatically
+  switches the active window into Manual layout (without overwriting the saved startup workspace preference, and
+  returning ``False`` safely when headless or already in Manual Mode).
+* **Coach Mode** (``MODE_COACH``, ``coach_controls``):
+  * **Read-only boundary**: reuses the controller's read-only enforcement across both Claude and Codex so
+    scene-mutating tools (``angelo_scene_program``, ``angelo_execute_python``, ``angelo_apply_recipe``, sculpt tools,
+    file writes, etc.) are refused with ``READ_ONLY`` while read-only inspection tools (``angelo_scene_search``,
+    ``angelo_scene_object``, ``angelo_read_data``, ``angelo_view``, ``angelo_agent_capabilities``) and read-only 3D
+    overlay ``angelo_coach_guide`` remain available. The chat's saved approval preference is preserved untouched and
+    immediately applies again upon leaving Coach Mode. Pending non-read-only calls are revoked on entering Coach Mode,
+    and active viewport overlays are cleared (``learn_viewport_guide.clear()``) on leaving Coach Mode.
+  * **Model context (Coach Mode only)**: ``turn_context`` emits ``"coach_mode": "COACH"`` and ``approval_note``
+    delivers ``coach_controls.COACH_NOTE`` (overriding Director and one-line reply rules while coaching so the model
+    designs custom step-by-step lessons, inspects the live scene first, draws 3D reference guides via
+    ``angelo_coach_guide``, teaches one manual step at a time with target object / mode / menu / shortcut / numeric
+    settings, and verifies user edits via scene reads, views, and ``angelo_coach_guide`` ``measure_fit`` before
+    advancing). In ``OFF`` and ``WATCH`` modes, neither signal is sent (0 extra bytes).
 
 Never a guessed label or key
 ============================
@@ -186,7 +223,12 @@ Validation
   (titles, context menus, run-time text and values, properties on a call, a name or in a branch, items in place).
 * ``test_native_learn_option`` (host): the choice is saved and read back by a fresh start; a damaged file is "off
   everywhere" and is rewritten whole; the list is bounded; a failed write raises, changes nothing and leaves no
-  temporary file; asking reads no file.
+  temporary file; asking reads no file; 3-state ``mode``/``enabled``/``coaching``/``set_mode``/``toggle``/``cycle``
+  contract, cross-chat default persistence, viewport guide clearing on leaving Coach, and Manual transition hook.
+* ``test_native_learn_coach_mode`` (host): read-only boundary enforcement across all controller and commit gates while
+  allowing read-only inspection tools and ``angelo_coach_guide``; preservation of saved approval mode; ``turn_context``
+  ``coach_mode`` signal (0 bytes when Off/Watch); ``approval_note`` Coach guidance parity across Claude and Codex;
+  ``director_layout.ensure_manual_for_learn`` GUI/headless behavior; preview-accept Learn card metadata retention.
 * ``test_blender_learn_cards`` (in the app, real clicks): a closed step draws no card; a click opens it with the
   command's name as the app gives it, a key cap, the mode and the settings, inside the chat; the + menu's Learn
   link is in view, a click opens the Learn card and its switch turns the option on for the chat and saves it; the latest request's steps then open by

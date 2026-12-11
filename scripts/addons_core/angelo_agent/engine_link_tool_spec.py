@@ -24,18 +24,15 @@ MAX_ASSET, MAX_PROJECT = 1024, 200
 ENGINE_LINK_TOOLS = [
     {"name": STATUS,
      "description": (
-         "Read-only: the game engine live link the person turned on: engines running, connected editors, the linked "
-         "asset, what was last pushed live and saved (and when), and each editor's acknowledgement (previewed, "
-         "reimported). Never turns the link on. A linked Three.js page: angelo_view image WEB shows that page."),
+         "Read-only: active game-engine live link status (engines, editors, linked asset, last push/save & editor "
+         "acks). Never turns the link on. Linked Three.js page: angelo_view image WEB."),
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
     {"name": EDIT,
      "description": (
-         "Act on the engine link the person turned on; never turns it on. OPEN asks the person, on the card an "
-         "engine's Edit in Angelo shows, to open asset (as the engine names it, res://..., Assets/... or a web "
-         "project's public/....glb, or its file name) from a connected editor; engine and project pick one when several match. PUSH, SAVE and CLOSE act "
-         "on the linked asset, approved on a card: PUSH sends the live update now; SAVE saves it for the engine to "
-         "re-import; CLOSE ends the link, the file stays open. PUSH and SAVE wait briefly for the editors' acknowledgement."),
+         "Act on user-enabled engine link (never turns it on). OPEN prompts user card to open asset (res://..., "
+         "Assets/..., public/....glb, or name; engine/project disambiguate). PUSH (live update), SAVE (for engine "
+         "re-import) & CLOSE (unlink, file stays open) approve on card; PUSH/SAVE wait briefly for editor ack."),
      "inputSchema": {"type": "object", "properties": {
          "action": {"type": "string", "enum": list(ACTIONS)},
          "asset": {"type": "string", "minLength": 1, "maxLength": MAX_ASSET},

@@ -6,6 +6,7 @@ set(INC
   ../asset
   ../include
   ../../makesrna
+  ../../python
 
   # RNA_prototypes.hh
   ${CMAKE_BINARY_DIR}/source/blender/makesrna
@@ -33,6 +34,10 @@ set(LIB
   PRIVATE bf::intern::guardedalloc
   PRIVATE bf::windowmanager
 )
+
+if(WITH_PYTHON)
+  add_definitions(-DWITH_PYTHON) # Angelo: notify write-roots collector when Preferences asset libraries change.
+endif()
 
 blender_add_lib(bf_editor_space_userpref "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
 

@@ -54,8 +54,8 @@ from . import (brand_picture, canvas_controls, canvas_rtl, input_policy, live_wi
 from .ui_text import iface_, n_
 
 ASSETS = Path(__file__).resolve().parent / "assets"
-MEDIA = ({"release": "2.3", "kind": "image", "file": "hero-ramen-alley.webp", "credit": n_("Made with Angelo"),
-          "title": n_("A ramen stall on a rainy night")},)
+MEDIA = ({"release": "2.4", "kind": "image", "file": "hero-sculptors-conservatory.webp", "credit": n_("Made with Angelo"),
+          "title": n_("The sculptor's conservatory at twilight")},)
 PROMPT = n_("Connect an AI account in the chat to start creating.")
 EXPLORE = n_("Explore the empty scene")
 FADE_SECONDS = 0.35

@@ -49,24 +49,20 @@ def evaluation_settings(scene):
 
 
 def animated_settings(scene):
-    """Data paths of the scene's Simplify settings that an F-Curve (any layer of its Action, any NLA strip, meta
-    strips' children included) or a driver animates."""
+    """Data paths of the scene's Simplify settings that an F-Curve (any layer of its Action, tweak storage, legacy
+    action.fcurves, any NLA strip, meta strips' children included) or a driver animates."""
+    from .motion_layers import action_curves, iter_nla_strips, tweak_curves
     animation = getattr(scene, "animation_data", None)
     if animation is None:
         return []
     curves = list(getattr(animation, "drivers", ()))
-    actions = [(animation.action, animation.action_slot)] if getattr(animation, "action", None) else []
-    strips = [strip for track in getattr(animation, "nla_tracks", ()) for strip in track.strips]
-    while strips:   # meta strips' children too: Blender evaluates them all
-        strip = strips.pop()
-        if getattr(strip, "action", None) is not None:
-            actions.append((strip.action, getattr(strip, "action_slot", None)))
-        strips.extend(getattr(strip, "strips", ()))
-    for action, slot in actions:
-        for layer in getattr(action, "layers", ()):
-            for strip in layer.strips:
-                bag = strip.channelbag(slot) if slot is not None else None
-                curves += list(bag.fcurves) if bag is not None else []
+    curves += action_curves(getattr(animation, "action", None), getattr(animation, "action_slot", None))
+    curves += tweak_curves(animation)
+    for track in getattr(animation, "nla_tracks", ()):
+        for strip in iter_nla_strips(getattr(track, "strips", ())):
+            act = getattr(strip, "action", None)
+            if act is not None:
+                curves += action_curves(act, getattr(strip, "action_slot", None))
     return sorted({c.data_path for c in curves
                    if c.data_path in ("render.use_simplify",) or c.data_path.startswith("render." + PREFIX)})
 
@@ -109,9 +105,12 @@ def check(scene, extras, stage_scene=None):
     if scene is None:
         raise ProgramError("The staged program has no scene to check its frames in; it was discarded, not applied",
                            code="STALE_SETTING")
-    render = scene.render
-    if render.frame_map_old != render.frame_map_new:
-        raise ProgramError("The scene's Time Stretching changed (frame map %d to %d) after the program was staged; "
-                           "its keys would play, and what it measured would stand, at other frames. The staged "
-                           "program was discarded, not applied"
-                           % (render.frame_map_old, render.frame_map_new), code="STALE_SETTING")
+    for sc in (scene, stage_scene):
+        if sc is None:
+            continue
+        render = sc.render
+        if render.frame_map_old != render.frame_map_new:
+            raise ProgramError("The scene's Time Stretching changed (frame map %d to %d) after the program was staged; "
+                               "its keys would play, and what it measured would stand, at other frames. The staged "
+                               "program was discarded, not applied"
+                               % (render.frame_map_old, render.frame_map_new), code="STALE_SETTING")

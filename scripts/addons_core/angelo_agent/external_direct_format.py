@@ -1,0 +1,223 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Formatting, observation compaction, inline image extraction, schema lookup, and recovery helpers
+for direct typed tool calls (``external_direct``).
+
+No ``bpy`` at import; all helpers are pure-Python.
+"""
+
+import base64
+import copy
+import json
+
+from . import approval_wait, context_ledger, identifiers, query_observations, reference_images, scene_binding
+from . import tool_specs
+from .external_settings import WAITS_FOR_PERSON
+
+MAX_TOTAL_IMAGE_BYTES = 5 * 1024 * 1024   # Under the CLI's 8 MiB response bound once base64 encoded.
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+VISUAL_TOOLS = frozenset({"angelo_view", "angelo_sculpt_view", "angelo_sculpt_review", "angelo_context_folder"}) | tool_specs.RIG_IMAGE_TOOLS
+
+_ERROR_CODES = {
+    "VALIDATION": "invalid",
+    "STALE_CONTEXT": "stale",
+    "STALE_REVISION": "stale",
+    "STALE_SETTING": "stale",
+    "STALE_DEPENDENCY": "stale",
+    "FRAME_CHANGED": "stale",
+    "DOCUMENT_REPLACED": "stale",
+    "CANCELLED": "not_applied",
+    "DECLINED": "not_applied",
+    "EXPIRED": "not_applied",
+    "WRITER_BUSY": "not_applied",
+    "RECOVERY_REQUIRED": "refused",
+    "LIMIT_EXCEEDED": "refused",
+    "UNSUPPORTED": "refused",
+    "PERMISSION": "refused",
+    "POLICY": "refused",
+    "READ_ONLY": "refused",
+    "CONFINEMENT": "refused",
+    "OWNERSHIP": "refused",
+}
+
+
+def _strip_paths(value):
+    """Copy ``value`` without raw local file-path keys on view entries."""
+    if isinstance(value, dict):
+        return {k: _strip_paths(v) for k, v in value.items() if k not in ("path", "file_path", "image_path")}
+    if isinstance(value, list):
+        return [_strip_paths(item) for item in value]
+    return value
+
+
+def _estimate_bytes(value):
+    """Cheap approximate memory size of a completed receipt envelope for cache eviction."""
+    try:
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8"))
+    except (TypeError, ValueError):
+        return 4096
+
+
+def extract_images(controller, tool, raw_result):
+    """Read inline base64 images produced by visual tools via ``controller.references`` (no disk paths)."""
+    if tool not in VISUAL_TOOLS or not isinstance(raw_result, dict):
+        return []
+    references = getattr(controller, "references", None)
+    if references is None:
+        return []
+    candidates = []
+    views = raw_result.get("views")
+    if isinstance(views, list):
+        for item in views:
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                candidates.append((item["id"], item.get("label") or item.get("view") or item.get("name") or ""))
+    image = raw_result.get("image")
+    if isinstance(image, dict) and isinstance(image.get("id"), str):
+        candidates.append((image["id"], image.get("label") or image.get("name") or tool))
+    for key in ("id", "image_id"):
+        if isinstance(raw_result.get(key), str):
+            candidates.append((raw_result[key], raw_result.get("label") or tool))
+    images, total, seen = [], 0, set()
+    for identity, label in candidates:
+        if identity in seen:
+            continue
+        seen.add(identity)
+        try:
+            data, path = reference_images.read_image(references, identity)
+        except (OSError, ValueError):
+            continue
+        if total + len(data) > MAX_TOTAL_IMAGE_BYTES:
+            continue
+        total += len(data)
+        mime = IMAGE_TYPES.get(path.suffix.lower(), "image/png")
+        entry = {"id": identity, "mimeType": mime, "data": base64.b64encode(data).decode("ascii")}
+        if label:
+            entry["label"] = str(label)
+        images.append(entry)
+    return images
+
+
+def prepare_observation(table, tool, raw_result):
+    """Compact ``raw_result`` into ``table``'s short handles and return ``(compacted, promote)``.
+
+    ``promote`` records observed/committed revisions and scene bindings in ``table`` once the
+    response has actually been delivered to the caller (so a dropped socket response never makes
+    later calls infer an unseen human edit's revision).
+    """
+    if not isinstance(table, identifiers.IdentifierTable) or not isinstance(raw_result, dict):
+        copied = copy.deepcopy(raw_result) if isinstance(raw_result, (dict, list)) else raw_result
+        return copied, None
+    compacted = table.compact(raw_result)
+    rows = query_observations.query_rows(tool, raw_result)
+    snapshot = copy.deepcopy(raw_result)
+    has_error = bool(raw_result.get("error") or raw_result.get("success") is False)
+    promoted = [False]
+
+    def promote():
+        if promoted[0]:
+            return
+        promoted[0] = True
+        if rows:
+            table.observe(query_observations._rows(rows))
+        context_ledger.observe_committed(table, snapshot)
+        if not has_error:
+            if tool == "angelo_inspect_scene":
+                table.observe(snapshot, latest=True)
+                scene_binding.observe(table, snapshot)
+            elif tool == "angelo_scene_settings" and isinstance(snapshot.get("handle"), str):
+                scene_binding.observe(table, {"scene_settings": snapshot})
+
+    return compacted, promote
+
+
+def observe_direct(table, tool, raw_result):
+    """Compact ``raw_result`` into ``table``'s short handles and immediately record observed/committed revisions."""
+    compacted, promote = prepare_observation(table, tool, raw_result)
+    if promote is not None:
+        promote()
+    return compacted
+
+
+def format_result(tool, raw_result, *, table=None, controller=None, moved=False, defer_observe=False):
+    """Convert one ``Controller.request_tool`` raw result into ``(code, message, result)``
+    (or ``(code, message, result, promote)`` when ``defer_observe=True``)."""
+    if not isinstance(raw_result, dict):
+        out = ("tool_failed", "Tool returned an unexpected result", {"value": raw_result})
+        return (*out, None) if defer_observe else out
+    images = extract_images(controller, tool, raw_result) if controller is not None else []
+    cleaned = _strip_paths(raw_result) if tool in VISUAL_TOOLS else raw_result
+    if defer_observe:
+        shown, promote = prepare_observation(table, tool, cleaned)
+    else:
+        shown, promote = observe_direct(table, tool, cleaned), None
+    if isinstance(shown, dict):
+        if images:
+            shown["images"] = images
+        if moved:
+            shown["moved"] = True
+    error_code = str(raw_result.get("error_code") or "")
+    has_error = bool(error_code or raw_result.get("error") or raw_result.get("success") is False)
+    if not has_error:
+        out = ("ok", f"{tool} completed", shown)
+        return (*out, promote) if defer_observe else out
+    message = str(raw_result.get("error") or error_code or f"{tool} failed")
+    code = _ERROR_CODES.get(error_code)
+    if code is None:
+        code = "not_applied" if raw_result.get("scene_changed") is False else "tool_failed"
+    out = (code, message, shown)
+    return (*out, promote) if defer_observe else out
+
+
+def exact_schema_for(tool):
+    """Concise exact input schema returned on validation failure so an external agent can fix its call."""
+    spec = tool_specs.TOOL_MAP.get(tool)
+    if spec is None:
+        return None
+    from . import plan_schema
+    try:
+        found = plan_schema.lookup("TOOLS", [tool])
+        tools = found.get("tools") if isinstance(found, dict) else None
+        if tools and isinstance(tools[0], dict) and isinstance(tools[0].get("input_schema"), dict):
+            return tools[0]["input_schema"]
+    except Exception:  # noqa: BLE001 - fall back to compact model schema if lookup fails.
+        pass
+    try:
+        return plan_schema._exact(spec["inputSchema"])
+    except Exception:  # noqa: BLE001
+        return spec.get("inputSchema")
+
+
+def _approval_state(controller, internal_id, tool):
+    if controller is None:
+        return "running", None
+    call = approval_wait.awaiting(controller)
+    if call is not None and (call.id == internal_id or (internal_id and call.id.endswith("/" + internal_id))):
+        return "waiting_for_approval", WAITS_FOR_PERSON.format(what="their approval or decline of " + tool)
+    return "running", None
+
+
+def prepare_controller_recovery(controller):
+    """Shared direct-request admission boundary for recovery_barrier: clears request-only closed holds
+    and arms crash-resume holds before preflight ``check()``, without wiping active target-named holds."""
+    if hasattr(controller, "prepare_direct_recovery"):
+        controller.prepare_direct_recovery()
+        return
+    barrier = getattr(controller, "recovery_barrier", None)
+    if barrier is None:
+        return
+    pending = barrier.pending
+    if pending is not None and pending.get("closed"):
+        barrier.clear()
+    elif getattr(barrier, "_continue", None) is not None and pending is None:
+        barrier.clear()
+
+
+def _is_committing(controller, pending_key, internal_id):
+    """Whether the direct call in ``controller.pending`` is mid-atomic commit and must not have its fence cleared early."""
+    if controller is None:
+        return False
+    pending = getattr(controller, "pending", None) or {}
+    call = pending.get(pending_key) or pending.get(internal_id)
+    if call is None:
+        return False
+    return bool(getattr(call, "committing", False) or (getattr(call, "executing", False) and getattr(call, "mutation_started", False)))

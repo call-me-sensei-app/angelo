@@ -6,14 +6,10 @@
  * What a writer may write when its data is the script's, and what Angelo may make below a place C accepts
  * (doc/angelo/script_confinement.rst, "Output paths in data"; the re-reads of 9dcfb883ebb and f9f24cc6ffd).
  *
- * `BPY_angelo_guard_output_allowed(path, owner, data, prop, steering)`: what the person typed into THAT property
- * (its pattern covers its own expansions, vouches.cc); when the path carries script provenance, never a place
- * the script itself could not change (`Folders::steered`); then a place C says
- * Angelo may write, or a NEW file below an anchor C accepts
- * (the open document's folder, or the folder of a file the person named): made here, exclusively, each missing
- * folder too, following no link, named as written, and recorded as Angelo's (so its own later frames are
- * rewritten), never over an existing file of the person's. Writers ask it only when the data they read is the
- * script's (tagged.cc).
+ * `BPY_angelo_guard_output_allowed(path, owner, data, prop, steering)`: when the path carries script provenance,
+ * never a place that chat's script itself could not change (`Folders::steered`); then tagged writers ask the same
+ * path judge as Python and BLI (S1 write roots + startup places) with the writer's own tag identifying an exact typed
+ * vouch when it has one.
  *
  * `make_dir_beside(anchor, name)` is the same rule for Angelo's own folders in such places (a document's
  * `assets/downloads`, an engine project's `.angelo`): each part made by C below an anchor C accepts, or an existing
@@ -24,16 +20,17 @@
  * document's folder is read on the main thread only. Records live for the process only.
  */
 
+#include <Python.h>
+
+#include <atomic>
+#include <cstddef>
+#include <initializer_list>
 #include <mutex>
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#  include <cstdio>
-#else
-#  include <fcntl.h>
+#ifndef _WIN32
 #  include <sys/stat.h>
-#  include <unistd.h>
 #endif
 
 #include "BKE_main.hh"
@@ -41,16 +38,17 @@
 #include "BLI_angelo_writers.hh"
 #include "BLI_fileops.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.hh"
-#include "BLI_threads.hh"
 
 #include "RNA_prototypes.hh"
+#include "WM_api.hh"
 
 #include "bpy_angelo_guard_confine.hh"
+#include "bpy_angelo_guard_confine_git_config.hh"
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
 #include "bpy_angelo_guard_confine_vouches.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 #include "bpy_rna.hh"
 
 namespace blender::angelo_guard {
@@ -75,61 +73,13 @@ std::string parent_key(const std::string &key)
  * thread, read under the lock from any (a job thread never reads Blender's global path). */
 std::mutex document_lock;
 std::string person_document;
+std::string person_document_file;
+bool agent_replaced_document = false;
 
 std::string document_key()
 {
   std::lock_guard<std::mutex> guard(document_lock);
   return person_document;
-}
-
-/** The last `count` components of `plain` as written (case kept): what `make_below` names, so a file made on a
- * case-insensitive system has the very name the writer opens (the re-read of f9f24cc6ffd, NIT). */
-bool spelled_parts(const std::string &plain, const size_t count, std::vector<std::string> &parts)
-{
-  char text[FILE_MAX];
-  STRNCPY(text, plain.c_str());
-  if (!BLI_path_is_abs_from_cwd(text)) {
-    BLI_path_abs_from_cwd(text, sizeof(text));
-  }
-  BLI_path_normalize_native(text);
-  std::vector<std::string> all;
-  const std::string normalized = text;
-  size_t start = 0;
-  while (start < normalized.size()) {
-    size_t end = normalized.find_first_of("/\\", start);
-    end = end == std::string::npos ? normalized.size() : end;
-    if (end > start) {
-      all.push_back(normalized.substr(start, end - start));
-    }
-    start = end + 1;
-  }
-  if (all.size() < count) {
-    return false;
-  }
-  parts.assign(all.end() - count, all.end());
-  return true;
-}
-
-/** The anchor C accepts above `key` for something new: the open document's folder when `key` lies in it, else the
- * nearest folder above it that directly holds a file the person named for the session (never a too-wide one).
- * Empty: none. */
-std::string anchor_above(const std::string &key)
-{
-  const std::string document = document_key();
-  if (!document.empty() && write_inside(key, document)) {
-    return document;
-  }
-  for (std::string current = parent_key(key); !current.empty() && !too_wide(current);
-       current = parent_key(current))
-  {
-    if (vouches::file_named_in(current, false)) {
-      return current;
-    }
-    if (parent_key(current) == current) {
-      break;
-    }
-  }
-  return "";
 }
 
 /** The parts of `relative` (separated by either slash): none empty, `.`, `..`, or (Windows) naming a stream. */
@@ -171,48 +121,20 @@ Made make_folder(const std::string &path, const int mode)
   return record_owned(path) ? Made::New : Made::No;
 }
 
-/** Makes `parts` below `anchor` (a resolved key), one by one, following no link: the last as a file (exclusively,
- * never an existing one) when `file`, else a folder. Each made part is recorded as Angelo's; an existing folder
- * on the way is used as it is (`adopt_last`: the last one, existing, becomes Angelo's when it is a real folder no
- * script made). The path made, or empty. */
+/** Makes a path for Angelo's own operations one directory at a time, without following a link. */
 std::string make_below(const std::string &anchor,
                        const std::vector<std::string> &parts,
-                       const bool file,
-                       const int mode,
-                       const bool adopt_last)
+                       const int mode)
 {
   std::string current = anchor;
   for (size_t i = 0; i < parts.size(); i++) {
     const bool last = i + 1 == parts.size();
     const std::string next = current + (current.back() == SEP ? "" : std::string(1, SEP)) + parts[i];
-    if (last && file) {
-#ifdef _WIN32
-      if (!lookup_may_touch(next)) {
-        return ""; /* A remote name on a share nobody connected: never created (remote.hh). */
-      }
-      FILE *handle = BLI_fopen(next.c_str(), "wbx"); /* Exclusive: never an existing file, nor a link put there. */
-      if (handle == nullptr) {
-        return "";
-      }
-      fclose(handle);
-#else
-      const int fd = open(next.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
-      if (fd < 0) {
-        return "";
-      }
-      close(fd);
-#endif
-      if (!record_owned(next)) {
-        BLI_delete(next.c_str(), false, false);
-        return "";
-      }
-      return next;
-    }
     const Made made = make_folder(next, mode);
     if (made == Made::No) {
       return "";
     }
-    if (made == Made::Exists && last && adopt_last && !owned_exactly(next)) {
+    if (made == Made::Exists && last && !owned_exactly(next)) {
       if (write_script_made_on_the_way(next) || born_since_first_region(next) || !record_owned(next)) {
         return ""; /* A folder a script made, or could have made since a script ran: never Angelo's. */
       }
@@ -275,6 +197,18 @@ PyObject *writer_allowed_for(PyObject *args,
 
 }  // namespace
 
+std::string person_document_filepath()
+{
+  std::lock_guard<std::mutex> guard(document_lock);
+  return person_document_file;
+}
+
+bool document_replaced_by_agent()
+{
+  std::lock_guard<std::mutex> guard(document_lock);
+  return agent_replaced_document;
+}
+
 PyObject *guard_output_allowed_for(PyObject * /*self*/, PyObject *args)
 {
   return writer_allowed_for(args, "output_allowed_for", BPY_angelo_guard_output_allowed);
@@ -317,7 +251,7 @@ PyObject *guard_make_dir_beside(PyObject * /*self*/, PyObject *args)
   if (!accepted) {
     Py_RETURN_NONE;
   }
-  const std::string made = make_below(key, parts, false, mode, true);
+  const std::string made = make_below(key, parts, mode);
   if (made.empty()) {
     Py_RETURN_NONE;
   }
@@ -345,49 +279,35 @@ void BPY_angelo_guard_document_settled()
   const char *document = BKE_main_blendfile_path_from_global();
   const std::string key = (document == nullptr || document[0] == '\0') ? std::string() :
                                                                           parent_key(write_key(document, false));
-  /* The thread's confinement only: the window manager calls this with no GIL held (startup's own load). */
-  const bool scripts = confined_now();
+  /* The thread's confinement or an agent-opened modal: the window manager calls this with no GIL
+   * held (startup's own load). */
+  const bool scripts = confined_now() || WM_angelo_in_agent_modal();
   /* The person's document on a share: theirs, so it stays usable after scripts ran (remote.hh). Not while any
    * thread is confined: a script's queued open never counts. */
   if (document != nullptr && document[0] != '\0') {
-    note_person_document(document,
-                         !scripts && BLI_fileops_confine_open.load(std::memory_order_acquire) == 0 &&
-                             !python_on_stack()); /* The person's own open only (head-10/11 re-read SHOULD). */
+    const bool person = !scripts && BLI_fileops_confine_open.load(std::memory_order_acquire) == 0 &&
+                        !python_on_stack(); /* The person's own open only (head-10/11 re-read SHOULD). */
+    note_person_document(document, person);
+    if (!scripts && !key.empty()) {
+      folders().register_git_roots({std::string(git_config::parent(document)), key});
+    }
   }
   std::lock_guard<std::mutex> guard(document_lock);
   if (!scripts) {
     person_document = key; /* The person's own open or save (or Angelo's on their behalf, unconfined). */
+    person_document_file = document != nullptr ? document : "";
+    agent_replaced_document = false;
   }
-  else if (key != person_document) {
-    person_document.clear(); /* A script opened or saved the document elsewhere: no anchor until the person's. */
+  else {
+    /* OP1-06: Whenever a script/agent modal opens or replaces the document (including from an
+     * unsaved/File>New session where person_document was empty), clear the anchor and latch
+     * agent_replaced_document so current_base_filepath() never falls back to G_MAIN. */
+    if (key != person_document || person_document.empty()) {
+      person_document.clear();
+      person_document_file.clear();
+      agent_replaced_document = true;
+    }
   }
-}
-
-/** A NEW file at `plain` (resolved `key`) below an anchor C accepts (the open document's folder, the folder of a
- * file the person named): made here, each missing folder too, following no link, named as written, recorded as
- * Angelo's; never over an existing file. */
-static bool make_new_below_anchor(const std::string &plain, const std::string &key)
-{
-  const std::string anchor = anchor_above(key);
-  if (anchor.empty() || vouches::facts_of(plain).exists) {
-    return false;
-  }
-  std::vector<std::string> keyed, parts;
-  if (!split_parts(key.substr(anchor.size() + (anchor.back() == SEP ? 0 : 1)), keyed) ||
-      !spelled_parts(plain, keyed.size(), parts))
-  {
-    return false;
-  }
-  /* The parts as written must name the resolved file: a link on the way below the anchor (`Proj/link/new.png`)
-   * would otherwise make a stray `<anchor>/link/new.png` while the writer writes the link's target. */
-  std::string target = anchor;
-  for (const std::string &part : parts) {
-    target += (target.back() == SEP ? "" : std::string(1, SEP)) + part;
-  }
-  if (write_key(target, false) != key) {
-    return false;
-  }
-  return !make_below(anchor, parts, true, 0777, false).empty();
 }
 
 /* A write whose path a script set lands only where the script itself could have written (the review of 9533c52a698,
@@ -395,8 +315,7 @@ static bool make_new_below_anchor(const std::string &plain, const std::string &k
  * Angelo's own writes, every chat's folder but the writing chat's own), a startup folder (the updates folder among
  * them), a tool-output folder (downloads) or a share. The writing chat is the one whose code began the write's job
  * (from any of its threads), or whose region runs here; the person's later write runs for none, so every chat's
- * folder is closed to it. `may_write` answers for Angelo's own writers, which those folders exist for; a writer on
- * the script's path is not one of them. */
+ * folder is closed to it. */
 static bool steered_refused(const std::string &plain, const int steering)
 {
   if (steering == angelo_writers::NOT_STEERED) {
@@ -408,43 +327,35 @@ static bool steered_refused(const std::string &plain, const int steering)
   return folders().steered(plain, chat) != Refusal::None;
 }
 
-/** A typed path authorizes the output in that property. A steered write into a chat folder still needs its chat. */
-static bool typed_output_allowed(const std::string &key,
-                                 const std::string &plain,
-                                 const ID *owner,
-                                 const void *data,
-                                 const char *prop,
-                                 const int steering)
+static bool writer_path_allowed(const char *path,
+                                const ID *owner,
+                                const void *data,
+                                const char *prop,
+                                const int steering,
+                                const PathUse use,
+                                const WriteIntent intent)
 {
-  return prop != nullptr && vouches::matches_typed(key, typed_tag(owner, data, prop)) &&
-         (steering == angelo_writers::NOT_STEERED || !folders().in_chat_folders(plain));
+  if (path == nullptr || path[0] == '\0') {
+    return false;
+  }
+  if (!write_confinement_active() && !current_write_pin()) {
+    return true; /* No script region began in this process: no data is the script's. */
+  }
+  const std::string plain = write_plain(path);
+  if (plain.empty() || write_link_at(plain)) {
+    return false;
+  }
+  if (steered_refused(plain, steering)) {
+    return false;
+  }
+  const std::string property = prop ? typed_tag(owner, data, prop) : std::string();
+  return folders().judge(plain, true, -1, false, Change::Content, use, intent, &property) == Refusal::None;
 }
 
 bool BPY_angelo_guard_output_allowed(
     const char *path, const ID *owner, const void *data, const char *prop, const int steering)
 {
-  if (path == nullptr || path[0] == '\0') {
-    return false;
-  }
-  if (!write_confinement_active()) {
-    return true; /* No script region began in this process: no data is the script's. */
-  }
-  const std::string plain = write_plain(path);
-  const std::string key = plain.empty() ? std::string() : write_key(plain, false);
-  if (key.empty()) {
-    return false;
-  }
-  /* What the person typed into THAT property (its pattern covers its own frames and template values). */
-  if (typed_output_allowed(key, plain, owner, data, prop, steering)) {
-    return true;
-  }
-  if (steered_refused(plain, steering)) {
-    return false;
-  }
-  if (may_write(plain)) {
-    return true;
-  }
-  return make_new_below_anchor(plain, key);
+  return writer_path_allowed(path, owner, data, prop, steering, PathUse::WriterFile, WriteIntent::NonExecutable);
 }
 
 static bool folder_allowed_impl(const char *dir,
@@ -452,51 +363,9 @@ static bool folder_allowed_impl(const char *dir,
                                 const void *data,
                                 const char *prop,
                                 const int steering,
-                                const bool create)
+                                const bool /*create*/)
 {
-  if (dir == nullptr || dir[0] == '\0') {
-    return false;
-  }
-  if (!write_confinement_active()) {
-    return true;
-  }
-  const std::string plain = write_plain(dir);
-  const std::string key = plain.empty() ? std::string() : write_key(plain, true);
-  if (key.empty()) {
-    return false;
-  }
-  if (typed_output_allowed(key, plain, owner, data, prop, steering)) {
-    return true; /* The folder the person typed into THAT property. */
-  }
-  if (steered_refused(plain, steering)) {
-    return false;
-  }
-  if (may_write(plain) || may_write(plain + SEP + "angelo-output")) {
-    return true; /* Angelo's own folder, or one the person named (whole). */
-  }
-  /* A NEW folder below an anchor C accepts, made here part by part following no link, recorded as Angelo's (what
-   * the writer then writes in it is Angelo's own place). An existing folder of the person's never becomes one. */
-  if (vouches::facts_of(plain).exists) {
-    return false;
-  }
-  const std::string anchor = anchor_above(key);
-  std::vector<std::string> keyed, parts;
-  if (anchor.empty() || !split_parts(key.substr(anchor.size() + (anchor.back() == SEP ? 0 : 1)), keyed) ||
-      !spelled_parts(plain, keyed.size(), parts))
-  {
-    return false;
-  }
-  if (!create) {
-    std::string target = anchor;
-    for (const std::string &part : parts) {
-      target += (target.back() == SEP ? "" : std::string(1, SEP)) + part;
-      if (write_link_at(target)) {
-        return false;
-      }
-    }
-    return write_key(target, true) == key;
-  }
-  return !make_below(anchor, parts, false, 0777, false).empty();
+  return writer_path_allowed(dir, owner, data, prop, steering, PathUse::WriterFolder, WriteIntent::Directory);
 }
 
 bool BPY_angelo_guard_folder_allowed(

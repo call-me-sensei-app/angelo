@@ -2597,6 +2597,7 @@ static bool lib_override_library_resync(Main *bmain,
         BLI_insertlinkreplace(lb, id_override_old, id_override_new);
         id_override_old->tag |= ID_TAG_NO_MAIN;
         id_override_new->tag &= ~ID_TAG_NO_MAIN;
+        BKE_main_id_name_lookup_invalidate_type(*bmain, id_override_new->id_type());
 
         lib_override_object_posemode_transfer(id_override_new, id_override_old);
 

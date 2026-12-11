@@ -456,7 +456,7 @@ class FoliagePaintR3Tests(unittest.TestCase):
         area = SimpleNamespace(type="VIEW_3D", regions=[region], as_pointer=lambda: 34, session_uid=34)
         vl_a, vl_b = SimpleNamespace(name="A"), SimpleNamespace(name="B")
         scene_a, scene_b = SimpleNamespace(session_uid=1), SimpleNamespace(session_uid=2)
-        window = SimpleNamespace(as_pointer=lambda: 56, scene=scene_a, view_layer=vl_a,
+        window = SimpleNamespace(as_pointer=lambda: 56, session_uid=56, scene=scene_a, view_layer=vl_a,
                                  screen=SimpleNamespace(areas=[area]))
         self.bpy.context.window_manager = SimpleNamespace(windows=[window])
         # Switch scene before timer ticks -> must NOT invoke.
@@ -618,12 +618,13 @@ class FoliagePaintR3Tests(unittest.TestCase):
 
     def test_hud_draw_uses_uncapped_ui_scale_and_font_zero(self):
         """Scatter Paint's HUD honors native ui_scale above 4x (e.g. 6.0 = 2x HiDPI * Resolution Scale 3.0)
-        for both measurement and drawing, keeps the gap scaled with it, and passes font=0 to chat_view."""
+        for both measurement and drawing, draws a themed pill backdrop, clamps inside the region, and passes
+        font=0 to chat_view."""
         from unittest import mock
 
         class FakeBlf:
             def __init__(self):
-                self.sizes, self.measures, self.positions, self.drawn = {}, [], [], []
+                self.sizes, self.measures, self.positions, self.drawn, self.colors = {}, [], [], [], []
 
             def size(self, font, size):
                 self.sizes[font] = size
@@ -637,7 +638,7 @@ class FoliagePaintR3Tests(unittest.TestCase):
                 self.positions.append((font, x, y, z))
 
             def color(self, font, *rgba):
-                pass
+                self.colors.append((font, rgba))
 
             def draw(self, font, value):
                 self.drawn.append((font, value, self.sizes[font]))
@@ -645,6 +646,7 @@ class FoliagePaintR3Tests(unittest.TestCase):
         from angelo_agent import chat_view, ui_tokens
         system = fake_system()
         area, region, space, view = _region_and_view()
+        region.width, region.height = 4000, 4000   # Wide enough so 6x HUD stays unclamped around (2000, 1000).
         vl = SimpleNamespace(name="ViewLayer", objects=[system])
         scene = SimpleNamespace(session_uid=10, view_layers=[vl])
         settings = self._brush_settings(mode="PAINT", radius=20, strength=0.75)
@@ -652,37 +654,95 @@ class FoliagePaintR3Tests(unittest.TestCase):
         ctx.preferences = SimpleNamespace(system=SimpleNamespace(ui_scale=1.0))
         self.bpy.context = ctx
         op = self._new_op(system, ctx)
-        op.pointer = (300.0, 200.0)
+        op.pointer = (2000.0, 1000.0)
         results = {}
         try:
             with mock.patch.object(chat_view, "_font", 7), mock.patch.object(chat_view, "_scale", 1.0):
                 for ui_scale in (1.0, 6.0, 0.0):
-                    blf = FakeBlf()
+                    blf, shapes = FakeBlf(), []
                     ctx.preferences.system.ui_scale = ui_scale
-                    with mock.patch.object(chat_view, "blf", blf):
+                    with mock.patch.object(chat_view, "blf", blf), \
+                            mock.patch.object(chat_view, "shape", lambda *a: shapes.append(a)):
                         op._draw()
                     self.assertEqual(len(blf.measures), 1, ui_scale)
                     self.assertEqual(len(blf.drawn), 1, ui_scale)
                     self.assertEqual(len(blf.positions), 1, ui_scale)
-                    results[ui_scale] = (blf.measures[0], blf.drawn[0], blf.positions[0])
+                    self.assertEqual(len(shapes), 1, ui_scale)
+                    results[ui_scale] = (blf.measures[0], blf.drawn[0], blf.positions[0], shapes[0], blf.colors[0])
         finally:
             op._end(ctx)
 
         for ui_scale, expected_scale in ((6.0, 6.0), (1.0, 1.0), (0.0, 1.0)):
-            (m_font, m_text, m_size), (d_font, d_text, d_size), (p_font, px, py, _pz) = results[ui_scale]
+            (m_font, m_text, m_size), (d_font, d_text, d_size), (p_font, px, py, _pz), shape, (_cf, col) = results[ui_scale]
             expected_size = ui_tokens.TYPE_SMALL * expected_scale
             expected_width = len(m_text) * expected_size * 0.5
+            pad_x, pad_y = 8.0 * expected_scale, 4.0 * expected_scale
             with self.subTest(ui_scale=ui_scale, check="size"):
                 self.assertAlmostEqual(m_size, expected_size, places=6)
                 self.assertAlmostEqual(d_size, expected_size, places=6)
             with self.subTest(ui_scale=ui_scale, check="position"):
                 self.assertEqual(d_text, m_text)
-                self.assertAlmostEqual(px, 300.0 - expected_width / 2.0, places=6)
-                self.assertAlmostEqual(py, 200.0 + 20.0 + 8.0 * expected_scale, places=6)
+                self.assertAlmostEqual(px, 2000.0 - expected_width / 2.0, places=6)
+                self.assertAlmostEqual(py, 1000.0 + 20.0 + 8.0 * expected_scale + pad_y + expected_size * 0.15, places=6)
+            with self.subTest(ui_scale=ui_scale, check="backdrop"):
+                bx, by, bw, bh, fill, rad = shape
+                self.assertAlmostEqual(bx, px - pad_x, places=6)
+                self.assertAlmostEqual(bw, expected_width + 2.0 * pad_x, places=6)
+                self.assertGreater(rad, 0.0)
+                self.assertEqual(len(fill), 4)
+                self.assertEqual(len(col), 4)
             with self.subTest(ui_scale=ui_scale, check="font"):
                 self.assertEqual((m_font, d_font, p_font), (0, 0, 0))
         self.assertAlmostEqual(results[6.0][1][2] / results[1.0][1][2], 6.0, places=6)
-        self.assertAlmostEqual((results[6.0][2][2] - 220.0) / (results[1.0][2][2] - 220.0), 6.0, places=6)
+        self.assertAlmostEqual((results[6.0][2][2] - 1020.0) / (results[1.0][2][2] - 1020.0), 6.0, places=6)
+
+    def test_hud_draw_clamps_to_region_edges_and_alt_lmb_emulate_passes_through(self):
+        """Near viewport borders the HUD pill clamps inside the region (flipping below brush near top);
+        Alt+LMB passes through when 3-button mouse emulation is enabled."""
+        from unittest import mock
+        from angelo_agent import chat_view
+
+        class FakeBlf:
+            def __init__(self):
+                self.sizes = {}
+            def size(self, font, size): self.sizes[font] = size
+            def dimensions(self, font, value): return (len(value) * self.sizes[font] * 0.5, self.sizes[font])
+            def position(self, *a): pass
+            def color(self, *a): pass
+            def draw(self, *a): pass
+
+        system = fake_system()
+        area, region, space, view = _region_and_view()
+        region.width, region.height = 400, 300
+        vl = SimpleNamespace(name="ViewLayer", objects=[system])
+        scene = SimpleNamespace(session_uid=10, view_layers=[vl])
+        settings = self._brush_settings(mode="PAINT", radius=20, strength=0.5)
+        ctx = self._context(scene, vl, area, region, space, view, settings)
+        ctx.preferences = SimpleNamespace(
+            system=SimpleNamespace(ui_scale=1.0),
+            inputs=SimpleNamespace(use_mouse_emulate_3_button=True),
+        )
+        self.bpy.context = ctx
+        op = self._new_op(system, ctx)
+        try:
+            with mock.patch.object(chat_view, "blf", FakeBlf()), mock.patch.object(chat_view, "_scale", 1.0):
+                for pointer in ((5.0, 150.0), (395.0, 150.0), (200.0, 295.0), (200.0, 5.0)):
+                    shapes = []
+                    op.pointer = pointer
+                    with mock.patch.object(chat_view, "shape", lambda *a: shapes.append(a)):
+                        op._draw()
+                    bx, by, bw, bh, _fill, _rad = shapes[0]
+                    self.assertGreaterEqual(bx, 8.0 - 1e-6, pointer)
+                    self.assertLessEqual(bx + bw, region.width - 8.0 + 1e-6, pointer)
+                    self.assertGreaterEqual(by, 8.0 - 1e-6, pointer)
+                    self.assertLessEqual(by + bh, region.height - 8.0 + 1e-6, pointer)
+            alt_lmb = SimpleNamespace(type="LEFTMOUSE", value="PRESS", mouse_x=200, mouse_y=150,
+                                      mouse_region_x=200, mouse_region_y=150, ctrl=False, shift=False, alt=True, oskey=False)
+            self.assertEqual(op.modal(ctx, alt_lmb), {"PASS_THROUGH"})
+            ctx.preferences.inputs.use_mouse_emulate_3_button = False
+            self.assertEqual(op.modal(ctx, alt_lmb), {"RUNNING_MODAL"})
+        finally:
+            op._end(ctx)
 
 
 class _ListObjects(list):

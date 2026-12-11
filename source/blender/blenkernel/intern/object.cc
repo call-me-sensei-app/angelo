@@ -38,10 +38,12 @@
 #include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_meta_types.h"
+#include "DNA_modifier_types.h"
 #include "DNA_movieclip_types.h"
 #include "DNA_nla_types.h"
 #include "DNA_object_fluidsim_types.h"
 #include "DNA_object_types.h"
+#include "DNA_pointcache_types.h"
 #include "DNA_pointcloud_types.h"
 #include "DNA_rigidbody_types.h"
 #include "DNA_scene_types.h"
@@ -49,6 +51,7 @@
 #include "DNA_view3d_types.h"
 
 #include "BLI_bounds.hh"
+#include "BLI_fileops.hh"
 #include "BLI_kdtree.hh"
 #include "BLI_linklist.hh"
 #include "BLI_listbase.hh"
@@ -1537,6 +1540,96 @@ static ParticleSystem *object_copy_modifier_particle_system_ensure(Main *bmain,
   return psys_dst;
 }
 
+static void angelo_propagate_object_ptcaches_provenance(const Object *ob_src, Object *ob_dst)
+{
+  if (ob_src == nullptr || ob_dst == nullptr) {
+    return;
+  }
+  const uint32_t src_uid = ob_src->id.session_uid;
+  const uint32_t dst_uid = ob_dst->id.session_uid;
+  ListBaseT<PTCacheID> pidlist = {nullptr, nullptr};
+  BKE_ptcache_ids_from_object(&pidlist, ob_dst, nullptr, 0);
+  for (const PTCacheID &pid : pidlist) {
+    if (pid.cache != nullptr) {
+      BLI_angelo_propagate_property_provenance(
+          src_uid, dst_uid, "PointCache", "filepath", pid.cache->path);
+    }
+    if (pid.ptcaches != nullptr) {
+      for (const PointCache &pc : *pid.ptcaches) {
+        BLI_angelo_propagate_property_provenance(
+            src_uid, dst_uid, "PointCache", "filepath", pc.path);
+      }
+    }
+  }
+  BLI_freelistN(&pidlist);
+}
+
+static void angelo_propagate_modifier_provenance(const Object *ob_src,
+                                                 Object *ob_dst,
+                                                 const ModifierData *md)
+{
+  if (ob_src == nullptr || ob_dst == nullptr || md == nullptr) {
+    return;
+  }
+  const uint32_t src_uid = ob_src->id.session_uid;
+  const uint32_t dst_uid = ob_dst->id.session_uid;
+  switch (md->type) {
+    case eModifierType_Fluid: {
+      const auto *fmd = reinterpret_cast<const FluidModifierData *>(md);
+      if (fmd->domain != nullptr) {
+        BLI_angelo_propagate_property_provenance(
+            src_uid, dst_uid, "FluidDomainSettings", "cache_directory", fmd->domain->cache_directory);
+      }
+      break;
+    }
+    case eModifierType_MeshCache: {
+      const auto *mcmd = reinterpret_cast<const MeshCacheModifierData *>(md);
+      BLI_angelo_propagate_property_provenance(
+          src_uid, dst_uid, "MeshCacheModifier", "filepath", mcmd->filepath);
+      break;
+    }
+    case eModifierType_Ocean: {
+      const auto *omd = reinterpret_cast<const OceanModifierData *>(md);
+      BLI_angelo_propagate_property_provenance(
+          src_uid, dst_uid, "OceanModifier", "filepath", omd->cachepath);
+      break;
+    }
+    case eModifierType_Nodes: {
+      const auto *nmd = reinterpret_cast<const NodesModifierData *>(md);
+      BLI_angelo_propagate_property_provenance(
+          src_uid, dst_uid, "NodesModifier", "bake_directory", nmd->bake_directory);
+      for (int i = 0; i < nmd->bakes_num; ++i) {
+        BLI_angelo_propagate_property_provenance(
+            src_uid, dst_uid, "NodesModifierBake", "directory", nmd->bakes[i].directory);
+      }
+      break;
+    }
+    case eModifierType_DynamicPaint: {
+      const auto *dpmd = reinterpret_cast<const DynamicPaintModifierData *>(md);
+      if (dpmd->canvas != nullptr) {
+        for (const DynamicPaintSurface &surface : dpmd->canvas->surfaces) {
+          BLI_angelo_propagate_property_provenance(src_uid,
+                                                   dst_uid,
+                                                   "DynamicPaintSurface",
+                                                   "image_output_path",
+                                                   surface.image_output_path);
+          if (surface.pointcache != nullptr) {
+            BLI_angelo_propagate_property_provenance(
+                src_uid, dst_uid, "PointCache", "filepath", surface.pointcache->path);
+          }
+          for (const PointCache &pc : surface.ptcaches) {
+            BLI_angelo_propagate_property_provenance(
+                src_uid, dst_uid, "PointCache", "filepath", pc.path);
+          }
+        }
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 ModifierData *BKE_object_copy_modifier(Main *bmain,
                                        const Scene *scene,
                                        Object *ob_dst,
@@ -1639,6 +1732,11 @@ ModifierData *BKE_object_copy_modifier(Main *bmain,
     BKE_modifiers_persistent_uid_init(*ob_dst, *md_dst);
   }
 
+  if (md_dst != nullptr) {
+    angelo_propagate_modifier_provenance(ob_src, ob_dst, md_dst);
+    angelo_propagate_object_ptcaches_provenance(ob_src, ob_dst);
+  }
+
   return md_dst;
 }
 
@@ -1673,6 +1771,11 @@ bool BKE_object_modifier_stack_copy(Object *ob_dst,
   /* It is mandatory that this happens after copying modifiers, as it will update their `psys`
    * pointers accordingly. */
   BKE_object_copy_particlesystems(ob_dst, ob_src, flag_subdata);
+
+  for (const ModifierData &md_dst : ob_dst->modifiers) {
+    angelo_propagate_modifier_provenance(ob_src, ob_dst, &md_dst);
+  }
+  angelo_propagate_object_ptcaches_provenance(ob_src, ob_dst);
 
   return true;
 }
@@ -4616,7 +4719,9 @@ const Mesh *BKE_object_get_mesh_deform_eval(const Object *object)
   }
   const auto *component = geometry_set->get_component<GeometryComponentEditData>();
   if (!component) {
-    return nullptr;
+    /* Unmodified object-mode meshes omit GeometryComponentEditData because the deform mesh is
+     * identical to the evaluated mesh component (edit mode always creates EditData). */
+    return geometry_set->get_mesh();
   }
   const MeshEditHints *edit_hints = component->mesh_edit_hints_.get();
   if (!edit_hints) {

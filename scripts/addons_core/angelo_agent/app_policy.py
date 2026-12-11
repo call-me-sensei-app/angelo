@@ -27,6 +27,7 @@ APPS = ("claude_code", "codex", "claude_desktop", "cursor", "vscode", "other")
 # ``settings`` command that changes something counts as ``settings_change`` (``action_of``), never as looking.
 LOOKING = frozenset({"read", "status", "stop", "settings", "image", "scene", "viewport", "look", "window", "state",
                      "usage"})
+DIRECT_LOOKING = frozenset({"direct_read"})
 
 APPS_OFF = n_("Your organization doesn't allow AI apps to connect to Angelo.")
 APP_OFF = n_("Your organization doesn't allow {app} to connect to Angelo.")
@@ -81,7 +82,7 @@ def reason(policy, app, action=None):
         if app not in APP_NAMES or app == "other":   # Any other MCP client (or none recorded): said as a group.
             return Text(OTHER_APPS_OFF)
         return Text(APP_OFF, app=APP_NAMES[app])   # Product names as written.
-    if action is not None and action not in LOOKING and not policy.allow_external_app_steering:
+    if action is not None and action not in LOOKING and action not in DIRECT_LOOKING and not policy.allow_external_app_steering:
         return Text(LOOK_ONLY)
     return None
 
@@ -109,6 +110,16 @@ def action_of(payload):
     if action == "settings" and settings_change(payload):
         return "settings_change"
     return action
+
+
+def call_action(payload):
+    """The policy action a direct ``call`` command counts as: read-only tools and part listings are looking;
+    mutating tools, scripts and part lifecycle changes require ``AllowExternalAppSteering``."""
+    from .external_clients import DIRECT_READ_TOOLS
+    tool = payload.get("tool") if isinstance(payload, dict) else None
+    if isinstance(tool, str) and (tool in DIRECT_READ_TOOLS or tool == "angelo_part_list"):
+        return "direct_read"
+    return "direct_edit"
 
 
 def state(policy):

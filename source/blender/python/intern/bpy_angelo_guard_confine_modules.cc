@@ -37,6 +37,9 @@ static PyObject *own_attribute(PyObject *object, const char *name)
 
 static bool fileless_installed(PyObject *module)
 {
+  if (is_builtin_submodule(module)) {
+    return true;
+  }
   PyObject *names = PyModule_GetDict(module); /* Borrowed. */
   PyObject *spec = names ? PyDict_GetItemString(names, "__spec__") : nullptr;
   PyObject *origin = own_attribute(spec, "origin");

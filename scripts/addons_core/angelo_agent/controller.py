@@ -28,7 +28,7 @@ from .checkpoints import CheckpointStore
 from .checkpoint_policy import CheckpointPolicyStore, DEFAULT_POLICY, capture_scope, requires_capture
 from .routing import RuntimeContext, MODES, TOOLSET_VERSION, context_key, handoff, route_key, shared_context
 from . import grant_guard as _grant_guard, owned_paths, request_submissions, activity_rows, approval_wait, claude_direct, codex_opening, live_progress, model_profiles, pending_delivery, plan_progress, pump_guard, reply_overlay
-from . import auto_reasons, call_ended, call_status, review_again, chat_changes, document_scene, event_queue, goal_loop, merge_framing, message_end, render_extensions, request_rows, script_overlay, turn_context_delta, worker_news, worker_resume, stopped_request
+from . import auto_reasons, call_ended, call_status, coach_controls, review_again, chat_changes, document_scene, event_queue, goal_loop, merge_framing, message_end, render_extensions, request_rows, script_overlay, turn_context_delta, worker_news, worker_resume, stopped_request
 from .plan_schema import PlanRejected, deferred_schemas
 from .protocol import RpcError
 from .providers import CLAUDE_PLAN_REJECTIONS, CodexProvider, ClaudeProvider, provider_type
@@ -802,8 +802,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             return False
         if not self._tool_available(call, document):
             return True
-        if clean_options(self.state.get("options"))["approval"] == "READ_ONLY":
-            self.finish_tool(call, {"error_code": 'READ_ONLY', "error": "This chat is read-only; no staged change was applied"})
+        if coach_controls.is_read_only(self):
+            self.finish_tool(call, {"error_code": 'READ_ONLY', "error": coach_controls.read_only_error(self, "This chat is read-only; no staged change was applied")})
             return True
         if call.authorized or call.executing:
             return True
@@ -876,8 +876,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         descriptor = self.inspect_native_preview(preview_id)
         if not isinstance(preview_token, str) or preview_token != descriptor["preview_token"]:
             raise ValueError("The exact preview changed; reopen the review before accepting")
-        if clean_options(self.state.get("options"))["approval"] == "READ_ONLY":
-            raise ValueError("This chat is read-only; a retained preview cannot be accepted")
+        if coach_controls.is_read_only(self):
+            raise ValueError(coach_controls.read_only_error(self, "This chat is read-only; a retained preview cannot be accepted"))
         self._begin_metrics()
         try:
             self._initial_request_checkpoint()
@@ -895,6 +895,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             self._finish_metrics("failed")
             raise ValueError(replies[0].get("error", "Preview acceptance was not admitted") if replies else "Preview acceptance was not admitted")
         call.local = True
+        coach_controls.remember_preview(call, descriptor)
         try:
             call.precondition = self._precondition(call, executor)
             if not self._tool_available(call, document):
@@ -1283,7 +1284,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 self.emit("message", {"role": "error", "text": self.redact(error)})
         threading.Thread(target=append, daemon=True).start()
 
-    def send(self, text, observation=None, *, recovery_evidence=None, host_request=None, host_kind=None, references=None, pending=(), submission=None, use_composer_choices=True):
+    def send(self, text, observation=None, *, recovery_evidence=None, host_request=None, host_kind=None, references=None, pending=(), submission=None, use_composer_choices=True, from_plan=False, consumes_draft=None):
         """Pending sends carry their own references; host_kind retains host/person classification."""
         if submission is not None:
             submission.before_start(self)
@@ -1306,7 +1307,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self.turn_attachments, self._host_request = [dict(r) for r in drafts], host_request and list(host_request)
         self._turn_takes_drafts = host_request is None and references is None and not getattr(self, "_external_task", False)
         self._turn_pending = list(pending)
-        self._initial_recovery_evidence, self._request_kind, self._persons_send = recovery_evidence or {}, kind, persons
+        self._initial_recovery_evidence, self._request_kind, self._persons_send, self._from_plan = recovery_evidence or {}, kind, persons, bool(from_plan) and persons
         from . import chat_settings
         self._submitted_options = clean_options(self.state.get("options"))
         self._turn_classification = chat_settings.turn_classification(
@@ -1320,7 +1321,9 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             self.person_spoke_at = time.monotonic()
         goal_loop.request_started(self, text, host_kind=kind, person=persons,
                                   use_composer_choices=use_composer_choices)
-        self._start_turn(text, observation, user_row=True, submission=submission)
+        with request_rows.draft_scope(self, persons=persons, pending=pending, submission=submission,
+                                      use_composer_choices=use_composer_choices, consumes_draft=consumes_draft):
+            self._start_turn(text, observation, user_row=True, submission=submission)
         if pending and self._request_metrics is not None:
             self._request_metrics.count("pending_sent", len(pending))   # Receipt-only (telemetry).
 
@@ -1461,7 +1464,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         text += handoff_text
         text += worker_news.prompt_news(context)   # Untold finishes, named after the history; told once written.
         text += blocks.jobs(self.state["id"])
-        text += approval_note.block(blocks, approval_note.mode_of(self.state.get("options")))   # Where it changed.
+        text += approval_note.block(blocks, approval_note.mode_of(self.state.get("options"), self))   # Where it changed.
         text += blocks.collaborators(self._turn_collaborators)
         text += blocks.standing("rules", self._turn_rules, project_rules.NO_RULES)
         self._pending_ledger = {"route": key, "blocks": blocks, "native_id": None if blocks.full else native_id}
@@ -1968,8 +1971,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                     metrics.count("rejections")
                 answer({"error_code": 'OWNERSHIP', "error": "No active turn bound to this Blender document"})
                 return
-            if folder and clean_options(self.state.get("options"))["approval"] == "READ_ONLY":
-                answer(attachment_folder.problem("READ_ONLY", attachment_folder.READ_ONLY))
+            if folder and coach_controls.is_read_only(self):
+                answer(attachment_folder.problem("READ_ONLY", coach_controls.read_only_error(self, attachment_folder.READ_ONLY)))
                 return
             if folder and (context_folder_host.worker_chat(self) or self.store is None):
                 answer(attachment_folder.problem("UNSUPPORTED", "This chat has no attached folders; nothing was brought in"))
@@ -2194,8 +2197,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             else:
                 try:
                     mode = clean_options(self.state.get("options"))["approval"]
-                    if mode == "READ_ONLY":
-                        self.finish_tool(call, {"error_code": 'READ_ONLY', "error": "This chat is read-only. Scene, library and paid usage changes are disabled; do not retry them."})
+                    if mode == "READ_ONLY" or coach_controls.is_coaching(self):
+                        self.finish_tool(call, {"error_code": 'READ_ONLY', "error": coach_controls.read_only_error(self, "This chat is read-only. Scene, library and paid usage changes are disabled; do not retry them.")})
                         continue
                     if merge_hold.deferred(self, call):   # A′: it binds after its chat's earlier merge (merge_hold).
                         continue
@@ -2251,8 +2254,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             return
         if merge_hold.waits(self, call):   # Its chat's own bound edit has not run yet; the pump applies it once it has.
             return review_again.keep_click(call, clicked, merge_hold.WAITING)   # Its click answers its resume too.
-        if call.name not in READ_ONLY_TOOLS and clean_options(self.state.get("options"))["approval"] == "READ_ONLY":
-            self.finish_tool(call, {"error_code": 'READ_ONLY', "error": "This chat is read-only; no change was applied"})
+        if call.name not in READ_ONLY_TOOLS and coach_controls.is_read_only(self):
+            self.finish_tool(call, {"error_code": 'READ_ONLY', "error": coach_controls.read_only_error(self, "This chat is read-only; no change was applied")})
             return
         try:
             self.require_script_authorized(call)
@@ -2353,7 +2356,10 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                         with collect_recovery_evidence() as records:
                             result = self._measure(call.metrics, "execution_ms", lambda: executor.execute(call.name, call.arguments))
                         if isinstance(result, dict) and not result.get("error"):  # A failed one: recovery_barrier.refused.
-                            result = self.recovery_barrier.read(call.name, records, result, credit=call.parent_call is None)
+                            if getattr(self, "_external_direct", False):
+                                result, self._pending_direct_read_credit = self.recovery_barrier.defer_read(call.name, records, result)
+                            else:
+                                result = self.recovery_barrier.read(call.name, records, result, credit=call.parent_call is None)
                     else:
                         result = self._measure(call.metrics, "execution_ms", lambda: executor.execute(call.name, call.arguments))
                 finally:
@@ -2393,26 +2399,18 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         return self.finish_tool(call, result)
 
     def decline_tool(self, key):
-        if key in self.pending:
-            call = self.pending[key]
-            if not self.expire_tool(call):
-                self.finish_tool(call, {"error_code": 'DECLINED', "error": "The user declined this operation. Do not repeat it."})
+        if key in self.pending and not self.expire_tool(call := self.pending[key]):
+            self.finish_tool(call, {"error_code": 'DECLINED', "error": "The user declined this operation. Do not repeat it."})
 
     _observe_tool_result = staticmethod(pending_delivery.observe_tool_result)
 
     def finish_tool(self, call, result, *, persist=True):
-        if self.pending.get(call.id) is not call:
-            return
-        if self._defer_preparation_finish(call, result, persist):
+        if self.pending.get(call.id) is not call or self._defer_preparation_finish(call, result, persist):
             return
         if call.name == pending_delivery.TEAM_IMPORT:
-            result = pending_delivery.finish_team_import(self, call, result)
-            if result is None:
-                return
+            if (result := pending_delivery.finish_team_import(self, call, result)) is None: return
         elif getattr(call, "folder_executor", None) is not None:
-            result = pending_delivery.finish_folder_import(self, call, result)
-            if result is None:
-                return
+            if (result := pending_delivery.finish_folder_import(self, call, result)) is None: return
         if isinstance(result, dict) and result.get("partial_changes_possible"):
             result = dict(result)
             if call.name in {attachment_file.TOOL, pending_delivery.TEAM_IMPORT}:
@@ -2461,8 +2459,10 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         if result.get("error"):
             result.setdefault("error_code", "UNKNOWN")
             if call.activity_published:
-                result = self.recovery_barrier.refused(call.name, call.arguments, result, credit=call.parent_call is None,
-                                                       program=program)
+                if getattr(self, "_external_direct", False) and call.name in READ_ONLY_TOOLS:
+                    result, self._pending_direct_read_credit = self.recovery_barrier.defer_read(call.name, {}, result)
+                else:
+                    result = self.recovery_barrier.refused(call.name, call.arguments, result, credit=call.parent_call is None, program=program)
         with self.lock:
             if self.pending.get(call.id) is not call:
                 return
@@ -2485,7 +2485,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 if verified:
                     call.metrics.mark("first_verified_result_ms")
         if call.activity_published:
-            arguments = call.arguments if call.program_arguments is None else dict(call.arguments, program=call.program_arguments)
+            arguments = coach_controls.activity_arguments(self, call, program)
             self.emit("activity", {"id": call.id, "tool": call.name, "arguments": arguments,
                                    "status": "failed" if result.get("error") or result.get("success") is False else "completed", "result": result, **call_ended.event(call, result)})
         program_completion.deliver_completion(self, call, result, completion)

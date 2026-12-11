@@ -80,7 +80,8 @@ class ApiProviderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             store = ConnectionStore(directory)
             for mode, spec in personal.items():
-                record = store.add(spec["provider"], spec["method"], group=spec["group"])
+                extra = {"workspace_id": "llm-fixture01", "region": "ap-southeast-1"} if spec.get("workspace_host") else {}
+                record = store.add(spec["provider"], spec["method"], group=spec["group"], **extra)
                 self.assertEqual(record["mode"], mode)
                 record["api_key"] = KEY
             store.save()
@@ -101,9 +102,20 @@ class ApiProviderTests(unittest.TestCase):
             self.assertNotEqual(code["mode"], image["mode"])
             with self.assertRaises(ValueError):
                 store.activate(image["id"])
+            from angelo_agent.provider_registry import MCP_MODES, is_mcp
             for provider, _, _ in provider_items(GENAI):
-                with self.assertRaises(ValueError):
-                    store.add(provider, "SUBSCRIPTION", group=GENAI)
+                mcp_exists = any(SPECS[m]["provider"] == provider for m in MCP_MODES)
+                if mcp_exists:
+                    rec = store.add(provider, "SUBSCRIPTION", group=GENAI)
+                    self.assertTrue(is_mcp(rec["mode"]))
+                    self.assertNotEqual(store.active, rec["id"])
+                    with self.assertRaises(ValueError):
+                        store.activate(rec["id"])
+                    with self.assertRaises(ValueError):
+                        runtime_kind(rec["mode"])
+                else:
+                    with self.assertRaises(ValueError):
+                        store.add(provider, "SUBSCRIPTION", group=GENAI)
             with self.assertRaises(ValueError):
                 runtime_kind(image["mode"])
 
@@ -124,7 +136,7 @@ class ApiProviderTests(unittest.TestCase):
             key = key_for(mode)
             request = probe_request(mode, key)
             if request is None:
-                self.assertEqual(mode, "seedream_api")
+                self.assertIn(mode, {"seedream_api", "model_studio_api", "higgsfield_api", "scenario_api", "magnific_api"})
                 continue
             requests = [request]
             for extra in (plan_probe_request(mode, key), usage_probe_request(mode, key)):

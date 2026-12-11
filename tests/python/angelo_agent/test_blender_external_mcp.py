@@ -324,6 +324,9 @@ def sequence(command):
         out["scene"] = client.call("angelo_scene", {})
         out["viewport"] = client.call("angelo_viewport", {})
         out["rows_after_observing"] = len(structured(client.call("angelo_read", {})).get("rows", []))
+        # 2.4.0: direct typed read + blocked private tool refusal (zero inner LLM).
+        out["direct_inspect"] = client.call("angelo_inspect_scene", {})
+        out["direct_blocked"] = client.call("angelo_write_file", {"path": "x.txt", "content": "no"})
         sharing("stop")   # The person's Stop sharing on the conversation's notice (main thread).
         out["listen_after_stop"] = until_closed()
         out["held"] = client.call("angelo_send", {"message": "hold this turn"})
@@ -443,9 +446,16 @@ def heartbeat():
                 raise RuntimeError(out["error"])
             check("initialize_names_angelos_own_server", out["init"]["serverInfo"]["name"] == "angelo"
                   and "Blender MCP" not in out["init"]["instructions"])
-            from angelo_agent.external_mcp_tools import AGENT_NAMES
-            from angelo_agent.tool_specs import TOOL_MAP
-            check("only_the_agent_tools", set(out["tools"]) == AGENT_NAMES and not set(out["tools"]) & set(TOOL_MAP))
+            from angelo_agent.external_clients import DIRECT_EXCLUDED
+            from angelo_agent.external_mcp_tools import AGENT_NAMES, ALL_NAMES, DIRECT_NAMES, PART_NAMES
+            check("offers_agent_part_and_direct_tools_only",
+                  set(out["tools"]) == ALL_NAMES and AGENT_NAMES < set(out["tools"])
+                  and PART_NAMES < set(out["tools"]) and DIRECT_NAMES < set(out["tools"])
+                  and DIRECT_EXCLUDED.isdisjoint(set(out["tools"])))
+            check("direct_inspect_runs_without_inner_llm",
+                  not out["direct_inspect"].get("isError")
+                  and "MCPCube" in json.dumps(structured(out["direct_inspect"])))
+            check("direct_blocked_tool_is_refused", bool(out["direct_blocked"].get("isError")))
             check("no_connection_says_what_to_do", out["no_connection"]["isError"]
                   and structured(out["no_connection"]).get("code") == "needs_connection")
             check("a_message_starts_a_turn", structured(out["sent"]).get("delivered") == "started")

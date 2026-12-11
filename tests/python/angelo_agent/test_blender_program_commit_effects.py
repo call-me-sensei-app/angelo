@@ -1449,6 +1449,54 @@ def anime_effects():
                 lambda: bpy.context.window_manager.windows[0].scene.view_settings.view_transform == other,
                 lambda: bpy.context.window_manager.windows[0].scene.view_settings.view_transform == before, scene=True)
 
+    c1 = [[-0.05, -0.15, 0.10], [-0.05, -0.15, 0.0], [-0.05, -0.15, -0.10]]
+    c2 = [[0.05, -0.15, 0.10], [0.05, -0.15, 0.0], [0.05, -0.15, -0.10]]
+    custom_case('stylized_hair_panel',
+                [op('stylized_hair_panel', None, {'preset': 'FRONT_BANGS', 'name': 'QA HairPanel', 'alias': 'qhp'})],
+                made('QA HairPanel'), gone('QA HairPanel'), scene=True)
+    custom_case('stylized_hair_wall_and_highlight', [
+        op('stylized_hair_wall', None, {'guide_points': [c1, c2], 'profile': 'CRESCENT', 'extrude_thickness': 0.018,
+                                        'name': 'QA HairWall', 'alias': 'qhw'}),
+        op('stylized_hair_highlight', '$qhw', {'preset': 'DOUBLE_HALO', 'material_name': 'QA HairHighlight'}),
+    ], lambda: 'QA HairWall' in live() and any(
+        slot.material is not None and slot.material.name.startswith('QA HairHighlight')
+        for slot in live()['QA HairWall'].material_slots),
+        gone('QA HairWall'), scene=True)
+    custom_case('stylized_hair_braid',
+                [op('stylized_hair_braid', None, {
+                    'guide_points': [[0.14, 0.0, 0.06], [0.15, 0.02, -0.10], [0.14, 0.0, -0.26]],
+                    'link_count': 6, 'strands': 3, 'name': 'QA HairBraid', 'alias': 'qhb'})],
+                made('QA HairBraid'), gone('QA HairBraid'), scene=True)
+    hair_spec_payload = json.dumps({
+        'img_w': 256, 'img_h': 256,
+        'scalp_cap': {'layer': 'L1_Scalp', 'clearance_mm': 2.0, 'thickness_mm': 1.0},
+        'layers': [{
+            'name': 'L5_OuterBase', 'dome_offset_mm': 14.0, 'max_width_px': 32.0, 'thickness_mm': 4.0,
+            'locks': [{'id': 'QA_HS_01', 'view': '000', 'center_px': [[128, 72], [124, 130], [128, 178]], 'widths_px': [18, 14, 2]}],
+        }],
+    })
+    custom_case('stylized_hair_spec', [
+        op('create_primitive', None, {'primitive': 'UV_SPHERE', 'radius': 0.11, 'location': [0, 0, 0.12], 'name': 'QA HairHead', 'alias': 'qhh'}),
+        op('camera_create', None, {'name': 'QA HairCam', 'alias': 'qhc', 'location': [0, -0.75, 0.12], 'look_at': [0, 0, 0.12],
+                                   'settings': {'lens': 85}}),
+        op('stylized_hair_spec', None, {
+            'head_object': '$qhh', 'cameras': ['$qhc'], 'camera_views': ['000'],
+            'spec_json': hair_spec_payload, 'name': 'QA HairSpec', 'alias': 'qhs',
+        }),
+    ], lambda: 'QA HairSpec' in live() and 'angelo_hair_spec_json' in live()['QA HairSpec'] and len(live()['QA HairSpec'].children) == 2,
+        gone('QA HairSpec', 'QA HairHead', 'QA HairCam'), scene=True)
+
+    cloth_body = op('anime_character_base', None, {'name': 'QA ClothBody', 'alias': 'qcb', 'subdiv_levels': 0})
+    cloth_top = op('anime_garment_fit', '$qcb', {'garment_preset': 'TUNIC_TOP', 'name': 'QA ClothTop', 'alias': 'qct'})
+    custom_case('cloth_refit_pipeline', [
+        cloth_body, cloth_top,
+        op('cloth_refit_avatar', '$qct', {'body_object': '$qcb', 'sim_steps': 6, 'transfer_weights': False}),
+        op('cloth_refit_clipping_fix', '$qct', {'body_object': '$qcb', 'fix_mode': 'REST_PUSH', 'max_iterations': 2}),
+        op('cloth_refit_export_toggle', '$qct', {'body_object': '$qcb', 'export_mode': 'BOTH'}),
+    ], lambda: 'QA ClothTop' in live() and live()['QA ClothTop'].data.shape_keys is not None
+               and 'QA ClothBody' in live() and 'cloth_QA_ClothTop' in live()['QA ClothBody'],
+        gone('QA ClothBody', 'QA ClothTop'), scene=True, file_fallback=True)
+
 
 def run():
     try:

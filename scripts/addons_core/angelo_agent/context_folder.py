@@ -50,9 +50,15 @@ MAX_HITS = 50
 MAX_SEARCHED_FILE = 1024 * 1024
 MAX_IMAGE = 5 * 1024 * 1024
 MAX_DEPTH = 12
-TEXT_SUFFIXES = frozenset({".txt", ".md", ".rst", ".py", ".json", ".csv", ".yaml", ".yml", ".obj", ".mtl", ".svg",
-                           ".gltf", ".ini", ".cfg", ".toml", ".xml", ".tscn", ".tres", ".gd", ".cs", ".shader",
-                           ".glsl", ".usda", ".js", ".ts", ".html", ".css", ".uproject", ".uplugin", ".log"})
+TEXT_SUFFIXES = frozenset({
+    ".txt", ".md", ".rst", ".py", ".json", ".csv", ".yaml", ".yml", ".obj", ".mtl", ".svg",
+    ".gltf", ".ini", ".cfg", ".toml", ".xml", ".tscn", ".tres", ".gd", ".gdshader", ".gdshaderinc",
+    ".cs", ".csproj", ".sln", ".shader", ".shadergraph", ".glsl", ".hlsl", ".hlsli", ".cginc",
+    ".usf", ".ush", ".wgsl", ".usda", ".js", ".ts", ".jsx", ".tsx", ".html", ".css",
+    ".uproject", ".uplugin", ".unity", ".prefab", ".mat", ".asset", ".anim", ".controller",
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".rs", ".lua", ".luau",
+    ".cmake", ".gradle", ".kt", ".swift", ".zig", ".odin", ".log",
+})
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 NAME_CHARS = 80        # A top-level name in the manifest, cut to this many characters (MANIFEST_BYTES).
 MANIFEST_BYTES = 6144  # One folder's manifest at most: 50 names of NAME_CHARS, 24 kinds, its counts.

@@ -106,6 +106,11 @@ def _rigid(matrix):
     return Matrix.LocRotScale(place, turn, None)
 
 
+def _smooth(u):
+    u = 0.0 if u <= 0.0 else (1.0 if u >= 1.0 else u)
+    return u * u * (3.0 - 2.0 * u)
+
+
 def _local(bones, name, nearest):
     up = nearest[name]
     return bones[name] if up is None else _rigid(bones[up]).inverted() @ bones[name]
@@ -239,3 +244,76 @@ def _above(parents, name, end):
             return True
         up = parents.get(up)
     return False
+
+
+def fk_seam_steps(copy, reader, first, last, work):
+    """Pose-space seaming + travel-weighted foot grounding for plain FK rigs in Motion In-Between: meets ``reader``'s
+    authored poses at ``first`` and ``last`` with C1 smoothstep, holds planted feet stationary via ``planted_ends``,
+    solves leg IK cleanly onto the grounded foot targets, and bakes back into FK keys leaving no IK behind. Steps."""
+    from . import ik_controls, motion_plant, rig_pose_write
+    from .game_rig import role_map
+    if ik_controls.limbs(copy) or any(pb.constraints for pb in copy.pose.bones):
+        return False
+    roles = role_map(copy)[0]
+    ends = [roles[side + "Foot"] for side in ("Left", "Right") if side + "Foot" in roles]
+    action = copy.animation_data.action if copy.animation_data else None
+    if not ends or action is None:
+        return False
+    frames = list(range(first, last + 1))
+    if rig_pose_write.PlainPoses.plain(copy):
+        read = rig_pose_write.PlainPoses(copy)
+        planted = {}
+        for f in frames:
+            planted[f] = read(f)
+            yield
+    else:
+        raw = yield from played_steps(copy, frames, work)
+        planted = {int(f): bones for f, bones in raw.items()}
+    own = own_ends(reader, (first, last), work)
+    parents = {b.name: b.parent.name for b in copy.data.bones if b.parent}
+    grounded = planted_ends(seamed(planted, first, last, own, parents), planted, own, first, last, ends, parents)
+    keyed = [b.name for b in copy.data.bones if b.name in grounded[first]]
+    keys = rig_pose_write.Keys(copy)
+    for f in frames:
+        rig_pose_write.write(copy, grounded[f], f, keyed=keyed, keys=keys)
+        yield
+    yield from keys.flush_steps()
+    before = {b.name for b in copy.data.bones}
+    try:
+        ik_controls.add_ik_controls(copy)
+    except Exception:
+        return True
+    legs = [limb for limb in ik_controls.limbs(copy) if limb["end"] in ends]
+    if legs:
+        pole_rest = {
+            l["pole"]: copy.data.bones[l["upper"]].matrix_local.to_3x3().inverted() @ (
+                copy.data.bones[l["pole"]].head_local - copy.data.bones[l["lower"]].head_local)
+            for l in legs if l["pole"]
+        }
+        anchors = {copy.data.bones[l[k]].parent.name for l in legs for k in ("effector", "pole")
+                   if l[k] and copy.data.bones[l[k]].parent}
+        for limb in ik_controls.limbs(copy):
+            inf = 1.0 if limb["end"] in ends else 0.0
+            for c in ik_controls.switches(copy, limb):
+                c.influence = inf
+                c.keyframe_insert("influence", frame=first)
+        ik_keys = rig_pose_write.Keys(copy)
+        for limb in legs:
+            ctrls = [limb["effector"]] + ([limb["pole"]] if limb["pole"] else [])
+            for f in frames:
+                pose = grounded[f]
+                des = {limb["effector"]: pose[limb["end"]]}
+                if limb["pole"]:
+                    fb = pose[limb["upper"]].to_3x3() @ pole_rest[limb["pole"]]
+                    des[limb["pole"]] = ik_controls.pole_place(limb, pose, pose[limb["lower"]], fb)
+                for n in anchors:
+                    if n in pose:
+                        des[n] = pose[n]
+                rig_pose_write.write(copy, des, f, keyed=ctrls, keys=ik_keys)
+                yield
+        yield from ik_keys.flush_steps()
+        yield from motion_plant._bake_legs(copy, action, legs)
+    added = {b.name for b in copy.data.bones} - before
+    ik_controls._remove(copy)
+    motion_plant._drop_curves(copy, added)
+    return True

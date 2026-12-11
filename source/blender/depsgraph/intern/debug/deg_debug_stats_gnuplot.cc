@@ -48,11 +48,12 @@ void deg_debug_fprintf(const DebugContext &ctx, const char *fmt, ...)
   va_end(args);
 }
 
-inline double get_node_time(const DebugContext & /*ctx*/, const Node *node)
+inline double get_node_time(const DebugContext &ctx, const Node *node)
 {
-  /* TODO(sergey): Figure out a nice way to define which exact time
-   * we want to show. */
-  return node->stats.current_time;
+  if (!ctx.graph->node_eval_times) {
+    return 0.0;
+  }
+  return ctx.graph->node_eval_times->lookup_default(node, 0.0);
 }
 
 bool stat_entry_comparator(const StatsEntry &a, const StatsEntry &b)

@@ -33,10 +33,12 @@ LANDS_NONE = {
     ("media_shelf_cover.py", "_tick"): "shelf cover drawing",
     ("parallel_sessions.py", "_tick"): "worker chats' progress; their edits land through the merge tool",
     ("pycache_retention.py", "start"): "a cleanup thread", ("refused_saves.py", "_tell"): "shows a card",
+    ("script_confinement_startup.py", "_settle_active_roots"): "republishes confined-script write roots once an agent modal ends; no scene change",
     ("session_rail_input.py", "_watch"): "the rail's input handler and pictures",
     ("studio_assets_host.py", "_tick"): "the asset browser's lists", ("studio_library_ops.py", "_poll_free"):
     "reports freed space", ("thread_start.py", "function"): "retries starting a thread",
     ("update_ui.py", "tick"): "update checks", ("addon_compat_live.py", "_poll"): "redraws the update card while add-on listings answer",
+    ("model_catalog_sync.py", "tick"): "refreshes the signed remote model catalog in the background and redraws Media Studio; no scene change",
     ("update_ui.py", "_ready_tick"): "update card pace",
     ("web_preview.py", "_tick"): "exports the scene for the preview (reads)",
     ("face_rig_live.py", "_apply"): "a phone's face values on the faces chosen at Go Live: the stream the person "
@@ -103,6 +105,12 @@ TIMERS_NONE = {
         ('decal_ui.py', 'live_windows.deferred(lambda: bpy.contex')},
     "scatter: starts the hand paint brush the person chose on the card (their own click)": {
         ('scatter_paint_ui.py', 'live_windows.deferred(lambda: bpy.contex')},
+    "hair: opens the stylized hair toolkit card or starts its hand draw tool the person chose (their own click)": {
+        ('anime_ui.py', 'live_windows.deferred(lambda: bpy.contex'),
+        ('hair_profile_editor.py', 'live_windows.deferred(lambda: bpy.contex'),
+        ('hair_sculpt_tool.py', 'live_windows.deferred(lambda: bpy.contex')},
+    "hair: rebuilds live hair locks after the person edits a guide curve (guarded, their own edit)": {
+        ('hair_sculpt_live.py', '_TIMER')},
     "decals: opens the file browser, then the card again on Your Pictures, the person asked for (their own clicks)": {
         ('decal_picture_ops.py', 'live_windows.deferred(lambda: bpy.contex')},
     'overlay redraw': {('library_actions.py', 'tick'),
@@ -134,6 +142,8 @@ TIMERS_NONE = {
     "the marble's animation": {('marble_host.py', '_tick')},
     "deferred add-on startup registration (registers menus/cards; touches no user scene)": {
         ('__init__.py', '_step_deferred')},
+    "finishes write-roots Preferences and document path scan once Blender leaves RestrictBlend": {
+        ('write_roots_hooks.py', '_deferred_init')},
     "drains and restores a cancelled UV Layout modal run (the person's own run)": {
         ('uv_layout_ui.py', 'self.timer')},
     "the person's card action after their tool": {('render_region_card.py', 'edit_tool_hold.guarded(lambda: _run(acti')},
@@ -182,5 +192,6 @@ DRAINS_NONE = {
     ("guard_work.py", "shutdown"): "drains at shutdown",
     ("memory_project_ui.py", "clear"): "task memory panel", ("memory_project_ui.py", "pump"): "task memory panel",
     ("saved_keys.py", "pump"): "saved keys' status", ("snapshot_service.py", "pump"): "checkpoint notices",
+    ("studio_provider_ui.py", "drain_events"): "Scenario studio model list results for Media Studio's picker; no scene change",
     ("web_readback.py", "_tick"): "a web export's read-back for its chat",
     ("worker_mirror_pump.py", "pump"): "a worker chat's mirror; its edits land through the merge tool"}

@@ -313,7 +313,7 @@ def _open_render_view(context, scene):
     host_window, host_area = _host_window(context, scene)
     if host_window is not None:
         order = ('AREA',) if current == 'AREA' else ('SCREEN', 'AREA') if current == 'SCREEN' else ('WINDOW', 'AREA')
-        wid = lambda w: w.as_pointer() if hasattr(w, "as_pointer") else id(w)
+        wid = lambda w: w.session_uid if hasattr(w, "session_uid") else id(w)
         area_safe = _area_display_is_safe(host_window)
         fullscreen = getattr(getattr(host_window, "screen", None), "show_fullscreen", False)
         tried = False

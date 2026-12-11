@@ -17,6 +17,7 @@ from .ui_text import iface_, is_rtl, join, list_join, language, n_
 KIND = "anime_toolkit"
 WIDTH = 400
 SHOWN_NAMES = 3
+SESSION = {"anchor": None}
 
 TITLE = n_("Anime & Stylized")
 NO_MESH = n_("Select a mesh in the 3D view")
@@ -31,6 +32,8 @@ APPLY_NORMALS = n_("Apply Normals")
 EXTRAS_SECTION = n_("Line Art, Hair & Lighting")
 ADD_LINEART = n_("GPv3 Line Art")
 ADD_HAIR = n_("Stylized Hair Strand")
+APPLY_HAIR_HIGHLIGHT = n_("Hair Highlight")
+OPEN_HAIR_TOOLKIT = n_("Stylized Hair Toolkit…")
 ADD_LIGHTING = n_("3-Point Anime Lighting")
 DONE = n_("Done")
 
@@ -79,6 +82,14 @@ def target_summary(names):
     return list_join(shown)
 
 
+def place_at(builder, region_w, region_h, anchor):
+    """Place the card where dragged: ``anchor`` is ``(left_x, dist_from_top)`` in region pixels."""
+    s, width, height, margin = builder.s, builder.width, builder.height(), 8 * builder.s
+    x = min(max(anchor[0], margin), max(region_w - width - margin, margin))
+    top = min(max(region_h - anchor[1], min(height + margin, region_h - 10 * s)), region_h - margin)
+    return builder.place(x, top, False, (region_w, region_h))
+
+
 @dataclass(frozen=True)
 class Snapshot:
     """Live scene state shown by the Anime & Stylized card."""
@@ -86,17 +97,23 @@ class Snapshot:
     names: tuple = ()
     engine: str = "BLENDER_EEVEE"
     keep_clear: tuple = keep.NOTHING   # card_keep_clear.view_screen: rects to keep clear, never a bpy Screen
+    character_only: bool = False
 
     @property
     def has_meshes(self):
         return bool(self.names)
+
+    @property
+    def has_hair_meshes(self):
+        return bool(self.names) and not self.character_only
 
 
 class AnimeCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
     scene_actions = frozenset({
-        "apply_cel", "apply_outline", "apply_normals", "add_lineart", "add_hair", "add_lighting",
+        "apply_cel", "apply_outline", "apply_normals", "add_lineart", "add_hair",
+        "apply_hair_highlight", "open_hair_toolkit", "add_lighting",
     })
 
     def __init__(self, source):
@@ -110,34 +127,34 @@ class AnimeCard(kit.BaseCard):
         self.error = ""
         self._version = 0
         self.fold = card_fold.Fold()
-        self.anchor = None
+        self.region_h = 0
         self.screen = keep.NOTHING
 
     def version(self):
         state = self.source.snapshot()
         self.screen = state.keep_clear
-        return (state.names, state.engine, state.keep_clear, self.style, self.bands, self.outline,
-                self.normals_mode, self.open_choice, self.status, self.error, self.fold.folded,
-                self.anchor, self._version, language())
+        return (state.names, state.engine, state.character_only, state.keep_clear, self.style, self.bands,
+                self.outline, self.normals_mode, self.open_choice, self.status, self.error, self.fold.folded,
+                SESSION["anchor"], self._version, language())
 
     def drag(self, x, top):
-        self.anchor = (x, top)
-        self._version += 1
+        """Dragged by its title bar: remember position relative to top-left for this session."""
+        SESSION["anchor"] = (x, self.region_h - top)
 
     def undrag(self):
-        self.anchor = None
-        self._version += 1
+        """Return to automatic corner placement when moved to a different viewport area."""
+        SESSION["anchor"] = None
 
     def layout(self, view, region_w, region_h, scale, ui):
         state = self.source.snapshot()
         self.screen = state.keep_clear
-        anchored = None if self.anchor is None else (
-            lambda b: b.place(self.anchor[0], self.anchor[1], False, (region_w, region_h)))
+        self.region_h = region_h
+        anchor = SESSION["anchor"]
         return card_fold.layout(
             self.fold,
             lambda size, folded: self._build(view, size, region_w, ui, state, folded),
             region_w, region_h, scale, self.screen, is_rtl(),
-            anchored=anchored,
+            anchored=(lambda b: place_at(b, region_w, region_h, anchor)) if anchor else None,
         )
 
     def _folded(self, b, state):
@@ -160,7 +177,7 @@ class AnimeCard(kit.BaseCard):
         room = b.width - text_x - b.pad - 2 * 28 * b.s
         b.paragraph(iface_(TITLE), 17, kit.TEXT, x=text_x, width=room, leading=1.3)
         b.header_bottom = max(b.y, top + 40 * b.s)
-        b.title_handle(self.drag_action, b.header_bottom)
+        b.title_handle(self.drag_action, b.header_bottom, click=None)
         subtitle = join([target_summary(state.names), engine_label(state.engine)], card_fold.SEPARATOR)
         b.paragraph(subtitle, 12.5, kit.MUTED, x=text_x, width=room)
         b.y = max(b.y, top + 40 * b.s) + 10 * b.s
@@ -207,6 +224,8 @@ class AnimeCard(kit.BaseCard):
         b.buttons([
             ("add_lineart", None, iface_(ADD_LINEART), "secondary", True),
             ("add_hair", None, iface_(ADD_HAIR), "secondary", True),
+            ("apply_hair_highlight", None, iface_(APPLY_HAIR_HIGHLIGHT), "secondary", state.has_hair_meshes),
+            ("open_hair_toolkit", None, iface_(OPEN_HAIR_TOOLKIT), "secondary", True),
             ("add_lighting", None, iface_(ADD_LIGHTING), "secondary", True),
         ], align="left")
         b.gap(14)
@@ -258,6 +277,10 @@ class AnimeCard(kit.BaseCard):
                 "apply_bake": self.normals_mode == "bake",
             }
             ok, message = self.source.apply(action, options, host)
+            if ok and action == "open_hair_toolkit":
+                self.status = None
+                host.close("open_hair_toolkit")
+                return
             if ok:
                 self.status, self.error = ((SUCCESS_KIND, message, "") if message else None), ""   # No text: no notice.
             else:

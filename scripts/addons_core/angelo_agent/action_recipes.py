@@ -266,13 +266,21 @@ def _outside_scale(obj):
 
 def scale_facts(obj):
     """What ``_scale_operations`` decides by, read from ``obj`` (main thread; attribute reads only)."""
-    from .anim_channels import owner_curves
     animation = getattr(obj, "animation_data", None)
     keyed = False
-    if animation is not None:   # Every layer's curves: a keyed scale below an empty active layer still plays.
-        paths = [curve.data_path for curve in owner_curves(obj)]
-        paths += [driver.data_path for driver in animation.drivers]
-        keyed = any(path in ("scale", "delta_scale") for path in paths) or len(animation.nla_tracks) > 0
+    if animation is not None:
+        action = getattr(animation, "action", None)
+        slot = getattr(animation, "action_slot", None)
+        layers = getattr(action, "layers", ()) if action is not None else ()
+        if layers:
+            curves = ((curve for layer in layers for strip in getattr(layer, "strips", ())
+                       for bag in (strip.channelbag(slot),) if bag is not None for curve in bag.fcurves)
+                      if slot is not None else ())
+        else:
+            curves = getattr(action, "fcurves", ()) if action is not None else ()
+        keyed = (any(curve.data_path in ("scale", "delta_scale") for curve in curves)
+                 or any(driver.data_path in ("scale", "delta_scale") for driver in animation.drivers)
+                 or len(animation.nla_tracks) > 0)
     deltas = (list(obj.delta_location), list(obj.delta_rotation_euler), list(obj.delta_scale),
               list(obj.delta_rotation_quaternion))
     return {"scale": [float(value) for value in obj.scale], "type": obj.type, "children": len(obj.children),
@@ -379,20 +387,16 @@ def _recipe_input_schema(extra=None, required=()):
 
 RECIPE_TOOLS = [{
     "name": EXPAND_TOOL,
-    "description": "Read-only exact expansion of a closed recipe into canonical native actions/checks. "
-                   "Bind the target by its observed handle and revision. Show the expanded operations before "
-                   "requesting normal staged-program approval; expansion never executes, retries or cleans up. "
-                   "Fit dimensions uses one analytic correction within approved scale/ratio bounds. "
-                   "To apply a recipe without reviewing it first, use angelo_apply_recipe.",
+    "description": "Read-only expansion of closed recipe into canonical native actions/checks (bind target by "
+                   "handle+revision). Show expanded operations before staged-program approval; never runs/retries/cleans. "
+                   "fit-dimensions uses 1 analytic step within scale/ratio bounds. To apply directly, use angelo_apply_recipe.",
     "inputSchema": _recipe_input_schema(),
     "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
 }, {
     "name": APPLY_TOOL,
-    "description": "Expand a closed recipe on the host and stage the result as one angelo_scene_program (APPLY "
-                   "commits one Undo step; PREVIEW stages without live edits) in a single call. The host expands "
-                   "it against the exact observed revision before approval; the approval shows every expanded "
-                   "operation and check exactly as for angelo_scene_program, and only that reviewed program is "
-                   "staged. The result is the program's result, including its checks and live_revisions.",
+    "description": "Expand closed recipe & stage as 1 angelo_scene_program (APPLY: 1 Undo; PREVIEW: staged only). "
+                   "Expanded against exact observed revision; approval shows all expanded operations/checks and stages "
+                   "only that reviewed program. Returns program result (checks, live_revisions).",
     "inputSchema": _recipe_input_schema({"mode": _MODE, RECOVERY_FIELD: CITATION_SCHEMA}, ["mode"]),
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
 }]

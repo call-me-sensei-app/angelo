@@ -16,6 +16,7 @@ from ...io.exp import binary_data as gltf2_io_binary_data, buffer as gltf2_io_bu
 from ...io.exp.user_extensions import export_user_extensions
 from .accessors import gather_accessor
 from .material.image import get_gltf_image_from_blender_image
+from .material.encode_image import flush_deferred_images
 
 
 class AdditionalData:
@@ -124,7 +125,7 @@ class GlTF2Exporter:
             raise RuntimeError("glTF requested, but buffers are not finalized yet")
         return self.__gltf
 
-    def finalize_buffer(self, output_path=None, buffer_name=None, is_glb=False):
+    def finalize_buffer(self, output_path=None, buffer_name=None, is_glb=False, return_buffer=False):
         """Finalize the glTF and write buffers."""
         if self.__finalized:
             raise RuntimeError("Tried to finalize buffers for finalized glTF file")
@@ -137,7 +138,7 @@ class GlTF2Exporter:
                 uri = None
             elif output_path and buffer_name:
                 with open(output_path + uri_to_path(buffer_name), 'wb') as f:
-                    f.write(buffer_to_use.to_bytes())
+                    buffer_to_use.write_to(f)
                 uri = buffer_name
             else:
                 uri = buffer_to_use.to_embed_string()
@@ -178,7 +179,7 @@ class GlTF2Exporter:
         self.__finalized = True
 
         if is_glb:
-            return buffer_to_use.to_bytes()
+            return buffer_to_use if return_buffer else buffer_to_use.to_bytes()
 
     def add_draco_extension(self):
         """
@@ -486,10 +487,15 @@ class GlTF2Exporter:
 
     def traverse_additional_images(self):
         if self.export_settings['gltf_unused_images']:
+            pending_imgs = []
             for img in [img for img in bpy.data.images if img.source != "VIEWER"]:
                 # TODO manage full / partial / custom via hook ...
                 if img.name not in self.export_settings['exported_images'].keys():
-                    self.__traverse(get_gltf_image_from_blender_image(img.name, self.export_settings))
+                    pending_imgs.append(get_gltf_image_from_blender_image(img.name, self.export_settings))
+            if pending_imgs:
+                flush_deferred_images(self.export_settings)
+                for gltf_img in pending_imgs:
+                    self.__traverse(gltf_img)
 
     def add_animation(self, animation: gltf2_io.Animation):
         """
@@ -645,6 +651,11 @@ class GlTF2Exporter:
         The tree is traversed downwards until a primitive is reached. Then any ChildOfRoot property
         is stored in the according list in the glTF and replaced with a index reference in the upper level.
         """
+        if type(node) is gltf2_io.Image:
+            aliases = self.export_settings.get("_angelo_image_aliases")
+            if aliases:
+                node = aliases.get(id(node), node)
+
         # traverse nodes of a child of root property type and add them to the glTF root
         if type(node) in self.__childOfRootPropertyTypeLookup:
             node = self.__traverse_property(node)

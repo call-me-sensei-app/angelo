@@ -81,33 +81,41 @@ def compare_native(before_snap, after_snap, before_settings, after_settings,
     """O(N_ids) diff of before/after native XXH3-128 snapshots matching `view_scene_check.compare`."""
     added = []
     removed = []
-    for key in after_snap.keys() - before_snap.keys():
-        kind = ID_KIND_NAMES.get(key[0], "data-block")
-        added.append("%s %s" % (kind, after_snap[key][0]))
-    for key in before_snap.keys() - after_snap.keys():
-        kind = ID_KIND_NAMES.get(key[0], "data-block")
-        removed.append("%s %s" % (kind, before_snap[key][0]))
-    added.sort()
-    removed.sort()
+    moved = []
+    changed_blocks = []
+    if before_snap != after_snap:
+        if before_snap.keys() != after_snap.keys():
+            for key in after_snap.keys() - before_snap.keys():
+                kind = ID_KIND_NAMES.get(key[0], "data-block")
+                added.append("%s %s" % (kind, after_snap[key][0]))
+            for key in before_snap.keys() - after_snap.keys():
+                kind = ID_KIND_NAMES.get(key[0], "data-block")
+                removed.append("%s %s" % (kind, before_snap[key][0]))
+            added.sort()
+            removed.sort()
+        for key, before_val in before_snap.items():
+            after_val = after_snap.get(key)
+            if after_val is None or before_val == after_val:
+                continue
+            id_code, uid = key
+            name = after_val[0]
+            if id_code == ID_OB:
+                moved.append(name)
+            elif deep and not (id_code == ID_SCE and uid == bound_scene_uid):
+                changed_blocks.append(name)
     changes = ["added " + label for label in added[:max_listed]]
     changes += ["removed " + label for label in removed[:max_listed]]
 
-    own_set = set(own)
-    settings = [path for path in sorted(set(before_settings) | set(after_settings))
-                if path not in own_set and differ_fn(before_settings.get(path), after_settings.get(path))]
-    changes += ["scene setting " + path for path in settings[:max_listed]]
+    if before_settings != after_settings:
+        own_set = set(own)
+        keys = sorted(before_settings) if before_settings.keys() == after_settings.keys() else sorted(
+            set(before_settings) | set(after_settings))
+        settings = [path for path in keys
+                    if path not in own_set and differ_fn(before_settings.get(path), after_settings.get(path))]
+        changes += ["scene setting " + path for path in settings[:max_listed]]
 
-    moved = []
-    changed_blocks = []
-    for key in before_snap.keys() & after_snap.keys():
-        if before_snap[key] == after_snap[key]:
-            continue
-        id_code, uid = key
-        name = after_snap[key][0]
-        if id_code == ID_OB:
-            moved.append(name)
-        elif deep and not (id_code == ID_SCE and uid == bound_scene_uid):
-            changed_blocks.append(name)
-    changes += ["object " + name for name in sorted(moved)[:max_listed]]
-    changes += ["data-block " + name for name in sorted(changed_blocks)[:max_listed]]
+    if moved:
+        changes += ["object " + name for name in sorted(moved)[:max_listed]]
+    if changed_blocks:
+        changes += ["data-block " + name for name in sorted(changed_blocks)[:max_listed]]
     return changes

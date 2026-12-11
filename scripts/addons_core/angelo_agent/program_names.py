@@ -308,8 +308,11 @@ def record_kept_elsewhere(extras, originals, deleted, bound):
         extras[KEPT_ELSEWHERE] = kept
 
 
-_NAMED_CREATIONS = frozenset({"create_primitive", "create_object", "camera_create", "light_create",
-                              "armature_create", "create_lathe", "create_sweep", "anime_character_base"})
+_NAMED_CREATIONS = frozenset({
+    "create_primitive", "create_object", "camera_create", "light_create",
+    "armature_create", "create_lathe", "create_sweep", "anime_character_base",
+    "stylized_hair_panel", "stylized_hair_wall", "stylized_hair_braid", "stylized_hair_spec",
+})
 
 
 def _request(operation):

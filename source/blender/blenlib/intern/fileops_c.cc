@@ -7,6 +7,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib> /* malloc */
 #include <cstring>
 
@@ -62,13 +63,29 @@ namespace blender {
  * \{ */
 
 static const BLI_FileGate *file_gate = nullptr;
+static bool (*file_gate_move_destination_refused)(const char *, const char *, bool *) = nullptr;
+#ifndef WIN32
+static int (*file_gate_open_descriptor)(const char *, int, int) = nullptr;
+#endif
 std::atomic<int> BLI_fileops_confine_open{0};
 std::atomic<int> BLI_fileops_confine_codes{0};
 std::atomic<bool> BLI_fileops_confine_always{false};
+std::atomic<int> BLI_fileops_agent_modal_open{0};
+std::atomic<bool> BLI_fileops_strip_taint_any{false};
+
+void BLI_fileops_gate_set(const BLI_FileGate *gate,
+                         bool (*move_destination_refused)(const char *, const char *, bool *))
+{
+  file_gate = gate;
+  file_gate_move_destination_refused = gate != nullptr ? move_destination_refused : nullptr;
+#ifndef WIN32
+  file_gate_open_descriptor = gate != nullptr ? gate->open_descriptor : nullptr;
+#endif
+}
 
 void BLI_fileops_gate_set(const BLI_FileGate *gate)
 {
-  file_gate = gate;
+  BLI_fileops_gate_set(gate, nullptr);
 }
 
 const BLI_FileGate *BLI_fileops_gate_get()
@@ -87,9 +104,9 @@ bool BLI_fileops_gate_refuses_lookup(const char *path, const bool follow_last)
   return false;
 }
 
-static bool gate_refuses(const char *path, bool write)
+static bool gate_refuses(const char *path, const BLI_FileOperation operation, const int mode)
 {
-  if (file_gate != nullptr && path != nullptr && file_gate->refused(path, write)) {
+  if (file_gate != nullptr && path != nullptr && file_gate->refused(path, operation, mode)) {
     errno = EACCES;
     return true;
   }
@@ -99,12 +116,12 @@ static bool gate_refuses(const char *path, bool write)
 /** A write that changes which folders exist or where they are (a folder made, a file or folder removed, a move): the
  * gate's `folders_changed` runs first, so lookups resolved before are read again. A plain content write (a render
  * frame, a bake) changes no folder and keeps them (head-14 read SHOULD: the cost). */
-static bool gate_refuses_structure(const char *path)
+static bool gate_refuses_structure(const char *path, const BLI_FileOperation operation, const int mode = 0)
 {
   if (file_gate != nullptr && file_gate->folders_changed != nullptr) {
     file_gate->folders_changed();
   }
-  return gate_refuses(path, true);
+  return gate_refuses(path, operation, mode);
 }
 
 /** Whether the gate refuses what a move of `from` would carry (`BLI_FileGate::move_refused`: a link, a protected
@@ -119,25 +136,52 @@ static bool gate_refuses_carrying(const char *from)
   return false;
 }
 
-/** A move: what it carries first (so a refused move notes nothing at either name), then both names as writes. */
-static bool gate_refuses_move(const char *from, const char *to)
+/** A move: what it carries first, then the source as a write and the effective destination as a move. */
+static bool gate_refuses_move(const char *from, const char *to, bool *r_rename_only = nullptr)
 {
-  return gate_refuses_carrying(from) || gate_refuses_structure(from) || gate_refuses_structure(to);
+  if (file_gate_move_destination_refused != nullptr) {
+    if (file_gate->folders_changed != nullptr) {
+      file_gate->folders_changed();
+    }
+    if (file_gate_move_destination_refused(from, to, r_rename_only)) {
+      errno = EACCES;
+      return true;
+    }
+    return false;
+  }
+  return gate_refuses_carrying(from) || gate_refuses_structure(from, BLI_FileOperation::Remove) ||
+         gate_refuses_structure(to, BLI_FileOperation::WriteExisting);
 }
 
 bool BLI_fileops_gate_refuses_trash(const char *path)
 {
-  return gate_refuses_carrying(path) || gate_refuses_structure(path);
+  if (gate_refuses_carrying(path) || gate_refuses_structure(path, BLI_FileOperation::Remove)) {
+    return true;
+  }
+  /* The platform chooses the other end of this move. A confined write needs a checked destination. */
+  if (BLI_fileops_confine_possible() && file_gate && file_gate->confined && file_gate->confined()) {
+    errno = EACCES;
+    return true;
+  }
+  return false;
 }
 
-static bool mode_writes(const char *mode)
+static bool gate_refuses_stream(const char *path, const char *mode)
 {
-  return mode != nullptr && strpbrk(mode, "wa+") != nullptr;
+  if (mode != nullptr && strpbrk(mode, "wa") != nullptr) {
+    return gate_refuses(path, BLI_FileOperation::CreateFile, 0666);
+  }
+  const bool writes_existing = mode != nullptr && strchr(mode, '+') != nullptr;
+  return gate_refuses(path, writes_existing ? BLI_FileOperation::WriteExisting : BLI_FileOperation::Read, 0);
 }
 
-static bool flags_write(int oflag)
+static bool gate_refuses_open(const char *path, const int flags, const int mode)
 {
-  return (oflag & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) != 0;
+  if (flags & O_CREAT) {
+    return gate_refuses(path, BLI_FileOperation::CreateFile, mode);
+  }
+  const bool writes_existing = (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND)) != 0;
+  return gate_refuses(path, writes_existing ? BLI_FileOperation::WriteExisting : BLI_FileOperation::Read, 0);
 }
 
 /** \} */
@@ -408,7 +452,7 @@ bool BLI_file_is_writable(const char *filepath)
 
 bool BLI_file_touch(const char *filepath)
 {
-  if (gate_refuses(filepath, true)) {
+  if (gate_refuses(filepath, BLI_FileOperation::CreateFile, 0666)) {
     return false;
   }
   FILE *f = BLI_fopen(filepath, "r+b");
@@ -436,6 +480,12 @@ bool BLI_file_touch(const char *filepath)
   }
   return false;
 }
+
+#ifdef WIN32
+static constexpr int directory_creation_mode = 0; /* CreateDirectory uses inherited Windows permissions. */
+#else
+static constexpr int directory_creation_mode = 0777;
+#endif
 
 /**
  * Create the given directory and its parents if necessary.
@@ -494,7 +544,7 @@ static bool dir_create_recursive(const char *dirname, const int len)
       ret = false;
     }
 #else
-    if (mkdir(dirname, 0777) != 0) {
+    if (mkdir(dirname, directory_creation_mode) != 0) {
       if (errno == EEXIST && BLI_is_dir(dirname)) {
         return true;
       }
@@ -509,7 +559,7 @@ static bool dir_create_recursive(const char *dirname, const int len)
 
 bool BLI_dir_create_recursive(const char *dirname)
 {
-  if (gate_refuses_structure(dirname)) {
+  if (gate_refuses_structure(dirname, BLI_FileOperation::CreateDirectory, directory_creation_mode)) {
     return false;
   }
   const int mode = BLI_file_stat_mode(dirname);
@@ -671,7 +721,7 @@ static void callLocalErrorCallBack(const char *err)
 
 FILE *BLI_fopen(const char *filepath, const char *mode)
 {
-  if (gate_refuses(filepath, mode_writes(mode))) {
+  if (gate_refuses_stream(filepath, mode)) {
     return nullptr;
   }
   BLI_assert(!BLI_path_is_rel(filepath));
@@ -697,7 +747,7 @@ void BLI_get_short_name(char short_name[256], const char *filepath)
 
 void *BLI_gzopen(const char *filepath, const char *mode)
 {
-  if (gate_refuses(filepath, mode_writes(mode))) {
+  if (gate_refuses_stream(filepath, mode)) {
     return nullptr;
   }
   gzFile gzfile;
@@ -734,7 +784,7 @@ void *BLI_gzopen(const char *filepath, const char *mode)
 
 int BLI_open(const char *filepath, int oflag, int pmode)
 {
-  if (gate_refuses(filepath, flags_write(oflag))) {
+  if (gate_refuses_open(filepath, oflag, pmode)) {
     return -1;
   }
   BLI_assert(!BLI_path_is_rel(filepath));
@@ -744,7 +794,7 @@ int BLI_open(const char *filepath, int oflag, int pmode)
 
 int BLI_open_replacing(const char *filepath, int oflag, int pmode)
 {
-  if (gate_refuses(filepath, true)) {
+  if (gate_refuses(filepath, BLI_FileOperation::CreateFile, pmode)) {
     return -1;
   }
   BLI_assert(!BLI_path_is_rel(filepath));
@@ -987,7 +1037,7 @@ static bool delete_recursive(const char *dir)
 
 int BLI_delete(const char *path, bool dir, bool recursive)
 {
-  if (gate_refuses_structure(path)) {
+  if (gate_refuses_structure(path, recursive ? BLI_FileOperation::RemoveTree : BLI_FileOperation::Remove)) {
     return -1;
   }
   int err;
@@ -1065,6 +1115,9 @@ int BLI_path_move(const char *path_src, const char *path_dst)
       path_src, path_dst, path_dst_buf, sizeof(path_dst_buf));
   /* Angelo: the name the move writes (a folder target gets the source's name: head-10/11 re-read NIT). */
   if (gate_refuses_move(path_src, path_dst_with_filename)) {
+    if (!ELEM(path_dst_with_filename, path_dst_buf, path_dst)) {
+      MEM_delete(path_dst_with_filename);
+    }
     return -1;
   }
 
@@ -1093,20 +1146,42 @@ int BLI_copy(const char *path_src, const char *path_dst)
   char path_dst_buf[FILE_MAX_STATIC_BUF];
   const char *path_dst_with_filename = path_destination_ensure_filename(
       path_src, path_dst, path_dst_buf, sizeof(path_dst_buf));
-  /* Angelo: the name the copy writes (a folder target gets the source's name: head-12 re-read SHOULD). */
-  if (gate_refuses(path_src, false) || gate_refuses(path_dst_with_filename, true)) {
+  /* CopyFileW supplies the file attributes. There is no requested POSIX mode. */
+  if (gate_refuses(path_src, BLI_FileOperation::Read, 0) ||
+      gate_refuses(path_dst_with_filename, BLI_FileOperation::Copy, 0))
+  {
     if (!ELEM(path_dst_with_filename, path_dst_buf, path_dst)) {
       MEM_delete(path_dst_with_filename);
     }
     return -1;
   }
-  int err;
+  int err = 0;
+  bool blocked = false;
 
   UTF16_ENCODE(path_src);
   UTF16_ENCODE(path_dst_with_filename);
-  err = !CopyFileW(path_src_16, path_dst_with_filename_16, false);
+  /* OP1-25: Prevent confined CopyFileW from propagating HIDDEN/SYSTEM attributes onto destination. */
+  if (file_gate != nullptr && file_gate->confined != nullptr && file_gate->confined()) {
+    const DWORD src_attrs = GetFileAttributesW(path_src_16);
+    if (src_attrs != INVALID_FILE_ATTRIBUTES &&
+        (src_attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0)
+    {
+      blocked = true;
+    }
+  }
+  if (!blocked) {
+    err = !CopyFileW(path_src_16, path_dst_with_filename_16, false);
+  }
   UTF16_UN_ENCODE(path_dst_with_filename);
   UTF16_UN_ENCODE(path_src);
+
+  if (blocked) {
+    if (!ELEM(path_dst_with_filename, path_dst_buf, path_dst)) {
+      MEM_delete(path_dst_with_filename);
+    }
+    errno = EACCES;
+    return -1;
+  }
 
   if (err) {
     callLocalErrorCallBack("Unable to copy file!");
@@ -1433,29 +1508,97 @@ static int delete_single_file(const char *from, const char * /*to*/)
   return RecursiveOp_Callback_OK;
 }
 
+static bool stdio_mode_write_oflags(const char *mode, int *r_oflags)
+{
+  if (mode == nullptr || strpbrk(mode, "wa+") == nullptr) {
+    return false;
+  }
+  const bool has_plus = strchr(mode, '+') != nullptr;
+  int flags = 0;
+  if (strchr(mode, 'w') != nullptr) {
+    flags = (has_plus ? O_RDWR : O_WRONLY) | O_CREAT | O_TRUNC;
+  }
+  else if (strchr(mode, 'a') != nullptr) {
+    flags = (has_plus ? O_RDWR : O_WRONLY) | O_CREAT | O_APPEND;
+  }
+  else {
+    flags = O_RDWR;
+  }
+  if (strchr(mode, 'x') != nullptr) {
+    flags |= O_EXCL;
+  }
+#  ifdef O_CLOEXEC
+  if (strchr(mode, 'e') != nullptr) {
+    flags |= O_CLOEXEC;
+  }
+#  endif
+  *r_oflags = flags;
+  return true;
+}
+
 FILE *BLI_fopen(const char *filepath, const char *mode)
 {
-  if (gate_refuses(filepath, mode_writes(mode))) {
+  BLI_assert(!BLI_path_is_rel(filepath));
+  /* OP1-25: Pin confined write opens through file_gate_open_descriptor + fdopen (no TOCTOU). */
+  int oflags = 0;
+  if (file_gate_open_descriptor != nullptr && file_gate != nullptr &&
+      file_gate->confined != nullptr && file_gate->confined() &&
+      stdio_mode_write_oflags(mode, &oflags))
+  {
+    const int fd = file_gate_open_descriptor(filepath, oflags, 0666);
+    if (fd == -1) {
+      return nullptr;
+    }
+    FILE *stream = fdopen(fd, mode);
+    if (stream == nullptr) {
+      const int saved_errno = errno;
+      close(fd);
+      errno = saved_errno;
+    }
+    return stream;
+  }
+  if (gate_refuses_stream(filepath, mode)) {
     return nullptr;
   }
-  BLI_assert(!BLI_path_is_rel(filepath));
 
   return fopen(filepath, mode);
 }
 
 void *BLI_gzopen(const char *filepath, const char *mode)
 {
-  if (gate_refuses(filepath, mode_writes(mode))) {
+  BLI_assert(!BLI_path_is_rel(filepath));
+  /* OP1-25: Pin confined gzip write opens through file_gate_open_descriptor + gzdopen. */
+  int oflags = 0;
+  if (file_gate_open_descriptor != nullptr && file_gate != nullptr &&
+      file_gate->confined != nullptr && file_gate->confined() &&
+      stdio_mode_write_oflags(mode, &oflags))
+  {
+    const int fd = file_gate_open_descriptor(filepath, oflags, 0666);
+    if (fd == -1) {
+      return nullptr;
+    }
+    void *stream = gzdopen(fd, mode);
+    if (stream == nullptr) {
+      const int saved_errno = errno;
+      close(fd);
+      errno = saved_errno;
+    }
+    return stream;
+  }
+  if (gate_refuses_stream(filepath, mode)) {
     return nullptr;
   }
-  BLI_assert(!BLI_path_is_rel(filepath));
 
   return gzopen(filepath, mode);
 }
 
 int BLI_open(const char *filepath, int oflag, int pmode)
 {
-  if (gate_refuses(filepath, flags_write(oflag))) {
+  if (file_gate_open_descriptor != nullptr) {
+    BLI_assert(!BLI_path_is_rel(filepath));
+    return file_gate_open_descriptor(filepath, oflag, pmode);
+  }
+  if (gate_refuses_open(filepath, oflag, pmode)) {
     return -1;
   }
   BLI_assert(!BLI_path_is_rel(filepath));
@@ -1465,7 +1608,7 @@ int BLI_open(const char *filepath, int oflag, int pmode)
 
 int BLI_open_replacing(const char *filepath, int oflag, int pmode)
 {
-  if (gate_refuses(filepath, true)) {
+  if (gate_refuses(filepath, BLI_FileOperation::CreateFile, pmode)) {
     return -1;
   }
   BLI_assert(!BLI_path_is_rel(filepath));
@@ -1569,7 +1712,7 @@ int BLI_access(const char *filepath, int mode)
 
 int BLI_delete(const char *path, bool dir, bool recursive)
 {
-  if (gate_refuses_structure(path)) {
+  if (gate_refuses_structure(path, recursive ? BLI_FileOperation::RemoveTree : BLI_FileOperation::Remove)) {
     return -1;
   }
   BLI_assert(!BLI_path_is_rel(path));
@@ -1761,11 +1904,6 @@ static int copy_single_file(const char *from, const char *to)
   char buf[4096];
   size_t len;
 
-  if (check_the_same(from, to)) {
-    fprintf(stderr, "%s: '%s' is the same as '%s'\n", __func__, from, to);
-    return RecursiveOp_Callback_Error;
-  }
-
   if (lstat(from, &st)) {
     perror("lstat");
     return RecursiveOp_Callback_Error;
@@ -1783,6 +1921,15 @@ static int copy_single_file(const char *from, const char *to)
   }
   if (confined && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) {
     errno = EACCES;
+    return RecursiveOp_Callback_Error;
+  }
+
+  /* Use the same mode that set_permissions() will apply, before looking at or opening the destination. */
+  if (gate_refuses(to, BLI_FileOperation::Copy, st.st_mode)) {
+    return RecursiveOp_Callback_Error;
+  }
+  if (check_the_same(from, to)) {
+    fprintf(stderr, "%s: '%s' is the same as '%s'\n", __func__, from, to);
     return RecursiveOp_Callback_Error;
   }
 
@@ -1853,21 +2000,55 @@ static int copy_single_file(const char *from, const char *to)
     return RecursiveOp_Callback_Error;
   }
 
-  to_stream = fopen(to, "wb");
-  if (!to_stream) {
-    perror("fopen");
+  /* OP1-25: Pin POSIX copy destination via file_gate_open_descriptor (or open) + fdopen and apply
+   * ownership/mode via fchown/fchmod on the pinned descriptor to eliminate symlink TOCTOU. */
+  const int open_flags = O_WRONLY | O_CREAT | O_TRUNC;
+  const int open_mode = int(st.st_mode & 0777);
+  const int to_fd = (confined && file_gate_open_descriptor != nullptr) ?
+                        file_gate_open_descriptor(to, open_flags, open_mode) :
+                        open(to, open_flags, 0666);
+  if (to_fd < 0) {
+    perror("open");
     fclose(from_stream);
     return RecursiveOp_Callback_Error;
   }
 
+  to_stream = fdopen(to_fd, "wb");
+  if (!to_stream) {
+    perror("fdopen");
+    close(to_fd);
+    fclose(from_stream);
+    return RecursiveOp_Callback_Error;
+  }
+
+  bool write_failed = false;
   while ((len = fread(buf, 1, sizeof(buf), from_stream)) > 0) {
-    fwrite(buf, 1, len, to_stream);
+    if (fwrite(buf, 1, len, to_stream) != len) {
+      write_failed = true;
+      break;
+    }
+  }
+  if (fflush(to_stream) != 0 || ferror(to_stream)) {
+    write_failed = true;
+  }
+
+  int perm_err = 0;
+  if (!write_failed) {
+    const int fd = fileno(to_stream);
+    if (fchown(fd, st.st_uid, st.st_gid) != 0) {
+      perror("fchown");
+      perm_err = -1;
+    }
+    else if (fchmod(fd, st.st_mode) != 0) {
+      perror("fchmod");
+      perm_err = -1;
+    }
   }
 
   fclose(to_stream);
   fclose(from_stream);
 
-  if (set_permissions(to, &st)) {
+  if (write_failed || perm_err != 0) {
     return RecursiveOp_Callback_Error;
   }
 
@@ -1898,8 +2079,12 @@ static int move_single_file(const char *from, const char *to)
 
 int BLI_path_move(const char *path_src, const char *path_dst)
 {
-  if (gate_refuses_move(path_src, path_dst)) {
+  bool rename_only = false;
+  if (gate_refuses_move(path_src, path_dst, &rename_only)) {
     return -1;
+  }
+  if (rename_only) {
+    return rename(path_src, path_dst);
   }
   int ret = recursive_operation(path_src, path_dst, move_callback_pre, move_single_file, nullptr);
 
@@ -1940,7 +2125,7 @@ int BLI_copy(const char *path_src, const char *path_dst)
       path_src, path_dst, path_dst_buf, sizeof(path_dst_buf));
   /* The name the copy writes (a folder target gets the source's name: head-12 re-read SHOULD). The gate first:
    * nothing looks at the source before it has been judged (head-14 read MUST-1: a stat follows links and mounts). */
-  if (gate_refuses(path_src, false) || gate_refuses(path_dst_with_filename, true)) {
+  if (gate_refuses(path_src, BLI_FileOperation::Read, 0)) {
     if (!ELEM(path_dst_with_filename, path_dst_buf, path_dst)) {
       MEM_delete(path_dst_with_filename);
     }

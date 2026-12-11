@@ -16,7 +16,7 @@ nobody is waiting on, so an approval click after the end can never start work wh
 No ``bpy``: host-testable.
 """
 
-from . import plan_notice, share_refusal_notice, tool_text_notice, ui_text
+from . import plan_notice, share_refusal_notice, tool_text_notice, ui_text, write_refusal_notice
 from .ui_text import n_
 
 ENDED = "The agent turn has ended"   # i18n: the cancelled calls' own error (plan_recovery reads it), never shown
@@ -76,6 +76,7 @@ def end_turn_calls(host, finished=None):
     silence, and never beside the account, whichever way a waiting step's card was answered meanwhile (#101).
     """
     share_refusal_notice.note(host)   # A share the turn's scripts were refused, named to the person (not the model).
+    write_refusal_notice.note(host)   # A folder the turn's scripts were refused writing, named to the person only.
     if not stopped(host):   # A reply that is only a tool call written as text, named to the person (not the model).
         tool_text_notice.note(host)
     waiting = [call.id for call in list(host.pending.values()) if never_started(host, call)]

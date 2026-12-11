@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <csetjmp>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 
 #include "MEM_guardedalloc.h"
@@ -762,7 +763,7 @@ static double jpeg_density_from_ppm(const double ppm[2],
   return error;
 }
 
-static int init_jpeg(FILE *outfile, jpeg_compress_struct *cinfo, ImBuf *ibuf)
+static void init_jpeg_params(jpeg_compress_struct *cinfo, ImBuf *ibuf)
 {
   int quality;
 
@@ -771,9 +772,6 @@ static int init_jpeg(FILE *outfile, jpeg_compress_struct *cinfo, ImBuf *ibuf)
     quality = jpeg_default_quality;
   }
   quality = std::min(quality, 100);
-
-  jpeg_create_compress(cinfo);
-  jpeg_stdio_dest(cinfo, outfile);
 
   cinfo->image_width = ibuf->x;
   cinfo->image_height = ibuf->y;
@@ -828,7 +826,13 @@ static int init_jpeg(FILE *outfile, jpeg_compress_struct *cinfo, ImBuf *ibuf)
       }
     }
   }
+}
 
+static int init_jpeg(FILE *outfile, jpeg_compress_struct *cinfo, ImBuf *ibuf)
+{
+  jpeg_create_compress(cinfo);
+  jpeg_stdio_dest(cinfo, outfile);
+  init_jpeg_params(cinfo, ibuf);
   return 0;
 }
 
@@ -871,6 +875,43 @@ bool imb_savejpeg(ImBuf *ibuf, const char *filepath, ImBufFlags flags)
 
   ibuf->flags = flags;
   return save_stdjpeg(filepath, ibuf);
+}
+
+Vector<uint8_t> imb_save_buffer_jpeg(ImBuf *ibuf, ImBufFlags flags)
+{
+  ibuf->flags = flags;
+
+  jpeg_compress_struct _cinfo, *cinfo = &_cinfo;
+  my_error_mgr jerr;
+  unsigned char *outbuffer = nullptr;
+  unsigned long outsize = 0;
+
+  cinfo->err = jpeg_std_error(&jerr.pub);
+  jerr.pub.error_exit = jpeg_error;
+
+  if (setjmp(jerr.setjmp_buffer)) {
+    jpeg_destroy_compress(cinfo);
+    if (outbuffer != nullptr) {
+      free(outbuffer);
+    }
+    return {};
+  }
+
+  jpeg_create_compress(cinfo);
+  jpeg_mem_dest(cinfo, &outbuffer, &outsize);
+  init_jpeg_params(cinfo, ibuf);
+  write_jpeg(cinfo, ibuf);
+  jpeg_destroy_compress(cinfo);
+
+  Vector<uint8_t> result;
+  if (outbuffer != nullptr && outsize > 0) {
+    result.resize(size_t(outsize));
+    memcpy(result.data(), outbuffer, size_t(outsize));
+  }
+  if (outbuffer != nullptr) {
+    free(outbuffer);
+  }
+  return result;
 }
 
 /** \} */

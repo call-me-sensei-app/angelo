@@ -55,8 +55,10 @@ OptiXDevice::OptiXDevice(const DeviceInfo &info, Stats &stats, Profiler &profile
       osl_colorsystem(this, "osl_colorsystem", MEM_READ_ONLY),
 #  endif
       sbt_data(this, "__sbt", MEM_READ_ONLY),
-      launch_params(this, "kernel_params", false)
+      launch_params_host_(make_unique<KernelParamsOptiX>())
 {
+  memset(launch_params_host_.get(), 0, sizeof(KernelParamsOptiX));
+
   /* Make the CUDA context current. */
   if (!cuContext) {
     /* Do not initialize if CUDA context creation failed already. */
@@ -98,11 +100,11 @@ OptiXDevice::OptiXDevice(const DeviceInfo &info, Stats &stats, Profiler &profile
       context, OPTIX_DEVICE_PROPERTY_RTCORE_VERSION, &rtcore_version, sizeof(rtcore_version)));
   this->info.use_hardware_raytracing = rtcore_version > 0;
 
-  /* Fix weird compiler bug that assigns wrong size. */
-  launch_params.data_elements = sizeof(KernelParamsOptiX);
-
-  /* Allocate launch parameter buffer memory on device. */
-  launch_params.alloc_to_device(1);
+  /* Create dedicated non-blocking stream and pinned readback buffer for BVH builds so
+   * acceleration structure builds/compactions avoid legacy default-stream serialization. */
+  cuda_assert(cuStreamCreate(&bvh_build_stream_, CU_STREAM_NON_BLOCKING));
+  cuda_assert(cuMemHostAlloc(
+      (void **)&bvh_compacted_size_host_, sizeof(uint64_t), CU_MEMHOSTALLOC_PORTABLE));
 }
 
 OptiXDevice::~OptiXDevice()
@@ -114,7 +116,16 @@ OptiXDevice::~OptiXDevice()
 
   sbt_data.free();
   image_info.free();
-  launch_params.free();
+
+  if (bvh_build_stream_ != nullptr) {
+    cuStreamSynchronize(bvh_build_stream_);
+    cuStreamDestroy(bvh_build_stream_);
+    bvh_build_stream_ = nullptr;
+  }
+  if (bvh_compacted_size_host_ != nullptr) {
+    cuMemFreeHost(bvh_compacted_size_host_);
+    bvh_compacted_size_host_ = nullptr;
+  }
 
   /* Unload modules. */
   if (optix_module != nullptr) {
@@ -413,10 +424,27 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
     module_options.debugLevel = OPTIX_COMPILE_DEBUG_LEVEL_NONE;
   }
 
-  module_options.boundValues = nullptr;
-  module_options.numBoundValues = 0;
+  /* Specialize OptiX modules for the exact scene kernel_features bitmask so the OptiX compiler
+   * constant-folds unused feature branches across raygen/anyhit/callable programs. */
+  uint64_t bound_kernel_features = kernel_features;
+  OptixModuleCompileBoundValueEntry bound_value = {};
+  bound_value.pipelineParamOffsetInBytes = offsetof(KernelParamsOptiX, data) +
+                                           offsetof(KernelData, kernel_features);
+  bound_value.sizeInBytes = sizeof(bound_kernel_features);
+  bound_value.boundValuePtr = &bound_kernel_features;
+  bound_value.annotation = "kernel_data.kernel_features";
+
+  module_options.boundValues = &bound_value;
+  module_options.numBoundValues = 1;
   module_options.payloadTypes = nullptr;
   module_options.numPayloadTypes = 0;
+
+  /* Pre-seed kernel_features in host launch params so any kernel launched before
+   * const_copy_to("data", ...) (e.g. displacement or volume eval) matches the bound value. */
+  update_launch_params(
+      offsetof(KernelParamsOptiX, data) + offsetof(KernelData, kernel_features),
+      &bound_kernel_features,
+      sizeof(bound_kernel_features));
 
   /* Default to no motion blur and two-level graph, since it is the fastest option. */
   pipeline_options.usesMotionBlur = false;
@@ -653,7 +681,12 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
   ignore_desc.hitgroup.entryFunctionNameAH = "__anyhit__kernel_optix_ignore";
 
   if (kernel_features & KERNEL_FEATURE_HAIR_THICK) {
-    /* Built-in thick curve intersection. */
+    /* Built-in thick curve intersection (does not access kernel_params, so pass no bound values).
+     */
+    OptixModuleCompileOptions builtin_module_options = module_options;
+    builtin_module_options.boundValues = nullptr;
+    builtin_module_options.numBoundValues = 0;
+
     OptixBuiltinISOptions builtin_options = {};
     builtin_options.builtinISModuleType = OPTIX_PRIMITIVE_TYPE_ROUND_CATMULLROM;
     builtin_options.buildFlags = OPTIX_BUILD_FLAG_PREFER_FAST_TRACE |
@@ -661,8 +694,11 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
     builtin_options.curveEndcapFlags = OPTIX_CURVE_ENDCAP_DEFAULT; /* Disable end-caps. */
     builtin_options.usesMotionBlur = false;
 
-    optix_assert(optixBuiltinISModuleGet(
-        context, &module_options, &pipeline_options, &builtin_options, &builtin_modules[0]));
+    optix_assert(optixBuiltinISModuleGet(context,
+                                         &builtin_module_options,
+                                         &pipeline_options,
+                                         &builtin_options,
+                                         &builtin_modules[0]));
 
     group_descs[PG_HITD].hitgroup.moduleIS = builtin_modules[0];
     group_descs[PG_HITD].hitgroup.entryFunctionNameIS = nullptr;
@@ -672,8 +708,11 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
     if (pipeline_options.usesMotionBlur) {
       builtin_options.usesMotionBlur = true;
 
-      optix_assert(optixBuiltinISModuleGet(
-          context, &module_options, &pipeline_options, &builtin_options, &builtin_modules[1]));
+      optix_assert(optixBuiltinISModuleGet(context,
+                                           &builtin_module_options,
+                                           &pipeline_options,
+                                           &builtin_options,
+                                           &builtin_modules[1]));
 
       group_descs[PG_HITD_MOTION] = group_descs[PG_HITD];
       group_descs[PG_HITD_MOTION].hitgroup.moduleIS = builtin_modules[1];
@@ -684,8 +723,11 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
     builtin_options.builtinISModuleType = OPTIX_PRIMITIVE_TYPE_ROUND_LINEAR;
     builtin_options.usesMotionBlur = false;
 
-    optix_assert(optixBuiltinISModuleGet(
-        context, &module_options, &pipeline_options, &builtin_options, &builtin_modules[2]));
+    optix_assert(optixBuiltinISModuleGet(context,
+                                         &builtin_module_options,
+                                         &pipeline_options,
+                                         &builtin_options,
+                                         &builtin_modules[2]));
 
     group_descs[PG_HITD_CURVE_LINEAR] = group_descs[PG_HITD];
     group_descs[PG_HITD_CURVE_LINEAR].hitgroup.moduleIS = builtin_modules[2];
@@ -697,8 +739,11 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
     if (pipeline_options.usesMotionBlur) {
       builtin_options.usesMotionBlur = true;
 
-      optix_assert(optixBuiltinISModuleGet(
-          context, &module_options, &pipeline_options, &builtin_options, &builtin_modules[3]));
+      optix_assert(optixBuiltinISModuleGet(context,
+                                           &builtin_module_options,
+                                           &pipeline_options,
+                                           &builtin_options,
+                                           &builtin_modules[3]));
 
       group_descs[PG_HITD_CURVE_LINEAR_MOTION] = group_descs[PG_HITD_CURVE_LINEAR];
       group_descs[PG_HITD_CURVE_LINEAR_MOTION].hitgroup.moduleIS = builtin_modules[3];
@@ -1354,14 +1399,12 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
                                   const OptixBuildInput &build_input,
                                   const uint16_t num_motion_steps)
 {
-  /* Allocate and build acceleration structures only one at a time, to prevent parallel builds
-   * from running out of memory (since both original and compacted acceleration structure memory
-   * may be allocated at the same time for the duration of this function). The builds would
-   * otherwise happen on the same CUDA stream anyway. */
-  static thread_mutex mutex;
-  thread_scoped_lock lock(mutex);
+  /* Serialize builds per OptiX device (not process-wide) to bound peak temporary VRAM while
+   * allowing multi-GPU setups to build concurrently on dedicated non-blocking streams. */
+  thread_scoped_lock lock(bvh_build_mutex_);
 
   const CUDAContextScope scope(this);
+  CUstream stream = bvh_build_stream_;
 
   bool use_fast_trace_bvh = (bvh->params.bvh_type == BVH_TYPE_STATIC);
 
@@ -1422,7 +1465,7 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
 
   OptixTraversableHandle out_handle = 0;
   optix_assert(optixAccelBuild(context,
-                               nullptr,
+                               stream,
                                &options,
                                &build_input,
                                1,
@@ -1435,14 +1478,21 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
                                use_fast_trace_bvh ? 1 : 0));
   bvh->traversable_handle = static_cast<uint64_t>(out_handle);
 
-  /* Wait for all operations to finish. */
-  cuda_assert(cuStreamSynchronize(nullptr));
-
   /* Compact acceleration structure to save memory (do not do this in viewport for faster builds).
    */
   if (use_fast_trace_bvh) {
     uint64_t compacted_size = sizes.outputSizeInBytes;
-    cuda_assert(cuMemcpyDtoH(&compacted_size, compacted_size_prop.result, sizeof(compacted_size)));
+    if (bvh_compacted_size_host_ != nullptr) {
+      /* Pipeline async DMA readback on the same non-blocking stream before synchronizing once. */
+      cuda_assert(cuMemcpyDtoHAsync(
+          bvh_compacted_size_host_, compacted_size_prop.result, sizeof(compacted_size), stream));
+      cuda_assert(cuStreamSynchronize(stream));
+      compacted_size = *bvh_compacted_size_host_;
+    }
+    else {
+      cuda_assert(cuStreamSynchronize(stream));
+      cuda_assert(cuMemcpyDtoH(&compacted_size, compacted_size_prop.result, sizeof(compacted_size)));
+    }
 
     /* Temporary memory is no longer needed, so free it now to make space. */
     temp_mem.free();
@@ -1458,21 +1508,25 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
       }
 
       optix_assert(optixAccelCompact(context,
-                                     nullptr,
+                                     stream,
                                      out_handle,
                                      compacted_data.device_pointer,
                                      compacted_size,
                                      &out_handle));
       bvh->traversable_handle = static_cast<uint64_t>(out_handle);
 
-      /* Wait for compaction to finish. */
-      cuda_assert(cuStreamSynchronize(nullptr));
+      /* Wait for compaction to finish before freeing original AS buffer. */
+      cuda_assert(cuStreamSynchronize(stream));
 
       std::swap(out_data.device_size, compacted_data.device_size);
       std::swap(out_data.device_pointer, compacted_data.device_pointer);
       /* Original acceleration structure memory is freed when 'compacted_data' goes out of scope.
        */
     }
+  }
+  else {
+    /* Wait for build to finish before temp_mem goes out of scope. */
+    cuda_assert(cuStreamSynchronize(stream));
   }
 
   return !have_error();
@@ -2068,9 +2122,10 @@ void OptiXDevice::const_copy_to(const char *name, void *host, const size_t size)
 
 void OptiXDevice::update_launch_params(const size_t offset, void *data, const size_t data_size)
 {
-  const CUDAContextScope scope(this);
-
-  cuda_assert(cuMemcpyHtoD(launch_params.device_pointer + offset, data, data_size));
+  assert(offset + data_size <= sizeof(KernelParamsOptiX));
+  thread_scoped_lock lock(launch_params_mutex_);
+  memcpy(reinterpret_cast<char *>(launch_params_host_.get()) + offset, data, data_size);
+  launch_params_version_++;
 }
 
 CCL_NAMESPACE_END

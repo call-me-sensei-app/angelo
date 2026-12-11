@@ -33,8 +33,10 @@
 
 #include "RNA_access.hh"
 #include "RNA_enum_types.hh"
+#include "RNA_prototypes.hh"
 
 #include "WM_api.hh"
+#include "WM_message.hh"
 #include "WM_types.hh"
 
 #include "UI_interface.hh"
@@ -281,6 +283,14 @@ bUserAssetLibrary *ED_userpref_asset_library_new(const bContext *C,
   /* There's no dedicated notifier for the Preferences. */
   WM_main_add_notifier(NC_WINDOW | ND_SPACE_ASSET_PARAMS, nullptr);
   ed::asset::list::clear_all_library(C);
+  if (C != nullptr) {
+    if (wmMsgBus *mbus = CTX_wm_message_bus(C)) {
+      PointerRNA filepaths_ptr = RNA_pointer_create_discrete(
+          nullptr, RNA_PreferencesFilePaths, &U);
+      PropertyRNA *prop = RNA_struct_find_property(&filepaths_ptr, "asset_libraries");
+      WM_msg_publish_rna(mbus, &filepaths_ptr, prop);
+    }
+  }
 
   return new_library;
 }
@@ -308,6 +318,14 @@ void ED_userpref_asset_library_remove(bContext *C, bUserAssetLibrary *asset_libr
   /* Trigger refresh for the Asset Browser. */
   WM_main_add_notifier(NC_SPACE | ND_SPACE_ASSET_PARAMS, nullptr);
   ed::asset::list::clear_all_library(C);
+  if (C != nullptr) {
+    if (wmMsgBus *mbus = CTX_wm_message_bus(C)) {
+      PointerRNA filepaths_ptr = RNA_pointer_create_discrete(
+          nullptr, RNA_PreferencesFilePaths, &U);
+      PropertyRNA *prop = RNA_struct_find_property(&filepaths_ptr, "asset_libraries");
+      WM_msg_publish_rna(mbus, &filepaths_ptr, prop);
+    }
+  }
 }
 
 /* -------------------------------------------------------------------- */

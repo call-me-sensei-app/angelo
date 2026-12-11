@@ -212,7 +212,7 @@ class ANGELO_OT_scatter_paint(bpy.types.Operator):
         # Review r1 SHOULD 8 & r3 MUST 2: follow the system by session id and stay bound to the invoking region,
         # scene (session id survives Undo) and view layer.
         self.system_uid, self.stroke, self.pointer, self.last = system.session_uid, None, None, None
-        self.region_pointer = context.region.as_pointer() if context.region is not None else 0
+        self.region_pointer = context.region.session_uid if context.region is not None else 0
         self.scene_uid = context.scene.session_uid if context.scene is not None else 0
         self.view_layer_name = context.view_layer.name if context.view_layer is not None else ""
         self.held_mode, self.rng, self.depsgraph = None, np.random.default_rng(), None
@@ -355,7 +355,7 @@ class ANGELO_OT_scatter_paint(bpy.types.Operator):
         """Whether the 3D view, scene or view layer the brush started in is no longer its context (a workspace,
         screen, scene or view-layer switch). Known limit: view layers lack a session UID, so Undo-compatible
         binding matches by name and accepts a scripted replacement with a new view layer of the same name."""
-        if context.area is None or context.region is None or context.region.as_pointer() != self.region_pointer:
+        if context.area is None or context.region is None or context.region.session_uid != self.region_pointer:
             return True
         if context.scene is None or context.scene.session_uid != self.scene_uid:
             return True
@@ -386,11 +386,14 @@ class ANGELO_OT_scatter_paint(bpy.types.Operator):
             return {"PASS_THROUGH"}
         context.area.tag_redraw()
         if event.type in {"ESC", "RIGHTMOUSE", "RET", "NUMPAD_ENTER"} and event.value == "PRESS":
-            return self._end(context)
+            return self._end(context)   # Closes active stroke cleanly with Undo (no native rollback API).
         if event.type == "Z" and (event.ctrl or event.oskey) and self.stroke is None:
             return {"PASS_THROUGH"}   # Undo and Redo between strokes: the tool holds nothing of the file then.
         if event.type in {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "TRACKPADPAN", "TRACKPADZOOM"} or \
                 event.type.startswith(("NUMPAD_", "NDOF_")):
+            return {"PASS_THROUGH"}
+        if event.type == "LEFTMOUSE" and event.alt and self.stroke is None and getattr(
+                getattr(getattr(context, "preferences", None), "inputs", None), "use_mouse_emulate_3_button", False):
             return {"PASS_THROUGH"}
         if event.type in {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE"}:
             self.pointer = (event.mouse_region_x, event.mouse_region_y)
@@ -415,49 +418,54 @@ class ANGELO_OT_scatter_paint(bpy.types.Operator):
     def _draw(self):
         context = bpy.context
         region = context.region
-        if self.pointer is None or region is None or region.as_pointer() != self.region_pointer:
-            return
-        if context.scene is None or context.scene.session_uid != self.scene_uid or \
-                context.view_layer is None or context.view_layer.name != self.view_layer_name:
+        if (self.pointer is None or region is None or region.session_uid != self.region_pointer
+                or context.scene is None or context.scene.session_uid != self.scene_uid
+                or context.view_layer is None or context.view_layer.name != self.view_layer_name):
             return
         from . import chat_view
         settings = self._settings(context)
-        mode = self.held_mode or settings.mode
-        colour = getattr(ui_tokens, MODE_COLOURS[mode])
-        x, y = self.pointer
-        radius = settings.radius
-        points = [(x + radius * math.cos(a), y + radius * math.sin(a))
-                  for a in np.linspace(0.0, 2.0 * math.pi, CIRCLE_SEGMENTS + 1)]
-        inner = [(x + radius * settings.hardness * math.cos(a), y + radius * settings.hardness * math.sin(a))
-                 for a in np.linspace(0.0, 2.0 * math.pi, CIRCLE_SEGMENTS + 1)]
-        shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
-        gpu.state.blend_set("ALPHA")
-        shader.uniform_float("viewportSize", (region.width, region.height))
-        shader.uniform_float("lineWidth", 2.0)
-        shader.uniform_float("color", colour)
-        batch_for_shader(shader, "LINE_STRIP", {"pos": points}).draw(shader)
-        shader.uniform_float("lineWidth", 1.0)
-        shader.uniform_float("color", ui_tokens.alpha(colour, 0.45))
-        batch_for_shader(shader, "LINE_STRIP", {"pos": inner}).draw(shader)
-        gpu.state.blend_set("NONE")
-        layers = self._layers(context.view_layer)
-        name = layers[self.layer_at]["name"] if self.layer_at < len(layers) else ""
-        raw_scale = getattr(getattr(getattr(context, "preferences", None), "system", None), "ui_scale", None)
-        scale = (float(raw_scale) if isinstance(raw_scale, (int, float)) and not isinstance(raw_scale, bool)
-                 and math.isfinite(raw_scale) and raw_scale > 0 else 1.0)
-        size = ui_tokens.TYPE_SMALL * scale
-        text = iface_(HUD, layer=name, mode=iface_(dict((key, label) for key, label, _tip in MODE_ITEMS)[mode]),
-                      strength=int(round(settings.strength * 100)))
-        width = chat_view.measure(text, size, font=0, scale=1.0)
-        chat_view.text(text, x - width / 2.0, y + radius + 8.0 * scale, size, ui_tokens.TEXT, font=0)
+        mode, (x, y), radius = self.held_mode or settings.mode, self.pointer, settings.radius
+        angles = np.linspace(0.0, 2.0 * math.pi, CIRCLE_SEGMENTS + 1)
+        points = [(x + radius * math.cos(a), y + radius * math.sin(a)) for a in angles]
+        inner = [(x + radius * settings.hardness * math.cos(a), y + radius * settings.hardness * math.sin(a)) for a in angles]
+        with ui_tokens.themed():
+            colour = getattr(ui_tokens, MODE_COLOURS[mode])
+            shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+            gpu.state.blend_set("ALPHA")
+            try:
+                shader.uniform_float("viewportSize", (region.width, region.height))
+                for width_px, col, pos in ((2.0, colour, points), (1.0, ui_tokens.alpha(colour, 0.45), inner)):
+                    shader.uniform_float("lineWidth", width_px)
+                    shader.uniform_float("color", col)
+                    batch_for_shader(shader, "LINE_STRIP", {"pos": pos}).draw(shader)
+                layers = self._layers(context.view_layer)
+                name = layers[self.layer_at]["name"] if self.layer_at < len(layers) else ""
+                raw_scale = getattr(getattr(getattr(context, "preferences", None), "system", None), "ui_scale", None)
+                scale = (float(raw_scale) if isinstance(raw_scale, (int, float)) and not isinstance(raw_scale, bool)
+                         and math.isfinite(raw_scale) and raw_scale > 0 else 1.0)
+                size = ui_tokens.TYPE_SMALL * scale
+                text = iface_(HUD, layer=name, mode=iface_(dict((k, lbl) for k, lbl, _t in MODE_ITEMS)[mode]),
+                              strength=int(round(settings.strength * 100)))
+                width = chat_view.measure(text, size, font=0, scale=1.0)
+                pad_x, pad_y, margin = 8.0 * scale, 4.0 * scale, 8.0 * scale
+                box_w, box_h = width + 2.0 * pad_x, size * 1.35 + 2.0 * pad_y
+                bx = min(max(x - box_w / 2.0, margin), max(margin, region.width - box_w - margin))
+                by = y + radius + 8.0 * scale
+                if by + box_h > region.height - margin:
+                    by = y - radius - 8.0 * scale - box_h
+                by = min(max(by, margin), max(margin, region.height - box_h - margin))
+                chat_view.shape(bx, by, box_w, box_h, ui_tokens.OVERLAY_FILL, box_h * 0.5)
+                chat_view.text(text, bx + pad_x, by + pad_y + size * 0.15, size, ui_tokens.OVERLAY_TEXT, font=0)
+            finally:
+                gpu.state.blend_set("NONE")
 
 
 def start(window, area, system):
     """The hand brush on ``system`` in ``area`` of ``window`` (the Scatter card's Paint), once the card's own event
-    has finished (resolved live by window/area pointer, scene UID, and view-layer name; same-name replacement is a
-    known limit of the Undo-compatible layer binding)."""
+    has finished (resolved live by window/area session number, scene UID, and view-layer name; same-name replacement is
+    a known limit of the Undo-compatible layer binding)."""
     from . import live_windows
-    window_pointer, area_pointer = window.as_pointer(), area.as_pointer()
+    window_uid, area_uid = window.session_uid, area.session_uid
     scene_uid = window.scene.session_uid if window.scene is not None else 0
     view_layer_name = window.view_layer.name if window.view_layer is not None else ""
 
@@ -465,7 +473,7 @@ def start(window, area, system):
         if target is None or target.scene is None or target.scene.session_uid != scene_uid or \
                 target.view_layer is None or target.view_layer.name != view_layer_name:
             return None
-        found = next((a for a in live_windows.areas(target) if a.as_pointer() == area_pointer
+        found = next((a for a in live_windows.areas(target) if a.session_uid == area_uid
                       and a.type == "VIEW_3D"), None)
         region = next((r for r in found.regions if r.type == "WINDOW"), None) if found is not None else None
         if region is None:
@@ -473,7 +481,7 @@ def start(window, area, system):
         with bpy.context.temp_override(window=target, area=found, region=region):
             bpy.ops.angelo.scatter_paint("INVOKE_DEFAULT", system=system)
         return None
-    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.Address(window_pointer), run),
+    bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(window_uid), run),
                             first_interval=0.0)
 
 

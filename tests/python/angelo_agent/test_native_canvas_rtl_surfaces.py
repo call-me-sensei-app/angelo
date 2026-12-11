@@ -70,6 +70,13 @@ SURFACES = {
     ("media_shelf.py", "_sample"): (N, None, "samples the shelf's visibility"),
     # The Sessions panel: its start side (the column) is the screen's right; its round button keeps Blender's top right.
     ("session_rail_input.py", "session_rail_draw.draw"): (M, "session_rail_draw.py", "session_rail_input.py"),
+    # Stylized Hair corner HUD pill: display-only status pill mirrored to the opposite corner in RTL.
+    ("hair_sculpt_tool.py", "draw_mod.draw_hud"): (M, "hair_sculpt_draw.py", None),
+    # Stylized Hair 2D cross-section profile editor & inspection HUD: centred overlays whose text shapes via chat_view.
+    ("hair_profile_editor.py", "_draw_editor_overlay"): (A, None, "centred 2D cross-section profile canvas anchored in the 3D view; text shaped through chat_view"),
+    ("hair_sculpt_inspect.py", "_draw_inspect_hud"): (A, None, "centred one-line inspection HUD pill at the top of the 3D view; text shaped through chat_view"),
+    # 3D Viewport Trace Guide step HUD pill: display-only overlay mirrored in RTL via canvas_rtl.begin/end.
+    ("learn_viewport_guide.py", "_draw_2d"): (M, "learn_viewport_guide.py", None),
 }
 
 

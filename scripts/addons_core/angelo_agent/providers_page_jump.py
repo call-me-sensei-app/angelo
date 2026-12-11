@@ -9,7 +9,13 @@ pixels: ``plan.anchors``). ``request`` remembers the anchor; the next draw of th
 page scrolls. A draw callback can't run operators, hence the timer. Main thread.
 """
 
-JUMPS = {"jump_external_apps": "mcp_apps_card"}   # Page action -> anchor (providers_page_model's lock buttons).
+JUMPS = {
+    "jump_coding": "group_coding",
+    "jump_media": "group_media",
+    "jump_agent": "group_agent",
+    "jump_external": "group_external",
+    "jump_external_apps": "mcp_apps_card",
+}   # Page action -> anchor (category quick-jump bar + managed notice lock buttons).
 MARGIN = 16   # Pixels left above the section's title.
 
 _pending = [None]

@@ -38,25 +38,32 @@ from .app_policy import APPS
 from .external_app_names import APP_NAMES, DEFAULT_CLIENT  # noqa: F401  (re-exported)
 from .external_cli_protocol import read_key, valid_label
 from .team_org_policy import read_regular
-from .tool_specs import TOOL_MAP
+from .tool_specs import READ_ONLY_TOOLS, TOOL_MAP
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 
 APPROVAL_FLOORS = ("AUTO_BOUNDED", "ASK", "READ_ONLY")   # chat_settings' approval modes.
 
 # Families Angelo's agent never reaches in an app's External conversation (``RuntimeContext.begin`` narrows its
 # allowed tools): workspace files, task-memory updates, Media Studio, the team library, Generation Flows, parallel
-# workers, delegation and the person's workspace mode.
+# workers, delegation and the person's workspace mode. ``angelo_attachment_file`` is admitted only for files in a
+# human-granted context folder (``{path, folder?}``); chat ``{reference}`` ids are refused up front.
 NEVER_FOR_APPS = frozenset(name for name in TOOL_MAP if name.startswith(("angelo_studio_", "angelo_team_",
                                                                          "angelo_flow_", "angelo_workers_"))
                            or name in {"angelo_write_file", "angelo_delete_file", "angelo_read_file", "angelo_list_files",
                                        "angelo_context_folder_write",   # The person's folder: never an app's to write.
                                        "angelo_memory_update", "angelo_delegate", "angelo_set_workspace_mode",
-                                       "angelo_read_reference", "angelo_attachment_file",   # The chat's own files.
+                                       "angelo_read_reference",   # The chat's own private references.
                                        # Turning on the engine link lets an engine connect: the person's call only.
                                        "angelo_app_feature",
                                        # Plan mode's card and Go are the person's own chat's (plan_mode.rst; an
                                        # External conversation's START is refused too: planning_controls).
                                        "angelo_plan"})
+# Direct typed-tool calls from an external MCP app or CLI (2.4.0): every Angelo tool outside ``NEVER_FOR_APPS`` and
+# in-app chat-only goal/coach tools. Read-only calls run even under ``AllowExternalAppSteering: false``; job cancel
+# stops running work so it is excluded from ``DIRECT_READ_TOOLS``.
+DIRECT_EXCLUDED = NEVER_FOR_APPS | frozenset({"angelo_goal", "angelo_coach_guide"})
+DIRECT_TOOLS = frozenset(TOOL_MAP) - DIRECT_EXCLUDED
+DIRECT_READ_TOOLS = frozenset((DIRECT_TOOLS & READ_ONLY_TOOLS) - {"angelo_job_cancel"})
 # angelo_goal is offered (2.0.1, maintainer: "same benefit, no handicaps"): a goal held from the app's words follows the
 # person's-words rule (goal_mode.rst); its Start under Ask, Resume and the budget stay the person's presses.
 

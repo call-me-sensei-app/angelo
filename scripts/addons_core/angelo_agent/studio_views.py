@@ -25,6 +25,7 @@ _chosen = {}     # kind -> (connection, model id): the person's latest model cho
 
 
 def defaults():
+    from . import studio_provider_ui
     return {"kind": "IMAGE", "collapsed": None, "folder": "ALL", "query": "", "prompt": "", "references": [],
             "models": {}, "aspect": "1:1", "resolution": "2K", "quality": "auto", "background": "auto", "size": "",
             "polycount": "10000", "texture": True, "field_focus": None, "caret": 0, "selection": None, "create_scroll": 0,
@@ -32,7 +33,8 @@ def defaults():
             # The Video tab (studio_video_ui): its frames and settings.
             "video_first": None, "video_last": None, "video_reference_video": None, "video_duration": None,
             "video_resolution": None,
-            "video_aspect": None, "video_audio": False}
+            "video_aspect": None, "video_audio": False,
+            **studio_provider_ui.defaults()}
 
 
 def _opened():

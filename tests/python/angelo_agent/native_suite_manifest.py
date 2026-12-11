@@ -666,6 +666,13 @@ SUITES = (
           "collections never changed, reciprocal colliders refused, a preflight before any write, the card's "
           "bodies by identity",
           Report("results.json"), timeout=300, notes="Generic shapes only; no provider, account or network."),
+    Suite("test_blender_flesh_unblocks.py", BACKGROUND,
+          "Flesh 2.4.0 unblocks: contact-free APPLY edits of a Flesh body with blocked or over-budget colliders "
+          "(while contact-dependent edits, PREVIEW, evaluated checks and collider-collection writes stay refused), "
+          "per-collider AABB culling-aware contact charge bounds (separated, posed rig, partial overlap, staged "
+          "transform into overlap, unbounded fail-closed, transformed/parented/nested), and newly bounded Voxel "
+          "Remesh prefixes and Array FIT_LENGTH/FIT_CURVE stacks",
+          Report("results.json"), timeout=300, notes="Generic shapes only; no provider, account or network."),
     Suite("test_blender_tension_map.py", BACKGROUND,
           "Tension modifier: closed-form strain on stretched, squashed and sheared grids, shape-key and captured rest "
           "shapes, an armature bend, placement after the deform-only modifiers with Rest Position, refused built-in "
@@ -3785,6 +3792,12 @@ SUITES = (
           "files read back per packing preset, and the person's materials untouched",
           Report("bake-maps-correctness.json"), timeout=600,
           notes="Real Cycles CPU bakes at 64 pixels; no job, window, provider or account."),
+    Suite("test_blender_bake_maps_headless.py", BACKGROUND, "Scriptable headless bpy.ops.angelo.bake_maps: auto-"
+          "registration in --background, explicit CANCELLED on empty selection, zero-arg packed internal images, "
+          "folder output + assign_material -> GLB export pipeline, high-to-low selected-to-active, EXR/atlas, and "
+          "GUI card default preservation",
+          Report("bake-maps-headless.json"), timeout=300,
+          notes="Real Cycles CPU headless bakes at 64 pixels; isolated factory-startup background instance."),
     Suite("test_blender_bake_light_node_maps.py", BACKGROUND, "Lighting and node maps: each Cycles lighting map "
           "against closed forms (a BSDF's colour pass, an emitter through Combined, a sun's shadow behind a known "
           "occluder, a pass with colour as the pass times the colour, Blender's own Combined bake) with the bake "
@@ -4442,6 +4455,14 @@ SUITES = (
           platform_reason="Only Windows refuses a script by its share and records which (network_shares_refused); "
                           "elsewhere no card can appear.",
           notes="No provider, account, network or inference: the share's host ends in .invalid (RFC 6761)."),
+    Suite("test_blender_write_roots_card_gui.py", GUI,
+          "Confined script write refusal, one-click grant card, retry success, and cross-chat isolation in Director: "
+          "a confined script writing outside allowed roots is refused without leaking the folder path, a person-only "
+          "card offers Allow writing in <Folder> for this chat, one click records and republishes the write grant, "
+          "retrying the script succeeds in that chat, and a second chat stays refused",
+          Report("write-roots-card-gui.json", require_complete_phase=True), event_simulate=True,
+          default_chat=True, timeout=240,
+          notes="No provider, account, network or inference; requires compiled native set_write_roots/writes_refused."),
     Suite("test_blender_context_folders_gui.py", GUI,
           "Several folders in one chat in Director: two folders attached through + > Folder as context… and "
           "Blender's file browser, the reference folder's Make working folder and back, a stand-in turn's checklist written "
@@ -4612,6 +4633,21 @@ SUITES = (
           "face SDF shader with live light tracking, zero-poke-through garment fit, quantitative QC, and transactional "
           "commit + Undo rollback",
           marker="ANGELO_W4_ANIME_CHARACTER_TEST_OK"),
+    Suite("test_blender_stylized_hair.py", BACKGROUND, "Native Stylized Hair Toolkit: live weld/snap curve draw, "
+          "F curve-to-wall quad loft, E tapered wall extrusion (4 profiles), 3D Drawing Panels, Pose Lock exact LBS "
+          "rest<->posed mapping (< 0.5 mm), link-based braid arrays, EEVEE Next & Cycles anime hair highlight shader, "
+          "staged scene-program commit/Undo, linked-library refusal, and HairCard/AnimeCard live scene actions",
+          marker="ANGELO_STYLIZED_HAIR_TEST_OK", needs_opengl=True),   # Renders with EEVEE (render.render).
+    Suite("test_blender_hair_upgrades.py", BACKGROUND, "Stylized Hair 2.4.0 upgrades: outward-safe inverted-normal "
+          "BVH colliders, multi-mesh collision_objects with root_exempt_v & rigid_ring_clearance, tip-safe "
+          "anime_outline, cranium-only neck-trim framing, concentric LAYER_SHELL panels, single-spine locks, "
+          "closed cyclic top pole, crown_normal_mix, and HEAD_DOME + strand crevice highlight shader",
+          marker="ANGELO_HAIR_UPGRADES_TEST_OK"),
+    Suite("test_blender_learn_viewport_guide.py", BACKGROUND, "3D Viewport Reference & Hair Trace Guide Overlay: "
+          "non-destructive angelo_coach_guide tool (SHOW/CLEAR/HAIR_PRESET/MEASURE_FIT), scalp-fitted BVH-cleared "
+          "FRONT_BANGS/SIDE_LOCKS/BACK_LAYER/BRAID_PATH presets, zero .blend mutation, quantitative curve fit scoring, "
+          "HairCard Trace Guide toggle, and load_pre/unregister teardown",
+          marker="ANGELO_LEARN_VIEWPORT_GUIDE_TEST_OK"),
     Suite("test_blender_track1_audit_regressions.py", BACKGROUND, "Track 1 & Wave 4 native C++ fingerprint and "
           "resident stage audit regressions: strict StructRNA validation, UV pins, vertex-group attribute isolation, "
           "native budgets/deadlines, Armature/IK DAG memoization, resident stage ownership proof, and cross-scene "
@@ -4620,6 +4656,12 @@ SUITES = (
     Suite("test_blender_native_read_audit.py", BACKGROUND,
           "Native read arguments, scene and shader digests, stage ownership and staged Blender callbacks",
           marker="ANGELO_NATIVE_READ_AUDIT_OK", timeout=180),
+    Suite("test_blender_cloth_refit.py", BACKGROUND,
+          "Profile-free avatar clothing refit: 3 body proportions x 3 garments, rigid trim buttons, 4-bone weights, "
+          "multi-pose movement-clipping detection & repair (HYBRID/CORRECTIVE_KEYS/BODY_MASK), Shape Key & Toggle "
+          "export round-trip, transactional angelo_scene_program commit + Undo, and linked-data refusal",
+          Report("cloth-refit.json"),
+          marker="ANGELO_CLOTH_REFIT_TEST_OK", timeout=240),
 )
 # The suites on production_jobs_harness, which discounts Cycles' kernel loads (test_native_kernel_load keeps it whole).
 KERNEL_LOAD_CAPPED = ("test_blender_disk_simulation.py", "test_blender_fluid_jobs.py", "test_blender_fluid_varied.py",

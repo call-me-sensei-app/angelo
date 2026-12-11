@@ -264,7 +264,7 @@ def tick():
             state["before_merge"] = [location(obj, f) for f in range(1, 25)]
             with override():
                 bpy.ops.ed.undo_push(message="Before merge")
-                bpy.ops.angelo.anim_layer_merge('INVOKE_DEFAULT')
+                bpy.ops.angelo.anim_layer_merge('INVOKE_DEFAULT', True)
             state["phase"] = "merged"
             return .4
         if phase == "merged":

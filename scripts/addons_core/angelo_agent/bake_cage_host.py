@@ -338,9 +338,9 @@ def _home(target, context):
     while stack:
         layer = stack.pop()
         if not layer.exclude:
-            included.add(layer.collection.as_pointer())
+            included.add(layer.collection.session_uid)
             stack.extend(layer.children)
     # Only a collection no other scene holds (scene_homes; W-20 r2 MUST-1): never one a Linked Copy scene shares.
     from . import scene_homes
     return scene_homes.home(context.scene, target.users_collection,
-                            usable=lambda collection: collection.as_pointer() in included)
+                            usable=lambda collection: collection.session_uid in included)

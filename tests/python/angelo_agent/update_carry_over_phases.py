@@ -53,14 +53,14 @@ def capture(name):
 
 
 def _shared_folder_now(state):
-    """Where the seed's shared working folder (``<state>/workspace``, every unsaved chat's before 2.2.0) is now: an
-    app with per-chat folders moved what it held at its first launch (``chat_workspace.migrate``), and a file journal
-    follows it there; an earlier app keeps it in place."""
+    """Where the seed's working folder is now: an app with per-chat folders moved a pre-2.2.0 shared
+    ``<state>/workspace`` at its first launch (``chat_workspace.migrate``) and kept a 2.3.0+ per-chat folder in place."""
+    seeded = Path(SEED["workspace"]) if SEED.get("workspace") else state / "workspace"
     try:
         from angelo_agent import chat_workspace
     except ImportError:   # An app from before per-chat folders.
-        return state / "workspace"
-    return chat_workspace.moved_root(state, state / "workspace")
+        return seeded
+    return chat_workspace.moved_root(state, seeded)
 
 
 def check_everything_is_here(prefix):

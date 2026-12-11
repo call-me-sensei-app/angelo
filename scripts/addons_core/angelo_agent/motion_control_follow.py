@@ -99,3 +99,59 @@ class Follow:
         out = rotation.to_4x4()
         out.translation = where
         return out
+
+
+def dynamic_follows(plan, evaluated):
+    """({control: anchor}, {control: relation}) for every control in ``plan.order`` whose parent is blended
+    (``follow.evaluate``) or depends on an animated bone outside ``plan.order`` (e.g. a keyed Rigify ``torso``
+    playing beneath an In-between bake)."""
+    import re
+    from .motion_control_rig import _closure
+    anchors, relations = {}, {}
+    for c, f in plan.follows.items():
+        if f.evaluate:
+            anchors[c], relations[c] = f.anchor, f.relation
+    rig = plan.rig
+    ad = getattr(rig, "animation_data", None)
+    action = ad.action if ad is not None else None
+    slot = ad.action_slot if ad is not None else None
+    if action is None or slot is None:
+        return anchors, relations
+    order_set = set(plan.order)
+    bone_re = re.compile(r'^pose\.bones\["((?:[^"\\]|\\.)*)"\]')
+    external = set()
+    for layer in getattr(action, "layers", ()):
+        if getattr(layer, "mute", False) or getattr(layer, "influence", 1.0) <= 0.0:
+            continue
+        for strip in getattr(layer, "strips", ()):
+            bag = strip.channelbag(slot) if hasattr(strip, "channelbag") else None
+            if bag is None:
+                continue
+            for fc in bag.fcurves:
+                if getattr(fc, "mute", False):
+                    continue
+                match = bone_re.match(fc.data_path)
+                if match:
+                    bname = match.group(1).replace('\\"', '"').replace('\\\\', '\\')
+                    if bname not in order_set and bname in rig.pose.bones:
+                        external.add(bname)
+    if not external:
+        return anchors, relations
+    planes = set(plan.chains.values())
+    for idx, c in enumerate(plan.order):
+        if c in relations:
+            continue
+        follow = plan.follows[c]
+        parent = follow.parent
+        if parent is None or parent not in evaluated.pose.bones:
+            continue
+        deps = {parent} | {n for n, _ in _closure(evaluated, parent)[0]}
+        if not (deps & external):
+            continue
+        earlier = set(plan.order[:idx]) - planes
+        anchor = next((a for a in (follow.carrier, follow.turner, plan.travel) if a in earlier), None)
+        if anchor is None:
+            continue
+        anchors[c] = anchor
+        relations[c] = evaluated.pose.bones[anchor].matrix.inverted() @ evaluated.pose.bones[parent].matrix
+    return anchors, relations

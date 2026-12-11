@@ -1885,6 +1885,10 @@ enum DeviceKernel : int {
 
   DEVICE_KERNEL_PREFIX_SUM,
 
+  /* CUDA-only specialized surface shading kernel for scenes without volume/SSS/hair/MNEE/linking.
+   * Placed after DEVICE_GPU_KERNEL_INTEGRATOR_NUM so queue counter arrays keep their exact size. */
+  DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_SIMPLE,
+
   DEVICE_KERNEL_NUM,
 };
 

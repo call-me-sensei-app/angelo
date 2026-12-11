@@ -55,6 +55,8 @@ NOT_BUILDERS = {
                                "folders as a chat's context folder; starts no child",
     "worker_merge_spellings.py": "reads HOME and USERPROFILE (and every variable) to know how text can spell a private "
                                  "folder, for the merge's privacy check; starts no child",
+    "write_roots_policy.py": "reads Windows and XDG environment variables to exclude config, program and broad user "
+                             "bases from confined-script write roots; starts no child",
 }
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_()]*$")
 

@@ -26,7 +26,8 @@ class _Keys:
             for component, part in enumerate(value):
                 self.add(struct, prop, frame, part, component)
             return
-        row = self.rows.setdefault((struct.as_pointer(), prop, index), (struct, prop, index, {}))
+        row = self.rows.setdefault((struct.id_data.session_uid, struct.path_from_id(prop), index),
+                                   (struct, prop, index, {}))
         row[3][float(frame)] = float(value)
 
     def write(self):

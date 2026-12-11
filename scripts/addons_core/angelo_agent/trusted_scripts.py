@@ -54,13 +54,13 @@ def consent_exclusion(call):
 
 
 _registries = {}   # clients.json path -> (its stat, its records): ``_app_identity``'s cache.
-APP_CALL = "external-call/"   # The id an app's own direct tool call carried (2.0.0); since 2.0.1 none exists.
+APP_CALL = "external-call/"   # Prefix on direct external tool calls (external_direct, 2.4.0).
 
 
 def app_supplied(call):
-    """Whether ``call`` carries an app's own code (an app's direct tool call, by its id). Since 2.0.1 no such call is
-    made (doc/angelo/external_mcp.rst, "What changed"): kept as a guard that never matches, so a direct path added
-    later could never inherit a consent given for Angelo's agent (break-it review M2, 2.0.1)."""
+    """Whether ``call`` carries an app's own code (an app's direct tool call, by its id). Direct calls from
+    ``external_direct`` always carry ``APP_CALL``, so an external app's ``angelo_execute_python`` never inherits
+    standing script consent granted to Angelo's built-in agent (break-it review M2, 2.0.1; preserved in 2.4.0)."""
     return APP_CALL in str(getattr(call, "id", ""))
 
 

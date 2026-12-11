@@ -70,7 +70,11 @@ class Host:
 
 
 class Place(SimpleNamespace):
-    """A window, area or region as ``fab_ui`` keeps it: by pointer, resolved again on every tick (``_live_place``)."""
+    """A window, area or region as ``fab_ui`` keeps it: by session number, resolved again on every tick (``_live_place``)."""
+    @property
+    def session_uid(self):
+        return id(self)
+
     def as_pointer(self):
         return id(self)
 
@@ -79,7 +83,7 @@ class Fixture(unittest.TestCase):
     def setUp(self):
         self.host = host = Host()
         self.window, self.area, self.region = Place(scene=SimpleNamespace(session_uid=1)), Place(), Place()
-        self.live = {place.as_pointer(): place for place in (self.window, self.area, self.region)}
+        self.live = {place.session_uid: place for place in (self.window, self.area, self.region)}
 
         def live_place(*pointers):   # live_windows' answer: all three still open, or Nones.
             found = tuple(self.live.get(pointer) for pointer in pointers)
@@ -160,7 +164,7 @@ class AddAgainTests(Fixture):
             with self.subTest(closed=closed):
                 self.setUp()
                 self.assertTrue(self.click())
-                del self.live[getattr(self, closed).as_pointer()]
+                del self.live[getattr(self, closed).session_uid]
                 self.assertTrue(self.ticks(3))
                 self.assertEqual(self.host.uses, [])
 

@@ -102,7 +102,7 @@ Depsgraph::~Depsgraph()
   }
 #endif
   clear_id_nodes();
-  delete time_source;
+  destroy_node(time_source);
   BLI_spin_end(&lock);
 }
 
@@ -138,7 +138,9 @@ IDNode *Depsgraph::add_id_node(ID *id, ID *id_cow_hint)
   IDNode *id_node = find_id_node(id);
   if (!id_node) {
     DepsNodeFactory *factory = type_get_factory(NodeType::ID_REF);
-    id_node = static_cast<IDNode *>(factory->create_node(id, "", id->name));
+    id_node = static_cast<IDNode *>(
+        factory->create_node(id, "", id->name, &this->build_allocator));
+    id_node->owner_graph = this;
     id_node->init_copy_on_write(id_cow_hint);
     /* Register node in ID hash.
      *
@@ -188,7 +190,7 @@ void Depsgraph::clear_id_nodes()
   clear_id_nodes_conditional(&id_nodes, [](ID_Type id_type) { return id_type != ID_PA; });
 
   for (IDNode *id_node : id_nodes) {
-    delete id_node;
+    destroy_node(id_node);
   }
   /* Clear containers. */
   id_hash.clear();
@@ -208,9 +210,14 @@ void Depsgraph::clear_id_nodes()
   light_linking_cache.clear();
   camera_objects.clear();
   has_autofocus_camera = false;
+  node_eval_times.reset();
+  angelo_path_reads.clear();
 }
 
-Relation *Depsgraph::add_new_relation(Node *from, Node *to, const char *description, int flags)
+Relation *Depsgraph::add_new_relation(LinkedNode *from,
+                                      LinkedNode *to,
+                                      const char *description,
+                                      int flags)
 {
   Relation *rel = nullptr;
   if (flags & RELATION_CHECK_BEFORE_ADD) {
@@ -242,8 +249,8 @@ Relation *Depsgraph::add_new_relation(Node *from, Node *to, const char *descript
   return rel;
 }
 
-Relation *Depsgraph::check_nodes_connected(const Node *from,
-                                           const Node *to,
+Relation *Depsgraph::check_nodes_connected(const LinkedNode *from,
+                                           const LinkedNode *to,
                                            const char *description)
 {
   for (Relation *rel : from->outlinks) {
@@ -315,16 +322,29 @@ void Depsgraph::mark_operation_dirty_direct(OperationNode *node)
 
 void Depsgraph::mark_operation_dirty(OperationNode *node)
 {
-  if (!BLI_thread_is_main() || is_evaluating.load(std::memory_order_acquire)) {
+  if (!BLI_thread_is_main()) {
+    has_untracked_dirty_ops.store(true, std::memory_order_release);
+    return;
+  }
+  BLI_spin_lock(&lock);
+  if (is_evaluating.load(std::memory_order_acquire)) {
+    BLI_spin_unlock(&lock);
     has_untracked_dirty_ops.store(true, std::memory_order_release);
     return;
   }
   mark_operation_dirty_direct(node);
+  BLI_spin_unlock(&lock);
 }
 
 void Depsgraph::mark_id_node_dirty(IDNode *id_node)
 {
-  if (!BLI_thread_is_main() || is_evaluating.load(std::memory_order_acquire)) {
+  if (!BLI_thread_is_main()) {
+    has_untracked_recalc_ids.store(true, std::memory_order_release);
+    return;
+  }
+  BLI_spin_lock(&lock);
+  if (is_evaluating.load(std::memory_order_acquire)) {
+    BLI_spin_unlock(&lock);
     has_untracked_recalc_ids.store(true, std::memory_order_release);
     return;
   }
@@ -332,10 +352,12 @@ void Depsgraph::mark_id_node_dirty(IDNode *id_node)
     id_node->in_dirty_ids = true;
     dirty_id_nodes.append(id_node);
   }
+  BLI_spin_unlock(&lock);
 }
 
 void Depsgraph::reset_sparse_tracking()
 {
+  BLI_spin_lock(&lock);
   for (OperationNode *op : dirty_operations) {
     op->in_dirty_ops = false;
   }
@@ -344,6 +366,7 @@ void Depsgraph::reset_sparse_tracking()
     id_node->in_dirty_ids = false;
   }
   dirty_id_nodes.clear();
+  BLI_spin_unlock(&lock);
   has_untracked_dirty_ops.store(true, std::memory_order_release);
   has_untracked_recalc_ids.store(true, std::memory_order_release);
   flush_state_dirty.store(true, std::memory_order_release);
@@ -352,8 +375,12 @@ void Depsgraph::reset_sparse_tracking()
 void Depsgraph::clear_all_nodes()
 {
   clear_id_nodes();
-  delete time_source;
+  destroy_node(time_source);
   time_source = nullptr;
+  has_built_graph = false;
+  need_full_relations_rebuild = true;
+  has_shifted_base_indices = false;
+  pending_removed_ids.clear();
   /* Memory used by the build allocator is now unused. Rebuild it from scratch. */
   std::destroy_at(&this->build_allocator);
   new (&this->build_allocator) LinearAllocator<>();

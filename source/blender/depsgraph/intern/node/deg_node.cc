@@ -265,38 +265,52 @@ Node::TypeInfo::TypeInfo(NodeType type, const char *type_name, int id_recalc_tag
 }
 
 /*******************************************************************************
- * Evaluation statistics.
- */
-
-Node::Stats::Stats()
-{
-  reset();
-}
-
-void Node::Stats::reset()
-{
-  current_time = 0.0;
-}
-
-void Node::Stats::reset_current()
-{
-  current_time = 0.0;
-}
-
-/*******************************************************************************
  * Node itself.
  */
 
-Node::Node()
+Node::Node() : type(NodeType::UNDEFINED) {}
+
+Node::~Node()
 {
-  name = "";
+  if (owns_name) {
+    MEM_delete(const_cast<char *>(name.ptr_));
+    name.ptr_ = "";
+    owns_name = false;
+  }
 }
 
-Node::~Node() = default;
+void Node::set_name(const StringRef new_name, LinearAllocator<> *allocator)
+{
+  const char *old_ptr = owns_name ? name.ptr_ : nullptr;
+  const char *next_ptr = "";
+  bool next_owns = false;
+  if (!new_name.is_empty()) {
+    if (allocator != nullptr) {
+      char *copy = static_cast<char *>(allocator->allocate(new_name.size() + 1, 1));
+      std::memcpy(copy, new_name.data(), size_t(new_name.size()));
+      copy[new_name.size()] = '\0';
+      next_ptr = copy;
+    }
+    else {
+      char *copy = MEM_new_array_uninitialized<char>(size_t(new_name.size()) + 1, "Node::name");
+      std::memcpy(copy, new_name.data(), size_t(new_name.size()));
+      copy[new_name.size()] = '\0';
+      next_ptr = copy;
+      next_owns = true;
+    }
+  }
+  /* Assign new buffer before freeing the old buffer so self-aliasing `set_name(node->name)` is
+   * safe. */
+  name.ptr_ = next_ptr;
+  owns_name = next_owns;
+  if (old_ptr != nullptr) {
+    MEM_delete(const_cast<char *>(old_ptr));
+  }
+}
 
 std::string Node::identifier() const
 {
-  return std::string(nodeTypeAsString(type)) + " : " + name;
+  return std::string(nodeTypeAsString(type)) + " : " + name.c_str();
 }
 
 NodeClass Node::get_class() const

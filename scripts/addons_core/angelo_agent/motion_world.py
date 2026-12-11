@@ -3,20 +3,48 @@
 """World-space stretch bound for a rig's armature space on each motion frame, read without evaluating the person's scene
 (doc/angelo/ai_motion.rst, "Control rigs"):
 
-* exact ``|L @ d| * unit`` when neither the rig nor any parent moves as an object;
+* exact ``|L @ d| * unit`` when neither the rig nor any parent moves over time (``L`` = rig world matrix linear part);
 * else ``sigma(frame) * |d| * unit``: product of each chain object's largest ``|scale * delta_scale|`` and parent
   inverse singular value. Callers must pass every queried time to ``of`` unless scale curves have a proven bound.
 
-``unbounded(rig)`` names transforms outside that: constraints on the rig/parents, scale drivers, playing/soloed/tweak/
-animated NLA (muted unsoloed stashes are admitted), deforming vertex parents, bone parents while moving, and active
-world/custom-space bone limits on chain bones while moving. ``replacing`` ignores the rig's outgoing action curves."""
+``unbounded(rig)`` names what puts the rig's world transform or pose-space solve outside what the unparented work copy
+covers: object constraints, scale drivers, playing/soloed/tweak/animated NLA (muted unsoloed stashes are admitted),
+deforming vertex parents, bone parents while moving, layered scale, or active bone constraints whose solve does not
+commute with a moving or sheared/warping world transform (``constraint.cc:278, :774, :2457, :2862, :7370``).
+``replacing`` ignores ``rig``'s outgoing Action curves."""
 
 import re
 
 from mathutils import Matrix
 
+from .motion_layers import (
+    nla_animated,
+    nla_strip_curves as _nla_strip_curves,
+    nla_suppresses_action,
+    playing_curves as _curves,
+    playing_layer_curves as _playing_layer_curves,
+    tweak_curves as _tweak_curves,
+)
+from .motion_world_constraints import (
+    ALWAYS_WORLD as _ALWAYS_WORLD,
+    NEEDS_TARGET as _NEEDS_TARGET,
+    curve_max_abs as _curve_max_abs,
+    external_ref as _external_ref,
+    largest as _largest,
+    linear_animated_reason as _linear_animated_reason,
+    neg_det as _neg_det,
+    placed_outside as _placed_outside_constraint,
+    sheared as _sheared,
+    spectral_norm_3x3 as _spectral_norm_3x3,
+    subscripts as _subscripts,
+    targets as _targets,
+)
+
 _SCALE = re.compile(r'^(delta_)?scale$')
-_OBJECT_TRANSFORM = re.compile(r'^(delta_)?(location|rotation_quaternion|rotation_euler|rotation_axis_angle|scale)$')
+_OBJECT_TRANSFORM = re.compile(
+    r'^(delta_)?(location|rotation_quaternion|rotation_euler|rotation_axis_angle|scale)$|^rotation_mode$'
+)
+_BLENDED = object()
 
 
 def _chain(rig):
@@ -27,92 +55,101 @@ def _chain(rig):
     return out
 
 
-def _curves(obj):
-    """What the object's action plays: every playing layer's evaluated curves (never the active layer alone, which may
-    be an empty one above the layer that plays: r4 MUST 1, anim-layers)."""
-    from .motion_layers import playing_curves
-    return playing_curves(obj)
+def _scale_channels(obj):
+    """Resolve effective playing ``scale``/``delta_scale`` curves per ``(data_path, axis)`` as ``(resolved, blended)``.
+    Only layer index 0 (``action_layers.cc:544``) is raw; upper layers blend unless 100% ``REPLACE``."""
+    action = getattr(getattr(obj, "animation_data", None), "action", None)
+    layers = list(getattr(action, "layers", ())) if action is not None else []
+    bottom = layers[0] if layers else None
+    resolved = {}
+    for layer, layer_curves in _playing_layer_curves(obj):
+        is_bottom = layer is None or (bottom is not None and layer == bottom)
+        full_replace = (is_bottom or (getattr(layer, "mix_mode", "REPLACE") == "REPLACE"
+                                      and float(getattr(layer, "influence", 1.0)) >= 1.0))
+        for curve in layer_curves:
+            if _SCALE.match(curve.data_path) and 0 <= curve.array_index < 3:
+                resolved[(curve.data_path, curve.array_index)] = curve if full_replace else _BLENDED
+    return resolved, any(v is _BLENDED for v in resolved.values())
+
+
+def _layered_scale(obj):
+    """Whether any playing ``scale`` or ``delta_scale`` axis on ``obj`` blends across Animation Layers."""
+    return _scale_channels(obj)[1]
+
+
+def _curve_path_parent(obj):
+    parent = getattr(obj, "parent", None)
+    if parent is None or getattr(parent, "type", None) != 'CURVE':
+        return False
+    data = getattr(parent, "data", None)
+    return data is None or bool(getattr(data, "use_path", False))
 
 
 def _object_moves(obj, own_action=True):
-    """Whether the object's own transform can change over time: a keyed transform channel (``own_action``: of its
-    action), a driven one, NLA strips, a constraint (a bone's pose is the armature's, not the object's)."""
-    ad = obj.animation_data
+    """Whether the object's own transform can change over time: keyed/driven transform, NLA, rigid body, curve path,
+    or object constraint (a bone's pose is the armature's, not the object's)."""
+    if getattr(obj, "rigid_body", None) is not None or _curve_path_parent(obj):
+        return True
+    ad = getattr(obj, "animation_data", None)
     if ad is not None:
         if own_action and any(_OBJECT_TRANSFORM.match(c.data_path) for c in _curves(obj)):
             return True
-        if any(_OBJECT_TRANSFORM.match(d.data_path) and not d.mute for d in ad.drivers):
+        if getattr(ad, "use_tweak_mode", False) or getattr(ad, "action_tweak_storage", None) is not None:
             return True
-        if any(not t.mute and len(t.strips) for t in ad.nla_tracks):
+        if any(_OBJECT_TRANSFORM.match(d.data_path) and not d.mute for d in getattr(ad, "drivers", ())):
             return True
-    return len(obj.constraints) > 0
+        if ((getattr(ad, "use_nla", True) and any(not t.mute and len(t.strips) for t in getattr(ad, "nla_tracks", ())))
+                or nla_suppresses_action(ad)):
+            return True
+    return len(getattr(obj, "constraints", ())) > 0
 
 
 def _moves(obj):
-    """Whether anything of ``obj`` can change over time (its own transform, or an armature's bones)."""
-    if _object_moves(obj):
-        return True
-    ad = obj.animation_data
-    if ad is not None and (ad.action is not None or len(ad.drivers)):
-        return True
-    pose = getattr(obj, "pose", None)
-    return pose is not None and any(len(pb.constraints) for pb in pose.bones)
-
-
-def nla_animated(ad):
-    """What makes a muted track's state or strips reach the bones as the rig plays (hardening r6 MUST 2, 3), or None:
-    an animation setting (``animation_data``, the armature's ``data.animation_data`` included: a track's mute or solo,
-    a strip's influence or time, the NLA switch) keyed by the owner's active action or driven, or a driver whose
-    variable reads animation data or an action (a muted strip's scale, say). Either can change what plays while the
-    track itself stays muted."""
-    paths = [d.data_path for d in ad.drivers]
-    action, slot = ad.action, ad.action_slot
-    if action is not None and slot is not None:
-        for layer in action.layers:
-            for strip in layer.strips:
-                bag = strip.channelbag(slot)
-                paths += [c.data_path for c in (bag.fcurves if bag is not None else ())]
-    for path in paths:   # Anywhere in the path: the object's action can key "data.animation_data..." too.
-        if "animation_data" in path:
-            return path
-    for driver in ad.drivers:
-        for variable in driver.driver.variables:
-            for target in variable.targets:
-                if (variable.type == 'SINGLE_PROP' and "animation_data" in (target.data_path or "")) or (
-                        getattr(target, "id_type", None) == 'ACTION'):
-                    return "%s (%s)" % (driver.data_path, variable.name)
-    return None
+    """Whether anything of ``obj`` or its ancestors can change over time (its own transform, or an armature's bones)."""
+    for item in _chain(obj):
+        if _object_moves(item):
+            return True
+        ad = getattr(item, "animation_data", None)
+        if ad is not None and (getattr(ad, "action", None) is not None
+                               or getattr(ad, "action_tweak_storage", None) is not None
+                               or getattr(ad, "use_tweak_mode", False)
+                               or len(getattr(ad, "drivers", ()))):
+            return True
+        pose = getattr(item, "pose", None)
+        if pose is not None and any(len(pb.constraints) for pb in getattr(pose, "bones", ())):
+            return True
+    return False
 
 
 def _nla_unbounded(obj, ad):
-    """A's effective NLA rule on ``obj``: muted, unsoloed stashes play nothing and are admitted; tweak mode, animated
-    NLA, any soloed track (empty or muted too) or any strip on an unmuted track is refused."""
-    if ad.use_tweak_mode:
+    """Effective NLA rule on ``obj``: muted unsoloed stashes (and bypassed ``use_nla=False``) are admitted; tweak mode,
+    tweak storage, animated NLA, any soloed track (empty or muted too) or any strip on an unmuted track is refused."""
+    if getattr(ad, "use_tweak_mode", False) or getattr(ad, "action_tweak_storage", None) is not None:
         return "NLA tweak mode on %s" % obj.name
     found = nla_animated(ad)
     if found:
         return "animated NLA on %s (%s)" % (obj.name, found)
-    for track in ad.nla_tracks:
-        if track.is_solo:
-            return "soloed NLA track %s on %s" % (track.name, obj.name)
-        if not track.mute and len(track.strips):
+    if not getattr(ad, "use_nla", True):
+        return None
+    for track in getattr(ad, "nla_tracks", ()):
+        if getattr(track, "is_solo", False):
+            return "soloed NLA track %s on %s" % (getattr(track, "name", ""), obj.name)
+        if not getattr(track, "mute", False) and len(getattr(track, "strips", ())):
             return "NLA strips on %s" % obj.name
     return None
 
 
-def unbounded(rig, bones=None):
-    """What puts the rig's world transform outside what ``of`` covers (see the module), or None. ``bones``: the bones
-    the motion's chain depends on (its body bones, its controls and every ancestor of them); a bone constraint counts
-    only on one of those (all, when None)."""
+def unbounded(rig, bones=None, replacing=False, frames=None, scene=None):
+    """What puts the rig's world transform or pose-space solve outside what ``of`` and the work copy cover, or None."""
     chain = _chain(rig)
-    moving = any(_object_moves(obj) for obj in chain)
-    from .motion_layers import blended
+    own_action = not replacing
+    moving = any(_object_moves(obj, own_action=not (replacing and obj is rig)) for obj in chain)
+    sheared = _sheared(rig.matrix_world)
     for obj in chain:
+        if getattr(obj, "rigid_body", None) is not None:
+            return "%s's rigid body physics" % obj.name
         if len(obj.constraints):
             return "%s's %s constraint" % (obj.name, obj.constraints[0].name)
-        layered = sorted(path for path, _ in blended(obj) if _OBJECT_TRANSFORM.match(path))
-        if layered:   # Any playing layer above index 0 blends over below/defaults (action_layers.cc:544).
-            return "%s's %s keyed on a playing animation layer above the bottom layer" % (obj.name, layered[0])
         ad = obj.animation_data
         if ad is not None:
             if any(_SCALE.match(d.data_path) for d in ad.drivers):
@@ -120,172 +157,156 @@ def unbounded(rig, bones=None):
             nla = _nla_unbounded(obj, ad)
             if nla is not None:
                 return nla
+            if not (replacing and obj is rig) and _layered_scale(obj):
+                return "layered animation on %s's scale" % obj.name
+        if obj is rig:
+            data_ad = getattr(getattr(obj, "data", None), "animation_data", None)
+            if data_ad is not None:
+                nla = _nla_unbounded(obj, data_ad)
+                if nla is not None:
+                    return nla
         parent = obj.parent
+        if _curve_path_parent(obj):
+            return "%s's curve path parent on %s" % (obj.name, parent.name)
         if parent is not None and obj.parent_type in ('VERTEX', 'VERTEX_3') and _deforms(parent):
-            return "%s's vertex parent on %s, which deforms as it plays" % (obj.name, parent.name)
+            return "%s's vertex parent on %s, which moves or deforms as it plays" % (obj.name, parent.name)
         if parent is not None and obj.parent_type not in ('OBJECT', 'VERTEX', 'VERTEX_3') and (moving or
                                                                                                 _moves(parent)):
             return "%s's %s parent on %s" % (obj.name, obj.parent_type.lower(), parent.name)
+    animated, linear_cache = None, []
+
+    def _linear_reason():
+        if not linear_cache:
+            linear_cache.append(_linear_animated_reason(chain, rig, replacing, _curves))
+        return linear_cache[0]
+
     for pb in getattr(rig.pose, "bones", ()):
         if bones is not None and pb.name not in bones:
             continue
         for c in pb.constraints:
-            off = not c.enabled and not _keyed(c, rig, ("enabled", "mute"), effective_nla=True)
-            if c.type not in _WORLD_BOUND or off or not _acts(c, rig, effective_nla=True):
+            if not moving and not sheared and not _external_ref(c, rig):
                 continue
-            why = _placed_outside(c, rig, moving)
+            if animated is None:
+                animated = _constraint_keys(rig, own_action=own_action, effective_nla=True)
+            off = not c.enabled and not _keyed(c, rig, ("enabled", "mute"), own_action=own_action,
+                                               effective_nla=True, animated=animated)
+            if off or not _acts(c, rig, own_action=own_action, effective_nla=True, animated=animated):
+                continue
+            keyed = lambda con, names=None: _keyed(con, rig, names, own_action=own_action,  # noqa: E731
+                                                   effective_nla=True, animated=animated)
+            why = _placed_outside_constraint(
+                c, rig, moving, sheared, _linear_reason, _moves, keyed,
+                neg_det=lambda: _neg_det(rig.matrix_world), deforms_fn=_deforms,
+            )
             if why:
-                return "%s's %s in %s" % (pb.name, c.name, why)
+                return "%s's %s %s" % (pb.name, c.name, why)
     return None
 
 
-def _placed_outside(c, rig, moving):
-    """Where a bone constraint's space lies outside the rig and moves, so the standing work copy would play it
-    otherwise (2.2.0 ai-motion v6 review r5 MUST 9, as the coordinator scoped it), else None. World space moves with
-    the rig's own motion; a custom space with the rig's motion if it is another object's, or with that object's
-    (one inside the rig itself, as Rigify's IK leg limit's, moves with the rig: never refused); a target outside the
-    rig with its own motion."""
-    space_object = getattr(c, "space_object", None)
-    target = getattr(c, "target", None)
-    outside = target is not None and target is not rig   # A target space matters only for a target (one of the
-    spaces = [getattr(c, "owner_space", "")]              # rig's own bones moves with the rig).
-    if outside:
-        spaces.append(getattr(c, "target_space", ""))
-    for space in spaces:
-        if space == 'WORLD' and (moving or outside and _moves(target)):
-            return "world space while it moves"
-        if space == 'CUSTOM' and space_object is not None and space_object is not rig and (moving or
-                                                                                          _moves(space_object)):
-            return "the space of %s, which moves" % space_object.name
-    return None
+def _ckey(c):
+    """Hashable constraint key: RNA struct in Blender (RNA equality/hash), or ``id(c)`` for stand-in objects."""
+    return c if getattr(c, "bl_rna", None) is not None else id(c)
 
 
-def _keyed(c, rig, names=None, skip=(), effective_nla=False):
-    """Whether ``rig``'s animation sets ``c``'s settings (``names``: only those). With ``effective_nla=True``,
-    dormant muted unsoloed NLA stashes are skipped (while Solo/tweak/animated-NLA remain covered)."""
+def _constraint_keys(rig, own_action=True, effective_nla=False):
+    """``{constraint_key: [prop_suffix, ...]}`` animated by ``rig``'s playing Action, drivers, or NLA (lazy O(1))."""
     ad = rig.animation_data
     if ad is None:
-        return False
-    for path in _animated_paths(rig, ad, effective_nla=effective_nla):
+        return {}
+    out = {}
+    for path in _animated_paths(rig, ad, own_action=own_action, effective_nla=effective_nla):
         for end, segment in _subscripts(path):
             if segment != "constraints":
                 continue
             try:
-                hit = rig.path_resolve(path[:end + 1]) == c
+                hit = rig.path_resolve(path[:end + 1])
             except ValueError:
-                hit = False
+                continue
+            if not hit:
+                continue
+            props = out.setdefault(_ckey(hit), [])
             setting = path[end + 1:].strip(".")
-            if hit and (names is None or setting in names) and setting not in skip:
-                return "%s %s" % (c.name, setting)   # Truthy: what is animated, for the refusal's words.
+            if setting not in props:
+                props.append(setting)
+    return out
+
+
+def _keyed(c, rig, names=None, skip=(), own_action=True, effective_nla=False, animated=None):
+    """First animated setting ``"<name> <prop>"`` of ``c`` (filtered by ``names``/``skip``), or None."""
+    entries = (_constraint_keys(rig, own_action=own_action, effective_nla=effective_nla)
+               if animated is None else animated)
+    for setting in entries.get(_ckey(c), ()):
+        if (names is None or setting in names) and setting not in skip:
+            return "%s %s" % (c.name, setting)
     return None
 
 
 def takes_over(rig):   # The first animated constraint setting found, as "<owner>: <path>", or None.
     """Whether a constraint on the rig can take its bones over somewhere the probe didn't look (the probe plays the
-    gap's first frame): its influence, enable or mute (an Armature constraint's target weights too) is keyed, driven or
-    played by the NLA (r11/r12 MUST 1). Angelo IK's own constraints on its installed limbs are the FK rig's (its
-    effectors carry their keys); its mechanism tip's IK isn't, since nothing of Angelo's animates it (r14 MUST 1)."""
+    gap's first frame). Angelo IK's own constraints write only influence; any other animated setting counts."""
     from .ik_controls import own_constraints
-    angelo = list(own_constraints(rig, tips=False))   # As installed (r13/r14 MUST 1); by RNA equality, not address.
-    owners = [(rig.name, rig.constraints)] + [(pb.name, pb.constraints) for pb in rig.pose.bones]
-    for owner, constraints in owners:   # The armature object's own too (a keyed Child Of: hardening r1 MUST 4).
+    try:
+        angelo = list(own_constraints(rig, tips=False))   # As installed (r13/r14 MUST 1); by RNA equality.
+    except TypeError:
+        angelo = list(own_constraints(rig))
+    owners = [(rig.name, getattr(rig, "constraints", ()))] + [(pb.name, pb.constraints) for pb in rig.pose.bones]
+    animated = None
+    for owner, constraints in owners:   # Armature object's own too (keyed Child Of: hardening r1 MUST 4).
         for c in constraints:
-            # Angelo IK's switch writes only the influence: its other settings count (ai-motion r1a MUST 2). Any other
-            # constraint takes over through any animated setting: an influence, an Armature constraint's target
-            # weights (r12 MUST 1), an IK's pole angle or chain (r1a MUST 1).
-            found = _keyed(c, rig, skip=("influence",) if any(c == own for own in angelo) else ())
+            if animated is None:
+                animated = _constraint_keys(rig, effective_nla=True)
+            found = _keyed(c, rig, skip=("influence",) if any(c == own for own in angelo) else (), animated=animated)
             if found:
                 return "%s: %s" % (owner, found)
     return None
 
 
 def _playing_nla_tracks(ad):
-    """Tracks that can play under A's effective NLA rule: all when tweak/animated, soloed when any solo, else unmuted."""
-    if not ad.use_nla:
+    """Tracks that can play under effective NLA: all when tweak/animated, soloed when any solo, else unmuted."""
+    if not getattr(ad, "use_nla", True):
         return ()
-    if ad.use_tweak_mode or nla_animated(ad):
-        return tuple(ad.nla_tracks)
-    if any(t.is_solo for t in ad.nla_tracks):
-        return tuple(t for t in ad.nla_tracks if t.is_solo)
-    return tuple(t for t in ad.nla_tracks if not t.mute)
+    tracks = getattr(ad, "nla_tracks", ())
+    if getattr(ad, "use_tweak_mode", False) or nla_animated(ad):
+        return tuple(tracks)
+    if any(getattr(t, "is_solo", False) for t in tracks):
+        return tuple(t for t in tracks if getattr(t, "is_solo", False))
+    return tuple(t for t in tracks if not getattr(t, "mute", False))
 
 
-def _animated_paths(rig, ad, effective_nla=False):
-    """Paths set by ``rig``'s action, drivers, and NLA strips (bound slot only; effective tracks only when
-    ``effective_nla``, else every track for conservative FK takeover scans)."""
-    paths = [f.data_path for f in list(_curves(rig)) + list(ad.drivers)]
-    tracks = _playing_nla_tracks(ad) if effective_nla else (ad.nla_tracks if ad.use_nla else ())
-    for strip in (s for t in tracks for s in _strips(t.strips)):
-        action, slot = strip.action, getattr(strip, "action_slot", None)
-        if action is None or slot is None:
-            continue
-        for layer in action.layers:
-            for keyed in layer.strips:
-                bag = keyed.channelbag(slot)
-                paths += [c.data_path for c in (bag.fcurves if bag is not None else ())]
+def _animated_paths(rig, ad, own_action=True, effective_nla=False):
+    """Paths set by ``rig``'s playing/tweak action (when ``own_action``), drivers, and NLA strips (layered or legacy)."""
+    paths = [f.data_path for f in (list(_curves(rig)) + _tweak_curves(ad) if own_action else [])
+             + list(getattr(ad, "drivers", ()))]
+    tracks = _playing_nla_tracks(ad) if effective_nla else (
+        getattr(ad, "nla_tracks", ()) if getattr(ad, "use_nla", True) else ())
+    paths += [c.data_path for c in _nla_strip_curves(tracks)]
     return paths
 
 
-def _strips(strips):
-    """NLA strips and, however deep, a meta strip's children."""
-    for strip in strips:
-        yield strip
-        yield from _strips(getattr(strip, "strips", ()))
-
-
-def _subscripts(path):
-    """(index of its closing ``]``, the name it subscripts) for each top-level ``[...]`` of an RNA path."""
-    out, i, start = [], 0, 0
-    while i < len(path):
-        if path[i] == "[":
-            end = _subscript_end(path, i + 1)
-            if end < 0:
-                break
-            out.append((end, path[start:i].rstrip(".").rsplit(".", 1)[-1]))
-            i = start = end + 1
-            continue
-        if path[i] == "." and not path.startswith("[", i + 1):   # ``constraints.[0]`` names the same member.
-            start = i + 1
-        i += 1
-    return out
-
-
-def _subscript_end(path, start):
-    """The index of the ``]`` closing the RNA subscript that starts at ``start`` (a quoted name, its ``\\"`` and
-    ``\\\\`` escapes skipped, or a number), or -1."""
-    i = start
-    if i < len(path) and path[i] == '"':
-        i += 1
-        while i < len(path) and path[i] != '"':
-            i += 2 if path[i] == "\\" else 1
-        i += 1
-    while i < len(path) and path[i] != "]":
-        i += 1
-    return i if i < len(path) else -1
-
-
-def _acts(c, rig, effective_nla=False):
-    """Whether a bone constraint can change the pose at all: zero influence or inert Limit Location/Scale does nothing."""
-    animated = _keyed(c, rig, effective_nla=effective_nla)
-    if c.influence == 0.0 and not animated:
+def _acts(c, rig, own_action=True, effective_nla=False, animated=None):
+    """Whether a bone constraint can change the pose at all: zero influence, inert Limit Location/Scale, or an unlinked
+    target-only constraint does nothing."""
+    is_keyed = _keyed(c, rig, own_action=own_action, effective_nla=effective_nla, animated=animated)
+    if c.influence == 0.0 and not is_keyed:
         return False
     if c.type in ('LIMIT_LOCATION', 'LIMIT_SCALE'):
-        return animated or any(getattr(c, "use_%s_%s" % (end, axis)) for end in ("min", "max") for axis in "xyz")
+        return bool(is_keyed) or any(getattr(c, "use_%s_%s" % (end, axis)) for end in ("min", "max") for axis in "xyz")
+    if c.type in _NEEDS_TARGET and getattr(c, "target", None) is None:
+        return False
     return True   # Limit Rotation acts with no axis on too: it removes shear from the bone's matrix (r7 MUST 3).
 
 
-# Constraints whose result depends on where the bone is in the world when they work in world or custom space.
-_WORLD_BOUND = frozenset({'LIMIT_LOCATION', 'LIMIT_ROTATION', 'LIMIT_SCALE', 'LIMIT_DISTANCE', 'TRANSFORM', 'FLOOR'})
-# Modifiers whose result can change from frame to frame by themselves (a simulation, a wave).
 _TIME_MODIFIERS = frozenset({'CLOTH', 'SOFT_BODY', 'FLUID', 'DYNAMIC_PAINT', 'OCEAN', 'WAVE', 'EXPLODE',
                              'PARTICLE_SYSTEM', 'MESH_CACHE', 'MESH_SEQUENCE_CACHE', 'COLLISION', 'NODES'})
 
 
-def plan_bones(rig, plan):
-    """The bones a control rig's motion depends on: its body bones, its controls, and every ancestor of them."""
+def plan_bones(rig, plan, replacing=False):
+    """The bones a control rig's motion depends on: its body bones, its controls, and every ancestor of them.
+    ``replacing``: ignore constraints animated only by ``rig``'s outgoing Action."""
     if plan is None:
         return None
     names = list(set(plan.roles.values()) | set(getattr(plan, "order", ())) | set(plan.handles.values()))
+    animated = None
     out = set()
     while names:   # Each bone's ancestors, and the rig's bones its constraints read (a Copy Transforms helper: r6 M6).
         bone = rig.data.bones.get(names.pop())
@@ -293,8 +314,12 @@ def plan_bones(rig, plan):
             out.add(bone.name)
             pb = rig.pose.bones.get(bone.name)
             for c in (pb.constraints if pb is not None else ()):
-                if not c.enabled and not _keyed(c, rig, ("enabled", "mute"), effective_nla=True):
-                    continue   # Muted for good: Blender doesn't evaluate it, nothing it reads counts (r7, r8 MUST 4).
+                if not c.enabled:
+                    if animated is None:
+                        animated = _constraint_keys(rig, own_action=not replacing, effective_nla=True)
+                    if not _keyed(c, rig, ("enabled", "mute"), own_action=not replacing,
+                                  effective_nla=True, animated=animated):
+                        continue   # Muted for good: Blender doesn't evaluate it, nothing it reads counts (r7, r8 M4).
                 for target in _targets(c):
                     if target[0] is rig and target[1] and target[1] not in out:
                         names.append(target[1])
@@ -302,92 +327,38 @@ def plan_bones(rig, plan):
     return out
 
 
-def _targets(c):
-    """(object, bone name) pairs a constraint reads: its target (or each of an Armature constraint's targets), its
-    pole target, and the object and bone of a custom space (r7 MUST 4)."""
-    out = [(t.target, t.subtarget) for t in c.targets] if c.type == 'ARMATURE' else \
-        [(getattr(c, "target", None), getattr(c, "subtarget", ""))]
-    for obj, bone in (("pole_target", "pole_subtarget"), ("space_object", "space_subtarget")):
-        if getattr(c, obj, None) is not None and (obj != "space_object" or 'CUSTOM' in (
-                getattr(c, "owner_space", ""), getattr(c, "target_space", ""))):
-            out.append((getattr(c, obj), getattr(c, bone, "")))
-    return out
-
-
 def _deforms(mesh):
-    """Whether a vertex parent's mesh can move or change shape over time: it moves as an object, its shape keys are
-    animated, a modifier is keyed or driven or changes by itself, or an Armature modifier follows a moving rig."""
-    if _moves(mesh):
+    """Whether a vertex/geometry target's mesh or any ancestor can move or deform over time."""
+    if any(_moves(obj) for obj in _chain(mesh)):
         return True
-    keys = getattr(mesh.data, "shape_keys", None)
-    if any(_animated(i) for i in (mesh.data, keys) if i is not None):   # NLA strips too (r6 MUST 6).
+    data = getattr(mesh, "data", None)
+    keys = getattr(data, "shape_keys", None) if data is not None else None
+    if any(_animated(i) for i in (data, keys) if i is not None):   # NLA strips too (r6 MUST 6).
         return True
-    for modifier in mesh.modifiers:
+    for modifier in getattr(mesh, "modifiers", ()):
         if modifier.type in _TIME_MODIFIERS:
             return True
         armature = getattr(modifier, "object", None) if modifier.type == 'ARMATURE' else None
-        if armature is not None and _moves(armature):
+        if armature is not None and any(_moves(obj) for obj in _chain(armature)):
             return True
     return False
 
 
 def _animated(block):
-    """Whether a datablock's own animation can change it: an action, a driver, or an NLA strip that plays."""
-    ad = block.animation_data
-    return ad is not None and (ad.action is not None or len(ad.drivers) > 0 or ad.use_nla and   # NLA on (r7 M4).
-                               any(not t.mute and len(t.strips) for t in ad.nla_tracks))
-
-
-def _largest(matrix):
-    """The largest singular value of a 3x3 matrix: the most it stretches any direction."""
-    import numpy as np
-    return float(np.linalg.norm(np.array([list(row) for row in matrix]), 2))
-
-
-def _curve_max_abs(curve, lo, hi):
-    """(upper bound on ``|curve.evaluate(t)|`` for ``t in [lo, hi]``, proven): exact convex-hull bound (``proven=True``)
-    for Bezier/Linear/Constant curves without active modifiers or baked samples; ``proven=False`` otherwise (callers
-    must supply every queried time to ``of``)."""
-    import numpy as np
-    most = max(abs(curve.evaluate(lo)), abs(curve.evaluate(hi)))
-    if any(not m.mute for m in curve.modifiers) or len(curve.sampled_points):
-        return most, False
-    points = curve.keyframe_points
-    count = len(points)
-    if not count:
-        return most, True
-    times = np.empty(2 * count)
-    points.foreach_get("co", times)
-    times = times[0::2]
-    order = np.argsort(times, kind="stable") if np.any(np.diff(times) < 0) else None
-    if order is not None:
-        times = times[order]
-
-    def pt(i):
-        return points[int(order[i]) if order is not None else i]
-    start = max(int(np.searchsorted(times, lo, side="right")) - 1, 0)
-    stop = min(int(np.searchsorted(times, hi, side="left")), count - 1)
-    for i in range(start, stop + 1):
-        if lo <= times[i] <= hi:
-            most = max(most, abs(pt(i).co.y))
-    for i in range(start, stop):
-        a, b = pt(i), pt(i + 1)
-        if b.co.x <= lo or a.co.x >= hi:
-            continue
-        if a.interpolation == 'BEZIER':
-            most = max(most, abs(a.co.y), abs(a.handle_right.y), abs(b.handle_left.y), abs(b.co.y))
-        elif a.interpolation in ('CONSTANT', 'LINEAR'):
-            most = max(most, abs(a.co.y), abs(b.co.y))
-        else:
-            return most, False
-    return most, True
+    """Whether a datablock's own animation can change it: an action, tweak storage, driver, or playing NLA strip."""
+    ad = getattr(block, "animation_data", None)
+    return ad is not None and (getattr(ad, "action", None) is not None
+                               or getattr(ad, "action_tweak_storage", None) is not None
+                               or getattr(ad, "use_tweak_mode", False)
+                               or len(getattr(ad, "drivers", ())) > 0
+                               or (getattr(ad, "use_nla", True)
+                                   and any(not t.mute and len(t.strips) for t in getattr(ad, "nla_tracks", ()))))
 
 
 class World:
     """``metres(d, frame)``: how long the armature-space vector ``d`` is in the world at ``frame`` (scene unit
     scale included); exact (``linear``) or a bound (``stretch``). Callers querying unlisted times are admitted only
-    within the covered ``[min(frames), max(frames)]`` span and when ``proven`` (Bezier/Linear/Constant curves without
-    modifiers/samples); otherwise supply all queried times."""
+    within ``[min(frames), max(frames)]`` when ``proven`` (Bezier/Linear/Constant curves without modifiers/samples)."""
 
     def __init__(self, unit, linear=None, stretch=None, most=None, proven=True, span=None):
         self.unit, self.linear, self._proven = unit, linear, proven
@@ -432,15 +403,15 @@ class World:
 
 def of(rig, frames, scene, replacing=False, bones=None):
     """The rig's ``World`` over ``frames`` in ``scene`` (unit scale and Time Remapping, or numeric unit scale);
-    refused (ValueError) when ``unbounded``. Callers must supply every time they will query unless the queried time
-    lies within the covered ``[min(frames), max(frames)]`` interval and the curve form has a proven interval bound."""
+    refused (ValueError) when ``unbounded``."""
     if isinstance(scene, (int, float)):
         unit, remap = float(scene), 1.0
     else:
         unit = scene.unit_settings.scale_length or 1.0
         render = scene.render
         remap = render.frame_map_old / render.frame_map_new if render.frame_map_new else 1.0
-    why = unbounded(rig, bones)
+    why = unbounded(rig, bones, replacing=replacing, frames=frames,
+                    scene=None if isinstance(scene, (int, float)) else scene)
     if why is not None:   # Changed since the job's rig stage refused such a rig (job_motion.refuse_scaling).
         raise ValueError("the character's size can now change while it plays (%s)" % why)
     chain = _chain(rig)
@@ -450,9 +421,8 @@ def of(rig, frames, scene, replacing=False, bones=None):
     for obj in chain:
         keyed = {}
         if not (replacing and obj is rig):   # A replaced action's curves no longer play on the rig.
-            for curve in _curves(obj):
-                if _SCALE.match(curve.data_path):
-                    keyed.setdefault(curve.array_index, {})[curve.data_path] = curve
+            for (path, axis), curve in _scale_channels(obj)[0].items():
+                keyed.setdefault(axis, {})[path] = curve
         inverse = _largest(obj.matrix_parent_inverse.to_3x3()) if obj.parent is not None else 1.0
         factors.append((inverse, keyed, tuple(obj.scale), tuple(obj.delta_scale)))
     stretch = {}
@@ -479,8 +449,8 @@ def of(rig, frames, scene, replacing=False, bones=None):
             for i in range(3):
                 curves = keyed.get(i, {})
                 s_max, s_ok = _curve_max_abs(curves["scale"], lo, hi) if "scale" in curves else (abs(scale[i]), True)
-                ds_max, ds_ok = _curve_max_abs(curves["delta_scale"], lo, hi) if "delta_scale" in curves else (
-                    abs(delta[i]), True)
+                ds_max, ds_ok = (_curve_max_abs(curves["delta_scale"], lo, hi)
+                                 if "delta_scale" in curves else (abs(delta[i]), True))
                 proven = proven and s_ok and ds_ok
                 most_axis = max(most_axis, s_max * ds_max)
             bound *= most_axis * inverse

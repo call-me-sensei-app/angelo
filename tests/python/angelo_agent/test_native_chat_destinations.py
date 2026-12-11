@@ -106,6 +106,8 @@ class RegistryTests(unittest.TestCase):
         cd.register(cd.Feature("detail_kit", "Detail Kit", glyph="detail_kit", order=48, operator="angelo.detail_card"))
         cd.register(cd.Feature("decals", "Decals", glyph="decal", order=47, operator="angelo.decals"))
         cd.register(cd.Feature("pixel_art", "Pixel Art", glyph="pixel_art", order=48, operator="angelo.pixel_art"))
+        cd.register(cd.Feature("stylized_hair", "Stylized Hair", glyph="stylized_hair", order=49,
+                               operator="angelo.stylized_hair_card"))
         cd.register(cd.Feature("engine_skeleton", "Check a rig for a game engine", glyph="skeleton", order=49,
                                section="Inspect", operator="angelo.skeleton_check"))
         cd.register(cd.Feature("engine_export", "Export for a game engine", glyph="engine_export", order=50,
@@ -127,7 +129,8 @@ class RegistryTests(unittest.TestCase):
                 ("rig_flesh", "angelo.flesh", 56),
                 ("face_expressions", "angelo.face_card", 50), ("face_controls", "angelo.face_controls", 51),
                 ("face_capture", "angelo.face_capture", 52), ("face_live", "angelo.face_card", 53),
-                ("hand_grab", "angelo.hand_grab_card", 54), ("shape_keys", "angelo.shape_key_card", 55)):
+                ("hand_grab", "angelo.hand_grab_card", 54), ("shape_keys", "angelo.shape_key_card", 55),
+                ("cloth_refit", "angelo.cloth_refit_card", 57)):
             cd.register(cd.Feature(feature_id, feature_id, glyph="skeleton", order=order, operator=operator))
         cd.register(cd.Feature("ai_motion", "Motion from Words…", glyph="motion", order=46,   # motion_card (2.2.0).
                                operator="angelo.ai_motion"))
@@ -142,8 +145,8 @@ class RegistryTests(unittest.TestCase):
                                operator="angelo.context_folder", placement="footer"))
         cd.register(cd.Feature("rules", "Rules…", glyph="feedback", order=88, operator="angelo.chat_rules",
                                placement="footer"))
-        cd.register(cd.Feature("learn", "Learn", glyph="learn", order=89, section="Learn", operator="angelo.learn",
-                               placement="footer"))
+        cd.register(cd.Feature("learn", "Learn", glyph="learn", order=3, section=cd.ATTACH, operator="angelo.learn",
+                               placement="bar"))
         cd.register(cd.Feature("report_bug", "Report a bug…", glyph="feedback", order=90, section="Feedback",
                                operator="angelo.send_feedback", properties=(("kind", "BUG"),)))
         cd.register(cd.Feature("request_feature", "Request a feature…", glyph="feedback", order=91,

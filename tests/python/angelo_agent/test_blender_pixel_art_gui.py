@@ -347,6 +347,7 @@ class InvokeProbe:
     invoke = pixel_art_ui.ANGELO_OT_pixel_paint.invoke
     cancel = pixel_art_ui.ANGELO_OT_pixel_paint.cancel
     _refused = pixel_art_ui.ANGELO_OT_pixel_paint._refused
+    _track_apply = pixel_art_ui.ANGELO_OT_pixel_paint._track_apply
     size, round_tip, pixel_perfect = 1, False, True
 
     def __init__(self, mode):

@@ -1,0 +1,185 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Disclosure section builders and pure-Python helpers for ``hair_card`` (zero Blender import at module load)."""
+
+import sys
+
+from . import card_kit as kit
+from .ui_text import iface_, n_
+
+PANELS_SECTION = n_("Panels, Crown & Inspect")
+PANEL_LABEL = n_("Drawing Panel Preset")
+ADD_PANEL = n_("Add Drawing Panel")
+MAKE_BRAID = n_("Generate Braid")
+PARTING_LABEL = n_("Crown Parting")
+ADD_PARTING = n_("Add Parting")
+ATTACH_ROOTS = n_("Attach Roots")
+INSPECT_LABEL = n_("Inspect Overlay")
+CROWN_NORMALS = n_("Crown Normals")
+HAIR_OUTLINE = n_("Ink Outline")
+PROJ_LABEL = n_("Highlight Projection")
+
+SCULPT_SECTION = n_("Sculpt, Profile & Brushes")
+PROFILE_2D_CAPTION = n_("2D Profile (Root → Mid → Tip)")
+EDIT_PROFILE = n_("2D Profile Editor…")
+CUSTOM_PROFILE_LABEL = n_("9-Shape Profile Preset")
+CURVE_BRUSH = n_("Curve Brush")
+RELAX_MESH = n_("Relax Topo")
+SNAP_SURFACE = n_("Snap Surface")
+TOGGLE_LIVE = n_("Live / Bake")
+MIRROR_X = n_("Mirror X")
+SCISSORS_SPLIT = n_("Scissors")
+SPLIT_END_Y = n_("Split End (Y)")
+MERGE_TRUNKS = n_("Merge Trunks")
+FILL_GAP = n_("Fill Gap")
+ADD_CURL = n_("Curl")
+ADD_NOISE = n_("Noise")
+CLEAR_EXTRAS = n_("Clear Extras")
+SMOOTH_GUIDES = n_("Smooth")
+OPTIMIZE_GUIDES = n_("Optimize")
+EDGES_TO_CURVES = n_("Edges → Curves")
+
+CUSTOM_PROFILES = (
+    ("DIAMOND", n_("Diamond")), ("CRESCENT", n_("Crescent")), ("FLAT_RIBBON", n_("Ribbon")),
+    ("OVAL", n_("Oval")), ("TRIANGLE", n_("Triangle")), ("TRAPEZOID", n_("Trapezoid")),
+    ("HALF_CIRCLE", n_("Half Circle")), ("STAR", n_("Star")), ("WING", n_("Wing")),
+)
+PARTING_STYLES = (
+    ("CENTER", n_("Center")), ("LEFT_SIDE", n_("Left")),
+    ("RIGHT_SIDE", n_("Right")), ("WHORL", n_("Whorl")),
+)
+INSPECT_MODES = (
+    ("OFF", n_("Off")), ("TOPOLOGY", n_("Topo")),
+    ("NORMALS", n_("Normals")), ("LAYERS", n_("Layers")), ("UV_FLOW", n_("UV")),
+)
+PROJECTION_MODES = (("UV", n_("UV Map")), ("HEAD_DOME", n_("Head Dome")))
+
+
+def make_profile_painter(profile_root, profile_tip=None):
+    """Lazy GPU thumbnail painter so ``hair_card`` never imports ``bpy`` or ``gpu`` at module load."""
+    def _paint(rect):
+        from . import hair_profile_editor as prof_ed
+        prof_ed.draw_profile_thumbnail(rect, profile_root, profile_tip=profile_tip)
+    return _paint
+
+
+def _label(b, label):
+    b.paragraph(iface_(label), 11.5, kit.MUTED, x=b.pad + 2 * b.s, leading=1.3)
+    b.gap(2)
+
+
+def build_panels_disclosure(card, b, state, panel_presets):
+    b.disclosure("toggle_panels", iface_(PANELS_SECTION), card.panels_open)
+    if not card.panels_open:
+        return
+    b.gap(4)
+    _label(b, PANEL_LABEL)
+    b.choice("panel_preset", [(k, iface_(lbl)) for k, lbl in panel_presets], card.panel_preset,
+             "choice_open", open=lambda: not card.fold.folded and card.open_choice == "panel_preset",
+             close_action="choice_close")
+    b.gap(4)
+    b.buttons([
+        ("add_panel", None, iface_(ADD_PANEL), "secondary", True),
+        ("make_braid", None, iface_(MAKE_BRAID), "secondary", True),
+    ], align="left", height=30)
+    b.gap(5)
+    _label(b, PARTING_LABEL)
+    b.segmented("parting_style", [(k, iface_(lbl)) for k, lbl in PARTING_STYLES], card.parting_style, width=b.inner)
+    b.gap(4)
+    b.buttons([
+        ("crown_parting", None, iface_(ADD_PARTING), "secondary", True),
+        ("attach_parting", None, iface_(ATTACH_ROOTS), "secondary", state.curve_count > 0),
+    ], align="left", height=30)
+    b.gap(5)
+    _label(b, INSPECT_LABEL)
+    b.segmented("inspect_mode", [(k, iface_(lbl)) for k, lbl in INSPECT_MODES], state.inspect_mode, width=b.inner)
+    b.gap(4)
+    b.buttons([
+        ("crown_normals", None, iface_(CROWN_NORMALS), "secondary", state.has_walls),
+        ("hair_outline", None, iface_(HAIR_OUTLINE), "secondary", state.has_walls),
+    ], align="left", height=30)
+    b.gap(5)
+    _label(b, PROJ_LABEL)
+    b.segmented("projection_mode", [(k, iface_(lbl)) for k, lbl in PROJECTION_MODES], card.projection_mode, width=b.inner)
+    b.gap(4)
+
+
+def build_sculpt_disclosure(card, b, state):
+    b.disclosure("toggle_sculpt", iface_(SCULPT_SECTION), card.sculpt_open)
+    if not card.sculpt_open:
+        return
+    b.gap(4)
+    # Visual 2D Profile live GPU thumbnail + floating 3-stage Canvas Editor trigger
+    thumb_sz = 52 * b.s
+    row_top = b.y
+    prof_root = state.active_profile_root or card.custom_profile or card.profile
+    b.items.append(("paint", make_profile_painter(prof_root, state.active_profile_tip),
+                    b.pad, row_top, thumb_sz, thumb_sz))
+    b.hits.append((b.pad, row_top, thumb_sz, thumb_sz, "edit_profile", None))
+    rx = b.pad + thumb_sz + 10 * b.s
+    rw = max(80 * b.s, b.inner - thumb_sz - 10 * b.s)
+    b.items.append(("text", iface_(PROFILE_2D_CAPTION), rx, row_top + 2 * b.s, 11.5 * b.s, 16 * b.s, kit.MUTED, False))
+    btn_y, btn_h = row_top + 22 * b.s, 30 * b.s
+    b.items.append(("button", rx, btn_y, rw, btn_h, iface_(EDIT_PROFILE), "secondary",
+                    "edit_profile", None, True, 12.5 * b.s))
+    b.hits.append((rx, btn_y, rw, btn_h, "edit_profile", None))
+    b.focus.append(("edit_profile", None))
+    b.y = row_top + thumb_sz + 5 * b.s
+
+    _label(b, CUSTOM_PROFILE_LABEL)
+    b.choice("custom_profile", [(k, iface_(lbl)) for k, lbl in CUSTOM_PROFILES], card.custom_profile,
+             "choice_open", open=lambda: not card.fold.folded and card.open_choice == "custom_profile",
+             close_action="choice_close")
+    b.gap(4)
+    has_any = state.has_walls or state.curve_count > 0
+    b.buttons([
+        ("curve_brush", None, iface_(CURVE_BRUSH), "secondary", state.has_walls or state.has_meshes),
+        ("relax_mesh", None, iface_(RELAX_MESH), "secondary", state.has_walls or state.has_meshes),
+        ("snap_surface", None, iface_(SNAP_SURFACE), "secondary", state.has_walls or state.has_meshes),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("toggle_live", None, iface_(TOGGLE_LIVE), "secondary", state.has_walls),
+        ("mirror_hair", None, iface_(MIRROR_X), "secondary", has_any),
+        ("scissors_split", None, iface_(SCISSORS_SPLIT), "secondary", has_any),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("branch_split", None, iface_(SPLIT_END_Y), "secondary", state.curve_count > 0),
+        ("merge_trunks", None, iface_(MERGE_TRUNKS), "secondary", state.has_curves),
+        ("fill_gap", None, iface_(FILL_GAP), "secondary", state.wall_count >= 2),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("add_curl", None, iface_(ADD_CURL), "secondary", has_any),
+        ("add_noise", None, iface_(ADD_NOISE), "secondary", has_any),
+        ("clear_extras", None, iface_(CLEAR_EXTRAS), "secondary", state.has_walls),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("smooth_guides", None, iface_(SMOOTH_GUIDES), "secondary", state.curve_count > 0),
+        ("optimize_guides", None, iface_(OPTIMIZE_GUIDES), "secondary", state.curve_count > 0),
+        ("edges_to_curves", None, iface_(EDGES_TO_CURVES), "secondary", state.has_meshes),
+    ], align="left", height=30)
+    b.gap(4)
+
+
+def apply_trace_guide(card, preset, host):
+    """Toggle the non-destructive 3D Hair Trace Guide overlay without importing Blender at module load."""
+    setter = getattr(card.source, "set_trace_guide", None)
+    if callable(setter):
+        setter(preset, host)
+        return
+    if "bpy" not in sys.modules:
+        return
+    import contextlib
+    import bpy
+    from . import card_scene
+    window, scene, layer = card_scene.scene_and_layer(card, getattr(card.source, "scope", None), host)
+    override = {k: v for k, v in (("window", window), ("scene", scene), ("view_layer", layer)) if v is not None}
+    ctx = bpy.context.temp_override(**override) if override else contextlib.nullcontext()
+    try:
+        with ctx:
+            bpy.ops.angelo.learn_hair_guide("EXEC_DEFAULT", preset=preset)
+    except (AttributeError, RuntimeError):
+        pass

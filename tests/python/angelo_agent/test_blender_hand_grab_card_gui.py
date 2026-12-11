@@ -298,14 +298,14 @@ def step_choice():
     return True
 
 
-def status_text(shown):
+def _status_text(shown):
     return shown.status[1] if isinstance(shown.status, tuple) else (shown.status or "")
 
 
 def apply_now():
     """Click Apply, remembering the pose and the card's notices just before it."""
     shown = card()
-    state["before"], state["notice"] = pose_key(), (status_text(shown), shown.error)
+    state["before"], state["notice"] = pose_key(), (_status_text(shown), shown.error)
     click("apply")
 
 
@@ -322,7 +322,7 @@ def fresh(shown, kind):
     a notice of the matching kind (success or error) now (it lands on the next layout): else redraw and wait (a
     notice never drawn fails the suite at its time limit)."""
     before = state["notice"][0 if kind == "status" else 1]
-    notice = status_text(shown) if kind == "status" else shown.error
+    notice = _status_text(shown) if kind == "status" else shown.error
     if not notice or notice == before or notice not in drawn_notices("success" if kind == "status" else "error"):
         redraw()
         return False
@@ -344,8 +344,8 @@ def step_applied():
     receipt = hand_grab_ops.last_result() or {}
     digits = int(receipt.get("contacted_digits", 0) or 0)
     expected = format_status(receipt)   # the localized count and depth fields of what the grab measured
-    check("card_draws_a_positive_wrapped_count", not shown.error and digits >= 1 and status_text(shown) == expected,
-          {"status": status_text(shown), "expected": expected, "digits": digits})
+    check("card_draws_a_positive_wrapped_count", not shown.error and digits >= 1 and _status_text(shown) == expected,
+          {"status": shown.status, "expected": expected, "digits": digits})
     check("fingers_closed_on_the_rod", turned() >= 3, turned())
     depth, touching = measured(bpy.data.objects["Card rod"])
     check("fingers_touch_the_rod_measured_independently", len(touching) >= 2, touching)
@@ -493,7 +493,7 @@ def step_released():
     from angelo_agent.hand_grab_ui import format_status
     receipt = hand_grab_ops.last_result() or {}
     check("release_applies", not shown.error and receipt.get("mode") == "RELEASE"
-          and status_text(shown) == format_status(receipt), {"status": status_text(shown), "receipt_mode": receipt.get("mode")})
+          and _status_text(shown) == format_status(receipt), {"status": shown.status, "receipt_mode": receipt.get("mode")})
     check("release_opens_the_hand", turned() < state["grasp"] and pose_key() != state["before"],
           {"grasp": state["grasp"], "now": turned()})
     state["released"] = pose_key()

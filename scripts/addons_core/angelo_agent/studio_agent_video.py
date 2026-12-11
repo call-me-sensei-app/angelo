@@ -23,7 +23,8 @@ def kind_of(mode, model=None):
 
 def video_capabilities(mode, model):
     modes = fal_models.catalog_entry(model)
-    resolutions = modes[fal_models.TEXT]["resolutions"] or [""]
+    first_mode = modes.get(fal_models.TEXT) or next(iter(modes.values()), {"resolutions": ()})
+    resolutions = first_mode["resolutions"] or [""]
     rates = {r or "any": flow_prices.rate(mode, model, r) for r in resolutions}
     with_audio = {r or "any": flow_prices.rate(mode, model, r, audio=True) for r in resolutions}
     controls = {"modes": modes, "usd_per_second": rates, "prices_as_of": flow_prices.as_of(mode, model)}

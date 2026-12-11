@@ -80,7 +80,6 @@ SITES = {
     "blenkernel/intern/report.cc::BKE_report_write_file::fopen": ARGUMENT,
     "blenlib/intern/fileops_c.cc::BLI_file_touch::fopen": ARGUMENT,
     "blenlib/intern/fileops_c.cc::BLI_fopen::fopen": ARGUMENT,
-    "blenlib/intern/fileops_c.cc::copy_single_file::fopen": ARGUMENT,
     "blenlib/intern/serialize.cc::write_json_file::ofstream": ARGUMENT,
     "imbuf/intern/cineon/cineonlib.cc::cineonCreate::fopen": ARGUMENT,
     "imbuf/intern/format_jpeg.cc::save_stdjpeg::fopen": ARGUMENT,
@@ -115,7 +114,6 @@ SITES = {
     # Angelo's own.
     "python/intern/bpy_angelo_autorun_trust.cc::add::fopen": ANGELO,
     "python/intern/bpy_angelo_clipboard.cc::write_file::fopen": ANGELO,
-    "python/intern/bpy_angelo_guard_confine_beside.cc::make_below::fopen": ANGELO,
     "python/intern/bpy_angelo_guard_confine_paths.cc::open_ungated::fopen": ANGELO,
     "python/intern/bpy_angelo_guard_confine_writable_python.cc::guard_create_beside::fopen": ANGELO,
     "windowmanager/intern/wm_files.cc::WM_angelo_recovery_note_write::fopen": ANGELO,

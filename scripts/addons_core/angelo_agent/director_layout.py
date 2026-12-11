@@ -128,3 +128,60 @@ def restore(window):
     areas = live_windows.areas(window)
     if not any(console.is_chat(a) for a in areas) and any(a.type == 'VIEW_3D' for a in areas):
         ui.request_chat_dock(window, "RIGHT", draft_override=(draft[0], draft[1], 18))
+
+
+def _manual_workspace(window):
+    """The saved manual workspace for ``window``'s Director workspace, or the first plain manual workspace."""
+    data = getattr(bpy, "data", None)
+    workspaces = getattr(data, "workspaces", None)
+    if workspaces is None:
+        return None
+    target = workspaces.get(manual_workspace_name(window.workspace)) if hasattr(workspaces, "get") else None
+    if target is not None and not is_director_workspace(target):
+        return target
+    try:
+        from .studio_workspaces import tab_kind
+    except ImportError:
+        tab_kind = lambda _workspace: None
+    return next((w for w in workspaces if not is_director_workspace(w) and tab_kind(w) is None), None)
+
+
+def _target_window(context=None):
+    window = getattr(context, "window", None) if context is not None else None
+    if window is None:
+        window = getattr(getattr(bpy, "context", None), "window", None)
+    if window is not None:
+        return window
+    manager = getattr(context, "window_manager", None) if context is not None else None
+    if manager is None:
+        manager = getattr(getattr(bpy, "context", None), "window_manager", None)
+    if manager is None:
+        return None
+    for candidate in live_windows.windows(manager):
+        if is_director(candidate):
+            return candidate
+    return None
+
+
+def ensure_manual_for_learn(context=None) -> bool:
+    """Switch out of Director Mode into Manual layout so 3D Viewport headers & Properties are visible for Learn/Coach.
+
+    Returns True when a transition to Manual Mode was initiated or applied, False when already in Manual Mode
+    or running headless / without a live window context.
+    """
+    window = _target_window(context)
+    if window is None or not is_director(window):
+        return False
+    app = getattr(bpy, "app", None)
+    if not getattr(app, "background", False) and getattr(app, "timers", None) is not None:
+        try:
+            from . import director
+            director.request_mode(window, "MANUAL", persist=False)
+            return True
+        except (RuntimeError, ValueError):
+            return False
+    target = _manual_workspace(window)
+    if target is None:
+        return False
+    window.workspace = target
+    return True

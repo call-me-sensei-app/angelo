@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 from . import storage
+from .script_confinement import STARTUP_MESSAGE as STARTUP_MESSAGE   # files.py names it.
 
 
 def _strip(text):
@@ -33,7 +34,8 @@ def _strip(text):
 
 
 def key(path):
-    return os.path.normcase(_strip(os.fspath(path)))
+    folded = os.path.normcase(_strip(os.fspath(path)))
+    return folded.lower() if sys.platform == "darwin" else folded   # APFS compares names case-insensitively.
 
 
 def inside(path_key, root_key):

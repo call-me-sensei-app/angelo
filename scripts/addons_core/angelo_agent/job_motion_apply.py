@@ -55,6 +55,24 @@ def measured_basis(runner):
         runner.revision_s = max(getattr(runner, "revision_s", 0.0), took)
 
 
+def runner_frames(runner):
+    """Scene frame bounds ``(start, end)`` the runner's motion request covers, or None when unavailable."""
+    import math
+    req = getattr(runner, "request", None) or {}
+    between = req.get("between")
+    if between and len(between) == 2:
+        return (between[0], between[1])
+    segments = req.get("segments")
+    scene = getattr(runner, "scene", None)
+    if not segments or scene is None:
+        return None
+    start = getattr(runner, "start_frame", scene.frame_current)
+    work = getattr(runner, "work", None)
+    fps = work.fps if work is not None else (scene.render.fps / scene.render.fps_base)
+    total = sum(max(2, int(round(s["seconds"] * 30.0))) for s in segments)
+    return (start, start + int(math.ceil((total - 1) * fps / 30.0)))
+
+
 def refresh_copy(runner):
     """The copy made again (and the rig worked out again) when the person changed the rig or its action while the
     model ran, so the motion is made for the rig as it is now (steps). A job whose model worked from the rig's own
@@ -88,7 +106,9 @@ def refresh_copy(runner):
         raise control_refusal(runner.target, error) from None
     if runner.plan is not None:
         from .job_motion import refuse_scaling
-        refuse_scaling(runner.target, runner.plan)
+        replacing = getattr(runner, "replaces_action", not getattr(runner, "pinned", False))
+        refuse_scaling(runner.target, runner.plan, replacing=replacing, frames=runner_frames(runner),
+                       scene=runner.scene)
 
 
 def undo_blocked():
@@ -128,14 +148,16 @@ def _check_ready(runner):
     if stale(runner):
         raise ValueError("the character or its action changed while the motion was being made; nothing changed on "
                          "it: run it again")
-    moved = motion_revision.unkeyed_changed(runner.pose_basis, runner.target, runner.ready["action"])
+    slot_arg = runner.ready["slot"] if "slot" in runner.ready else motion_revision._UNSET
+    moved = motion_revision.unkeyed_changed(runner.pose_basis, runner.target, runner.ready["action"], slot_arg)
     if moved:
         raise ValueError("controls the motion doesn't key were moved meanwhile (%s); nothing changed on the character: "
                          "run it again" % ", ".join(moved[:4]))
     plan = runner.plan
     if plan is not None and getattr(plan, "world", None) is not None:   # Its size as the match was measured at.
-        now = motion_world.of(runner.target, runner.ready["frames"], runner.scene,
-                              replacing=runner.ready["replacing"], bones=motion_world.plan_bones(runner.target, plan))
+        replacing = runner.ready["replacing"]
+        now = motion_world.of(runner.target, runner.ready["frames"], runner.scene, replacing=replacing,
+                              bones=motion_world.plan_bones(runner.target, plan, replacing=replacing))
         if now != plan.world:
             raise ValueError("the character's size or placement changed meanwhile; nothing changed on it: run it again")
     blocked = undo_blocked()
@@ -277,7 +299,7 @@ def _clip_steps(runner, clip, settled, lifted):
     frames = list(range(start, end + 1))
     if runner.plan is not None:   # Its match held in the world at each key, as the rig will play the new action.
         runner.plan.world = motion_world.of(target, frames, runner.scene, replacing=True,
-                                            bones=motion_world.plan_bones(target, runner.plan))
+                                            bones=motion_world.plan_bones(target, runner.plan, replacing=True))
     # Every channel the previous action keyed and this one doesn't: a constant at the rig's rest, so the copy (which
     # started there) and the rig play the same; on a control rig keyed before its playback is measured.
     rest = (runner.copy_values, start)   # The rest values the copy was made with (``_copy_values``).

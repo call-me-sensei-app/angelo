@@ -1719,6 +1719,11 @@ void BlenderSync::sync_materials(blender::Depsgraph &b_depsgraph,
     }
     new_shader_view_layer_aovs.append({b_aov.name, b_aov.type});
   }
+  if (b_engine->bake.targets != nullptr && b_engine->bake.aov_num > 0) {
+    for (int a = 0; a < b_engine->bake.aov_num; a++) {
+      new_shader_view_layer_aovs.append({b_engine->bake.aov_names[a], blender::AOV_TYPE_COLOR});
+    }
+  }
   const bool aovs_changed_between_view_layers = new_shader_view_layer_aovs !=
                                                 shader_view_layer_aovs;
 

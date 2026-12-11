@@ -20,8 +20,11 @@
 
 #include "DNA_anim_types.h"
 #include "DNA_object_types.h"
+#include "DNA_scene_types.h"
 
+#include "ED_anim_api.hh"
 #include "ED_keyframes_edit.hh"
+#include "MEM_guardedalloc.h"
 
 namespace blender {
 
@@ -779,6 +782,92 @@ TEST_F(keyframes_paste, pastebuf_match_index_only)
                                          false,
                                          false,
                                          false));
+}
+
+TEST_F(keyframes_paste, paste_into_empty_editable_fcurve_and_reject_sampled_fcurve)
+{
+  /* OP1-32: Pasting into an empty editable FCurve (bezt == nullptr, fpt == nullptr) must succeed
+   * even with LEFT_KEY/RIGHT_KEY value offset modes, while sampled FCurves (fpt != nullptr) are
+   * rejected. */
+  ANIM_fcurves_copybuf_reset();
+
+  FCurvePtr src_fcurve = fake_fcurve("location", 0);
+  src_fcurve->totvert = 2;
+  src_fcurve->bezt = MEM_new_array_zeroed<BezTriple>(2, __func__);
+  src_fcurve->bezt[0].vec[1][0] = 1.0f;
+  src_fcurve->bezt[0].vec[1][1] = 2.0f;
+  src_fcurve->bezt[0].f2 = eBezTriple_Flag(SELECT);
+  src_fcurve->bezt[1].vec[1][0] = 5.0f;
+  src_fcurve->bezt[1].vec[1][1] = 4.0f;
+  src_fcurve->bezt[1].f2 = eBezTriple_Flag(SELECT);
+
+  Scene scene = {};
+  STRNCPY(scene.id.name, "SCScene");
+  scene.r.cfra = 10;
+  bAnimContext ac = {};
+  ac.scene = &scene;
+
+  bAnimListElem src_ale = {};
+  src_ale.type = ANIMTYPE_FCURVE;
+  src_ale.datatype = ALE_FCURVE;
+  src_ale.data = src_fcurve.get();
+  src_ale.key_data = src_fcurve.get();
+  src_ale.fcurve_owner_id = &scene.id;
+  src_ale.id = &scene.id;
+  ListBaseT<bAnimListElem> src_list = {};
+  BLI_addtail(&src_list, &src_ale);
+  ASSERT_TRUE(copy_animedit_keys(&ac, &src_list));
+
+  /* 1. Empty editable FCurve with LEFT_KEY value offset succeeds without crashing. */
+  FCurvePtr dst_left = fake_fcurve("location", 0);
+  ASSERT_EQ(dst_left->bezt, nullptr);
+  ASSERT_EQ(dst_left->fpt, nullptr);
+  bAnimListElem dst_left_ale = {};
+  dst_left_ale.type = ANIMTYPE_FCURVE;
+  dst_left_ale.datatype = ALE_FCURVE;
+  dst_left_ale.data = dst_left.get();
+  dst_left_ale.key_data = dst_left.get();
+  dst_left_ale.fcurve_owner_id = &scene.id;
+  dst_left_ale.id = &scene.id;
+  ListBaseT<bAnimListElem> dst_left_list = {};
+  BLI_addtail(&dst_left_list, &dst_left_ale);
+  const KeyframePasteContext left_ctx{
+      KEYFRAME_PASTE_OFFSET_NONE, KEYFRAME_PASTE_VALUE_OFFSET_LEFT_KEY, KEYFRAME_PASTE_MERGE_MIX,
+      false, 0, 1};
+  EXPECT_EQ(paste_animedit_keys(&ac, &dst_left_list, left_ctx), KEYFRAME_PASTE_OK);
+  EXPECT_EQ(dst_left->totvert, 2u);
+
+  /* 2. Empty editable FCurve with RIGHT_KEY value offset succeeds without crashing. */
+  FCurvePtr dst_right = fake_fcurve("location", 0);
+  bAnimListElem dst_right_ale = {};
+  dst_right_ale.type = ANIMTYPE_FCURVE;
+  dst_right_ale.datatype = ALE_FCURVE;
+  dst_right_ale.data = dst_right.get();
+  dst_right_ale.key_data = dst_right.get();
+  dst_right_ale.fcurve_owner_id = &scene.id;
+  dst_right_ale.id = &scene.id;
+  ListBaseT<bAnimListElem> dst_right_list = {};
+  BLI_addtail(&dst_right_list, &dst_right_ale);
+  const KeyframePasteContext right_ctx{
+      KEYFRAME_PASTE_OFFSET_NONE, KEYFRAME_PASTE_VALUE_OFFSET_RIGHT_KEY, KEYFRAME_PASTE_MERGE_MIX,
+      false, 0, 1};
+  EXPECT_EQ(paste_animedit_keys(&ac, &dst_right_list, right_ctx), KEYFRAME_PASTE_OK);
+  EXPECT_EQ(dst_right->totvert, 2u);
+
+  /* 3. Sampled FCurve (fpt != nullptr) is still rejected. */
+  FCurvePtr dst_sampled = fake_fcurve("location", 0);
+  dst_sampled->fpt = MEM_new_array_zeroed<FPoint>(2, __func__);
+  dst_sampled->totvert = 2;
+  bAnimListElem dst_sampled_ale = {};
+  dst_sampled_ale.type = ANIMTYPE_FCURVE;
+  dst_sampled_ale.datatype = ALE_FCURVE;
+  dst_sampled_ale.data = dst_sampled.get();
+  dst_sampled_ale.key_data = dst_sampled.get();
+  dst_sampled_ale.fcurve_owner_id = &scene.id;
+  dst_sampled_ale.id = &scene.id;
+  ListBaseT<bAnimListElem> dst_sampled_list = {};
+  BLI_addtail(&dst_sampled_list, &dst_sampled_ale);
+  EXPECT_EQ(paste_animedit_keys(&ac, &dst_sampled_list, left_ctx), KEYFRAME_PASTE_NOWHERE_TO_PASTE);
 }
 
 }  // namespace ed::animation::tests

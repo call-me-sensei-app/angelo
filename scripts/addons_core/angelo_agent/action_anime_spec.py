@@ -28,6 +28,17 @@ from .anime_char_spec import (
     anime_char_spec_rules,
     anime_char_work_counts,
 )
+from .hair_sculpt_spec import (
+    HAIR_CREATE_KINDS,
+    HAIR_CREATES,
+    HAIR_GEOMETRY_KEEPS,
+    HAIR_MUTATIONS,
+    HAIR_NOTES,
+    HAIR_SCHEMAS,
+    hair_references,
+    hair_spec_rules,
+    hair_work_counts,
+)
 
 RGBA = lambda default: array(number(0, 1), 4, 4, default)  # noqa: E731
 RGB = lambda default: array(number(0, 1), 3, 3, default)  # noqa: E731
@@ -62,6 +73,8 @@ ANIME_OUTLINE_SCHEMA = obj({
     'color': RGBA([0.03, 0.02, 0.04, 1.0]),
     'vertex_group': nullable(text(64)),
     'thickness_factor': number(0, 1, 0.2),
+    'even_offset': nullable({'type': 'boolean'}),
+    'thickness_clamp': number(0.0, 10.0, 1.0),
     'material_name': nullable(text(64)),
     'modifier_name': nullable(text(64)),
 })
@@ -125,9 +138,10 @@ ANIME_SCHEMAS = {
     'anime_hair_strand': ANIME_HAIR_STRAND_SCHEMA,
     'anime_lighting': ANIME_LIGHTING_SCHEMA,
     **ANIME_CHAR_SCHEMAS,
+    **HAIR_SCHEMAS,
 }
 
-ANIME_CREATE_KINDS = frozenset({'anime_hair_strand'}) | ANIME_CHAR_CREATE_KINDS
+ANIME_CREATE_KINDS = frozenset({'anime_hair_strand'}) | ANIME_CHAR_CREATE_KINDS | HAIR_CREATE_KINDS
 ANIME_SCENE_KINDS = frozenset({'anime_lighting'})
 ANIME_SCENE_OR_OBJECT_KINDS = frozenset({'anime_lineart'})
 
@@ -139,6 +153,7 @@ ANIME_MUTATIONS = {
     'anime_hair_strand': ('object', 'mesh'),
     'anime_lighting': ('scene',),
     **ANIME_CHAR_MUTATIONS,
+    **HAIR_MUTATIONS,
 }
 
 ANIME_CREATES = {
@@ -149,11 +164,12 @@ ANIME_CREATES = {
     'anime_hair_strand': ['object', 'mesh'],
     'anime_lighting': ['object', 'light'],
     **ANIME_CHAR_CREATES,
+    **HAIR_CREATES,
 }
 
 ANIME_GEOMETRY_KEEPS = frozenset({
     'anime_cel_shader', 'anime_outline', 'anime_face_normals', 'anime_hair_strand',
-}) | ANIME_CHAR_GEOMETRY_KEEPS
+}) | ANIME_CHAR_GEOMETRY_KEEPS | HAIR_GEOMETRY_KEEPS
 
 ANIME_NOTES = {
     'anime_cel_shader': (
@@ -164,8 +180,8 @@ ANIME_NOTES = {
     ),
     'anime_outline': (
         "anime_outline: adds a real-time inverted-hull ink outline (backface-culled shadowless Emission slot "
-        "compatible with both EEVEE and Cycles + flipped-normal Solidify modifier); optional vertex_group modulates "
-        "thickness via thickness_factor."
+        "compatible with both EEVEE and Cycles + flipped-normal Solidify modifier); auto-disables even_offset "
+        "on stylized hair walls and defaults thickness_clamp=1.0 to prevent sharp-tip spikes."
     ),
     'anime_face_normals': (
         "anime_face_normals: transfers smooth ellipsoidal normals onto a face mesh/vertex_group to eliminate harsh "
@@ -186,9 +202,13 @@ ANIME_NOTES = {
         "(Standard or AgX; null leaves scene color management unchanged)."
     ),
     **ANIME_CHAR_NOTES,
+    **HAIR_NOTES,
 }
 
-ANIME_CAPABILITIES = 'Stylized 3D: anime_* (character/eyes/hair/sdf/garment/check + cel/outline/normals/lineart/lighting)'
+ANIME_CAPABILITIES = (
+    'Stylized 3D: anime_* (character/eyes/hair/sdf/garment/check + cel/outline/normals/lineart/lighting), '
+    'stylized_hair_* (panel/wall/braid/highlight/spec)'
+)
 
 
 def canonical_anime_cel_shader(result, _raw):
@@ -208,11 +228,13 @@ def anime_spec_rules():
         'anime_cel_shader': canonical_anime_cel_shader,
         'anime_lineart': canonical_anime_lineart,
         **anime_char_spec_rules(),
+        **hair_spec_rules(),
     }
 
 
 def anime_references(operation):
-    return anime_char_references(operation['kind'], operation['parameters'])
+    kind, params = operation['kind'], operation['parameters']
+    return anime_char_references(kind, params) + hair_references(kind, params)
 
 
 def anime_read_only_target(operation):
@@ -239,6 +261,7 @@ def anime_hair_counts(params):
 
 
 _ANIME_CHAR_KINDS = frozenset(ANIME_CHAR_SCHEMAS)
+_HAIR_KINDS = frozenset(HAIR_SCHEMAS)
 
 
 def anime_work_counts(kind, params, base_counts):
@@ -249,6 +272,8 @@ def anime_work_counts(kind, params, base_counts):
         return v + 386, e + 768, f + 384
     if kind in _ANIME_CHAR_KINDS:
         return anime_char_work_counts(kind, params, base_counts)
+    if kind in _HAIR_KINDS:
+        return hair_work_counts(kind, params, base_counts)
     return v, e, f
 
 

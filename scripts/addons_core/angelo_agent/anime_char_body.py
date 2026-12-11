@@ -154,6 +154,7 @@ def _attach_arms(bm, torso_rings, shoulder_rows, prop, uv_layer, vgroup_sets, la
     arm_dirs = {}
     elbows = {}
     wrists = {}
+    origins = {}
     for side in (1, -1):
         # Left (+X): k in 6..10 (5 verts, 4 edges); Right (-X): exact mirror k in 22..26
         k_seq = (6, 7, 8, 9, 10) if side == 1 else (26, 25, 24, 23, 22)
@@ -246,10 +247,10 @@ def _attach_arms(bm, torso_rings, shoulder_rows, prop, uv_layer, vgroup_sets, la
                 p_rings[2][tk[1]], p_rings[2][tk[0]], p_rings[1][tk[0]],
             ]
             t_orig = sum((v.co for v in t_loop), Vector()) / len(t_loop)
-            t_dir = (fwd_ax * 0.72 + axis * 0.58 - up_ax * 0.35).normalized()
-            t_len = arm_len * 0.075
+            t_dir = (fwd_ax * 0.62 + axis * 0.72 - up_ax * 0.14).normalized()
+            t_len = arm_len * 0.068
             t_rings = [t_loop]
-            for tf, ts in ((0.45, 0.78), (0.85, 0.62), (1.0, 0.44)):
+            for tf, ts in ((0.45, 0.78), (0.85, 0.60), (1.0, 0.42)):
                 tr = []
                 for v in t_loop:
                     co = t_orig + (v.co - t_orig) * ts + t_dir * (tf * t_len)
@@ -274,6 +275,7 @@ def _attach_arms(bm, torso_rings, shoulder_rows, prop, uv_layer, vgroup_sets, la
             vgroup_sets['angelo_arms'].update(t_cap)
 
         key = 'l' if side == 1 else 'r'
+        origins[key] = [round(origin.x, 6), round(origin.y, 6), round(origin.z, 6)]
         arm_dirs[key] = [round(axis.x, 6), round(axis.y, 6), round(axis.z, 6)]
         elbows[key] = [round(v, 6) for v in (origin + axis * (0.45 * arm_len))]
         wrists[key] = [round(v, 6) for v in (origin + axis * (0.83 * arm_len))]
@@ -281,6 +283,9 @@ def _attach_arms(bm, torso_rings, shoulder_rows, prop, uv_layer, vgroup_sets, la
     landmarks.update({
         'shoulder_l': [round(sh_w, 6), round(sh_y, 6), round(sh_z, 6)],
         'shoulder_r': [round(-sh_w, 6), round(sh_y, 6), round(sh_z, 6)],
+        'shoulder_origin_l': origins['l'],
+        'shoulder_origin_r': origins['r'],
+        'arm_radius': round(arm_r_base, 6),
         'elbow_l': elbows['l'],
         'elbow_r': elbows['r'],
         'wrist_l': wrists['l'],
@@ -300,12 +305,12 @@ def _attach_legs(bm, pelvis_ring, prop, uv_layer, vgroup_sets):
     chibi_t = prop['chibi_t']
     y_pelvis = prop['head_ry'] * 0.10
 
-    # 3 central crotch bridge vertices: c_r (-X), c_0 (X=0), c_l (+X)
-    c_half = hip_rx * 0.14
-    c_z = crotch_z - prop['head_height'] * _lerp(0.055, 0.035, chibi_t)
-    c_r = bm.verts.new(Vector((-c_half, y_pelvis + 0.02 * hip_ry, c_z)))
-    c_0 = bm.verts.new(Vector((0.0, y_pelvis + 0.03 * hip_ry, c_z - 0.008 * prop['head_height'])))
-    c_l = bm.verts.new(Vector((c_half, y_pelvis + 0.02 * hip_ry, c_z)))
+    # 3 central crotch bridge vertices forming a graceful V-junction (no boxy Π-arch shelf!)
+    c_half = hip_rx * 0.055
+    c_z = crotch_z - prop['head_height'] * _lerp(0.068, 0.042, chibi_t)
+    c_r = bm.verts.new(Vector((-c_half, y_pelvis + 0.02 * hip_ry, c_z + 0.010 * prop['head_height'])))
+    c_0 = bm.verts.new(Vector((0.0, y_pelvis + 0.03 * hip_ry, c_z - 0.006 * prop['head_height'])))
+    c_l = bm.verts.new(Vector((c_half, y_pelvis + 0.02 * hip_ry, c_z + 0.010 * prop['head_height'])))
     for cv in (c_r, c_0, c_l):
         vgroup_sets['angelo_torso'].add(cv)
         vgroup_sets['angelo_legs'].add(cv)
@@ -328,8 +333,8 @@ def _attach_legs(bm, pelvis_ring, prop, uv_layer, vgroup_sets):
 
     thigh_rx = hip_rx * _lerp(0.47, 0.45, chibi_t)
     thigh_ry = hip_ry * _lerp(0.76, 0.80, chibi_t)
-    stance_x = hip_rx * _lerp(0.49, 0.46, chibi_t)
-    foot_len = prop['head_height'] * _lerp(0.84, 0.46, chibi_t)
+    stance_x = hip_rx * _lerp(0.45, 0.44, chibi_t)
+    foot_len = prop['head_height'] * _lerp(0.74, 0.44, chibi_t)
 
     # Leg downward profile stations: (z, x_center_scale, rx_scale, ry_scale, y_shift)
     # Graceful Genshin/VRM leg S-curve: fuller upper thigh -> slender knee -> sculpted calf -> dainty ankle
@@ -344,8 +349,8 @@ def _attach_legs(bm, pelvis_ring, prop, uv_layer, vgroup_sets):
         (_lerp(knee_z, ankle_z, 0.62), 1.11, 0.44, 0.48, 0.012),  # Graceful lower calf taper
         (ankle_z + 0.03 * crotch_z, 1.12, 0.31, 0.35, 0.004),  # Slender upper ankle
         (ankle_z, 1.12, 0.29, 0.34, 0.002),                    # Dainty ankle
-        (ankle_z * 0.54, 1.13, 0.33, 0.46, -0.016),            # Smooth curved instep & heel
-        (ankle_z * 0.16, 1.14, 0.36, 0.62, -0.036),            # Sleek rounded forefoot bevel
+        (ankle_z * 0.52, 1.13, 0.34, 0.52, -0.022),            # Curved instep arch & heel
+        (ankle_z * 0.22, 1.14, 0.37, 0.66, -0.044),            # Rounded fuller toe-box volume
     )
 
     for side, start_loop in ((1, left_loop), (-1, right_loop)):
@@ -483,5 +488,4 @@ def build_anime_body(bm, neck_top_ring, prop, uv_layer, vgroup_sets, landmarks):
         'torso_radii': [round(wrx, 6), round(wry, 6)],
         'hip_radii': [round(hrx, 6), round(hry, 6)],
         'chest_radii': [round(chest_rx, 6), round(chest_ry, 6)],
-        'arm_radius': round(head_h * 0.14, 6),
     })

@@ -24,7 +24,7 @@ from . import live_windows
 
 _pending = {}          # {Blender's question number: working file path} while waiting for each answer.
 _direct = None         # (working file path, publish args tuple, result box, target_depth) during save_version().
-_outcomes = []         # [(kind, payload, window_ptr)] ready for angelo.save_version_publish to report.
+_outcomes = []         # [(kind, payload, window_uid)] ready for angelo.save_version_publish to report.
 _report_timer = None   # Live timer callback built with live_windows.deferred while a report is queued.
 _hooked = False        # True when C's pre-save-post hook (_bpy._angelo_saved.set_pre_save_post) is registered.
 
@@ -161,16 +161,16 @@ def _schedule_report():
         if bpy.app.timers.is_registered(_report_timer):
             return
         _report_timer = None
-    target_ptr = _outcomes[0][2]
-    _report_timer = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.Address(target_ptr),
+    target_uid = _outcomes[0][2]
+    _report_timer = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(target_uid),
                                           _deliver_in_window)
     bpy.app.timers.register(_report_timer, first_interval=0)
 
 
 def _queue_outcome(kind, value):
     window = getattr(bpy.context, "window", None)
-    pointer = window.as_pointer() if window is not None else 0
-    _outcomes.append((kind, value, pointer))
+    uid = window.session_uid if window is not None else 0
+    _outcomes.append((kind, value, uid))
     _schedule_report()
 
 

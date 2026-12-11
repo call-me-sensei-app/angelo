@@ -41,6 +41,7 @@ settings written. Model-facing English.
 from array import array
 from contextlib import contextmanager
 
+from . import exact_fence
 from .view_looks import drawn_with
 from .rna_fields import property_declarations
 
@@ -48,7 +49,13 @@ SESSION_MODES = ("SCULPT", "VERTEX_PAINT", "WEIGHT_PAINT")  # Modes with a sculp
 PREVIEW_TYPES = frozenset({"MATERIAL", "RENDERED"})
 
 _current = None  # The view being made by ``shown`` (view_finished): its mode and the Python it let run.
-_sculpt_bits_cache = (None, 0)  # (Object.bl_rna, bitmask of SESSION_MODES): Object.mode enum never changes per RNA.
+_mode_bits_cache = None  # (object_cls, declaration_generation, bl_rna, bits)
+
+
+def clear_caches():
+    """Clear cached Object.mode enum bitmask (called on add-on unregister)."""
+    global _mode_bits_cache
+    _mode_bits_cache = None
 
 
 class ViewPython:
@@ -77,22 +84,35 @@ def mode_of(controller):
     return clean_options(options)["approval"] if isinstance(options, dict) else "ASK"
 
 
+def _session_mode_bits(object_cls):
+    """Bitmask of Object.mode enum items that keep a sculpt session, cached per declaration generation."""
+    global _mode_bits_cache
+    rna = object_cls.bl_rna
+    gen = exact_fence.declaration_generation()
+    cached = _mode_bits_cache
+    if cached is not None and cached[0] is object_cls and cached[1] == gen and cached[2] is rna:
+        return cached[3]
+    items = property_declarations(rna)["mode"].enum_items
+    bits = 0
+    for name in SESSION_MODES:
+        bits |= items[name].value
+    _mode_bits_cache = (object_cls, gen, rna, bits)
+    return bits
+
+
 def _sculpt_sessions():
     """Whether an object is in a mode that keeps a sculpt session (read natively, all objects at once)."""
-    global _sculpt_bits_cache
     import bpy
-    rna = bpy.types.Object.bl_rna
-    cached_rna, bits = _sculpt_bits_cache
-    if cached_rna is not rna:
-        items = property_declarations(rna)["mode"].enum_items
-        bits = 0
-        for name in SESSION_MODES:
-            bits |= items[name].value
-        _sculpt_bits_cache = (rna, bits)
     objects = bpy.data.objects
-    modes = array("i", bytes(4 * len(objects)))
+    count = len(objects)
+    if not count:
+        return False
+    bits = _session_mode_bits(bpy.types.Object)
+    if not bits:
+        return False
+    modes = array("i", (0,)) * count
     objects.foreach_get("mode", modes)
-    return any(mode & bits for mode in modes)
+    return any(modes) and any(mode & bits for mode in modes)
 
 
 def display_dirties(space, shading):

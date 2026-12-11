@@ -120,14 +120,21 @@ def _plan(rna):
     return plan
 
 
+_SCALAR_OR_STR = (int, float, bool, str)
+_EMPTY = frozenset()
+_ZERO = {"b": 0, "i": 0, "f": 0.0, "q": 0}
+_SHALLOW_BULK_THRESHOLD = 200
+
+
 def _flat(value):
     """A detached tuple of an array, vector or matrix (they read live data), or the value itself."""
+    if isinstance(value, _SCALAR_OR_STR):
+        return value
     if isinstance(value, (set, frozenset)):  # An enum with several choices.
         return tuple(sorted(value))
-    if isinstance(value, str) or not hasattr(value, "__len__"):
+    if not hasattr(value, "__len__"):
         return value
-    return tuple(item for row in value
-                 for item in (row if hasattr(row, "__len__") and not isinstance(row, str) else (row,)))
+    return tuple(i for r in value for i in (r if hasattr(r, "__len__") and not isinstance(r, str) else (r,)))
 
 
 def _get(owner, name, is_id=False):
@@ -135,7 +142,9 @@ def _get(owner, name, is_id=False):
         value = getattr(owner, name)
     except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
         return "<unreadable>"
-    return getattr(value, "session_uid", None) if is_id else _flat(value)
+    if is_id:
+        return getattr(value, "session_uid", None)
+    return value if isinstance(value, _SCALAR_OR_STR) else _flat(value)
 
 
 def _custom(owner, budget, skip=()):
@@ -157,16 +166,13 @@ def _custom(owner, budget, skip=()):
 
 
 def _column(collection, name, code, length, budget, count=None):
-    """One property of every item, as bytes (None when Blender cannot read it a collection at a time).
-
-    ``count``: the collection's length when the caller has it (counting a data-block list walks it).
-    """
+    """One property of every item, as bytes (None when Blender cannot read it a collection at a time)."""
     count = len(collection) if count is None else count
     if not count:
         return b""
     if not budget.take(0, count * length):
         return None
-    buffer = array(code, bytes(array(code).itemsize * count * length))
+    buffer = array(code, (_ZERO[code],)) * (count * length)
     try:
         collection.foreach_get(name, buffer)
     except (AttributeError, RuntimeError, TypeError, ValueError):
@@ -182,26 +188,41 @@ def _settings(scene, budget):
                           ("display_settings.", getattr(scene, "display_settings", None))):
         native, python = _plan(getattr(owner, "bl_rna", None))
         budget.take(len(native) + len(python))
-        values.update((prefix + name, _get(owner, name)) for name, _code, _length in native)
-        values.update((prefix + name, _get(owner, name, is_id)) for name, is_id in python)
+        for name, _code, _length in native:
+            values[prefix + name] = _get(owner, name)
+        for name, is_id in python:
+            values[prefix + name] = _get(owner, name, is_id)
     values.update(("[%r]" % key, value) for key, value in _custom(scene, budget, skip={TAG}))
     return values
 
 
-def _inventory(data, collections=COLLECTIONS):
+def _inventory(data, collections=COLLECTIONS, *, with_names=True):
     """``{collection: (session UIDs as bytes, names, UIDs left out)}`` of ``collections`` (``script_renames`` reads
     some): the Render Result and Viewer are not the document's, so a look that makes them adds nothing."""
     found = {}
+    budget = _Budget()
     for name in collections:
         collection = getattr(data, name, None)
         if collection is None:
             continue
-        names = tuple(collection.keys())  # Their count spares the column a walk of the list to count it.
-        uids = _column(collection, "session_uid", "q", 1, _Budget(), len(names)) or b""
+        names = tuple(collection.keys()) if with_names else None
+        count = len(names) if with_names else len(collection)
+        if not count:
+            found[name] = (b"", () if with_names else None, _EMPTY)
+            continue
+        uids = _column(collection, "session_uid", "q", 1, budget, count) or b""
         skip = frozenset(image.session_uid for image in collection
-                         if getattr(image, "type", "") in NOT_DOCUMENT_IMAGES) if name == "images" else frozenset()
-        found[name] = (uids, names if uids else (), skip)
+                         if getattr(image, "type", "") in NOT_DOCUMENT_IMAGES) if name == "images" else _EMPTY
+        found[name] = (uids, (names if uids else ()) if with_names else None, skip)
     return found
+
+
+def _use_bulk_shallow(data):
+    """For large scenes without add-on handlers, collection foreach_get avoids building thousands of native tuples."""
+    return data is not None and (
+        len(getattr(data, "objects", ())) > _SHALLOW_BULK_THRESHOLD
+        or len(getattr(data, "meshes", ())) > _SHALLOW_BULK_THRESHOLD
+        or len(getattr(data, "materials", ())) > _SHALLOW_BULK_THRESHOLD)
 
 
 def _uids(entry):
@@ -209,8 +230,7 @@ def _uids(entry):
 
 
 def _objects(data, scene, deep, budget):
-    """Every object's transform and render visibility (``bpy.data.objects``, in the inventory's order), and
-    with ``deep`` each scene object's links and mesh positions."""
+    """Every object's transform and render visibility (``bpy.data.objects``), and with ``deep`` links/positions."""
     objects = getattr(data, "objects", ())
     reading = {"matrices": _column(objects, "matrix_world", "f", 16, budget),
                "hidden": _column(objects, "hide_render", "b", 1, budget), "links": {}, "complete": True}
@@ -231,8 +251,7 @@ def _positions(mesh):
 
 
 def _links(objects, links, budget):
-    """Each scene object's data, parent, materials, modifiers and mesh positions (a mesh once); False when
-    ``MAX_OBJECTS`` or ``MAX_VERTICES`` left some out."""
+    """Each scene object's data, parent, materials, modifiers and mesh positions; False if truncated."""
     sums, vertices, complete = {}, MAX_VERTICES, len(objects) <= MAX_OBJECTS
     for obj in islice(objects, MAX_OBJECTS):
         mesh = getattr(obj, "data", None) if getattr(obj, "type", "") == "MESH" else None
@@ -241,8 +260,7 @@ def _links(objects, links, budget):
             fits, complete = count <= vertices, complete and count <= vertices
             sums[mesh.session_uid] = _positions(mesh) if fits else None
             vertices -= count if fits else 0
-        links[obj.session_uid] = (
-            _get(obj, "data", True), _get(obj, "parent", True),
+        links[obj.session_uid] = (_get(obj, "data", True), _get(obj, "parent", True),
             tuple(_get(slot, "material", True) for slot in getattr(obj, "material_slots", ())),
             tuple((m.name, m.type, m.show_viewport, m.show_render) for m in getattr(obj, "modifiers", ())),
             sums.get(getattr(mesh, "session_uid", None)))
@@ -300,22 +318,21 @@ class SceneCheck:
 
     def __init__(self, window, *, deep=False):
         import bpy
-        data = getattr(bpy, "data", None)
         self.window, self.scene, self.deep = window, window.scene, deep
-        # Shallow checks on large scenes are faster via bulk foreach_get than building
-        # and diffing one Python dict entry per ID from C++ (view_check/large/no_handlers).
-        self._use_native = self.deep or data is None or len(getattr(data, "objects", ())) <= 200
-        self.before = self._read(data)
+        data = getattr(bpy, "data", None)
+        self.before = self._read(data, allow_native=self.deep or not _use_bulk_shallow(data), with_names=True)
+        self._used_native = "native_snapshot" in self.before
 
-    def _read(self, data):
+    def _read(self, data, *, allow_native=True, with_names=True):
         budget = _Budget()
-        native = (view_scene_check_native.try_snapshot(
-            self.scene, self.deep, MAX_OBJECTS, MAX_VERTICES, MAX_READS) if self._use_native else None)
-        if native is not None:
-            snap, native_complete = native
-            return {"native_snapshot": snap, "settings": _settings(self.scene, budget),
-                    "deep": self.deep, "complete": native_complete and not budget.exceeded}
-        inventory = _inventory(data)
+        if allow_native:
+            native = view_scene_check_native.try_snapshot(
+                self.scene, self.deep, MAX_OBJECTS, MAX_VERTICES, MAX_READS)
+            if native is not None:
+                snap, native_complete = native
+                return {"native_snapshot": snap, "settings": _settings(self.scene, budget),
+                        "deep": self.deep, "complete": native_complete and not budget.exceeded}
+        inventory = _inventory(data, with_names=with_names)
         objects = _objects(data, self.scene, self.deep, budget)
         reading = {"inventory": inventory, "settings": _settings(self.scene, budget), "objects": objects,
                    "deep": _deep(data, inventory, budget) if self.deep else {}}
@@ -330,8 +347,9 @@ class SceneCheck:
                 self.window.view_layer.update()  # What the restore tagged, and the handlers it runs, happen now.
             except (AttributeError, ReferenceError, RuntimeError):
                 pass
-        after = self._read(getattr(bpy, "data", None))
-        return {"changes": compare(self.before, after, own, getattr(self.scene, "session_uid", None)),
+        data = getattr(bpy, "data", None)
+        after = self._read(data, allow_native=self._used_native, with_names=self.deep)
+        return {"changes": compare(self.before, after, own, getattr(self.scene, "session_uid", None), data=data),
                 "complete": self.before["complete"] and after["complete"]}
 
 
@@ -343,9 +361,15 @@ def _kind(collection):
     return collection[:-2] if collection.endswith("shes") else collection[:-1]
 
 
-def _names(inventory, collection):
+def _names(inventory, collection, data=None):
     entry = inventory.get(collection)
-    return dict(zip(_uids(entry), entry[1])) if entry else {}
+    if not entry:
+        return {}
+    names = entry[1]
+    if names is None:
+        col = getattr(data, collection, None) if data is not None and entry[0] else None
+        names = tuple(col.keys()) if col is not None else ()
+    return dict(zip(_uids(entry), names))
 
 
 def _cells(native, columns, uids):
@@ -369,17 +393,16 @@ def _object_rows(reading):
     return rows
 
 
-def _added_removed(before, after):
+def _added_removed(before, after, data=None):
     added, removed = [], []
     for collection in COLLECTIONS:
         old, new = before.get(collection), after.get(collection)
-        if old is None or new is None or old == new:
+        if old is None or new is None or (old[0] == new[0] and old[2] == new[2]):
             continue
-        skip, old_ids, new_ids = old[2] | new[2], _names(before, collection), _names(after, collection)
-        added += ["%s %s" % (_kind(collection), name) for uid, name in new_ids.items()
-                  if uid not in old_ids and uid not in skip]
-        removed += ["%s %s" % (_kind(collection), name) for uid, name in old_ids.items()
-                    if uid not in new_ids and uid not in skip]
+        skip = old[2] | new[2]
+        old_ids, new_ids = _names(before, collection, data), _names(after, collection, data)
+        added += ["%s %s" % (_kind(collection), n) for uid, n in new_ids.items() if uid not in old_ids and uid not in skip]
+        removed += ["%s %s" % (_kind(collection), n) for uid, n in old_ids.items() if uid not in new_ids and uid not in skip]
     return added, removed
 
 
@@ -401,29 +424,29 @@ def _changed_blocks(before, after, bound):
     return changed
 
 
-def compare(before, after, own=(), bound=None):
+def compare(before, after, own=(), bound=None, *, data=None):
     """Readable differences, at most ``MAX_LISTED`` of each kind; ``bound``: the bound scene's session UID."""
     if "native_snapshot" in before and "native_snapshot" in after:
         return view_scene_check_native.compare_native(
-            before["native_snapshot"], after["native_snapshot"],
-            before["settings"], after["settings"], own, bound,
-            bool(before.get("deep") or after.get("deep")), MAX_LISTED, _differ)
-    added, removed = _added_removed(before["inventory"], after["inventory"])
-    changes = ["added " + label for label in added[:MAX_LISTED]]
-    changes += ["removed " + label for label in removed[:MAX_LISTED]]
-    own = set(own)
-    settings = [path for path in sorted(set(before["settings"]) | set(after["settings"]))
-                if path not in own and _differ(before["settings"].get(path), after["settings"].get(path))]
-    changes += ["scene setting " + path for path in settings[:MAX_LISTED]]
+            before["native_snapshot"], after["native_snapshot"], before["settings"], after["settings"],
+            own, bound, bool(before.get("deep") or after.get("deep")), MAX_LISTED, _differ)
+    added, removed = _added_removed(before["inventory"], after["inventory"], data=data)
+    changes = ["added " + label for label in added[:MAX_LISTED]] + ["removed " + label for label in removed[:MAX_LISTED]]
+    if before["settings"] != after["settings"]:
+        own = set(own)
+        keys = (sorted(before["settings"]) if before["settings"].keys() == after["settings"].keys()
+                else sorted(set(before["settings"]) | set(after["settings"])))
+        changes += ["scene setting " + p for p in [p for p in keys if p not in own and _differ(before["settings"].get(p), after["settings"].get(p))][:MAX_LISTED]]
     old, new = before["objects"], after["objects"]
-    if (any(old[key] != new[key] for key in ("matrices", "hidden", "links"))
-            or before["inventory"].get("objects") != after["inventory"].get("objects")):
+    old_obj_inv, new_obj_inv = before["inventory"].get("objects"), after["inventory"].get("objects")
+    if (old["matrices"] != new["matrices"] or old["hidden"] != new["hidden"] or old["links"] != new["links"]
+            or (old_obj_inv[0] if old_obj_inv else None) != (new_obj_inv[0] if new_obj_inv else None)):
         old_rows, new_rows = _object_rows(before), _object_rows(after)
-        names = {**_names(before["inventory"], "objects"), **_names(after["inventory"], "objects")}
-        moved = [names.get(uid, "?") for uid in old_rows.keys() | new_rows.keys()
-                 if _differ(old_rows.get(uid), new_rows.get(uid))]
+        names = {**_names(before["inventory"], "objects", data), **_names(after["inventory"], "objects", data)}
+        moved = [names.get(uid, "?") for uid in old_rows.keys() | new_rows.keys() if _differ(old_rows.get(uid), new_rows.get(uid))]
         changes += ["object " + name for name in sorted(moved)[:MAX_LISTED]]
-    changes += ["data-block " + name for name in sorted(_changed_blocks(before, after, bound))[:MAX_LISTED]]
+    if before["deep"] or after["deep"]:
+        changes += ["data-block " + name for name in sorted(_changed_blocks(before, after, bound))[:MAX_LISTED]]
     return changes
 
 

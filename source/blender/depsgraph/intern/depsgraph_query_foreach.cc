@@ -341,10 +341,11 @@ void deg_foreach_ancestor_ID(const Depsgraph *graph, const ID *id, DEGForeachIDC
  * node, whose original pointer the graph keeps valid while its relations are current. */
 static bool angelo_path_reads_current(const Depsgraph &graph, const OperationNode &op_node)
 {
-  if (!op_node.angelo_path_reads) {
+  const Vector<AngeloPathRead> *reads = graph.angelo_path_reads.lookup_ptr(&op_node);
+  if (reads == nullptr) {
     return true;
   }
-  for (const AngeloPathRead &read : *op_node.angelo_path_reads) {
+  for (const AngeloPathRead &read : *reads) {
     const IDNode *root_node = read.root.owner_id ? graph.find_id_node(read.root.owner_id) :
                                                    nullptr;
     if (root_node == nullptr || root_node->id_orig_session_uid != read.root.owner_id->session_uid)
@@ -492,10 +493,8 @@ bool deg_scene_component_depends_on_time(const Depsgraph &depsgraph,
     return false;
   }
 
-  std::queue<const Node *> queue;
-  Set<const Node *> nodes_already_scheduled;
-  queue.push(component_node);
-  nodes_already_scheduled.add_new(component_node);
+  std::queue<const LinkedNode *> queue;
+  Set<const LinkedNode *> nodes_already_scheduled;
 
   for (const OperationNode *operation_node : component_node->operations) {
     queue.push(operation_node);
@@ -503,11 +502,11 @@ bool deg_scene_component_depends_on_time(const Depsgraph &depsgraph,
   }
 
   while (!queue.empty()) {
-    const Node *current_node = queue.front();
+    const LinkedNode *current_node = queue.front();
     queue.pop();
 
     for (const Relation *relation : current_node->inlinks) {
-      const Node *from_node = relation->from;
+      const LinkedNode *from_node = relation->from;
       if (from_node == time_source_node) {
         return true;
       }

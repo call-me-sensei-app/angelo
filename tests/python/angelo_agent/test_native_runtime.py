@@ -174,7 +174,9 @@ class NativeRuntimeTests(unittest.TestCase):
                                                  # The working folder's text files (context_folder_write, 2.1.0).
                                                  "angelo_context_folder_write",
                                                  # A chat attachment copied where scripts read it (attachment_file, 2.2.0).
-                                                 "angelo_attachment_file"} | FLOW_NAMES | TEAM_NAMES | JOB_NAMES
+                                                 "angelo_attachment_file",
+                                                 # Read-only 3D viewport guide overlay for Coach mode (learn_guide_spec, 2.4.0).
+                                                 "angelo_coach_guide"} | FLOW_NAMES | TEAM_NAMES | JOB_NAMES
                             | RIG_NAMES | LIBRARY_NAMES)
 
     def test_read_only_policy_rejects_all_mutations(self):

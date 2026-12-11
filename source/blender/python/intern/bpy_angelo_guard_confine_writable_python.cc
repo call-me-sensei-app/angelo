@@ -53,6 +53,16 @@ static PyObject *guard_script_made(PyObject * /*self*/, PyObject *arg)
   return PyBool_FromLong(folders().agent_made(path));
 }
 
+/** `script_wrote(path)`: whether a confined script authored this file (by identity and path, never by bytes). */
+static PyObject *guard_script_wrote(PyObject * /*self*/, PyObject *arg)
+{
+  std::string path;
+  if (!text_argument(arg, path)) {
+    Py_RETURN_TRUE; /* Unreadable: fail closed. */
+  }
+  return PyBool_FromLong(folders().script_wrote(path));
+}
+
 bool writable::angelo_calling()
 {
   return !confined_now() && !frames_confined();
@@ -165,6 +175,8 @@ PyMethodDef writable_methods[] = {
      "one a script made), whatever Python state named it."},
     {"script_made", guard_script_made, METH_O,
      "script_made(path) -> bool: whether a confined script wrote, moved or linked the path."},
+    {"script_wrote", guard_script_wrote, METH_O,
+     "script_wrote(path) -> bool: whether a confined script authored the file (by identity and path, never bytes)."},
     {"unvouch_path", (PyCFunction)writable::guard_unvouch_path, METH_VARARGS,
      "unvouch_path(path, transient_only=False): forget a named path (narrowing); transient_only: one call's only."},
     {"script_set", guard_script_set, METH_VARARGS,
@@ -172,6 +184,15 @@ PyMethodDef writable_methods[] = {
      "Blender ID or made the ID. The type is the RNA type's identifier."},
     {"script_originated", guard_script_originated, METH_O,
      "script_originated(owner) -> bool: whether the given Blender ID originated in a confined script."},
+    {"derived_ineligible", guard_derived_ineligible, METH_O,
+     "derived_ineligible(owner) -> bool: whether the given Blender ID originated in a confined script or "
+     "was loaded from a .blend while agent origin was active (ineligible to derive S1 write roots)."},
+    {"asset_library_script_set", guard_asset_library_script_set, METH_O,
+     "asset_library_script_set(library) -> bool: whether the given UserAssetLibrary was added or "
+     "modified while agent origin was active."},
+    {"strip_script_set", guard_strip_script_set, METH_VARARGS,
+     "strip_script_set(strip, prop=None) -> bool: whether a confined script (or script-opened file picker) "
+     "created this specific Sequencer strip or set its given path property."},
     {"output_allowed_for", guard_output_allowed_for, METH_VARARGS,
      "output_allowed_for(path, owner, data, identifier) -> bool: whether a writer may write the path it read from "
      "the RNA data in the given Blender ID. Makes and records new files below accepted folders."},

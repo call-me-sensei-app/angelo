@@ -349,6 +349,70 @@ class GoTests(ControllerCase):
         self.assertTrue(fields["plan_choice"]["edited"])
         self.assertEqual(request_rows.persons_text(dict(fields, role="user", text=text)), "")
 
+    def test_r5_must5_failed_go_and_queued_send_preserve_plan_draft_mark(self):
+        """r5 MUST 5: failed Go and queued sends never clear or swap the composer's Plan Edit mark."""
+        from angelo_agent import drafts, request_rows
+        draft_text = "A modular kit\n1. Make one bay"
+        mark = S.edit_mark("call-1", PLAN, 1, draft=draft_text)
+        person(self.c.set_options, plan_draft=mark)
+
+        # Queued send (consumes_draft=False) neither inherits nor clears composer's plan_draft.
+        self.c._request_text = "Unrelated queued send"
+        self.c._consumes_plan_draft = False
+        try:
+            self.assertEqual(request_rows.request_fields(self.c), {})
+        finally:
+            self.c._consumes_plan_draft = True
+        self.assertEqual(self.c.state["options"].get("plan_draft"), mark)
+
+        # Failed Go preserves plan_draft even if request_fields ran before _send raised!
+        def fail_after_fields(controller, text):
+            controller._request_text = text
+            request_rows.request_fields(controller)
+            raise RuntimeError(Text("Backend unavailable"))
+
+        with patch.object(PC, "_send", fail_after_fields), self.assertRaises(PC.Refusal):
+            person(PC.go, self.c, "call-1", 1, "ASK", draft_text)
+        self.assertEqual(self.c.state["options"].get("plan_draft"), mark)
+        self.assertTrue(self.planning_now())
+
+        # restore_unsent MUST NOT overwrite plan_draft when composer already holds non-empty text.
+        self.c.unsent_draft = "Other failed text"
+        saved = {}
+        self.assertFalse(drafts.restore_unsent(
+            self.c, active=True, spaces=(SimpleNamespace(),), saved=saved,
+            read=lambda _s: (draft_text, len(draft_text)), write=lambda _s, _d: None))
+        self.assertEqual(self.c.state["options"].get("plan_draft"), mark)
+
+    def test_r5_must6_copied_path_uses_complete_tokens_not_prefix_substring(self):
+        """r5 MUST 6: /project/shot in a plan never matches /project/shot-final; separators & trailing slash match."""
+        path_plan = {
+            "summary": "Render shots",
+            "recommended": 0,
+            "questions": [],
+            "approaches": [{"title": "Render shots", "steps": ["Write to /project/shot"],
+                            "risks": [], "estimate": "1 min"}],
+        }
+        mark = S.edit_mark("call-p6", path_plan, 0)
+        self.assertTrue(S.marked(mark, "Export to /project/shot"))
+        self.assertTrue(S.marked(mark, "Export to /project/shot/"))
+        self.assertTrue(S.marked(mark, 'Export to "/project/shot"'))
+        self.assertFalse(S.marked(mark, "Export to /project/shot-final"))
+        self.assertFalse(S.marked(mark, "Export to /project/shot-final/frame.png"))
+        self.assertFalse(S.marked(mark, "Export to /project/shot2/out.glb"))
+        self.assertFalse(S.marked(mark, "Export to /project/shot/sub"))
+
+        win_plan = {
+            "summary": "Windows path",
+            "recommended": 0,
+            "questions": [],
+            "approaches": [{"title": "Windows path", "steps": [r"Export to C:\project\shot\mesh.glb"],
+                            "risks": [], "estimate": "1 min"}],
+        }
+        wmark = S.edit_mark("call-p6w", win_plan, 0)
+        self.assertTrue(S.marked(wmark, "Save to c:/project/shot/mesh.glb"))
+        self.assertFalse(S.marked(wmark, r"Save to C:\project\shot-final\mesh.glb"))
+
     def test_the_approval_control_ends_planning(self):
         person(self.c.set_options, approval="ASK")
         self.assertFalse(self.planning_now())

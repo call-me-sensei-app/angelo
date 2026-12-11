@@ -17,6 +17,7 @@
 #include <cstring>
 #include <optional>
 
+#include "BLI_fileops.hh"
 #include "BLI_iterator.hh"
 #include "BLI_listbase.hh"
 #include "BLI_map.hh"
@@ -1661,6 +1662,13 @@ CollectionExport *BKE_collection_exporter_add(Collection *collection, char *idna
 
   BLI_addtail(&collection->exporters, data);
   collection->active_exporter_index = collection->exporters.count() - 1;
+
+  if (BLI_angelo_agent_origin_active()) {
+    BLI_angelo_propagate_property_provenance(
+        0, collection->id.session_uid, "CollectionExport", "filepath");
+    BLI_angelo_propagate_property_provenance(
+        0, collection->id.session_uid, "CollectionExport", "directory");
+  }
 
   return data;
 }

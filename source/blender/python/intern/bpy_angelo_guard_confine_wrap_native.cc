@@ -18,8 +18,13 @@
 
 #include <Python.h>
 
+#include <cstddef>
+#include <cstring>
+#include <string>
+
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 
 namespace blender::angelo_guard {
 
@@ -59,22 +64,14 @@ int judge_entry_path(PyObject *value, bool write)
                                                                  PyBytes_AS_STRING(path), PyBytes_GET_SIZE(path));
   Py_DECREF(path);
   const char *utf8 = text ? PyUnicode_AsUTF8(text) : nullptr;
-  const Refusal refusal = utf8 ? folders().judge(utf8, write) : Refusal::Private;
+  const Refusal refusal = utf8 ?
+                             folders().judge(
+                                 utf8, write, -1, false, Change::Content, PathUse::Script, WriteIntent::NonExecutable) :
+                             Refusal::Private;
   Py_XDECREF(text);
   PyErr_Clear();
-  switch (refusal) {
-    case Refusal::Private:
-      return refuse(PRIVATE, "a native file entry point");
-    case Refusal::Startup:
-      return refuse(STARTUP, "a native file entry point");
-    case Refusal::ToolOutput:
-      return refuse(TOOL_OUTPUT, "a native file entry point");
-    case Refusal::Network:
-      return refuse(NETWORK, "a native file entry point");
-    case Refusal::None:
-      break;
-  }
-  return 0;
+  const char *reason = path_refusal_reason(refusal);
+  return reason ? refuse(reason, "a native file entry point") : 0;
 }
 
 static PyObject *path_entry_call(PyObject *index, PyObject *args, PyObject *kwargs)

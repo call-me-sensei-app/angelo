@@ -12,7 +12,7 @@ MAX_PNG_WORKERS = 3
 MAX_OFFSCREEN_POOL = 2
 
 _png_pool = None
-# (GPU context, window pointer, scene session_uid, width, height) -> offscreen, in a background Blender only
+# (GPU context, window session_uid, scene session_uid, width, height) -> offscreen, in a background Blender only
 # (``pool_key``). An offscreen keeps the draw state of the view it drew (its GPUViewport: framebuffers of the GPU
 # context it drew in, EEVEE's warm engine data: a pooled MATERIAL view draws in about half the time of a fresh one).
 # It is drawn, reused and freed only inside a draw scope (``draw_context``): the draw manager's viewport context,
@@ -143,11 +143,11 @@ def pool_key(window, width, height):
     if _scope_depth <= 0:
         return None
     context = gpu_context()
-    pointer, scene = getattr(window, "as_pointer", None), getattr(window, "scene", None)
+    window_uid, scene = getattr(window, "session_uid", None), getattr(window, "scene", None)
     uid = getattr(scene, "session_uid", None)
-    if context is None or not callable(pointer) or uid is None:
+    if context is None or not isinstance(window_uid, int) or uid is None:
         return None
-    return (context, pointer(), uid, width, height)
+    return (context, window_uid, uid, width, height)
 
 
 def _free(offscreen):

@@ -30,11 +30,22 @@ KEY_HINT = n_("Just shown: press again in a moment")
 TAB_HINT = n_("Press Tab to reach this button, then Return")   # Focus moved here without the person's key.
 HINT_SECONDS = 3.0
 _answering = threading.local()   # The unarmed press a surface's click is running for, and whether a grant refused it.
-_shown = {}      # region pointer -> ((x, y, width, height) in region pixels, until): the hints on screen.
-_texts = {}      # region pointer -> the hint shown there (``HINT`` for a press, ``KEY_HINT`` for a key).
-_owners = {}     # region pointer -> (window pointer, surface) of a hint shown via ``shown()`` for that surface.
-_last_region = [None]   # Most recent region pointer ``show()`` drew into (so ``shown()`` binds its owner).
+_shown = {}      # region session_uid -> ((x, y, width, height) in region pixels, until): the hints on screen.
+_texts = {}      # region session_uid -> the hint shown there (``HINT`` for a press, ``KEY_HINT`` for a key).
+_owners = {}     # region session_uid -> (window session_uid, surface) of a hint shown via ``shown()`` for that surface.
+_last_region = [None]   # Most recent region session_uid ``show()`` drew into (so ``shown()`` binds its owner).
 _handlers = {}   # (space type, region type) -> the draw handler that draws them there.
+
+
+def _spot_uid(spot):
+    """Resolve C's unarmed-press window address to its session number immediately, before anything holds it."""
+    if spot is None:
+        return None
+    import bpy
+    from . import live_windows
+    wm = getattr(getattr(bpy, "context", None), "window_manager", None)
+    window = live_windows.find(wm, live_windows.Address(spot[0]), live=False)
+    return None if window is None else (window.session_uid,) + tuple(spot[1:])
 
 
 def take(idname, digest):
@@ -46,7 +57,7 @@ def take(idname, digest):
         return None
     if agent_tool_scope.agent_acting():
         return None
-    return grant_authority.GUARD.unarmed(idname, digest)
+    return _spot_uid(grant_authority.GUARD.unarmed(idname, digest))
 
 
 def answer(idname, digest, function, *args, **kwargs):
@@ -96,7 +107,7 @@ def shown(spot, promise=None):
         from . import grant_focus
         window, surface, idname, value = promise
         if _last_region[0] is not None:
-            _owners[_last_region[0]] = (grant_focus._pointer(window), surface)
+            _owners[_last_region[0]] = (grant_focus._uid(window), surface)
         if len(spot) > 5 and spot[5] == "tab":
             from .grant_guard import value_digest
             grant_focus.promise(window, surface, idname, value_digest(value), region=_last_region[0])
@@ -107,15 +118,15 @@ def dismiss(window, surface):
     its promise is spent or invalidated, and redraw its region (Codex r11 MUST-2). Native draw-handler removal is
     always deferred to ``_expire`` so a dismissal during a draw callback never frees Blender's draw list mid-walk."""
     from . import grant_focus
-    pointer = grant_focus._pointer(window)   # A window or live_windows.Address; an untyped number raises.
+    uid = grant_focus._uid(window)   # A window or live_windows.Session; an untyped number or Address raises.
     gone = [region for region, owner in _owners.items()
-            if owner[1] == surface and (pointer is None or owner[0] == pointer)]
+            if owner[1] == surface and (uid is None or owner[0] == uid)]
     if gone:
         _drop(gone)
 
 
 def prune_windows(live):
-    """Drop any visible hints owned by windows no longer in ``live`` (pointer set); handler removal stays deferred."""
+    """Drop any visible hints owned by windows no longer in ``live`` (session UID set); handler removal stays deferred."""
     gone = [region for region, owner in _owners.items() if owner[0] not in live]
     if gone:
         _drop(gone)
@@ -188,25 +199,25 @@ def refused(idname):
 
 
 def show(spot):
-    """The hint on the control at ``spot`` (window, x, y, width, height in window pixels, and optionally whether a
+    """The hint on the control at ``spot`` (window_uid, x, y, width, height in window pixels, and optionally whether a
     key rather than a press came too soon) for ``HINT_SECONDS``."""
     import bpy
     from . import live_windows
-    window_pointer, x, y, width, height = spot[:5]
+    window_uid, x, y, width, height = spot[:5]
     kind = spot[5] if len(spot) > 5 else None
     text = TAB_HINT if kind == "tab" else KEY_HINT if kind else HINT
-    window = live_windows.find(bpy.context.window_manager, live_windows.Address(window_pointer))   # A spot's address.
+    window = live_windows.find(bpy.context.window_manager, live_windows.session(window_uid))
     if window is None:
         return
     cx, cy = x + width / 2, y + height / 2
     for area in live_windows.areas(window):
         for region in area.regions:
             if region.x <= cx < region.x + region.width and region.y <= cy < region.y + region.height:
-                pointer = region.as_pointer()
-                _shown[pointer] = ((x - region.x, y - region.y, width, height), time.monotonic() + HINT_SECONDS)
-                _texts[pointer] = text
-                _owners[pointer] = (window_pointer, None)
-                _last_region[0] = pointer
+                region_uid = region.session_uid
+                _shown[region_uid] = ((x - region.x, y - region.y, width, height), time.monotonic() + HINT_SECONDS)
+                _texts[region_uid] = text
+                _owners[region_uid] = (window_uid, None)
+                _last_region[0] = region_uid
                 key = (type(area.spaces.active), region.type)
                 if key not in _handlers:
                     _handlers[key] = key[0].draw_handler_add(_draw, (), region.type, 'POST_PIXEL')
@@ -249,20 +260,21 @@ def _remove_handlers():
 
 
 def showing():
-    """The hints on screen now, as region pointers (window fixtures read them)."""
+    """The hints on screen now, as region session numbers (window fixtures read them)."""
     now = time.monotonic()
-    return [pointer for pointer, (_rect, until) in _shown.items() if until > now]
+    return [region_uid for region_uid, (_rect, until) in _shown.items() if until > now]
 
 
 def _draw():
     import bpy
     region = bpy.context.region
-    found = _shown.get(region.as_pointer()) if region else None
+    region_uid = region.session_uid if region else None
+    found = _shown.get(region_uid) if region_uid is not None else None
     if found is None or found[1] <= time.monotonic():
         return
     from . import canvas_controls, chat_view
     from .ui_text import iface_
-    message = _texts.get(region.as_pointer(), HINT)
+    message = _texts.get(region_uid, HINT)
     canvas_controls.tip(chat_view, found[0], iface_(message), chat_view.ui_scale(),
                         region.width, region.height, allow_window=message == HINT)
 

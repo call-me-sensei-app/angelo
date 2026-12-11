@@ -92,7 +92,7 @@ static bool angelo_proxy_refused(const char *filepath)
     return true;
   }
   const BLI_FileGate *gate = BLI_fileops_gate_get();
-  return gate != nullptr && gate->refused(filepath, true);
+  return gate != nullptr && gate->refused(filepath, BLI_FileOperation::CreateFile, 0666);
 }
 
 static bool get_proxy_filepath(const MovieReader *anim,

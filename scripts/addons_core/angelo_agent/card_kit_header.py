@@ -34,12 +34,19 @@ def collapse_button(b, action, collapsed, size=CLOSE_SIZE):
     b.tip(action, None, EXPAND if collapsed else COLLAPSE, place=(x, side, side))
 
 
-def title_handle(b, action, height, buttons=2, size=CLOSE_SIZE, click=None):
+def title_handle(b, action, height, buttons=2, size=CLOSE_SIZE, click=None, *, card=None):
     """The title bar, from the card's top down ``height`` (card pixels) and left of its ``buttons`` header buttons, as
     a drag handle: a press there and a move drags the card (``card_host_input.dragged``); a press and a release without
     a move is ``click`` (an action of the card: a folded card's whole title row opens it, card_fold), or nothing.
     Added first, so the buttons over it win the press; it takes no keyboard focus (the chevron does what it does)."""
+    if not action or (card is not None and action == getattr(card, "drag_action", None)
+                      and not callable(getattr(card, "drag", None))):
+        if not click:
+            return
+        action, click = click, None
     width = b.width - buttons * (size * b.s + 4 * b.s) - 12 * b.s
+    if width <= 0 or height <= 0:
+        return
     list.insert(b.hits, 0, (0, 0, width, height, action, click))   # No Tab stop: Tagged.insert refuses a keyed one.
 
 

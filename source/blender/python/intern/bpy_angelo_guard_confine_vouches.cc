@@ -24,10 +24,14 @@
  */
 
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -41,6 +45,7 @@
 #include "bpy_angelo_guard_confine_vouches.hh"
 #include "bpy_angelo_guard_confine_links.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 
 #ifdef _WIN32
 static_assert(blender::angelo_guard::links::kWindowsFileAttributeReparsePoint ==
@@ -74,6 +79,7 @@ struct Entry {
   std::string setting;  /* Typed spelling, including a render pattern's trailing slash. */
   std::string document; /* A template's document path context. */
   bool changed = false; /* True when this typed edit changed the property from a different destination. */
+  std::optional<WriteRoot> write_root;
 };
 
 std::mutex lock;
@@ -86,6 +92,17 @@ std::vector<Entry>::iterator erase_entry(std::vector<Entry>::iterator it)
     typed_count.fetch_sub(1, std::memory_order_release);
   }
   return entries.erase(it);
+}
+
+void publish_exact_paths()
+{
+  std::vector<WriteRoot> roots;
+  for (const Entry &entry : entries) {
+    if (entry.write_root) {
+      roots.push_back(*entry.write_root);
+    }
+  }
+  publish_write_vouches(std::move(roots));
 }
 
 std::string parent_of(const std::string &key)
@@ -109,11 +126,19 @@ bool kept_for_the_process(const Entry &entry)
 }
 
 /** The oldest entries past KEPT go, never one kept for the process (`kept_for_the_process`). */
-void trim()
+bool trim()
 {
+  bool removed_vouch = false;
   for (auto it = entries.begin(); entries.size() > KEPT && it != entries.end();) {
-    it = kept_for_the_process(*it) ? it + 1 : erase_entry(it);
+    if (kept_for_the_process(*it)) {
+      ++it;
+    }
+    else {
+      removed_vouch |= it->write_root.has_value();
+      it = erase_entry(it);
+    }
   }
+  return removed_vouch;
 }
 
 bool inside(const std::string &key, const std::string &folder)
@@ -302,6 +327,8 @@ bool add(const std::string &key,
   if (key.empty() || facts.link) {
     return false;
   }
+  const bool exact = scope == Scope::Pick || scope == Scope::Typed;
+  auto write_root = exact ? make_write_vouch(key, tag, scope == Scope::Typed && folder) : std::nullopt;
   std::lock_guard<std::mutex> guard(lock);
   if (scope == Scope::Typed) { /* A property holds one value: what was typed before is no longer the target. */
     for (auto it = entries.begin(); it != entries.end();) {
@@ -324,14 +351,20 @@ bool add(const std::string &key,
     if (it->key == key && it->folder == folder && it->scope == scope && it->tag == tag) {
       it->recursive = it->recursive || recursive;
       it->facts = facts;
+      if (exact) {
+        it->write_root = std::move(write_root);
+        publish_exact_paths();
+      }
       return true;
     }
   }
-  entries.push_back(Entry{key, folder, recursive, scope, tag, facts, setting, document, changed});
+  entries.push_back(Entry{key, folder, recursive, scope, tag, facts, setting, document, changed, std::move(write_root)});
   if (scope == Scope::Typed) {
     typed_count.fetch_add(1, std::memory_order_release);
   }
-  trim();
+  if (trim() || exact) {
+    publish_exact_paths();
+  }
   return true;
 }
 
@@ -453,8 +486,10 @@ bool add_program(const std::string &key, const Facts &facts, const bool keep_cap
   if (programs >= PROGRAMS_KEPT) {
     return false; /* Never evicted to make room: a program past the bound is not recorded, so it does not run. */
   }
-  entries.push_back(Entry{key, false, false, Scope::Run, "", facts, {}, {}});
-  trim();
+  entries.push_back(Entry{key, false, false, Scope::Run, "", facts, {}, {}, false, std::nullopt});
+  if (trim()) {
+    publish_exact_paths();
+  }
   return true;
 }
 
@@ -472,20 +507,35 @@ bool program_changed(const std::string &key, const Facts &now)
 void forget(const std::string &key, bool folder, bool calls_only)
 {
   std::lock_guard<std::mutex> guard(lock);
+  bool removed_vouch = false;
   for (auto it = entries.begin(); it != entries.end();) {
     /* Never one kept for the process (a program's record, a fixed folder: `kept_for_the_process`): narrowing is
      * anyone's (a script's unvouch_path), and neither could be made again after a script region. */
     const bool match = it->key == key && it->folder == folder && !kept_for_the_process(*it) &&
                        (!calls_only || it->scope == Scope::Call);
+    removed_vouch |= match && it->write_root.has_value();
     it = match ? erase_entry(it) : it + 1;
+  }
+  if (removed_vouch) {
+    publish_exact_paths();
   }
 }
 
 void forget_scope(Scope scope)
 {
   std::lock_guard<std::mutex> guard(lock);
+  bool removed = false;
   for (auto it = entries.begin(); it != entries.end();) {
-    it = it->scope == scope ? erase_entry(it) : it + 1;
+    if (it->scope == scope) {
+      removed = true;
+      it = erase_entry(it);
+    }
+    else {
+      ++it;
+    }
+  }
+  if (removed && (scope == Scope::Pick || scope == Scope::Typed)) {
+    publish_exact_paths();
   }
 }
 
@@ -495,8 +545,18 @@ void forget_tag(const std::string &tag)
     return;
   }
   std::lock_guard<std::mutex> guard(lock);
+  bool removed = false;
   for (auto it = entries.begin(); it != entries.end();) {
-    it = (it->scope == Scope::Typed && it->tag == tag) ? erase_entry(it) : it + 1;
+    if (it->scope == Scope::Typed && it->tag == tag) {
+      removed = true;
+      it = erase_entry(it);
+    }
+    else {
+      ++it;
+    }
+  }
+  if (removed) {
+    publish_exact_paths();
   }
 }
 

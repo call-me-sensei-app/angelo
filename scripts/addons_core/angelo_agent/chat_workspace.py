@@ -103,13 +103,22 @@ def ensure(state_directory, identity):
     owned_paths.require_writable(parent(state_directory)).mkdir(parents=True, exist_ok=True, mode=0o700)
     owned_paths.require_writable(path).mkdir(exist_ok=True, mode=0o700)
     register(state_directory)
+    from . import write_roots
+    write_roots.ensure_chat_workspace(identity, path)
     return path
 
 
 def retire(identity):
     """The deleted chat ``identity`` runs nothing for itself any more (``script_confinement.retire_chat``)."""
     identity = chat_id(identity)
-    return script_confinement.retire_chat(identity) if identity is not None else False
+    if identity is None:
+        return False
+    retired = script_confinement.retire_chat(identity)
+    if not script_confinement.confined():
+        from . import write_refusal_notice, write_roots
+        write_roots.forget_chat(identity)
+        write_refusal_notice.forget_chat(identity)
+    return retired
 
 
 def parts(state_directory, identity, entry):
@@ -458,8 +467,7 @@ def moved_root(state_directory, root, relative=None, *, hints=(), recorded_at=No
                 return given
         except (OSError, ValueError):
             return given
-    candidates = []
-    recorded = []
+    candidates, recorded = [], []
     for move in moves(state):
         folder = _earlier_folder(state, move.get("folder"))
         if folder is None or folder.is_symlink() or folder.is_junction():
@@ -467,30 +475,23 @@ def moved_root(state_directory, root, relative=None, *, hints=(), recorded_at=No
         recorded.append((folder, move))
         if folder.is_dir():
             candidates.append((folder, move))
-    pool = candidates if candidates else recorded
+    pool = candidates or recorded
     if not pool:
         return given
     if isinstance(recorded_at, (int, float)):
-        eligible = [pair for pair in pool
-                    if isinstance(pair[1].get("moved"), (int, float)) and pair[1]["moved"] >= recorded_at]
-        rest = [pair for pair in pool if pair not in eligible]
+        eligible = [p for p in pool if isinstance(p[1].get("moved"), (int, float)) and p[1]["moved"] >= recorded_at]
+        rest = [p for p in pool if p not in eligible]
     else:
         eligible, rest = pool, []
     groups = [group for group in (eligible, rest) if group]
     probes = [probe for probe in (*hints, relative) if probe]
     if candidates:
-        for group in groups:
-            for probe in probes:
-                for folder, _move in group:
-                    if _safe_relative(folder, probe) is not None:
-                        return folder
-        if relative:
-            rel = Path(relative)
-            if not rel.is_absolute() and ".." not in rel.parts:
-                ancestors = [ancestor for ancestor in rel.parents if ancestor.parts]
-                for group in groups:
-                    for ancestor in ancestors:
-                        for folder, _move in group:
-                            if _safe_relative(folder, ancestor) is not None:
-                                return folder
+        rel = Path(relative) if relative else None
+        ancestors = [a for a in rel.parents if a.parts] if rel and not rel.is_absolute() and ".." not in rel.parts else []
+        for target_list in (probes, ancestors):
+            for group in groups:
+                for probe in target_list:
+                    for folder, _move in group:
+                        if _safe_relative(folder, probe) is not None:
+                            return folder
     return eligible[0][0] if eligible else pool[0][0]

@@ -91,11 +91,11 @@ class _Wheel:
     def __init__(self, context, area, region, centre, wheel, sticky, key, entered):
         from .card_view import View
         self.view = View()
-        self.window = context.window.as_pointer()
-        self.screen = context.window.screen.as_pointer()
-        self.scene = context.window.scene.as_pointer()
-        self.view_layer = context.window.view_layer.as_pointer()
-        self.area, self.region = area.as_pointer(), region.as_pointer()
+        self.window = context.window.session_uid
+        self.screen = context.window.screen.session_uid
+        self.scene = context.window.scene.session_uid
+        self.view_layer = context.window.view_layer.angelo_lifetime
+        self.area, self.region = area.session_uid, region.session_uid
         self.bounds = layout.safe_bounds(area, region)
         self.region_rect = (region.x, region.y, region.width, region.height)
         self.entered = entered
@@ -107,14 +107,14 @@ class _Wheel:
                       "sticky": sticky, "key": key, "keyboard": False}
 
     def owner(self, manager):
-        window = live_windows.find(manager, live_windows.Address(self.window))   # Held by address (as_pointer).
-        if (window is None or window.screen.as_pointer() != self.screen or
-                window.scene.as_pointer() != self.scene or window.view_layer.as_pointer() != self.view_layer):
+        window = live_windows.find(manager, live_windows.session(self.window))
+        if (window is None or window.screen.session_uid != self.screen or
+                window.scene.session_uid != self.scene or window.view_layer.angelo_lifetime != self.view_layer):
             return None
-        area = next((a for a in live_windows.areas(window) if a.as_pointer() == self.area and a.type == 'VIEW_3D'), None)
+        area = next((a for a in live_windows.areas(window) if a.session_uid == self.area and a.type == 'VIEW_3D'), None)
         if area is not None:
             for region in area.regions:
-                if region.as_pointer() == self.region and region.type == 'WINDOW':
+                if region.session_uid == self.region and region.type == 'WINDOW':
                     return window, area, region
         return None
 
@@ -151,7 +151,7 @@ class _Wheel:
         context = bpy.context
         if self.closed or context.window is None or context.area is None or context.region is None:
             return
-        if (context.window.as_pointer(), context.area.as_pointer(), context.region.as_pointer()) != \
+        if (context.window.session_uid, context.area.session_uid, context.region.session_uid) != \
                 (self.window, self.area, self.region) or not self.fits_owner(context.area, context.region):
             return
         import gpu
@@ -280,7 +280,7 @@ class ANGELO_OT_helper_wheel(Operator):
         session = self._session
         owner = session.owner(context.window_manager)
         if session.closed or owner is None or not session.fits_owner(*owner[1:]) or \
-                context.window is None or context.window.as_pointer() != session.window or \
+                context.window is None or context.window.session_uid != session.window or \
                 event.type == 'WINDOW_DEACTIVATE':
             session.close(owner)
             return {'CANCELLED', 'PASS_THROUGH'}
@@ -355,7 +355,7 @@ CLASSES = (ANGELO_OT_helper_wheel,)
 def state(window=None):
     """Visible wheel values for one window, used by the GUI fixtures."""
     window = bpy.context.window if window is None else window
-    session = _sessions.get(window.as_pointer()) if window is not None else None
+    session = _sessions.get(window.session_uid) if window is not None else None
     if session is None:
         return None
     data = session.state

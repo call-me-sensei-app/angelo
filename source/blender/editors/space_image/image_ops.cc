@@ -1878,6 +1878,11 @@ static wmOperatorStatus image_replace_exec(bContext *C, wmOperator *op)
   /* we can't do much if the filepath is longer than FILE_MAX :/ */
   STRNCPY(sima->image->filepath, filepath);
 
+  if (BLI_angelo_agent_origin_active()) {
+    BLI_angelo_propagate_property_provenance(
+        0, sima->image->id.session_uid, "Image", "filepath", sima->image->filepath);
+  }
+
   if (sima->image->source == IMA_SRC_GENERATED) {
     sima->image->source = IMA_SRC_FILE;
     BKE_image_signal(bmain, sima->image, &sima->iuser, IMA_SIGNAL_SRC_CHANGE);

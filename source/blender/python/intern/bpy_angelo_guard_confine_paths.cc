@@ -8,17 +8,24 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <mutex>
-#include <shared_mutex>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "BLI_fileops.hh"
 
+#include "bpy_angelo_guard_confine_git.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
+#include "bpy_angelo_guard_confine_winpath.hh"
 
 #ifdef _WIN32
 #  ifndef NOMINMAX
@@ -27,6 +34,7 @@
 #  include <io.h>
 #  include <windows.h>
 #else
+#  include <cerrno>
 #  include <fcntl.h>
 #  include <limits.h>
 #  include <sys/stat.h>
@@ -44,7 +52,7 @@ static std::wstring wide(const std::string &text)
   return result;
 }
 
-static std::string narrow(const std::wstring &text)
+std::string windows_utf8_from_wide(const std::wstring &text)
 {
   if (text.empty()) {
     return {};
@@ -105,7 +113,7 @@ std::optional<std::string> descriptor_path(int descriptor)
   if (!found) {
     return std::nullopt;
   }
-  return narrow(*found);
+  return windows_utf8_from_wide(*found);
 }
 
 std::optional<std::string> handle_path(const intptr_t handle)
@@ -117,17 +125,20 @@ std::optional<std::string> handle_path(const intptr_t handle)
   if (!found) {
     return std::string(); /* A file whose name can't be told: the caller fails closed. */
   }
-  return narrow(*found);
+  return windows_utf8_from_wide(*found);
 }
 
-std::optional<std::string> resolve(const std::string &path, int /*dir_fd*/)
+std::optional<std::string> resolve(const std::string &path,
+                                   int /*dir_fd*/,
+                                   ResolveTrace *trace,
+                                   const bool avoid_remote)
 {
+  resolve_reached_network = false;
   /* Windows has no folder descriptors: `dir_fd` is never set there. */
   if (path.size() >= 4 && (path[0] == '\\' || path[0] == '/') && path[1] == '?' && path[2] == '?' &&
       (path[3] == '\\' || path[3] == '/'))
   {
-    /* `\??\`: Win32 passes it to the system as an NT path (`\??\C:\x` is `C:\x`), while GetFullPathNameW reads it as
-     * root-relative (`C:\??\C:\x`): never judged as a place it doesn't open (the re-read of piece 10). */
+    /* Win32 opens `\??\C:\x` as a drive path, while GetFullPathNameW reads it as root-relative. */
     return std::nullopt;
   }
   const std::wstring input = wide(path);
@@ -137,19 +148,33 @@ std::optional<std::string> resolve(const std::string &path, int /*dir_fd*/)
     return std::nullopt;
   }
   full.resize(length);
+  if (trace) {
+    trace->spelling = windows_utf8_from_wide(strip_prefix(full));
+    while (trace->spelling.size() > 3 && trace->spelling.back() == '\\') {
+      trace->spelling.pop_back();
+    }
+  }
   if (dos_device(full)) {
     /* `nul`, `os.devnull`, `con`: a device, no file and no folder, whose final name the system can't give: itself.
      * Judged as that name (no root holds it), never failed closed as unresolvable (build3 head 23). */
-    return narrow(full);
+    return windows_utf8_from_wide(full);
   }
   if (!lookup_may_open(full)) {
     /* A remote name on a share nobody connected (a script's `\\host\share\x`, or a relative name under a share
      * the process runs in): opening any prefix of it would be the connection (review-confine-fixes-3cb71ae002d
      * MUST-1). Unresolved: every caller fails closed. */
+    resolve_reached_network = true;
     return std::nullopt;
   }
-  /* The longest prefix that exists resolves through the system (links, junctions, 8.3 names, case); the rest is
-   * appended as written: a new file's folder resolves. */
+  if (avoid_remote) {
+    const auto verdict = trace_links(full, trace); /* A strict write collects its trace in this same walk. */
+    if (verdict != links::Verdict::Safe) {
+      resolve_reached_network = verdict == links::Verdict::Network;
+      judged_unreadable = verdict == links::Verdict::Unreadable;
+      return std::nullopt;
+    }
+  }
+  /* Resolve the longest existing prefix through the system, including links and 8.3 names, then append the tail. */
   std::wstring head = full, tail;
   while (true) {
     HANDLE handle = open_any(head);
@@ -172,26 +197,12 @@ std::optional<std::string> resolve(const std::string &path, int /*dir_fd*/)
   while (!head.empty() && (head.back() == L'\\' || head.back() == L'/') && head.size() > 3) {
     head.pop_back();
   }
-  return narrow(head + tail);
-}
-
-static std::optional<Identity> identity_of(const std::string &path, bool folders_only)
-{
-  HANDLE handle = open_any(wide(path));
-  if (handle == INVALID_HANDLE_VALUE) {
-    return std::nullopt;
+  std::string resolved = windows_utf8_from_wide(head + tail);
+  if (trace && !avoid_remote && key(trace->spelling) != key(resolved)) {
+    trace_links(full, trace); /* With strict checks off, ordinary names need no reparse walk. */
   }
-  BY_HANDLE_FILE_INFORMATION info;
-  const bool ok = GetFileInformationByHandle(handle, &info);
-  CloseHandle(handle);
-  if (!ok || (folders_only && !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))) {
-    return std::nullopt;
-  }
-  return Identity(info.dwVolumeSerialNumber,
-                  (uint64_t(info.nFileIndexHigh) << 32) | uint64_t(info.nFileIndexLow));
+  return resolved;
 }
-
-static const char SEP = '\\';
 
 #else /* POSIX */
 
@@ -247,7 +258,55 @@ static std::string join(const std::vector<std::string> &parts)
   return result.empty() ? "/" : result;
 }
 
-std::optional<std::string> resolve(const std::string &path, int dir_fd)
+static void capture_ancestors(const std::string &resolved,
+                              const std::vector<std::string> &parts,
+                              const std::vector<PathInfo> &parents,
+                              ResolveTrace &trace)
+{
+  ResolvedAncestors &found = trace.resolved_ancestors.emplace();
+  found.chain.reserve(parents.size() + 1);
+  size_t length = resolved.size();
+  for (size_t i = parents.size(); i-- > 0;) {
+    const PathInfo &info = parents[i];
+    if (trace.write_info) {
+      trace.write_info->observe(info, length, i + 1 == parents.size());
+    }
+    if (info.kind != EntryKind::Missing && info.kind != EntryKind::Unreadable) {
+      found.chain.push_back(info.stamp.identity);
+      if (i == parents.size() - 1) {
+        found.entry = info.stamp.identity;
+      }
+      if (i + 2 == parents.size() && info.kind == EntryKind::Directory) {
+        trace.parent = info.stamp.identity;
+      }
+      if (trace.git && info.kind == EntryKind::Directory) {
+        trace.git->observe(std::string_view(resolved).substr(0, length), info.stamp);
+      }
+    }
+    length -= parts[i].size() + 1;
+  }
+  const PathInfo root = path_info("/", true); /* There is no component for the root in `parts`. */
+  if (trace.write_info) {
+    trace.write_info->observe(root, 1, parts.empty());
+  }
+  if (root.kind == EntryKind::Directory) {
+    found.chain.push_back(root.stamp.identity);
+    if (parts.empty()) {
+      found.entry = root.stamp.identity;
+    }
+    else if (parts.size() == 1) {
+      trace.parent = root.stamp.identity;
+    }
+    if (trace.git) {
+      trace.git->observe("/", root.stamp);
+    }
+  }
+}
+
+std::optional<std::string> resolve(const std::string &path,
+                                   int dir_fd,
+                                   ResolveTrace *trace,
+                                   const bool avoid_remote)
 {
   resolve_reached_network = false;
   std::string absolute = path;
@@ -270,8 +329,19 @@ std::optional<std::string> resolve(const std::string &path, int dir_fd)
     absolute = base + "/" + absolute;
   }
   std::vector<std::string> pending = split(absolute);
+  const auto requires_directory = [](const std::string_view spelling) {
+    const auto name = spelling.substr(spelling.rfind('/') + 1);
+    return name.empty() || name == "." || name == "..";
+  };
+  if (trace && trace->require_openable_parent) {
+    trace->open_requires_directory = requires_directory(absolute);
+  }
+  if (trace && std::find(pending.begin(), pending.end(), "..") == pending.end()) {
+    trace->spelling = join(pending);
+  }
   std::reverse(pending.begin(), pending.end());
   std::vector<std::string> current;
+  std::vector<PathInfo> parents;
   int links = 0;
   while (!pending.empty()) {
     const std::string name = pending.back();
@@ -279,28 +349,55 @@ std::optional<std::string> resolve(const std::string &path, int dir_fd)
     if (name == "..") {
       if (!current.empty()) {
         current.pop_back();
+        if (trace && trace->parent_identities) {
+          parents.pop_back();
+        }
       }
       continue;
     }
     std::vector<std::string> candidate_parts = current;
     candidate_parts.push_back(name);
     const std::string candidate = join(candidate_parts);
-    if (strict_lookups() && names_a_remote_file(candidate)) {
+    if ((strict_lookups() || avoid_remote) && names_a_remote_file(candidate)) {
       /* Under the automounter of every host (a link's target can lead there): even an lstat mounts, so connects to,
        * the host. Unresolved: every caller fails closed, and the judge says why (the network). With Strict script
-       * protection only (`strict_lookups`: a check per component, Ruling 17); the judge checks the whole name's text
-       * either way. */
+       * protection or when discovering startup aliases. The judge checks the whole name's text either way. */
       resolve_reached_network = true;
       return std::nullopt;
     }
     struct stat info;
     if (lstat(candidate.c_str(), &info) != 0) {
+      const int error = errno;
+      if (trace && trace->require_openable_parent && trace->open_path_error == 0 && !pending.empty()) {
+        trace->open_path_error = error;
+      }
       current.push_back(name); /* Does not exist: the rest as written. */
+      if (trace && trace->parent_identities) {
+        parents.push_back({error == ENOENT || error == ENOTDIR ? EntryKind::Missing : EntryKind::Unreadable});
+      }
       continue;
     }
     if (S_ISLNK(info.st_mode)) {
       if (++links > 64) {
         return std::nullopt;
+      }
+      if (trace) {
+        UnfollowedEntry entry{candidate, {}, pending.empty(), std::nullopt};
+        if (!parents.empty() && parents.back().kind == EntryKind::Directory) {
+          entry.parent = parents.back().stamp.identity;
+        }
+        size_t length = 0;
+        for (size_t i = 0; i < parents.size(); i++) {
+          const PathInfo &parent = parents[i];
+          length += current[i].size() + 1;
+          if (parent.kind != EntryKind::Missing) {
+            entry.parents.push_back(parent.stamp.identity);
+          }
+          if (trace->git && parent.kind == EntryKind::Directory) {
+            trace->git->observe(std::string_view(candidate).substr(0, length), parent.stamp);
+          }
+        }
+        trace->links.push_back(std::move(entry));
       }
       char target[PATH_MAX + 1];
       const ssize_t length = readlink(candidate.c_str(), target, PATH_MAX);
@@ -308,15 +405,27 @@ std::optional<std::string> resolve(const std::string &path, int dir_fd)
         return std::nullopt;
       }
       const std::string text(target, size_t(length));
+      if (trace && trace->require_openable_parent && pending.empty()) {
+        trace->open_requires_directory |= requires_directory(text);
+      }
       if (text[0] == '/') {
         current.clear();
+        parents.clear();
       }
       std::vector<std::string> more = split(text);
       std::reverse(more.begin(), more.end());
       pending.insert(pending.end(), more.begin(), more.end());
       continue;
     }
+    if (trace && trace->require_openable_parent && trace->open_path_error == 0 && !pending.empty() &&
+        !S_ISDIR(info.st_mode))
+    {
+      trace->open_path_error = ENOTDIR;
+    }
     current.push_back(name);
+    if (trace && trace->parent_identities) {
+      parents.push_back(path_info_from_stat(info));
+    }
   }
   std::string resolved = join(current);
   /* A descriptor's own path, as the system opens it (macOS /dev/fd/N; Linux /proc links resolved above). */
@@ -328,27 +437,19 @@ std::optional<std::string> resolve(const std::string &path, int dir_fd)
       return descriptor_path(atoi(resolved.c_str() + size));
     }
   }
+  if (trace && trace->parent_identities) {
+    capture_ancestors(resolved, current, parents, *trace);
+  }
   return resolved;
 }
 
-static std::optional<Identity> identity_of(const std::string &path, bool folders_only)
-{
-  struct stat info;
-  if (stat(path.c_str(), &info) != 0 || (folders_only && !S_ISDIR(info.st_mode))) {
-    return std::nullopt;
-  }
-  return Identity(uint64_t(info.st_dev), uint64_t(info.st_ino));
-}
-
-static const char SEP = '/';
-
 #endif
 
-std::string key(const std::string &resolved)
+std::string key(const std::string_view resolved)
 {
 #if defined(_WIN32) || defined(__APPLE__)
   /* These file systems ignore case; another Unicode spelling of an existing folder is caught by its identity. */
-  std::string result = resolved;
+  std::string result(resolved);
   std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) {
     return char(std::tolower(c));
   });
@@ -357,47 +458,8 @@ std::string key(const std::string &resolved)
 #  endif
   return result;
 #else
-  return resolved;
+  return std::string(resolved);
 #endif
-}
-
-std::optional<Identity> folder_identity(const std::string &path)
-{
-  return identity_of(path, true);
-}
-
-std::vector<Identity> ancestors(const std::string &resolved)
-{
-  std::vector<Identity> found;
-  std::string current = resolved;
-  for (int guard = 0; guard < 512; guard++) {
-    if (const std::optional<Identity> id = identity_of(current, false)) {
-      found.push_back(*id);
-    }
-    const size_t cut = current.find_last_of("/\\");
-    if (cut == std::string::npos) {
-      break;
-    }
-    std::string parent = current.substr(0, cut);
-#ifdef _WIN32
-    if (parent.size() == 2 && parent[1] == ':') {
-      parent += SEP;
-    }
-#endif
-    if (parent.empty()) {
-      parent = std::string(1, SEP);
-    }
-    if (parent == current) {
-      break;
-    }
-    current = parent;
-  }
-  return found;
-}
-
-std::optional<Identity> entry_identity(const std::string &path)
-{
-  return identity_of(path, false);
 }
 
 FILE *open_ungated(const std::string &path, const char *mode)

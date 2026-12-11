@@ -36,6 +36,26 @@ BYTEPLUS = {SUBMIT_LOST: n_("Angelo closed while sending this video to BytePlus,
             UPLOAD_LOST: n_("Angelo closed before this video was sent to BytePlus; nothing was billed"),
             RECONNECT: n_("Reconnect BytePlus in AI Providers to finish this video; its task is saved"),
             STOPPED_FOLLOWING: n_("Stopped following this video. BytePlus may still finish and bill it; its task ID is saved")}
+ALIBABA = {SUBMIT_LOST: n_("Angelo closed while sending this video to Alibaba Model Studio, so it may have been queued and billed. "
+                           "Check your Model Studio console; nothing was sent again"),
+           UPLOAD_LOST: n_("Angelo closed before this video was sent to Alibaba Model Studio; nothing was billed"),
+           RECONNECT: n_("Reconnect Alibaba Model Studio in AI Providers to finish this video; its task is saved"),
+           STOPPED_FOLLOWING: n_("Stopped following this video. Alibaba Model Studio may still finish and bill it; its task ID is saved")}
+HIGGSFIELD = {SUBMIT_LOST: n_("Angelo closed while sending this generation to Higgsfield, so it may have been queued and billed. "
+                              "Check your Higgsfield dashboard; nothing was sent again"),
+              UPLOAD_LOST: n_("Angelo closed before this generation was sent to Higgsfield; nothing was billed"),
+              RECONNECT: n_("Reconnect Higgsfield in AI Providers to finish this generation; its request is saved"),
+              STOPPED_FOLLOWING: n_("Stopped following this generation. Higgsfield may still finish and bill it; its request ID is saved")}
+SCENARIO = {SUBMIT_LOST: n_("Angelo closed while sending this image to Scenario, so it may have been queued and billed. "
+                            "Check your Scenario dashboard; nothing was sent again"),
+            UPLOAD_LOST: n_("Angelo closed before this image was sent to Scenario; nothing was billed"),
+            RECONNECT: n_("Reconnect Scenario in AI Providers to finish this image; its job is saved"),
+            STOPPED_FOLLOWING: n_("Stopped following this image. Scenario may still finish and bill it; its job ID is saved")}
+MAGNIFIC = {SUBMIT_LOST: n_("Angelo closed while sending this image to Magnific, so it may have been queued and billed. "
+                            "Check your Freepik dashboard; nothing was sent again"),
+            UPLOAD_LOST: n_("Angelo closed before this image was sent to Magnific; nothing was billed"),
+            RECONNECT: n_("Reconnect Magnific in AI Providers to finish this image; its task is saved"),
+            STOPPED_FOLLOWING: n_("Stopped following this image. Magnific may still finish and bill it; its task ID is saved")}
 # The same notices for a fal 3D model (fal_3d): they name what it is.
 MODEL_3D = {SUBMIT_LOST: n_("Angelo closed while sending this 3D model to fal, so it may have been queued and billed. "
                             "Check your fal dashboard; nothing was sent again"),
@@ -63,6 +83,14 @@ def _notice(asset, message):
     provider = job_provider(asset)
     if provider == "BytePlus":
         return BYTEPLUS[message]
+    if provider == "Alibaba Model Studio":
+        return ALIBABA[message]
+    if provider == "Higgsfield":
+        return HIGGSFIELD[message]
+    if provider == "Scenario":
+        return SCENARIO[message]
+    if provider == "Magnific":
+        return MAGNIFIC[message]
     if not provider and message in UNNAMED:
         return UNNAMED[message]
     if asset.get("kind") == "3D":
@@ -74,9 +102,10 @@ _next_resume = {}   # Asset id -> (monotonic time of its next resume, attempts s
 
 def tick(library, jobs, bind, make_thumbnail):
     """Resume and thumbnail work for the library; True when an asset changed (the caller redraws)."""
+    from .studio_service_routes import is_tracked_asset
     changed = False
-    for asset in list(library.assets.values()):   # fal's jobs: its videos and its 3D models (TRELLIS).
-        if not (asset.get("kind") == "VIDEO" or asset.get("mode") == "fal_api") or asset["id"] in jobs.active:
+    for asset in list(library.assets.values()):
+        if not is_tracked_asset(asset) or asset["id"] in jobs.active:
             continue
         try:
             changed = _tick_one(library, jobs, bind, asset, make_thumbnail) or changed
@@ -93,14 +122,14 @@ def _settle(library, record):
 
 
 def _tick_one(library, jobs, bind, asset, make_thumbnail):
-    from .fal_queue import handle_from
+    from . import studio_service_routes as routes
     from .studio_http import GenerationError
     from .studio_state import request_of
     status, identity = asset.get("status"), asset["id"]
     if status in RESUMABLE and asset.get("stopped_request") and asset["stopped_request"] == request_of(asset):
         _settle(library, dict(asset, status="stopped", error=_notice(asset, STOPPED_FOLLOWING)))   # The person's stop.
         return True
-    if status == "submitting" or (status in RESUMABLE and not (asset.get("fal") or asset.get("byteplus_task"))):
+    if status == "submitting" or (status in RESUMABLE and not routes.has_resumable_handle(asset)):
         _settle(library, dict(asset, status="failed", error=_notice(asset, SUBMIT_LOST)))
         return True
     if status == "uploading":
@@ -118,17 +147,13 @@ def _tick_one(library, jobs, bind, asset, make_thumbnail):
         return False
     _next_resume[identity] = (now + min(RESUME_MAX, RESUME_SECONDS * 2 ** attempts), attempts + 1)
     try:
-        if asset.get("byteplus_task"):
-            from .byteplus_video import task_id
-            task_id(asset["byteplus_task"])
-        else:
-            handle_from(asset.get("fal"), asset.get("model_id") or None)
+        routes.validate_resume_handle(asset)
     except GenerationError as error:
         _settle(library, dict(asset, status="failed", error=str(error)))
         return True
     try:
         binding = bind(asset.get("connection", ""))
-        if binding.service != ("seedream_api" if asset.get("byteplus_task") else "fal_api"):
+        if binding.service != routes.expected_resume_service(asset):
             raise ValueError("not the connection the request was made on")
     except (ValueError, RuntimeError):
         if asset.get("error") != _notice(asset, RECONNECT):
@@ -159,9 +184,10 @@ def stop_following(library, asset):
     neither a reload, which lays the job's older saved state over the record, nor another instance's older copy of
     the record resumes it; another request of the same record is not stopped, and a result that still arrives (another
     instance finishing it) is kept and shown (``studio_state._over_record``)."""
+    from .studio_service_routes import is_tracked_asset
     from .studio_state import request_of
     request = request_of(asset)
-    if (asset.get("kind") == "VIDEO" or asset.get("mode") == "fal_api") and asset.get("status") in RESUMABLE:
+    if is_tracked_asset(asset) and asset.get("status") in RESUMABLE:
         if request:
             library.keep_stop(asset["id"], request)   # First: a stop that can't be kept is reported, not half made.
         _settle(library, dict(asset, status="stopped", error=_notice(asset, STOPPED_FOLLOWING), stopped_request=request))

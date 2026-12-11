@@ -250,6 +250,11 @@ class Context : public compositor::Context {
     if (this->render_context()) {
       return false;
     }
+    if (flag_is_set(this->needed_side_effect_output_types(),
+                    compositor::SideEffectOutputTypes::PreviewOutput))
+    {
+      return false;
+    }
     return flag_is_set(this->get_render_data().compositor_cache_flags,
                        SCE_COMPOSITOR_CACHE_FRAMES);
   }
@@ -784,7 +789,9 @@ class Context : public compositor::Context {
       this->write_viewer(output_result);
     }
 
-    if (this->render_context()) {
+    const bool needs_preview_output = flag_is_set(
+        this->needed_side_effect_output_types(), compositor::SideEffectOutputTypes::PreviewOutput);
+    if (this->render_context() || needs_preview_output) {
       this->write_output(output_result);
     }
 

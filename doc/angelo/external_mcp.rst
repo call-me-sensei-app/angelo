@@ -5,28 +5,37 @@
 Angelo's MCP server for external AI apps
 ****************************************
 
-**Status: 2.0.1** (``feature/v2.0.1-mcp-agent``). It replaces 2.0.0's direct tools.
+**Status: 2.4.0** (direct typed tools, parallel external-subagent parts, background file mode, and specialist agent mode).
 
-An external AI app (Claude Code, Codex, Claude Desktop, Cursor, VS Code or any other MCP client) works with Angelo
-**only through Angelo's own agent**. Maintainer's direction (2026-11-18): Angelo's MCP is an interface to Angelo's
-agent, a sub-session the external agent starts and supervises, like a subagent. External agents never invoke tools
-directly; they see what Angelo's agent sees and steer it.
+An external AI app (Claude Code, Codex, Claude Desktop, Cursor, VS Code or any other MCP client) can work with Angelo in
+**three ways** over the same authenticated local MCP transport:
 
-So the server offers two kinds of tools and nothing else:
-
-* **Steering**: give Angelo's agent a task (``angelo_send``: it starts a turn, or steers or queues after the running
-  one), follow it (``angelo_status``), stop it, choose its model and effort, start a fresh conversation. Every scene
-  action is a step of Angelo's agent in the app's **External: <app>** conversation, with Angelo's instructions,
-  routing, checks, approvals, snapshots, Undo, goal mode and latency and cost work, on the person's own connection.
-* **Observation**: the conversation as Angelo's agent sees it (its replies, each tool call with its result, the
-  pictures it got), the scene observation its next turn would get, the viewport view, views from any angle, the
-  window's layout, the window's state and the conversation's usage. These read; they never
-  act, cost no model call and leave nothing in the file.
+* **Direct typed tools** (2.4.0, ``external_direct`` / ``external_mcp_direct``): call Angelo's closed typed 3D tools
+  directly (scene inspection, views, mesh/sculpt/UV/material/rig/animation edits, engine checks/exports,
+  ``angelo_attachment_file`` for human-granted context folders, and ``angelo_execute_python``) with **zero inner LLM
+  token overhead**. Calls use short ``o<n>`` handles and inferred revision bindings via ``IdentifierTable``, run through
+  ``Controller.request_tool`` with full Undo, snapshots, verification, and approval modes, and tag
+  ``angelo_execute_python`` with ``external-call/`` so external Python never inherits standing consent granted to
+  Angelo's built-in agent (exact-code human review is always required in Angelo).
+* **Parallel external-subagent parts** (2.4.0, ``external_parts`` / ``worker_direct_client``): open isolated
+  ``--background`` worker Blenders with ``angelo_part_open``, route worker-compatible direct tools concurrently via
+  ``part="<id>"`` (zero inner LLM, zero main-thread blocking), inspect with ``angelo_part_list``, and combine into the
+  main scene in one Undo step with ``angelo_part_merge`` (respecting Auto mode and snapshots; close with
+  ``angelo_part_close``).
+* **Specialist agent & observation** (2.0.1+, ``external_agent`` / ``external_visibility``): hand open-ended 3D work to
+  Angelo's own built-in agent (``angelo_send``, ``angelo_status``, ``angelo_read``, ``angelo_stop``, ``angelo_settings``,
+  ``angelo_new_chat``) and observe the scene, viewport, views, window layout, state, usage, and attached
+  ``context_folders`` (which carry forward read-only across document switches).
+* **Headless file mode** (``angelo_open_file``): ``mode="background"`` (2.4.0, macOS/Linux/Windows, works even while
+  Angelo's GUI is open) opens a lightweight ``--background`` worker for direct windowless tools on a safe working copy
+  (or explicit ``output`` / ``in_place``); ``mode="hidden"`` (default, macOS/Windows) launches a hidden Angelo window
+  for full agent/export workflows (``mcp_headless_window.rst``).
 
 The person stays in charge in Angelo's window: approvals, a goal's Start and Resume, widening the approval mode,
-consent and Undo are theirs. An app can stop its own conversation's turn, as the person's Stop does. macOS and
-Linux (``test_blender_external_mcp`` runs on both) and, since 2.2.0, Windows, where the local connection is a
-named pipe only the person's account can open (``external_cli.rst``, "Windows named pipe"); see `On Windows`_.
+consent and Undo are theirs. Workspace/chat-private tools (``DIRECT_EXCLUDED``) remain blocked, and organization
+policies (``AllowLocalCLIAccess``, ``AllowExternalApps``, ``ExternalApps``, ``AllowExternalAppSteering``,
+``RequireAskForEdits``, ``AllowAutoApproval``) apply to both direct calls and agent commands. macOS, Linux, and Windows
+(named pipe on Windows, ``external_cli.rst``).
 
 .. contents::
    :local:

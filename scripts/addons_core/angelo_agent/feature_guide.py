@@ -42,6 +42,15 @@ ENGINE_LINK_TOOLS_SENTENCE = (
     "engine's own request card to open an asset; PUSH, SAVE and CLOSE (approved) push the live update, save the asset "
     "for re-import and end the link, with each editor's acknowledgement.")
 
+# Coach Mode's 3D viewport reference overlay tool, appended in lookup() whenever this launch offers it.
+COACH_GUIDE_TOOL = "angelo_coach_guide"
+COACH_GUIDE_SENTENCE = (
+    "In Coach Mode, call angelo_coach_guide (deferred, read-only) to draw non-destructive 3D reference overlays in "
+    "the 3D Viewport (curves, ribbons, boxes, spheres, points, arrows, rings, highlight_object, or scalp-fitted "
+    "hair_preset FRONT_BANGS | SIDE_LOCKS | BACK_LAYER | BRAID_PATH) with optional HUD progress (steps, "
+    "current_step, shortcut), and action='measure_fit' to measure the person's manual geometry against the active "
+    "reference shape before advancing.")
+
 
 GUIDES = (
     Guide("engine_link", "Game engine live link (Godot, Unity, Unreal Engine)",
@@ -300,18 +309,23 @@ GUIDES = (
                                        {"title": "Separate boards", "steps": ["Make each board its own object"],
                                         "estimate": "about ten minutes"}],
                         "recommended": 0, "questions": ["Will it be exported to a game engine?"]}})),
-    Guide("learn", "Learn: how to do a step yourself",
-          "Shows how a person does by hand what Angelo's typed steps did, once the person turns it on for a chat; "
-          "it is off by default and then shows nothing. With it on, the steps of the latest request open with a card: "
-          "the command, the keys bound to it, where it is in the menus, the settings Angelo used and the mode it "
-          "needs; opening an earlier step shows its card too. Angelo reads these from the running app, so they are "
-          "the person's own keymap and interface language, which may differ from Blender's defaults.",
-          "Chat bar §1 (at the bottom of the menu), then Teach me as you work on its card, for that chat.",
-          "No tool: it is the person's own view setting, and Angelo builds each card from a step already made with "
-          "angelo_scene_program. A scripted step has no card. Nothing here changes what the agent is sent.",
+    Guide("learn", "Learn: Watch & Learn cards and Step-by-Step Guided Coach Mode",
+          "Two ways to learn 3D work manually in Angelo (off by default). Watch & Learn shows live how-to cards under "
+          "completed typed steps with the command, the person's own keymap shortcuts, menu trails (and Angelo UI card "
+          "paths for Angelo-native tools), target object names, selection rules, exact setting values and mode/F9 "
+          "hints. Step-by-Step Guided Coach Mode turns the chat read-only, reveals Manual controls out of Director "
+          "Mode, guides one manual step at a time with optional non-destructive 3D Reference Trace Overlays in the "
+          "3D Viewport, and inspects the person's manual edits before advancing.",
+          "Chat bar §1, or F3 > Learn, to switch between Off, Guide me step-by-step (Coach), and Teach as you work "
+          "(Watch & Learn cards).",
+          "Watch & Learn cards are built automatically from angelo_scene_program, angelo_apply_recipe, and accepted "
+          "previews using the running app's live RNA, keymap, and interface language. In Coach Mode the turn context "
+          "signals coaching and keeps the scene read-only so you guide one manual step at a time, draw 3D reference "
+          "shapes when spatial tracing helps, and verify each edit before moving on.",
           paths=(('Learn',),),
           menu=("learn",), doc="learn_mode", heading="Learn: how to do it yourself", requires=("angelo.learn",),
-          suggest="When the person asks how to do by hand something Angelo did or can do."),
+          suggest="When the person asks to learn how to do a 3D task manually step-by-step, trace a 3D guide, or see "
+                  "how to reproduce something Angelo did by hand."),
     Guide("base_meshes", "Base meshes and hands",
           "Start from one of Angelo's base meshes, or have the agent start from a rig's hands with Angelo's hand "
           "tools.",
@@ -391,5 +405,7 @@ def lookup(names, available_operators=None, engines=None):
                 entry["agent"] += " " + ENGINE_LINK_TOOLS_SENTENCE
             if engines is not None:
                 entry["this_computer"] = engines
+        if name in ("learn", "stylized_hair") and COACH_GUIDE_TOOL in TOOL_MAP:
+            entry["agent"] += " " + COACH_GUIDE_SENTENCE
         entries.append(entry)
     return {"features": entries}, found

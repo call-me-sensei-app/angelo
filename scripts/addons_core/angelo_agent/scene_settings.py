@@ -22,7 +22,7 @@ from .action_properties import PROPERTY_PATHS, SCENE, plain, setting_value, sett
 from .rna_rules import PROVEN_RUNTIME, PropertyPathError, resolve
 from .scene_read_values import label
 from .refusal_codes import coded
-from .rna_fields import property_declarations
+from .rna_fields import declaration_memo, property_declarations
 
 SCENE_PATHS = tuple(path for path, spec in PROPERTY_PATHS.items() if spec[0] == SCENE)
 # 3: view-layer collection visibility joined the digest; 4: timeline markers; 5: every admitted Cycles setting;
@@ -76,23 +76,34 @@ def proven_values(scene):
     return values
 
 
-# (segments, struct identifier, leaves) of every scene settings struct beyond the common paths, built once:
-# what rna_rules admits is fixed by the build's RNA (Python-defined settings are refused or proven above).
+# (declaration_generation, groups) of every scene settings struct beyond the common paths:
+# keyed by declaration_generation() so add-on registration/unregistration invalidates it.
 _GENERIC_GROUPS = None
 # Admitted scene roots another part of the binding covers (_generic_groups).
 UNREVISIONED_ROOTS = frozenset({"world", "frame_current"})
 
 
+def clear_caches():
+    """Clear cached generic scene settings groups (called on add-on unregister)."""
+    global _GENERIC_GROUPS
+    _GENERIC_GROUPS = None
+
+
 def _generic_groups():
     global _GENERIC_GROUPS
-    if _GENERIC_GROUPS is None:
+    from . import exact_fence
+    gen = exact_fence.declaration_generation()
+    if _GENERIC_GROUPS is None or gen is None or _GENERIC_GROUPS[0] != gen:
         import bpy
         from .rna_rules import SCENE_ROOTS, writable_groups
         # The World is covered whole by world_state; the common paths by raw_values; the current frame by every
         # program's bound frame (program_context), so a timeline move stays a recoverable frame-only change.
-        _GENERIC_GROUPS = tuple(writable_groups(bpy.types.Scene.bl_rna, SCENE_ROOTS - UNREVISIONED_ROOTS,
-                                                frozenset(SCENE_PATHS)))
-    return _GENERIC_GROUPS
+        groups = tuple(writable_groups(bpy.types.Scene.bl_rna, SCENE_ROOTS - UNREVISIONED_ROOTS,
+                                       frozenset(SCENE_PATHS)))
+        if gen is not None:
+            _GENERIC_GROUPS = (gen, groups)
+        return groups
+    return _GENERIC_GROUPS[1]
 
 
 def generic_values(scene):
@@ -159,13 +170,15 @@ def world_state(world):
                     "UNSUPPORTED") from error
 
 
-def settings_revision(scene):
+def settings_revision(scene, *, _raw=None):
     """Exact digest of the allow-listed settings and the World (64 hex characters, like object revisions)."""
     from .action_visibility import layer_rows
     from .anim_markers import revision_rows
     from .native_fingerprint import settings_storage
-    values, world, layers, markers = raw_values(scene), world_state(scene.world), layer_rows(scene), revision_rows(scene)
-    proven, generic = proven_values(scene), generic_values(scene)
+    with declaration_memo():
+        values = raw_values(scene) if _raw is None else _raw
+        world, layers, markers = world_state(scene.world), layer_rows(scene), revision_rows(scene)
+        proven, generic = proven_values(scene), generic_values(scene)
     stored = settings_storage(scene, [MAX_WORLD_ITEMS * 8], include_frame=False, required=False)
     payload = json.dumps([REVISION_VERSION, int(scene.session_uid), values, world, layers, markers, proven, generic, stored],
                          sort_keys=True, allow_nan=False, separators=(",", ":"))
@@ -194,7 +207,10 @@ def observe(window):
     """Read-only ``angelo_scene_settings`` result for the bound scene."""
     from . import scene_queries
     scene = window.scene
-    values = raw_values(scene)
+    with declaration_memo():
+        raw = raw_values(scene)
+        revision = settings_revision(scene, _raw=raw)
+    values = dict(raw)
     if values.get("camera") is not None:
         values["camera"] = scene_queries.object_handle(scene.camera)
     from .action_world import summary
@@ -208,7 +224,7 @@ def observe(window):
         except WorldGraphError:
             pass
     # "handle"/"revision" are the binding keys short identifiers shorten and resolve.
-    return {"handle": scene_handle(scene), "name": label(scene.name), "revision": settings_revision(scene),
+    return {"handle": scene_handle(scene), "name": label(scene.name), "revision": revision,
             "values": values, "unavailable_in_build": [path for path in SCENE_PATHS if path not in values],
             "world": summary(world, image), "world_users": world.users if world is not None else 0,
             "world_graph": world_graph_names(world), "world_shows": _world_shows(scene),

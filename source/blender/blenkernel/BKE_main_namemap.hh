@@ -18,6 +18,8 @@
  * - `BKE_main_namemap_` Should be used for functions in this file.
  */
 
+#include <optional>
+
 #include "BLI_compiler_attrs.hh"
 #include "BLI_string_ref.hh"
 
@@ -90,5 +92,20 @@ bool BKE_main_namemap_validate(Main &bmain);
  * This is typically only used in `do_versions` code to fix broken files.
  */
 bool BKE_main_namemap_validate_and_fix(Main &bmain);
+
+/**
+ * Angelo: lazy per-ID-type O(1) name lookup cache for #BKE_libblock_find_name and RNA
+ * `BlendData` collections.
+ */
+void BKE_main_id_name_lookup_clear(Main &bmain);
+void BKE_main_id_name_lookup_invalidate_type(Main &bmain, short id_type);
+void BKE_main_id_name_lookup_insert(Main &bmain, ID &id);
+void BKE_main_id_name_lookup_remove(Main &bmain, ID &id);
+void BKE_main_id_name_lookup_remove_by_name(
+    Main &bmain, short id_type, Library *lib, StringRef name, const ID *expected_id);
+ID *BKE_main_id_name_lookup_find(Main *bmain,
+                                 short id_type,
+                                 const char *name,
+                                 std::optional<Library *> lib);
 
 }  // namespace blender

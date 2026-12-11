@@ -1339,6 +1339,7 @@ static void sequencer_add_movie_strips_single_file(bContext *C,
       }
       return;
     }
+    BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_MovieStrip, "filepath");
     /* To standardize behavior, only let the first video stream among all files change FPS. */
     load_data->flags &= ~seq::SEQ_LOAD_MOVIE_SYNC_FPS;
     entries.append({strip, load_data->video_stream_start});
@@ -1352,6 +1353,7 @@ static void sequencer_add_movie_strips_single_file(bContext *C,
     if (strip == nullptr) {
       continue;
     }
+    BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_SoundStrip, "sound");
     double stream_start = 0.0;
     SoundStreamInfo info;
     if (BKE_sound_stream_info_get(bmain, load_data->path, sound_index, &info)) {
@@ -1592,6 +1594,7 @@ static void sequencer_add_sound_multiple_strips(bContext *C,
       BKE_reportf(op->reports, RPT_ERROR, "File '%s' could not be loaded", load_data->path);
     }
     else {
+      BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_SoundStrip, "sound");
       has_overlap |= seq_load_apply_generic_options_only_test_overlap(C, op, strip);
       strips_added.add(strip);
       load_data->start_frame += strip->right_handle(scene) - strip->left_handle();
@@ -1615,6 +1618,7 @@ static bool sequencer_add_sound_single_strip(bContext *C, wmOperator *op, seq::L
     BKE_reportf(op->reports, RPT_ERROR, "File '%s' could not be loaded", load_data->path);
     return false;
   }
+  BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_SoundStrip, "sound");
   seq_load_apply_generic_options(C, op, strip);
 
   return true;
@@ -1790,6 +1794,7 @@ static bool sequencer_add_image_sequence_force(bContext *C,
   char dirpath[sizeof(strip->data->dirpath)];
   BLI_path_split_dir_part(load_data.path, dirpath, sizeof(dirpath));
   seq::add_image_set_directory(strip, dirpath);
+  BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_ImageStrip, "directory");
 
   int i = 0;
   RNA_BEGIN (op->ptr, itemptr, "files") {
@@ -1835,6 +1840,7 @@ static bool sequencer_add_images(bContext *C, wmOperator *op, seq::LoadData &loa
     char dirpath[sizeof(strip->data->dirpath)];
     BLI_path_split_dir_part(load_data.path, dirpath, sizeof(dirpath));
     seq::add_image_set_directory(strip, dirpath);
+    BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_ImageStrip, "directory");
 
     /* Set `StripElem` filenames, one for each `ImageFrame` in this range, or if `use_placeholders`
      * is set, every frame between `offset` and `max_framenr` . */

@@ -16,12 +16,35 @@ class ImageData:
         self._name = name
         self._adjusted_name = None
         self._uri = None
+        self._hash = None
+        self._pending = False
+
+    def _set_data(self, data: bytes):
+        self._data = data
+        self._hash = None
+        self._pending = False
 
     def __eq__(self, other):
+        if self is other:
+            return True
+        if not isinstance(other, ImageData):
+            return False
+        if self._pending or other._pending:
+            return False
+        if len(self._data) != len(other._data):
+            return False
+        if self._hash is not None and other._hash is not None and self._hash != other._hash:
+            return False
         return self._data == other.data
 
     def __hash__(self):
-        return hash(self._data)
+        if self._pending:
+            return id(self)
+        h = self._hash
+        if h is None:
+            h = hash(self._data)
+            self._hash = h
+        return h
 
     def adjusted_name(self):
         regex_dot = re.compile(r"\.")

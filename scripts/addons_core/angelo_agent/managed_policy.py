@@ -64,6 +64,7 @@ KEYS = {
     "Organization": ("organization", "organization"),
     "EmailDomains": ("email_domains", "domains"),
     "AllowPersonalConnections": ("allow_personal_connections", "allow"),
+    "AllowPersonalMediaConnections": ("allow_personal_media_connections", "allow"),
     "AllowLocalCLIAccess": ("allow_local_cli_access", "allow"),
     "AllowExternalApps": ("allow_external_apps", "allow"),
     "ExternalApps": ("external_app_kinds", "apps"),
@@ -95,6 +96,7 @@ class Policy:
     organization: str = ""
     email_domains: tuple = ()
     allow_personal_connections: bool = True
+    allow_personal_media_connections: bool = True  # False: Media Studio & Flows use organization/team keys only.
     allow_local_cli_access: bool = True
     allow_external_apps: bool = True      # False: no app connected over Angelo's MCP may use it (app_policy).
     external_app_kinds: tuple | None = None    # The app kinds that may (app_policy.APPS); None: any.
@@ -112,6 +114,7 @@ class Policy:
     # The organization's own model servers (custom_endpoints.Endpoint, …), or None when the policy doesn't set them
     # (the console's then apply). Set, it wins over the console's, even when empty (endpoint_connections).
     custom_endpoints: tuple | None = None
+    scenario_project_id: str = ""   # Optional org-assigned Scenario project ID (per-team project scoping).
     keys: frozenset = frozenset()   # Keys a source set.
     sources: tuple = ()             # Where they came from, for the About text.
     problems: tuple = ()            # Managed keys whose values were unusable and applied restrictively.
@@ -130,6 +133,11 @@ class Policy:
     def team_only(self):
         """Only team connections may be used: personal ones are off, or a team sign-in is required first."""
         return not self.allow_personal_connections or self.require_team_sign_in
+
+    @property
+    def media_team_only(self):
+        """Only organization/team keys may be used in Media Studio and Generation Flows."""
+        return not self.allow_personal_connections or not self.allow_personal_media_connections or self.require_team_sign_in
 
     def locked(self, key):
         return key in self.keys
@@ -385,6 +393,7 @@ def reset(policy=None):
 CONTACT_ADMIN = n_("Contact your admin for access.")
 CONTACT_ADMIN_AT = n_("Contact your admin for access: {contact}")
 PERSONAL_OFF = n_("Your organization allows only its Angelo team connections.")
+PERSONAL_MEDIA_OFF = n_("Your organization allows only its Angelo team keys for Media Studio and Generation Flows.")
 SIGN_IN_REQUIRED = n_("Your organization requires signing in to its Angelo team first.")
 WRONG_ORGANIZATION = n_("Your organization requires a different Angelo team. Sign in again and choose it.")
 WRONG_EMAIL = n_("Your organization requires signing in with your work account ({domains}).")
@@ -427,10 +436,12 @@ def admit(policy, org_id, email):
     return None
 
 
-def personal_refusal(policy, team_signed_in):
+def personal_refusal(policy, team_signed_in, *, group=None):
     """Why a personal connection (a subscription or an API key) may not be used now, or None."""
     if not policy.allow_personal_connections:
         return off_reason(policy, "allow_personal_connections", PERSONAL_OFF)
+    if group == "GENAI" and not policy.allow_personal_media_connections:
+        return off_reason(policy, "allow_personal_media_connections", PERSONAL_MEDIA_OFF)
     if policy.require_team_sign_in and not team_signed_in:
         return Text(SIGN_IN_REQUIRED)
     return None

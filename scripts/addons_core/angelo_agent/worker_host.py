@@ -20,6 +20,7 @@ With ``ANGELO_WORKER_CHAT_HOST`` on (design A′, the default) the worker hosts 
 requests are refused. With it ``0`` everything above is unchanged.
 """
 
+from collections import OrderedDict
 import json
 import os
 import queue
@@ -30,9 +31,10 @@ import uuid
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard)
 from . import owned_paths, part_leases, private_roots
 from . import qa_environment  # The QA switches as this worker started (its probe child gets only those).
+from . import worker_host_vet as _host_vet
 from . import worker_refusals as refusals, worker_script, worker_values as values
 from .stale_binding import same as same_binding
-from .worker_pictures import carry as _carry, pictures_in as _references
+from .worker_host_vet import shadow_class
 
 EDIT_SECONDS = 240.0     # An approved edit's staging and commit; Angelo waits longer (remote_executor.EDIT_SECONDS).
 TURNS_KEPT = 8
@@ -43,26 +45,14 @@ STALE_APPROVAL = ("The worker's scene changed after this edit was approved, so i
 EDIT_TIMED_OUT = "The worker did not finish this edit within {seconds:.0f} s; the scene may hold part of it."
 
 
-def shadow_class(ui):
-    """``Controller`` that keeps the committed program's evidence (``capture_program``) for Angelo's completion."""
-    from . import program_completion
-
-    class ShadowController(ui.Controller):
-        worker_shadow = True   # A worker chat's calls on the lanes: discovery lists only its set (parallel_access).
-
-        def finish_tool(self, call, result, *, persist=True):
-            captures = self.__dict__.setdefault("captures", {})
-            if self.pending.get(call.id) is call and captures.get(call.id) is None:
-                captures[call.id] = program_completion.capture_program(self.native_jobs.get(call.id))
-            return super().finish_tool(call, result, persist=persist)
-    return ShadowController
-
-
 class WorkerHost:
     def __init__(self, ui, bpy, endpoint, part):
         self.ui, self.bpy, self.endpoint, self.part = ui, bpy, endpoint, str(part)
         self.inbox = queue.Queue()
         self.shadows, self.tables, self.turns = {}, {}, {}
+        self._deferred_credits = OrderedDict()
+        self._deferred_credit_bytes = 0
+        self._last_saved_identity = None
         self._shadow_type = shadow_class(ui)
         self.ended = False
         self.revision = 0   # Saves of the part so far: Angelo's live view reloads when it moves (live_layout).
@@ -152,21 +142,7 @@ class WorkerHost:
 
     def bind_identifiers(self, shadow, request):
         """The chat's observed handles (``remote_executor._identifiers``); False when this worker lacks them."""
-        from .identifiers import IdentifierTable
-        digest = request.get("identifiers_digest")
-        if "identifiers" in request:
-            value = request["identifiers"]
-            table = IdentifierTable.load(value, "worker") if value is not None else None
-            if value is not None and table is None:
-                error = ValueError("The chat's observed handles are not a valid table; nothing ran")
-                error.partial_changes_possible = False
-                raise error
-            self.tables[shadow.state["id"]] = (digest, table)
-        known = self.tables.get(shadow.state["id"])
-        if known is None or known[0] != digest:
-            return False
-        shadow._identifiers = known[1]
-        return True
+        return _host_vet.bind_identifiers(self, shadow, request)
 
     # Requests ------------------------------------------------------------------------------------------------------
 
@@ -182,12 +158,25 @@ class WorkerHost:
             if turn is not None:
                 turn.commit()
             return {"value": turn is not None}
+        if op == "credit_read":
+            return _host_vet.credit_reads(self, request)
         if op == "save":
             if request.get("if_dirty") and not self.bpy.data.is_dirty:
                 return {"value": None}   # Nothing unsaved: the part file is the document (a done worker stops).
-            return {"value": self.save(), "layout": self.layout(), "revision": self.revision}
+            saved = self.save()
+            return {"value": saved, "saved_identity": self._last_saved_identity,
+                    "layout": self.layout(), "revision": self.revision}
         if op == "layout":
             return {"layout": self.layout()}
+        if op == "vet_source":
+            return self.vet_source(
+                check_relative=bool(request.get("check_relative")),
+                source_dir=request.get("source_dir"),
+                state_directory=request.get("state_directory"),
+                reject_linked_libraries=bool(request.get("reject_linked_libraries")),
+                private_roots=request.get("private_roots"),
+                private_families=request.get("private_families"),
+            )
         if op == "switch_part":   # Another part for this warm worker (worker_switch).
             from .worker_switch import switch_part
             return switch_part(self, request.get("part"))
@@ -223,16 +212,7 @@ class WorkerHost:
         if op == "execute":
             if name in edits:
                 return self.edit(shadow, executor, request)
-            from .recovery_evidence import collect
-            from .view_spec import TOOL_NAME as VIEW
-            if refusals.draws(name):   # Drawn offscreen as the rail's picture is (the hosted path's views too).
-                self.gpu(request)
-                executor.observation_store = shadow.references
-            with collect() as records:
-                result = executor.execute(request["name"], request["arguments"])
-            if name == VIEW:
-                _carry(result, shadow.references)
-            return {"result": result, "evidence": records, "gpu_verdict": [True, ""] if name == VIEW else None}
+            return _host_vet.execute_read(self, shadow, executor, request)
         if op == "prepare_turn":
             from . import turn_context
             turn = turn_context.prepare(self.ui.main_window(), shadow.state["id"], message=request.get("message", ""))
@@ -254,7 +234,15 @@ class WorkerHost:
         refusals.admit(request.get("name"), arguments, refusals.in_worker)   # Angelo refuses it before its card first.
         script, serial = request.get("name") == worker_script.SCRIPT, worker_script.serial(self.ui)
         approved = values.decode(request.get("approved"))
-        fence = shadow.open_external_read()
+        # Only direct external sessions keep persistent shadow holds across edits; lane-routed
+        # chats (ANGELO_WORKER_CHAT_HOST=0) own turn-scoped recovery on the lead controller.
+        if request.get("direct"):
+            open_edit = getattr(shadow, "open_worker_edit", shadow.open_external_read)
+            close_edit = getattr(shadow, "close_worker_edit", shadow.close_external_read)
+        else:
+            open_edit = shadow.open_external_read
+            close_edit = shadow.close_external_read
+        fence = open_edit()
         call_id = "worker/" + uuid.uuid4().hex
         key = shadow.state["id"] + "/" + call_id
         answers, approved_once = [], False
@@ -300,77 +288,71 @@ class WorkerHost:
             result = answers[0] if answers else {"error_code": "UNKNOWN", "partial_changes_possible": True,
                                                  "error": EDIT_TIMED_OUT.format(seconds=EDIT_SECONDS)}
         finally:
-            shadow.close_external_read(fence)
+            close_edit(fence)
         captured = shadow.__dict__.get("captures", {}).pop(key, None)
         result, reloaded = worker_script.after(self, result, serial) if script else (result, None)
         if reloaded is not None:   # Another file's data is never saved as the part.
             return reloaded
         saved = self.save() if self.bpy.data.is_dirty or script and not worker_script.on_part(self) else None
         return {"result": result, "captured": values.encode_capture(captured), "saved": saved,
+                "saved_identity": self._last_saved_identity if saved else None,
                 "layout": self.layout() if saved else None, "revision": self.revision if saved else None}
 
     def save(self):
-        """The part file as it is now (no ``.blend1``, paths as they are); its path."""
+        """The part file as it is now (no ``.blend1``, paths as they are); its path.
+
+        Captures Blender's descriptor-backed ``document_file_identity.written()`` witness inside
+        ``save_post`` (never a racy post-save ``lstat`` of the path) so staged cleanup only ever
+        deletes the exact file Blender wrote.
+        """
+        from . import document_file_identity
         bpy = self.bpy
         paths = bpy.context.preferences.filepaths
         backups = paths.save_version
+        captured = []
+
+        def _capture_written(*_args):
+            info = document_file_identity.written(self.part)
+            if info is not None and getattr(info, "st_ino", 0):
+                captured[:] = [int(info.st_dev), int(info.st_ino)]
+
+        save_post = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "save_post", None)
+        if save_post is not None:
+            save_post.append(_capture_written)
         try:
             paths.save_version = 0
             with part_leases.leases_of(self).saving(self.part), bpy.context.temp_override(window=self.ui.main_window()):
                 owned_paths.require_writable(self.part)
                 result = bpy.ops.wm.save_as_mainfile(filepath=self.part, check_existing=False, relative_remap=False)
         finally:
+            if save_post is not None:
+                try:
+                    save_post.remove(_capture_written)
+                except ValueError:
+                    pass
             paths.save_version = backups
         if "FINISHED" not in result:
             raise RuntimeError("The worker could not save its part file")
+        self._last_saved_identity = captured if len(captured) == 2 else None
         self.revision += 1
         return self.part
 
     def layout(self):
-        """What the saved part shows at its top level, for Angelo's live view (``live_layout``), or None when it
-        cannot be read: the edit it follows already ran and saved, so it is never reported as failed for this, and
-        a worker still starts (break-it P1-5 L2)."""
-        from .live_layout import layout
-        from .worker_merge import view_state
-        try:
-            window = self.ui.main_window()
-            with self.bpy.context.temp_override(window=window):
-                depsgraph = self.bpy.context.evaluated_depsgraph_get()
-            # The view layer's visibility too: a merge appends the part's data, never its view layer (worker_merge).
-            return dict(layout(window.scene, self.revision, depsgraph),
-                        view=view_state(window.scene, window.view_layer))
-        except Exception as error:   # noqa: BLE001 - the live view waits for the next save instead.
-            print("Angelo worker: layout:", type(error).__name__, error)
-            return None
+        """What the saved part shows at its top level, for Angelo's live view (``live_layout``)."""
+        return _host_vet.layout(self)
+
+    def vet_source(self, *, check_relative=False, source_dir=None, state_directory=None,
+                   reject_linked_libraries=False, private_roots=None, private_families=None):
+        """Inspect the open document for scripted drivers, auto-run texts and unsafe external paths."""
+        return _host_vet.vet_source(
+            self, check_relative=check_relative, source_dir=source_dir, state_directory=state_directory,
+            reject_linked_libraries=reject_linked_libraries, private_roots=private_roots,
+            private_families=private_families,
+        )
 
     def thumbnail(self, shadow, executor, request):
-        """A picture of the part as it is now, for Angelo's session rail: ``angelo_view``'s own offscreen viewport
-        draw (the same code the model's views use), never a render. PNG bytes, and how long the draw took."""
-        import base64
-        from .view_spec import RESOLUTIONS
-        size = request.get("size") if request.get("size") in RESOLUTIONS else RESOLUTIONS[0]
-        shading = request.get("shading") if request.get("shading") in ("SOLID", "MATERIAL") else "SOLID"
-        scene = self.ui.main_window().scene
-        if not any(obj.visible_get() for obj in scene.objects):   # An empty part has no picture yet: nothing to frame.
-            return {"pictures": [], "draw_ms": 0.0, "size": size, "shading": shading, "empty": True}
-        self.gpu(request)
-        executor.observation_store = shadow.references
-        if request.get("fresh"):   # Measure a real draw: an unchanged scene is otherwise answered from view_cache.
-            from . import view_cache
-            view_cache.clear()
-        started = time.perf_counter()
-        result = executor.execute("angelo_view", {"views": ["ISO"], "shading": shading, "resolution": size})
-        seconds = time.perf_counter() - started
-        pictures = []
-        for reference in _references(result):
-            with open(reference["path"], "rb") as stream:
-                pictures.append(base64.b64encode(stream.read()).decode("ascii"))
-            shadow.references.discard_observation(reference)
-        answer = {"pictures": pictures, "draw_ms": round(seconds * 1000, 3), "size": size, "shading": shading,
-                  "gpu_verdict": [True, ""]}
-        if self.__dict__.pop("probe_ms", None) is not None:   # Once: what this worker's first picture spent on it.
-            answer["probe_ms"] = self.__dict__.get("last_probe_ms")
-        return answer
+        """A picture of the part as it is now, for Angelo's session rail."""
+        return _host_vet.thumbnail(self, shadow, executor, request)
 
     def gpu(self, request):
         """This worker draws offscreen, or the call fails with why (the worker and its chat go on): learnt once per
@@ -394,15 +376,7 @@ class WorkerHost:
 
     def checkpoint(self, request):
         """A request snapshot of this document into Angelo's store for the chat (``remote_executor``)."""
-        from . import native_programs
-        from .checkpoints import CheckpointStore
-        from .document_checkpoint import capture
-        staging = getattr(native_programs, "runtime_is_staging", native_programs.has_active_programs)
-        if staging():
-            raise RuntimeError("A program is still staging in the worker; its stage cannot be in a snapshot")
-        store = CheckpointStore(request["root"], request["session"])
-        return capture(self.bpy, store, self.ui.main_window(), self.part, capture_mode=request["capture_mode"],
-                       purpose=request.get("purpose", "request"))
+        return _host_vet.checkpoint(self, request)
 
 
 NO_GPU = ("This machine cannot draw offscreen pictures in a background Blender ({why}), so this worker draws none; "

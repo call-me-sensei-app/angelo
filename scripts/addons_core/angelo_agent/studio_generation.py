@@ -18,7 +18,7 @@ from . import owned_paths, shared_replace, studio_claims, studio_commits, thread
 from .references import image_type, MIME
 from .generative import GenerationBinding, require_route
 from .provider_errors import error_detail
-from .provider_registry import GEMINI_IMAGE_CONTROLS, SPECS
+from .provider_registry import GEMINI_IMAGE_CONTROLS, SPECS, service_mode
 from .studio_state import image_dimensions, atomic_json
 from .ui_text import n_
 # The transport moved to studio_http; these names stay importable from here.
@@ -64,13 +64,14 @@ def load_references(references, transport=request_bytes, cancel=None):
     return loaded
 
 
+def _meshy_is_t3(model):
+    return isinstance(model, str) and model.startswith("meshy-t3")
+
+
 def validate_generation(mode, model, prompt, options, references):
-    if mode == "fal_api":   # fal's image (fal_image) and 3D (fal_3d) models; video uses fal_video.validate.
-        from . import fal_3d, fal_image
-        if model in fal_image.MODELS:
-            fal_image.validate(model, prompt, options, references)
-        else:
-            fal_3d.validate(model, options, references, prompt)
+    mode = service_mode(mode) if mode in SPECS else mode
+    from . import studio_service_routes
+    if studio_service_routes.validate_service(mode, model, prompt, options, references):
         return
     spec = SPECS[mode]
     if model not in {m["id"] for m in spec["models"]}:
@@ -94,7 +95,8 @@ def validate_generation(mode, model, prompt, options, references):
         except (ValueError, TypeError):
             raise GenerationError(n_("Enter a whole-number target polygon count")) from None
         minimum = 48 if mode == "tripo_api" else 100
-        maximum = (50000 if model.startswith("P2-") else 1500000) if mode == "tripo_api" else 300000
+        maximum = ((50000 if model.startswith("P2-") else 1500000) if mode == "tripo_api"
+                   else 15000 if _meshy_is_t3(model) else 300000)
         if not minimum <= polycount <= maximum:
             raise GenerationError(n_("Target polygon count must be between {minimum} and {maximum}"), minimum=f"{minimum:,}", maximum=f"{maximum:,}")
         if not references and (not prompt.strip() or len(prompt) > (1024 if mode == "tripo_api" else 800)):
@@ -295,19 +297,29 @@ def generate(binding, model, prompt, options, references, directory, emit, cance
             body["prompt"] = prompt
         route = "/tasks/"
     else:
-        body = {"ai_model": model, "should_remesh": True, "target_polycount": polycount, "topology": "triangle"}
-        if not 100 <= polycount <= 300000:
-            raise GenerationError(n_("Meshy target polycount must be between 100 and 300,000"))
+        t3 = _meshy_is_t3(model)
+        limit = 15000 if t3 else 300000
+        if not 100 <= polycount <= limit:
+            raise GenerationError(n_("Meshy target polycount must be between 100 and {maximum}"), maximum=f"{limit:,}")
+        body = ({"ai_model": model, "topology": "quad", "target_polycount": polycount,
+                 "should_texture": textured, "enable_pbr": textured}
+                if t3 else {"ai_model": model, "should_remesh": True, "target_polycount": polycount, "topology": "triangle"})
         if loaded:
             data, mime = loaded[0]
             if mime not in MODEL_REFERENCE_MIMES:
                 raise GenerationError(n_("Meshy image-to-3D requires PNG or JPEG"))
-            body.update(image_url="data:" + mime + ";base64," + base64.b64encode(data).decode("ascii"),
-                        should_texture=textured, enable_pbr=textured)
+            body["image_url"] = "data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")
+            if not t3:
+                body.update(should_texture=textured, enable_pbr=textured)
         else:
             if len(prompt) > 800:
                 raise GenerationError(n_("Meshy prompts are limited to 800 characters"))
-            body.update(mode="preview", prompt=prompt)
+            if t3:
+                body["prompt"] = prompt
+                if textured:
+                    body["texture_model"] = "meshy-7"
+            else:
+                body.update(mode="preview", prompt=prompt)
         route = "/openapi/v1/image-to-3d/" if loaded else "/openapi/v2/text-to-3d/"
     result = binding_json(binding, endpoint, body, transport=transport)
     identity = task_identity(result.get("data", {}).get("task_id") if mode == "tripo_api" else result.get("result"))
@@ -337,7 +349,7 @@ def generate(binding, model, prompt, options, references, directory, emit, cance
             raise GenerationError(n_("The provider task did not succeed; inspect its task history before trying again"))
         if status not in {"success", "succeeded"}:
             continue
-        if mode == "meshy_api" and not loaded and textured and not refining:
+        if mode == "meshy_api" and not _meshy_is_t3(model) and not loaded and textured and not refining:
             # Both stages are disclosed in the Generate confirmation. Never
             # silently submit a second charged job just to make a thumbnail.
             body = {"mode": "refine", "preview_task_id": identity, "enable_pbr": True}
@@ -398,41 +410,19 @@ class StudioJobs:
     def start(self, asset, binding, options, references):
         """``references``: image references, or for a VIDEO asset its inputs ``{"first", "last", "references"}``."""
         require_route(asset["kind"], binding)   # Only a route the binding's own provider runs; nothing sent otherwise.
-        from . import fal_video
-        if asset["kind"] == "IMAGE" and binding.service == "fal_api":   # fal_image's models: fal's queue.
-            return self._run(asset, binding, {}, lambda directory, emit, cancel: fal_video.generate_image(
-                binding, asset["model_id"], asset["prompt"], dict(options), list(references), directory, emit, cancel,
-                self.transport))
-        if asset["kind"] == "3D" and binding.service == "fal_api":   # fal_3d's models: fal's queue, a GLB result.
-            return self._run(asset, binding, {}, lambda directory, emit, cancel: fal_video.generate_3d(
-                binding, asset["model_id"], dict(options), list(references), directory, emit, cancel, self.transport,
-                prompt=asset["prompt"]))
-        if asset["kind"] == "VIDEO" and binding.service == "seedream_api":   # Seedance on a BytePlus key.
-            from . import byteplus_video
-            return self._run(asset, binding, {}, lambda directory, emit, cancel: byteplus_video.generate(
-                binding, asset["model_id"], asset["prompt"], dict(options), dict(references), directory, emit, cancel,
-                self.transport))
-        if asset["kind"] == "VIDEO":   # On fal_api: require_route admits no other video binding.
-            return self._run(asset, binding, {}, lambda directory, emit, cancel: fal_video.generate(
-                binding, asset["model_id"], asset["prompt"], dict(options), dict(references), directory, emit, cancel,
-                self.transport))
+        from . import studio_service_routes
+        work = studio_service_routes.start_work(asset, binding, options, references, self.transport)
+        if work is not None:
+            return self._run(asset, binding, {}, work)
         return self._run(asset, binding, {}, lambda directory, emit, cancel: generate(
             binding, asset["model_id"], asset["prompt"], dict(options), list(references), directory, emit, cancel,
             self.transport))
 
     def resume(self, asset, binding):
-        """Follow a saved fal request again (a later session): status and result reads only, never a new submit."""
-        from . import fal_queue, fal_video
-        if asset.get("byteplus_task"):   # A BytePlus task (byteplus_video): its id is all a resume needs.
-            from . import byteplus_video
-            identity, finishing = byteplus_video.task_id(asset["byteplus_task"]), asset.get("status") == "finishing"
-            return self._run(asset, binding, {"byteplus_task": identity, "task_id": identity},
-                             lambda directory, emit, cancel: byteplus_video.follow(
-                                 binding, identity, directory, emit, cancel, self.transport, finishing=finishing))
-        handle = fal_queue.handle_from(asset.get("fal"), asset.get("model_id") or None)
-        persisted = {"fal": handle.saved(), "task_id": handle.request_id}
-        return self._run(asset, binding, persisted, lambda directory, emit, cancel: fal_video.follow(
-            binding, handle, directory, emit, cancel, self.transport, save=fal_video.saver(asset["kind"])))
+        """Follow a saved async media request again: status and result reads only, never a new submit."""
+        from . import studio_service_routes
+        persisted, work = studio_service_routes.resume_work(asset, binding, self.transport)
+        return self._run(asset, binding, persisted, work)
 
     def _run(self, asset, binding, persisted, work):
         from .fal_video import MonitoringPaused

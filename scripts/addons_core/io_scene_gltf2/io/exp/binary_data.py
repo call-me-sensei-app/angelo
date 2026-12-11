@@ -15,12 +15,37 @@ class BinaryData:
             raise TypeError("Data is not a bytes array")
         self.data = data
         self.bufferViewTarget = bufferViewTarget
+        self._hash = None
+        self._pending = False
+
+    def _set_data(self, data: bytes):
+        if not isinstance(data, bytes):
+            raise TypeError("Data is not a bytes array")
+        self.data = data
+        self._hash = None
+        self._pending = False
 
     def __eq__(self, other):
+        if self is other:
+            return True
+        if not isinstance(other, BinaryData):
+            return False
+        if self._pending or other._pending:
+            return False
+        if len(self.data) != len(other.data):
+            return False
+        if self._hash is not None and other._hash is not None and self._hash != other._hash:
+            return False
         return self.data == other.data
 
     def __hash__(self):
-        return hash(self.data)
+        if self._pending:
+            return id(self)
+        h = self._hash
+        if h is None:
+            h = hash(self.data)
+            self._hash = h
+        return h
 
     def set_extension(self, extension_name, extension_data):
         if not hasattr(self, 'extensions'):

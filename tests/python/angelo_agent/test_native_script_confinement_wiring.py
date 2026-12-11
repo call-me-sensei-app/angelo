@@ -7,12 +7,14 @@ Moved out of test_native_script_confinement.py, which runs the attacks themselve
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
+import re
 import sys
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "scripts/addons_core"))
+
 
 ADDON = HERE.parents[2] / "scripts/addons_core/angelo_agent"
 
@@ -49,6 +51,7 @@ class ConfinementWiringTests(unittest.TestCase):
         positions = [entry.index(step) for step in ordered]
         self.assertEqual(positions, sorted(positions))
 
+
     def test_installed_before_any_agent_script(self):
         for name in ("__init__.py", "headless_main.py"):
             with self.subTest(module=name):
@@ -77,9 +80,14 @@ class ConfinementWiringTests(unittest.TestCase):
             "python/intern/bpy_rna_callback.cc": ["BPY_angelo_guard_defer_if_confined(cb_func)"],
             "python/intern/bpy_operator_function.cc": ["BPY_angelo_guard_operator_refusal(C, ot, &ptr)"],
             "python/intern/bpy_rna.cc": ["BPY_angelo_guard_path_property_refusal(prop, param)"],
-            "windowmanager/intern/wm_jobs.cc": ["gate->enter(wm_job->angelo_confined)",
-                                                "wm_job->angelo_confined = gate->depth()"],
-            "imbuf/intern/writeimage.cc": ["gate->refused(filepath, true)"],
+            "windowmanager/intern/wm_jobs.cc": ["gate_->enter_job(pin)",
+                                                "wm_job->angelo_pending_pin = gate->capture_job()",
+                                                "wm_job->angelo_run_pin = wm_job->angelo_pending_pin",
+                                                "const ConfinedJobScope confinement(wm_job->angelo_run_pin);"],
+            "imbuf/intern/writeimage.cc": ["gate->refused(filepath, BLI_FileOperation::CreateFile, 0666)"],
+            "imbuf/movie/intern/movie_write.cc": ["gate->refused(filepath, BLI_FileOperation::CreateFile, 0666)"],
+            "imbuf/movie/intern/movie_proxy_indexer.cc": ["gate->refused(filepath, BLI_FileOperation::CreateFile, 0666)"],
+            "sequencer/intern/strip_add.cc": ["gate->refused(filepath_abs, BLI_FileOperation::Read, 0)"],
         }
         for name, needles in pins.items():
             text = (source / name).read_text(encoding="utf-8")
@@ -106,7 +114,6 @@ class ConfinementWiringTests(unittest.TestCase):
         self.assertLess(install.index("BPY_angelo_guard_confine_install();"),
                         install.index("status = Py_InitializeFromConfig(&config);"), "before Python starts")
         fileops = (source / "blenlib/intern/fileops_c.cc").read_text(encoding="utf-8")
-        import re
         for function in ("BLI_fopen", "BLI_gzopen", "BLI_open", "BLI_open_replacing", "BLI_rename",
                          "BLI_rename_overwrite", "BLI_path_move", "BLI_delete", "BLI_delete_soft", "BLI_copy",
                          "BLI_file_touch", "BLI_dir_create_recursive"):
@@ -115,6 +122,19 @@ class ConfinementWiringTests(unittest.TestCase):
                 self.assertTrue(bodies, "defined")
                 for body in bodies:
                     first = body.split("\n", 3)[0] + body.split("\n", 3)[1]
+                    if function == "BLI_open" and "file_gate_open_descriptor" in first:
+                        self.assertLess(body.index("return file_gate_open_descriptor(filepath, oflag, pmode)"),
+                                        body.index("gate_refuses_open(filepath, oflag, pmode)"))
+                        self.assertLess(body.index("gate_refuses_open(filepath, oflag, pmode)"),
+                                        body.index("return open(filepath, oflag, pmode)"))
+                        continue
+                    if function in ("BLI_fopen", "BLI_gzopen") and "file_gate_open_descriptor" in body:
+                        self.assertLess(body.index("file_gate_open_descriptor(filepath, oflags, 0666)"),
+                                        body.index("gate_refuses_stream(filepath, mode)"))
+                        raw_open = "return fopen(filepath, mode)" if function == "BLI_fopen" else "return gzopen(filepath, mode)"
+                        self.assertLess(body.index("gate_refuses_stream(filepath, mode)"),
+                                        body.index(raw_open))
+                        continue
                     # A move asks as a move: both names as writes, and no folder holding a link (head-7 M6).
                     if function in ("BLI_path_move", "BLI_copy"):
                         # The target is named first (a folder gets the source's name), then asked; both systems ask
@@ -122,7 +142,8 @@ class ConfinementWiringTests(unittest.TestCase):
                         acted = next(body.index(call) for call in ("MoveFileW(", "CopyFileW(", "recursive_operation(")
                                      if call in body)
                         asked = "gate_refuses_move(" if function == "BLI_path_move" else \
-                            "gate_refuses(path_dst_with_filename, true)"
+                            "gate_refuses(path_src, BLI_FileOperation::Read, 0)" if "recursive_operation(" in body else \
+                            "gate_refuses(path_dst_with_filename, BLI_FileOperation::Copy, 0)"
                         self.assertLess(body.index(asked), acted)
                         if function == "BLI_copy" and "recursive_operation(" in body:
                             # Judged before anything looks at the source; the folder test follows nothing
@@ -137,21 +158,58 @@ class ConfinementWiringTests(unittest.TestCase):
                     expected = "gate_refuses_move(" if function in ("BLI_rename", "BLI_rename_overwrite") else \
                         "BLI_fileops_gate_refuses_trash(" if function == "BLI_delete_soft" else \
                         "gate_refuses_structure(" if function in ("BLI_delete", "BLI_dir_create_recursive") else \
-                        "gate_refuses("
+                        "gate_refuses_stream(" if function in ("BLI_fopen", "BLI_gzopen") else \
+                        "gate_refuses_open(" if function == "BLI_open" else "gate_refuses("
                     self.assertIn(expected, first)
         pre = re.search(r"static int copy_callback_pre\([^)]*\)\n\{\n(.*?)\n\}", fileops, re.S).group(1)
         self.assertLess(pre.index("file_gate->confined()"), pre.index("mkdir(to"))   # No folder copied for a script.
         move = re.search(r"static bool gate_refuses_move\([^)]*\)\n\{\n(.*?)\n\}", fileops, re.S).group(1)
         # What the move carries first (a refused move notes nothing), then both names as changes of the folders.
-        self.assertIn("return gate_refuses_carrying(from) || gate_refuses_structure(from) || "
-                      "gate_refuses_structure(to);", move)
+        self.assertIn("return gate_refuses_carrying(from) || gate_refuses_structure(from, BLI_FileOperation::Remove) ||"
+                      "\n         gate_refuses_structure(to, BLI_FileOperation::WriteExisting);", move)
         trash = re.search(r"bool BLI_fileops_gate_refuses_trash\([^)]*\)\n\{\n(.*?)\n\}", fileops, re.S).group(1)
-        self.assertIn("gate_refuses_carrying(path) || gate_refuses_structure(path)", trash)   # The trash is a move.
+        self.assertIn("gate_refuses_carrying(path) || gate_refuses_structure(path, BLI_FileOperation::Remove)", trash)
+        self.assertIn("file_gate->confined && file_gate->confined()", trash)
         carrying = re.search(r"static bool gate_refuses_carrying\([^)]*\)\n\{\n(.*?)\n\}", fileops, re.S).group(1)
         structure = re.search(r"static bool gate_refuses_structure\([^)]*\)\n\{\n(.*?)\n\}", fileops, re.S).group(1)
-        self.assertLess(structure.index("file_gate->folders_changed();"), structure.index("gate_refuses(path, true)"))
+        self.assertLess(structure.index("file_gate->folders_changed();"),
+                        structure.index("gate_refuses(path, operation, mode)"))
         self.assertIn("file_gate->move_refused(from)", carrying)
 
+    def test_the_file_gate_requires_an_operation_and_mode(self):
+        source = HERE.parents[2] / "source/blender"
+        header = (source / "blenlib/BLI_fileops.hh").read_text(encoding="utf-8")
+        gate = header.split("struct BLI_FileGate {", 1)[1].split("\n};", 1)[0]
+        # Every gate call must type-check against this signature, including callers in optional builds.
+        self.assertEqual(re.findall(r"\brefused\s*\(([^)]*)\)\s*const", gate),
+                         ["const char *path, BLI_FileOperation operation, int mode"])
+        self.assertIn("bool (*path_refused)(const char *path, BLI_FileOperation operation, int mode);", gate)
+        fileops = (source / "blenlib/intern/fileops_c.cc").read_text(encoding="utf-8")
+        self.assertIn("file_gate->refused(path, operation, mode)", fileops)
+        self.assertIn("gate_refuses_structure(dirname, BLI_FileOperation::CreateDirectory, directory_creation_mode)",
+                      fileops)
+        self.assertIn("mkdir(dirname, directory_creation_mode)", fileops)
+        call = re.compile(rb"(?:->|\.)\s*refused\s*\(((?:[^();]|\([^()]*\))*)\)")
+        for path in source.rglob("*"):
+            if path.suffix not in {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"}:
+                continue
+            native = path.read_bytes()
+            if b"BLI_FileGate" in native or b"BLI_fileops_gate_get" in native:
+                for match in call.finditer(native):
+                    arguments = re.sub(rb"\([^()]*\)", b"", match[1])
+                    self.assertEqual(arguments.count(b","), 2, (path, match[0]))
+
+    def test_native_descriptor_writes_open_relative_to_the_judged_parent(self):
+        source = HERE.parents[2] / "source/blender/python/intern"
+        gate = (source / "bpy_angelo_guard_confine_file_gate.cc").read_text(encoding="utf-8")
+        open_descriptor = gate.split("static int gate_open_descriptor(", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(open_descriptor.index("!confined_now()"),
+                        open_descriptor.index("folders().prepare_write_open(path, parent)"))
+        self.assertLess(open_descriptor.index("folders().prepare_write_open(path, parent)"),
+                        open_descriptor.index("parent.open_file()"))
+        parent = (source / "bpy_angelo_guard_confine_write_parent.cc").read_text(encoding="utf-8")
+        self.assertIn("openat(fd_, leaf_.c_str(),", parent)
+        self.assertLess(parent.index("opened.stamp.identity != entry_.stamp.identity"), parent.index("ftruncate(fd"))
     def test_operators_that_reload_the_add_ons_are_refused(self):
         """read_factory_settings and read_homefile naming an app template run ``addon_utils.reset_all()`` inside the
         region, whose end puts the old classes back and breaks every add-on (the 2.0.0 Windows and Linux legs of
@@ -162,7 +220,7 @@ class ConfinementWiringTests(unittest.TestCase):
                       (ADDON / "script_confinement_blender.py").read_text(encoding="utf-8"))
         source = HERE.parents[2] / "source/blender/python/intern"
         self.assertIn('"WM_OT_read_factory_settings"',
-                      (source / "bpy_angelo_guard_confine.cc").read_text(encoding="utf-8"))
+                      (source / "bpy_angelo_guard_confine_module.cc").read_text(encoding="utf-8"))
         ops = (source / "bpy_angelo_guard_confine_ops.cc").read_text(encoding="utf-8")
         self.assertIn('STREQ(ot->idname, "WM_OT_read_homefile")', ops)
         self.assertIn('RNA_struct_find_property(ptr, "app_template")', ops)
@@ -186,9 +244,18 @@ class ConfinementWiringTests(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertIn(needle, (source / name).read_text(encoding="utf-8"))
         ops = (source / "python/intern/bpy_angelo_guard_confine_ops.cc").read_text(encoding="utf-8")
-        self.assertIn('RNA_struct_find_property(ptr, "check_existing")', ops)
+        operator = ops[ops.index("const char *BPY_angelo_guard_operator_refusal("):]
+        operator = operator[:operator.index("\n}\n")]
+        writer = (source / "python/intern/bpy_angelo_guard_confine_writer_ops.cc").read_text(encoding="utf-8")
+        writer = writer[writer.index("const char *writer_refusal(PointerRNA *ptr)"):]
+        writer = writer[:writer.index("\n}\n")]
+        self.assertLess(writer.index('RNA_struct_find_property(ptr, "check_existing")'),
+                        writer.index("RNA_property_boolean_get_default(ptr, check)"))
+        self.assertLess(writer.index("RNA_property_boolean_get_default(ptr, check)"),
+                        writer.index("angelo_may_write(value.c_str())"))
         # Angelo's own calls only (its package's code on the stack), every writer by check_existing.
-        self.assertLess(ops.index("if (!angelo_on_stack()) {"), ops.index("const char *refusal = writer_refusal(ptr);"))
+        self.assertLess(operator.index("if (!angelo_on_stack()) {"),
+                        operator.index("const char *refusal = writer_refusal(ptr);"))
         # The re-review: a browser an agent opened names nothing; an NTFS stream on a named name refuses (Windows).
         # One predicate for the browser's tag, its refusal and popups (the re-read of 9dcfb883ebb, SHOULD-2).
         self.assertEqual(wm.count("handler->angelo_from_agent = BPY_angelo_guard_thread_confined() || "
@@ -253,7 +320,7 @@ class ConfinementWiringTests(unittest.TestCase):
         self.assertNotIn("if (angelo_job == nullptr) {", pool, "no early return keeps the stealing thread's job")
         self.assertIn("  const angelo_writers::JobScope job(angelo_job);\n  run(pool, taskdata);", pool)
         beside = (root / "python/intern/bpy_angelo_guard_confine_beside.cc").read_text(encoding="utf-8")
-        self.assertIn("if (write_key(target, false) != key) {", beside)
+        self.assertIn("folders().judge(plain, true, -1, false, Change::Content, use, intent, &property)", beside)
         # The re-read of cf5befe2877, M2: the person's confirm in any operator's file browser (never an agent's) is
         # their pick for that run, so Blender's own writers there (Save External, image save) are never refused.
         wm = (root / "windowmanager/intern/wm_event_system.cc").read_text(encoding="utf-8")
@@ -298,11 +365,12 @@ class ConfinementWiringTests(unittest.TestCase):
         self.assertIn("RNA_struct_is_a(ptr->type, RNA_OperatorProperties)", output,
                       "an operator's arguments: its judge")
         beside = (root / "python/intern/bpy_angelo_guard_confine_beside.cc").read_text(encoding="utf-8")
-        self.assertIn("vouches::matches_typed(key, typed_tag(owner, data, prop))", beside, "typed for THAT property")
+        self.assertIn("prop ? typed_tag(owner, data, prop) : std::string()", beside, "typed for THAT property")
+        policy = (root / "python/intern/bpy_angelo_guard_confine_write_policy.cc").read_text(encoding="utf-8")
+        self.assertIn("*property != root.property", policy, "the exact vouch keeps the writer's property scope")
         ops = (root / "python/intern/bpy_angelo_guard_confine_ops.cc").read_text(encoding="utf-8")
         self.assertIn("  if (CTX_wm_space_file(C) != nullptr) {\n    return POINTER;", ops,
                       "any operator in a file browser's context: refused to a script (SHOULD-6)")
-
         text = (root / "makesrna/intern/rna_text.cc").read_text(encoding="utf-8")
         self.assertIn('RNA_def_property(srna, "filepath", PROP_STRING, PROP_FILEPATH);', text)
         rna = (root / "python/intern/bpy_rna.cc").read_text(encoding="utf-8")
@@ -318,6 +386,7 @@ class ConfinementWiringTests(unittest.TestCase):
         source = (root / "bpy_angelo_guard_confine_writer_registry_test.cc").read_text(encoding="utf-8")
         audit = source.split("WritableAliasesOfDeclaredStorageAreRegistered", 1)[1]
         self.assertIn("RNA_blender_rna_get().structs", audit, "aliases can share a field without sharing an RNA struct")
+
 
     def test_the_grant_guard_reads_the_confinement_first(self):
         source = (ADDON / "grant_guard.py").read_text(encoding="utf-8")

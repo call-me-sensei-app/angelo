@@ -138,8 +138,10 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
             vertices += admit_input(obj, (MAX_VERTICES, MAX_EDGES, MAX_FACES), handle=handle, modes=modes)
             originals[handle] = obj
         detached = program_flesh.initial_detachments(originals, program["operations"])
+        contact_free = program_flesh.contact_free_detachments(self.scene, originals, program)
         for handle, obj in originals.items():
-            actual, scope = program_flesh.bind_revision(self, obj, handle, entries[handle], detached.get(obj, ()))
+            rev_detach = tuple(sorted(set(detached.get(obj, ())) | set(contact_free.get(obj, ()))))
+            actual, scope = program_flesh.bind_revision(self, obj, handle, entries[handle], rev_detach)
             if actual != entries[handle]:
                 raise ProgramError("An exact object revision changed; inspect the target before retrying", code="STALE_REVISION", details={"handles": [handle]})
             revisions[handle], fingerprints[handle] = actual, _fingerprint(obj, fingerprint_budget)
@@ -165,7 +167,10 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
         check_deletions(self.scene, current_scene, originals, program)  # What only commit could refuse, now.
         check_planned_collections(self.scene, originals, program)
         check_frame_move(self.scene, originals, program)
-        colliders = program_flesh.bind(self.scene, originals, program, fingerprint_budget, detached)
+        if inferred:
+            contact_free = program_flesh.rebind_contact_free(
+                self, self.scene, originals, entries, program, detached, revisions, detach_revisions)
+        colliders = program_flesh.bind(self.scene, originals, program, fingerprint_budget, detached, contact_free)
         assert_existing_evaluation_budget(originals, colliders)
         objects = tuple(handle for handle in entries if handle in originals) + tuple(inferred)
         binding = {"handles": objects, "revisions": revisions, "fingerprints": fingerprints, "scene": scene_binding,

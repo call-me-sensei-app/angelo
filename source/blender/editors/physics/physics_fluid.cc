@@ -49,6 +49,10 @@
 
 namespace blender {
 
+#ifdef WITH_FLUID
+void manta_cache_directory(char (&directory)[FILE_MAX], const char *base, const char *subdirectory);
+#endif
+
 #define FLUID_JOB_BAKE_ALL "FLUID_OT_bake_all"
 #define FLUID_JOB_BAKE_DATA "FLUID_OT_bake_data"
 #define FLUID_JOB_BAKE_NOISE "FLUID_OT_bake_noise"
@@ -189,11 +193,13 @@ static bool fluid_validate_paths(FluidJob *job, ReportList *reports)
 
   const bool is_relative = BLI_path_abs(temp_dir, relbase);
 
-  if (const char *refusal = angelo_writers::refusal_folder(
-          temp_dir, BKE_fluid_angelo_cache_inputs(job->ob, fds)))
-  {
-    BKE_angelo_report_write_error(reports, refusal, temp_dir);
-    return false;
+  if (!BLI_is_dir(temp_dir)) {
+    if (const char *refusal = angelo_writers::refusal_folder(
+            temp_dir, BKE_fluid_angelo_cache_inputs(job->ob, fds)))
+    {
+      BKE_angelo_report_write_error(reports, refusal, temp_dir);
+      return false;
+    }
   }
 
   /* Ensure whole path exists */
@@ -442,7 +448,7 @@ static void fluid_bake_startjob(void *customdata, wmJobWorkerStatus *worker_stat
   FluidDomainSettings *fds = job->fmd->domain;
 
   char temp_dir[FILE_MAX];
-  const char *relbase = BKE_modifier_path_relbase_from_global(job->ob);
+  char cache_base[FILE_MAX];
 
   job->stop = &worker_status->stop;
   job->do_update = &worker_status->do_update;
@@ -454,12 +460,17 @@ static void fluid_bake_startjob(void *customdata, wmJobWorkerStatus *worker_stat
     worker_status->stop = true;
     return;
   }
+  STRNCPY(cache_base, fds->cache_directory);
+  BLI_path_abs(cache_base, BKE_modifier_path_relbase(job->bmain, job->ob));
+
   const bool all = fluid_is_bake_all(job);
   const bool noise = all || fluid_is_bake_noise(job);
   const bool mesh = all || fluid_is_bake_mesh(job);
   const bool particles = all || fluid_is_bake_particle(job);
   const bool guiding = all || fluid_is_bake_guiding(job);
   const bool data = all || fluid_is_bake_data(job);
+  const bool script = data && bool(fds->flags & FLUID_DOMAIN_EXPORT_MANTA_SCRIPT);
+  const auto inputs = BKE_fluid_angelo_cache_inputs(job->ob, fds);
   const struct {
     const char *name;
     bool needed;
@@ -469,13 +480,39 @@ static void fluid_bake_startjob(void *customdata, wmJobWorkerStatus *worker_stat
                      {FLUID_DOMAIN_DIR_GUIDE, guiding},
                      {FLUID_DOMAIN_DIR_CONFIG, data},
                      {FLUID_DOMAIN_DIR_DATA, data},
-                     {FLUID_DOMAIN_DIR_SCRIPT, data && bool(fds->flags & FLUID_DOMAIN_EXPORT_MANTA_SCRIPT)}};
+                     {FLUID_DOMAIN_DIR_SCRIPT, script}};
+  /* Angelo: the cache base can contain unrelated folders. Judge every directory this job creates
+   * (and Mantaflow's sanitized path when different) before creating any on disk. */
   for (const auto &directory : directories) {
     if (!directory.needed) {
       continue;
     }
-    BLI_path_join(temp_dir, sizeof(temp_dir), fds->cache_directory, directory.name);
-    BLI_path_abs(temp_dir, relbase);
+    BLI_path_join(temp_dir, sizeof(temp_dir), cache_base, directory.name);
+    const char *refusal = angelo_writers::refusal_folder(temp_dir, inputs);
+#ifdef WITH_FLUID
+    if (!refusal) {
+      char writer_dir[FILE_MAX];
+      /* The frame writer sanitizes the entire path, including the blend file's directory. */
+      manta_cache_directory(writer_dir, cache_base, directory.name);
+      if (!STREQ(temp_dir, writer_dir)) {
+        refusal = angelo_writers::refusal_folder(writer_dir, inputs);
+        if (refusal) {
+          STRNCPY(temp_dir, writer_dir);
+        }
+      }
+    }
+#endif
+    if (refusal) {
+      BKE_angelo_report_write_error(worker_status->reports, refusal, temp_dir);
+      worker_status->stop = true;
+      return;
+    }
+  }
+  for (const auto &directory : directories) {
+    if (!directory.needed) {
+      continue;
+    }
+    BLI_path_join(temp_dir, sizeof(temp_dir), cache_base, directory.name);
     if (!BLI_dir_create_recursive(temp_dir)) {
       BKE_angelo_report_write_error(
           worker_status->reports, N_("Could not write the fluid cache"), temp_dir);

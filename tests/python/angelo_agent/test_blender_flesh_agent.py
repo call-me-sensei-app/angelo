@@ -546,7 +546,7 @@ def typed_case():
             out_of_scope.objects.unlink(obj)
 
         refuse_collider("multires_collider", lambda obj: configure(obj, 'MULTIRES'), "sculpt displacement")
-        refuse_collider("remesh_after_mirror", lambda obj: (configure(obj, 'MIRROR'), configure(obj, 'REMESH')),
+        refuse_collider("remesh_after_displace", lambda obj: (configure(obj, 'DISPLACE'), configure(obj, 'REMESH')),
                         "Remesh after other modifiers")
         cap = bench_object("Cap")   # A mesh in the scene (bench), as an Array cap must be.
         refuse_collider("array_caps", lambda obj: setattr(configure(obj, 'ARRAY', count=2), "start_cap", cap),

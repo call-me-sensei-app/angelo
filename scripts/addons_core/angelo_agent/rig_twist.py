@@ -27,7 +27,7 @@ import math
 from mathutils import Matrix, Vector
 
 from . import rig_pose_write, skeleton_profiles, twist_limits
-from .rig_twist_read import (_q, evaluated, joint_bone, joint_bones, named, outside, past,  # noqa: F401
+from .rig_twist_read import (_q, evaluated, forearm_ranges, joint_bone, joint_bones, named, outside, past,  # noqa: F401
                              read_note, reads_controls, unmeasured_lines)
 
 ROLE_KEY, ON_KEY, MIN_KEY, MAX_KEY = "angelo_twist_role", "angelo_twist_on", "angelo_twist_min", "angelo_twist_max"
@@ -52,60 +52,9 @@ def tree(roles):
     return order, parent
 
 
-def _thumb_side(roles, side, head, flat):
-    """The palm's thumb side: from the little (or ring) finger's knuckle to the index finger's, when the thumb is on
-    that side of them; None when the hand shows no thumb or disagrees with itself."""
-    thumb = roles.get(side + "ThumbMetacarpal") or roles.get(side + "ThumbProximal")
-    index = roles.get(side + "IndexProximal")
-    far = roles.get(side + "LittleProximal") or roles.get(side + "RingProximal")
-    if not (thumb and index and far):
-        return None
-    line = flat(head(index) - head(far))
-    if line.length < 1e-9 or line.dot(flat(head(thumb) - head(far))) <= 0.0:
-        return None
-    return line
-
-
 def _forearm(obj, roles):
-    """({role: (low, high)}, {roles to check}) for each side's pronating bones, read in the armature's own frame (the
-    object's scale cannot bend the angles; where its transform mirrors, a left arm is a right one there). A bent elbow
-    (``STRAIGHT`` or more) shows neutral in its flexion plane, and with the hand's thumb side gives the rest's
-    supination: the range shifts by it. A straight elbow, a hand that shows no thumb side, or no forearm to read gives
-    no neutral (the hand's turn at rest could be the forearm's or the upper arm's roll, in any split), so the range is
-    the provisional whole arc (``twist_limits.unclear_range``) and the bones are marked for the person to set."""
-    bones = obj.data.bones
-    mirrored = obj.matrix_world.to_3x3().determinant() < 0.0
-    out, check = {}, set()
-
-    def head(name):
-        return bones[name].head_local
-    for side in ("Left", "Right"):
-        upper, lower, hand = (roles.get(side + part) for part in ("UpperArm", "LowerArm", "Hand"))
-        parts = [side + part for part in twist_limits.FOREARM if roles.get(side + part)]
-        distal = head(hand) - head(lower) if lower and hand else None
-        if distal is None or distal.length < 1e-9:   # No forearm to read: whatever pronates has no neutral either.
-            for role in parts:
-                out[role] = twist_limits.unclear_range()
-                check.add(role)
-            continue
-        axis = distal.normalized()
-
-        def flat(v, axis=axis):
-            return v - axis * v.dot(axis)
-        back = flat(head(upper) - head(lower)) if upper else None   # Bending further brings it toward the upper arm.
-        bent = back is not None and back.length > math.sin(STRAIGHT) * (head(upper) - head(lower)).length
-        thumb_side = _thumb_side(roles, side, head, flat)
-        sense = ("Right" if side == "Left" else "Left") if mirrored else side
-        rest = twist_limits.rest_supination(sense, tuple(distal), tuple(back), tuple(thumb_side)) \
-            if bent and thumb_side is not None else None
-        for role in parts:
-            if rest is None:
-                out[role] = twist_limits.unclear_range()
-                check.add(role)
-            else:
-                bone_y = bones[roles[role]].matrix_local.to_3x3().col[1]
-                out[role] = twist_limits.forearm_range(sense, rest, tuple(bone_y), tuple(distal))
-    return out, check
+    """({role: (low, high)}, {roles to check}) for each side's pronating bones (``rig_twist_read.forearm_ranges``)."""
+    return forearm_ranges(obj, roles, STRAIGHT)
 
 
 def defaults(obj, roles):
@@ -385,8 +334,24 @@ def clamp_desired(prepared, desired, keep=(), left=None):
             return True
         return False
 
-    def hold(role):
+    def _effective_range(role):
         low, high = ranges[role]
+        if role in ("LeftHand", "RightHand"):
+            fore = role[:-4] + "LowerArm"
+            if fore in ranges and fore in parent and parent.get(fore) is not None and fore in roles:
+                bones = obj.data.bones
+                fy = bones[roles[fore]].matrix_local.to_3x3().col[1].normalized()
+                hy = bones[roles[role]].matrix_local.to_3x3().col[1].normalized()
+                if fy.dot(hy) > 0.5:
+                    # Enforce one shared pronation/supination budget across LowerArm + Hand (never double-budget).
+                    f_lo, f_hi = ranges[fore]
+                    f_t = twist_of(fore)
+                    low = min(0.0, max(low, f_lo - f_t))
+                    high = max(0.0, min(high, f_hi - f_t))
+        return low, high
+
+    def hold(role):
+        low, high = _effective_range(role)
         rep, wanted = twist_limits.hold(twist_of(role, asked[role]), low, high, prepared.previous.get(role))
         return put(role, _rolled(asked[role], wanted - rep) if abs(wanted - rep) > 1e-9 else asked[role])
 

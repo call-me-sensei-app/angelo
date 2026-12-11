@@ -1510,7 +1510,9 @@ static bool start_ffmpeg_impl(MovieWriter *context,
   if (!(fmt->flags & AVFMT_NOFILE)) {
     /* Angelo: FFmpeg opens the file itself, past Blender's file operations: the confinement's file gate is asked
      * here as they would ask it (doc/angelo/script_confinement.rst). */
-    if (const BLI_FileGate *gate = BLI_fileops_gate_get(); gate && gate->refused(filepath, true)) {
+    if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+        gate && gate->refused(filepath, BLI_FileOperation::CreateFile, 0666))
+    {
       BKE_report(reports, RPT_ERROR, "Could not open file for writing");
       CLOG_INFO(&LOG, "ffmpeg: %s refused by the confinement", filepath);
       goto fail;

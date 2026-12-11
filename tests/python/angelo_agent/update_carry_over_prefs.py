@@ -56,8 +56,8 @@ def _is_id(struct):
 
 
 def _keys(items):
-    """Each collection item's key: its name when the names are present and unique, else its index."""
-    names = [getattr(item, "name", None) for item in items]
+    """Each collection item's key: its name (or add-on module) when present and unique, else its index."""
+    names = [getattr(item, "name", None) or getattr(item, "module", None) for item in items]
     if all(isinstance(name, str) and name for name in names) and len(set(names)) == len(names):
         return names
     return [str(index) for index in range(len(items))]

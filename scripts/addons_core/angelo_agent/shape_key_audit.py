@@ -216,7 +216,7 @@ def save_preset_file(obj, filepath, name=None):
     raw = text.encode("utf-8")
     tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(mode="wb", dir=str(path.parent), prefix=".angelo_preset_",
+        with tempfile.NamedTemporaryFile(mode="wb", dir=str(path.parent), prefix="angelo_preset_",
                                          suffix=".tmp", delete=False) as handle:
             tmp_path = Path(handle.name)
             handle.write(raw)

@@ -14,13 +14,17 @@ After a document load the conversation is invalid like any chat and calls
 report ``stale`` until that explicit rotation.
 """
 
+from collections import OrderedDict
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 from . import app_policy, change_clock, managed_policy, product_env
 from .external_agent import AgentChannels, AgentUi
+from .external_direct import DirectChannels
+from .external_parts import PartChannels
 from .external_visibility import VisibilityUi
 from .external_app_names import conversation_title, display_name, first_row
 from .external_clients import AppRegistry
@@ -65,17 +69,10 @@ RETRY_START_SECONDS = 5.0
 class UiEnvironment(AgentUi, VisibilityUi):
     """The host's only view of ``ui``; tests substitute a bpy-free double."""
 
-    def __init__(self, ui):
-        self.ui = ui
-
-    def state_directory(self):
-        return self.ui.state_directory()
-
-    def document_key(self):
-        return self.ui.document_key()
-
-    def controllers(self):
-        return self.ui._controllers
+    def __init__(self, ui): self.ui = ui
+    def state_directory(self): return self.ui.state_directory()
+    def document_key(self): return self.ui.document_key()
+    def controllers(self): return self.ui._controllers
 
     def sessions(self):
         self.ui.get_controller()  # Creates the index and makes ui.pump service _controllers.
@@ -109,7 +106,7 @@ class UiEnvironment(AgentUi, VisibilityUi):
         return roots
 
 
-class ExternalHost(AgentChannels):
+class ExternalHost(AgentChannels, DirectChannels, PartChannels):
     def __init__(self, environment, *, server_factory=LocalCliServer, environ=None, runtime_directory=None):
         self.env = environment
         self.server_factory = server_factory
@@ -131,6 +128,15 @@ class ExternalHost(AgentChannels):
         self._goals = {}   # label -> conversation -> the goal the app's newest send carried (external_agent._state).
         self._held = {}   # label -> task -> (its pending message, the task it joined): external_status.track.
         self._looks, self._views = {}, {}   # Each app's last looks (throttle) and its viewport pictures (pruned).
+        # Direct typed tool calls (external_direct): idempotent call records, evicted ids, per-chat handle tables.
+        self._direct_calls, self._direct_evicted, self._direct_tables = OrderedDict(), OrderedDict(), {}
+        self._direct_calls_lock = threading.RLock()
+        self._direct_cache_bytes = 0
+        self._direct_promotions_lock, self._direct_promotions = threading.Lock(), []
+        # Parallel external-subagent parts (external_parts): thread-safe per-app buckets, monotonic counters, merges.
+        self._parts_lock = threading.RLock()
+        self._parts, self._part_counters = {}, {}
+        self._part_merges, self._part_stop_threads = [], []
         self._policy = None   # The effective policy this tick (managed_policy.current), read by every app command.
 
     # Lifecycle ---------------------------------------------------------------
@@ -163,6 +169,8 @@ class ExternalHost(AgentChannels):
         self.publish()
         self.drain()
         self.pump_agents()
+        self.pump_direct()
+        self.pump_parts()
 
     def apps(self):
         """Connected MCP apps, name -> record (main thread)."""
@@ -243,11 +251,12 @@ class ExternalHost(AgentChannels):
             self.holder = error.holder
             return False
         self.server, self.service, self.closing, self.holder = server, service, False, None
+        self.sweep_stale_parts()
         self.status = LISTENING
         self.publish()
         return True
 
-    def stop(self, reason="Off"):
+    def stop(self, reason="Off", *, wait=False):
         """Close the listener and end every app's access (``external_access``); queued work reports unavailable."""
         server, service = self.server, self.service
         self.server = self.service = None
@@ -260,6 +269,8 @@ class ExternalHost(AgentChannels):
             for label in sorted(set(self._apps) | set(self._owned)):
                 external_access.revoke(self, label, "Access for external apps was turned off")
             self.close_agents("Access for external apps was turned off")
+            self.close_direct("Access for external apps was turned off")
+            self.close_parts("Access for external apps was turned off", wait=wait)
         finally:
             self.closing = False
             if server is not None:
@@ -279,7 +290,7 @@ class ExternalHost(AgentChannels):
     def drain(self):
         deadline = time.monotonic() + DRAIN_SECONDS
         handlers = {"status": self.handle_status, "session_new": self.handle_session_new,
-                    "agent": self.handle_agent}
+                    "agent": self.handle_agent, "call": self.handle_call}
         for index in range(DRAIN_ITEMS):
             # The first item runs even past the deadline, so a tick that starts late still serves a waiting request.
             if self.service is None or index and time.monotonic() >= deadline:
@@ -299,6 +310,7 @@ class ExternalHost(AgentChannels):
                 continue
             if getattr(client, "app", False):   # The organization's policy, for every app command (app_policy).
                 action = (app_policy.action_of(work.payload) if work.kind == "agent" else
+                          app_policy.call_action(work.payload) if work.kind == "call" else
                           "new_chat" if work.kind == "session_new" else None)
                 why = app_policy.refusal(self._policy or managed_policy.current(),
                                          self._apps[client.label].get("app"), action)
@@ -386,8 +398,8 @@ class ExternalHost(AgentChannels):
 
     def handle_status(self, work):
         controller = self.conversation(work.client.label, create=False)
-        result = {"phase": 1, "read_only": True, "client": work.client.label, "conversation": None,
-                  "commands": ["status", "session new"]}
+        result = {"phase": 2, "read_only": False, "client": work.client.label, "conversation": None,
+                  "commands": ["status", "session new", "tools", "call"]}
         if controller is not None:
             identity, ledger = controller.state["id"], controller.state.get("invocations") or {}
             result["conversation"] = {
@@ -403,7 +415,7 @@ class ExternalHost(AgentChannels):
             result["hidden_session"] = headless_window_app.session()   # (mcp_headless_window.rst).
         if headless_window_reveal.fact():
             result["shown"] = headless_window_reveal.fact()
-        self._reply(work, controller, "ok", "Local CLI access is on (read-only phase 1)", result=result)
+        self._reply(work, controller, "ok", "Local CLI access is on", result=result)
 
     def handle_session_new(self, work):
         label = work.client.label
@@ -420,36 +432,28 @@ class ExternalHost(AgentChannels):
                     result={"conversation": identity, "previous": previous})
 
 
-_host = None
-_notice_failed = False
+_host, _notice_failed = None, False
 
 
 def pump(ui):
-    """``ui.pump`` hook. A CLI defect closes the listener; it never breaks the chat pump."""
     global _host
-    if _host is None:
-        _host = ExternalHost(UiEnvironment(ui))
+    if _host is None: _host = ExternalHost(UiEnvironment(ui))
     try:
         _host.pump()
     except Exception as error:
         from . import swallowed_errors
-        swallowed_errors.report("apps' access stopped after an internal error", error, quiet=True)   # Said below.
-        try:
-            _host.stop(Text(STOPPED, details=Text(DETAILS)))
-        except Exception:
-            _host.server = _host.service = None
-        _host.status = Text(STOPPED, details=Text(DETAILS))   # Its own words went to the report above (MW-4b).
-        _host.failed = True
-    from . import session_page   # Apps' live session pages, apart: a page's defect never touches the listener.
+        swallowed_errors.report("apps' access stopped after an internal error", error, quiet=True)
+        try: _host.stop(Text(STOPPED, details=Text(DETAILS)))
+        except Exception: _host.server = _host.service = None
+        _host.status, _host.failed = Text(STOPPED, details=Text(DETAILS)), True
+    from . import session_page
     session_page.pump_safely(_host)
     refresh_notice(ui)
 
 
 def refresh_notice(ui):
-    """The status bar's "waiting for your approval" notice (external_ui); a defect there never stops the listener."""
     global _notice_failed
-    if _notice_failed:
-        return
+    if _notice_failed: return
     try:
         from . import external_ui
         external_ui.refresh(ui)
@@ -460,26 +464,19 @@ def refresh_notice(ui):
 
 def shutdown():
     global _host
-    if _host is not None:
-        _host.stop()
+    if _host is not None: _host.stop(wait=True)
     _host = None
-    from . import session_page   # Every live session page ends with the apps' access.
+    from . import session_page
     session_page.unregister()
 
 
 def kill_switch_reason(environ=None):
-    """``Disabled by <VARIABLE>=1`` naming the variable actually set, or None."""
     value, variable = product_env.lookup(KILL_SWITCH_NAME, environ)
     return Text(DISABLED_BY, variable=variable) if value == "1" else None
 
 
-def status_text():
-    return kill_switch_reason() or (_host.status if _host is not None else "Off")
-
-
-def holder():
-    """``(version, pid)`` of another Angelo build that has access while this one waits for it, or None."""
-    return _host.holder if _host is not None and not kill_switch_reason() else None
+def status_text(): return kill_switch_reason() or (_host.status if _host is not None else "Off")
+def holder(): return _host.holder if _host is not None and not kill_switch_reason() else None
 
 
 def draw_preferences(layout, prefs):
@@ -488,13 +485,11 @@ def draw_preferences(layout, prefs):
     if not (policy := managed_policy.current()).allow_local_cli_access:
         box.label(text=shown(managed_policy.off_reason(policy, "allow_local_cli_access", managed_policy.CLI_OFF)),
                   icon='LOCKED', translate=False)
-    elif prefs is not None:
-        box.prop(prefs, "allow_local_cli")
+    elif prefs is not None: box.prop(prefs, "allow_local_cli")
     (status, reason), held = status_parts(), holder()
-    if held is not None:   # Another build has access: the card's own sentence, in the interface language.
-        status, reason = held_by(*held), None
+    if held is not None: status, reason = held_by(*held), None
     box.label(text=iface_("Status: {status}", status=shown(status)), translate=False)
-    if reason and managed_policy.current().allow_local_cli_access:   # Locked: the lock line above says why.
+    if reason and managed_policy.current().allow_local_cli_access:
         box.label(text=shown(reason), translate=False)
     box.label(text="Apps can never approve their own changes.")
     box.label(text="Private local connection with a key per app. No network port.")

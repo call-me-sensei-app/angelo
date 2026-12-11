@@ -3,11 +3,11 @@
 """4-layer deterministic BVH-cleared anime hairstyle generator.
 
 Builds:
-1. Fitted scalp base cap (zero bald gaps).
-2. Lush volume-ribbed 3D front bangs (6 styles: M_BANGS, SIDE_SWEEP, STRAIGHT_HIME, CENTER_PART, CURTAIN, SPIKY).
+1. High-hairline fitted scalp base cap + radial crown whorl cover (zero tonsure crater, zero bandana strip).
+2. Depth-staggered sculptural 3D front bangs (6 styles: M_BANGS, SIDE_SWEEP, STRAIGHT_HIME, CENTER_PART, CURTAIN, SPIKY).
 3. Silky C2-continuous cheek/ear-framing side locks (NONE, SHORT, MEDIUM, LONG).
-4. Cohesive overlapping back hair / ponytail / twintail clusters (9 styles) + hair ties + optional ahoge.
-Followed by a mandatory BVH anti-penetration pass guaranteeing >= clearance_mm everywhere (0.0 mm clip).
+4. Cohesive 2-tier inner hair cape + outer hero locks, OR sleek gathered ponytail/twintails + anchored ahoge.
+Followed by smooth spine-level clearance + Laplacian fairing (zero shoulder Z-kinks) and final ring BVH guarantee.
 """
 
 import math
@@ -19,48 +19,98 @@ from mathutils import Matrix, Vector
 
 from .action_edit_context import _edit_override
 from .anime_char_common import _clamp, _lerp, _smoothstep, build_local_bvh, cap_ring_with_quad_grid, read_landmarks
+from .anime_char_hair_parts import (
+    build_back_hair,
+    build_bangs,
+    build_crown_whorl_cover,
+    build_side_locks,
+)
 from .anime_char_shaders import build_hair_material, build_hair_tie_material
 
-# Smooth convex 6-vertex sculpted anime ribbon profile (generous dihedral angles, outline-safe)
+# Smooth arched 8-vertex sculpted anime hair ribbon cross-section (crisp outer arc, outline-safe)
 _STRAND_PROFILE = (
-    (-0.50, 0.00), (-0.25, 0.38), (0.00, 0.52),
-    (0.25, 0.38), (0.50, 0.00), (0.00, -0.34),
+    (-0.50, -0.04), (-0.34, 0.24), (-0.14, 0.44), (0.00, 0.52),
+    (0.14, 0.44), (0.34, 0.24), (0.50, -0.04), (0.00, -0.22),
 )
-_STRAND_CAP_QUADS = ((0, 1, 2, 5), (2, 3, 4, 5))
+_STRAND_CAP_QUADS = ((0, 1, 2, 7), (2, 3, 4, 7), (4, 5, 6, 7))
+
+
+def clear_and_fair_spine(spine, target_bvh, head_center, margin, pin_root=True):
+    """Push colliding spine points smoothly outside ``target_bvh`` with Laplacian fairing (zero shoulder Z-kinks!)."""
+    pts = [p.copy() for p in spine]
+    n = len(pts)
+    if n < 3 or target_bvh is None:
+        return pts
+
+    def _project_point(p):
+        loc, norm, _idx, _dist = target_bvh.find_nearest(p)
+        if loc is None:
+            return p, False
+        signed = (p - loc).dot(norm)
+        if signed < margin:
+            axis_pt = Vector((0.0, head_center.y * 0.5, min(p.z, head_center.z)))
+            radial = p - axis_pt
+            radial = radial.normalized() if radial.length > 1e-5 else Vector((0.0, -1.0, 0.0))
+            push_dir = (norm * 0.65 + radial * 0.35).normalized() if norm.length > 1e-6 else radial
+            return p + push_dir * (margin - signed + 0.0005), True
+        return p, False
+
+    start_idx = 1 if pin_root else 0
+    for _pass in range(5):
+        any_hit = False
+        for i in range(start_idx, n):
+            pts[i], hit = _project_point(pts[i])
+            if hit:
+                any_hit = True
+        # Tangential Laplacian fairing removes abrupt shoulder bends while preserving root & tip flow.
+        smoothed = list(pts)
+        for i in range(1, n - 1):
+            mid = 0.5 * (pts[i - 1] + pts[i + 1])
+            smoothed[i] = pts[i].lerp(mid, 0.42)
+        pts = smoothed
+        if not any_hit and _pass >= 2:
+            break
+
+    for i in range(start_idx, n):
+        pts[i], _ = _project_point(pts[i])
+    return pts
 
 
 def _add_volume_strand(bm, spine, width, thickness, uv_layer, mat_idx=0, v_start=0.0, v_end=1.0,
-                       tip_taper=0.09, bone_vset=None, ref_center=None, ring_list=None):
-    """Sweep a smooth 6-vert sculpted ribbon along ``spine`` with V-aligned UVs & outline-safe tips."""
+                       root_taper=0.22, tip_taper=0.035, bone_vset=None, ref_center=None, ring_list=None):
+    """Sweep a smooth 8-vert sculpted anime ribbon along ``spine`` with soft tapered root & sharp point tip."""
     n = len(spine)
     if n < 2:
         return
     rings = []
-    safe_tip = max(0.07, float(tip_taper))
+    safe_root = _clamp(float(root_taper), 0.14, 0.85)
+    safe_tip = _clamp(float(tip_taper), 0.022, 0.60)
     for i, pos in enumerate(spine):
         t = i / (n - 1)
         tang = ((spine[1] - spine[0]) if i == 0 else (spine[-1] - spine[-2]) if i == n - 1
                 else (spine[i + 1] - spine[i - 1]))
         tang = tang.normalized() if tang.length > 1e-6 else Vector((0.0, 0.0, -1.0))
-        rad = Vector((pos.x - (ref_center.x if ref_center else 0.0),
-                      pos.y - (ref_center.y if ref_center else 0.0), 0.0))
-        out = rad.normalized() if rad.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+        if ref_center is not None:
+            rad = Vector((pos.x - ref_center.x, pos.y - ref_center.y, max(0.0, pos.z - ref_center.z)))
+        else:
+            rad = Vector((pos.x, pos.y, 0.0))
+        out = rad.normalized() if rad.length > 1e-4 else Vector((0.0, 0.0, 1.0))
         side = tang.cross(out)
         if side.length < 1e-5:
             side = tang.cross(Vector((1.0, 0.0, 0.0)))
         side.normalize()
         out = side.cross(tang).normalized()
 
-        # Lush fullness through mid-strand, tapering smoothly to a crisp soft anime lock point
-        if t < 0.14:
-            env = 0.72 + 0.28 * math.sin((t / 0.14) * 0.5 * math.pi)
-        elif t < 0.55:
-            env = 1.0 - 0.12 * ((t - 0.14) / 0.41)
+        # Soft seamless root emergence -> lush mid-strand body -> crisp sharp anime lock point!
+        if t < 0.18:
+            env = _lerp(safe_root, 1.0, _smoothstep(0.0, 0.18, t))
+        elif t < 0.58:
+            env = 1.0 - 0.10 * ((t - 0.18) / 0.40)
         else:
-            u = (t - 0.55) / 0.45
-            env = safe_tip + (0.88 - safe_tip) * (0.5 * (1.0 + math.cos(math.pi * u))) ** 0.85
+            u = (t - 0.58) / 0.42
+            env = safe_tip + (0.90 - safe_tip) * (0.5 * (1.0 + math.cos(math.pi * u))) ** 0.90
         w_i = width * env
-        th_i = thickness * max(0.24, env ** 0.72)
+        th_i = thickness * max(0.16, env ** 0.78)
         ring = []
         for px, py in _STRAND_PROFILE:
             vt = bm.verts.new(pos + side * (px * w_i) + out * (py * th_i))
@@ -93,11 +143,11 @@ def _add_volume_strand(bm, spine, width, thickness, uv_layer, mat_idx=0, v_start
 
 
 def _add_scalp_cap(bm, lm, volume, clearance_m, uv_layer):
-    """Layer 1: fitted all-quad scalp dome covering crown, temples & occiput with zero bald gaps."""
+    """Layer 1: snug high-hairline scalp cap (recessed above forehead so zero swim-cap strip shows!)."""
     hc = Vector(lm['head_center'])
     rx, ry, rz = [float(v) for v in lm.get('head_radii', [0.10, 0.11, 0.12])]
-    vol_s = 1.0 + 0.09 * (volume - 1.0)
-    pad = clearance_m + 0.0085 * volume
+    vol_s = 1.0 + 0.05 * (volume - 1.0)
+    pad = clearance_m + 0.0038 * volume
     n_u, n_v = 24, 10
     rings = []
     for j in range(n_v + 1):
@@ -107,8 +157,12 @@ def _add_scalp_cap(bm, lm, volume, clearance_m, uv_layer):
             th = 2.0 * math.pi * k / n_u
             if th > math.pi:
                 th -= 2.0 * math.pi
-            back_w = _clamp((0.35 - math.cos(th)) / 1.35, 0.0, 1.0)
-            phi = _lerp(1.42, _lerp(0.32, -0.56, back_w), vf)
+            # Natural hairline: high on front forehead (phi >= 0.72 rad), curving smoothly down temples to nape (-0.56)!
+            cos_th = math.cos(th)
+            back_w = _smoothstep(0.68, -0.10, cos_th)
+            widows_peak = -0.04 * math.exp(-(th / 0.22) ** 2)
+            phi_edge = _lerp(0.76 + widows_peak, -0.56, back_w)
+            phi = _lerp(1.44, phi_edge, vf)
             cp = math.cos(phi)
             ring.append(bm.verts.new(Vector((
                 hc.x + (rx * vol_s + pad) * cp * math.sin(th),
@@ -118,7 +172,7 @@ def _add_scalp_cap(bm, lm, volume, clearance_m, uv_layer):
         rings.append(ring)
 
     for j in range(n_v):
-        v0, v1 = 0.04 + 0.42 * (j / n_v), 0.04 + 0.42 * ((j + 1) / n_v)
+        v0, v1 = 0.04 + 0.40 * (j / n_v), 0.04 + 0.40 * ((j + 1) / n_v)
         for k in range(n_u):
             kn = (k + 1) % n_u
             f = bm.faces.new((rings[j + 1][k], rings[j + 1][kn], rings[j][kn], rings[j][k]))
@@ -128,13 +182,13 @@ def _add_scalp_cap(bm, lm, volume, clearance_m, uv_layer):
 
     cap_ring_with_quad_grid(
         bm, rings[0],
-        lambda u, v, coons: coons + Vector((0.0, 0.0, 0.008 * math.sin(math.pi * u) * math.sin(math.pi * v))),
+        lambda u, v, coons: coons + Vector((0.0, 0.0, 0.005 * math.sin(math.pi * u) * math.sin(math.pi * v))),
         uv_layer, lambda _co: (0.5, 0.02), reverse=False,
     )
 
 
 def _add_hair_tie(bm, center, axis, radius, tube_r, uv_layer, mat_idx=1):
-    """Build a sculpted all-quad torus hair tie ring around ponytail/twintail gather."""
+    """Build a sculpted all-quad torus hair tie ring wrapped snugly around ponytail/twintail gather."""
     ax = axis.normalized()
     ref = Vector((0.0, 0.0, 1.0)) if abs(ax.z) < 0.9 else Vector((1.0, 0.0, 0.0))
     u_ax = ax.cross(ref).normalized()
@@ -157,213 +211,10 @@ def _add_hair_tie(bm, center, axis, radius, tube_r, uv_layer, mat_idx=1):
                 lp[uv_layer].uv = (i / nu, j / nv)
 
 
-def _head_shell_point(hc, rx, ry, rz, th, phi, radial_pad):
-    cp = math.cos(phi)
-    return Vector((
-        hc.x + (rx + radial_pad) * cp * math.sin(th),
-        hc.y - (ry + radial_pad) * cp * math.cos(th),
-        hc.z + (rz + radial_pad) * math.sin(phi),
-    ))
-
-
-def _smooth_drape_point(hc, rx, ry, rz, th, z_i, pad, flare_below, forward_shift=0.0):
-    """C2-continuous head-to-drape point transitioning seamlessly from skull curvature to hanging hair."""
-    dz = (z_i - hc.z) / max(rz, 1e-4)
-    # 0.0 on upper skull (dz >= 0.15) -> smoothly 1.0 below ear/jaw (dz <= -0.75)
-    drape_w = 1.0 - _smoothstep(-0.75, 0.15, dz)
-    phi_clamped = math.asin(_clamp(dz, -0.82, 0.96))
-    lat_scale = _lerp(math.cos(phi_clamped), 1.06, drape_w)
-    r_x = rx * lat_scale + pad + flare_below * drape_w
-    r_y = ry * lat_scale + pad + flare_below * drape_w
-    return Vector((
-        hc.x + r_x * math.sin(th),
-        hc.y - r_y * math.cos(th) + forward_shift * drape_w,
-        z_i,
-    ))
-
-
-def _build_bangs(bm, lm, params, rng, uv_layer, bone_groups, ring_list):
-    """Layer 2: lush overlapping sculpted anime front bangs clearing eyes cleanly across all 6 styles."""
-    hc = Vector(lm['head_center'])
-    rx, ry, rz = [float(v) for v in lm.get('head_radii', [0.10, 0.11, 0.12])]
-    style, vol, curl = params['bangs'], float(params['volume']), float(params['curl'])
-    pad = float(params['clearance_mm']) * 0.001 + 0.013 * vol
-    eye_z, eye_h, brow_z = float(lm['eye_l'][2]), float(lm['eye_size'][1]), float(lm['brow_l'][2])
-
-    specs = []
-    if style == 'M_BANGS':
-        specs = [
-            (-0.06, 0.05, eye_z + 0.34 * eye_h, 0.88, 1.32, 0.055),
-            (0.11, 0.21, brow_z + 0.06 * eye_h, 0.48, 1.28, 0.035),
-            (-0.20, -0.35, brow_z - 0.02 * eye_h, 0.82, 1.24, -0.045), (0.27, 0.44, brow_z + 0.02 * eye_h, 0.96, 1.22, 0.050),
-            (-0.42, -0.58, eye_z + 0.06 * eye_h, 1.04, 1.18, -0.040), (0.50, 0.65, eye_z - 0.06 * eye_h, 1.00, 1.18, 0.042),
-            (-0.68, -0.76, eye_z - 0.72 * eye_h, 1.02, 1.12, 0.065), (0.72, 0.80, eye_z - 0.66 * eye_h, 1.02, 1.12, -0.060),
-        ]
-    elif style == 'SIDE_SWEEP':
-        for i in range(8):
-            f = i / 7.0
-            th0 = _lerp(-0.68, 0.78, f)
-            specs.append((th0, th0 + 0.32 * (1.0 - 0.35 * f),
-                          _lerp(eye_z - 0.15 * eye_h, brow_z + 0.08 * eye_h, abs(f - 0.35)), 0.94, 1.18, 0.04))
-    elif style == 'STRAIGHT_HIME':
-        specs = [(_lerp(-0.76, 0.76, i / 7.0), _lerp(-0.76, 0.76, i / 7.0) * 1.03,
-                  brow_z - 0.02 * eye_h, 1.06, 1.15, 0.0) for i in range(8)]
-    elif style in ('CENTER_PART', 'CURTAIN'):
-        spread = 0.26 if style == 'CENTER_PART' else 0.36
-        specs = [(side * (0.08 + 0.24 * k), side * (0.32 + spread + 0.18 * k),
-                  eye_z + (0.20 - 0.38 * k) * eye_h, 1.02 - 0.06 * k, 1.20, -side * 0.04)
-                 for side in (1, -1) for k in range(3)]
-    else:  # SPIKY
-        specs = [(_lerp(-0.78, 0.78, i / 7.0), _lerp(-0.78, 0.78, i / 7.0) + rng.uniform(-0.08, 0.08),
-                  brow_z + (0.14 if i % 2 else -0.18) * eye_h, 0.86, 1.35, 0.02) for i in range(8)]
-
-    base_w, base_th = rx * 0.50 * vol, ry * 0.14 * vol
-    z_root = hc.z + rz * 0.88
-    for th0, th1, z_tip, w_mul, loft_mul, sway in specs:
-        jitter = rng.uniform(-0.014, 0.014)
-        spine = []
-        for i in range(12):
-            t = i / 11.0
-            # Smooth natural S-curve flow along each lock (breaks straight vertical spikes!)
-            th = _lerp(th0, th1, t ** 0.85) + sway * math.sin(math.pi * (t ** 1.15)) + jitter * t
-            z_i = _lerp(z_root, z_tip, t ** 1.06)
-            phi_i = math.asin(_clamp((z_i - hc.z) / max(rz, 1e-4), -0.88, 0.94))
-            loft = (0.015 * loft_mul * vol) * math.sin(math.pi * (t ** 0.85))
-            p = _head_shell_point(hc, rx, ry, rz, th, phi_i, pad + loft)
-            p.y += curl * 0.010 * (t ** 2.0)
-            spine.append(p)
-        _add_volume_strand(bm, spine, base_w * w_mul, base_th, uv_layer, 0, 0.02, 0.78,
-                           tip_taper=0.10, bone_vset=bone_groups['bangs'], ref_center=hc, ring_list=ring_list)
-
-
-def _build_side_locks(bm, lm, params, rng, uv_layer, bone_groups, ring_list):
-    """Layer 3: silky C2-continuous cheek & ear-framing side locks (zero jawline kinks!)."""
-    sl = params['side_locks']
-    if sl == 'NONE':
-        return
-    hc = Vector(lm['head_center'])
-    rx, ry, rz = [float(v) for v in lm.get('head_radii', [0.10, 0.11, 0.12])]
-    head_h, vol, curl = float(lm['head_height']), float(params['volume']), float(params['curl'])
-    pad = float(params['clearance_mm']) * 0.001 + 0.016 * vol
-    drop = head_h * {'SHORT': 0.90, 'MEDIUM': 1.38, 'LONG': 1.96}[sl] * float(params['length']) * 0.88
-    z_top = hc.z + rz * 0.82
-
-    for side in (1, -1):
-        bkey = 'side_l' if side == 1 else 'side_r'
-        for idx_l, (th_a, len_s, w_s) in enumerate(((1.02, 1.0, 1.05), (1.28, 0.92, 0.98))):
-            th_base = side * (th_a + rng.uniform(-0.02, 0.02))
-            z_end = z_top - drop * len_s
-            spine = []
-            for i in range(14):
-                t = i / 13.0
-                z_i = _lerp(z_top, z_end, t)
-                th = th_base - side * 0.15 * _smoothstep(0.35, 1.0, t)
-                flare = (0.012 + 0.007 * idx_l) * vol - 0.018 * curl * _smoothstep(0.55, 1.0, t)
-                p = _smooth_drape_point(hc, rx, ry, rz, th, z_i, pad + 0.006 * math.sin(math.pi * t),
-                                        flare, forward_shift=-0.020 * (1.0 - 0.35 * idx_l))
-                spine.append(p)
-            _add_volume_strand(bm, spine, rx * 0.44 * vol * w_s, ry * 0.17 * vol, uv_layer, 0,
-                               0.05, 0.96, tip_taper=0.09, bone_vset=bone_groups[bkey], ref_center=hc, ring_list=ring_list)
-
-
-def _build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, ring_list):
-    """Layer 4: lush cohesive layered back hair / ponytail / twintails + hair ties + ahoge."""
-    hc = Vector(lm['head_center'])
-    rx, ry, rz = [float(v) for v in lm.get('head_radii', [0.10, 0.11, 0.12])]
-    head_h = float(lm['head_height'])
-    style, length, vol, curl = params['back_style'], float(params['length']), float(params['volume']), float(params['curl'])
-    n_strands = int(params['strand_count'])
-    pad = float(params['clearance_mm']) * 0.001 + 0.015 * vol
-
-    drop = head_h * {
-        'SHORT_BOB': 1.04, 'MEDIUM_LAYERED': 1.56, 'LONG_STRAIGHT': 2.60,
-        'HIGH_PONYTAIL': 2.25, 'TWINTAILS': 2.45, 'SPIKY_SHONEN': 0.96,
-        'HIME_CUT': 2.45, 'WOLF_CUT': 1.78, 'HALF_UP': 2.15,
-    }[style] * length
-
-    is_gathered = style in ('HIGH_PONYTAIL', 'TWINTAILS')
-    n_back = max(12, min(20, n_strands if not is_gathered else max(10, n_strands // 2)))
-    back_drop = (head_h * 0.96) if is_gathered else drop
-    for i in range(n_back):
-        f_arc = (i + 0.5) / n_back
-        th = _lerp(1.22, 2.0 * math.pi - 1.22, f_arc)
-        if th > math.pi:
-            th -= 2.0 * math.pi
-        layer = 1 if (i % 2 == 0) else 0
-        # Cohesive softly layered U/crescent hem (longest at center back, curving smoothly up toward sides!)
-        center_w = 1.0 - min(1.0, abs(abs(th) - math.pi) / 1.95)
-        crescent = 0.86 + 0.16 * (center_w ** 1.35)
-        layer_len = (0.88 + 0.08 * rng.random()) if (layer == 1 and style in ('MEDIUM_LAYERED', 'WOLF_CUT')) else 1.0
-        s_len = back_drop * crescent * layer_len * rng.uniform(0.97, 1.03)
-        z_start, z_end = hc.z + rz * 0.88, hc.z + rz * 0.88 - s_len
-        spine = []
-        for s_i in range(15):
-            t = s_i / 14.0
-            z_i = _lerp(z_start, z_end, t)
-            flare = (0.015 + 0.011 * layer) * vol + 0.026 * (t ** 1.25)
-            if style == 'SHORT_BOB':
-                flare -= 0.028 * (t ** 2.0)
-            elif style == 'SPIKY_SHONEN':
-                flare += 0.038 * (t ** 1.4)
-            elif style == 'WOLF_CUT':
-                flare += 0.026 * math.sin(t * math.pi)
-            p = _smooth_drape_point(hc, rx, ry, rz, th, z_i, pad + (0.008 + 0.006 * layer) * vol * math.sin(math.pi * t),
-                                    flare, forward_shift=0.024 * _smoothstep(0.35, 1.0, t))
-            curl_wave = curl * 0.014 * math.sin(t * 1.6 * math.pi + i * 0.3) * _smoothstep(0.25, 1.0, t)
-            p.x += curl_wave * math.cos(th)
-            p.y += abs(curl_wave) * 0.40
-            spine.append(p)
-        w_str = rx * (0.86 if layer == 0 else 0.60) * vol
-        tip_t = 0.22 if layer == 0 else 0.12
-        _add_volume_strand(bm, spine, w_str, ry * (0.20 if layer == 0 else 0.18) * vol, uv_layer, 0, 0.04, 1.0,
-                           tip_taper=tip_t, bone_vset=bone_groups['back'], ref_center=hc, ring_list=ring_list)
-
-    anchors = []
-    if style == 'HIGH_PONYTAIL':
-        anchors = [(Vector((hc.x, hc.y + ry * 1.12 + pad, hc.z + rz * 0.42)), Vector((0.0, 0.78, 0.62)), 'back', max(7, n_strands // 2))]
-    elif style == 'HALF_UP':
-        anchors = [(Vector((hc.x, hc.y + ry * 1.12 + pad, hc.z + rz * 0.26)), Vector((0.0, 0.85, 0.45)), 'back', max(6, n_strands // 3))]
-    elif style == 'TWINTAILS':
-        n_each = max(7, n_strands // 3)
-        anchors = [
-            (Vector((hc.x + rx * 0.96 + pad, hc.y + ry * 0.42, hc.z + rz * 0.34)), Vector((0.72, 0.42, 0.55)), 'side_l', n_each),
-            (Vector((hc.x - rx * 0.96 - pad, hc.y + ry * 0.42, hc.z + rz * 0.34)), Vector((-0.72, 0.42, 0.55)), 'side_r', n_each),
-        ]
-
-    for anchor, init_dir, bkey, cnt in anchors:
-        _add_hair_tie(bm, anchor, init_dir, rx * 0.24 * vol, rx * 0.08, uv_layer, mat_idx=1)
-        d0 = init_dir.normalized()
-        for k in range(cnt):
-            ang = 2.0 * math.pi * k / cnt
-            s_len = drop * rng.uniform(0.90, 1.06)
-            spread = rx * 0.26 * vol * (0.55 + 0.45 * (k % 2))
-            spine = []
-            for s_i in range(15):
-                t = s_i / 14.0
-                out_step = d0 * (s_len * 0.24 * math.sin(min(0.5 * math.pi, t * 1.8)))
-                grav = Vector((0.0, 0.06 * s_len * (t ** 1.2), -s_len * (t ** 1.35)))
-                fan = Vector((math.cos(ang) * spread * (t ** 0.7), math.sin(ang) * spread * 0.7 * (t ** 0.7), 0.0))
-                swirl = curl * 0.028 * (t ** 1.5) * Vector((math.cos(ang + t * 2.2), math.sin(ang + t * 2.2), 0.0))
-                spine.append(anchor + out_step + grav + fan + swirl)
-            _add_volume_strand(bm, spine, rx * 0.42 * vol, ry * 0.18 * vol, uv_layer, 0,
-                               0.05, 1.0, tip_taper=0.10, bone_vset=bone_groups[bkey], ref_center=anchor, ring_list=ring_list)
-
-    if params['ahoge']:
-        root = Vector((hc.x, hc.y - ry * 0.04, hc.z + rz + pad + 0.006))
-        ah_h = head_h * 0.28 * vol
-        spine = [Vector((root.x + ah_h * 0.40 * (1.0 - math.cos(i / 10.0 * 0.95 * math.pi)),
-                         root.y - ah_h * 0.10 * math.sin(i / 10.0 * 0.95 * math.pi),
-                         root.z + ah_h * 0.72 * math.sin(min(0.78 * math.pi, i / 10.0 * 0.95 * math.pi))))
-                 for i in range(11)]
-        _add_volume_strand(bm, spine, rx * 0.18 * vol, ry * 0.10 * vol, uv_layer, 0,
-                           0.0, 0.85, tip_taper=0.16, bone_vset=bone_groups['bangs'], ref_center=hc, ring_list=ring_list)
-
-
 def _enforce_bvh_clearance(bm, target_bvh, head_center, clearance_m, ring_list):
-    """Rigid-ring + scalp BVH clearance: keeps 3D ribbon cross-sections plump & guarantees 0.0 mm clip."""
-    target_margin = clearance_m + 0.0008
-    # Phase 1: push whole cross-section rings rigidly along averaged outward normal/radial so strands never fold!
-    for pass_idx in range(12):
+    """Final rigid-ring + scalp BVH safety pass guaranteeing 0.0 mm face/body clipping everywhere."""
+    target_margin = clearance_m + 0.0006
+    for pass_idx in range(10):
         any_ring = False
         for ring in ring_list:
             max_need = 0.0
@@ -383,17 +234,14 @@ def _enforce_bvh_clearance(bm, target_bvh, head_center, clearance_m, ring_list):
                 axis_pt = Vector((0.0, head_center.y * 0.5, min(ring_c.z, head_center.z)))
                 radial = ring_c - axis_pt
                 radial = radial.normalized() if radial.length > 1e-5 else Vector((0.0, -1.0, 0.0))
-                if pass_idx < 4 and dir_sum.length > 1e-5:
-                    push_dir = (dir_sum.normalized() + radial * 0.5).normalized()
-                else:
-                    push_dir = radial
-                delta = push_dir * (max_need + 0.0004)
+                push_dir = ((dir_sum.normalized() + radial * 0.5).normalized()
+                            if (pass_idx < 4 and dir_sum.length > 1e-5) else radial)
+                delta = push_dir * (max_need + 0.0003)
                 for v in ring:
                     v.co += delta
         if not any_ring:
             break
 
-    # Phase 2: clean per-vertex sweep on scalp cap and any residual clipped vertex
     ring_verts = {v for ring in ring_list for v in ring}
     for pass_idx in range(8):
         any_clipped = False
@@ -467,9 +315,10 @@ def create_anime_hair_style(context, target_obj, params):
     try:
         uv_layer = bm.loops.layers.uv.new('UVMap')
         _add_scalp_cap(bm, lm, float(params['volume']), clearance_m, uv_layer)
-        _build_bangs(bm, lm, params, rng, uv_layer, bone_groups, ring_list)
-        _build_side_locks(bm, lm, params, rng, uv_layer, bone_groups, ring_list)
-        _build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, ring_list)
+        build_crown_whorl_cover(bm, lm, params, rng, uv_layer, _add_volume_strand, clear_and_fair_spine, target_bvh, ring_list)
+        build_bangs(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand, clear_and_fair_spine, target_bvh, ring_list)
+        build_side_locks(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand, clear_and_fair_spine, target_bvh, ring_list)
+        build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand, _add_hair_tie, clear_and_fair_spine, target_bvh, ring_list)
         _enforce_bvh_clearance(bm, target_bvh, Vector(lm['head_center']), clearance_m, ring_list)
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         bm.verts.index_update()

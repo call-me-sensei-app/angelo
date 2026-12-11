@@ -3,9 +3,11 @@
 """Quantitative deterministic read-only QC verifier for Wave 4 anime characters."""
 
 import math
+from collections import deque
 
 import bmesh
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
 from .anime_char_common import build_local_bvh, read_landmarks
@@ -150,31 +152,143 @@ def _measure_hair_penetration_mm(base_obj, base_bvh, hair_objs):
     return 0.0 if max_pen_m <= 1e-6 else max_pen_m * 1000.0
 
 
-def _measure_garment_poke_through(base_obj, base_bvh, garment_objs):
-    """Measure fraction of garment triangles/faces clipping inside the body (0.0 = zero poke-through)."""
-    if not garment_objs:
+def _measure_hair_floating_gap_mm(base_obj, base_bvh, hair_objs):
+    """Detect detached/floating hair islands (e.g. hovering ahoge > 8mm off both body and other hair)."""
+    if not hair_objs:
         return 0.0
+    inv_base = base_obj.matrix_world.inverted()
+    worst_gap_m = 0.0
+    for h_obj in hair_objs:
+        if h_obj.type != 'MESH' or not len(h_obj.data.vertices):
+            continue
+        mesh = h_obj.data
+        rel = inv_base @ h_obj.matrix_world
+        coords = [rel @ v.co for v in mesh.vertices]
+        adj = [[] for _ in range(len(coords))]
+        for e in mesh.edges:
+            a, b = e.vertices[0], e.vertices[1]
+            adj[a].append(b)
+            adj[b].append(a)
+        seen = [False] * len(coords)
+        islands = []
+        for idx in range(len(coords)):
+            if seen[idx]:
+                continue
+            comp = []
+            q = deque([idx])
+            seen[idx] = True
+            while q:
+                cur = q.popleft()
+                comp.append(cur)
+                for nb in adj[cur]:
+                    if not seen[nb]:
+                        seen[nb] = True
+                        q.append(nb)
+            islands.append(comp)
+        if not islands:
+            continue
+        for i_idx, comp in enumerate(islands):
+            min_body = float('inf')
+            for vi in comp:
+                loc, _n, _fi, dist = base_bvh.find_nearest(coords[vi])
+                if loc is not None and dist < min_body:
+                    min_body = dist
+            # Check distance to other hair islands (anchored bangs/ahoge touch the scalp cap!).
+            min_other = float('inf')
+            if len(islands) > 1:
+                other_pts = [coords[vi] for j_idx, ocomp in enumerate(islands) if j_idx != i_idx for vi in ocomp]
+                if other_pts:
+                    kd = KDTree(len(other_pts))
+                    for k_i, p in enumerate(other_pts):
+                        kd.insert(p, k_i)
+                    kd.balance()
+                    for vi in comp:
+                        _co, _k, d = kd.find(coords[vi])
+                        if d < min_other:
+                            min_other = d
+            # Floating gap = closest anchor to either body (minus typical 12mm volume pad) or neighbor hair.
+            anchor_gap = min(max(0.0, min_body - 0.014), min_other)
+            if anchor_gap > worst_gap_m:
+                worst_gap_m = anchor_gap
+    return round(worst_gap_m * 1000.0, 4)
+
+
+def _measure_garment_poke_through(base_obj, base_bvh, garment_objs):
+    """Detect both garment-into-body clipping AND bare body limbs/toes poking out through garments."""
+    if not garment_objs:
+        return 0.0, 0
     inv_base = base_obj.matrix_world.inverted()
     total_faces = 0
     clipping_faces = 0
+    body_poke_verts = 0
+
+    # Determine which body vertices are actively hidden by a MASK modifier on angelo_covered.
+    masked_verts = set()
+    cov_vg = base_obj.vertex_groups.get('angelo_covered')
+    if cov_vg is not None and any(m.type == 'MASK' and m.show_render for m in base_obj.modifiers):
+        masked_verts = {v.index for v in base_obj.data.vertices
+                        if any(g.group == cov_vg.index and g.weight > 0.5 for g in v.groups)}
+    head_vg = base_obj.vertex_groups.get('angelo_head')
+    head_verts = ({v.index for v in base_obj.data.vertices
+                   if any(g.group == head_vg.index and g.weight > 0.5 for g in v.groups)}
+                  if head_vg is not None else set())
+
     for g_obj in garment_objs:
         if g_obj.type != 'MESH' or not len(g_obj.data.polygons):
             continue
         rel = inv_base @ g_obj.matrix_world
         verts_local = [rel @ v.co for v in g_obj.data.vertices]
-        for poly in g_obj.data.polygons:
+        polys = [tuple(p.vertices) for p in g_obj.data.polygons]
+        for poly_vs in polys:
             total_faces += 1
-            pts = [verts_local[vi] for vi in poly.vertices]
+            pts = [verts_local[vi] for vi in poly_vs]
             centroid = sum(pts, Vector()) / len(pts)
+            # Sample vertices & centroid strictly (-0.1mm) plus edge midpoints (-2.5mm) to catch shredded sleeves/boots!
+            mids = [0.5 * (pts[i] + pts[(i + 1) % len(pts)]) for i in range(len(pts))]
             clipped = False
             for p in (*pts, centroid):
                 loc, norm, _idx, _dist = base_bvh.find_nearest(p)
                 if loc is not None and (p - loc).dot(norm) < -1e-4:
                     clipped = True
                     break
+            if not clipped:
+                for p in mids:
+                    loc, norm, _idx, _dist = base_bvh.find_nearest(p)
+                    if loc is not None and (p - loc).dot(norm) < -0.0025:
+                        clipped = True
+                        break
             if clipped:
                 clipping_faces += 1
-    return 0.0 if (total_faces == 0 or clipping_faces == 0) else (clipping_faces / total_faces)
+
+        # Reverse check: unmasked bare toes/arms poking straight OUT through fitted boots/sleeves!
+        zs = [p.z for p in verts_local]
+        xs = [p.x for p in verts_local]
+        ys = [p.y for p in verts_local]
+        g_zmin, g_zmax = min(zs), max(zs)
+        if g_zmax - g_zmin < 0.04:
+            continue
+        g_bvh = BVHTree.FromPolygons(verts_local, polys, all_triangles=False)
+        z_lo = 0.0 if g_zmin <= 0.015 else (g_zmin + 0.020)
+        z_hi = g_zmax - 0.025
+        for v in base_obj.data.vertices:
+            if v.index in masked_verts or v.index in head_verts:
+                continue
+            co = v.co
+            if co.z < z_lo or co.z > z_hi:
+                continue
+            if co.x < min(xs) - 0.015 or co.x > max(xs) + 0.015 or co.y < min(ys) - 0.015 or co.y > max(ys) + 0.015:
+                continue
+            n = v.normal.normalized() if v.normal.length > 1e-6 else Vector((0.0, 0.0, 0.0))
+            if n.length < 1e-6:
+                continue
+            # If shooting INWARD (-n) immediately hits the garment's OUTER face (agreeing normal),
+            # then this bare body vertex is poking OUTSIDE the garment!
+            hit, hnorm, _hi, dist = g_bvh.ray_cast(co - n * 0.0005, -n, 0.014)
+            if hit is not None and dist >= 0.0008 and hnorm.dot(n) > 0.45:
+                body_poke_verts += 1
+
+    poke_ratio = 0.0 if total_faces == 0 else ((clipping_faces + body_poke_verts) / total_faces)
+    return poke_ratio, body_poke_verts
 
 
 def evaluate_anime_character_check(base_obj, eye_objs=(), hair_objs=(), garment_objs=()):
@@ -191,7 +305,9 @@ def evaluate_anime_character_check(base_obj, eye_objs=(), hair_objs=(), garment_
 
     base_bvh = build_local_bvh(base_obj) if (hair_objs or garment_objs) else None
     hair_pen_mm = _measure_hair_penetration_mm(base_obj, base_bvh, hair_objs) if base_bvh else 0.0
-    garment_poke = _measure_garment_poke_through(base_obj, base_bvh, garment_objs) if base_bvh else 0.0
+    hair_float_mm = _measure_hair_floating_gap_mm(base_obj, base_bvh, hair_objs) if base_bvh else 0.0
+    garment_poke, body_poke_n = (_measure_garment_poke_through(base_obj, base_bvh, garment_objs)
+                                 if base_bvh else (0.0, 0))
 
     issues = []
     if part == 'FULL_BODY' and not (2.2 <= head_to_body <= 8.5):
@@ -208,8 +324,10 @@ def evaluate_anime_character_check(base_obj, eye_objs=(), hair_objs=(), garment_
         issues.append(f'eye_symmetry_error_mm {eye_sym_mm:.3f} >= 0.5 mm')
     if hair_pen_mm > 0.0:
         issues.append(f'hair_face_penetration_mm {hair_pen_mm:.3f} > 0.0 mm')
+    if hair_float_mm > 8.0:
+        issues.append(f'hair_floating_gap_mm {hair_float_mm:.3f} > 8.0 mm')
     if garment_poke > 0.0:
-        issues.append(f'garment_poke_through_ratio {garment_poke:.4f} > 0.0')
+        issues.append(f'garment_poke_through_ratio {garment_poke:.4f} > 0.0 (body_poke_verts={body_poke_n})')
     if face_smooth < 0.80:
         issues.append(f'face_normal_smoothness {face_smooth:.4f} < 0.80')
 
@@ -222,7 +340,9 @@ def evaluate_anime_character_check(base_obj, eye_objs=(), hair_objs=(), garment_
         'uv_coverage_ok': bool(uv_ok),
         'eye_symmetry_error_mm': round(eye_sym_mm, 4),
         'hair_face_penetration_mm': round(hair_pen_mm, 4),
+        'hair_floating_gap_mm': round(hair_float_mm, 4),
         'garment_poke_through_ratio': round(garment_poke, 5),
+        'body_poke_through_verts': int(body_poke_n),
         'face_normal_smoothness': round(face_smooth, 5),
         'pass': len(issues) == 0,
         'issues': issues,

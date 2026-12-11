@@ -485,7 +485,7 @@ Stated limits (2.3.0)
 
 Each in the list below fails safe: the job refuses (translated, nothing changed on the character) or leaves the rig
 untouched; none writes a pose it didn't measure. Kept by the 2.2.0 ruling on unusual combinations, carried into 2.3.0.
-The two setups after it are the exception: a job may finish without refusing and put on a motion that plays
+The setups after it are the exception: a job may finish without refusing and put on a motion that plays
 differently from the one it measured (2.2.0 coordinator ruling, review r13; still limits in 2.3.0).
 
 * Refused: an In-between on a rig whose bones carry their own keys (an FK rig) where any setting of a constraint (a bone's, or
@@ -529,8 +529,24 @@ differently from the one it measured (2.2.0 coordinator ruling, review r13; stil
   rig whose world placement the bound doesn't cover (see "Control rigs"; a muted constraint whose enable is keyed
   counts, and a zero-influence constraint that reads a helper still brings the helper in: conservative); a rig shown
   in Rest Position, or whose Pose Position animation could switch (checked again wherever poses are read); a frame-rate
-  change, Time Stretching or Rest Position while a job runs; an In-between on an action whose bottom layer isn't all
-  that plays.
+  change, Time Stretching or Rest Position while a job runs; a rig whose NLA suppresses or blends the active Action
+  (soloed track, tweak mode, or active unmuted strips while NLA is enabled: muting an inactive stash track or turning
+  off NLA satisfies the FK publication gate, whereas control rigs still fail the world guard while any NLA strip exists
+  and direct-channel validation remains inconclusive); an In-between on an action whose bottom layer isn't all that
+  plays.
+* **Constrained control rigs with animated carrier rotation or scale (2.3.0 limit)**: a control rig with active world-
+  or custom-space bone constraints whose solve depends on orientation or scale ratios (such as Copy Rotation, Copy
+  Scale, Armature with Preserve Volume, Track/Damped Track/Stretch To, partial-axis Copy Location, or partial-influence
+  constraints) requires a provably static 3x3 linear carrier chain (unsheared static hierarchies, including static
+  non-uniform or mirrored scales, or pure-translation positive-determinant ``OBJECT`` hierarchies; moving mirrored
+  Preserve Volume is also refused because Blender's dual-quaternion skinning diverges under world translation when
+  ``det < 0``). Any playing rotation or scale curve or active rotation/scale driver on the rig (when its action is kept)
+  or on an ancestor is refused cleanly (*keep rotation and scale unkeyed on the character and its parents for the
+  motion's frames, or animate a deform-only copy*); ``VERTEX`` and ``VERTEX_3`` parents under any moving ancestor are
+  likewise refused, and ancestor ``matrix_world``, slot keys and drivers are fingerprinted in
+  ``motion_revision.rig_print`` so mid-job parent edits are caught as stale before hand-over. On a 3,600-frame rig the
+  guard and ancestor fingerprint run in ``< 7 ms`` on the main thread (no curve evaluation or frame stepping); admitting
+  animated rotation/scale carriers via a sliced depsgraph job stage is left for a later release.
 * A made motion waits for its hand-over while an object is in Edit, Sculpt or Paint mode; the card shows the job at
   99% without naming the object.
 * The In-between's check of the curve outside its gap samples, in one step, the segment next to each end of the gap
@@ -563,6 +579,9 @@ May publish without refusing (2.2.0), and how to avoid it:
   rig can be evaluated at the job's frame and show the pose of that frame until you change frames; the motion's own
   keys aren't affected unless the driver feeds back into the character. Avoid it by running the job with that other
   rig's driver muted, or by baking the driver first.
+* **Keyed ``rotation_mode`` changes through an In-between gap**: the starting snapshot reads numeric curve values that
+  Blender's enum property setter rejects, so the work copy keeps the playhead's rotation mode and can publish rotation
+  curves the live rig ignores inside the gap. Avoid it by keeping each bone's rotation mode constant across the gap.
 * **Limits between sampled times (constructed)**:
   * A simple constraint driver using Blender's implicit ``frame`` variable (``fcurve_driver.cc``) has no F-Curve for
     ``motion_between_switches.held`` to inspect, so a narrow pulse strictly between sampled times can bypass the

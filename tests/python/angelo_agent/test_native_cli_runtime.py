@@ -243,9 +243,9 @@ class TestedVersionTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertLessEqual(spec["floor"], spec["ceiling"])
                 self.assertTrue(spec["relies_on"] and spec["update"])
-        # Claude Code's stable channel (the default Homebrew cask): the newest launch-checked and gated release.
-        self.assertEqual(RUNTIMES["claude"]["floor"], (2, 1, 292))
-        self.assertEqual(RUNTIMES["claude"]["ceiling"], (2, 1, 301))
+        # Claude Code's floor (below Homebrew/stable 2.1.332) and ceiling (npm latest 2.1.337), all launch-checked.
+        self.assertEqual(RUNTIMES["claude"]["floor"], (2, 1, 316))
+        self.assertEqual(RUNTIMES["claude"]["ceiling"], (2, 1, 337))
         self.assertEqual(RUNTIMES["codex"]["floor"], (0, 160, 0))
         self.assertEqual(RUNTIMES["codex"]["ceiling"], (0, 162, 0), "the newest gated Codex release")
         self.assertEqual(claude_transport.MINIMUM_VERSION, RUNTIMES["claude"]["floor"])

@@ -105,6 +105,9 @@ ALLOWED = {
     ("pixel_art_ui", "CardActions.export"): ("the Pixel Art card's Export… opens the export's save browser "
                                              "(INVOKE_DEFAULT, no path): the file is the person's pick, which the "
                                              "operator checks itself (pixel_art_export.export, require_writable)"),
+    ("cloth_refit_ui", "_invoke_op"): ("bpy.ops.angelo.cloth_refit_export saves in-scene Shape Keys, body shape-key "
+                                       "drivers, and toggle/Mask setup on Blender objects; it takes no filesystem "
+                                       "path and writes no file"),
     ("headless_window_lock", "ask"): "macOS's dialog to the person (osascript -e with the fixed DIALOG script, the "
                                      "translated question and the button names as its arguments): it writes no file "
                                      "and takes no path from the app or the agent",
@@ -215,6 +218,10 @@ REVIEWED_STATE_WRITES = {
         ("self.create_entry(fd, private_roots.OWNER)",
          "opens the fixed OWNER marker exclusively and without following links, in the adopted profile "
          "descriptor after checking the directory entry, leaf privacy and writable authority"),
+    ("pixel_art_export_io", "_copy_previous", "os.utime"):
+        ("os.utime(out.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))",
+         "sets the times of the export's own recovery copy through the descriptor backup.prepare created exclusively "
+         "for it (never a path), so a restored PNG keeps the prior times"),
     ("sibling_files", "_open_new", "os.open?flags"):
         ("os.open(name, flags, 384, dir_fd=parent)",   # 0o600 as ast.unparse writes it
          "creates the claimed absent entry relative to its parent folder, opened and checked against the identity the "

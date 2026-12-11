@@ -36,8 +36,9 @@
 #include "BLI_vector.hh"
 
 namespace blender {
+struct BLI_FileGate; /* BLI_fileops.hh: how a job captures and binds its confined run. */
 struct PointerRNA;
-}
+}  // namespace blender
 
 namespace blender::angelo_writers {
 
@@ -267,6 +268,9 @@ struct Job {
    * No default member initializers here: `wmJob` holds a Job and is zero-allocated (`MEM_new_zeroed`), which
    * needs a trivial type. */
   RefusalScope *refusals;
+  /** Owning job whose address holds the frozen write pin when `RefusalScope` wraps an outer job; null for the
+   * owning job itself. */
+  const Job *pin_owner;
 };
 static_assert(std::is_trivial_v<Job>, "wmJob is zero-allocated: keep Job trivial");
 
@@ -292,6 +296,10 @@ class OwnJob {
   Job job_;
   bool active_;
   const Job *previous_;
+  /* The confined run this job began in (BLI_FileGate::capture_job), bound to `job_` so its task-pool writes are
+   * judged against that run's work folders; released when the job ends. */
+  const BLI_FileGate *pin_gate_ = nullptr;
+  void *pin_ = nullptr;
 
  public:
   OwnJob();
@@ -304,9 +312,13 @@ class OwnJob {
  * writer's own state); its steps put it on their thread with a `JobScope`. */
 class HeldJob {
   Job job_;
+  /* As OwnJob's: the run this writer began in, bound to `job_` for the writer's life. */
+  const BLI_FileGate *pin_gate_ = nullptr;
+  void *pin_ = nullptr;
 
  public:
   HeldJob();
+  ~HeldJob();
   HeldJob(const HeldJob &) = delete;
   HeldJob &operator=(const HeldJob &) = delete;
   const Job *get() const
@@ -324,6 +336,7 @@ class RefusalScope {
   std::atomic<const char *> message_{nullptr};
   std::mutex mutex_;
   std::string path_;
+  OwnJob own_;
   Job job_;
   JobScope scope_;
 

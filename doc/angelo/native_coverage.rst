@@ -291,7 +291,7 @@ Summary
      - Current
    * - Native typed
      - 30
-     - 109
+     - 111
    * - Native partial
      - 5
      - 54
@@ -522,6 +522,16 @@ Mesh editing
      - ``anime_character_base``, ``anime_eye_kit``, ``anime_hair_style``, ``anime_face_sdf_shader``, ``anime_garment_fit``, ``anime_character_check``
      - H ``test_native_w4_anime_character``; N ``test_blender_w4_anime_character``
      - Parametric clean-quad anime head and body presets with deterministic landmarks, layered parallax eye/brow/mouth kits, 4-layer BVH-cleared hairstyles, packed 2D Face Shadow SDF shaders (EEVEE + Cycles), zero-clipping garment fitting with weight transfer, body mask and shape-key sync, and quantitative character QC verification.
+   * - Stylized hair sculpting toolkit
+     - Native typed
+     - ``stylized_hair_panel``, ``stylized_hair_wall``, ``stylized_hair_braid``, ``stylized_hair_highlight``, ``stylized_hair_spec``
+     - H ``test_native_stylized_hair``, ``test_native_hair_lock_upgrades``, ``test_native_hair_spline3d_and_visuals``; N ``test_blender_stylized_hair``, ``test_blender_hair_upgrades``
+     - Clean-room native Blender stylized hair workflow: curve-to-wall bridging (``F``), live weld draw tool, wall thickness extrusion (``E``), Drawing Panels, Pose Lock, link-based braid arrays, stylized hair highlight shaders, and declarative multi-layer spec builds (``stylized_hair_spec``) with 3 selectable construction methods and 10-gate review audits.
+   * - Profile-free avatar clothing refit
+     - Native typed
+     - ``cloth_refit_avatar``, ``cloth_refit_clipping_fix``, ``cloth_refit_export_toggle``
+     - H ``test_native_cloth_refit``; N ``test_blender_cloth_refit``
+     - Profile-free garment alignment and XPBD cloth-physics + body SDF collision refit, automated bone weight repainting, multi-pose movement-clipping detection/repair (rest push, corrective shape keys, body mask) and toggle/shape-key export.
 
 Modifiers
 =========
@@ -1123,11 +1133,14 @@ link than the one the update wrote (``lib_override.cc``). Copy and paste of such
   ``interface_template_light_linking.cc``).
 * **Coverage of the bake drain before a remap.** A remap that would rewrite
   an input a running bake holds drains that bake first, and only then clears
-  the set of rewritten links its cycle repair reads (``lib_remap.cc``). No
-  fixture yet starts a bake worker before such a remap, or drives a nested
-  teardown remap during the drain, so the existing remap fixtures
-  (``test_blender_bake_modifier_materials``) would also pass with that
-  ordering changed. Fixtures for both are planned for 2.4.0.
+  the set of rewritten links its cycle repair reads (``lib_remap.cc``). This
+  ordering is covered by ``test_blender_bake_modifier_materials`` (held-object
+  and held-collection cycle-closing remaps during a guarded bake),
+  ``test_blender_bake_maps_agent_start`` (``bake_launch_fixtures``: a live
+  async bake worker drained by a held-input cycle-closing remap),
+  ``lib_remap_collection_test.cc`` (bake-drain ordering before rewrite and a
+  nested teardown remap during the drain across both cycle orientations), and
+  ``test_native_bake_maps_halt`` (source-ordering check in ``lib_remap.cc``).
 * **Visual Geometry to Objects through an instancer.** When a generated
   collection reaches the scene collection through an instancer, its placement
   can be refused, and the step that excludes the new collections can then pass
@@ -1786,19 +1799,19 @@ estimates.
      - Current
    * - Claude plan schema (core plus deferred names)
      - 39,519 (about 20,480)
-     - 2,664 (about 1,380)
+     - 2,685 (about 1,391)
    * - Claude appended instructions
      - 8,875
-     - 37,475
+     - 34,307
    * - Codex dynamic tools
      - 134,781 (about 69,840)
-     - 114,857 (about 59,511)
+     - 92,560 (about 47,958)
    * - Codex instructions
      - 13,077
-     - 15,875
+     - 13,240
    * - Action kinds: core, deferred
      - 7, 16
-     - 7, 89
+     - 7, 97
 
 **What a deferred kind costs.** A deferred kind or check adds only its name to
 the always-sent schemas (about 15 bytes on each side for one name, for example

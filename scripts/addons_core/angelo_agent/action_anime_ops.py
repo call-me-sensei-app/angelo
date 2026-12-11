@@ -156,29 +156,22 @@ def apply_anime_outline(context, obj, operation):
 
     mod = existing_mod if existing_mod is not None else obj.modifiers.new(mod_name, 'SOLIDIFY')
     # Negative thickness with offset=-1.0 extrudes outward along +normal while flipping shell normals inward.
-    mod.thickness = -float(params['thickness'])
-    mod.offset = -1.0
-    mod.use_flip_normals = True
-    mod.use_even_offset = True
-    mod.use_rim = False
-    mod.material_offset = ink_slot
+    even_offset = (not bool(obj.get('angelo_hair_wall'))) if params['even_offset'] is None else bool(params['even_offset'])
+    t_clamp = float(params['thickness_clamp'])
+    mod.thickness, mod.offset, mod.use_flip_normals, mod.use_rim = -float(params['thickness']), -1.0, True, False
+    mod.use_even_offset, mod.material_offset = even_offset, ink_slot
+    if hasattr(mod, 'thickness_clamp'):
+        mod.thickness_clamp = t_clamp
     if vg_name is not None:
-        mod.vertex_group = vg_name
-        mod.thickness_vertex_group = float(params['thickness_factor'])
+        mod.vertex_group, mod.thickness_vertex_group = vg_name, float(params['thickness_factor'])
     else:
         mod.vertex_group = ''
 
     _modifier_bound(context, obj, prospective=True)
     return _readback(
-        obj, operation,
-        modifier=mod.name,
-        material=ink_mat.name,
-        ink_slot=ink_slot,
-        thickness=float(params['thickness']),
-        offset=-1.0,
-        use_flip_normals=True,
-        backface_culling=True,
-        vertex_group=vg_name,
+        obj, operation, modifier=mod.name, material=ink_mat.name, ink_slot=ink_slot,
+        thickness=float(params['thickness']), offset=-1.0, use_flip_normals=True,
+        use_even_offset=even_offset, thickness_clamp=t_clamp, backface_culling=True, vertex_group=vg_name,
     )
 
 

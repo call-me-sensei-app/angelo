@@ -326,6 +326,23 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
 }
 ccl_gpu_kernel_postfix
 
+#if defined(__KERNEL_CUDA__) && !defined(__KERNEL_OPTIX__)
+ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS_SIMPLE, GPU_KERNEL_MAX_REGISTERS_SIMPLE)
+    ccl_gpu_kernel_signature(integrator_shade_surface_simple,
+                             const ccl_global int *path_index_array,
+                             ccl_global float *render_buffer,
+                             const int work_size)
+{
+  const int global_index = ccl_gpu_global_id_x();
+
+  if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
+    const int state = (path_index_array) ? path_index_array[global_index] : global_index;
+    ccl_gpu_kernel_call(integrator_shade_surface_simple(nullptr, state, render_buffer));
+  }
+}
+ccl_gpu_kernel_postfix
+#endif
+
 #if defined(__KERNEL_METAL_APPLE__) && defined(__KERNEL_METALRT__)
 constant int __dummy_constant [[function_constant(Kernel_DummyConstant)]];
 #endif

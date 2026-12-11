@@ -78,10 +78,9 @@ struct ThreadSlot;
 struct wmJob {
   wmJob *next, *prev;
 
-  /** Angelo: the confinement a confined agent script's thread had when it started this job
-   * (doc/angelo/script_confinement.rst): the job's thread runs under it too. Zero from `MEM_callocN`: the struct
-   * stays trivial. */
-  int angelo_confined;
+  /** Angelo: owned confinement tokens for the pending request and the running callbacks. */
+  void *angelo_pending_pin;
+  void *angelo_run_pin;
   /** Angelo: what the confinement knew when this run started, for the writers it runs
    * (BLI_angelo_writers.hh): a path it reads later is judged if a script region could have changed it. */
   angelo_writers::Job angelo_writer;
@@ -573,15 +572,49 @@ void *WM_jobs_customdata_get(wmJob *wm_job)
   return wm_job->customdata;
 }
 
+/** Only a job started by a confined caller has a token. Enter on each thread and each main-thread callback. */
+class ConfinedJobScope {
+ public:
+  explicit ConfinedJobScope(const void *pin)
+      : gate_(pin ? BLI_fileops_gate_get() : nullptr), token_(gate_ ? gate_->enter_job(pin) : nullptr)
+  {
+  }
+  ~ConfinedJobScope()
+  {
+    if (gate_) {
+      gate_->leave_job(token_);
+    }
+  }
+  ConfinedJobScope(const ConfinedJobScope &) = delete;
+  ConfinedJobScope &operator=(const ConfinedJobScope &) = delete;
+
+ private:
+  const BLI_FileGate *gate_;
+  void *token_;
+};
+
+static void free_job_pin(void *&pin)
+{
+  if (pin) {
+    BLI_fileops_gate_get()->release_job(pin);
+    pin = nullptr;
+  }
+}
+
 void WM_jobs_customdata_set(wmJob *wm_job, void *customdata, void (*free)(void *customdata))
 {
   /* Pending job? just free. */
   if (wm_job->customdata) {
+    const ConfinedJobScope scope(wm_job->angelo_pending_pin);
     wm_job->free(wm_job->customdata);
   }
+  free_job_pin(wm_job->angelo_pending_pin);
 
   wm_job->customdata = customdata;
   wm_job->free = free;
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get(); customdata && gate && gate->capture_job) {
+    wm_job->angelo_pending_pin = gate->capture_job();
+  }
 
   if (wm_job->running) {
     /* Signal job to end. */
@@ -651,15 +684,8 @@ static void *do_job_thread(void *job_v)
     } scope(wm_job);
     /* Angelo: the writers this job runs (and the task pools it hands work to) judge against its start. */
     const angelo_writers::JobScope writer_scope(&wm_job->angelo_writer);
-    /* Angelo: a job a confined agent script started runs confined (the file gate reads this thread's depth). */
-    const BLI_FileGate *gate = wm_job->angelo_confined ? BLI_fileops_gate_get() : nullptr;
-    if (gate) {
-      gate->enter(wm_job->angelo_confined);
-    }
+    const ConfinedJobScope confinement(wm_job->angelo_run_pin);
     wm_job->startjob(wm_job->run_customdata, &wm_job->worker_status);
-    if (gate) {
-      gate->leave(wm_job->angelo_confined);
-    }
   }
   wm_job->ready = true;
 
@@ -747,6 +773,11 @@ void WM_jobs_start(wmWindowManager *wm, wmJob *wm_job)
  */
 static bool wm_jobs_start_ex(wmWindowManager *wm, wmJob *wm_job)
 {
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      wm_job->customdata && !wm_job->angelo_pending_pin && gate && gate->capture_job)
+  {
+    wm_job->angelo_pending_pin = gate->capture_job();
+  }
   if (wm_job->running) {
     /* Signal job to end and restart. */
     wm_job->worker_status.stop = true;
@@ -778,10 +809,13 @@ static bool wm_jobs_start_ex(wmWindowManager *wm, wmJob *wm_job)
         wm_job->free = nullptr;
         wm_job->customdata = nullptr;
         wm_job->running = true;
+        wm_job->angelo_run_pin = wm_job->angelo_pending_pin;
+        wm_job->angelo_pending_pin = nullptr;
 
         if (wm_job->initjob) {
           /* Angelo: code the init runs never replaces the document the start resumes in. */
           const bke::angelo::DocumentResumeScope resume_scope;
+          const ConfinedJobScope confinement(wm_job->angelo_run_pin);
           wm_job->angelo_initializing = true;
           wm_job->initjob(wm_job->run_customdata);
           wm_job->angelo_initializing = false;
@@ -805,10 +839,22 @@ static bool wm_jobs_start_ex(wmWindowManager *wm, wmJob *wm_job)
 
         // printf("job started: %s\n", wm_job->name);
 
-        if (const BLI_FileGate *gate = BLI_fileops_gate_get()) {
-          wm_job->angelo_confined = gate->depth();
+        if (wm_job->angelo_run_pin) {
+          /* OP1-23: Enter the captured confinement pin while capturing angelo_writer so delayed
+           * or restarted confined jobs inherit the originating chat/own roots instead of chat 0. */
+          const ConfinedJobScope confinement(wm_job->angelo_run_pin);
+          wm_job->angelo_writer = angelo_writers::job_begin();
+          wm_job->angelo_writer.inside = true;
+          BLI_fileops_gate_get()->bind_job(&wm_job->angelo_writer, wm_job->angelo_run_pin);
         }
-        wm_job->angelo_writer = angelo_writers::job_begin();
+        else {
+          wm_job->angelo_writer = angelo_writers::job_begin();
+          if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+              gate != nullptr && gate->bind_person_job != nullptr)
+          {
+            gate->bind_person_job(&wm_job->angelo_writer);
+          }
+        }
         BLI_threadpool_init(&wm_job->threads, do_job_thread, 1);
         BLI_threadpool_insert(&wm_job->threads, wm_job);
       }
@@ -839,6 +885,7 @@ static void wm_job_end(wmWindowManager *wm, wmJob *wm_job)
    * (#wm_job_free_run). Restored after: an end callback may end another job. */
   wmJob *ending_outer = angelo_ending_job;
   angelo_ending_job = wm_job;
+  const ConfinedJobScope confinement(wm_job->angelo_run_pin);
   if (wm_job->endjob) {
     wm_job->endjob(wm_job->run_customdata);
   }
@@ -868,7 +915,16 @@ static void wm_job_end(wmWindowManager *wm, wmJob *wm_job)
 static void wm_job_free_run(wmWindowManager *wm, wmJob *wm_job, const bool restart_asked)
 {
   if (wm_job->run_free) {
+    const ConfinedJobScope confinement(wm_job->angelo_run_pin);
     wm_job->run_free(wm_job->run_customdata);
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->bind_job != nullptr)
+  {
+    gate->bind_job(&wm_job->angelo_writer, nullptr);
+  }
+  if (wm_job->angelo_run_pin) {
+    free_job_pin(wm_job->angelo_run_pin);
   }
   wm_jobs_reports_update(wm, wm_job);
   wm_job_angelo_reports_end(wm_job, restart_asked);
@@ -876,6 +932,7 @@ static void wm_job_free_run(wmWindowManager *wm, wmJob *wm_job, const bool resta
 
 static void wm_job_free(wmWindowManager *wm, wmJob *wm_job)
 {
+  free_job_pin(wm_job->angelo_pending_pin);
   BLI_remlink(&wm->runtime->jobs, wm_job);
   WM_job_main_thread_lock_release(wm_job);
   BLI_ticket_mutex_free(wm_job->main_thread_mutex);
@@ -902,9 +959,13 @@ static void wm_jobs_kill_job(wmWindowManager *wm, wmJob *wm_job)
     wm_job->angelo_kill_pending = true;
     wm_job->worker_status.stop = true;
     if (wm_job->customdata) {
-      wm_job->free(wm_job->customdata);
+      {
+        const ConfinedJobScope scope(wm_job->angelo_pending_pin);
+        wm_job->free(wm_job->customdata);
+      }
       wm_job->customdata = nullptr;
     }
+    free_job_pin(wm_job->angelo_pending_pin);
     if (wm_job->angelo_pending_reports) {
       wm_job->angelo_pending_reports = nullptr;
       wm_job_angelo_attached_update(wm_job);
@@ -938,6 +999,7 @@ static void wm_jobs_kill_job(wmWindowManager *wm, wmJob *wm_job)
   /* Angelo: a new run was asked for (a restart), read before its data is freed. */
   const bool restart_asked = wm_job->customdata != nullptr;
   if (wm_job->customdata) {
+    const ConfinedJobScope confinement(wm_job->angelo_pending_pin);
     wm_job->free(wm_job->customdata);
   }
   if (wm_job->run_customdata) {
@@ -981,8 +1043,12 @@ static bool wm_jobs_end_killed_run(wmWindowManager *wm, wmJob *wm_job)
 
   if (wm_job->angelo_window_gone && wm_job->customdata) {
     /* No run starts in a window that is gone. */
-    wm_job->free(wm_job->customdata);
+    {
+      const ConfinedJobScope scope(wm_job->angelo_pending_pin);
+      wm_job->free(wm_job->customdata);
+    }
     wm_job->customdata = nullptr;
+    free_job_pin(wm_job->angelo_pending_pin);
   }
   if (wm_job->customdata) {
     return wm_jobs_start_ex(wm, wm_job);
@@ -1100,6 +1166,7 @@ void wm_jobs_timer_end(wmWindowManager *wm, wmTimer *wt)
 static void wm_job_update(wmWindowManager *wm, wmJob &job)
 {
   if (job.update) {
+    const ConfinedJobScope confinement(job.angelo_run_pin);
     job.update(job.run_customdata);
   }
 
@@ -1125,6 +1192,7 @@ void wm_jobs_timer(wmWindowManager *wm, wmTimer *wt)
       wm_job_main_thread_yield(wm_job);
 
       if (wm_job->timer_step) {
+        const ConfinedJobScope confinement(wm_job->angelo_run_pin);
         wm_job->timer_step(wm_job->run_customdata);
       }
 

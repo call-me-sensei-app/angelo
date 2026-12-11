@@ -13,6 +13,11 @@ import bmesh
 from mathutils import Vector
 
 from .anime_char_common import _clamp, _lerp
+from .anime_char_garment_detail import (
+    add_dress_shoulder_straps,
+    build_boots as _build_boots_detail,
+    build_collar_ribbon as _build_collar_ribbon_detail,
+)
 
 
 def _sample_ring_radii(bvh, cx, cy, z_val, n_seg, max_r, fallback_rx, fallback_ry, z_filter=None):
@@ -56,16 +61,25 @@ def _loft_closed_rings(bm, rings, uv_layer, mat_fn, v_flip=False):
 
 
 def _add_sleeve_pair(bm, full_bvh, lm, clearance_m, length_frac, cuff_mat, uv_layer):
-    """Build smooth tailored anime sleeves aligned cleanly along left & right upper-arm axes."""
+    """Build smooth set-in anime sleeves aligned concentrically with actual arm axes & arm radii."""
     sh_l = Vector(lm.get('shoulder_l', [0.16, 0.01, 1.20]))
     el_l = Vector(lm.get('elbow_l', [0.28, 0.01, 1.00]))
     wr_l = Vector(lm.get('wrist_l', [0.38, 0.01, 0.80]))
-    arm_r = float(lm.get('arm_radius', 0.036)) + clearance_m + 0.0045
-    n_seg = 16
-    segs = 8
+    # Derive exact armhole centerline (falls back to extrapolating elbow->wrist if landmark absent).
+    raw_orig_l = lm.get('shoulder_origin_l')
+    if raw_orig_l is not None:
+        orig_l = Vector(raw_orig_l)
+    else:
+        seg_ew = wr_l - el_l
+        orig_l = el_l - seg_ew * (0.45 / 0.38) if seg_ew.length > 1e-4 else Vector((sh_l.x, sh_l.y, sh_l.z - 0.04))
+
+    base_arm_r = float(lm.get('arm_radius', 0.042))
+    ease = clearance_m + (0.0085 if length_frac > 0.5 else 0.0065)
+    n_seg = 18
+    segs = 10
 
     for side in (1, -1):
-        p0 = Vector((side * abs(sh_l.x), sh_l.y, sh_l.z))
+        p0 = Vector((side * abs(orig_l.x), orig_l.y, orig_l.z))
         p1 = Vector((side * abs(el_l.x), el_l.y, el_l.z))
         p2 = Vector((side * abs(wr_l.x), wr_l.y, wr_l.z))
         axis = p2 - p0
@@ -80,24 +94,47 @@ def _add_sleeve_pair(bm, full_bvh, lm, clearance_m, length_frac, cuff_mat, uv_la
             up = -up
         fwd = up.cross(ax).normalized()
 
-        sl_len = total_l * _clamp(length_frac, 0.16, 0.90)
-        start_offset = 0.015  # Begin cleanly at deltoid socket without intersecting ribcage
+        sl_len = total_l * _clamp(length_frac, 0.18, 0.90)
+        start_offset = -0.004  # Overlap open armhole rim cleanly inside shoulder yoke (zero gap!)
         rings = []
         for i in range(segs + 1):
             t = i / segs
-            c = p0 + ax * (start_offset + sl_len * t)
-            # Tailored fitted anime sleeve: gentle rounded shoulder puff tapering cleanly INWARD to cuff!
+            dist = start_offset + (sl_len - start_offset) * t
+            cap_blend = max(0.0, 1.0 - t / 0.22) ** 1.6
+            c = p0 + ax * dist - Vector((side * 0.004 * cap_blend, 0.0, 0.002 * cap_blend))
+            # Match actual anime arm taper (fuller deltoid -> sleek forearm -> tailored cuff)
             if length_frac > 0.5:
-                r_rad = arm_r * _lerp(1.04, 0.82, t)
+                arm_scale = _lerp(0.98, 0.56, t ** 0.92)
             else:
-                puff = 0.10 * math.sin(math.pi * (t ** 0.85))
-                r_rad = arm_r * (_lerp(1.00, 0.84, t) + puff)
+                puff = 0.07 * math.sin(math.pi * (t ** 0.85))
+                arm_scale = _lerp(0.98, 0.78, t) + puff
+            r_param = base_arm_r * arm_scale + ease
+
+            # Sample actual arm cross-section via BVH raycast along the arm (safe beyond shoulder seam)
+            sampled = []
+            max_probe = max(base_arm_r * 2.1 + ease, 0.09)
+            for k in range(n_seg):
+                a = 2.0 * math.pi * k / n_seg
+                dir_v = fwd * math.cos(a) + up * math.sin(a)
+                r_k = r_param
+                if t >= 0.12:
+                    hit, _norm, _idx, _d = full_bvh.ray_cast(c + dir_v * max_probe, -dir_v, max_probe * 1.05)
+                    if hit is not None:
+                        r_hit = (hit - c).dot(dir_v)
+                        if 0.008 < r_hit < base_arm_r * 1.45:
+                            r_k = max(r_k, r_hit + ease)
+                # Gently seat top shoulder cap onto shoulder slope with generous deltoid clearance!
+                if i == 0:
+                    r_k *= 1.06 if math.sin(a) > 0.0 else 1.02
+                sampled.append(r_k)
+            # Smooth circumferential radii for crisp clean sleeve folds
+            smooth_r = [0.22 * sampled[(k - 1) % n_seg] + 0.56 * sampled[k] + 0.22 * sampled[(k + 1) % n_seg]
+                        for k in range(n_seg)]
             ring = []
             for k in range(n_seg):
                 a = 2.0 * math.pi * k / n_seg
                 dir_v = fwd * math.cos(a) + up * math.sin(a)
-                pt = c + dir_v * r_rad
-                ring.append(bm.verts.new(pt))
+                ring.append(bm.verts.new(c + dir_v * smooth_r[k]))
             rings.append(ring)
 
         for i in range(segs):
@@ -172,7 +209,8 @@ def _build_torso_garment(bm, torso_bvh, full_bvh, lm, params, uv_layer, style):
     cy = float(lm['hip_center'][1])
     z_top = float(lm['neck_base'][2]) - (0.02 if style == 'SLEEVELESS_DRESS' else 0.015) * head_h
     if style == 'SLEEVELESS_DRESS':
-        z_top = _lerp(float(lm['bust_z']), float(lm['shoulder_l'][2]), 0.42)
+        # Sit cleanly across upper chest BELOW the armpit so bodice never collides with arms (straps carry shoulders!)
+        z_top = _lerp(float(lm['bust_z']), float(lm['shoulder_l'][2]), 0.14)
         z_bot = max(float(lm['ankle_z']) + 0.04, float(lm['waist_z']) - max(float(lm['waist_z']) - float(lm['knee_z']), 0.22 * head_h) * 0.68 * hem_len)
     elif style == 'JACKET_COAT':
         z_bot = max(float(lm['knee_z']), float(lm['crotch_z']) - 0.30 * head_h * hem_len)
@@ -182,6 +220,7 @@ def _build_torso_garment(bm, torso_bvh, full_bvh, lm, params, uv_layer, style):
     waist_z = float(lm['waist_z'])
     hrx, hry = [float(v) for v in lm.get('hip_radii', [0.14, 0.10])]
     sh_w = abs(float(lm['shoulder_l'][0]))
+    arm_r = max(0.022, float(lm.get('arm_radius', head_h * 0.14)))
     n_rows = 14
     rings = []
     for i in range(n_rows + 1):
@@ -189,7 +228,7 @@ def _build_torso_garment(bm, torso_bvh, full_bvh, lm, params, uv_layer, style):
         z_i = _lerp(z_top, z_bot, t)
         r_limit = sh_w * 0.94 if z_i > float(lm['bust_z']) - 0.08 * head_h else max(hrx, sh_w) * 1.10
         radii = _sample_ring_radii(torso_bvh, 0.0, cy, z_i, n_seg, r_limit * 1.45, r_limit * 0.72, hry)
-        ease = clearance_m + (0.011 if style == 'JACKET_COAT' else 0.005)
+        ease = clearance_m + (0.012 if style == 'JACKET_COAT' else 0.006)
         if style == 'SLEEVELESS_DRESS' and z_i < waist_z:
             below = (waist_z - z_i) / max(waist_z - z_bot, 1e-4)
             ease += 0.065 * (below ** 1.15)
@@ -212,10 +251,30 @@ def _build_torso_garment(bm, torso_bvh, full_bvh, lm, params, uv_layer, style):
         return 1 if (i == 0 or i >= total - 1) else 0
 
     _loft_closed_rings(bm, rings, uv_layer, _mat_fn)
+    if style in ('TUNIC_TOP', 'JACKET_COAT'):
+        # Open ONLY the sleeve-covered arm-exit tunnel (strictly below top shoulder yoke -> zero visible notch!)
+        armholes = [
+            (Vector(lm.get('shoulder_origin_l', lm['shoulder_l'])), 1),
+            (Vector(lm.get('shoulder_origin_r', lm['shoulder_r'])), -1),
+        ]
+        to_remove = []
+        for f in bm.faces:
+            c = f.calc_center_median()
+            for orig, side in armholes:
+                if (c.x * side > sh_w * 0.56 and abs(c.y - orig.y) < arm_r * 1.15
+                        and (orig.z - arm_r * 1.45) <= c.z <= (orig.z + arm_r * 0.15)):
+                    to_remove.append(f)
+                    break
+        for f in to_remove:
+            bm.faces.remove(f)
+        for v in [v for v in bm.verts if not v.link_faces]:
+            bm.verts.remove(v)
     if style == 'TUNIC_TOP':
         _add_sleeve_pair(bm, full_bvh, lm, clearance_m, 0.30, 1, uv_layer)
     elif style == 'JACKET_COAT':
-        _add_sleeve_pair(bm, full_bvh, lm, clearance_m + 0.003, 0.82, 1, uv_layer)
+        _add_sleeve_pair(bm, full_bvh, lm, clearance_m + 0.002, 0.82, 1, uv_layer)
+    elif style == 'SLEEVELESS_DRESS':
+        add_dress_shoulder_straps(bm, torso_bvh, lm, clearance_m, z_top, uv_layer, mat_idx=1)
     return z_bot, z_top
 
 
@@ -260,117 +319,18 @@ def _build_fitted_pants(bm, torso_bvh, lm, params, uv_layer):
 
 
 def _build_collar_ribbon(bm, torso_bvh, lm, params, uv_layer):
-    """Build draped anime sailor collar over collarbone + sculpted 3D chest bowknot & twin tails."""
-    clearance_m = float(params['clearance_mm']) * 0.001
-    head_h = float(lm['head_height'])
-    z_neck = float(lm['neck_base'][2])
-    z_sh = float(lm['shoulder_l'][2])
-    sh_w = abs(float(lm['shoulder_l'][0]))
-    cy = float(lm['neck_base'][1])
-    n_seg = 28
-
-    rings = []
-    for i in range(6):
-        t = i / 5.0
-        z_i = _lerp(z_neck + 0.005 * head_h, z_sh - 0.16 * head_h, t)
-        r_lim = _lerp(sh_w * 0.44, sh_w * 0.92, t)
-        radii = _sample_ring_radii(torso_bvh, 0.0, cy, z_i, n_seg, r_lim * 1.4, r_lim * 0.80, r_lim * 0.62)
-        rings.append([bm.verts.new(Vector(((radii[k] + clearance_m + 0.009) * math.sin(2.0 * math.pi * k / n_seg),
-                                           cy - (radii[k] + clearance_m + 0.009) * math.cos(2.0 * math.pi * k / n_seg), z_i)))
-                      for k in range(n_seg)])
-    _loft_closed_rings(bm, rings, uv_layer, lambda i, tot: 1 if i >= tot - 1 else 0)
-
-    z_bow = _lerp(z_neck, float(lm['bust_z']), 0.42)
-    hit, norm, _idx, _d = torso_bvh.ray_cast(Vector((0.0, cy - 0.5, z_bow)), Vector((0.0, 1.0, 0.0)), 1.0)
-    bow_c = (hit + norm * (clearance_m + 0.015)) if hit is not None else Vector((0.0, cy - 0.11, z_bow))
-    bw, bh = head_h * 0.24, head_h * 0.105
-
-    cube_res = bmesh.ops.create_cube(bm, size=bh * 0.55)
-    cube_verts = set(cube_res['verts'])
-    for v in cube_verts:
-        v.co += bow_c
-    for f in {f for v in cube_verts for f in v.link_faces}:
-        f.material_index = 1
-        for lp in f.loops:
-            lp[uv_layer].uv = (0.5, 0.5)
-    for side in (1, -1):
-        wing_res = bmesh.ops.create_cube(bm, size=1.0)
-        w_verts = set(wing_res['verts'])
-        for v in w_verts:
-            u_x = v.co.x + 0.5
-            v.co = Vector((
-                bow_c.x + side * (bh * 0.22 + u_x * bw * 0.58),
-                bow_c.y + v.co.y * bh * 0.32 - 0.004,
-                bow_c.z + v.co.z * bh * (0.42 + 0.50 * u_x),
-            ))
-        for f in {f for v in w_verts for f in v.link_faces}:
-            f.material_index = 0
-            for lp in f.loops:
-                lp[uv_layer].uv = (0.5, 0.5)
-        t_rows = []
-        for j in range(5):
-            tf = j / 4.0
-            cx_t = bow_c.x + side * (0.010 + bw * 0.34 * tf)
-            cz_t = bow_c.z - bh * 0.28 - bw * 0.92 * tf
-            cy_t = bow_c.y - 0.006 * math.sin(math.pi * tf)
-            hw = bh * _lerp(0.24, 0.38, tf)
-            t_rows.append((bm.verts.new(Vector((cx_t - hw, cy_t, cz_t))), bm.verts.new(Vector((cx_t + hw, cy_t, cz_t)))))
-        for j in range(4):
-            f = bm.faces.new((t_rows[j][0], t_rows[j][1], t_rows[j + 1][1], t_rows[j + 1][0]))
-            f.material_index = 0
-            for lp in f.loops:
-                lp[uv_layer].uv = (0.5, j / 4.0)
-    bm.normal_update()
-    return z_sh - 0.38 * head_h, z_neck + 0.02 * head_h
+    """Build crisp outer sailor collar + sculpted 3D ribbon bow (delegated to detail module)."""
+    return _build_collar_ribbon_detail(bm, torso_bvh, lm, params, uv_layer, _sample_ring_radii, _loft_closed_rings)
 
 
-def _build_boots(bm, torso_bvh, lm, params, uv_layer):
-    """Build sleek symmetric knee-high / calf-high anime boots hugging calves, ankles & feet."""
-    clearance_m = float(params['clearance_mm']) * 0.001
-    hem_len = float(params['hem_length'])
-    knee_z, ankle_z = float(lm['knee_z']), float(lm['ankle_z'])
-    cy = float(lm['hip_center'][1])
-    hrx = float(lm.get('hip_radii', [0.14, 0.10])[0])
-    leg_x = hrx * 0.54
-
-    z_top = _lerp(ankle_z * 1.4, knee_z * 0.96, _clamp(hem_len * 0.78, 0.15, 1.12))
-    n_seg = 20
-    for side in (1, -1):
-        cx = side * leg_x
-        rings = []
-        for i in range(13):
-            t = i / 12.0
-            z_i = _lerp(z_top, 0.002, t)
-            in_foot = z_i < ankle_z * 0.95
-            foot_t = _clamp(1.0 - z_i / max(ankle_z * 0.95, 1e-4), 0.0, 1.0) if in_foot else 0.0
-            yc = cy - 0.026 * (foot_t ** 1.1)
-            r_list = _sample_ring_radii(
-                torso_bvh, cx, yc, z_i, n_seg,
-                hrx * 1.10, hrx * 0.28, hrx * 0.42,
-                z_filter=lambda h, _s=side: h.x * _s > 0.002,
-            )
-            pad = clearance_m + (0.0055 if i == 0 else 0.0038)
-            ring = []
-            for k in range(n_seg):
-                th = 2.0 * math.pi * k / n_seg
-                # Taper almond toe smoothly on lower boot vamp so boots look sleek & fitted
-                toe_taper = (1.0 - 0.16 * foot_t * max(0.0, math.cos(th) - 0.25)) if in_foot else 1.0
-                r_k = (r_list[k] + pad) * toe_taper
-                ring.append(bm.verts.new(Vector((cx + r_k * math.sin(th), yc - r_k * math.cos(th), z_i))))
-            rings.append(ring)
-        _loft_closed_rings(bm, rings, uv_layer, lambda i, tot: 1 if (i == 0 or i >= tot - 1) else 0)
-        sole = rings[-1]
-        for k in range(n_seg // 4):
-            a, b, c, d = sole[k], sole[k + 1], sole[n_seg - 1 - k], sole[(n_seg - k) % n_seg]
-            if len({a, b, c, d}) == 4:
-                f = bm.faces.new((d, c, b, a))
-                f.material_index = 1
-                for lp in f.loops:
-                    lp[uv_layer].uv = (0.5, 0.02)
-    return 0.0, z_top
+def _build_boots(bm, torso_bvh, lm, params, uv_layer, body_verts=None):
+    """Build toe-safe knee/calf-high anime boots (delegated to detail module)."""
+    return _build_boots_detail(
+        bm, torso_bvh, lm, params, uv_layer, _sample_ring_radii, _loft_closed_rings, body_verts=body_verts,
+    )
 
 
-def build_garment_preset_bmesh(bm, torso_bvh, full_bvh, lm, params, uv_layer):
+def build_garment_preset_bmesh(bm, torso_bvh, full_bvh, lm, params, uv_layer, body_verts=None):
     """Dispatch to the requested starter anime garment preset; return ``(z_min, z_max)`` coverage."""
     preset = params['garment_preset']
     if preset == 'PLEATED_SKIRT':
@@ -382,5 +342,5 @@ def build_garment_preset_bmesh(bm, torso_bvh, full_bvh, lm, params, uv_layer):
     if preset == 'COLLAR_RIBBON':
         return _build_collar_ribbon(bm, torso_bvh, lm, params, uv_layer)
     if preset == 'BOOTS':
-        return _build_boots(bm, torso_bvh, lm, params, uv_layer)
+        return _build_boots(bm, torso_bvh, lm, params, uv_layer, body_verts=body_verts)
     raise ValueError(f'Unsupported garment_preset: {preset!r}')

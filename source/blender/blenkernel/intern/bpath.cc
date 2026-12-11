@@ -101,7 +101,14 @@ void BKE_bpath_foreach_path_id(BPathForeachPathData *bpath_data, ID *id)
 
   bNodeTree *embedded_node_tree = bke::node_tree_from_id(id);
   if (embedded_node_tree != nullptr) {
+    const bool outer_modified = bpath_data->is_path_modified;
     BKE_bpath_foreach_path_id(bpath_data, &embedded_node_tree->id);
+    bpath_data->owner_id = id;
+    bpath_data->absolute_base_path = absbase;
+    bpath_data->is_path_modified = outer_modified;
+    bpath_data->is_expanded = false;
+    bpath_data->is_cache = false;
+    bpath_data->is_readonly = false;
   }
 
   const IDTypeInfo *id_type = BKE_idtype_get_info_from_id(id);
@@ -486,6 +493,17 @@ static bool missing_files_find_foreach_path_cb(BPathForeachPathData *bpath_data,
   }
   BLI_strncpy(path_dst, filepath_new, path_dst_maxncpy);
   data->summary.count_changed++;
+  /* Carry agent origin through direct or file-picker Find Missing Files. For Scene strips,
+   * strip_foreach_path_callback records per-strip provenance without tainting the whole Scene. */
+  if (bpath_data->owner_id != nullptr && bpath_data->owner_id->id_type() != ID_SCE &&
+      BLI_angelo_agent_origin_active())
+  {
+    if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+        gate != nullptr && gate->script_id_made != nullptr)
+    {
+      gate->script_id_made(bpath_data->owner_id->session_uid, nullptr);
+    }
+  }
   return true;
 }
 

@@ -97,7 +97,10 @@ bool RE_bake_engine(struct Render *re,
                     eScenePassType pass_type,
                     int pass_filter,
                     float result[],
-                    struct RenderEngine **kept_engine = nullptr);
+                    struct RenderEngine **kept_engine = nullptr,
+                    const char *const aov_names[] = nullptr,
+                    float *const aov_results[] = nullptr,
+                    int aov_num = 0);
 
 /**
  * Angelo: free the engine #RE_bake_engine left in `*kept_engine` for the next pass of the same bake (one session for

@@ -69,9 +69,9 @@ def stateful(modifier):
     seen, pending = set(), [modifier.node_group]
     while pending:
         group = pending.pop()
-        if group is None or group.as_pointer() in seen:
+        if group is None or group.session_uid in seen:
             continue
-        seen.add(group.as_pointer())
+        seen.add(group.session_uid)
         for node in group.nodes:
             if node.bl_idname in STATEFUL_NODES:
                 return True
@@ -127,23 +127,23 @@ def staged_blocker(objects):
     walked, checked, pending = set(), set(), list(objects)
     while pending:
         top = pending.pop(0)
-        if top.as_pointer() in walked:
+        if top.session_uid in walked:
             continue
-        walked.add(top.as_pointer())
+        walked.add(top.session_uid)
         reached = walk(top, 64, roles=(PLACEMENT, SHAPE))
         if not reached.complete or len(walked) > 4096:
             return top, None
         for obj in [top, *reached.objects]:
-            if obj.as_pointer() in checked:
+            if obj.session_uid in checked:
                 continue
-            checked.add(obj.as_pointer())
+            checked.add(obj.session_uid)
             if getattr(obj, "rigid_body", None) is not None:
                 return obj, RIGID_BODY
             found = next((m for m in getattr(obj, "modifiers", ()) if m.show_viewport
                           and (stateful(m) or simulated(m))), None)
             if found is not None:
                 return obj, found
-            pending.extend(source for source in particle_sources(obj) if source.as_pointer() not in walked)
+            pending.extend(source for source in particle_sources(obj) if source.session_uid not in walked)
     return None
 
 

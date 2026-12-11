@@ -22,9 +22,13 @@
 
 #include <Python.h>
 
+#include <memory>
+#include <new>
+#include <utility>
 #include <vector>
 
 #include "bpy_angelo_guard_confine_intern.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 
 namespace blender::angelo_guard {
 
@@ -35,49 +39,68 @@ static long local_events = 0;
 
 struct Step {
   PyFrameObject *frame; /* Compared, never dereferenced. */
+  bool entered_region;
   RegionMark mark;
+  std::unique_ptr<WritePinScope> scope;
 };
 static thread_local std::vector<Step> steps;
 
+constexpr char pin_capsule_name[] = "angelo.confined_generator_pin";
 
-static bool is_noted(PyFrameObject *frame)
+static WritePin noted_pin(PyFrameObject *frame)
 {
   if (noted == nullptr || PyDict_GET_SIZE(noted) == 0) {
-    return false;
+    return nullptr;
   }
   PyObject *generator = PyFrame_GetGenerator(frame); /* New reference, or null. */
   if (generator == nullptr) {
-    return false;
+    return nullptr;
   }
   PyObject *key = PyLong_FromVoidPtr(generator);
-  const bool found = key != nullptr && PyDict_Contains(noted, key) == 1;
+  PyObject *record = key ? PyDict_GetItemWithError(noted, key) : nullptr;
+  const auto *pin = record ? static_cast<const WritePin *>(
+                                 PyCapsule_GetPointer(PyTuple_GET_ITEM(record, 1), pin_capsule_name)) :
+                             nullptr;
+  const WritePin result = pin ? *pin : nullptr;
   Py_XDECREF(key);
   Py_DECREF(generator);
   PyErr_Clear();
-  return found;
+  return result;
 }
 
-/** A step starts (`PY_START`, `PY_RESUME`, `PY_THROW`): outside a region, a noted generator's runs inside one. */
+/** A step starts (`PY_START`, `PY_RESUME`, `PY_THROW`): outside a region, a noted generator's runs inside one;
+ * inside another confined region, it still enters `WritePinScope(pin)` so its originating pin intersects with
+ * the enclosing run's pin (never inheriting the caller's write roots). */
 static PyObject *step_starts(PyObject * /*self*/, PyObject *const * /*args*/, Py_ssize_t /*nargs*/)
 {
-  if (depth == 0 && !pending) {
+  if (noted != nullptr && PyDict_GET_SIZE(noted) != 0) {
     PyFrameObject *frame = PyEval_GetFrame(); /* Borrowed. */
-    if (frame != nullptr && is_noted(frame)) {
-      steps.push_back({frame, region_enter()});
+    if (frame != nullptr) {
+      if (WritePin pin = noted_pin(frame)) {
+        auto scope = std::make_unique<WritePinScope>(std::move(pin));
+        if (!pending) {
+          steps.push_back({frame, true, region_enter(), std::move(scope)});
+        }
+        else {
+          steps.push_back({frame, false, {}, std::move(scope)});
+        }
+      }
     }
   }
   Py_RETURN_NONE;
 }
 
-/** A step ends (`PY_YIELD`, `PY_RETURN`, `PY_UNWIND`): the region its start entered ends with it. */
+/** A step ends (`PY_YIELD`, `PY_RETURN`, `PY_UNWIND`): the region/pin its start entered ends with it. */
 static PyObject *step_ends(PyObject * /*self*/, PyObject *const * /*args*/, Py_ssize_t /*nargs*/)
 {
   if (!steps.empty() && steps.back().frame == PyEval_GetFrame()) {
-    const RegionMark mark = steps.back().mark;
+    Step step = std::move(steps.back());
     steps.pop_back();
-    PyObject *raised = PyErr_GetRaisedException();
-    region_leave(mark, nullptr);
-    PyErr_SetRaisedException(raised);
+    if (step.entered_region) {
+      PyObject *raised = PyErr_GetRaisedException();
+      region_leave(step.mark, nullptr);
+      PyErr_SetRaisedException(raised);
+    }
   }
   Py_RETURN_NONE;
 }
@@ -192,6 +215,11 @@ bool resume_note(PyObject *object)
     return false;
   }
   PyObject *key = PyLong_FromVoidPtr(object);
+  if (key && PyDict_Contains(noted, key) == 1) {
+    Py_DECREF(key);
+    Py_DECREF(code);
+    return true; /* A later region holding the generator cannot reattribute it. */
+  }
   static PyMethodDef forget = {"forget",
                                [](PyObject *dead_key, PyObject * /*reference*/) -> PyObject * {
                                  if (noted != nullptr) {
@@ -204,12 +232,25 @@ bool resume_note(PyObject *object)
                                nullptr};
   PyObject *callback = key ? PyCFunction_New(&forget, key) : nullptr;
   PyObject *reference = callback ? PyWeakref_NewRef(object, callback) : nullptr;
+  auto *pin = reference ? new (std::nothrow) WritePin(inherit_write_pin()) : nullptr;
+  PyObject *capsule = pin ? PyCapsule_New(pin, pin_capsule_name, [](PyObject *self) {
+    delete static_cast<WritePin *>(PyCapsule_GetPointer(self, pin_capsule_name));
+  }) : nullptr;
+  if (!capsule) {
+    delete pin;
+  }
+  PyObject *record = capsule ? PyTuple_Pack(2, reference, capsule) : nullptr;
   bool done = false;
-  if (reference != nullptr && PyDict_SetItem(noted, key, reference) == 0) {
+  if (record && PyDict_SetItem(noted, key, record) == 0) {
     PyObject *set = PyObject_CallFunction(set_local_events, "lOl", tool, code, local_events);
     done = set != nullptr;
     Py_XDECREF(set);
+    if (!done) {
+      PyDict_DelItem(noted, key);
+    }
   }
+  Py_XDECREF(record);
+  Py_XDECREF(capsule);
   Py_XDECREF(reference);
   Py_XDECREF(callback);
   Py_XDECREF(key);
