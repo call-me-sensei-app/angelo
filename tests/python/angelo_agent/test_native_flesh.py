@@ -394,7 +394,8 @@ class AddonWiringTests(unittest.TestCase):
         from angelo_agent import action_schemas
         from angelo_agent.action_catalog import validate_operation
         flesh = action_schemas.MODIFIER_SETTINGS["FLESH"]
-        self.assertIn("not in stock Blender", flesh["description"])
+        self.assertIn("Angelo's Flesh", flesh["description"])
+        self.assertIn("pose-driven", flesh["description"])
         self.assertIn("collection_link", flesh["description"])
         self.assertEqual(set(flesh["properties"]), {"strength", "collider_influence", "joint_bulge", "joint_tighten",
                                                      "use_crease_contact", "colliders", "contact_bulge", "bulge_radius",

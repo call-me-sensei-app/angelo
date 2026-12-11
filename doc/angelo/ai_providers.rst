@@ -554,8 +554,8 @@ Tested versions (``cli_runtime.RUNTIMES``):
      - Ceiling (gated on; newer runs as usual)
      - What Angelo relies on
    * - Claude Code
-     - 2.1.292 (its stable channel; `Claude Code's range`_)
-     - 2.1.301 (the release's live gates)
+     - 2.1.316 (all launch-checked through stable 2.1.332; `Claude Code's range`_)
+     - 2.1.337 (the release's live gates)
      - ``stream-json`` ``initialize.jsonSchema`` and ``systemPrompt``
    * - Codex
      - 0.160.0
@@ -1465,14 +1465,18 @@ needs approval waits instead, ``READ_LATER``); such a window applies this
 computer's policy, not the organization's, until it signs in again (the
 strictest settings when this computer requires a team sign-in), and its sign-out
 removes the kept copy of the organization's policy, as any sign-out does.
-Likewise, a window already offline because its key store needs approval or is
-locked (``READ_LATER``) isn't told when another window signs out of its sign-in:
-it stays offline with the organization's last policy until the store can be read
-or the person signs out there too (a fix is planned for 2.4.0). A window whose store
-is unusable never erases those items when its own sign-in ends either: it can't tell whose they are. A window that never held a sign-in
-(it waited for one that quit unsaved) finds an empty store and signs out with
-nothing flagged; only a window that shared the stored sign-in reads an emptied
-store as another window's sign-out. Remembering
+A window already offline because its key store needs approval or is locked
+(``READ_LATER``) reads the shared ledger (``team-ended/`` and
+``team-refresh.json``, without needing the locked key store): when another
+window signs out of its sign-in (or the sign-in that replaced it), it signs out,
+drops the organization's policy, and erases no store item whose ownership cannot
+be proven. While its sign-in (or a live replacement) has not ended—or for a
+window that never held a sign-in—it stays offline (``READ_LATER``) until the
+store can be read. A window whose store is unusable never erases those items
+when its own sign-in ends either: it can't tell whose they are. A window that
+never held a sign-in (it waited for one that quit unsaved) finds an empty store
+and signs out with nothing flagged; only a window that shared the stored sign-in
+reads an emptied store as another window's sign-out. Remembering
 which it was (2.2.0 review rounds) raced between windows and went stale, so
 nothing is remembered. 2.1.0 told people who never had a team *Signed out of
 your team*. One

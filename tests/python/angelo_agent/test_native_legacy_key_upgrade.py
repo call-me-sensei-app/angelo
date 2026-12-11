@@ -41,7 +41,8 @@ SAVED_MODES = sorted(mode for mode in SPECS if mode in CONNECTION_OF
 EVIDENCE = {"claude_api": "sk-ant-", "gemini_api": "AIza", "gemini_images_api": "AIza", "grok_api": "xai-",
             "kimi_code_plan": "sk-kimi-", "meshy_api": "msy_", "minimax_api": "sk-api-", "minimax_plan": "sk-cp-",
             "openai_images_api": "sk-proj-", "tripo_api": "tsk_"}   # Its own provider's recognized prefix.
-NO_EVIDENCE = ["fal_api", "kimi_api", "seedream_api"]   # No such prefix (and fal has three hosts): entered again.
+NO_EVIDENCE = ["fal_api", "higgsfield_api", "kimi_api", "magnific_api", "model_studio_api", "scenario_api",
+               "seedream_api"]   # No such prefix (fal has 3 hosts; model_studio is workspace-scoped).
 
 
 BALANCES = {"tripo_api": {"code": 0, "data": {"balance": 42.25}}, "meshy_api": {"balance": 10}}
@@ -124,7 +125,8 @@ class Harness(unittest.TestCase):
 
     def add(self, mode, value=None):
         group, provider, method = CONNECTION_OF[mode]
-        record = self.ui.store.add(provider, method, mode, group=group)
+        extra = {"workspace_id": "llm-legacy001", "region": "ap-southeast-1"} if SPECS[mode].get("workspace_host") else {}
+        record = self.ui.store.add(provider, method, mode, group=group, **extra)
         if value is not None:
             slot = account_name(record["id"], profile_id(self.ui.store.directory))
             self.backend.items[slot] = value
@@ -162,6 +164,7 @@ class InventoryTests(unittest.TestCase):
         for mode in EVIDENCE:
             self.assertIsNotNone(credential_binding.legacy_route({"mode": mode}), mode)
         self.assertIsNone(credential_binding.legacy_route({"mode": "fal_api"}))
+        self.assertIsNone(credential_binding.legacy_route({"mode": "model_studio_api"}))
 
 
 class MigrationTests(Harness):

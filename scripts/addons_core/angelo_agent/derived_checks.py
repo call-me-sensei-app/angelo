@@ -36,7 +36,7 @@ from .validation_spec import MODIFIER_PROPERTIES
 from . import action_bones_spec as bone_spec
 from . import particle_rules
 from . import anim_spec, anim_structure_spec, hand_grab_spec
-from . import node_edit_spec, derived_everyday, shape_key_spec, action_anime_spec as _anime
+from . import node_edit_spec, derived_everyday, shape_key_spec, action_anime_spec as _anime, cloth_refit_spec as _cloth_refit
 from .program_names import created_name
 
 DEFAULT_PRIMITIVE_NAME = "Angelo Primitive"
@@ -103,8 +103,9 @@ FMODIFIER_KEEPS = _ALL_KINDS - {"fcurve_modifier", "keyframe_edit", "keyframe_co
                                 "anim_layer"}
 # Markers of the bound scene: only marker_edit changes them (later ones merge in).
 MARKER_KEEPS = _ALL_KINDS
-# operator_run and bulk shape key operations drop earlier shape_key checks they could falsify.
-SHAPE_KEY_KEEPS = _ALL_KINDS - {"operator_run", "shape_key_sync", "shape_key_cleanup", "shape_key_batch"}
+# operator_run and bulk shape key / clothing refit operations drop earlier shape_key checks they could falsify.
+SHAPE_KEY_KEEPS = _ALL_KINDS - {"operator_run", "shape_key_sync", "shape_key_cleanup", "shape_key_batch",
+                                "cloth_refit_avatar", "cloth_refit_clipping_fix", "cloth_refit_export_toggle"}
 # Slot contents and per-face material indexes: material/shader assignments and
 # topology edits may change them.
 MATERIAL_KEEPS = frozenset({"transform", "parent_set", "constraint_add", "keyframe_insert", "modifier_add",
@@ -409,7 +410,7 @@ def derive_checks(operations):
             written = set()
         else:
             extra = (operation["parameters"].get("also") or () if operation["kind"] in material_rules.KINDS
-                     else shape_key_spec.written_extra(operation))
+                     else shape_key_spec.written_extra(operation) + _cloth_refit.cloth_refit_written_extra(operation))
             written = {reference} | set(extra)
         written.discard(None)
         if written:

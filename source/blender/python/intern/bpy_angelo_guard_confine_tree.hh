@@ -21,6 +21,8 @@
 #include <string>
 #include <utility>
 
+#include "bpy_angelo_guard_confine_paths.hh"
+
 namespace blender::angelo_guard {
 
 /** Entries (files and folders) a moved folder may hold and still be checked; above it the move is refused. */
@@ -32,19 +34,26 @@ enum class TreeVerdict {
   TooLarge,   /* More than the limit of entries: not checked, refused. */
   Unreadable, /* A folder inside can't be read: refused. */
   Network,    /* The path itself leads to the network (`network_lookup`): nothing was walked. */
-  Protected,  /* The folder holds a protected one (`protected_folder`: `Folders::move_refusal`'s roots, family
+  Protected,  /* The folder holds a protected one (`protected_entry`: `Folders::move_refusal`'s roots, family
                * parents, a privately named folder below the chat's workspace). */
 };
 
-/** A folder the walk found inside the moved one: its path below it (UTF-8, parts joined by the system's separator),
- * its own name, and its identity (device and inode; Windows' volume serial and file index), when it could be read. */
-struct WalkFolder {
+/** An entry the walk found. Directory identities are collected by the walk before it opens them. */
+struct WalkEntry {
   const std::string &relative;
   const std::string &name;
-  std::optional<std::pair<uint64_t, uint64_t>> identity;
+  std::optional<Identity> identity;
 };
-/** Whether a folder the walk found is protected where it is: the move would carry it to a path no root names. */
-using ProtectedFolder = std::function<bool(const WalkFolder &folder)>;
+/** Whether an entry the walk found is protected at its source or at its effective destination. */
+using ProtectedEntry = std::function<bool(const WalkEntry &entry)>;
+
+/** Registration's snapshot of startup origins. An empty identity denotes a symlink or junction. Direct walks
+ * record every regular file's identity. Recursive walks record regular files with more than one hard link. */
+using StartupAlias = std::function<void(const std::string &path, std::optional<Identity>)>;
+
+struct PathInfo;
+/** Observe each directory's metadata before enumerating it for a reusable alias walk. */
+using StartupDirectory = std::function<void(const std::string &relative, const PathInfo &info)>;
 
 /**
  * What a move of `path` (UTF-8; relative to `dir_fd` when that is not -1, POSIX only) would carry. Windows: a
@@ -52,11 +61,19 @@ using ProtectedFolder = std::function<bool(const WalkFolder &folder)>;
  * keeps its own data (a cloud placeholder, a deduplicated file) is not. POSIX: a symbolic link, or a folder on
  * another device (a mount inside the tree). The path is asked of the network check first (`network_lookup`, its last
  * component not followed), so nothing is looked up through a link to a share or the automounter on the way; nothing
- * the walk then finds inside is followed. `entries` (optional) gets the number of entries walked. `protected_folder`
- * (optional): a folder inside that it accepts is `Protected`.
+ * the walk then finds inside is followed. `entries` (optional) gets the number of entries walked. `protected_entry`
+ * (optional): an accepted entry inside it is `Protected`. `startup_alias` (optional) visits aliases during
+ * registration and skips linked and unreadable subtrees. Any entries beyond the walk limit are left unvisited.
+ * `startup_file_probes` (optional) accumulates the metadata queries for regular files during alias enumeration.
+ * `direct_aliases` stops an alias walk at the first level for loaders that name direct entries only.
  */
 TreeVerdict move_tree_verdict(const std::string &path, int dir_fd, size_t limit = MOVE_TREE_LIMIT,
-                              size_t *entries = nullptr, const ProtectedFolder *protected_folder = nullptr);
+                              size_t *entries = nullptr,
+                              const ProtectedEntry *protected_entry = nullptr,
+                              const StartupAlias *startup_alias = nullptr,
+                              size_t *startup_file_probes = nullptr,
+                              bool direct_aliases = false,
+                              const StartupDirectory *startup_directory = nullptr);
 
 /** The refusal's text for a verdict, or null for `Plain`. */
 const char *move_tree_refusal(TreeVerdict verdict);

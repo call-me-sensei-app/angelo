@@ -18,97 +18,101 @@ inside the app: the settings it sets are locked and shown as "managed by your
 organization" in Preferences > AI Providers. Every key is optional; an unset
 key keeps Angelo's default.
 
-============================  =============  =======  ============================================================
-Key                           Type           Default  Effect
-============================  =============  =======  ============================================================
-``ConsoleURL``                string (URL)   —        The Angelo console to sign in to, ``https://`` origin only.
-                                                      Wins over ``ANGELO_CONSOLE_URL``.
-``GatewayURL``                string (URL)   —        The Angelo gateway for team connections, ``https://`` origin
-                                                      only. Wins over ``ANGELO_GATEWAY_URL``.
-``RequireTeamSignIn``         boolean        false    No AI connection can be used until the person is signed in
-                                                      to the organization's Angelo team. Personal connections (if
-                                                      allowed) appear only after that sign-in.
-``Organization``              string (UUID)  —        The organization a sign-in must be for. A sign-in to any
-                                                      other organization is revoked at once.
-``EmailDomains``              string list    —        The sign-in's email must be at one of these domains (for
-                                                      example ``northwind.example``); otherwise it is revoked at
-                                                      once.
-``AllowPersonalConnections``  boolean        true     false: only team connections. People can't add or use
-                                                      subscriptions (ChatGPT, Claude), their own API keys or their
-                                                      own model servers (``ai_providers.rst``, "Personal model
-                                                      servers"); the ones already saved stay on the computer,
-                                                      unused, and what runs on them ends.
-``AllowLocalCLIAccess``       boolean        true     false: the local ``angelo`` command-line access for coding
-                                                      agents on the computer stays closed and its preference is
-                                                      locked (``external_cli.rst``). It is the connection AI apps
-                                                      use too, so it closes them all.
-``AllowExternalApps``         boolean        true     false: no AI app connected over Angelo's MCP (Claude Code,
-                                                      Codex, Cursor and others) can use Angelo; apps already
-                                                      connected stop ("External AI apps" below says
-                                                      when).
-``ExternalApps``              string list    —        Only these apps may: ``claude_code``, ``codex``,
-                                                      ``claude_desktop``, ``cursor``, ``vscode``, ``other`` (any
-                                                      other MCP client). The setup row the person connected the
-                                                      app from, not a verified program ("External AI apps").
-``AllowExternalAppSteering``  boolean        true     false: apps may only look (their conversation, the scene,
-                                                      views, the window, state, usage) and press Stop; they can't
-                                                      give Angelo's agent work.
-``AllowAddOnServers``         boolean        true     false: only Angelo's own servers accept connections in
-                                                      Angelo, so add-ons can't open a server for other
-                                                      programs, as Blender MCP add-ons do. Add-ons that connect
-                                                      out, use UDP or a helper program are not stopped ("Add-ons
-                                                      that accept connections" below).
-``AllowVoice``                boolean        true     false: voice chat is off.
-``AllowAutoApproval``         boolean        true     false: the session-only trusted-script consent and the
-                                                      person's Always allow scripts (automatic approval of agent
-                                                      scripts) can't be given or used, and queued automatic
-                                                      scripts are blocked at once. Edits are not affected (see
-                                                      ``RequireAskForEdits``). Neither value replaces manual
-                                                      review of the exact code or overrides Read Only.
-``RequireAskForEdits``        boolean        false    true: every chat uses Ask before changes. Auto bounded
-                                                      edits (otherwise a new chat's default) reads as Ask and
-                                                      can't be chosen ("Turned off by your organization."), so
-                                                      queued edits ask too. It still allows "Trust scripts for
-                                                      this chat": add ``AllowAutoApproval`` false to have every
-                                                      script reviewed too.
-``AllowCollaborators``        boolean        true     false: the agent can't consult another connection's model.
-``AdminContact``              string         —        Shown after "Contact your admin for access:" (an email
-                                                      address, a URL or a help-desk name, at most 200 characters).
-``ExtraCACertificates``       string (path)  —        An absolute path to a PEM file of extra trusted root
-                                                      certificates, for networks that inspect TLS. Added to
-                                                      Angelo's own roots, never a replacement; Claude Code
-                                                      receives it as ``NODE_EXTRA_CA_CERTS`` and Codex as
-                                                      ``CODEX_CA_CERTIFICATE``.
-``CustomEndpoints``           list or JSON   —        Your organization's own model servers (LiteLLM, Portkey,
-                              text                    OpenRouter, Azure OpenAI, vLLM, Ollama, LM Studio or an
-                                                      in-house proxy) for the coding agents, in the console's
-                                                      ``customEndpoints`` form (``ai_providers.rst``, "Custom
-                                                      model endpoints"): an array in a configuration profile,
-                                                      or its JSON text in a registry string. Set, it wins over
-                                                      the console's, even empty, and is shown locked. Each
-                                                      member still needs a team seat and adds their own key:
-                                                      an organization's secrets never reach the app, so no
-                                                      key is ever in the policy or the console's answer.
-                                                      Only the policy may name a key program
-                                                      (``"credential": "command"``) for short-lived keys.
-                                                      Requires ``Organization``: the servers run only for
-                                                      that organization's signed-in members (their seats,
-                                                      their usage). Without a usable ``Organization`` they
-                                                      are off and the key is reported as a problem.
-``DisableUpdateCheck``        boolean        false    true: Angelo never asks whether a newer version exists,
-                                                      not even from Check for Updates…, so it never downloads or
-                                                      installs one either; the setting is shown locked. An
-                                                      install for all users (the MSI with ``ALLUSERS=1``, an app
-                                                      in a folder people can't write) never installs updates
-                                                      itself; it only tells.
-``UpdateFeedURL``             string (URL)   —        An https address (no user name, query or other port) of
-                                                      your own copy of Angelo's signed update file,
-                                                      ``stable.json``. The signature is still required.
-                                                      Installers then download from the same paths
-                                                      beside it (``updates_and_reports.rst``).
-``DisableCrashReporting``     boolean        false    true: no crash dialog, report or upload; the crash log
-                                                      stays in the temporary folder.
-============================  =============  =======  ============================================================
+===================================  =============  =======  ============================================================
+Key                                  Type           Default  Effect
+===================================  =============  =======  ============================================================
+``ConsoleURL``                       string (URL)   —        The Angelo console to sign in to, ``https://`` origin only.
+                                                             Wins over ``ANGELO_CONSOLE_URL``.
+``GatewayURL``                       string (URL)   —        The Angelo gateway for team connections, ``https://`` origin
+                                                             only. Wins over ``ANGELO_GATEWAY_URL``.
+``RequireTeamSignIn``                boolean        false    No AI connection can be used until the person is signed in
+                                                             to the organization's Angelo team. Personal connections (if
+                                                             allowed) appear only after that sign-in.
+``Organization``                     string (UUID)  —        The organization a sign-in must be for. A sign-in to any
+                                                             other organization is revoked at once.
+``EmailDomains``                     string list    —        The sign-in's email must be at one of these domains (for
+                                                             example ``northwind.example``); otherwise it is revoked at
+                                                             once.
+``AllowPersonalConnections``         boolean        true     false: only team connections. People can't add or use
+                                                             subscriptions (ChatGPT, Claude), their own API keys or their
+                                                             own model servers (``ai_providers.rst``, "Personal model
+                                                             servers"); the ones already saved stay on the computer,
+                                                             unused, and what runs on them ends.
+``AllowPersonalMediaConnections``    boolean        true     false: Media Studio and Generation Flows allow only your
+                                                             organization's team keys (Scenario, BytePlus, fal, Magnific,
+                                                             Higgsfield, Alibaba Model Studio, Tripo, Meshy, OpenAI and
+                                                             Gemini) while personal coding connections remain unaffected.
+``AllowLocalCLIAccess``              boolean        true     false: the local ``angelo`` command-line access for coding
+                                                             agents on the computer stays closed and its preference is
+                                                             locked (``external_cli.rst``). It is the connection AI apps
+                                                             use too, so it closes them all.
+``AllowExternalApps``                boolean        true     false: no AI app connected over Angelo's MCP (Claude Code,
+                                                             Codex, Cursor and others) can use Angelo; apps already
+                                                             connected stop ("External AI apps" below says
+                                                             when).
+``ExternalApps``                     string list    —        Only these apps may: ``claude_code``, ``codex``,
+                                                             ``claude_desktop``, ``cursor``, ``vscode``, ``other`` (any
+                                                             other MCP client). The setup row the person connected the
+                                                             app from, not a verified program ("External AI apps").
+``AllowExternalAppSteering``         boolean        true     false: apps may only look (their conversation, the scene,
+                                                             views, the window, state, usage) and press Stop; they can't
+                                                             give Angelo's agent work.
+``AllowAddOnServers``                boolean        true     false: only Angelo's own servers accept connections in
+                                                             Angelo, so add-ons can't open a server for other
+                                                             programs, as Blender MCP add-ons do. Add-ons that connect
+                                                             out, use UDP or a helper program are not stopped ("Add-ons
+                                                             that accept connections" below).
+``AllowVoice``                       boolean        true     false: voice chat is off.
+``AllowAutoApproval``                boolean        true     false: the session-only trusted-script consent and the
+                                                             person's Always allow scripts (automatic approval of agent
+                                                             scripts) can't be given or used, and queued automatic
+                                                             scripts are blocked at once. Edits are not affected (see
+                                                             ``RequireAskForEdits``). Neither value replaces manual
+                                                             review of the exact code or overrides Read Only.
+``RequireAskForEdits``               boolean        false    true: every chat uses Ask before changes. Auto bounded
+                                                             edits (otherwise a new chat's default) reads as Ask and
+                                                             can't be chosen ("Turned off by your organization."), so
+                                                             queued edits ask too. It still allows "Trust scripts for
+                                                             this chat": add ``AllowAutoApproval`` false to have every
+                                                             script reviewed too.
+``AllowCollaborators``               boolean        true     false: the agent can't consult another connection's model.
+``AdminContact``                     string         —        Shown after "Contact your admin for access:" (an email
+                                                             address, a URL or a help-desk name, at most 200 characters).
+``ExtraCACertificates``              string (path)  —        An absolute path to a PEM file of extra trusted root
+                                                             certificates, for networks that inspect TLS. Added to
+                                                             Angelo's own roots, never a replacement; Claude Code
+                                                             receives it as ``NODE_EXTRA_CA_CERTS`` and Codex as
+                                                             ``CODEX_CA_CERTIFICATE``.
+``CustomEndpoints``                  list or JSON   —        Your organization's own model servers (LiteLLM, Portkey,
+                                     text                    OpenRouter, Azure OpenAI, vLLM, Ollama, LM Studio or an
+                                                             in-house proxy) for the coding agents, in the console's
+                                                             ``customEndpoints`` form (``ai_providers.rst``, "Custom
+                                                             model endpoints"): an array in a configuration profile,
+                                                             or its JSON text in a registry string. Set, it wins over
+                                                             the console's, even empty, and is shown locked. Each
+                                                             member still needs a team seat and adds their own key:
+                                                             an organization's secrets never reach the app, so no
+                                                             key is ever in the policy or the console's answer.
+                                                             Only the policy may name a key program
+                                                             (``"credential": "command"``) for short-lived keys.
+                                                             Requires ``Organization``: the servers run only for
+                                                             that organization's signed-in members (their seats,
+                                                             their usage). Without a usable ``Organization`` they
+                                                             are off and the key is reported as a problem.
+``DisableUpdateCheck``               boolean        false    true: Angelo never asks whether a newer version exists,
+                                                             not even from Check for Updates…, so it never downloads or
+                                                             installs one either; the setting is shown locked. An
+                                                             install for all users (the MSI with ``ALLUSERS=1``, an app
+                                                             in a folder people can't write) never installs updates
+                                                             itself; it only tells.
+``UpdateFeedURL``                    string (URL)   —        An https address (no user name, query or other port) of
+                                                             your own copy of Angelo's signed update file,
+                                                             ``stable.json``. The signature is still required.
+                                                             Installers then download from the same paths
+                                                             beside it (``updates_and_reports.rst``).
+``DisableCrashReporting``            boolean        false    true: no crash dialog, report or upload; the crash log
+                                                             stays in the temporary folder.
+===================================  =============  =======  ============================================================
 
 **Unusable values are never ignored.** A value of the wrong type or form is
 applied in the restrictive direction and reported to the person in AI

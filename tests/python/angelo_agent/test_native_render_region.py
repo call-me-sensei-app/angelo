@@ -299,6 +299,7 @@ class _FakeWindow:
         self._scene = scene
         self.screen = screen
         self._pointer = pointer
+        self.session_uid = pointer
         self.view_layer = view_layer or (next(iter(scene.view_layers.values())) if scene.view_layers else None)
         self.minimized = minimized
         self.parent = parent

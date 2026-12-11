@@ -13,7 +13,7 @@ from . import ui_tokens
 
 def draw_tile(view, glyph, tx, ty):
     """Draw the 32 px tile for ``glyph``; return True if handled, else False."""
-    if glyph not in ("anime_style", "hand_grab", "shape_keys", "helpers", "pixel_art", "layers"):
+    if glyph not in ("anime_style", "hand_grab", "shape_keys", "stylized_hair", "cloth_refit", "helpers", "pixel_art", "layers"):
         return False
     from .chat_add_menu import opening
     teal = ui_tokens.TEAL
@@ -48,6 +48,22 @@ def draw_tile(view, glyph, tx, ty):
             view.shape(tx + x, ty + y, 14, 10, teal, 2.5)
             if index < 2:
                 view.shape(tx + x + 1.4, ty + y + 1.4, 11.2, 7.2, opening(), 1.6)
+    elif glyph == "stylized_hair":   # Flowing curved hair lock ribbons with an angel-ring luster arc.
+        for offset, width in ((0.0, 2.2), (5.5, 1.8), (10.5, 1.5)):
+            pts = [
+                (tx + 7 + offset, ty + 25 - offset * 0.25),
+                (tx + 10.5 + offset * 0.85, ty + 18),
+                (tx + 9.0 + offset * 0.8, ty + 11.5),
+                (tx + 12.5 + offset * 0.55, ty + 6.5),
+            ]
+            for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+                view.stroke(x0, y0, x1, y1, teal, width)
+        view.stroke(tx + 7, ty + 18.5, tx + 23.5, ty + 16.5, opening(), 2.2)
+    elif glyph == "cloth_refit":   # Tunic/garment torso silhouette with collar notch and sleeves: Clothing Refit.
+        view.shape(tx + 10.5, ty + 6.5, 11, 17, teal, 2.2)
+        view.stroke(tx + 10.5, ty + 21.5, tx + 6.2, ty + 16.0, teal, 2.4)
+        view.stroke(tx + 21.5, ty + 21.5, tx + 25.8, ty + 16.0, teal, 2.4)
+        view.shape(tx + 13.5, ty + 19.5, 5, 2.6, opening(), 1.3)
     else:   # shape_keys: three morph-slider tracks with offset knobs.
         for y, knob in ((9, 12), (16, 20), (23, 15)):
             view.stroke(tx + 6, ty + y, tx + knob - 2.6, ty + y, teal, 1.5)

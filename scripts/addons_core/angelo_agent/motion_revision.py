@@ -73,15 +73,16 @@ def _custom(holder, path="", animated=frozenset()):
 
 
 def animated_paths(rig, action=True):
-    """The data paths something sets as the rig plays: its drivers, and with ``action`` its active action's curves."""
+    """The data paths something sets as the rig plays: its drivers, and with ``action`` its active action's playing
+    curves (excluding suppressed layers and muted/empty curves; stored curves stay fingerprinted by ``action_print``)."""
     out = set()
     ad = rig.animation_data
     if ad is None:
         return out
     out.update(d.data_path for d in ad.drivers)
     if action:
-        from .motion_layers import curves
-        out.update(c.data_path for c in curves(rig))
+        from .motion_layers import playing_curves
+        out.update(c.data_path for c in playing_curves(rig))
     return out
 
 
@@ -98,12 +99,32 @@ def rig_print(rig, skip_action=False, scene=None):
     out = [("unit", round(scene.unit_settings.scale_length or 1.0, 6)),
            ("remap", scene.render.frame_map_old, scene.render.frame_map_new),
            ("pose_position", rig.data.pose_position)]   # Rest Position plays no key at all.
-    obj = rig
-    while obj is not None:   # The rig and its parents, as they place it.
+    obj, seen = rig, []
+    while obj is not None and obj not in seen:   # The rig and its parents, as they place it.
+        seen.append(obj)
         mine = animated if obj is rig else frozenset()
+        anc = None
+        if obj is not rig:
+            p_ad = getattr(obj, "animation_data", None)
+            if p_ad is not None:
+                from .motion_layers import slot_by_handle
+                tw_act = getattr(p_ad, "action_tweak_storage", None)
+                tw_slot = slot_by_handle(tw_act, getattr(p_ad, "action_slot_handle_tweak_storage", 0))
+                p_info = (
+                    getattr(p_ad, "use_nla", True), getattr(p_ad, "use_tweak_mode", False),
+                    _slot_print(getattr(p_ad, "action", None), getattr(p_ad, "action_slot", None)),
+                    _slot_print(tw_act, tw_slot),
+                    _nla_tracks_print(getattr(p_ad, "nla_tracks", ())),
+                    tuple(("driver", d.data_path, d.array_index, d.mute, _driver_print(d))
+                          for d in getattr(p_ad, "drivers", ())),
+                )
+            else:
+                p_info = None
+            anc = (_plain(obj.matrix_world), p_info)
         out.append(("object", obj.name, obj.parent_type, obj.parent_bone, _plain(obj.matrix_parent_inverse),
                     tuple(rna_values(c, path="constraints[%s]." % _quoted(c.name), animated=mine, collections=True)
-                          for c in obj.constraints)))
+                          for c in obj.constraints),
+                    anc))
         obj = obj.parent
     ad = rig.animation_data
     if ad is not None:
@@ -165,32 +186,79 @@ def pose_values(rig):
     return out
 
 
-def unkeyed_changed(before, rig, action):
-    """The channels ``action`` doesn't key whose value on ``rig`` differs from ``before`` (``pose_values``)."""
+_UNSET = object()
+
+
+def _dest_slot(rig, action, slot=_UNSET):
+    """Resolve the destination ActionSlot in ``action`` for ``rig`` (an ActionSlot, handle, identifier, or the rig's).
+    Explicit ``slot=None`` means unbound (never falls back to ``slots[0]``)."""
+    if slot is None:
+        return None
+    slots = getattr(action, "slots", ())
+    if slot is not _UNSET:
+        if isinstance(slot, int) and not isinstance(slot, bool):
+            return next((s for s in slots if getattr(s, "handle", None) == slot), None)
+        if isinstance(slot, str):
+            return slots.get(slot) if hasattr(slots, "get") else next((s for s in slots if getattr(s, "identifier", None) == slot), None)
+        handle = getattr(slot, "handle", None)
+        if handle is not None and slots:
+            found = next((s for s in slots if getattr(s, "handle", None) == handle), None)
+            if found is not None:
+                return found
+        ident = getattr(slot, "identifier", None)
+        if ident and slots:
+            found = slots.get(ident) if hasattr(slots, "get") else next((s for s in slots if getattr(s, "identifier", None) == ident), None)
+            if found is not None:
+                return found
+        return slot
+    ad = getattr(rig, "animation_data", None)
+    cur = getattr(ad, "action_slot", None)
+    if cur is None:
+        return None
+    handle = getattr(cur, "handle", None)
+    if handle is not None and slots:
+        found = next((s for s in slots if getattr(s, "handle", None) == handle), None)
+        if found is not None:
+            return found
+    ident = getattr(cur, "identifier", None)
+    if ident:
+        found = slots.get(ident) if hasattr(slots, "get") else next((s for s in slots if getattr(s, "identifier", None) == ident), None)
+        if found is not None:
+            return found
+    return None
+
+
+def unkeyed_changed(before, rig, action, slot=_UNSET):
+    """The channels ``action`` doesn't play on ``rig``'s destination slot whose live value differs from ``before``
+    (``pose_values``): muted/empty/unresolved curves and other slots never exempt live pose edits."""
     keyed = set()
     if action is not None:
-        for layer in action.layers:
-            for strip in layer.strips:
-                for bag in strip.channelbags:
-                    keyed.update((c.data_path, c.array_index) for c in bag.fcurves)
+        from .motion_layers import nla_suppresses_action, playing_action_curves
+        if not nla_suppresses_action(getattr(rig, "animation_data", None)):
+            dest = _dest_slot(rig, action, slot)
+            keyed.update((c.data_path, c.array_index) for c in playing_action_curves(rig, action, dest))
     now = pose_values(rig)
     return sorted(k[0] for k, v in before.items() if k not in keyed and abs(now.get(k, v) - v) > 1e-6)
 
 
 def action_print(rig):
     """The rig's active action as it plays (see the module), comparable with ``==``; None without one."""
-    from .motion_layers import _slot, bags
+    from .motion_layers import _slot
     action, slot = _slot(rig)
     if action is None:
         return None
-    # By session_uid and slot handle (never reused), not addresses: an action replaced by another at the freed
-    # address must not compare equal.
+    # By session_uid and slot handle (never reused, survives display-name renames), not addresses: an action replaced
+    # by another at the freed address must not compare equal, while a renamed slot still binds cleanly by handle.
     out = [action.session_uid, slot.handle if slot is not None else 0,
            (action.use_frame_range, action.use_cyclic, round(action.frame_start, 6), round(action.frame_end, 6))]
-    for layer, bag in bags(rig):
-        out.append((getattr(layer, "mix_mode", ""), round(getattr(layer, "influence", 1.0), 6),
+    for layer in getattr(action, "layers", ()):
+        out.append(("layer", getattr(layer, "mix_mode", ""), round(getattr(layer, "influence", 1.0), 6),
                     bool(getattr(layer, "mute", False)), bool(getattr(layer, "solo", False))))
-        out.extend(_curve_print(curve) for curve in bag.fcurves)
+        if slot is not None:
+            for strip in getattr(layer, "strips", ()):
+                bag = strip.channelbag(slot)
+                if bag is not None:
+                    out.extend(_curve_print(curve) for curve in bag.fcurves)
     return tuple(out)
 
 
@@ -221,14 +289,42 @@ def _curve_print(curve):
             tuple(rna_values(m, collections=True) for m in curve.modifiers))
 
 
+def _nla_strips_print(strips):
+    out = []
+    for s in strips:
+        out.append((
+            getattr(s, "name", ""), getattr(s, "type", ""), bool(getattr(s, "mute", False)),
+            round(float(getattr(s, "frame_start", 0.0)), 6), round(float(getattr(s, "frame_end", 0.0)), 6),
+            round(float(getattr(s, "action_frame_start", 0.0)), 6),
+            round(float(getattr(s, "action_frame_end", 0.0)), 6),
+            getattr(s, "blend_type", ""), round(float(getattr(s, "influence", 1.0)), 6),
+            getattr(s, "extrapolation", ""),
+            _slot_print(getattr(s, "action", None), getattr(s, "action_slot", None)),
+            _nla_strips_print(getattr(s, "strips", ())),
+        ))
+    return tuple(out)
+
+
+def _nla_tracks_print(tracks):
+    return tuple(
+        (getattr(t, "name", ""), bool(getattr(t, "mute", False)), bool(getattr(t, "is_solo", False)),
+         _nla_strips_print(getattr(t, "strips", ())))
+        for t in tracks
+    )
+
+
 def _slot_print(action, slot):
     """What ``action`` plays for ``slot``: every layer's settings and its curves for that slot."""
     if action is None:
         return None
     out = [action.session_uid, getattr(slot, "handle", None)]
-    for layer in action.layers:
-        out.append(("layer", rna_values(layer)))
-        for strip in layer.strips:
-            bag = strip.channelbag(slot) if slot is not None else None
-            out.extend(_curve_print(c) for c in (bag.fcurves if bag is not None else ()))
+    layers = list(getattr(action, "layers", ()))
+    if layers:
+        for layer in layers:
+            out.append(("layer", rna_values(layer)))
+            for strip in getattr(layer, "strips", ()):
+                bag = strip.channelbag(slot) if slot is not None else None
+                out.extend(_curve_print(c) for c in (bag.fcurves if bag is not None else ()))
+    else:
+        out.extend(_curve_print(c) for c in getattr(action, "fcurves", ()))
     return tuple(out)

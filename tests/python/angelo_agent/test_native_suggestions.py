@@ -180,7 +180,7 @@ class ExistingDataTests(StoreCase):
         store = self.reloaded()
         # Kept unchanged: every value it had; fields added later (key_from, extended_context_1m) read as defaults, as
         # native_profile did when it came.
-        expected = dict(legacy, key_from=None, extended_context_1m=False)
+        expected = dict(legacy, key_from=None, extended_context_1m=False, workspace_id=None, region=None)
         self.assertEqual(store.records[legacy["id"]], expected)
         self.assertEqual(self.offered(store), ["claude_subscription"])
         store.dismiss_native("claude_subscription")

@@ -26,7 +26,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 INTERN = ROOT / "source" / "blender" / "python" / "intern"
 BLENLIB = ROOT / "source" / "blender" / "blenlib"
-OPENER = "bpy_angelo_guard_confine_remote.cc"
+REMOTE = "bpy_angelo_guard_confine_remote.cc"
+OPENER = "bpy_angelo_guard_confine_remote_lookup.cc"
 
 # Win32 and CRT calls that take a path and reach the file system (a DNS lookup and a connection for a UNC name), by
 # family rather than by a list of names: any `CreateFile*`; a Win32 name, A or W, about files, folders, paths, volumes,
@@ -97,6 +98,10 @@ ALLOWED = {
         "std::filesystem::path(...).is_relative(): a test of the text alone (Cycles' own rule), no file-system call",
     # The opener and the helpers: each checks the very wide name it hands the system (pinned below).
     (OPENER, "open_for_lookup", "CreateFileW"): "the opener: lookup_may_open on that name first",
+    ("bpy_angelo_guard_confine_git_watch.cc", "add", "CreateFileW"):
+        "Git watcher only opens a locally resolved directory after the path check, without following its final entry",
+    ("bpy_angelo_guard_confine_git_inventory.cc", "git_inventory", "std::filesystem"):
+        "bounded inventory of verified roots, after local resolution and identity checks on every directory",
     ("bpy_angelo_guard_confine_reparse.cc", "nt_open_file", "GetModuleHandleW"):
         "ntdll's own handle, to find NtOpenFile: names no file",
     ("bpy_angelo_guard_confine_tree.cc", "move_tree_verdict", "FindFirstFileExW"):
@@ -156,8 +161,12 @@ ALLOWED = {
     ("bpy_angelo_guard_confine_beside.cc", "make_folder", "BLI_dir_create_recursive"):
         "a resolved anchor plus parts with no separator, `.`, `..` or `:`, after vouches::facts_of (the opener) ran "
         "on that very name",
-    ("bpy_angelo_guard_confine_beside.cc", "make_below", "BLI_delete"):
-        "the file this function just created (after lookup_may_touch)",
+    ("bpy_angelo_guard_confine_file_gate.cc", "BPY_angelo_guard_confine_install", "BLI_fileops_gate_set"):
+        "installs the file gate's callbacks: names no file",
+    ("bpy_angelo_guard_confine_git_watch.cc", "take", "ReadDirectoryChangesW"):
+        "rearms a watch on a handle the watcher opened (add, pinned above); names no path",
+    ("bpy_angelo_guard_confine_git_watch.cc", "take", "remove"):
+        "the watcher's own cancel of a handle it opened (CancelIoEx, CloseHandle); names no path",
     ("bpy_angelo_guard_confine_writable_python.cc", "guard_create_beside", "BLI_delete"):
         "the file this function just created (after lookup_may_touch)",
     ("bpy_angelo_guard_confine_writable_access.cc", "guard_writable_store", "BLI_delete"):
@@ -167,7 +176,6 @@ ALLOWED = {
 # lists these writes there (c_write_sinks.py), and the folder walk's children are on the folder's share.
 GATED = {
     ("bpy_angelo_guard_confine_changes.cc", "changes_forget", "std::filesystem"): "the forgotten folder's walk",
-    ("bpy_angelo_guard_confine_beside.cc", "make_below", "BLI_fopen"): "an exclusive create (c_write_sinks.py)",
     ("bpy_angelo_guard_confine_writable_python.cc", "guard_create_beside", "BLI_fopen"):
         "an exclusive create (c_write_sinks.py)",
 }
@@ -391,7 +399,7 @@ class RemoteLookups(unittest.TestCase):
         decoder = body(OPENER, "utf8_to_wide")
         self.assertEqual(decoder.count("MultiByteToWideChar("), decoder.count("MB_ERR_INVALID_CHARS"))
         self.assertLess(decoder.index("utf8_strictly_valid("), decoder.index("MultiByteToWideChar("))
-        names = re.sub(r"\s+", " ", body(OPENER, "names_a_remote_file"))
+        names = re.sub(r"\s+", " ", body(REMOTE, "names_a_remote_file"))
         # An undecodable name is remote (refused by its text); a decoded one is judged by that same wide string.
         self.assertIn("if (!utf8_to_wide(path, wide)) { return true; }", names)
         self.assertIn("if (!windows_names_remote(wide)) { return false; }", names)
@@ -419,13 +427,15 @@ class RemoteLookups(unittest.TestCase):
         (later roots' inputs may hold what a script appended to Angelo's own lists: review-confine-fixes-eddf9bcda75
         SHOULD-1): never from a script's text, an open handle's name or Windows' connection list."""
         noted = sorted((path.name, line.strip()) for path in sources()
-                       if path.name not in (OPENER, "bpy_angelo_guard_confine_remote.hh")
+                       if path.name not in (REMOTE, OPENER, "bpy_angelo_guard_confine_remote.hh")
                        for _, line, _ in windows_lines(path.read_text(encoding="utf-8", errors="replace"))
                        if re.search(r"\bnote_connected(_root)?\(", line))
         self.assertEqual(noted, sorted([
             ("bpy_angelo_guard_confine_folders.cc", "note_connected_root(folder);"),
             ("bpy_angelo_guard_confine_folders.cc", "note_connected_root(parent);"),
             ("bpy_angelo_guard_confine_reparse.cc", "note_connected(share);"),
+            ("bpy_angelo_guard_confine_startup.cc", "note_connected_root(path);"),
+            ("bpy_angelo_guard_confine_startup.cc", "note_connected_root(path);"),
         ]))   # Not from an open handle's name, nor from Windows' list (head-7 MUST-4: never noted for good).
         # The link walk notes a share only while Angelo resolves its own roots before the first region
         # (break-it-confine-reparse-b7d499c S3: the person's folder linked to a share they use).
@@ -435,9 +445,9 @@ class RemoteLookups(unittest.TestCase):
             (INTERN / "bpy_angelo_guard_confine_reparse.cc").read_text(encoding="utf-8")))
         for function in ("add", "Families::add"):
             self.assertIn("const RootLinksNoted noting;", body("bpy_angelo_guard_confine_folders.cc", function))
-        root = body(OPENER, "note_connected_root")
+        root = body(REMOTE, "note_connected_root")
         self.assertLess(root.index("region_began.load("), root.index("note_connected("))
-        self.assertIn("region_began.store(true", body(OPENER, "remote_region_began"))
+        self.assertIn("region_began.store(true", body(REMOTE, "remote_region_began"))
         self.assertIn("remote_region_began();", body("bpy_angelo_guard_confine_owned.cc", "owned_region_began"))
         for setter in ("guard_add_roots", "guard_add_chat_workspaces"):
             self.assertIn("refuse_if_confined(", body("bpy_angelo_guard_confine_roots.cc", setter), setter)
@@ -450,9 +460,18 @@ class RemoteLookups(unittest.TestCase):
         self.assertIn("unconnected_remote_spelling(parent)", body("bpy_angelo_guard_confine_folders.cc",
                                                                   "Families::add"))
         roots = body("bpy_angelo_guard_confine_roots.cc", "guard_add_roots")
-        for kind in ("private_roots", "startup_roots", "tool_roots"):
+        for kind in ("private_roots", "tool_roots"):
             self.assertIn("folders().%s.add(path, true)" % kind, roots, kind)
-        self.assertIn("folders().trusted_roots.add(path);", roots)
+        self.assertIn("registration.add(folders().startup_roots, path, true)", roots)
+        # The system's places are registered as one publication (a partial scan keeps the last complete holds).
+        self.assertIn("registration.add(discovered, path, true)", roots)
+        self.assertIn("folders().publish_os_startup(discovered,", roots)
+        startup = body("bpy_angelo_guard_confine_startup.cc", "StartupRegistration::add")
+        self.assertIn("refusing ? unconnected_remote_spelling(path)", startup)
+        self.assertIn("roots.hold_path(*remote, trace.spelling,", startup)
+        self.assertIn("registration.add_trusted(folders().trusted_roots, path);", roots)
+        trusted = body("bpy_angelo_guard_confine_startup.cc", "StartupRegistration::add_trusted")
+        self.assertNotIn("unconnected_remote_spelling(", trusted)
 
     def test_the_stat_family_asks_the_network_check(self):
         """M7 (break-it-confine-reparse-b7d499c): the stat family raises no audit event, so each function is wrapped
@@ -482,33 +501,34 @@ class RemoteLookups(unittest.TestCase):
         gate = (BLENLIB / "intern" / "fileops_c.cc").read_text(encoding="utf-8")
         refuses = gate[gate.index("bool BLI_fileops_gate_refuses_lookup("):]
         self.assertLess(refuses.index("BLI_fileops_confine_possible()"), refuses.index("file_gate->lookup_refused("))
-        confine = (INTERN / "bpy_angelo_guard_confine.cc").read_text(encoding="utf-8")
+        confine = (INTERN / "bpy_angelo_guard_confine_module.cc").read_text(encoding="utf-8")
+        file_gate = (INTERN / "bpy_angelo_guard_confine_file_gate.cc").read_text(encoding="utf-8")
         self.assertIn("install_wrappers_lookup() == 0", confine)
-        self.assertIn("lookup_refused_by_gate,\n                                      move_refused_by_gate,\n", confine)
+        self.assertIn("lookup_refused_by_gate,\n                                      move_refused_by_gate,\n", file_gate)
 
     def test_a_share_windows_has_connected_counts_as_connected(self):
         """A person's own link to a share they use keeps working (Ruling 11 (3)), narrowed by head-7 MUST-4: a drive
         letter mapped to the share counts at any time; a deviceless connection only if it was OK and listed when the
         first region began, and OK now. Nothing is noted for good; Windows is asked outside the lock."""
-        may_open = body(OPENER, "lookup_may_open")
+        may_open = body(REMOTE, "lookup_may_open")
         self.assertLess(may_open.index("connected_shares()"), may_open.index("windows_connected_now(share)"))
         self.assertNotIn("note_connected", may_open)
-        read = body(OPENER, "read_uses")
+        read = body(REMOTE, "read_uses")
         self.assertIn("NetUseEnum(nullptr, 1,", read)
         self.assertIn("listed[i].ui1_local != nullptr && listed[i].ui1_local[0] != L'", read)   # Literals blanked.
         self.assertIn("listed[i].ui1_status == USE_OK", read)
-        now = body(OPENER, "uses_now")
+        now = body(REMOTE, "uses_now")
         self.assertIn("now - uses_read_at <= 1000", now)   # Read at most once a second.
         self.assertLess(now.index("}\n"), now.index("read_uses()"))   # The lock is let go before asking Windows.
-        connected = body(OPENER, "windows_connected_now")
+        connected = body(REMOTE, "windows_connected_now")
         self.assertLess(connected.index("if (use.mapped)"), connected.index("if (use.ok)"))
         self.assertIn("deviceless_at_start", connected)
-        began = body(OPENER, "remote_region_began")
+        began = body(REMOTE, "remote_region_began")
         self.assertLess(began.index("windows_uses_at_start();"), began.index("region_began.store(true"))
         # Taken before the first document loads (re-read SHOULD: the startup file came first), once.
-        self.assertIn("if (uses_at_start_taken.exchange(true)) {", body(OPENER, "windows_uses_at_start"))
+        self.assertIn("if (uses_at_start_taken.exchange(true)) {", body(REMOTE, "windows_uses_at_start"))
         # POSIX: the automounter's baseline is taken at the same point (its first refresh), before the startup file.
-        raw = (INTERN / OPENER).read_text(encoding="utf-8")   # body() is Windows' view: the POSIX branch is raw text.
+        raw = (INTERN / REMOTE).read_text(encoding="utf-8")   # body() is Windows' view: the POSIX branch is raw text.
         snapshot = raw[raw.index("static void start_snapshot()"):]
         snapshot = snapshot[:snapshot.index("\n}\n")]
         self.assertIn("automount::refresh();", snapshot[snapshot.index("#else"):])
@@ -522,7 +542,7 @@ class RemoteLookups(unittest.TestCase):
         init = (BLENLIB.parent / "windowmanager" / "intern" / "wm_init_exit.cc").read_text(encoding="utf-8")
         self.assertLess(init.index("BPY_angelo_guard_connections_at_start();"),
                         init.index("wm_homefile_read_ex(C, &read_homefile_params"))
-        self.assertIn("list(APPEND LIB netapi32)", (INTERN / "CMakeLists.txt").read_text(encoding="utf-8"))
+        self.assertRegex((INTERN / "CMakeLists.txt").read_text(encoding="utf-8"), r"list\(APPEND LIB netapi32[ )]")
 
     def test_a_share_counts_only_as_the_person_connected_it(self):
         """The whole rule, after the coordinator's ruling on head 10: a drive letter mapped to it (any time); a
@@ -532,12 +552,19 @@ class RemoteLookups(unittest.TestCase):
         this stack (a script's open, or one it queued, notes nothing)."""
         settled = body("bpy_angelo_guard_confine_beside.cc", "BPY_angelo_guard_document_settled")
         gate = re.sub(r"\s+", " ", settled)
-        self.assertIn("note_person_document(document, !scripts && BLI_fileops_confine_open.load(", gate)
-        self.assertIn("== 0 && !python_on_stack());", gate)   # The person's own open: no Python asked for it.
-        frames = body("bpy_angelo_guard_confine.cc", "python_on_stack")
+        self.assertIn("const bool person = !scripts && BLI_fileops_confine_open.load(", gate)
+        self.assertIn("== 0 && !python_on_stack();", gate)   # The person's own open: no Python asked for it.
+        self.assertIn("note_person_document(document, person);", gate)
+        self.assertIn("const bool scripts = confined_now() || WM_angelo_in_agent_modal();", gate)
+        self.assertIn("if (!scripts && !key.empty())", gate)
+        self.assertIn("folders().register_git_roots({std::string(git_config::parent(document)), key});", gate)
+        refresh = (INTERN.parents[3] / "scripts/addons_core/angelo_agent/script_confinement_startup.py")
+        self.assertIn("handlers.load_post, handlers.save_post", refresh.read_text(encoding="utf-8"))
+        frames = body("bpy_angelo_guard_confine_refusals.cc", "python_on_stack")
         self.assertIn("PyThreadState_GetFrame(state)", frames)
-        self.assertLess(settled.index("const bool scripts = confined_now();"), settled.index("note_person_document("))
-        person = body(OPENER, "note_person_document")
+        self.assertLess(settled.index("const bool scripts = confined_now() || WM_angelo_in_agent_modal();"),
+                        settled.index("note_person_document("))
+        person = body(REMOTE, "note_person_document")
         self.assertLess(person.index("!unconfined"), person.index("note_connected(wide);"))
         roots = (INTERN / "bpy_angelo_guard_confine_roots.cc").read_text(encoding="utf-8")
         for setter in ("add_roots", "add_chat_workspaces"):
@@ -549,9 +576,10 @@ class RemoteLookups(unittest.TestCase):
         """Head-10/11 re-read MUST: shutil.copy2 on Windows (3.12+) copies through _winapi.CopyFile2, raising no
         shutil.copyfile event: judged as that copy (source read, target written), and a copy that makes a link
         (COPY_FILE_COPY_SYMLINK, copy2(follow_symlinks=False)) refused like any link made."""
-        raw = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        raw = (INTERN / "bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
         self.assertIn('{"_winapi.CopyFile2", {Kind::File, {{0, \'r\', -1}, {1, \'w\', -1}}}},', raw)
-        tail = raw[raw.index("static int link_refused("):]
+        routes = (INTERN / "bpy_angelo_guard_confine_hook_files.cc").read_text(encoding="utf-8")
+        tail = routes[routes.index("static int link_refused("):]
         copy = tail[tail.index('strcmp(name, "_winapi.CopyFile2") == 0'):]
         # An allowlist (head-12 re-read M1): only content-copy flags pass; every other bit, unknown ones too, refuses.
         block = copy[:1800]
@@ -575,15 +603,15 @@ class RemoteLookups(unittest.TestCase):
         """Head-10/11 re-read SHOULD: the refusal the agent reads never names the share or invites connecting it (a
         script chose it); the person is told, on the console and through network_shares_refused (refused while
         confined)."""
-        refused = body("bpy_angelo_guard_confine.cc", "refuse")
+        refused = body("bpy_angelo_guard_confine_refusals.cc", "refuse")
         self.assertIn("person_network_share_refused(share);", refused)
         self.assertNotIn("with_share", refused)
         self.assertNotIn("reason = ", refused[:refused.index("if (judged_unrecorded)")].split("unreadable)")[0])
-        shares = body("bpy_angelo_guard_confine.cc", "guard_network_shares_refused")
+        shares = body("bpy_angelo_guard_confine_refusals.cc", "guard_network_shares_refused")
         self.assertLess(shares.index("refuse_if_confined("), shares.index("PyList_New("))
         # Each refusal takes the next serial, repeats included (the UI tells the person once per refusal).
         self.assertIn("refused_shares.push_back({++refused_shares_serial, share});",
-                      body("bpy_angelo_guard_confine.cc", "person_network_share_refused"))
+                      body("bpy_angelo_guard_confine_refusals.cc", "person_network_share_refused"))
 
     def test_previews_load_is_judged_when_asked(self):
         """Head-12 re-read SHOULD: bpy.utils.previews.load reads its file later on a thumbnail job; judged as a read
@@ -607,13 +635,13 @@ class RemoteLookups(unittest.TestCase):
         """Head-14 read SHOULD (the cache claim, pinned): the POSIX resolved-folder cache is kept across content writes
         because no confined code can make or move a link; each pillar of that claim is here. A link made by the
         person, Angelo's unconfined threads or another process is seen at the next region, as before."""
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
-        links = hook[hook.index("static int link_refused("):hook.index("static bool innermost_is_agent()")]
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_files.cc").read_text(encoding="utf-8")
+        links = hook[hook.index("static int link_refused("):hook.index("int judge_file_event(")]
         self.assertIn('strcmp(name, "os.symlink") == 0 || strcmp(name, "_winapi.CreateJunction") == 0', links)
         self.assertIn('strcmp(name, "_winapi.CopyFile2") == 0', links)          # A copy that makes a link.
         self.assertIn("last_component_links(*source, dir_fd)", links)           # No move or hard link of a link.
-        self.assertIn("folders().move_refusal(entry, dir_fd)", links)          # No move of a folder holding one.
-        self.assertIn('strchr("mvl", arg.role) != nullptr) {\n          lookup_cache_forget();', hook)
+        self.assertIn("entry, dir_fd, destination.value_or(std::string()), destination_fd, &intent,", links)          # No move of a folder holding one.
+        self.assertRegex(hook, r'strchr\("mvl", arg\.role\) != nullptr\) \{\n\s*lookup_cache_forget\(\);')
         fileops = (BLENLIB / "intern" / "fileops_c.cc").read_text(encoding="utf-8")
         copy = fileops[fileops.index("static int copy_single_file(const char *from, const char *to)\n{\n  FILE"):]
         self.assertLess(copy.index("if (confined && S_ISLNK(st.st_mode)) {"), copy.index("if (symlink(link_buffer, to))"))
@@ -630,12 +658,12 @@ class RemoteLookups(unittest.TestCase):
         import cpython_audit_table as table
         raised = set(table.C_EVENTS) | set(table.LIB_EVENTS)
         generator_gaps = {}   # The generator reads every C/C++ source and Lib's `<sys>.audit` (none left).
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
-        start = hook.index("static const std::unordered_map<std::string_view, Event> &events()")
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
+        start = hook.index("const std::unordered_map<std::string_view, Event> &events()")
         rows = re.findall(r'^\s*\{"([^"]+)",', hook[start:hook.index("};", start)], re.M)
         self.assertGreater(len(rows), 50)
         angelo = "".join(path.read_text(encoding="utf-8", errors="replace") for path in sources()
-                         if path.name != "bpy_angelo_guard_confine_hook.cc")
+                         if path.name != "bpy_angelo_guard_confine_hook_events.cc")
         dead = []
         for row in rows:
             if row in raised or row in generator_gaps:
@@ -680,7 +708,7 @@ class RemoteLookups(unittest.TestCase):
         inside it (a __del__, a gc callback, a signal handler) could connect anywhere. Only the pair's own events pass
         now: socket.__new__, and bind/connect to loopback, with every frame up to the call socket.py's own, never the
         agent's."""
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
         self.assertIn("return socketpair_event_allowed(name, args) ? 0 : refuse(NETWORK, name);", hook)
         self.assertNotIn("making_socketpair > 0 ? 0", hook)
         io = (INTERN / "bpy_angelo_guard_confine_wrap_io.cc").read_text(encoding="utf-8")
@@ -694,9 +722,13 @@ class RemoteLookups(unittest.TestCase):
         """36bcdd2 read MUST-3: _overlapped raises no audit event, so a script's own socket could be bound
         (BindLocal), connected (WSAConnect, Overlapped.ConnectEx), readied for reuse (DisconnectEx) or used to send to an
         address (WSASendTo), and a pipe opened by name (ConnectPipe): each is refused as the network while confined."""
-        io = (INTERN / "bpy_angelo_guard_confine_wrap_io.cc").read_text(encoding="utf-8")
+        io = (INTERN / "bpy_angelo_guard_confine_wrap_handles.cc").read_text(encoding="utf-8")
         for method in ("WSASendTo", "AcceptEx", "ConnectEx", "DisconnectEx"):
-            self.assertRegex(io, r'\{"%s", \{[^}]*\}, (true|false), nullptr, true\},' % method)
+            self.assertRegex(
+                io,
+                r'\{"%s", \{\{-?\d+, (?:"[^"]+"|nullptr)\}, \{-?\d+, (?:"[^"]+"|nullptr)\}\}, (true|false), nullptr, true\},'
+                % method,
+            )
         call = io[io.index("static PyObject *overlapped_call("):]
         self.assertLess(call.index("if (confined_now() && wrap.network) {"), call.index("PyObject_Call(wrap.original"))
         self.assertIn('{{"BindLocal", nullptr}, {"WSAConnect", nullptr}, {"ConnectPipe", nullptr}}', io)
@@ -738,8 +770,22 @@ class RemoteLookups(unittest.TestCase):
             for number, line in enumerate(lines):
                 if "links_walk(" in line and not line.lstrip().startswith(("/*", "*", "//")):
                     near = line + (lines[number - 1] if number else "")
-                    self.assertTrue("walks_links()" in near or "strict_lookups()" in near,
+                    # A third gate: the startup-alias walk of a registration (tree.cc), never a confined lookup.
+                    # trace_links (winpath.cc) is the walk itself; its callers are gated below.
+                    inside_trace_links = path.name == "bpy_angelo_guard_confine_winpath.cc" and any(
+                        candidate.startswith("links::Verdict trace_links(") for candidate in lines[max(0, number - 30):number])
+                    self.assertTrue("walks_links()" in near or "strict_lookups()" in near
+                                    or "startup_alias && links_walk(" in near or inside_trace_links,
                                     "%s:%d %s" % (path.name, number + 1, line.strip()))
+        resolver = (INTERN / "bpy_angelo_guard_confine_paths.cc").read_text(encoding="utf-8")
+        # Strict: the walk of every judged name. Off: only a judged name whose resolved path differs from its spelling
+        # (it crossed a link or junction) is walked, for that write's trace.
+        self.assertIn("if (avoid_remote) {\n    const auto verdict = trace_links(full, trace);", resolver)
+        self.assertIn("if (trace && !avoid_remote && key(trace->spelling) != key(resolved)) {\n    trace_links(full, trace);",
+                      resolver)
+        for name in ("bpy_angelo_guard_confine_moves.cc", "bpy_angelo_guard_confine_write_policy.cc"):
+            # The confined move and write judges walk a tree with no startup-alias callback.
+            self.assertIn("MOVE_TREE_LIMIT, nullptr, &check)", (INTERN / name).read_text(encoding="utf-8"), name)
         opener = raw[raw.index("void *open_for_lookup("):]
         self.assertIn("if (walks_links() && links_walk(path, follow_last) != links::Verdict::Safe) {", opener)
         disk = (INTERN / "bpy_angelo_guard_confine_reparse_win_test.cc").read_text(encoding="utf-8")
@@ -772,8 +818,8 @@ class RemoteLookups(unittest.TestCase):
         for name in ("is_dir", "is_file", "stat"):
             self.assertIn('{"%s", (PyCFunction)(void (*)(void))entry_method<' % name, entry)
         paths = (INTERN / "bpy_angelo_guard_confine_paths.cc").read_text(encoding="utf-8")
-        self.assertIn("if (strict_lookups() && names_a_remote_file(candidate)) {", paths)
-        folders = body("bpy_angelo_guard_confine_folders.cc", "Folders::judge")
+        self.assertIn("if ((strict_lookups() || avoid_remote) && names_a_remote_file(candidate)) {", paths)
+        folders = body("bpy_angelo_guard_confine_judge.cc", "Folders::judge_impl")
         self.assertIn("if (names_a_remote_file(path)) {", folders)   # The whole name's text, always.
         remote = (INTERN / OPENER).read_text(encoding="utf-8")
         defined = remote[remote.index("bool strict_lookups()"):]
@@ -836,22 +882,28 @@ class RemoteLookups(unittest.TestCase):
         installed only with Strict script protection and removed when it turns off; off, nothing is owned and a
         descriptor or handle that is not a file's passes, as in 2.0.1. _overlapped's network refusals stay."""
         io = (INTERN / "bpy_angelo_guard_confine_wrap_io.cc").read_text(encoding="utf-8")
+        descriptor = (INTERN / "bpy_angelo_guard_confine_wrap_descriptors.cc").read_text(encoding="utf-8")
         made = (INTERN / "bpy_angelo_guard_confine_made.cc").read_text(encoding="utf-8")
         for name in ("dup", "dup2", "close", "lseek", "set_blocking", "set_inheritable", "lockf", "setmode",
                      "locking", "eventfd_read", "eventfd_write", "timerfd_gettime", "timerfd_settime"):
-            row = io[io.index('"%s", {' % name):]
+            row = descriptor[descriptor.index('"%s", {' % name):]
             self.assertIn(", true},", row[:row.index("\n")], name)
         for name in ("read", "write", "sendfile", "ftruncate", "_fcopyfile", "posix_fallocate"):
-            row = io[io.index('"%s", {' % name):]
+            row = descriptor[descriptor.index('"%s", {' % name):]
             self.assertNotIn("true}", row[:row.index("\n")], name)   # 2.0.1's judges: always.
         wrappers = io[io.index("int install_wrappers_io()"):]
         self.assertLess(wrappers.index("install_io_wraps(false);"), wrappers.index("if (strict_lookups()) {"))
         strict_io = io[io.index("void install_strict_io()"):]
         strict_io = strict_io[:strict_io.index("\n}\n")]
-        for call in ("install_io_wraps(true);", "put_in_strict(wrap.module, wrap.name, wrapper, wrap.original);",
-                     "install_overlapped_methods(true);"):
+        for call in ("install_io_wraps(true);", "install_handle_wraps();", "install_overlapped_methods(true);"):
             self.assertIn(call, strict_io)
-        self.assertIn("if (wrap.network == strict_part) {", io)   # Network refusals in the always part.
+        # The handle wraps (split into wrap_handles.cc) are put in the strict part only.
+        handles = (INTERN / "bpy_angelo_guard_confine_wrap_handles.cc").read_text(encoding="utf-8")
+        handles = handles[handles.index("void install_handle_wraps()"):]
+        handles = handles[:handles.index("\n}\n")]
+        self.assertIn("put_in_strict(wrap.module, wrap.name, wrapper, wrap.original);", handles)
+        self.assertIn("if (wrap.network == strict_part) {",   # Network refusals in the always part.
+                      (INTERN / "bpy_angelo_guard_confine_wrap_handles.cc").read_text(encoding="utf-8"))
         makers = made[made.index("void install_makers()"):]
         self.assertIn("if (strict_lookups()) {\n    install_strict_makers();", makers[:300])
         strict_makers = made[made.index("void install_strict_makers()"):]
@@ -876,10 +928,10 @@ class RemoteLookups(unittest.TestCase):
         strict_off = lookup[lookup.index("void remove_strict_lookups()"):]
         self.assertIn("remove_strict_installs();", strict_off[:1500])
         # Off, a pipe, socket or handle that is no file's passes (2.0.1); on, only the script's own.
-        for name, function in (("bpy_angelo_guard_confine_wrap_io.cc", "judge_descriptor"),
-                               ("bpy_angelo_guard_confine_wrap_io.cc", "judge_handle")):
+        for name, function in (("bpy_angelo_guard_confine_wrap_descriptors.cc", "judge_descriptor"),
+                               ("bpy_angelo_guard_confine_wrap_handles.cc", "judge_handle")):
             self.assertIn("!ownership_tracked() ||", body(name, function), function)
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_files.cc").read_text(encoding="utf-8")
         self.assertIn("if (!ownership_tracked() || !descriptor_is_open(fd) || made_descriptor(fd)) {", hook)
         # The registry puts back every attribute, reference and type method it recorded.
         removal = io[io.index("void remove_strict_installs()"):]
@@ -893,7 +945,7 @@ class RemoteLookups(unittest.TestCase):
                       made)
         forget = made[made.index("void forget_descriptor(const int fd)"):]
         self.assertLess(forget.index("descriptor_handle(fd)"), forget.index("forget(owned_descriptors, fd);"))
-        call = body("bpy_angelo_guard_confine_wrap_io.cc", "io_call")
+        call = body("bpy_angelo_guard_confine_wrap_descriptors.cc", "io_call")
         self.assertLess(call.index("descriptor_handle(closed)"), call.rindex("PyObject_Call(wrap.original"))
 
     def test_a_document_is_read_after_the_start_snapshot(self):
@@ -906,7 +958,7 @@ class RemoteLookups(unittest.TestCase):
         home = files[files.index("bool wm_homefile_read_ex(bContext *C,"):]
         self.assertLess(home.index("BPY_angelo_guard_connections_ready();"),
                         home.index("BKE_blendfile_read(filepath_startup, &params, &bf_reports);"))
-        remote = (INTERN / OPENER).read_text(encoding="utf-8")
+        remote = (INTERN / REMOTE).read_text(encoding="utf-8")
         self.assertIn("void remote_connections_ready()\n{\n  start_snapshot_wait();\n}", remote)
 
     def test_rna_calls_ask_the_thread_only_for_what_could_be_refused(self):
@@ -964,7 +1016,7 @@ class RemoteLookups(unittest.TestCase):
                 self.assertLess(gate, code.index(name), (signature, name))
 
     def test_a_dos_device_is_no_link_and_resolves_as_itself(self):
-        """build3 head 23: os.devnull (`nul`) was refused to a confined script on Windows, by the link walk as a link it
+        r"""build3 head 23: os.devnull (`nul`) was refused to a confined script on Windows, by the link walk as a link it
         can't tell and by resolve as unresolvable (a device has no final name). A DOS device in the `\\.\` namespace
         is Safe for the walk and resolves as itself; the gtest a_dos_device_is_no_link checks the spellings."""
         reparse = (INTERN / "bpy_angelo_guard_confine_reparse.cc").read_text(encoding="utf-8")
@@ -977,8 +1029,7 @@ class RemoteLookups(unittest.TestCase):
         # Not a printer or a port: those can be mapped to a network printer or redefined (the Head 21 read's ESC-1).
         for name in ('L"PRN"', 'L"AUX"', 'L"COM', 'L"LPT'):
             self.assertNotIn(name, device)
-        paths = (INTERN / "bpy_angelo_guard_confine_paths.cc").read_text(encoding="utf-8")
-        resolve = paths[paths.index("std::optional<std::string> resolve(const std::string &path, int /*dir_fd*/)"):]
+        resolve = body("bpy_angelo_guard_confine_paths.cc", "resolve")
         self.assertLess(resolve.index("if (dos_device(full)) {"), resolve.index("open_any("))
         cases = (INTERN.parents[3] / "tests" / "python" / "angelo_agent").joinpath(
             "confinement_lookup_cases.py").read_text(encoding="utf-8")
@@ -992,20 +1043,24 @@ class RemoteLookups(unittest.TestCase):
         """build3 head 25b's inventory: nt.set_handle_inheritable (whether a program Angelo starts inherits a handle)
         is set_inheritable's handle form. Wrapped as it is with Strict script protection (a change: the script's own
         handle, or a file's it may write), in nt and in os's copy of it."""
-        io = (INTERN / "bpy_angelo_guard_confine_wrap_io.cc").read_text(encoding="utf-8")
+        io = (INTERN / "bpy_angelo_guard_confine_wrap_handles.cc").read_text(encoding="utf-8")
         handles = io[io.index("static HandleWrap handle_wraps[] = {"):]
         handles = handles[:handles.index("\n};\n")]
-        self.assertIn('{"nt", "set_handle_inheritable", {0, -1}, true, nullptr},', handles)
-        strict = io[io.index("void install_strict_io()"):]
+        self.assertIn('{"nt", "set_handle_inheritable", {{0, "handle"}, {-1, nullptr}}, true, nullptr},', handles)
+        strict = io[io.index("void install_handle_wraps()"):]
         strict = strict[:strict.index("\n}\n")]
         self.assertIn('if (strcmp(wrap.module, "nt") == 0) {\n        put_in_strict("os", wrap.name, wrapper, wrap.original);',
                       strict)
-        self.assertIn('{{"posix", "nt"}, "set_inheritable", {-1, -1}, {-1, -1}, nullptr, {0, -1}, true},', io)
+        self.assertIn(
+            '{{"posix", "nt"}, "set_inheritable", {{-1, nullptr}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, '
+            'nullptr, {{0, "fd"}, {-1, nullptr}}, true},',
+            (INTERN / "bpy_angelo_guard_confine_wrap_descriptors.cc").read_text(encoding="utf-8"),
+        )
 
     def test_a_confined_script_starts_no_program(self):
         """Ruling 19 dropped the command floor from 2.1.0; the 2.0.1 rule stays: every process event a confined thread
         raises is refused as PROGRAMS, whatever it starts."""
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
         # Every audited route that starts, ends or reads another program (the Head 22 read's SHOULD-2: the whole table).
         for event in ("subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork",
                       "os.forkpty", "os.startfile", "os.startfile/2", "_winapi.CreateProcess", "_winapi.OpenProcess",
@@ -1083,8 +1138,8 @@ class RemoteLookups(unittest.TestCase):
         self.assertIn("links::reparse_is_link(", windows_text(vouches))
         self.assertIn("IsReparseTagNameSurrogate(", windows_text(vouches))
         self.assertIn("info.st_dev != self.st_dev", source)                    # Nor is a mount inside missed.
-        hooked = body("bpy_angelo_guard_confine_hook.cc", "move_refused")   # Literals blanked: the raw text below.
-        self.assertIn("folders().move_refusal(entry, dir_fd)", hooked)
+        hooked = body("bpy_angelo_guard_confine_hook_files.cc", "move_refused")   # Literals blanked: the raw text below.
+        self.assertIn("entry, dir_fd, destination.value_or(std::string()), destination_fd, &intent,", hooked)
         self.assertIn("move_argument_readable(", hooked)   # shutil.move's own event: text, or refused.
         # One judge for every confined move: the link walk, and what the moved folder holds (protected folders).
         moves = body("bpy_angelo_guard_confine_moves.cc", "move_refusal")
@@ -1092,33 +1147,33 @@ class RemoteLookups(unittest.TestCase):
         for roots in ("private_roots.above(", "startup_roots.above(", "tool_roots.above(", "families.parent_within(",
                       "private_roots.holds(std::string(), chain)", "families.parent_identity("):
             self.assertIn(roots, moves)
-        raw = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        raw = (INTERN / "bpy_angelo_guard_confine_hook_files.cc").read_text(encoding="utf-8")
         tail = raw[raw.index("static int link_refused("):]
         # os.rename (os.replace raises it too) and shutil.move's own event, before its rename and copy fallback, and
         # before the paths are judged (a refused move notes nothing at its destination).
         self.assertIn('const bool moving = strcmp(name, "os.rename") == 0 || strcmp(name, "shutil.move") == 0;', tail)
-        judged = raw[raw.index("static int judge(const char *name, const Event &event"):]
-        self.assertLess(judged.index("if (move_refused(name, args) != 0)"),
+        judged = raw[raw.index("int judge_file_event(const Event &event"):]
+        self.assertLess(judged.index("if (move_refused(name, args, moved) != 0)"),
                         judged.index("for (const PathArg &arg : event.paths)"))
-        confine = body("bpy_angelo_guard_confine.cc", "move_refused_by_gate")
+        confine = body("bpy_angelo_guard_confine_file_gate.cc", "move_refused_by_gate")
         self.assertIn("confined_now() && folders().move_refusal(from, -1) != nullptr", confine)
         self.assertFalse((INTERN / "bpy_angelo_guard_confine_window.cc").exists())   # No lock between judge and open.
 
     def test_an_unreadable_walk_is_its_own_reason(self):
         """Re-read NIT: a path refused because where its links lead can't be told says so, not "private"."""
-        code = body("bpy_angelo_guard_confine_wrap_lookup.cc", "network_lookup")
-        self.assertIn("judged_unreadable = false;", code)
-        unreadable = code.index("case links::Verdict::Unreadable:")
-        self.assertLess(code.index("judged_unreadable = true;", unreadable), code.index("Refusal::Private", unreadable))
-        # The judge's walk is in Folders::place, which a judged path and a steered write share (each chat's folder):
-        # the judge clears its flag and hands it over; place sets it before refusing.
-        judge = body("bpy_angelo_guard_confine_folders.cc", "judge")
-        self.assertIn("judged_unreadable = false;", judge)
-        self.assertIn("&judged_unreadable", judge)
-        place = body("bpy_angelo_guard_confine_folders.cc", "place")
-        unreadable = place.index("case links::Verdict::Unreadable:")
-        self.assertLess(place.index("*unreadable = true;", unreadable), place.index("Refusal::Private", unreadable))
-        refused = body("bpy_angelo_guard_confine.cc", "refuse")
+        judge = body("bpy_angelo_guard_confine_judge.cc", "Folders::judge_impl")
+        self.assertLess(judge.index("judged_unreadable = false;"), judge.index("resolve(path,"))
+        self.assertIn("resolve_reached_network ? Refusal::Network : Refusal::Private", judge)
+        resolve = body("bpy_angelo_guard_confine_paths.cc", "resolve")
+        trace = resolve.index("trace_links(full, trace)")
+        self.assertLess(resolve.index("judged_unreadable = verdict == links::Verdict::Unreadable;", trace),
+                        resolve.index("return std::nullopt;", trace))
+        lookup = body("bpy_angelo_guard_confine_wrap_lookup.cc", "network_lookup")
+        self.assertIn("judged_unreadable = false;", lookup)
+        unreadable = lookup.index("case links::Verdict::Unreadable:")
+        self.assertLess(lookup.index("judged_unreadable = true;", unreadable),
+                        lookup.index("Refusal::Private", unreadable))
+        refused = body("bpy_angelo_guard_confine_refusals.cc", "refuse")
         self.assertIn("judged_unreadable && reason == PRIVATE", refused)
         self.assertIn("judged_unreadable = false;", refused)   # Read once: never a later refusal's text.
 
@@ -1135,8 +1190,14 @@ class RemoteLookups(unittest.TestCase):
                 window = " ".join(text for _, text, _ in lines[max(0, index - 8):index + 8])
                 if "Refusal::Network" not in window:
                     missing.append((path.name, number))
-        self.assertGreaterEqual(found, 7)   # The reader finds the mappings it guards.
+        # S1 folded the per-route switches into one mapping (path_refusal_reason), which the routes now call.
+        self.assertGreaterEqual(found, 3)   # The reader finds the mappings it guards.
         self.assertEqual(missing, [])
+        shared = body("bpy_angelo_guard_confine_write_api.cc", "path_refusal_reason")
+        self.assertIn("case Refusal::Network:", shared)
+        callers = sum(path.read_text(encoding="utf-8", errors="replace").count("path_refusal_reason(")
+                      for path in sources() if path.name != "bpy_angelo_guard_confine_write_api.cc")
+        self.assertGreaterEqual(callers, 5)
 
     def test_open_shared_read_judges_before_createfile_and_tracks_descriptor(self):
         """Native delete-sharing read applies file-read admission rules before CreateFileW and tracks ownership."""

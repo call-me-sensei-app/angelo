@@ -19,9 +19,13 @@ def worker_command(binary, script, part, channel, private):
 
 def default_binary():
     """The running Angelo's own executable, from C (``BKE_appdir_program_path``: set once at startup, read-only in
-    the app), read at the start on whatever thread starts the worker."""
-    import bpy
-    return Path(bpy.app.binary_path)
+    the app), or next to the bundled Python when invoked outside Blender (MCP launcher / standalone CLI)."""
+    try:
+        import bpy
+        return Path(bpy.app.binary_path)
+    except ImportError:
+        from .headless_window import angelo_binary
+        return angelo_binary()
 
 
 def default_script():

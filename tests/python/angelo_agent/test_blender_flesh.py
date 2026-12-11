@@ -450,11 +450,85 @@ def ik_case():
           flesh_moved.max() < 0.25 * body.dimensions.z, float(flesh_moved.max()))
 
 
+def wrap_360_strap_case():
+    """P0-4: A 360-degree wrapping strap around a limb must indent symmetrically in all quadrants with zero shear."""
+    reset()
+    body = tube(radius=0.10, length=1.0, rings=60, segments=32)
+    two_bone_rig(body)
+    # Closed 360-degree torus band around z=0 indented 10mm into the r=0.10 tube
+    bpy.ops.mesh.primitive_torus_add(
+        major_radius=0.097, minor_radius=0.012, major_segments=48, minor_segments=12, location=(0.0, 0.0, 0.0),
+    )
+    strap = bpy.context.object
+    strap.scale = (1.0, 1.0, 2.2)
+    bpy.ops.object.transform_apply(scale=True)
+    check("wrap_360_setup_runs", setup(body, [strap]))
+    (plain, _), (fleshed, _) = with_and_without(body)
+    tree = collider_tree(strap)
+    before, after = inside_count(plain, tree, 1e-4), inside_count(fleshed, tree, 1e-4)
+    check("wrap_360_nothing_inside", before > 20 and after == 0, [before, after])
+    in_band = np.abs(plain[:, 2]) < 0.020
+    rad_u = plain[in_band, :2] / np.maximum(np.linalg.norm(plain[in_band, :2], axis=1, keepdims=True), 1e-9)
+    rad_disp = np.sum((fleshed[in_band, :2] - plain[in_band, :2]) * rad_u, axis=1)
+    angles = np.degrees(np.arctan2(plain[in_band, 1], plain[in_band, 0]))
+    q_means = [
+        float(rad_disp[(angles >= -45) & (angles < 45)].mean()),
+        float(rad_disp[(angles >= 45) & (angles < 135)].mean()),
+        float(rad_disp[(angles >= -135) & (angles < -45)].mean()),
+        float(rad_disp[(angles >= 135) | (angles < -135)].mean()),
+    ]
+    max_disp = float(np.linalg.norm(fleshed - plain, axis=1).max())
+    check(
+        "wrap_360_symmetric_inward_no_shear",
+        all(m < -0.004 for m in q_means) and float(rad_disp.max()) < 0.002 and max_disp < 0.018,
+        {"q_means": [round(m, 5) for m in q_means], "max_out": round(float(rad_disp.max()), 5), "max_disp": round(max_disp, 5)},
+    )
+
+
+def cavity_cheek_case():
+    """P0-5: A head with an inner mouth/cavity shell 4mm behind the cheek keeps solid thickness and responds to strength."""
+    from mathutils import Matrix
+    reset()
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.10)
+    # Inner mouth cavity sphere placed 4mm behind the front (-Y) cheek with inward-facing normals (cavity wall)
+    ret = bmesh.ops.create_uvsphere(bm, u_segments=16, v_segments=10, radius=0.045, matrix=Matrix.Translation((0.0, -0.051, 0.0)))
+    cav_verts = set(ret["verts"])
+    cav_faces = [f for f in bm.faces if all(v in cav_verts for v in f.verts)]
+    bmesh.ops.reverse_faces(bm, faces=cav_faces)
+    bm.normal_update()
+    mesh = bpy.data.meshes.new("HollowHead")
+    bm.to_mesh(mesh)
+    bm.free()
+    head = bpy.data.objects.new("HollowHead", mesh)
+    bpy.context.scene.collection.objects.link(head)
+    two_bone_rig(head, length=0.20)
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.024, location=(0.0, -0.110, 0.0), segments=24, ring_count=12)
+    finger = bpy.context.object
+    check("cavity_cheek_setup_runs", setup(head, [finger]))
+    th = np.empty(len(head.data.vertices))
+    head.data.attributes["flesh_thickness"].data.foreach_get("value", th)
+    front_m = np.array([v.co.length > 0.095 and v.co.y < -0.085 and abs(v.co.x) < 0.03 and abs(v.co.z) < 0.03 for v in head.data.vertices])
+    cheek_th = float(np.median(th[front_m]))
+    check("cavity_cheek_thickness_not_collapsed", cheek_th > 0.05, round(cheek_th, 4))
+    (plain, _), (f_def, _) = with_and_without(head)
+    flesh_of(head).strength = 2.0
+    flesh_of(head).collider_influence = 2.0
+    (_, _), (f_str, _) = with_and_without(head)
+    ring_m = np.array([v.co.length > 0.095 and v.co.y < -0.05 and 0.024 < math.hypot(v.co.x, v.co.z) < 0.085 for v in head.data.vertices])
+    def_ring = float(np.linalg.norm(f_def[ring_m] - plain[ring_m], axis=1).max())
+    str_ring = float(np.linalg.norm(f_str[ring_m] - plain[ring_m], axis=1).max())
+    check("cavity_cheek_bulge_and_strength_responsive", def_ring > 2e-4 and str_ring > 2.0 * def_ring,
+          [round(def_ring, 5), round(str_ring, 5)])
+
+
 def main():
     try:
         tube_cases()
         sleeve_case()
         hem_case()
+        wrap_360_strap_case()
+        cavity_cheek_case()
         ik_case()
         for file_name in BODIES:
             body_case(file_name)

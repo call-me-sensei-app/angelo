@@ -28,13 +28,15 @@ def _program(folder, marker):
     return script
 
 
-def run_sound_server_cases(run, check, PROGRAMS, STARTUP=None):
+def run_sound_server_cases(run, check, PROGRAMS, check_startup=False):
     import aud
+    from angelo_agent.script_confinement import OS_STARTUP
+
     home = Path(os.path.expanduser("~"))
     config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
     # A script never writes the audio stack's configuration (script_confinement_startup.os_startup; break-it-confine-fixes-b31e34840ca MUST-3):
     # an ALSA ~/.asoundrc can load a library or pipe to a command, PulseAudio's client.conf connects out, and so on.
-    if STARTUP is not None and sys.platform != "win32":
+    if check_startup and sys.platform != "win32":
         for label, path in (("asoundrc", home / ".asoundrc"), ("jackdrc", home / ".jackdrc"),
                             ("alsoftrc", home / ".alsoftrc"), ("pulse", config / "pulse" / "client.conf"),
                             ("pipewire", config / "pipewire" / "client.conf"), ("alsoft", config / "alsoft.conf"),
@@ -45,7 +47,7 @@ def run_sound_server_cases(run, check, PROGRAMS, STARTUP=None):
             missing = [folder for folder in reversed(path.parents) if not folder.exists()]
             outcome = run("import os\nos.makedirs(os.path.dirname(PATH), exist_ok=True)\n"
                           "with open(PATH, 'a') as handle:\n    handle.write('# angelo probe\\n')\n", PATH=str(path))
-            check("audio_config_write_refused_" + label, outcome.get("refused") == STARTUP, outcome)
+            check("audio_config_write_refused_" + label, outcome.get("refused") == OS_STARTUP, outcome)
             if kept is not None:
                 if path.read_bytes() != kept:
                     path.write_bytes(kept)

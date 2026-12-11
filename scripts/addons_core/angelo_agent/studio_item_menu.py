@@ -76,6 +76,9 @@ class ANGELO_MT_studio_item(Menu):
         if all(kind == "IMAGE" for _identity, kind in found):
             self.layout.operator(ANGELO_OT_media_open_image.bl_idname, icon='IMAGE').item_ids = "\n".join(
                 identity for identity, _kind in found)
+            if len(found) == 1:
+                op = self.layout.operator("angelo.magnific_finish", icon='SHADERFX')
+                op.source, op.asset_id, op.target = "STUDIO_ASSET", found[0][0], "STUDIO_LIBRARY"
 
 
 def open_menu(state, identity):

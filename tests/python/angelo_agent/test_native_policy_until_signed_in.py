@@ -26,7 +26,8 @@ CONSOLE = "https://console.example"
 
 
 # The organization's switches a required team sign-in turns off while unknown (managed_organization's maps).
-ORG_SWITCHES = ("allow_personal_connections", "allow_local_cli_access", "allow_auto_approval", "allow_voice",
+ORG_SWITCHES = ("allow_personal_connections", "allow_personal_media_connections", "allow_local_cli_access",
+                "allow_auto_approval", "allow_voice",
                 "allow_collaborators", "allow_external_apps", "allow_external_app_steering", "allow_add_on_servers",
                 "external_app_kinds", "require_ask_for_edits")
 # Helpers that read one of those switches for their caller (delta review of int29, N1: a caller of one reads it too).

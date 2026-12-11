@@ -21,7 +21,7 @@ import sys
 
 from . import script_confinement
 from .script_confinement import GRANT, OPERATOR, ScriptConfined
-from .script_confinement_startup import os_startup
+from .script_confinement_startup import register_app_folders
 
 # Operators a script may never run: they open another program, install code, save or reset preferences, or reload
 # the add-ons (read_factory_settings, and read_homefile naming an app template: ``operator_refusal``).
@@ -99,7 +99,7 @@ def _updates_folder():
     return str(folder) if folder else ""
 
 
-def app_folders(bpy):
+def app_folders(bpy, script_roots=None):
     """(private, write_only, families, trusted) for the running app."""
     from . import ui
     try:
@@ -109,13 +109,12 @@ def app_folders(bpy):
     private, families = folders(ui.state_directory(), ui.connection_directory(), records)
     resource = bpy.utils.resource_path
     user = bpy.utils.user_resource
-    write_only = [user("CONFIG"), user("SCRIPTS"), user("EXTENSIONS"), user("DATAFILES"), resource("LOCAL"),
+    if script_roots is None:
+        script_roots = script_confinement.blender_script_roots(bpy)
+    write_only = [user("CONFIG"), *script_roots, user("EXTENSIONS"),
+                  user("DATAFILES"), resource("LOCAL"),
                   resource("SYSTEM"), sys.prefix, sys.base_prefix, os.path.dirname(os.path.dirname(__file__)),
                   shared_libraries(resource("LOCAL"))]
-    try:
-        write_only.extend(directory.directory for directory in bpy.context.preferences.filepaths.script_directories)
-    except (AttributeError, TypeError):
-        pass
     trusted = list(write_only)
     trusted.extend(path for path in sys.path if path and os.path.isabs(path) and path.startswith(
         (sys.prefix, sys.base_prefix, resource("LOCAL"))))
@@ -127,7 +126,6 @@ def app_folders(bpy):
     if sys.pycache_prefix:
         write_only.append(sys.pycache_prefix)
         trusted.extend(pycache_mirrors(trusted))
-    write_only.extend(os_startup())   # Never trusted: what is there is the person's, not installed code.
     # The running executable's own folder: what the person's next launch runs (Linux: the package's top, with the
     # ``angelo`` launcher, upstream's ``blender-launcher`` and the executable; Windows: the install folder; macOS:
     # Contents/MacOS). A script that wrote there would choose the program the next launch starts outside its
@@ -144,7 +142,7 @@ def app_folders(bpy):
         write_only.append(str(motion_install.root() or ""))
     except Exception:   # noqa: BLE001 - no motion support in this build.
         pass
-    return private, [path for path in write_only if path], families, [path for path in trusted if path]
+    return private, list(dict.fromkeys(filter(None, write_only))), families, list(dict.fromkeys(filter(None, trusted)))
 
 
 def program_folder(binary_path):
@@ -216,9 +214,11 @@ def install_app(bpy):
     from . import net_integrity   # noqa: F401 - what Angelo's requests are built from, captured before any script.
     if getattr(guard, "DIAG_NO_INSTALL", 0):
         return False   # A diagnostic build without the confinement (never released: test_native_guard_diag_define).
-    private, write_only, families, trusted = app_folders(bpy)
+    script_roots = script_confinement.blender_script_roots(bpy)
+    private, write_only, families, trusted = app_folders(bpy, script_roots)
+    output = tool_output_folders(bpy)
+    first, trusted = register_app_folders(bpy, private, write_only, families, trusted, output)
     if guard is not None:   # The C confinement: it gates operators and registration points itself.
-        guard.add_roots(private, write_only, families, trusted, tool_output_folders(bpy))
         from . import chat_workspace, owned_paths, ui
         owned_paths.name_store(os.path.join(ui.state_directory(), "writable-paths"))   # Vouched paths, kept by C.
         chat_workspace.register(ui.state_directory())   # Before the first region: each chat's own folder's parent.
@@ -228,17 +228,15 @@ def install_app(bpy):
             from .script_prepare import Prepared
             guard.set_compiler(Prepared.compiled)   # The only compiler run_confined accepts (by identity, in C).
             guard.add_bytecode_loaders(_bytecode_loaders())
-            install_sweeps(bpy)
+            install_sweeps(bpy, trusted=trusted)
             unshared_semaphores(guard.confined)
         from . import grant_guard   # Grant operators refused at the operator call in C while confined.
         guard.add_denied_operators(sorted(set(grant_guard.REGISTRY) | grant_guard.ACCOUNT_OPERATORS))
         return len(_native_installed) == 1
-    first = script_confinement.install(private=private, write_only=write_only, families=families, trusted=trusted,
-                                       tool_output=tool_output_folders(bpy))
     if first:
         defer_registrars(bpy)
         gate_operators(bpy)
-        install_sweeps(bpy)
+        install_sweeps(bpy, trusted=trusted)
     return first
 
 
@@ -271,13 +269,13 @@ def unshared_semaphores(confined):
 _native_installed = []   # Once per process (the C side refuses a second set of sweeps while confined anyway).
 
 
-def install_sweeps(bpy, package=None):
+def install_sweeps(bpy, package=None, *, trusted=None):
     """The hook's start and end sweeps (script_confinement_sweep), built now from functions bound now."""
     from . import grant_guard, script_confinement_sweep
     guard = script_confinement._guard
     if guard is not None:
         agent_code, defer, set_sweep = guard.is_agent_code, guard.defer, guard.set_sweep
-        installed_file = _installed_file_function(trusted_folders(bpy))
+        installed_file = _installed_file_function(app_folders(bpy)[3] if trusted is None else trusted)
     else:
         hook = script_confinement._hook
         agent_code, defer, set_sweep = hook["agent_code"], hook["defer"], hook["set_sweep"]
@@ -308,10 +306,6 @@ def install_sweeps(bpy, package=None):
     set_sweep(*script_confinement_sweep.blender_sweep(
         bpy, defer, is_agent_function, grant_guard.WIDENING, getattr(grant_guard, "_widens", None), preferences,
         package or __package__, protective=(STRICT,), resync=strict_sync, protecting_now=strict_enabled))
-
-
-def trusted_folders(bpy):
-    return app_folders(bpy)[3]
 
 
 def _installed_file_function(folders):

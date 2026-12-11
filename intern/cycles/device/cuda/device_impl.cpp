@@ -479,6 +479,7 @@ bool CUDADevice::load_kernels(const uint64_t kernel_features)
   if (result == CUDA_SUCCESS) {
     kernels.load(this);
     reserve_local_memory(kernel_features);
+    scene_kernel_features_ = kernel_features;
   }
 
   return (result == CUDA_SUCCESS);
@@ -632,6 +633,44 @@ void CUDADevice::copy_host_to_device(void *device_pointer, void *host_pointer, c
   cuda_assert(cuMemcpyHtoD((CUdeviceptr)device_pointer, host_pointer, size));
 }
 
+void *CUDADevice::host_alloc(const MemoryType type, const size_t size)
+{
+  /* Pin small frequently-copied control buffers (queue counters, shadow indices, work tiles,
+   * adaptive pixel counts) so cuMemcpyDtoHAsync / cuMemcpyHtoDAsync perform true async DMA
+   * instead of synchronizing through pageable staging memory. */
+  if (cuContext && !integrated_gpu && type == MEM_READ_WRITE && size > 0 &&
+      size <= PINNED_HOST_ALLOC_MAX_BYTES)
+  {
+    const CUDAContextScope scope(this);
+    void *ptr = nullptr;
+    if (cuMemHostAlloc(&ptr, size, CU_MEMHOSTALLOC_PORTABLE) == CUDA_SUCCESS && ptr != nullptr) {
+      thread_scoped_lock lock(pinned_host_allocs_mutex_);
+      pinned_host_allocs_.insert(ptr);
+      return ptr;
+    }
+  }
+  return GPUDevice::host_alloc(type, size);
+}
+
+void CUDADevice::host_free(const MemoryType type, void *host_pointer, const size_t size)
+{
+  if (host_pointer != nullptr) {
+    bool is_pinned = false;
+    {
+      thread_scoped_lock lock(pinned_host_allocs_mutex_);
+      is_pinned = (pinned_host_allocs_.erase(host_pointer) > 0);
+    }
+    if (is_pinned) {
+      if (cuContext) {
+        const CUDAContextScope scope(this);
+        cuMemFreeHost(host_pointer);
+      }
+      return;
+    }
+  }
+  GPUDevice::host_free(type, host_pointer, size);
+}
+
 void CUDADevice::mem_alloc(device_memory &mem)
 {
   if (mem.type == MEM_IMAGE_TEXTURE) {
@@ -755,9 +794,11 @@ void CUDADevice::const_copy_to(const char *name, void *host, const size_t size)
   assert(bytes == sizeof(KernelParamsCUDA));
 
   if (strcmp(name, "data") == 0) {
+    const KernelData *const data = static_cast<const KernelData *>(host);
     /* We need this value for shared memory size when launching integrator_sort_bucket_pass
      * and integrator_sort_write_pass kernels. */
-    scene_max_shaders_ = static_cast<const KernelData *>(host)->max_shaders;
+    scene_max_shaders_ = data->max_shaders;
+    scene_kernel_features_ = data->kernel_features;
   }
 
   /* Update data storage pointers in launch parameters. */

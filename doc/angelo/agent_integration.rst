@@ -407,7 +407,7 @@ Claude Native Runtime Contract
 ==============================
 
 The Claude adapter requires the unmodified Claude Code runtime, version
-``2.1.292`` or newer (gated on 2.1.301; a newer one runs as usual, with one
+``2.1.316`` or newer (gated on 2.1.337; a newer one runs as usual, with one
 quiet log line).
 The floor follows Claude Code's releases (``ai_providers.rst``, "Claude Code's
 range"): each one passes the launch check, which proves the native

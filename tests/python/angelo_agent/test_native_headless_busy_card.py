@@ -82,8 +82,9 @@ class CardTests(unittest.TestCase, PlanChecks):
 
     def test_the_backdrop_covers_the_view_beneath_everything(self):
         plan = card()[0].layout(VIEW, 1024, 700, 1.0, kit.UiState())
-        self.assertEqual(plan.ops[0][:2], ("scrim", (0, 0, 1024, 700)), "nothing of this launch shows behind it")
-        self.assertEqual(plan.ops[0][2][3], 1.0, "opaque")
+        self.assertEqual(plan.ops[0][0], "screen", "RTL-exempt full-region backdrop")
+        self.assertEqual(plan.ops[0][1][:2], ("shape", (0, 0, 1024, 700)), "nothing of this launch shows behind it")
+        self.assertEqual(plan.ops[0][1][2][3], 1.0, "opaque")
 
     def test_backdrop_draws_unmirrored_opaque_in_rtl(self):
         from angelo_agent import canvas_rtl, ui_text
@@ -106,7 +107,7 @@ class CardTests(unittest.TestCase, PlanChecks):
                     self.assertTrue(canvas_rtl.mirrored())
                 finally:
                     canvas_rtl.end()
-        self.assertEqual(shapes, [((0, 0, 1024, 700, busy_card.backdrop), False)])
+        self.assertEqual(shapes, [((0, 0, 1024, 700, busy_card.backdrop, 0), False)])
 
     def test_busy_offers_end_it_and_quit_with_quit_the_primary_answer(self):
         each = card(True)[0]

@@ -444,6 +444,18 @@ the palette's colour, fills an area of one colour, and Ctrl-click takes a texel'
 saves the picture, scaled by whole texels, with its palette for Aseprite, Krita or GIMP. Ask the agent in words, such
 as "give this model an 8-bit look with a 24-colour palette".
 
+Stylized Hair
+=============
+
+Draw hair guide curves directly in the 3D view with live endpoint snapping and optional scalp surface attachment,
+bridge curves into quad-strip hair walls (**F**), extrude tapered stylized volume thickness (**E**: Diamond, Crescent,
+Flat Ribbon or Oval profiles), attach 3D floating Drawing Panels to constrain stroke depth, sweep modular link-based
+quad braids along curves, lock an armature pose while authoring and map authored hair back into rest-bind space via
+exact linear-blend skinning inverse matrices (**Pose Lock**), and apply customizable EEVEE Next and Cycles anime hair
+highlight shaders: chat bar :menuselection:`+ --> Model --> Stylized Hair`, or **F3** > **Stylized Hair**.
+
+Contract: :doc:`stylized_hair`.
+
 Quick Helpers
 =============
 
@@ -587,6 +599,18 @@ values, and save or load JSON presets from a non-modal corner card: chat bar :me
 Toolkit`, or **F3** > **Shape Key Toolkit**.
 
 Contract: :doc:`shape_keys`.
+
+Clothing Refit
+==============
+
+Refit any garment mesh onto any humanoid avatar body without conversion profiles: automatically align proportions and
+A-pose/T-pose rest differences, relax cloth over the body with XPBD physics and BVH clearance while preserving rigid
+trim islands, repaint smoothed 4-bone weights, scan and repair multi-pose movement clipping (rest-space push,
+pose-driven corrective Shape Keys, or covered-body masks), and export non-destructive Shape Keys and coordinated avatar
+toggles from a non-modal corner card: chat bar :menuselection:`+ --> Rig --> Clothing Refit`, or **F3** > **Clothing
+Refit**.
+
+Contract: :doc:`clothing_refit`.
 
 Web export and live browser preview
 ===================================

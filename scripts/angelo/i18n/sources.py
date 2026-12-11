@@ -26,7 +26,7 @@ POT = LOCALE_DIR / "angelo.pot"
 
 UI_MODULES = frozenset("""
 headless_busy_card headless_window_busy headless_window_lock headless_window_relay
-learn_card_draw learn_cards learn_resolver learn_routes learn_ui
+learn_card_draw learn_cards learn_chip learn_guide_presets learn_resolver learn_routes learn_rows learn_ui
 rules_ui rules_sheet project_rules_host composer_mention_ui crash_resume_ui context_folder_ui context_folder_host
 context_folder_write attachment_approvals one_file_checkpoint one_file_feedback
 loops_menu view3d_angelo_menu chat_band_overflow
@@ -43,9 +43,9 @@ chat_welcome checkpoint_images checkpoint_restore_ui checkpoint_seal connect_her
 chat_selection chat_replies chat_notices chat_resend chat_pending turn_end call_ended review_again chat_start_states chat_toggle chat_hint chat_launcher asset_shelf_add media_shelf shelf_empty studio_toggle studio_video studio_video_ui studio_3d_price studio_media_tiles flow_video_node flow_open flow_window flow_start flow_menu studio_to_flow flow_text_field flow_setup asset_browser_entry asset_browser_states studio_workspaces chat_destinations
 checkpoint_review_ui checkpoint_settings_ui console director director_select_through feedback_ui uv_checker uv_checker_card uv_inspect display_text editor_types first_run flow_approvals
 flow_chat flow_drop flow_nodes flow_recipe_ui flow_ui intro key_store managed_policy preferences_ui preview_branding
-project_brief_rebind_ui quick_connect saved_keys_ui shared_keys_ui settings_import_card settings_import_ui snapshot_blocks splash_setup setup_card start_card firstlaunch_controls studio studio_draw studio_input studio_ops studio_asset_ops studio_library_ops media_drop studio_item_menu media_menus studio_approvals
+project_brief_rebind_ui quick_connect saved_keys_ui shared_keys_ui settings_import_card settings_import_ui snapshot_blocks splash_setup setup_card start_card firstlaunch_controls studio studio_draw studio_input studio_ops studio_asset_ops studio_library_ops studio_provider_ui media_drop studio_item_menu media_menus studio_approvals magnific_ops magnific_run
 studio_chat team_account_ui team_offline connection_access policy_notes team_chat team_connections team_errors team_library_approvals team_pages
-team_status_bar team_token_store ui voice_ui welcome_screen welcome_slides welcome_art flow_character_nodes flow_character_ui studio_workflow_ops studio_workflows
+team_status_bar team_token_store mcp_sessions ui voice_ui welcome_screen welcome_slides welcome_art flow_character_nodes flow_character_ui studio_workflow_ops studio_workflows
 app_notices card_draw card_host card_host_input card_host_query card_scene card_kit card_kit_header card_kit_rows card_kit_section crash_card crash_ui update_card update_card_addons update_restart update_restart_save_as update_ui updates_prefs whatsnew_card
 grant_hints approval_steps chat_card_draw chat_cards detail_keys review_card review_text job_approvals job_chat job_desktop job_ui trusted_scripts_ui recovery_review
 uv_layout_ui uv_layout_refusals pixel_art_ui pixel_art_export pixel_art_card pixel_art_paint pixel_art_cursor
@@ -58,7 +58,7 @@ library_actions library_overlay library_overlay_draw library_overlay_footer libr
 web_export_ui web_preview session_page web_shader web_shader_ui engine_link_ui shot_capture shot_capture_ui engine_suggest_ui
 app_feature_approvals engine_link_tool_approvals engine_fix_approvals download_approvals
 chat_usage usage_view
-providers_menu providers_page_draw providers_page_host providers_page_model providers_page_team providers_sheet providers_page_rail
+providers_menu providers_page_draw providers_page_groups providers_page_host providers_page_model providers_page_team providers_sheet providers_page_rail connection_form
 providers_page_actions
 providers_page_external external_ui external_access app_policy external_setup_text
 endpoint_check endpoint_connections endpoint_keys endpoint_routes endpoint_sheet endpoint_ui providers_page_endpoints
@@ -81,8 +81,9 @@ look_ui look_card look_autofocus look_autofocus_bake look_autofocus_first_key
 sky_ui sky_card sky_card_dates sky_card_weather light_ui light_card light_place_tool light_place_card
 skeleton_report_card skeleton_check_ui skeleton_menu
 engine_export_ui engine_export_card engine_export_menu
-rigging_ops hand_grab_ops hand_grab_verdict hand_grab_card hand_grab_ui shape_key_ops shape_key_card shape_key_ui ik_controls rig_edit rig_auto_markers rig_auto_draw rig_auto_receipt rig_auto_hands rig_auto_session
+rigging_ops hand_grab_ops hand_grab_verdict hand_grab_card hand_grab_ui shape_key_ops shape_key_card shape_key_ui cloth_refit_ops cloth_refit_pipeline cloth_refit_card cloth_refit_ui ik_controls rig_edit rig_auto_markers rig_auto_draw rig_auto_receipt rig_auto_hands rig_auto_session
 anime_card anime_card_ops anime_ui
+hair_card hair_card_sections hair_ui hair_sculpt_draw hair_sculpt_ops hair_sculpt_tool
 rig_auto_skin rig_twist_ui rig_twist_read
 motion_card motion_card_actions motion_card_checks motion_text motion_between_card motion_between_text
 version_carry_over_ui safe_start_notice carry_over_finish addon_server_notice
@@ -116,6 +117,8 @@ NON_UI_MODULES = {
                     "constants, translated where the chat shows a tool's error (display_text.shown)",
     "chat_workspace": "each chat's own folder and the move of the shared one (no drawing, no text shown): the card "
                       "that says where the files went is chat_workspace_notice's",
+    "learn_option": "per-chat Learn/Coach mode persistence in learn.json (no drawing, no user-facing text shown; "
+                    "learn_ui and learn_chip draw all translated controls and notices)",
     "window_tips": "hands a canvas control's tooltip to the window's own (wm_tooltip.cc): breaks the text its callers "
                    "already translated into rows and requests it; it draws nothing and has no text of its own",
     "welcome_fit": "the welcomes' horizontal fit: measures and wraps text its callers give it (text_layout); it draws "
@@ -133,6 +136,21 @@ NON_UI_MODULES = {
     "hand_prop_settle": "finger-to-prop grab's opening room, exact-depth settling and verdict (no interface text)",
     "hand_prop_pose": "finger-to-prop collision solver (no drawing, no interface text); solver.report() returns a "
                       "diagnostic dict",
+    "hair_profile_editor": "floating 2D cross-section canvas for Stylized Hair: operator labels are Blender-translated "
+                           "class text and GPU overlays draw technical geometry captions only",
+    "hair_sculpt_artist_ops": "Blender operators for mirror/scissors/branch/extras/crown hair edits: operator labels and "
+                              "descriptions are Blender class text; reports are short English status messages",
+    "hair_sculpt_camera_trace": "camera-ray hair tracing and 2-view depth fit operators: model/script geometry engine "
+                                "with Blender class text labels only",
+    "hair_sculpt_curve_ops": "guide-curve anchor brush, edges-to-curves, and fill-gap operators: Blender class text "
+                             "labels and short English operator status reports",
+    "hair_sculpt_inspect": "non-destructive hair topology/normal/layer GPU inspect overlay: draws numeric mesh metrics "
+                           "and technical telemetry; operator label is Blender class text",
+    "hair_sculpt_mesh_brush": "island-masked mesh hair brush operator (Curve Brush, Relax, Shape Grab, Surface Snap): "
+                              "Blender class text labels and short English operator reports",
+    "hair_sculpt_modal_helpers": "viewport raycast/brush math helpers for the hair draw tool; no user-facing chrome",
+    "hair_sculpt_spec_refs": "model-facing hair spec presets, hard-gate evaluator, and NB3 clump-map prompts (English "
+                             "only, never translated)",
     "rig_pose_write": "writes bone poses and keys (no drawing, no text); its Layout class only reads like a UI "
                       "layout",
     "motion_control_transfer": "writes a control rig's keys (no drawing, no text); its Layout use only reads like a "
@@ -142,10 +160,43 @@ NON_UI_MODULES = {
                            "shows them",
     "api_connections": "BYOK connection checks (no drawing): plan entitlement refusal is display_text.Text translated "
                        "where AI Providers shows it; transport/probe errors stay English",
+    "authentication": "Native runtime and provider MCP sign-in/status worker (no drawing): MCP status is an n_ template "
+                      "in display_text.Text translated where AI Providers shows it; CLI output stays English",
     "credential_binding": "credential destination binding (no drawing): key refusals are display_text.Text translated "
                           "where the connection sheet shows them; internal restore errors stay English",
     "model_routes": "GenAI billing-route mapping (no drawing): route_label translates direct/Team for the Media Studio "
                     "picker while catalog_metadata and model validation errors stay English",
+    "alibaba_models": "Alibaba Cloud Model Studio video request builder and workspace-host validation (no drawing): "
+                      "refusal and validation strings are n_ templates translated where Studio or the sheet shows them",
+    "alibaba_video": "Alibaba Cloud Model Studio async video worker (no drawing): status/error strings are n_ templates "
+                     "translated where Media Studio renders job cards and notices",
+    "higgsfield_models": "Higgsfield video and Soul image request builder (no drawing): refusal and validation strings "
+                         "are n_ templates translated where Studio renders notices",
+    "higgsfield_media": "Higgsfield async video/image worker (no drawing): status/error strings are n_ templates "
+                        "translated where Media Studio renders job cards and notices",
+    "scenario_models": "Scenario custom LoRA request builder and Basic auth validation (no drawing): refusal strings "
+                       "are n_ templates translated where Studio or the sheet shows them",
+    "scenario_media": "Scenario async image worker, LoRA discovery, and dry-run CU check (no drawing): status/error "
+                      "strings are n_ templates translated where Media Studio renders job cards and notices",
+    "magnific_models": "Magnific / Freepik upscaler, relight and style transfer request builder (no drawing): refusal "
+                       "strings are n_ templates translated where Studio renders notices",
+    "bake_maps_headless": "headless synchronous bake_maps executor (no drawing): operator status reports use rpt_/plural_",
+    "magnific_media": "Magnific / Freepik async image-finishing worker (no drawing): status/error strings are n_ "
+                      "templates translated where Media Studio renders job cards and notices",
+    "mcp_store": "OS credential-store persistence for provider MCP OAuth token bundles (no drawing): OS service/label "
+                 "identifiers and internal timeout errors stay English",
+    "mcp_oauth": "RFC 9728/8414/7591 OAuth 2.1 discovery, dynamic client registration, and token exchange for provider "
+                 "MCPs (no drawing): user-facing error strings are n_ templates translated where AI Providers shows them",
+    "mcp_client": "Streamable HTTP MCP JSON-RPC 2.0 client for official Media Studio providers (no drawing): user-facing "
+                  "error strings are n_ templates translated where AI Providers or Media Studio shows them",
+    "mcp_media_args": "Pure schema-driven MCP tool selection, argument projection, and media URL extraction (no drawing, "
+                      "no interface text)",
+    "mcp_media": "Provider MCP async/sync Media Studio generation worker (no drawing): status/error strings are n_ "
+                 "templates translated where Media Studio renders job cards and notices",
+    "model_catalog_feed": "Signed remote model catalog verifier and cache (no drawing): English CatalogFeedError "
+                          "messages for logs and tests only",
+    "model_catalog_sync": "Background startup cache loader and periodic refresh for model_catalog_feed (no drawing)",
+    "studio_service_routes": "Media Studio worker routing, resume dispatch, and provider identity helpers (no drawing)",
     "decal": "projects decals onto their hosts (no drawing): its refusals are English for the agent, each with an "
              "n_ template a card or a drop shows translated (decal_spec.shown_text)",
     "decal_images": "reads and marks a person's pictures for decals (no drawing): its refusals are English for the "
@@ -318,6 +369,12 @@ NON_UI_MODULES = {
     "live_view": "links worker parts into Angelo's live scenes; only log lines, no interface text",
     "worker_merge": "merges workers' parts: its refusals and results are model-facing English, and its 'layout' is a "
                     "worker's reported scene layout, not Blender's UI layout",
+    "worker_merge_place": "placement transforms, view-layer visibility, and embedded-script inspection for worker_merge: "
+                          "draws nothing; its 'layout' is a worker's scene layout, not Blender's UI layout",
+    "worker_direct_client": "background worker process RPC client for direct MCP/CLI calls and external parts: draws "
+                            "nothing; its 'layout' is a worker's scene layout, not Blender's UI layout",
+    "external_parts_fs": "pure layout summaries, placement conversion, and private part-folder helpers for external_parts: "
+                         "draws nothing; its 'layout' is a worker's scene layout, not Blender's UI layout",
     "worker_placement": "checks where a merge placed each copy: its reasons are model-facing English",
     "worker_material_reach": "finds what a material swap would reach (dependencies, renders): returns data to the "
                              "merge and draws nothing; its refusals are model-facing English",
@@ -330,6 +387,7 @@ NON_UI_MODULES = {
     "rtl_resolve": "direction of signs, numbers and paired punctuation in right-to-left text; no interface text",
     "format_tokens": "format field tokenizer shared by right-to-left layout and catalogue validation; no interface text",
     "canvas_key_gestures": "per-window physical key-gesture state for canvas focus; no interface text of its own",
+    "pixel_art_export_io": "same-folder staged output and paired rollback I/O for pixel_art_export; no interface text",
     "canvas_rtl": "right-to-left canvas drawing; no interface text of its own",
     "canvas_wrap": "incremental wrapping of already-localized canvas text; no interface text of its own",
     "text_layout": "line breaking; no interface text of its own",

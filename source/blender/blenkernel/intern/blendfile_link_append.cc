@@ -2324,6 +2324,7 @@ static void blendfile_library_relocate_id_remap_finalize(Main *bmain,
     }
 
     id_sort_by_name(which_libbase(bmain, old_id->id_type()), old_id, nullptr);
+    BKE_main_id_name_lookup_invalidate_type(*bmain, old_id->id_type());
 
     BKE_reportf(
         reports,
@@ -2575,6 +2576,8 @@ void BKE_blendfile_library_relocate(BlendfileLinkAppendContext *lapp_context,
     return;
   }
 
+  BKE_main_id_name_lookup_clear(*bmain);
+
   BKE_main_id_tag_all(bmain, ID_TAG_PRE_EXISTING, true);
 
   /* Since some IDs have been removed from Main, trying to rebuild collections hierarchy should not
@@ -2614,6 +2617,7 @@ void BKE_blendfile_library_relocate(BlendfileLinkAppendContext *lapp_context,
 
   /* Since our (old) reloaded IDs were removed from main, the user count done for them in linking
    * code is wrong, we need to redo it here after adding them back to main. */
+  BKE_main_id_name_lookup_clear(*bmain);
   BKE_main_id_refcount_recompute(bmain, false);
 
   /* Mapping from old to new libraries, needed to allow liboverride resync to map properly old and

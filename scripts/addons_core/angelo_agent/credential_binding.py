@@ -109,12 +109,26 @@ def _origin_of(url):
     return "%s://%s:%d" % (scheme, shown_host, port)
 
 
-def provider_route(mode):
+def provider_route(mode, *, workspace_id=None, region=None):
     """Normalized destination + auth route dict for a keyed built-in provider mode, or None."""
     if not uses_key(mode):
         return None
     spec = spec_for(mode)
-    if spec.get("base_url"):
+    if spec.get("workspace_host"):
+        if workspace_id is not None:
+            from . import alibaba_models
+            try:
+                base = alibaba_models.workspace_base_url(workspace_id, region)
+            except ValueError:
+                return None
+            destination = normalize_destination(base)
+        elif spec.get("base_url"):
+            destination = normalize_destination(spec["base_url"])
+        else:
+            return None
+        header = spec.get("auth_header", "Authorization").lower()
+        scheme = spec.get("auth_scheme", "Bearer").lower() if header == "authorization" else "none"
+    elif spec.get("base_url"):
         destination = normalize_destination(spec["base_url"])
         header = spec.get("auth_header", "Authorization").lower()
         scheme = spec.get("auth_scheme", "Bearer").lower() if header == "authorization" else "none"
@@ -138,11 +152,25 @@ def provider_route(mode):
     return route
 
 
-def form_route(group, provider, method):
+def record_route(record):
+    """Normalized destination + auth route for a stored built-in connection record."""
+    if not isinstance(record, dict) or not record.get("mode"):
+        return None
+    mode = record["mode"]
+    try:
+        workspace_host = bool(spec_for(mode).get("workspace_host"))
+    except ValueError:
+        return None
+    if workspace_host:
+        return provider_route(mode, workspace_id=record.get("workspace_id") or "", region=record.get("region"))
+    return provider_route(mode)
+
+
+def form_route(group, provider, method, *, workspace_id=None, region=None):
     """Normalized route for ``(group, provider, method)`` in a built-in connection form, or None."""
     from .provider_registry import MODE_BY_CONNECTION
     mode = MODE_BY_CONNECTION.get((group, provider, method))
-    return provider_route(mode) if mode else None
+    return provider_route(mode, workspace_id=workspace_id, region=region) if mode else None
 
 
 def personal_discovery_route(address):
@@ -343,6 +371,11 @@ def legacy_route(record):
     """
     if not isinstance(record, dict):
         return None
+    try:
+        if spec_for(record.get("mode")).get("workspace_host"):
+            return None
+    except ValueError:
+        return None
     route = provider_route(record.get("mode"))
     if route is None or route.get("service_hosts"):
         return None
@@ -369,7 +402,7 @@ def restore_saved(raw, record):
     routed shape. An opaque key is entered again once.
     """
     mode = record.get("mode") if isinstance(record, dict) else None
-    expected = provider_route(mode)
+    expected = record_route(record) if isinstance(record, dict) else None
     if unpack_stored(raw)[0] is not None:
         return verify_restored(raw, expected, mode=mode), False
     if not isinstance(raw, str) or not raw.strip() or raw.startswith("{"):

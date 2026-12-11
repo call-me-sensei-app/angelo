@@ -10,7 +10,9 @@ copy the window kept, for a process with no sign-in of its own. Re-exported by `
 
 from dataclasses import replace
 
-ORG_FIELDS = {"allowPersonalConnections": "allow_personal_connections", "allowLocalCliAccess": "allow_local_cli_access",
+ORG_FIELDS = {"allowPersonalConnections": "allow_personal_connections",
+              "allowPersonalMediaConnections": "allow_personal_media_connections",
+              "allowLocalCliAccess": "allow_local_cli_access",
               "allowAutoApproval": "allow_auto_approval", "allowVoice": "allow_voice", "allowCollaborators": "allow_collaborators",
               "allowExternalApps": "allow_external_apps", "allowExternalAppSteering": "allow_external_app_steering",
               "allowAddOnServers": "allow_add_on_servers"}
@@ -39,6 +41,7 @@ def with_organization(policy, organization):
         key for key in ORG_REQUIREMENTS if organization.get(key) is True) | frozenset(
         key for key in ORG_LISTS if organization.get(key) is not None)
     return replace(policy, **stricter, admin_contact=policy.admin_contact or organization.get("adminContact", ""),
+                   scenario_project_id=organization.get("scenarioProjectId", "") or policy.scenario_project_id,
                    organization_keys=restricted)
 
 

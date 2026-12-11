@@ -147,6 +147,12 @@ enum {
    * #IDWALK_CB_WRITEFILE_IGNORE, e.g. `CollectionImport::runtime::archive_library`).
    */
   ID_REMAP_SKIP_LOOPBACK_AND_RUNTIME_IO_IGNORE = 1 << 22,
+  /**
+   * Angelo: internal flag set exclusively by #id_delete() to identify genuine Main batch
+   * deletion remaps and their post-remap cleanup pass, enabling fail-closed incremental depsgraph
+   * removal while keeping all non-deletion remaps and direct #id_free() calls on full rebuild.
+   */
+  ID_REMAP_INTERNAL_DELETION_BATCH = 1 << 23,
 };
 
 enum eIDRemapType {

@@ -22,19 +22,26 @@ card.
 
 import bpy
 
-from . import card_kit as kit, learn_option
+from . import card_kit as kit, learn_chip, learn_option
 from .ui_text import iface_, n_, rpt_
 
 TITLE = n_("Learn", "Angelo")
-WHY = n_("See how to do each of Angelo's steps yourself")
-ABOUT = n_("Turn on Teach me as you work to see, under each step Angelo makes in this chat, how to do it yourself: "
-           "the command, its keys in your keymap, where it is and the settings it used.")
-TEACH = n_("Teach me as you work")
-TEACH_WHY = n_("The steps of your latest request open by themselves in this chat")
+WHY = n_("Guide me step-by-step (Coach) or teach as you work with how-to cards")
+ABOUT = n_("Choose how Angelo teaches in this chat: turn on Guide me step-by-step for interactive read-only coaching "
+           "with 3D viewport guides, or Teach as you work to open how-to cards under each step Angelo makes.")
+COACH = n_("Guide me step-by-step (Coach)")
+COACH_WHY = n_("Angelo stays read-only, shows 3D viewport guides, and coaches you one manual step at a time")
+TEACH = n_("Teach as you work (Cards)")
+TEACH_WHY = n_("Angelo does the work and opens how-to cards under each step of your latest request")
+COACH_ON = n_("Angelo now guides you step-by-step in this chat (read-only Coach mode)")
+COACH_OFF = n_("Step-by-step Coach mode is now off in this chat")
 ON = n_("Angelo now shows how to do each step yourself in this chat")
 OFF = n_("Angelo no longer shows how to do the steps yourself in this chat")
 NO_CHAT = n_("Open a chat first: this is set for one chat")
 NOT_SAVED = n_("Angelo could not save this choice: {reason}")
+CLEAR_GUIDE = n_("Clear 3D guide")
+MENU_LEARN = n_("Learn…", "Angelo")
+MENU_COACH = n_("Guide Me Step-by-Step (Coach)")
 CLOSE = n_("Close")
 WIDTH = 460
 _folder = ""   # The state folder, read once at register: asking for it makes the folder, which a draw must not.
@@ -46,16 +53,34 @@ def _directory():
     return _folder or ui.state_directory()
 
 
+def _shown_controller():
+    from . import ui
+    return ui._controller
+
+
 def _shown_chat():
     """The id of the chat on screen, or ""."""
-    from . import ui
-    controller = ui._controller
+    controller = _shown_controller()
     return controller.state.get("id", "") if controller is not None else ""
 
 
+def _controller_for(chat_id):
+    controller = _shown_controller()
+    if controller is not None and controller.state.get("id", "") == chat_id:
+        return controller
+    from . import ui
+    controllers = getattr(ui, "_controllers", None)
+    return controllers.get(chat_id) if isinstance(controllers, dict) else None
+
+
 def teaching(chat_id):
-    """Whether ``chat_id`` has Teach me as you work on (memory only: safe while drawing)."""
-    return bool(chat_id) and learn_option.teaching(_directory(), chat_id)
+    """Whether ``chat_id`` has Teach as you work (Cards) on (memory only: safe while drawing)."""
+    return bool(chat_id) and learn_chip.current_mode(chat_id=chat_id, directory=_folder) == learn_chip.MODE_WATCH
+
+
+def coaching(chat_id):
+    """Whether ``chat_id`` has Guide me step-by-step (Coach) on (memory only: safe while drawing)."""
+    return bool(chat_id) and learn_chip.current_mode(chat_id=chat_id, directory=_folder) == learn_chip.MODE_COACH
 
 
 def add_rows(provider):
@@ -86,9 +111,9 @@ def _redraw(context):
 
 
 class ANGELO_OT_learn_teach(bpy.types.Operator):
-    # The Learn card's switch. A comment, not a docstring: bl_description is the tooltip.
+    # The Learn card's Cards switch. A comment, not a docstring: bl_description is the tooltip.
     bl_idname = "angelo.learn_teach"
-    bl_label = "Teach Me as You Work"
+    bl_label = "Teach as You Work (Cards)"
     bl_description = ("Show how to do each of Angelo's steps yourself, opening the steps of your latest request in "
                       "this chat")
     bl_options = {'INTERNAL'}
@@ -101,8 +126,9 @@ class ANGELO_OT_learn_teach(bpy.types.Operator):
             self.report({'WARNING'}, rpt_(NO_CHAT))
             return {'CANCELLED'}
         on = not teaching(chat_id)
+        target_mode = learn_chip.MODE_WATCH if on else learn_chip.MODE_OFF
         try:
-            learn_option.set_teaching(_directory(), chat_id, on)
+            learn_chip.set_mode_for(_controller_for(chat_id), target_mode, chat_id=chat_id, directory=_directory())
         except (OSError, ValueError) as error:
             self.report({'ERROR'}, rpt_(NOT_SAVED, reason=str(error)))
             return {'CANCELLED'}
@@ -111,8 +137,34 @@ class ANGELO_OT_learn_teach(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class ANGELO_OT_learn_coach(bpy.types.Operator):
+    # Dedicated F3-searchable Coach Mode operator. A comment, not a docstring: bl_description is the tooltip.
+    bl_idname = "angelo.learn_coach"
+    bl_label = "Guide Me Step-by-Step (Coach)"
+    bl_description = ("Turn on read-only step-by-step coaching with 3D viewport guides in this chat")
+    bl_options = {'REGISTER'}
+
+    session_id: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        chat_id = self.session_id or _shown_chat()
+        if not chat_id:
+            self.report({'WARNING'}, rpt_(NO_CHAT))
+            return {'CANCELLED'}
+        on = not coaching(chat_id)
+        target_mode = learn_chip.MODE_COACH if on else learn_chip.MODE_OFF
+        try:
+            learn_chip.set_mode_for(_controller_for(chat_id), target_mode, chat_id=chat_id, directory=_directory())
+        except (OSError, ValueError) as error:
+            self.report({'ERROR'}, rpt_(NOT_SAVED, reason=str(error)))
+            return {'CANCELLED'}
+        self.report({'INFO'}, rpt_(COACH_ON if on else COACH_OFF))
+        _redraw(context)
+        return {'FINISHED'}
+
+
 class LearnCard(kit.BaseCard):
-    """What learning with Angelo is, the chat's switch, and the rows other modules add (``add_rows``)."""
+    """What learning with Angelo is, the chat's Coach and Cards switches, and further rows (``add_rows``)."""
 
     kind, modal, priority = "learn", True, 55
     cancel_action, default_action, outside_dismisses = "close", "close", True
@@ -123,7 +175,8 @@ class LearnCard(kit.BaseCard):
         self.changes = 0
 
     def version(self):
-        return (self.changes, teaching(self.chat_id), len(_more))
+        return (self.changes, learn_chip.current_mode(chat_id=self.chat_id, directory=_folder),
+                learn_chip.guide_active(), len(_more))
 
     def layout(self, view, region_w, region_h, scale, ui):
         def plan(size):
@@ -135,13 +188,20 @@ class LearnCard(kit.BaseCard):
     def _build(self, view, scale, region_w, ui):
         from .chat_add_menu import _shown
         width = min(WIDTH * scale, region_w - 40 * scale)
+        mode = learn_chip.current_mode(chat_id=self.chat_id, directory=_folder)
         b = kit.Builder(view, scale, width, ui, padding=26)
         b.heading(iface_(TITLE))
         b.gap(6)
         b.paragraph(iface_(ABOUT), 13.5, kit.MUTED, leading=1.45)
         b.gap(14)
-        b.toggle("teach", None, iface_(TEACH), teaching(self.chat_id), caption=iface_(TEACH_WHY),
+        b.toggle("coach", None, iface_(COACH), mode == learn_chip.MODE_COACH, caption=iface_(COACH_WHY),
                  enabled=bool(self.chat_id))
+        b.gap(10)
+        b.toggle("teach", None, iface_(TEACH), mode == learn_chip.MODE_WATCH, caption=iface_(TEACH_WHY),
+                 enabled=bool(self.chat_id))
+        if not self.chat_id:
+            b.gap(8)
+            b.paragraph(iface_(NO_CHAT), 12.0, kit.MUTED, leading=1.4)
         self.rows = more_rows(self.chat_id)
         if self.rows:
             b.gap(10)
@@ -150,13 +210,20 @@ class LearnCard(kit.BaseCard):
             for index, row in enumerate(self.rows):
                 b.list_row("open", index, _shown(row, "label"), _shown(row, "subtitle"))
         b.gap(16)
-        b.buttons([("close", None, iface_(CLOSE), "primary", True)])
+        left = [("clear_guide", None, iface_(CLEAR_GUIDE), "secondary", True)] if learn_chip.guide_active() else ()
+        b.buttons([("close", None, iface_(CLOSE), "primary", True)], left=left)
         b.close_button("close")
         return b
 
     def act(self, action, value, host):
-        if action == "teach":
+        if action == "coach":
+            bpy.ops.angelo.learn_coach(session_id=self.chat_id)
+            self.changes += 1
+        elif action == "teach":
             bpy.ops.angelo.learn_teach(session_id=self.chat_id)
+            self.changes += 1
+        elif action == "clear_guide":
+            learn_chip.clear_viewport_guide()
             self.changes += 1
         elif action == "open" and isinstance(value, int) and value < len(self.rows):
             row, origin = self.rows[value], host.origin()
@@ -178,10 +245,10 @@ class LearnCard(kit.BaseCard):
 
 
 class ANGELO_OT_learn(bpy.types.Operator):
-    # The + menu's Learn link, and operator search. A comment, not a docstring: bl_description is the tooltip.
+    # The + menu's Learn button, and F3 menu search. A comment, not a docstring: bl_description is the tooltip.
     bl_idname = "angelo.learn"
     bl_label = "Learn"
-    bl_description = "See how to do Angelo's steps yourself, and choose whether Angelo teaches as it works in this chat"
+    bl_description = "Choose Guide me step-by-step (Coach) or Teach as you work (Cards) for this chat"
     bl_translation_context = "Angelo"
 
     def execute(self, context):
@@ -191,7 +258,14 @@ class ANGELO_OT_learn(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (ANGELO_OT_learn_teach, ANGELO_OT_learn)
+def _draw_chat_menu(self, _context):
+    layout = self.layout
+    layout.separator()
+    layout.operator(ANGELO_OT_learn.bl_idname, text=iface_(MENU_LEARN), translate=False, icon='HELP')
+    layout.operator(ANGELO_OT_learn_coach.bl_idname, text=iface_(MENU_COACH), translate=False, icon='LIGHT')
+
+
+CLASSES = (ANGELO_OT_learn_teach, ANGELO_OT_learn_coach, ANGELO_OT_learn)
 
 
 def register():
@@ -202,19 +276,26 @@ def register():
     _folder = ""
     _folder = _directory()
     learn_option.use(_folder)   # The folder the transcript's draw asks about (learn_rows.begin).
-    chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
-        "learn", TITLE, WHY, glyph="learn", order=89, section=n_("Learn", "Angelo"), operator=ANGELO_OT_learn.bl_idname,
-        placement="footer", owner="learn_ui", opens="card"))
+    chat_destinations.register(chat_destinations.Feature(   # Top bar beside Goal & Plan: prominent, never in More….
+        "learn", TITLE, WHY, glyph="learn", order=3, section=chat_destinations.ATTACH,
+        operator=ANGELO_OT_learn.bl_idname, placement="bar", owner="learn_ui", opens="card"))
+    chat_menu = getattr(bpy.types, "ANGELO_MT_chat", None)
+    if chat_menu is not None:
+        chat_menu.append(_draw_chat_menu)
 
 
 def unregister():
     global _folder
     from . import chat_destinations, learn_card_draw, learn_resolver, learn_rows
+    chat_menu = getattr(bpy.types, "ANGELO_MT_chat", None)
+    if chat_menu is not None:
+        chat_menu.remove(_draw_chat_menu)
     chat_destinations.unregister("learn")
     learn_rows.forget()
     learn_card_draw.forget()
     learn_resolver.forget()
     learn_option.forget()
+    learn_chip.forget()
     _more.clear()
     _folder = ""
     for cls in reversed(CLASSES):

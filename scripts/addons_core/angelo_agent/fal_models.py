@@ -24,7 +24,7 @@ follows the frame's own shape by default.
 
 from .ui_text import n_
 
-SCHEMAS_READ = "2026-12-03"
+SCHEMAS_READ = "2026-12-10"
 
 TEXT, IMAGE, REFERENCE = "text", "image", "reference"
 MODES = (TEXT, IMAGE, REFERENCE)
@@ -95,6 +95,17 @@ def _kling(path, first_field, reference):
             "prompt_required": {TEXT: True, IMAGE: False, REFERENCE: True}}
 
 
+def _happy_wan(path):
+    return {"app": "alibaba/happy-wan", "durations": _seconds(2, 45), "duration_format": "integer",
+            "resolutions": ("480p", "720p", "1080p"), "audio_field": "audio",
+            "endpoints": {TEXT: path + "/text-to-video", IMAGE: path + "/image-to-video",
+                          REFERENCE: path + "/reference-to-video"},
+            "aspects": {TEXT: _SEEDANCE_ASPECTS, REFERENCE: _SEEDANCE_ASPECTS},
+            "frames": ("start_image_url", "end_image_url"), "references": ("reference_image_urls", 50),
+            "reference_videos": ("reference_video_urls", 10),
+            "prompt_required": {TEXT: True, IMAGE: True, REFERENCE: True}}
+
+
 MODELS = {
     "seedance-2.0": dict(_seedance("bytedance/seedance-2.0", ("480p", "720p", "1080p", "4k"), 15, 9), name="Seedance 2.0"),
     "seedance-2.0-fast": dict(_seedance("bytedance/seedance-2.0/fast", ("480p", "720p"), 15, 9), name="Seedance 2.0 Fast",
@@ -122,6 +133,8 @@ MODELS = {
                 "frames": ("start_image_url", "end_image_url"), "references": ("reference_image_urls", 10),
                 "reference_videos": ("reference_video_urls", 5),
                 "prompt_required": {TEXT: True, IMAGE: False, REFERENCE: False}},
+    "happy-wan": dict(_happy_wan("alibaba/happy-wan"), name="HappyWan"),
+    "happy-wan-prime": dict(_happy_wan("alibaba/happy-wan/prime"), name="HappyWan Prime"),
 }
 DEFAULT_MODEL = "seedance-2.0-fast"   # The cheapest Seedance at 720p; a person picks any other in the model menu.
 # Every (owner, app) whose request URLs fal returns (status, result, cancel live under the app, not the endpoint).
@@ -129,18 +142,31 @@ APPS = frozenset(spec["app"] for spec in MODELS.values())
 ENDPOINTS = frozenset(e for spec in MODELS.values() for e in spec["endpoints"].values())
 
 
+def _catalog_video_spec(model):
+    from . import model_catalog_feed
+    active = model_catalog_feed.active_catalog()
+    if active is None:
+        return None
+    for entry in active.models:
+        if entry.id == model and entry.kind == "VIDEO":
+            return entry.as_spec()
+    return None
+
+
 def spec(model):
-    """A video model's capability entry: fal's (``MODELS``) or BytePlus's (``byteplus_models.MODELS``, same shape)."""
-    from . import byteplus_models
-    found = MODELS.get(model) or byteplus_models.MODELS.get(model)
+    """A video model's capability entry: fal's, BytePlus's, Alibaba Model Studio's, Higgsfield's, or signed catalog."""
+    from . import alibaba_models, byteplus_models, higgsfield_models
+    found = (MODELS.get(model) or byteplus_models.MODELS.get(model) or alibaba_models.MODELS.get(model)
+             or higgsfield_models.VIDEO_MODELS.get(model) or _catalog_video_spec(model))
     if found is None:
         raise _refusal(n_("Choose a supported video model"))
     return found
 
 
 def is_video_model(model):
-    from . import byteplus_models
-    return model in MODELS or model in byteplus_models.MODELS
+    from . import alibaba_models, byteplus_models, higgsfield_models
+    return (model in MODELS or model in byteplus_models.MODELS or model in alibaba_models.MODELS
+            or model in higgsfield_models.VIDEO_MODELS or _catalog_video_spec(model) is not None)
 
 
 MAX_REFERENCE_VIDEOS = 1   # Angelo sends at most one (a shot's camera move); the table keeps each model's own limit.
@@ -164,7 +190,8 @@ def capabilities(model, mode=TEXT):
     references = entry["references"]
     return {"durations": entry["durations"], "resolutions": entry["resolutions"],
             "aspects": entry["aspects"].get(mode, ()), "audio": entry["audio_field"] is not None,
-            "last_frame": mode == IMAGE and (entry["frames"][1] is not None or "first_last" in entry["endpoints"]),
+            "last_frame": mode == IMAGE and (bool(entry["frames"] and entry["frames"][1] is not None)
+                                             or "first_last" in entry["endpoints"]),
             "references": min(4, references[1]) if references and mode == REFERENCE else 0,
             "reference_videos": min(MAX_REFERENCE_VIDEOS, entry["reference_videos"][1])
             if entry.get("reference_videos") and mode == REFERENCE else 0,
@@ -174,7 +201,9 @@ def capabilities(model, mode=TEXT):
 
 def defaults(model, mode=TEXT):
     """Canonical options a fresh Video tab (or an agent call that names none) uses for ``model``."""
-    found = capabilities(model, mode) or capabilities(model, TEXT)
+    entry = spec(model)
+    first_mode = next(iter(entry["endpoints"]), TEXT)
+    found = capabilities(model, mode) or capabilities(model, TEXT) or capabilities(model, first_mode)
     durations, resolutions, aspects = found["durations"], found["resolutions"], found["aspects"]
     return {"duration": 5 if 5 in durations else durations[0],
             "resolution": next((r for r in ("720p", "768P") if r in resolutions), resolutions[0] if resolutions else ""),

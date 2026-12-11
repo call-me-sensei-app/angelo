@@ -245,15 +245,14 @@ ComponentNode *DepsgraphNodeBuilder::find_component_node(const ID *id,
   return id_node->find_component(comp_type, comp_name);
 }
 
-OperationNode *DepsgraphNodeBuilder::add_operation_node(ComponentNode *comp_node,
-                                                        OperationCode opcode,
-                                                        const DepsEvalOperationCb &op,
-                                                        const char *name,
-                                                        int name_tag)
+OperationNode *DepsgraphNodeBuilder::add_operation_node_base(ComponentNode *comp_node,
+                                                             OperationCode opcode,
+                                                             const char *name,
+                                                             int name_tag)
 {
   OperationNode *op_node = comp_node->find_operation(opcode, name, name_tag);
   if (op_node == nullptr) {
-    op_node = comp_node->add_operation(op, opcode, name, name_tag);
+    op_node = comp_node->add_operation_uninitialized(opcode, name, name_tag);
     graph_->operations.append(op_node);
   }
   else {
@@ -265,57 +264,6 @@ OperationNode *DepsgraphNodeBuilder::add_operation_node(ComponentNode *comp_node
     BLI_assert_msg(0, "Should not happen!");
   }
   return op_node;
-}
-
-OperationNode *DepsgraphNodeBuilder::add_operation_node(ID *id,
-                                                        NodeType comp_type,
-                                                        const char *comp_name,
-                                                        OperationCode opcode,
-                                                        const DepsEvalOperationCb &op,
-                                                        const char *name,
-                                                        int name_tag)
-{
-  ComponentNode *comp_node = add_component_node(id, comp_type, comp_name);
-  return add_operation_node(comp_node, opcode, op, name, name_tag);
-}
-
-OperationNode *DepsgraphNodeBuilder::add_operation_node(ID *id,
-                                                        NodeType comp_type,
-                                                        OperationCode opcode,
-                                                        const DepsEvalOperationCb &op,
-                                                        const char *name,
-                                                        int name_tag)
-{
-  return add_operation_node(id, comp_type, "", opcode, op, name, name_tag);
-}
-
-OperationNode *DepsgraphNodeBuilder::ensure_operation_node(ID *id,
-                                                           NodeType comp_type,
-                                                           const char *comp_name,
-                                                           OperationCode opcode,
-                                                           const DepsEvalOperationCb &op,
-                                                           const char *name,
-                                                           int name_tag)
-{
-  OperationNode *operation = find_operation_node(id, comp_type, comp_name, opcode, name, name_tag);
-  if (operation != nullptr) {
-    return operation;
-  }
-  return add_operation_node(id, comp_type, comp_name, opcode, op, name, name_tag);
-}
-
-OperationNode *DepsgraphNodeBuilder::ensure_operation_node(ID *id,
-                                                           NodeType comp_type,
-                                                           OperationCode opcode,
-                                                           const DepsEvalOperationCb &op,
-                                                           const char *name,
-                                                           int name_tag)
-{
-  OperationNode *operation = find_operation_node(id, comp_type, opcode, name, name_tag);
-  if (operation != nullptr) {
-    return operation;
-  }
-  return add_operation_node(id, comp_type, opcode, op, name, name_tag);
 }
 
 bool DepsgraphNodeBuilder::has_operation_node(ID *id,
@@ -863,13 +811,17 @@ void DepsgraphNodeBuilder::build_object(int base_index,
         &object->id, NodeType::INSTANCING, OperationCode::INSTANCER);
     instancer_node->flag |= OperationFlag::DEPSOP_FLAG_PINNED;
   }
-  OperationNode *instance_node = add_operation_node(
-      &object->id, NodeType::INSTANCING, OperationCode::INSTANCE);
-  instance_node->flag |= OperationFlag::DEPSOP_FLAG_PINNED;
+  if (scene_has_instancers_ || object->instance_collection != nullptr ||
+      (object->transflag & OB_DUPLI) != 0)
+  {
+    OperationNode *instance_node = add_operation_node(
+        &object->id, NodeType::INSTANCING, OperationCode::INSTANCE);
+    instance_node->flag |= OperationFlag::DEPSOP_FLAG_PINNED;
 
-  OperationNode *instance_geometry_node = add_operation_node(
-      &object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY);
-  instance_geometry_node->flag |= OperationFlag::DEPSOP_FLAG_PINNED;
+    OperationNode *instance_geometry_node = add_operation_node(
+        &object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY);
+    instance_geometry_node->flag |= OperationFlag::DEPSOP_FLAG_PINNED;
+  }
 
   build_object_light_linking(object);
 
@@ -888,6 +840,17 @@ void DepsgraphNodeBuilder::build_object_from_layer(int base_index,
                                                    Object *object,
                                                    eDepsNode_LinkedState_Type linked_state)
 {
+  if (base_index != -1) {
+    /* Collapse OBJECT_FROM_LAYER_ENTRY -> OBJECT_BASE_FLAGS -> OBJECT_FROM_LAYER_EXIT into one
+     * operation (saves 2 OperationNodes + 2 Relations per Object). */
+    build_object_flags(base_index, object, linked_state);
+    ComponentNode *comp_node = find_component_node(&object->id, NodeType::OBJECT_FROM_LAYER);
+    OperationNode *flags_op = comp_node->find_operation(OperationCode::OBJECT_BASE_FLAGS);
+    flags_op->set_as_entry();
+    flags_op->set_as_exit();
+    comp_node->is_collapsed = true;
+    return;
+  }
 
   OperationNode *entry_node = add_operation_node(
       &object->id, NodeType::OBJECT_FROM_LAYER, OperationCode::OBJECT_FROM_LAYER_ENTRY);
@@ -909,16 +872,22 @@ void DepsgraphNodeBuilder::build_object_flags(int base_index,
   Scene *scene_cow = get_cow_datablock(scene_);
   Object *object_cow = get_cow_datablock(object);
   const bool is_from_set = (linked_state == DEG_ID_LINKED_VIA_SET);
+  /* Pack view_layer_index and is_from_set into 4 bytes so the lambda capture stays <= 24 bytes
+   * and fits inside std::function small-buffer storage without a per-object heap allocation. */
+  BLI_assert(view_layer_index_ >= 0);
+  const uint32_t packed_vl_set = (uint32_t(view_layer_index_) & 0x7fffffffu) |
+                                 (is_from_set ? 0x80000000u : 0u);
+  auto eval_fn = [scene_cow, object_cow, base_index, packed_vl_set](
+                     blender::Depsgraph *depsgraph) {
+    const int view_layer_index = int(packed_vl_set & 0x7fffffffu);
+    const bool eval_is_from_set = (packed_vl_set & 0x80000000u) != 0u;
+    BKE_object_eval_eval_base_flags(
+        depsgraph, scene_cow, view_layer_index, object_cow, base_index, eval_is_from_set);
+  };
+  static_assert(sizeof(eval_fn) <= 24);
   /* TODO(sergey): Is this really best component to be used? */
   add_operation_node(
-      &object->id,
-      NodeType::OBJECT_FROM_LAYER,
-      OperationCode::OBJECT_BASE_FLAGS,
-      [view_layer_index = view_layer_index_, scene_cow, object_cow, base_index, is_from_set](
-          blender::Depsgraph *depsgraph) {
-        BKE_object_eval_eval_base_flags(
-            depsgraph, scene_cow, view_layer_index, object_cow, base_index, is_from_set);
-      });
+      &object->id, NodeType::OBJECT_FROM_LAYER, OperationCode::OBJECT_BASE_FLAGS, eval_fn);
 }
 
 void DepsgraphNodeBuilder::build_object_instance_collection(Object *object, bool is_object_visible)
@@ -954,21 +923,23 @@ void DepsgraphNodeBuilder::build_object_modifiers(Object *object)
     OperationNode *modifier_node = add_operation_node(
         &object->id, NodeType::GEOMETRY, OperationCode::MODIFIER, nullptr, modifier.name);
     if (modifier.type == eModifierType_Nodes) {
-      modifier_node->evaluate = [id_node, modifier_index = modifier_index, modifier_node](
-                                    blender::Depsgraph * /*depsgraph*/) {
-        Object *ob_eval = reinterpret_cast<Object *>(id_node->id_cow);
-        ModifierData *md_eval = reinterpret_cast<ModifierData *>(
-            BLI_findlink(&ob_eval->modifiers, modifier_index));
-        if (!md_eval) {
-          /* The modifiers may not be available on the evaluated object if the object has an
-           * error that turned it into an Empty. Modifiers are not copied on this object type.
-           * Also see #142290. */
-          return;
-        }
-        /* Set flag that the modifier can check when it is evaluated. */
-        const bool is_user_modified = modifier_node->flag & DEPSOP_FLAG_USER_MODIFIED;
-        SET_FLAG_FROM_TEST(md_eval->flag, is_user_modified, eModifierFlag_UserModified);
-      };
+      modifier_node->set_evaluate(
+          [id_node, modifier_index = modifier_index, modifier_node](
+              blender::Depsgraph * /*depsgraph*/) {
+            Object *ob_eval = reinterpret_cast<Object *>(id_node->id_cow);
+            ModifierData *md_eval = reinterpret_cast<ModifierData *>(
+                BLI_findlink(&ob_eval->modifiers, modifier_index));
+            if (!md_eval) {
+              /* The modifiers may not be available on the evaluated object if the object has an
+               * error that turned it into an Empty. Modifiers are not copied on this object type.
+               * Also see #142290. */
+              return;
+            }
+            /* Set flag that the modifier can check when it is evaluated. */
+            const bool is_user_modified = modifier_node->flag & DEPSOP_FLAG_USER_MODIFIED;
+            SET_FLAG_FROM_TEST(md_eval->flag, is_user_modified, eModifierFlag_UserModified);
+          },
+          &graph_->build_allocator);
     }
 
     /* Mute modifier mode if the modifier is not enabled for the dependency graph mode.
@@ -1192,6 +1163,25 @@ void DepsgraphNodeBuilder::build_object_transform(Object *object)
 {
   OperationNode *op_node;
   Object *ob_cow = get_cow_datablock(object);
+  const bool can_collapse = (object->parent == nullptr) && object->constraints.is_empty() &&
+                            (object->adt == nullptr) && (object->rigidbody_object == nullptr) &&
+                            (scene_ == nullptr || scene_->rigidbody_world == nullptr);
+  if (can_collapse) {
+    /* Collapse INIT -> LOCAL -> EVAL -> SIMULATION_INIT -> FINAL into one TRANSFORM_FINAL op
+     * (saves 4 OperationNodes + 4 Relations per simple object, inline 8 B capture). */
+    op_node = add_operation_node(&object->id,
+                                 NodeType::TRANSFORM,
+                                 OperationCode::TRANSFORM_FINAL,
+                                 [ob_cow](blender::Depsgraph *depsgraph) {
+                                   BKE_object_eval_local_transform(depsgraph, ob_cow);
+                                   BKE_object_eval_uber_transform(depsgraph, ob_cow);
+                                   BKE_object_eval_transform_final(depsgraph, ob_cow);
+                                 });
+    op_node->set_as_entry();
+    op_node->set_as_exit();
+    op_node->owner->is_collapsed = true;
+    return;
+  }
   /* Transform entry operation. */
   op_node = add_operation_node(&object->id, NodeType::TRANSFORM, OperationCode::TRANSFORM_INIT);
   op_node->set_as_entry();
@@ -1281,16 +1271,20 @@ void DepsgraphNodeBuilder::build_object_pointcache(Object *object)
 
 void DepsgraphNodeBuilder::build_object_light_linking(Object *object)
 {
-  /* For objects put the light linking update callback to the same component as the base flags.
-   * This way the light linking is updated on the view layer hierarchy change (which does not seem
-   * to have a dedicated tag). */
   Object *object_cow = get_cow_datablock(object);
-  add_operation_node(&object->id,
-                     NodeType::SHADING,
-                     OperationCode::LIGHT_LINKING_UPDATE,
-                     [object_cow](blender::Depsgraph *depsgraph) {
-                       BKE_object_eval_light_linking(depsgraph, object_cow);
-                     });
+  const bool cow_has_ll = (object_cow != nullptr && deg_eval_copy_is_expanded(&object_cow->id) &&
+                           object_cow->light_linking != nullptr);
+  if (scene_has_light_linking_ || object->light_linking != nullptr || cow_has_ll) {
+    /* For objects put the light linking update callback to the same component as the base flags.
+     * This way the light linking is updated on the view layer hierarchy change (which does not seem
+     * to have a dedicated tag). */
+    add_operation_node(&object->id,
+                       NodeType::SHADING,
+                       OperationCode::LIGHT_LINKING_UPDATE,
+                       [object_cow](blender::Depsgraph *depsgraph) {
+                         BKE_object_eval_light_linking(depsgraph, object_cow);
+                       });
+  }
 
   graph_->light_linking_cache.add_emitter(*graph_->scene, *object);
 
@@ -1336,12 +1330,21 @@ void DepsgraphNodeBuilder::build_light_linking_collection(Collection *collection
 void DepsgraphNodeBuilder::build_object_shading(Object *object)
 {
   Object *object_cow = get_cow_datablock(object);
-  add_operation_node(&object->id,
-                     NodeType::SHADING,
-                     OperationCode::SHADING,
-                     [object_cow](blender::Depsgraph *depsgraph) {
-                       BKE_object_eval_shading(depsgraph, object_cow);
-                     });
+  OperationNode *shading_node = add_operation_node(&object->id,
+                                                   NodeType::SHADING,
+                                                   OperationCode::SHADING,
+                                                   [object_cow](blender::Depsgraph *depsgraph) {
+                                                     BKE_object_eval_shading(depsgraph, object_cow);
+                                                   });
+
+  const bool cow_has_ll = (object_cow != nullptr && deg_eval_copy_is_expanded(&object_cow->id) &&
+                           object_cow->light_linking != nullptr);
+  if (!scene_has_light_linking_ && object->light_linking == nullptr && !cow_has_ll) {
+    shading_node->set_as_entry();
+    shading_node->set_as_exit();
+    shading_node->owner->is_collapsed = true;
+    return;
+  }
 
   OperationNode *done_node = add_operation_node(
       &object->id, NodeType::SHADING, OperationCode::SHADING_DONE);
@@ -1583,6 +1586,21 @@ void DepsgraphNodeBuilder::build_driver_id_property(const PointerRNA &target_pro
 void DepsgraphNodeBuilder::build_parameters(ID *id)
 {
   (void)add_id_node(id);
+  if (id->id_type() == ID_OB) {
+    const Object *ob = id_cast<const Object *>(id);
+    if (ob->id.properties == nullptr && ob->id.system_properties == nullptr && ob->adt == nullptr &&
+        !ELEM(ob->type, OB_LIGHTPROBE, OB_ARMATURE))
+    {
+      /* Collapse PARAMETERS_ENTRY -> PARAMETERS_EVAL -> PARAMETERS_EXIT into one operation
+       * (saves 2 OperationNodes + 2 Relations per simple object). */
+      OperationNode *eval_op = add_operation_node(
+          id, NodeType::PARAMETERS, OperationCode::PARAMETERS_EVAL);
+      eval_op->set_as_entry();
+      eval_op->set_as_exit();
+      eval_op->owner->is_collapsed = true;
+      return;
+    }
+  }
   OperationNode *op_node;
   /* Explicit entry. */
   op_node = add_operation_node(id, NodeType::PARAMETERS, OperationCode::PARAMETERS_ENTRY);
@@ -1609,6 +1627,9 @@ void DepsgraphNodeBuilder::build_parameters(ID *id)
 
 void DepsgraphNodeBuilder::build_dimensions(Object *object)
 {
+  if (!scene_has_drivers_) {
+    return;
+  }
   /* Object dimensions (bounding box) node. Will depend on both geometry and transform. */
   add_operation_node(&object->id, NodeType::PARAMETERS, OperationCode::DIMENSIONS);
 }
@@ -1882,18 +1903,36 @@ void DepsgraphNodeBuilder::build_object_data_geometry(Object *object)
   OperationNode *op_node;
   Scene *scene_cow = get_cow_datablock(scene_);
   Object *object_cow = get_cow_datablock(object);
-  /* Entry operation, takes care of initialization, and some other
-   * relations which needs to be run prior actual geometry evaluation. */
-  op_node = add_operation_node(&object->id, NodeType::GEOMETRY, OperationCode::GEOMETRY_EVAL_INIT);
-  op_node->set_as_entry();
-  /* Geometry evaluation. */
-  op_node = add_operation_node(&object->id,
-                               NodeType::GEOMETRY,
-                               OperationCode::GEOMETRY_EVAL,
-                               [scene_cow, object_cow](blender::Depsgraph *depsgraph) {
-                                 BKE_object_eval_uber_data(depsgraph, scene_cow, object_cow);
-                               });
-  op_node->set_as_exit();
+  const bool can_collapse = object->modifiers.is_empty() && object->particlesystem.is_empty() &&
+                            object->greasepencil_modifiers.is_empty() &&
+                            object->shader_fx.is_empty() && (object->rigidbody_object == nullptr) &&
+                            (object->soft == nullptr);
+  if (can_collapse) {
+    op_node = add_operation_node(&object->id,
+                                 NodeType::GEOMETRY,
+                                 OperationCode::GEOMETRY_EVAL,
+                                 [scene_cow, object_cow](blender::Depsgraph *depsgraph) {
+                                   BKE_object_eval_uber_data(depsgraph, scene_cow, object_cow);
+                                 });
+    op_node->set_as_entry();
+    op_node->set_as_exit();
+    op_node->owner->is_collapsed = true;
+  }
+  else {
+    /* Entry operation, takes care of initialization, and some other
+     * relations which needs to be run prior actual geometry evaluation. */
+    op_node = add_operation_node(
+        &object->id, NodeType::GEOMETRY, OperationCode::GEOMETRY_EVAL_INIT);
+    op_node->set_as_entry();
+    /* Geometry evaluation. */
+    op_node = add_operation_node(&object->id,
+                                 NodeType::GEOMETRY,
+                                 OperationCode::GEOMETRY_EVAL,
+                                 [scene_cow, object_cow](blender::Depsgraph *depsgraph) {
+                                   BKE_object_eval_uber_data(depsgraph, scene_cow, object_cow);
+                                 });
+    op_node->set_as_exit();
+  }
   /* Materials. */
   build_materials(object->mat, object->totcol);
   /* Point caches. */

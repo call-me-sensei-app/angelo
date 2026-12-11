@@ -11,9 +11,17 @@
 
 #include "bpy_angelo_guard_confine_winpath.hh"
 #include "bpy_angelo_guard_confine_links.hh"
+#include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
 
 #include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #  ifndef NOMINMAX
@@ -337,6 +345,44 @@ std::string final_path(const std::string &utf8)
   bool ok = false;
   std::string result = to_utf8(named, &ok);
   return ok ? result : std::string();
+}
+
+links::Verdict trace_links(const std::wstring &path, ResolveTrace *trace)
+{
+  if (!trace) {
+    return links_walk(path, true);
+  }
+  std::vector<std::pair<std::wstring, bool>> crossed;
+  const auto verdict = links_walk(path, true, [&](const std::wstring &component, const bool leaf) {
+    crossed.emplace_back(component, leaf);
+  });
+  for (const auto &[component, leaf] : crossed) {
+    bool ok;
+    std::string entry = to_utf8(component, &ok);
+    if (!ok) {
+      continue;
+    }
+    if (verdict == links::Verdict::Safe) {
+      /* The link's own name by handle includes the long form of an 8.3 spelling. */
+      if (std::string named = final_path(entry); !named.empty()) {
+        const size_t cut = named.find_last_of('\\');
+        std::optional<Identity> parent;
+        auto parents = trace->parent_identities ? ancestors(named.substr(0, cut == 2 ? 3 : cut), &parent, trace->git) :
+                                                 std::vector<Identity>();
+        trace->links.push_back({std::move(named), std::move(parents), leaf, parent});
+        continue;
+      }
+    }
+    /* A rejected walk must not open prefixes to name them. */
+    if (entry.starts_with("\\\\?\\UNC\\")) {
+      entry.replace(0, 8, "\\\\");
+    }
+    else if (entry.starts_with("\\\\?\\")) {
+      entry.erase(0, 4);
+    }
+    trace->links.push_back({std::move(entry), {}, leaf, std::nullopt});
+  }
+  return verdict;
 }
 
 bool reparse_in_any_component(const std::string &utf8)

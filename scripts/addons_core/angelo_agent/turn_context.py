@@ -60,7 +60,7 @@ from itertools import islice
 import json
 import time
 
-from . import change_feed, goal_controls, object_bounds, planning_controls, turn_context_delta, visibility_facts, worker_facts
+from . import change_feed, coach_controls, goal_controls, object_bounds, planning_controls, turn_context_delta, visibility_facts, worker_facts
 from .legacy_names import WORKSPACE_DIRECTOR, read_property
 from .scene_read_values import label, revision_omission
 from .revision_budget import left_out
@@ -129,25 +129,26 @@ def _prepare(window, chat_id=None, clock=None, message="", *, native_id=None, re
     refuse_turn_while_locked()  # A bake or export that locks Blender owns the scene until it ends.
     if change_feed.legacy_turn_context():
         return TurnContext(legacy_observation(window), {"version": 1})
-    from . import scene_queries
+    from . import rna_fields, scene_queries
     wall_started, cpu_started = time.perf_counter(), time.process_time()
-    epoch, hidden = scene_queries.document_epoch(), visibility_facts.Pass(window.view_layer)
-    changed = change_feed.recent_objects(chat_id, int(window.scene.session_uid), epoch) if chat_id is not None else []
-    snap, delta_plan = turn_context_delta.prepare_plan(window, chat_id, epoch, native_id, rebased, changed, hidden, capture_delta)
-    observation, stats, current = build(window, clock, message=message, changed=changed, delta_plan=delta_plan, hidden=hidden)
-    if scene_queries.document_epoch() != epoch:
-        hidden, delta_plan = visibility_facts.Pass(window.view_layer), None
-        observation, stats, current = build(window, clock, message=message, hidden=hidden)
-        snap, _ = turn_context_delta.prepare_plan(window, chat_id, scene_queries.document_epoch(), native_id, True, (), hidden, capture_delta)
-    if chat_id is None:
-        observation["changes_since_last_turn"] = {"status": "UNTRACKED"}
-        bounded = _bounded(observation, stats)
-    else:
-        observation["changes_since_last_turn"], through = change_feed.report(chat_id, current)
-        observation.update(worker_facts.observed(chat_id), **goal_controls.observed_id(chat_id), **planning_controls.observed_id(chat_id))
-        bounded = _bounded(observation, stats)
-        if delta_plan is not None:
-            turn_context_delta.reconcile_delta_after_bound(bounded, stats, delta_plan, snap, current["object_count"])
+    with rna_fields.declaration_memo():
+        epoch, hidden = scene_queries.document_epoch(), visibility_facts.Pass(window.view_layer)
+        changed = change_feed.recent_objects(chat_id, int(window.scene.session_uid), epoch) if chat_id is not None else []
+        snap, delta_plan = turn_context_delta.prepare_plan(window, chat_id, epoch, native_id, rebased, changed, hidden, capture_delta)
+        observation, stats, current = build(window, clock, message=message, changed=changed, delta_plan=delta_plan, hidden=hidden)
+        if scene_queries.document_epoch() != epoch:
+            hidden, delta_plan = visibility_facts.Pass(window.view_layer), None
+            observation, stats, current = build(window, clock, message=message, hidden=hidden)
+            snap, _ = turn_context_delta.prepare_plan(window, chat_id, scene_queries.document_epoch(), native_id, True, (), hidden, capture_delta)
+        if chat_id is None:
+            observation["changes_since_last_turn"] = {"status": "UNTRACKED"}
+            bounded = _bounded(observation, stats)
+        else:
+            observation["changes_since_last_turn"], through = change_feed.report(chat_id, current)
+            observation.update(worker_facts.observed(chat_id), **goal_controls.observed_id(chat_id), **planning_controls.observed_id(chat_id), **coach_controls.observed_id(chat_id))
+            bounded = _bounded(observation, stats)
+            if delta_plan is not None:
+                turn_context_delta.reconcile_delta_after_bound(bounded, stats, delta_plan, snap, current["object_count"])
     stats.update(elapsed_ms=round((time.perf_counter() - wall_started) * 1000, 3), cpu_ms=round((time.process_time() - cpu_started) * 1000, 3))
     return TurnContext(bounded, stats) if chat_id is None else TurnContext(bounded, stats, chat_id, current, through, snap)
 

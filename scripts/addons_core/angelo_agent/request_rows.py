@@ -10,6 +10,8 @@ Whose send it was is kept when it is sent (``persons_send``): only the person's 
 never sent, and only theirs takes their staged files, never a connected app's task (R2-L-5). No bpy.
 """
 
+from contextlib import contextmanager
+
 WORKER_BRIEF = "worker_brief"
 EVENT, GOAL = "angelo_event", "angelo_goal"
 CONTINUE = "angelo_continue"   # Continue a request cut off when Angelo closed (crash_resume).
@@ -18,6 +20,19 @@ NOTICE_REQUESTS = frozenset({EVENT, GOAL, CONTINUE})   # Angelo's own requests t
 GOAL_FACT_KEYS = ("round", "score", "pass_at", "check", "minutes", "limit_minutes", "last_seconds", "last_tokens",
                   "last_usd")
 IMAGE_ONLY_TEXT = "Use these reference files."   # A send with images and no words: its row's text, never theirs.
+
+
+@contextmanager
+def draft_scope(controller, *, persons, pending, submission, use_composer_choices, consumes_draft):
+    """Scope whether ``controller``'s send consumes ``state['plan_draft']`` (MUST 5)."""
+    prev = getattr(controller, "_consumes_plan_draft", True)
+    inferred = (persons and not pending and submission is None and use_composer_choices
+                and getattr(controller, "_plan_choice", None) is None and bool(prev))
+    controller._consumes_plan_draft = inferred if consumes_draft is None else (bool(consumes_draft) and persons)
+    try:
+        yield
+    finally:
+        controller._consumes_plan_draft = prev
 
 
 def request_fields(controller):
@@ -38,12 +53,19 @@ def request_fields(controller):
         choice = getattr(controller, "_plan_choice", None)   # The person's Go on a plan card (planning_controls.go),
         if not isinstance(choice, dict):   # or a Go sent again (Resend): its row's provenance, read from history.
             choice = planning_state.choice_for_text(state.get("messages"), text)
-        mark = state.get("options", {}).get("plan_draft") if isinstance(state.get("options"), dict) else None
-        if mark is not None and hasattr(controller, "set_options"):
-            controller.set_options(plan_draft=None)   # Edit's mark goes with the send that carries its draft.
+        from_plan = bool(getattr(controller, "_from_plan", False))
+        if hasattr(controller, "_from_plan"):
+            controller._from_plan = False
+        consumes_draft = bool(getattr(controller, "_consumes_plan_draft", True))
+        if hasattr(controller, "_consumes_plan_draft"):
+            controller._consumes_plan_draft = True
+        mark = (state.get("options", {}).get("plan_draft")
+                if consumes_draft and isinstance(state.get("options"), dict) else None)
+        if consumes_draft and mark is not None and hasattr(controller, "set_options"):
+            controller.set_options(plan_draft=None)   # Only the request consuming the composer draft clears its mark.
         if isinstance(choice, dict):
             return {"plan_choice": dict(choice)}
-        return {"from_plan": True} if planning_state.marked(mark, text) else {}
+        return {"from_plan": True} if (from_plan or (consumes_draft and planning_state.marked(mark, text))) else {}
     from .goal_loop import goal_round
     if goal_round(controller):   # A goal's round: its numbers for the row.
         return {"request_kind": GOAL, "parts": list(host), "goal": dict(getattr(controller, "_host_facts", {}) or {})}

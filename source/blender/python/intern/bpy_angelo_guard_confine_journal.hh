@@ -75,6 +75,11 @@ void import_snapshot();
 void origins_install();
 /** Record what the import system loaded for `module` (its installed spec). */
 void origins_note(PyObject *module, PyObject *spec);
+/** Record C-created submodules a built-in extension's `PyInit_*` attached to `parent` and `sys.modules`
+ * (e.g. `imbuf.types`, `bmesh.ops`, `mathutils.geometry`, `gpu.types`). */
+void origins_note_builtin_submodules(PyObject *parent);
+/** True if `module` was recorded as a C-created submodule of an interpreter built-in extension. */
+bool is_builtin_submodule(PyObject *module);
 /** Let go of those records once no region is running. */
 void origins_release();
 /** Whether a module named `module_name` is in the package of the module whose import `globals` defines. */

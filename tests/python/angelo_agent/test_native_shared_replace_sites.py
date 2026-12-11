@@ -65,8 +65,8 @@ BARE = {
             "directory. The shared path helper cannot preserve the directory handles. A concurrent replacement "
             "of the placeholder just before the rename remains the documented fallback limit."),
     ("shared_replace.py", "os.replace(source, target)"):
-        (3, "The helper itself: POSIX replace (no reader refuses a replace there), POSIX no-hard-link fallback in "
-            "publish_new after re-checking target absence, and a folder win32_replace cannot open."),
+        (2, "The helper itself: POSIX replace (no reader refuses a replace there), and a folder win32_replace "
+            "cannot open. POSIX publish_new no-hard-link fallback uses O_CREAT|O_EXCL copy instead (RC1-07)."),
     ("shared_replace.py", "os.rename(source, target)"):
         (1, "The helper's exclusive create-only rename on Windows (publish_new), under its retries."),
     ("shared_replace.py", "win32_replace.replace(source, target)"):

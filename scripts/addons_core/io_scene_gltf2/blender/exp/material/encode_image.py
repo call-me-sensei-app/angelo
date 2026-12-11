@@ -3,12 +3,124 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import bpy
+import _bpy
 import os
 from typing import Optional, Tuple
 import numpy as np
 import tempfile
 import enum
 from ....io.exp.ktx import KtxEncoder
+
+_GLTF_FAST = getattr(_bpy, "_gltf_fast", None)
+_LAST_IMAGE_FAST_PATH_USED = None
+_NATIVE_FORMATS = frozenset(("PNG", "JPEG", "WEBP"))
+_MIME_TO_FORMAT = {
+    "image/jpeg": "JPEG",
+    "image/png": "PNG",
+    "image/webp": "WEBP",
+    "image/ktx2": "KTX2",
+}
+
+
+def _get_native_image_encoder():
+    if os.environ.get("ANGELO_GLTF_DISABLE_FAST_PATH") == "1":
+        return None
+    if _GLTF_FAST is None:
+        return None
+    return getattr(_GLTF_FAST, "encode_images_batch", None)
+
+
+def _extension_has_active_image_hook(ext, export_settings) -> bool:
+    has_img_hook = getattr(ext, "gather_image_hook", None) is not None
+    has_tex_hook = getattr(ext, "gather_texture_hook", None) is not None
+    if not (has_img_hook or has_tex_hook):
+        return False
+    # Angelo's WebExportExtension only inspects gltf2_image when exporting a live web link frame.
+    cls = type(ext)
+    if (
+        cls.__name__ == "WebExportExtension"
+        and cls.__module__.endswith(".web_export")
+        and not has_tex_hook
+        and export_settings.get("gltf_export_id") != "angelo_link_web"
+    ):
+        return False
+    return True
+
+
+def can_defer_image_encoding(export_settings) -> bool:
+    cached = export_settings.get("_angelo_can_defer_images")
+    if cached is not None:
+        return cached
+    encoder = _get_native_image_encoder()
+    if encoder is None:
+        export_settings["_angelo_can_defer_images"] = False
+        return False
+    for ext in export_settings.get("gltf_user_extensions", ()):
+        if _extension_has_active_image_hook(ext, export_settings):
+            export_settings["_angelo_can_defer_images"] = False
+            return False
+    export_settings["_angelo_can_defer_images"] = True
+    return True
+
+
+def register_deferred_image(gltf_image, holder, export_settings):
+    pending = export_settings.get("_angelo_pending_images")
+    if pending is None:
+        pending = []
+        export_settings["_angelo_pending_images"] = pending
+    pending.append((gltf_image, holder))
+
+
+def flush_deferred_images(export_settings):
+    global _LAST_IMAGE_FAST_PATH_USED
+    pending = export_settings.pop("_angelo_pending_images", None)
+    if not pending:
+        return
+
+    encoder = _get_native_image_encoder()
+    unique_holders = []
+    seen_holder_ids = set()
+    for _img, holder in pending:
+        hid = id(holder)
+        if hid not in seen_holder_ids and getattr(holder, "_pending", False):
+            seen_holder_ids.add(hid)
+            unique_holders.append(holder)
+
+    if unique_holders:
+        native_jobs = [h._angelo_job[2] for h in unique_holders]
+        results = None
+        if encoder is not None:
+            try:
+                results = encoder(native_jobs, bpy.context.scene)
+                _LAST_IMAGE_FAST_PATH_USED = True
+            except Exception as e:
+                export_settings['log'].warning("Native glTF image batch encode failed, falling back: %s" % e)
+                results = None
+
+        if results is None or len(results) != len(unique_holders):
+            results = [None] * len(unique_holders)
+
+        for holder, encoded in zip(unique_holders, results):
+            export_image, mime_type, _job = holder._angelo_job
+            del holder._angelo_job
+            if encoded is None:
+                # Fallback to stock single-image encoder for unsupported edge cases.
+                encoded, _ = export_image._encode_stock(mime_type, export_settings)
+            if len(encoded) == 0:
+                export_settings['log'].warning("Image data is empty, not exporting image")
+            holder._set_data(encoded)
+
+    # Deduplicate gltf2_io.Image instances identically to `@cached __make_image`.
+    seen_images = export_settings.setdefault("_angelo_seen_images", {})
+    aliases = export_settings.setdefault("_angelo_image_aliases", {})
+    for gltf_image, _holder in pending:
+        if not gltf_image.extensions and gltf_image.extras is None:
+            key = (gltf_image.buffer_view, gltf_image.mime_type, gltf_image.name, gltf_image.uri)
+            existing = seen_images.get(key)
+            if existing is not None:
+                aliases[id(gltf_image)] = existing
+            else:
+                seen_images[key] = gltf_image
 
 
 class Channel(enum.IntEnum):
@@ -222,13 +334,112 @@ class ExportImage:
             all(fill.tile == self.fills[list(self.fills.keys())[0]].tile for fill in self.fills.values())
         )
 
+    def can_defer(self, mime_type: Optional[str]) -> bool:
+        file_format = _MIME_TO_FORMAT.get(mime_type, "PNG")
+        if file_format not in _NATIVE_FORMATS:
+            return False
+        if self.numpy_calc is not None:
+            return False
+        if self.__on_happy_path():
+            return True
+        if self.__on_happy_path_udim() or self.__unhappy_is_udim():
+            return False
+        return True
+
+    def prepare_native_job(self, mime_type: Optional[str], export_settings):
+        """Build a C++ batch-encode job without touching disk or allocating temp images.
+
+        Returns:
+            ("direct", bytes) if already encoded (e.g., matching packed_file),
+            ("native", job_tuple) if ready for `_bpy._gltf_fast.encode_images_batch`,
+            or None if this image must use the stock Python path.
+        """
+        file_format = _MIME_TO_FORMAT.get(mime_type, "PNG")
+        if file_format not in _NATIVE_FORMATS or self.numpy_calc is not None:
+            return None
+
+        quality = export_settings['gltf_image_quality'] if file_format in ("JPEG", "WEBP") else 0
+
+        if self.__on_happy_path():
+            image = self.blender_image(export_settings)
+            if image is None:
+                return None
+            passthrough_path = None
+            if image.source in ('FILE', 'SEQUENCE') and not image.is_dirty:
+                if image.packed_file is not None:
+                    data = image.packed_file.data
+                    if data:
+                        if file_format == 'PNG' and data.startswith(b'\x89PNG'):
+                            return ("direct", data)
+                        if file_format == 'JPEG' and data.startswith(b'\xff\xd8\xff'):
+                            return ("direct", data)
+                        if file_format == 'WEBP' and data[8:12] == b'WEBP':
+                            return ("direct", data)
+                else:
+                    src_path = bpy.path.abspath(image.filepath_raw)
+                    if src_path and os.path.isfile(src_path):
+                        passthrough_path = src_path
+            return ("native", (0, image, file_format, int(quality), passthrough_path))
+
+        if self.__on_happy_path_udim() or self.__unhappy_is_udim():
+            return None
+
+        # Unhappy path: assemble channel recipe.
+        images = []
+        for fill in self.fills.values():
+            if isinstance(fill, (FillImage, FillImageRGB2BW)):
+                if fill.image not in images:
+                    images.append(fill.image)
+                    export_settings['exported_images'][fill.image.name] = 2
+
+        if not images:
+            # 4x4 white image
+            fills_tuple = ((0,), (0,), (0,), (0,))
+            return ("native", (1, 4, 4, Channel.A in self.fills, file_format, int(quality), fills_tuple))
+
+        width = max(image.size[0] for image in images)
+        height = max(image.size[1] for image in images)
+        if width <= 0 or height <= 0:
+            return None
+
+        fills_spec = []
+        for chan_idx in range(4):
+            fill = self.fills.get(chan_idx)
+            if fill is None or isinstance(fill, FillWhite):
+                fills_spec.append((0,))
+            elif isinstance(fill, FillWith):
+                fills_spec.append((1, float(fill.value)))
+            elif isinstance(fill, FillImage):
+                fills_spec.append((2, fill.image, int(fill.src_chan)))
+            elif isinstance(fill, FillImageRGB2BW):
+                fills_spec.append((3, fill.image, fill.image.alpha_mode in ("STRAIGHT", "PREMUL")))
+            else:
+                return None
+
+        return ("native", (1, int(width), int(height), Channel.A in self.fills, file_format, int(quality), tuple(fills_spec)))
+
     def encode(self, mime_type: Optional[str], export_settings) -> Tuple[bytes, bool]:
-        self.file_format = {
-            "image/jpeg": "JPEG",
-            "image/png": "PNG",
-            "image/webp": "WEBP",
-            "image/ktx2": "KTX2",
-        }.get(mime_type, "PNG")
+        global _LAST_IMAGE_FAST_PATH_USED
+        encoder = _get_native_image_encoder()
+        if encoder is not None and self.numpy_calc is None:
+            prepared = self.prepare_native_job(mime_type, export_settings)
+            if prepared is not None:
+                kind, payload = prepared
+                if kind == "direct":
+                    _LAST_IMAGE_FAST_PATH_USED = True
+                    return payload, None
+                try:
+                    res = encoder([payload], bpy.context.scene)
+                    if res is not None and len(res) == 1 and res[0] is not None:
+                        _LAST_IMAGE_FAST_PATH_USED = True
+                        return res[0], None
+                except Exception as e:
+                    export_settings['log'].warning("Native glTF image encode failed, falling back: %s" % e)
+        _LAST_IMAGE_FAST_PATH_USED = False
+        return self._encode_stock(mime_type, export_settings)
+
+    def _encode_stock(self, mime_type: Optional[str], export_settings) -> Tuple[bytes, bool]:
+        self.file_format = _MIME_TO_FORMAT.get(mime_type, "PNG")
 
         # Happy path = we can just use an existing Blender image
         if self.__on_happy_path():
@@ -376,6 +587,22 @@ class ExportImage:
         return self.__encode_from_numpy_array(out_buf, (width, height), export_settings)
 
     def __encode_from_numpy_array(self, pixels: np.ndarray, dim: Tuple[int, int], export_settings) -> bytes:
+        global _LAST_IMAGE_FAST_PATH_USED
+        encoder = _get_native_image_encoder()
+        if encoder is not None and self.file_format in _NATIVE_FORMATS:
+            quality = export_settings['gltf_image_quality'] if self.file_format in ("JPEG", "WEBP") else 0
+            arr = np.ascontiguousarray(pixels, dtype=np.float32)
+            try:
+                res = encoder(
+                    [(2, arr, int(dim[0]), int(dim[1]), Channel.A in self.fills, self.file_format, int(quality))],
+                    bpy.context.scene,
+                )
+                if res is not None and len(res) == 1 and res[0] is not None:
+                    _LAST_IMAGE_FAST_PATH_USED = True
+                    return res[0]
+            except Exception as e:
+                export_settings['log'].warning("Native glTF numpy image encode failed, falling back: %s" % e)
+
         with TmpImageGuard() as guard:
             guard.image = bpy.data.images.new(
                 "##gltf-export:tmp-image##",
@@ -484,10 +711,13 @@ def _encode_temp_image(tmp_image: bpy.types.Image, file_format: str, is_data: bo
                 compress_level = export_settings['gltf_ktx_zstd_level']
 
             try:
+                pixel_count = tmp_image.size[0] * tmp_image.size[1] * 4
+                pixels_np = np.empty(pixel_count, dtype=np.float32)
+                tmp_image.pixels.foreach_get(pixels_np)
                 res = KtxEncoder.encode_file(
                     export_settings,
                     tmpfilename,
-                    tmp_image.pixels[:],
+                    pixels_np,
                     tmp_image.size[0],
                     tmp_image.size[1],
                     4,

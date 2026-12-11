@@ -8,10 +8,15 @@
 
 #pragma once
 
+#include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
+#include <type_traits>
 
+#include "BLI_linear_allocator.hh"
 #include "BLI_vector.hh"
 
 #include "RNA_types.hh"
@@ -32,8 +37,188 @@ struct ComponentNode;
 /* XXX: move this to another header that can be exposed? */
 using DepsEvalOperationCb = std::function<void(blender::Depsgraph *)>;
 
+/**
+ * Compact 16-byte operation callback replacing 48-byte std::function on every OperationNode.
+ * - NO-OPs: vtable_ == nullptr (0 allocations).
+ * - Trivially-copyable <= 8 B callables (e.g. [ob_cow], [id_node]): stored inline in storage_
+ *   with 0 allocations and 0 destructors.
+ * - Larger trivially-copyable callables (e.g. [scene_cow, ob_cow], base_flags): allocated in
+ *   Depsgraph::build_allocator with 0 malloc/free and 0 destructors.
+ * - Arbitrary/non-trivial callables or standalone tests without an arena: heap-allocated and
+ *   destroyed via vtable_->destroy.
+ */
+struct CompactEvalCb {
+  struct VTable {
+    void (*invoke)(uintptr_t storage, blender::Depsgraph *depsgraph);
+    void (*destroy)(uintptr_t storage);
+  };
+
+  const VTable *vtable_ = nullptr;
+  uintptr_t storage_ = 0;
+
+  CompactEvalCb() = default;
+  CompactEvalCb(std::nullptr_t) {}
+
+  ~CompactEvalCb()
+  {
+    reset();
+  }
+
+  CompactEvalCb(CompactEvalCb &&other) noexcept : vtable_(other.vtable_), storage_(other.storage_)
+  {
+    other.vtable_ = nullptr;
+    other.storage_ = 0;
+  }
+
+  CompactEvalCb &operator=(CompactEvalCb &&other) noexcept
+  {
+    if (this != &other) {
+      reset();
+      vtable_ = other.vtable_;
+      storage_ = other.storage_;
+      other.vtable_ = nullptr;
+      other.storage_ = 0;
+    }
+    return *this;
+  }
+
+  CompactEvalCb(const CompactEvalCb &) = delete;
+  CompactEvalCb &operator=(const CompactEvalCb &) = delete;
+
+  void reset()
+  {
+    if (vtable_ != nullptr && vtable_->destroy != nullptr) {
+      vtable_->destroy(storage_);
+    }
+    vtable_ = nullptr;
+    storage_ = 0;
+  }
+
+  explicit operator bool() const
+  {
+    return vtable_ != nullptr;
+  }
+
+  void operator()(blender::Depsgraph *depsgraph) const
+  {
+    BLI_assert(vtable_ != nullptr);
+    vtable_->invoke(storage_, depsgraph);
+  }
+
+  void assign(std::nullptr_t, LinearAllocator<> * /*allocator*/ = nullptr)
+  {
+    reset();
+  }
+
+  template<typename F>
+  void assign(F &&fn, LinearAllocator<> *allocator = nullptr)
+    requires(!std::is_same_v<std::decay_t<F>, std::nullptr_t> &&
+             !std::is_same_v<std::decay_t<F>, CompactEvalCb>)
+  {
+    /* Construct into a temporary first so self-referential captures and throwing copies keep
+     * strong exception safety before destroying the prior callable. */
+    CompactEvalCb next;
+    using Fn = std::decay_t<F>;
+    if constexpr (std::is_same_v<Fn, DepsEvalOperationCb>) {
+      if (fn) {
+        Fn *heap_fn = MEM_new<Fn>(__func__, std::forward<F>(fn));
+        static constexpr VTable kHeapVTable = {
+            [](const uintptr_t storage, blender::Depsgraph *depsgraph) {
+              (*reinterpret_cast<const Fn *>(storage))(depsgraph);
+            },
+            [](const uintptr_t storage) { MEM_delete(reinterpret_cast<Fn *>(storage)); },
+        };
+        next.storage_ = reinterpret_cast<uintptr_t>(heap_fn);
+        next.vtable_ = &kHeapVTable;
+      }
+    }
+    else if constexpr (std::is_pointer_v<Fn>) {
+      static_assert(sizeof(Fn) <= sizeof(uintptr_t),
+                    "Function pointer does not fit in CompactEvalCb inline storage");
+      if (fn != nullptr) {
+        static constexpr VTable kInlineFnPtrVTable = {
+            [](const uintptr_t storage, blender::Depsgraph *depsgraph) {
+              Fn f = nullptr;
+              std::memcpy(&f, &storage, sizeof(Fn));
+              f(depsgraph);
+            },
+            nullptr,
+        };
+        std::memcpy(&next.storage_, &fn, sizeof(Fn));
+        next.vtable_ = &kInlineFnPtrVTable;
+      }
+    }
+    else if constexpr (std::is_trivially_copyable_v<Fn> && std::is_trivially_destructible_v<Fn> &&
+                       sizeof(Fn) <= sizeof(uintptr_t) && alignof(Fn) <= alignof(uintptr_t))
+    {
+      static constexpr VTable kInlineVTable = {
+          [](const uintptr_t storage, blender::Depsgraph *depsgraph) {
+            alignas(Fn) unsigned char buf[sizeof(Fn)];
+            std::memcpy(buf, &storage, sizeof(Fn));
+            (*std::launder(reinterpret_cast<const Fn *>(buf)))(depsgraph);
+          },
+          nullptr,
+      };
+      Fn copy = std::forward<F>(fn);
+      std::memcpy(&next.storage_, &copy, sizeof(Fn));
+      next.vtable_ = &kInlineVTable;
+    }
+    else if constexpr (std::is_trivially_copyable_v<Fn> && std::is_trivially_destructible_v<Fn>) {
+      if (allocator != nullptr) {
+        Fn *arena_fn = allocator->construct<Fn>(std::forward<F>(fn)).release();
+        static constexpr VTable kArenaVTable = {
+            [](const uintptr_t storage, blender::Depsgraph *depsgraph) {
+              (*reinterpret_cast<const Fn *>(storage))(depsgraph);
+            },
+            nullptr,
+        };
+        next.storage_ = reinterpret_cast<uintptr_t>(arena_fn);
+        next.vtable_ = &kArenaVTable;
+      }
+      else {
+        Fn *heap_fn = MEM_new<Fn>(__func__, std::forward<F>(fn));
+        static constexpr VTable kHeapVTable = {
+            [](const uintptr_t storage, blender::Depsgraph *depsgraph) {
+              (*reinterpret_cast<const Fn *>(storage))(depsgraph);
+            },
+            [](const uintptr_t storage) { MEM_delete(reinterpret_cast<Fn *>(storage)); },
+        };
+        next.storage_ = reinterpret_cast<uintptr_t>(heap_fn);
+        next.vtable_ = &kHeapVTable;
+      }
+    }
+    else {
+      Fn *heap_fn = MEM_new<Fn>(__func__, std::forward<F>(fn));
+      static constexpr VTable kHeapVTable = {
+          [](const uintptr_t storage, blender::Depsgraph *depsgraph) {
+            (*reinterpret_cast<const Fn *>(storage))(depsgraph);
+          },
+          [](const uintptr_t storage) { MEM_delete(reinterpret_cast<Fn *>(storage)); },
+      };
+      next.storage_ = reinterpret_cast<uintptr_t>(heap_fn);
+      next.vtable_ = &kHeapVTable;
+    }
+    *this = std::move(next);
+  }
+
+  CompactEvalCb &operator=(std::nullptr_t)
+  {
+    reset();
+    return *this;
+  }
+
+  template<typename F>
+  CompactEvalCb &operator=(F &&fn)
+    requires(!std::is_same_v<std::decay_t<F>, std::nullptr_t> &&
+             !std::is_same_v<std::decay_t<F>, CompactEvalCb>)
+  {
+    assign(std::forward<F>(fn), nullptr);
+    return *this;
+  }
+};
+
 /* Identifiers for common operations (as an enum). */
-enum class OperationCode {
+enum class OperationCode : uint8_t {
   /* Generic Operations. -------------------------------------------------- */
 
   /* Placeholder for operations which don't need special mention */
@@ -287,7 +472,7 @@ struct AngeloPathRead {
 };
 
 /* Atomic Operation - Base type for all operations */
-struct OperationNode : public Node {
+struct OperationNode : public LinkedNode {
   OperationNode();
 
   std::string identifier() const override;
@@ -317,27 +502,33 @@ struct OperationNode : public Node {
   void set_as_entry();
   void set_as_exit();
 
+  template<typename F> void set_evaluate(F &&fn, LinearAllocator<> *allocator = nullptr)
+  {
+    evaluate.assign(std::forward<F>(fn), allocator);
+  }
+
   /* Component that contains the operation. */
   ComponentNode *owner;
 
-  /* Callback for operation. */
-  DepsEvalOperationCb evaluate;
+  /* Compact 16-byte evaluation callback. */
+  CompactEvalCb evaluate;
 
   /* How many inlinks are we still waiting on before we can be evaluated. */
   uint32_t num_links_pending;
-  bool scheduled;
-  /* Present in `Depsgraph::dirty_operations` for sparse evaluation passes. */
-  bool in_dirty_ops;
 
-  /* Identifier for the operation being performed. */
-  OperationCode opcode;
   int name_tag;
 
   /* (OperationFlag) extra settings affecting evaluation. */
   int flag;
 
-  /* Angelo: the RNA paths a driver operation's variables resolved at build time, or null. */
-  std::unique_ptr<Vector<AngeloPathRead>> angelo_path_reads;
+  /* Identifier for the operation being performed. */
+  OperationCode opcode;
+
+  bool scheduled;
+  /* Present in `Depsgraph::dirty_operations` for sparse evaluation passes. */
+  bool in_dirty_ops;
+  /* Transient marker used during O(N) single-pass incremental removal compaction. */
+  bool is_being_removed;
 
   DEG_DEPSNODE_DECLARE;
 };

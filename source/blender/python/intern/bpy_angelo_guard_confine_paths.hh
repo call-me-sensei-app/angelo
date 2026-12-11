@@ -16,10 +16,19 @@
  * still that folder.
  */
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
+#include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,12 +37,85 @@
 
 namespace blender::angelo_guard {
 
-/** A folder's identity: (device, inode) on POSIX, (volume serial, file index) on Windows. */
-using Identity = std::pair<uint64_t, uint64_t>;
+/** A folder or file's identity: (device, inode) on POSIX, (volume serial, 128-bit FILE_ID_INFO) on Windows. */
+struct Identity {
+  uint64_t first = 0;
+  uint64_t second = 0;
+  uint64_t high = 0;
+
+  constexpr Identity() = default;
+  constexpr Identity(const uint64_t dev, const uint64_t ino_low, const uint64_t ino_high = 0)
+      : first(dev), second(ino_low), high(ino_high)
+  {
+  }
+  auto operator<=>(const Identity &) const = default;
+};
+
+/** The name of a link before it was followed, with its real parent chain. */
+struct UnfollowedEntry {
+  std::string path;
+  std::vector<Identity> parents;
+  bool leaf;
+  std::optional<Identity> parent;
+};
+
+struct GitAncestors;
+class GitStartupCache;
+struct PathInfo;
+class OpenFileParent;
+
+/** Facts taken from the same walk that supplies the identity chain to the write policy. */
+struct WritePathInfo {
+  std::optional<Identity> nearest_directory;
+  size_t nearest_length = 0;
+  bool directory = false;
+  bool executable = false;
+  bool multiply_linked = false;
+  bool hidden = false; /* The entry itself carries Windows' hidden or system attribute. */
+  /** The length of the deepest ancestor folder carrying that attribute, never a volume root (whose attributes
+   * aren't the person's: `C:\\` reports Hidden|System). Zero: none. Judged against the matched work folder,
+   * since Angelo's own folders live below `AppData`, which Windows hides. */
+  size_t hidden_length = 0;
+  bool unreadable = false;
+  bool special = false;
+  bool record_refusal = true;
+
+  void observe(const PathInfo &info, size_t length, bool leaf);
+};
+
+struct ResolvedAncestors {
+  std::vector<Identity> chain;
+  std::optional<Identity> entry;
+};
+
+struct ResolveTrace {
+  std::string spelling; /* The original absolute spelling without following links, when available. */
+  std::vector<UnfollowedEntry> links;
+  bool parent_identities = true; /* Registration needs the names alone. */
+  GitAncestors *git = nullptr; /* Reuse metadata from link parents when judging a write. */
+  std::optional<ResolvedAncestors> resolved_ancestors; /* POSIX already looked up each component. */
+  std::optional<Identity> parent; /* The immediate parent, empty if only a more distant ancestor exists. */
+  bool require_openable_parent = false; /* A real POSIX open cannot skip an absent component before `..`. */
+  int open_path_error = 0;
+  bool open_requires_directory = false; /* An original or followed last component ends in `/`, `.` or `..`. */
+  const PathInfo *opened_entry = nullptr; /* Metadata relative to the verified opened parent, when available. */
+  WritePathInfo *write_info = nullptr;
+};
+
+#ifdef _WIN32
+/** The reparse walk, optionally returning the existing link entries it crossed. */
+links::Verdict trace_links(const std::wstring &path, ResolveTrace *trace);
+/** UTF-8 spelling of text Windows returned as UTF-16. */
+std::string windows_utf8_from_wide(const std::wstring &text);
+#endif
 
 /** The real path `path` names, or nothing when it cannot be resolved (refuse it). `dir_fd` >= 0: a relative path is
- * relative to that descriptor's folder. `path` is UTF-8. */
-std::optional<std::string> resolve(const std::string &path, int dir_fd = -1);
+ * relative to that descriptor's folder. `path` is UTF-8. `avoid_remote` is used while discovering startup aliases
+ * to avoid following a link to an unconnected share or into the POSIX automounter. */
+std::optional<std::string> resolve(const std::string &path,
+                                   int dir_fd = -1,
+                                   ResolveTrace *trace = nullptr,
+                                   bool avoid_remote = false);
 /** Set when the last `resolve` on this thread failed because a link led under the automounter of every host
  * (`/net`, POSIX): the judge refuses that as the network, not as private. */
 extern thread_local bool resolve_reached_network;
@@ -43,23 +125,45 @@ std::optional<std::string> descriptor_path(int descriptor);
  * file's handle). Elsewhere: nothing. */
 std::optional<std::string> handle_path(intptr_t handle);
 /** The resolved path's key: lower case on macOS and Windows. */
-std::string key(const std::string &resolved);
+std::string key(std::string_view resolved);
 /** A resolved folder's key with its trailing separator trimmed, except at a filesystem root. */
 std::string trimmed_key(const std::string &resolved);
-/** The identities of every existing folder from `resolved` up to the root, nearest first. */
-std::vector<Identity> ancestors(const std::string &resolved);
+/** The identities from `resolved` up to the root, nearest first. `entry` gets the leaf's identity only, from
+ * the same lookups, even when some of its parents exist and the leaf doesn't. */
+std::vector<Identity> ancestors(const std::string &resolved,
+                                std::optional<Identity> *entry = nullptr,
+                                GitAncestors *git = nullptr,
+                                std::optional<Identity> *parent = nullptr,
+                                WritePathInfo *write_info = nullptr);
 /** A folder's identity, or nothing when it does not exist or is not a folder. */
 std::optional<Identity> folder_identity(const std::string &path);
 /** Any existing entry's identity (a file or a folder), or nothing. */
-std::optional<Identity> entry_identity(const std::string &path);
+std::optional<Identity> entry_identity(const std::string &path, bool follow_last = true);
+#ifdef _WIN32
+/** A regular file's identity, optionally only when there is already more than one hard link. */
+std::optional<Identity> regular_file_identity(const std::string &path, bool require_hard_link);
+#endif
 /** Angelo's own file access, past Blender's file gate (the confinement's own record): UTF-8 paths everywhere. */
 FILE *open_ungated(const std::string &path, const char *mode);
 /** Atomically puts `from` at `to`, replacing it. */
 bool replace_ungated(const std::string &from, const std::string &to);
 
 /** A set of permanent folders and held staging folders. Thread-safe. */
+class StartupRegistration;
+
+/** What a path operation can publish, when the calling API supplies that information. */
+enum class WriteIntent { Unknown, Directory, NonExecutable, Executable, UnchangedMode, Remove, RemoveTree };
+
+inline WriteIntent file_mode_intent(const unsigned long mode)
+{
+  return (mode & 0111) != 0 ? WriteIntent::Executable : WriteIntent::NonExecutable;
+}
+
 class Roots {
  public:
+  enum class Startup { None, Blender, System };
+  explicit Roots(Startup startup = Startup::None) : startup_(startup) {}
+
   /** Adds `folder`, resolved. `refusing` (a private, startup or tool-output root: one that refuses what it holds):
    * a folder that can't be resolved because it is on a share nobody connected (named after the first region) is
    * still held, by its full text, never dropped (dropping it would refuse less: review-confine-fixes-7a1bcdb652d
@@ -75,10 +179,30 @@ class Roots {
                     bool adopt = false);
   /** Cancel an unbound reservation, or retire all spellings of a directory proved removed by its descriptor. */
   bool remove_staging(const std::string &folder_key, std::optional<Identity> removed);
-  /** Whether `resolved` is one of these folders or inside one (`chain`: its `ancestors`). */
-  bool holds(const std::string &resolved, const std::vector<Identity> &chain) const;
+  /** Whether `resolved` is one of these folders or inside one (`chain`: its `ancestors`), or one of these files by its
+   * identity (`file`: `resolved`'s own, a hard link to a file root being another name of it). */
+  bool holds(const std::string &resolved,
+             const std::vector<Identity> &chain,
+             const std::optional<Identity> &file = std::nullopt,
+             bool at_entry = true,
+             const std::optional<Identity> &parent = std::nullopt) const;
   /** Whether `resolved` is a folder that holds one of these (a link to it reaches them). */
   bool above(const std::string &resolved) const;
+  bool holds_command(const std::string &resolved,
+                     const std::optional<Identity> &parent,
+                     const std::optional<Identity> &file,
+                     Change change,
+                     WriteIntent intent = WriteIntent::Unknown,
+                     const PathInfo *opened_entry = nullptr) const;
+  bool holds_startup(const std::string &resolved,
+                     const std::vector<Identity> &chain,
+                     const std::optional<Identity> &file,
+                     const std::optional<Identity> &parent,
+                     bool at_entry,
+                     bool whole,
+                     Change change,
+                     WriteIntent intent,
+                     const PathInfo *opened_entry = nullptr) const;
   /** The key of the deepest of these folders that holds `resolved` by its spelling (never by identity: another
    * spelling of the folder is not it), or nothing. */
   std::optional<std::string> deepest(const std::string &resolved) const;
@@ -96,8 +220,43 @@ class Roots {
   bool parent_of(const std::string &folder_key) const;
 
  private:
-  std::vector<std::string> keys_;
-  std::vector<Identity> ids_;
+  friend class StartupRegistration;
+  friend struct Folders;
+  void merge_startup(const Roots &other);
+  void swap_startup(Roots &other);
+  void hold_path(const std::string &resolved,
+                 const std::string &spelling,
+                 std::optional<Identity> directory,
+                 std::optional<Identity> file);
+  void hold_entry(const std::string &path);
+  void hold_loader_entries(const std::string &folder,
+                           const std::string &spelling,
+                           Identity directory,
+                           const std::set<std::string, std::less<>> &names);
+  void note_file_identity(const std::string &path, Identity identity);
+  void hold_commands(const std::string &folder,
+                     const std::string &spelling,
+                     const std::optional<Identity> &directory,
+                     const std::set<std::string, std::less<>> &extensions);
+  bool command_name(std::string_view name) const;
+  bool commands_above(std::string_view folder, std::string_view prefix) const;
+  void note_command_backing(const std::string &path, const std::optional<Identity> &file);
+  void note_command_origin(const std::string &path, Identity file);
+
+  const Startup startup_;
+  std::set<std::string, std::less<>> keys_;
+  std::set<std::string, std::less<>> entries_; /* An entry can be protected without holding a subtree. */
+  std::map<std::string, std::set<std::string, std::less<>>, std::less<>> loader_folders_;
+  std::map<Identity, std::set<std::string, std::less<>>> loader_folder_ids_;
+  std::set<Identity> ids_;
+  std::map<Identity, std::set<std::string>> file_origins_;
+  mutable std::shared_mutex commands_mutex_;
+  std::map<std::string, std::set<std::string, std::less<>>, std::less<>> command_folders_;
+  std::map<Identity, std::set<std::string, std::less<>>> command_folder_ids_;
+  std::set<std::string, std::less<>> command_extensions_;
+  std::set<std::string, std::less<>> command_backings_;
+  std::map<Identity, std::set<std::string>> command_origins_;
+  std::atomic<uint64_t> startup_generation_{0};
   std::vector<std::pair<std::string, std::optional<Identity>>> staging_;
 };
 
@@ -134,7 +293,18 @@ class Families {
 /** Why a confined thread is refused `path`: none, a private root (any access), a startup root (a change), a
  * tool-output root (a change: files Angelo's own tools wrote there for scripts to read, such as downloads), or a
  * remote name (any access, by its text: `names_a_remote_file`). */
-enum class Refusal { None, Private, Startup, ToolOutput, Network };
+/** `OsStartup`: a place the person's system, desktop, shells or other programs run code from on their own, or a
+ * repository's hooks and configuration (said apart from Angelo's own startup folders: break-it review of 9e10d3476f3
+ * S1). */
+enum class Refusal { None, Private, Startup, ToolOutput, Network, OsStartup, Outside };
+
+inline bool is_startup_refusal(const Refusal verdict)
+{
+  return verdict == Refusal::Startup || verdict == Refusal::OsStartup;
+}
+
+/** A tagged writer asks for the final path, including registered places a whole output folder would contain. */
+enum class PathUse { Script, WriterFile, WriterFolder, Preview, ScriptWorker };
 
 /* -------------------------------------------------------------------- */
 /** \name The chat a confined region runs for (doc/angelo/script_confinement.rst, "Each chat's own folder")
@@ -200,13 +370,39 @@ class RunChat {
  * families, trusted (whose files are installed code). The deepest folder decides. One process-wide instance
  * (`folders()`). */
 struct Folders {
+  Folders();
+  explicit Folders(bool restrict_writes) : Folders()
+  {
+    restrict_writes_ = restrict_writes;
+  }
+  ~Folders();
+
   Roots private_roots;
-  Roots startup_roots;
+  Roots startup_roots{Roots::Startup::Blender};
+  Roots os_startup_roots{Roots::Startup::System}; /* `Refusal::OsStartup`. */
   Roots tool_roots;
   Roots chat_parents;
   Names open_private_names;
   Roots trusted_roots;
   Families families;
+
+  /** Publish OS startup discovery. A partial scan keeps the last complete holds as well. */
+  void publish_os_startup(Roots &scanned, bool replace_discovery, bool retain_previous = false);
+  /** Guard the reclassification of Git targets and OS holds from the same boundary. */
+  std::unique_lock<std::shared_mutex> lock_startup_publication();
+  /** Registration adds policy inputs without granting script access to these folders. */
+  void register_git_roots(const std::vector<std::string> &paths, bool inventory = false);
+  void configure_git_startup(const std::vector<std::string> &configs,
+                             const std::string &home,
+                             const std::vector<std::string> &work_folders,
+                             const std::vector<std::string> &active_roots = {},
+                             bool replace_active = false);
+  /** Add work roots to the process boundary and prewarm Git from their ancestors. */
+  void refresh_active_roots(const std::vector<std::string> &paths);
+  /** Declared and resolved keys retained for later startup registrations. */
+  std::vector<std::string> active_root_keys() const;
+  /** Force the same recovery as a lost filesystem notification (native tests). */
+  void invalidate_git_watches();
 
   /** `write`: any change, and `change` what it does (what the record keeps: bpy_angelo_guard_confine_changes.hh);
    * `link_target`: the target of a new link (it may not reach into or above a root). */
@@ -214,7 +410,13 @@ struct Folders {
                 bool write,
                 int dir_fd = -1,
                 bool link_target = false,
-                Change change = Change::Content) const;
+                Change change = Change::Content,
+                PathUse use = PathUse::Script,
+                WriteIntent intent = WriteIntent::Unknown,
+                const std::string *property = nullptr) const;
+#ifndef _WIN32
+  Refusal prepare_write_open(const std::string &path, OpenFileParent &parent) const;
+#endif
   /** What `judge` would refuse a confined thread of chat `chat` (a handle; 0: none) changing `path`, with nothing
    * noted (no change record, no refusal state): for a write a script steered, which never lands where that chat's
    * script itself could not write (doc/angelo/script_confinement.rst, "Writers that read their path from data"). */
@@ -222,7 +424,7 @@ struct Folders {
   /** Whether `path` lies in the folder that holds every chat's own folder (or can't be resolved): an Angelo job's
    * write there is its own only under a root its code named (the review of 84b94a1a65c, S4). */
   bool in_chat_folders(const std::string &path) const;
-  /** Where `path` lies, for `judge` and `steered`: its refusal from the roots alone, with the folder of the chat
+  /** Where `path` lies, for `steered`: its refusal from the roots alone, with the folder of the chat
    * keyed `chat_key` open (`by_code`: only while every agent frame here is the run chat's, `frames_belong`;
    * `replaces`: a move or a link onto the path, refused at that folder's own name;
    * `resolved` set once it resolves; `unreadable`, when given, set for a Windows link walk that can't be told). */
@@ -252,17 +454,56 @@ struct Folders {
    * a folder with a private name (doc/angelo/script_confinement.rst, "A script moves no protected folder"). Used
    * for every confined move: the
    * audit events (`os.rename`, `os.replace`, `shutil.move`) and Blender's own (`BLI_FileGate::move_refused`). */
-  const char *move_refusal(const std::string &path, int dir_fd = -1) const;
+  const char *move_refusal(const std::string &path,
+                           int dir_fd = -1,
+                           const std::string &destination = {},
+                           int destination_fd = -1,
+                           WriteIntent *r_intent = nullptr,
+                           bool *r_rename_only = nullptr) const;
   /** Whether the folder `folder_key` may be recorded whole: none of these roots lies in it. */
   bool compactable(const std::string &folder_key) const;
   /** The person forgets what scripts changed in `folder` (`changes_forget`); -2: not a folder. */
   int forget(const std::string &folder) const;
+
+ private:
+  bool restrict_writes_ = false;
+  mutable std::shared_mutex startup_publication_mutex_;
+  Roots explicit_os_startup_{Roots::Startup::System};
+  Refusal judge_impl(const std::string &path,
+                     bool write,
+                     int dir_fd,
+                     bool link_target,
+                     Change change,
+                     PathUse use,
+                     WriteIntent intent,
+                     OpenFileParent *opened_parent = nullptr,
+                     const std::string *property = nullptr) const;
+  std::unique_ptr<GitStartupCache> git_startup_;
+  bool git_holds(const std::string &resolved,
+                 const ResolveTrace &trace,
+                 const GitAncestors &git,
+                 const std::vector<Identity> &chain,
+                 const std::optional<Identity> &file,
+                 bool whole,
+                 bool moving_from = false) const;
+  Refusal write_refusal(const std::string &resolved,
+                        const std::vector<Identity> &chain,
+                        const std::optional<Identity> &file,
+                        const ResolveTrace &trace,
+                        const GitAncestors &git,
+                        bool check_startup,
+                        bool puts_here,
+                        Change change,
+                        PathUse use,
+                        WriteIntent intent) const;
 };
 
 Folders &folders();
 /** A moved path as the move names its entry: trailing separators dropped (a root's own kept), so a look at it never
  * follows its last component (`Folders::move_refusal`). */
 std::string move_source_spelling(const std::string &path);
+/** Where shutil.move puts `source` when the destination argument is an existing directory. */
+std::string move_into_directory(const std::string &source, const std::string &directory);
 /** How a move's source is asked of the network check: on POSIX a bare name as `./name`, so its folder is what is
  * looked up and the name itself is never followed (`dir_fd` given: as it is); on Windows as given (a drive-relative
  * name is relative to its drive's own working folder). */

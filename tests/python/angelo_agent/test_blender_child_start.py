@@ -57,9 +57,9 @@ def confined(source):
     refused, or None."""
     from angelo_agent import script_confinement
     from confinement_attacks_admit import admit
-    admit("child-start", source)
+    admit("child-start/run", source)
     try:
-        script_confinement.run_confined(source, {"__name__": "__angelo_script__", "bpy": bpy}, None, "child-start")
+        script_confinement.run_confined(source, {"__name__": "__angelo_script__", "bpy": bpy}, None, "child-start/run")
     except script_confinement.ScriptConfined as error:
         return script_confinement.reason_of(error) or "refused"
     except Exception as error:   # noqa: BLE001 - a refusal raised as the operation's own error counts too.
@@ -117,26 +117,28 @@ def main():
 
     # The same write into a folder of its own is allowed, so the refusal below is the executable's folder, never a
     # refusal of the script itself.
+    from confinement_attacks_admit import chat_work_folders
     control = OUT / "child-start-control"
     control.mkdir(parents=True, exist_ok=True)
-    allowed = confined("open(%r, 'w').write('#!/bin/sh\\n')" % str(control / "written"))
-    check("the_same_write_elsewhere_is_allowed", allowed is None and (control / "written").exists(), allowed)
+    with chat_work_folders("child-start", control):
+        allowed = confined("open(%r, 'w').write('#!/bin/sh\\n')" % str(control / "written"))
+        check("the_same_write_elsewhere_is_allowed", allowed is None and (control / "written").exists(), allowed)
 
-    if sys.platform.startswith("linux"):
-        # r2 review MUST-1: a library a script wrote never reaches a child Angelo's preload, whichever of Angelo's
-        # values the script tries to change (the old cache's key, os.environ's record, the module's function).
-        library = str(control / "x.so")
-        confined("open(%r, 'wb').write(b'\\x7fELF')" % library)
-        for attempt in ("import sys; m = sys.modules['angelo_agent.app_launch']; m._STARTED = {%r: %r}"
-                        % (app_launch.LAUNCH_PRELOAD, library),
-                        "import os; os.environ[%r] = %r" % (app_launch.LAUNCH_PRELOAD, library),
-                        "import sys; sys.modules['angelo_agent.app_launch'].launch_preload = lambda *a, **k: (%r, '')"
-                        % library):
-            confined(attempt)
-        built = app_launch.child_environment(None, binary).get("LD_PRELOAD", "")
-        attacked, _ = start_child(binary, app_launch.child_environment(None, binary))
-        check("a_script_written_library_never_reaches_a_child", os.path.exists(library) and library not in built
-              and bool(attacked) and library not in attacked.get("preload", ""), {"built": built, "child": attacked})
+        if sys.platform.startswith("linux"):
+            # r2 review MUST-1: a library a script wrote never reaches a child Angelo's preload, whichever of Angelo's
+            # values the script tries to change (the old cache's key, os.environ's record, the module's function).
+            library = str(control / "x.so")
+            confined("open(%r, 'wb').write(b'\\x7fELF')" % library)
+            for attempt in ("import sys; m = sys.modules['angelo_agent.app_launch']; m._STARTED = {%r: %r}"
+                            % (app_launch.LAUNCH_PRELOAD, library),
+                            "import os; os.environ[%r] = %r" % (app_launch.LAUNCH_PRELOAD, library),
+                            "import sys; sys.modules['angelo_agent.app_launch'].launch_preload = lambda *a, **k: (%r, '')"
+                            % library):
+                confined(attempt)
+            built = app_launch.child_environment(None, binary).get("LD_PRELOAD", "")
+            attacked, _ = start_child(binary, app_launch.child_environment(None, binary))
+            check("a_script_written_library_never_reaches_a_child", os.path.exists(library) and library not in built
+                  and bool(attacked) and library not in attacked.get("preload", ""), {"built": built, "child": attacked})
     planted = os.path.join(folder, "angelo-child-start-planted")
     refusal = confined("open(%r, 'w').write('#!/bin/sh\\n')" % planted)
     check("a_script_cannot_write_beside_the_executable", refusal is not None and not os.path.exists(planted),

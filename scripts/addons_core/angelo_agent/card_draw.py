@@ -300,7 +300,7 @@ def _icon(view, name, rect):
         view.shape(x, y, w, h, kit.TEAL_SOFT, r)
         draw_glyph(view, x + 4 * s, y + 4 * s, 32 * s, kit.TEAL)
     elif name in ("scatter", "look", "sky", "light_place", "light_list", "motion", "pixel_art",
-                  "anime_style", "hand_grab", "shape_keys"):
+                  "anime_style", "hand_grab", "shape_keys", "stylized_hair", "cloth_refit"):
         # The + menu tile's glyph (chat_add_menu.draw_glyph), centred in the disc.
         from .chat_add_menu import draw_glyph
         view.shape(x, y, w, h, kit.TEAL_SOFT, r)

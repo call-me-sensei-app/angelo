@@ -184,8 +184,8 @@ class FileWorkspace:
     def _refuse_convention(self, path):
         """Refuse ``path`` (as the system spells it) when it is application state by the OS convention
         (``private_conventions``); in the chat's own default workspace only a profile-family folder below it counts."""
-        if self.convention.private_path(path, below=self.canonical if self.own else None):
-            raise ValueError(PRIVATE_MESSAGE)
+        if found := self.convention.private_path(path, below=self.canonical if self.own else None):
+            raise ValueError(private_conventions.STARTUP_MESSAGE if found == "startup" else PRIVATE_MESSAGE)
 
     def _families(self):
         return self._once("families", self._families_now)

@@ -69,10 +69,16 @@ class _Shapes:
         return _move(self.sliding_jaw(), (0.13 * sign * self.f.kx, 0.0, 0.0))
 
     def mouthClose(self):
-        """Lips together while the jaw is open: the lower lip undoes jawOpen's travel, over the same blend across the
-        lips' meeting line as the jaw's (a narrower one left joined lips' upper half open above the closed lower half:
-        folded lips on two sculpted heads)."""
-        lips = self.f.lips(0.8) * self.f.lower(self.seam())
+        """Lips together while the jaw is open: flat-topped horizontal plateau across the full lip width so
+        jawOpen + mouthClose seals cleanly across the entire mouth with zero side gaps or lip folds."""
+        f = self.f
+        x = f.sample[:, 0]
+        dy = f.sample[:, 1] - f.seam_y(x)
+        dz = f.sample[:, 2] - f.seam[2]
+        across = smoothstep(1.50 * f.mouth_half, 0.98 * f.mouth_half, np.abs(x))
+        vert = smoothstep(0.62 * f.ky, 0.16 * f.ky, np.abs(dy))
+        depth = smoothstep(0.68 * f.kx, 0.25 * f.kx, np.abs(dz))
+        lips = across * vert * depth * f.skin
         return -lips[:, None] * self.jawOpen()
 
     # -- mouth ---------------------------------------------------------------------------------------------------
@@ -84,9 +90,9 @@ class _Shapes:
     def smile(self, s):
         f = self.f
         K = f.L["MOUTH_L" if s > 0 else "MOUTH_R"]
-        cheek = f.blob(K + np.array([0.2 * s * f.kx, 0.3 * f.ky, -0.1 * f.kx]), (0.35, 0.3, 0.35), f.kx, f.ky)
-        return (_move(f.corner(s, (0.55, 0.5, 0.5)), (0.08 * s * f.kx, 0.11 * f.ky, -0.05 * f.kx)) +
-                _move(cheek * smoothstep(-0.1, 0.2, f.side_x(s)), (0.0, 0.04 * f.ky, 0.03 * f.kx)))
+        cheek = f.blob(K + np.array([0.22 * s * f.kx, 0.32 * f.ky, -0.08 * f.kx]), (0.38, 0.34, 0.38), f.kx, f.ky)
+        return (_move(f.corner(s, (0.55, 0.5, 0.5)), (0.10 * s * f.kx, 0.13 * f.ky, -0.06 * f.kx)) +
+                _move(cheek * smoothstep(-0.1, 0.2, f.side_x(s)), (0.0, 0.07 * f.ky, 0.045 * f.kx)))
 
     def frown(self, s):
         f = self.f
@@ -127,16 +133,23 @@ class _Shapes:
     def mouthFunnel(self):
         f = self.f
         lips, low = f.lips(), f.lower()
-        across = -0.25 * (f.sample[:, 0] - f.mouth[0])
-        return (_move(lips, (0.0, 0.0, 0.08 * f.kx)) + (lips * across)[:, None] * X[None, :] +
-                _move(lips * (1.0 - low), (0.0, 0.04 * f.ky, 0.0)) + _move(lips * low, (0.0, -0.05 * f.ky, 0.0)))
+        dx = f.sample[:, 0] - f.mouth[0]
+        across = -0.35 * dx
+        arch = np.cos(0.5 * np.pi * np.clip(np.abs(dx) / (1.12 * f.mouth_half), 0.0, 1.0)) ** 1.2
+        return (_move(lips, (0.0, 0.0, 0.13 * f.kx)) + (lips * across)[:, None] * X[None, :] +
+                _move(lips * (1.0 - low) * arch, (0.0, 0.065 * f.ky, 0.0)) +
+                _move(lips * low * arch, (0.0, -0.075 * f.ky, 0.0)))
 
     def mouthPucker(self):
         f = self.f
-        lips, low = f.lips(1.1), f.lower()
-        across = -0.40 * (f.sample[:, 0] - f.mouth[0])
-        return (_move(lips, (0.0, 0.0, 0.10 * f.kx)) + (lips * across)[:, None] * X[None, :] +
-                _move(lips * (1.0 - low), (0.0, -0.01 * f.ky, 0.0)) + _move(lips * low, (0.0, 0.01 * f.ky, 0.0)))
+        lips, low = f.lips(1.15), f.lower()
+        dx = f.sample[:, 0] - f.mouth[0]
+        across = -0.50 * dx
+        center = np.exp(-0.5 * (dx / max(0.85 * f.mouth_half, 1e-3)) ** 2)
+        return (_move(lips * (0.45 + 0.55 * center), (0.0, 0.0, 0.19 * f.kx)) +
+                (lips * across)[:, None] * X[None, :] +
+                _move(lips * (1.0 - low), (0.0, -0.012 * f.ky, 0.0)) +
+                _move(lips * low, (0.0, 0.012 * f.ky, 0.0)))
 
     def mouthRollLower(self):
         return _move(self._edge(True), (0.0, 0.03 * self.f.ky, -0.07 * self.f.kx))
@@ -183,9 +196,9 @@ class _Shapes:
         total = self.zero.copy()
         for s in (1.0, -1.0):
             K = f.L["MOUTH_L" if s > 0 else "MOUTH_R"]
-            centre = K + np.array([0.32 * s * f.kx, 0.12 * f.ky, -0.28 * f.kx])
-            region = f.blob(centre, (0.42, 0.45, 0.45), f.kx, f.ky) * smoothstep(0.0, 0.25, f.side_x(s))
-            total += _move(region, (0.10 * s * f.kx, 0.0, 0.04 * f.kx))
+            centre = K + np.array([0.34 * s * f.kx, 0.34 * f.ky, -0.22 * f.kx])
+            region = f.blob(centre, (0.48, 0.48, 0.48), f.kx, f.ky) * smoothstep(0.0, 0.25, f.side_x(s))
+            total += _move(region, (0.14 * s * f.kx, 0.015 * f.ky, 0.09 * f.kx))
         return total
 
     def cheek_squint(self, s):
@@ -204,12 +217,149 @@ class _Shapes:
 
     # -- eyes ----------------------------------------------------------------------------------------------------
     def lids_remap(self, s, remap):
-        """Lids moved as a monotonic remap of each point's angle about the eye's side-to-side axis (``remap(frame)``
-        returns the new angles): turning about the eye's centre keeps them on the eyeball, and a remap that never
-        lets a point overtake its neighbour folds nothing, open eyes or closed."""
+        """Lids moved as a monotonic remap of each point's angle about the eye's side-to-side axis, with outward-only
+        radial clearance over the eyeball so closed and half-closed lids never clip the iris or pupil."""
         frame = self.f.lid_frame(s)
         turn = (frame["theta"] - remap(frame)) * frame["mask"]   # Positive: the front goes down.
-        return self.turn(self.f.eye(s), X, turn)
+        eye = self.f.eye(s)
+        moved = rotate_about(self.f.p, eye, X, turn)
+        if self.f.has_eyeball(s):
+            q = moved - eye
+            rad = np.linalg.norm(q, axis=1)
+            safe_r = np.maximum(rad, 1e-9)
+            front = smoothstep(0.05, 0.35, q[:, 2] / safe_r)
+            moving = smoothstep(0.0, 0.18, np.abs(turn)) * front * frame["mask"]
+            # Compensate 50% linear-blend chord dip so eyelids clear the eyeball at both 50% and 100% blink.
+            r_clear = self.f.eye_radius * (1.12 / np.maximum(np.cos(0.5 * np.clip(turn, -1.2, 1.2)), 0.78))
+            push = moving * np.maximum(0.0, r_clear - rad)
+            if np.any(push > 1e-12):
+                moved = moved + (push / safe_r)[:, None] * q
+        return moved - self.f.p
+
+    def _anime_eye_surface(self, sc_pts):
+        """Fit smooth 5-term quadratic z(x, y) to the anime sclera dish so sliding iris/lashes hug the curved face."""
+        xm, ym = float(sc_pts[:, 0].mean()), float(sc_pts[:, 1].mean())
+        dx, dy = sc_pts[:, 0] - xm, sc_pts[:, 1] - ym
+        A = np.column_stack([np.ones(len(sc_pts)), dx, dy, dx * dx, dy * dy])
+        coef, *_ = np.linalg.lstsq(A, sc_pts[:, 2], rcond=None)
+        def eval_z(x, y):
+            ux, uy = x - xm, y - ym
+            return coef[0] + coef[1] * ux + coef[2] * uy + coef[3] * ux * ux + coef[4] * uy * uy
+        return eval_z
+
+    def _anime_lid_motion(self, s, mode):
+        """Clean blink / wide / squint on Angelo's layered Anime Eye Kit (zero brow yank, zero folded triangles)."""
+        sd = self.f.kit_side(s)
+        out = self.zero.copy()
+        p = self.f.p
+        sc = np.asarray(sd["sclera"], dtype=np.int64)
+        ir = np.asarray(sd.get("iris", ()), dtype=np.int64)
+        la = np.asarray(sd.get("lashes", ()), dtype=np.int64)
+        sc_p = p[sc]
+        y_lo, y_hi = float(sc_p[:, 1].min()), float(sc_p[:, 1].max())
+        x_lo, x_hi = float(sc_p[:, 0].min()), float(sc_p[:, 0].max())
+        h, w = max(y_hi - y_lo, 0.12), max(x_hi - x_lo, 0.15)
+        x_mid = 0.5 * (x_lo + x_hi)
+        surf_z = self._anime_eye_surface(sc_p)
+        y_close = y_lo + 0.18 * h
+        if mode == "blink":
+            # Compress sclera & iris cleanly inside the closed seam (positive scale -> 0 flipped tris) and tuck back.
+            for idx in (sc, ir):
+                if not len(idx):
+                    continue
+                q = p[idx]
+                ny = y_close + 0.05 * (q[:, 1] - y_close)
+                out[idx, 1] = ny - q[:, 1]
+                out[idx, 2] = (surf_z(q[:, 0], ny) - surf_z(q[:, 0], q[:, 1])) - 0.10 * h
+            if len(la):
+                l_low = np.asarray(sd.get("lash_low", ()), dtype=np.int64)
+                l_up = np.asarray(sd.get("lash_up", ()), dtype=np.int64)
+                l_cr = np.asarray(sd.get("lash_crease", ()), dtype=np.int64)
+                if not (len(l_low) or len(l_up) or len(l_cr)):
+                    q = p[la]
+                    l_low = la[q[:, 1] < y_lo + 0.35 * h]
+                    l_cr = la[q[:, 1] > y_hi + 0.06 * h]
+                    l_up = la[(q[:, 1] >= y_lo + 0.35 * h) & (q[:, 1] <= y_hi + 0.06 * h)]
+                if len(l_low):
+                    q = p[l_low]
+                    dy = 0.08 * h
+                    out[l_low, 1] = dy
+                    out[l_low, 2] = (surf_z(q[:, 0], q[:, 1] + dy) - surf_z(q[:, 0], q[:, 1])) + 0.010 * h
+                if len(l_up):
+                    q = p[l_up]
+                    u = np.clip((q[:, 0] - x_mid) / (0.55 * w), -1.0, 1.0)
+                    arc = y_close + 0.04 * h * (1.0 - u * u)
+                    u_arch = y_hi - 0.16 * h * (u ** 2)
+                    dy = arc - u_arch
+                    out[l_up, 1] = dy
+                    out[l_up, 2] = (surf_z(q[:, 0], q[:, 1] + dy) - surf_z(q[:, 0], q[:, 1])) + 0.014 * h
+                if len(l_cr):
+                    q = p[l_cr]
+                    u = np.clip((q[:, 0] - x_mid) / (0.55 * w), -1.0, 1.0)
+                    arc = y_close + 0.04 * h * (1.0 - u * u)
+                    c_arch = y_hi + 0.20 * h - 0.14 * h * (u ** 2)
+                    dy = (arc + 0.14 * h) - c_arch
+                    out[l_cr, 1] = dy
+                    out[l_cr, 2] = (surf_z(q[:, 0], q[:, 1] + dy) - surf_z(q[:, 0], q[:, 1])) + 0.010 * h
+            # Gentle upper-socket skin follow strictly below BROW_L/R.
+            frame = self.f.lid_frame(s)
+            upper = smoothstep(y_close, y_hi, p[:, 1]) * frame["mask"]
+            out += _move(upper, (0.0, -0.14 * h, 0.0))
+        elif mode == "wide":
+            for idx, scale in ((sc, 0.12), (la, 0.16)):
+                if not len(idx):
+                    continue
+                q = p[idx]
+                up_w = smoothstep(y_lo + 0.25 * h, y_hi, q[:, 1])
+                low_w = smoothstep(y_lo + 0.35 * h, y_lo, q[:, 1])
+                dy = scale * h * up_w - 0.05 * h * low_w
+                out[idx, 1] = dy
+                out[idx, 2] = surf_z(q[:, 0], q[:, 1] + dy) - surf_z(q[:, 0], q[:, 1])
+        elif mode == "squint":
+            for idx in (sc, la):
+                if not len(idx):
+                    continue
+                q = p[idx]
+                low_w = smoothstep(y_lo + 0.55 * h, y_lo, q[:, 1])
+                up_w = smoothstep(y_lo + 0.45 * h, y_hi, q[:, 1])
+                dy = 0.22 * h * low_w - 0.10 * h * up_w
+                out[idx, 1] = dy
+                out[idx, 2] = surf_z(q[:, 0], q[:, 1] + dy) - surf_z(q[:, 0], q[:, 1])
+        return out
+
+    def _anime_look(self, s, axis, angle, lids):
+        """Slide the anime parallax iris smoothly across the curved sclera dish with gentle lash follow."""
+        sd = self.f.kit_side(s)
+        out = self.zero.copy()
+        p = self.f.p
+        sc = np.asarray(sd["sclera"], dtype=np.int64)
+        ir = np.asarray(sd.get("iris", ()), dtype=np.int64)
+        la = np.asarray(sd.get("lashes", ()), dtype=np.int64)
+        sc_p = p[sc]
+        y_lo, y_hi = float(sc_p[:, 1].min()), float(sc_p[:, 1].max())
+        x_lo, x_hi = float(sc_p[:, 0].min()), float(sc_p[:, 0].max())
+        h, w = max(y_hi - y_lo, 0.12), max(x_hi - x_lo, 0.15)
+        surf_z = self._anime_eye_surface(sc_p)
+        dx = dy = 0.0
+        if abs(float(axis @ Y)) > 0.5:
+            # Rotation about +Y by +angle moves front (+Z) toward +X.
+            dx = np.sign(angle) * 0.16 * w
+        elif abs(float(axis @ X)) > 0.5:
+            # Rotation about +X by -angle moves front (+Z) toward +Y (up).
+            dy = -np.sign(angle) * 0.14 * h
+        if len(ir):
+            q = p[ir]
+            nx, ny = q[:, 0] + dx, q[:, 1] + dy
+            out[ir, 0] = dx
+            out[ir, 1] = dy
+            # Small forward clearance prevents discrete sclera triangles clipping the sliding iris edge.
+            out[ir, 2] = (surf_z(nx, ny) - surf_z(q[:, 0], q[:, 1])) + (0.030 * h if (dx or dy) else 0.0)
+        if lids and len(la):
+            q = p[la]
+            shift_y = np.sign(lids) * 0.08 * h
+            out[la, 1] = shift_y
+            out[la, 2] = surf_z(q[:, 0], q[:, 1] + shift_y) - surf_z(q[:, 0], q[:, 1])
+        return out
 
     @staticmethod
     def _close(frame, meet, upper, lower):
@@ -243,16 +393,24 @@ class _Shapes:
         return t + delta * (1.0 - smoothstep(0.0, 1.0, np.clip(away / fade, 0.0, 1.0)))
 
     def blink(self, s):   # The lids meet a quarter of the way up the opening, as in a real blink.
+        if self.f.kit_side(s) is not None:
+            return self._anime_lid_motion(s, "blink")
         return self.lids_remap(s, lambda f: self._close(f, 0.25, 1.0, 1.0))
 
     def wide(self, s):
+        if self.f.kit_side(s) is not None:
+            return self._anime_lid_motion(s, "wide")
         return self.lids_remap(s, lambda f: self._close(f, 0.5, -0.45, -0.15))
 
     def squint(self, s):
+        if self.f.kit_side(s) is not None:
+            return self._anime_lid_motion(s, "squint") + self.cheek_squint(s)
         return self.lids_remap(s, lambda f: self._close(f, 0.5, 0.12, 0.40)) + self.cheek_squint(s)
 
     def look(self, s, axis, angle, lids):
         """An eyeball turned about its centre with the lids following ``lids`` radians (up positive)."""
+        if self.f.kit_side(s) is not None:
+            return self._anime_look(s, axis, angle, lids)
         ball = self.f.eyeball(s)
         moved = self.turn(self.f.eye(s), axis, angle * ball)
         return moved + self.lids_remap(s, lambda f: self._shift(f, lids)) if lids else moved

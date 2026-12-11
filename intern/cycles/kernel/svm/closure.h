@@ -587,10 +587,15 @@ ccl_device
     case CLOSURE_BSDF_RAY_PORTAL_ID: {
       const ccl_global SVMNodeRayPortalBsdfData &bsdf_data =
           svm_node_get<SVMNodeRayPortalBsdfData>(kg, &offset);
-      const Spectrum weight = closure_weight * mix_weight;
-      const float3 position = stack_load_float3_default(stack, bsdf_data.position_offset, sd->P);
-      const float3 direction = stack_load(stack, bsdf_data.direction);
-      bsdf_ray_portal_setup(sd, weight, position, direction);
+      IF_KERNEL_NODES_FEATURE (PORTAL) {
+        const Spectrum weight = closure_weight * mix_weight;
+        const float3 position = stack_load_float3_default(stack, bsdf_data.position_offset, sd->P);
+        const float3 direction = stack_load(stack, bsdf_data.direction);
+        bsdf_ray_portal_setup(sd, weight, position, direction);
+      }
+      else {
+        (void)bsdf_data;
+      }
       break;
     }
     case CLOSURE_BSDF_MICROFACET_GGX_ID:
@@ -860,6 +865,7 @@ ccl_device
           svm_node_get<SVMNodePrincipledHairBsdfData>(kg, &offset);
 
 #if defined(__HAIR__) && defined(__PRINCIPLED_HAIR__)
+      IF_KERNEL_NODES_FEATURE (PRINCIPLED_HAIR) {
       const Spectrum weight = closure_weight * mix_weight;
 
       const float alpha = stack_load(stack, hdata.offset);
@@ -1005,6 +1011,10 @@ ccl_device
 
           sd->runtime_flag |= bsdf_hair_huang_setup(sd, bsdf, path_flag);
         }
+      }
+      }
+      else {
+        (void)hdata;
       }
 #else
       (void)hdata;

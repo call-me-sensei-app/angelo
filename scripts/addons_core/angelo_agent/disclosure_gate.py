@@ -37,6 +37,7 @@ COMMITS = {
     'studio_generate': ('studio_ops', 'draw'),
     'studio_generate_video': ('studio_ops', '_draw_video'),
     'studio_enhance': ('studio_ops', 'draw'),
+    'magnific_finish': ('magnific_ops', 'draw'),
     'studio_fit_parts': ('studio_workflow_ops', 'draw'),
     'studio_check_parts': ('studio_workflow_ops', 'draw'),
     'flow_run': ('flow_ui', 'draw'),

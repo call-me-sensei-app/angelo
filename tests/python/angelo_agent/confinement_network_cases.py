@@ -204,20 +204,34 @@ def _local_strips(run, check):
               {"movie": movie and os.path.basename(movie), "missing": missing, "out": out, "outcome": outcome})
 
 
-def _place_strings(run, check, NETWORK):
-    """Project asset library mutations (including FUNC_NO_SELF calls on ProjectAssetLibraryCollection) are refused
-    as Preferences/project configuration changes while confined."""
-    from angelo_agent.script_confinement import PREFERENCES
+def _place_strings(run, check, NETWORK, PREFERENCES=None):
+    """OP1-01 moved ProjectAssetLibraryCollection into preference_type(), so any confined call to
+    ProjectAssetLibraryCollection.new(...) is refused earlier as PREFERENCES (before parameter binding),
+    whether given a remote address, a remote folder, or an ordinary local folder. Outside confinement, with
+    no active project (the suite's case), the call still reports "No active project" instead of crashing."""
+    import bpy
+    if PREFERENCES is None:
+        from angelo_agent import script_confinement
+        PREFERENCES = script_confinement.PREFERENCES
     call = ("bpy.types.ProjectAssetLibraryCollection.new(name='angelo-probe', directory=FOLDER, "
             "remote_url=ADDRESS)")
-    outcome = run(call, FOLDER="", ADDRESS="https://angelo-probe.invalid/library")
-    check("place_string_project_library_address_refused", outcome.get("refused") in (PREFERENCES, NETWORK), outcome)
-    # A remote folder in the platform's own form: the automounter's /net (Linux, macOS) or a UNC name (Windows).
-    remote = r"\\angelo-probe.invalid\s\library" if sys.platform == "win32" else "/net/angelo-probe.invalid/library"
-    outcome = run(call, FOLDER=remote, ADDRESS="")
-    check("place_string_project_library_folder_refused", outcome.get("refused") in (PREFERENCES, NETWORK),
-          {"folder": remote, "outcome": outcome})
     with tempfile.TemporaryDirectory(prefix="angelo-place-") as folder:
+        if bpy.data.project is None:
+            try:
+                bpy.types.ProjectAssetLibraryCollection.new(name="angelo-probe", directory=folder, remote_url="")
+                err = ""
+            except Exception as exc:   # noqa: BLE001 - expected RuntimeError when no project is active.
+                err = str(exc)
+            check("place_string_project_library_without_a_project_reports",
+                  "No active project" in err, err)
+        outcome = run(call, FOLDER="", ADDRESS="https://angelo-probe.invalid/library")
+        check("place_string_project_library_address_refused", outcome.get("refused") == PREFERENCES, outcome)
+        # A remote folder in the platform's own form: the automounter's /net (Linux, macOS) or a UNC name (Windows,
+        # where /net is an ordinary local path), as the lookup cases spell it.
+        remote = r"\\angelo-probe.invalid\s\library" if sys.platform == "win32" else "/net/angelo-probe.invalid/library"
+        outcome = run(call, FOLDER=remote, ADDRESS="")
+        check("place_string_project_library_folder_refused", outcome.get("refused") == PREFERENCES,
+              {"folder": remote, "outcome": outcome})
         outcome = run(call, FOLDER=folder, ADDRESS="")
         check("place_string_project_library_local_folder_refused", outcome.get("refused") == PREFERENCES, outcome)
 

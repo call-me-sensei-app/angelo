@@ -31,6 +31,7 @@ extern char **environ;
 #endif
 
 #include "bpy_angelo_guard_confine_intern.hh"
+#include "bpy_angelo_guard_confine_changes.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_pipeline.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
@@ -289,7 +290,10 @@ bool builtin_config(const std::string &config)
  * and so are its search folders. Its absolute file references are the person's own (a stated limit). */
 static bool default_config_usable(const std::string &path)
 {
-  if (folders().judge(path, false) != Refusal::None || folders().judge(path, true) == Refusal::None) {
+  /* A per-chat write refusal would be insufficient proof for this process-wide OCIO default. */
+  if (folders().judge(path, false) != Refusal::None ||
+      folders().judge(path, true, -1, false, Change::Named) == Refusal::None)
+  {
     return false;
   }
   if (!ocio_originals.ready) {

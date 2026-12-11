@@ -52,8 +52,39 @@ from .game_rig import role_map
 from .rig_edit import RigError, frames, scene_time, set_time, top_above, use_action
 
 CONTACT_HEIGHT, CONTACT_SPEED = retarget_feet.CONTACT_HEIGHT, retarget_feet.CONTACT_SPEED
+LIMB_ROLES = frozenset({
+    "LeftUpperArm", "RightUpperArm", "LeftLowerArm", "RightLowerArm",
+    "LeftUpperLeg", "RightUpperLeg", "LeftLowerLeg", "RightLowerLeg",
+})
 GROUND_ROLES = frozenset({"LeftFoot", "RightFoot", "LeftToes", "RightToes"})   # Keep their own rest (module doc).
 STANDING_PITCH = 70.0   # Degrees below horizontal up to which a rest foot counts as standing (high heels included).
+
+
+def _hand_side(role):
+    """Side ('Left' or 'Right') if ``role`` is a hand or finger bone (inherits forearm T/A-pose turn), else None."""
+    for side in ("Left", "Right"):
+        if role.startswith(side):
+            part = role[len(side):]
+            if part == "Hand" or part.startswith(("Thumb", "Index", "Middle", "Ring", "Little")):
+                return side
+    return None
+
+
+def _leg_scale(source, s_roles, target, t_roles, fallback):
+    """Functional leg-length ratio (mean hip-to-ankle height) for vertical hip displacement scaling."""
+    s_vals, t_vals = [], []
+    for side in ("Left", "Right"):
+        su, sf = s_roles.get(side + "UpperLeg"), s_roles.get(side + "Foot")
+        tu, tf = t_roles.get(side + "UpperLeg"), t_roles.get(side + "Foot")
+        if su and sf and tu and tf:
+            s_len = (source.matrix_world @ source.data.bones[su].head_local).z - (
+                source.matrix_world @ source.data.bones[sf].head_local).z
+            t_len = (target.matrix_world @ target.data.bones[tu].head_local).z - (
+                target.matrix_world @ target.data.bones[tf].head_local).z
+            if s_len > 1e-4 and t_len > 1e-4:
+                s_vals.append(s_len)
+                t_vals.append(t_len)
+    return (sum(t_vals) / len(t_vals)) / (sum(s_vals) / len(s_vals)) if s_vals else fallback
 
 
 def _floor_and_height(rig):
@@ -213,11 +244,25 @@ def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, 
     s_hips_rest = source.matrix_world @ source.data.bones[s_hips].head_local
     t_hips_rest = target.matrix_world @ target.data.bones[t_hips].head_local
     scale = (t_hips_rest.z - t_floor) / max(s_hips_rest.z - s_floor, 1e-9)
+    z_scale = _leg_scale(source, s_roles, target, t_roles, scale)
+    limb_turns = {}
+    for role, s_name, t_name in pairs:
+        if role in LIMB_ROLES:
+            s_dir = face @ (s_joint[s_name][1] - s_joint[s_name][0])
+            t_dir = t_joint[t_name][1] - t_joint[t_name][0]
+            limb_turns[role] = _rest_turn(t_dir, s_dir, False)
     align = {}
     for role, s_name, t_name in pairs:
-        s_dir = face @ (s_joint[s_name][1] - s_joint[s_name][0])
-        t_dir = t_joint[t_name][1] - t_joint[t_name][0]
-        turn = _rest_turn(t_dir, s_dir, role in GROUND_ROLES)
+        if role in LIMB_ROLES:
+            turn = limb_turns[role]
+        elif role in GROUND_ROLES:
+            s_dir = face @ (s_joint[s_name][1] - s_joint[s_name][0])
+            t_dir = t_joint[t_name][1] - t_joint[t_name][0]
+            turn = _rest_turn(t_dir, s_dir, True)
+        else:
+            side = _hand_side(role)
+            turn = (limb_turns.get(side + "LowerArm") or limb_turns.get(side + "UpperArm")
+                    or Matrix.Identity(3)) if side else Matrix.Identity(3)
         s_rest_rot = _upright(s_world @ source.data.bones[s_name].matrix_local.to_3x3())
         t_rest_rot = _upright(t_world @ target.data.bones[t_name].matrix_local.to_3x3())
         align[role] = (s_rest_rot.inverted(), turn @ t_rest_rot)
@@ -266,7 +311,15 @@ def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, 
     removed, effector_at, anchors_at = {}, {}, {}
     anchors = {target.data.bones[l[k]].parent.name for l in controls for k in ("effector", "pole")
                if l[k] and target.data.bones[l[k]].parent}
-    pole_at = {}
+    pole_at, prev_pole, hip_at, limb_mids, limb_u_rot = {}, {}, {}, {}, {}
+    pole_rest = {
+        l["pole"]: target.data.bones[l["upper"]].matrix_local.to_3x3().inverted() @ (
+            target.data.bones[l["pole"]].head_local - target.data.bones[l["lower"]].head_local)
+        for l in controls if l["pole"]
+    }
+    hips_bone = drive.get(t_hips, t_hips)
+    hips_parent = target.data.bones[hips_bone].parent.name if target.data.bones[hips_bone].parent else None
+    hips_pose = {}
     keys = rig_pose_write.Keys(target)
     twist_held, twist_frames = set(), {}   # {role: the frames its request was held on}
     # Read back even when no control moves them (listed in "unpaired"): what the rig does.
@@ -292,7 +345,8 @@ def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, 
             for name in s_feet:
                 foot_at[name][frame] = s_matrix @ s_pose[name].translation
             desired = {}
-            travel = face @ ((s_matrix @ s_pose[s_hips].translation) - s_hips_rest) * scale
+            raw_travel = face @ ((s_matrix @ s_pose[s_hips].translation) - s_hips_rest)
+            travel = Vector((raw_travel.x * scale, raw_travel.y * scale, raw_travel.z * z_scale))
             horizontal = Vector((travel.x, travel.y, 0.0))
             if root_motion in ('IN_PLACE', 'ROOT'):
                 travel -= horizontal
@@ -328,19 +382,37 @@ def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, 
                 pose = rig_drive.write(target, driven, frame, keys)
             else:
                 pose = rig_pose_write.write(target, desired, frame, keyed, keys=keys)
+            hips_pose[frame] = (pose[hips_bone].copy(), pose[hips_parent].copy() if hips_parent else None)
             for limb in controls:
-                effector_at.setdefault(limb["effector"], {})[frame] = pose[limb["end"]]
+                eff = limb["effector"]
+                effector_at.setdefault(eff, {})[frame] = pose[limb["end"]]
+                hip_at.setdefault(eff, {})[frame] = pose[limb["upper"]].translation.copy()
+                limb_mids.setdefault(eff, {})[frame] = pose[limb["lower"]].translation.copy()
+                limb_u_rot.setdefault(eff, {})[frame] = pose[limb["upper"]].to_3x3().copy()
                 if limb["pole"]:   # On the side the retargeted limb bends, so IK bends it the same way.
-                    last = pole_at.get(limb["pole"], {}).get(frame - 1, pose[limb["pole"]])
-                    pole_at.setdefault(limb["pole"], {})[frame] = ik_controls.pole_place(limb, pose, last)
+                    last = prev_pole.get(limb["pole"], pose[limb["pole"]])
+                    fb = pose[limb["upper"]].to_3x3() @ pole_rest[limb["pole"]]
+                    placed = ik_controls.pole_place(limb, pose, last, fb)
+                    pole_at.setdefault(limb["pole"], {})[frame] = prev_pole[limb["pole"]] = placed
             anchors_at[frame] = {name: pose[name] for name in anchors}
             yield
         yield from keys.flush_steps()
         for (owner, key), value in switched.items():   # The rig plays the retarget with the switches as set.
             target.pose.bones[owner][key] = value
             target.pose.bones[owner].keyframe_insert('["%s"]' % bpy.utils.escape_identifier(key), frame=frame_list[0])
-        planted = (yield from _plant_steps(foot_at, s_roles, s_height, s_floor, frame_list, feet, controls, effector_at,
-                                           removed, target, t_roles)) if plant_feet else 0
+        hips_drop = {}
+        fps = scene.render.fps / (scene.render.fps_base or 1.0)
+        planted = (yield from _plant_steps(
+            foot_at, s_roles, s_height, s_floor, frame_list, feet, controls, effector_at, removed, target, t_roles,
+            clip_contacts=retarget_feet.read_clip_contacts(source), fps=fps, s_joint=s_joint, hip_at=hip_at,
+            hips_drop=hips_drop)) if plant_feet else 0
+        if hips_drop:
+            yield from retarget_feet.apply_hips_drop_steps(
+                target, hips_drop, hips_pose, hips_bone, hips_parent, t_hips, t_inv, drive, anchors_at,
+                controls, hip_at, limb_mids)
+        if plant_feet:
+            retarget_feet.update_planted_poles(
+                controls, feet, frame_list, hip_at, limb_mids, limb_u_rot, effector_at, pole_rest, pole_at)
         yield from _key_controls(target, controls, ik_ends, effector_at, anchors_at, frame_list, pole_at)
         twist_checked, twist_skipped = [], []   # After the controls are keyed (IK, planted feet): the rig read back.
         evaluated = evaluated or bool(checking)   # The read-back sets the scene's time: it is put back too.

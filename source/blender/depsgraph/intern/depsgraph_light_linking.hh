@@ -248,6 +248,12 @@ class Cache {
   /* Set runtime light linking data on evaluated object. */
   void eval_runtime_data(Object &object_eval) const;
 
+  /* True when no light/shadow linking emitters are configured in this graph. */
+  bool is_empty() const
+  {
+    return !has_light_linking();
+  }
+
  private:
   /* Add emitter information specific for light and shadow linking. */
   void add_light_linking_emitter(const Scene &scene, const Object &emitter);

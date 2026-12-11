@@ -94,10 +94,23 @@ struct ComponentNode : public Node {
    *                  of PARAMETERS, name corresponding to the property name, and name tag
    *                  corresponding to the array index within the property.
    */
-  OperationNode *add_operation(const DepsEvalOperationCb &op,
+  /* Non-template base creating or returning the OperationNode before assigning callback. */
+  OperationNode *add_operation_uninitialized(OperationCode opcode,
+                                             const StringRef name = "",
+                                             int name_tag = -1);
+
+  LinearAllocator<> *get_build_allocator() const;
+
+  template<typename Cb = std::nullptr_t>
+  OperationNode *add_operation(Cb &&op,
                                OperationCode opcode,
                                const StringRef name = "",
-                               int name_tag = -1);
+                               int name_tag = -1)
+  {
+    OperationNode *op_node = add_operation_uninitialized(opcode, name, name_tag);
+    op_node->set_evaluate(std::forward<Cb>(op), get_build_allocator());
+    return op_node;
+  }
 
   /* Entry/exit operations management.
    *
@@ -122,9 +135,9 @@ struct ComponentNode : public Node {
    * Created on the second operation and freed when the graph is fully built. */
   Map<ComponentNode::OperationIDKey, OperationNode *> *operations_map;
 
-  /* The first operation is stored here during construction, avoiding a map allocation for
-   * single-operation components. After construction this contains all operations. */
-  Vector<OperationNode *> operations;
+  /* The first operation is stored inline (16 B total, 0 heap allocs for single-op components).
+   * After construction this contains all operations. */
+  CompactPtrList<OperationNode *, 1> operations;
 
   OperationNode *entry_operation;
   OperationNode *exit_operation;
@@ -155,6 +168,9 @@ struct ComponentNode : public Node {
 
   /* Accumulated flag from operations. Is initialized and used during updates flush. */
   bool is_user_modified;
+
+  /* True when redundant intra-component no-op stages were collapsed into #entry_operation. */
+  bool is_collapsed;
 };
 
 /* ---------------------------------------- */

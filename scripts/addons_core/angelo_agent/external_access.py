@@ -114,8 +114,20 @@ def revoke(host, label, why, *, looking=False):
     from .external_agent import _end_page
     from .stop_notice import stop_notice_for
     from .ui_text import notice
+    if hasattr(host, "revoke_direct"):
+        host.revoke_direct(label, why, looking=looking)
+    if hasattr(host, "revoke_parts"):
+        host.revoke_parts(label, why, looking=looking)
     for controller in [c for c in host.env.controllers().values() if getattr(c, "external_client", "") == label]:
         if getattr(controller, "external_revoked", False):
+            continue
+        if looking and hasattr(host, "has_active_direct_read") and host.has_active_direct_read(controller):
+            # Look-only narrowing keeps an in-flight read-only direct call running.
+            try:
+                goal_controls.person_stopped(controller)
+                controller.emit("message", {"role": "system", **notice(LOOK_ONLY, label=label)})
+            except Exception as error:  # noqa: BLE001
+                print("Angelo: an app's work could not be stopped:", type(error).__name__, error)
             continue
         controller.external_revoked = True
         try:

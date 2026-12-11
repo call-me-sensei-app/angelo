@@ -90,6 +90,7 @@ class LocalCliServer:
         self._lock = threading.Lock()
         self._connections = set()
         self._serving = set()   # Connection threads: each may still answer (and audit) after stop shuts its socket.
+        self._delivery_events = {}   # client label -> threading.Event of its newest in-flight delivery hook.
         self._stop = threading.Event()
         self._listener = self._thread = None
         self.token = self.instance = self.socket_path = self.pipe_name = self.endpoint_path = None
@@ -347,15 +348,43 @@ class LocalCliServer:
             request = protocol.recv_frame(connection, protocol.MAX_REQUEST_BYTES, self.frame_timeout)
             client = ClientInfo(hello["client"], peer, app is not None, key_id(app))   # The key the proof was checked
             # against: a command it queued runs only while that is still the app's key.
-            if request.get("type") != "request":
-                response = protocol.envelope("invalid", "Expected one request frame after the handshake")
-            else:
-                try:
-                    response = self.handler(request, client)
-                except Exception as error:  # A service defect must still answer, never hang or print.
-                    swallowed_errors.report("the CLI service failed a request", error, quiet=True)   # Tests fail on it.
-                    response = protocol.envelope("unavailable", f"Internal CLI service error ({type(error).__name__})")
-            self._respond(connection, response)
+            from . import external_service
+            # Wait briefly for this client's previous connection thread to enqueue its post-send delivery hook
+            # before admitting a dependent follow-up request on a new connection (observed revision ordering).
+            with self._lock:
+                prev_delivery = self._delivery_events.get(client.label)
+            if prev_delivery is not None:
+                prev_delivery.wait(timeout=1.0)
+            hooks = []
+            token_hooks = external_service.begin_delivery_capture(hooks)
+            delivery_event = None
+            try:
+                if request.get("type") != "request":
+                    response = protocol.envelope("invalid", "Expected one request frame after the handshake")
+                else:
+                    try:
+                        response = self.handler(request, client)
+                    except Exception as error:  # A service defect must still answer, never hang or print.
+                        swallowed_errors.report("the CLI service failed a request", error, quiet=True)   # Tests fail on it.
+                        response = protocol.envelope("unavailable", f"Internal CLI service error ({type(error).__name__})")
+                if hooks:
+                    delivery_event = threading.Event()
+                    with self._lock:
+                        self._delivery_events[client.label] = delivery_event
+                delivered = self._respond(connection, response)
+                if delivered:
+                    for hook in hooks:
+                        try:
+                            hook()
+                        except Exception:  # noqa: BLE001 - delivery hook failure never drops the sent response.
+                            pass
+            finally:
+                if delivery_event is not None:
+                    delivery_event.set()
+                    with self._lock:
+                        if self._delivery_events.get(client.label) is delivery_event:
+                            self._delivery_events.pop(client.label, None)
+                external_service.end_delivery_capture(token_hooks)
         except (protocol.FrameError, OSError):
             pass
         finally:
@@ -397,10 +426,12 @@ class LocalCliServer:
         return None, app
 
     def _respond(self, connection, response):
+        oversized_sent = False
         try:
             frame = protocol.encode_frame({"type": "response", "envelope": response}, protocol.MAX_RESPONSE_BYTES)
         except protocol.FrameError:
             # Never truncate: report the call ID with an explicit error instead.
+            oversized_sent = True
             call = response.get("call") if isinstance(response, dict) else None
             oversized = protocol.envelope("tool_failed", "The result exceeds the 8 MiB response limit; narrow the "
                                           "query (page or limit) and call again", call=call,
@@ -410,3 +441,4 @@ class LocalCliServer:
             frame = protocol.encode_frame({"type": "response", "envelope": oversized}, protocol.MAX_RESPONSE_BYTES)
         connection.settimeout(self.frame_timeout)
         connection.sendall(frame)
+        return not oversized_sent

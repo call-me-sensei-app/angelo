@@ -19,12 +19,10 @@ FORMAT_CHOICES = ("AUTO",) + FORMATS
 SKELETON_TOOLS = [
     {"name": SKELETON,
      "description": (
-         "Read-only: does this armature fit a game engine's humanoid skeleton: UNREAL (UE5 Mannequin names, IK "
-         "Retargeter auto-retarget), UNITY (Humanoid) or GODOT (SkeletonProfileHumanoid). Finds each bone's role by "
-         "layout, then checks names and hierarchy, root bone, deforming and leaf bones, rest pose, facing, bone "
-         "axes, transform, constraints and influences; each finding says what it looked for and found, the fix, "
-         "and its engine source and versions. armature: a handle (default: the scene's only or active armature); "
-         "format AUTO is the engine's usual export."),
+         "Read-only: check armature fit for humanoid skeleton: UNREAL (UE5 Mannequin/IK Retargeter), UNITY "
+         "(Humanoid), GODOT (SkeletonProfileHumanoid). Maps bone roles by layout, checks names, hierarchy, root, "
+         "deform/leaf bones, rest pose, facing, axes, transform, constraints & influences with fixes/sources. "
+         "armature=handle (default sole/active); format AUTO=engine default."),
      "inputSchema": {"type": "object", "properties": {
          "target": {"type": "string", "enum": list(TARGETS)},
          "armature": dict(HANDLE),

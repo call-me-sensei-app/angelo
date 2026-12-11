@@ -119,6 +119,7 @@ ccl_device_forceinline bool integrate_surface_holdout(KernelGlobals kg,
   return true;
 }
 
+template<bool simple_surface = false>
 ccl_device_forceinline void integrate_surface_emission(KernelGlobals kg,
                                                        IntegratorState state,
                                                        const ccl_private ShaderData *sd,
@@ -129,21 +130,25 @@ ccl_device_forceinline void integrate_surface_emission(KernelGlobals kg,
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
 
 #ifdef __LIGHT_LINKING__
-  if (!(path_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
-      !light_link_object_match(kg, light_link_receiver_forward(kg, state), sd->object))
-  {
-    return;
+  if constexpr (!simple_surface) {
+    if (!(path_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
+        !light_link_object_match(kg, light_link_receiver_forward(kg, state), sd->object))
+    {
+      return;
+    }
   }
 #endif
 
 #ifdef __SHADOW_LINKING__
   /* Indirect emission of shadow-linked emissive surfaces is done via shadow rays to dedicated
    * light sources. */
-  if (kernel_data.kernel_features & KERNEL_FEATURE_SHADOW_LINKING) {
-    if (!(path_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
-        kernel_data_fetch(objects, sd->object).shadow_set_membership != LIGHT_LINK_MASK_ALL)
-    {
-      return;
+  if constexpr (!simple_surface) {
+    if (kernel_data.kernel_features & KERNEL_FEATURE_SHADOW_LINKING) {
+      if (!(path_visibility & PATH_RAY_VISIBILITY_CAMERA) &&
+          kernel_data_fetch(objects, sd->object).shadow_set_membership != LIGHT_LINK_MASK_ALL)
+      {
+        return;
+      }
     }
   }
 #endif
@@ -154,7 +159,9 @@ ccl_device_forceinline void integrate_surface_emission(KernelGlobals kg,
   const float mis_weight = light_sample_mis_weight_forward_surface(
       kg, state, path_visibility, path_flag, sd);
 
-  guiding_record_surface_emission(kg, state, L, mis_weight);
+  if constexpr (!simple_surface) {
+    guiding_record_surface_emission(kg, state, L, mis_weight);
+  }
   film_write_surface_emission(
       kg, state, L, mis_weight, render_buffer, object_lightgroup(kg, sd->object));
 }
@@ -206,6 +213,7 @@ ccl_device int integrate_surface_ray_portal(KernelGlobals kg,
 /* Branch off a shadow path and initialize common part of it.
  * THe common is between the surface shading and configuration of a special shadow ray for the
  * shadow linking. */
+template<bool simple_surface = false>
 ccl_device_inline IntegratorShadowState
 integrate_direct_light_shadow_init_common(KernelGlobals kg,
                                           IntegratorState state,
@@ -222,21 +230,29 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
   /* Branch off shadow kernel. */
   IntegratorShadowState shadow_state;
 #ifdef __MNEE__
-  if (mnee_vertex_count > 0) {
-    /* Reuse shadow path that was already allocated by intersect_mnee. */
-    shadow_state = integrator_state_get_mnee_shadow_state(state);
-    integrator_shadow_path_next(
-        shadow_state, DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING, next_kernel);
+  if constexpr (!simple_surface) {
+    if (mnee_vertex_count > 0) {
+      /* Reuse shadow path that was already allocated by intersect_mnee. */
+      shadow_state = integrator_state_get_mnee_shadow_state(state);
+      integrator_shadow_path_next(
+          shadow_state, DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING, next_kernel);
+    }
+    else {
+      shadow_state = integrator_shadow_path_init(kg, state, next_kernel, false);
+    }
   }
   else
 #endif
   {
+    (void)mnee_vertex_count;
     shadow_state = integrator_shadow_path_init(kg, state, next_kernel, false);
   }
 
 #ifdef __VOLUME__
   /* Copy volume stack and enter/exit volume. */
-  integrator_state_copy_volume_stack_to_shadow(kg, shadow_state, state);
+  if constexpr (!simple_surface) {
+    integrator_state_copy_volume_stack_to_shadow(kg, shadow_state, state);
+  }
 #endif
 
   /* Write shadow ray and associated state to global memory. */
@@ -268,21 +284,33 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
       state, path, glossy_bounce);
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, throughput) = throughput;
 
-  if ((kernel_data.kernel_features & KERNEL_FEATURE_NODE_PORTAL)) {
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, portal_bounce) = INTEGRATOR_STATE(
-        state, path, portal_bounce);
+  if constexpr (!simple_surface) {
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_NODE_PORTAL)) {
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, portal_bounce) = INTEGRATOR_STATE(
+          state, path, portal_bounce);
+    }
   }
 
 #ifdef __MNEE__
-  if (mnee_vertex_count > 0) {
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, transmission_bounce) =
-        INTEGRATOR_STATE(state, path, transmission_bounce) + mnee_vertex_count - 1;
-    INTEGRATOR_STATE_WRITE(shadow_state,
-                           shadow_path,
-                           diffuse_bounce) = INTEGRATOR_STATE(state, path, diffuse_bounce) + 1;
-    INTEGRATOR_STATE_WRITE(shadow_state,
-                           shadow_path,
-                           bounce) = INTEGRATOR_STATE(state, path, bounce) + mnee_vertex_count;
+  if constexpr (!simple_surface) {
+    if (mnee_vertex_count > 0) {
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, transmission_bounce) =
+          INTEGRATOR_STATE(state, path, transmission_bounce) + mnee_vertex_count - 1;
+      INTEGRATOR_STATE_WRITE(shadow_state,
+                             shadow_path,
+                             diffuse_bounce) = INTEGRATOR_STATE(state, path, diffuse_bounce) + 1;
+      INTEGRATOR_STATE_WRITE(shadow_state,
+                             shadow_path,
+                             bounce) = INTEGRATOR_STATE(state, path, bounce) + mnee_vertex_count;
+    }
+    else {
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, transmission_bounce) = INTEGRATOR_STATE(
+          state, path, transmission_bounce);
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, diffuse_bounce) = INTEGRATOR_STATE(
+          state, path, diffuse_bounce);
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, bounce) = INTEGRATOR_STATE(
+          state, path, bounce);
+    }
   }
   else
 #endif
@@ -299,11 +327,13 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, lightgroup) = light_group + 1;
 
 #if defined(__PATH_GUIDING__)
-  if ((kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING)) {
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, unlit_throughput) = unlit_throughput;
-    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, path_segment) = INTEGRATOR_STATE(
-        state, guiding, path_segment);
-    INTEGRATOR_STATE(shadow_state, shadow_path, guiding_light_linking_mis_weight) = 0.0f;
+  if constexpr (!simple_surface) {
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING)) {
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, unlit_throughput) = unlit_throughput;
+      INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, path_segment) = INTEGRATOR_STATE(
+          state, guiding, path_segment);
+      INTEGRATOR_STATE(shadow_state, shadow_path, guiding_light_linking_mis_weight) = 0.0f;
+    }
   }
 #endif
 
@@ -312,7 +342,7 @@ integrate_direct_light_shadow_init_common(KernelGlobals kg,
 
 /* Path tracing: sample point on light and evaluate light shader, then
  * queue shadow ray to be traced. */
-template<uint64_t node_feature_mask>
+template<uint64_t node_feature_mask, bool simple_surface = false>
 #if defined(__KERNEL_HIP__)
 /* Inlining the function makes gfx1102 crash rendering principled_bsdf_bevel_emission_137420.blend
  * using SDK 7.2.1. */
@@ -337,11 +367,33 @@ ccl_device
   int mnee_vertex_count = 0;  // NOLINT
 
 #ifdef __MNEE__
-  if ((kernel_data.kernel_features & KERNEL_FEATURE_MNEE) &&
-      (INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_SAMPLED))
-  {
-    /* MNEE already sampled a light and caustics casters. */
-    integrator_state_read_mnee(state, &ls, &mnee_vertex_count);
+  if constexpr (!simple_surface) {
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_MNEE) &&
+        (INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_SAMPLED))
+    {
+      /* MNEE already sampled a light and caustics casters. */
+      integrator_state_read_mnee(state, &ls, &mnee_vertex_count);
+    }
+    else {
+      /* Sample position on a light. */
+      const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
+      const uint bounce = INTEGRATOR_STATE(state, path, bounce);
+      const float3 rand_light = path_state_rng_3D(kg, rng_state, PRNG_LIGHT);
+
+      if (!light_sample_from_position(kg,
+                                      rand_light,
+                                      sd->time,
+                                      sd->P,
+                                      sd->N,
+                                      light_link_receiver_nee(kg, sd),
+                                      sd->runtime_flag,
+                                      bounce,
+                                      path_flag,
+                                      &ls))
+      {
+        return SHADER_EVAL_EMPTY;
+      }
+    }
   }
   else
 #endif
@@ -381,12 +433,14 @@ ccl_device
 #ifdef __MNEE__
   /* On a caustic caster, a caustic light's contribution is delivered to receivers by
    * MNEE and does not need to be computed again here. */
-  if (kernel_data.kernel_features & KERNEL_FEATURE_MNEE) {
-    if (mnee_vertex_count == 0 && is_transmission &&
-        (sd->object_flag & SD_OBJECT_CAUSTICS_CASTER) && ls.type != LIGHT_TRIANGLE &&
-        kernel_data_fetch(lights, ls.prim).use_caustics)
-    {
-      return SHADER_EVAL_EMPTY;
+  if constexpr (!simple_surface) {
+    if (kernel_data.kernel_features & KERNEL_FEATURE_MNEE) {
+      if (mnee_vertex_count == 0 && is_transmission &&
+          (sd->object_flag & SD_OBJECT_CAUSTICS_CASTER) && ls.type != LIGHT_TRIANGLE &&
+          kernel_data_fetch(lights, ls.prim).use_caustics)
+      {
+        return SHADER_EVAL_EMPTY;
+      }
     }
   }
 #endif
@@ -405,15 +459,43 @@ ccl_device
   Ray ray ccl_optional_struct_init;
 
 #ifdef __MNEE__
-  if (mnee_vertex_count > 0) {
-    light_shader_eval *= integrator_state_read_mnee_throughput(state);
-    bsdf_eval_mul(&bsdf_eval, light_shader_eval);
+  if constexpr (!simple_surface) {
+    if (mnee_vertex_count > 0) {
+      light_shader_eval *= integrator_state_read_mnee_throughput(state);
+      bsdf_eval_mul(&bsdf_eval, light_shader_eval);
 
-    if (bsdf_eval_is_zero(&bsdf_eval)) {
-      return SHADER_EVAL_EMPTY;
+      if (bsdf_eval_is_zero(&bsdf_eval)) {
+        return SHADER_EVAL_EMPTY;
+      }
+
+      integrator_state_read_mnee_ray(state, &ls, &ray);
     }
+    else {
+      const float mis_weight = light_sample_mis_weight_nee(kg, ls.pdf, bsdf_pdf);
+      bsdf_eval_mul(&bsdf_eval, light_shader_eval * ls.eval_fac / ls.pdf * mis_weight);
 
-    integrator_state_read_mnee_ray(state, &ls, &ray);
+      /* Path termination for constant light shader. */
+      if (is_constant_light_shader && !(kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_TREE)) {
+        const float terminate = path_state_rng_light_termination(kg, rng_state);
+        if (light_sample_terminate(kg, &bsdf_eval, terminate)) {
+          return SHADER_EVAL_EMPTY;
+        }
+      }
+      /* For non-constant light shader, probabilistic termination happens in
+       * SHADE_LIGHT_NEE when the full contribution is known. */
+      else if (bsdf_eval_is_zero(&bsdf_eval)) {
+        return SHADER_EVAL_EMPTY;
+      }
+
+      /* Create shadow ray. */
+      light_sample_to_surface_shadow_ray(kg, sd, &ls, &ray);
+
+#  ifdef __RAY_DIFFERENTIALS__
+      /* Widen ray differences, with same logic as forward sampling to ensure
+       * both MIS strategies converge to the same result. */
+      ray.dD = bsdf_widen_dD(kg, INTEGRATOR_STATE(state, ray, dD), avg_roughness_squared);
+#  endif
+    }
   }
   else
 #endif /* __MNEE__ */
@@ -449,7 +531,7 @@ ccl_device
   }
 
   /* Branch off shadow kernel. */
-  IntegratorShadowState shadow_state = integrate_direct_light_shadow_init_common(
+  IntegratorShadowState shadow_state = integrate_direct_light_shadow_init_common<simple_surface>(
       kg,
       state,
       &ray,
@@ -458,10 +540,12 @@ ccl_device
       mnee_vertex_count,
       is_constant_light_shader);
 
-  if (is_transmission) {
+  if constexpr (!simple_surface) {
+    if (is_transmission) {
 #ifdef __VOLUME__
-    volume_stack_enter_exit<true>(kg, shadow_state, sd);
+      volume_stack_enter_exit<true>(kg, shadow_state, sd);
 #endif
+    }
   }
 
   uint32_t shadow_flag = INTEGRATOR_STATE(state, path, flag);
@@ -494,6 +578,7 @@ ccl_device
 }
 
 /* Path tracing: bounce off or through surface with new direction. */
+template<bool simple_surface = false>
 ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
     KernelGlobals kg,
     IntegratorState state,
@@ -510,12 +595,16 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
 
 #ifdef __SUBSURFACE__
   /* BSSRDF closure, we schedule subsurface intersection kernel. */
-  if (CLOSURE_IS_BSSRDF(sc->type)) {
-    return subsurface_bounce(kg, state, sd, sc);
+  if constexpr (!simple_surface) {
+    if (CLOSURE_IS_BSSRDF(sc->type)) {
+      return subsurface_bounce(kg, state, sd, sc);
+    }
   }
 #endif
-  if (CLOSURE_IS_RAY_PORTAL(sc->type)) {
-    return integrate_surface_ray_portal(kg, state, sd, sc);
+  if constexpr (!simple_surface) {
+    if (CLOSURE_IS_RAY_PORTAL(sc->type)) {
+      return integrate_surface_ray_portal(kg, state, sd, sc);
+    }
   }
 
   /* BSDF closure, sample direction. */
@@ -532,29 +621,49 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
   float bsdf_avg_roughness_squared = 0.0f;
 
 #if defined(__PATH_GUIDING__) && PATH_GUIDING_LEVEL >= 4
-  if (kernel_data.integrator.use_surface_guiding &&
-      (kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING))
-  {
-    label = surface_shader_bsdf_guided_sample_closure(kg,
-                                                      state,
-                                                      sd,
-                                                      sc,
-                                                      rand_bsdf,
-                                                      &bsdf_eval,
-                                                      &bsdf_wo,
-                                                      &bsdf_pdf,
-                                                      &mis_pdf,
-                                                      &unguided_bsdf_pdf,
-                                                      &bsdf_sampled_roughness,
-                                                      &bsdf_eta,
-                                                      rng_state,
-                                                      bsdf_avg_roughness_squared);
+  if constexpr (!simple_surface) {
+    if (kernel_data.integrator.use_surface_guiding &&
+        (kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING))
+    {
+      label = surface_shader_bsdf_guided_sample_closure(kg,
+                                                        state,
+                                                        sd,
+                                                        sc,
+                                                        rand_bsdf,
+                                                        &bsdf_eval,
+                                                        &bsdf_wo,
+                                                        &bsdf_pdf,
+                                                        &mis_pdf,
+                                                        &unguided_bsdf_pdf,
+                                                        &bsdf_sampled_roughness,
+                                                        &bsdf_eta,
+                                                        rng_state,
+                                                        bsdf_avg_roughness_squared);
 
-    if (bsdf_pdf == 0.0f || bsdf_eval_is_zero(&bsdf_eval)) {
-      return LABEL_NONE;
+      if (bsdf_pdf == 0.0f || bsdf_eval_is_zero(&bsdf_eval)) {
+        return LABEL_NONE;
+      }
+
+      INTEGRATOR_STATE_WRITE(state, path, unguided_throughput) *= bsdf_pdf / unguided_bsdf_pdf;
     }
+    else {
+      label = surface_shader_bsdf_sample_closure(kg,
+                                                 sd,
+                                                 sc,
+                                                 rand_bsdf,
+                                                 &bsdf_eval,
+                                                 &bsdf_wo,
+                                                 &bsdf_pdf,
+                                                 &bsdf_sampled_roughness,
+                                                 &bsdf_eta,
+                                                 bsdf_avg_roughness_squared);
 
-    INTEGRATOR_STATE_WRITE(state, path, unguided_throughput) *= bsdf_pdf / unguided_bsdf_pdf;
+      if (bsdf_pdf == 0.0f || bsdf_eval_is_zero(&bsdf_eval)) {
+        return LABEL_NONE;
+      }
+      mis_pdf = bsdf_pdf;
+      unguided_bsdf_pdf = bsdf_pdf;
+    }
   }
   else
 #endif
@@ -620,22 +729,26 @@ ccl_device_forceinline int integrate_surface_bsdf_bssrdf_bounce(
     INTEGRATOR_STATE_WRITE(state, path, min_ray_pdf) = fminf(unguided_bsdf_pdf, min_ray_pdf);
 
 #ifdef __LIGHT_LINKING__
-    if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_LINKING) {
-      INTEGRATOR_STATE_WRITE(state, path, mis_ray_object) = sd->object;
+    if constexpr (!simple_surface) {
+      if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_LINKING) {
+        INTEGRATOR_STATE_WRITE(state, path, mis_ray_object) = sd->object;
+      }
     }
 #endif
   }
 
   path_state_next(kg, state, label, sd->runtime_flag);
 
-  guiding_record_surface_bounce(kg,
-                                state,
-                                bsdf_weight,
-                                bsdf_pdf,
-                                sd->N,
-                                normalize(bsdf_wo),
-                                bsdf_sampled_roughness,
-                                bsdf_eta);
+  if constexpr (!simple_surface) {
+    guiding_record_surface_bounce(kg,
+                                  state,
+                                  bsdf_weight,
+                                  bsdf_pdf,
+                                  sd->N,
+                                  normalize(bsdf_wo),
+                                  bsdf_sampled_roughness,
+                                  bsdf_eta);
+  }
 
   return label;
 }
@@ -763,7 +876,7 @@ ccl_device_forceinline void integrate_surface_ao(KernelGlobals kg,
 }
 #endif /* defined(__AO__) */
 
-template<uint64_t node_feature_mask>
+template<uint64_t node_feature_mask, bool simple_surface = false>
 ccl_device int integrate_surface(KernelGlobals kg,
                                  IntegratorState state,
                                  ccl_global float *ccl_restrict render_buffer)
@@ -782,14 +895,21 @@ ccl_device int integrate_surface(KernelGlobals kg,
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
 
   /* Skip most work for volume bounding surface. */
+  bool is_volume_only = false;
 #ifdef __VOLUME__
-  if (!(sd.shader_flag & SD_HAS_ONLY_VOLUME)) {
+  if constexpr (!simple_surface) {
+    is_volume_only = (sd.shader_flag & SD_HAS_ONLY_VOLUME) != 0;
+  }
 #endif
+  if (!is_volume_only) {
+    bool eval_shader = true;
 #ifdef __SUBSURFACE__
     /* Can skip shader evaluation for BSSRDF exit point without bump mapping. */
-    if (!(path_flag & PATH_RAY_SUBSURFACE) || ((sd.shader_flag & SD_HAS_BSSRDF_BUMP)))
+    if constexpr (!simple_surface) {
+      eval_shader = !(path_flag & PATH_RAY_SUBSURFACE) || ((sd.shader_flag & SD_HAS_BSSRDF_BUMP));
+    }
 #endif
-    {
+    if (eval_shader) {
       /* Evaluate shader. */
       PROFILING_EVENT(PROFILING_SHADE_SURFACE_EVAL);
       surface_shader_eval<node_feature_mask>(
@@ -807,18 +927,23 @@ ccl_device int integrate_surface(KernelGlobals kg,
 #endif
 
     /* After shader evaluation, in case of texture cache miss. */
-    guiding_record_surface_segment(kg, state, &sd);
-
-#ifdef __SUBSURFACE__
-    if (path_flag & PATH_RAY_SUBSURFACE) {
-      /* When coming from inside subsurface scattering, setup a diffuse
-       * closure to perform lighting at the exit point. */
-      subsurface_shader_data_setup(kg, &sd);
-      INTEGRATOR_STATE_WRITE(state, path, flag) &= ~PATH_RAY_SUBSURFACE;
+    if constexpr (!simple_surface) {
+      guiding_record_surface_segment(kg, state, &sd);
     }
-    else
+
+    bool is_subsurface_exit = false;
+#ifdef __SUBSURFACE__
+    if constexpr (!simple_surface) {
+      if (path_flag & PATH_RAY_SUBSURFACE) {
+        /* When coming from inside subsurface scattering, setup a diffuse
+         * closure to perform lighting at the exit point. */
+        subsurface_shader_data_setup(kg, &sd);
+        INTEGRATOR_STATE_WRITE(state, path, flag) &= ~PATH_RAY_SUBSURFACE;
+        is_subsurface_exit = true;
+      }
+    }
 #endif
-    {
+    if (!is_subsurface_exit) {
       /* Filter closures. */
       surface_shader_prepare_closures(kg, state, &sd, path_visibility);
 
@@ -829,7 +954,7 @@ ccl_device int integrate_surface(KernelGlobals kg,
 
       /* Write emission. */
       if (sd.runtime_flag & SR_EMISSION) {
-        integrate_surface_emission(kg, state, &sd, render_buffer);
+        integrate_surface_emission<simple_surface>(kg, state, &sd, render_buffer);
       }
 
       /* Perform path termination. Most paths have already been terminated in
@@ -857,73 +982,95 @@ ccl_device int integrate_surface(KernelGlobals kg,
     path_state_rng_load(state, &rng_state);
 
 #if defined(__PATH_GUIDING__) && PATH_GUIDING_LEVEL >= 4
-    if (kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING) {
-      surface_shader_prepare_guiding(kg, state, &sd, &rng_state);
-      guiding_write_debug_passes(kg, state, &sd, render_buffer);
+    if constexpr (!simple_surface) {
+      if (kernel_data.kernel_features & KERNEL_FEATURE_PATH_GUIDING) {
+        surface_shader_prepare_guiding(kg, state, &sd, &rng_state);
+        guiding_write_debug_passes(kg, state, &sd, render_buffer);
+      }
     }
 #endif
     /* Direct light. */
     PROFILING_EVENT(PROFILING_SHADE_SURFACE_DIRECT_LIGHT);
-    const ShaderEvalResult result = integrate_surface_direct_light<node_feature_mask>(
-        kg, state, &sd, &rng_state);
+    const ShaderEvalResult result =
+        integrate_surface_direct_light<node_feature_mask, simple_surface>(
+            kg, state, &sd, &rng_state);
     if (result == SHADER_EVAL_CACHE_MISS) {
       return LABEL_CACHE_MISS;
     }
 
 #if defined(__AO__)
     /* Ambient occlusion pass. */
-    if (kernel_data.kernel_features & KERNEL_FEATURE_AO) {
-      PROFILING_EVENT(PROFILING_SHADE_SURFACE_AO);
-      integrate_surface_ao(kg, state, &sd, &rng_state);
+    if constexpr (!simple_surface) {
+      if (kernel_data.kernel_features & KERNEL_FEATURE_AO) {
+        PROFILING_EVENT(PROFILING_SHADE_SURFACE_AO);
+        integrate_surface_ao(kg, state, &sd, &rng_state);
+      }
     }
 #endif
 
-    PROFILING_EVENT(PROFILING_SHADE_SURFACE_INDIRECT_LIGHT);
-    continue_path_label = integrate_surface_bsdf_bssrdf_bounce(kg, state, &sd, &rng_state);
-#ifdef __VOLUME__
-  }
-  else {
-    if (integrate_surface_terminate(state, path_flag)) {
+    /* Angelo: during a bake with both direct and indirect light disabled (data/normal/AOV bakes),
+     * primary passes and AOVs are already written above; skip BSDF sampling and bounce rays. */
+    if (kernel_data.bake.use &&
+        (kernel_data.integrator.filter_closures & FILTER_CLOSURE_DIRECT_LIGHT) &&
+        kernel_data.integrator.max_bounce <= 1)
+    {
       return LABEL_NONE;
     }
 
+    PROFILING_EVENT(PROFILING_SHADE_SURFACE_INDIRECT_LIGHT);
+    continue_path_label = integrate_surface_bsdf_bssrdf_bounce<simple_surface>(
+        kg, state, &sd, &rng_state);
+  }
+#ifdef __VOLUME__
+  else {
+    if constexpr (!simple_surface) {
+      if (integrate_surface_terminate(state, path_flag)) {
+        return LABEL_NONE;
+      }
+
 #  ifdef __DENOISING_FEATURES__
-    film_write_denoising_features_surface_volume(kg, state, &sd, render_buffer);
+      film_write_denoising_features_surface_volume(kg, state, &sd, render_buffer);
 #  endif
 
-    PROFILING_EVENT(PROFILING_SHADE_SURFACE_INDIRECT_LIGHT);
-    continue_path_label = integrate_surface_volume_only_bounce(state, &sd);
+      PROFILING_EVENT(PROFILING_SHADE_SURFACE_INDIRECT_LIGHT);
+      continue_path_label = integrate_surface_volume_only_bounce(state, &sd);
+    }
   }
 
-  if (continue_path_label & LABEL_TRANSMIT) {
-    /* Enter/Exit volume. */
-    volume_stack_enter_exit<false>(kg, state, &sd);
+  if constexpr (!simple_surface) {
+    if (continue_path_label & LABEL_TRANSMIT) {
+      /* Enter/Exit volume. */
+      volume_stack_enter_exit<false>(kg, state, &sd);
+    }
   }
 #endif
 
   return continue_path_label;
 }
 
-template<DeviceKernel current_kernel>
+template<DeviceKernel current_kernel, bool simple_surface = false>
 ccl_device_forceinline void integrator_shade_surface_next_kernel(IntegratorState state)
 {
-  if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SUBSURFACE) {
-    integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SUBSURFACE);
+  if constexpr (!simple_surface) {
+    if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SUBSURFACE) {
+      integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SUBSURFACE);
+      return;
+    }
   }
-  else {
-    kernel_assert(INTEGRATOR_STATE(state, ray, tmax) != 0.0f);
-    integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
-  }
+  kernel_assert(INTEGRATOR_STATE(state, ray, tmax) != 0.0f);
+  integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
 }
 
 template<uint64_t node_feature_mask = KERNEL_FEATURE_NODE_MASK_SURFACE &
                                       ~KERNEL_FEATURE_NODE_RAYTRACE,
-         DeviceKernel current_kernel = DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE>
+         DeviceKernel current_kernel = DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE,
+         bool simple_surface = false>
 ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
                                                      IntegratorState state,
                                                      ccl_global float *ccl_restrict render_buffer)
 {
-  const int continue_path_label = integrate_surface<node_feature_mask>(kg, state, render_buffer);
+  const int continue_path_label = integrate_surface<node_feature_mask, simple_surface>(
+      kg, state, render_buffer);
   if (continue_path_label == LABEL_CACHE_MISS) {
     integrator_path_cache_miss_sorted(state, current_kernel);
     return;
@@ -931,17 +1078,19 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
 
 #ifdef __MNEE__
   /* Cleanup MNEE flag and shadow path if it was not reused for shadow trace. */
-  if ((kernel_data.kernel_features & KERNEL_FEATURE_MNEE) &&
-      (INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_SAMPLED))
-  {
-    INTEGRATOR_STATE_WRITE(state, path, mnee) &= ~PATH_MNEE_SAMPLED;
-
-    const IntegratorShadowState shadow_state = integrator_state_get_mnee_shadow_state(state);
-    if (INTEGRATOR_STATE(shadow_state, shadow_path, queued_kernel) ==
-        DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING)
+  if constexpr (!simple_surface) {
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_MNEE) &&
+        (INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_SAMPLED))
     {
-      integrator_shadow_path_terminate(shadow_state,
-                                       DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING);
+      INTEGRATOR_STATE_WRITE(state, path, mnee) &= ~PATH_MNEE_SAMPLED;
+
+      const IntegratorShadowState shadow_state = integrator_state_get_mnee_shadow_state(state);
+      if (INTEGRATOR_STATE(shadow_state, shadow_path, queued_kernel) ==
+          DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING)
+      {
+        integrator_shadow_path_terminate(shadow_state,
+                                         DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING);
+      }
     }
   }
 #endif
@@ -954,14 +1103,24 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
 #ifdef __SHADOW_LINKING__
   /* No need to cast shadow linking rays at a transparent bounce: the lights will be accumulated
    * via the main path in this case. BSSRDF bounces continue with intersect_subsurface. */
-  if ((continue_path_label & (LABEL_TRANSPARENT | LABEL_SUBSURFACE_SCATTER)) == 0) {
-    if (shadow_linking_schedule_intersection_kernel<current_kernel>(kg, state)) {
-      return;
+  if constexpr (!simple_surface) {
+    if ((continue_path_label & (LABEL_TRANSPARENT | LABEL_SUBSURFACE_SCATTER)) == 0) {
+      if (shadow_linking_schedule_intersection_kernel<current_kernel>(kg, state)) {
+        return;
+      }
     }
   }
 #endif
 
-  integrator_shade_surface_next_kernel<current_kernel>(state);
+  integrator_shade_surface_next_kernel<current_kernel, simple_surface>(state);
+}
+
+ccl_device_forceinline void integrator_shade_surface_simple(
+    KernelGlobals kg, IntegratorState state, ccl_global float *ccl_restrict render_buffer)
+{
+  integrator_shade_surface<KERNEL_FEATURE_NODE_MASK_SURFACE_SIMPLE,
+                           DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE,
+                           true>(kg, state, render_buffer);
 }
 
 ccl_device_forceinline void integrator_shade_surface_raytrace(

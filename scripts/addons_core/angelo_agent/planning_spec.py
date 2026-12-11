@@ -46,12 +46,10 @@ _LIST = {"type": "array", "items": _TEXT}
 PLAN_TOOLS = [{
     "name": TOOL_NAME,
     "description": (
-        "Plan mode, only when the person wants to plan, research or discuss approaches before building. START makes "
-        "this chat read only now: research and inspect (web, scene, views), ask in chat if needed. PROPOSE ends the "
-        "planning turn: 1-3 approaches with steps, risks and an estimate, the recommended one's index, open "
-        "questions. Angelo shows it as a card; the person's Go on it switches to building and sends the chosen "
-        "approach. PROPOSE needs plan mode. Limits: summary 600 chars, title 80, estimate 80, each step, risk and "
-        "question 240; at most 12 steps, 6 risks, 5 questions. " + fields_by_action()),
+        "Plan mode, only when user wants to plan/research before building. START makes chat read only (inspect web/"
+        "scene/views, ask in chat). PROPOSE (needs plan mode) ends turn with 1-3 approaches (steps, risks, estimate), "
+        "recommended index, questions; user's Go on card switches to building. Limits: summary 600, title/estimate 80, "
+        "step/risk/question 240; <=12 steps, 6 risks, 5 questions. " + fields_by_action()),
     "inputSchema": {"type": "object", "properties": {
         "action": {"type": "string", "enum": list(ACTIONS)},
         "summary": _TEXT,

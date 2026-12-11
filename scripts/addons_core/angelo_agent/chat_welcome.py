@@ -220,7 +220,7 @@ def draw_empty(state, ui, width, height, floor, size, connected):
     state["welcome_fit"] = dict(tip=bool(tip), blocks=len(blocks), subtitle_lines=len(subtitle), overflow=overflow)
     state["drawn_tip"] = (first_run.TIP, first_run.TIP_URL) if tip else None
     start = chat_welcome_scroll.first_baseline(height, floor, min(21, size + 5))
-    y = start + offset if overflow else min(max(min(height * 0.62, start), floor + total()), start)
+    y = start + offset if overflow else min(max(min(height * 0.62, start), floor + total() + 40), start)
     state["welcome_fit"].update(ceiling=height, top=y + min(21, size + 5), baseline=y, start=y - offset,
                                 heading_size=min(21, size + 5), heading=heading[:1])   # start: unscrolled.
     first_hit = len(hits)

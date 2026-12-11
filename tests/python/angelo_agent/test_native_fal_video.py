@@ -99,7 +99,8 @@ class CapabilityTableTests(unittest.TestCase):
                 self.assertTrue(SCHEMAS[endpoint]["requests"].startswith(app))
 
     def test_duration_types_follow_each_schema(self):
-        expected = {"seedance-2.0": "5", "veo-3.1": "6s", "h3-max": 5.0, "wan-3.0": 5, "kling-o3-pro": "5"}
+        expected = {"seedance-2.0": "5", "veo-3.1": "6s", "h3-max": 5.0, "wan-3.0": 5, "happy-wan": 5,
+                    "happy-wan-prime": 5, "kling-o3-pro": "5"}
         for model, value in expected.items():
             with self.subTest(model=model):
                 options = dict(fal_models.defaults(model), duration=6 if model == "veo-3.1" else 5)
@@ -227,7 +228,8 @@ class HandleTests(unittest.TestCase):
 class ReferenceVideoTests(unittest.TestCase):
     def test_models_that_take_a_reference_video_send_it_in_their_own_field(self):
         expected = {"seedance-2.0": "video_urls", "seedance-2.5": "video_urls", "h3-max": "reference_video_urls",
-                    "wan-3.0": "reference_video_urls"}
+                    "wan-3.0": "reference_video_urls", "happy-wan": "reference_video_urls",
+                    "happy-wan-prime": "reference_video_urls"}
         for model, field in expected.items():
             with self.subTest(model=model):
                 endpoint, body = fal_models.request(model, "Follow this camera move", {}, videos=["https://v3b.fal.media/m.mp4"])
@@ -241,6 +243,11 @@ class ReferenceVideoTests(unittest.TestCase):
         seconds = {"duration": 5, "resolution": "720p", "reference_video_seconds": 4.0}
         self.assertAlmostEqual(flow_prices.estimate("fal_api", "seedance-2.0", seconds), round(0.3034 * 0.6 * 9, 4))
         self.assertAlmostEqual(flow_prices.estimate("fal_api", "wan-3.0", seconds), 0.5)
+        self.assertAlmostEqual(flow_prices.estimate("fal_api", "happy-wan", dict(seconds, reference_video_seconds=5.0)), 1.0)
+        self.assertAlmostEqual(flow_prices.estimate("fal_api", "happy-wan-prime",
+                                                    dict(seconds, reference_video_seconds=5.0)), 1.12)
+        self.assertIsNone(flow_prices.estimate("fal_api", "happy-wan", dict(seconds, reference_video_seconds=-1)))
+        self.assertIsNone(flow_prices.estimate("fal_api", "happy-wan-prime", dict(seconds, reference_video_seconds=-1)))
         self.assertIsNone(flow_prices.estimate("fal_api", "h3-max", dict(seconds, resolution="768P")))
         self.assertIsNone(flow_prices.estimate("fal_api", "seedance-2.0", dict(seconds, reference_video_seconds=-1)),
                           "an unreadable length is unknown, never guessed")
@@ -260,7 +267,11 @@ class PriceTests(unittest.TestCase):
                  ("kling-o3-pro", {"duration": 10, "audio": True}, 0, 1.4),
                  ("h3-max", {"duration": 6, "resolution": "768P"}, 0, 0.48),
                  ("h3-max-turbo", {"duration": 6, "resolution": "768P"}, 2, 0.30),
-                 ("wan-3.0", {"duration": 4, "resolution": "480p"}, 0, 0.2)]
+                 ("wan-3.0", {"duration": 4, "resolution": "480p"}, 0, 0.2),
+                 ("happy-wan", {"duration": 45, "resolution": "1080p"}, 0, 9.0),
+                 ("happy-wan-prime", {"duration": 5, "resolution": "480p"}, 0, 0.34),
+                 ("happy-wan-prime", {"duration": 5, "resolution": "720p"}, 0, 0.70),
+                 ("happy-wan-prime", {"duration": 5, "resolution": "1080p"}, 0, 1.40)]
         for model, options, references, usd in cases:
             for mode in ("fal_api", "fal_team"):
                 with self.subTest(model=model, mode=mode):

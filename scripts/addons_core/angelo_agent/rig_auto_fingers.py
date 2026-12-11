@@ -115,3 +115,99 @@ def fit(bones, maps, part, measured):
             continue
         for bone in chain:
             part[bone] = name
+
+
+def _finger_runs(w_f, length):
+    """Detect 4 separated finger clusters along the palm-across axis in the distal finger band."""
+    w_lo, w_hi = float(w_f.min()), float(w_f.max())
+    span = w_hi - w_lo
+    if span < 0.12 * length:
+        return None, None
+    bins = max(24, min(96, int(np.ceil(span / max(0.008 * length, 1e-4)))))
+    hist, edges = np.histogram(w_f, bins=bins, range=(w_lo, w_hi))
+    peak = float(np.percentile(hist[hist > 0], 75)) if np.any(hist > 0) else 0.0
+    if peak < 2.0:
+        return None, None
+    for frac in (0.12, 0.22, 0.32):
+        occ = hist >= max(2.0, frac * peak)
+        padded = np.concatenate([[False], occ, [False]])
+        cuts = np.flatnonzero(padded[1:] != padded[:-1])
+        runs = [(int(a), int(b) - 1) for a, b in zip(cuts[::2], cuts[1::2]) if hist[a:b].sum() >= 6]
+        if len(runs) == 4:
+            return runs, edges
+    return None, None
+
+
+def hand_geometry(body, wrist, tip, side):
+    """Measure palm plane (across, dorsal), dorsal arch, and separated 5-finger shafts when present."""
+    vec = tip - wrist
+    length = float(np.linalg.norm(vec))
+    if length < 1e-4:
+        return None
+    along = vec / length
+    rel = body.points - wrist
+    u = rel @ along
+    perp = rel - np.outer(u, along)
+    pdist = np.linalg.norm(perp, axis=1)
+    hmask = (u >= 0.04 * length) & (u <= 1.04 * length) & (pdist <= 0.78 * length)
+    if int(np.count_nonzero(hmask)) < 24:
+        return None
+    u_h, perp_h, pts_h = u[hmask], perp[hmask], body.points[hmask]
+    palm_m = (u_h >= 0.12 * length) & (u_h <= 0.52 * length)
+    p_perp = perp_h[palm_m] if int(np.count_nonzero(palm_m)) >= 12 else perp_h
+    centred = p_perp - p_perp.mean(axis=0)
+    vals, vecs = np.linalg.eigh(centred.T @ centred)
+    if vals[-1] <= 1e-12 or vals[-2] <= 1e-12:
+        return None
+    across = vecs[:, -1]
+    across -= float(across @ along) * along
+    across /= max(float(np.linalg.norm(across)), 1e-12)
+    if float(across @ np.array([0.0, 1.0, 0.0])) < 0.0:
+        across = -across
+    dorsal = side * np.cross(along, across)
+    dorsal /= max(float(np.linalg.norm(dorsal)), 1e-12)
+    k_band = (u_h >= 0.42 * length) & (u_h <= 0.56 * length)
+    arch = float(np.median((pts_h[k_band] - wrist) @ dorsal)) if int(np.count_nonzero(k_band)) >= 6 else 0.0
+    # Detect separated 4 fingers past the inter-finger webbing (0.65..0.90 L).
+    f_band = (u_h >= 0.65 * length) & (u_h <= 0.90 * length)
+    fingers = None
+    if int(np.count_nonzero(f_band)) >= 32:
+        w_f = (pts_h[f_band] - wrist) @ across
+        runs, edges = _finger_runs(w_f, length)
+        if runs is not None:
+            all_w = (pts_h - wrist) @ across
+            all_d = (pts_h - wrist) @ dorsal
+            fingers = {}
+            idx_edge = edges[runs[0][0]]
+            for digit, (a, b) in zip(("INDEX", "MIDDLE", "RING", "PINKY"), runs):
+                lo_e, hi_e = edges[a], edges[b + 1]
+                cm = (u_h >= 0.50 * length) & (all_w >= lo_e) & (all_w <= hi_e)
+                if int(np.count_nonzero(cm)) < 6:
+                    continue
+                c_u = u_h[cm]
+                w_c = float(np.median(all_w[cm]))
+                near_k = cm & (u_h <= 0.68 * length)
+                d_k = float(np.median(all_d[near_k])) if np.any(near_k) else arch
+                tip_u = float(np.percentile(c_u, 98))
+                t_sub = cm & (u_h >= tip_u - 0.06 * length)
+                d_t = float(np.median(all_d[t_sub])) if np.any(t_sub) else d_k
+                fingers[digit] = (
+                    wrist + 0.48 * length * along + w_c * across + d_k * dorsal,
+                    wrist + tip_u * along + w_c * across + d_t * dorsal,
+                )
+            # Thumb: cluster on the -across side beyond index outer edge.
+            tm = (u_h >= 0.05 * length) & (u_h <= 0.80 * length) & (all_w < idx_edge - 0.035 * length)
+            if int(np.count_nonzero(tm)) >= 12:
+                t_pts = pts_h[tm]
+                dist_w = np.linalg.norm(t_pts - wrist, axis=1)
+                far = t_pts[dist_w >= float(np.percentile(dist_w, 90))]
+                t_tip = np.median(far, axis=0)
+                t_dir = t_tip - wrist
+                t_dir /= max(float(np.linalg.norm(t_dir)), 1e-12)
+                t_proj = (t_pts - wrist) @ t_dir
+                near = t_pts[t_proj <= float(np.percentile(t_proj, 22))]
+                t_base = np.median(near, axis=0)
+                fingers["THUMB"] = (t_base, t_tip)
+            if len(fingers) < 4:
+                fingers = None
+    return {"across": across, "dorsal": dorsal, "arch": arch, "fingers": fingers}

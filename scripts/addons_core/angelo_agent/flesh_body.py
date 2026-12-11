@@ -63,23 +63,82 @@ def _rest_arrays(mesh):
 
 
 def measure_thickness(mesh):
-    """Each vertex's thickness through the body at rest: the distance along its inward normal to the far side, kept
-    within the body's median bounds and smoothed. Returns (per-vertex thickness, median thickness, median edge)."""
+    """Each vertex's thickness through the body at rest via a cavity-aware 5-ray inward cone,
+    kept within the body's median bounds and smoothed. Returns (per-vertex thickness, median, median_edge)."""
     co, normals, edges = _rest_arrays(mesh)
     polygons = [tuple(p.vertices) for p in mesh.polygons]
     tree = BVHTree.FromPolygons(co.tolist(), polygons, all_triangles=False)
     lengths = np.linalg.norm(co[edges[:, 0]] - co[edges[:, 1]], axis=1) if len(edges) else np.zeros(1)
     median_edge = float(np.median(lengths)) if len(lengths) else 0.0
+    n_verts = len(co)
+    local_edge = np.full(n_verts, median_edge, dtype=np.float64)
+    if len(edges) and n_verts:
+        deg = np.bincount(edges.ravel(), minlength=n_verts).astype(np.float64)
+        esum = np.zeros(n_verts, dtype=np.float64)
+        np.add.at(esum, edges[:, 0], lengths)
+        np.add.at(esum, edges[:, 1], lengths)
+        local_edge = np.where(deg > 0.0, esum / np.maximum(deg, 1.0), median_edge)
+
     start = max(median_edge * 0.01, 1e-7)
     found = []
+    cavity_exit = np.zeros(n_verts, dtype=bool)
     ray_cast = tree.ray_cast
-    for point, normal in zip(co.tolist(), normals.tolist()):
-        direction = (-normal[0], -normal[1], -normal[2])
-        origin = (point[0] + direction[0] * start, point[1] + direction[1] * start, point[2] + direction[2] * start)
-        hit = ray_cast(origin, direction)
-        found.append(hit[3] + start if hit[0] is not None else None)
+    for idx, (point, normal) in enumerate(zip(co.tolist(), normals.tolist())):
+        dx, dy, dz = -normal[0], -normal[1], -normal[2]
+        nlen = (dx * dx + dy * dy + dz * dz) ** 0.5
+        if nlen < 1e-6:
+            found.append(None)
+            continue
+        dx, dy, dz = dx / nlen, dy / nlen, dz / nlen
+        # Build orthonormal tangent pair (t1, t2) for a 5-ray ~23 deg inward cone
+        rx, ry, rz = (0.0, 0.0, 1.0) if abs(dz) < 0.85 else (1.0, 0.0, 0.0)
+        t1x, t1y, t1z = dy * rz - dz * ry, dz * rx - dx * rz, dx * ry - dy * rx
+        t1l = (t1x * t1x + t1y * t1y + t1z * t1z) ** 0.5
+        t1x, t1y, t1z = t1x / t1l, t1y / t1l, t1z / t1l
+        t2x, t2y, t2z = dy * t1z - dz * t1y, dz * t1x - dx * t1z, dx * t1y - dy * t1x
+        cone = [(dx, dy, dz)]
+        for sx, sy, sz in ((t1x, t1y, t1z), (-t1x, -t1y, -t1z), (t2x, t2y, t2z), (-t2x, -t2y, -t2z)):
+            vx, vy, vz = dx + 0.42 * sx, dy + 0.42 * sy, dz + 0.42 * sz
+            vl = (vx * vx + vy * vy + vz * vz) ** 0.5
+            cone.append((vx / vl, vy / vl, vz / vl))
+        le = max(float(local_edge[idx]), start)
+        thin_thr, cav_span = 4.5 * le, 12.0 * le
+        samples = []
+        n_exiting = 0
+        px, py, pz = point
+        for rdx, rdy, rdz in cone:
+            hit = ray_cast((px + rdx * start, py + rdy * start, pz + rdz * start), (rdx, rdy, rdz))
+            if hit[0] is None:
+                continue
+            d_ray = hit[3] + start
+            exiting_wall = (hit[1][0] * rdx + hit[1][1] * rdy + hit[1][2] * rdz) > 0.05
+            if exiting_wall:
+                n_exiting += 1
+            if exiting_wall and d_ray < thin_thr:
+                h1 = hit[0]
+                hit2 = ray_cast((h1[0] + rdx * start, h1[1] + rdy * start, h1[2] + rdz * start), (rdx, rdy, rdz), cav_span)
+                if hit2[0] is not None and (hit2[1][0] * rdx + hit2[1][1] * rdy + hit2[1][2] * rdz) < -0.10:
+                    h2 = hit2[0]
+                    hit3 = ray_cast((h2[0] + rdx * start, h2[1] + rdy * start, h2[2] + rdz * start), (rdx, rdy, rdz))
+                    if hit3[0] is not None:
+                        h3 = hit3[0]
+                        d3 = ((h3[0] - px) ** 2 + (h3[1] - py) ** 2 + (h3[2] - pz) ** 2) ** 0.5
+                        if d3 > d_ray:
+                            d_ray = d3
+            samples.append(d_ray)
+        if samples:
+            samples.sort()
+            found.append(samples[len(samples) // 2])
+            cavity_exit[idx] = n_exiting > 0
+        else:
+            found.append(None)
+
     values, median = logic.clamp_thickness(found)
     values = np.asarray(values, dtype=np.float64)
+    if median > 0.0 and len(values):
+        edge_floor = np.minimum(median * 0.65, 4.0 * local_edge)
+        values = np.where(cavity_exit & (values < edge_floor) & (values < 0.45 * median), edge_floor, values)
+        values = np.clip(values, median * logic.THICKNESS_MIN_RATIO, median * logic.THICKNESS_MAX_RATIO)
     if len(edges) and len(values):
         values = _smooth(values, edges, logic.THICKNESS_SMOOTH_PASSES)
     return values, median, median_edge

@@ -1,0 +1,255 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Staged typed scene-program kernels for profile-free avatar clothing refit.
+
+Runs strictly on disposable staged IDs owned by ``StagedActionContext``. Every deliberate refusal
+raises ``RefusalError(message, code=...)`` (never unclassified plain exceptions).
+"""
+
+from .action_budget import _modifier_bound, _update_stage
+from .action_context import _mesh, _readback
+from .cloth_refit_clipping import detect_and_fix_clipping
+from .cloth_refit_export import export_garment_setup
+from .cloth_refit_ops import run_avatar_refit
+from .cloth_refit_spec import (
+    MAX_BODY_VERTS,
+    MAX_GARMENT_VERTS,
+    cloth_refit_writes_body,
+    mask_group_name,
+    mask_modifier_name,
+    refit_shape_key_name,
+    toggle_property_name,
+)
+from .cloth_refit_weights import find_body_armature
+from .refusal_codes import RefusalError
+from .shape_key_ops import _require_private_keys, _stage_identity_map
+
+
+def _check_not_linked_or_override(obj, label):
+    if obj is None:
+        return
+    sk = getattr(obj.data, "shape_keys", None) if obj.type == "MESH" else None
+    for blk in (obj, obj.data, sk):
+        if blk is not None and (blk.library is not None or getattr(blk, "override_library", None) is not None):
+            raise RefusalError("%s %r comes from a linked or overridden library" % (label, obj.name), code="UNSUPPORTED")
+
+
+def _resolve_armature(context, params, body_obj, kind):
+    if params.get("armature") is not None:
+        arm = context.resolve(params["armature"])
+        if arm.type != "ARMATURE":
+            raise RefusalError("%s armature must resolve to an ARMATURE object" % kind, code="VALIDATION")
+        return arm
+    return find_body_armature(body_obj)
+
+
+def _live_name(context, ref, fallback_obj):
+    if not ref:
+        return fallback_obj.name
+    return context.extras.get("live_names", {}).get(ref, fallback_obj.name)
+
+
+def apply_cloth_refit_avatar(context, obj, operation):
+    """Staged kernel for ``cloth_refit_avatar``: profile-free align + XPBD collision + weight repaint."""
+    params = operation["parameters"]
+    _mesh(context, obj)
+    _require_private_keys(context, obj)
+    _check_not_linked_or_override(obj, "cloth_refit_avatar target")
+
+    body_obj = context.resolve(params["body_object"])
+    _mesh(context, body_obj, readonly=True)
+    src_body = None
+    if params["source_body"] is not None:
+        src_body = context.resolve(params["source_body"])
+        _mesh(context, src_body, readonly=True)
+    arm_obj = _resolve_armature(context, params, body_obj, "cloth_refit_avatar")
+
+    if len(obj.data.vertices) > MAX_GARMENT_VERTS:
+        raise RefusalError("cloth_refit_avatar garment exceeds %d vertex budget" % MAX_GARMENT_VERTS, code="LIMIT_EXCEEDED")
+    if len(body_obj.data.vertices) > MAX_BODY_VERTS:
+        raise RefusalError("cloth_refit_avatar body_object exceeds %d vertex budget" % MAX_BODY_VERTS, code="LIMIT_EXCEEDED")
+    if len(obj.data.vertices) < 3 or len(body_obj.data.vertices) < 4 or len(body_obj.data.polygons) == 0:
+        raise RefusalError("cloth_refit_avatar requires valid garment and body mesh geometry with faces", code="VALIDATION")
+
+    live_body = _live_name(context, params["body_object"], body_obj)
+    try:
+        res = run_avatar_refit(
+            obj, body_obj,
+            source_body=src_body, armature_obj=arm_obj,
+            align_mode=params["align_mode"],
+            match_rest_pose=params["match_rest_pose"],
+            clearance_mm=params["clearance_mm"],
+            ease_mm=params["ease_mm"],
+            hem_offset_mm=params["hem_offset_mm"],
+            stiffness=params["stiffness"],
+            bend_stiffness=params["bend_stiffness"],
+            sim_steps=params["sim_steps"],
+            pin_groups=params["pin_groups"],
+            transfer_weights=params["transfer_weights"],
+            weight_smooth_iters=params["weight_smooth_iters"],
+            preserve_rigid_islands=params["preserve_rigid_islands"],
+            max_bone_influences=params["max_bone_influences"],
+            store_as_shape_key=params["store_as_shape_key"],
+            shape_key_name=params["shape_key_name"],
+            avatar_label=live_body,
+            depsgraph=context.view_layer.depsgraph,
+            identity_map=_stage_identity_map(context),
+            stage_context=context,
+        )
+    except OverflowError as err:
+        raise RefusalError("cloth_refit_avatar: %s" % err, code="LIMIT_EXCEEDED") from err
+    except ValueError as err:
+        raise RefusalError("cloth_refit_avatar: %s" % err, code="VALIDATION") from err
+
+    _update_stage(context)
+    _modifier_bound(context, obj, prospective=True)
+    return _readback(obj, operation, **res)
+
+
+def apply_cloth_refit_clipping_fix(context, obj, operation):
+    """Staged kernel for ``cloth_refit_clipping_fix``: multi-pose clipping scan & automatic repair."""
+    params = operation["parameters"]
+    _mesh(context, obj)
+    _require_private_keys(context, obj)
+    _check_not_linked_or_override(obj, "cloth_refit_clipping_fix target")
+
+    writes_body = cloth_refit_writes_body("cloth_refit_clipping_fix", params)
+    body_obj = context.resolve(params["body_object"])
+    _mesh(context, body_obj, readonly=(not writes_body))
+    if writes_body:
+        _check_not_linked_or_override(body_obj, "cloth_refit_clipping_fix body_object")
+    arm_obj = _resolve_armature(context, params, body_obj, "cloth_refit_clipping_fix")
+
+    # L2-07: never pose a live, borrowed, or linked armature pre-commit!
+    if arm_obj is not None:
+        _check_not_linked_or_override(arm_obj, "cloth_refit_clipping_fix armature")
+        if arm_obj not in context.owned_ids:
+            raise RefusalError(
+                "cloth_refit_clipping_fix cannot pose an undeclared or borrowed armature: declare armature in parameters",
+                code="UNSUPPORTED",
+            )
+
+    if len(obj.data.vertices) > MAX_GARMENT_VERTS:
+        raise RefusalError("cloth_refit_clipping_fix garment exceeds %d vertex budget" % MAX_GARMENT_VERTS, code="LIMIT_EXCEEDED")
+    if len(body_obj.data.vertices) > MAX_BODY_VERTS:
+        raise RefusalError("cloth_refit_clipping_fix body_object exceeds %d vertex budget" % MAX_BODY_VERTS, code="LIMIT_EXCEEDED")
+    if len(obj.data.vertices) < 3 or len(body_obj.data.vertices) < 4 or len(body_obj.data.polygons) == 0:
+        raise RefusalError("cloth_refit_clipping_fix requires valid garment and body mesh geometry with faces", code="VALIDATION")
+
+    live_garment = _live_name(context, operation["target"], obj)
+    eff_mask_grp = mask_group_name(live_garment, params["mask_group"])
+    eff_mask_mod = mask_modifier_name(None, garment_name=live_garment)
+
+    try:
+        res = detect_and_fix_clipping(
+            context.scene, context.view_layer, body_obj, obj, arm_obj,
+            pose_profile=params["pose_profile"],
+            frame_start=params["frame_start"],
+            frame_end=params["frame_end"],
+            frame_step=params["frame_step"],
+            fix_mode=params["fix_mode"],
+            clearance_mm=params["clearance_mm"],
+            max_iterations=params["max_iterations"],
+            create_corrective_keys=params["create_corrective_keys"],
+            mask_covered_body=params["mask_covered_body"],
+            mask_group=eff_mask_grp,
+            mask_modifier=eff_mask_mod,
+            preserve_rigid_islands=params["preserve_rigid_islands"],
+            stage_context=context,
+        )
+    except OverflowError as err:
+        raise RefusalError("cloth_refit_clipping_fix: %s" % err, code="LIMIT_EXCEEDED") from err
+    except ValueError as err:
+        raise RefusalError("cloth_refit_clipping_fix: %s" % err, code="VALIDATION") from err
+
+    _update_stage(context)
+    writes = {}
+    body_ref = params["body_object"]
+    if writes_body and not body_ref.startswith("$") and res.get("masked_body_vertices", 0) > 0:
+        _modifier_bound(context, body_obj, prospective=True)
+        writes[body_ref] = ["object", "mesh", "modifiers", "vertex_groups", "kind:cloth_refit_clipping_fix"]
+    extra = {"writes": writes} if writes else {}
+    return _readback(obj, operation, **extra, **res)
+
+
+def apply_cloth_refit_export_toggle(context, obj, operation):
+    """Staged kernel for ``cloth_refit_export_toggle``: Shape Key export + body sync + toggle setup."""
+    params = operation["parameters"]
+    _mesh(context, obj)
+    _require_private_keys(context, obj)
+    _check_not_linked_or_override(obj, "cloth_refit_export_toggle target")
+
+    mode = params["export_mode"]
+    writes_body = cloth_refit_writes_body("cloth_refit_export_toggle", params)
+    body_obj = context.resolve(params["body_object"])
+    _mesh(context, body_obj, readonly=(not writes_body))
+    if writes_body:
+        _check_not_linked_or_override(body_obj, "cloth_refit_export_toggle body_object")
+    arm_obj = None
+    if params["armature"] is not None:
+        arm_obj = context.resolve(params["armature"])
+        if arm_obj.type != "ARMATURE":
+            raise RefusalError("cloth_refit_export_toggle armature must resolve to an ARMATURE object", code="VALIDATION")
+        if mode in ("TOGGLE", "BOTH"):
+            _check_not_linked_or_override(arm_obj, "cloth_refit_export_toggle armature")
+
+    live_garment = _live_name(context, operation["target"], obj)
+    live_body = _live_name(context, params["body_object"], body_obj)
+    try:
+        eff_sk_name = refit_shape_key_name(live_body, params["shape_key_name"], original_key=(mode == "ORIGINAL_KEY"))
+    except ValueError as err:
+        raise RefusalError("cloth_refit_export_toggle: %s" % err, code="VALIDATION") from err
+    eff_tog_prop = toggle_property_name(live_garment, params["toggle_property"])
+    eff_mask_grp = mask_group_name(live_garment, params["mask_group"])
+    eff_mask_mod = mask_modifier_name(params["mask_modifier"], garment_name=live_garment)
+
+    try:
+        res = export_garment_setup(
+            obj, body_obj, arm_obj,
+            export_mode=mode,
+            shape_key_name=eff_sk_name,
+            sync_body_shape_keys=params["sync_body_shape_keys"],
+            toggle_property=eff_tog_prop,
+            default_visible=params["default_visible"],
+            mask_covered_body=params["mask_covered_body"],
+            mask_group=eff_mask_grp,
+            mask_modifier=eff_mask_mod,
+            auto_detect_armature=(params["armature"] is not None),
+            depsgraph=context.view_layer.depsgraph,
+            identity_map=_stage_identity_map(context),
+            stage_context=context,
+        )
+    except OverflowError as err:
+        raise RefusalError("cloth_refit_export_toggle: %s" % err, code="LIMIT_EXCEEDED") from err
+    except ValueError as err:
+        raise RefusalError("cloth_refit_export_toggle: %s" % err, code="VALIDATION") from err
+
+    writes = {}
+    if mode in ("TOGGLE", "BOTH"):
+        ctrl_ref = params["armature"] if arm_obj is not None else params["body_object"]
+        ctrl_obj = arm_obj if arm_obj is not None else body_obj
+        context.extras.setdefault("cloth_refit_toggles", []).append({
+            "controller_ref": ctrl_ref,
+            "controller_uid": int(ctrl_obj.session_uid),
+            "garment_ref": operation["target"],
+            "garment_uid": int(obj.session_uid),
+            "body_ref": params["body_object"],
+            "body_uid": int(body_obj.session_uid),
+            "toggle_prop": eff_tog_prop,
+            "default_visible": bool(params["default_visible"]),
+            "mask_covered_body": bool(params["mask_covered_body"]),
+            "mask_group": eff_mask_grp,
+            "mask_modifier": eff_mask_mod,
+        })
+        body_ref = params["body_object"]
+        if not body_ref.startswith("$"):
+            _modifier_bound(context, body_obj, prospective=True)
+            writes[body_ref] = ["object", "mesh", "modifiers", "vertex_groups", "kind:cloth_refit_export_toggle"]
+        arm_ref = params.get("armature")
+        if arm_ref and not arm_ref.startswith("$"):
+            writes[arm_ref] = ["object", "kind:cloth_refit_export_toggle"]
+        res["controller"] = _live_name(context, ctrl_ref, ctrl_obj) if ctrl_ref else ctrl_obj.name
+
+    _update_stage(context)
+    extra = {"writes": writes} if writes else {}
+    return _readback(obj, operation, **extra, **res)

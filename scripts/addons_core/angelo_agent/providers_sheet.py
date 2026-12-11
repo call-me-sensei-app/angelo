@@ -18,14 +18,14 @@ import time
 import bpy
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard)
-from . import card_kit as kit, credential_binding, display_text, ui_kit_field as field
+from . import alibaba_models, card_kit as kit, connection_form, credential_binding, display_text, ui_kit_field as field
 from .card_kit import BaseCard
 from . import ui_tokens as tk
-from .provider_registry import CODING, GENAI, PROVIDER_NAMES
+from .provider_registry import CODING, GENAI, PROVIDER_NAMES, is_mcp
 from .ui_text import iface_, n_
 
 POLL = 0.4
-CHECK_SECONDS = 180
+CHECK_SECONDS = 610
 
 
 class ConnectionSheet(BaseCard):
@@ -45,28 +45,25 @@ class ConnectionSheet(BaseCard):
         self.provider = record["provider"] if record else provider or self._providers()[0][0]
         self.method = record["method"] if record else method or "SUBSCRIPTION"
         self.name = field.FieldState(text=record["name"] if record else "")
-        self._key_route = None
+        self.workspace = field.WatchedField(text=(record.get("workspace_id") or "") if record else "", on_text=self._on_workspace_text)
+        self.region = (record.get("region") or alibaba_models.DEFAULT_REGION) if record else alibaba_models.DEFAULT_REGION
+        self._key_route = self._key_target = None
         self.key = field.WatchedField(secret=True, on_text=self._on_key_text)
+        self.secret = field.WatchedField(secret=True, on_text=self._on_key_text)
         self.model = field.FieldState(text=(record.get("model") or "") if record else "")
         self.remember = saved_keys_ui.is_remembered(record["id"]) is not False if record else True
-        # None: ticked only while this provider's sign-in is found here (_default_reuse); a caller or a click decides
-        # otherwise (a found sign-in's own form passes True).
         self.reuse_chosen, self.reuse = reuse_existing is not None, bool(reuse_existing)
         self.advanced = bool(self.model.text)
-        self.select_open, self.highlight = False, None
-        self.status = None        # (notice kind, title, body)
-        self.record_id = ""
-        self._retry_signin = False
-        self.started = 0.0
-        self.animated = False
-        self._version = 0
+        self.select_open = self.region_open = self._retry_signin = self.animated = False
+        self.highlight = self.status = None
+        self.record_id, self.started, self._version = "", 0.0, 0
         self._fix_method()
-        self._key_target = None
 
     # -- data ----------------------------------------------------------------------------------------------
     def _providers(self):
         from .provider_registry import provider_choice_items
-        return [(item[0], item[1]) for item in provider_choice_items(self.group)]
+        from .providers_page_groups import provider_dropdown_label
+        return [(item[0], provider_dropdown_label(self.group, item[0], item[1])) for item in provider_choice_items(self.group)]
 
     def _methods(self):
         from . import ui
@@ -109,49 +106,73 @@ class ConnectionSheet(BaseCard):
             self.method = supported[0]
 
     def _route(self):
-        """Normalized destination + auth route for the sheet's current provider/method, or None."""
         if self.connection_id:
             from . import ui
             record = ui.connections().records.get(self.connection_id)
-            return credential_binding.provider_route(record["mode"]) if record else None
-        return credential_binding.form_route(self.group, self.provider, self.method)
+            return credential_binding.record_route(record) if record else None
+        return credential_binding.form_route(self.group, self.provider, self.method, workspace_id=getattr(getattr(self, "workspace", None), "text", ""), region=getattr(self, "region", ""))
+
+    def _has_secret(self):
+        sec = getattr(self, "secret", None)
+        return bool((self.key.text or "").strip() or (sec is not None and (sec.text or "").strip()))
+
+    def _on_workspace_text(self, _value):
+        if self._has_secret():
+            self.wipe()
+            self._key_target = None
 
     def _on_key_text(self, value):
-        if not (value or "").strip():
+        if getattr(self, "_wiping", False):
+            return
+        if not (value or "").strip() and not self._has_secret():
             self._key_route = None
             return
         route = self._route()
         if self._key_route is None:
             self._key_route = route
         elif self._key_route != route:
-            # Destination changed out from under a buffered key: drop it rather than rebind it.
-            self.wipe()
+            self.wipe()   # Destination changed out from under a buffered key: drop it rather than rebind it.
 
     def version(self):
         from . import native_suggestions, ui
         found = native_suggestions.reuse_by_default(self.provider, ui._authentication.status)  # A check that finishes.
-        return (self._version, self.key.text, self.name.text, self.model.text, self.key.editing, self.name.editing,
-                self.model.editing, self.key.revealed, self.key.cursor, self.name.cursor, self.model.cursor,
-                self.select_open, self.highlight, found)
+        sec = getattr(self, "secret", None)
+        return (self._version, self.key.text, sec.text if sec else "", self.name.text, self.model.text,
+                self.workspace.text, self.region, self.key.editing, sec.editing if sec else False, self.name.editing,
+                self.model.editing, self.workspace.editing, self.key.revealed, sec.revealed if sec else False,
+                self.key.cursor, sec.cursor if sec else None, self.name.cursor, self.model.cursor,
+                self.workspace.cursor, self.select_open, self.region_open, self.highlight, found)
 
     def _changed(self, host):
         self._version += 1
         host.redraw()
 
     def _fields(self):
-        return {"name": self.name, "key": self.key, "model": self.model}
+        fields = {"name": self.name, "key": self.key, "model": self.model}
+        if self._mode() in connection_form.PAIR_MODES and getattr(self, "secret", None) is not None:
+            fields["secret"] = self.secret
+        if self._mode() == "model_studio_api" and hasattr(self, "workspace"):
+            fields["workspace"] = self.workspace
+        return fields
 
     def _end_editing(self):
         for state in self._fields().values():
             state.editing = False
 
     def _close_select(self):
-        self.select_open, self.highlight = False, None
+        self.select_open = self.region_open = False
+        self.highlight = None
 
     def wipe(self):
-        """Forget the typed key and its bound route (destination change, committed save, cancel, close, file load)."""
-        self._key_route = None
-        self.key.text, self.key.cursor, self.key.revealed = "", None, False
+        """Forget typed keys and bound route (destination change, committed save, cancel, close, file load)."""
+        self._wiping = True
+        try:
+            for fld in (self.key, getattr(self, "secret", None)):
+                if fld is not None:
+                    fld.text, fld.cursor, fld.revealed = "", None, False
+            self._key_route = self._key_target = None
+        finally:
+            self._wiping = False
 
     # -- layout --------------------------------------------------------------------------------------------
     def layout(self, view, region_w, region_h, scale, ui):
@@ -188,20 +209,24 @@ class ConnectionSheet(BaseCard):
                 b.gap(14)
                 b.paragraph(iface_("Connect with"), 12.5)
                 b.gap(4)
-                b.segmented("method", [("SUBSCRIPTION", iface_("Subscription")), ("API_KEY", iface_("API key"))],
-                            self.method, width=b.inner)
+                sub_lbl = iface_("Subscription (MCP)") if self.group == GENAI else iface_("Subscription")
+                b.segmented("method", [("SUBSCRIPTION", sub_lbl), ("API_KEY", iface_("API key"))], self.method, width=b.inner)
         b.gap(14)
         b.text_field("field", "name", self.name, placeholder=provider, label=iface_("Name (optional)"))
+        connection_form.plan_workspace_fields(self, b, editing)
         if self._uses_key():
             from .provider_registry import plan_terms
             mode = self._mode()
             terms = plan_terms(mode) if mode else None
             b.gap(14)
-            hint = iface_("Leave blank to keep the current key") if editing else iface_("Paste your API key")
-            b.text_field("field", "key", self.key, placeholder=hint, label=iface_("API key"))
+            b.text_field("field", "key", self.key, placeholder=connection_form.key_placeholder(mode, editing),
+                         label=connection_form.key_label(mode, editing))
+            connection_form.plan_secret_field(self, b, mode, editing)
             b.gap(6)
             b.paragraph(iface_(terms["note"]) if terms else
                         iface_("API usage is billed to your {provider} account.", provider=provider), 12, tk.MUTED)
+            if (extra_hint := connection_form.key_hint(mode)):
+                b.paragraph(extra_hint, 12, tk.MUTED)
             if self._key_url():   # Where the provider issues keys, opened in the browser (only on a click).
                 b.gap(6)
                 b.buttons([], left=[("get_key", None, iface_("Get a {provider} key in your browser", provider=provider),
@@ -212,16 +237,15 @@ class ConnectionSheet(BaseCard):
                 b.paragraph(iface_(saved_keys_ui.TEXT.remember_description), 12, tk.MUTED)
             else:
                 b.paragraph(saved_keys_ui.unavailable_reason(), 12, tk.MUTED)
+        elif self._mode() and is_mcp(self._mode()):
+            from . import mcp_sessions
+            b.gap(8); b.paragraph(mcp_sessions.sheet_subscription_note(self._mode(), editing), 12, tk.MUTED)
         elif not editing:
-            b.gap(10)
-            b.checkbox("reuse", None, iface_("Use existing sign-in on this computer"), self.reuse)
-            note = self._subscription_note()
-            if note:
-                b.gap(4)
-                b.paragraph(note, 12, tk.MUTED)
+            b.gap(10); b.checkbox("reuse", None, iface_("Use existing sign-in on this computer"), self.reuse)
+            if (note := self._subscription_note()):
+                b.gap(4); b.paragraph(note, 12, tk.MUTED)
         else:
-            b.gap(8)
-            b.paragraph(iface_("Your subscription sign-in stays with its official runtime."), 12, tk.MUTED)
+            b.gap(8); b.paragraph(iface_("Your subscription sign-in stays with its official runtime."), 12, tk.MUTED)
         b.gap(12)
         b.disclosure("advanced", iface_("Advanced"), self.advanced)
         if self.advanced:
@@ -234,7 +258,7 @@ class ConnectionSheet(BaseCard):
             kind, title, body = self.status
             b.notice(kind, title, body)
         b.gap(18)
-        busy = bool(self.status and self.status[0] == "info")
+        busy = bool(self.status and self.status[0] in {"info", "success"})
         confirm = iface_("Save") if self.editing else iface_("Connect")
         b.buttons([("cancel", None, iface_("Close") if busy else iface_("Cancel"), "secondary", True),
                    ("submit", None, confirm, "primary", not busy)])
@@ -244,8 +268,7 @@ class ConnectionSheet(BaseCard):
 
     # -- actions -------------------------------------------------------------------------------------------
     def _target(self):
-        """The effective connection route this form targets; a key entered for one never moves to another."""
-        return (self.group, self.provider, self.method, self._mode())
+        return connection_form.sheet_target(self)
 
     def act(self, action, value, host):
         if action == "cancel":
@@ -271,6 +294,8 @@ class ConnectionSheet(BaseCard):
                 self.highlight = None
         elif action == "provider_close":
             self._close_select()
+        elif connection_form.sheet_region_act(self, action, value):
+            pass
         elif action == "provider" and not self.connection_id:
             self.select_open, self.highlight = False, None
             self._end_editing()
@@ -288,35 +313,29 @@ class ConnectionSheet(BaseCard):
                 state.editing = name == value
         elif action == "reveal":
             self._close_select()
-            self.key.revealed = not self.key.revealed
+            target = self._fields().get(value) or self.key
+            target.revealed = not target.revealed
         elif action == "paste":
             self._close_select()
             clip = (bpy.context.window_manager.clipboard or "").strip()
             target = self._fields().get(value) or self.key
             if clip:
                 field.paste(target, clip)
-                if target is self.key:
-                    self._key_target = self._target() if self.key.text else None
-        elif action == "remember":
+                if target in (self.key, getattr(self, "secret", None)):
+                    self._key_target = self._target() if self._has_secret() else None
+        elif action in {"remember", "reuse", "advanced", "submit", "get_key"}:
             self._close_select()
             self._end_editing()
-            self.remember = not self.remember
-        elif action == "reuse":
-            self._close_select()
-            self._end_editing()
-            self.reuse, self.reuse_chosen = not self.reuse, True
-        elif action == "advanced":
-            self._close_select()
-            self._end_editing()
-            self.advanced = not self.advanced
-        elif action == "submit":
-            self._close_select()
-            self._end_editing()
-            self.submit(host)
-        elif action == "get_key" and self._key_url():
-            self._close_select()
-            self._end_editing()
-            bpy.ops.wm.url_open(url=self._key_url())
+            if action == "remember":
+                self.remember = not self.remember
+            elif action == "reuse":
+                self.reuse, self.reuse_chosen = not self.reuse, True
+            elif action == "advanced":
+                self.advanced = not self.advanced
+            elif action == "submit":
+                self.submit(host)
+            elif self._key_url():
+                bpy.ops.wm.url_open(url=self._key_url())
         if self._target() != before:
             self.wipe()
             self._key_target = None
@@ -324,7 +343,7 @@ class ConnectionSheet(BaseCard):
         self._changed(host)
 
     def key_event(self, event, host):
-        if self.select_open:
+        if self.select_open or getattr(self, "region_open", False):
             return True   # Selection/dismissal of displayed or hidden pickers lives in card_kit.popover_key.
         editing = next((state for state in self._fields().values() if state.editing), None)
         if editing is None:
@@ -337,38 +356,38 @@ class ConnectionSheet(BaseCard):
             editing.editing = False
         elif result is None:
             return False
-        elif editing is self.key:
-            self._key_target = self._target() if self.key.text else None
+        elif editing in (self.key, getattr(self, "secret", None)):
+            self._key_target = self._target() if self._has_secret() else None
         self._changed(host)
         return True
 
     def submit(self, host):
         from . import connections, grant_hints, ui
-        if self.status and self.status[0] == "info":   # Its check is running (Connect disabled): Return does nothing.
+        if self.status and self.status[0] in {"info", "success"}:
             return
-        secret = self.key.text.strip()
+        sec_field = getattr(self, "secret", None)
+        secret = connection_form.combine_credential(self._mode(), self.key.text, sec_field.text if sec_field else "")
         if not self._uses_key() or getattr(self, "_key_target", None) not in (None, self._target()):
             self.wipe()
-            self._key_target = None
             secret = ""
+        if (ws_error := connection_form.sheet_validate_workspace(self)) is not None:
+            self.status = ws_error
+            return
         if self._uses_key() and not self.connection_id and not secret:
             self.status = ("error", iface_("Enter an API key to create this connection"), "")
             self.key.editing = True
             return
         if secret:
             try:
-                target = self._route()   # Bound at entry to this normalized destination + auth method.
-                entry = getattr(self, "_key_target", None)   # The connection target recorded at each key edit.
-                bound = getattr(self, "_key_route", None) or (
-                    credential_binding.provider_route(entry[3]) if entry and entry[3] else None)
-                secret = credential_binding.enforce_binding(
-                    secret, bound, target, mode=target["mode"] if target else self._mode())
+                secret = connection_form.enforce_sheet_key(self, secret)
             except ValueError as error:
                 self.status = ("error", iface_("This key can't be used"),
                                display_text.shown(error.args[0]) if error.args else "")
+                if sec_field is not None and self._mode() in connection_form.PAIR_MODES and self.key.text.strip() and not sec_field.text.strip():
+                    sec_field.editing = True
                 return
         from . import connection_access
-        if (refusal := connection_access.personal_refusal_now()) is not None:   # Before anything is saved: the
+        if (refusal := connection_access.personal_refusal_now(self.group)) is not None:   # Before anything is saved: the
             self.status = ("error", ui.shown(refusal), "")   # sheet says why (the one rule; 2.2.0 final audit).
             return
         existing = ui.connections().records.get(self.connection_id) if self.connection_id else None
@@ -376,14 +395,16 @@ class ConnectionSheet(BaseCard):
                             and (self._retry_signin or (not self.editing and not existing.get("reuse_native")
                                                         and not ui.connection_ready(existing))))
         error_status = None
+        self._cred_changed = bool(secret) or not self.editing or retry_signin
         with connections.capture_added() as added:
             try:
+                ws_kwargs = {"workspace_id": self.workspace.text.strip(), "region": self.region} if self._mode() == "model_studio_api" else {}
                 result = grant_guard.clicked(bpy.ops.angelo).new_connection(
                     'EXEC_DEFAULT', connection_id=self.connection_id,
                     group=self.group, provider=self.provider, method=self.method,
                     connection_name=self.name.text, api_key=secret,
                     remember_key=self.remember, model=self.model.text.strip(),
-                    reuse_existing=self.reuse)
+                    reuse_existing=self.reuse, **ws_kwargs)
             except RuntimeError as error:
                 result = {'CANCELLED'}
                 error_status = ("error", iface_("The connection was not saved"), str(error).strip().split("\n")[-1].strip())
@@ -446,30 +467,19 @@ class ConnectionSheet(BaseCard):
             self.status, self.animated = None, False
             host.close("done")
             return None
-        status = str(ui.connection_status(record))
-        if ui.connection_ready(record):
-            self.status, self.animated = ("success", iface_("It works. {name} is ready in the chat.", name=record["name"]), ""), False
-            self._changed(host)
-            host.after(1.2, lambda: host.close("done"))
-            return None
         identity = record["mode"] if record.get("reuse_native") else record["id"]
-        running = record["id"] in getattr(ui._api_connections, "running", ()) or identity in ui._authentication.running
-        if running and time.monotonic() - self.started < CHECK_SECONDS:
-            self.status, self.animated = ("info", iface_("Checking the connection…"), ui.shown(ui.connection_status(record))), True
-            self._changed(host)
-            host.after(POLL, lambda: self._check(host))
-            return None
-        self.animated = False
-        from .provider_registry import uses_key
-        if uses_key(record["mode"]):
-            self.status = ("error", iface_("The key didn't work"), ui.shown(ui.connection_status(record)) + " " +
-                           iface_("Paste a new key and connect again."))
+        running = ((record["id"] in getattr(ui._api_connections, "running", ()) or identity in ui._authentication.running)
+                   and time.monotonic() - self.started < CHECK_SECONDS)
+        action, self.status = connection_form.sheet_check_status(record, ui, running, editing=self.editing, cred_changed=getattr(self, "_cred_changed", True))
+        self.animated = action == "poll"
+        if action == "close":
+            self._changed(host); host.after(1.2, lambda: host.close("done")); return None
+        if action == "poll":
+            self._changed(host); host.after(POLL, lambda: self._check(host)); return None
+        if action == "error_key":
             self.key.editing = True
-        else:
-            self.status = ("warn", iface_("Not connected yet"), ui.shown(ui.connection_status(record)))
-        if status.startswith("Connected to "):
-            host.close("done")
-            return None
+        if str(ui.connection_status(record)).startswith("Connected to "):
+            host.close("done"); return None
         self._changed(host)
         return None
 

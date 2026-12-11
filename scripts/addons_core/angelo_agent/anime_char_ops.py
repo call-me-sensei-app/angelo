@@ -89,8 +89,8 @@ def apply_anime_character_base(context, operation):
     skin_mat = build_toon_material(
         context, f"{params['name'][:52]}_Skin", params['skin_color'],
         shadow_color=[params['skin_color'][0] * 0.84, params['skin_color'][1] * 0.72,
-                      params['skin_color'][2] * 0.78, float(params['skin_color'][3])],
-        rim_strength=0.18, shadow_size=0.66, shadow_smooth=0.05, fill_strength=0.45,
+                      params['skin_color'][2] * 0.76, float(params['skin_color'][3])],
+        rim_strength=0.16, shadow_size=0.62, shadow_smooth=0.05, fill_strength=0.78,
     )
     mesh.materials.append(skin_mat)
 
@@ -220,6 +220,7 @@ def apply_anime_character_check(context, obj, operation):
     garment_objs = [context.resolve(ref) for ref in params['garments']]
     for item in eye_objs + hair_objs + garment_objs:
         _mesh(context, item, readonly=True)
+    _update_stage(context)
     report = evaluate_anime_character_check(obj, eye_objs, hair_objs, garment_objs)
     return _readback(obj, operation, target_read_only=True, **report)
 

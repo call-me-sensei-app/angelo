@@ -1,7 +1,7 @@
 {
  "generated_by": "scripts/angelo/i18n/extract_pot.py",
  "upstream": {
-  "upstream/blender-v5.3-release": "ff0db3fb840473475958259d09c23a1ab7c1c41d",
+  "upstream/blender-v5.3-release": "d76c863a8a2d6d34d4d0e4efff0c03ea88d36981",
   "upstream/main": "3bb5f29bfd333cb96683ba2b77cad398f5cd8528"
  },
  "note": "Text Blender's own sources write that Blender's catalogues lack: never Angelo's to translate.",
@@ -115,6 +115,7 @@
   "Add a new brush to the main database",
   "Add a new camera to the main database",
   "Add a new channelbag to the strip, to contain animation channels for a specific slot",
+  "Add a new collection as a child of the scene collection",
   "Add a new collection to the main database",
   "Add a new color to the palette",
   "Add a new constraint that is a copy of the given one",
@@ -200,6 +201,7 @@
   "Add an existing layer as a mask to this layer",
   "Add an export handler to the collection",
   "Add an item at the end",
+  "Add as child of the active collection",
   "Add confirm & cancel buttons into a popup which will close the popup when pressed",
   "Add element to Color Ramp",
   "Add engine-specific stamp data to the result",
@@ -1780,6 +1782,7 @@
   "Removed modifier",
   "Removed tag",
   "Removes the operator from search results",
+  "Rename collection on creation",
   "Rename the property paths in the animation system, since properties are animated via string paths, it's needed to keep them valid after properties has been renamed",
   "Render engine",
   "Render engine supports being used for rendering previews of materials, lights and worlds",
@@ -2560,6 +2563,7 @@
   "aspect",
   "cell_size",
   "clear the text block",
+  "could not read asset Blender versions, 'bl_versions.until' field not in X.Y notation",
   "create new motion track in this movie clip",
   "curve",
   "data",

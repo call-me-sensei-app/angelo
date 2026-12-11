@@ -36,7 +36,7 @@ from angelo_agent.controller_external import external_send
 from angelo_agent.external_clients import AppRegistry
 from angelo_agent.external_host import ClientRegistry, ExternalHost
 from angelo_agent.external_mcp import Server
-from angelo_agent.external_mcp_tools import AGENT_NAMES, app_tools
+from angelo_agent.external_mcp_tools import AGENT_NAMES, ALL_NAMES, DIRECT_NAMES, PART_NAMES, app_tools
 from angelo_agent.managed_policy import Policy
 from angelo_agent.steering import STEER
 from test_native_external_cli_host import Environment, Executor
@@ -247,17 +247,18 @@ class AppTests(unittest.TestCase):
         self.assertEqual(init["serverInfo"]["name"], "angelo")
         self.assertNotIn("Blender MCP", init["instructions"], "Angelo never mentions another MCP server")
         names = {tool["name"] for tool in self.rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(names, AGENT_NAMES)
+        self.assertEqual(names, ALL_NAMES)
+        self.assertTrue(AGENT_NAMES < names and PART_NAMES < names and DIRECT_NAMES < names)
         self.assertEqual(self.rpc("tools/list", name="unknown")["result"]["tools"], [])
 
-    def test_an_app_can_never_call_a_tool(self):
-        result = self.call("angelo_execute_python", SCRIPT)
+    def test_blocked_tools_and_legacy_commands_are_refused(self):
+        # Workspace/private tools in DIRECT_EXCLUDED are never offered or runnable; legacy app_call/task stay gone.
+        result = self.call("angelo_write_file", {"path": "x.txt", "content": "hi"})
         self.assertTrue(result["isError"])
         self.host.pump()
         key = AppRegistry(self.state).key(self.name)
-        for request in ({"command": "call", "args": {"tool": "angelo_inspect_scene", "arguments": {}, "id": "x"}},
-                        {"command": "call", "args": {"tool": "angelo_create_cube", "arguments": {}, "id": "y",
-                                                     "presentation": "mcp"}},
+        for request in ({"command": "call", "args": {"tool": "angelo_write_file", "arguments": {}, "id": "x"}},
+                        {"command": "call", "args": {"tool": "angelo_context_folder_write", "arguments": {}, "id": "y"}},
                         {"command": "app_call", "args": {}}, {"command": "task", "args": {"action": "start"}}):
             value = cli_client.run(request, self.state, self.name, 10, key=key)
             self.assertIn(value["code"], {"refused", "invalid"}, request)

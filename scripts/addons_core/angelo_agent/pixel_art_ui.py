@@ -299,16 +299,25 @@ class ANGELO_OT_pixel_paint(bpy.types.Operator):
         return (space is not None and space.type == "VIEW_3D" and obj is not None and obj.type == "MESH"
                 and context.mode == "PAINT_TEXTURE")
 
+    def _track_apply(self, stroke):
+        base_apply = getattr(stroke, "apply", None)
+        if not callable(base_apply):
+            return
+        def _track(groups):
+            written = base_apply(groups)
+            for tile, (paint, _restore) in groups.items():
+                if paint:
+                    self._painted.setdefault(tile, set()).update(map(tuple, paint))
+            return written
+        stroke.apply = _track
+
     def invoke(self, context, event):
-        if (getattr(event, "alt", False) and not getattr(event, "ctrl", False) and not getattr(event, "shift", False)
-                and getattr(getattr(context.preferences, "inputs", None), "use_mouse_emulate_3_button", False)):
+        inputs = getattr(getattr(context, "preferences", None), "inputs", None)
+        if getattr(event, "alt", False) and not getattr(event, "ctrl", False) and not getattr(event, "shift", False) and getattr(inputs, "use_mouse_emulate_3_button", False):
             return {"PASS_THROUGH"}
-        self._stroke = None
-        if pp.texels is None:
-            self.report({"ERROR"}, rpt_(pp.NO_NATIVE))
-            return {"CANCELLED"}
-        if pp.texels.is_open():   # A second window cannot take over a stroke already in progress.
-            self.report({"ERROR"}, rpt_(pp.START_FAILED))
+        self._stroke, self._painted = None, {}
+        if pp.texels is None or pp.texels.is_open():
+            self.report({"ERROR"}, rpt_(pp.NO_NATIVE if pp.texels is None else pp.START_FAILED))
             return {"CANCELLED"}
         pp.last_stroke.clear()
         keep_open = False
@@ -321,8 +330,8 @@ class ANGELO_OT_pixel_paint(bpy.types.Operator):
             self._space = context.space_data.type
             coord = (event.mouse_region_x, event.mouse_region_y)
             colour = pp.ink(context) if mode in {"PENCIL", "FILL"} else (0.0, 0.0, 0.0, 0.0)
-            stroke = self._stroke = pp.Stroke(image, self.size, self.round_tip, self.pixel_perfect, colour,
-                                             repeat=pp.repeats(context))
+            stroke = self._stroke = pp.Stroke(image, self.size, self.round_tip, self.pixel_perfect, colour, repeat=pp.repeats(context))
+            self._track_apply(stroke)
             sample = stroke.sample(context, pp.paint_surface(context, self._uv_map), coord)
             hit, _island = sample
             if hit is None:
@@ -347,11 +356,21 @@ class ANGELO_OT_pixel_paint(bpy.types.Operator):
             if not keep_open:
                 self.cancel(context)
 
+    def _revert(self):
+        stroke, restore = getattr(self, "_stroke", None), getattr(pp.texels, "restore", None)
+        if stroke is None or not getattr(self, "_painted", None) or not (callable(restore) and pp.texels.is_open()):
+            return
+        for tile, coords in self._painted.items():
+            if coords:
+                try:
+                    restore(stroke.image, tile, list(coords))
+                except (ValueError, RuntimeError):
+                    break
+
     def modal(self, context, event):
         from . import input_policy
         try:
-            # Focus left mid-drag (another window or app): its button release may never come, so the stroke ends here.
-            ended = event.type == "WINDOW_DEACTIVATE"
+            ended = event.type == "WINDOW_DEACTIVATE"   # Focus left mid-drag: button release may never come.
             if not ended and input_policy.overlay_passes(event, context.window_manager):
                 return {"PASS_THROUGH"}   # Timers and window events pass. Ctrl+Q still quits.
             if self._stroke is None:
@@ -360,7 +379,11 @@ class ANGELO_OT_pixel_paint(bpy.types.Operator):
                 if context.space_data is None or context.space_data.type != self._space:
                     raise pp.PaintRefusal(pp.STROKE_ENDED)
                 self._stroke.move(context, self._uv_map, (event.mouse_region_x, event.mouse_region_y))
-            if ended or event.type in {"LEFTMOUSE", "ESC", "RIGHTMOUSE"} and event.value in {"RELEASE", "PRESS"}:
+            if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+                self._revert()
+                self.cancel(context)
+                return {"CANCELLED"}
+            if ended or (event.type == "LEFTMOUSE" and event.value == "RELEASE"):
                 self.cancel(context)
                 return {"FINISHED", "PASS_THROUGH"} if ended else {"FINISHED"}
         except pp.PaintRefusal as error:
@@ -389,14 +412,10 @@ class ANGELO_OT_pixel_art_check(bpy.types.Operator):
     bl_description = n_("Measure the active mesh's pixel art: texel density, colors used, nearest sampling")
     bl_options = {"REGISTER"}
 
-    density: bpy.props.FloatProperty(name="Pixels per Metre", default=0.0, soft_min=0.0, soft_max=4096.0, precision=0,
-                                     description="The density the faces should have; 0 checks only that it is even")
-    colours: bpy.props.IntProperty(name="Colors", default=0, soft_min=0, soft_max=256,
-                                   description="The most colors the texture may use; 0 does not check")
+    density: bpy.props.FloatProperty(name="Pixels per Metre", default=0.0, soft_min=0.0, soft_max=4096.0, precision=0, description="The density the faces should have; 0 checks only that it is even")
+    colours: bpy.props.IntProperty(name="Colors", default=0, soft_min=0, soft_max=256, description="The most colors the texture may use; 0 does not check")
     palette: bpy.props.StringProperty(name="Palette Colors", default="", options={"SKIP_SAVE"})
-    snap: bpy.props.EnumProperty(name="Snap", default="ISLANDS", items=(
-        ("ISLANDS", n_("Islands"), ""), ("CORNERS", n_("Every Corner"), ""), ("NONE", n_("None"), "")),
-        description="How the UVs were snapped (every corner allows more stretch)")
+    snap: bpy.props.EnumProperty(name="Snap", default="ISLANDS", items=(("ISLANDS", n_("Islands"), ""), ("CORNERS", n_("Every Corner"), ""), ("NONE", n_("None"), "")), description="How the UVs were snapped (every corner allows more stretch)")
 
     @classmethod
     def poll(cls, context):
@@ -408,31 +427,23 @@ class ANGELO_OT_pixel_art_check(bpy.types.Operator):
         try:
             if obj is None or obj.type != "MESH":
                 raise pixel_art.Refusal(pixel_art.NOT_MESH)
-            pixel_art.validate({"density": self.density or pixel_art.DEFAULTS["density"],
-                                "colours": self.colours or pixel_art.DEFAULTS["colours"],
-                                "palette": self.palette})
+            pixel_art.validate({"density": self.density or pixel_art.DEFAULTS["density"], "colours": self.colours or pixel_art.DEFAULTS["colours"], "palette": self.palette})
             facts = pixel_art.facts(obj)
-            facts["checks"] = pixel_art_ops.checks_from_facts(facts, self.density or None, self.colours or None,
-                                                              self.snap, palette=self.palette)
+            facts["checks"] = pixel_art_ops.checks_from_facts(facts, self.density or None, self.colours or None, self.snap, palette=self.palette)
         except (ValueError, RuntimeError) as error:
             return _report_refusal(self, context, run, error)
         facts.update(run, status="FINISHED")
         _receipt(context, facts)
         failed = [c["name"] for c in facts["checks"] if not c["passed"]]
-        self.report({"WARNING"} if failed else {"INFO"},
-                    iface_("Pixel art checks failed: {names}", names=", ".join(failed)) if failed
-                    else iface_("Pixel art checks passed"))
+        self.report({"WARNING"} if failed else {"INFO"}, iface_("Pixel art checks failed: {names}", names=", ".join(failed)) if failed else iface_("Pixel art checks passed"))
         return {"FINISHED"}
 
 
 def _draw_tool(context, layout, tool):
     props = tool.operator_properties(ANGELO_OT_pixel_paint.bl_idname)
-    layout.prop(props, "mode", expand=True)
-    layout.prop(props, "size")
-    layout.prop(props, "round_tip")
-    layout.prop(props, "pixel_perfect")
-    paint = context.tool_settings.image_paint
-    layout.template_ID(paint, "palette", new="palette.new")
+    for prop in ("mode", "size", "round_tip", "pixel_perfect"):
+        layout.prop(props, prop, expand=(prop == "mode"))
+    layout.template_ID(context.tool_settings.image_paint, "palette", new="palette.new")
     layout.operator(ANGELO_OT_pixel_art_export.bl_idname, icon="EXPORT")
 
 
@@ -441,14 +452,11 @@ def _export_menu(self, context):
 
 
 class ANGELO_TL_pixel_pencil(bpy.types.WorkSpaceTool):
-    bl_space_type = "VIEW_3D"
-    bl_context_mode = "PAINT_TEXTURE"
+    bl_space_type, bl_context_mode = "VIEW_3D", "PAINT_TEXTURE"
     bl_idname = "angelo.pixel_pencil"
     bl_label = n_("Pixel Pencil")
     bl_description = n_("Paint or erase whole texels with the palette's color; Ctrl-click takes a texel's color")
-    bl_icon = "brush.draw"
-    bl_cursor = "PAINT_CROSS"
-    bl_widget = None
+    bl_icon, bl_cursor, bl_widget = "brush.draw", "PAINT_CROSS", None
     # Claim every press ahead of Image Paint's brush bindings. The operator handles Ctrl itself.
     bl_keymap = (("angelo.pixel_paint", {"type": "LEFTMOUSE", "value": "PRESS", "any": True}, None),
                  ("angelo.pixel_hover", {"type": "MOUSEMOVE", "value": "ANY", "any": True}, None))   # The outline.
@@ -456,8 +464,7 @@ class ANGELO_TL_pixel_pencil(bpy.types.WorkSpaceTool):
 
 
 class ANGELO_TL_pixel_pencil_image(ANGELO_TL_pixel_pencil):
-    bl_space_type = "IMAGE_EDITOR"
-    bl_context_mode = "PAINT"
+    bl_space_type, bl_context_mode = "IMAGE_EDITOR", "PAINT"
     bl_idname = "angelo.pixel_pencil_image"
 
 
@@ -476,9 +483,7 @@ def register():
         bpy.utils.register_tool(tool, separator=True)
     pp.register()
     bpy.types.TOPBAR_MT_file_export.append(_export_menu)
-    chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
-        "pixel_art", TITLE, WHY, glyph="pixel_art", order=48, section=n_("Model"),
-        operator=ANGELO_OT_pixel_art.bl_idname, owner="pixel_art_ui", opens="card"))
+    chat_destinations.register(chat_destinations.Feature("pixel_art", TITLE, WHY, glyph="pixel_art", order=48, section=n_("Model"), operator=ANGELO_OT_pixel_art.bl_idname, owner="pixel_art_ui", opens="card"))
 
 
 def unregister():

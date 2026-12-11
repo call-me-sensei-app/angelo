@@ -52,6 +52,7 @@
 
 #include "WM_api.hh"
 
+#include "bpy_angelo_guard_confine_git.hh"
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_vouches.hh"
@@ -103,8 +104,11 @@ bool staging_may_write(const std::string &key)
 
 /** `may_write_for`, and with `allow_staging` a held writer staging directory too: only the trusted Python writer
  * check (`guard_may_write`) passes it. */
-static bool may_write_checked(const std::string &spelled, const std::string *tag, bool allow_staging,
-                              bool confirmed = false);
+static bool may_write_checked(const std::string &spelled,
+                              const std::string *tag,
+                              bool allow_staging,
+                              bool confirmed = false,
+                              const Refusal *checked = nullptr);
 
 /** Whether the person's pick in a file browser (for that operator's run) counts for this caller: never for agent
  * code (a handler or timer a script left, running inside the person's operator), an agent's modal, or a writer whose
@@ -128,10 +132,16 @@ bool may_write_for(const std::string &path, const std::string *tag)
   return may_write_checked(path, tag, false);
 }
 
+bool may_write_with_verdict(const std::string &path, const Refusal verdict)
+{
+  return !is_startup_refusal(verdict) && may_write_checked(path, nullptr, false, false, &verdict);
+}
+
 static bool may_write_checked(const std::string &spelled,
                               const std::string *tag,
                               const bool allow_staging,
-                              const bool confirmed)
+                              const bool confirmed,
+                              const Refusal *checked)
 {
   const std::string path = windows_plain(spelled);
   if (folders().private_roots.size() == 0 || !any_region.load(std::memory_order_relaxed)) {
@@ -150,8 +160,9 @@ static bool may_write_checked(const std::string &spelled,
       return false;
     }
   }
+  const Refusal verdict = checked ? *checked : folders().judge(path, true);
   const vouches::Facts now = vouches::facts_of(path);
-  const bool sealed = folders().judge(path, true) == Refusal::Private; /* No script writes there at all. */
+  const bool sealed = verdict == Refusal::Private; /* No script writes there at all. */
   if (!sealed && (reparse_in_any_component(path) || names_a_stream(path))) {
     return false; /* Windows: a junction or link on the way leads elsewhere, or a stream hides behind a name. */
   }
@@ -299,8 +310,9 @@ PyObject *writable::guard_writer_staging(PyObject * /*self*/, PyObject *args)
   if (!BLI_file_descriptor_is_open(descriptor)) {
     Py_RETURN_FALSE;
   }
+  const HANDLE handle = HANDLE(_get_osfhandle(descriptor));
   BY_HANDLE_FILE_INFORMATION info;
-  if (!GetFileInformationByHandle(HANDLE(_get_osfhandle(descriptor)), &info) ||
+  if (!GetFileInformationByHandle(handle, &info) ||
       !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
   {
     Py_RETURN_FALSE;
@@ -308,6 +320,12 @@ PyObject *writable::guard_writer_staging(PyObject * /*self*/, PyObject *args)
   const uint64_t inode = (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
   StagingDirectory entry{resolved, root_key, descriptor, info.dwVolumeSerialNumber, inode};
   const bool unlinked = info.nNumberOfLinks == 0;
+  /* Use the same 64-bit volume serial + 128-bit FILE_ID_INFO identity that path_info/ancestors
+   * collects on Windows, so tool_roots staging holds match after rename/adoption/retire. */
+  const PathInfo path_meta = path_info_from_handle(handle, true);
+  const Identity identity = path_meta.kind == EntryKind::Directory ?
+                                path_meta.stamp.identity :
+                                Identity(entry.device, entry.inode);
 #else
   struct stat info;
   if (fstat(descriptor, &info) != 0 || !S_ISDIR(info.st_mode)) {
@@ -315,11 +333,12 @@ PyObject *writable::guard_writer_staging(PyObject * /*self*/, PyObject *args)
   }
   StagingDirectory entry{resolved, root_key, descriptor, uint64_t(info.st_dev), uint64_t(info.st_ino)};
   const bool unlinked = retire && directory_removed(descriptor, info);
-#endif
   const Identity identity(entry.device, entry.inode);
+#endif
+  const bool has_identity = identity.second != 0 || identity.high != 0;
   if (retire) {
     return PyBool_FromLong(
-        entry.inode && unlinked && folders().tool_roots.remove_staging(root_key, identity));
+        has_identity && unlinked && folders().tool_roots.remove_staging(root_key, identity));
   }
   if (adopt && std::any_of(staging_directories.begin(),
                            staging_directories.end(),
@@ -329,7 +348,7 @@ PyObject *writable::guard_writer_staging(PyObject * /*self*/, PyObject *args)
   {
     Py_RETURN_FALSE;
   }
-  if (!entry.inode || !staging_identity(entry) ||
+  if (!has_identity || !staging_identity(entry) ||
       !folders().tool_roots.hold_staging(root_key, identity, adopt))
   {
     Py_RETURN_FALSE;

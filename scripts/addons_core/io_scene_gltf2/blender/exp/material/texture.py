@@ -14,6 +14,68 @@ from ..sampler import gather_sampler
 from ..cache import cached
 from .search_node_tree import get_texture_node_from_socket
 from . import image
+from .encode_image import can_defer_image_encoding, register_deferred_image
+
+
+def _make_deferred_secondary_image(image_data, new_mime_type, source, export_settings, maker):
+    if can_defer_image_encoding(export_settings) and image_data.can_defer(new_mime_type):
+        prepared = image_data.prepare_native_job(new_mime_type, export_settings)
+        if prepared is not None:
+            kind, payload = prepared
+            if kind == "direct":
+                if len(payload) == 0:
+                    export_settings['log'].warning("Image data is empty, not exporting image")
+                    return None
+                if export_settings['gltf_format'] == 'GLTF_SEPARATE':
+                    uri = ImageData(data=payload, mime_type=new_mime_type, name=source.uri.name)
+                    buffer_view = None
+                    name = source.uri.name
+                    image.set_real_uri(uri, export_settings)
+                else:
+                    buffer_view = BinaryData(data=payload)
+                    uri = None
+                    name = source.name
+                return maker(buffer_view, None, None, new_mime_type, name, uri, export_settings)
+            if export_settings['gltf_format'] == 'GLTF_SEPARATE':
+                uri = ImageData(data=b"", mime_type=new_mime_type, name=source.uri.name)
+                uri._pending = True
+                uri._angelo_job = (image_data, new_mime_type, payload)
+                buffer_view = None
+                name = source.uri.name
+                image.set_real_uri(uri, export_settings)
+                holder = uri
+            else:
+                buffer_view = BinaryData(data=b"")
+                buffer_view._pending = True
+                buffer_view._angelo_job = (image_data, new_mime_type, payload)
+                uri = None
+                name = source.name
+                holder = buffer_view
+            img = gltf2_io.Image(
+                buffer_view=buffer_view,
+                extensions=None,
+                extras=None,
+                mime_type=new_mime_type,
+                name=name,
+                uri=uri,
+            )
+            register_deferred_image(img, holder, export_settings)
+            return img
+
+    new_data, _ = image_data.encode(new_mime_type, export_settings)
+    if len(new_data) == 0:
+        export_settings['log'].warning("Image data is empty, not exporting image")
+        return None
+    if export_settings['gltf_format'] == 'GLTF_SEPARATE':
+        uri = ImageData(data=new_data, mime_type=new_mime_type, name=source.uri.name)
+        buffer_view = None
+        name = source.uri.name
+        image.set_real_uri(uri, export_settings)
+    else:
+        buffer_view = BinaryData(data=new_data)
+        uri = None
+        name = source.name
+    return maker(buffer_view, None, None, new_mime_type, name, uri, export_settings)
 
 
 @cached
@@ -116,28 +178,11 @@ def __gather_extensions(blender_shader_sockets, source, webp_image, ktx2_image, 
         # We need here to create some WebP textures
 
         new_mime_type = "image/webp"
-        new_data, _ = image_data.encode(new_mime_type, export_settings)
-        if len(new_data) == 0:
-            export_settings['log'].warning("Image data is empty, not exporting image")
+        webp_image = _make_deferred_secondary_image(
+            image_data, new_mime_type, source, export_settings, __make_webp_image
+        )
+        if webp_image is None:
             return None, False
-
-        if export_settings['gltf_format'] == 'GLTF_SEPARATE':
-
-            uri = ImageData(
-                data=new_data,
-                mime_type=new_mime_type,
-                name=source.uri.name
-            )
-            buffer_view = None
-            name = source.uri.name
-            image.set_real_uri(uri, export_settings)  # Note: image, here, is the imported image python file
-
-        else:
-            buffer_view = BinaryData(data=new_data)
-            uri = None
-            name = source.name
-
-        webp_image = __make_webp_image(buffer_view, None, None, new_mime_type, name, uri, export_settings)
 
         ext_webp["source"] = webp_image
 
@@ -326,26 +371,9 @@ def __gather_source(blender_shader_sockets, use_tile, is_data, export_settings):
             # Need to create a PNG texture
 
             new_mime_type = "image/png"
-            new_data, _ = image_data.encode(new_mime_type, export_settings)
-            # We should not have empty data here, as we are calculating fallback, so the real image should be ok already
-
-            if export_settings['gltf_format'] == 'GLTF_SEPARATE':
-                buffer_view = None
-                uri = ImageData(
-                    data=new_data,
-                    mime_type=new_mime_type,
-                    name=source.uri.name
-                )
-                name = source.uri.name
-
-                image.set_real_uri(uri, export_settings)  # Note: image, here, is the imported image python file
-
-            else:
-                uri = None
-                buffer_view = BinaryData(data=new_data)
-                name = source.name
-
-            png_image = __make_ktx2_image(buffer_view, None, None, new_mime_type, name, uri, export_settings)
+            png_image = _make_deferred_secondary_image(
+                image_data, new_mime_type, source, export_settings, __make_ktx2_image
+            )
 
         # We inverted the png & KTX2 image, to have the png as main source
         return png_image, None, source, image_data, factor, udim_image
@@ -362,26 +390,9 @@ def __gather_source(blender_shader_sockets, use_tile, is_data, export_settings):
             # Need to create a PNG texture
 
             new_mime_type = "image/png"
-            new_data, _ = image_data.encode(new_mime_type, export_settings)
-            # We should not have empty data here, as we are calculating fallback, so the real image should be ok already
-
-            if export_settings['gltf_format'] == 'GLTF_SEPARATE':
-                buffer_view = None
-                uri = ImageData(
-                    data=new_data,
-                    mime_type=new_mime_type,
-                    name=source.uri.name
-                )
-                name = source.uri.name
-
-                image.set_real_uri(uri, export_settings)  # Note: image, here, is the imported image python file
-
-            else:
-                uri = None
-                buffer_view = BinaryData(data=new_data)
-                name = source.name
-
-            png_image = __make_webp_image(buffer_view, None, None, new_mime_type, name, uri, export_settings)
+            png_image = _make_deferred_secondary_image(
+                image_data, new_mime_type, source, export_settings, __make_webp_image
+            )
 
         # We inverted the png & WebP image, to have the png as main source
         return png_image, source, None, image_data, factor, udim_image

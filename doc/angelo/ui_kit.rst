@@ -273,14 +273,15 @@ Every Angelo walk over Blender's windows and their areas goes through ``angelo_l
 (``scripts/modules``; the agent imports it as ``angelo_agent.live_windows``): ``windows(manager)``,
 ``first``, ``find(manager, key)``, ``areas(window)``, ``largest_area(window)`` (Director's view),
 ``screen_areas(screen)`` and ``window_areas``. A window key says its kind: ``Session(session_uid)``, a number
-never given to another window (``uid(window)``, or ``session(number)`` for a stored one), or, for the 2.3.0 R12
-modules that still hold windows by address, ``Address(as_pointer())``. A lookup compares an address only with
-addresses and a session number only with session numbers (``named``; ``test_native_live_windows_address.py``), and
-every lookup, ``grant_focus``, ``grant_hints.dismiss`` and ``flow_menu_guard.closed`` refuse a bare number with
-``TypeError``, so a session number is never read as an address: a caller holding one finds the live window before
-an address consumer (``test_native_window_key_kinds.py``). Known limit: those modules (the address-identity gate's baseline,
-``tests/python/angelo_agent/address_baseline_r12.py``, converted in 2.4.0) keep the old reuse risk: a window,
-area or region made after one closed can take its address and be taken for it. A
+never given to another window (``uid(window)``, or ``session(number)`` for a stored one), or, at an immediate C
+boundary that reports a live window address (``GUARD.unarmed``), ``Address(as_pointer())``. A lookup compares an
+address only with addresses and a session number only with session numbers (``named``;
+``test_native_live_windows_address.py``), and every lookup, ``grant_focus``, ``grant_hints.dismiss`` and
+``flow_menu_guard.closed`` refuse a bare number or wrong key kind with ``TypeError``, so a session number is never read
+as an address: a caller holding one finds the live window before an address consumer
+(``test_native_window_key_kinds.py``). Every 2.3.0 R12 baseline site in
+``tests/python/angelo_agent/address_baseline_r12.py`` has been converted (0 entries remaining; the remaining
+``OperatorProperties`` and live C-boundary sites carry exact occurrence proofs in ``address_identity_audited.py``). A
 window has no screen for a moment while an operator creates or closes it; the helper never yields one, so a
 draw callback, timer or modal handler cannot raise there and lose its frame. ``temporary=False`` also leaves
 out Preferences, the render view and file browsers. Reads that never touch a screen (an interaction guard, a cursor

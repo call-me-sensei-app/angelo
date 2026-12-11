@@ -648,7 +648,7 @@ class EnforcementTests(PolicyCase):
         self.assertLess(first_line(key, "report_refusal(self)"), first_line(key, "_memory_keys[mode] ="))
         sheet = (ROOT / "scripts/addons_core/angelo_agent/providers_sheet.py").read_text(encoding="utf-8")
         submit = sheet[sheet.index("    def submit(self, host):"):]
-        refused = submit.index("personal_refusal_now()")
+        refused = submit.index("personal_refusal_now(self.group)")
         self.assertLess(refused, submit.index(".new_connection("))   # Before a record is saved or its key replaced.
         # Before it, wipe() runs only for a key typed for another destination (credential binding): it empties the
         # sheet's own field, never a saved key. The wipe after a committed save stays after the refusal.
@@ -675,7 +675,7 @@ class EnforcementTests(PolicyCase):
                 with self.subTest(bound=bound), patch.object(providers_sheet, "bpy", fake_bpy), \
                         patch.object(providers_sheet.credential_binding, "enforce_binding",
                                      lambda secret, *_args, **_kwargs: secret), \
-                        patch.object(connection_access, "personal_refusal_now", lambda: "team only"):
+                        patch.object(connection_access, "personal_refusal_now", lambda group=None: "team only"):
                     sheet = object.__new__(providers_sheet.ConnectionSheet)
                     sheet.__dict__.update(
                         connection_id="", editing=False, group=provider_registry.CODING, provider="ANTHROPIC",

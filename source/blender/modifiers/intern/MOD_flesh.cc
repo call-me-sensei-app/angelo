@@ -104,6 +104,7 @@ static constexpr float MIN_REST_LENGTH = 1e-12f;
 static constexpr float STRAIN_MIN = 1e-4f;      /* Weaker strain moves nothing. */
 static constexpr float MAX_COMPRESSION = 0.5f;  /* 1 / sqrt(1 - c) grows without bound. */
 static constexpr float SWELL_GAIN = 4.0f;       /* Swelling per unit of compression, times the radius. */
+static constexpr float SWELL_SAT = 0.88f;       /* Smooth tanh saturation ceiling (times radius) at strength=1. */
 static constexpr float MAX_PUSH = 1.0f;         /* Times the radius (half the thickness). */
 static constexpr float CREASE_MIN = 0.002f;     /* Compression that makes a face a fold candidate. */
 static constexpr float CAP_PLATEAU = 0.05f;     /* A swelling limit holds this far (times the thickness), */
@@ -463,9 +464,10 @@ struct FoldQuery {
    * made the body's own far side read as a layer ahead and held the bundled bodies' pressed points
    * inside their seat and hand: measured, and dropped.) */
   float3 heading = float3(0.0f);
-  /* The push: the nearest face found does not come nearer (held still, or carried away by its own
-   * push). */
-  mutable bool face_keeps_away = false;
+  /* The push: how far the nearest face moves toward the vertex along `toward` (0 when still or
+   * carried away by its own push), and how parallel that face is to the vertex's tangent plane. */
+  mutable float face_approach = 0.0f;
+  mutable float parallel_dot = 0.0f;
   /* Set when the continuous test could not decide a candidate face (its exact decision past its
    * budget, or a build without GMP): the pass then moves no point at all (#fold_caps), since holding
    * only that pair would change the motion other points' decisions were made against. */
@@ -581,9 +583,10 @@ static void fold_nearest(void *userdata, int index, const float co[3], BVHTreeNe
                  * brought it together with the point or it touches (judged below as the second
                  * ring's: a touching face in the point's own tangent plane is its surface). */
     }
-    /* For the push, whether the face comes nearer: its own push at its nearest point, toward the
-     * point. Its corners may be held back, so a face that does not come nearer is taken as still. */
-    bool face_nears = false;
+    /* For the push, how far the face comes nearer at its nearest point along `toward` (0 when
+     * held still or carried away by its own push). Clamping barycentric weights prevents float32
+     * rounding noise at a stationary corner/edge from bleeding a neighboring corner's motion in. */
+    float face_approach = 0.0f;
     float3 face_move(0.0f);
     /* Whether the point's move meets the face over the step, every corner moving with its own push
      * (continuous, in double and scale-free: #math::moving_point_meets_triangle), worked out once.
@@ -610,10 +613,13 @@ static void fold_nearest(void *userdata, int index, const float co[3], BVHTreeNe
       float3 weights;
       interp_weights_tri_v3(
           weights, query.positions[a], query.positions[b], query.positions[c], closest);
+      weights = math::clamp(weights, 0.0f, 1.0f);
       face_move = query.moves[a] * weights[0] + query.moves[b] * weights[1] +
                   query.moves[c] * weights[2];
       const float3 toward = closest - float3(co);
-      face_nears = math::dot(toward, face_move) < 0.0f;
+      if (dist_sq > 0.0f) {
+        face_approach = std::max(0.0f, -math::dot(toward, face_move) / std::sqrt(dist_sq));
+      }
       /* Exactly touching, the direction to the face is no direction: it limits like any touch. */
       const bool touching = dist_sq <= 1e-6f * query.touch_sq;
       /* The gap closes only by the point's move relative to the face's: a face carried along with the
@@ -664,7 +670,10 @@ static void fold_nearest(void *userdata, int index, const float co[3], BVHTreeNe
         continue;
       }
     }
-    query.face_keeps_away = pushed && !face_nears;
+    float3 hit_fn;
+    normal_tri_v3(hit_fn, query.positions[a], query.positions[b], query.positions[c]);
+    query.face_approach = pushed ? face_approach : 0.0f;
+    query.parallel_dot = std::abs(math::dot(hit_fn, query.normal));
     nearest->index = tri_index;
     nearest->dist_sq = dist_sq;
     copy_v3_v3(nearest->co, closest);
@@ -701,7 +710,18 @@ static float fold_limit(const BVHTree *tree,
   if (nearest.index == -1) {
     return std::numeric_limits<float>::max();
   }
-  return 0.5f * std::max(std::sqrt(nearest.dist_sq) - longest, 0.0f);
+  const float dist = std::sqrt(nearest.dist_sq);
+  if (!query.moves.is_empty()) {
+    /* For a pushed point the nearest face's approach is known: keep the limit continuous across
+     * face_approach == 0 instead of halving the gap discontinuously on float32 rounding noise.
+     * For any two approaching surfaces A and B,
+     * min(m_A, max(gap - m_B, 0.5*gap)) + min(m_B, max(gap - m_A, 0.5*gap)) <= gap. */
+    const bool face_still = query.face_approach <= 1e-5f * dist;
+    const float edge_pad = (face_still && query.parallel_dot > 0.45f) ? 0.25f * longest : longest;
+    const float gap = std::max(dist - edge_pad, 0.0f);
+    return std::max(gap - query.face_approach, 0.5f * gap);
+  }
+  return 0.5f * std::max(dist - longest, 0.0f);
 }
 
 /** 1. Joints: swell and tighten along the normals, smoothed, limited where a fold happens. */
@@ -722,7 +742,8 @@ static void deform_joints(const FleshModifierData &fmd,
       const float radius = 0.5f * body.thickness[v];
       const float c = std::clamp(-strain[v], 0.0f, MAX_COMPRESSION);
       const float s = std::clamp(strain[v], 0.0f, 1.0f);
-      const float bulge = SWELL_GAIN * fmd.joint_bulge * radius * c;
+      const float raw_bulge = SWELL_GAIN * fmd.joint_bulge * c;
+      const float bulge = radius * (SWELL_SAT * std::tanh(raw_bulge / SWELL_SAT));
       const float tighten = fmd.joint_tighten * radius * (1.0f - 1.0f / std::sqrt(1.0f + s));
       const float limit = MAX_PUSH * radius;
       push[v] = std::clamp(
@@ -942,10 +963,20 @@ static void deform_joints(const FleshModifierData &fmd,
       }
     }
   }
+  /* Smooth C1 ceiling strictly <= min(|push|, cap), eliminating sharp C0 ridges where cap[] meets
+   * free swelling without exceeding any vertex's fold limit or attenuating uncapped joints. */
   threading::parallel_for(IndexRange(verts_num), 4096, [&](const IndexRange range) {
     for (const int v : range) {
       if (push[v] != 0.0f) {
-        push[v] = std::copysign(std::min(std::abs(push[v]), cap[v]), push[v]);
+        const float a = std::abs(push[v]);
+        const float c = cap[v];
+        float mag = std::min(a, c);
+        if (c < 1e18f && c > 1e-9f) {
+          const float k = 0.25f * c;
+          const float h = std::max(k - std::abs(a - c), 0.0f) / k;
+          mag -= 0.25f * h * h * k;
+        }
+        push[v] = std::copysign(std::max(mag, 0.0f), push[v]);
       }
     }
   });
@@ -1461,9 +1492,6 @@ static bool fold_caps(const BodyData &body,
         query.ring2 = ring2;
       }
       cap[v] = fold_limit(tree.get(), query, std::abs(lift[v]), longest[v]);
-      if (query.face_keeps_away && cap[v] < std::numeric_limits<float>::max()) {
-        cap[v] *= 2.0f;
-      }
       if (query.undecided) {
         undecided.store(true, std::memory_order_relaxed);
       }
@@ -1529,6 +1557,7 @@ static void deform_contact(const FleshModifierData &fmd,
 
   /* Pass 1: each point's depth inside a collider, only where a collider's own bounds hold it. */
   Array<float> depth(verts_num, 0.0f);
+  Array<float> edge_depth(verts_num, 0.0f);
   Array<int> pressed_by(verts_num, -1);
   threading::parallel_for(IndexRange(verts_num), 256, [&](const IndexRange range) {
     for (const int v : range) {
@@ -1543,6 +1572,80 @@ static void deform_contact(const FleshModifierData &fmd,
       }
     }
   });
+  /* Narrow-strap edge-midpoint contact check: catch thin bands/straps passing between cage vertex
+   * rings (all edge midpoints lie inside the body's convex hull / post-joint AABB, preserving k1). */
+  if (!body.edges.is_empty()) {
+    Vector<float> col_min_ext(colliders.size());
+    for (const int ci : colliders.index_range()) {
+      const float3 ext = colliders[ci].bounds.max - colliders[ci].bounds.min;
+      col_min_ext[ci] = std::min({ext.x, ext.y, ext.z});
+    }
+    for (const int2 &e : body.edges) {
+      const int a = e[0], b = e[1];
+      if (depth[a] > 0.0f || depth[b] > 0.0f || body.weight[a] <= 0.0f || body.weight[b] <= 0.0f) {
+        continue;
+      }
+      const float3 pa = positions[a];
+      const float3 pb = positions[b];
+      const float elen = math::distance(pa, pb);
+      if (elen <= 1e-6f) {
+        continue;
+      }
+      const float3 avg_no = math::normalize(normals[a] + normals[b]);
+      if (math::is_zero(avg_no)) {
+        continue;
+      }
+      const float edge_grow = 0.5f * std::min(body.thickness[a], body.thickness[b]);
+      const float3 p_min = math::min(pa, pb);
+      const float3 p_max = math::max(pa, pb);
+      bool any_thin = false;
+      for (const int ci : colliders.index_range()) {
+        const Bounds<float3> &cb = colliders[ci].bounds;
+        if (elen > 0.30f * col_min_ext[ci] && p_min.x <= cb.max.x + edge_grow &&
+            p_max.x >= cb.min.x - edge_grow && p_min.y <= cb.max.y + edge_grow &&
+            p_max.y >= cb.min.y - edge_grow && p_min.z <= cb.max.z + edge_grow &&
+            p_max.z >= cb.min.z - edge_grow)
+        {
+          any_thin = true;
+          break;
+        }
+      }
+      if (!any_thin) {
+        continue;
+      }
+      for (const float frac : {0.5f, 0.33f, 0.67f}) {
+        const float3 sample = pa * (1.0f - frac) + pb * frac;
+        SurfaceHit hit;
+        float inside = 0.0f;
+        if (deepest_inside(colliders, sample, edge_grow, hit, inside)) {
+          float push_d = inside;
+          float3 exit_co(0.0f);
+          if (exit_point(colliders, sample, -avg_no, edge_grow, exit_co)) {
+            const float exit_d = math::distance(sample, exit_co);
+            if (std::isfinite(exit_d) && exit_d > push_d) {
+              push_d = exit_d;
+            }
+          }
+          const float da = push_d * body.weight[a];
+          const float db = push_d * body.weight[b];
+          if (da > edge_depth[a]) {
+            edge_depth[a] = da;
+            pressed_by[a] = hit.collider;
+          }
+          if (db > edge_depth[b]) {
+            edge_depth[b] = db;
+            pressed_by[b] = hit.collider;
+          }
+          break;
+        }
+      }
+    }
+    for (const int v : IndexRange(verts_num)) {
+      if (depth[v] <= 0.0f && edge_depth[v] > 0.0f) {
+        depth[v] = edge_depth[v];
+      }
+    }
+  }
   Vector<int> contact;
   for (const int v : IndexRange(verts_num)) {
     if (depth[v] > 0.0f) {
@@ -1576,24 +1679,85 @@ static void deform_contact(const FleshModifierData &fmd,
     Array<float> volume(contact.size(), 0.0f);
     Array<float> area(contact.size(), 0.0f);
     Array<float3> inward(contact.size(), float3(0.0f));
+    Array<float> contact_edge(contact.size(), 0.0f);
     /* Each face's area once (a large n-gon's, computed again for each pressed corner, was quadratic
      * in its size). */
     Map<int, float> face_area;
     for (const int i : contact.index_range()) {
+      const int cv = contact[i];
       float vert_area = 0.0f;
-      for (const int face : body.vert_to_face[contact[i]]) {
+      for (const int face : body.vert_to_face[cv]) {
         const Span<int> face_verts = body.corner_verts.slice(body.faces[face]);
         vert_area += face_area.lookup_or_add_cb(face, [&]() {
           return bke::mesh::face_area_calc(positions, face_verts);
         }) / float(face_verts.size());
       }
+      const Span<int> c_edges = body.vert_to_edge[cv];
+      if (!c_edges.is_empty()) {
+        float esum = 0.0f;
+        for (const int edge : c_edges) {
+          esum += math::distance(positions[cv],
+                                 positions[bke::mesh::edge_other_vert(body.edges[edge], cv)]);
+        }
+        contact_edge[i] = esum / float(c_edges.size());
+      }
       const int root = root_of[i];
-      volume[root] += depth[contact[i]] * vert_area;
+      volume[root] += depth[cv] * vert_area;
       area[root] += vert_area;
-      inward[root] -= normals[contact[i]] * vert_area;
+      inward[root] -= normals[cv] * vert_area;
     }
+    /* Local smoothed inward normal field over each contact patch: for wrapping 360-degree contacts
+     * (straps, belts, cuffs) where global mean inward normal cancels, blend smoothly to local radial
+     * inward normals and never allow an outward push that pokes skin through the strap's far side. */
+    Array<float3> local_dir(contact.size());
+    Array<float3> prev_dir(contact.size());
     for (const int i : contact.index_range()) {
-      press_dir[contact[i]] = math::normalize(inward[root_of[i]]);
+      local_dir[i] = math::normalize(-normals[contact[i]]);
+    }
+    for ([[maybe_unused]] const int pass : IndexRange(4)) {
+      prev_dir.as_mutable_span().copy_from(local_dir);
+      for (const int i : contact.index_range()) {
+        float3 sum = prev_dir[i];
+        for (const int edge : body.vert_to_edge[contact[i]]) {
+          const int other = local[bke::mesh::edge_other_vert(body.edges[edge], contact[i])];
+          if (other != -1 && root_of[other] == root_of[i]) {
+            sum += prev_dir[other];
+          }
+        }
+        const float len = math::length(sum);
+        local_dir[i] = len > 1e-6f ? sum / len : prev_dir[i];
+      }
+    }
+    float max_contact_ring = 0.0f;
+    const float ring_floor_scale = fmd.bulge_radius > 0.0f ?
+                                       std::min(fmd.bulge_radius / 0.6f, 1.0f) :
+                                       0.0f;
+    for (const int i : contact.index_range()) {
+      const int cv = contact[i];
+      const int root = root_of[i];
+      const float coherence = area[root] > 1e-12f ?
+                                  std::clamp(math::length(inward[root]) / area[root], 0.0f, 1.0f) :
+                                  1.0f;
+      const float t_coh = std::clamp((coherence - 0.35f) / 0.30f, 0.0f, 1.0f);
+      const float w_global = t_coh * t_coh * (3.0f - 2.0f * t_coh);
+      const float3 global_dir = math::normalize(inward[root]);
+      float3 dir = local_dir[i] * (1.0f - w_global) + global_dir * w_global;
+      const float dlen = math::length(dir);
+      dir = dlen > 1e-6f ? dir / dlen : local_dir[i];
+      const float3 self_in = math::normalize(-normals[cv]);
+      if (!math::is_zero(self_in) && math::dot(dir, self_in) < 0.10f) {
+        const float3 safe_in = math::dot(local_dir[i], self_in) >= 0.10f ? local_dir[i] : self_in;
+        dir = math::normalize(dir * 0.25f + safe_in * 0.75f);
+        if (math::dot(dir, self_in) < 0.10f) {
+          dir = safe_in;
+        }
+      }
+      press_dir[cv] = dir;
+      const float base_ring = 0.5f * body.thickness[cv] * fmd.bulge_radius;
+      const float floor_ring = (!body.several_pieces && body.thickness[cv] < 1.5f * contact_edge[i]) ?
+                                   ring_floor_scale * 2.5f * contact_edge[i] :
+                                   0.0f;
+      max_contact_ring = std::max(max_contact_ring, std::max(base_ring, floor_ring));
     }
     /* The ring and the dip scale with Strength times Collider Influence: at 0 there is no ring to
      * find (the push-out below still applies). */
@@ -1612,7 +1776,8 @@ static void deform_contact(const FleshModifierData &fmd,
           if (depth[v] > 0.0f || body.weight[v] <= 0.0f) {
             continue;
           }
-          const float reach = body.thickness[v] * reach_scale;
+          const float reach = std::max(body.thickness[v] * reach_scale,
+                                       max_contact_ring + BOX_MARGIN * body.thickness[v]);
           bool near = false;
           for (const Collider &collider : colliders) {
             near = near || inside_bounds(collider.bounds, positions[v], reach);
@@ -1626,15 +1791,22 @@ static void deform_contact(const FleshModifierData &fmd,
             continue;
           }
           const int c = contact[i];
-          const float ring = std::max(0.5f * body.thickness[c] * fmd.bulge_radius, 1e-9f);
+          const int root = root_of[i];
+          const float patch_radius = std::sqrt(area[root] / float(M_PI));
+          const float floor_ring = (!body.several_pieces &&
+                                    body.thickness[c] < 1.5f * contact_edge[i]) ?
+                                       ring_floor_scale * 2.5f * contact_edge[i] :
+                                       0.0f;
+          const float ring = std::max(
+              {0.5f * body.thickness[c] * fmd.bulge_radius, floor_ring, 1e-9f});
           const float x = nearest.dist / ring;
           if (x >= 1.0f) {
             continue;
           }
-          const int root = root_of[i];
-          const float patch_radius = std::sqrt(area[root] / float(M_PI));
           const float holds = 2.0f * float(M_PI) * ring * (patch_radius * RING_P0 + ring * RING_P1);
-          const float profile = (1.0f - x * x) * (1.0f - x * x);
+          const float one_m_x2 = 1.0f - x * x;
+          /* Peaked annular soft-tissue cushion (strictly in [0, 0.91] <= 1.0, peaks outside dent). */
+          const float profile = one_m_x2 * one_m_x2 * (0.55f + 1.8f * x);
           const float rise = press * fmd.contact_bulge * volume[root] / std::max(holds, 1e-12f) *
                              profile;
           float dent = 0.0f;
@@ -1701,6 +1873,10 @@ static void deform_contact(const FleshModifierData &fmd,
        * the fallback below never takes it into another. */
       Vector<bool, 16> holding(colliders.size(), false);
       if (!blocking(colliders, positions[v], grow, gap, holding)) {
+        if (edge_depth[v] > 0.0f && !math::is_zero(press_dir[v])) {
+          target[v] = positions[v] +
+                      press_dir[v] * std::min(edge_depth[v] + gap, EXIT_REACH * body.thickness[v]);
+        }
         continue;
       }
       const float3 dir = depth[v] > 0.0f && !math::is_zero(press_dir[v]) ? press_dir[v] :
@@ -1824,27 +2000,101 @@ static void measure_thickness(const Mesh &mesh,
     median_edge = lengths[lengths.size() / 2];
   }
   const float start = float(std::clamp(median_edge * 0.01, 1e-7, double(FLT_MAX) * 1e-3));
+  const GroupedSpan<int> vert_to_edge = mesh.vert_to_edge_map();
+  Array<float> local_edge(verts_num, float(median_edge));
+  threading::parallel_for(IndexRange(verts_num), 4096, [&](const IndexRange range) {
+    for (const int v : range) {
+      const Span<int> ve = vert_to_edge[v];
+      if (!ve.is_empty()) {
+        float esum = 0.0f;
+        for (const int edge : ve) {
+          esum += math::distance(rest[v], rest[bke::mesh::edge_other_vert(edges[edge], v)]);
+        }
+        local_edge[v] = esum / float(ve.size());
+      }
+    }
+  });
   bke::BVHTreeFromMesh tree = bke::bvhtree_from_mesh_corner_tris_ex(
       rest, faces, corner_verts, mesh.corner_tris(), IndexMask(faces.size()));
   Array<float> found(verts_num, -1.0f);
+  Array<bool> cavity_exit(verts_num, false);
   if (tree.tree != nullptr) {
     threading::parallel_for(IndexRange(verts_num), 1024, [&](const IndexRange range) {
       for (const int v : range) {
         const float3 direction = -normals[v];
-        if (math::length_squared(direction) < 1e-12f) {
-          continue; /* A loose vertex has no normal: it takes the median below. */
-        }
-        const float3 origin = rest[v] + direction * start;
-        if (!finite_vector(origin) || std::abs(math::length_squared(direction) - 1.0f) > 1e-4f) {
-          continue; /* No usable ray (out of float range, or no unit normal): the median below. */
-        }
-        BVHTreeRayHit hit;
-        hit.index = -1;
-        hit.dist = FLT_MAX;
-        if (BLI_bvhtree_ray_cast(
-                tree.tree, origin, direction, 0.0f, &hit, tree.raycast_callback, &tree) != -1)
+        if (math::length_squared(direction) < 1e-12f ||
+            std::abs(math::length_squared(direction) - 1.0f) > 1e-4f)
         {
-          found[v] = hit.dist + start;
+          continue; /* A loose vertex has no usable unit normal: it takes the median below. */
+        }
+        const float3 ref = std::abs(direction.z) < 0.85f ? float3(0.0f, 0.0f, 1.0f) :
+                                                           float3(1.0f, 0.0f, 0.0f);
+        const float3 t1 = math::normalize(math::cross(direction, ref));
+        const float3 t2 = math::normalize(math::cross(direction, t1));
+        const float3 dirs[5] = {
+            direction,
+            math::normalize(direction + t1 * 0.42f),
+            math::normalize(direction - t1 * 0.42f),
+            math::normalize(direction + t2 * 0.42f),
+            math::normalize(direction - t2 * 0.42f),
+        };
+        const float thin_thr = 4.5f * std::max(local_edge[v], start);
+        const float cav_span = 12.0f * std::max(local_edge[v], start);
+        float samples[5];
+        int n_samples = 0;
+        int n_exiting = 0;
+        for (const float3 &rdir : dirs) {
+          const float3 origin = rest[v] + rdir * start;
+          if (!finite_vector(origin)) {
+            continue;
+          }
+          BVHTreeRayHit hit;
+          hit.index = -1;
+          hit.dist = FLT_MAX;
+          if (BLI_bvhtree_ray_cast(
+                  tree.tree, origin, rdir, 0.0f, &hit, tree.raycast_callback, &tree) == -1)
+          {
+            continue;
+          }
+          float d_ray = hit.dist + start;
+          const bool exiting_wall = math::dot(float3(hit.no), rdir) > 0.05f;
+          if (exiting_wall) {
+            n_exiting++;
+          }
+          /* Interior cavity skip (mouth bag / eye socket): only when exiting a thin solid wall
+           * into an internal cavity (hit normal faces along rdir, never an outer garment layer
+           * hitting the front face of underlying skin). */
+          if (exiting_wall && d_ray < thin_thr) {
+            const float3 orig2 = float3(hit.co) + rdir * start;
+            BVHTreeRayHit hit2;
+            hit2.index = -1;
+            hit2.dist = cav_span;
+            if (finite_vector(orig2) &&
+                BLI_bvhtree_ray_cast(
+                    tree.tree, orig2, rdir, 0.0f, &hit2, tree.raycast_callback, &tree) != -1 &&
+                math::dot(float3(hit2.no), rdir) < -0.10f)
+            {
+              const float3 orig3 = float3(hit2.co) + rdir * start;
+              BVHTreeRayHit hit3;
+              hit3.index = -1;
+              hit3.dist = FLT_MAX;
+              if (finite_vector(orig3) &&
+                  BLI_bvhtree_ray_cast(
+                      tree.tree, orig3, rdir, 0.0f, &hit3, tree.raycast_callback, &tree) != -1)
+              {
+                const float d3 = math::distance(rest[v], float3(hit3.co));
+                if (std::isfinite(d3) && d3 > d_ray) {
+                  d_ray = d3;
+                }
+              }
+            }
+          }
+          samples[n_samples++] = d_ray;
+        }
+        if (n_samples > 0) {
+          std::sort(samples, samples + n_samples);
+          found[v] = samples[n_samples / 2];
+          cavity_exit[v] = n_exiting > 0;
         }
       }
     });
@@ -1862,12 +2112,15 @@ static void measure_thickness(const Mesh &mesh,
   std::sort(hits.begin(), hits.end());
   const float median = hits[hits.size() / 2];
   for (const int v : IndexRange(verts_num)) {
-    thickness[v] = std::clamp(found[v] > 0.0f ? found[v] : median,
-                              median * THICKNESS_MIN_RATIO,
-                              median * THICKNESS_MAX_RATIO);
+    float val = found[v] > 0.0f ? found[v] : median;
+    const float edge_floor = std::min(median * 0.65f, 4.0f * local_edge[v]);
+    if (cavity_exit[v] && val < edge_floor && val < 0.45f * median) {
+      val = edge_floor;
+    }
+    thickness[v] = std::clamp(
+        val, median * THICKNESS_MIN_RATIO, median * THICKNESS_MAX_RATIO);
   }
   /* Each pass: half its own, half its neighbors' mean (points without edges keep theirs). */
-  const GroupedSpan<int> vert_to_edge = mesh.vert_to_edge_map();
   Array<float> previous(verts_num);
   for ([[maybe_unused]] const int pass : IndexRange(THICKNESS_SMOOTH)) {
     previous.as_mutable_span().copy_from(thickness);

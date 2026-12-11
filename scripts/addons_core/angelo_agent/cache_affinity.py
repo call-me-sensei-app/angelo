@@ -46,6 +46,7 @@ does not answer it within ``PROBE_TIMEOUT``, is reported as that, not as the
 wrong build (``CheckFailed``: a translatable chat error naming the agent runtime).
 """
 
+import functools
 import hashlib
 import hmac
 import json
@@ -93,8 +94,22 @@ PREFIX_THREAD = {"instructions": ("baseInstructions",), "tools": ("dynamicTools"
 PREFIX_TURN = {"schema": ("outputSchema",)}
 
 
+@functools.lru_cache(maxsize=64)
+def _digest_single_str(key, value):
+    return hashlib.sha256(json.dumps({key: value}, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def _digest(value):
+    if len(value) == 1:
+        key, item = next(iter(value.items()))
+        if item is None or type(item) is str:
+            return _digest_single_str(key, item)
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def clear_caches():
+    """Clear bounded prefix-digest caches (called on add-on unregister)."""
+    _digest_single_str.cache_clear()
 
 
 def prefix_parts(start, turn):

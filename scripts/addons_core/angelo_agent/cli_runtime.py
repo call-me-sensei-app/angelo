@@ -64,9 +64,9 @@ def _process_path():
 
 RUNTIMES = {
     # Moved at every release (doc/angelo/ai_providers.rst, "Claude Code's range"): the floor is the newest release
-    # that passed runtime_launch_check.py and that Claude Code's stable channel (the default Homebrew cask) delivers;
-    # the ceiling the newest the release's gates ran on (2.1.301).
-    "claude": {"label": "Claude Code", "floor": (2, 1, 292), "ceiling": (2, 1, 301),
+    # that passed runtime_launch_check.py and that Claude Code's stable channel delivers; the ceiling the newest the
+    # release's gates ran on (2.1.337; 2.1.316, 2.1.332 and 2.1.337 passed runtime_launch_check.py).
+    "claude": {"label": "Claude Code", "floor": (2, 1, 316), "ceiling": (2, 1, 337),
                "relies_on": "stream-json initialize.jsonSchema and systemPrompt",
                "update": "claude update, npm install -g @anthropic-ai/claude-code or brew upgrade --cask claude-code"},
     # 0.162.0-alpha.2 (the ChatGPT app's bundled Codex from 2026-10-09) passed the release's zero-failure
@@ -120,22 +120,26 @@ def _version_key(name):
     return tuple(int(part) for part in re.findall(r"\d+", name)[:3])
 
 
-def _version_directories(home):
+def _directory_names(root):
+    with os.scandir(root) as entries:
+        return [entry.name for entry in entries if entry.is_dir()]
+
+
+def _version_directories(home, directory_names=_directory_names):
     """``bin`` of the newest few node versions of nvm and fnm, if present."""
     found = []
     for relative in VERSION_HOMES:
         root = home / relative
         try:
-            names = sorted((entry.name for entry in os.scandir(root) if entry.is_dir()), key=_version_key, reverse=True)
+            names = sorted(directory_names(root), key=_version_key, reverse=True)
         except OSError:
             continue
         found += [root / name / ("installation/bin" if "fnm" in relative else "bin") for name in names[:VERSION_DIRECTORIES]]
     return found
 
 
-def known_directories(environ=None, home=None):
-    """Existing, de-duplicated directories where these CLIs are normally installed (no process spawned)."""
-    home = Path.home() if home is None else Path(home)
+def _fixed_directories(environ, home):
+    """Configured and conventional candidates, shared with the startup scan."""
     lookup = _process_env if environ is None else (lambda name: environ.get(name, ""))
     configured = []
     for variable, relative in (("NPM_CONFIG_PREFIX", "bin"), ("npm_config_prefix", "bin"), ("HOMEBREW_PREFIX", "bin"),
@@ -144,8 +148,13 @@ def known_directories(environ=None, home=None):
         value = lookup(variable)
         if value and os.path.isabs(value):
             configured.append(Path(value) / relative)
-    candidates = [*configured, *(home / relative for relative in HOME_DIRECTORIES), *map(Path, SYSTEM_DIRECTORIES),
-                  *_version_directories(home)]
+    return [*configured, *(home / relative for relative in HOME_DIRECTORIES), *map(Path, SYSTEM_DIRECTORIES)]
+
+
+def known_directories(environ=None, home=None):
+    """Existing, de-duplicated directories where these CLIs are normally installed (no process spawned)."""
+    home = Path.home() if home is None else Path(home)
+    candidates = _fixed_directories(environ, home) + _version_directories(home)
     unique = []
     for directory in candidates:
         if str(directory) not in unique and directory.is_dir():

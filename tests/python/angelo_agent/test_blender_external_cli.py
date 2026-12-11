@@ -257,7 +257,8 @@ def sequence_a():
            "python": raw({"command": "call", "args": {"tool": "angelo_execute_python",
                                                       "arguments": {"description": "x", "code": "pass"}}}),
            "tools": raw({"command": "tools", "args": {}}),
-           "old_call": cli("call", "angelo_inspect_scene"), "rotate": cli("session", "new"),
+           "keyless_call": cli("call", "angelo_inspect_scene"), "bad_call": cli("call"),
+           "rotate": cli("session", "new"),
            "after": cli("status"), "text": cli("--format", "text", "status")}
     record = json.loads((STATE / "cli/endpoint.json").read_text())
     forged = OUT / "forged-state"
@@ -279,12 +280,13 @@ def phase_after_sequence_a(results):
     check("status_ok_before_any_conversation", exit_status == 0 and status["result"]["conversation"] is None)
     check("envelope_has_every_documented_field", set(status) >= {"cli_protocol", "ok", "code", "exit", "retry",
           "toolset_version", "document", "conversation", "call", "result", "message"})
-    check("status_lists_only_status_and_session_new", status["result"]["commands"] == ["status", "session new"])
+    check("status_lists_expected_commands", status["result"]["commands"] == ["status", "session new", "tools", "call"])
     for key in ("search", "python", "tools"):
         value = results[key]
         check(f"{key}_refused_exit_4", value.get("code") == "refused" and value.get("exit") == 4
-              and "through Angelo's own agent" in value.get("message", ""))
-    check("the_client_has_no_call_command", results["old_call"][0] == 2)
+              and "Connect this app" in value.get("message", ""))
+    check("keyless_call_refused_exit_4", results["keyless_call"][0] == 4)
+    check("invalid_call_usage_exit_2", results["bad_call"][0] == 2)
     exit_rotate, rotated = results["rotate"]
     check("session_new_creates_the_conversation", exit_rotate == 0 and rotated["conversation"])
     check("status_shows_the_conversation", results["after"][1]["result"]["conversation"]["id"] == rotated["conversation"])

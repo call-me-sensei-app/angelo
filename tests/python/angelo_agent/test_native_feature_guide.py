@@ -34,13 +34,25 @@ NOT_FEATURES = {"attach", "apps_settings"} | set(cd.GROUPS)
 
 
 def defined_operators():
-    """Every ``bl_idname = "angelo.…"`` an add-on module defines (what a build of this tree registers)."""
+    """Every ``bl_idname`` an add-on module defines plus C++ operators required by the guide."""
     found = set()
     for path in ADDON.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "bl_idname" for t in node.targets):
                 if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                     found.add(node.value.value)
+    c_wanted = {name for guide in feature_guide.GUIDES for name in guide.requires if name not in found and "." in name}
+    if c_wanted:
+        patterns = {name: re.compile(r"\b%s_OT_%s\s*\(" % (name.split(".", 1)[0].upper(), name.split(".", 1)[1]))
+                    for name in c_wanted}
+        for path in (ROOT / "source/blender/editors").rglob("*.cc"):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for name in list(patterns):
+                if patterns[name].search(text):
+                    found.add(name)
+                    patterns.pop(name)
+            if not patterns:
+                break
     return found
 
 
@@ -51,6 +63,10 @@ def headings(text):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_every_guide_id_is_unique(self):
+        ids = [guide.id for guide in feature_guide.GUIDES]
+        self.assertEqual(len(ids), len(set(ids)), "duplicate Guide.id in feature_guide.GUIDES")
+
     def test_every_menu_feature_is_known_to_the_agent(self):
         known = {menu for guide in feature_guide.GUIDES for menu in guide.menu}
         self.assertEqual(set(cd.SHIPPED) - NOT_FEATURES - known, set(),
@@ -204,6 +220,71 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(entry["examples"][0]["tool"], "angelo_studio_generate")
         self.assertNotIn("kind", entry["examples"][0]["arguments"])
         self.assertIn("placeholders", entry["examples_note"])
+
+    def test_v240_guides_are_authoritative_and_typed(self):
+        from unittest import mock
+        from angelo_agent import tool_specs
+        by_id = {guide.id: guide for guide in feature_guide.GUIDES}
+        # Flesh must be v2.4.0's authoritative FLESH_GUIDE, never overwritten by a duplicate in feature_guide_v230.
+        self.assertIn("0 push-out only", by_id["flesh"].agent)
+        self.assertIn("joint_bulge", by_id["flesh"].agent)
+        # Anime Toolkit must cover all 6 v2.4.0 Anime Character kinds plus the 6 cel/shader kinds.
+        for kind in ("anime_character_base", "anime_eye_kit", "anime_hair_style", "anime_face_sdf_shader",
+                     "anime_garment_fit", "anime_character_check", "anime_cel_shader", "anime_outline",
+                     "anime_face_normals", "anime_lineart", "anime_hair_strand", "anime_lighting"):
+            self.assertIn(kind, by_id["anime_toolkit"].agent)
+        # Hand Grab & Shape Keys teach typed angelo_scene_program operations, not raw scripts.
+        self.assertIn("hand_grab_prop", by_id["hand_grab"].agent)
+        self.assertEqual(by_id["hand_grab"].examples[0]["operation"]["kind"], "hand_grab_prop")
+        for kind in ("shape_key_sync", "shape_key_cleanup", "shape_key_batch"):
+            self.assertIn(kind, by_id["shape_keys"].agent)
+        self.assertEqual(by_id["shape_keys"].examples[0]["operation"]["kind"], "shape_key_sync")
+        # Stylized Hair mentions Trace Guides; Cloth Refit & Animation Layers are covered with typed examples.
+        self.assertIn("Trace Guide", by_id["stylized_hair"].what)
+        self.assertEqual(by_id["cloth_refit"].examples[0]["operation"]["kind"], "cloth_refit_avatar")
+        self.assertEqual(by_id["anim_layers"].examples[0]["operation"]["kind"], "anim_layer")
+        # Learn guide covers Watch & Learn + Coach Mode + 3D Reference Trace Overlays; appends angelo_coach_guide
+        # dynamically in lookup() whenever that tool is present in TOOL_MAP.
+        self.assertIn("Watch & Learn", by_id["learn"].what)
+        self.assertIn("Guided Coach Mode", by_id["learn"].what)
+        self.assertIn("3D Reference Trace Overlays", by_id["learn"].what)
+        with mock.patch.dict(tool_specs.TOOL_MAP, {feature_guide.COACH_GUIDE_TOOL: {"name": feature_guide.COACH_GUIDE_TOOL}}):
+            learn_entry = feature_guide.lookup(["learn"])[0]["features"][0]
+            hair_entry = feature_guide.lookup(["stylized_hair"])[0]["features"][0]
+            self.assertIn("angelo_coach_guide", learn_entry["agent"])
+            self.assertIn("measure_fit", learn_entry["agent"])
+            self.assertIn("angelo_coach_guide", hair_entry["agent"])
+
+    def test_capabilities_host_detects_cpp_operators_via_api_lookup(self):
+        import types
+        from unittest import mock
+        from angelo_agent import api_lookup
+
+        class FakeOp:
+            def get_rna_type(self):
+                return object()
+
+        class FakeMeshOps:
+            bevel_edit = FakeOp()
+
+            def __dir__(self):
+                return ["bevel_edit"]
+
+        class FakeOps:
+            mesh = FakeMeshOps()
+
+            def __dir__(self):
+                return ["mesh"]
+
+        fake_bpy = types.SimpleNamespace(ops=FakeOps(), types=types.SimpleNamespace())
+        api_lookup.clear_caches()
+        with mock.patch.dict(sys.modules, {"bpy": fake_bpy}):
+            import importlib
+            from angelo_agent import capabilities_host
+            capabilities_host = importlib.reload(capabilities_host)
+            found = capabilities_host._available_operators()
+        self.assertIn("mesh.bevel_edit", found)
+        self.assertIn("bevel_edit", [g.id for g in feature_guide.offered(found)])
 
 
 class EngineMenuTests(unittest.TestCase):

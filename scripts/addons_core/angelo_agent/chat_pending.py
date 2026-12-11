@@ -1,24 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The person's pending messages in the chat (``steering``): held on Enter during a turn, drawn in a tray between
-the transcript and the message box, their controls, the sends after a turn ends, and their file.
-
-* ``hold``: Enter (or the send arrow) while the chat's turn runs. The message and the message box's pictures become
-  a pending message: steered into the turn when it can take one, else queued. Never an error, never a connection
-  prepared under a running request (1.0.9 showed "Something went wrong" here).
-* ``tray_height``/``draw_tray``: one compact bubble per pending message, oldest first, pinned above the message box
-  (outside the transcript's scroll, so it stays in view), each saying which happened (a chip and a line) with
-  Now · After this turn, Edit and Remove; a paused one has Send.
-* ``act``/``edit_newest``: those controls, and Up arrow in an empty message box. Edit puts the text (and its
-  pictures) back in this chat's message box, after anything typed; nothing moves into another chat.
-* ``dispatch_due``: on Blender's main thread, from the UI timer, once the chat is idle: every waiting message goes
-  out as one request, oldest first, through the same path as Enter (``console.submit``). A refusal pauses them with
-  its reason on the bubble, never an error card.
-* ``turn_ended``: Stop, a failure or a request that never started pauses what waits; unread steers' rows are
-  withdrawn (never deleted: rows are index-mapped).
-* ``save``/``load``: each chat's pending messages in ``pending/<chat id>.json`` beside its session, never in the chat
-  file (an older Angelo keeps a chat file with fields it doesn't know unchanged instead of saving it).
-"""
+"""Pending chat messages (``steering``): held on Enter during a turn, drawn in a tray above the composer,
+their controls, post-turn dispatch (``console.submit``), and per-chat persistence in ``pending/<chat id>.json``."""
 
 import json
 import os
@@ -54,12 +37,8 @@ PAD, CONTROL_H, MAX_ROWS, GAP, RIM = 12, 26, 3, 6, 1
 
 # Holding, steering and sending --------------------------------------------------------------------------------------
 
-def hold(controller, text, references=None, *, run_chosen_tools=True, separate=False):
-    """Keep ``text`` (and the message box's pictures, or ``references``) as a pending message of the running turn.
-
-    Refused as an idle send is (the same sentences): an empty or over-long message, or one more than the tray
-    keeps. While a worker's lane is still preparing the previous message, the box's pictures are that message's
-    (its send takes them), so this one holds its words only."""
+def hold(controller, text, references=None, *, run_chosen_tools=True, separate=False,
+         from_plan=False, plan_mark=None):
     from .display_text import Text
     from .steering import MAX_PENDING, MAX_TEXT
     preparing = not controller.busy and isinstance(getattr(controller, "_delivery_stops", None), int)
@@ -71,8 +50,8 @@ def hold(controller, text, references=None, *, run_chosen_tools=True, separate=F
         raise ValueError(Text(n_("Enter a message of 1-32000 characters")))
     if len(controller.inbox) >= MAX_PENDING:
         raise OverflowError(Text(n_("Too many messages are waiting. Send or remove some of them first.")))
-    item = controller.inbox.hold(text, pictures, steerable=steerable(controller),
-                                 run_chosen_tools=run_chosen_tools, separate=separate)
+    item = controller.inbox.hold(text, pictures, steerable=steerable(controller), run_chosen_tools=run_chosen_tools,
+                                 separate=separate, from_plan=from_plan, plan_mark=plan_mark)
     if box and not preparing:
         del controller.attachments[:len(item.references)]
     controller.person_spoke_at = time.monotonic()   # When they spoke, not when it is sent (engine_link_agent).
@@ -113,8 +92,11 @@ def show_steer(controller, data):
     """Main thread (``pump_events``): a steer the model read, as the person's row where it read it. Redacted as every
     row is before it is drawn, saved or handed off (``Controller.redact``), as the person's own message row is."""
     if isinstance(data.get("text"), str) and type(data.get("id")) is int:
+        from_plan = data.get("from_plan") is True
         controller._append_row({"role": "user", "text": controller.redact(data["text"]), "steer": True,
-                                "steer_id": data["id"]})
+                                "steer_id": data["id"], **({"from_plan": True} if from_plan else {})})
+        from . import write_roots
+        write_roots.on_person_message(controller, data["text"], from_plan=from_plan, consumes_draft=False)
 
 
 def turn_ended(controller, status, *, cancelled, not_sent):
@@ -124,7 +106,8 @@ def turn_ended(controller, status, *, cancelled, not_sent):
         return            # still closing its runtime after "finished" (break-it round 2 B2).
     normal = not cancelled and not not_sent and status in ("completed", "escalated")
     for item in controller.inbox.turn_ended(normal, "stopped" if cancelled else "failed"):
-        show_steer(controller, {"id": item.id, "text": item.text})   # Codex has it; it never read it this turn.
+        show_steer(controller, {"id": item.id, "text": item.text,
+                                **({"from_plan": True} if item.from_plan else {})})   # Codex has it; never read.
 
 
 def when_idle(controller):
@@ -185,7 +168,8 @@ def dispatch_due(controller):
     try:
         with sending:
             console.submit(controller, text, references=references, pending=due, unsent=refused,
-                           **({"run_chosen_tools": False} if not due[0].run_chosen_tools else {}), **options)
+                           **({"run_chosen_tools": False} if not due[0].run_chosen_tools else {}),
+                           **({"from_plan": True} if any(item.from_plan for item in due) else {}), **options)
     except Exception as error:   # noqa: BLE001
         refused(error)
     if refusals:
@@ -242,12 +226,26 @@ def act(controller, space, action, value):
     controller.version += 1
 
 
+def _restore_plan_mark(controller, item, current_text="", final_text=""):
+    if not (getattr(item, "from_plan", False) and hasattr(controller, "set_options")):
+        return
+    from .planning_state import mark_for_text, marked, merge_marks
+    state = getattr(controller, "state", None) if isinstance(getattr(controller, "state", None), dict) else {}
+    draft = final_text or item.text
+    mark = getattr(item, "plan_mark", None) or mark_for_text(item.text, messages=state.get("messages"), draft=draft)
+    existing = (state.get("options") or {}).get("plan_draft") if isinstance(state.get("options"), dict) else None
+    prior = existing if (current_text.strip() and marked(existing, current_text)) else None
+    if merged := merge_marks(prior, mark, draft=draft):
+        controller.set_options(plan_draft=merged)
+
+
 def put_back(controller, space, item):
     """The message's text after anything already typed (a blank line between), its pictures with the box's."""
     from .drafts import read_chat_draft, write_chat_draft
     current = (read_chat_draft(space, {}) or ("", 0))[0]
     text = current + ("\n\n" if current.strip() and item.text else "") + item.text
     write_chat_draft(space, (text, len(text)), {})
+    _restore_plan_mark(controller, item, current, text)
     controller.attachments.extend(dict(reference) for reference in item.references)
 
 
@@ -257,6 +255,7 @@ def edit_newest(controller, line):
     if item is None:
         return False
     line.body, line.current_character = item.text, len(item.text)
+    _restore_plan_mark(controller, item, "", item.text)
     controller.attachments.extend(dict(reference) for reference in item.references)
     controller.version += 1
     return True

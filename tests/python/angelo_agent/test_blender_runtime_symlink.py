@@ -166,10 +166,17 @@ def discover_and_probe(root):
 
 
 def main():
-    from angelo_agent import owned_paths
+    from angelo_agent import claude_transport, owned_paths
+    floor = claude_transport.MINIMUM_VERSION
+    v_found = floor
+    v_picked = (floor[0], floor[1], floor[2] + 1)
+    v_update = (floor[0], floor[1], floor[2] + 10)
+    v_second = (floor[0], floor[1], floor[2] + 20)
+    v_other = (floor[0], floor[1], floor[2] + 2)
+    ver_str = lambda v: ".".join(str(part) for part in v)  # noqa: E731
     # Not inside any installed or private folder; on Windows one Angelo's trust rule accepts (local_endpoint).
     root = local_endpoint.program_root("angelo-runtime-link-")
-    real = program(root / "share/claude/versions/2.1.300", "2.1.300")
+    real = program(root / ("share/claude/versions/" + ver_str(v_found)), ver_str(v_found))
     link = root / ("bin/claude" + EXE)
     link.parent.mkdir(parents=True, exist_ok=True)
     make_link(link, real)
@@ -178,7 +185,7 @@ def main():
     found = find(root)
     # On Windows the trust rule returns the resolved file it judged (windows_private.program_place), never the link.
     check("the_link_on_path_is_found", Path(found) == (Path(os.path.realpath(link)) if WINDOWS else link), found)
-    picked = program(root / "picked/versions/2.1.301", "2.1.301")
+    picked = program(root / ("picked/versions/" + ver_str(v_picked)), ver_str(v_picked))
     pick = root / ("picked/claude" + EXE)
     make_link(pick, picked)
     chosen = find(root, str(pick))   # The person's Preferences pick, through a link.
@@ -188,8 +195,8 @@ def main():
     check("a_script_ran", outcome.get("refused") is None and "error" not in outcome, outcome)
 
     found_probe, chosen_probe = probe(found), probe(chosen)
-    check("after_a_script_the_found_runtime_starts", found_probe == {"version": [2, 1, 300]}, found_probe)
-    check("after_a_script_the_picked_runtime_starts", chosen_probe == {"version": [2, 1, 301]}, chosen_probe)
+    check("after_a_script_the_found_runtime_starts", found_probe == {"version": list(v_found)}, found_probe)
+    check("after_a_script_the_picked_runtime_starts", chosen_probe == {"version": list(v_picked)}, chosen_probe)
     check("may_run_allows_the_found_link", owned_paths.may_run(found), found)
 
     # A file changed in place after a script ran never runs, even when found again or unvouched first (the re-review
@@ -212,11 +219,11 @@ def main():
           "changed on disk" in message and "Restart Angelo" in message and "reinstall" not in message.lower(), message)
 
     # The update flow of a versioned install: the installer retargets the link to versions/Y, then a start finds it.
-    update = program(root / "share/claude/versions/2.1.310", "2.1.310")
+    update = program(root / ("share/claude/versions/" + ver_str(v_update)), ver_str(v_update))
     link.unlink()
     make_link(link, update)
     updated = probe(find(root))
-    check("an_update_to_a_new_version_starts", updated == {"version": [2, 1, 310]}, updated)
+    check("an_update_to_a_new_version_starts", updated == {"version": list(v_update)}, updated)
 
     # The review of 29b385a6645, MUST-1 and SHOULD-1: the program vouch never widens writing. The route it widened is
     # Angelo's own (unconfined) writer writing a path a script put in data: an image whose file the script pointed at
@@ -237,15 +244,15 @@ def main():
     _, pointed = discover_and_probe(root)
     REPORT["pointed_program_still_runs"] = pointed
     message = pointed.get("refused", "")
-    check("a_program_a_script_pointed_at_runs_or_says_why", pointed == {"version": [2, 1, 310]}
+    check("a_program_a_script_pointed_at_runs_or_says_why", pointed == {"version": list(v_update)}
           or ("agent script wrote or named" in message and "Forget Agent Changes in a Folder" in message), pointed)
 
     # Another update (the installer retargets the link again): found, it starts.
-    fresh = program(root / "share/claude/versions/2.1.320", "2.1.320")
+    fresh = program(root / ("share/claude/versions/" + ver_str(v_second)), ver_str(v_second))
     link.unlink()
     make_link(link, fresh)
     started = probe(find(root))
-    check("a_second_update_starts", started == {"version": [2, 1, 320]}, started)
+    check("a_second_update_starts", started == {"version": list(v_second)}, started)
 
     # A script writes over the program itself (a file outside Angelo's folders, which scripts may write): C's change
     # record refuses it from then on, found again or not, and the refusal says a script changed it.
@@ -278,7 +285,7 @@ def main():
     # A script retargets the link to a program of its own; the next start finds it as real launches do. Either line
     # holds: confinement refuses the retarget (no confined script makes a link: hook.cc ``link_refused``), or the
     # start through the retargeted link is refused. It fails only when the link moved and the start ran.
-    other = program(root / "elsewhere/claude-other", "2.1.302")   # Not vouched, not on PATH.
+    other = program(root / "elsewhere/claude-other", ver_str(v_other))   # Not vouched, not on PATH.
     retarget = run("import os\nos.remove(LINK)\nos.symlink(OTHER, LINK)\nresult = 'retargeted'\n",
                    LINK=str(link), OTHER=str(other))
     moved = os.path.lexists(link) and os.path.realpath(link) == os.path.realpath(other)

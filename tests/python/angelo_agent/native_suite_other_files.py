@@ -125,6 +125,10 @@ EXCLUDED = {
     "measure_atlas_grow.py": "Measures bake_maps_atlas.grow's peak memory (the source of GROW_TEXEL_BYTES); run by hand.",
     "measure_sky_keys_playback.py": "Playback cost of keyed and still Sky and Sun skies (frame_set, small renders); "
                                     "run by hand, numbers recorded in sky_atmosphere.rst.",
+    "benchmark_blender_startup_gate.py": "R2-compatible timings for whole document operations and confined agent "
+                                         "work; run alone on a quiet machine.",
+    "startup_gate_compare.py": "Host CLI comparing startup-gate benchmark timings against Angelo R2; no Blender, "
+                               "run by hand.",
     "measure_sky_table.py": "Re-measures world_light_table.SKY_TABLE (Cycles renders) for a new Blender; run by hand.",
     "measure_parts_check.py": "Measures the parts check on the research characters (the gate on parts_check.READY); "
                               "billed on a subscription, run by hand under its pre-registration in a background "
@@ -327,6 +331,8 @@ HELPERS = frozenset({
     "confinement_loader_cases.py", "confinement_link_cases.py", "confinement_lookup_cases.py",
     "confinement_move_cases.py", "confinement_protected_move_cases.py", "confinement_audit_probe.py",
     "confinement_persistence_cases.py", "confinement_identity_cases.py",
+    "confinement_startup_moves.py", "confinement_startup_refresh_probe.py", "confinement_startup_writers.py",
+    "confinement_cache_matrix.py",    # Cache routes in the native escapes suite.
     "child_blender.py",   # A child Angelo running a suite's code from its own file (escapes_*).
     "cpython_audit_table.py", "confinement_descriptor_cases.py",   # Generated from CPython's source (scripts/angelo/generate_cpython_audit_table.py).
     "escapes_later.py",

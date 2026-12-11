@@ -52,6 +52,7 @@ CASES = (
     ("light_place", "INVOKE_DEFAULT", {}), ("pixel_art", "INVOKE_DEFAULT", {}), ("scatter", "INVOKE_DEFAULT", {}),
     ("skeleton_check", "EXEC_DEFAULT", {}), ("sky", "INVOKE_DEFAULT", {}), ("camera_look", "INVOKE_DEFAULT", {}),
     ("ai_render", "EXEC_DEFAULT", {}), ("bevel_edit_tool", "EXEC_DEFAULT", {}),
+    ("stylized_hair_card", "EXEC_DEFAULT", {}), ("cloth_refit_card", "EXEC_DEFAULT", {}),
 )
 VIEW_CHANGERS = {"uv_checker", "photo_drop", "light_place"}   # They change what the window's views draw.
 # What each launch must do on this fixture, asserted exactly (W-20 r2: no case passes by asking for nothing): the
@@ -67,10 +68,12 @@ EXPECT = {
     "pixel_art": ("pixel_art", {"A Mesh"}), "scatter": ("scatter", KITS), "skeleton_check": ("skeleton_check", {"A Rig"}),
     "sky": ("sky", set()), "camera_look": ("camera_look", {"A Camera"}), "ai_render": ("ai_render", set()),
     "bevel_edit_tool": ("bevel_edit", {"A Mesh"}),
+    "stylized_hair_card": ("stylized_hair", KITS), "cloth_refit_card": ("cloth_refit", {"A Mesh"}),
 }
 # Each launch's own result (an INVOKE or a card that only opens ends CANCELLED: opening changes nothing, no Undo step).
 FINISHES = {"tension_map", "anime_card", "shape_key_card", "hand_grab_card", "render_engine_set", "ai_inbetween",
-            "ai_motion", "bake_maps", "face_card", "skeleton_check", "ai_render", "bevel_edit_tool"}
+            "ai_motion", "bake_maps", "face_card", "skeleton_check", "ai_render", "bevel_edit_tool",
+            "stylized_hair_card", "cloth_refit_card"}
 # Guarded launchers (grant_guard: only the person's click): a script's call refuses; the person's, stood in for by
 # C's harness scope (this suite runs with --enable-event-simulate), launches.
 GRANTED = {"ai_render"}

@@ -24,6 +24,7 @@ PLANNED_COLLECTION = object()  # Sentinel for a collection created earlier by th
 _CREATED_OBJECT_KINDS = frozenset({
     "create_primitive", "create_object", "camera_create", "light_create",
     "armature_create", "create_lathe", "create_sweep", "anime_character_base", "scene_studio_setup",
+    "stylized_hair_panel", "stylized_hair_wall", "stylized_hair_braid", "stylized_hair_spec",
 })
 
 
@@ -331,8 +332,8 @@ def validate_planned_collections(backend, stage):
             or getattr(stage, "scene", None) is None or getattr(stage, "context", None) is None):
         return True
     key = (
-        scene.as_pointer() if hasattr(scene, "as_pointer") else id(scene),
-        stage.scene.as_pointer() if hasattr(stage.scene, "as_pointer") else id(stage.scene),
+        scene.session_uid if hasattr(scene, "session_uid") else id(scene),
+        stage.scene.session_uid if hasattr(stage.scene, "session_uid") else id(stage.scene),
         id(stage),
     )
     return exact_fence.check("planned_collections", key, lambda: _validate_planned_collections(scene, stage))

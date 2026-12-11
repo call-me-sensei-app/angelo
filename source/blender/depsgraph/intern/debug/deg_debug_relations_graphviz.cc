@@ -442,7 +442,11 @@ static void deg_debug_graphviz_node(DotExportContext &ctx,
 
 static void deg_debug_graphviz_node_relations(DotExportContext &ctx, const Node *node)
 {
-  for (Relation *rel : node->inlinks) {
+  if (node->type != NodeType::OPERATION && node->type != NodeType::TIMESOURCE) {
+    return;
+  }
+  const LinkedNode *linked_node = static_cast<const LinkedNode *>(node);
+  for (Relation *rel : linked_node->inlinks) {
     float penwidth = 2.0f;
 
     const Node *head = rel->to; /* same as node */

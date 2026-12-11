@@ -139,7 +139,18 @@ NOT_A_GRANT = {
         # v2.3.0 Anime & Stylized Toolkit, Hand Grab and Shape Key Toolkit: undoable scene/mesh/pose edits only.
         "angelo.anime_cel_shader", "angelo.anime_outline", "angelo.anime_face_normals", "angelo.anime_lineart",
         "angelo.anime_hair_strand", "angelo.anime_lighting", "angelo.hand_grab_prop",
+        # v2.4.0 Stylized Hair Toolkit: undoable scene/curve/mesh/material/pose-lock edits only.
+        "angelo.stylized_hair_draw", "angelo.stylized_hair_panel", "angelo.stylized_hair_bridge",
+        "angelo.stylized_hair_thicken", "angelo.stylized_hair_braid", "angelo.stylized_hair_pose_lock",
+        "angelo.stylized_hair_highlight", "angelo.stylized_hair_branch", "angelo.stylized_hair_brush",
+        "angelo.stylized_hair_crown", "angelo.stylized_hair_crown_normals", "angelo.stylized_hair_edges_to_curves",
+        "angelo.stylized_hair_extras", "angelo.stylized_hair_fill_gap", "angelo.stylized_hair_fit_depth",
+        "angelo.stylized_hair_inspect", "angelo.stylized_hair_live_toggle", "angelo.stylized_hair_mesh_brush",
+        "angelo.stylized_hair_mirror", "angelo.stylized_hair_outline", "angelo.stylized_hair_profile_editor",
+        "angelo.stylized_hair_scissors", "angelo.stylized_hair_trace_view",
         "angelo.shape_key_batch", "angelo.shape_key_cleanup", "angelo.shape_key_sort", "angelo.shape_key_sync",
+        # v2.4.0 Profile-Free Avatar Clothing Refit (doc/angelo/clothing_refit.rst): undoable scene/mesh/pose/driver edits only.
+        "angelo.cloth_refit", "angelo.cloth_refit_clipping", "angelo.cloth_refit_export",
         # Pixel Art (2.2.0, doc/angelo/pixel_art.rst): the set-up is one Undo step on the active mesh (a UV map, a
         # texture, one material, a palette); each Pixel Pencil stroke is one native Undo step on that texture.
         "angelo.pixel_art", "angelo.pixel_paint",
@@ -158,7 +169,8 @@ NOT_A_GRANT = {
     "angelo.pixel_art_export": ("writes the PNG the person confirmed in its save browser and, when asked, the palette "
                                 "(.gpl) beside it, vouched for that call only; a path a script names is refused "
                                 "(owned_paths.require_writable), and nothing is written unless both may be"),
-    **dict.fromkeys(("angelo.detail_card", "angelo.anime_card", "angelo.hand_grab_card", "angelo.shape_key_card"),
+    **dict.fromkeys(("angelo.detail_card", "angelo.anime_card", "angelo.hand_grab_card", "angelo.shape_key_card",
+                     "angelo.stylized_hair_card", "angelo.cloth_refit_card"),
                     _OPENS),   # Opens a native corner card; its controls run only undoable scene edits.
     **dict.fromkeys(("angelo.shape_key_preset_save", "angelo.shape_key_preset_load"),
                     "reads or writes a shape-key JSON preset file at the path the person chose (or a script's "
@@ -186,7 +198,8 @@ NOT_A_GRANT = {
     ), _LAYOUT),
     **dict.fromkeys((
         "angelo.checkpoint_retention", "angelo.checkpoint_settings",
-        "angelo.learn_teach", "angelo.flow_save_recipe", "angelo.studio_prompt", "angelo.chat_example", "angelo.multiline",
+        "angelo.learn_teach", "angelo.learn_coach", "angelo.learn_guide_clear", "angelo.learn_hair_guide",
+        "angelo.flow_save_recipe", "angelo.studio_prompt", "angelo.chat_example", "angelo.multiline",
         # Save Version: saves the open file where the person saved it, and a numbered copy beside it; an unsaved file
         # opens Blender's Save As browser.
         "angelo.save_version",
@@ -445,6 +458,9 @@ NOT_GRANT_STATE = {
                     "every chat shared before 2.2.0, the record of that move, and the sibling keep/pending markers "
                     "retaining a chat workspace linked from a saved Blender document: they grant nothing"),
     "path:.%s.%s": _N_SCRATCH,
+    **dict.fromkeys(("model_catalog_feed.CACHE_FILE", "model_catalog_feed.STATE_FILE"),
+                    "Ed25519-signed remote model catalog cache and monotonic anti-rollback sequence state verified "
+                    "against shipped public keys; grants no account, permission or write root"),
     "path:checkpoint-policy.json": ("the person's snapshot capture and retention settings: how much of their own "
                                     "history Angelo keeps; saved only when a human confirms (checkpoint_policy.save, "
                                     "user_confirmed) and never on a model's behalf; no permission"),
@@ -495,6 +511,7 @@ NOT_GRANT_STATE = {
         "path:outputs", "studio_state.STOP_FILE", "studio_claims.CLAIM_FILE", "fal_video.PUBLISHED_FILE", "path:assets", "path:library", "path:index", "path:index.json", "path:thumbs", "path:files",
         "path:images", "path:models", "path:model.glb", "path:thumb.webp", "path:workspace", "path:pending",
         "path:collaborators", "path:scene.blend", "path:scene.blend@", "path:part.blend", "path:parallel",
+        "path:external",   # <state>/parallel/external/: isolated background part copies for external MCP part workers.
         "path:catalogs", "path:batch.json", "path:results.json", "path:enhancer", "path:download",
         "path:download.bin", "path:fab", "path:receipt.json", "path:meta", "path:downloads", "path:angelo-downloads",
         "path:-wal",
@@ -520,6 +537,9 @@ NOT_GRANT_STATE = {
         # Every GUI Angelo's flock on its state folder, with its pid, start time and hidden session id: the person's
         # launch signals that pid only while it is still that very process (headless_window_lock); grants nothing.
         "headless_window_lock.LOCK",
+        # Parallel external-subagent part worker PID owner-marker (<state>/parallel/external/<run>/owner.json),
+        # checked only to avoid reaping another live Angelo process's scratch worker folder; grants nothing.
+        "external_parts_fs._OWNER_FILE",
         # The hidden session's answers beside it (headless_window_handover): whether its app accepted the launcher's
         # show, and what a relayed decline did. A false "accepted" only withholds a forced end from that session
         # (it then ends with its pipe or its cap); a false decline outcome changes only the app's reply. Grants nothing.
@@ -608,7 +628,7 @@ NOT_GRANT_STATE = {
         "path:.%s.%d.part",
         "path:.%s.%s.tmp",
         "path:.%s.tmp",
-        "path:.angelo_preset_",
+        "path:angelo_preset_",
     ), _N_SCRATCH),
     "path:%s.%s%s.unreadable": ("a rules file this build could not read, moved aside under a time stamp (project_rules): "
                                 "never read again, so it decides nothing"),
@@ -643,6 +663,23 @@ NOT_STATE = {
     "rig_twist_pose.NAME": "the name of a constraint it puts on the person's armature (the posing twist limit), no file",
     "bake_maps_held.OWNER_PREFIX": ("the ID property key earlier builds marked a bake's held image or node with; a "
                                     "bake removes it from a proven live ID, no file"),
+    "bake_maps_aov.AOV_PREFIX": "internal Cycles shader AOV name prefix for multi-AOV PBR baking, no file",
+    "hair_sculpt_spec_visuals.OUTLINE_MOD_NAME": "Blender Solidify modifier name on stylized hair locks, no file",
+    **dict.fromkeys(("magnific_models.API_HOST", "magnific_models.TEAM_GATEWAY_PATH",
+                     "scenario_models.SERVICE_HOST", "scenario_models.TEAM_GATEWAY_PATH"),
+                    "provider HTTPS hostnames and team gateway URL paths, never local files"),
+    **dict.fromkeys(("path:.spec_renders", "path:_", "path:_warmup.png", "path:audit_spec.json",
+                     "path:benchmark_spec_run.png", "path:cel_", "path:cel_outlined_", "path:clay_",
+                     "path:crown_", "path:crown_parting_closeup.png", "path:cum_", "path:det_",
+                     "path:exploded_6_layers_assembly.png", "path:exploded_6_layers_isolated.png",
+                     "path:five_view_comparison.png", "path:id_", "path:id_matte_4view.png",
+                     "path:id_matte_legend.json", "path:individual_locks_both_sides.png", "path:iso_",
+                     "path:isolated_diff_6layer.png", "path:isolated_vs_sheet2_side_by_side.png",
+                     "path:map_unified_", "path:matte_", "path:plates", "path:silhouette_diff_4view.png",
+                     "path:traced_rails_overlay.png", "path:turn_cel_", "path:turn_clay_",
+                     "path:turn_id_", "path:turntable_8view.png"),
+                    "offline stylized-hair spec QA/review outputs written under owned_paths.require_writable; never "
+                    "Angelo grant or account state"),
     **dict.fromkeys(("antigravity_cli.NAME", "path:agy", "path:.cache"),
                     "Google's Antigravity CLI: its program's name, and the cache folder its home has for it; never "
                     "Angelo's state"),
@@ -671,7 +708,7 @@ NOT_STATE = {
         # npm's, never a file of Angelo's.
         "path:node_modules",
         "external_mcp.SERVER_NAME", "fab_catalog.THUMB_HOST", "fab_settings.NAME",
-        "fal_queue.QUEUE_HOST", "flow_nodes.VIDEO_IDNAME", "goal_spec.TOOL_NAME", "planning_spec.TOOL_NAME",
+        "fal_queue.QUEUE_HOST", "flow_nodes.VIDEO_IDNAME", "goal_spec.TOOL_NAME", "learn_guide_spec.TOOL_NAME", "planning_spec.TOOL_NAME",
         "input_policy.RENDER_OPERATOR", "job_render_outputs.LAYERS_NAME", "managed_policy.DOMAIN",
         "render_extensions.ENGINE_PATH", "script_source.SCRIPT_FILE", "script_store.TOOL_NAME",
         "secret_service_linux.SCHEMA", "secret_service_linux.SECRETS_BUS_NAME", "studio_assets.LIBRARY_NAME",
@@ -722,6 +759,9 @@ NOT_STATE = {
         # pixel_art_export: same-directory temporary/recovery staging file prefix (.angelo-pixel-<hex>.part) used
         # for atomic PNG/palette replacement in the person's export folder; removed on finish, never grant state.
         "path:.angelo-pixel-",
+        # external_background_paths / external_background_cli: non-clobbering working copy suffix ("<stem> (Angelo copy).blend"),
+        # short 0o700 blank-scene staging blend ("a.blend") and Blender's "@" atomic save suffix under the user's output folder.
+        "path:).blend", "path:a.blend", "path:@",
     ), _X_OUTPUT),
     **dict.fromkeys((
         "cli_client._IDENTITY_FILE", "view_looks.MATCAP", "path:angelo_change_clock.py", "path:angelo_headless.py",
@@ -830,6 +870,9 @@ NOT_STATE = {
     **dict.fromkeys((
         "blender_folders.FOLDER_MAC",
         "blender_folders.FOLDER_UNIX",
+        # Blender's own install/resource/portable dirs and companion programs read by blender_folders and
+        # script_confinement_blender for startup protection; never Angelo state.
+        "path:Resources", "path:portable", "path:blender", "path:blender.exe", "path:blender.shared",
         "desktop_os.CORE_FOUNDATION_PATH",
         "desktop_os.IOKIT_PATH",
         "keychain_macos.CORE_FOUNDATION_PATH",
@@ -857,7 +900,8 @@ NOT_STATE = {
     # Where the Fab browser keeps its cache and crash dumps, inside its private profile: Angelo names them to Chrome.
     "path:Cache": _X_PATH_RULE, "path:Crash Reports": _X_PATH_RULE,
     **dict.fromkeys(("path:LaunchAgents", "path:Start Menu", "path:Startup", "path:Windows", "path:autostart",
-                     "path:systemd", "path:user"), _X_OS_STARTUP),
+                     "path:systemd", "path:user", "path:PowerShell", "path:WindowsPowerShell",
+                     "path:Documents"), _X_OS_STARTUP),
     # script_confinement_startup.linux_session_startup: systemd environment.d, D-Bus session services, default
     # applications (mimeapps.list, a desktop's <name>-mimeapps.list) and KDE Plasma's env/shutdown scripts.
     **dict.fromkeys(("path:environment.d", "path:dbus-1", "path:services", "path:mimeapps.list",
@@ -1307,6 +1351,9 @@ REACHES_GRANT_CODE = {
     "angelo.external_app_disconnect": ("external_setup.disconnect is an entry only so that agent code can't call it "
                                        "(ACCOUNT_OPERATORS, refused to scripts); at the person's click it takes "
                                        "Angelo out of the outside app's settings: narrows, no grant"),
+    "angelo.connection_remove": ("mcp_sessions.forget and mcp_store.delete_bundle_async are entries only so that agent "
+                                 "code can't clear a person's MCP OAuth session (ACCOUNT_OPERATORS, refused to "
+                                 "scripts); at the person's click removing a connection narrows, no grant"),
 }
 
 

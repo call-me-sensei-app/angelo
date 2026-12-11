@@ -16,6 +16,7 @@ bool device_kernel_has_shading(DeviceKernel kernel)
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_FORWARD ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
+          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_SIMPLE ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME_RAY_MARCHING ||
@@ -41,7 +42,8 @@ bool device_kernel_has_intersection(DeviceKernel kernel)
 bool device_kernel_has_gpu_function(DeviceKernel kernel)
 {
   return !(kernel == DEVICE_KERNEL_INTEGRATOR_MEGAKERNEL ||
-           kernel == DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING);
+           kernel == DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING ||
+           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_SIMPLE);
 }
 
 const char *device_kernel_as_string(DeviceKernel kernel)
@@ -76,6 +78,8 @@ const char *device_kernel_as_string(DeviceKernel kernel)
       return "integrator_shade_shadow";
     case DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE:
       return "integrator_shade_surface";
+    case DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_SIMPLE:
+      return "integrator_shade_surface_simple";
     case DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE:
       return "integrator_shade_surface_raytrace";
     case DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME:

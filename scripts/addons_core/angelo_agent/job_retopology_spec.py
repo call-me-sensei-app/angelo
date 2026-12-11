@@ -21,7 +21,7 @@ SCHEMA = {
     "symmetry": {"type": "string", "enum": list(SYMMETRY)},
 }
 # Sent with every request, so only what the agent chooses by; retopology.rst has the rest.
-DESCRIPTION = "RETOPOLOGY adds an all-quad copy of target with about faces faces (default %d). " % DEFAULT_FACES
+DESCRIPTION = "RETOPOLOGY adds all-quad copy of target (~faces faces, default %d). " % DEFAULT_FACES
 
 
 def validate(args, request, refuse):

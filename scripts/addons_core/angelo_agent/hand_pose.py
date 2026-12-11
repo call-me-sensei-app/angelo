@@ -25,13 +25,13 @@ from .hand_rig import (AXES, DIP_RATIO, clamp, forward_kinematics, joint_angles,
 from .hand_skin import PALM
 
 STEP = 2.0                 # degrees per middle-joint step while folding
-CONVERGE = {"index": 0.0, "middle": 4.0, "ring": 8.0, "little": 12.0}   # spread toward the thumb at a full knuckle bend
+CONVERGE = {"index": -4.0, "middle": 2.0, "ring": 6.0, "little": 10.0}  # spread toward the palm centre at full flex
 CLOSE_STEP = 0.5           # degrees per sideways step
 THUMB_IP_AT = 0.15         # along the index finger's middle segment, from its middle knuckle: the thumb's last joint
 THUMB_TIP_AT = 0.15        # along the middle finger's middle segment: the thumb's tip
 THUMB_IP_FRONT = 0.3       # how far round the index finger's front edge the thumb's last joint sits
 ACROSS_WEIGHT = 0.67       # finger radii of cost for a thumb's last segment along a finger instead of across them
-MAX_EVALUATIONS = 260      # skinned thumb placements tried, at most
+MAX_EVALUATIONS = 420      # skinned thumb placements tried, at most
 MAX_SECONDS = 20.0         # one budget for a whole tool call, reading the rig included (``Budget``)
 
 
@@ -146,7 +146,8 @@ def fold_fingers(solver):
             if len(d.joints) > 1:
                 angles[d.joints[1]] = (pip[k], 0.0, 0.0)
             if len(d.joints) > 2:
-                angles[d.joints[2]] = (min(pip[k] * DIP_RATIO, limits[d.joints[2]]["flex"][1]), 0.0, 0.0)
+                dip_ratio = max(DIP_RATIO, 0.78) if pip[k] > 85.0 else DIP_RATIO
+                angles[d.joints[2]] = (min(pip[k] * dip_ratio, limits[d.joints[2]]["flex"][1]), 0.0, 0.0)
         return solver.pose(angles)
 
     folding = {k for k in fingers if len(hand.digits[k].joints) > 1}

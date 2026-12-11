@@ -134,10 +134,12 @@ def admin_contact(value):
 
 
 # What an unusable policy counts as: every switch off, edits ask (fails closed; team_org_policy's saved copy too).
-STRICTEST = {"allowPersonalConnections": False, "allowLocalCliAccess": False, "allowVoice": False,
+STRICTEST = {"allowPersonalConnections": False, "allowPersonalMediaConnections": False,
+             "allowLocalCliAccess": False, "allowVoice": False,
              "allowCollaborators": False, "allowAutoApproval": False, "requireAskForEdits": True,
              "allowExternalApps": False, "externalApps": [], "allowExternalAppSteering": False,
              "allowAddOnServers": False}
+_PROJECT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def sent_policy(answer):
@@ -157,6 +159,12 @@ def org_policy(value):
     policy = {name: value.get(name, True) is True for name in ORG_SWITCHES}
     if "allowAutoApproval" in value:
         policy["allowAutoApproval"] = value["allowAutoApproval"] is True
+    if "allowPersonalMediaConnections" in value:
+        policy["allowPersonalMediaConnections"] = value["allowPersonalMediaConnections"] is True
+    if isinstance(value.get("scenarioProjectId"), str):
+        project = value["scenarioProjectId"].strip()
+        if _PROJECT_ID.fullmatch(project):
+            policy["scenarioProjectId"] = project
     if value.get("requireAskForEdits") is not None:
         policy["requireAskForEdits"] = value["requireAskForEdits"] is not False  # Restrictive: only false lifts it.
     if value.get("externalApps") is not None:   # The apps it allows; anything but a list of known ids narrows.

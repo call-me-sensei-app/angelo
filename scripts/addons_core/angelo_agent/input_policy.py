@@ -47,7 +47,11 @@ HOLDING_TOOLS = frozenset({"angelo.accept_native_preview",
                            # UV Layout by hand: its mesh is mid-layout in Edit Mode; Esc stops, navigation passes.
                            "angelo.uv_layout_run",
                            # A Pixel Pencil stroke: holds the pointer from press to release (one native Undo step).
-                           "angelo.pixel_paint"})
+                           "angelo.pixel_paint",
+                           # Stylized Hair guide curve draw tool: drag strokes, F bridge, E thicken, Esc ends.
+                           "angelo.stylized_hair_draw",
+                           # Stylized Hair 2D profile editor overlay: drags profile vertices live; Enter/Esc ends.
+                           "angelo.stylized_hair_profile_editor"})
 
 # Blender's auto-save waits while any modal operator runs, and the chat's input handler runs in every window that
 # shows the chat: before 1.0.6 Angelo never auto-saved with the chat open. The canvases and overlays above only

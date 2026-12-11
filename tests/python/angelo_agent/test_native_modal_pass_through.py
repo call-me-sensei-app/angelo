@@ -223,6 +223,8 @@ class AuditTests(unittest.TestCase):
               "light_place_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
               "decal_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
               "helper_wheel.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "hair_profile_editor.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "hair_sculpt_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
               # One timer tick to report Save Version's numbered copy to the status bar; every other event passes on.
               "helpers_ui.py": "if event.type != 'TIMER':",
               # The Pixel Pencil's stroke: it paints on the person's moves and ends on their release or Escape.

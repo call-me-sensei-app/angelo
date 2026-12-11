@@ -31,11 +31,9 @@ _WEIGHT = {"type": "number", "minimum": 0, "maximum": 100}
 GAME_READY_TOOLS = [
     {"name": CHECK,
      "description": (
-         "Read-only facts for a game asset: a mesh (object) against LODs, given (lods: objects) or reduced in "
-         "memory (simplify: meshopt index-only chains sharing LOD0's vertices, and Blender's Decimate on the same "
-         "input), and a collider. Per LOD: triangles, two-sided Hausdorff (m, fraction of bounds), worst silhouette "
-         "IoU over 7 views, pixel error at switch distances (and where it falls to 1 px), UV seams, stretch, "
-         "overlap and texel density, normal and skin weight change. Each fact states what it measured."),
+         "Read-only game-asset metrics for mesh object vs LODs (given lods or in-memory simplify via meshopt/"
+         "Decimate) and collider: tris, 2-sided Hausdorff, worst 7-view silhouette IoU, px error at switch distances "
+         "(+ 1px distance), UV seams/stretch/overlap/texel density, normal & skin-weight delta."),
      "inputSchema": {"type": "object", "properties": {
          "object": dict(HANDLE),
          "lods": {"type": "array", "items": dict(HANDLE), "minItems": 1, "maxItems": MAX_LODS, "uniqueItems": True},

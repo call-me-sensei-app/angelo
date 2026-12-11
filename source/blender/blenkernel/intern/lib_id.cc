@@ -1189,6 +1189,10 @@ static void id_swap(Main *bmain,
     bke::animdata::action_slots_user_cache_invalidate(*bmain);
   }
 
+  if (do_full_id && bmain != nullptr) {
+    BKE_main_id_name_lookup_invalidate_type(*bmain, id_a->id_type());
+  }
+
   if (input_remapper_id_a == nullptr && remapper_id_a != nullptr) {
     MEM_delete(remapper_id_a);
   }
@@ -1347,6 +1351,9 @@ void BKE_libblock_management_main_add(Main *bmain, void *idv)
     BKE_id_new_name_validate(*bmain, *lb, *id, nullptr, IDNewNameMode::RenameExistingNever, true);
     /* alphabetic insertion: is in new_id */
     id->tag &= ~(ID_TAG_NO_MAIN | ID_TAG_NO_USER_REFCOUNT);
+    /* Re-index now that ID_TAG_NO_MAIN is cleared (`BKE_id_new_name_validate` ran while NO_MAIN
+     * was still set, so `BKE_main_id_name_lookup_insert` skipped it). */
+    BKE_main_id_name_lookup_insert(*bmain, *id);
     bmain->is_memfile_undo_written = false;
   }
   /* Angelo: the open ownership span's document may now hold one of its IDs (BKE_angelo_id_ownership.hh). */
@@ -1658,6 +1665,7 @@ void *BKE_libblock_alloc_in_lib(Main *bmain,
       if (bmain->curlib) {
         BLI_assert(!owner_library || *owner_library == bmain->curlib);
         id->lib = bmain->curlib;
+        BKE_main_id_name_lookup_invalidate_type(*bmain, type);
       }
 
       /* This assert avoids having to keep name_map consistency when changing the library of an ID,
@@ -1741,11 +1749,16 @@ void BKE_lib_libblock_session_uid_ensure(ID *id)
     if (id->session_uid == MAIN_ID_SESSION_UID_UNSET) [[unlikely]] {
       id->session_uid = atomic_add_and_fetch_uint32(&global_session_uid, 1);
     }
-    /* Angelo: a data-block made or copied while an agent script runs is the script's, and so is every path it
-     * holds; one read from a file (an open, append or link) only when that file is script-made
-     * (doc/angelo/script_confinement.rst, "Output paths in data"). */
-    if (const BLI_FileGate *gate = BLI_fileops_confine_possible() ? BLI_fileops_gate_get() : nullptr) {
-      if (gate->script_id_made != nullptr && gate->confined != nullptr && gate->confined()) {
+    /* Angelo: a data-block made or copied while an agent script (or a file-picker/modal it opened)
+     * runs is the script's, and so is every path it holds; one read from a file (an open, append
+     * or link) only when that file is script-made (doc/angelo/script_confinement.rst, "Output
+     * paths in data"). */
+    if ((BLI_fileops_confine_possible() || BLI_fileops_agent_origin_possible()) &&
+        BLI_angelo_agent_origin_active())
+    {
+      if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+          gate != nullptr && gate->script_id_made != nullptr)
+      {
         gate->script_id_made(id->session_uid, angelo_read_source);
       }
     }
@@ -1992,17 +2005,7 @@ ID *BKE_libblock_find_name(Main *bmain,
                            const char *name,
                            const std::optional<Library *> lib)
 {
-  const ListBaseT<ID> *lb = which_libbase(bmain, type);
-  BLI_assert(lb != nullptr);
-
-  ID *id = static_cast<ID *>(BLI_findstring(lb, name, offsetof(ID, name) + 2));
-  if (lib) {
-    while (id && id->lib != *lib) {
-      id = static_cast<ID *>(BLI_listbase_findafter_string(
-          reinterpret_cast<Link *>(id), name, offsetof(ID, name) + 2));
-    }
-  }
-  return id;
+  return BKE_main_id_name_lookup_find(bmain, type, name, lib);
 }
 
 ID *BKE_libblock_find_session_uid(Main *bmain, const short type, const uint32_t session_uid)
@@ -2186,10 +2189,13 @@ IDNewNameResult BKE_id_new_name_validate(Main &bmain,
                                          const bool do_linked_data)
 {
   char name[MAX_ID_NAME - 2];
+  char old_id_name[MAX_ID_NAME - 2];
+  STRNCPY(old_id_name, BKE_id_name(id));
 
   /* If library, don't rename (unless explicitly required), but do ensure proper sorting. */
   if (!do_linked_data && ID_IS_LINKED(&id)) {
     id_sort_by_name(&lb, &id, nullptr);
+    BKE_main_id_name_lookup_insert(bmain, id);
 
     return {IDNewNameResult::Action::UNCHANGED, nullptr};
   }
@@ -2242,16 +2248,23 @@ IDNewNameResult BKE_id_new_name_validate(Main &bmain,
     if (mode == IDNewNameMode::RenameExistingAlways ||
         (mode == IDNewNameMode::RenameExistingSameRoot && STREQ(prev_name_root, new_name_root)))
     {
+      BKE_main_id_name_lookup_remove_by_name(
+          bmain, id_other->id_type(), id_other->lib, orig_name, id_other);
       BLI_strncpy(id_other->name + 2, name, sizeof(id_other->name) - 2);
       id_sort_by_name(&lb, id_other, nullptr);
+      BKE_main_id_name_lookup_insert(bmain, *id_other);
 
       const bool is_idname_changed = !STREQ(BKE_id_name(id), orig_name);
       IDNewNameResult result = {IDNewNameResult::Action::UNCHANGED_COLLISION, id_other};
       if (is_idname_changed) {
+        if (old_id_name[0] != '\0') {
+          BKE_main_id_name_lookup_remove_by_name(bmain, id.id_type(), id.lib, old_id_name, &id);
+        }
         BLI_strncpy(id.name + 2, orig_name, sizeof(id.name) - 2);
         result.action = IDNewNameResult::Action::RENAMED_COLLISION_FORCED;
       }
       id_sort_by_name(&lb, &id, nullptr);
+      BKE_main_id_name_lookup_insert(bmain, id);
 
       return result;
     }
@@ -2265,6 +2278,9 @@ IDNewNameResult BKE_id_new_name_validate(Main &bmain,
 
   IDNewNameResult result = {IDNewNameResult::Action::UNCHANGED, nullptr};
   if (is_idname_changed) {
+    if (old_id_name[0] != '\0') {
+      BKE_main_id_name_lookup_remove_by_name(bmain, id.id_type(), id.lib, old_id_name, &id);
+    }
     BLI_strncpy(id.name + 2, name, sizeof(id.name) - 2);
     result.action = had_name_collision ? IDNewNameResult::Action::RENAMED_COLLISION_ADJUSTED :
                                          IDNewNameResult::Action::RENAMED_NO_COLLISION;
@@ -2273,6 +2289,7 @@ IDNewNameResult BKE_id_new_name_validate(Main &bmain,
     result.action = IDNewNameResult::Action::UNCHANGED_COLLISION;
   }
   id_sort_by_name(&lb, &id, nullptr);
+  BKE_main_id_name_lookup_insert(bmain, id);
   return result;
 }
 

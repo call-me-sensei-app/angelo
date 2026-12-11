@@ -96,6 +96,8 @@ static void fluid_modifier_reset_ex(FluidModifierData *fmd, bool need_lock);
 #ifdef WITH_FLUID
 // #define DEBUG_PRINT
 
+void manta_cache_directory(char (&directory)[FILE_MAX], const char *base, const char *subdirectory);
+
 static CLG_LogRef LOG = {"physics.fluid"};
 
 /* -------------------------------------------------------------------- */
@@ -4010,20 +4012,48 @@ static void fluid_modifier_processDomain(FluidModifierData *fmd,
       break;
   }
 
+  const bool write_script = with_script && is_startframe && (with_smoke || with_liquid);
+  const bool write_guide = baking_guide && with_guide;
+  const bool detail = has_data || baking_data;
+  const bool write_noise = detail && baking_noise && with_smoke && with_noise;
+  const bool write_mesh = detail && baking_mesh && with_liquid && with_mesh;
+  const bool write_particles = detail && baking_particles && with_liquid && with_particles;
+
+  if (bake_cache) {
+    /* Angelo: judge the directories this frame will write (including outputs enabled by replay
+     * above), not the whole cache base which may sit beside unrelated protected folders. */
+    const struct {
+      bool writes;
+      const char *name;
+    } outputs[] = {{write_script, FLUID_DOMAIN_DIR_SCRIPT},
+                   {write_guide, FLUID_DOMAIN_DIR_GUIDE},
+                   {baking_data, FLUID_DOMAIN_DIR_CONFIG},
+                   {baking_data, FLUID_DOMAIN_DIR_DATA},
+                   {write_noise, FLUID_DOMAIN_DIR_NOISE},
+                   {write_mesh, FLUID_DOMAIN_DIR_MESH},
+                   {write_particles, FLUID_DOMAIN_DIR_PARTICLES}};
+    for (const auto &output : outputs) {
+      if (!output.writes) {
+        continue;
+      }
+      char directory[FILE_MAX];
+      manta_cache_directory(directory, fds->cache_directory, output.name);
+      if (const char *refusal = angelo_fluid_cache_refusal(directory, ob, fds)) {
+        CLOG_ERROR(&LOG, "%s: '%s'", refusal, directory);
+        manta_update_pointers(fds->fluid, fmd, false);
+        return;
+      }
+    }
+  }
+
   /* Trigger bake calls individually */
   if (bake_cache) {
-    /* Replay also decides to write above. Ask on the evaluated destination before calling Manta. */
-    if (const char *refusal = angelo_fluid_cache_refusal(fds->cache_directory, ob, fds)) {
-      CLOG_ERROR(&LOG, "%s: '%s'", refusal, fds->cache_directory);
-      manta_update_pointers(fds->fluid, fmd, false);
-      return;
-    }
     /* Ensure fresh variables at every animation step */
     manta_update_variables(fds->fluid, fmd);
 
     bool ok = true;
     /* Export mantaflow python script on first frame (once only) and for any bake type */
-    if (with_script && is_startframe) {
+    if (write_script) {
       if (with_smoke) {
         ok = manta_smoke_export_script(fds->fluid, fmd);
       }
@@ -4032,7 +4062,7 @@ static void fluid_modifier_processDomain(FluidModifierData *fmd,
       }
     }
 
-    if (ok && baking_guide && with_guide) {
+    if (ok && write_guide) {
       ok = manta_guiding(depsgraph, scene, ob, fmd, scene_framenr);
     }
     if (ok && baking_data) {
@@ -4044,20 +4074,18 @@ static void fluid_modifier_processDomain(FluidModifierData *fmd,
       ok = manta_write_config(fds->fluid, fmd, scene_framenr) &&
            manta_write_data(fds->fluid, fmd, scene_framenr);
     }
-    if (has_data || baking_data) {
-      if (baking_noise && with_smoke && with_noise) {
-        /* Ensure that no bake occurs if domain was minimized by adaptive domain. */
-        if (fds->total_cells > 1) {
-          ok = ok && manta_bake_noise(fds->fluid, fmd, scene_framenr);
-        }
-        ok = ok && manta_write_noise(fds->fluid, fmd, scene_framenr);
+    if (ok && write_noise) {
+      /* Ensure that no bake occurs if domain was minimized by adaptive domain. */
+      if (fds->total_cells > 1) {
+        ok = ok && manta_bake_noise(fds->fluid, fmd, scene_framenr);
       }
-      if (baking_mesh && with_liquid && with_mesh) {
-        ok = ok && manta_bake_mesh(fds->fluid, fmd, scene_framenr);
-      }
-      if (baking_particles && with_liquid && with_particles) {
-        ok = ok && manta_bake_particles(fds->fluid, fmd, scene_framenr);
-      }
+      ok = ok && manta_write_noise(fds->fluid, fmd, scene_framenr);
+    }
+    if (ok && write_mesh) {
+      ok = ok && manta_bake_mesh(fds->fluid, fmd, scene_framenr);
+    }
+    if (ok && write_particles) {
+      ok = ok && manta_bake_particles(fds->fluid, fmd, scene_framenr);
     }
     if (!ok) {
       const char *failed_path = manta_last_failed_file(fds->fluid);

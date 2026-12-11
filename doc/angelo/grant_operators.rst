@@ -129,7 +129,8 @@ Blender's own button, or, for Approve, Angelo's automatic token, are taken. It a
        ``fab_connection``; settings ``codex_path``, ``claude_path``, ``reuse_codex_login``
    * - Spending
      - ``select_model``, ``custom_model``, ``set_effort``, ``toggle_fast`` (on), ``enhancer_settings``,
-       ``ai_render``, ``flow_run``, ``studio_generate``, ``studio_enhance``, ``shot_to_video``; setting
+       ``ai_render``, ``flow_run``, ``studio_generate``, ``studio_enhance``, ``shot_to_video``,
+       ``magnific_finish``; setting
        ``helper_standing_consent``
    * - Trust and approval
      - ``trusted_scripts``, ``set_approval`` (Auto), ``approve`` and ``apply_approved_tool`` (also Angelo's

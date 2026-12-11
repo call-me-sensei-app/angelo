@@ -40,7 +40,7 @@ enum {
   OP_REACHABLE = 2,
 };
 
-static void deg_graph_tag_paths_recursive(Node *node)
+static void deg_graph_tag_paths_recursive(LinkedNode *node)
 {
   if (node->custom_flags & OP_VISITED) {
     return;

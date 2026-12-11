@@ -83,9 +83,9 @@ NOTICE_ROWS = 3   # The Studio notice wraps to this many rows; a longer one ends
 
 
 def request_of(record):
-    """The provider request a record or a job's saved state follows: fal's request id or BytePlus's task id, or ""."""
-    fal = record.get("fal")
-    return str((fal.get("request_id") if isinstance(fal, dict) else "") or record.get("byteplus_task") or "")
+    """The provider request a record or job state follows (fal, BytePlus, Model Studio, Higgsfield, Scenario, Magnific), or ""."""
+    from .studio_service_routes import request_of as _request_of
+    return _request_of(record)
 
 
 def stopped_here(record, job):
@@ -122,9 +122,8 @@ def _over_record(value, job):
         value["error"] = ""
     # An empty picture or file list in the job's state never hides one made later (a video's preview.png is added
     # on the main thread, after its job ended).
-    value.update({k: v for k, v in job.items() if k in {"task_id", "task_route", "preview_task_id", "progress", "status",
-                                                       "error", "files", "thumbnail", "fal", "byteplus_task",
-                                                       "queue_position"}
+    from .studio_service_routes import OVER_RECORD_KEYS
+    value.update({k: v for k, v in job.items() if k in OVER_RECORD_KEYS
                   and k not in kept and not (k in {"files", "thumbnail"} and not v and value.get(k))})
     return value
 
@@ -193,13 +192,9 @@ def card_status(asset):
 
 
 def job_provider(asset):
-    """A media job's provider from its record (a BytePlus task, its mode, a saved fal request), else "": never fal."""
-    from .provider_registry import PROVIDER_NAMES, SPECS
-    if asset.get("byteplus_task"):
-        return PROVIDER_NAMES["BYTEPLUS"]
-    if asset.get("mode") in SPECS:   # A team mode's spec carries its personal provider (provider_registry).
-        return PROVIDER_NAMES.get(SPECS[asset["mode"]].get("provider"), "")
-    return PROVIDER_NAMES["FAL"] if asset.get("fal") else ""
+    """A media job's provider from its record (saved task, mode, or fal request), else "": never fal by default."""
+    from .studio_service_routes import job_provider as _job_provider
+    return _job_provider(asset)
 
 
 def library_directory():
@@ -241,30 +236,35 @@ def read_json(path, default):
 
 
 def model_options(kind, records, health):
-    """Documented choices remain discoverable, but only a checked key can run.
+    """Documented choices remain discoverable, but only a checked key can run (no prefix/billing fallback).
 
-    Missing accounts are setup choices, not entitlements. Every connected model
-    retains its named account identity; no prefix-based or billing fallback.
-    A team connection's entry has its personal counterpart's ``mode`` (request
-    formats and controls) and ``team=True``; its ``connection`` selects the
-    gateway binding. Team services appear only while signed in.
+    Team entries carry their personal ``mode`` and ``team=True`` and appear only while signed in.
     """
+    from .studio_service_routes import catalog_extra_models
     output = []
     for mode, spec in SPECS.items():
-        if spec["group"] != GENAI or not any(m.get("kind", spec["kind"]) == kind for m in spec["models"]):
+        if spec["group"] != GENAI:
+            continue
+        svc = service_mode(mode)
+        bundled = [m for m in spec["models"] if m.get("kind", spec["kind"]) == kind]
+        extras = catalog_extra_models(svc, kind, {m["id"] for m in bundled})
+        if not (bundled or extras):
             continue
         team = spec["method"] == TEAM
         accounts = [r for r in records if r["mode"] == mode]
-        if team and not accounts:
-            continue  # Setup rows are the personal services'; a team service comes from signing in.
+        if (team or spec.get("mcp_provider")) and not accounts:
+            continue
         for record in accounts or [None]:
             check = health.get(record["id"]) if record else None
             admitted = {m["id"] for m in check.models} if check else set()
-            for model in (m for m in spec["models"] if m.get("kind", spec["kind"]) == kind):
-                output.append(dict(model, mode=service_mode(mode), connection=record["id"] if record else "",
+            for model in bundled + extras:
+                extra = model.get("_catalog", False)
+                ready = bool(check and check.state in {"verified", "configured"}
+                             and (model["id"] in admitted or (extra and (team or spec.get("probe") is None or svc == "fal_api"))))
+                row = {k: v for k, v in model.items() if k != "_catalog"} if extra else model
+                output.append(dict(row, mode=svc, connection=record["id"] if record else "",
                     account=record["name"] if record else n_("Connect in AI Providers"), team=team,
-                    ready=bool(check and check.state in {"verified", "configured"} and model["id"] in admitted),
-                    verified=bool(check and check.verified)))
+                    mcp=bool(spec.get("mcp_provider")), ready=ready, verified=bool(check and check.verified)))
     return output
 
 

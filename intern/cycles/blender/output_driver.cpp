@@ -114,6 +114,16 @@ void BlenderOutputDriver::write_render_tile(const Tile &tile)
         RE_engine_report(&b_engine_, 1 << 5, "Cycles could not read a bake's result back; nothing was baked");
         b_engine_.flag |= blender::RE_ENGINE_BAKE_ERROR;
       }
+      else if (baking && b_engine_.bake.aov_num > 0) {
+        for (int a = 0; a < b_engine_.bake.aov_num; a++) {
+          if (strcmp(b_pass.name, b_engine_.bake.aov_names[a]) == 0) {
+            RE_engine_report(
+                &b_engine_, 1 << 5, "Cycles could not read a bake's AOV result back; nothing was baked");
+            b_engine_.flag |= blender::RE_ENGINE_BAKE_ERROR;
+            break;
+          }
+        }
+      }
       memset(pixels.data(), 0, pixels.size() * sizeof(float));
     }
     if (b_pass.ibuf && b_pass.ibuf->float_data()) {

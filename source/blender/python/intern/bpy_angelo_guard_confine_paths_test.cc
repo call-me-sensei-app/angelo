@@ -13,9 +13,13 @@
 #include "testing/testing.h"
 
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <initializer_list>
+#include <optional>
 #include <string>
 
 #ifndef _WIN32
@@ -28,8 +32,10 @@
 #include "BLI_path_utils.hh"
 #include "BLI_tempfile.hh"
 
+#include "bpy_angelo_guard_confine_changes.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_test_names.hh"
+#include "bpy_angelo_guard_confine_write_parent.hh"
 
 namespace blender::angelo_guard {
 /* `bpy_angelo_guard_confine_writable.cc` (declared in the internal header, which needs Python's). */
@@ -76,7 +82,221 @@ class ConfinementPathsTest : public testing::Test {
   {
     return folders_.judge(path, write, dir_fd, link);
   }
+  /** A change of `change`'s kind at `path`: a move or a link put there. */
+  Refusal put(const std::string &path, const Change change)
+  {
+    return folders_.judge(path, true, -1, false, change);
+  }
 };
+
+TEST_F(ConfinementPathsTest, a_place_the_system_runs_is_said_as_such)
+{
+  /* Review of 9e10d3476f3 S1: a shell's or the system's place is no folder Angelo loads at startup. */
+  const std::string shells = root_ + "/shell-config";
+  BLI_dir_create_recursive(shells.c_str());
+  folders_.os_startup_roots.add(shells);
+  EXPECT_EQ(judge(shells + "/rc.sh", true), Refusal::OsStartup);
+  EXPECT_EQ(judge(startup_ + "/evil.py", true), Refusal::Startup);
+  EXPECT_EQ(judge(shells + "/rc.sh"), Refusal::None); /* Read freely. */
+}
+
+TEST_F(ConfinementPathsTest, a_folder_put_above_a_protected_place_is_refused)
+{
+  /* M2: a folder moved onto a missing parent of a protected place carries what it holds there whole. */
+  const std::string units = root_ + "/config/systemd/user"; /* Its parents don't exist. */
+  folders_.startup_roots.add(units);
+  EXPECT_EQ(put(root_ + "/config/systemd", Change::Moved), Refusal::Startup);
+  EXPECT_EQ(put(root_ + "/config", Change::Moved), Refusal::Startup);
+  EXPECT_EQ(put(root_ + "/config/systemd", Change::Linked), Refusal::Startup);
+  EXPECT_EQ(put(root_ + "/config/other", Change::Moved), Refusal::None); /* Beside it. */
+  EXPECT_EQ(judge(root_ + "/config/systemd/notes.txt", true), Refusal::None); /* A file there: not above it. */
+}
+
+TEST_F(ConfinementPathsTest, startup_configuration_by_name)
+{
+  /* S6: git, and the programs that run it on their own, run what .git/hooks and .git/config say. */
+  EXPECT_EQ(judge(plain_ + "/repo/.git/hooks/pre-commit", true), Refusal::OsStartup);
+  EXPECT_EQ(judge(plain_ + "/repo/.git/config", true), Refusal::OsStartup);
+  EXPECT_EQ(judge(plain_ + "/repo/.git/config.worktree", true), Refusal::OsStartup);
+  EXPECT_EQ(judge(plain_ + "/repo/.git/worktrees/another checkout/config.worktree", true), Refusal::OsStartup);
+  EXPECT_EQ(judge(plain_ + "/repo/.git/worktrees/another checkout/commondir", true), Refusal::OsStartup);
+  EXPECT_EQ(put(plain_ + "/repo/.git/worktrees/another checkout/config.lock", Change::Moved), Refusal::OsStartup);
+  EXPECT_EQ(put(plain_ + "/repo/.git", Change::Moved), Refusal::OsStartup);
+  EXPECT_EQ(judge(plain_ + "/worktree/.git", true), Refusal::OsStartup); /* `gitdir: <another folder>`. */
+  const std::string submodule = plain_ + "/repo/.git/modules/libraries/physics";
+  const std::string nested = submodule + "/modules/vendor/parser";
+  EXPECT_EQ(judge(submodule + "/config", true), Refusal::OsStartup);
+  EXPECT_EQ(put(submodule + "/hooks/pre-commit", Change::Moved), Refusal::OsStartup);
+  EXPECT_EQ(judge(nested + "/config", true), Refusal::OsStartup);
+  EXPECT_EQ(put(nested + "/CONFIG.LOCK", Change::Moved), Refusal::OsStartup);
+  EXPECT_EQ(put(nested + "/config.worktree.lock", Change::Moved), Refusal::OsStartup);
+  EXPECT_EQ(judge(plain_ + "/repo/.GIT/HoOkS/post-checkout", true), Refusal::OsStartup);
+  EXPECT_EQ(judge(plain_ + "/workspace/.NPMRC", true), Refusal::OsStartup);
+  EXPECT_EQ(put(nested + "/hooks/post-checkout", Change::Metadata), Refusal::OsStartup);
+  EXPECT_EQ(judge(nested + "/config"), Refusal::None);
+  EXPECT_EQ(judge(nested + "/index", true), Refusal::None);
+  EXPECT_EQ(judge(nested + "/hooks-notes.txt", true), Refusal::None);
+  EXPECT_EQ(judge(plain_ + "/workspace/subproject/.npmrc", true), Refusal::OsStartup);
+  EXPECT_EQ(put(plain_ + "/workspace/.npmrc", Change::Metadata), Refusal::OsStartup);
+  EXPECT_EQ(put(plain_ + "/workspace/.yarnrc.bak", Change::Metadata), Refusal::None);
+  EXPECT_EQ(put(plain_ + "/repo/.git/config.lock", Change::Moved), Refusal::OsStartup);
+  EXPECT_EQ(judge(plain_ + "/workspace/subproject/.npmrc"), Refusal::None);
+  EXPECT_EQ(judge(plain_ + "/repo/.git/config"), Refusal::None);
+  EXPECT_EQ(judge(plain_ + "/repo/.gitignore", true), Refusal::None);
+  EXPECT_EQ(judge(plain_ + "/repo/.git/objects/ab/cd", true), Refusal::None);
+  EXPECT_EQ(judge(plain_ + "/repo/.git/worktrees/another checkout/index", true), Refusal::None);
+  EXPECT_EQ(judge(plain_ + "/workspace/subproject/.npmrc.example", true), Refusal::None);
+  for (const char *name : {".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs"}) {
+    const std::string profile = plain_ + "/workspace/subproject/" + name;
+    EXPECT_EQ(judge(profile, true), Refusal::OsStartup);
+    EXPECT_EQ(judge(profile), Refusal::None);
+    EXPECT_EQ(judge(profile + ".example", true), Refusal::None);
+  }
+}
+
+#ifndef _WIN32
+TEST_F(ConfinementPathsTest, a_link_inside_a_protected_folder_also_protects_its_backing_file)
+{
+  /* M1: a search-path folder full of links into another folder (Homebrew's bin into Cellar), or dotfiles a manager
+   * links into a protected folder: a write through the link, or a move onto it, changes what the protected folder
+   * runs. */
+  const std::string cellar = plain_ + "/Cellar";
+  BLI_dir_create_recursive(cellar.c_str());
+  std::ofstream(cellar + "/tool") << "fixture";
+  ASSERT_EQ(symlink((cellar + "/tool").c_str(), (startup_ + "/tool").c_str()), 0);
+  folders_.startup_roots.add(startup_);
+  EXPECT_EQ(judge(startup_ + "/tool", true), Refusal::Startup);          /* Written through. */
+  EXPECT_EQ(put(startup_ + "/tool", Change::Moved), Refusal::Startup);   /* Replaced. */
+  EXPECT_EQ(put(startup_ + "/tool", Change::Metadata), Refusal::Startup); /* Removed, or its mode changed. */
+  EXPECT_EQ(judge(cellar + "/tool", true), Refusal::Startup);
+  EXPECT_EQ(put(cellar + "/tool", Change::Metadata), Refusal::Startup);
+  EXPECT_EQ(judge(cellar + "/tool-notes.txt", true), Refusal::None);
+  EXPECT_EQ(judge(startup_ + "/tool"), Refusal::None);
+}
+
+TEST_F(ConfinementPathsTest, an_intermediate_link_is_checked_even_after_registration)
+{
+  const std::string settings = plain_ + "/settings";
+  ASSERT_TRUE(BLI_dir_create_recursive(settings.c_str()));
+  ASSERT_EQ(symlink(settings.c_str(), (startup_ + "/conf.d").c_str()), 0);
+  ASSERT_EQ(symlink((startup_ + "/conf.d").c_str(), (plain_ + "/shortcut").c_str()), 0);
+  EXPECT_EQ(judge(startup_ + "/conf.d/./new.conf", true), Refusal::Startup);
+  EXPECT_EQ(put(plain_ + "/shortcut/new.conf", Change::Metadata), Refusal::Startup);
+  EXPECT_EQ(judge(startup_ + "/conf.d/new.conf"), Refusal::None);
+
+  folders_.startup_roots.add(startup_);
+  EXPECT_EQ(judge(settings + "/new.conf", true), Refusal::Startup);
+  EXPECT_EQ(judge(plain_ + "/other/new.conf", true), Refusal::None);
+}
+
+TEST_F(ConfinementPathsTest, a_descriptor_write_keeps_the_parent_that_passed_the_verdict)
+{
+  const std::string alias = root_ + "/output-folder";
+  const std::string file = "/frame.dat";
+  ASSERT_EQ(symlink(plain_.c_str(), alias.c_str()), 0);
+  std::ofstream(plain_ + file) << "old frame";
+  std::ofstream(startup_ + file) << "fixture contents";
+
+  OpenFileParent output(O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  ASSERT_EQ(folders_.prepare_write_open(alias + file, output), Refusal::None);
+  ASSERT_EQ(unlink(alias.c_str()), 0);
+  ASSERT_EQ(symlink(startup_.c_str(), alias.c_str()), 0);
+
+  const int fd = output.open_file();
+  ASSERT_GE(fd, 0);
+  EXPECT_EQ(write(fd, "new", 3), 3);
+  EXPECT_EQ(close(fd), 0);
+  EXPECT_EQ(std::filesystem::file_size(plain_ + file), 3);
+  EXPECT_EQ(std::filesystem::file_size(startup_ + file), sizeof("fixture contents") - 1);
+
+  OpenFileParent later(O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  EXPECT_EQ(folders_.prepare_write_open(alias + file, later), Refusal::Startup);
+  EXPECT_EQ(later.open_file(), -1);
+  EXPECT_EQ(errno, EACCES);
+}
+
+TEST_F(ConfinementPathsTest, a_descriptor_write_checks_a_replaced_leaf_before_truncating)
+{
+  const std::string path = plain_ + "/output.dat";
+  const std::string later = plain_ + "/incoming.dat";
+  std::ofstream(path) << "original contents";
+  std::ofstream(later) << "replacement contents";
+  OpenFileParent output(O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  ASSERT_EQ(folders_.prepare_write_open(path, output), Refusal::None);
+  ASSERT_EQ(rename(later.c_str(), path.c_str()), 0);
+  EXPECT_EQ(output.open_file(), -1);
+  EXPECT_EQ(errno, EACCES);
+  EXPECT_EQ(std::filesystem::file_size(path), sizeof("replacement contents") - 1);
+}
+
+TEST_F(ConfinementPathsTest, a_declared_root_is_held_after_its_parent_alias_is_retargeted)
+{
+  const std::string parent = root_ + "/linked-parent";
+  ASSERT_EQ(symlink(plain_.c_str(), parent.c_str()), 0);
+  folders_.os_startup_roots.add(parent + "/settings");
+  ASSERT_EQ(unlink(parent.c_str()), 0);
+  const std::string other = root_ + "/other";
+  ASSERT_TRUE(BLI_dir_create_recursive(other.c_str()));
+  ASSERT_EQ(symlink(other.c_str(), parent.c_str()), 0);
+  EXPECT_EQ(judge(parent + "/settings/new.conf", true), Refusal::OsStartup);
+  EXPECT_EQ(judge(plain_ + "/settings/new.conf", true), Refusal::OsStartup);
+  EXPECT_EQ(judge(parent + "/neighbor/new.conf", true), Refusal::None);
+}
+
+TEST_F(ConfinementPathsTest, another_name_of_a_protected_file_is_it_too)
+{
+  /* M1: a file root held by identity: a hard link to ~/.zshrc elsewhere is the same file. */
+  const std::string rc = root_ + "/rc-file", alias = plain_ + "/rc-alias";
+  std::ofstream(rc) << "export A=1";
+  folders_.startup_roots.add(rc);
+  ASSERT_EQ(link(rc.c_str(), alias.c_str()), 0);
+  EXPECT_EQ(judge(alias, true), Refusal::Startup);
+  EXPECT_EQ(judge(alias), Refusal::None);
+}
+#endif
+
+TEST_F(ConfinementPathsTest, an_existing_hard_link_to_a_startup_child_is_protected)
+{
+  const std::string settings = root_ + "/settings";
+  ASSERT_TRUE(BLI_dir_create_recursive(settings.c_str()));
+  const std::string child = settings + "/options.txt";
+  const std::string alias = plain_ + "/alias.txt";
+  std::ofstream(child) << "fixture";
+  std::error_code error;
+  std::filesystem::create_hard_link(child, alias, error);
+  ASSERT_FALSE(error) << error.message();
+  folders_.os_startup_roots.add(settings);
+
+  EXPECT_EQ(judge(alias, true), Refusal::OsStartup);
+  EXPECT_EQ(put(alias, Change::Metadata), Refusal::OsStartup);
+  EXPECT_EQ(judge(alias), Refusal::None);
+  EXPECT_EQ(judge(plain_ + "/other.txt", true), Refusal::None);
+}
+
+TEST_F(ConfinementPathsTest, tagged_writers_refuse_the_startup_path_even_under_private)
+{
+  const std::string parent = secret_ + "/output";
+  const std::string profiles = parent + "/profiles";
+  folders_.os_startup_roots.add(profiles);
+  EXPECT_EQ(folders_.judge(profiles + "/new.png", true, -1, false, Change::Content, PathUse::WriterFile),
+            Refusal::OsStartup);
+  EXPECT_EQ(folders_.judge(parent, true, -1, false, Change::Content, PathUse::WriterFolder), Refusal::OsStartup);
+  EXPECT_EQ(folders_.judge(parent + "/renders", true, -1, false, Change::Content, PathUse::WriterFolder),
+            Refusal::Private); /* A sealed sibling can still hold authorized writer output. */
+}
+
+TEST_F(ConfinementPathsTest, fluid_writer_checks_its_cache_children_in_documents)
+{
+  const std::string documents = plain_ + "/Documents";
+  folders_.os_startup_roots.add(documents + "/PowerShell");
+  for (const char *name : {"config", "data", "mesh", "noise", "particles", "guiding", "script"}) {
+    EXPECT_EQ(folders_.judge(documents + "/" + name, true, -1, false, Change::Content, PathUse::WriterFolder),
+              Refusal::None);
+  }
+  folders_.os_startup_roots.add(documents + "/data/session");
+  EXPECT_EQ(folders_.judge(documents + "/data", true, -1, false, Change::Content, PathUse::WriterFolder),
+            Refusal::OsStartup);
+}
 
 TEST_F(ConfinementPathsTest, direct_and_new_files)
 {
@@ -98,6 +318,29 @@ TEST_F(ConfinementPathsTest, startup_folders_refuse_changes_only)
 {
   EXPECT_EQ(judge(startup_ + "/evil.py", true), Refusal::Startup);
   EXPECT_EQ(judge(startup_ + "/readme.txt", false), Refusal::None);
+}
+
+TEST_F(ConfinementPathsTest, incomplete_startup_publications_keep_holds_learned_since_the_last_complete_scan)
+{
+  const std::string previous = root_ + "/previous-config";
+  const std::string partial = root_ + "/first-observed";
+  const std::string current = root_ + "/current-config";
+  const auto publish = [&](const std::string &path, const bool incomplete) {
+    Roots scanned(Roots::Startup::System);
+    scanned.add(path, true);
+    folders_.publish_os_startup(scanned, true, incomplete);
+  };
+  publish(previous, false);
+  publish(partial, true);
+  publish(current, true);
+  EXPECT_EQ(judge(previous, true), Refusal::OsStartup);
+  EXPECT_EQ(judge(partial, true), Refusal::OsStartup);
+  EXPECT_EQ(judge(current, true), Refusal::OsStartup);
+
+  publish(current, false);
+  EXPECT_EQ(judge(previous, true), Refusal::None);
+  EXPECT_EQ(judge(partial, true), Refusal::None);
+  EXPECT_EQ(judge(current, true), Refusal::OsStartup);
 }
 
 TEST_F(ConfinementPathsTest, tool_output_folders_are_read_never_changed_or_trusted)

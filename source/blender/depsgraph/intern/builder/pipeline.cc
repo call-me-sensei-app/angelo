@@ -169,6 +169,11 @@ void AbstractBuilderPipeline::build_step_finalize()
 #endif
   /* Relations are up to date. */
   deg_graph_->need_update_relations = false;
+  deg_graph_->has_built_graph = true;
+  deg_graph_->need_full_relations_rebuild = false;
+  deg_graph_->has_shifted_base_indices = false;
+  deg_graph_->pending_removed_ids.clear();
+  deg_graph_->full_build_count++;
   /* Freshly built graph performs one full pass to establish sparse dirty-tracking invariants. */
   deg_graph_->reset_sparse_tracking();
 }

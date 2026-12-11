@@ -2,17 +2,18 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Export a Pixel Art texture as whole-texel PNG and an optional GIMP palette (``doc/angelo/pixel_art.rst``)."""
 
+import logging
 import os
-import secrets
-import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 
 import bpy
 import numpy as np
 from bpy_extras.io_utils import ExportHelper
 
 from . import bake_maps_encode, grant_guard, owned_paths, pixel_art, pixel_art_colour, pixel_art_math, pixel_art_ops
-from . import shared_replace, sibling_files
+from . import sibling_files
+from .pixel_art_export_io import (RecoveryFailed, _Output, _RETIRE_FILES, _copy_previous, _discard,  # noqa: F401
+                                  _reap_owned_identities, _restore, _temporary)
 from .ui_text import iface_, n_, rpt_
 
 MAX_SIDE = 16384     # Scaled PNG side, in pixels.
@@ -38,9 +39,8 @@ PALETTE_EXISTS = n_("{name} is already there: tick Replace Palette File in the e
 DESTINATION_CHANGED = n_("The export destination changed. Review the files and try again ({name}).")
 NOT_ALLOWED = n_("Angelo writes only where you chose or where it made the file: {name}")
 NOT_SAVED = n_("Couldn't save the Pixel Art export for {name}.")
-PALETTE_NOT_SAVED = n_("Saved {png}, but couldn't save {palette}. Re-export to update the palette.")
-PALETTE_NOT_ALLOWED = n_("Saved {png}, but Angelo isn't allowed to replace {palette}.")
-PALETTE_CHANGED = n_("Saved {png}, but {palette} changed before it could be saved. Review the files and re-export.")
+RECOVERY_FAILED = n_("Couldn't restore or clean up the Pixel Art export. Check these files: {names}.")
+CLEANUP_FAILED = n_("The export was saved, but Angelo couldn't remove these temporary files: {names}.")
 OS_DETAIL = n_("System detail: {detail}")
 SAVED = n_("Saved {width} x {height} px")
 
@@ -132,97 +132,6 @@ def _write_palette(out, name, texels):
         out.write((text.split("\n", 4)[4] if start else text).encode("utf-8"))
 
 
-def _temporary(picked):
-    path = os.path.join(os.path.dirname(picked.path), ".angelo-pixel-" + secrets.token_hex(8) + ".part")
-    return sibling_files.beside(picked, path)
-
-
-_RETIRE_FILES = getattr(owned_paths._GUARD, "retire_owned_files", None)
-_OWNED_LOCK = threading.Lock()
-_OWNED_IDENTITIES = set()
-
-
-def _track_owned_identity(identity):
-    if _RETIRE_FILES is not None and os.name != "nt" and identity is not None:
-        with _OWNED_LOCK:
-            _OWNED_IDENTITIES.add(identity)
-
-
-def _reap_owned_identities():
-    """Retire tracked Pixel Art native file records whose last link is gone in one native pass."""
-    if _RETIRE_FILES is None or os.name == "nt":
-        return
-    with _OWNED_LOCK:
-        if not _OWNED_IDENTITIES:
-            return
-        candidates = list(_OWNED_IDENTITIES)
-    try:
-        retired = _RETIRE_FILES(candidates)
-    except (TypeError, ValueError, OverflowError):
-        return
-    if retired:
-        with _OWNED_LOCK:
-            _OWNED_IDENTITIES.difference_update(retired)
-
-
-class _Output:
-    """A same-folder temporary for staged outputs, or an exclusive destination for a new palette."""
-
-    def __init__(self, destination, *, stage_new=False):
-        self.destination = destination
-        self.stage_new = stage_new
-        self.part = None
-        self.written = None
-        self.published = False
-
-    @contextmanager
-    def prepare(self, picked):
-        self.destination.verify()
-        entry = _temporary(picked) if self.stage_new or self.destination.file is not None else self.destination
-        descriptor, self.part = sibling_files.reserve(entry, picked)
-        try:
-            self.part.entry()
-            owned_now = owned_paths.own(self.part.path)
-            if owned_now:
-                _track_owned_identity(self.part.identity)
-            if not owned_now and not owned_paths.owned(self.part.path):
-                raise PermissionError(self.part.path)
-            self.part.entry()
-            with os.fdopen(descriptor, "wb", closefd=False) as out:
-                yield out
-        finally:
-            os.close(descriptor)
-        self.written = self.part.entry()
-
-    def verify_ready(self):
-        self.written.verify()
-        if self.stage_new or self.destination.file is not None:
-            self.destination.verify()
-
-    def publish(self):
-        if self.destination.file is None:
-            if self.stage_new:
-                try:
-                    shared_replace.publish_new(self.part.path, self.destination.path, told=True,
-                                               verify=self.verify_ready)
-                except FileExistsError as error:
-                    raise sibling_files.EntryChanged(self.destination.path) from error
-            else:
-                self.verify_ready()
-        else:
-            shared_replace.replace(self.part.path, self.destination.path, told=True, verify=self.verify_ready)
-        self.published = True
-
-
-def _discard(outputs):
-    for output in outputs:
-        if output is not None and output.part is not None and not output.published:
-            try:
-                output.part.remove(output.written)
-            except OSError:
-                pass
-
-
 def _mark_failure(error, failed_path, picture_saved):
     try:
         error.export_failed_path = failed_path
@@ -231,9 +140,9 @@ def _mark_failure(error, failed_path, picture_saved):
         pass
 
 
-def export(obj_name, image, path, scale, palette=None, replace=()):
+def export(obj_name, image, path, scale, palette=None, replace=(), *, cleanup_warning=None):
     """Write the outputs and return the source size. Confirmations carry witnesses. A trusted caller can also
-    supply paths it already vouched for."""
+    supply paths it already vouched for. ``cleanup_warning`` receives temporary paths left after a successful export."""
     if grant_guard.script_running():
         raise grant_guard.Refused()
     _reap_owned_identities()
@@ -253,7 +162,9 @@ def export(obj_name, image, path, scale, palette=None, replace=()):
     siblings = sibling_files.claim(picked, [palette], replace, refuse_hard_links=True) if palette else ()
     texels = _texels(image)   # No output reservation until the complete read succeeds.
     picture = _Output(picked, stage_new=True)
-    colours = _Output(siblings[0]) if siblings else None
+    colours = _Output(siblings[0], stage_new=True) if siblings else None
+    was_owned = picked.file is not None and owned_paths.owned(picked.path)
+    backup = published = None
     active = path
     try:
         if colours is not None:
@@ -266,10 +177,19 @@ def export(obj_name, image, path, scale, palette=None, replace=()):
             active = colours.destination.path
             with colours.prepare(picked) as out:
                 _write_palette(out, obj_name, texels)
+            if picked.file is not None:
+                active = picture.destination.path
+                backup = _Output(_temporary(picked))
+                _copy_previous(picture, backup)
+            active = colours.destination.path
             colours.verify_ready()
         # A browser's extra permission is live only at publication. Check it before publishing the first file.
-        vouch = (owned_paths.vouched_during(replace, folder=False)
-                 if colours is not None and isinstance(replace, sibling_files.Confirmation) else nullcontext())
+        vouch_paths = list(replace) if colours is not None and isinstance(replace, sibling_files.Confirmation) else []
+        if colours is not None and colours.destination.file is None:
+            # New palettes stage to a .part file before publish_new; vouch the absent sibling
+            # destination transiently during exclusive publication (publish_new never overwrites).
+            vouch_paths.append(colours.destination.path)
+        vouch = owned_paths.vouched_during(vouch_paths, folder=False) if vouch_paths else nullcontext()
         with vouch:
             if colours is not None and colours.destination.file is not None:
                 active = colours.destination.path
@@ -278,25 +198,36 @@ def export(obj_name, image, path, scale, palette=None, replace=()):
             active = picture.destination.path
             picture.publish()
             if colours is not None:
+                published = picture.installed()
                 active = colours.destination.path
-                colours.publish()
+                colours.publish(also_verify=published.verify)
     except BaseException as error:
-        _discard((picture, colours))
-        _mark_failure(error, active, picture.published)
+        failures, rolled_back = _restore(picture, colours, backup, published, was_owned=was_owned)
+        if failures:
+            recovery = RecoveryFailed((picked.path, siblings[0].path) if siblings else (picked.path,), failures)
+            _mark_failure(recovery, active, picture.published and not rolled_back)
+            raise recovery from error
+        _mark_failure(error, active, picture.published and not rolled_back)
         raise
+    else:
+        if colours is not None:
+            try:
+                saved = sibling_files.observe(colours.destination.path)
+                if (saved.regular and saved.file is not None and saved.file.links == 1
+                        and (saved.file.size, saved.file.modified)
+                        == (colours.written.file.size, colours.written.file.modified)
+                        and owned_paths.owned(saved.path)):
+                    sibling_files.remember(saved)
+            except OSError:
+                pass   # An intervening change gets no ownership record.
+        leftovers = _discard((backup,))
+        if leftovers:
+            if cleanup_warning is None:
+                logging.getLogger(__name__).warning("Could not remove export temporaries: %s", leftovers)   # i18n: log.
+            else:
+                cleanup_warning(leftovers)
     finally:
         _reap_owned_identities()
-
-    if colours is not None:
-        try:
-            saved = sibling_files.observe(colours.destination.path)
-            if (saved.regular and saved.file is not None and saved.file.links == 1
-                    and (saved.file.size, saved.file.modified)
-                    == (colours.written.file.size, colours.written.file.modified)
-                    and owned_paths.owned(saved.path)):
-                sibling_files.remember(saved)
-        except OSError:
-            pass   # An intervening change gets no ownership record.
     return width, height
 
 
@@ -410,7 +341,7 @@ class ANGELO_OT_pixel_art_export(bpy.types.Operator, ExportHelper):
         palette = palette_path(path) if self.write_palette else None
         try:
             replace = sibling_files.confirmed(shown, self._theirs(), self.properties) if shown else ()
-            width, height = export(obj.name, image, path, self.scale, palette, replace)
+            width, height = export(obj.name, image, path, self.scale, palette, replace, cleanup_warning=self._cleanup)
         except TooLarge as error:
             template, fields = _size_message(error.width, error.height, error.scale)
             self.report({"ERROR"}, rpt_(template, **fields))
@@ -426,28 +357,20 @@ class ANGELO_OT_pixel_art_export(bpy.types.Operator, ExportHelper):
             self.report({"ERROR"}, rpt_(PALETTE_EXISTS, name=os.path.basename(error.paths[0])))
         except sibling_files.EntryChanged as error:
             failed = getattr(error, "export_failed_path", None) or error.filename or path
-            if getattr(error, "export_picture_saved", False):
-                self.report({"ERROR"}, rpt_(PALETTE_CHANGED, png=os.path.basename(path),
-                                            palette=os.path.basename(failed)))
-            else:
-                self.report({"ERROR"}, rpt_(DESTINATION_CHANGED, name=os.path.basename(failed)))
+            self.report({"ERROR"}, rpt_(DESTINATION_CHANGED, name=os.path.basename(failed)))
+        except RecoveryFailed as error:
+            names = ", ".join(error.paths)
+            self.report({"ERROR"}, rpt_(RECOVERY_FAILED, names=names))
+            for failure in dict.fromkeys(error.failures.values()):
+                self._system_detail(failure)
         except grant_guard.Refused:
             self.report({"ERROR"}, rpt_(grant_guard.SCRIPT_RUNS))
         except (OSError, ValueError, RuntimeError, MemoryError) as error:
             failed = getattr(error, "export_failed_path", None) or path
-            picture_saved = getattr(error, "export_picture_saved", False)
             if getattr(error, "refusal_code", None) == "READ_ONLY":
-                if picture_saved:
-                    self.report({"ERROR"}, rpt_(PALETTE_NOT_ALLOWED, png=os.path.basename(path),
-                                                palette=os.path.basename(failed)))
-                else:
-                    self.report({"ERROR"}, rpt_(NOT_ALLOWED, name=os.path.basename(failed)))
+                self.report({"ERROR"}, rpt_(NOT_ALLOWED, name=os.path.basename(failed)))
             else:
-                if picture_saved:
-                    self.report({"ERROR"}, rpt_(PALETTE_NOT_SAVED, png=os.path.basename(path),
-                                                palette=os.path.basename(failed)))
-                else:
-                    self.report({"ERROR"}, rpt_(NOT_SAVED, name=os.path.basename(failed)))
+                self.report({"ERROR"}, rpt_(NOT_SAVED, name=os.path.basename(failed)))
                 self._system_detail(error)
         else:
             _receipt(context, {"object": obj.name, "size": [width * self.scale, height * self.scale],
@@ -459,3 +382,7 @@ class ANGELO_OT_pixel_art_export(bpy.types.Operator, ExportHelper):
     def _system_detail(self, error):
         if isinstance(error, OSError) and error.strerror:
             self.report({"INFO"}, rpt_(OS_DETAIL, detail=error.strerror))
+
+    def _cleanup(self, paths):
+        names = ", ".join(paths)
+        self.report({"WARNING"}, rpt_(CLEANUP_FAILED, names=names))

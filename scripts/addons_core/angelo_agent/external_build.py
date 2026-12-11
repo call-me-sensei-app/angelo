@@ -21,9 +21,10 @@ from pathlib import Path
 
 from . import app_version
 
-# The launcher-to-host command set: 1 is the agent-only MCP (status, session new, agent). Raise it when a launcher
-# would send a command an older host does not know, or stop sending one a newer host still expects.
-AGENT_PROTOCOL = 1
+# The launcher-to-host command set: 1 was agent-only MCP (2.0.1-2.3.0); 2 adds direct typed tools (call, tools),
+# parallel external-subagent parts, and background file mode (2.4.0). Raise it when a launcher would send a command
+# an older host does not know, or stop sending one a newer host still expects.
+AGENT_PROTOCOL = 2
 OFF_THERE = "Preferences > AI Providers > External AI apps"
 
 

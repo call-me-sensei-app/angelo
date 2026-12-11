@@ -89,9 +89,14 @@ def run(host, parameters, facing=None):
     return decals, checks, [reason for _, reason in made if reason]
 
 
+def _emulate_3_button(context):
+    inputs = getattr(getattr(context, "preferences", None), "inputs", None)
+    return bool(getattr(inputs, "use_mouse_emulate_3_button", False))
+
+
 def _show_as_rendered(operator, context):
-    """A Solid or Wireframe 3D view draws no images: it shows the decals as they will render (Material Preview), as
-    a Library HDRI drop does (library_import._show_world), and says so; kept afterwards, so the decals stay visible."""
+    """A Solid or Wireframe 3D view draws no images: it shows the decals as they will render (Material Preview) while
+    placing and says so; the hand tool restores the prior shading on exit."""
     if show_as_rendered(getattr(context, "space_data", None)):
         operator.report({"INFO"}, iface_(SHOWN_AS_RENDERED))
 
@@ -197,7 +202,11 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         except decal_spec.Refused as error:
             self.report({"ERROR"}, decal_spec.shown_text(error))   # The person's own tool: in their language.
             return {"CANCELLED"}
+        space = getattr(context, "space_data", None)
+        prev_shading = getattr(getattr(space, "shading", None), "type", None)
         _show_as_rendered(self, context)
+        switched = prev_shading in {"SOLID", "WIREFRAME"} and getattr(getattr(space, "shading", None), "type", None) == "MATERIAL"
+        self._shading_restore = (context.area.session_uid, prev_shading) if switched else None
         # The scene and view layer the tool started in, by identity: it hovers and places only there, on what its
         # view draws (W-20 r2 MUST-3, r1 MUST-3). A window switched to another scene or view layer, or that scene
         # deleted, ends the tool before any ray cast or placement.
@@ -249,6 +258,23 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         """Blender ends the tool itself (a load, its window or area closing, the add-on unregistering)."""
         self._teardown(context)
 
+    def _restore_shading(self, context, area_uid, prev_shading):
+        """Restore the viewport shading mode changed by ``_show_as_rendered`` if still in Material Preview."""
+        from . import live_windows
+        space = None
+        area = getattr(context, "area", None)
+        if area is not None and getattr(area, "session_uid", None) == area_uid:
+            space = getattr(context, "space_data", None) or getattr(getattr(area, "spaces", None), "active", None)
+        if space is None:
+            wm = getattr(bpy.context, "window_manager", None)
+            for _win, candidate in (live_windows.window_areas(wm) if wm is not None else ()):
+                if getattr(candidate, "session_uid", None) == area_uid:
+                    space = getattr(getattr(candidate, "spaces", None), "active", None)
+                    break
+        if space is not None and getattr(space, "type", None) == "VIEW_3D" \
+                and getattr(getattr(space, "shading", None), "type", None) == "MATERIAL":
+            space.shading.type = prev_shading
+
     def _teardown(self, context):
         """Remove what ``invoke`` added, once, whatever ended the tool; a window or area that has gone is fine."""
         handle, self._handle = getattr(self, "_handle", None), None
@@ -256,6 +282,9 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
             return
         bpy.types.SpaceView3D.draw_handler_remove(handle, "WINDOW")
         placing[0] = max(0, placing[0] - 1)
+        restore, self._shading_restore = getattr(self, "_shading_restore", None), None
+        if restore is not None:
+            self._restore_shading(context, *restore)
         workspace = getattr(context, "workspace", None)
         if workspace is not None:
             workspace.status_text_set(None)
@@ -329,6 +358,10 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         context.area.tag_redraw()
         if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
             return self._end(context)
+        if event.type == "Z" and (event.ctrl or event.oskey):
+            return {"PASS_THROUGH"}
+        if event.type == "LEFTMOUSE" and event.alt and _emulate_3_button(context):
+            return {"PASS_THROUGH"}
         if event.type in {"WHEELUPMOUSE", "WHEELDOWNMOUSE"} and (event.ctrl or self.hit is not None):
             up = event.type == "WHEELUPMOUSE"
             if event.ctrl:
@@ -336,7 +369,8 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
             else:
                 self.scale = self._clamped(self.scale * (SCALE_STEP if up else 1 / SCALE_STEP))
             return {"RUNNING_MODAL"}
-        if event.type in {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "TRACKPADPAN", "TRACKPADZOOM"}:
+        if event.type in {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "TRACKPADPAN", "TRACKPADZOOM"} or \
+                event.type.startswith(("NUMPAD_", "NDOF_")):
             return {"PASS_THROUGH"}
         if event.type == "MOUSEMOVE":
             self._hover(context, event)
@@ -366,9 +400,8 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
 
     def _draw(self):
         region = bpy.context.region
-        if self.hit is None or region is None:
-            return
-        if self._region_uid is not None and getattr(region, "session_uid", None) != self._region_uid:
+        region_uid = getattr(self, "_region_uid", None)
+        if self.hit is None or region is None or (region_uid is not None and getattr(region, "session_uid", None) != region_uid):
             return
         matrix = self._box()
         corners = [matrix[:3, :3] @ np.array((x, y, 0.0)) + matrix[:3, 3]

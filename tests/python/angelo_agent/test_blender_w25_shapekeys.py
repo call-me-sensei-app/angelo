@@ -1352,7 +1352,7 @@ def run_confined_preset_load_checks():
     from angelo_agent import (
         script_confinement, script_confinement_blender, session_journal, shared_replace, ui, win32_replace,
     )
-    from confinement_attacks_admit import admit
+    from confinement_attacks_admit import admit, clear_chat_roots, publish_chat_roots
 
     if not script_confinement.installed():
         script_confinement_blender.install_app(bpy)
@@ -1380,6 +1380,7 @@ def run_confined_preset_load_checks():
     chat_workspace = chat_parent / chat_id
     chat_workspace.mkdir(parents=True, exist_ok=True)
     script_confinement.open_chat_workspaces(chat_parent)
+    publish_chat_roots(chat_id, chat_workspace)
 
     guard = _bpy._angelo_guard
     check("guard_exposes_open_shared_read", hasattr(guard, "open_shared_read"))
@@ -1634,6 +1635,7 @@ def run_confined_preset_load_checks():
               {"out": held_out, "mode": held_mode, "mode_after": held_mode_after,
                "old_match": held_bytes == old_bytes, "new_name": new_parsed.get("name")})
 
+    clear_chat_roots(chat_id)
     gc.collect()
 
 

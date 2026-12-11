@@ -54,7 +54,8 @@ def text(modules, enabled, contact, sign_in=False):
         addon = display_names([module])[0]
     if sign_in:
         return iface_(TITLE), iface_(BODY_SIGN_IN, addon=addon)
-    return iface_(TITLE), iface_(BODY, addon=addon) + "\n" + contact
+    contact = (contact or "").strip()
+    return iface_(TITLE), iface_(BODY, addon=addon) + ("\n" + contact if contact else "")
 
 
 def pump():
@@ -78,13 +79,15 @@ def pump():
     policy = managed_policy.current()
     title, body = text(batch[-1], enabled, said(managed_policy.contact(policy)),
                        "allow_add_on_servers" in policy.awaiting_sign_in)
-    shown = (title, body)
     buttons = [("show", iface_(SHOW), "secondary")]
     if managed_policy.can_sign_in_now(policy, "allow_add_on_servers"):   # Its way out (UI/UX audit MP-11).
         from . import team_connections   # The account-aware label every team sign-in control uses.
         label = team_connections.sign_in_label(team_connections.current_view())
         buttons.insert(0, ("sign_in", iface_(label), "primary"))
-
+    if (card_host.is_active(KIND) and _card is not None and shown == (title, body)
+            and getattr(_card, "buttons", None) == buttons):
+        return
+    shown = (title, body)
     _card = card_class()("alert", title, body, buttons=buttons, on_action=_act)
     card_host.request(_card)
     card_host.pump(lambda: True)

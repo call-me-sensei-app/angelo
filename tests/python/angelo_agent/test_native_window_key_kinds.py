@@ -79,16 +79,18 @@ class UntypedNumberTests(unittest.TestCase):
         self.assertNotEqual(live_windows.Session(7), 7)
         self.assertNotEqual(live_windows.Session(7), live_windows.Address(7))
 
-    def test_address_consumers_refuse_any_number_but_an_address(self):
-        for number in (7, live_windows.Session(7)):
+    def test_session_and_live_window_consumers_refuse_wrong_key_kinds(self):
+        for number in (7, live_windows.Address(7)):
             for call in (lambda: grant_focus.forget(number, "providers"),
                          lambda: grant_focus.promise(number, "providers", "page.a", "d"),
                          lambda: grant_focus.retakes(number, "providers", "page.a", "d"),
                          lambda: grant_focus.spot(number, "providers", "page.a", "d"),
-                         lambda: grant_hints.dismiss(number, "providers"),
-                         lambda: function("flow_menu_guard", "closed", {})(number)):
+                         lambda: grant_hints.dismiss(number, "providers")):
                 with self.assertRaises(TypeError):
                     call()
+        for number in (7, live_windows.Session(7), live_windows.Address(7)):
+            with self.assertRaises(TypeError):
+                function("flow_menu_guard", "closed", {})(number)
 
 
 class ProvidersPageSwitchTests(unittest.TestCase):
@@ -108,7 +110,7 @@ class ProvidersPageSwitchTests(unittest.TestCase):
         self.cancel = method("providers_page_host", "ANGELO_OT_providers_page_input", "cancel", self.namespace)
 
     def promised(self, window):
-        return (window.as_pointer(), "providers") in grant_focus._promised
+        return (window.session_uid, "providers") in grant_focus._promised
 
     def test_switching_pages_spends_the_promise_of_its_own_window_only(self):
         for window in (self.window, self.other):

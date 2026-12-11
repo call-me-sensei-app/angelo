@@ -1018,10 +1018,17 @@ def native_frames_case():
     copy.data.edit_bones["DEF-forearm.L"].use_connect = False
     bpy.ops.object.mode_set(mode='OBJECT')
     ok, skipped = rig_twist_pose.eligible(copy)
-    pair_ok = "DEF-forearm.L" in skipped and "DEF-forearm.L" not in [b for b, _ in ok]
+    ctrl_ok = "forearm_fk.L" in [b for b, _ in ok] and "DEF-forearm.L" not in [b for b, _ in ok]
+    # Without an aligned FK control on ORG-forearm.L, DEF-forearm.L is skipped (never limited directly).
+    org_fore = copy.pose.bones.get("ORG-forearm.L")
+    if org_fore is not None:
+        for con in list(org_fore.constraints):
+            org_fore.constraints.remove(con)
+    ok2, skipped2 = rig_twist_pose.eligible(copy)
+    pair_ok = ctrl_ok and "DEF-forearm.L" in skipped2 and "DEF-forearm.L" not in [b for b, _ in ok2]
     check("native_twist_frames_follow_blender_local", hinge_ok and flat_ok,
           {"hinge": gaps, "flat": {k: round(v, 9) for k, v in flat_gaps.items()}})
-    check("posing_limit_needs_the_readback_pair", pair_ok, {"skipped": sorted(skipped)})
+    check("posing_limit_needs_the_readback_pair", pair_ok, {"ok": [b for b, _ in ok], "skipped2": sorted(skipped2)})
 
 
 def _anchored_twist(obj, child, parent):

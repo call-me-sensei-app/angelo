@@ -21,7 +21,8 @@ from host_test_policy import required_skip
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 NAME = "ANGELO_GUARD_DIAG_NO_INSTALL"
 # Where it may be named: its definition, its uses in C and Python, the packaging steps that refuse it, and this test.
-ALLOWED = {"source/blender/python/intern/CMakeLists.txt", "source/blender/python/intern/bpy_angelo_guard_confine.cc",
+ALLOWED = {"source/blender/python/intern/CMakeLists.txt", "source/blender/python/intern/bpy_angelo_guard_confine_module.cc",
+           "source/blender/python/intern/bpy_angelo_guard_confine_file_gate.cc",
            "source/blender/python/intern/bpy_angelo_guard_confine_run.cc",
            "scripts/addons_core/angelo_agent/script_confinement_blender.py",
            "scripts/angelo/builder_paths.py", "build_files/package_spec/build_archive.py",

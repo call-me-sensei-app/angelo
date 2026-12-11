@@ -448,47 +448,76 @@ alone (a script asks the person first):
   each end of an open path, each end charged as its own fill the same way. On a swept 2D curve, Blender emits only the
   swept surface (never plain-path outlines): a closed profile around a cyclic path (a gasket) emits no front or back
   outlines and pays no fill charge, while open profile parts along cyclic path splines emit front/back outlines charged
-  per active fill side and grouped by material. Refused in 2.3.0, each with its reason:
-  Geometry Nodes and Boolean (no bound before evaluation), Array caps, a Curve or Surface with modifiers, and a Curve
-  with a profile bevel or with a bevel or taper object that is not a modifier-free Curve. A new object that would
+  per active fill side and grouped by material.
+  In 2.4.0, two previously refused collider stacks are soundly bounded before evaluation:
+  a Voxel Remesh after an extent-bounded modifier prefix (``MIRROR`` about origin or a static ``mirror_object``,
+  ``SUBSURF``, pure-translation ``ARRAY``, ``TRIANGULATE``, ``EDGE_SPLIT``, ``WEIGHTED_NORMAL``, ``NORMAL_EDIT``,
+  ``DECIMATE``, ``WELD``, ``MASK``, ``BUILD``, and ``SMOOTH`` with ``0 <= factor <= 1``; still refused after
+  extent-unbounded modifiers such as ``DISPLACE``, ``WAVE``, ``SOLIDIFY``, ``BEVEL`` or virtual parent deformation),
+  and an ``ARRAY`` fitted to a length (``FIT_LENGTH``) or curve (``FIT_CURVE``) without caps when the step length has a
+  proven lower bound above ``1e-6`` (constant offset anywhere, relative offset on exact input extents, static object
+  offset) and any fit curve is a modifier-free, shape-key-free Curve with a static transform and positive NURBS weights
+  (capped at 1,024 copies and fenced like other collider dependencies).
+  Remaining refused collider inputs, each with its reason:
+  Geometry Nodes and Boolean (no topology bound before evaluation), Array caps, a Curve or Surface with modifiers, a
+  Curve with a profile bevel or with a bevel or taper object that is not a modifier-free Curve, Text colliders
+  (glyph outlines come from external/packed FreeType font binaries outside RNA, so neither pre-evaluation bounds nor
+  exact fingerprints can be built without C++), Metaball colliders (a metaball's surface comes from its scene-wide
+  naming family and motherball evaluation outside RNA), and Multires colliders (sculpt displacement ``CD_MDISPS`` lives
+  outside RNA and cannot be fingerprinted from Python without C++). A new object that would
   join a bound collider collection (a duplicate, copy or conversion keeps its source's collections; destinations are
-  resolved as commit does and compared by collection UID) is refused before preview publication and live commit. Refused
-  by the maintainer's ruling (2026-12-05) and planned for 2.4.0:
-  Text colliders (a glyph's outline comes from its font, unknown before evaluation), Metaball colliders (a
-  metaball's surface comes from its whole family across objects; 2.3.0's earlier route made no collider mesh for
-  them either), Multires colliders (their sculpt displacement cannot be fingerprinted from Python), a Voxel Remesh
-  after other modifiers (its input's extents are unknown before evaluation) and an Array fitted to a length or curve.
+  resolved as commit does and compared by collection UID) is refused before preview publication and live commit.
   A collection member Flesh never presses with (an armature, a lattice, a Grease Pencil guide, hair curves, a volume,
   an Empty) is never a collider: every walk (the budget, the revision, the stage's closure) skips it, and it is read
   only when a collider's evaluation links to it (a deform rig, a lattice cage). A Flesh body's own stack before Flesh
   is refused for a custom-profile Bevel with free or aligned handles too: Blender keeps those handles' positions
   outside RNA, so no revision sees a handle-only edit.
-  Every program that stages a Flesh body evaluates its contact exactly. While a body has a collider the route cannot
-  stage (one of the refusals above, or colliders past the budget), typed edits of that body are refused, naming the
+  Every program that stages a Flesh body for a contact-dependent edit, a preview, or an evaluated-geometry check
+  evaluates its contact exactly. In 2.4.0, strictly contact-free ``APPLY`` programs on a Flesh body whose collider
+  collection contains a blocked or over-budget collider (``object_rename``, object-only ``visibility_set``,
+  ``collection_link`` that neither touches the body's collider collections nor moves a collider out of them,
+  ``material_principled``, ``material_assign``, ``shader_nodes``, ``material_pbr_preset``, material-tree ``node_edit``,
+  and ``property_set`` over display/visibility/export/``active_material.*`` paths, with no evaluated-geometry checks
+  such as ``dimensions``, ``mesh_clearance``, ``mesh_section`` or ``aim``, no non-contact-free writes on transitive
+  dependencies, and no writes to Flesh scene evaluation settings) bind against either an exact revision or
+  ``flesh_detach.revision``, stage an empty reference placeholder collection so no blocked collider is read or copied,
+  omit un-contacted ``bounds`` from the commit delta, and leave the live Flesh modifier and collider collection
+  untouched on commit. ``PREVIEW`` mode and any geometry, modifier, transform, collider-collection, or
+  evaluated-geometry check edit on that body remain strictly refused, naming the
   collider, its reason and what unblocks the edit: remove that collider from the collection, or make the change
   with the Flesh card or a script. The body's observation names each collider input that stops its revision
   (``flesh_blockers``, beside ``flesh_detach``) with its stack's own reason, a refusal at binding names it too, and
   a refusal at the evaluation budget the body shares with its colliders names each collection's share and what
   lowers it (their or the stack's Subdivision levels, fewer colliders, or a script), and a refusal at the contact-work
   limit reports the contact charge, limit, contributing collections, and what lowers it (input density or Subdivision
-  levels before Flesh, collider count, or a script) for both retained stacks and prospective Flesh assignments. Contact-free typed edits of such a body are planned for 2.4.0 (orchestrator
-  ruling, 2026-12-05).
+  levels before Flesh, collider count, or a script) for both retained stacks and prospective Flesh assignments.
   It uses the bound scene's Simplify switch and viewport and render subdivision caps even when it detaches the last
   collider or the program binds no scene settings. ``program_flesh`` rechecks these settings and any retained
   membership before evaluation, and exact retained collider geometry again before commit. The topology budget
   counts the body's mesh and the faces and corners each collider can send to its BVH.
 * For ``B``, the body's proven loop-scale bound at Flesh (``max(V, 2E, 4F, L)``, not its vertex count), and ``C``
-  mesh colliders, the contact budget charges ``B × C × (5C + 8)`` checks. The first two passes and entry to the third count three scans of the colliders.
+  mesh colliders, the worst-case contact budget charges ``B × C × (5C + 8)`` checks. The first two passes and entry to
+  the third count three scans of the colliders.
   Each of up to ``2C + 2`` exit steps counts a ray scan and a clearance scan. The fallback counts one surface
   query per collider (the clearance test hands its hit on) and up to one more clearance scan. A host test reads
-  the third pass's charges from ``MOD_flesh.cc`` itself (the exit steps, each step's and the fallback's scans, and one
-  surface query per collider in each scan); the first two passes are charged by inspection. The stage refuses a body
+  the third pass's charges and AABB culling guards from ``MOD_flesh.cc`` itself (``inside_bounds`` before
+  ``BLI_bvhtree_find_nearest``, the ray-segment AABB guard before ``BLI_bvhtree_ray_cast``, ``if (!contact.is_empty())``
+  guarding Passes 2 and 3, the exit steps, each step's and the fallback's scans, and the reach constants).
+  In 2.4.0, ``flesh_bounds`` computes a per-collider culling-aware bound in body local space matching
+  ``MOD_flesh.cc::collider_to_body`` (using live ``matrix_basis`` and static ``OBJECT`` parent chains so uncommitted
+  staged transforms are reflected before ``view_layer.update()``, plus LBS ``ARMATURE`` FK bounds on the body prefix):
+  when ``k1 = 0`` colliders overlap the post-joint body AABB grown by ``0.5 × T_max``, ``contact`` is empty and Passes
+  2 and 3 never run, so the charge drops to linear ``B × C``; when ``k1 > 0`` and Pass 2's bulge displacement ``L_max``
+  is statically provable (e.g. a measured body with exact post-joint surface area, or ``contact_bulge = 0``), each
+  BVH-eligible collider pays full weight (``k1``, ``kb``, ``k3``) while AABB-rejected scans pay ``ceil(rejects / 16)``.
+  Whenever body or collider AABBs, transforms, or Pass 2 bulge cannot be proven statically (constraints, animation,
+  deformers such as ``DISPLACE``/``WAVE``, or an unmeasured overlapping body), the bound fails closed to the full
+  conservative ``B × C × (5C + 8)`` formula. The stage refuses a body
   stack whose input to Flesh has no proven bound: deform types, Subdivision, Mirror, Multires, Bevel, Array, Solidify
   and Triangulate before Flesh are bounded; a Boolean, Geometry Nodes, Remesh or Screw before it is refused for
-  contact. The ceiling is the charge for one collider at the full evaluated vertex budget (6.5 million checks), so
-  the most mesh colliders one body takes are: 24 at ``B`` = 2,000, 10 at 10,000, 4 at 50,000 (about a
-  12,500-vertex cage), 2 at 100,000 and 1 at 500,000. This is the 2.3.0 contact limit (maintainer ruling,
-  2026-12-05); a per-collider bound from the kernel's culling is planned for 2.4.0.
+  contact. The ceiling remains 6.5 million checks (one full-budget overlapping collider): overlapping colliders remain
+  capped at 24 at ``B`` = 2,000, 10 at 10,000, 4 at 50,000, 2 at 100,000 and 1 at 500,000, while spatially separated
+  colliders scale linearly well past those counts.
 * Every mesh's revision includes Add Rest Position, in the native fast capture of a mesh with no modifiers as in the
   exact one (so a program adding the first Flesh is fenced too), and a
   Flesh body's includes modifier settings such as Pin to Last, its collider

@@ -27,7 +27,7 @@ Modification
 The codex program (codex.exe on Windows) was modified for Angelo. It, codex-code-mode-host and the
 Windows sandbox setup helper are built from Angelo's fork. On Windows these rebuilt executables require
 Angelo's signature. Only the exact upstream codex-command-runner.exe is retained unchanged with
-OpenAI's own signature, verified valid. The fork refreshes webpki-roots to 1.0.11; rustls-webpki remains
+OpenAI's own signature, verified valid. The fork refreshes webpki-roots to 1.0.12; rustls-webpki remains
 0.103.16. Its application changes add five optional settings, one model-provider wire, one app-server
 launch option, two notifications, two request fields, more detail to one kind of error message and one
 more tolerant argument check:
@@ -99,9 +99,9 @@ image() check, the notifications and the request fields (which clients that do n
 unchanged apart from the root-store update described above. Rebuilding the host and sandbox setup
 also refreshes their compiled-in Mozilla trust anchors; their source-level program behavior is unchanged.
 
-The modified source is the branch angelo/rust-v0.171.0-2.1.0 of
+The modified source is the branch angelo/rust-v0.171.0-2.4.0 of
 https://github.com/call-me-sensei-app/codex, a fork of https://github.com/openai/codex based on the tag
-rust-v0.171.0: commit c4aede52c264e8b3bd1f8b81fea2263000e9dc2d. Rebuilt executables use that source; the
+rust-v0.171.0: commit 4e260c4eff40d2988fe481a414c33b2faf0329a9. Rebuilt executables use that source; the
 build updates only the local workspace versions in Cargo.lock to the already-declared 0.171.0, and every
 external dependency is the version that Cargo.lock pins. ANGELO.md at the root of
 that branch describes the changes and their tests.

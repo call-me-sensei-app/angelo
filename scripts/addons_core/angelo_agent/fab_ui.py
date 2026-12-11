@@ -289,7 +289,7 @@ def sign_in_again(window, expected):
 _PAYING = set()   # Buy on Fab: the listings waiting for the person to finish buying them on Fab.
 # Add to scene's click until its version is added: one dict, bound to what the person saw and where it was pressed:
 # the listing's facts, the version, the request its click (or its own lookup and select) left, and the scene. The
-# window, area and region are kept as pointers, never the wrappers: a wrapper kept across ticks outlives a closed
+# window, area and region are kept as session numbers, never the wrappers: a wrapper kept across ticks outlives a closed
 # window (the review of 6254b053a1c, MUST-2's class), so each tick resolves them again (``_live_place``).
 _AUTO = []
 
@@ -324,20 +324,20 @@ def add_to_scene(window, area, region, value):
           and not lookup(window, value, ('add', item.get('license'), item.get('title'), item.get('author'),
                                           value[3]))):   # Bound to what the person reviewed: facts and version.
         return False
-    _AUTO[:] = [dict(item=value[2], window=window.as_pointer(), area=area.as_pointer(), region=region.as_pointer(),
+    _AUTO[:] = [dict(item=value[2], window=window.session_uid, area=area.session_uid, region=region.session_uid,
                      wanted=value[3], armed=False, facts=_facts(item), scene=_scene(window),
                      request=(snapshot() or {}).get('request_id'))]
     return True
 
 
-def _live_place(window_pointer, area_pointer, region_pointer):
-    """The window, area and region the add began in, resolved from their pointers now (live_windows), or Nones: a
-    wrapper kept across ticks outlives a closed window (the review of 6254b053a1c, MUST-2's class)."""
+def _live_place(window_uid, area_uid, region_uid):
+    """The window, area and region the add began in, resolved from their session numbers now (live_windows), or Nones:
+    a wrapper kept across ticks outlives a closed window (the review of 6254b053a1c, MUST-2's class)."""
     import bpy
     from . import live_windows
-    window = live_windows.find(bpy.context.window_manager, live_windows.Address(window_pointer))   # As _AUTO holds it.
-    area = next((a for a in live_windows.areas(window) if a.as_pointer() == area_pointer), None) if window else None
-    region = next((r for r in area.regions if r.as_pointer() == region_pointer), None) if area else None
+    window = live_windows.find(bpy.context.window_manager, live_windows.session(window_uid))
+    area = next((a for a in live_windows.areas(window) if a.session_uid == area_uid), None) if window else None
+    region = next((r for r in area.regions if r.session_uid == region_uid), None) if area else None
     return (window, area, region) if region is not None else (None, None, None)
 
 

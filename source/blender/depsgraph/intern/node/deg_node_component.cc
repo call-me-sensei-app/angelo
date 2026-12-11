@@ -14,6 +14,7 @@
 
 #include "BKE_action.hh"
 
+#include "intern/depsgraph.hh"
 #include "intern/node/deg_node_factory.hh"
 #include "intern/node/deg_node_id.hh"
 #include "intern/node/deg_node_operation.hh"
@@ -39,7 +40,8 @@ ComponentNode::ComponentNode()
       exit_operation(nullptr),
       possibly_affects_visible_id(false),
       affects_visible_id(false),
-      is_user_modified(false)
+      is_user_modified(false),
+      is_collapsed(false)
 {
 }
 
@@ -59,7 +61,7 @@ ComponentNode::~ComponentNode()
 std::string ComponentNode::identifier() const
 {
   const std::string type_name = type_get_factory(type)->type_name();
-  const std::string name_part = name[0] ? (std::string(" '") + name + "'") : "";
+  const std::string name_part = !name.empty() ? (std::string(" '") + name.c_str() + "'") : "";
 
   return "[" + type_name + "]" + name_part + " : " +
          "(affects_visible_id: " + (affects_visible_id ? "true" : "false") + ")";
@@ -67,6 +69,51 @@ std::string ComponentNode::identifier() const
 
 OperationNode *ComponentNode::find_operation(OperationIDKey key) const
 {
+  if (is_collapsed && entry_operation != nullptr && key.name.is_empty() && key.name_tag == -1) {
+    switch (type) {
+      case NodeType::OBJECT_FROM_LAYER:
+        if (ELEM(key.opcode,
+                 OperationCode::OBJECT_FROM_LAYER_ENTRY,
+                 OperationCode::OBJECT_BASE_FLAGS,
+                 OperationCode::OBJECT_FROM_LAYER_EXIT))
+        {
+          return entry_operation;
+        }
+        break;
+      case NodeType::TRANSFORM:
+        if (ELEM(key.opcode,
+                 OperationCode::TRANSFORM_INIT,
+                 OperationCode::TRANSFORM_LOCAL,
+                 OperationCode::TRANSFORM_EVAL,
+                 OperationCode::TRANSFORM_SIMULATION_INIT,
+                 OperationCode::TRANSFORM_FINAL))
+        {
+          return entry_operation;
+        }
+        break;
+      case NodeType::GEOMETRY:
+        if (ELEM(key.opcode, OperationCode::GEOMETRY_EVAL_INIT, OperationCode::GEOMETRY_EVAL)) {
+          return entry_operation;
+        }
+        break;
+      case NodeType::SHADING:
+        if (ELEM(key.opcode, OperationCode::SHADING, OperationCode::SHADING_DONE)) {
+          return entry_operation;
+        }
+        break;
+      case NodeType::PARAMETERS:
+        if (ELEM(key.opcode,
+                 OperationCode::PARAMETERS_ENTRY,
+                 OperationCode::PARAMETERS_EVAL,
+                 OperationCode::PARAMETERS_EXIT))
+        {
+          return entry_operation;
+        }
+        break;
+      default:
+        break;
+    }
+  }
   OperationNode *node = nullptr;
   if (operations_map != nullptr) {
     node = operations_map->lookup_default(key, nullptr);
@@ -125,27 +172,39 @@ bool ComponentNode::has_operation(OperationCode opcode, const StringRef name, in
   return has_operation(key);
 }
 
-OperationNode *ComponentNode::add_operation(const DepsEvalOperationCb &op,
-                                            OperationCode opcode,
-                                            const StringRef name,
-                                            int name_tag)
+LinearAllocator<> *ComponentNode::get_build_allocator() const
 {
+  return (this->owner != nullptr && this->owner->owner_graph != nullptr) ?
+             &this->owner->owner_graph->build_allocator :
+             nullptr;
+}
+
+OperationNode *ComponentNode::add_operation_uninitialized(OperationCode opcode,
+                                                          const StringRef name,
+                                                          int name_tag)
+{
+  /* Typical object components have 1-4 operations; keep them in the inline list and only
+   * allocate a build-time hash map once a component grows beyond 8 operations (e.g. many
+   * drivers or modifiers). */
+  constexpr int64_t kOperationsMapThreshold = 8;
+
   OperationNode *op_node = find_operation(opcode, name, name_tag);
   if (!op_node) {
     DepsNodeFactory *factory = type_get_factory(NodeType::OPERATION);
-    op_node = static_cast<OperationNode *>(factory->create_node(this->owner->id_orig, "", name));
+    LinearAllocator<> *allocator = get_build_allocator();
+    op_node = static_cast<OperationNode *>(
+        factory->create_node(this->owner->id_orig, "", name, allocator));
 
-    /* Most components contain only one operation. Keep it in the existing inline vector and
-     * allocate a lookup map only when another operation is added. */
-    if (operations_map == nullptr && operations.is_empty()) {
+    if (operations_map == nullptr && operations.size() < kOperationsMapThreshold) {
       operations.append(op_node);
     }
     else {
       if (operations_map == nullptr) {
-        BLI_assert(operations.size() == 1);
-        OperationNode *first = operations[0];
         operations_map = new Map<ComponentNode::OperationIDKey, OperationNode *>();
-        operations_map->add({first->opcode, first->name, first->name_tag}, first);
+        operations_map->reserve(operations.size() + 1);
+        for (OperationNode *existing : operations) {
+          operations_map->add({existing->opcode, existing->name, existing->name_tag}, existing);
+        }
         operations.clear();
       }
       /* Preserve the original insertion and iteration order for multi-operation components. */
@@ -166,9 +225,7 @@ OperationNode *ComponentNode::add_operation(const DepsEvalOperationCb &op,
   }
 
   /* attach extra data */
-  op_node->evaluate = op;
   op_node->opcode = opcode;
-  op_node->name = name;
   op_node->name_tag = name_tag;
 
   return op_node;
@@ -190,12 +247,12 @@ void ComponentNode::clear_operations()
 {
   if (operations_map != nullptr) {
     for (OperationNode *op_node : operations_map->values()) {
-      delete op_node;
+      destroy_node(op_node);
     }
     operations_map->clear();
   }
   for (OperationNode *op_node : operations) {
-    delete op_node;
+    destroy_node(op_node);
   }
   operations.clear();
 }

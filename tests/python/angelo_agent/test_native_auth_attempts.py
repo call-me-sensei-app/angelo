@@ -226,7 +226,7 @@ class AuthenticationAttemptTests(unittest.TestCase):
         second = NS(state={'provider': 'codex_subscription', 'connection_id': 'shared', 'native_id': 'second-old'},
                     provider=None, connection_error=True, save=mock.Mock(), invalidate_runtime=mock.Mock())
         catalog = NS(invalidate=mock.Mock())
-        scope = dict(__package__='angelo_agent', _authentication=auth,
+        scope = dict(__package__='angelo_agent', _authentication=auth, is_mcp=lambda _m: False,
             connections=lambda: NS(records={'shared': {'id': 'shared'}}), _controllers={'first': first, 'second': second},
             native_suggestions=NS(usable=lambda status: False), catalogs=lambda: catalog,
             runtime_bindings=NS(end_connection=lambda _: runtime_callback(), end_modes=lambda _: runtime_callback()),

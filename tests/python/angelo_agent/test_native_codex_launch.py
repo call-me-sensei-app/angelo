@@ -256,12 +256,15 @@ class ProgramReferenceTests(unittest.TestCase):
         # mesh_boolean, patterns, spatial checks, 6 anime ops, hand_grab_prop + angelo_rig_hand_grab, 3 shape key ops +
         # shape_key_audit (measured 16,990 B reference / 27,862 B team plan / 27,891 B forwarded).
         # v2.3.0 Wave 4 Top-8 + Anime Character Pipeline (92 action kinds) + Wave 5 (anim_layer + 3 wrapped kinds: 96 kinds).
-        self.assertLessEqual(len(program_reference().encode()), 17400)
+        # v2.4.0 integrated Track 1 Stylized Hair (+4 kinds) + Track 2 Clothing Refit (+3 kinds -> 103 kinds):
+        # measured 17,486 B reference / 28,358 B team plan / 28,387 B forwarded.
+        # v2.4.0 opt-r2 lossless prompt/reference tightening: 17,486 -> 17,418 B ref / 24,863 B team plan / 24,892 B fwd.
+        self.assertLessEqual(len(program_reference().encode()), 17460)
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True).encode()),
-                             28300)
+                             24920)
         # A runtime that shows tools' pictures without image() reads that sentence instead (+29 B, image_proof).
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
-                                                    forwarded=True).encode()), 28330)
+                                                    forwarded=True).encode()), 24950)
 
     def test_a_correction_repeats_no_schema_the_reference_states(self):
         operations = [{"tool": "angelo_scene_program", "arguments": {"mode": "APPLY", "operations": [
@@ -328,7 +331,12 @@ class CodexToolsTests(unittest.TestCase):
 
     def test_program_items_point_at_the_reference_on_openai_connections_only(self):
         def items(tools, name, field):
-            return next(t for t in tools if t.get("name") == name)["inputSchema"]["properties"][field]
+            schema = next(t for t in tools if t.get("name") == name)["inputSchema"]
+            prop = dict(schema["properties"][field])
+            ref = prop["items"].get("$ref") if isinstance(prop.get("items"), dict) else None
+            if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                prop["items"] = schema["$defs"][ref[len("#/$defs/"):]]
+            return prop
         for name, fields in CODEX_REFERENCED_ITEMS.items():
             for field, kind in fields.items():
                 referenced = items(codex_tools(), name, field)
@@ -343,13 +351,16 @@ class CodexToolsTests(unittest.TestCase):
 
     def test_external_connections_declare_programs_like_voice_and_claudes_plan(self):
         """Their instructions (CODEX_DEFERRED_GUIDANCE) say the program and verify tools defer the same kinds."""
-        from angelo_agent.plan_schema import codex_arguments, plan_arguments
-        from angelo_agent.schema_compaction import compact_schema
+        from angelo_agent.plan_schema import PLAN_MIN_SHARED_BYTES, codex_arguments, model_schema, plan_arguments
+        from angelo_agent.schema_compaction import compact_nullable_scalars, compact_schema, factor_object_oneof
         for short, project in ((False, codex_arguments), (True, plan_arguments)):
             tools = {tool["name"]: tool for tool in codex_tools(defer=False, short_identifiers=short)}
             for name in CODEX_REFERENCED_ITEMS:
                 with self.subTest(tool=name, short=short):
-                    self.assertEqual(tools[name]["inputSchema"], compact_schema(project(TOOL_MAP[name])))
+                    expected = compact_nullable_scalars(
+                        compact_schema(factor_object_oneof(model_schema(project(TOOL_MAP[name])), mutate=True),
+                                       min_shared_bytes=PLAN_MIN_SHARED_BYTES))
+                    self.assertEqual(tools[name]["inputSchema"], expected)
             operations = str(tools["angelo_scene_program"]["inputSchema"])
             self.assertIn(DEFERRED_ACTIONS[0], operations)
             self.assertNotIn("'shape_key_add', 'target'", operations, "deferred kinds are named, not exact")

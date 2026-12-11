@@ -19,13 +19,20 @@ FALLBACK = object()
 _MISS = object()
 
 
+_BPY_MISSING = False
+
+
 def bridge():
     """Return `_bpy._angelo_fingerprint` when present in the active Blender binary."""
+    global _BPY_MISSING
     module = sys.modules.get("_bpy")
     if module is None:
+        if _BPY_MISSING:
+            return None
         try:
             import _bpy as module
         except ImportError:
+            _BPY_MISSING = True
             return None
     return getattr(module, "_angelo_fingerprint", None)
 

@@ -158,3 +158,72 @@ def outside(prepared, slack=math.radians(0.5)):
 def named(degrees):
     """{bone: degrees past} as a report's list: "bone (12°)", the worst first."""
     return ["%s (%d°)" % (bone, max(1, round(d))) for bone, d in sorted(degrees.items(), key=lambda item: -item[1])]
+
+
+def _thumb_side(roles, side, head, flat):
+    """The palm's thumb side: from little/ring knuckle to index knuckle, when the thumb agrees."""
+    thumb = roles.get(side + "ThumbMetacarpal") or roles.get(side + "ThumbProximal")
+    index = roles.get(side + "IndexProximal")
+    far = roles.get(side + "LittleProximal") or roles.get(side + "RingProximal")
+    if not (thumb and index and far):
+        return None
+    line = flat(head(index) - head(far))
+    if line.length < 1e-9 or line.dot(flat(head(thumb) - head(far))) <= 0.0:
+        return None
+    return line
+
+
+def forearm_ranges(obj, roles, straight):
+    """({role: (low, high)}, {roles to check}) for each side's pronating bones, symmetrizing the elbow-bend
+    threshold across Left/Right pairs when both arms have nearly identical rest bend angles (symmetric T/A poses)."""
+    bones = obj.data.bones
+    mirrored = obj.matrix_world.to_3x3().determinant() < 0.0
+    out, check = {}, set()
+
+    def head(name):
+        return bones[name].head_local
+
+    info = {}
+    for side in ("Left", "Right"):
+        upper, lower, hand = (roles.get(side + part) for part in ("UpperArm", "LowerArm", "Hand"))
+        parts = [side + part for part in twist_limits.FOREARM if roles.get(side + part)]
+        distal = head(hand) - head(lower) if lower and hand else None
+        if distal is None or distal.length < 1e-9:
+            info[side] = None
+            for role in parts:
+                out[role] = twist_limits.unclear_range()
+                check.add(role)
+            continue
+        axis = distal.normalized()
+
+        def flat(v, axis=axis):
+            return v - axis * v.dot(axis)
+
+        back = flat(head(upper) - head(lower)) if upper else None
+        u_len = (head(upper) - head(lower)).length if upper else 0.0
+        bend = math.asin(min(1.0, back.length / u_len)) if (back is not None and u_len > 1e-9) else 0.0
+        thumb_side = _thumb_side(roles, side, head, flat)
+        sense = ("Right" if side == "Left" else "Left") if mirrored else side
+        info[side] = (parts, distal, back, bend, thumb_side, sense)
+
+    # Symmetrize straight-elbow decision across L/R when both arms share a symmetric rest bend (within 2.5 deg).
+    bends = {s: info[s][3] for s in ("Left", "Right") if info.get(s) is not None}
+    sym_bend = (0.5 * (bends["Left"] + bends["Right"])
+                if len(bends) == 2 and abs(bends["Left"] - bends["Right"]) <= math.radians(2.5) else None)
+    for side in ("Left", "Right"):
+        entry = info.get(side)
+        if entry is None:
+            continue
+        parts, distal, back, bend, thumb_side, sense = entry
+        eff_bend = sym_bend if sym_bend is not None else bend
+        bent = back is not None and eff_bend > straight
+        rest = (twist_limits.rest_supination(sense, tuple(distal), tuple(back), tuple(thumb_side))
+                if bent and thumb_side is not None else None)
+        for role in parts:
+            if rest is None:
+                out[role] = twist_limits.unclear_range()
+                check.add(role)
+            else:
+                bone_y = bones[roles[role]].matrix_local.to_3x3().col[1]
+                out[role] = twist_limits.forearm_range(sense, rest, tuple(bone_y), tuple(distal))
+    return out, check

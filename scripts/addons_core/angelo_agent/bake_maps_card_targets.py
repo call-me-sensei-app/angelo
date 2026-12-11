@@ -16,12 +16,23 @@ ATLAS = n_("One Texture Set for All")
 ATLAS_WHY = n_("Every object into the same maps; their UVs must not overlap")
 
 
+def _scene_and_layer(card):
+    """The card's bound scene and view layer when bound, falling back to ``bpy.context``."""
+    from . import card_scene
+    scope = getattr(card, "scene_scope", None)
+    if scope is not None or getattr(card, "opened_scene", None) is not None:
+        _window, scene, layer = card_scene.scene_and_layer(card, scope)
+        if scene is not None:
+            return scene, layer or bpy.context.view_layer
+    return bpy.context.scene, bpy.context.view_layer
+
+
 def _pairs_text(card, pairs, most=4):
     """The first named pairs in their own text directions, with the source of their ray distances."""
     from .bake_cage import wanted
     from .rtl_isolate import isolate
 
-    settings = bpy.context.scene.render.bake
+    settings = _scene_and_layer(card)[0].render.bake
     name = card.held.label   # Their names now (held by identity: a rename is followed).
     shown = "; ".join("%s ← %s" % (isolate(name(low)), ", ".join(isolate(name(high)) for high in highs))
                       for low, highs in pairs[:most])
@@ -55,7 +66,8 @@ def _unmeasurable(card, b):
     import numpy as np
     from .bake_cage import uniform_scale, wanted
     from .bake_maps_facts import NON_UNIFORM_SCALE
-    settings = bpy.context.scene.render.bake
+    scene, layer = _scene_and_layer(card)
+    settings = scene.render.bake
     # Admission's own rule: a single target bakes with the scene's cage object when Cage is on and one is set; pairs
     # never carry one.
     cage = settings.cage_object if settings.use_cage and not card.pairs else None
@@ -63,7 +75,7 @@ def _unmeasurable(card, b):
         return
     # As admission reads it: the evaluated object's matrix (a parent, a constraint or a driver included), from the
     # view layer's depsgraph as it stands (drawing never evaluates it).
-    depsgraph = bpy.context.view_layer.depsgraph
+    depsgraph = layer.depsgraph
     for key, obj in card.blocks(aimed(card)).items():
         if obj is not None and uniform_scale(np.array(obj.evaluated_get(depsgraph).matrix_world)[:3, :3]) is None:
             b.gap(6)
@@ -111,7 +123,7 @@ def fields(card, found):
     if card.high_to_low and card.active:
         target = found[card.active]
         fields = {"target": object_handle(target), "sources": [object_handle(obj) for obj in objects if obj != target]}
-        bake = bpy.context.scene.render.bake
+        bake = _scene_and_layer(card)[0].render.bake
         if bake.use_cage and bake.cage_object is not None:
             fields["cage"] = object_handle(bake.cage_object)
         return fields

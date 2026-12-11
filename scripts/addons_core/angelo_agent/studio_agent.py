@@ -183,7 +183,9 @@ class StudioAgent:
     def usage_details(self, name, args):
         if name == "angelo_studio_generate":
             choice, _, options, refs = self.generation(args)
-            billing = " · Angelo team" if choice.get("team") else " · API billing" + (" · unverified access" if not choice["verified"] else "")  # i18n: stored on the call and in chat rows, shown by studio_approvals; kept English
+            billing = (" · Angelo team" if choice.get("team")
+                       else " · Subscription" if choice.get("mcp")
+                       else " · API billing" + (" · unverified access" if not choice["verified"] else ""))  # i18n: stored on the call and in chat rows, shown by studio_approvals; kept English
             if kind_of(choice["mode"], choice["id"]) == "VIDEO":
                 billing += price_note(choice, options, refs)
             elif kind_of(choice["mode"], choice["id"]) == "3D":

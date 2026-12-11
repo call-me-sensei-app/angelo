@@ -93,5 +93,85 @@ class TeachOption(unittest.TestCase):
         self.assertFalse((Path(self.folder) / learn_option.NAME).exists())
 
 
+class ModeContractTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(learn_option.reset)
+        self.folder = folder.name
+        learn_option.reset()
+
+    def controller(self, chat_id="chat-1", with_store=True):
+        import types
+        store = types.SimpleNamespace(directory=Path(self.folder)) if with_store else None
+        return types.SimpleNamespace(state={"id": chat_id}, store=store)
+
+    def test_shared_constants_and_default_off(self):
+        self.assertEqual(learn_option.MODE_OFF, "OFF")
+        self.assertEqual(learn_option.MODE_WATCH, "WATCH")
+        self.assertEqual(learn_option.MODE_COACH, "COACH")
+        self.assertEqual(learn_option.MODES, ("OFF", "WATCH", "COACH"))
+        c = self.controller("chat-1")
+        self.assertEqual(learn_option.mode(c), "OFF")
+        self.assertFalse(learn_option.enabled(c))
+        self.assertFalse(learn_option.coaching(c))
+        self.assertEqual(learn_option.mode(None), "OFF")
+
+    def test_set_mode_validation_and_persistence_across_new_chats(self):
+        c1 = self.controller("chat-1")
+        with self.assertRaises(ValueError):
+            learn_option.set_mode(c1, "INVALID")
+        self.assertEqual(learn_option.set_mode(c1, learn_option.MODE_COACH, persist=True), "COACH")
+        self.assertTrue(learn_option.coaching(c1))
+        self.assertTrue(learn_option.enabled(c1))
+        # A brand-new chat in the same state folder inherits the persisted default.
+        c2 = self.controller("chat-2")
+        self.assertEqual(learn_option.mode(c2), "COACH")
+        self.assertTrue(learn_option.coaching(c2))
+        # Survives restart (reset + load).
+        learn_option.clear_caches()
+        self.assertEqual(learn_option.mode(c1), "OFF", "memory-only query after reset reads no disk")
+        learn_option.load(self.folder)
+        self.assertEqual(learn_option.mode(c1), "COACH")
+        self.assertEqual(learn_option.mode(c2), "COACH")
+        # Non-persisted per-chat override does not alter the default for other chats.
+        self.assertEqual(learn_option.set_mode(c1, learn_option.MODE_OFF, persist=False), "OFF")
+        self.assertEqual(learn_option.mode(c1), "OFF")
+        self.assertEqual(learn_option.mode(c2), "COACH")
+
+    def test_toggle_and_cycle_transitions(self):
+        c = self.controller("chat-cycle", with_store=False)
+        self.assertEqual(learn_option.cycle(c), "COACH")
+        self.assertEqual(learn_option.cycle(c), "WATCH")
+        self.assertEqual(learn_option.cycle(c), "OFF")
+        self.assertTrue(learn_option.toggle(c))
+        self.assertEqual(learn_option.mode(c), "WATCH")
+        self.assertFalse(learn_option.toggle(c))
+        self.assertEqual(learn_option.mode(c), "OFF")
+        learn_option.set_mode(c, learn_option.MODE_COACH)
+        self.assertFalse(learn_option.toggle(c))
+        self.assertEqual(learn_option.mode(c), "OFF")
+
+    def test_leaving_coach_clears_viewport_guide_and_entering_learn_triggers_manual(self):
+        import types
+        cleared, manual_calls = [], []
+        fake_guide = types.SimpleNamespace(clear=lambda: cleared.append("clear"))
+        fake_director_layout = types.SimpleNamespace(ensure_manual_for_learn=lambda context=None: manual_calls.append(context) or True)
+        c = self.controller("chat-hooks", with_store=False)
+        with mock.patch.dict(sys.modules, {
+            "angelo_agent.learn_viewport_guide": fake_guide,
+            "angelo_agent.director_layout": fake_director_layout,
+        }):
+            learn_option.set_mode(c, learn_option.MODE_COACH)
+            self.assertEqual(len(manual_calls), 1)
+            self.assertEqual(cleared, [])
+            learn_option.set_mode(c, learn_option.MODE_WATCH)
+            self.assertEqual(len(manual_calls), 2)
+            self.assertEqual(cleared, ["clear"])
+            learn_option.set_mode(c, learn_option.MODE_OFF)
+            self.assertEqual(len(manual_calls), 2)
+            self.assertEqual(cleared, ["clear"])
+
+
 if __name__ == "__main__":
     unittest.main()

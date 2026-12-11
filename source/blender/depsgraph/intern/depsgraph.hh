@@ -28,10 +28,12 @@
 #include "BLI_threads.hh" /* for SpinLock */
 
 #include "DEG_depsgraph.hh"
+#include "DEG_depsgraph_build.hh"
 #include "DEG_depsgraph_physics.hh"
 
 #include "intern/debug/deg_debug.h"
 #include "intern/depsgraph_light_linking.hh"
+#include "intern/node/deg_node_operation.hh"
 
 namespace blender {
 
@@ -43,6 +45,7 @@ struct ViewLayer;
 namespace deg {
 
 struct IDNode;
+struct LinkedNode;
 struct Node;
 struct OperationNode;
 struct Relation;
@@ -64,13 +67,18 @@ struct Depsgraph {
   IDNode *add_id_node(ID *id, ID *id_cow_hint = nullptr);
   void clear_id_nodes();
 
-  /** Add new relationship between two nodes. */
-  Relation *add_new_relation(Node *from, Node *to, const char *description, int flags = 0);
+  /** Add new relationship between two linked nodes (OperationNode / TimeSourceNode). */
+  Relation *add_new_relation(LinkedNode *from,
+                             LinkedNode *to,
+                             const char *description,
+                             int flags = 0);
 
   /* Check whether two nodes are connected by relation with given
    * description. Description might be nullptr to check ANY relation between
    * given nodes. */
-  Relation *check_nodes_connected(const Node *from, const Node *to, const char *description);
+  Relation *check_nodes_connected(const LinkedNode *from,
+                                  const LinkedNode *to,
+                                  const char *description);
 
   /* Tag a specific node as needing updates. */
   void add_entry_tag(OperationNode *node);
@@ -120,6 +128,20 @@ struct Depsgraph {
 
   /* Indicates whether relations needs to be updated. */
   bool need_update_relations;
+
+  /* Angelo: fail-closed incremental removal state. */
+  bool has_built_graph = false;
+  bool need_full_relations_rebuild = true;
+  bool has_shifted_base_indices = false;
+  Vector<DEGRemovedID> pending_removed_ids;
+  uint64_t incremental_remove_count = 0;
+  uint64_t full_build_count = 0;
+
+  /* Lazy evaluation timing storage allocated only when stats profiling is active. */
+  std::unique_ptr<Map<const Node *, double>> node_eval_times;
+
+  /* Angelo: driver RNA path reads stored per operation node (empty for non-driver graphs). */
+  Map<const OperationNode *, Vector<AngeloPathRead>> angelo_path_reads;
 
   /* Indicates whether indirect effect of nodes on a directly visible ones needs to be updated. */
   bool need_update_nodes_visibility;

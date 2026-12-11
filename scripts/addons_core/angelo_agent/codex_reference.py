@@ -26,6 +26,7 @@ The renderer is deterministic (same schemas, same bytes), so the instructions
 stay a cache hit across turns and threads.
 """
 
+import functools
 import json
 import re
 
@@ -39,140 +40,25 @@ from .plan_schema import (CODEX_REFERENCE_ACTIONS, CODEX_REFERENCE_MODIFIERS, DE
                           DEFERRED_MODIFIER_CHECKS, MODIFIER_KINDS, PLAN_CORE_ACTIONS, PLAN_CORE_MODIFIERS,
                           _checks_items, _operation_items, model_schema)
 
-_MAX_TUPLE = 4
-_IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*\Z")
+from .codex_reference_ts import (
+    _IDENTIFIER, _MAX_TUPLE, _is_object, _key, _literal, _object_parts,
+    _render_object, _render_type, _resolve, _typescript, _union, needs_brackets, typescript,
+)
+
+_BASE_ALIAS_REFS = (POINTER, FACE_SELECTOR, MODIFIER_SETTINGS, CAMERA_SETTINGS, LIGHT_SETTINGS,
+                    MODIFIER_SETTINGS.get("SUBSURF"), MODIFIER_SETTINGS.get("MIRROR"))
 
 
-def _literal(value):
-    return json.dumps(value, ensure_ascii=False)
+def _aliases_intact():
+    return (POINTER is _BASE_ALIAS_REFS[0] and FACE_SELECTOR is _BASE_ALIAS_REFS[1]
+            and MODIFIER_SETTINGS is _BASE_ALIAS_REFS[2] and CAMERA_SETTINGS is _BASE_ALIAS_REFS[3]
+            and LIGHT_SETTINGS is _BASE_ALIAS_REFS[4]
+            and MODIFIER_SETTINGS.get("SUBSURF") is _BASE_ALIAS_REFS[5]
+            and MODIFIER_SETTINGS.get("MIRROR") is _BASE_ALIAS_REFS[6])
 
 
-def _object_parts(schema, definitions, aliases):
-    """``[(name, rendered, optional)]`` of an object schema's properties, in order."""
-    required = set(schema.get("required", ()))
-    return [(name, _typescript(child, definitions, aliases, prop_name=name), name not in required)
-            for name, child in (schema.get("properties") or {}).items()]
-
-
-def _key(name):
-    return name if _IDENTIFIER.match(name) else _literal(name)
-
-
-def _render_object(parts, open_ended=False):
-    fields = "".join("%s%s:%s;" % (_key(name), "?" if optional else "", rendered) for name, rendered, optional in parts)
-    if open_ended:
-        fields += "[k:string]:%s;" % (open_ended if isinstance(open_ended, str) else "unknown")
-    return "{" + fields + "}"
-
-
-def _is_object(schema):
-    return isinstance(schema, dict) and (schema.get("type") == "object" or "properties" in schema)
-
-
-def _union(members, definitions, aliases):
-    members = [_resolve(member, definitions) for member in members]
-    if len(members) > 2 and members[-1] == {"type": "null"}:
-        # A nullable union reads as its non-null part (which may have an alias, such as Obj) or null.
-        return _typescript({"oneOf": members[:-1]}, definitions, aliases) + "|null"
-    if len(members) > 1 and all(_is_object(member) for member in members):
-        # Object variants sharing fields (a primitive's location, rotation...) are
-        # written as Common & (A | B), so each shared field appears once.
-        parts = [_object_parts(member, definitions, aliases) for member in members]
-        common = [part for part in parts[0] if all(part in other for other in parts[1:])]
-        if common:
-            rest = [_render_object([part for part in member if part not in common]) for member in parts]
-            return _render_object(common) + "&(" + "|".join(dict.fromkeys(rest)) + ")"
-    rendered = [_typescript(member, definitions, aliases) for member in members]
-    return "|".join(dict.fromkeys(rendered))
-
-
-def _resolve(schema, definitions):
-    reference = schema.get("$ref") if isinstance(schema, dict) else None
-    if isinstance(reference, str) and reference.startswith("#/$defs/"):
-        return definitions.get(reference[len("#/$defs/"):], {})
-    return schema
-
-
-def typescript(schema, definitions=None):
-    """A compact TypeScript type for a JSON Schema (the subset Angelo's tool schemas use).
-
-    Unions, enums, consts, nullable types, objects (optional fields marked
-    ``?``), arrays and short fixed-length arrays as tuples. Bounds, patterns and
-    defaults are left to the host's validator, as in Codex's own declarations.
-    """
-    if definitions is None:
-        definitions = schema.get("$defs", {}) if isinstance(schema, dict) else {}
-    return _typescript(schema, definitions, None)
-
-
-def _typescript(schema, definitions, aliases, prop_name=None):
-    rendered = _render_type(_resolve(schema, definitions), definitions, aliases)
-    # Compare a whole rendered type node, never arbitrary text or property names.
-    # Never alias non-color 4-tuples (such as ``region``) to ``RGBA``.
-    if not aliases:
-        return rendered
-    alias = aliases.get(rendered)
-    if alias == "RGBA" and prop_name is not None and "color" not in prop_name.lower():
-        return rendered
-    return alias or rendered
-
-
-def _render_type(schema, definitions, aliases):
-    if schema is True or schema == {}:
-        return "unknown"
-    if not isinstance(schema, dict):
-        return "unknown"
-    if "const" in schema:
-        return _literal(schema["const"])
-    if "enum" in schema:
-        return "|".join(_literal(value) for value in schema["enum"])
-    for key in ("oneOf", "anyOf"):
-        if key in schema:
-            return _union(schema[key], definitions, aliases)
-    kind = schema.get("type")
-    if isinstance(kind, list):
-        return "|".join(_typescript(dict(schema, type=item), definitions, aliases) for item in kind)
-    if kind == "object" or "properties" in schema:
-        extra = schema.get("additionalProperties", True)
-        open_ended = extra is not False and not schema.get("properties")
-        if isinstance(extra, dict) and extra and schema.get("properties"):
-            # A map with a few typed keys (property_set's values): the other keys take the map's value type.
-            open_ended = _typescript(extra, definitions, aliases)
-        return _render_object(_object_parts(schema, definitions, aliases), open_ended)
-    if kind == "array":
-        item = _typescript(schema.get("items", True), definitions, aliases)
-        count = schema.get("minItems")
-        if count is not None and count == schema.get("maxItems") and 1 <= count <= _MAX_TUPLE:
-            return "[" + ",".join([item] * count) + "]"
-        return ("(%s)[]" if needs_brackets(item) else "%s[]") % item
-    if kind == "integer":
-        return "number"
-    if kind in ("string", "number", "boolean", "null"):
-        return kind
-    return "unknown"
-
-
-def needs_brackets(item):
-    """Whether an array's item type needs brackets before ``[]``: a union or intersection at its own top level, never one
-    inside an object, a tuple or brackets (``{a:string|{object:string}}[]`` is already one type). Depth-aware, so an
-    aliased item (``{target:Obj}``) and its expansion bracket alike (test_native_codex_reference_aliases)."""
-    depth = 0
-    for char in item:
-        if char in "{[(":
-            depth += 1
-        elif char in "}])":
-            depth -= 1
-        elif char in "|&" and depth == 0:
-            return True
-    return False
-
-
-def _reference_aliases():
-    """Declare exact repeated types locally, in dependency order.
-
-    Bounds/defaults stay in their schema owners and the host validator. The
-    registry matches the same complete type nodes that ``typescript`` renders.
-    """
+@functools.lru_cache(maxsize=2)
+def _cached_reference_aliases(_epoch):
     schemas = [("Obj", POINTER),  # An object pointer: handle, $alias or {object: handle} (action_schema_types).
                ("Vec3", {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}),
                ("RGBA", {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}),
@@ -185,7 +71,33 @@ def _reference_aliases():
         body = _typescript(model_schema(schema), {}, aliases)
         aliases[body] = name
         lines.append("type " + name + "=" + body + ";")
-    return aliases, lines
+    return tuple(aliases.items()), tuple(lines)
+
+
+def _reference_aliases():
+    """Declare exact repeated types locally, in dependency order.
+
+    Bounds/defaults stay in their schema owners and the host validator. The
+    registry matches the same complete type nodes that ``typescript`` renders.
+    """
+    fn = _cached_reference_aliases if _aliases_intact() else _cached_reference_aliases.__wrapped__
+    aliases, lines = fn(0)
+    return dict(aliases), list(lines)
+
+
+_BASE_REF_GLOBALS = (OPERATION_SCHEMAS, tuple(OPERATION_SCHEMAS.items()), CODEX_REFERENCE_ACTIONS,
+                     CODEX_REFERENCE_MODIFIERS, PLAN_CORE_ACTIONS, PLAN_CORE_MODIFIERS, DEFERRED_CHECKS,
+                     DEFERRED_MODIFIER_CHECKS, _reference_aliases)
+
+
+def _ref_cacheable():
+    op_schemas, op_items, ref_act, ref_mod, core_act, core_mod, def_chk, def_mod, ref_fn = _BASE_REF_GLOBALS
+    return (OPERATION_SCHEMAS is op_schemas and len(OPERATION_SCHEMAS) == len(op_items)
+            and all(OPERATION_SCHEMAS.get(k) is v for k, v in op_items)
+            and CODEX_REFERENCE_ACTIONS == ref_act and CODEX_REFERENCE_MODIFIERS == ref_mod
+            and PLAN_CORE_ACTIONS == core_act and PLAN_CORE_MODIFIERS == core_mod
+            and DEFERRED_CHECKS == def_chk and DEFERRED_MODIFIER_CHECKS == def_mod
+            and _reference_aliases is ref_fn and _aliases_intact())
 
 
 # The scene settings requests name (render, sampling, colour, frames, camera); validated against the allow-list.
@@ -199,7 +111,7 @@ JOB_TOOL = "angelo_job_start"
 def _deferred_lines():
     checks = list(DEFERRED_CHECKS) + ["modifier:" + kind for kind in DEFERRED_MODIFIER_CHECKS]
     actions = [kind for kind in OPERATION_SCHEMAS if kind not in CODEX_REFERENCE_ACTIONS]
-    return ("Other action kinds (exact schemas from angelo_agent_capabilities {family:\"ACTIONS\",names:[...]}): "
+    return ("Other action kinds (angelo_agent_capabilities {family:\"ACTIONS\",names:[...]}): "
             + ", ".join(actions) + ".\nOther check kinds ({family:\"CHECKS\"}): " + ", ".join(checks) + ".")
 
 
@@ -224,8 +136,7 @@ def job_arguments(aliases=None):
     from .tool_specs import TOOL_MAP
     schema = model_schema(TOOL_MAP[JOB_TOOL]["inputSchema"])
     # The job family's output rule (job_spec, JOB_GUIDANCE): never overwritten, a taken name gets the next free one.
-    return ("%s arguments (output: a workspace-relative path; a taken name gets the next free one, which the "
-            "result names; it runs after your turn): %s."
+    return ("%s arguments (output: workspace-relative; taken gets next free name; runs after turn): %s."
             % (JOB_TOOL, _typescript(schema, schema.get("$defs", {}), aliases)))
 
 
@@ -251,9 +162,7 @@ def response_format_kinds():
                  if kind in PLAN_CORE_ACTIONS and not (wider and kind in MODIFIER_KINDS))
 
 
-def checks_reference(short_identifiers=True, *, skip_declarations=()):
-    """The reference a thread with the verifier but no program tool reads (a read-only collaborator): the exact core
-    checks and the other check kinds by name, which angelo_scene_verify's declaration points at."""
+def _build_checks_reference(short_identifiers, skip_declarations):
     project = (lambda schema: model_schema(model_facing(schema))) if short_identifiers else model_schema
     checks = [variant for variant in project(_checks_items())["oneOf"] if "const" in variant["properties"]["kind"]
               and "enum" not in variant["properties"].get("type", {})]
@@ -265,17 +174,21 @@ def checks_reference(short_identifiers=True, *, skip_declarations=()):
     return "\n".join(["Program reference (angelo_scene_verify checks; Target = %s):" % target] + used + body)
 
 
-def program_reference(short_identifiers=True, plan=False, *, include_scene_lines=True, skip_declarations=()):
-    """The instructions block: core operations and checks as TypeScript, the rest by name.
+@functools.lru_cache(maxsize=16)
+def _checks_reference_cached(short_identifiers, skip_key):
+    return _build_checks_reference(short_identifiers, skip_key)
 
-    ``short_identifiers``: the model-facing projection a short-identifier
-    context reads (inferred bindings optional), as in Claude's plan schema.
-    ``plan``: a typed-plan thread, whose strict response format
-    (``codex_plan.output_schema``) already states the plan's core action kinds
-    and every core check exactly. The reference then names those instead of
-    stating them a second time in every request (doc/angelo/performance.rst,
-    "Fixed opening of a new chat"), and declares only the aliases it uses.
-    """
+
+def checks_reference(short_identifiers=True, *, skip_declarations=()):
+    """The reference a thread with the verifier but no program tool reads (a read-only collaborator): the exact core
+    checks and the other check kinds by name, which angelo_scene_verify's declaration points at."""
+    skip_key = frozenset(skip_declarations)
+    if _ref_cacheable():
+        return _checks_reference_cached(bool(short_identifiers), skip_key)
+    return _build_checks_reference(short_identifiers, skip_key)
+
+
+def _build_program_reference(short_identifiers, plan, include_scene_lines, skip_declarations):
     project = (lambda schema: model_schema(model_facing(schema))) if short_identifiers else model_schema
     stated = response_format_kinds() if plan else ()
     items = _operation_items(CODEX_REFERENCE_ACTIONS, CODEX_REFERENCE_MODIFIERS)
@@ -292,9 +205,8 @@ def program_reference(short_identifiers=True, plan=False, *, include_scene_lines
              "Program reference (angelo_scene_program operations and expected_checks, angelo_scene_verify checks; "
              "Target = object handle or $alias):"]
     if plan:
-        lines[0] = lines[0][:-1] + (". Your response format states exactly the action kinds %s and the checks of "
-                                    "its expected_checks: write those as it does, in a plan or an exec call. Op is "
-                                    "every other exact kind:" % ", ".join(stated))
+        lines[0] = lines[0][:-1] + (". Response format states %s & expected_checks; other exact Op kinds:"
+                                    % ", ".join(stated))
     aliases, declarations = _reference_aliases()
     body = ["type Op=" + _typescript({"oneOf": operations}, {}, aliases).replace('target:string', 'target:Target')
             .replace('target?:string', 'target?:Target') + ";"]
@@ -318,6 +230,32 @@ def program_reference(short_identifiers=True, plan=False, *, include_scene_lines
     return "\n".join(lines + decls + body)
 
 
+@functools.lru_cache(maxsize=32)
+def _program_reference_cached(short_identifiers, plan, include_scene_lines, skip_key, catalog_key):
+    return _build_program_reference(short_identifiers, plan, include_scene_lines, skip_key)
+
+
+def program_reference(short_identifiers=True, plan=False, *, include_scene_lines=True, skip_declarations=()):
+    """The instructions block: core operations and checks as TypeScript, the rest by name.
+
+    ``short_identifiers``: the model-facing projection a short-identifier
+    context reads (inferred bindings optional), as in Claude's plan schema.
+    ``plan``: a typed-plan thread, whose strict response format
+    (``codex_plan.output_schema``) already states the plan's core action kinds
+    and every core check exactly. The reference then names those instead of
+    stating them a second time in every request (doc/angelo/performance.rst,
+    "Fixed opening of a new chat"), and declares only the aliases it uses.
+    """
+    skip_key = frozenset(skip_declarations)
+    if _ref_cacheable():
+        from . import tool_specs
+        catalog_key = tool_specs._catalog_cache_key()
+        if catalog_key is not None:
+            return _program_reference_cached(bool(short_identifiers), bool(plan), bool(include_scene_lines),
+                                             skip_key, catalog_key)
+    return _build_program_reference(short_identifiers, plan, include_scene_lines, skip_key)
+
+
 def _core_tool_signatures(allowed=None, *, short_identifiers=True):
     """``(signatures, deferred_names, alias_decls)`` for core Angelo tools as compact TypeScript."""
     from .identifiers import INFERRED_FIELDS
@@ -331,20 +269,19 @@ def _core_tool_signatures(allowed=None, *, short_identifiers=True):
             deferred.append(name)
             continue
         if name in CODEX_REFERENCED_ITEMS:
-            schema = (model_facing(tool["inputSchema"], INFERRED_FIELDS.get(name, ()))
-                      if short_identifiers else tool["inputSchema"])
-            schema = model_schema(schema)
-            required = set(schema.get("required", ()))
-            props = schema.get("properties", {})
+            raw = tool["inputSchema"]
+            referenced = CODEX_REFERENCED_ITEMS[name]
+            stripped = dict(raw, properties={k: v for k, v in raw.get("properties", {}).items() if k not in referenced})
+            if "required" in stripped:
+                stripped["required"] = [k for k in stripped["required"] if k not in referenced]
+            projected = model_schema(model_facing(stripped, INFERRED_FIELDS.get(name, ())) if short_identifiers else stripped)
+            inferred = set(INFERRED_FIELDS.get(name, ())) if short_identifiers else set()
+            required = set(raw.get("required", ())) - inferred
+            defs = projected.get("$defs", {})
             parts = []
-            for key, sub in props.items():
+            for key in raw.get("properties", {}):
                 opt = "" if key in required else "?"
-                if key == "operations":
-                    ts_type = "Op[]"
-                elif key in ("expected_checks", "checks"):
-                    ts_type = "Check[]"
-                else:
-                    ts_type = _typescript(sub, schema.get("$defs", {}), aliases)
+                ts_type = "%s[]" % referenced[key] if key in referenced else _typescript(projected["properties"][key], defs, aliases)
                 parts.append("%s%s:%s;" % (key, opt, ts_type))
             sig = "{%s}" % "".join(parts)
         else:
@@ -368,6 +305,42 @@ def _worker_shared_tools():
 def _script_targets_note():
     from .plan_schema import SCRIPT_TARGETS
     return "angelo_execute_python: " + "; ".join("%s: %s" % (k, v) for k, v in SCRIPT_TARGETS.items()) + "."
+
+
+def _compact_tool_list(names):
+    """Compact repeated ``angelo_<family>_`` prefixes via brace groups without dropping any tool name."""
+    groups = {}
+    order = []
+    for name in names:
+        parts = name.split("_")
+        # Group multi-member families sharing angelo_<fam>_ (or angelo_rig_hand_ etc. via longest shared prefix).
+        key = "_".join(parts[:2]) + "_" if len(parts) >= 3 and parts[0] == "angelo" else None
+        if key is None:
+            order.append((None, name))
+        else:
+            if key not in groups:
+                groups[key] = []
+                order.append((key, None))
+            groups[key].append(name)
+    out = []
+    for key, single in order:
+        if key is None:
+            out.append(single)
+            continue
+        members = groups[key]
+        if len(members) == 1:
+            out.append(members[0])
+            continue
+        # Extend prefix to longest common underscore-delimited prefix among members (e.g. angelo_rig_hand_).
+        prefix = members[0]
+        for member in members[1:]:
+            while not member.startswith(prefix):
+                prefix = prefix[:-1]
+        cut = prefix.rfind("_")
+        prefix = prefix[:cut + 1] if cut >= 0 else key
+        suffixes = [member[len(prefix):] for member in members]
+        out.append("%s{%s}" % (prefix, ",".join(suffixes)))
+    return ",".join(out)
 
 
 def lean_tool_reference(allowed=None, *, short_identifiers=True, include_scene_lines=False, split_tail=False):
@@ -399,12 +372,12 @@ def lean_tool_reference(allowed=None, *, short_identifiers=True, include_scene_l
     if "angelo_scene_program" in shared_names:
         from .action_schemas import SETTINGS_NOTE
         lines.append("Program settings: " + SETTINGS_NOTE)
-        lines.append("For anime/stylized looks, use the anime_* action kinds.")
+        lines.append("Anime/stylized: use anime_* action kinds.")
     if "angelo_execute_python" in shared_names:
         lines.append(_script_targets_note())
     if shared_def:
-        lines.append("Deferred tools (angelo_agent_capabilities {family:\"TOOLS\",names:[...]}): "
-                     + ",".join(shared_def) + ".")
+        lines.append("Deferred tools (angelo_agent_capabilities {family:\"TOOLS\"}): "
+                     + _compact_tool_list(shared_def) + ".")
     ref_text = ""
     if any(name == "angelo_scene_program" for name, _sig in signatures):
         ref_text = program_reference(short_identifiers=short_identifiers, plan=False,
@@ -423,26 +396,61 @@ def lean_tool_reference(allowed=None, *, short_identifiers=True, include_scene_l
     if any(name == "angelo_execute_python" for name, _sig in tail_sigs):
         tail_lines.append(_script_targets_note())
     if tail_def:
-        tail_lines.append("More deferred tools ({family:\"TOOLS\"}): " + ",".join(tail_def) + ".")
+        tail_lines.append("More deferred tools ({family:\"TOOLS\"}): " + _compact_tool_list(tail_def) + ".")
     return shared_text, "\n".join(tail_lines)
 
 
-def code_mode_declarations(allowed=None, *, short_identifiers=True):
-    """Compact TypeScript ``declare const tools`` block for ``codex-rs`` ``thread/start.codeModeDeclarations``."""
+def _build_code_mode_declarations(allowed, short_identifiers, include_scene_lines=False):
     signatures, deferred, declarations = _core_tool_signatures(allowed, short_identifiers=short_identifiers)
     used_decls = _used_declarations(declarations, [sig for _name, sig in signatures])
-    lines = ["```ts"] + used_decls + ["declare const tools: {"]
+    helper_decls = []
+    if signatures or deferred:
+        helper_decls.append("type R=Promise<unknown>;")
+    if deferred:
+        helper_decls.append("type A=Record<string,unknown>;")
+    lines = ["```ts"] + used_decls + helper_decls + ["declare const tools:{"]
     for name, sig in signatures:
-        lines.append("  %s(args: %s): Promise<unknown>;" % (name, sig))
+        lines.append("%s(args:%s):R;" % (name, sig))
     for name in deferred:
-        lines.append("  more__%s(args: Record<string, unknown>): Promise<unknown>;" % name)
+        lines.append("more__%s(args:A):R;" % name)
     lines.append("};")
     lines.append("```")
     if any(name == "angelo_execute_python" for name, _sig in signatures):
         lines.append(_script_targets_note())
     if any(name == "angelo_scene_program" for name, _sig in signatures):
         lines.append(program_reference(short_identifiers=short_identifiers, plan=False,
-                                       skip_declarations=set(used_decls)))
+                                       include_scene_lines=include_scene_lines, skip_declarations=set(used_decls)))
     elif any(name == "angelo_scene_verify" for name, _sig in signatures):
         lines.append(checks_reference(short_identifiers=short_identifiers, skip_declarations=set(used_decls)))
     return "\n".join(lines)
+
+
+@functools.lru_cache(maxsize=16)
+def _code_mode_declarations_cached(allowed_key, short_identifiers, include_scene_lines, decls_key):
+    return _build_code_mode_declarations(allowed_key, short_identifiers, include_scene_lines)
+
+
+def code_mode_declarations(allowed=None, *, short_identifiers=True, include_scene_lines=False):
+    """Compact TypeScript ``declare const tools`` block for ``codex-rs`` ``thread/start.codeModeDeclarations``.
+
+    ``include_scene_lines`` defaults to False because ``codex_instructions()`` states ``scene_settings_line()``
+    and ``job_arguments()`` once in the thread's instructions; standalone callers may pass True.
+    """
+    allowed_key = None if allowed is None else frozenset(allowed)
+    if _ref_cacheable():
+        from . import identifiers as _ids, plan_schema as _ps, tool_specs
+        catalog_key = tool_specs._catalog_cache_key()
+        if catalog_key is not None:
+            decls_key = (catalog_key, _ps.DEFERRED_TOOLS,
+                         tuple(sorted((k, tuple(v)) for k, v in _ids.INFERRED_FIELDS.items())))
+            return _code_mode_declarations_cached(allowed_key, bool(short_identifiers),
+                                                  bool(include_scene_lines), decls_key)
+    return _build_code_mode_declarations(allowed_key, short_identifiers, include_scene_lines)
+
+
+def clear_caches():
+    """Clear bounded TypeScript reference caches (called on add-on unregister)."""
+    _cached_reference_aliases.cache_clear()
+    _checks_reference_cached.cache_clear()
+    _program_reference_cached.cache_clear()
+    _code_mode_declarations_cached.cache_clear()

@@ -12,8 +12,8 @@ recorded in ``notes`` (``job_settings``) so a file saved mid-bake is put back by
 import bpy
 import numpy
 
-from . import bake_maps_emit as graph, bake_maps_extra as extra, bake_maps_held, bake_maps_scratch as scratch
-from . import job_bake_targets as targets, live_target
+from . import bake_maps_aov as aov, bake_maps_emit as graph, bake_maps_extra as extra
+from . import bake_maps_held, bake_maps_scratch as scratch, job_bake_targets as targets, live_target
 from .bake_maps_spec import DESTINATION_CHANGED, BakeMapsError  # noqa: F401  (the runner's failure)
 from .ui_text import n_
 
@@ -156,6 +156,8 @@ def _neutral(key):
 
 def _kept(step):
     """Components a step's read-back keeps per texel (a lighting step's coverage counted as one, until its read)."""
+    if getattr(step, "bundle", ()):
+        return aov.bundle_kept(step, _kept)
     if step.bake_type == LIGHTS:
         return sum(_width(key) for key in step.key) + 2   # And the coverage and hits masks.
     if isinstance(step.emits, tuple) and step.emits[0] == GEOMETRY:
@@ -165,6 +167,8 @@ def _kept(step):
 
 def passes(step):
     """Cycles passes one step samples: a multi-pass step's maps, else 1."""
+    if getattr(step, "bundle", ()):
+        return aov.bundle_passes(step)
     return len(step.key) if step.bake_type == LIGHTS else 1
 
 
@@ -210,23 +214,8 @@ def memory_needed(plans, size, image_format="PNG", gpu=False):
 
 
 def fit_lights(plans, size, image_format="PNG", gpu=False, memory=None):
-    """``memory_needed`` once each multi-pass step fits: while the set needs more than ``memory`` (bytes; None:
-    unknown), the largest batch of lighting maps is split in halves, down to one map a bake, which needs no more than
-    Blender baking them one by one (review S2: a set that fits serially is never refused for its batch)."""
-    from .bake_maps_plan import Step
-    needed = memory_needed(plans, size, image_format, gpu)
-    while memory and needed > memory:
-        batches = [(len(step.key), plan, index) for plan in plans for index, step in enumerate(plan.steps)
-                   if step.bake_type == LIGHTS and len(step.key) > 1]
-        if not batches:
-            break
-        _count, plan, index = max(batches, key=lambda found: found[0])
-        step = plan.steps[index]
-        half = (len(step.key) + 1) // 2
-        plan.steps[index:index + 1] = [Step(keys, LIGHTS, step.from_sources, step.samples)
-                                       for keys in (step.key[:half], step.key[half:])]
-        needed = memory_needed(plans, size, image_format, gpu)
-    return needed
+    """``memory_needed`` once each multi-pass or multi-AOV step fits under ``memory`` (bytes; None: unknown)."""
+    return aov.fit_batches(plans, size, image_format, gpu, memory, memory_needed, LIGHTS)
 
 
 def scratch_image(size, tiles, *, records=None):
@@ -299,6 +288,8 @@ class StepRun:
                 self.images.append(scratch_image(self.size, self.plan.tiles, records=images))
             self.cover_image = scratch_image(self.size, self.plan.tiles, records=images)
             self.hits_image = scratch_image(self.size, self.plan.tiles, records=images)
+        elif getattr(self.step, "bundle", ()):
+            aov.prepare_bundle_images(self, scratch_image)
         node_set = targets.TargetNodes(self.plan.target, self.image, self.plan.destinations)
         self.notes["nodes"] = node_set.records   # The same list: apply() appends as it goes.
         scene = self.scene
@@ -306,7 +297,11 @@ class StepRun:
         plan = self.plan
         if self.step.from_sources and plan.measured is not None:
             self._still_measured(plan)
-        if self.step.bake_type == "EMIT":
+        if getattr(self.step, "bundle", ()):
+            from .bake_maps_plan import ao_settings
+            aov.prepare_bundle(self, ao_settings(scene, self.request_samples, self.step.samples))
+            node_set.activate()
+        elif self.step.bake_type == "EMIT":
             from .bake_maps_plan import ao_settings
             ao = ao_settings(scene, self.request_samples, self.step.samples)
             for material in self.plan.step_materials(self.step):
@@ -363,9 +358,11 @@ class StepRun:
                 ["%s\t%s\t%s" % (extra.parse(key)[1], "+".join(sorted(extra.pass_filter(key))), image.name)
                  for key, image in zip(self.step.key, self.images)]
                 + ["COVERAGE\t\t%s" % self.cover_image.name, "COVERAGE\tHITS\t%s" % self.hits_image.name])
-        # Every step owns its destination. Emit uses the same admitted shading materials across the set.
+        elif getattr(self.step, "bundle", ()):
+            properties["angelo_passes"] = aov.passes_spec(self)
+        # Every step owns its destination. Emit/bundled steps use the same admitted shading materials across the set.
         properties["angelo_image"] = str(self.image.session_uid)
-        if self.step.bake_type == "EMIT":
+        if self.step.bake_type == "EMIT" or getattr(self.step, "bundle", ()):
             # Only reached slots may shade. Atlas targets without the requested material keep their zero fill.
             properties["angelo_materials"] = " ".join(str(material.session_uid)
                                                        for material in self.plan.step_materials(self.step))
@@ -391,7 +388,7 @@ class StepRun:
             written, _changed = targets.destination_results(images, evidence)
             return bool(written) and all(written)
         try:
-            if self.step.bake_type == LIGHTS:
+            if self.step.bake_type == LIGHTS or getattr(self.step, "bundle", ()):
                 # The multi-pass bake's own outcome (object.bake marks its first image complete when every pass was
                 # baked and written): a partial write (a Stop or deadline while writing) changes images too.
                 return self.image.get("angelo_bake_complete") == 1
@@ -420,6 +417,8 @@ class StepRun:
             cover = self._read_cover()
             return {key: self._read_image(image, key, _width(key), masks=False, cover=cover)
                     for key, image in zip(self.step.key, self.images)}
+        if getattr(self.step, "bundle", ()):
+            return aov.read_bundle(self, _width)
         key = self.step.key
         # A position or normal for a high-to-low height keeps its coverage (alpha) and is never filled.
         geometry = isinstance(self.step.emits, tuple) and self.step.emits[0] == "GEOMETRY"

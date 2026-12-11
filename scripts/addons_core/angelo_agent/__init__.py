@@ -209,6 +209,8 @@ def register():
     from . import script_confinement_blender   # Before any agent script: they run confined (script_confinement.rst).
     script_confinement_blender.install_app(bpy)
     script_confinement_blender.register_fixed_folders()   # Before any script region: C refuses it after.
+    from . import write_roots
+    write_roots.register(bpy)
     from . import fbx_textures  # noqa: F401  Before any script: the FBX importer's folder reader (import_fbx).
     ui.start_native_checks()   # After install_app: a check's private runtime profile is judged by C's folders.
     from . import wrapped_ops
@@ -232,9 +234,10 @@ def register():
     from . import refused_saves
     refused_saves.register()   # A save another program keeps refusing (Windows) is told on a card.
     # Synchronous RNA property registrations, render_drivers.watch(), and load_post handlers.
-    from . import export_baked, game_physics_ui, job_ui, render_region, web_shader_ui
+    from . import export_baked, game_physics_ui, job_ui, learn_viewport_guide, render_region, web_shader_ui
     job_ui.register()          # Background jobs, render_drivers.watch(), and load_post driver tracking.
     render_region.register()   # Render region overlay & load_post cleanup handler.
+    learn_viewport_guide.register()  # Non-destructive 3D viewport guide overlay & load_pre cleanup handler.
     export_baked.register()    # Object.angelo_baked RNA property (needed before any scene load/export).
     web_shader_ui.register()   # Material.angelo_web_shader RNA property and material panel.
     game_physics_ui.register() # Game physics RNA properties and Properties > Physics panel.
@@ -269,6 +272,7 @@ def register():
             _mod_pair("settings_import_ui"),
             _mod_pair("pycache_retention", "schedule", "cancel"),
             _mod_pair("studio_assets_host"),
+            _mod_pair("model_catalog_sync"),
         ),
         (
             _mod_pair("rigging_ops"),
@@ -278,6 +282,8 @@ def register():
             _mod_pair("face_rig_ui"),
             _mod_pair("shape_key_ops"),
             _mod_pair("shape_key_ui"),
+            _mod_pair("cloth_refit_ops"),
+            _mod_pair("cloth_refit_ui"),
             _mod_pair("uv_layout_ui"),
             _mod_pair("loops_menu"),
             _mod_pair("shape_cut_tool"),
@@ -308,6 +314,8 @@ def register():
             _mod_pair("uv_inspect"),
             _mod_pair("look_ui"),
             _mod_pair("anime_ui"),
+            _mod_pair("hair_ui"),
+            _mod_pair("learn_guide_presets"),
             _mod_pair("sky_ui"),
             _mod_pair("light_ui"),
             _mod_pair("photo_drop"),
@@ -317,6 +325,7 @@ def register():
             _mod_pair("web_export_ui"),
             _mod_pair("engine_export_ui"),
             _mod_pair("shot_capture_ui"),
+            _mod_pair("magnific_ops"),
         ),
         (
             _mod_pair("engine_link_ui"),
@@ -404,9 +413,9 @@ def unregister():
     from . import grant_hints
     grant_hints.unregister()   # No hint or draw handler outlives the add-on.
     from . import (asset_shelf_add, chat_launcher, chat_toggle, codex_runtime, edit_tool_status, export_baked,
-                   font_watch, game_physics_ui, job_ui, library_ui, media_shelf, media_shelf_cover, prefs_reload,
-                   preview_preparing, refused_saves, render_engines, render_region, session_rail_input, shelf_empty,
-                   studio_toggle, ui, web_shader_ui)
+                   font_watch, game_physics_ui, job_ui, learn_viewport_guide, library_ui, media_shelf,
+                   media_shelf_cover, prefs_reload, preview_preparing, refused_saves, render_engines, render_region,
+                   session_rail_input, shelf_empty, studio_toggle, ui, web_shader_ui)
     library_ui.unregister()   # Its workers stop; nothing is downloading after the add-on.
     preview_preparing.unregister()
     shelf_empty.unregister()
@@ -421,6 +430,7 @@ def unregister():
     web_shader_ui.unregister()
     export_baked.unregister()
     render_region.unregister()
+    learn_viewport_guide.unregister()
     job_ui.unregister()
     prefs_reload.uninstall()   # Disabled (by the person, or at exit): Blender's own add-on resets again.
     edit_tool_status.unregister()
@@ -428,7 +438,8 @@ def unregister():
     font_watch.unregister()
     session_rail_input.unregister()
     ui.unregister()
-    from . import document_identity
+    from . import document_identity, write_roots
+    write_roots.unregister(bpy)
     document_identity.unregister()
     codex_runtime.close_all()  # Shared Codex app-servers outlive their chats until the add-on unloads.
     from . import write_turn
@@ -438,3 +449,18 @@ def unregister():
     timer_jobs.unregister()   # Last: each module above unregistered its own timers; the jobs left end, aborted.
     sys.modules.pop("_console_angelo", None)
     sys.modules.pop("_console_angelo_genai", None)
+    for mod_name in ("schema_compaction", "codex_reference", "tool_specs", "plan_schema", "action_catalog",
+                     "rna_rules", "cache_affinity", "claude_direct_schema", "claude_plan_guidance", "codex_plan",
+                     "view_policy", "identifiers", "scene_settings", "api_lookup"):
+        mod = sys.modules.get(__name__ + "." + mod_name)
+        if mod is None:
+            continue
+        clear = getattr(mod, "clear_caches", None)
+        if callable(clear):
+            clear()
+        elif mod_name == "claude_direct_schema" and hasattr(mod, "_tools"):
+            mod._tools.cache_clear()
+        elif mod_name == "claude_plan_guidance" and hasattr(mod, "_lean_parts_cached"):
+            mod._lean_parts_cached.cache_clear()
+        elif mod_name == "codex_plan" and hasattr(mod, "_documents"):
+            mod._documents.cache_clear()

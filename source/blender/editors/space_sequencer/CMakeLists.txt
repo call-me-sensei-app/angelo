@@ -5,6 +5,7 @@
 set(INC
   ../include
   ../../makesrna
+  ../../python
 
   # RNA_prototypes.hh
   ${CMAKE_BINARY_DIR}/source/blender/makesrna
@@ -75,6 +76,10 @@ set(LIB
 
 if(WITH_INPUT_IME)
   add_definitions(-DWITH_INPUT_IME)
+endif()
+
+if(WITH_PYTHON)
+  add_definitions(-DWITH_PYTHON) # Angelo: notify write-roots collector on direct Sequencer path edits.
 endif()
 
 blender_add_lib(bf_editor_space_sequencer "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")

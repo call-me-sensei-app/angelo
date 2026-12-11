@@ -40,6 +40,7 @@ SCRATCH_PREFIXES = (
     "angelo-endpoint-check-",   # endpoint_ui: Test connection lists the runtime's catalog in an isolated profile.
     "angelo-catalog-listing-",   # endpoint_catalog: one catalog listing's empty CODEX_HOME and folder, removed after.
     "angelo-bake-check-",   # bake_check_host: the bake check's pictures, removed when it closes.
+    "angelo-bake-headless-",   # bake_maps_headless: ephemeral staging folder for zero-arg packed headless bakes.
     "angelo-app-attach-",   # external_attach: a connected app's image attachments, decoded before their import.
 )
 

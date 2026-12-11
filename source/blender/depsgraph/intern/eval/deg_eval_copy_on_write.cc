@@ -397,6 +397,7 @@ void view_layer_remove_disabled_bases(const Depsgraph *depsgraph,
     return;
   }
   ListBaseT<Base> enabled_bases = {nullptr, nullptr};
+  bool removed_any = false;
   BKE_view_layer_synced_ensure(*depsgraph->bmain, scene, view_layer);
   for (Base &base : BKE_view_layer_object_bases_get(view_layer)->items_mutable()) {
     /* TODO(sergey): Would be cool to optimize this somehow, or make it so
@@ -419,9 +420,15 @@ void view_layer_remove_disabled_bases(const Depsgraph *depsgraph,
         view_layer->basact = nullptr;
       }
       MEM_delete(&base);
+      removed_any = true;
     }
   }
   view_layer->object_bases = enabled_bases;
+  if (removed_any && view_layer->runtime != nullptr) {
+    /* Avoid leaving dangling `Base *` entries in a hash created by `BKE_view_layer_synced_ensure`
+     * above before `scene_setup_view_layers_after_remap` populates it for shifted base indices. */
+    view_layer->runtime->free_object_bases_hash();
+  }
 }
 
 void view_layer_update_orig_base_pointers(const ViewLayer *view_layer_orig,
@@ -458,6 +465,11 @@ void scene_setup_view_layers_after_remap(const Depsgraph *depsgraph,
   ViewLayer *view_layer_eval = reinterpret_cast<ViewLayer *>(scene_cow->view_layers.first_);
   view_layer_update_orig_base_pointers(view_layer_orig, view_layer_eval);
   view_layer_remove_disabled_bases(depsgraph, scene_cow, view_layer_eval);
+  if (depsgraph->has_shifted_base_indices && view_layer_eval != nullptr) {
+    /* Pre-populate the evaluated view layer's O(1) object->base hash single-threaded before any
+     * parallel OBJECT_BASE_FLAGS tasks can read it after incremental removal shifted indices. */
+    BKE_view_layer_base_find(view_layer_eval, nullptr);
+  }
   /* TODO(sergey): Remove objects from collections as well.
    * Not a HUGE deal for now, nobody is looking into those CURRENTLY.
    * Still not an excuse to have those. */

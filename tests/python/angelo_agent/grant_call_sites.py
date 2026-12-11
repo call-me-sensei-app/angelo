@@ -38,6 +38,10 @@ AUTOMATIC = {
     "context_folder_grants:Grants._set_state": "a context folder's state in C (its attach order, created count, legacy "
                                                "mark, the agent's own files) after the person's attach or switch, or "
                                                "after a write of the agent's: refused while agent code runs",
+    "context_folder_grants:Grants.inherit": "carries forward already-held read-only context-folder grants when an "
+                                            "External app rotates to a new document or conversation; every inherited "
+                                            "folder is legacy read-only, re-verified against C and vet_root, never "
+                                            "widens write access, and refuses while agent code runs",
     "context_folder_grants:Grants.remove": "the working folder moves on to the next non-legacy folder the person "
                                            "attached when they remove the working one (agent_chat.rst); never while "
                                            "agent code runs, and the chat says which folder is working now",

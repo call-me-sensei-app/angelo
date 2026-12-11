@@ -230,13 +230,29 @@ def _arm(rig, view, chest, side, hand_bone, hand, mapping):
 
 
 def _loose_clavicle(rig, view, mapping, upper, centre, reach, taken):
-    """A clavicle the hierarchy doesn't put above the upper arm (a control rig's deforming bones): the one deforming
-    bone that starts near the midline and ends where the upper arm starts."""
+    """A clavicle the hierarchy doesn't put above the upper arm (a control rig's deforming bones): the deforming
+    bone that starts near the midline, points laterally toward the upper arm's head (excluding forward-pointing chest
+    or breast bones), and ends nearest where the upper arm starts."""
     near = CLAVICLE_REACH * reach
-    found = [b for b in view.bones if b not in taken
-             and abs(float((rig.heads[b] - centre) @ mapping.left)) < near
-             and float(np.linalg.norm(rig.ends[b] - rig.heads[upper])) < near]
-    return found[0] if len(found) == 1 else None
+    upper_head = rig.heads[upper]
+    found = []
+    for b in view.bones:
+        if b in taken:
+            continue
+        if abs(float((rig.heads[b] - centre) @ mapping.left)) >= near:
+            continue
+        to_upper_end = float(np.linalg.norm(rig.ends[b] - upper_head))
+        if to_upper_end >= near:
+            continue
+        seg = rig.ends[b] - rig.heads[b]
+        span = upper_head - rig.heads[b]
+        seg_n, span_n = float(np.linalg.norm(seg)), float(np.linalg.norm(span))
+        if seg_n <= 1e-9 or span_n <= 1e-9:
+            continue
+        if float((seg / seg_n) @ (span / span_n)) <= 0.5:
+            continue
+        found.append((to_upper_end, b))
+    return min(found)[1] if found else None
 
 
 def _fingers(view, name, hand, mapping):

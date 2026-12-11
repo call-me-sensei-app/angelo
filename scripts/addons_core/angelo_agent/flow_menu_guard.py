@@ -9,10 +9,10 @@ see. A cover only ever refuses or restarts: it gives no grant to anyone, an agen
 
 import bpy
 
-from . import chat_add_menu, grant_guard, ui_text
+from . import chat_add_menu, grant_guard, live_windows, ui_text
 
 SURFACE = "flowmenu"
-_regions = {}   # window session number -> last region pointer that registered consent regions for SURFACE.
+_regions = {}   # window session number -> last region session number that registered consent regions for SURFACE.
 
 
 def _window_rect(region, rect, scale, rtl):
@@ -29,7 +29,7 @@ def _cover(window, rect, region=None):
     goes by itself once its region does (the draw sync), and fails closed until then."""
     authority = grant_guard._authority()
     if authority.available() and window:
-        win_ptr = window if isinstance(window, int) else window.as_pointer()
+        win_ptr = window.as_pointer()
         if not win_ptr:
             return
         try:
@@ -54,7 +54,7 @@ def consent_regions(state, region):
             hits.append(((rx, bottom, rw, top - bottom), "row", index))
     scale, rtl = state.get("scale") or 1.0, ui_text.is_rtl()
     if bpy.context.window is not None and region is not None:
-        _regions[bpy.context.window.session_uid] = region.as_pointer()
+        _regions[bpy.context.window.session_uid] = region.session_uid
     grant_guard.canvas_regions(bpy.context.window, region, SURFACE, hits, scale, rtl, prefix="flowmenu.",
                                focus=("row", state["cursor"]) if state["keyboard"] else None)
     _cover(bpy.context.window, _window_rect(region, geometry["list_rect"], scale, rtl), region)
@@ -68,23 +68,25 @@ def closed(window):
         return
     if isinstance(window, int):
         raise TypeError("flow_menu_guard.closed takes the live window, not a number")
-    win_ptr = window.as_pointer()
-    reg_ptr = _regions.pop(window.session_uid, None)
-    grant_guard.closed(win_ptr, SURFACE)
+    reg_uid = _regions.pop(window.session_uid, None)
+    grant_guard.closed(window, SURFACE)
     authority = grant_guard._authority()
     if authority.available():
         guard = authority.GUARD
-        if reg_ptr:   # Clearing regions only narrows; C accepts () even while confined.
-            try:
-                guard.consent_regions(win_ptr, SURFACE, (), reg_ptr)
-            except (PermissionError, ValueError, TypeError, AttributeError):
-                pass
+        if reg_uid is not None:   # Clearing regions only narrows; C accepts () even while confined.
+            region = next((r for area in live_windows.areas(window) for r in getattr(area, "regions", ())
+                           if r.session_uid == reg_uid), None)
+            if region is not None:
+                try:
+                    guard.consent_regions(window.as_pointer(), SURFACE, (), region.as_pointer())
+                except (PermissionError, ValueError, TypeError, AttributeError):
+                    pass
         if not grant_guard.inside_agent_code():   # Clear focus even when opened by code (close_surface skips focus).
             try:
-                guard.focus(win_ptr, SURFACE, "", "", False)
+                guard.focus(window.as_pointer(), SURFACE, "", "", False)
             except (PermissionError, ValueError, TypeError, AttributeError):
                 pass
-    _cover(win_ptr, None)
+    _cover(window, None)
 
 
 def forget(session_uid):

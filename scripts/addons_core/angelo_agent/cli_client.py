@@ -15,15 +15,18 @@ output. Nothing here imports ``bpy`` or any other Angelo host module.
 
 import argparse
 import json
+import math
 import os
 import secrets
 import signal
 import socket
 import sys
+import time
+import uuid
 from pathlib import Path
 
 from . import external_cli_protocol as protocol
-from . import cli_pipe_windows, external_build, product_env
+from . import cli_pipe_windows, external_build, external_places, product_env
 from .blender_release import RELEASE
 from .state_paths import STATE_FOLDER, state_override
 
@@ -70,24 +73,94 @@ def default_state_directory(environ=None, platform=None, home=None):
 
 
 def parser():
-    root = _Parser(prog="angelo", description="Angelo's local status for a coding agent. An agent works with Angelo "
-                   "through Angelo's own agent: connect it in Angelo (Preferences > AI Providers > External AI apps).")
+    root = _Parser(prog="angelo", description="Angelo's local CLI for coding agents: inspect status, list tools, "
+                   "call Angelo's typed 3D tools directly against a running Angelo (connected app key) or standalone "
+                   "against a .blend file (--file) in background mode.")
     root.add_argument("--client", help="client label (1-32 of [A-Za-z0-9._-]); default $ANGELO_CLIENT "
                       "(or a deprecated spelling) or 'external'")
     root.add_argument("--format", choices=("json", "text"), default="json")
     root.add_argument("--state-dir", help="Angelo agent state directory (default: $ANGELO_STATE_DIR or the user config)")
+    root.add_argument("--file", dest="blend_file", help="standalone background mode: run directly against this .blend file without Angelo's GUI")
+    root.add_argument("--output", help="with --file: write edited .blend to this path instead of a working copy")
+    root.add_argument("--in-place", action="store_true", help="with --file: save edits back to the original --file path")
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="instance, document and this client's conversation")
     session = commands.add_parser("session", help="session new: rotate to a fresh External conversation")
     session.add_argument("action", choices=("new",))
+    commands.add_parser("tools", help="list direct tools available to this client")
+    call = commands.add_parser("call", help="call one Angelo tool directly with JSON arguments")
+    call.add_argument("tool", help="Angelo tool name (e.g. angelo_inspect_scene, angelo_view, angelo_part_open)")
+    call.add_argument("arguments", nargs="?", default="{}", help="JSON object of tool arguments (default: '{}')")
+    call.add_argument("--args-file", help="read JSON arguments from a file (use '-' for stdin)")
+    call.add_argument("--part", help="optional parallel part id from angelo_part_open")
+    call.add_argument("--wait", type=float, default=25.0, help="seconds to wait for completion (0-300, default 25)")
+    call.add_argument("--call-id", dest="call_id", help="idempotency call id (1-128 of [A-Za-z0-9._:-])")
+    batch = commands.add_parser("batch", help="with --file: run a sequence of direct calls in one worker (shares handles)")
+    batch.add_argument("calls", nargs="?", default="[]", help="JSON array of {tool, arguments?} objects")
+    batch.add_argument("--calls-file", help="read JSON call array from a file (use '-' for stdin)")
     return root
+
+
+def _read_arguments(options):
+    if options.args_file is not None:
+        raw = sys.stdin.read() if options.args_file == "-" else Path(options.args_file).read_text(encoding="utf-8")
+    else:
+        raw = options.arguments
+    try:
+        parsed = json.loads(raw)
+    except ValueError as error:
+        raise UsageError(f"Tool arguments must be valid JSON: {error}") from None
+    if not isinstance(parsed, dict):
+        raise UsageError("Tool arguments must be a JSON object")
+    return parsed
+
+
+def _read_batch_calls(options):
+    if options.calls_file is not None:
+        raw = sys.stdin.read() if options.calls_file == "-" else Path(options.calls_file).read_text(encoding="utf-8")
+    else:
+        raw = options.calls
+    try:
+        parsed = json.loads(raw)
+    except ValueError as error:
+        raise UsageError(f"Batch calls must be valid JSON: {error}") from None
+    if not isinstance(parsed, list) or not parsed:
+        raise UsageError("Batch calls must be a non-empty JSON array of {tool, arguments?}")
+    return parsed
 
 
 def build_request(options):
     """Translate parsed options to the wire request. Raises UsageError."""
     if options.command == "session":
         return {"command": "session", "args": {"action": options.action}}
+    if options.command == "tools":
+        return {"command": "tools", "args": {}}
+    if options.command == "batch":
+        return {"command": "batch", "args": {"calls": _read_batch_calls(options)}}
+    if options.command == "call":
+        if not math.isfinite(options.wait) or options.wait < 0 or options.wait > protocol.MAX_WAIT:
+            raise UsageError(f"--wait must be between 0 and {protocol.MAX_WAIT:g} seconds")
+        if options.call_id is not None and not protocol.CALL_ID.fullmatch(options.call_id):
+            raise UsageError("--call-id must be 1-128 characters from [A-Za-z0-9._:-]")
+        if options.part is not None and not protocol.valid_label(options.part):
+            raise UsageError("--part must be 1-32 characters from [A-Za-z0-9._-]")
+        args = {"tool": options.tool, "arguments": _read_arguments(options),
+                "id": options.call_id or uuid.uuid4().hex, "wait": min(50.0, float(options.wait))}
+        if options.part is not None:
+            args["part"] = options.part
+        return {"command": "call", "args": args}
     return {"command": options.command, "args": {}}
+
+
+def _app_key(state_directory, label):
+    """Read this client's saved MCP app key if connected in Angelo; None for a keyless CLI label."""
+    key_path = Path(state_directory) / "mcp" / "keys" / label
+    if not key_path.is_file():
+        return None
+    try:
+        return protocol.read_key(key_path)
+    except (OSError, ValueError):
+        return None
 
 
 def _unavailable(message):
@@ -232,7 +305,7 @@ def _interrupt(signum, frame):
 
 
 def main(argv=None, environ=None):
-    environ = os.environ if environ is None else environ
+    environ = dict(os.environ if environ is None else environ)
     output_format = "json"
     try:
         options = parser().parse_args(argv)
@@ -242,11 +315,38 @@ def main(argv=None, environ=None):
             raise UsageError("Use a client label of 1-32 characters from [A-Za-z0-9._-]")
         request = build_request(options)
         state = Path(options.state_dir) if options.state_dir else default_state_directory(environ)
+        # Follow the window's recorded account store and addresses (never allow env overrides to bypass org policy).
+        external_places.follow(state, environ)
     except (UsageError, OSError) as error:
         return emit(protocol.envelope("invalid", str(error)), output_format)
     previous = signal.signal(signal.SIGTERM, _interrupt)
     try:
-        value = run(request, state, label, protocol.FRAME_TIMEOUT + RESPONSE_MARGIN)
+        if options.blend_file:
+            from . import external_background
+            explicit_client = options.client or product_env.get("CLIENT", environ) or None
+            # Keep background worker diagnostics off JSON protocol stdout.
+            saved_stdout = sys.stdout
+            sys.stdout = sys.stderr
+            try:
+                value = external_background.run_cli(options, request, state, environ, client=explicit_client)
+            finally:
+                sys.stdout = saved_stdout
+        else:
+            if request["command"] == "batch":
+                return emit(protocol.envelope("invalid", "batch is only supported with --file"), output_format)
+            key = _app_key(state, label)
+            run_kwargs = {"key": key} if key is not None else {}
+            if request["command"] == "call":
+                total_wait = max(0.0, float(options.wait))
+                deadline = time.monotonic() + total_wait
+                while True:
+                    slice_wait = round(min(50.0, max(0.0, deadline - time.monotonic())), 3)
+                    req = {"command": "call", "args": dict(request["args"], wait=slice_wait)}
+                    value = run(req, state, label, slice_wait + RESPONSE_MARGIN, **run_kwargs)
+                    if value.get("code") != "pending" or time.monotonic() >= deadline or total_wait == 0.0:
+                        break
+            else:
+                value = run(request, state, label, protocol.FRAME_TIMEOUT + RESPONSE_MARGIN, **run_kwargs)
     except KeyboardInterrupt:
         value = protocol.envelope("unavailable", "Interrupted by a signal before Angelo answered")
     finally:

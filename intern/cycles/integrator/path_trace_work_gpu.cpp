@@ -259,6 +259,19 @@ void PathTraceWorkGPU::alloc_integrator_queue()
 
 void PathTraceWorkGPU::alloc_integrator_sorting()
 {
+  if (device_scene_->data.max_shaders <= 1) {
+    /* Single-shader scenes (common for game props and baking) need no shader sorting.
+     * Keep sort_partition_divisor >= 1 so INTEGRATOR_SORT_KEY never divides by zero. */
+    num_sort_partitions_ = 1;
+    use_local_atomic_sort_ = false;
+    integrator_state_gpu_.sort_partition_divisor = max(max_num_paths_, 1);
+    integrator_state_gpu_.sort_partition_key_offsets = nullptr;
+    integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE] = nullptr;
+    integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE] =
+        nullptr;
+    return;
+  }
+
   num_sort_partitions_ = queue_->num_sort_partitions(max_num_paths_,
                                                      device_scene_->data.max_shaders);
   use_local_atomic_sort_ = (num_sort_partitions_ > 1 && queue_->supports_local_atomic_sort());
@@ -1462,6 +1475,9 @@ int PathTraceWorkGPU::shadow_catcher_count_possible_splits()
 
 bool PathTraceWorkGPU::kernel_uses_sorting(DeviceKernel kernel)
 {
+  if (device_scene_->data.max_shaders <= 1) {
+    return false;
+  }
   return (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE);
 }

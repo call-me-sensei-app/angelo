@@ -19,21 +19,27 @@ namespace blender::deg {
 
 void deg_eval_stats_aggregate(Depsgraph *graph)
 {
-  /* Reset current evaluation stats for ID and component nodes.
-   * Those are not filled in by the evaluation engine. */
-  for (Node *node : graph->id_nodes) {
-    IDNode *id_node = static_cast<IDNode *>(node);
+  if (!graph->node_eval_times) {
+    return;
+  }
+  Map<const Node *, double> &times = *graph->node_eval_times;
+  /* Reset current evaluation stats for ID and component nodes. */
+  for (IDNode *id_node : graph->id_nodes) {
     for (ComponentNode *comp_node : id_node->components.values()) {
-      comp_node->stats.reset_current();
+      times.remove(comp_node);
     }
-    id_node->stats.reset_current();
+    times.remove(id_node);
   }
   /* Now accumulate operation timings to components and IDs. */
   for (OperationNode *op_node : graph->operations) {
+    const double op_time = times.lookup_default(op_node, 0.0);
+    if (op_time == 0.0) {
+      continue;
+    }
     ComponentNode *comp_node = op_node->owner;
     IDNode *id_node = comp_node->owner;
-    id_node->stats.current_time += op_node->stats.current_time;
-    comp_node->stats.current_time += op_node->stats.current_time;
+    times.lookup_or_add(id_node, 0.0) += op_time;
+    times.lookup_or_add(comp_node, 0.0) += op_time;
   }
 }
 

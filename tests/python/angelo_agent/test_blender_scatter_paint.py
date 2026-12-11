@@ -374,7 +374,7 @@ def _brush_harness(system, region, scene, view_layer, layer_at=0):
             self.stroke = None
             self.pointer = None
             self.last = None
-            self.region_pointer = region.as_pointer()
+            self.region_pointer = region.session_uid
             self.scene_uid = scene.session_uid
             self.view_layer_name = view_layer.name
             self.held_mode = None
@@ -440,7 +440,7 @@ def clipping():
     win = bpy.context.window_manager.windows[0]
     area = next(a for a in win.screen.areas if a.type == "VIEW_3D")
     space = area.spaces.active
-    region = SimpleNamespace(type="WINDOW", x=0, y=0, width=1000, height=1000, as_pointer=lambda: 901)
+    region = SimpleNamespace(type="WINDOW", x=0, y=0, width=1000, height=1000, as_pointer=lambda: 901, session_uid=901)
     # Top-down ortho (10 px/m, near z=100, far z=-100); Alt+B box enters at z=20 (80 m past near plane).
     planes = [(0.0, 0.0, -1.0, 20.0), (0.0, 0.0, 1.0, 20.0),
               (1.0, 0.0, 0.0, 12.0), (-1.0, 0.0, 0.0, 12.0), (0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0)]
@@ -579,7 +579,7 @@ def clipping():
     vmat = np.eye(4, dtype=np.float64)
     vmat[2, 3] = -1.1
     pmat = proj @ vmat
-    persp_region = SimpleNamespace(type="WINDOW", x=0, y=0, width=W, height=H, as_pointer=lambda: 902)
+    persp_region = SimpleNamespace(type="WINDOW", x=0, y=0, width=W, height=H, as_pointer=lambda: 902, session_uid=902)
     persp_view = SimpleNamespace(perspective_matrix=pmat, use_clip_planes=False, clip_planes=[(0, 0, 0, 0)] * 6)
     persp_ctx = SimpleNamespace(scene=bpy.context.scene, view_layer=bpy.context.view_layer, area=area,
                                 region=persp_region, space_data=space, region_data=persp_view,

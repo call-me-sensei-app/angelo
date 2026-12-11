@@ -51,7 +51,9 @@ REVIEWED = {
         ("controller.py", "Controller._start_turn"), ("controller.py", "Controller._pump_events")}),
     ("controller.py", "Controller.ensure_request_checkpoint"): ("via", {
         ("controller.py", "Controller._execute_tool"), ("controller.py", "Controller._pump_native_jobs"),
-        ("controller.py", "Controller.accept_native_preview")}),
+        ("controller.py", "Controller.accept_native_preview"),
+        ("external_parts.py", "PartChannels._finish_prepared_merge")}),
+    ("external_parts.py", "PartChannels._finish_prepared_merge"): "gate",
     ("controller.py", "Controller._after_turn"): ("why", "an Auto escalation restarts with user_row=False: no snapshot "
                                                          "(test_an_escalation_takes_no_snapshot)"),
     ("controller.py", "Controller.send"): ("why", "a turn starts from a delivery (worker_routing.deliver, gated), an "
@@ -181,12 +183,13 @@ PUMP_STAGES = {
         "catalog.seed", "catalogs", "catalogs().errors.pop", "catalogs().invalidate", "codex_runtime.login_file",
         "codex_runtime.retire_connection", "codex_runtime.retire_login", "codex_runtime.retire_mode",
         "connection_settings", "connections", "connections().records.get", "controller.invalidate_runtime",
-        "controller.refresh_models", "controller.state.get", "is_coding", "native_suggestions.chats_to_refresh",
+        "controller.refresh_models", "controller.state.get", "is_coding", "is_mcp", "mcp_sessions.end_attempts",
+        "mcp_sessions.settle", "native_suggestions.chats_to_refresh",
         "native_suggestions.usable", "previous.get", "previous.keys", "refresh_connected_models",
         "runtime_bindings.end_connection", "runtime_bindings.end_modes", "runtime_bindings.retire_connection",
         "saved_keys_ui.discard", "saved_keys_ui.pump", "store.records.items", "store.records.keys",
         "store.reload_if_changed", "team_account_ui.pump", "always_allow.sync", "worker_consent_lead.tick",
-        "prewarm_ui.pump", "quick_connect.pump", "references.refresh_readers", "state_directory", "endpoint_ui.pump",
+        "prewarm_ui.pump", "quick_connect.pump", "write_refusal_notice.drain", "references.refresh_readers", "state_directory", "endpoint_ui.pump",
         "personal_endpoint_ui.pump", "antigravity_provider.end_ineligible",
         "threading.Thread", "threading.Thread(target=controller.provider.close, daemon=True).start",
         "worker_dispatch.any_waiting", "worker_dispatch.dispatchable", "worker_mirror_reader.any_reading",
@@ -206,9 +209,9 @@ PUMP_STAGES = {
         "approval_wait.awaiting", "bpy.context.temp_override", "chat_view.composer_input.sweep",
         "chat_view.ensure_input", "console.is_chat", "console.redraw_chats", "console.render", "header.tag_redraw",
         "live_windows.areas", "live_windows.screenless", "live_windows.settled", "live_windows.windows",
-        "preferences_ui.redraw", "_header_states.get", "_controllers.values",
+        "preferences_ui.redraw", "studio.redraw", "_header_states.get", "_controllers.values",
         "_redraw_after_own_save"},   # Bumps the chats' versions after a save of this store's own: redraws only.
-    "Python itself": {"Text", "n_", "any", "dict", "list", "next", "mode.startswith", "status.startswith"},
+    "Python itself": {"Text", "n_", "any", "bool", "dict", "list", "next", "mode.startswith", "status.startswith"},
 }
 
 

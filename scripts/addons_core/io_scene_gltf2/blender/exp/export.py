@@ -17,6 +17,7 @@ from ..com import json_util
 from . import gather as gltf2_blender_gather
 from .exporter import GlTF2Exporter
 from .cache import clear_all_caches
+from .material.encode_image import flush_deferred_images
 
 
 def save(context, export_settings):
@@ -391,6 +392,7 @@ def __manage_extension_declaration(json, export_settings):
 
 def __gather_gltf(exporter, export_settings):
     active_scene_idx, scenes, animations = gltf2_blender_gather.gather_gltf2(export_settings)
+    flush_deferred_images(export_settings)
 
     unused_skins = export_settings['vtree'].get_unused_skins()
 
@@ -416,7 +418,7 @@ def __gather_gltf(exporter, export_settings):
 def __create_buffer(exporter, export_settings):
     buffer = bytes()
     if export_settings['gltf_format'] == 'GLB':
-        buffer = exporter.finalize_buffer(export_settings['gltf_filedirectory'], is_glb=True)
+        buffer = exporter.finalize_buffer(export_settings['gltf_filedirectory'], is_glb=True, return_buffer=True)
     else:
         if export_settings['gltf_format'] == 'GLTF_EMBEDDED':
             exporter.finalize_buffer(export_settings['gltf_filedirectory'])

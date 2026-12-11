@@ -20,6 +20,8 @@
 #include <Python.h>
 
 #include <atomic>
+#include <cstddef>
+#include <initializer_list>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -30,6 +32,7 @@
 #include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_pipeline.hh"
 #include "bpy_angelo_guard_confine_record.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 
 #ifdef WITH_USD
 #  include "usd_confined_resolver.hh"
@@ -55,22 +58,10 @@ int judge_text(const std::string &path, bool write, const char *what)
     pending_refusal = NETWORK;
     return refuse(NETWORK, what);
   }
-  const char *reason = nullptr;
-  switch (folders().judge(path, write)) {
-    case Refusal::Private:
-      reason = PRIVATE;
-      break;
-    case Refusal::Startup:
-      reason = STARTUP;
-      break;
-    case Refusal::ToolOutput:
-      reason = TOOL_OUTPUT;
-      break;
-    case Refusal::Network:
-      reason = NETWORK;
-      break;
-    case Refusal::None:
-      return 0;
+  const char *reason = path_refusal_reason(
+      folders().judge(path, write, -1, false, Change::Content, PathUse::Script, WriteIntent::NonExecutable));
+  if (!reason) {
+    return 0;
   }
   pending_refusal = reason;
   return refuse(reason, what);
@@ -315,19 +306,8 @@ const char *usd_judge(const char *path, bool write)
   if (names_a_url(path)) {
     return NETWORK; /* USD's resolver would fetch it natively (names_a_url). */
   }
-  switch (folders().judge(path, write)) {
-    case Refusal::Private:
-      return PRIVATE;
-    case Refusal::Startup:
-      return STARTUP;
-    case Refusal::ToolOutput:
-      return TOOL_OUTPUT;
-    case Refusal::Network:
-      return NETWORK;
-    case Refusal::None:
-      break;
-  }
-  return nullptr;
+  return path_refusal_reason(
+      folders().judge(path, write, -1, false, Change::Content, PathUse::ScriptWorker, WriteIntent::NonExecutable));
 }
 
 #ifdef WITH_USD

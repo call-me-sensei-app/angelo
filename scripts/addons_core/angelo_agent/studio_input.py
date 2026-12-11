@@ -132,6 +132,9 @@ class ANGELO_OT_studio_input(Operator):
                         refusable(state, lambda: getattr(bpy.ops.angelo, core.LIBRARY_ACTIONS[choice])('INVOKE_DEFAULT'))
                     elif action == "folder_picker":
                         state.update(folder=choice, grid_scroll=0)
+                    elif action.startswith("sp_"):
+                        from . import studio_provider_ui
+                        studio_provider_ui.choose(state, action, choice)
                     elif action.startswith(("frame:", "video_")):
                         from . import studio_video_ui
                         _dismiss_popover(state)
@@ -298,7 +301,7 @@ class ANGELO_OT_studio_input(Operator):
         hit = canvas_focus.focused_hit(state) if target else None
         if hit is not None and state.get("focus_followed"):   # Focus the draw moved: a grant answers "Tab reaches it".
             (x, y, width, height), mirrored = hit[0], state.get("mirror") is not None
-            spot = (context.window.as_pointer(), region.x + (region.width - x - width if mirrored else x),
+            spot = (context.window.session_uid, region.x + (region.width - x - width if mirrored else x),
                     region.y + y, width, height, "tab")
             grant_hints.answer_at(spot, self.activate, context, state, area, region, hit,   # Its Tab then retakes it.
                                   _promise=(context.window, "studio:%d" % area.session_uid, "studio." + hit[1], hit[2]))

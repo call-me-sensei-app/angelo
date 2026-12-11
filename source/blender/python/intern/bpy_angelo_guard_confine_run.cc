@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <new>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +27,7 @@
 #include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_pipeline.hh"
 #include "bpy_angelo_guard_confine_writer_restore.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 #include "bpy_angelo_guard_sha256.hh"
 
 namespace blender::angelo_guard {
@@ -133,6 +136,14 @@ PyObject *guard_run_confined(PyObject * /*self*/, PyObject *args, PyObject *kwar
                     "Angelo did not approve this script's text: a script runs only as it was approved.");
     return nullptr;
   }
+  refresh_live_write_roots();
+  WritePin pin;
+  try {
+    pin = pin_write_roots(call);
+  }
+  catch (const std::bad_alloc &) {
+    return PyErr_NoMemory();
+  }
   PyObject *code = nullptr;
   if (compiler != Py_None) {
     /* Angelo's own compiler (the parent-inverse rewrite), as Angelo, before the script starts: only the one
@@ -190,9 +201,11 @@ PyObject *guard_run_confined(PyObject * /*self*/, PyObject *args, PyObject *kwar
       return nullptr;
     }
   }
-  /* Its own folder is open to it, and no other chat's (Folders::chat_parents). */
+  /* Its own folder is open to it, and no other chat's (Folders::chat_parents).
+   * End sweeps run as Angelo. Deferred objects keep the pin they picked up before the region left. */
   const RunChat chat_scope(chat);
   WriterRestoreScope writer_restore(chat);
+  std::optional<WritePinScope> scope(std::in_place, std::move(pin));
   const RegionMark region = region_enter();
   /* A check that couldn't be installed (a colour library callable, a native gate) leaves a way open: no script runs
    * (fail closed); the refusal names the check. */
@@ -217,6 +230,7 @@ PyObject *guard_run_confined(PyObject * /*self*/, PyObject *args, PyObject *kwar
   pending = false;
   region_leave(region, journaled, globals);
   writer_restore.finish();
+  scope.reset();
   PyObject *findings = run_sweeps_end(snapshots); /* As Angelo, after the script has left the stack. */
   if (journaled != nullptr && findings != nullptr) {
     PyList_SetSlice(findings, 0, 0, journaled);

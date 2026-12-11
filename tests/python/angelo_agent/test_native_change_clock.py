@@ -139,6 +139,9 @@ NEEDS_NONE = {
     "addons_core/angelo_agent/motion_job_safety.py:sweep_clips": "an age (an hour) for motion clips a crashed or quit "
                                                                   "job left; a running job's clip is minutes old",
     "addons_core/angelo_agent/memory_projects.py:_stamp": "the shape of the receipt's stamp, settled at admission",
+    "addons_core/angelo_agent/pixel_art_export_io.py:_copy_previous":
+        "copies the prior PNG's access and modification times onto its same-export recovery backup descriptor; never "
+        "used as a freshness witness",
     "addons_core/angelo_agent/pycache_retention.py:prune": "an age for unused bytecode folders",
     "addons_core/angelo_agent/references.py:ReferenceStore.content": "attachments are immutable: a new one, a new file",
     "addons_core/angelo_agent/session_journal.py:discard_stale": "an age for leftover temporary files",

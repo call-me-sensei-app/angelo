@@ -12,11 +12,15 @@ from .provider_registry import PROVIDER_NAMES, SPECS, is_team, model_kind, servi
 from .ui_text import iface_, join as join_text
 
 
-def _family(kind, name, direct_mode, direct_model, fal_model):
+def _family(kind, name, direct_mode, direct_model, fal_model, **extra):
     routes = {direct_mode: direct_model}
     if (direct_team := team_mode(direct_mode)):
         routes[direct_team] = direct_model
     routes.update(fal_api=fal_model, fal_team=fal_model)
+    for extra_mode, extra_model in extra.items():
+        routes[extra_mode] = extra_model
+        if (extra_team := team_mode(extra_mode)):
+            routes[extra_team] = extra_model
     return {"kind": kind, "name": name, "routes": routes}
 
 
@@ -31,6 +35,11 @@ CANONICAL_MODELS = {
     "bytedance/seedance-2.0": _family("VIDEO", "Seedance 2.0", "seedream_api", "dreamina-seedance-2-0-260128", "seedance-2.0"),
     "bytedance/seedance-2.0-fast": _family("VIDEO", "Seedance 2.0 Fast", "seedream_api", "dreamina-seedance-2-0-fast-260128", "seedance-2.0-fast"),
     "bytedance/seedance-2.0-mini": _family("VIDEO", "Seedance 2.0 Mini", "seedream_api", "dreamina-seedance-2-0-mini-260615", "seedance-2.0-mini"),
+    # Video: Alibaba Cloud Model Studio <-> fal.ai <-> Higgsfield
+    "alibaba/happy-wan": _family("VIDEO", "HappyWan", "model_studio_api", "happywan", "happy-wan",
+                                 higgsfield_api="hf-happy-wan"),
+    "alibaba/happy-wan-prime": _family("VIDEO", "HappyWan Prime", "model_studio_api", "happywan-prime", "happy-wan-prime",
+                                       higgsfield_api="hf-happy-wan-prime"),
     # 3D: Tripo / Meshy direct <-> fal.ai
     "tripo/p2": _family("3D", "Tripo P2", "tripo_api", "P2-20260801", "tripo-p2"),
     "tripo/3.1": _family("3D", "Tripo 3.1", "tripo_api", "v3.1-20260211", "tripo-h3.1"),

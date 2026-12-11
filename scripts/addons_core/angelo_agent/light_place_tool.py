@@ -232,6 +232,10 @@ class ANGELO_OT_light_place(bpy.types.Operator):
         context.area.tag_redraw()
         if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
             return self._cancel(context)
+        if event.type == "Z" and (event.ctrl or event.oskey):
+            return {"PASS_THROUGH"}
+        if event.type == "LEFTMOUSE" and event.alt and _emulate_3_button(context):
+            return {"PASS_THROUGH"}
         if event.type == "TAB" and event.value == "PRESS":
             order = [key for key, _l, _w in MODE_ITEMS]
             self.mode = order[(order.index(self.mode) + 1) % len(order)]
@@ -260,7 +264,7 @@ class ANGELO_OT_light_place(bpy.types.Operator):
                 return {"RUNNING_MODAL"}
             self._end(context)
             return {"FINISHED"}
-        elif event.type in {"MIDDLEMOUSE", "TRACKPADPAN", "TRACKPADZOOM"} or event.type.startswith("NDOF_"):
+        elif event.type in {"MIDDLEMOUSE", "TRACKPADPAN", "TRACKPADZOOM"} or event.type.startswith(("NUMPAD_", "NDOF_")):
             return {"PASS_THROUGH"}   # The view still turns while placing.
         return {"RUNNING_MODAL"}
 
@@ -372,6 +376,11 @@ class ANGELO_OT_light_place(bpy.types.Operator):
 
 
 CLASSES = (ANGELO_OT_light_place,)
+
+
+def _emulate_3_button(context):
+    inputs = getattr(getattr(context, "preferences", None), "inputs", None)
+    return bool(getattr(inputs, "use_mouse_emulate_3_button", False))
 
 
 def _remove(light):

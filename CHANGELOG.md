@@ -9,6 +9,45 @@ The format is checked by `scripts/angelo/changelog.py` and described in
 [the updates and reports contract](doc/angelo/updates_and_reports.rst). Add the new release at the
 top; run `python3 scripts/angelo/changelog.py export` after editing.
 
+## 2.4.0 — 2026-12-11
+Based on Blender 5.3.1.
+
+Angelo 2.4 brings Stylized Hair Sculpting, massive-scene editing and undo scaling, profile-free Clothing Refit, Learn Angelo viewport coaching, direct MCP and CLI tools with parallel parts, official provider MCP sign-in, faster headless baking and glTF export, and Cycles GPU optimizations.
+
+### Highlights
+- Stylized Hair Sculpting draws and shapes hair locks with live 2D profile editing, crown partings, braids, split ends and mesh brushes.
+- Massive scenes stay responsive while Clothing Refit fits garments onto rigged characters with collision clearance and weight transfer.
+- Learn Angelo guides you step by step in the 3D view with 3D trace guides, Coach Mode and live feedback as you build.
+- Direct MCP and CLI tools run Angelo's modeling, shading and rendering tools, parallel background parts and headless --file edits directly.
+- Media Studio adds HappyWan, Higgsfield, Scenario LoRAs, Magnific, Meshy T3 quad 3D and direct OAuth MCP sign-in for provider plans.
+
+### New
+- Stylized Hair Sculpting draws hair locks over a head, edits custom 2D cross-section profiles, connects locks to a crown parting or whorl, adds curls, twists, braids and split ends, and refines islands with Curve, Relax, Shape Grab and Surface Snap brushes.
+- Clothing Refit aligns, shrinks and smooths garments over a character without body profiles, transfers rig weights, masks covered body faces and checks poses for poke-through.
+- Learn Angelo walks you through hands-on 3D lessons right in the viewport with 3D target and hair trace guides, interactive Coach Mode and live step verification.
+- External AI apps and the angelo CLI can now call Angelo's modeling, shading, rigging and rendering tools directly, run parallel background part workers and edit .blend files headlessly with --file while keeping approvals, undo and context folders intact.
+- Media Studio adds direct OAuth sign-in over official MCP for Tripo, Meshy, Magnific, Scenario, fal and Higgsfield subscriptions alongside API keys.
+- Media Studio adds HappyWan and HappyWan Prime video through Alibaba Cloud Model Studio and fal, plus Higgsfield video and Soul 2 / Soul Cinema images with Soul ID.
+- Media Studio adds Scenario studio model discovery and multi-LoRA composition, plus Magnific Upscaler, Relight and Style Transfer directly from the viewport, Render Result, materials or Media Studio.
+- Media Studio adds Meshy T3 Preview for single-call quad-topology 3D generation (100 to 15,000 quads) with optional PBR textures on your Meshy or team connection.
+- Signed remote model catalog updates keep Media Studio models and pricing current in the background without requiring an app restart.
+- Organizations can now control personal Media Studio connections separately from coding agents (AllowPersonalMediaConnections) and scope Scenario requests to an organization project (ScenarioProjectId).
+- Headless multi-pass texture baking and faster native glTF texture export speed up game-asset pipelines without opening extra windows.
+- Cycles GPU rendering on NVIDIA CUDA and OptiX hardware speeds up lighting, hair and heavy shader evaluation.
+
+### Improved
+- Moving or editing objects in scenes with tens of thousands to a million objects stays fast instead of slowing down with total scene size.
+- Undo, redo and bulk deletion in massive scenes skip unnecessary full-scene rebuilds and use far less memory.
+- Looking up objects, materials and other scene items by name in Python scripts scales instantly on very large projects.
+- Chat sessions are now automatically named from the request you worked on, persist custom titles safely across windows, and report a clear result or expiry for external coding tasks — contributed by yewangqiang (@yekailove).
+- Auto-Rig, Rig Twist, Hand Grab, Face Expressions, Flesh soft-tissue contacts, humanoid motion retargeting and the Anime & Stylized toolkit received broad deformation, shading and UI polish.
+- Built on Blender 5.3.1 with upstream fixes for modeling, rendering, animation and stability.
+
+### Fixed
+- Typing a fluid or simulation cache folder again after an agent edited it now vouches the folder cleanly so your own bake runs while keeping agent scripts confined.
+- Fixed an issue where newly created, linked or override-resynced objects could momentarily miss fast name lookups in large scenes.
+- Fixed Cycles and compositor cache handling so final renders and texture bakes always refresh cleanly.
+
 ## 2.3.0 — 2026-12-06
 Based on Blender 5.3.0.
 

@@ -30,6 +30,7 @@ structs from their callers, so host tests use stand-ins.
 from .refusal_codes import refusal_code, refusal_details
 from .rna_fields import property_declarations
 
+import functools
 import math
 import re
 from itertools import islice
@@ -150,6 +151,43 @@ class PropertyPathError(ValueError):
 
 
 NODE_PLACE = "location"  # A node's place in the editor (screen_path(struct="NODE")).
+_ID_HOP_NAMES = frozenset(hop for _owner, hop in ID_HOPS)
+
+
+@functools.lru_cache(maxsize=512)
+def _screen_path_valid(text, struct):
+    """Return True if ``(text, struct)`` passes all pure deny-list checks, else the refusal tuple."""
+    if any(mark in text for mark in "[]\"'"):
+        return ("CUSTOM_PROPERTY_OR_INDEX", "custom properties and indexed collections are not addressable")
+    segments = text.lower().split(".")
+    if any(word in segment for segment in segments for word in _FILE_WORDS) or any(
+            segment == "path" or (segment.endswith("_path") and not segment.startswith(("use_", "show_")))
+            for segment in segments):
+        return ("FILE_PATH", "file paths are external effects; use the file tools or reviewed Python")
+    if any(word in segment for segment in segments for word in _SCRIPT_WORDS) or "text" in segments:
+        return ("SCRIPT_OR_DRIVER", "scripts, drivers and their expressions are never set natively")
+    if not _PATH.match(text) or len(segments) > MAX_SEGMENTS:
+        return ("NOT_ALLOWED", "use a dotted settings path of lowercase identifiers")
+    denied = [segment for segment in segments if segment in DENIED_SEGMENTS]
+    if denied:
+        code = "ID_POINTER" if denied[0] in {"texture", "image", "font", "parent", "node_tree", "shape_keys"} else "NOT_ALLOWED"
+        return (code, "%s is editor, animation, library or datablock state" % denied[0])
+    if segments[-1] == "name":
+        return ("NOT_ALLOWED", "names have their own action kinds")
+    if any(segment.startswith("bl_") for segment in segments):
+        return ("NOT_ALLOWED", "type registration fields are not settings")
+    if struct == "NODE" and text == NODE_PLACE:
+        return ("NOT_ALLOWED", "a node's place is editor state; the kernel lays out new nodes")
+    if text in TRANSFORM_PATHS and not struct:
+        return ("NOT_ALLOWED", "transforms, parenting and matrices use the transform and parent_set kinds")
+    if text in _ID_HOP_NAMES:
+        return ("ID_POINTER", "datablock pointers change ownership; use a dedicated action kind")
+    return True
+
+
+def clear_caches():
+    """Clear bounded RNA path-screening cache (called on add-on unregister)."""
+    _screen_path_valid.cache_clear()
 
 
 def screen_path(path, struct=False):
@@ -159,33 +197,11 @@ def screen_path(path, struct=False):
     object: its ``track_axis`` or ``rotation_mode`` is a setting of its own, never the object's transform channel
     (otherwise it was refused as one). ``"NODE"``: a node's, whose ``location`` is its
     place in the editor, editor state like its selection (``NODE_PLACE``)."""
-    text = str(path)
-    if any(mark in text for mark in "[]\"'"):
-        raise PropertyPathError("CUSTOM_PROPERTY_OR_INDEX", path, "custom properties and indexed collections are not addressable")
-    segments = text.lower().split(".")
-    if any(word in segment for segment in segments for word in _FILE_WORDS) or any(
-            segment == "path" or (segment.endswith("_path") and not segment.startswith(("use_", "show_")))
-            for segment in segments):
-        raise PropertyPathError("FILE_PATH", path, "file paths are external effects; use the file tools or reviewed Python")
-    if any(word in segment for segment in segments for word in _SCRIPT_WORDS) or "text" in segments:
-        raise PropertyPathError("SCRIPT_OR_DRIVER", path, "scripts, drivers and their expressions are never set natively")
-    if not _PATH.match(text) or len(segments) > MAX_SEGMENTS:
-        raise PropertyPathError("NOT_ALLOWED", path, "use a dotted settings path of lowercase identifiers")
-    denied = [segment for segment in segments if segment in DENIED_SEGMENTS]
-    if denied:
-        code = "ID_POINTER" if denied[0] in {"texture", "image", "font", "parent", "node_tree", "shape_keys"} else "NOT_ALLOWED"
-        raise PropertyPathError(code, path, "%s is editor, animation, library or datablock state" % denied[0])
-    if segments[-1] == "name":
-        raise PropertyPathError("NOT_ALLOWED", path, "names have their own action kinds")
-    if any(segment.startswith("bl_") for segment in segments):
-        raise PropertyPathError("NOT_ALLOWED", path, "type registration fields are not settings")
-    if struct == "NODE" and text == NODE_PLACE:
-        raise PropertyPathError("NOT_ALLOWED", path, "a node's place is editor state; the kernel lays out new nodes")
-    if text in TRANSFORM_PATHS and not struct:
-        raise PropertyPathError("NOT_ALLOWED", path, "transforms, parenting and matrices use the transform and parent_set kinds")
-    if text in {hop for _owner, hop in ID_HOPS}:
-        raise PropertyPathError("ID_POINTER", path, "datablock pointers change ownership; use a dedicated action kind")
-    return text
+    text = path if type(path) is str else str(path)
+    verdict = _screen_path_valid(text, struct if struct == "NODE" else bool(struct))
+    if verdict is True:
+        return text
+    raise PropertyPathError(verdict[0], path, verdict[1])
 
 
 def owner_of(path):

@@ -65,7 +65,8 @@ POINTER_FORMS = frozenset(BARE) | frozenset(WRAPPED)
 POINTER_FIELDS = frozenset({"parent", "mirror_object", "operand", "object", "target", "targets", "sync_targets",
                             "compare_targets", "source", "sources", "also", "armature", "camera", "expected", "props",
                             "mesh", "reference", "cutter", "cutters", "other", "subjects", "surface", "pivot_object",
-                            "light_target", "garment_object", "eyes", "hair", "garments"})
+                            "light_target", "garment_object", "eyes", "hair", "garments",
+                            "body_object", "source_body", "curve", "curves", "head_object", "scalp_object"})
 # Enums spelled other than as Blender identifiers (UPPER_CASE), each for its own reason.
 SPELLINGS = {
     "source": "library backend identifiers (angelo, blender, fab), not Blender RNA enums",

@@ -176,7 +176,9 @@ static void empty_object_update(Depsgraph *depsgraph, Scene *scene, Object *obje
   /* Evaluate modifiers. */
   empty_object_apply_modifiers(depsgraph, scene, object, geometry_set);
 
-  object->runtime->geometry_set_eval = new bke::GeometrySet(std::move(geometry_set));
+  if (!geometry_set.is_empty()) {
+    object->runtime->geometry_set_eval = new bke::GeometrySet(std::move(geometry_set));
+  }
 }
 
 void BKE_object_handle_data_update(Depsgraph *depsgraph, Scene *scene, Object *ob)
@@ -483,7 +485,17 @@ void BKE_object_eval_eval_base_flags(Depsgraph *depsgraph,
       BLI_findlink(&scene->view_layers, view_layer_index));
   BLI_assert(view_layer != nullptr);
   BLI_assert(base_index >= 0);
-  Base *base = view_layer->object_bases_array()[base_index];
+  const Span<Base *> bases = view_layer->object_bases_array();
+  Base *base = (base_index < bases.size()) ? bases[base_index] : nullptr;
+  if (base == nullptr || base->object != object) {
+    /* Incremental depsgraph removal can shift view-layer base indices without rebuilding the full
+     * graph; `layer_eval_view_layer` and `scene_setup_view_layers_after_remap` pre-populate the
+     * view layer base hash single-threaded so this fallback is O(1) and thread-safe. */
+    base = BKE_view_layer_base_find(view_layer, object);
+    if (base == nullptr) {
+      return;
+    }
+  }
   BLI_assert(base->object == object);
 
   DEG_debug_print_eval(depsgraph, __func__, object->id.name, object);

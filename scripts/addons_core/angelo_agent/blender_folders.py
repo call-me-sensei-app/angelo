@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Where a stock Blender keeps a person's settings: the one place Angelo names Blender's own user folder.
 
-Angelo has its own user folder (``doc/angelo/app_identity.rst``); two features still have to find Blender's:
-the explicit "Use my Blender settings" import (``settings_import``) and the one-time agent-state move
-(``scripts/angelo/migrate_user_folder.py``). Both read these names; neither writes into Blender's folder.
+Angelo has its own user folder (``doc/angelo/app_identity.rst``). The settings import, the one-time agent-state
+migration and the startup protection scan use these names to find Blender's resources.
 
 * macOS: ``~/Library/Application Support/Blender/<version>``
 * Windows: ``%APPDATA%\\Blender Foundation\\Blender\\<version>``
@@ -27,6 +26,8 @@ SHARED_VARIABLES = ("BLENDER_USER_RESOURCES", "BLENDER_USER_CONFIG")
 PART_VARIABLES = (("config", "BLENDER_USER_CONFIG"), ("scripts", "BLENDER_USER_SCRIPTS"),
                   ("datafiles", "BLENDER_USER_DATAFILES"), ("extensions", "BLENDER_USER_EXTENSIONS"))
 PARTS = tuple(name for name, _ in PART_VARIABLES)
+# bpy.utils.load_scripts and addon_utils.paths look in these children of a configured scripts directory.
+SCRIPT_NAMESPACES = ("startup", "addons", "modules")
 
 # Blender's own window for earlier settings (``PREFERENCES_OT_copy_prev.previous_version``): every minor release of
 # the current major, then the previous major counting down from this minor.
@@ -41,6 +42,37 @@ def base(platform, home, environ):
     if platform == "win32":
         return Path(environ.get("APPDATA") or home / "AppData/Roaming").joinpath(*FOLDER_WINDOWS)
     return Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / FOLDER_UNIX
+
+
+def install_resource_folder(executable, platform):
+    """Base of the bundled version directories (appdir.cc's get_path_local_ex)."""
+    folder = Path(executable).parent
+    if platform == "darwin":
+        return folder.parent / "Resources"
+    return folder
+
+
+def portable_folder(executable, platform):
+    """The portable user resource directory beside an executable (appdir.cc's get_path_user_ex)."""
+    return install_resource_folder(executable, platform) / "portable"
+
+
+def launcher_name(platform):
+    """The stock launcher distributed beside Blender's executable on Windows and Linux."""
+    if platform == "win32":
+        return "blender-launcher.exe"
+    return "blender-launcher" if platform != "darwin" else None
+
+
+def launcher_companions(executable, resolved, platform):
+    """The program and library directory used by the distributed launcher, beside its backing file."""
+    launcher = launcher_name(platform)
+    if launcher is None or launcher not in (Path(executable).name.lower(), Path(resolved).name.lower()):
+        return None
+    install = Path(resolved).parent
+    if platform == "win32":
+        return install / "blender.exe", install / "blender.shared"
+    return install / "blender", install / "lib"
 
 
 def version_folder(platform, home, environ, version):

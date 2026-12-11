@@ -11,17 +11,29 @@
 
 #include "testing/testing.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <string>
+
+#ifndef _WIN32
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 #include "BLI_fileops.hh"
 #include "BLI_tempfile.hh"
 
+#include "bpy_angelo_guard_confine.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
+#include "bpy_angelo_guard_confine_startup.hh"
 #include "bpy_angelo_guard_confine_test_names.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 
 namespace blender::angelo_guard::tests {
 
@@ -73,12 +85,72 @@ class ConfinementMovesTest : public testing::Test {
   void TearDown() override
   {
     run_.reset();
+    publish_write_roots("", {});
     BLI_delete(root_.c_str(), true, true);
+  }
+
+  /** S1: the fixture's folder is a work folder for a confined thread's native writes (`write_allowed`); what these
+   * tests refuse is refused inside it too (startup names, executables, a destination above a startup root). */
+  void publish_fixture_root()
+  {
+    publish_write_roots("", {{WriteRootKind::Workspace, root_, true, folder_identity(root_)}});
   }
 
   bool refused(const std::string &path)
   {
     return folders_.move_refusal(path) != nullptr;
+  }
+
+  void expect_cross_mount_rename_only(const char *variable, const bool same_device)
+  {
+    const char *mount = std::getenv(variable);
+    if (!mount) {
+      GTEST_SKIP() << "Set " << variable << " to a writable directory on the requested local mount";
+    }
+    const auto origin = folder_identity(root_);
+    const auto other = folder_identity(mount);
+    ASSERT_TRUE(origin);
+    ASSERT_TRUE(other);
+    ASSERT_EQ(origin->first == other->first, same_device);
+    const std::string destination = std::string(mount) + "/angelo-move-" + unique_test_name();
+    ASSERT_FALSE(BLI_exists(destination.c_str()));
+    const std::string checkout = root_ + "/cross-mount-project";
+    ASSERT_TRUE(BLI_dir_create_recursive((checkout + "/.git/hooks").c_str()));
+    std::ofstream(checkout + "/ordinary.txt") << "fixture";
+#ifndef _WIN32
+    /* A control rename proves that equal device IDs can still yield a cross-mount error. */
+    const std::string control = root_ + "/rename-control";
+    ASSERT_TRUE(BLI_dir_create_recursive(control.c_str()));
+    const int control_result = rename(control.c_str(), destination.c_str());
+    const int control_error = errno;
+    if (control_result == 0) {
+      EXPECT_EQ(rmdir(destination.c_str()), 0);
+    }
+    ASSERT_EQ(control_result, -1);
+    ASSERT_EQ(control_error, EXDEV);
+#endif
+    bool rename_only = false;
+    ASSERT_EQ(folders_.move_refusal(checkout, -1, destination, -1, nullptr, &rename_only), nullptr);
+    EXPECT_TRUE(rename_only);
+    ASSERT_EQ(BLI_fileops_gate_get(), nullptr);
+    BLI_FileGate gate = {};
+    gate.path_refused = BPY_angelo_guard_path_refused;
+    gate.confined = BPY_angelo_guard_thread_confined;
+    BLI_fileops_gate_set(&gate, BPY_angelo_guard_move_destination_refused);
+    BPY_angelo_guard_thread_enter(1);
+    const int moved = BLI_path_move(checkout.c_str(), destination.c_str());
+#ifndef _WIN32
+    const int move_error = errno;
+#endif
+    BPY_angelo_guard_thread_leave(1);
+    BLI_fileops_gate_set(nullptr);
+    EXPECT_NE(moved, 0);
+#ifndef _WIN32
+    EXPECT_EQ(move_error, control_error);
+#endif
+    EXPECT_TRUE(BLI_exists((checkout + "/ordinary.txt").c_str()));
+    EXPECT_TRUE(BLI_is_dir((checkout + "/.git/hooks").c_str()));
+    EXPECT_FALSE(BLI_exists(destination.c_str()));
   }
 };
 
@@ -116,6 +188,126 @@ TEST_F(ConfinementMovesTest, ordinary_moves_are_free)
   EXPECT_FALSE(refused(root_ + "/plain/mine"));      /* A private name counts only below the workspace. */
   EXPECT_FALSE(refused(root_ + "/plain/missing"));   /* Nothing there: the move itself fails. */
 }
+
+TEST_F(ConfinementMovesTest, cross_volume_move_attempts_only_rename_and_creates_no_destination)
+{
+  expect_cross_mount_rename_only("ANGELO_STARTUP_TEST_SECOND_VOLUME", false);
+}
+
+#ifndef _WIN32
+TEST_F(ConfinementMovesTest, same_device_cross_mount_move_returns_the_rename_error_without_copying)
+{
+  expect_cross_mount_rename_only("ANGELO_STARTUP_TEST_SAME_DEVICE_MOUNT", true);
+}
+#endif
+
+TEST_F(ConfinementMovesTest, native_moves_check_startup_names_in_the_carried_tree_and_its_destination)
+{
+  const std::string checkout = root_ + "/checkout";
+  const std::string package = root_ + "/package";
+  const std::string incoming = root_ + "/incoming";
+  const std::string destination = root_ + "/metadata/.git/worktrees/topic";
+  ASSERT_TRUE(BLI_dir_create_recursive((checkout + "/.git/hooks").c_str()));
+  ASSERT_TRUE(BLI_dir_create_recursive((package + "/tooling").c_str()));
+  ASSERT_TRUE(BLI_dir_create_recursive(incoming.c_str()));
+  ASSERT_TRUE(BLI_dir_create_recursive((root_ + "/metadata/.git/worktrees").c_str()));
+  std::ofstream(package + "/tooling/.yarnrc.yml") << "fixture";
+  std::ofstream(incoming + "/config") << "fixture";
+
+  ASSERT_EQ(BLI_fileops_gate_get(), nullptr);
+  BLI_FileGate gate = {};
+  gate.path_refused = BPY_angelo_guard_path_refused;
+  gate.confined = BPY_angelo_guard_thread_confined;
+  BLI_fileops_gate_set(&gate, BPY_angelo_guard_move_destination_refused);
+  publish_fixture_root();
+  BPY_angelo_guard_thread_enter(1);
+  const int git_entry_move = BLI_rename((checkout + "/.git").c_str(), (root_ + "/git-away").c_str());
+  const int package_entry_move = BLI_rename((package + "/tooling/.yarnrc.yml").c_str(),
+                                           (root_ + "/config-away").c_str());
+  const int repository_move = BLI_rename(checkout.c_str(), (root_ + "/other-checkout").c_str());
+  const int package_move = BLI_path_move(package.c_str(), (root_ + "/other-package").c_str());
+  const int into_metadata = BLI_rename(incoming.c_str(), destination.c_str());
+  const int plain_move = BLI_rename((root_ + "/plain/project").c_str(), (root_ + "/other-project").c_str());
+  BPY_angelo_guard_thread_leave(1);
+  BLI_fileops_gate_set(nullptr);
+
+  EXPECT_EQ(git_entry_move, -1);
+  EXPECT_EQ(package_entry_move, -1);
+  EXPECT_EQ(repository_move, 0);
+  EXPECT_EQ(package_move, 0);
+  EXPECT_EQ(into_metadata, -1);
+  EXPECT_EQ(plain_move, 0);
+  EXPECT_TRUE(BLI_exists((root_ + "/other-checkout/.git/hooks").c_str()));
+  EXPECT_TRUE(BLI_exists((root_ + "/other-package/tooling/.yarnrc.yml").c_str()));
+  EXPECT_TRUE(BLI_exists((incoming + "/config").c_str()));
+  EXPECT_TRUE(BLI_exists((root_ + "/other-project/textures/a.png").c_str()));
+}
+
+#ifndef _WIN32
+TEST_F(ConfinementMovesTest, native_copy_cannot_publish_an_executable_in_a_working_command_directory)
+{
+  const std::string checkout = root_ + "/work-tools";
+  const std::string existing = checkout + "/notes.txt";
+  const std::string executable = root_ + "/utility";
+  const std::string notes = root_ + "/notes";
+  ASSERT_TRUE(BLI_dir_create_recursive((checkout + "/.git").c_str()));
+  std::ofstream(existing) << "original";
+  std::ofstream(executable) << "fixture";
+  std::ofstream(notes) << "ordinary copy";
+  ASSERT_EQ(chmod(executable.c_str(), 0700), 0);
+  const std::string existing_command = checkout + "/installed";
+  std::ofstream(existing_command) << "original command";
+  ASSERT_EQ(chmod(existing_command.c_str(), 0750), 0);
+  const std::string source_link = root_ + "/source-link";
+  ASSERT_EQ(symlink(notes.c_str(), source_link.c_str()), 0);
+  StartupRegistration registration;
+  registration.add_declared_command(checkout);
+  registration.add(folders().os_startup_roots, checkout, true);
+
+  ASSERT_EQ(BLI_fileops_gate_get(), nullptr);
+  BLI_FileGate gate = {};
+  gate.path_refused = BPY_angelo_guard_path_refused;
+  gate.confined = BPY_angelo_guard_thread_confined;
+  BLI_fileops_gate_set(&gate, BPY_angelo_guard_move_destination_refused);
+  publish_fixture_root();
+  BPY_angelo_guard_thread_enter(1);
+  const int executable_copy = BLI_copy(executable.c_str(), existing.c_str());
+  const std::string fresh = checkout + "/new notes.txt";
+  const int ordinary_copy = BLI_copy(notes.c_str(), fresh.c_str());
+  const std::string linked_copy = checkout + "/linked notes.txt";
+  const int ordinary_link_copy = BLI_copy(source_link.c_str(), linked_copy.c_str());
+  const int command_copy = BLI_copy(source_link.c_str(), existing_command.c_str());
+  FILE *stream = BLI_fopen(existing_command.c_str(), "r+b");
+  if (stream != nullptr) {
+    fclose(stream);
+  }
+  const int descriptor = BLI_open(existing_command.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0640);
+  if (descriptor != -1) {
+    close(descriptor);
+  }
+  const bool made_directory = BLI_dir_create_recursive((checkout + "/new directory").c_str());
+  BPY_angelo_guard_thread_leave(1);
+  BLI_fileops_gate_set(nullptr);
+
+  EXPECT_EQ(executable_copy, -1);
+  EXPECT_EQ(command_copy, -1);
+  EXPECT_EQ(stream, nullptr);
+  EXPECT_EQ(descriptor, -1);
+  EXPECT_EQ(ordinary_copy, 0);
+  EXPECT_EQ(ordinary_link_copy, 0);
+  EXPECT_TRUE(made_directory);
+  EXPECT_TRUE(BLI_exists(fresh.c_str()));
+  struct stat info {};
+  ASSERT_EQ(lstat(linked_copy.c_str(), &info), 0);
+  EXPECT_TRUE(S_ISREG(info.st_mode));
+  std::ifstream copied(linked_copy, std::ios::binary);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(copied), {}), "ordinary copy");
+  ASSERT_EQ(stat(existing_command.c_str(), &info), 0);
+  EXPECT_EQ(info.st_mode & 0777, 0750);
+  std::ifstream preserved(existing_command, std::ios::binary);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(preserved), {}), "original command");
+}
+#endif
 
 TEST_F(ConfinementMovesTest, a_root_angelo_moved_is_found_by_its_identity)
 {
@@ -190,6 +382,42 @@ TEST_F(ConfinementMovesTest, the_refusal_says_what_it_is)
   const char *reason = folders_.move_refusal(root_ + "/tmp");
   ASSERT_NE(reason, nullptr);
   EXPECT_NE(std::string(reason).find("holds a folder Angelo protects"), std::string::npos);
+}
+
+TEST_F(ConfinementMovesTest, blenders_moves_refuse_a_destination_above_a_startup_root)
+{
+  const std::string rename_from = root_ + "/rename-from";
+  const std::string move_from = root_ + "/move-from";
+  const std::string protected_parent = root_ + "/destination";
+  const std::string sibling = root_ + "/destination-sibling";
+  ASSERT_TRUE(BLI_dir_create_recursive(rename_from.c_str()));
+  ASSERT_TRUE(BLI_dir_create_recursive(move_from.c_str()));
+  std::ofstream(rename_from + "/note.txt") << "fixture";
+  std::ofstream(move_from + "/note.txt") << "fixture";
+  folders().os_startup_roots.add(protected_parent + "/profiles");
+
+  ASSERT_EQ(BLI_fileops_gate_get(), nullptr);
+  BLI_FileGate gate = {};
+  gate.path_refused = BPY_angelo_guard_path_refused;
+  BLI_fileops_gate_set(&gate, BPY_angelo_guard_move_destination_refused);
+  publish_fixture_root();
+  BPY_angelo_guard_thread_enter(1);
+  const int renamed = BLI_rename(rename_from.c_str(), protected_parent.c_str());
+  const int rename_error = errno;
+  const int moved = BLI_path_move(move_from.c_str(), protected_parent.c_str());
+  const int move_error = errno;
+  const int plain_move = BLI_rename(move_from.c_str(), sibling.c_str());
+  BPY_angelo_guard_thread_leave(1);
+  BLI_fileops_gate_set(nullptr);
+
+  EXPECT_EQ(renamed, -1);
+  EXPECT_EQ(rename_error, EACCES);
+  EXPECT_EQ(moved, -1);
+  EXPECT_EQ(move_error, EACCES);
+  EXPECT_TRUE(BLI_exists((rename_from + "/note.txt").c_str()));
+  EXPECT_FALSE(BLI_exists(protected_parent.c_str()));
+  EXPECT_EQ(plain_move, 0);
+  EXPECT_TRUE(BLI_exists((sibling + "/note.txt").c_str()));
 }
 
 }  // namespace blender::angelo_guard::tests

@@ -171,6 +171,10 @@ struct RenderEngine {
     /* Angelo: per texel of the targets, whether a result was copied into it (#RE_bake_engine fails a bake that left
      * a texel of the baked object without one). */
     bool *delivered;
+    /* Angelo: additional ShaderNodeOutputAOV color passes captured in the same single engine bake. */
+    const char *const *aov_names;
+    float *const *aov_results;
+    int aov_num;
   } bake;
 
   /* Depsgraph */
@@ -309,6 +313,7 @@ void RE_engine_gpu_context_destroy(struct RenderEngine *engine);
 bool RE_engine_gpu_context_enable(struct RenderEngine *engine);
 void RE_engine_gpu_context_disable(struct RenderEngine *engine);
 
+/** Lock for drawing engine GPU resources in another thread, exclusive with context enable. */
 void RE_engine_gpu_context_lock(struct RenderEngine *engine);
 void RE_engine_gpu_context_unlock(struct RenderEngine *engine);
 

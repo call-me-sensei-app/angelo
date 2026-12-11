@@ -16,6 +16,7 @@ import re
 from .action_schema_types import boolean, enum, integer, nullable, number, obj, tagged_member, vector
 from .action_selectors import AXES, EDGE_PRESETS, FACE_PRESETS
 from .anime_char_spec import ANIME_CHAR_ERGONOMIC_ENUMS, ANIME_CHAR_RGBA_FIELDS
+from .hair_sculpt_spec import HAIR_ERGONOMIC_ENUMS, HAIR_RGBA_FIELDS
 
 _FACE_PRESET_SET = frozenset(FACE_PRESETS)
 _EDGE_PRESET_SET = frozenset(EDGE_PRESETS)
@@ -112,6 +113,7 @@ _ERGONOMIC_ENUMS = {
         'align': frozenset(('CENTER', 'MIN', 'MAX')),
     },
     **ANIME_CHAR_ERGONOMIC_ENUMS,
+    **HAIR_ERGONOMIC_ENUMS,
 }
 
 _ANIME_RGBA_FIELDS = {
@@ -121,6 +123,7 @@ _ANIME_RGBA_FIELDS = {
     'material_pbr_preset': ('color', 'secondary_color'),
     'scene_studio_setup': ('backdrop_color',),
     **ANIME_CHAR_RGBA_FIELDS,
+    **HAIR_RGBA_FIELDS,
 }
 _ANIME_RGB_FIELDS = ('key_color', 'fill_color', 'rim_color')
 _VIEW_TRANSFORM_MAP = {'standard': 'Standard', 'agx': 'AgX'}

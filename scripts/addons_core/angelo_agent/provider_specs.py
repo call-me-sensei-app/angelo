@@ -7,7 +7,8 @@ from ``BASE_SPECS`` plus the derived team routes. Metadata checked against
 primary documentation on 2026-10-06 and updated per model/plan citation below.
 """
 
-from . import byteplus_models, fal_3d, fal_image, fal_models, gemini_subscription
+from . import (alibaba_models, byteplus_models, fal_3d, fal_image, fal_models, gemini_subscription,
+               higgsfield_models, magnific_models, scenario_models)
 from .ui_text import n_
 
 CODING = "CODING"
@@ -163,7 +164,9 @@ BASE_SPECS = {
     "meshy_api": {"group": GENAI, "provider": "MESHY", "method": "API_KEY", "runtime": None, "name": "Meshy 3D",
                   "base_url": "https://api.meshy.ai", "probe": "/openapi/v1/balance", "kind": "3D",
                   "docs": "https://docs.meshy.ai/en/api/changelog",
-                  "models": [_model("meshy-7.1", "Meshy 7.1", default=True), _model("meshy-7", "Meshy 7")]},
+                  "models": [_model("meshy-7.1", "Meshy 7.1", default=True),
+                             _model("meshy-t3-preview", "Meshy T3 Preview"),
+                             _model("meshy-7", "Meshy 7")]},
     # fal: one queue API for video (fal_models), 3D (fal_3d) and image (fal_image). Its key is sent as
     # "Authorization: Key <key>" (auth_scheme). The free check reads one entry of fal's model list on api.fal.ai
     # (an absolute probe URL: the queue host has no such endpoint); it proves the key, not model access. Inputs
@@ -178,4 +181,45 @@ BASE_SPECS = {
                                   for identity, entry in fal_models.MODELS.items()), key=lambda m: not m["default"])
                 + [_model(identity, entry["name"], kind="3D") for identity, entry in fal_3d.MODELS.items()]
                 + [_model(identity, entry["name"], kind="IMAGE") for identity, entry in fal_image.MODELS.items()]},
+    # Alibaba Cloud Model Studio: HappyWan video on a workspace-specific regional domain
+    # (https://{WorkspaceId}.{region}.maas.aliyuncs.com/api/v1; alibaba_models, alibaba_video).
+    "model_studio_api": {"group": GENAI, "provider": "ALIBABA", "method": "API_KEY", "runtime": None,
+                         "name": "Alibaba Model Studio",
+                         "base_url": "https://ap-southeast-1.maas.aliyuncs.com/api/v1", "probe": None,
+                         "kind": "VIDEO", "workspace_host": True,
+                         "key_url": "https://modelstudio.console.alibabacloud.com/?tab=globalset#/efm/api_key",
+                         "docs": "https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference",
+                         "models": sorted((_model(identity, entry["name"], default=identity == alibaba_models.DEFAULT_MODEL)
+                                           for identity, entry in alibaba_models.MODELS.items()),
+                                          key=lambda m: not m["default"])},
+    # Higgsfield: HappyWan, Genjutsu Motion Transfer, DoP Turbo video and Soul 2 / Soul Cinema images
+    # (https://api.higgsfield.ai; Authorization: Key {KEY_ID}:{KEY_SECRET}; higgsfield_models, higgsfield_media).
+    "higgsfield_api": {"group": GENAI, "provider": "HIGGSFIELD", "method": "API_KEY", "runtime": None,
+                       "name": "Higgsfield", "base_url": higgsfield_models.BASE_URL, "probe": None,
+                       "auth_scheme": "Key", "kind": "VIDEO",
+                       "key_url": "https://cloud.higgsfield.ai/api-keys",
+                       "docs": "https://docs.higgsfield.ai/",
+                       "models": sorted((_model(identity, entry["name"], default=identity == higgsfield_models.DEFAULT_VIDEO_MODEL)
+                                         for identity, entry in higgsfield_models.VIDEO_MODELS.items()),
+                                        key=lambda m: not m["default"])
+                       + sorted((_model(identity, entry["name"], kind="IMAGE", default=identity == higgsfield_models.DEFAULT_IMAGE_MODEL)
+                                 for identity, entry in higgsfield_models.IMAGE_MODELS.items()),
+                                key=lambda m: not m["default"])},
+    # Scenario: Studio-trained LoRAs and multi-LoRA composition (https://api.cloud.scenario.com/v1; Basic auth).
+    "scenario_api": {"group": GENAI, "provider": "SCENARIO", "method": "API_KEY", "runtime": None,
+                     "name": "Scenario", "base_url": scenario_models.BASE_URL, "probe": None,
+                     "auth_scheme": "Basic", "kind": "IMAGE",
+                     "key_url": "https://app.scenario.com/settings/api",
+                     "docs": "https://docs.scenario.com/",
+                     "models": [_model(identity, entry["name"], default=identity == scenario_models.DEFAULT_MODEL)
+                                for identity, entry in scenario_models.MODELS.items()]},
+    # Magnific (Freepik API): Creative/Precision Upscalers, Relight and Style Transfer (x-freepik-api-key).
+    "magnific_api": {"group": GENAI, "provider": "MAGNIFIC", "method": "API_KEY", "runtime": None,
+                     "name": "Magnific", "base_url": magnific_models.BASE_URL, "probe": None,
+                     "auth_header": magnific_models.AUTH_HEADER, "kind": "IMAGE",
+                     "key_url": "https://www.freepik.com/developers/dashboard/api-key",
+                     "docs": "https://docs.freepik.com/api-reference/image-upscaler/post-image-upscaler",
+                     "models": sorted((_model(identity, entry["name"], default=identity == magnific_models.DEFAULT_MODEL)
+                                       for identity, entry in magnific_models.MODELS.items()),
+                                      key=lambda m: not m["default"])},
 }

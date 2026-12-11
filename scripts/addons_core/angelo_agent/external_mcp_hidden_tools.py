@@ -5,14 +5,20 @@
 
 HIDDEN_TOOLS = [
     {"name": "angelo_open_file", "title": "Work on a .blend without Angelo's window",
-     "description": ("When Angelo isn't open (macOS, Windows): start Angelo on this .blend with its window hidden, so "
-                     "angelo_send, angelo_read and the other agent tools work with Angelo's agent as with the window. "
-                     "Angelo works on a copy next to the file, saved as it works and when the session ends; the file "
-                     "itself is never written. Refused while Angelo is already open: then use that window. Approvals "
-                     "wait for the person: angelo_read shows the card, angelo_show brings the window up."),
+     "description": ("Work on a .blend file without opening Angelo's GUI. mode='background' (macOS/Linux/Windows, "
+                     "works even while Angelo's GUI is open): starts an isolated --background Blender worker for fast "
+                     "direct typed tools (zero inner LLM; saves to a working copy unless output or in_place is set). "
+                     "mode='hidden' (default, macOS/Windows, refused while Angelo is already open): starts Angelo "
+                     "with its window hidden for full agent/export work on a working copy."),
      "inputSchema": {"type": "object", "properties": {
          "file": {"type": "string", "description": "Absolute path to the .blend file."},
-         "caps": {"type": "object", "description": "Lower the session's limits (minutes, usd, tokens); never raise.",
+         "mode": {"type": "string", "enum": ["hidden", "background"],
+                  "description": "hidden (default): hidden Angelo window; background: lightweight --background worker for direct tools."},
+         "output": {"type": "string",
+                    "description": "With mode='background': optional .blend path to save edits to instead of a working copy."},
+         "in_place": {"type": "boolean",
+                      "description": "With mode='background': save edits directly back to file (default false)."},
+         "caps": {"type": "object", "description": "With mode='hidden': lower the session's limits (minutes, usd, tokens); never raise.",
                   "properties": {"minutes": {"type": "number"}, "usd": {"type": "number"},
                                  "tokens": {"type": "integer"}}, "additionalProperties": False}},
          "required": ["file"], "additionalProperties": False},

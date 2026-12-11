@@ -1297,6 +1297,48 @@ and the install folder), and ``source_release.py`` writes the same text for the
 website. It names ``urls.source`` and ``vendor.contact_email``; both must work
 before the first public download.
 
+Community pull requests
+=======================
+
+External pull requests arrive on the public mirror repository
+(``call-me-sensei-app/angelo``), which normally publishes one squashed snapshot
+commit per release (``make_oss_snapshot.sh``). Never click Merge directly on
+the public mirror's ``main`` branch while earlier release snapshots are still
+ahead of the target release; instead, carry the contribution through the
+internal release line and publish it as a **standalone primary-author commit**
+on the public mirror right before the target release's snapshot commit so full
+GitHub contributor reputation (homepage sidebar, Insights/API contributors,
+profile contribution graph, and Merged PR status) is preserved:
+
+* **Internal commit.** Port or cherry-pick the PR onto the target release
+  branch in the internal repository keeping the contributor's original
+  ``Author`` name, email and date, referencing the public PR number and commit
+  in prose (no ``*-by:`` trailers on the internal release line).
+* **``AUTHORS`` and ``CHANGELOG.md``.** Add the contributor alphabetically to
+  ``AUTHORS`` and credit them (``<name> (@<github>, #<pr>)``) in the release's
+  ``CHANGELOG.md`` entry when cutting the release.
+* **Two-commit public publish.** Once the previous release snapshot (for
+  example ``Angelo 2.3.0``) is on ``call-me-sensei-app/angelo`` ``main``:
+
+  1. Land the community PR first on public ``main`` as its own primary-author
+     commit (rebase the PR branch onto the previous release snapshot and merge
+     PR ``#<pr>`` directly on GitHub if maintainer edits are enabled, or push a
+     standalone commit with the contributor as git ``Author`` and ``Closes #<pr>``;
+     if the PR GitHub account differs from the commit email account, also add
+     ``Co-authored-by:`` for the PR account so both profiles are credited).
+  2. Run ``make_oss_snapshot.sh`` to publish the rest of the release directly
+     on top of that commit as the tagged ``v<version>`` snapshot commit.
+
+Angelo 2.4.0 carries:
+
+* PR #1 (``0c39f65317f``): Automatic chat naming from the first task request,
+  persisted custom titles with deferred cross-window rename, and external MCP
+  task completion/expiry (by yewangqiang / ``@yekailove``; publish on top of
+  the ``Angelo 2.3.0`` snapshot first as primary ``Author: yewangqiang
+  <yekai000000@gmail.com>`` with
+  ``Co-authored-by: KaiYe <11613080+yekailove@users.noreply.github.com>``
+  before pushing the rest of ``Angelo 2.4.0``).
+
 Upstream Blender fixes
 ======================
 
@@ -1492,6 +1534,11 @@ with ``cargo build --target x86_64-pc-windows-msvc --release --bin codex
 ``.pdb`` files apart, never bundled. Only ``codex-command-runner.exe`` remains
 OpenAI's unchanged signed release asset of the pinned tag, checked against its
 published SHA-256 and valid signature.
+
+2.4.0 pins fork commit ``4e260c4eff40d2988fe481a414c33b2faf0329a9`` (branch
+``angelo/rust-v0.171.0-2.4.0``, from ``c4aede52c264``): ``codex-rs/Cargo.lock`` refreshes ``webpki-roots``
+from 1.0.11 to 1.0.12 (the newest on crates.io, matching the trust-store gate); Codex version (0.171.0),
+V8 (152.2.0), ``rustls-webpki`` (0.103.16), patches and config schema are unchanged.
 
 2.1.0 pins fork commit ``c4aede52c264e8b3bd1f8b81fea2263000e9dc2d`` (branch
 ``angelo/rust-v0.171.0-2.1.0``, from ``6077550be477``): the fork rebased onto rust-v0.171.0, the

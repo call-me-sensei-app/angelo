@@ -351,20 +351,43 @@ class _NoTable:
 _NO_TABLE = _NoTable()
 
 
+from types import MappingProxyType
+
+_MAPS = (dict, MappingProxyType)
+_FROZEN_REFS = None
+
+
+def clear_caches():
+    """Clear cached frozen reference schemas (called on add-on unregister)."""
+    global _FROZEN_REFS
+    _FROZEN_REFS = None
+
+
+def _frozen_reference_schemas():
+    global _FROZEN_REFS
+    handles, check_types = _reference_schemas()
+    if (_FROZEN_REFS is None or not all(a is b for a, b in zip(_FROZEN_REFS[0], handles))
+            or not all(a is b for a, b in zip(_FROZEN_REFS[1], check_types))):
+        from .read_only import frozen
+        _FROZEN_REFS = (handles, check_types,
+                        tuple(frozen(item) for item in handles), tuple(frozen(item) for item in check_types))
+    return _FROZEN_REFS[2], _FROZEN_REFS[3]
+
+
 def _same_schema(schema, references):
     return any(schema == reference for reference in references)
 
 
 def _const_matches(value, branch):
-    properties = branch.get("properties") if isinstance(branch, dict) else None
-    if not isinstance(properties, dict) or branch.get("type", "object") != "object":
+    properties = branch.get("properties") if isinstance(branch, _MAPS) else None
+    if not isinstance(properties, _MAPS) or branch.get("type", "object") != "object":
         return False
     return all(value.get(key) == child["const"] for key, child in properties.items()
-               if isinstance(child, dict) and "const" in child)
+               if isinstance(child, _MAPS) and "const" in child)
 
 
 def _expand(value, schema, table, references, check_types):
-    if not isinstance(schema, dict):
+    if not isinstance(schema, _MAPS):
         return value
     if isinstance(value, str):
         union = schema.get("oneOf") or schema.get("anyOf") or ()
@@ -374,16 +397,16 @@ def _expand(value, schema, table, references, check_types):
     if isinstance(value, list):
         items = schema.get("items")
         return ([_expand(item, items, table, references, check_types) for item in value]
-                if isinstance(items, dict) else value)
+                if isinstance(items, _MAPS) else value)
     if not isinstance(value, dict):
         return value
     properties = schema.get("properties")
-    if not isinstance(properties, dict):
+    if not isinstance(properties, _MAPS):
         # An object-valued union: follow the one branch its const fields select.
         branches = [branch for branch in schema.get("oneOf") or schema.get("anyOf") or ()
                     if _const_matches(value, branch)]
         if len(branches) > 1:  # A typed variant whose const matched wins over a generic one.
-            typed = [b for b in branches if any("const" in c for c in b.get("properties", {}).values() if isinstance(c, dict))]
+            typed = [b for b in branches if any("const" in c for c in b.get("properties", {}).values() if isinstance(c, _MAPS))]
             branches = typed if len(typed) == 1 else branches
         return _expand(value, branches[0], table, references, check_types) if len(branches) == 1 else value
     output = {}
@@ -391,7 +414,7 @@ def _expand(value, schema, table, references, check_types):
     for key, item in value.items():
         if key not in properties:
             # An open settings map: every value follows one schema ({"object": handle} included).
-            output[key] = (_expand(item, extra, table, references, check_types) if isinstance(extra, dict)
+            output[key] = (_expand(item, extra, table, references, check_types) if isinstance(extra, _MAPS)
                            else open_reference(item, extra, table))
         elif key == "handle" and "revision" in properties:
             output[key] = table.handle(item)  # A handle/revision binding.
@@ -494,45 +517,15 @@ def expand_call(name, arguments, table):
     every tool, called before validation. Long forms and every non-identifier field pass through unchanged. Raises
     IdentifierError for a short form the table does not know, or for any short form when there is no table (Codex,
     or a context whose table is gone); nothing has run at that point."""
-    from .read_only import thawed
-    # The schema as registered, read only; a plain copy per call (2.7 ms for scene_program's 211 KB, ~0 for the rest).
+    # Read the frozen schema directly without thawing 200+ KB on every call.
     from .tool_specs import SCHEMAS
     schema = SCHEMAS.get(name) if isinstance(name, str) else None
     if schema is None or not isinstance(arguments, dict):
         return arguments
     table = _NO_TABLE if table is None else table
-    handles, check_types = _reference_schemas()
-    expanded = _expand(named_targets(name, arguments), thawed(schema), table, handles, check_types)
+    handles, check_types = _frozen_reference_schemas() if type(schema) is MappingProxyType else _reference_schemas()
+    expanded = _expand(named_targets(name, arguments), schema, table, handles, check_types)
     return expanded if table is _NO_TABLE else _infer(name, expanded, table)
 
 
-def model_facing(schema, inferred=()):
-    """A copy of a tool schema whose strict identifier fields show only the short forms.
-
-    Fields whose owners pin the long patterns (scene handles, 64-hex revisions)
-    accept ``o<n>`` and revision prefixes in Claude's plan schema; generic
-    reference fields already accept both. ``inferred`` names fields the host
-    can infer (``INFERRED_FIELDS``); they are dropped from ``required``.
-    Runtime validators keep the original schemas and see only expanded long
-    forms with every binding filled in.
-    """
-    from .scene_spec import HANDLE as SCENE_HANDLE
-    if isinstance(schema, list):
-        return [model_facing(item, inferred) for item in schema]
-    if not isinstance(schema, dict):
-        return schema
-    if schema == SCENE_HANDLE:
-        return dict(SHORT_HANDLE_SCHEMA)
-    output = {}
-    for key, value in schema.items():
-        if key == "properties" and isinstance(value, dict):
-            output[key] = {name: (dict(SHORT_REVISION_SCHEMA) if name == "revision" and isinstance(child, dict)
-                                  and child.get("pattern") == "^[a-f0-9]{64}$" else model_facing(child, inferred))
-                           for name, child in value.items()}
-        elif key == "required" and isinstance(value, list):
-            output[key] = [name for name in value if name not in inferred]
-        elif key in ("enum", "const", "default"):
-            output[key] = value
-        else:
-            output[key] = model_facing(value, inferred)
-    return output
+from .identifiers_schema import model_facing  # noqa: E402

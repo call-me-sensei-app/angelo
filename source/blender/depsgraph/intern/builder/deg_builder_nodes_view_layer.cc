@@ -12,6 +12,7 @@
 
 #include <cstdlib>
 
+#include "DNA_anim_types.h"
 #include "DNA_collection_types.h"
 #include "DNA_freestyle_types.h"
 #include "DNA_layer_types.h"
@@ -21,6 +22,7 @@
 
 #include "BLI_listbase.hh"
 
+#include "BKE_anim_data.hh"
 #include "BKE_angelo_stage_links.hh"
 #include "BKE_layer.hh"
 #include "BKE_main.hh"
@@ -89,7 +91,87 @@ void DepsgraphNodeBuilder::build_view_layer(Scene *scene,
    * tricks here iterating over the view layer. */
   int base_index = 0;
   BKE_view_layer_synced_ensure(*bmain_, scene, view_layer);
-  for (Base &base : *BKE_view_layer_object_bases_get(view_layer)) {
+  const ListBaseT<Base> *bases_lb = BKE_view_layer_object_bases_get(view_layer);
+
+  /* One lightweight pre-scan at the top-level view layer determines whether the database uses
+   * light linking, instancing/modifiers, or drivers, allowing per-object no-op elision and
+   * exact container reservation on massive scenes. */
+  if (linked_state == DEG_ID_LINKED_DIRECTLY && bmain_ != nullptr &&
+      !graph_->is_render_pipeline_depsgraph)
+  {
+    bool has_light_linking = false;
+    bool has_instancers = !bmain_->particles.is_empty() || (scene->set != nullptr);
+    if (!has_instancers) {
+      for (const FreestyleLineSet &fls : view_layer->freestyle_config.linesets) {
+        if (fls.group != nullptr) {
+          has_instancers = true;
+          break;
+        }
+      }
+    }
+    if (!has_instancers) {
+      for (const bNodeTree &ntree : bmain_->nodetrees) {
+        if (ntree.type == NTREE_GEOMETRY) {
+          has_instancers = true;
+          break;
+        }
+      }
+    }
+    bool has_drivers = false;
+    for (Object &ob : bmain_->objects) {
+      if (ob.light_linking != nullptr) {
+        has_light_linking = true;
+      }
+      if (!has_instancers &&
+          (ob.instance_collection != nullptr || (ob.transflag & OB_DUPLI) != 0 ||
+           !ob.modifiers.is_empty() || !ob.greasepencil_modifiers.is_empty()))
+      {
+        has_instancers = true;
+      }
+      if (!has_drivers && ob.adt != nullptr && !ob.adt->drivers.is_empty()) {
+        has_drivers = true;
+      }
+      if (has_light_linking && has_instancers && has_drivers) {
+        break;
+      }
+    }
+    if (!has_drivers) {
+      ID *id_iter = nullptr;
+      FOREACH_MAIN_ID_BEGIN (bmain_, id_iter) {
+        if (id_iter->id_type() == ID_OB) {
+          continue;
+        }
+        const AnimData *adt = BKE_animdata_from_id(id_iter);
+        if (adt != nullptr && !adt->drivers.is_empty()) {
+          has_drivers = true;
+          break;
+        }
+        const bNodeTree *ntree = bke::node_tree_from_id(id_iter);
+        if (ntree != nullptr && ntree->adt != nullptr && !ntree->adt->drivers.is_empty()) {
+          has_drivers = true;
+          break;
+        }
+      }
+      FOREACH_MAIN_ID_END;
+    }
+    scene_has_light_linking_ = has_light_linking;
+    scene_has_instancers_ = has_instancers;
+    scene_has_drivers_ = has_drivers;
+  }
+
+  int64_t base_count = 0;
+  for (const Base &base : *bases_lb) {
+    if (need_pull_base_into_graph(&base)) {
+      base_count++;
+    }
+  }
+  if (base_count > 64) {
+    graph_->id_nodes.reserve(graph_->id_nodes.size() + base_count + 16);
+    graph_->id_hash.reserve(graph_->id_hash.size() + base_count + 16);
+    graph_->operations.reserve(graph_->operations.size() + base_count * 10);
+  }
+
+  for (Base &base : *bases_lb) {
     /* object itself */
     if (!need_pull_base_into_graph(&base)) {
       continue;

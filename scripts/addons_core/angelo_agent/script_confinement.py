@@ -23,6 +23,7 @@ script's text.
 This module needs no ``bpy``; the Blender side (operators, timers, handlers) is ``script_confinement_blender``.
 """
 
+import os
 import sys
 
 from .ui_text import n_
@@ -38,6 +39,12 @@ PROGRAMS = n_("An agent script can't start other programs. Ask the person to run
 NATIVE = n_("An agent script can't load native code.")
 GUARD = n_("An agent script can't change how Angelo checks scripts.")
 STARTUP = n_("An agent script can't change what Angelo loads at startup.")
+# The places the person's system, desktop, shells and other programs run code from on their own, and a repository's
+# hooks and configuration (C's ``Refusal::OsStartup``; review of 9e10d3476f3 S1).
+OS_STARTUP = n_("An agent script can't change files your system, your shells or other programs run on their own.")
+OUTSIDE = "An agent script can write only in this chat's work folders. Write in its workspace or ask the person."
+# The same startup policy has its own refusal for workspace file tools.
+STARTUP_MESSAGE = n_("Files your system, shells or other programs run on their own aren't file-tool inputs or outputs")
 AUTORUN = n_("An agent script can't make code run when a file opens.")
 TOOL_OUTPUT = n_("An agent script can't change files Angelo's tools saved for it to read. Write a copy somewhere "
                  "else.")
@@ -63,8 +70,8 @@ LIBRARY_CRASH = n_("An agent script can't call this OpenImageIO function: in the
                    "ImageCache.get_imagespec(path).")
 LIBRARY_SUBCLASS = n_("An agent script can't make an object of its own subclass of this library class: in the version "
                       "Angelo bundles, such an object crashes the app when it is freed. Use the library's class itself.")
-REASONS = (PRIVATE, PROGRAMS, NATIVE, GUARD, STARTUP, TOOL_OUTPUT, AUTORUN, OPERATOR, GRANT, NETWORK, PROCESS,
-           PREFERENCES, DRIVER_CODE, STYLE_MODULE, COLOR_LIBRARY, COLOR_UNCHECKED,
+REASONS = (PRIVATE, PROGRAMS, NATIVE, GUARD, STARTUP, OS_STARTUP, TOOL_OUTPUT, AUTORUN, OPERATOR, GRANT, NETWORK,
+           PROCESS, PREFERENCES, DRIVER_CODE, STYLE_MODULE, COLOR_LIBRARY, COLOR_UNCHECKED,
            UNREADABLE_PATH, LIBRARY_CRASH, LIBRARY_SUBCLASS)
 
 
@@ -90,7 +97,7 @@ class _PythonConfined(PermissionError):
     """
 
     def __init__(self, reason, what=""):
-        what = "" if reason == NETWORK else what
+        what = "" if reason in (NETWORK, OUTSIDE) else what
         super().__init__(reason + (" (" + what + ")" if what else ""))
         self.reason, self.what = reason, what
 
@@ -99,18 +106,19 @@ ScriptConfined = _guard.ScriptConfined if _guard is not None else _PythonConfine
 
 
 def reason_of(error):
-    """The refusal's reason (one of ``REASONS``) of a ``ScriptConfined``, from C or from the Python hook."""
-    return getattr(error, "reason", None) or next((reason for reason in REASONS if reason in str(error)), None)
+    """The reason of a ScriptConfined or the corresponding text from a Blender writer."""
+    return getattr(error, "reason", None) or next((reason for reason in (*REASONS, OUTSIDE) if reason in str(error)),
+                                                  None)
 
 
 # What each judged event is. Files: (argument index, role, dir_fd argument index or None).
 #   role "open": read or write by the open mode; "r": reads; "w": writes; "src": an alias's source (a private file
 #   may not get another name); "target": a link's target (may not reach into or above a private folder); "move": a
 #   moved path, a write that may carry no protected folder (C: ``Folders::move_refusal``); "fd": a descriptor;
-#   "pattern": a glob pattern's folder; "db": an sqlite database name.
+#   "move_to": a move destination; "pattern": a glob pattern's folder; "db": an sqlite database name.
 FILE_EVENTS = {
     "open": ((0, "open", None),),
-    "os.rename": ((0, "move", 2), (1, "w", 3)),
+    "os.rename": ((0, "move", 2), (1, "move_to", 3)),
     "os.remove": ((0, "w", 1),), "os.rmdir": ((0, "w", 1),), "os.mkdir": ((0, "w", 2),),
     "os.chmod": ((0, "w", 2),), "os.chown": ((0, "w", 3),), "os.utime": ((0, "w", 3),),
     "os.truncate": ((0, "w", None),), "os.chflags": ((0, "w", None),), "os.lchflags": ((0, "w", None),),
@@ -120,7 +128,7 @@ FILE_EVENTS = {
     "os.setxattr": ((0, "w", None),), "os.removexattr": ((0, "w", None),),
     "shutil.copyfile": ((0, "r", None), (1, "w", None)), "shutil.copymode": ((0, "r", None), (1, "w", None)),
     "shutil.copystat": ((0, "r", None), (1, "w", None)), "shutil.copytree": ((0, "r", None), (1, "w", None)),
-    "shutil.move": ((0, "move", None), (1, "w", None)), "shutil.rmtree": ((0, "w", 1),),
+    "shutil.move": ((0, "move", None), (1, "move_to", None)), "shutil.rmtree": ((0, "w", 1),),
     "shutil.chown": ((0, "w", None),), "shutil.make_archive": ((0, "w", None), (2, "r", None)),
     "shutil.unpack_archive": ((0, "r", None), (1, "w", None)),
     "sqlite3.connect": ((0, "db", None),), "glob.glob": ((0, "pattern", None),),
@@ -137,7 +145,9 @@ GUARD_EVENTS = frozenset({"sys.addaudithook", "sys.settrace", "sys.setprofile", 
 GUARDED_ATTRIBUTES = frozenset({"__code__", "__defaults__", "__kwdefaults__", "__globals__", "__closure__"})
 THREAD_EVENTS = frozenset({"_thread.start_new_thread", "_thread.start_joinable_thread"})
 EXTENSIONS = (".so", ".pyd", ".dylib", ".dll")
-WRITE_FLAGS = 0x1 | 0x2 | 0x40 | 0x200 | 0x400 | 0x8 | 0x100 | 0x800   # O_WRONLY/RDWR/CREAT/TRUNC/APPEND (POSIX+nt)
+# Running platform's write/create/truncate flags (never a hard-coded cross-OS mask, which overlaps Linux O_NONBLOCK).
+WRITE_FLAGS = (getattr(os, "O_WRONLY", 1) | getattr(os, "O_RDWR", 2) | getattr(os, "O_CREAT", 0)
+               | getattr(os, "O_TRUNC", 0) | getattr(os, "O_APPEND", 0) | getattr(os, "O_TEMPORARY", 0))
 
 _hook = {}   # Set once by ``install``: the closures it built (``confined``, ``defer``, ``begin``, ``end``...).
 
@@ -169,6 +179,11 @@ def agent_modal():
     return bool(check()) if check is not None else False
 
 
+def agent_modal_pending():
+    """Whether an agent modal is still registered, including intervals between callbacks."""
+    return agent_modal() or (_guard is not None and bool(_guard.agent_modal_pending()))
+
+
 def defer(function):
     """``function`` wrapped to run confined wherever it runs later (a timer, a handler, a thread)."""
     return _guard.defer(function) if _guard is not None else _hook["defer"](function)
@@ -197,9 +212,9 @@ def run_confined(source, namespace, compiler=None, call_id="", finish=None):
     The C confinement installs itself here when nothing installed it yet (a worker, a headless run, a process that
     runs scripts without the add-on registered): through the same ``install_app`` the add-on calls, once. It can't
     be installed while confined, and a run it can't install for is refused (the C side fails closed)."""
-    from . import share_refusal_notice
+    from . import share_refusal_notice, write_refusal_notice
     _ensure_sealed()   # No agent code before the wrapped operators' seal exists (AUD-PB-01).
-    with share_refusal_notice.attributed(call_id):   # A share it is refused is named in its chat, to the person.
+    with share_refusal_notice.attributed(call_id), write_refusal_notice.attributed(call_id):
         if _guard is not None:
             _ensure_installed()
             return _guard.run_confined(source, MARK, namespace, call_id, compiler, finish)
@@ -230,9 +245,10 @@ def _ensure_installed():
         import bpy
     except ImportError:   # Not in the app: nothing to install for.
         return
-    from . import script_confinement_blender
+    from . import script_confinement_blender, script_confinement_startup
     if not script_confinement_blender._native_installed:
         script_confinement_blender.install_app(bpy)
+    script_confinement_startup.refresh_before_script(bpy)   # The write roots this run pins are current (S1).
     if not _tls_prepared:
         _tls_prepared.append(True)
         try:
@@ -243,6 +259,23 @@ def _ensure_installed():
 
 
 _tls_prepared = []
+
+
+def refresh_active_roots():
+    """Republish the chats' write roots after a change to a chat's folders (``context_folder_host``)."""
+    from .script_confinement_startup import refresh_active_roots as refresh
+
+    refresh()
+
+
+def blender_script_roots(bpy):
+    """Blender's script search directories, including those declared in Preferences."""
+    scripts = [bpy.utils.user_resource("SCRIPTS")]
+    try:
+        scripts.extend(directory.directory for directory in bpy.context.preferences.filepaths.script_directories)
+    except (AttributeError, TypeError):
+        pass
+    return list(dict.fromkeys(filter(None, scripts)))
 
 
 def _run_python(code, namespace, finish=None, chat=""):
@@ -297,16 +330,20 @@ def findings_fields(findings):
     return {"confinement_restored": list(findings[:20])} if findings else {}
 
 
-def install(private=(), write_only=(), families=(), trusted=(), platform=None, tool_output=()):
+def install(private=(), write_only=(), families=(), trusted=(), platform=None, tool_output=(), *, os_startup=()):
     """Install the hook once (later calls only add folders, through ``add_roots``). ``private``: folders a confined
     thread may neither read nor write; ``write_only``: folders it may read but never change (Blender's user config and
     script folders, the app's own); ``families``: (parent, prefix) pairs of private folders; ``trusted``: folders whose
     ``.py`` files are installed code (never the agent's); ``tool_output``: folders it may read but never change,
-    where Angelo's own tools save files for scripts (downloads), never trusted."""
+    where Angelo's own tools save files for scripts (downloads), never trusted. ``os_startup``: the fixed places the
+    system, a shell or a desktop session runs on its own (``script_confinement_startup.os_startup``), refused by C
+    with their own reason and read-only to the Python hook; a backstop inside the work folders (S1)."""
     global _hook
     if _guard is not None:
-        _guard.add_roots(list(private), list(write_only), list(families), list(trusted), list(tool_output))
+        _guard.add_roots(list(private), list(write_only), list(families), list(trusted), list(tool_output),
+                         list(os_startup))
         return False
+    write_only = (*write_only, *os_startup)
     if _hook:
         _hook["add_roots"](private, write_only, families, trusted, tool_output)
         return False

@@ -5,12 +5,23 @@
 External coding-agent CLI (``angelo``)
 **************************************
 
-**Status: 2.0.1; Windows since 2.2.0.** The ``angelo`` command and its local socket are the transport external AI apps connected in
-Preferences reach Angelo through (their MCP launcher, ``external_mcp.rst``). Since 2.0.1 no client runs a tool: an
-external agent works only through Angelo's own agent, and ``call`` and the tool catalogue are refused for every
-client (maintainer's decision, 2026-11-18; break-it review S5). A client label without an app key can read
-Angelo's status and rotate its conversation, nothing more. Nothing here adds a tool, schema or tool-result field,
-so ``TOOLSET_VERSION`` is unchanged.
+**Status: 2.4.0** (direct ``tools`` / ``call`` for connected apps and standalone ``--file`` background mode; Windows
+named pipe since 2.2.0). The ``angelo`` command and its local socket/pipe are the transport external AI apps connected
+in Preferences reach Angelo through (their MCP launcher, ``external_mcp.rst``).
+
+* **Connected app key** (``<state>/mcp/keys/<client>``): ``angelo --client <name> tools`` lists available direct tools
+  and ``angelo --client <name> call <tool> '<json>' [--part <id>] [--wait <sec>] [--call-id <id>]`` runs typed tools
+  directly against the running Angelo instance through ``Controller.request_tool`` (same approvals, script review,
+  Undo, snapshots, and organization policies as MCP).
+* **Standalone background file mode** (zero GUI): ``angelo --file <path.blend> [--output <out.blend> | --in-place]
+  {status|tools|call <tool> '<json>'|batch '<json-array>'}`` runs worker-compatible direct tools in an isolated
+  ``Angelo --background`` process without opening Angelo's GUI (works even while Angelo is open; ``batch`` runs up to
+  32 calls in one worker so short ``o<n>`` handles and chained edits stay valid; read-only calls leave no extra files on
+  disk; ``--output`` refuses to overwrite existing files).
+* **Keyless CLI labels** without an app key keep ``status`` and ``session new`` only; ``call`` and ``tools`` against a
+  running Angelo return ``refused`` (exit 4) and are audited.
+
+``TOOLSET_VERSION`` is unchanged; ``AGENT_PROTOCOL`` is 2 (2.4.0).
 
 Purpose and non-goals
 =====================

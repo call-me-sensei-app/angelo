@@ -36,13 +36,43 @@ def _path(bone, key):
     return 'pose.bones["%s"]["%s"]' % (bpy.utils.escape_identifier(bone), bpy.utils.escape_identifier(key))
 
 
-def eligible(obj):
-    """([(bone, role)] the posing limit can go on, [bones skipped]): a marked bone qualifies when its parent is its
-    role parent's bone in the armature's whole role map, it inherits that parent's rotation, and Angelo's read-back
-    reads that very pair (``rig_twist.joint_bones``: the bone as its own joint, the parent as its own frame), so the
-    native limit and the read-back measure the same thing. Refuses
-    (``RigError("twist_range", bone)``) a marked bone whose stored range is unusable; a rig whose roles cannot be read
-    (more bones than are read) raises ``skeleton_facts.FactsError``, so nothing is decided from a failed scan."""
+def _rigify_control(obj, def_bone):
+    """Resolve the aligned animator-facing FK control bone for a Rigify ``DEF-*`` bone, or None."""
+    if not def_bone.startswith("DEF-") or not rig_twist.reads_controls(obj):
+        return None
+    org = "ORG-" + def_bone[4:]
+    pb_org = obj.pose.bones.get(org)
+    cand = None
+    if pb_org is not None:
+        for con in pb_org.constraints:
+            sub = getattr(con, "subtarget", "")
+            if con.type in ('COPY_TRANSFORMS', 'COPY_ROTATION') and sub and sub in obj.pose.bones:
+                if not sub.startswith(("tweak_", "MCH-", "ORG-", "DEF-")) and "_ik" not in sub:
+                    cand = sub
+                    break
+    if cand is None and org.startswith("ORG-spine"):
+        suffix = org[len("ORG-spine"):]
+        for guess in ("spine_fk" + suffix, "neck" if suffix == ".004" else ""):
+            if guess and guess in obj.pose.bones:
+                cand = guess
+                break
+    if cand is None or cand not in obj.data.bones:
+        return None
+    b_ref = obj.data.bones.get(org) or obj.data.bones[def_bone]
+    b_fk = obj.data.bones[cand]
+    if not b_fk.use_inherit_rotation:
+        return None
+    # Ensure local Y axes agree with the ORG joint read back by rig_twist so [min_y, max_y] matches.
+    dy = b_ref.matrix_local.to_3x3().col[1].normalized()
+    fy = b_fk.matrix_local.to_3x3().col[1].normalized()
+    if dy.dot(fy) < 0.99:
+        return None
+    return cand
+
+
+def _eligible_pairs(obj):
+    """([(target_bone, source_bone, role)], [bones skipped]): resolves direct bones on plain rigs and aligned FK
+    controls on Rigify rigs (driven from each marked ``DEF-*`` bone's twist properties)."""
     from .game_rig import role_map
     marked = rig_twist.marked(obj)
     if not marked:
@@ -50,18 +80,36 @@ def eligible(obj):
     roles = {r: n for r, n in role_map(obj)[0].items() if r != "Root" and n in obj.pose.bones}
     _, parent = rig_twist.tree(roles)
     ok, skipped = [], []
+    is_rigify = rig_twist.reads_controls(obj)
     for bone, role in marked:
         rig_twist._stored_range(obj.pose.bones[bone], bone, role)
         p = parent.get(role)
+        if roles.get(role) != bone or p is None:
+            continue
+        if is_rigify and bone.startswith("DEF-"):
+            ctrl = _rigify_control(obj, bone)
+            if ctrl is not None:
+                ok.append((ctrl, bone, role))
+            else:
+                skipped.append(bone)
+            continue
         data = obj.data.bones[bone]
-        same = (p is not None and rig_twist.joint_bones(obj, bone)[0] == bone
+        same = (rig_twist.joint_bones(obj, bone)[0] == bone
                 and rig_twist.joint_bones(obj, roles[p])[1] == roles[p])
-        if roles.get(role) == bone and p is not None and data.parent is not None and data.parent.name == roles[p] \
-                and data.use_inherit_rotation and same:
-            ok.append((bone, role))
-        elif roles.get(role) == bone and p is not None:
+        if data.parent is not None and data.parent.name == roles[p] and data.use_inherit_rotation and same:
+            ok.append((bone, bone, role))
+        else:
             skipped.append(bone)
     return ok, skipped
+
+
+def eligible(obj):
+    """([(bone, role)] the posing limit can go on, [bones skipped]): a marked bone qualifies when its parent is its
+    role parent's bone in the armature's whole role map and it inherits rotation, or on a Rigify-generated rig when
+    its aligned FK control bone is resolved from its ``ORG-`` joint. Refuses (``RigError("twist_range", bone)``) a
+    marked bone whose stored range is unusable."""
+    pairs, skipped = _eligible_pairs(obj)
+    return [(target, role) for target, _src, role in pairs], skipped
 
 
 def owned(obj):
@@ -134,7 +182,7 @@ def _drive(obj, bone, c):
             _variable(driver, obj, bone, name, guard_key, guard_fallback)
 
 
-def _make(obj, bone):
+def _make(obj, bone, source=None):
     pb = obj.pose.bones[bone]
     c = pb.constraints.new('LIMIT_ROTATION')
     c.name = NAME
@@ -142,7 +190,7 @@ def _make(obj, bone):
     c.owner_space = 'LOCAL'
     c.use_swing_twist_y = True
     c.use_limit_y = True
-    _drive(obj, bone, c)
+    _drive(obj, source or bone, c)
     _before_ik(pb, c)
 
 
@@ -151,20 +199,21 @@ def add(obj):
     stack (its name, settings and any extra drivers too, its own drivers restored if gone), a bone that gains one
     gets it before Angelo's IK, a bone no longer eligible loses it; nothing changes unless some bone qualifies.
     Returns ([bones limited], [bones skipped]). Refuses an unusable stored range before any change."""
-    ok, skipped = eligible(obj)
-    if not ok:
+    pairs, skipped = _eligible_pairs(obj)
+    if not pairs:
         return [], skipped
-    want, kept = {bone for bone, _ in ok}, set()
+    sources = {target: src for target, src, _ in pairs}
+    kept = set()
     for pb, c in owned(obj):
-        if pb.name in want and pb.name not in kept:
+        if pb.name in sources and pb.name not in kept:
             kept.add(pb.name)
-            _drive(obj, pb.name, c)
+            _drive(obj, sources[pb.name], c)
         else:
             _drop(pb, c)
-    for bone, _ in ok:
-        if bone not in kept:
-            _make(obj, bone)
-    return [bone for bone, _ in ok], skipped
+    for target, src, _ in pairs:
+        if target not in kept:
+            _make(obj, target, source=src)
+    return [target for target, _, _ in pairs], skipped
 
 
 def sync(obj):

@@ -23,7 +23,7 @@ Angelo does not hold this moment reads as unknown, never as a mismatch.
 """
 
 from . import managed_policy
-from .provider_registry import is_team
+from .provider_registry import GENAI, is_mcp, is_team, spec_for
 
 
 def _ui():
@@ -41,20 +41,24 @@ def _endpoints():
     return endpoint_ui
 
 
-def personal_refusal_now():
+def personal_refusal_now(group=None):
     """Why the managed policy refuses stored (personal) connections now (a ``Text``), or None: THE eligibility rule.
     Every surface that offers, shows, explains or runs a personal connection asks this (or ``personal_allowed``),
     never ``Policy.team_only``, which stays true after a required team sign-in has succeeded (2.2.0 final audit:
     RequireTeamSignIn with AllowPersonalConnections kept the welcome on the team alone while signed in)."""
     policy = managed_policy.current()   # The team is asked only when the policy requires its sign-in.
-    return managed_policy.personal_refusal(policy, policy.require_team_sign_in and _team().signed_in())
+    return managed_policy.personal_refusal(policy, policy.require_team_sign_in and _team().signed_in(), group=group)
 
 
-def report_refusal(operator):
+def report_refusal(operator, group=None):
     """At a personal connection's sign-in, key or save, before anything changes: the one rule's refusal reported as a
     WARNING with ``{'CANCELLED'}``, or None. Never an ERROR: ``bpy.ops`` raises on one, and a modal that called the
     operator (AI Providers' page and sheet, the chat) loses its handler (2.2.0 final audit, review r4)."""
-    refusal = personal_refusal_now()
+    if group is None:
+        cid = getattr(operator, "connection_id", "")
+        rec = _ui().connections().records.get(cid) if cid else None
+        group = spec_for(rec["mode"])["group"] if rec else getattr(operator, "group", None)
+    refusal = personal_refusal_now(group)
     if refusal is None:
         return None
     from .display_text import shown
@@ -62,9 +66,14 @@ def report_refusal(operator):
     return {'CANCELLED'}
 
 
-def personal_allowed():
+def personal_allowed(group=None):
     """Whether the managed policy lets stored (personal) connections be used now (``personal_refusal_now``)."""
-    return personal_refusal_now() is None
+    return personal_refusal_now(group) is None
+
+
+def personal_media_allowed():
+    """Whether personal Media Studio / Generation Flows keys are allowed by the effective policy."""
+    return personal_refusal_now(GENAI) is None
 
 
 def personal_forbidden():
@@ -92,6 +101,15 @@ def mode_key_usable(mode, keys=None):
     return mode in LEGACY_KEY_MODES and bool(keys.get(mode)) and personal_allowed()
 
 
+def personal_media_forbidden():
+    """Whether the policy is known to forbid personal Media Studio / Flows connections now."""
+    if personal_forbidden():
+        return True
+    policy = managed_policy.current()
+    return (not policy.allow_personal_media_connections
+            and "allow_personal_media_connections" not in getattr(policy, "awaiting_sign_in", ()))
+
+
 def end_refused(ui):
     """While the policy is known to forbid personal connections (``personal_forbidden``), what runs on them ends, as
     a removed connection's does: every worker's personal children end now, a closed chat's and a mode's own key's
@@ -102,6 +120,9 @@ def end_refused(ui):
     ``mode_key_usable``)."""
     from . import antigravity_provider   # Individuals only (gemini_subscription): a team sign-in or policy ends it.
     antigravity_provider.end_ineligible()
+    if personal_media_forbidden():
+        from . import mcp_sessions
+        mcp_sessions.end_all(clear_sessions=True)
     if not personal_forbidden():
         return 0
     from . import codex_runtime, runtime_bindings
@@ -118,18 +139,27 @@ def collaborators_allowed():
     return managed_policy.current().allow_collaborators
 
 
+def _admitted_stored():
+    if not personal_allowed():
+        return {}
+    records = _ui().connections().records
+    if personal_media_allowed():
+        return records
+    return {identity: rec for identity, rec in records.items() if rec.get("group") != GENAI}
+
+
 def connection_records():
     """Stored connections the policy allows, plus the signed-in organization's virtual ones (team connections and
     its custom endpoints, ``endpoint_ui``), which the policy never refuses as personal, and the person's own model
     servers (``personal_endpoint_ui``), which it does."""
     personal = personal_allowed()
-    return {**(_ui().connections().records if personal else {}), **_team().records(), **_endpoints().records(),
+    return {**_admitted_stored(), **_team().records(), **_endpoints().records(),
             **(_personal_endpoints().records() if personal else {})}
 
 
 def find_connection(identity):
     personal = personal_allowed()
-    record = _ui().connections().records.get(identity) if personal else None
+    record = _admitted_stored().get(identity) if personal else None
     record = record or _team().find(identity) or _endpoints().find(identity)
     return record or (_personal_endpoints().find(identity) if personal else None)
 
@@ -148,6 +178,10 @@ def scope_digest(connection_id):
             return _team().binding(record).scope_digest()
         except (ValueError, RuntimeError):
             return None
+    if is_mcp(record["mode"]):
+        from . import mcp_sessions
+        handle = mcp_sessions.token_handle(connection_id)
+        return handle.scope_digest() if handle is not None else None
     try:   # A stored key no request could send (empty, spaces, control characters, wrong issuer) binds nothing.
         key = clean_key(_ui()._memory_keys.get(connection_id, ""), mode=record.get("mode"))
     except ValueError:
@@ -161,17 +195,26 @@ def _personal_endpoints():
 
 
 def generation_health():
-    """Connection health for Media Studio, by id: API-key checks and usable team connections."""
-    return {**_ui()._api_connections.results, **_team().health_results()}
+    """Connection health for Media Studio, by id: API-key checks, MCP sessions, and usable team connections."""
+    from . import mcp_sessions
+    return {**_ui()._api_connections.results, **mcp_sessions.health_results(), **_team().health_results()}
 
 
 def generation_binding(connection_id):
-    from .generative import bind_generation
+    from .generative import bind_generation, bind_mcp_generation
     record = find_connection(connection_id)
     if not record:
         raise ValueError("The generation connection is unavailable; open AI Providers")
     if is_team(record["mode"]):
         return _team().binding(record)
+    if is_mcp(record["mode"]):
+        from . import mcp_sessions
+        from .ui_text import n_
+        handle = mcp_sessions.token_handle(connection_id)
+        health = mcp_sessions.health_results().get(connection_id)
+        if handle is None:
+            raise ValueError(n_("Sign in to this MCP connection in AI Providers before using it"))
+        return bind_mcp_generation(record, health, handle, handle.scope)
     ui = _ui()
     return bind_generation(record, ui._memory_keys.get(connection_id, ""), ui._api_connections.results.get(connection_id))
 

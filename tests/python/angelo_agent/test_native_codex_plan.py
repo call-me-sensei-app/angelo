@@ -139,7 +139,8 @@ class StrictSchemaContractTests(unittest.TestCase):
         first = json.dumps(output_schema(), separators=(",", ":"))
         codex_plan._documents.cache_clear()
         self.assertEqual(json.dumps(output_schema(), separators=(",", ":")), first)
-        self.assertIs(output_schema(), output_schema(), "every turn of a thread sends the same object")
+        self.assertEqual(output_schema(), output_schema(), "every turn of a thread sends an identical schema")
+        self.assertIsNot(output_schema(), output_schema(), "fresh copy per call isolates the cached schema")
 
     def test_size_stays_within_its_budget(self):
         """Every request of a plan thread carries it (cached after the first): growth is a decision.
@@ -175,7 +176,11 @@ class StrictSchemaContractTests(unittest.TestCase):
         39,740 -> 40,078 (measured 40,053 B, +338 B): 18 kind names the later Wave 4-5 merges added to the deferred
         list (anime character kit, create_lathe/create_sweep, mesh_cleanup/mesh_bridge_fill, material_pbr_preset,
         scene_studio_setup, object_place_on_surface/object_arrange, body_pose, root_motion_extract, rig_retarget,
-        anim_layer); their arguments stay deferred. The cap is strict_plan_vectors.OUTPUT_SCHEMA_CAP.
+        anim_layer); their arguments stay deferred.
+        40,078 -> 40,240 (measured 40,220 B, +167 B): 7 deferred v2.4.0 action kind names (cloth_refit_avatar,
+        cloth_refit_clipping_fix, cloth_refit_export_toggle, stylized_hair_braid, stylized_hair_highlight,
+        stylized_hair_panel, stylized_hair_wall); their arguments stay deferred. The cap is
+        strict_plan_vectors.OUTPUT_SCHEMA_CAP.
         """
         self.assertLessEqual(len(json.dumps(output_schema(), separators=(",", ":"))), OUTPUT_SCHEMA_CAP)
 
@@ -807,7 +812,7 @@ class CodexPlanTurnTests(PlanTurnFixture):
         self.assertEqual(self.run_turns([("message", self.plan_text(program()))]), "completed")
         (start,) = self.starts()
         # Signed out (no team account in host tests): every tool but the team family.
-        self.assertIs(start["outputSchema"], output_schema(frozenset(TOOL_MAP) - TEAM_NAMES))
+        self.assertEqual(start["outputSchema"], output_schema(frozenset(TOOL_MAP) - TEAM_NAMES))
         self.assertEqual([name for _, name, _ in self.dispatched], ["angelo_scene_program"])
         self.assertTrue(self.dispatched[0][0].startswith("codex-plan/"))
         rows = self.c.state["messages"]

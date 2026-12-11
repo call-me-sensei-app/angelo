@@ -2503,14 +2503,16 @@ static bool collect_block_embedded_links(const ID *block,
     return false;
   }
   /* Material pointers live in a Mesh RNA collection skipped above for topology speed. */
-  short *totcol_p = BKE_id_material_len_p(const_cast<ID *>(block));
-  Material ***matar_p = BKE_id_material_array_p(const_cast<ID *>(block));
-  if (totcol_p != nullptr && matar_p != nullptr && *matar_p != nullptr) {
-    const short totcol = *totcol_p;
-    Material **matar = *matar_p;
-    for (short i = 0; i < totcol; i++) {
-      if (matar[i] != nullptr) {
-        out_links.append(&matar[i]->id);
+  if (OB_DATA_SUPPORT_ID(GS(block->name))) {
+    short *totcol_p = BKE_id_material_len_p(const_cast<ID *>(block));
+    Material ***matar_p = BKE_id_material_array_p(const_cast<ID *>(block));
+    if (totcol_p != nullptr && matar_p != nullptr && *matar_p != nullptr) {
+      const short totcol = *totcol_p;
+      Material **matar = *matar_p;
+      for (short i = 0; i < totcol; i++) {
+        if (matar[i] != nullptr) {
+          out_links.append(&matar[i]->id);
+        }
       }
     }
   }

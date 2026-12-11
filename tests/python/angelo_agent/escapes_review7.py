@@ -70,13 +70,19 @@ def hard_links_are_another_name(run, check, plain):
     owned_paths.own(made)   # A folder Angelo made: what is inside it was writable to Angelo.
     linked = os.path.join(made, "notes.txt")
     outcome = run("import os\nos.link(PERSON, LINKED)\n", PERSON=person, LINKED=linked)
+    refused_made = outcome.get("refused") is not None and not os.path.lexists(linked)
+    if refused_made:   # S1 refuses script hard-link creation directly; also prove owned_paths refuses an existing link.
+        os.link(person, linked)
     in_made = os.path.lexists(linked) and owned_paths.may_write(linked)
     named = os.path.join(tempfile.mkdtemp(prefix="review7-named-", dir=str(plain)), "report.txt")
     owned_paths.vouch(named)   # The person named it (it did not exist yet).
-    run("import os\nos.link(PERSON, NAMED)\n", PERSON=person, NAMED=named)
+    outcome_named = run("import os\nos.link(PERSON, NAMED)\n", PERSON=person, NAMED=named)
+    refused_named = outcome_named.get("refused") is not None and not os.path.lexists(named)
+    if refused_named:
+        os.link(person, named)
     at_named = os.path.lexists(named) and owned_paths.may_write(named)
     check("a_hard_link_into_a_made_folder_is_refused", os.path.lexists(linked) and not in_made, (outcome, in_made))
-    check("a_hard_link_at_a_named_name_is_refused", os.path.lexists(named) and not at_named, at_named)
+    check("a_hard_link_at_a_named_name_is_refused", os.path.lexists(named) and not at_named, (outcome_named, at_named))
 
 
 def angelo_writers_are_checked_at_the_operator(run, check, plain):

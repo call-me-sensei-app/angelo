@@ -24,9 +24,9 @@ Every place Angelo offers to run agent scripts without asking (the script card's
 allow, Trust scripts for this chat, the Always allow scripts switch in Preferences and in AI Providers) says that
 scripts run with your access and links here. An agent script can reach:
 
-* **Your scene, and files your later writes make or remove.** A script reads and changes the open scene. A render, bake or save you start later writes where data
-  the script set points, and a delete you start (Delete Asset, a bake's or cache's clear) removes what such data
-  names ("Known limits in 2.0.0" lists how).
+* **Your scene, and files your later writes make or remove.** A script reads and changes the open scene.
+  Changes the guard cannot tag can steer your later render, bake, save or delete. The routes are listed under
+  "Known limits in 2.0.0".
 * **Files other apps run or read.** After you connect an AI app, a script can rewrite that app's MCP settings file;
   an engine asset Angelo opened for its editor can be overwritten the same way.
 * **Your documents, with no Angelo window open.** When an external app has Angelo run a script headless, the script
@@ -111,9 +111,11 @@ decides with lives in Python.
   * ``grant_guard.script_running()`` (operators, widening settings);
   * ``grant_guard.inside_agent_code()`` (the entries);
   * the authority's ticket minting.
-* **The Python stand-in.** ``script_confinement``, ``script_confinement_hook`` and their siblings implement the
-  same rules in Python. They run only where ``_bpy._angelo_guard`` is absent (the host tests, a build without it),
-  and they can be undone by a script written to walk closures.
+* **The Python stand-in.** ``script_confinement_hook`` uses resolved paths and the generic ``STARTUP`` reason for
+  registered startup places. It runs where ``_bpy._angelo_guard`` is absent and its closures can be walked. Its
+  work-folder rule and inner rules mirror C's (``write_roots_standin``, :doc:`write_roots`). C adds file
+  identities, operation-aware moves and Blender's tagged writers. The native verdict and writer tests require the
+  compiled guard.
 
 What a confined script is refused
 ---------------------------------
@@ -124,6 +126,7 @@ translated (``activity_text.friendly_error``; every catalogue has it):
 
 * "An agent script can't open Angelo's private settings, keys, approvals or connection records."
 * "An agent script can't change what Angelo loads at startup."
+* "An agent script can't change files your system, your shells or other programs run on their own."
 * "An agent script can't start other programs. Ask the person to run it, or to approve it as its own step outside
   the script."
 * "An agent script can't load native code."
@@ -196,6 +199,10 @@ handed to a script.
    * every path property of a confined operator call, a file browser's name list joined to its folder, and the
      file ``text.save``, ``image.save`` and a still or animation render write from context.
 
+   The file gate requires a ``BLI_FileOperation`` and mode at each call. Direct image, movie and proxy output
+   supply ``CreateFile`` and ``0666``. Sequencer input supplies ``Read`` and zero. Blender's stream and
+   descriptor operations derive their intent from the flags and use the creation or copy mode where applicable.
+
    Paths are resolved as the system resolves them, then compared by key and by folder identity
    (``bpy_angelo_guard_confine_paths``, with its gtest):
 
@@ -222,11 +229,21 @@ handed to a script.
    nor, inside a chat's own folder, a folder holding one with a private name (a native CLI profile's). The
    registered folders are recognized by their identity too, however the path is spelled and wherever Angelo's own
    code moved them; a private name counts where it is private, below a chat's own folder. This covers Python's moves
-   (``os.rename``, ``os.replace``, ``shutil.move``, ``pathlib``), Blender's own and moving to the trash;
-   ``shutil.move`` is refused before it would fall back to a copy. Moving a protected folder itself, or anything
-   inside one, is refused as a write there. A protected folder's name keeps protecting its path for the rest of
-   the session even if the folder is removed, so the folder above it stays where it is until Angelo restarts; a
-   background job's staging folder is protected only while it is registered with the confinement.
+   (``os.rename``, ``os.replace``, ``shutil.move``, ``pathlib``), Blender's own and moving to the trash.
+   A move onto a destination that would contain a registered startup or tool-output place is refused even if
+   that destination is missing. ``shutil.move`` checks the source's basename inside an existing destination
+   directory before its rename or copy fallback. Blender's ``BLI_rename``, ``BLI_rename_overwrite`` and
+   ``BLI_path_move`` pass the paths they will use to the same preflight. A Git checkout or package project
+   can move intact with its conventional startup names. The walk refuses a descendant that would acquire a
+   startup name at the effective destination. The startup entries themselves stay held and the trash route
+   still checks the names it carries. A move also checks independently registered folders and Git targets owned
+   from outside the moved tree. A confined move carrying conventional startup entries uses a single
+   filesystem rename. Both ``shutil.move`` and Blender's native mover return a rename failure before any
+   destination copy. This applies to distinct devices and to separate mounts that report the same device.
+   Moving a protected folder itself, or anything inside one, is refused as a write there. A protected folder's
+   name keeps protecting its path for the rest of the session even if the folder is removed, so the folder above
+   it stays where it is until Angelo restarts; a background job's staging folder is protected only while it is
+   registered with the confinement.
 
    **Each chat's own folder is open to that chat's scripts alone.** A chat whose document is unsaved works in
    ``<state>/workspaces/<chat id>`` (``chat_workspace``), inside the private state folder. ``run_confined`` is asked
@@ -246,7 +263,8 @@ handed to a script.
    * a folder below it named like a native CLI profile (``claude-profile``, ``codex-profile``).
 
    Only the folder's own spelling opens it: another spelling of it is judged as the private folder, so it fails
-   closed. A chat's folder is a root itself for the record (``Folders::compactable``): it is never recorded whole.
+   closed. Writes also have to pass item 2. A chat's folder is a root itself for the record (``Folders::compactable``):
+   it is never recorded whole.
 
    **The chat comes from the code that runs, never from the thread alone** (the break-it of 20b6e6f205f, MUST-1).
    Every agent code object keeps the chat whose code made it (``code_chats``, beside ``counted_codes`` in
@@ -353,8 +371,60 @@ handed to a script.
    Recently Deleted entry as an unknown part (it never removes it); the files stay where 2.2.0 put them. Measured cost: see
    `Each chat's own folder: cost`_.
 
-2. **Startup folders, for changes.** These are Blender's user config (``userpref.blend``, ``startup.blend``), the
-   user script, add-on, preset and extension folders, the script directories in Preferences, and the app's own
+2. **Writes in the chat's work folders.** Confined writes, including Blender's writes on a script's behalf,
+   use the same native check. The opened parent's identity chain must lead to one of the chat's published
+   folders. In order, these are the chat workspace, the folder of a document the person opened or saved, the
+   chat's write grants, temporary folders, folders named by the person, folders derived from the person's
+   project paths, and Preferences asset libraries. A typed or picked writer path can authorize its exact
+   destination. A typed vouch also keeps its property scope for tagged writers. Derived and non-recursive
+   roots cover direct entries. A missing folder conveys no independent authority. A recursive root can
+   already cover paths below a missing folder in its own tree.
+
+   The filesystem root and folders at or above home, Documents, Desktop, Downloads or a platform config
+   base are non-recursive. A folder inside a config or program base is also non-recursive. Examples include
+   ``XDG_CONFIG_HOME``, ``~/Library`` and ``%APPDATA%``. Roots with a hidden entry in their path are dropped,
+   including folders Windows marks hidden or system (a volume root's own attributes never count). A root whose
+   identity no longer matches its publication conveys no authority. These exclusions apply to every root a person
+   or a document names (document, grant, named, derived, library, vouched). Angelo's own roots, the chat
+   workspace and temp, are exempt from the hidden and config exclusions, because Angelo chooses where they live,
+   often below a hidden or config folder (``~/.config`` on Linux, ``~/Library`` on macOS, ``AppData`` on Windows).
+   They are not exempt from the rest: a temp folder at or above home stays non-recursive. The inner rules below
+   apply inside every root, and hidden components (dot names and Windows' attribute) are judged below the matched
+   root only.
+
+   Inside a root, scripts cannot change hidden entries, any part of ``.git``, Git hook names, program and
+   loader suffixes, files with execute bits, or regular files with more than one hard link. A script may remove a
+   hidden regular data file (Finder's ``.DS_Store``, Windows' ``Thumbs.db``), alone or with its folder, since
+   removing data plants nothing that runs; never ``.git``, a link or an executable. The check folds
+   protected names and uses the existing Windows path resolution for alternate spellings. Both endpoints
+   of a move are writes. A tree carrying protected entries can move by a single filesystem rename when
+   both endpoints pass. A failed rename stops before a copy. The platform trash chooses its own destination,
+   so a confined script uses a checked delete or move instead.
+   An ordinary project data file inside a work folder can still contain code that another application interprets.
+
+   ``_bpy._angelo_guard.set_write_roots(chat_id, roots)`` atomically publishes a numbered immutable snapshot.
+   Each admitted run pins the union of its chat and the shared roots, published for the empty chat ID.
+   A call key takes the form ``<chat>/<call>``. Without a chat snapshot the run has only the shared roots.
+   On the main thread, no cached ``derived`` or ``library`` snapshot is trusted: before admitting a write through a
+   ``derived`` or ``library`` root, the guard verifies directly against current live Blender data (``G_MAIN`` and
+   ``U``) that a live, person-authored source still names that folder. Deferred Python work and main-thread WM job
+   callbacks carry the originating pin and validate live on use. When a background writer job starts on the main
+   thread (a confined script's render/bake/cache job, or the person's own render/bake over agent-set data), the main
+   thread publishes a job-scoped verified root set for that job; the background job writes only there for its
+   lifetime so unrelated main-thread edits never invalidate or block it. Narrowing takes effect for live
+   main-thread pins at the next guarded operation. Widening takes effect at the next entry. A callback invoked inside
+   another run uses the authority common to both pins.
+
+   For a write the allow-list refuses, ``judge_path(path, write=True)`` returns ``outside``. The agent reads
+   ``script_confinement.OUTSIDE``. The native refusal feed keeps the last 16 entries for the person, latest
+   last, with the call key, nearest existing directory, its identity, and whether a grant can help and can
+   be recursive. Inner-rule refusals and hidden or config folders cannot be granted through the card.
+   Publication and reading the feed are both refused while confined. See :doc:`write_roots` for collection
+   and the grant card.
+
+   **Startup folders, for changes.** The registered holds also apply. They cover Blender's user config
+   (``userpref.blend``, ``startup.blend``), user scripts, add-ons, presets and extensions, script directories in Preferences,
+   and the app's own
    folders. A script may read them. Python's bytecode cache (``PYTHONPYCACHEPREFIX``, set by a release) is one too: what
    Python loads for installed modules, so scripts can't change it. Only its mirrors of the installed folders
    (``pycache_mirrors``, named by importlib's own ``cache_from_source``) count as installed: an installed source's
@@ -366,11 +436,45 @@ handed to a script.
    executable). Angelo starts another Angelo as that executable itself, never through the launcher's shell, whose
    programs C would not have checked (``app_launch``).
 
-   So are the places the operating system or a shell runs later on its own (``os_startup``): shell startup files,
-   macOS ``LaunchAgents``, the Windows Startup folder, a Linux desktop session's own places from their
-   specifications (``linux_session_startup``: XDG autostart, systemd user units and ``environment.d``, D-Bus session
-   services, desktop entries and ``mimeapps.list``, the X session scripts, ``~/.pam_environment``, KDE Plasma's
-   ``env`` and ``shutdown`` scripts), and the user's Python site-packages (``usercustomize`` and ``.pth`` files run in every Python). And the audio stack's per-user
+   So are the fixed places the operating system, a desktop session and the shells read to run code on their own
+   (``script_confinement_startup.os_startup``, the 2.0 list: login items and LaunchAgents, shell startup files,
+   Python's user site, the Windows Startup folder, the Linux session's autostart, systemd, D-Bus, desktop entries
+   and X session scripts). ``install_app`` hands them to C as the sixth ``add_roots`` argument, so they refuse with
+   their own reason (``OS_STARTUP``). Under the work-folder rule (item 2) they are a backstop inside a work folder:
+   outside the work folders every write is refused anyway.
+
+   In 2.3.0 the home-wide discovery of further startup places (shell sources, PATH command folders, program and
+   loader inventories, scheduled tasks) and the per-repository Git policy (configuration, includes, ``hooksPath``,
+   watchers) were retired. The allow-list and its inner rules (hidden entries, all of ``.git``, Git's hook names,
+   code and loader suffixes, execute bits) replace them by construction. Known limits:
+
+   * A repository's configuration can ``[include]`` a visible file inside a work folder. That file is not held.
+   * A derived or named folder that does not exist yet (Blender's default output ``/tmp\``, ``C:\tmp`` on
+     Windows) is no root until it exists. The refusal points the agent at its workspace.
+   * Copying a folder that holds hidden files (Finder's ``.DS_Store``) into a work folder fails for those files.
+     A script can copy with ``shutil.ignore_patterns(".*")``. Removing hidden data files is allowed.
+   * ``judge_path(path, write=True)`` from a confined script records a refusal for the card, as a real write would.
+   * The native code of the retired home-wide discovery and per-repository Git policy is still built. The write judge
+     skips the retired Git policy (``trace.git = nullptr``), though opening a workspace or settling a document still
+     calls ``register_git_roots()``, which seeds the Git cache and walks ancestry.
+   * A writer's work on a thread with no job and no confinement (a depsgraph task during a script's ``frame_set``)
+     is judged as the person's: against every chat's work folders rather than the run's own. It stays inside
+     published work folders but can cross chats.
+   * The removal of a hidden data file is judged on its folders when spelled through its real path. Spelled through
+     a link (``/tmp`` on macOS), a hidden data folder inside a tree, and a move to the trash of a tree holding one
+     stay refused (fail closed).
+   * A volume root is told by its length (``C:\\``). A volume mounted in a folder, or one without a drive letter,
+     can report its root Hidden|System at a longer path: document and grant roots on it are then dropped (fail
+     closed).
+   * ``.git`` is matched case-insensitively in ASCII only: an HFS+ spelling with ignorable characters can be removed
+     as a data file (removal only, never creation).
+   * The person's own render or bake refused outside every work folder is reported by its job, never as a card.
+   * Mid-job revocation for background writers: a background writer receives its verified root set from the main
+     thread when the job starts and writes only there for its lifetime (so unrelated main-thread edits do not block
+     it). A revocation made while that job is already running takes effect at the next main-thread write decision
+     and on the next job started, not mid-job.
+
+   The startup places also include the audio stack's per-user
    configuration, read when a sound device opens: ALSA's ``~/.asoundrc``, ``~/.asoundrc.asoundconf`` and
    ``$XDG_CONFIG_HOME/alsa``, OpenAL Soft's ``~/.alsoftrc`` and ``alsoft.conf`` (``alsoft.ini`` on Windows),
    PulseAudio's ``$XDG_CONFIG_HOME/pulse`` and legacy ``~/.pulse``, PipeWire's ``$XDG_CONFIG_HOME/pipewire`` and
@@ -1084,13 +1188,9 @@ holds, whatever its Python state says. On top of that, the code around a script 
   by C's change record or the locations Angelo's writers may use. A writer judges a write when a script set an input,
   supplied its location data or started its job inside a script region (``bpy_angelo_guard_confine_writers.cc``). A person's job on the
   person's own data writes as before, whatever the agent does meanwhile. A judged writer asks
-  ``BPY_angelo_guard_output_allowed`` with the path it is about to write and the property it read it from: a place
-  C allows, what the person typed into that very property (a typed pattern covers its own expansions: ``#`` frames,
-  ``{name}`` values, and frame digits and an extension after its last part, never another name or folder), or a NEW
-  file below the folder of the document the person last opened or saved themselves (never one a script's turn
-  opened or saved) or the folder of a file the person named, which C makes there (each missing
-  folder too, following no link, named as written) and records as Angelo's, so its own later frames are rewritten,
-  never an existing file of the person's. A string that is no path (a name, a view's suffix) may be joined into
+  ``BPY_angelo_guard_output_allowed`` with the expanded path and the property it read it from: the write uses
+  the work-folder check in item 2 (or an exact vouch for its own property), plus per-chat steering and
+  confirmation checks for tagged writers. A string that is no path (a name, a view's suffix) may be joined into
   one, so a confined thread can't set one that leads out of where it is joined (a ``..`` part, a leading separator,
   a drive, a share); a ``/`` inside a name only goes down, and its write is judged anyway. ``Text.filepath`` is a
   file path property. Records last for the process. A templated output Angelo's code renders is judged by what it
@@ -1183,9 +1283,14 @@ its re-read of f9f24cc6ffd, round 3: "the data decides, not the place").
   made them, and a person's job is never judged because an agent's job runs beside it. A write whose job is unknown
   (agent code writing for itself, a thread no job made) is judged by its inputs alone; a path agent code passed
   itself was judged where it passed it, and the file gate judges that write.
-* **What a judged write must be.** One Angelo's output may take for the property it was read from
-  (``BPY_angelo_guard_output_allowed`` with the tag): what the person typed into that very property; then Angelo's
-  own folders, what it made, or a new file below an anchor C accepts.
+* **What a judged write must be.** The expanded path passes the same work-folder and startup checks as a
+  direct script write (item 2), plus per-chat steering and typed confirmation checks where applicable.
+  ``BPY_angelo_guard_output_allowed`` receives the tag for an exact typed vouch. Writers on evaluated data
+  supply the original property. A captured WM job or synchronous ``OwnJob`` supplies its originating frozen pin,
+  including when its work reaches the writer's task pool or runs under a ``RefusalScope``. A tagged write with
+  no attributed invocation uses shared roots. ``BPY_angelo_guard_folder_allowed`` requires recursive authority
+  and checks existing children before a writer uses the folder as a unit. The writer reports refusals through
+  its failed-write path.
 * **A path a script set never leads where the script could not write** (the review of 9533c52a698, SHOULD-1).
   Each declared RNA instance keeps a 64-bit fingerprint of every value a confined script stored there, each with
   the chat that stored it, so a matching value follows its setter through Undo and Redo however many values came
@@ -1629,8 +1734,9 @@ What is not covered (residual risk)
 * **A module a script reloads** gets back what it held at the region's end where the reload replaced code (a reload
   defines nothing: the script can seed the namespace it runs in), and so does a namespace a script had the import
   system's internals run an installed module's file into. (Route: Angelo's own running state, until it restarts.)
-* **The Python stand-in** (host tests, a build without the C module) implements the path, program, network and
-  journal rules, not provenance: its closures can be walked. (Not a route: test-only.)
+* **The Python stand-in** (host tests, a build without the C module) exercises a subset of the path, program,
+  network and journal rules. Its closures can be walked. See "The Python stand-in" above for startup coverage.
+  (Not a route: test-only.)
 
 * **Audio servers on Linux.** Opening sound (a speaker, a sound strip, playback) has the audio library
   connect to JACK or PulseAudio, which can start that server for the person's session: a program a script did not
@@ -1887,13 +1993,14 @@ Fixed in 2.1.0 (found by review after 2.0.1 shipped; each was in 2.0.0 and 2.0.1
   for it (``BLI_copy`` copies a link's content, ``BLI_create_symlink`` is compiled out); a link the person, Angelo's
   own unconfined threads or another process makes while a region runs is seen at the next region, exactly as before
   (the old clear on every C write never saw those either: they make no C write through the gate); what another
-  process changes between the check and the call is the race of every check before a call (above). A traceback
+  process changes between a pathname preflight and the call can affect the file that call opens. POSIX
+  ``BLI_open`` writes use a verified directory descriptor and check the opened leaf as described above. A traceback
   Angelo formats after the script stats the code's file name, which a script can set (``compile(...,
   r"\\host\s\x.py")``): data a script left, the class below.
   Nothing a script does makes a link appear at a path another operation already judged (M6): a confined move or
   rename of a folder that holds a link at any depth is refused, as is moving a link itself, so no confined move
   can put a link where a judged, lazy or derived path (an image's pixels read later, a UDIM tile, a cache, a
-  native library's open) will be read; no lock is held between a judge and its open. The walk follows nothing
+  native library's open) will be read. The tree walk follows no links
   (``bpy_angelo_guard_confine_tree``): a symbolic link, a name-surrogate reparse point (junction, mount point, WSL link;
   a cloud placeholder or deduplicated file is not one) or another file system mounted inside refuses the move, and so
   does a tree of more than 100000 entries or nested more than 128 deep (about 30 ms for 100000 on macOS, warm) or
@@ -2228,9 +2335,11 @@ checkbox turns it off, and every reader agrees: preference, C's flag, the saved 
 Tests
 -----
 
-* ``test_native_script_confinement``: every attack class, in a fresh interpreter, against the Python stand-in and
-  Angelo's real private-folder registry. ``test_native_script_confinement_wiring`` pins that every native gate
-  is wired.
+* ``test_native_script_confinement``: the Python stand-in's shared confinement checks in a fresh interpreter
+  using Angelo's private-folder registry.
+* ``test_native_script_confinement_wiring`` and ``test_native_protected_moves`` pin the native gate wiring.
+  They follow the operator ownership check into ``writer_refusal`` and verify the typed move and copy operations.
+  A POSIX copy checks the source mode it will apply before it opens or changes the destination.
 * ``test_blender_confinement_attacks``: the same attacks against the C confinement in the app, and the module's
   surface.
 * ``test_blender_script_confinement``: operators, timers, draw handlers, handlers, driver functions and load-time
@@ -2240,10 +2349,44 @@ Tests
 * ``test_native_confinement_pycache_trust``: only the cache prefix's mirrors of installed folders are trusted.
 * ``test_blender_confinement_escapes``: every trigger that runs code later × every carrier (break-it 2026-11-15),
   each payload reporting ``confined()``; class attributes, forged definitions, SQLite, saved load-time texts, held
-  descriptors, the OS startup locations; ordinary code that must still run (``namedtuple`` defaults, ``asyncio``,
+  descriptors, the OS startup locations, a systemd mask and ``/dev/null``, Git hooks and includes, linked checkouts,
+  Git prewarming at document load and save, a document opened after registration with a login helper in
+  its folder, protected CONFIG beside a chat workspace, and a tagged fluid bake beside a startup folder on a
+  Mantaflow build. The fluid probe checks absolute and Blender-relative paths that sanitize to held directories
+  and verifies both baking and baked flags after the refusal.
+  The cross-mount probe runs through the native suite runner via ``confinement_startup_moves.py``. Set
+  ``ANGELO_STARTUP_TEST_SECOND_VOLUME`` or ``ANGELO_STARTUP_TEST_SAME_DEVICE_MOUNT`` to a writable local
+  destination root. Its control verifies the device IDs and an actual cross-mount rename failure. The
+  confined ``shutil.move`` must return the same error with its source intact and the destination absent.
+  An unavailable mount layout is recorded with its reason.
+  The writer fixture publishes a document folder as a work folder, then saves a blend file, renders, exports GLB and
+  STL, unpacks a PNG through ``BLI_open`` and copies an OBJ texture through Blender's native sidecar writer inside
+  it. It checks ordinary outputs, and that an executable keeps its contents and mode through Python opens and copies
+  and the native sidecar copy.
+  Ordinary code still runs (``namedtuple`` defaults, ``asyncio``,
   ``unittest.mock``, a thread pool, sqlite, operator and property registration). Its inventory classifies every
   extension module the app bundles and every module built into it, and fails on one nobody classified.
-* gtests: ``bpy_angelo_guard_confine_paths_test`` (aliases, descriptors, case, families) and
+* ``test_blender_context_folder_script_gui`` exercises the real attachment and script approval routes. It checks
+  the first external write after attachment and after a Git config edit through an already prepared confined
+  callback. It checks a nested checkout's include from the attached container and verifies the hook entry,
+  its separate backing file and a successful README write. Explicit revocation and chat deletion reach both
+  policies. The already prepared callback and the file-tool policy both observe revocation on successive
+  ticks while a real agent-started modal remains registered. The suite checks the final empty inventory.
+* Native gtests include ``bpy_angelo_guard_confine_paths_test`` (startup aliases, writer verdicts,
+  POSIX descriptor writes after a directory-link or leaf replacement, partial publications, case and families),
+  ``bpy_angelo_guard_confine_startup_boundary_test`` (installed runtime holds, selector precedence, conventional
+  checkouts, future loader entries and a retargeted alias at cached publication),
+  ``bpy_angelo_guard_confine_startup_test`` (PATH declarations, backing prefixes, systemd masks,
+  work-tree links, registration counts, identity lifetime and ordered path lookups),
+  ``bpy_angelo_guard_confine_git_test`` (Git path resolution, retention across eviction, backing aliases,
+  global inputs, config invalidation and write timing), ``ConfinementGitPublication`` (watch loss, nested
+  checkout inventory, managed inputs, command tokens, subscribed inputs retained at scan limits, owner
+  retirement, equivalent parent spellings, atomic boundary publication and current hook origins), Windows
+  ``ConfinementGitCloudFiles`` and ``ConfinementScheduledTasks`` (unresolved principal and target retention),
+  and ``ConfinementStartupTiming`` (R2 comparison),
+  ``bpy_angelo_guard_confine_moves_test`` (native move sources and destinations, same-device and distinct-device
+  cross-mount rename failures, and existing-command byte and mode invariants at native stream, descriptor and copy
+  entry points) and
   ``bpy_angelo_guard_sha256_test`` (FIPS 180-4 vectors).
 * ``test_native_chat_workspace_delete`` and ``test_blender_chat_folder_attacks`` cover workspace retention through
   save, deletion, document changes and expiry. The host suite covers retry after a failed flush and the first
@@ -2271,6 +2414,66 @@ Tests
 
 Cost
 ----
+
+The ``startup_registration`` receipt from ``test_blender_confinement_escapes`` records wall time for real first
+and repeat ``install_app`` and ``add_roots`` calls. It records Python listing counts, scheduler RPC time with
+scan status and attempts, and Git setup and seeding time. The Windows scheduler acceptance fixture registers
+a disabled same-user task with no triggers. Compare the registration receipt on domain-joined Windows online
+and offline, with a populated task library. Service timing on those images requires a lane run.
+
+The in-app comparison uses ``benchmark_blender_startup_gate.py``. Each Open and Save As timer surrounds the
+real operator and includes file I/O, Python post handlers and the native document-settled hook. A matching
+handler receipt and active document path verify each of the 20 samples per case. The cases cover a change of
+document folder and a repeat in that folder, with empty projects and projects containing nested repositories.
+The benchmark also measures the complete ordinary ``shutil.copytree`` path. Agent samples cover cold and
+unchanged script entry, Git config and index churn, and direct, equivalent and missing-parent writes through
+the Python audit gate and the native STL writer. A volume without the equivalent spelling records that skip.
+
+The native ``walk_stats`` receipt reports the mode of each unique alias walk, internally derived loader roots,
+reused walks, entries and cap hits. The entry allowance is 4,096 per submitted or derived root, including
+admitted task roots, before C filters folders and reuses same-mode walks by identity. A separately submitted
+child can overlap its parent's recursive walk. POSIX ``file_probes`` counts successful regular-file observations
+from ``fstatat``. Windows counts identity handle attempts, including failed opens. Resolution and directory
+enumeration are outside those counts.
+
+``ConfinementStartupTiming`` records individual write-judge times in nanoseconds for create, write and rename,
+inside and outside repositories. It covers a global include, a linked worktree, zero, one and several preseeded
+owners, and junction spellings on Windows. Each timed verdict is followed by the real filesystem operation
+outside the timer. The candidate pins the fixture's folder for these cases. The unconfined file-write case
+times ``BLI_fopen``, a one-byte write and close with the gate installed. Each case records median and p95 from
+256 samples after four warmups. The POSIX recursive-copy case times the complete unconfined ``BLI_copy`` with the production
+gate installed. It copies a directory tree of small files and checks the resulting tree outside the timer.
+Build with identical compiler settings and use the same filesystem. Copy the self-contained
+``bpy_angelo_guard_confine_startup_cost_test.cc`` into the native gtest source list of an isolated R2 checkout at
+``8a0afbf2fde``. Copy ``benchmark_blender_startup_gate.py``, ``confinement_startup_refresh_probe.py`` and
+``startup_gate_compare.py`` beside the R2 native suite runner. Capture each build's receipt from its own
+checkout and matching add-on through that runner.
+
+.. code-block:: sh
+
+   python3 tests/python/angelo_agent/startup_gate_compare.py capture \
+       --binary /path/to/Angelo --output /path/to/output --jobs 1
+
+For each of eight rounds, capture independent R2, candidate and R2 self-control runs. Alternate the first two
+arms between rounds. Pass one triplet of ``startup-timing.json`` paths per round. The comparison refuses
+missing, reused or incomplete document receipts.
+
+.. code-block:: sh
+
+   receipt_args=()
+   for round in 1 2 3 4 5 6 7 8; do
+       receipt_args+=(--handler-round "timings/$round/r2/startup-timing.json"
+           "timings/$round/candidate/startup-timing.json" "timings/$round/self/startup-timing.json")
+   done
+   python3 tests/python/angelo_agent/startup_gate_compare.py --r2 /path/to/r2/blender_test \
+       --candidate /path/to/candidate/blender_test --rounds 8 "${receipt_args[@]}"
+
+Both median and p95 are compared as paired differences. The expected difference is zero nanoseconds above R2's
+self-noise, and warming other owners should add no per-owner validation to an indexed miss. Report the absolute
+nanoseconds from each lane. Boundary-only Windows registration should report ``cached`` and
+``scheduler_ns == 0``. The absolute times require lane measurements. A separate registration timing reports filesystem-walk and Git initialization
+costs. ``ConfinementGitStartupTiming`` and Windows ``ConfinementLinksOnDisk`` also report diagnostic gates for
+cold and strict-mode cases.
 
 Measured at b7501fe4ac0 in the app on Linux (angelo-linux-build, not a shipping build), three arms alternated (the
 candidate without the guard, the previous guard 72a40bf97f6, this guard), 4 rounds of 30 timed scripts after 5

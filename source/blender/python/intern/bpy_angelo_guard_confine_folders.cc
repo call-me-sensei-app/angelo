@@ -9,18 +9,26 @@
  * (bpy_angelo_guard_confine_paths.cc); the deepest root that holds it decides. No Python and no GIL.
  */
 
-#include <cctype>
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "bpy_angelo_guard_confine_changes.hh"
+#include "bpy_angelo_guard_confine_git.hh"
+#include "bpy_angelo_guard_confine_git_config.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
+#include "bpy_angelo_guard_confine_root_keys.hh"
+#include "bpy_angelo_guard_confine_startup.hh"
 
 namespace blender::angelo_guard {
 
@@ -37,40 +45,130 @@ static std::shared_mutex &lock()
   return mutex;
 }
 
-static bool inside(const std::string &path_key, const std::string &root)
+static bool inside(const std::string_view path_key, const std::string_view root)
 {
-  if (path_key == root) {
-    return true;
-  }
-  const std::string prefix = (!root.empty() && (root.back() == SEP)) ? root : root + SEP;
-  return path_key.compare(0, prefix.size(), prefix) == 0;
+  return root_keys::inside(path_key, root, SEP);
 }
 
 std::optional<std::string> Roots::add(const std::string &folder, const bool refusing)
 {
+  if (startup_ != Startup::None) {
+    StartupRegistration().add(*this, folder, refusing);
+    return resolve(folder);
+  }
   note_connected_root(folder); /* Not chosen by a script: noted only before the first region (remote.hh). */
-  const RootLinksNoted noting; /* A link of the person's on the way to a share they use: noted too, before a region. */
+  const RootLinksNoted noting;
   const std::optional<std::string> resolved = resolve(folder);
   if (!resolved) {
     if (const std::optional<std::string> spelled = refusing ? unconnected_remote_spelling(folder) : std::nullopt) {
-      const std::string root = trimmed_key(*spelled); /* Held by its text: a key resolved onto it later matches. */
       std::unique_lock guard(lock());
-      if (std::find(keys_.begin(), keys_.end(), root) == keys_.end()) {
-        keys_.push_back(root);
-      }
+      keys_.insert(trimmed_key(*spelled)); /* Held by its text: a key resolved onto it later matches. */
     }
     return std::nullopt;
   }
-  const std::string root = trimmed_key(*resolved);
-  const std::optional<Identity> id = folder_identity(*resolved);
-  std::unique_lock guard(lock());
-  if (std::find(keys_.begin(), keys_.end(), root) == keys_.end()) {
-    keys_.push_back(root);
-  }
-  if (id && std::find(ids_.begin(), ids_.end(), *id) == ids_.end()) {
-    ids_.push_back(*id);
-  }
+  const auto directory = folder_identity(*resolved);
+  hold_path(*resolved, {}, directory, directory ? std::nullopt : entry_identity(*resolved));
   return resolved;
+}
+
+void Roots::hold_path(const std::string &resolved,
+                      const std::string &spelling,
+                      const std::optional<Identity> directory,
+                      const std::optional<Identity> file)
+{
+  std::unique_lock guard(lock());
+  auto &names = file && startup_ != Startup::None ? entries_ : keys_;
+  names.insert(trimmed_key(resolved));
+  if (!spelling.empty()) {
+    names.insert(trimmed_key(spelling));
+  }
+  if (directory) {
+    ids_.insert(*directory);
+  }
+  if (file) {
+    file_origins_[*file].insert(resolved);
+  }
+}
+
+void Roots::hold_entry(const std::string &path)
+{
+  std::unique_lock guard(lock());
+  entries_.insert(trimmed_key(path));
+}
+
+void Roots::hold_loader_entries(const std::string &folder,
+                                const std::string &spelling,
+                                const Identity directory,
+                                const std::set<std::string, std::less<>> &names)
+{
+  std::unique_lock guard(lock());
+  auto &resolved = loader_folders_[trimmed_key(folder)];
+  auto &identity = loader_folder_ids_[directory];
+  for (const auto &name : names) {
+    const auto leaf = key(name);
+    resolved.insert(leaf);
+    identity.insert(leaf);
+    if (!spelling.empty()) {
+      loader_folders_[trimmed_key(spelling)].insert(leaf);
+    }
+  }
+}
+
+void Roots::note_file_identity(const std::string &path, const Identity identity)
+{
+  std::unique_lock guard(lock());
+  file_origins_[identity].insert(path);
+}
+
+void Roots::merge_startup(const Roots &other)
+{
+  std::unique_lock guard(lock());
+  std::unique_lock commands(commands_mutex_);
+  std::shared_lock other_commands(other.commands_mutex_);
+  const auto merge = [](auto &dest, const auto &src) { dest.insert(src.begin(), src.end()); };
+  merge(keys_, other.keys_);
+  merge(entries_, other.entries_);
+  for (const auto &[folder, selectors] : other.loader_folders_) {
+    merge(loader_folders_[folder], selectors);
+  }
+  for (const auto &[identity, selectors] : other.loader_folder_ids_) {
+    merge(loader_folder_ids_[identity], selectors);
+  }
+  merge(ids_, other.ids_);
+  for (const auto &[folder, extensions] : other.command_folders_) {
+    merge(command_folders_[folder], extensions);
+  }
+  for (const auto &[identity, extensions] : other.command_folder_ids_) {
+    merge(command_folder_ids_[identity], extensions);
+  }
+  merge(command_extensions_, other.command_extensions_);
+  merge(command_backings_, other.command_backings_);
+  for (const auto &[identity, origins] : other.file_origins_) {
+    merge(file_origins_[identity], origins);
+  }
+  for (const auto &[identity, origins] : other.command_origins_) {
+    merge(command_origins_[identity], origins);
+  }
+  startup_generation_.fetch_add(1, std::memory_order_release);
+}
+
+void Roots::swap_startup(Roots &other)
+{
+  std::unique_lock guard(lock());
+  std::unique_lock commands(commands_mutex_);
+  std::unique_lock other_commands(other.commands_mutex_);
+  keys_.swap(other.keys_);
+  entries_.swap(other.entries_);
+  loader_folders_.swap(other.loader_folders_);
+  loader_folder_ids_.swap(other.loader_folder_ids_);
+  ids_.swap(other.ids_);
+  file_origins_.swap(other.file_origins_);
+  command_folders_.swap(other.command_folders_);
+  command_folder_ids_.swap(other.command_folder_ids_);
+  command_extensions_.swap(other.command_extensions_);
+  command_backings_.swap(other.command_backings_);
+  command_origins_.swap(other.command_origins_);
+  startup_generation_.fetch_add(1, std::memory_order_release);
 }
 
 bool Roots::hold_staging(const std::string &folder_key,
@@ -126,23 +224,51 @@ bool Roots::remove_staging(const std::string &folder_key, const std::optional<Id
   return true;
 }
 
-bool Roots::holds(const std::string &resolved, const std::vector<Identity> &chain) const
+bool Roots::holds(const std::string &resolved,
+                  const std::vector<Identity> &chain,
+                  const std::optional<Identity> &file,
+                  const bool at_entry,
+                  const std::optional<Identity> &parent_id) const
 {
   const std::string path_key = key(resolved);
-  std::shared_lock guard(lock());
-  for (const std::string &root : keys_) {
-    if (inside(path_key, root)) {
+  std::vector<std::string> origins;
+  {
+    std::shared_lock guard(lock());
+    if ((at_entry && entries_.contains(path_key)) ||
+        (!keys_.empty() && root_keys::deepest(keys_, path_key, SEP)) ||
+        (!ids_.empty() && std::any_of(chain.begin(), chain.end(), [&](const Identity &id) { return ids_.contains(id); })))
+    {
       return true;
     }
-  }
-  for (const Identity &id : chain) {
-    if (std::find(ids_.begin(), ids_.end(), id) != ids_.end()) {
+    if (at_entry && !loader_folders_.empty()) {
+      const std::string_view path = path_key;
+      const auto parent = git_config::parent(path);
+      const auto name = startup_leaf_key(path);
+      const auto found = loader_folders_.find(parent);
+      const auto origin = parent_id ? loader_folder_ids_.find(*parent_id) : loader_folder_ids_.end();
+      if ((found != loader_folders_.end() && found->second.contains(name)) ||
+          (origin != loader_folder_ids_.end() && origin->second.contains(name))) {
+        return true;
+      }
+    }
+    if (std::any_of(staging_.begin(), staging_.end(), [&](const auto &entry) {
+          return inside(path_key, entry.first) ||
+                 (entry.second && std::find(chain.begin(), chain.end(), *entry.second) != chain.end());
+        }))
+    {
       return true;
     }
+    if (file) {
+      if (const auto found = file_origins_.find(*file); found != file_origins_.end()) {
+        origins.assign(found->second.begin(), found->second.end());
+      }
+    }
   }
-  return std::any_of(staging_.begin(), staging_.end(), [&](const auto &entry) {
-    return inside(path_key, entry.first) ||
-           (entry.second && std::find(chain.begin(), chain.end(), *entry.second) != chain.end());
+  /* Named paths stay held. Only an identity hit checks its origin, outside the lock: the person
+   * may have replaced the protected file and the filesystem may have reused its old identity. */
+  return std::any_of(origins.begin(), origins.end(), [&](const std::string &origin) {
+    const auto current = resolve(origin, -1, nullptr, true);
+    return current && entry_identity(*current) == file;
   });
 }
 
@@ -150,10 +276,18 @@ bool Roots::above(const std::string &resolved) const
 {
   const std::string path_key = trimmed_key(resolved);
   std::shared_lock guard(lock());
-  for (const std::string &root : keys_) {
-    if (inside(root, path_key)) {
-      return true;
+  const std::string prefix = !path_key.empty() && path_key.back() == SEP ? path_key : path_key + SEP;
+  const auto carries_loader = [&] {
+    if (loader_folders_.empty()) {
+      return false;
     }
+    const auto next = loader_folders_.lower_bound(prefix);
+    return loader_folders_.contains(path_key) || (next != loader_folders_.end() && next->first.starts_with(prefix));
+  };
+  if (root_keys::above(keys_, path_key, prefix) || root_keys::above(entries_, path_key, prefix) ||
+      carries_loader() || commands_above(path_key, prefix))
+  {
+    return true;
   }
   return std::any_of(staging_.begin(), staging_.end(), [&](const auto &entry) {
     return inside(entry.first, path_key);
@@ -163,14 +297,9 @@ bool Roots::above(const std::string &resolved) const
 std::optional<std::string> Roots::deepest(const std::string &resolved) const
 {
   const std::string path_key = key(resolved);
-  std::optional<std::string> best;
   std::shared_lock guard(lock());
-  for (const std::string &root : keys_) {
-    if (inside(path_key, root) && (!best || root.size() > best->size())) {
-      best = root;
-    }
-  }
-  return best;
+  const auto found = keys_.empty() ? std::nullopt : root_keys::deepest(keys_, path_key, SEP);
+  return found ? std::optional<std::string>(std::in_place, *found) : std::nullopt;
 }
 
 std::optional<std::string> Roots::child_holding(const std::string &resolved, const std::string &name) const
@@ -208,14 +337,12 @@ bool Roots::inside_of(const std::string &resolved,
 {
   const std::string path_key = key(resolved);
   std::shared_lock guard(lock());
-  for (const std::string &root : keys_) {
-    if (inside(root, outer) && inside(path_key, root)) {
-      return true;
-    }
+  if (const auto root = root_keys::deepest(keys_, path_key, SEP); root && inside(*root, outer)) {
+    return true;
   }
   for (const Identity &id : chain) {
     if (std::find(outer_chain.begin(), outer_chain.end(), id) == outer_chain.end() &&
-        std::find(ids_.begin(), ids_.end(), id) != ids_.end())
+        ids_.contains(id))
     {
       return true;
     }
@@ -267,7 +394,7 @@ bool Names::below(const std::string &resolved, const std::string &outer) const
 size_t Roots::size() const
 {
   std::shared_lock guard(lock());
-  return keys_.size() + staging_.size();
+  return keys_.size() + entries_.size() + staging_.size();
 }
 
 void Families::add(const std::string &parent, const std::string &prefix)
@@ -326,151 +453,9 @@ bool Families::parent_identity(const Identity &id) const
   return std::find(ids_.begin(), ids_.end(), id) != ids_.end();
 }
 
-/** The identities of the folders strictly above `folder` (its own left out). */
-static std::vector<Identity> folders_above(const std::string &folder)
-{
-  std::vector<Identity> chain = ancestors(folder);
-  const std::optional<Identity> own = folder_identity(folder);
-  if (own && !chain.empty() && chain.front() == *own) {
-    chain.erase(chain.begin());
-  }
-  return chain;
-}
-
-thread_local bool judged_unrecorded = false;
-thread_local bool resolve_reached_network = false; /* paths.hh */
-thread_local bool judged_unreadable = false;       /* paths.hh */
-
-Refusal Folders::judge(const std::string &path, bool write, int dir_fd, bool link_target, Change change) const
-{
-  judged_unrecorded = false;
-  judged_unreadable = false;
-  network_refusal_begin(path);
-  if (names_a_remote_file(path)) {
-    return Refusal::Network; /* By its text, before anything resolves (and so connects to) it. */
-  }
-  if (write && (change == Change::Moved || change == Change::Linked || change == Change::Metadata)) {
-    links_changed(); /* What may move, appear or go: no thread trusts a folder it found plain before (M5). */
-  }
-  std::optional<std::string> resolved;
-  const bool replaces = write && (change == Change::Moved || change == Change::Linked);
-  const Refusal held = place(
-      path, write, dir_fd, link_target, run_chat_key(), resolved, &judged_unreadable, true, replaces);
-  if (held != Refusal::None) {
-    return held;
-  }
-  if (write && !changes_note(trimmed_key(*resolved), change, [this](const std::string &folder) {
-        return compactable(folder);
-      }))
-  { /* Code read from here later is the agent's (agent_made). */
-    judged_unrecorded = true; /* `refuse` says why (bpy_angelo_guard_confine.cc). */
-    return Refusal::Private;
-  }
-  return Refusal::None;
-}
-
-Refusal Folders::steered(const std::string &path, const int chat) const
-{
-  if (names_a_remote_file(path)) {
-    return Refusal::Network;
-  }
-  std::optional<std::string> resolved;
-  return place(path, true, -1, false, chat_key_of(chat), resolved, nullptr, false, false);
-}
-
-bool Folders::in_chat_folders(const std::string &path) const
-{
-  const std::optional<std::string> resolved = resolve(path, -1);
-  return !resolved || chat_parents.holds(*resolved, ancestors(*resolved));
-}
-
-Refusal Folders::place(const std::string &path,
-                       const bool write,
-                       const int dir_fd,
-                       const bool link_target,
-                       const std::string &chat_key,
-                       std::optional<std::string> &resolved,
-                       bool *unreadable,
-                       const bool by_code,
-                       const bool replaces) const
-{
-#ifdef _WIN32
-  /* A link on the way (a symbolic link, junction or mount point, the 8.3 name of one, a chain) whose target is a
-   * share nobody connected: resolving the path would follow it, and connect. Walked without following anything
-   * (bpy_angelo_guard_confine_links.hh); what can't be told is refused. With Strict script protection only
-   * (`strict_lookups`): its cost is measurable against Angelo's own speed (Ruling 17). */
-  if (std::wstring wide; strict_lookups() && utf8_to_wide(path, wide)) {
-    switch (links_walk(wide, true)) {
-      case links::Verdict::Network:
-        return Refusal::Network;
-      case links::Verdict::Unreadable:
-        if (unreadable != nullptr) {
-          *unreadable = true;
-        }
-        return Refusal::Private; /* Fail closed: where it leads can't be told. */
-      case links::Verdict::Safe:
-        break;
-    }
-  }
-#endif
-  resolved = resolve(path, dir_fd);
-  if (!resolved) {
-    /* Fail closed: what cannot be resolved is not opened while confined (through a link into /net: the network). */
-    return resolve_reached_network ? Refusal::Network : Refusal::Private;
-  }
-  const std::vector<Identity> chain = ancestors(*resolved);
-  /* The folder of the chat this region runs for is open here, and only here: every other chat's folder is still
-   * inside the private folder that holds them all. No folder is open to every region. */
-  std::optional<std::string> open = chat_parents.child_holding(*resolved, chat_key);
-  if (open && by_code && !frames_belong(run_chat())) {
-    open.reset(); /* Code of another chat (or of none) on the stack: this chat's folder is not open to it (MUST-1). */
-  }
-  if (open && replaces && key(*resolved) == *open) {
-    /* Nothing a script moves or links takes the folder's own name (a link there would lead Angelo's own later writes
-     * elsewhere: the break-it of 20b6e6f205f, NIT-8). Making it, emptying it, even removing it stays the chat's own
-     * (Angelo makes it again); a writer ensuring its parent exists makes it (mkdir), never replaces it. */
-    return Refusal::Private;
-  }
-  if (open) {
-    /* Inside its chat's own folder (it lies in a private one): private only below it. */
-    if (families.holds(*resolved) || open_private_names.below(*resolved, *open) ||
-        private_roots.inside_of(*resolved, *open, chain, folders_above(*open)))
-    {
-      return Refusal::Private;
-    }
-  }
-  else if (private_roots.holds(*resolved, chain) || families.holds(*resolved)) {
-    return Refusal::Private;
-  }
-  if (link_target &&
-      (private_roots.above(*resolved) || startup_roots.above(*resolved) || tool_roots.above(*resolved)))
-  {
-    return Refusal::Private;
-  }
-  if ((write || link_target) && startup_roots.holds(*resolved, chain)) {
-    return Refusal::Startup;
-  }
-  if ((write || link_target) && tool_roots.holds(*resolved, chain)) {
-    return Refusal::ToolOutput;
-  }
-  return Refusal::None;
-}
-
-bool Folders::trusted(const std::string &path) const
-{
-  if (path.rfind("<frozen ", 0) == 0) {
-    return true;
-  }
-  if (path.empty() || path[0] == '<') {
-    return false;
-  }
-  const std::optional<std::string> resolved = resolve(path);
-  return resolved && trusted_roots.holds(*resolved, {});
-}
-
 Folders &folders()
 {
-  static Folders instance;
+  static Folders instance(true);
   return instance;
 }
 

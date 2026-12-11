@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Host tests of the limb twist an In-between hands the motion model (motion_poses.canonical_twist; 2.3.0 lane VM: a
 hand-built IK rig's thigh read 55 degrees twisted where its FK twin read none, every joint in the same place, and the
-model made another motion of it).
+model made another motion of it; 2.4.0 polish P1-1: preserve distal forearm pronation/supination and ramp smoothly over
+2..20 degrees with C1 smoothstep so there is no 15-degree discontinuity).
 
 A leg (hip, knee, ankle) and an arm (shoulder, elbow, wrist) in the model's frame (Y up, facing +Z), each bone's
-rotation from rest given: a twist about a bone's own length that moves no joint comes out the same as the same pose
-read without it; the hinge then lies square to the bone and the facing; the upper and lower bone take one side; no
-joint moves; a straight limb and a pose with no twist are left as read; held out: an arm (the change was developed on
-legs) and a twist of 120 degrees.
+rotation from rest given: a proximal twist about the upper bone's own length that moves no joint comes out the same as
+the same pose read without it; distal forearm pronation/supination and shin twist are preserved untouched without
+dumping artificial twist into the wrist or ankle; the proximal hinge lies square to the bone and the facing; no joint
+moves; a straight limb and a pose with no twist are left as read; the transition from straight to bent ramps smoothly
+over 2..20 degrees with no step cliff.
 """
 
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
@@ -61,31 +63,36 @@ class CanonicalTwist(unittest.TestCase):
         twisted, pos = _pose(30, 40, {"LeftLeg": 55, "LeftShin": -35})
         out = P.canonical_twist(JOINTS, REST, twisted, pos)
         canonical = P.canonical_twist(JOINTS, REST, plain, pos)
-        for i in (0, 1):
-            self.assertLess(_angle(out[i], canonical[i]), 0.01, JOINTS[i])
+        self.assertLess(_angle(out[0], canonical[0]), 0.01, "LeftLeg proximal twist stripped")
+        self.assertLess(_angle(out[1], twisted[1]), 1e-6, "LeftShin distal twist preserved")
 
     def test_held_out_an_arm_and_a_large_twist(self):
         plain, _ = _pose(30, 40)
         twisted, pos = _pose(30, 40, {"LeftArm": 120, "LeftForeArm": -60})
         out = P.canonical_twist(JOINTS, REST, twisted, pos)
         canonical = P.canonical_twist(JOINTS, REST, plain, pos)
-        for i in (3, 4):
-            self.assertLess(_angle(out[i], canonical[i]), 0.01, JOINTS[i])
+        self.assertLess(_angle(out[3], canonical[3]), 0.01, "LeftArm proximal twist stripped")
+        self.assertLess(_angle(out[4], twisted[4]), 1e-6, "LeftForeArm pronation/supination preserved")
+
+    def test_forearm_pronation_preserved_without_wrist_twist(self):
+        # 85-degree supinated forearm with 0-degree local wrist twist must NOT lose supination or twist the wrist.
+        rot, pos = _pose(30, 60, {"LeftForeArm": 85.0})
+        rot[5] = rot[4].copy()   # Hand inherits forearm rotation: 0 deg local wrist twist.
+        out = P.canonical_twist(JOINTS, REST, rot, pos)
+        self.assertLess(_angle(out[4], rot[4]), 1e-6, "ForeArm supination untouched")
+        wrist_after = out[4].T @ out[5]
+        self.assertLess(_angle(wrist_after, np.eye(3)), 1e-6, "No artificial twist dumped into Hand")
 
     def test_the_hinge_lies_square_to_bone_and_facing_on_one_side(self):
         rot, pos = _pose(30, 40, {"LeftLeg": 70})
         out = P.canonical_twist(JOINTS, REST, rot, pos)
         hinge = np.cross(pos[1] - pos[0], pos[2] - pos[1])
         hinge /= np.linalg.norm(hinge)
-        sides = []
-        for i, child in ((0, 1), (1, 2)):
-            along = (REST[child] - REST[i]) / np.linalg.norm(REST[child] - REST[i])
-            square = np.cross(along, P.FORWARD)
-            square /= np.linalg.norm(square)
-            seen = out[i].T @ hinge
-            self.assertAlmostEqual(abs(float(seen.dot(square))), 1.0, places=5)
-            sides.append(np.sign(seen.dot(square)))
-        self.assertEqual(sides[0], sides[1])
+        along = (REST[1] - REST[0]) / np.linalg.norm(REST[1] - REST[0])
+        square = np.cross(along, P.FORWARD)
+        square /= np.linalg.norm(square)
+        seen = out[0].T @ hinge
+        self.assertAlmostEqual(float(seen.dot(square)), -1.0, places=5)
 
     def test_no_joint_moves_and_untwisted_or_straight_limbs_are_left_as_read(self):
         rot, pos = _pose(30, 40)
@@ -100,35 +107,32 @@ class CanonicalTwist(unittest.TestCase):
         for i in (0, 1, 3, 4):
             self.assertLess(_angle(kept[i], straight[i]), 1e-9)
 
-    def test_both_sides_of_two_and_fifteen_degree_decisions_and_hyperextension(self):
+    def test_smooth_c1_ramp_without_discontinuity(self):
         # Below 2 degrees (1.5 deg): left as read, even with twist.
         below_two, pos_15 = _pose(1.5, 1.5, {"LeftLeg": 40, "LeftArm": 40})
         out_15 = P.canonical_twist(JOINTS, REST, below_two, pos_15)
         for i in (0, 1, 3, 4):
             self.assertLess(_angle(out_15[i], below_two[i]), 1e-9, JOINTS[i])
-        # Above 2 degrees, below 15 degrees (3 deg forward, 5 deg slight hyperextension, 14 deg hyperextension):
-        # takes the upper bone's nearer side rather than forcing the canonical bend side (no 180-degree axial flip).
-        for knee_deg in (3.0, -5.0, -14.0):
-            rot, pos = _pose(knee_deg, 5.0)
+        # Externally rotated 110 degrees: smooth C1 monotonic ramp across 2..20 deg with no 15-deg cliff!
+        turns = {}
+        for bend_deg in (1.5, 5.0, 14.0, 16.0, 20.0, 30.0):
+            rot, pos = _pose(30.0, bend_deg, {"LeftArm": 110.0})
             out = P.canonical_twist(JOINTS, REST, rot, pos)
-            self.assertLess(_angle(out[0], rot[0]), 1e-5, f"knee={knee_deg}")
-            self.assertLess(_angle(out[1], rot[1]), 1e-5, f"shin={knee_deg}")
-        # At 5 deg hyperextension with 30 deg thigh twist: removes the 30 deg twist without flipping 180 deg.
-        hyper_plain, hyper_pos = _pose(-5.0, 5.0)
-        hyper_twisted, _ = _pose(-5.0, 5.0, {"LeftLeg": 30.0, "LeftShin": -20.0})
-        out_hyper = P.canonical_twist(JOINTS, REST, hyper_twisted, hyper_pos)
-        self.assertLess(_angle(out_hyper[0], hyper_plain[0]), 0.01)
-        self.assertLess(_angle(out_hyper[1], hyper_plain[1]), 0.01)
-        # Past 15 degrees (16 deg): forces the canonical bend side (even from a 16 deg hyperextended knee or 120 deg
-        # thigh twist).
-        past_plain, past_pos = _pose(16.0, 16.0)
-        past_twisted, _ = _pose(16.0, 16.0, {"LeftLeg": 140.0, "LeftArm": -140.0})
+            turns[bend_deg] = _angle(out[3], rot[3])
+        self.assertLess(turns[1.5], 1e-6)
+        self.assertLess(turns[1.5], turns[5.0])
+        self.assertLess(turns[5.0], turns[14.0])
+        self.assertLess(turns[14.0], turns[16.0])
+        self.assertLess(turns[16.0], turns[20.0])
+        self.assertLess(abs(turns[16.0] - turns[14.0]), 25.0, f"no cliff across 15 deg: {turns}")
+        self.assertAlmostEqual(turns[20.0], 110.0, places=3)
+        self.assertAlmostEqual(turns[30.0], 110.0, places=3)
+        # At/past BENT_DEG (20 deg): reaches full canonical alignment even from 140 deg proximal twist.
+        past_plain, past_pos = _pose(22.0, 22.0)
+        past_twisted, _ = _pose(22.0, 22.0, {"LeftLeg": 140.0, "LeftArm": -140.0})
         out_past = P.canonical_twist(JOINTS, REST, past_twisted, past_pos)
-        for i in (0, 1, 3, 4):
+        for i in (0, 3):
             self.assertLess(_angle(out_past[i], past_plain[i]), 0.01, JOINTS[i])
-        back_16, back_pos = _pose(-16.0, 16.0)
-        out_back_16 = P.canonical_twist(JOINTS, REST, back_16, back_pos)
-        self.assertGreater(_angle(out_back_16[0], back_16[0]), 179.0)
 
     def test_zero_length_segments_are_guarded_and_finite(self):
         rot, pos = _pose(30, 40, {"LeftLeg": 45})

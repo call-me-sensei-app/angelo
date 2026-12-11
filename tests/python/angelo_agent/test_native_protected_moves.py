@@ -98,9 +98,20 @@ class SourcePinTests(unittest.TestCase):
         fileops = self.text("source/blender/blenlib/intern/fileops_c.cc")
         move = fileops[fileops.index("static bool gate_refuses_move("):]
         move = move[:move.index("\n}\n")]
-        self.assertLess(move.index("gate_refuses_carrying(from)"), move.index("gate_refuses_structure(from)"))
-        self.assertIn("folders().move_refusal(from, -1) != nullptr",
-                      self.text("source/blender/python/intern/bpy_angelo_guard_confine.cc"))
+        remove_source = "gate_refuses_structure(from, BLI_FileOperation::Remove)"
+        write_destination = "gate_refuses_structure(to, BLI_FileOperation::WriteExisting)"
+        self.assertLess(move.index("file_gate_move_destination_refused(from, to, r_rename_only)"),
+                        move.index(remove_source))
+        self.assertLess(move.index("gate_refuses_carrying(from)"), move.index(remove_source))
+        self.assertLess(move.index(remove_source), move.index(write_destination))
+        native = self.text("source/blender/python/intern/bpy_angelo_guard_confine_file_gate.cc")
+        self.assertIn("folders().move_refusal(from, -1) != nullptr", native)
+        combined = native[native.index("bool BPY_angelo_guard_move_destination_refused("):]
+        self.assertLess(combined.index("folders().move_refusal(from, -1, to ? to : \"\", -1, &intent, r_rename_only)"),
+                        combined.index("folders().judge(to, true"))
+        native_move = fileops[fileops.rindex("int BLI_path_move("):]
+        self.assertLess(native_move.index("return rename(path_src, path_dst)"),
+                        native_move.index("recursive_operation(path_src"))
 
     def test_the_trash_is_a_move_on_every_system(self):
         fileops = self.text("source/blender/blenlib/intern/fileops_c.cc")
@@ -108,6 +119,23 @@ class SourcePinTests(unittest.TestCase):
         apple = self.text("source/blender/blenlib/intern/fileops_apple.mm")
         body = apple[apple.index("int BLI_delete_soft("):]
         self.assertLess(body.index("BLI_fileops_gate_refuses_trash(filepath)"), body.index("trashItemAtURL"))
+
+    def test_native_copy_checks_the_mode_it_will_apply(self):
+        fileops = self.text("source/blender/blenlib/intern/fileops_c.cc")
+        body = fileops[fileops.index("static int copy_single_file("):]
+        body = body[:body.index("\n}\n")]
+        checked = body.index("gate_refuses(to, BLI_FileOperation::Copy, st.st_mode)")
+        self.assertLess(body.index("lstat(from, &st)"), checked)
+        self.assertLess(body.index("if (confined && S_ISLNK(st.st_mode))"), body.index("if (stat(from, &st)"))
+        self.assertLess(body.index("if (stat(from, &st)"), checked)
+        self.assertLess(checked, body.index("file_gate_open_descriptor(to, open_flags, open_mode)"))
+        self.assertLess(checked, body.index("open(to, open_flags, 0666)"))
+        self.assertLess(checked, body.index("fchmod(fd, st.st_mode)", checked))
+        self.assertLess(checked, body.index("set_permissions(to, &st)", checked))
+        windows = fileops[fileops.index("int BLI_copy("):]
+        windows = windows[:windows.index("\n}\n")]
+        self.assertLess(windows.index("gate_refuses(path_dst_with_filename, BLI_FileOperation::Copy, 0)"),
+                        windows.index("CopyFileW("))
 
     def test_cycles_file_functions_are_judged(self):
         self.assertIn('{"_cycles", nullptr, "osl_compile",',
@@ -146,19 +174,22 @@ class SourcePinTests(unittest.TestCase):
         network = body.index("network_lookup(move_lookup_spelling(path, dir_fd), dir_fd, false)")
         self.assertLess(network, body.index("last_component_links(path, dir_fd)"))
         self.assertLess(body.index("last_component_links(path, dir_fd)"),
-                        body.index("resolve_unfollowed(path, dir_fd)"))
+                        body.index("resolve_unfollowed(path, dir_fd, from_trace)"))
         self.assertIn("final_path(source)", moves)   # Windows: the source as given, named by an unfollowed handle.
-        hook = self.text("source/blender/python/intern/bpy_angelo_guard_confine_hook.cc")
+        hook = self.text("source/blender/python/intern/bpy_angelo_guard_confine_hook_files.cc")
         moved = hook[hook.index("static int move_refused("):]
         self.assertLess(moved.index("network_lookup(move_lookup_spelling(entry, dir_fd), dir_fd, false)"),
                         moved.index("last_component_links("))
         self.assertLess(moved.index("last_component_links("), moved.index("folders().move_refusal("))
 
     def test_shutil_move_gets_text_paths(self):
-        confine = self.text("source/blender/python/intern/bpy_angelo_guard_confine.cc")
+        confine = self.text("source/blender/python/intern/bpy_angelo_guard_confine_module.cc")
         self.assertIn("install_wrappers_move() == 0", confine)
         wrap = self.text("source/blender/python/intern/bpy_angelo_guard_confine_wrap_move.cc")
         self.assertIn('put_in("shutil", "move", wrapper, original_move);', wrap)
+        self.assertLess(wrap.index("shutil_move_preflight(paths, rename_to)"),
+                        wrap.index("PyObject_CallFunctionObjArgs(original_rename"))
+        self.assertIn("else if (copy)", wrap)
 
 
 if __name__ == "__main__":

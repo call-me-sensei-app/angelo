@@ -81,7 +81,7 @@ ANIME_CHARACTER_BASE_SCHEMA = obj({
     'rotation': ANGLES,
     'scale': SCALE,
     'skin_color': RGBA([0.98, 0.85, 0.78, 1.0]),
-    'subdiv_levels': integer(0, 2, 0),
+    'subdiv_levels': integer(0, 2, 1),
 })
 
 ANIME_EYE_KIT_SCHEMA = obj({
@@ -123,7 +123,7 @@ ANIME_FACE_SDF_SHADER_SCHEMA = obj({
     'shadow_color': RGBA([0.82, 0.62, 0.62, 1.0]),
     'blush_color': RGBA([0.96, 0.56, 0.58, 1.0]),
     'blush_strength': number(0.0, 1.0, 0.35),
-    'shadow_softness': number(0.005, 0.25, 0.03),
+    'shadow_softness': number(0.005, 0.25, 0.015),
     'rim_color': RGBA([1.0, 0.96, 0.92, 1.0]),
     'rim_strength': number(0.0, 1.0, 0.25),
     'light_azimuth_deg': number(-180.0, 180.0, 35.0),

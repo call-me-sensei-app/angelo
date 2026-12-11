@@ -6,24 +6,31 @@ kept apart so each module stays within the size rule. Model-visible English. No 
 from .feature_guide_types import H, Guide
 
 V230_GUIDES = (
-    Guide("anime_toolkit", "Anime & Stylized (cel shaders, outlines, face normals, line art, hair and lighting)",
-          "Styles selected meshes with 2/3/4-band cel shaders (EEVEE Cel, NPR Light or Cycles Toon), inverted-hull "
-          "outlines, ellipsoidal face normals (live Data Transfer modifier or baked), Grease Pencil v3 Line Art, "
-          "stylized hair strands and 3-point anime lighting. Outlines and Cycles Toon work in both EEVEE and Cycles; "
-          "EEVEE Cel and NPR Light warn when Cycles is active.",
+    Guide("anime_toolkit", "Anime & Stylized (cel shaders, character base, eyes, hair, face SDF, garments, outlines, line art)",
+          "Full anime and stylized 3D pipeline: builds clean-quad anime character bases (Genshin/Shonen/Shojo/Chibi, "
+          "A/T pose with landmarks), layered parallax anime eye kits and mouth interiors, 4-layer zero-clipping anime "
+          "hairstyles, bilaterally symmetric Genshin/Star-Rail face shadow SDF shaders, BVH-cleared starter/custom "
+          "garment fitting, quantitative character QC checks, plus 2/3-band cel shaders (EEVEE Cel, NPR Light or "
+          "Cycles Toon), inverted-hull outlines, ellipsoidal face normals, Grease Pencil v3 Line Art, stylized hair "
+          "strands and 3-point anime lighting.",
           "Chat bar §1 or F3 > Anime & Stylized: a non-modal corner card over the 3D view with shader style and band "
           "controls, outline thickness presets, face normal mode, and Line Art, Hair Strand and 3-Point Lighting "
           "actions.",
-          "angelo_scene_program operations anime_cel_shader, anime_outline, anime_face_normals, anime_lineart, "
-          "anime_hair_strand and anime_lighting; or interactive operators bpy.ops.angelo.anime_cel_shader, "
-          "anime_outline, anime_face_normals, anime_lineart, anime_hair_strand and anime_lighting.",
+          "angelo_scene_program operations: anime_character_base, anime_eye_kit, anime_hair_style, "
+          "anime_face_sdf_shader, anime_garment_fit, anime_character_check, anime_cel_shader, anime_outline, "
+          "anime_face_normals, anime_lineart, anime_hair_strand and anime_lighting; or interactive operators "
+          "bpy.ops.angelo.anime_cel_shader, anime_outline, anime_face_normals, anime_lineart, anime_hair_strand and "
+          "anime_lighting.",
           paths=(('Create', 'Render', 'Anime & Stylized'),),
           examples=({"operation": {"kind": "anime_cel_shader", "target": H,
-                                   "parameters": {"style": "EEVEE_CEL", "bands": 3}}},),
+                                   "parameters": {"style": "EEVEE_CEL", "bands": 3}}},
+                    {"operation": {"kind": "anime_character_base", "target": None,
+                                   "parameters": {"style": "GENSHIN_MEDIUM", "body_type": "FEMALE",
+                                                  "part": "FULL_BODY", "pose": "A_POSE"}}}),
           menu=("anime_toolkit",), doc="anime_toolkit", heading="Anime & Stylized",
           requires=("angelo.anime_card",),
-          suggest="The person wants an anime, toon or NPR look, cel shading, inverted-hull outlines, smooth anime "
-                  "face normals, Line Art or stylized hair strands."),
+          suggest="The person wants an anime character, anime eyes/hair/face SDF/garment, cel shading, inverted-hull "
+                  "outlines, smooth anime face normals, Line Art or stylized anime lighting."),
     Guide("hand_grab", "Hand Grab (finger-to-prop posing)",
           "Wraps (WRAP) or resolves (RESOLVE) a rigged character's left, right or both hands on one or more prop "
           "meshes within the surface clearance chosen (Flush, 1 mm, 2 mm, 4 mm: the gap WRAP aims its contact at; "
@@ -37,15 +44,14 @@ V230_GUIDES = (
           "Chat bar §1 or F3 > Hand Grab: a non-modal corner card that detects the selected armature and prop "
           "meshes, lets you choose hand side, mode, clearance, thumb opposition and multi-frame baking, and reports "
           "wrapped digits and worst penetration.",
-          "angelo_execute_python calling bpy.ops.angelo.hand_grab_prop(mode=WRAP|RESOLVE|RELEASE, "
-          "grip_style=AUTO|SURFACE, hand_side=LEFT|RIGHT|BOTH, clearance=, keyframe=, bake_range=) with the "
-          "armature active and prop meshes selected.",
+          "angelo_scene_program operation hand_grab_prop on the armature handle (props [prop handles], side "
+          "LEFT|RIGHT|BOTH or hand bone name, mode WRAP|RESOLVE|RELEASE, grip_style AUTO|POWER|PINCH|SURFACE, "
+          "clearance, keyframe, frame_start/frame_end/frame_step); or interactive operator "
+          "bpy.ops.angelo.hand_grab_prop with the armature active and prop meshes selected.",
           paths=(('Rig', 'Hand Grab'),),
-          examples=({"tool": "angelo_execute_python", "arguments": {
-              "description": "Wrap the character's right hand onto Sword with thumb opposition",
-              "code": "import bpy\nrig, prop = bpy.data.objects['Rig'], bpy.data.objects['Sword']\n"
-                      "with bpy.context.temp_override(active_object=rig, object=rig, selected_objects=[rig, prop]):\n"
-                      "    bpy.ops.angelo.hand_grab_prop(hand_side='RIGHT', mode='WRAP', grip_style='AUTO')\n"}},),
+          examples=({"operation": {"kind": "hand_grab_prop", "target": H,
+                                   "parameters": {"props": [H[:-1] + "2"], "side": "RIGHT", "mode": "WRAP",
+                                                  "grip_style": "AUTO"}}},),
           menu=("hand_grab",), doc="hand_grab", heading="Hand Grab",
           requires=("angelo.hand_grab_card",),
           suggest="A character needs to hold, grip or rest fingers cleanly on a prop, weapon, handle or object."),
@@ -57,19 +63,40 @@ V230_GUIDES = (
           "Chat bar §1 or F3 > Shape Key Toolkit: a non-modal corner card showing live shape-key stats on the active "
           "mesh, body-to-target sync controls, dry-run cleanup preview and clean up, category sorting, Zero All and "
           "preset save/load.",
-          "angelo_execute_python calling bpy.ops.angelo.shape_key_sync(action=LINK|COPY_VALUES|UNLINK), "
-          "bpy.ops.angelo.shape_key_cleanup, bpy.ops.angelo.shape_key_sort, bpy.ops.angelo.shape_key_batch, "
-          "bpy.ops.angelo.shape_key_preset_save and bpy.ops.angelo.shape_key_preset_load.",
+          "angelo_scene_program operations shape_key_add, shape_key_value, shape_key_sync (action "
+          "LINK|COPY_VALUES|UNLINK, targets, match_mode, categories, overwrite_drivers), shape_key_cleanup "
+          "(remove_empty, remove_duplicates, remove_broken_drivers, reset_values) and shape_key_batch (mode "
+          "SET_VALUES|ZERO|MUTE|UNMUTE|SOLO|SORT_BY_CATEGORY, values, sync_targets, frame); for JSON preset files, "
+          "bpy.ops.angelo.shape_key_preset_save and shape_key_preset_load.",
           paths=(('Rig', 'Shape Key Toolkit'),),
-          examples=({"tool": "angelo_execute_python", "arguments": {
-              "description": "Link matching shape keys from Body onto Jacket with drivers",
-              "code": "import bpy\nbody, jacket = bpy.data.objects['Body'], bpy.data.objects['Jacket']\n"
-                      "with bpy.context.temp_override(active_object=body, object=body, selected_objects=[body, jacket]):\n"
-                      "    bpy.ops.angelo.shape_key_sync(action='LINK')\n"}},),
+          examples=({"operation": {"kind": "shape_key_sync", "target": H,
+                                   "parameters": {"action": "LINK", "targets": [H[:-1] + "2"]}}},
+                    {"operation": {"kind": "shape_key_cleanup", "target": H,
+                                   "parameters": {"remove_empty": True, "remove_broken_drivers": True}}}),
           menu=("shape_keys",), doc="shape_keys", heading="Shape Key Toolkit",
           requires=("angelo.shape_key_card",),
           suggest="A character or garment mesh needs shape keys synced across meshes, cleaned up, sorted, zeroed or "
                   "saved as reusable presets."),
+    Guide("cloth_refit", "Clothing Refit (profile-free garment refit, weight repainting, clipping repair and toggles)",
+          "Refits any garment mesh onto any humanoid avatar body without conversion profiles: automatically aligns "
+          "proportions and A-pose/T-pose rest differences, relaxes cloth over the body with XPBD physics and BVH "
+          "collision clearance (preserving rigid trim islands such as buttons and buckles), repaints smoothed bone "
+          "weights with optional 4-bone pruning, sweeps a multi-pose battery to detect and fix movement clipping via "
+          "rest-space push, pose-driven corrective Shape Keys or non-destructive body masks, and exports non-destructive "
+          "Shape Keys (Refit_<Avatar> / Original_Fit) and avatar toggle drivers.",
+          "Chat bar §1 or F3 > Clothing Refit: a non-modal corner card over the 3D view with alignment and fit presets, "
+          "weight repainting and rigid-trim toggles, multi-pose clipping scan and repair, and Shape Key / avatar toggle export.",
+          "angelo_scene_program operations cloth_refit_avatar, cloth_refit_clipping_fix and cloth_refit_export_toggle; "
+          "or interactive operators bpy.ops.angelo.cloth_refit, cloth_refit_clipping and cloth_refit_export.",
+          paths=(('Rig', 'Clothing Refit'),),
+          examples=({"operation": {"kind": "cloth_refit_avatar", "target": H,
+                                   "parameters": {"body_object": H[:-1] + "2", "clearance_mm": 3.5}}},
+                    {"operation": {"kind": "cloth_refit_clipping_fix", "target": H,
+                                   "parameters": {"body_object": H[:-1] + "2", "fix_mode": "HYBRID"}}}),
+          menu=("cloth_refit",), doc="clothing_refit", heading="Clothing Refit",
+          requires=("angelo.cloth_refit_card",),
+          suggest="Fitting or refitting clothing, jackets, tops or skirts onto a different avatar body, repainting "
+                  "garment weights, fixing movement poke-through/clipping, or wiring avatar clothing toggles."),
     Guide("helpers", "Quick Helpers (set down, line up, tidy, mirror)",
           "Everyday placement and clean-up in one call each: Set Down (onto the surface below or the floor, "
           "optionally with the origin moved to the bottom first), Line Up (sides, origins or rotation/scale) and "
@@ -122,29 +149,6 @@ V230_GUIDES = (
                       "facts = json.loads(bpy.context.window_manager.angelo_pixel_art_receipt)\n"
                       "result = {'checks': facts['checks'], 'size': facts['size'], "
                       "'colours_used': facts['colours_used']}\n"}},)),
-    Guide("flesh", "Flesh (joint squash and contact)",
-          "Pose-driven flesh on a mesh an armature poses: compressed flesh at bending joints (knees, elbows, hips) "
-          "swells beside the crease while stretched skin over the joint tightens, and objects in its collider list (a "
-          "chair, a hand, another body) press into it with a dip around the contact and the pushed-aside flesh "
-          "bulging out. Every frame from the pose alone: no simulation, no bake. The native Flesh modifier.",
-          "Chat bar §1 (sets up the selected posed meshes; other selected objects become colliders) or F3 > Set Up "
-          "Flesh; Properties > Modifiers > Flesh for every setting.",
-          "angelo_scene_program, two programs: first collection_link each object that presses in (a chair, a ball) "
-          "into a new collection (create true), then modifier_add with type FLESH on the skinned mesh's handle (not "
-          "the armature), settings colliders (that collection's name), strength (the whole effect: 0 off, 0.5 "
-          "subtle, 1 natural, 2 strong) and collider_influence (how much contacts press in: 0.5 gentle, 1 "
-          "natural, 2 deep); joints alone need no colliders. The objects must overlap the body to press in: the flesh "
-          "gives way. Other settings: joint_bulge, joint_tighten, contact_bulge, "
-          "bulge_radius, softness, use_crease_contact, smooth_iterations.",
-          paths=(('Rig', 'Flesh'),),
-          menu=("rig_flesh",), doc="flesh", heading="Flesh", requires=("angelo.flesh",),
-          suggest="A posed character whose knees, elbows or hips bend, or that sits, leans, grabs or is touched: "
-                  "flesh squashing, squishing or pressing against something.",
-          examples=({"operation": {"kind": "collection_link", "target": H[:-1] + "2",
-                                   "parameters": {"collection": "Body Colliders", "create": True}}},
-                    {"operation": {"kind": "modifier_add", "target": H, "parameters": {
-                        "type": "FLESH", "settings": {"colliders": "Body Colliders", "strength": 1.0,
-                                                      "collider_influence": 1.0}}}})),
     Guide("anim_layers", "Animation layers",
           "Stacks layers on an object's animation (Blender's layered Actions): each layer blends onto the ones below "
           "by its mix mode (OFFSET adds offsets from rest, rotations compose and scale multiplies; REPLACE overrides) "
@@ -167,4 +171,50 @@ V230_GUIDES = (
           requires=("angelo.anim_layer",),
           suggest="Adding a motion on top of an existing animation (a correction, a secondary motion) that should "
                   "stay editable apart from it, or blending two takes."),
+    Guide("stylized_hair", "Stylized Hair (guide curves, 2D profiles, Curve Brush, Trace Guides, Inspect, Pose Lock and highlights)",
+          "Authors stylized and anime hair cleanly in 3D: draw hair guide curves with live endpoint welding, outward-safe "
+          "multi-mesh BVH clearance (head, ears, lower layers with root exemption & rigid-ring shifts), non-destructive "
+          "Live Curve↔Mesh sync (Live/Baked toggle) & Live X-Mirror symmetry, scalp-fitted 3D Trace Guides, bridge 2+ "
+          "curves or sweep a single spine into a hair wall (F), extrude tapered thickness (E: 9 built-in 2D shapes + "
+          "floating Interactive 2D Profile Canvas Editor with 3-stage Root→Mid→Tip morphing & Copy/Paste), Edit-Mode & "
+          "Shape-Key-safe Mesh Brushes (Curve Brush for sweeping hair tips, Shape-Preserving Grab, Tangential Relax, "
+          "Offset Surface Snap) with automatic Connected-Island Masking so adjacent strands never tangle, procedural "
+          "Extras (Curls, Noise, Twist, Thickness, Mask), Scissors screen-space/wall splitting (K), horizontal NURBS "
+          "Loop Disc guides (U), watertight Y-branch split ends (Y) & trunk merging, Crown Parting/Whorl root connectors "
+          "(W), Anchor Brush, Average Curve, Optimize Anchors, Edges-to-Curves extraction, Wall Gap Fill, concentric "
+          "Layer Shell Drawing Panels, non-destructive Topology/Normals/Layers/UV Flow inspection overlays, Smooth Crown "
+          "Normals, Tip-Safe Ink Outlines, Pose Lock LBS unpose, modular quad braids, and EEVEE Next & Cycles HEAD_DOME "
+          "angel-ring shaders.",
+          "Chat bar §1 or F3 > Stylized Hair: a non-modal corner card over the 3D view (with live 2D Profile thumbnail, "
+          "2D Profile Canvas Editor, Sculpt/Brushes & Panels/Crown/Inspect disclosures), or F3 > Draw Stylized Hair Guides "
+          "for the unified 5-mode 3D viewport studio (D draw, V curve brush, G anchor/mesh brush, K scissors, U loop disc, "
+          "[ ] brush size, I island auto-mask, F bridge, E thicken, B braid, X mirror, M live, Y split end, C curl, "
+          "W crown part, P panel snap, L pose lock, 1-4 profile).",
+          "angelo_scene_program operations stylized_hair_panel, stylized_hair_wall, stylized_hair_braid, "
+          "stylized_hair_highlight and stylized_hair_spec (declarative Spec-Only Mode with 3 user-selectable "
+          "construction_method options — ask the user to pick when unspecified: HYBRID_SHEETS recommended default "
+          "combining relief-sculpted seamless crown/nape sheets with rounded nu=5 hero clumps, SCULPTED_SHEETS "
+          "HoYoverse-style smooth closed multi-tip sheets with clean low-seam UVs ready to hand-paint/texture-paint "
+          "over or hit ultra-low mobile budgets, or LAYERED_CLUMPS 100% individual volumetric nu=5 clumps for deep "
+          "3D silhouette breakup and per-lock physics; layered parting-valley domes, hairline root anchoring, "
+          "persisted spec datablock, full 11-sheet + 8-view turntable review on every build, tip_density_bias and 3D "
+          "helical/belly curl shaping, two-stage workflow (Stage A exploded layer alignment -> Stage B mandatory "
+          "final turnaround volume & hard_gates.passed Gate-Zero polish pass), and standardized gpt-image-2.5-sunburst "
+          "6-layer reference generation with fal Sunburst / Gemini fallback); or interactive operators "
+          "bpy.ops.angelo.stylized_hair_draw, stylized_hair_panel, "
+          "stylized_hair_bridge, stylized_hair_thicken, stylized_hair_braid, stylized_hair_pose_lock, "
+          "stylized_hair_highlight, stylized_hair_live_toggle, stylized_hair_mirror, stylized_hair_scissors, "
+          "stylized_hair_branch, stylized_hair_extras, stylized_hair_crown, stylized_hair_brush, "
+          "stylized_hair_edges_to_curves, stylized_hair_fill_gap, stylized_hair_mesh_brush, "
+          "stylized_hair_profile_editor, stylized_hair_inspect, stylized_hair_crown_normals, stylized_hair_outline, "
+          "stylized_hair_trace_view and stylized_hair_fit_depth.",
+          paths=(('Model', 'Stylized Hair'),),
+          examples=({"operation": {"kind": "stylized_hair_panel", "target": None,
+                                   "parameters": {"preset": "FRONT_BANGS", "clearance_mm": 6.0}}},
+                    {"operation": {"kind": "stylized_hair_braid", "target": None,
+                                   "parameters": {"link_count": 14, "strands": 3, "profile": "OVAL"}}}),
+          menu=("stylized_hair",), doc="stylized_hair", heading="Stylized Hair",
+          requires=("angelo.stylized_hair_card",),
+          suggest="The person wants to sculpt, trace or draw stylized hair cards, hair walls, bangs, braids, Drawing "
+                  "Panels, posed hair authoring (Pose Lock), or an anime angel-ring hair highlight shader."),
 )

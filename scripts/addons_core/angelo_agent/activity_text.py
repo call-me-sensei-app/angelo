@@ -271,14 +271,14 @@ def _raised(text):
 def refusal(text):
     """The person's sentence for an error that is a confinement refusal (``friendly_error``'s rule: the reason at the
     start of the message), translated; None for any other error. The failed step's row shows it (chat_rows_under)."""
-    from .script_confinement import REASONS
+    from .script_confinement import REASONS, STARTUP_MESSAGE
     from . import attachment_refusal
     from . import engine_export_errors
     from .job_manager import KEPT_PARTLY, LEFT_PARTLY
     raised = _raised(text)
     if raised.startswith((attachment_refusal.LEAD, attachment_refusal.FOLDER_LEAD)):
         return iface_(attachment_refusal.PERSON)   # An attachment's copy, not settings or keys.
-    if raised in engine_export_errors.DISPLAY_REASONS or raised in (KEPT_PARTLY, LEFT_PARTLY):
+    if raised in engine_export_errors.DISPLAY_REASONS or raised in (KEPT_PARTLY, LEFT_PARTLY, STARTUP_MESSAGE):
         return iface_(raised)
     for reason in REASONS:
         if raised.startswith(reason):

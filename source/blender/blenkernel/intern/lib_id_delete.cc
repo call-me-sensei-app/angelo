@@ -41,6 +41,7 @@
 #include "lib_intern.hh"
 
 #include "DEG_depsgraph.hh"
+#include "DEG_depsgraph_build.hh"
 
 #ifdef WITH_PYTHON
 #  include "BPY_extern.hh"
@@ -151,6 +152,12 @@ static int id_free(Main *bmain, void *idv, int flag, const bool use_flag_from_id
     BLI_assert(bmain->is_locked_for_linking == false);
 
     DEG_id_type_tag(bmain, type);
+    if ((flag & LIB_ID_FREE_NO_MAIN) == 0) {
+      /* Direct #BKE_id_free / #BKE_id_free_us on a Main ID (including recursive ShapeKey frees
+       * and `do_unlink=False, do_id_user=False`) bypasses #id_delete()'s incremental-removal
+       * tracking; always force a full depsgraph relations rebuild so no stale IDNode remains. */
+      DEG_relations_tag_update(bmain);
+    }
   }
 
   BKE_libblock_free_data_py(id);
@@ -196,6 +203,10 @@ static int id_free(Main *bmain, void *idv, int flag, const bool use_flag_from_id
     bmain->angelo_undo_relations_unchanged = false;
     if ((flag & LIB_ID_FREE_NO_NAMEMAP_REMOVE) == 0) {
       BKE_main_namemap_remove_id(*bmain, *id);
+    }
+    else {
+      /* Even when skipping namemap removal, never leave a freed ID pointer in the lookup cache. */
+      BKE_main_id_name_lookup_remove(*bmain, *id);
     }
   }
 
@@ -295,7 +306,8 @@ static size_t id_delete(Main *bmain, Set<ID *> &ids_to_delete, const BKEIDDelete
   const int free_flag = LIB_ID_FREE_NO_UI_USER | LIB_ID_FREE_NO_MAIN |
                         LIB_ID_FREE_NO_USER_REFCOUNT;
   const int remapping_flags = (ID_REMAP_STORE_NEVER_NULL_USAGE | ID_REMAP_FORCE_NEVER_NULL_USAGE |
-                               ID_REMAP_FORCE_INTERNAL_RUNTIME_POINTERS | extra_remapping_flags);
+                               ID_REMAP_FORCE_INTERNAL_RUNTIME_POINTERS |
+                               ID_REMAP_INTERNAL_DELETION_BATCH | extra_remapping_flags);
 
   MainListsArray lbarray = BKE_main_lists_get(*bmain);
   const int base_count = lbarray.size();
@@ -387,12 +399,12 @@ static size_t id_delete(Main *bmain, Set<ID *> &ids_to_delete, const BKEIDDelete
 
   /* Since we removed IDs from Main, their own other IDs usages need to be removed 'manually'. */
   Vector<ID *> cleanup_ids{ids_to_delete.begin(), ids_to_delete.end()};
-  BKE_libblock_relink_multiple(
-      bmain,
-      cleanup_ids,
-      ID_REMAP_TYPE_CLEANUP,
-      id_remapper,
-      (ID_REMAP_FORCE_INTERNAL_RUNTIME_POINTERS | ID_REMAP_SKIP_USER_CLEAR));
+  BKE_libblock_relink_multiple(bmain,
+                               cleanup_ids,
+                               ID_REMAP_TYPE_CLEANUP,
+                               id_remapper,
+                               (ID_REMAP_FORCE_INTERNAL_RUNTIME_POINTERS |
+                                ID_REMAP_SKIP_USER_CLEAR | ID_REMAP_INTERNAL_DELETION_BATCH));
   cleanup_ids.clear();
 
   /* Now we can safely mark that ID as not being in Main database anymore. */

@@ -28,7 +28,7 @@ from . import chat_reconnect, composer_chips, composer_ime, composer_input, comp
 from . import chat_pending, chat_start_states, composer_mention_ui, rules_sheet  # Pending, progress rows; @ list; Rules page.
 from . import chat_cover_input, chat_covers, chat_overlays_ahead  # What the canvas paints over its controls takes all.
 from . import canvas_focus, chat_focus_reach, chat_key_arming, chat_welcome_scroll, ui_tokens as tk
-from . import chat_changes, chat_selection, composer_keys
+from . import chat_changes, chat_selection, composer_keys, learn_card_draw
 from .chat_icons import icon  # noqa: F401  The chat's line icons (chat_icons): chat_view.icon, as before.
 from .ui_text import iface_, is_rtl, plural_
 from .chat_changes import change_counts, file_counts
@@ -300,6 +300,8 @@ def _draw_chat():
         gpu.state.blend_set('ALPHA')
         shape(0, 0, width, height, tk.CANVAS)
         scroll_key = state["scroll_key"] = chat_history.prepare_scroll(state, _scroll, area, controller.state["id"])
+        from . import learn_chip
+        state["learn_mode"] = learn_chip.current_mode(controller)
         blocks = chat_blocks.build(controller, ui, expanded, state, width, size, line_height, composer_layout(width)["bubble_max_width"])
         blocks = chat_guard.call("The chat's row groups", lambda: marble_draw.with_hero(chat_history.group_blocks(blocks, expanded, controller.busy, state), controller), default=blocks)
         blocks = chat_guard.checked(list(blocks) + chat_blocks.cards(controller, area, workspace_cards, expanded, state, width,
@@ -594,8 +596,22 @@ def dispatch_action(context, controller, action, value):
     elif action == "voice":
         bpy.ops.angelo.voice('INVOKE_DEFAULT')
     elif action == "expand":
-        expanded = state.setdefault("expanded", set())
-        expanded.remove(value) if value in expanded else expanded.add(value)
+        if value in state.get("learn_taught", ()):
+            collapsed = state.setdefault("learn_collapsed", set())
+            collapsed.remove(value) if value in collapsed else collapsed.add(value)
+        else:
+            expanded = state.setdefault("expanded", set())
+            if value in expanded:
+                expanded.remove(value)
+                state.get("learn_collapsed", set()).discard(value)
+            else:
+                expanded.add(value)
+    elif action == "learn_toggle":
+        collapsed = state.setdefault("learn_collapsed", set())
+        collapsed.remove(value) if value in collapsed else collapsed.add(value)
+    elif action.startswith("learn_chip_"):
+        from . import learn_chip
+        learn_chip.dispatch(context, controller, state, action, value)
     elif action == "changes":
         bpy.ops.angelo.changes('INVOKE_DEFAULT')
     elif action == "review":
@@ -1212,6 +1228,7 @@ def reload_fonts():
     wrap.cache_clear()
     chat_selection.fonts_changed()
     chat_replies._layout.cache_clear()  # Font ids are part of a reply's cached layout.
+    learn_card_draw.forget()
     _shader = gpu.shader.from_builtin('UNIFORM_COLOR') if not bpy.app.background else None
 
 

@@ -101,7 +101,13 @@ void evaluate_node(const DepsgraphEvalState *state, OperationNode *operation_nod
   if (state->do_stats) {
     const double start_time = BLI_time_now_seconds();
     operation_node->evaluate(depsgraph);
-    operation_node->stats.current_time += BLI_time_now_seconds() - start_time;
+    const double elapsed = BLI_time_now_seconds() - start_time;
+    BLI_spin_lock(&state->graph->lock);
+    if (!state->graph->node_eval_times) {
+      state->graph->node_eval_times = std::make_unique<Map<const Node *, double>>();
+    }
+    state->graph->node_eval_times->lookup_or_add(operation_node, 0.0) += elapsed;
+    BLI_spin_unlock(&state->graph->lock);
   }
   else {
     operation_node->evaluate(depsgraph);
@@ -211,8 +217,8 @@ void initialize_execution(DepsgraphEvalState *state, Depsgraph *graph)
 {
   /* Clear tags and other things which needs to be clear. */
   if (state->do_stats) {
-    for (OperationNode *node : graph->operations) {
-      node->stats.reset_current();
+    if (graph->node_eval_times) {
+      graph->node_eval_times->clear();
     }
   }
 }
@@ -476,7 +482,11 @@ void deg_evaluate_on_refresh(Depsgraph *graph)
   BPy_BEGIN_ALLOW_THREADS;
 #endif
 
+  /* Set `is_evaluating` under `lock` so any main-thread `mark_operation_dirty()` on a worker's
+   * registered depsgraph finishes its append before we read or compact `dirty_operations`. */
+  BLI_spin_lock(&graph->lock);
   graph->is_evaluating.store(true, std::memory_order_release);
+  BLI_spin_unlock(&graph->lock);
   graph->checkpoint_evaluation_aborted = false;
   graph->checkpoint_pool_has_no_workers = false;
   depsgraph_ensure_view_layer(graph);
@@ -559,7 +569,12 @@ void deg_evaluate_on_refresh(Depsgraph *graph)
       op->in_dirty_ops = false;
     }
   }
-  graph->dirty_operations.resize(dirty_write_idx);
+  if (dirty_write_idx == 0 && graph->dirty_operations.capacity() > 4096) {
+    graph->dirty_operations.clear_and_shrink();
+  }
+  else {
+    graph->dirty_operations.resize(dirty_write_idx);
+  }
 
   /* Finalize statistics gathering. This is because we only gather single
    * operation timing here, without aggregating anything to avoid any extra
@@ -570,7 +585,9 @@ void deg_evaluate_on_refresh(Depsgraph *graph)
 
   /* Clear any uncleared tags. */
   if (!graph->checkpoint_evaluation_aborted) { deg_graph_clear_tags(graph); }
+  BLI_spin_lock(&graph->lock);
   graph->is_evaluating.store(false, std::memory_order_release);
+  BLI_spin_unlock(&graph->lock);
   graph->checkpoint_pool_has_no_workers = false;
 
 #ifdef WITH_PYTHON

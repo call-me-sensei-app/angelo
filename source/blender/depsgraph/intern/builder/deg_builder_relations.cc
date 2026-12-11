@@ -373,7 +373,9 @@ Relation *DepsgraphRelationBuilder::add_time_relation(TimeSourceNode *timesrc,
                                                       int flags)
 {
   if (timesrc && node_to) {
-    return graph_->add_new_relation(timesrc, node_to, description, flags);
+    BLI_assert(node_to->type == NodeType::OPERATION || node_to->type == NodeType::TIMESOURCE);
+    return graph_->add_new_relation(
+        timesrc, static_cast<LinkedNode *>(node_to), description, flags);
   }
 
   DEG_DEBUG_PRINTF((blender::Depsgraph *)graph_,
@@ -401,6 +403,9 @@ Relation *DepsgraphRelationBuilder::add_operation_relation(OperationNode *node_f
                                                            int flags)
 {
   if (node_from && node_to) {
+    if (node_from == node_to && node_from->owner != nullptr && node_from->owner->is_collapsed) {
+      return nullptr;
+    }
     return graph_->add_new_relation(node_from, node_to, description, flags);
   }
 
@@ -714,7 +719,17 @@ void DepsgraphRelationBuilder::build_collection(LayerCollection *from_layer_coll
 
     const OperationKey object_instance_geometry_key{
         &object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY};
-    add_relation(object_instance_geometry_key, collection_geometry_key, "Collection Geometry");
+    if (find_node(object_instance_geometry_key) != nullptr) {
+      add_relation(object_instance_geometry_key, collection_geometry_key, "Collection Geometry");
+    }
+    else {
+      const ComponentKey object_transform_key{&object->id, NodeType::TRANSFORM};
+      add_relation(object_transform_key, collection_geometry_key, "Collection Geometry");
+      const ComponentKey object_geometry_key{&object->id, NodeType::GEOMETRY};
+      if (find_node(object_geometry_key) != nullptr) {
+        add_relation(object_geometry_key, collection_geometry_key, "Collection Geometry");
+      }
+    }
 
     /* An instance is part of the geometry of the collection. */
     if (object->type == OB_EMPTY) {
@@ -757,7 +772,11 @@ void DepsgraphRelationBuilder::build_object(Object *object)
       &object->id, NodeType::TRANSFORM, OperationCode::TRANSFORM_FINAL);
   OperationKey ob_eval_key(&object->id, NodeType::TRANSFORM, OperationCode::TRANSFORM_EVAL);
 
-  add_relation(init_transform_key, local_transform_key, "Transform Init");
+  const ComponentNode *transform_comp = find_node(ComponentKey(&object->id, NodeType::TRANSFORM));
+  const bool transform_collapsed = (transform_comp != nullptr && transform_comp->is_collapsed);
+  if (!transform_collapsed) {
+    add_relation(init_transform_key, local_transform_key, "Transform Init");
+  }
 
   /* Various flags, flushing from bases/collections. */
   build_object_layer_component_relations(object);
@@ -772,13 +791,17 @@ void DepsgraphRelationBuilder::build_object(Object *object)
     add_relation(local_transform_key, parent_transform_key, "ObLocal -> ObParent");
   }
 
-  add_relation(OperationKey{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY},
-               OperationKey{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE},
-               "Instance Geometry -> Geometry");
+  if (find_node(OperationKey{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY}) !=
+      nullptr)
+  {
+    add_relation(OperationKey{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY},
+                 OperationKey{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE},
+                 "Instance Geometry -> Geometry");
 
-  add_relation(ComponentKey(&object->id, NodeType::TRANSFORM),
-               OperationKey{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY},
-               "Transform -> Instance Geometry");
+    add_relation(ComponentKey(&object->id, NodeType::TRANSFORM),
+                 OperationKey{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY},
+                 "Transform -> Instance Geometry");
+  }
 
   /* Modifiers. */
   build_object_modifiers(object);
@@ -822,7 +845,7 @@ void DepsgraphRelationBuilder::build_object(Object *object)
                  final_transform_key,
                  "Simulation -> Final Transform");
   }
-  else {
+  else if (!transform_collapsed) {
     add_relation(base_op_key, ob_eval_key, "Eval");
     add_relation(
         ob_eval_key, object_transform_simulation_init_key, "Transform Eval -> Simulation Init");
@@ -912,6 +935,15 @@ void DepsgraphRelationBuilder::build_object_layer_component_relations(Object *ob
       &object->id, NodeType::OBJECT_FROM_LAYER, OperationCode::OBJECT_FROM_LAYER_EXIT);
   OperationKey object_flags_key(
       &object->id, NodeType::OBJECT_FROM_LAYER, OperationCode::OBJECT_BASE_FLAGS);
+
+  const ComponentNode *layer_comp = find_node(
+      ComponentKey(&object->id, NodeType::OBJECT_FROM_LAYER));
+  if (layer_comp != nullptr && layer_comp->is_collapsed) {
+    OperationKey synchronize_key(
+        &object->id, NodeType::SYNCHRONIZATION, OperationCode::SYNCHRONIZE_TO_ORIGINAL);
+    add_relation(object_flags_key, synchronize_key, "Synchronize to Original");
+    return;
+  }
 
   if (!has_node(object_flags_key)) {
     /* Just connect Entry -> Exit if there is no OBJECT_BASE_FLAGS node. */
@@ -1336,30 +1368,37 @@ void DepsgraphRelationBuilder::build_object_instance_collection(Object *object)
 void DepsgraphRelationBuilder::build_object_shading(Object *object)
 {
   const OperationKey shading_done_key(&object->id, NodeType::SHADING, OperationCode::SHADING_DONE);
-
   const OperationKey shading_key(&object->id, NodeType::SHADING, OperationCode::SHADING);
-  add_relation(shading_key, shading_done_key, "Shading -> Done");
+  const ComponentNode *shading_comp = find_node(ComponentKey(&object->id, NodeType::SHADING));
+  if (shading_comp == nullptr || !shading_comp->is_collapsed) {
+    add_relation(shading_key, shading_done_key, "Shading -> Done");
+  }
 
   /* Hook up shading component to the instance, so that if the object is instanced by a visible
    * object the shading component is ensured to be evaluated.
    * Don't to flushing to avoid re-evaluation of geometry when the object is used as part of a
    * collection used as a boolean modifier operand. */
-  add_relation(shading_done_key,
-               OperationKey(&object->id, NodeType::INSTANCING, OperationCode::INSTANCE),
-               "Light Linking -> Instance",
-               RELATION_FLAG_NO_FLUSH);
+  const OperationKey instance_key(&object->id, NodeType::INSTANCING, OperationCode::INSTANCE);
+  if (find_node(instance_key) != nullptr) {
+    add_relation(shading_done_key,
+                 instance_key,
+                 "Light Linking -> Instance",
+                 RELATION_FLAG_NO_FLUSH);
+  }
 }
 
 void DepsgraphRelationBuilder::build_object_light_linking(Object *emitter)
 {
-  const ComponentKey hierarchy_key(&emitter->id, NodeType::HIERARCHY);
-  const OperationKey shading_done_key(
-      &emitter->id, NodeType::SHADING, OperationCode::SHADING_DONE);
   const OperationKey light_linking_key(
       &emitter->id, NodeType::SHADING, OperationCode::LIGHT_LINKING_UPDATE);
+  if (find_node(light_linking_key) != nullptr) {
+    const ComponentKey hierarchy_key(&emitter->id, NodeType::HIERARCHY);
+    const OperationKey shading_done_key(
+        &emitter->id, NodeType::SHADING, OperationCode::SHADING_DONE);
 
-  add_relation(hierarchy_key, light_linking_key, "Light Linking From Layer");
-  add_relation(light_linking_key, shading_done_key, "Light Linking -> Shading Done");
+    add_relation(hierarchy_key, light_linking_key, "Light Linking From Layer");
+    add_relation(light_linking_key, shading_done_key, "Light Linking -> Shading Done");
+  }
 
   if (emitter->light_linking) {
     LightLinking &light_linking = *emitter->light_linking;
@@ -1926,10 +1965,8 @@ void DepsgraphRelationBuilder::record_path_read(const OperationKey &key,
                                                 const PointerRNA &resolved)
 {
   if (OperationNode *node = find_node(key)) {
-    if (!node->angelo_path_reads) {
-      node->angelo_path_reads = std::make_unique<Vector<AngeloPathRead>>();
-    }
-    node->angelo_path_reads->append({root, path, resolved.owner_id, resolved.type});
+    graph_->angelo_path_reads.lookup_or_add_default(node).append(
+        {root, path, resolved.owner_id, resolved.type});
   }
 }
 
@@ -2289,6 +2326,10 @@ void DepsgraphRelationBuilder::build_driver_id_property(const PointerRNA &target
 
 void DepsgraphRelationBuilder::build_parameters(ID *id)
 {
+  const ComponentNode *params_comp = find_node(ComponentKey(id, NodeType::PARAMETERS));
+  if (params_comp != nullptr && params_comp->is_collapsed) {
+    return;
+  }
   OperationKey parameters_entry_key(id, NodeType::PARAMETERS, OperationCode::PARAMETERS_ENTRY);
   OperationKey parameters_eval_key(id, NodeType::PARAMETERS, OperationCode::PARAMETERS_EVAL);
   OperationKey parameters_exit_key(id, NodeType::PARAMETERS, OperationCode::PARAMETERS_EXIT);
@@ -2299,6 +2340,9 @@ void DepsgraphRelationBuilder::build_parameters(ID *id)
 void DepsgraphRelationBuilder::build_dimensions(Object *object)
 {
   OperationKey dimensions_key(&object->id, NodeType::PARAMETERS, OperationCode::DIMENSIONS);
+  if (find_node(dimensions_key) == nullptr) {
+    return;
+  }
   ComponentKey geometry_key(&object->id, NodeType::GEOMETRY);
   ComponentKey transform_key(&object->id, NodeType::TRANSFORM);
   add_relation(geometry_key, dimensions_key, "Geometry -> Dimensions");
@@ -2669,9 +2713,13 @@ void DepsgraphRelationBuilder::build_object_data_geometry(Object *object)
   ComponentKey scene_key(&scene_->id, NodeType::SCENE);
   add_relation(scene_key, obdata_ubereval_key, "Copy-on-Eval Relation", RELATION_FLAG_NO_FLUSH);
   /* Relation to the instance, so that instancer can use geometry of this object. */
-  add_relation(ComponentKey(&object->id, NodeType::GEOMETRY),
-               OperationKey(&object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY),
-               "Transform -> Instance Geometry");
+  const OperationKey instance_geom_key(
+      &object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY);
+  if (find_node(instance_geom_key) != nullptr) {
+    add_relation(ComponentKey(&object->id, NodeType::GEOMETRY),
+                 instance_geom_key,
+                 "Transform -> Instance Geometry");
+  }
   /* Shader FX. */
   if (object->shader_fx.first() != nullptr) {
     ModifierUpdateDepsgraphContext ctx = {};
@@ -2699,9 +2747,12 @@ void DepsgraphRelationBuilder::build_object_data_geometry(Object *object)
   /* Make sure uber update is the last in the dependencies.
    * Only do it here unless there are modifiers. This avoids transitive relations. */
   if (object->modifiers.is_empty()) {
-    OperationKey obdata_ubereval_key(
-        &object->id, NodeType::GEOMETRY, OperationCode::GEOMETRY_EVAL);
-    add_relation(geom_init_key, obdata_ubereval_key, "Object Geometry UberEval");
+    const ComponentNode *geom_comp = find_node(geom_key);
+    if (geom_comp == nullptr || !geom_comp->is_collapsed) {
+      OperationKey obdata_ubereval_key(
+          &object->id, NodeType::GEOMETRY, OperationCode::GEOMETRY_EVAL);
+      add_relation(geom_init_key, obdata_ubereval_key, "Object Geometry UberEval");
+    }
   }
   if (object->type == OB_MBALL) {
     Object *mom = BKE_mball_basis_find(*bmain_, scene_, object);
@@ -2945,9 +2996,13 @@ void DepsgraphRelationBuilder::build_object_data_empty(Object *object)
   ComponentKey scene_key(&scene_->id, NodeType::SCENE);
   add_relation(scene_key, obdata_ubereval_key, "Copy-on-Eval Relation", RELATION_FLAG_NO_FLUSH);
   /* Relation to the instance, so that instancer can use geometry of this object. */
-  add_relation(ComponentKey(&object->id, NodeType::GEOMETRY),
-               OperationKey(&object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY),
-               "Transform -> Instance Geometry");
+  const OperationKey instance_geom_key(
+      &object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY);
+  if (find_node(instance_geom_key) != nullptr) {
+    add_relation(ComponentKey(&object->id, NodeType::GEOMETRY),
+                 instance_geom_key,
+                 "Transform -> Instance Geometry");
+  }
   /* Synchronization back to original object. This is needed for the modifier errors to be copied
    * back for example. */
   ComponentKey final_geometry_key(&object->id, NodeType::GEOMETRY);
@@ -3724,6 +3779,9 @@ void DepsgraphRelationBuilder::build_copy_on_write_relations(IDNode *id_node)
    * explicit pointers. */
   Node *node_cow = find_node(copy_on_write_key);
   OperationNode *op_cow = node_cow->get_exit_operation();
+  if (id_node->components.size() > 3) {
+    op_cow->outlinks.reserve(op_cow->outlinks.size() + id_node->components.size() - 1);
+  }
   /* Plug any other components to this one. */
   for (ComponentNode *comp_node : id_node->components.values()) {
     if (comp_node->type == NodeType::COPY_ON_EVAL) {
@@ -3775,15 +3833,9 @@ void DepsgraphRelationBuilder::build_copy_on_write_relations(IDNode *id_node)
       rel->flag |= rel_flag;
     }
     /* All dangling operations should also be executed after copy-on-evaluation. */
-    if (comp_node->operations_map == nullptr) {
-      /* A component without a map has at most one operation, already handled as its entry. */
-      BLI_assert(comp_node->operations.size() <= 1);
-      BLI_assert(comp_node->operations.is_empty() || comp_node->operations[0] == op_entry);
-      continue;
-    }
-    for (OperationNode *op_node : comp_node->operations_map->values()) {
+    auto wire_dangling_op = [&](OperationNode *op_node) {
       if (op_node == op_entry) {
-        continue;
+        return;
       }
       if (op_node->inlinks.is_empty()) {
         Relation *rel = graph_->add_new_relation(op_cow, op_node, "Copy-on-Eval Dependency");
@@ -3805,6 +3857,16 @@ void DepsgraphRelationBuilder::build_copy_on_write_relations(IDNode *id_node)
           Relation *rel = graph_->add_new_relation(op_cow, op_node, "Copy-on-Eval Dependency");
           rel->flag |= rel_flag;
         }
+      }
+    };
+    if (comp_node->operations_map != nullptr) {
+      for (OperationNode *op_node : comp_node->operations_map->values()) {
+        wire_dangling_op(op_node);
+      }
+    }
+    else {
+      for (OperationNode *op_node : comp_node->operations) {
+        wire_dangling_op(op_node);
       }
     }
     /* NOTE: We currently ignore implicit relations to an external

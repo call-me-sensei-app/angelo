@@ -694,28 +694,30 @@ class GlyphAndOperatorContractTests(unittest.TestCase):
     def test_drag_undrag_and_guarded_drag_host_input(self):
         """P0 #1: Wave 3 cards support drag/undrag in folded and expanded states, and card_host_input safely ignores
         cards that declare drag_action without implementing drag()."""
-        for name, card in (
-            ("anime", anime_card.AnimeCard(FakeAnimeSource())),
-            ("hand_grab", hand_grab_card.HandGrabCard(FakeHandGrabSource())),
-            ("shape_keys", shape_key_card.ShapeKeyCard(FakeShapeKeySource())),
+        for name, mod, card in (
+            ("anime", anime_card, anime_card.AnimeCard(FakeAnimeSource())),
+            ("hand_grab", hand_grab_card, hand_grab_card.HandGrabCard(FakeHandGrabSource())),
+            ("shape_keys", shape_key_card, shape_key_card.ShapeKeyCard(FakeShapeKeySource())),
         ):
+            mod.SESSION["anchor"] = None
+            self.addCleanup(mod.SESSION.__setitem__, "anchor", None)
             with self.subTest(card=name), _patch_locale("en_US"):
                 expanded = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())
                 self.assertIn("move", _hits(expanded), "expanded title bar exposes drag handle")
                 v0 = card.version()
-                card.drag(140.0, 720.0)
-                self.assertEqual(card.anchor, (140.0, 720.0))
+                card.drag(140.0, 820.0)
+                self.assertEqual(mod.SESSION["anchor"], (140.0, 900 - 820.0))
                 self.assertNotEqual(card.version(), v0)
                 anchored_open = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())
                 self.assertAlmostEqual(anchored_open.card[0], 140.0, delta=1.0)
-                self.assertAlmostEqual(anchored_open.card[1] + anchored_open.card[3], 720.0, delta=1.0)
+                self.assertAlmostEqual(anchored_open.card[1] + anchored_open.card[3], 820.0, delta=1.0)
                 card.act("collapse", None, FakeHost())
                 card.drag(220.0, 640.0)
                 anchored_folded = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())
                 self.assertAlmostEqual(anchored_folded.card[0], 220.0, delta=1.0)
                 self.assertAlmostEqual(anchored_folded.card[1] + anchored_folded.card[3], 640.0, delta=1.0)
                 card.undrag()
-                self.assertIsNone(card.anchor)
+                self.assertIsNone(mod.SESSION["anchor"])
 
         no_drag_card = SimpleNamespace(drag_action="move")
         self.assertEqual(card_host_input.pointer_for(no_drag_card, ("move", "expand")), "HAND")

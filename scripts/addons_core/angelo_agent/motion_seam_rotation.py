@@ -165,7 +165,8 @@ def fade(target, inside, own, first, last):
             [own[k][0] for k in keys], mode)
         rows = {k: [] for k in keys}
         for frame in sorted(frames):
-            w = (frame - first) / span
+            u = (frame - first) / span
+            w = u * u * (3.0 - 2.0 * u)
             turned = _rotation(kind, [v[frame] for v in values], mode) @ start.slerp(end, w)
             if kind == QUATERNION:
                 if turned.dot(previous) < 0.0:

@@ -88,6 +88,22 @@ class Face:
         if not len(parts.get("TONGUE", ())):
             self.notes.append("no tongue: tongueOut is left empty (place the TONGUE marker on one)")
         self.skin = (self.role == 0).astype(float)   # Soft regions move skin; the jaw moves tongue and rigid too.
+        self.anime_kit = parts.get("ANIME_KIT") or None
+        self.brow_mask = np.zeros(n, dtype=bool)
+        self.kit_eye_mask = np.zeros(n, dtype=bool)
+        if isinstance(self.anime_kit, dict):
+            for tag in ("L", "R"):
+                sd = self.anime_kit.get(tag)
+                if not isinstance(sd, dict):
+                    continue
+                for key in ("brows",):
+                    idx = np.asarray(sd.get(key, ()), dtype=np.int64)
+                    if len(idx):
+                        self.brow_mask[idx] = True
+                for key in ("sclera", "iris", "lashes"):
+                    idx = np.asarray(sd.get(key, ()), dtype=np.int64)
+                    if len(idx):
+                        self.kit_eye_mask[idx] = True
         self.sample = self.p.copy()   # Where each point's weight is read: a rigid part's centre for all its points.
         for index in self.rigid:
             self.sample[index] = self.p[index].mean(axis=0)
@@ -114,18 +130,23 @@ class Face:
         angle = np.arctan2(dy, dz) - np.arctan2(sy, sz)
         angle = (angle + np.pi) % (2.0 * np.pi) - np.pi
         distance = np.maximum(np.hypot(dy, dz), 1e-6)
-        soft = (seam * self.ky + 0.15 * smoothstep(self.mouth_half, self.mouth_half + 0.6, np.abs(x))) / distance
-        return smoothstep(soft, -soft, angle)
+        # Soften the corner transition starting inside mouth_half so jawOpen curves organically (no nutcracker box).
+        soft = (seam * self.ky + 0.16 * smoothstep(0.55 * self.mouth_half, 1.15 * self.mouth_half, np.abs(x))) / distance
+        out = smoothstep(soft, -soft, angle)
+        if self.rigid:
+            # Classify rigid inner teeth/gums vertically vs seam_y so upper teeth stay pinned to the maxilla.
+            rigid_low = smoothstep(0.015 * self.ky, -0.015 * self.ky, s[:, 1] - self.seam_y(x))
+            out = np.where(self.role == 4, rigid_low, out)
+        return out
 
     def jaw_weight(self, seam=0.025):
         """The jaw's region: below the mouth line, in front of the hinge, fading under the chin and at the ears."""
         s = self.sample
         J, C = self.L["JAW"], self.L["CHIN"]
-        # Wide fades: steep ones folded the skin under the jaw (840 flipped triangles on a synthetic head, 218 on a
-        # cartoon one with narrower fades; none with these on any synthetic head).
-        front = smoothstep(0.0, 0.90 * self.ky, s[:, 2] - J[2])
-        neck = smoothstep(C[1] - 1.2 * self.ky, C[1], s[:, 1])
-        ears = smoothstep(1.35, 1.0, np.abs(s[:, 0]))
+        # Wide front fade prevents throat folding under sharp chins; neck fade stops below the chin before the collar.
+        front = smoothstep(-0.15 * self.ky, 0.95 * self.ky, s[:, 2] - J[2])
+        neck = smoothstep(C[1] - 0.65 * self.ky, C[1] - 0.02 * self.ky, s[:, 1])
+        ears = smoothstep(1.22, 0.88, np.abs(s[:, 0]))
         weight = self.lower(seam) * front * neck * ears
         weight[(self.role == 1) | (self.role == 2)] = 0.0
         return weight
@@ -157,11 +178,22 @@ class Face:
     def eyeball(self, sign):
         return (self.role == (1 if sign > 0 else 2)).astype(float)
 
+    def has_eyeball(self, sign):
+        return bool(np.any(self.role == (1 if sign > 0 else 2)))
+
+    def kit_side(self, sign):
+        """Anime eye kit vertex groups for side ``sign`` (``L`` / ``R``), or None."""
+        if not isinstance(self.anime_kit, dict):
+            return None
+        sd = self.anime_kit.get("L" if sign > 0 else "R")
+        if not isinstance(sd, dict) or not len(sd.get("sclera", ())):
+            return None
+        return sd
+
     def lid_frame(self, sign):
         """Around one eye: each point's angle above the eye's axis (``theta``), the opening's upper and lower edge and
         middle line at its place across the eye (``up``, ``low``, ``mid``), and the mask of what lids may move
-        (skin near the eye, in front of its centre). A measured opening gives its own edges; otherwise they are an
-        ellipse across a human opening's width. Either way the edges meet at the eye's corners."""
+        (skin near the eye, in front of its centre, strictly below the brow)."""
         E = self.eye(sign)
         q = self.sample - E
         distance = np.linalg.norm(q, axis=1)
@@ -183,7 +215,14 @@ class Face:
             up, low = mid + (top - mid) * shape, mid - (mid - bottom) * shape
         up, low = np.maximum(up, mid), np.minimum(low, mid)
         r = self.eye_radius
-        near = smoothstep(2.6 * r, 1.4 * r, distance)
+        near = smoothstep(2.65 * r, 1.60 * r, distance)
         front = smoothstep(-0.35, 0.25, q[:, 2] / np.maximum(distance, 1e-9))
-        return {"theta": theta, "up": up, "low": low, "mid": mid, "mask": near * front * self.skin,
-                "open": isinstance(edges, dict)}
+        B = self.L["BROW_L" if sign > 0 else "BROW_R"]
+        brow_gap = max(float(B[1] - E[1]), 1.2 * r)
+        below_brow = smoothstep(E[1] + 0.90 * brow_gap, E[1] + 0.56 * brow_gap, self.sample[:, 1])
+        mask = near * front * below_brow * self.skin
+        if self.brow_mask.any():
+            mask = np.where(self.brow_mask, 0.0, mask)
+        if self.kit_eye_mask.any():
+            mask = np.where(self.kit_eye_mask, 0.0, mask)
+        return {"theta": theta, "up": up, "low": low, "mid": mid, "mask": mask, "open": isinstance(edges, dict)}

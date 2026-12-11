@@ -18,7 +18,8 @@ GROUPS = ((CODING, n_("Coding agents"), n_("Models that operate Angelo through t
 PROVIDER_NAMES = {"OPENAI": "OpenAI", "ANTHROPIC": "Anthropic", "XAI": "Grok / xAI",
                   "MINIMAX": "MiniMax", "KIMI": "Kimi / Moonshot", "GOOGLE": "Google Gemini",
                   "BYTEPLUS": "BytePlus", "TRIPO": "Tripo", "MESHY": "Meshy", "FAL": "fal",
-                  "ENDPOINT": "Organization endpoint"}
+                  "ALIBABA": "Alibaba Model Studio", "HIGGSFIELD": "Higgsfield",
+                  "SCENARIO": "Scenario", "MAGNIFIC": "Magnific", "ENDPOINT": "Organization endpoint"}
 
 SPECS = dict(BASE_SPECS)
 # Coding models the pinned agent runtime's own catalog for their wire does not list, each with the listed model it runs
@@ -83,6 +84,10 @@ _TEAM_ROUTES = (
     ("meshy_api", "meshy_team", "Meshy 3D", "meshy", "/v1/meshy"),
     # fal's queue and storage paths both live under /v1/fal (the gateway's contract).
     ("fal_api", "fal_team", "fal Video", "fal", "/v1/fal"),
+    ("model_studio_api", "model_studio_team", "Alibaba Model Studio", "alibaba", "/v1/alibaba"),
+    ("higgsfield_api", "higgsfield_team", "Higgsfield", "higgsfield", "/v1/higgsfield"),
+    ("scenario_api", "scenario_team", "Scenario", "scenario", "/v1/scenario"),
+    ("magnific_api", "magnific_team", "Magnific", "magnific", "/v1/magnific"),
 )
 # The personal OpenAI coding mode lists models from Codex's own account
 # catalog; a team connection has no such catalog, so its models are pinned:
@@ -122,11 +127,44 @@ def _team_spec(personal, name, provider_id, path):
 SPECS.update({team: _team_spec(personal, name, provider_id, path)
               for personal, team, name, provider_id, path in _TEAM_ROUTES})
 
+# Official provider MCP servers (method SUBSCRIPTION, OAuth 2.1 PKCE over Streamable HTTP):
+# lets people sign in with their provider subscription credits instead of separate developer API keys.
+_MCP_ROUTES = (
+    # personal mode, mcp mode, display name, official MCP endpoint, allowlisted OAuth/MCP hosts
+    ("tripo_api", "tripo_mcp", "Tripo Studio (MCP)", "https://msapi.tripo3d.ai/mcp",
+     ("msapi.tripo3d.ai", "oauth.tripo3d.ai")),
+    ("meshy_api", "meshy_mcp", "Meshy Studio (MCP)", "https://mcp.meshy.ai/mcp",
+     ("mcp.meshy.ai", "api.meshy.ai", "www.meshy.ai")),
+    ("magnific_api", "magnific_mcp", "Magnific (MCP)", "https://mcp.magnific.com",
+     ("mcp.magnific.com", "auth.magnific.com")),
+    ("higgsfield_api", "higgsfield_mcp", "Higgsfield (MCP)", "https://mcp.higgsfield.ai/mcp",
+     ("mcp.higgsfield.ai", "higgsfield.ai", "clerk.higgsfield.ai", "auth.higgsfield.ai")),
+    ("scenario_api", "scenario_mcp", "Scenario (MCP)", "https://mcp.scenario.com/mcp",
+     ("mcp.scenario.com", "clerk.scenario.com")),
+    ("fal_api", "fal_mcp", "fal (MCP)", "https://mcp.fal.ai/mcp-relay",
+     ("mcp.fal.ai", "authkit.fal.ai")),
+)
+
+
+def _mcp_spec(personal, name, mcp_url, mcp_hosts):
+    source = SPECS[personal]
+    spec = {key: value for key, value in source.items()
+            if key not in {"base_url", "probe", "env_key", "auth_header", "auth_scheme", "docs", "name", "method",
+                           "models", "service_hosts", "storage_url", "key_url"}}
+    spec.update(method="SUBSCRIPTION", name=name, personal=personal, mcp_provider=True, mcp_url=mcp_url,
+                mcp_hosts=tuple(mcp_hosts), models=[dict(m) for m in source.get("models", ())])
+    return spec
+
+
+SPECS.update({mcp: _mcp_spec(personal, name, url, hosts)
+              for personal, mcp, name, url, hosts in _MCP_ROUTES})
+
 MODE_BY_CONNECTION = {(s["group"], s["provider"], s["method"]): mode for mode, s in SPECS.items()}
 CODING_MODES = frozenset(m for m, s in SPECS.items() if s["group"] == CODING)
 EXTERNAL_CODEX_MODES = frozenset(m for m, s in SPECS.items() if s.get("base_url") and s["group"] == CODING)
 HTTP_MODES = frozenset(m for m, s in SPECS.items() if "probe" in s)
 TEAM_MODES = frozenset(m for m, s in SPECS.items() if s["method"] == TEAM)
+MCP_MODES = frozenset(m for m, s in SPECS.items() if s.get("mcp_provider"))
 TEAM_PROVIDERS = frozenset(s["team_provider"] for s in SPECS.values() if s["method"] == TEAM)
 # Codex modes that run through a process-local ``model_providers`` entry whose
 # key is in the child's environment (no OpenAI login): personal third-party
@@ -347,6 +385,11 @@ def is_team(mode):
     return spec_for(mode)["method"] == TEAM
 
 
+def is_mcp(mode):
+    """Whether ``mode`` connects to an official provider MCP server over OAuth 2.1 + Streamable HTTP."""
+    return bool(spec_for(mode).get("mcp_provider"))
+
+
 def uses_key(mode):
     """Whether ``mode`` authenticates with a user-supplied key (pay-per-token API key or key-authenticated plan)."""
     spec = spec_for(mode)
@@ -354,7 +397,7 @@ def uses_key(mode):
 
 
 def is_native_signin(mode):
-    """Whether ``mode`` authenticates through an official CLI's browser sign-in (no key field)."""
+    """Whether ``mode`` authenticates through browser sign-in (official CLI or provider MCP OAuth; no key field)."""
     spec = spec_for(mode)
     return spec["method"] == "SUBSCRIPTION" and not spec.get("key_auth")
 
@@ -366,7 +409,12 @@ def service_mode(mode):
 
 def team_mode(mode):
     """The team counterpart of a personal mode, or None."""
-    return next((m for m, s in SPECS.items() if s.get("personal") == mode), None)
+    return next((m for m, s in SPECS.items() if s["method"] == TEAM and s.get("personal") == mode), None)
+
+
+def mcp_mode(mode):
+    """The official MCP subscription counterpart of a personal mode, or None."""
+    return next((m for m, s in SPECS.items() if s.get("mcp_provider") and s.get("personal") == mode), None)
 
 
 def billing_kind(mode):

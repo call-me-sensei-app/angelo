@@ -26,7 +26,7 @@ import uuid
 from contextlib import contextmanager
 from weakref import WeakSet
 
-from . import context_folder, owned_paths
+from . import context_folder, owned_paths, script_confinement, write_refusal_notice, write_roots
 from .ui_text import n_, notice
 
 TOOL = context_folder.TOOL
@@ -88,6 +88,51 @@ def _store(controller, *, load=True):
 def labels(controller):
     """``[{"id", "label", "path", "working"}]`` of the chat's folders, in attach order, without touching the disk."""
     return records_with_labels(_store(controller), controller.state["id"])
+
+
+def summary(controller):
+    """Path-free ``[{"folder", "role"}]`` list of this chat's attached folders for MCP/visibility answers; no disk I/O."""
+    return [{"folder": record["label"], "role": "working" if record["working"] else "reference"}
+            for record in labels(controller)]
+
+
+def inherit(old_controller, new_controller):
+    """Carry forward ``old_controller``'s human-granted context folders onto ``new_controller`` as read-only reference
+    folders (e.g. when an External app's conversation moves to another .blend or starts a fresh chat). Emits a
+    standard reference-folder card per inherited folder so the person can see and remove each one individually."""
+    if old_controller is None or new_controller is None or worker_chat(old_controller) or worker_chat(new_controller):
+        return 0
+    store_dir = getattr(getattr(new_controller, "store", None), "directory", None)
+    if store_dir is None:
+        return 0
+    store = grants(store_dir)
+    old_chat, new_chat = old_controller.state["id"], new_controller.state["id"]
+    with _lock, _track_selections(store, new_chat):
+        before_ids = {record["id"] for record in store.records(new_chat)}
+        count = store.inherit(old_chat, new_chat)
+        added = []
+        if count:
+            for record in store.records(new_chat):
+                _generations.setdefault((new_chat, record["id"]), uuid.uuid4().hex)
+                if record["id"] not in before_ids:
+                    added.append(record)
+    if count:
+        script_confinement.refresh_active_roots()
+        write_roots.on_grant_change(new_chat, controller=new_controller, grants_store=store)
+        emit = getattr(new_controller, "emit", None)
+        if callable(emit):
+            for record in added:
+                folder_name = record["path"].name or str(record["path"])
+                emit("message", {
+                    "role": "system",
+                    "notice": True,
+                    "context_folder": folder_name,
+                    "context_folder_id": record["id"],
+                    **notice(ATTACHED, name=folder_name),
+                })
+            if hasattr(new_controller, "version"):
+                new_controller.version += 1
+    return count
 
 
 def records_with_labels(store, chat):
@@ -171,6 +216,8 @@ def attach(controller, folder):
     with _lock, _track_selections(store, chat):
         folder_id = store.attach(chat, folder)
         _generations[(chat, folder_id)] = uuid.uuid4().hex
+    script_confinement.refresh_active_roots()
+    write_roots.on_grant_change(chat, controller=controller, grants_store=store)
     _end_stale_implicit_reads(controller)
     return folder_id
 
@@ -185,6 +232,8 @@ def make_working(controller, folder_id):
         with _lock, _track_selections(store, chat):
             store.make_working(chat, folder_id)
     finally:
+        script_confinement.refresh_active_roots()
+        write_roots.on_grant_change(chat, controller=controller, grants_store=store)
         _end_stale_implicit_reads(controller)
     controller.emit("message", {"role": "system", "notice": True, **notice(NOW_WORKING, name=record["label"])})
     controller.version += 1
@@ -205,6 +254,8 @@ def detach(controller, folder_id=None, announce=True):
         with _lock, _track_selections(store, chat):
             promoted = store.revoke(chat, folder_id)
     finally:
+        script_confinement.refresh_active_roots()
+        write_roots.on_grant_change(chat, controller=controller, grants_store=store)
         with _lock:
             held = {record["id"] for record in store.records(chat)}
             for item in ids:
@@ -236,6 +287,9 @@ def forget_chat(directory, chat_id):
         with _lock, _track_selections(store, chat_id):
             store.revoke(chat_id)
     finally:
+        script_confinement.refresh_active_roots()
+        write_roots.forget_chat(chat_id)
+        write_refusal_notice.forget_chat(chat_id)
         with _lock:
             held = {record["id"] for record in store.records(chat_id)}
             for key in [key for key in _generations if key[0] == chat_id and key[1] not in held]:
@@ -426,4 +480,5 @@ def remove(controller, folder_id=None):
 
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 attach = _grant_guard.entry(attach)   # The person's pick lets the agent read a folder (and write the first one).
+inherit = _grant_guard.entry(inherit)   # Rotation carries read-only grants; never callable from agent code.
 make_working = _grant_guard.entry(make_working)   # The person's click moves the writable folder.

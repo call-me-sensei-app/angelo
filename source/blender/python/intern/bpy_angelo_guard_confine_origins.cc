@@ -35,6 +35,7 @@
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_journal.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
+#include "bpy_angelo_guard_confine_record.hh"
 
 namespace blender::angelo_guard {
 
@@ -43,12 +44,13 @@ namespace {
 /** How the module's body was loaded, judged by the loader that reads it (a wrapper's held loader, not the wrapper),
  * never by the origin the spec names: a spec's origin is any text its maker gave. */
 enum class LoadKind {
-  Unknown,   /* Any other loader: its name can't be resolved without running it, so it is dropped. */
-  File,      /* A path-based file loader: `file` is the file it reads, `loader_name` the one name it loads. */
-  BuiltIn,   /* The interpreter's built-in importer. */
-  Frozen,    /* The interpreter's frozen importer. */
-  Namespace, /* No body: a namespace package and its places. */
-  Finder,    /* A finder the region found in `sys.meta_path` loaded it itself (`six.moves`). */
+  Unknown,          /* Any other loader: its name can't be resolved without running it, so it is dropped. */
+  File,             /* A path-based file loader: `file` is the file it reads, `loader_name` the one name it loads. */
+  BuiltIn,          /* The interpreter's built-in importer. */
+  BuiltInSubmodule, /* A C submodule created inside a built-in extension's PyInit_* (e.g. `imbuf.types`). */
+  Frozen,           /* The interpreter's frozen importer. */
+  Namespace,        /* No body: a namespace package and its places. */
+  Finder,           /* A finder the region found in `sys.meta_path` loaded it itself (`six.moves`). */
 };
 
 struct LoadRecord {
@@ -446,7 +448,68 @@ void origins_note(PyObject *module, PyObject *spec)
   }
   Py_XDECREF(loader);
   PyErr_Clear();
-  loaded[Py_NewRef(module)] = std::move(record);
+  if (const auto existing = loaded.find(module); existing != loaded.end()) {
+    existing->second = std::move(record);
+  }
+  else {
+    loaded[Py_NewRef(module)] = std::move(record);
+  }
+}
+
+void origins_note_builtin_submodules(PyObject *parent)
+{
+  if (region_seeded || parent == nullptr || !PyModule_Check(parent) || builtin_names == nullptr) {
+    return;
+  }
+  PyObject *parent_name = PyModule_GetNameObject(parent);
+  std::string parent_text;
+  const bool is_builtin = parent_name != nullptr && PySet_Contains(builtin_names, parent_name) == 1 &&
+                          text_of(parent_name, parent_text);
+  Py_XDECREF(parent_name);
+  if (!is_builtin || parent_text.empty()) {
+    PyErr_Clear();
+    return;
+  }
+  const std::string prefix = parent_text + ".";
+  PyObject *sys_modules = journal_modules();
+  PyObject *dict = PyModule_GetDict(parent); /* Borrowed. */
+  if (sys_modules == nullptr || dict == nullptr) {
+    PyErr_Clear();
+    return;
+  }
+  PyObject *k = nullptr, *val = nullptr;
+  Py_ssize_t pos = 0;
+  while (PyDict_Next(dict, &pos, &k, &val)) {
+    if (val == nullptr || !PyModule_Check(val) || made_by_script(val)) {
+      continue;
+    }
+    PyObject *sub_name = PyModule_GetNameObject(val);
+    std::string sub_text;
+    const bool matches = sub_name != nullptr && text_of(sub_name, sub_text) &&
+                         sub_text.starts_with(prefix) &&
+                         PyDict_GetItemWithError(sys_modules, sub_name) == val;
+    Py_XDECREF(sub_name);
+    PyErr_Clear();
+    if (!matches) {
+      continue;
+    }
+    LoadRecord record;
+    record.kind = LoadKind::BuiltInSubmodule;
+    record.loader_name = std::move(sub_text);
+    if (const auto existing = loaded.find(val); existing != loaded.end()) {
+      existing->second = std::move(record);
+    }
+    else {
+      loaded[Py_NewRef(val)] = std::move(record);
+    }
+  }
+  PyErr_Clear();
+}
+
+bool is_builtin_submodule(PyObject *module)
+{
+  const auto found = loaded.find(module);
+  return found != loaded.end() && found->second.kind == LoadKind::BuiltInSubmodule;
 }
 
 static bool finder_unchanged(Py_ssize_t index);
@@ -492,6 +555,10 @@ bool origin_honest(PyObject *name, PyObject *module)
   switch (record.kind) {
     case LoadKind::BuiltIn:
       return builtin_names != nullptr && dot < 0 && PySet_Contains(builtin_names, name) == 1;
+    case LoadKind::BuiltInSubmodule: {
+      std::string own;
+      return text_of(name, own) && own == record.loader_name;
+    }
     case LoadKind::Frozen:
       return frozen_names != nullptr && PySet_Contains(frozen_names, name) == 1;
     case LoadKind::Finder:

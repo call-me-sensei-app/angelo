@@ -15,6 +15,7 @@
 
 #include "BKE_lib_id.hh"
 
+#include "intern/depsgraph.hh"
 #include "intern/eval/deg_eval_copy_on_write.h"
 #include "intern/node/deg_node_component.hh"
 #include "intern/node/deg_node_factory.hh"
@@ -54,6 +55,7 @@ void IDNode::init(const ID *id, const char * /*subdata*/)
   is_user_modified = false;
   is_cow_explicitly_tagged = false;
   in_dirty_ids = false;
+  is_being_removed = false;
   id_cow_recalc_backup = 0;
 
   visible_components_mask = 0;
@@ -110,16 +112,72 @@ void IDNode::destroy()
     deg_free_eval_copy_datablock(id_cow);
     MEM_delete(id_cow);
     id_cow = nullptr;
-    DEG_COW_PRINT(
-        "Destroy evaluated ID for %s: id_orig=%p id_cow=%p\n", id_orig->name, id_orig, id_cow);
+    DEG_COW_PRINT("Destroy evaluated ID for %s: id_orig=%p id_cow=%p\n",
+                  this->name.c_str(),
+                  id_orig,
+                  id_cow);
   }
 
   for (ComponentNode *comp_node : components.values()) {
-    delete comp_node;
+    destroy_node(comp_node);
   }
+  components.clear();
 
   /* Tag that the node is freed. */
   id_orig = nullptr;
+}
+
+ComponentNode *IDNode::ComponentsMap::lookup_default(const ComponentIDKey &key,
+                                                     ComponentNode *default_val) const
+{
+  if (lookup_map != nullptr) {
+    return lookup_map->lookup_default(key, default_val);
+  }
+  if (key.name.is_empty()) {
+    const uint64_t bit = 1ULL << uint64_t(key.type);
+    if ((unnamed_types_mask & bit) == 0) {
+      return default_val;
+    }
+    for (ComponentNode *comp : all_components) {
+      if (comp->type == key.type && comp->name.empty()) {
+        return comp;
+      }
+    }
+    return default_val;
+  }
+  for (ComponentNode *comp : all_components) {
+    if (comp->type == key.type && comp->name == key.name) {
+      return comp;
+    }
+  }
+  return default_val;
+}
+
+void IDNode::ComponentsMap::add_new(const ComponentIDKey &key, ComponentNode *comp_node)
+{
+  all_components.append(comp_node);
+  if (key.name.is_empty()) {
+    BLI_assert(int(key.type) < 64);
+    unnamed_types_mask |= (1ULL << uint64_t(key.type));
+  }
+  if (lookup_map != nullptr) {
+    lookup_map->add_new(key, comp_node);
+    return;
+  }
+  if (all_components.size() > 16) {
+    lookup_map = std::make_unique<Map<ComponentIDKey, ComponentNode *>>();
+    lookup_map->reserve(all_components.size());
+    for (ComponentNode *existing : all_components) {
+      lookup_map->add_new(ComponentIDKey(existing->type, existing->name), existing);
+    }
+  }
+}
+
+void IDNode::ComponentsMap::clear()
+{
+  all_components.clear();
+  lookup_map.reset();
+  unnamed_types_mask = 0;
 }
 
 std::string IDNode::identifier() const
@@ -127,7 +185,7 @@ std::string IDNode::identifier() const
   char orig_ptr[24], cow_ptr[24];
   SNPRINTF(orig_ptr, "%p", id_orig);
   SNPRINTF(cow_ptr, "%p", id_cow);
-  return std::string(nodeTypeAsString(type)) + " : " + name + " (orig: " + orig_ptr +
+  return std::string(nodeTypeAsString(type)) + " : " + name.c_str() + " (orig: " + orig_ptr +
          ", eval: " + cow_ptr + ", is_visible_on_build " +
          (is_visible_on_build ? "true" : "false") + ")";
 }
@@ -144,7 +202,15 @@ ComponentNode *IDNode::add_component(NodeType type, const StringRef name)
   if (!comp_node) {
     DepsNodeFactory *factory = type_get_factory(type);
     BLI_assert(factory);
-    comp_node = static_cast<ComponentNode *>(factory->create_node(this->id_orig, "", name));
+    LinearAllocator<> *allocator = (owner_graph != nullptr) ? &owner_graph->build_allocator :
+                                                              nullptr;
+    comp_node = static_cast<ComponentNode *>(
+        factory->create_node(this->id_orig, "", name, allocator));
+
+    /* Pre-reserve compact vector once to eliminate growth reallocations during build. */
+    if (components.all_components.is_empty()) {
+      components.all_components.reserve(id_type == ID_OB ? 10 : 4);
+    }
 
     /* Register. */
     ComponentIDKey key(type, comp_node->name);

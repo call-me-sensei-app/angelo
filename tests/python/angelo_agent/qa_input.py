@@ -353,7 +353,9 @@ GRANT_ACTIONS = frozenset({"approve", "review", "script_session_allow", "script_
                            # slot: team_chat clicked the team row in one pass and its sign-in never started): the
                            # welcome's team row (its sign-in), the composer's Fast and model pills (the Fast card
                            # turns Fast on; the model pill shares that branch), and the character flow's runs.
-                           "welcome_team", "fast", "model", "wf_start", "wf_redo", "wf_parts", "wf_retry"})
+                           "welcome_team", "fast", "model", "wf_start", "wf_redo", "wf_parts", "wf_retry",
+                           # Media Studio Magnific Finish opens the guarded ANGELO_OT_magnific_finish operator.
+                           "sp_mg_finish"})
 AIMED = frozenset({"approve", "review", "script_session_allow", "script_always_allow", "script_remember", "plan_go",
                    "plan_chip_stop", "plan_chip_revise"})   # SHIELDED chat controls
 

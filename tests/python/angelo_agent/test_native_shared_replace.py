@@ -538,20 +538,73 @@ class PublishNewTests(unittest.TestCase):
         self.assertEqual(arrived_target.read_bytes(), b"arrived at link")
         self.assertTrue(source2.exists())
 
-        # Filesystem without hard links (FAT32/exFAT): re-checks absence and refuses arrived file, else replaces.
+        # Filesystem without hard links (FAT32/exFAT): exclusive O_CREAT|O_EXCL copy (never os.replace, RC1-07).
         target2 = self.folder / "fat.png"
-        with patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no hard links")):
+        with patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no hard links")), \
+                patch.object(os, "replace", side_effect=AssertionError("RC1-07: fallback must not call os.replace")):
             verified.clear()
-            shared_replace.publish_new(source2, target2, verify=lambda: verified.append(1))
+            new_ident = shared_replace.publish_new(source2, target2, verify=lambda: verified.append(1))
             self.assertEqual(verified, [1, 1])
             self.assertEqual(target2.read_bytes(), b"overwrite attempt")
             self.assertFalse(source2.exists())
+            st2 = os.lstat(target2)
+            self.assertEqual(new_ident, (st2.st_dev, st2.st_ino))
 
             source3 = self.folder / "staged3.part"
             source3.write_bytes(b"should not overwrite")
             with self.assertRaises(FileExistsError):
                 shared_replace.publish_new(source3, target2)
             self.assertEqual(target2.read_bytes(), b"overwrite attempt")
+            self.assertTrue(source3.exists())
+
+    @unittest.skipIf(sys.platform == "win32", environment_skip("POSIX no-hard-link exclusive copy fallback"))
+    def test_publish_new_posix_no_hardlink_blocks_concurrent_arrival_and_cleans_up_copy_error(self):
+        import errno
+        # RC1-07: A file created concurrently AFTER verify() and BEFORE os.open(O_CREAT|O_EXCL) MUST NOT be overwritten.
+        source = self.folder / "staged_race.part"
+        target = self.folder / "raced_fat.png"
+        source.write_bytes(b"new payload")
+        real_open = os.open
+
+        def race_before_excl_open(path, flags, *args, **kwargs):
+            if Path(path) == target and (flags & os.O_EXCL):
+                target.write_bytes(b"concurrent survivor")
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no hard links")), \
+                patch.object(os, "replace", side_effect=AssertionError("must never call os.replace")), \
+                patch.object(os, "open", side_effect=race_before_excl_open):
+            with self.assertRaises(FileExistsError):
+                shared_replace.publish_new(source, target, verify=lambda: None)
+        self.assertEqual(target.read_bytes(), b"concurrent survivor")
+        self.assertTrue(source.exists())
+
+        # Symlink arriving at target before O_CREAT|O_EXCL must also be refused without touching the link target.
+        secret = self.folder / "secret.txt"
+        secret.write_bytes(b"untouched")
+        sym_target = self.folder / "raced_sym.png"
+
+        def symlink_before_excl_open(path, flags, *args, **kwargs):
+            if Path(path) == sym_target and (flags & os.O_EXCL):
+                os.symlink(secret, sym_target)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no hard links")), \
+                patch.object(os, "open", side_effect=symlink_before_excl_open):
+            with self.assertRaises(FileExistsError):
+                shared_replace.publish_new(source, sym_target, verify=lambda: None)
+        self.assertEqual(secret.read_bytes(), b"untouched")
+        self.assertTrue(source.exists())
+
+        # Mid-copy write/fsync failure removes the partial exclusive file and preserves source.
+        fail_target = self.folder / "fail_copy.png"
+        with patch.object(os, "link", side_effect=OSError(errno.EOPNOTSUPP, "no hard links")), \
+                patch.object(os, "fsync", side_effect=OSError(errno.ENOSPC, "disk full")):
+            with self.assertRaises(OSError) as caught:
+                shared_replace.publish_new(source, fail_target, verify=lambda: None)
+        self.assertEqual(caught.exception.errno, errno.ENOSPC)
+        self.assertFalse(fail_target.exists())
+        self.assertTrue(source.exists())
 
     def test_publish_new_windows_retries_transient_error_and_refuses_arrived_file_after_verify(self):
         source = self.folder / "staged.part"

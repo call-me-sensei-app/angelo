@@ -84,6 +84,7 @@ bUserAssetLibrary *BKE_preferences_asset_library_add(UserDef *userdef,
     STRNCPY(library->resolved_dirpath, AS_asset_library_resolve_path(dirpath).c_str());
     STRNCPY(library->dirpath, dirpath);
   }
+  BLI_angelo_note_asset_library_origin(library);
 
   return library;
 }
@@ -101,6 +102,7 @@ bUserAssetLibrary *BKE_preferences_project_asset_library_add(UserDef *userdef,
 
 void BKE_preferences_asset_library_remove(UserDef *userdef, bUserAssetLibrary *library)
 {
+  BLI_angelo_forget_asset_library_origin(library);
   MEM_delete(library->auth_token);
   MEM_delete(library->invalid_uuid);
   BLI_freelinkN(&userdef->asset_libraries, library);
@@ -127,6 +129,7 @@ void BKE_preferences_asset_library_path_set(bUserAssetLibrary *library, const ch
     BLI_path_parent_dir(library->dirpath);
     BLI_path_parent_dir(library->resolved_dirpath);
   }
+  BLI_angelo_note_asset_library_origin(library);
 }
 
 bUserAssetLibrary *BKE_preferences_asset_library_find_index(const UserDef *userdef, int index)
@@ -273,6 +276,7 @@ bUserAssetLibrary *BKE_preferences_remote_asset_library_add(UserDef *userdef,
     library->flag |= ASSET_LIBRARY_USE_AUTH_TOKEN;
     BKE_preferences_remote_asset_library_auth_token_set(library, auth_token);
   }
+  BLI_angelo_note_asset_library_origin(library);
 
   return library;
 }
@@ -352,6 +356,7 @@ void BKE_preferences_remote_asset_library_url_set(bUserAssetLibrary *library,
           asset_system::remote_library_cache_directory_path_from_url(remote_url);
   STRNCPY(library->dirpath, library_dirpath.c_str());
   STRNCPY(library->resolved_dirpath, AS_asset_library_resolve_path(library->dirpath).c_str());
+  BLI_angelo_note_asset_library_origin(library);
 }
 
 void BKE_preferences_remote_asset_library_auth_token_set(bUserAssetLibrary *library,

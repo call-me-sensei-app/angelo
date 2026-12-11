@@ -916,8 +916,8 @@ route (``fal_team``, ``/v1/fal``). Angelo never
 resells model usage: fal bills the key's owner.
 
 **Models** (``fal_models.MODELS``; every row read from ``https://fal.ai/models/<endpoint>/llms.txt`` on
-2026-10-30): Seedance 2.0 and 2.0 Fast, Seedance 2.5, MiniMax H3 Max and H3 Max Turbo, Veo 3.1 and 3.1 Fast,
-Kling 3.0 Pro and Standard, Kling O3 Pro and Standard, and Wan 3.0. Each has up to three modes: **text**, **image**
+``fal_models.SCHEMAS_READ``): Seedance 2.0, 2.0 Fast, 2.0 Mini, 2.5 and 2.5 Flash, MiniMax H3 Max and H3 Max Turbo,
+Veo 3.1 and 3.1 Fast, Kling 3.0 Pro and Standard, Kling O3 Pro and Standard, Wan 3.0, and HappyWan and HappyWan Prime. Each has up to three modes: **text**, **image**
 (a first frame and, on every model but Veo's image endpoint, an optional last frame; Veo sends both frames to its
 first-last-frame endpoint) and **reference** (up to four subject or style images; not Kling 3.0, which has no
 reference endpoint on fal). The table is the only place the schemas' differences live: Seedance's and Kling's
@@ -1047,7 +1047,7 @@ a 3D model read one set of sentences, built from the provider the job resolves t
 "Price unknown" when there is none, and a positive estimate under a cent keeps its digits, "≈ $0.0047", never "≈ $0.00"),
 who bills it ("Billed to this fal account by fal" or the team's key through Angelo) and who receives its images, by how
 each provider's request sends them: fal keeps them on its storage behind unlisted links, Tripo on its file storage, and
-OpenAI, Google, BytePlus and Meshy take them inside the one request. A Flow video step's inputs are named as frames.
+OpenAI, Google, BytePlus, Alibaba Model Studio and Meshy take them inside the one request. A Flow video step's inputs are named as frames.
 Every generation provider has a route (``test_native_media_disclosure``). 2.2.0 audit (Codex r2 MUST 5): a 2K Gemini
 image showed no price, a fal Hunyuan 3D said "this API account" and "Upload 1 image reference", and a Flow rounded a
 $0.0047 step to $0.00.
@@ -1080,6 +1080,28 @@ to cancel. Reference videos need a public URL
 BytePlus can fetch, so they are not offered
 on BytePlus (fal takes them). A model must be activated in the BytePlus console (a USD 30 balance or a resource
 pack); a key without it is refused by BytePlus at the create. ``test_native_byteplus_video.py``.
+
+**HappyWan on Alibaba Cloud Model Studio (and fal).** HappyWan and HappyWan Prime (2–45 seconds, 480p/720p/1080p,
+optional native audio) are available both on **fal** (``fal_api`` / ``fal_team``: ``happy-wan`` and ``happy-wan-prime``,
+supporting text-to-video, first/last keyframes, reference images and reference videos) and directly on **Alibaba Cloud
+Model Studio** (AI Providers ▸ Alibaba Model Studio, ``model_studio_api`` / ``model_studio_team``: ``happywan`` and
+``happywan-prime``, read from Alibaba Cloud Model Studio's API reference on 2026-12-10). Both routes appear side by side
+in the Video tab, Flows' Generate Video steps and the agent catalog with canonical route portability
+(``alibaba/happy-wan`` and ``alibaba/happy-wan-prime`` in ``model_routes``; Singapore list pricing in ``flow_prices``:
+$0.05/$0.10/$0.20 per second for HappyWan and $0.068/$0.14/$0.28 per second for HappyWan Prime). Model Studio serves
+HappyWan exclusively on a workspace-specific regional domain
+``https://{WorkspaceId}.{region}.maas.aliyuncs.com/api/v1`` across its six regions (``ap-southeast-1``, ``us-east-1``,
+``ap-northeast-1``, ``eu-central-1``, ``cn-hongkong``, ``cn-beijing``; ``dashscope-intl.aliyuncs.com`` is not
+supported). Each connection stores its validated ``workspace_id`` and ``region``, ``studio_http`` admits only strictly
+matched workspace hostnames (``alibaba_models.is_workspace_host``), and ``credential_binding`` binds the saved API key
+to that exact workspace URL so keys never cross workspaces or regions. The worker (``alibaba_video``) follows the same
+rules: frames and reference images go inline as data URIs (60 MB direct / 30 MiB team cap; local reference videos stay
+on fal because Model Studio requires a URL or Alibaba OSS upload); ONE non-retried async submit
+(``POST /services/aigc/video-generation/video-synthesis`` with ``X-DashScope-Async: enable``); the task ID saved
+(``alibaba_task``) before polling (``GET /tasks/{task_id}``); Stop sends one best-effort ``POST /tasks/{task_id}/cancel``
+(which cancels ``PENDING`` tasks without erasing finished ones) and keeps following so an already-running paid task still
+downloads its MP4 (checked for ``ftyp``, valid 24 hours, fetched without the API key); closing pauses and resumes without
+resubmitting. ``test_native_alibaba_video.py``.
 
 **Agent.** ``angelo_studio_generate`` takes a video model from ``angelo_studio_catalog`` (each video model's
 ``controls`` list its modes with their seconds, resolutions, aspects and audio, and ``usd_per_second``), options
@@ -1587,4 +1609,38 @@ gone by then. Changing a browser
 between File and Asset mode exits the old mode's data (upstream 272b114d07b).
 ``test_blender_file_browser_before_refresh`` runs the three a timer can trigger in the app;
 ``test_native_file_browser_uninitialized`` pins the rule in the source.
+
+Signed remote model catalog and v2.4.0 media providers
+------------------------------------------------------
+
+Angelo 2.4 adds an Ed25519-signed remote model catalog (``model_catalog_feed``) plus three
+additional Media Studio / Generation Flows providers alongside fal, BytePlus ModelArk, Alibaba
+Cloud Model Studio, OpenAI, Google Gemini, Tripo, and Meshy:
+
+- **Signed remote model catalog (``model_catalog_feed``).** New models and pricing updates can be
+  published without an app update via a signed JSON catalog verified against Angelo's bundled
+  Ed25519 keys (matching ``update_feed``), with anti-rollback sequence state and fail-closed
+  validation. Each entry is capability- and control-version-gated (``min_client_schema`` and
+  supported controls) so older Angelo builds skip models that require newer UI controls while
+  loading every compatible entry cleanly into ``studio_state.model_options`` and ``flow_prices``.
+- **Higgsfield (``higgsfield_api`` / ``higgsfield_team``, ``higgsfield_models``, ``higgsfield_media``).**
+  Adds Soul 2 / Soul Cinema image models (with optional ``soul_id`` character consistency and up to
+  four portrait references), Genjutsu Motion Transfer (driving a character from a reference video
+  and 1–8 reference images), Higgsfield DoP Turbo, and HappyWan / HappyWan Prime video routes
+  (mapped into canonical ``alibaba/happy-wan`` and ``alibaba/happy-wan-prime`` in ``model_routes``
+  for explicit switching between fal, Alibaba Cloud Model Studio, and Higgsfield).
+- **Scenario (``scenario_api`` / ``scenario_team``, ``scenario_models``, ``scenario_media``).**
+  Adds studio-trained art-style and character LoRAs in Media Studio and Generation Flows, with
+  dynamic model discovery (``GET /models``), single and multi-LoRA composition (up to five LoRAs
+  with per-LoRA weights), non-billable ``?dryRun=true`` CU estimation, and optional per-team
+  ``projectId`` scoping from managed organization policy (``scenarioProjectId``).
+- **Magnific (``magnific_api`` / ``magnific_team``, ``magnific_models``, ``magnific_media``, ``magnific_ops``).**
+  Adds Freepik / Magnific Creative Upscaler, Precision Upscaler, Relight, and Style Transfer as
+  finishing stages for renders and textures, with Blender source capture (Viewport, F12 Render
+  Result, active Material image texture) and return paths into the Image Editor, active Material
+  ``TEX_IMAGE`` node, Compositor image node, or Media Studio library.
+- **Organization keys only for Media Studio (``AllowPersonalMediaConnections``).** Managed
+  organizations can disable personal media generation keys while keeping personal coding accounts
+  unaffected (see ``enterprise_policy.rst``).
+
 

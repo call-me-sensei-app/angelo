@@ -110,38 +110,80 @@ class DepsgraphNodeBuilder : public DepsgraphBuilder {
   ComponentNode *add_component_node(ID *id, NodeType comp_type, const char *comp_name = "");
   ComponentNode *find_component_node(const ID *id, NodeType comp_type, const char *comp_name = "");
 
+  OperationNode *add_operation_node_base(ComponentNode *comp_node,
+                                         OperationCode opcode,
+                                         const char *name = "",
+                                         int name_tag = -1);
+
+  template<typename Cb = std::nullptr_t>
   OperationNode *add_operation_node(ComponentNode *comp_node,
                                     OperationCode opcode,
-                                    const DepsEvalOperationCb &op = nullptr,
+                                    Cb &&op = nullptr,
                                     const char *name = "",
-                                    int name_tag = -1);
+                                    int name_tag = -1)
+  {
+    OperationNode *op_node = add_operation_node_base(comp_node, opcode, name, name_tag);
+    if (op_node != nullptr) {
+      op_node->set_evaluate(std::forward<Cb>(op), comp_node->get_build_allocator());
+    }
+    return op_node;
+  }
+
+  template<typename Cb = std::nullptr_t>
   OperationNode *add_operation_node(ID *id,
                                     NodeType comp_type,
                                     const char *comp_name,
                                     OperationCode opcode,
-                                    const DepsEvalOperationCb &op = nullptr,
+                                    Cb &&op = nullptr,
                                     const char *name = "",
-                                    int name_tag = -1);
+                                    int name_tag = -1)
+  {
+    ComponentNode *comp_node = add_component_node(id, comp_type, comp_name);
+    return add_operation_node(comp_node, opcode, std::forward<Cb>(op), name, name_tag);
+  }
+
+  template<typename Cb = std::nullptr_t>
   OperationNode *add_operation_node(ID *id,
                                     NodeType comp_type,
                                     OperationCode opcode,
-                                    const DepsEvalOperationCb &op = nullptr,
+                                    Cb &&op = nullptr,
                                     const char *name = "",
-                                    int name_tag = -1);
+                                    int name_tag = -1)
+  {
+    return add_operation_node(id, comp_type, "", opcode, std::forward<Cb>(op), name, name_tag);
+  }
 
+  template<typename Cb = std::nullptr_t>
   OperationNode *ensure_operation_node(ID *id,
                                        NodeType comp_type,
                                        const char *comp_name,
                                        OperationCode opcode,
-                                       const DepsEvalOperationCb &op = nullptr,
+                                       Cb &&op = nullptr,
                                        const char *name = "",
-                                       int name_tag = -1);
+                                       int name_tag = -1)
+  {
+    OperationNode *operation = find_operation_node(id, comp_type, comp_name, opcode, name, name_tag);
+    if (operation != nullptr) {
+      return operation;
+    }
+    return add_operation_node(
+        id, comp_type, comp_name, opcode, std::forward<Cb>(op), name, name_tag);
+  }
+
+  template<typename Cb = std::nullptr_t>
   OperationNode *ensure_operation_node(ID *id,
                                        NodeType comp_type,
                                        OperationCode opcode,
-                                       const DepsEvalOperationCb &op = nullptr,
+                                       Cb &&op = nullptr,
                                        const char *name = "",
-                                       int name_tag = -1);
+                                       int name_tag = -1)
+  {
+    OperationNode *operation = find_operation_node(id, comp_type, opcode, name, name_tag);
+    if (operation != nullptr) {
+      return operation;
+    }
+    return add_operation_node(id, comp_type, opcode, std::forward<Cb>(op), name, name_tag);
+  }
 
   bool has_operation_node(ID *id,
                           NodeType comp_type,
@@ -347,6 +389,13 @@ class DepsgraphNodeBuilder : public DepsgraphBuilder {
    * Denotes whether all the hierarchy from parent of `collection_` to the
    * very root is visible (aka not restricted.). */
   bool is_parent_collection_visible_;
+
+  /* Conservative scene-wide feature flags scanned once in build_view_layer to elide unused
+   * per-object no-op operations (LIGHT_LINKING_UPDATE, INSTANCING, DIMENSIONS) on massive scenes.
+   * Default to true so non-view-layer builders always retain full node graphs. */
+  bool scene_has_light_linking_ = true;
+  bool scene_has_instancers_ = true;
+  bool scene_has_drivers_ = true;
 
   /* Indexed by original ID.session_uid, values are IDInfo. */
   Map<uint, IDInfo> id_info_hash_;

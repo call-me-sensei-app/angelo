@@ -3137,7 +3137,10 @@ static eHandlerActionFlag wm_handler_operator_call(bContext *C,
       /* Angelo: a modal an agent script started opens its popups as the script's
        * (`ui_popup_opened_by_agent`); the handler may be gone after the call. */
       const bool angelo_agent_modal = handler->angelo_from_agent;
-      angelo_agent_modal_depth += angelo_agent_modal ? 1 : 0;
+      if (angelo_agent_modal) {
+        angelo_agent_modal_depth += 1;
+        BLI_fileops_agent_modal_open.fetch_add(1, std::memory_order_relaxed);
+      }
       /* Warning, after this call all context data and 'event' may be freed. see check below. */
       if (angelo_tab) {
         angelo_tab_dispatch(win, true);
@@ -3151,7 +3154,10 @@ static eHandlerActionFlag wm_handler_operator_call(bContext *C,
       if (angelo_tab) {
         angelo_tab_dispatch(win, false);
       }
-      angelo_agent_modal_depth -= angelo_agent_modal ? 1 : 0;
+      if (angelo_agent_modal) {
+        angelo_agent_modal_depth -= 1;
+        BLI_fileops_agent_modal_open.fetch_sub(1, std::memory_order_relaxed);
+      }
       OPERATOR_RETVAL_CHECK(retval);
 
       if (ot->flag & OPTYPE_UNDO && CTX_wm_manager(C) == wm) {
@@ -3491,16 +3497,23 @@ static eHandlerActionFlag wm_handler_fileselect_do(bContext *C,
           wm->op_undo_depth++;
         }
 
-        /* Angelo: an agent's file browser runs its operator as the agent's modal does (no typed path from it). */
-        const int angelo_agent_fileselect = handler->angelo_from_agent ? 1 : 0;
-        angelo_agent_modal_depth += angelo_agent_fileselect;
+        /* Angelo: an agent's file browser runs its operator as the agent's modal does (no typed path from it,
+         * and provenance carries the agent origin through file-picker confirmation). */
+        const bool angelo_agent_fileselect = handler->angelo_from_agent;
+        if (angelo_agent_fileselect) {
+          angelo_agent_modal_depth += 1;
+          BLI_fileops_agent_modal_open.fetch_add(1, std::memory_order_relaxed);
+        }
         wmOperatorStatus retval = OPERATOR_CANCELLED;
         if (wm_operator_undo_recovery_admit(C, handler->op->type, handler->op->reports)) {
           /* Angelo: a remap the picked file leads to reports its cycle repairs to this operator. */
           const CollectionInstancingRepairReports repairs(handler->op->reports);
           retval = handler->op->type->exec(C, handler->op);
         }
-        angelo_agent_modal_depth -= angelo_agent_fileselect;
+        if (angelo_agent_fileselect) {
+          angelo_agent_modal_depth -= 1;
+          BLI_fileops_agent_modal_open.fetch_sub(1, std::memory_order_relaxed);
+        }
         OPERATOR_RETVAL_CHECK(retval);
 #ifdef WITH_PYTHON
         /* Angelo: what the person picked was for this run of the operator only (writable.cc). */

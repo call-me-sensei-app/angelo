@@ -371,31 +371,70 @@ class ValidationReader:
         animation = getattr(obj, "animation_data", None)
         if animation is None or animation.action is None:
             return []
-        if getattr(animation, "drivers", ()) or any(getattr(track, "strips", ()) for track in getattr(animation, "nla_tracks", ())):
+        from .motion_layers import curve_plays, has_solo, layer_plays, nla_suppresses_action
+        tracks = getattr(animation, "nla_tracks", ())
+        if (getattr(animation, "drivers", ())
+                or any(getattr(track, "strips", ()) for track in tracks)
+                or nla_suppresses_action(animation)):
             raise Inconclusive("Drivers and NLA animation output are not supported by direct-channel verification")
         if any(not getattr(c, "mute", False) and getattr(c, "influence", 1) != 0 for c in getattr(obj, "constraints", ())):
             raise Inconclusive("Constrained animation output requires a separately supported evaluator")
         action = animation.action
-        curves = getattr(action, "fcurves", None)
-        if curves is None:
+        raw_curves = getattr(action, "fcurves", None)
+        if raw_curves is not None:
+            count = len(raw_curves)
+            if count > MAX_ANIMATION_CURVES:
+                raise Inconclusive("Animation curve count exceeds verification limits")
+            self.spend(count)
+            curves = [c for c in raw_curves if curve_plays(c, obj)]
+        else:
             slot = getattr(animation, "action_slot", None)
             if slot is None:
                 raise Inconclusive("Layered action has no explicitly assigned action slot")
             layers = getattr(action, "layers", ())
-            if len(layers) != 1 or len(layers[0].strips) != 1:
-                raise Inconclusive("Only a single direct keyframe action layer/strip is supported")
-            strip = layers[0].strips[0]
-            if getattr(strip, "type", "KEYFRAME") != "KEYFRAME":
-                raise Inconclusive("Unsupported action-strip type")
-            bag = strip.channelbag(slot, ensure=False)
-            curves = bag.fcurves if bag is not None else []
-        if len(curves) > MAX_ANIMATION_CURVES:
-            raise Inconclusive("Animation curve count exceeds verification limits")
-        total = sum(len(c.keyframe_points) for c in curves)
-        if total > MAX_KEYFRAMES:
-            raise Inconclusive("Animation keyframe count exceeds verification limits")
+            soloed = has_solo(layers)
+            selected, scanned = None, 0
+            for idx, layer in enumerate(layers):
+                if not layer_plays(layer, soloed):
+                    continue
+                strips = getattr(layer, "strips", ())
+                if len(strips) > 1:
+                    raise Inconclusive("Only a single direct keyframe action layer/strip is supported")
+                if not len(strips):
+                    continue
+                strip = strips[0]
+                if getattr(strip, "type", "KEYFRAME") != "KEYFRAME":
+                    raise Inconclusive("Unsupported action-strip type")
+                bag = strip.channelbag(slot, ensure=False)
+                if bag is None:
+                    continue
+                bag_curves = bag.fcurves
+                count = len(bag_curves)
+                if not count:
+                    continue
+                scanned += count
+                if scanned > MAX_ANIMATION_CURVES:
+                    raise Inconclusive("Animation curve count exceeds verification limits")
+                self.spend(count)
+                active = []
+                for curve in bag_curves:
+                    if curve_plays(curve, obj):
+                        if selected is not None:
+                            raise Inconclusive("Only a single direct keyframe action layer/strip is supported")
+                        active.append(curve)
+                if active:
+                    if idx > 0 and (getattr(layer, "mix_mode", "REPLACE") != "REPLACE"
+                                    or float(getattr(layer, "influence", 1.0)) < 1.0):
+                        raise Inconclusive("Blended animation layer output is not supported by direct-channel verification")
+                    selected = active
+            curves = selected or []
+        total = 0
+        for curve in curves:
+            total += len(curve.keyframe_points)
+            if total > MAX_KEYFRAMES:
+                raise Inconclusive("Animation keyframe count exceeds verification limits")
         self.spend(total)
-        return list(curves)
+        return curves
 
 
 def _matrix(rows):

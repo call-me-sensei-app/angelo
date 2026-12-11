@@ -6,9 +6,21 @@
 Headless agent: a hidden-window app
 ###################################
 
-Status: macOS since 2.0.1; Windows from 2.3.0 (`On Windows`_). Approvals are relayed **read-only**: only the person
-approves, in Angelo's window (``angelo_show``); the app may only decline. Approving from the app was designed and
-refused by its break-it review (`Later: approving from the app`_).
+Status: macOS since 2.0.1; Windows from 2.3.0 (`On Windows`_); **zero-UI ``mode="background"`` on macOS, Linux, and
+Windows from 2.4.0** (``external_background``).
+
+``angelo_open_file`` supports two modes:
+
+* ``mode="hidden"`` (default): starts the real Angelo app with its window hidden (macOS/Windows, refused while another
+  Angelo window is open) for full specialist-agent and export workflows; approvals are relayed read-only
+  (``angelo_show`` brings up the window, ``angelo_answer_approval`` may only decline).
+* ``mode="background"`` (2.4.0): starts an isolated ``Angelo --background`` worker (macOS/Linux/Windows, works even
+  while Angelo's GUI window is already open, zero ``gui.lock`` contention) for fast direct typed tools (scene queries,
+  views, checks, recipes, scene programs) with zero inner LLM. Edits save to a working copy beside the source file
+  unless ``output`` or ``in_place=true`` is passed; ``angelo_close_file`` saves and exits the worker. Unreviewed
+  ``angelo_execute_python`` is refused in background mode, and enterprise policies (``AllowLocalCLIAccess``,
+  ``AllowExternalApps``, ``ExternalApps``, ``AllowExternalAppSteering``, ``RequireAskForEdits``, ``AllowAutoApproval``)
+  are enforced.
 
 An external AI app (Claude Code, Codex or any MCP client) works with Angelo's agent on a ``.blend`` without Angelo's
 window, exactly as it does with the window (``external_mcp.rst``, "Working through Angelo's agent"). Maintainer: "Headless

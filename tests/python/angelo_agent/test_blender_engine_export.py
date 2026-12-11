@@ -1703,24 +1703,35 @@ def saved_project_exports_after_a_confined_script():
             and web["preflight"]["readback"] == "running" and allowed and refused and stale)
 
 
-def _confined_staging_write_allowed(path):
+def _confined_staging_refusal(path, call_id="staging-test/write-fixture"):
+    """Run a confined write in ``path`` and return ``None`` if allowed or the confinement refusal text."""
     from angelo_agent import script_confinement
     from confinement_attacks_admit import admit
 
     source = "with open(output, 'wb') as stream:\n    stream.write(b'fixture')"
-    admit("write-fixture", source)
+    admit(call_id, source)
     try:
-        script_confinement.run_confined(source, {"output": str(path / "fixture.bin")}, call_id="write-fixture")
-    except script_confinement.ScriptConfined:
-        return False
-    return True
+        script_confinement.run_confined(source, {"output": str(path / "fixture.bin")}, call_id=call_id)
+    except script_confinement.ScriptConfined as error:
+        return str(script_confinement.reason_of(error))
+    return None
 
 
-@case
-def native_staging_protection_outlives_the_writer_and_ends_after_disposal():
-    from angelo_agent import job_outputs, job_recovery, owned_paths
+def _confined_staging_write_allowed(path):
+    """True when ``writer_staging`` does not hold ``path`` (dot-prefixed staging names stay blocked by S1 hidden
+    write-root rules as defense in depth; non-hidden moved names must allow confined writes once released)."""
+    from angelo_agent import script_confinement
 
-    project = WORK.resolve() / "local-project"
+    refusal = _confined_staging_refusal(path)
+    if refusal is None:
+        return True
+    if path.name.startswith(".") and refusal != script_confinement.TOOL_OUTPUT:
+        return True
+    return False
+
+
+def _native_staging_protection_outlives_the_writer_and_ends_after_disposal(
+        project, job_outputs, job_recovery, owned_paths):
     folder = project / "render"
     allowed = _confined_staging_write_allowed
 
@@ -1771,6 +1782,21 @@ def native_staging_protection_outlives_the_writer_and_ends_after_disposal():
     reopened.discard()
     reopened.path.mkdir()
     return reopened.cleanup_error is None and allowed(reopened.path) and allowed(stage.path)
+
+
+@case
+def native_staging_protection_outlives_the_writer_and_ends_after_disposal():
+    from angelo_agent import job_outputs, job_recovery, owned_paths
+    from confinement_attacks_admit import clear_chat_roots, publish_chat_roots
+
+    project = WORK.resolve() / "local-project"
+    project.mkdir(parents=True, exist_ok=True)
+    publish_chat_roots("staging-test", project)
+    try:
+        return _native_staging_protection_outlives_the_writer_and_ends_after_disposal(
+            project, job_outputs, job_recovery, owned_paths)
+    finally:
+        clear_chat_roots("staging-test")
 
 
 @case

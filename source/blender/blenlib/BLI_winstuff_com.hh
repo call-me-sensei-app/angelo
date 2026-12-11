@@ -17,6 +17,8 @@
 
 #include <windows.h>
 
+#include <objbase.h>
+
 namespace blender {
 
 class CoInitializeWrapper {

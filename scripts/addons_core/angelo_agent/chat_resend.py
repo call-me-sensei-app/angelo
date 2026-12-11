@@ -73,8 +73,8 @@ def _snapshot(found):
 
 class _Recovery:
     """A definite refused retry's own error and original person payload, never permission or request kind."""
-    def __init__(self, controller, row, payload, kind):
-        self.row, self.payload, self.kind = row, payload, kind
+    def __init__(self, controller, row, payload, kind, from_plan=False):
+        self.row, self.payload, self.kind, self.from_plan = row, payload, kind, bool(from_plan)
         self.fence, self.controller = request_submissions.fence(controller), controller
         self.error = json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
 
@@ -123,6 +123,7 @@ def resend(controller, row):
     if not offered(controller, row, kind):   # In flight, sent already, refused for good, or no longer the latest.
         return False
     payload = _snapshot(drafts.failed_request(controller, row))
+    from_plan = drafts.failed_request_from_plan(controller, row)
     text, references = json.loads(payload)
     submission = None
 
@@ -162,7 +163,7 @@ def resend(controller, row):
                 controller._append_row(dict(body, role="error"))
             target = turn_tail.last_row(controller.state["messages"])   # The error just added.
         controller._resend_refused = (target, {"notice": error_notice(error)})
-        controller._resend_recovery = _Recovery(controller, target, payload, kind)
+        controller._resend_recovery = _Recovery(controller, target, payload, kind, from_plan=from_plan)
         controller.version += 1
 
     def unknown():
@@ -182,7 +183,8 @@ def resend(controller, row):
         controller.require_model_chat()
         if controller.voice is not None:
             raise RuntimeError(Text(n_("Stop voice to send this message again.")))
-        console.send_message(controller, text, references, run_chosen_tools=False, submission=submission)
+        console.send_message(controller, text, references, run_chosen_tools=False, submission=submission,
+                             **({"from_plan": True} if from_plan else {}))
     except Exception as error:
         submission.reject(error)
         return False

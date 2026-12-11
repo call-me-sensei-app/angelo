@@ -19,14 +19,24 @@ STRAIGHT = 0.05     # A middle joint nearer the limb's line than this share of t
 BEND = 0.15         # How far (a share of the limb's length) its end control is pulled toward the root to bend it.
 
 
+def free_control(rig, name, driven_transform):
+    pb = rig.pose.bones[name]
+    return pb.custom_shape is not None and not driven_transform(rig, name) and all(
+        c.type == 'LIMIT_ROTATION' and getattr(c, "is_twist_posing_limit", False) for c in pb.constraints)
+
+
+def auto_follow(rig, bone):
+    return any(c.enabled and 0.0 < c.influence < 1.0 and getattr(c, "target", None) is rig
+               and getattr(c, "subtarget", "") not in ("", bone) for c in rig.pose.bones[bone].constraints)
+
+
 def plane_control_steps(rig, roles, chain, handles, travel, height):
     """The plane control's name, or None when no control turns the limb's plane (steps, motion_steps)."""
     from .motion_control_rig import POINT_SHARE, _about, _closure, _driven_transform, _evaluate, _Perturb
     upper, lower, end = (roles[r] for r in chain)
     evaluated = _evaluate(rig)
     names = [n for n, _ in _closure(evaluated, upper)[0]
-             if not rig.pose.bones[n].constraints and rig.pose.bones[n].custom_shape is not None
-             and n not in handles.values() and n != travel and not _driven_transform(rig, n)]
+             if free_control(rig, n, _driven_transform) and n not in handles.values() and n != travel]
     end_control = handles.get(chain[2])
     held = None
     if end_control is not None and _straight(evaluated, upper, lower, end):

@@ -10,7 +10,7 @@ from . import chat_guard, chat_history, chat_selection, turn_tail
 def build(controller, ui, expanded, state, width, size, line_height, bubble_max_width):
     """``(role, message, rows, height, identity, bubble_width)`` for each shown message, in order."""
     from . import learn_rows, reply_overlay
-    learn_rows.begin(controller)   # Teach me as you work, read once per draw: off, nothing of learn runs below.
+    learn_rows.begin(controller, state)   # Teach me as you work, read once per draw: off, nothing of learn runs below.
     blocks = []
     messages = controller.state["messages"]
     shown = chat_guard.call("The shown rows", reply_overlay.shown, controller, messages) or messages

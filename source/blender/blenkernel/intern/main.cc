@@ -107,6 +107,7 @@ void BKE_main_init_from_reference(Main &bmain, const Main &reference)
 
 void BKE_main_clear(Main &bmain)
 {
+  BKE_main_id_name_lookup_clear(bmain);
   /* Angelo: an open ownership span can no longer account for its document cleared as a whole
    * (BKE_angelo_id_ownership.hh). */
   blender::bke::angelo::id_ownership_note_main_cleared(&bmain);
@@ -200,6 +201,7 @@ void BKE_main_clear(Main &bmain)
   }
 
   /* NOTE: `name_map` in libraries are freed together with the library IDs above. */
+  BKE_main_id_name_lookup_clear(bmain);
   BKE_main_namemap_destroy(&bmain.name_map);
   BKE_main_namemap_destroy(&bmain.name_map_global);
 }

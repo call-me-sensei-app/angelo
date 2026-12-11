@@ -27,6 +27,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -146,7 +147,9 @@ void *open_for_lookup(const std::wstring &path, bool follow_last);
 /** Where `path` leads through the symbolic links, junctions and mount points on the way (its last component too when
  * `follow_last`), decided without following any of them (bpy_angelo_guard_confine_links.hh; reparse.cc): Safe, Network
  * (a link leads to a share nobody connected) or Unreadable (refuse). */
-links::Verdict links_walk(const std::wstring &path, bool follow_last);
+links::Verdict links_walk(const std::wstring &path,
+                          bool follow_last,
+                          const std::function<void(const std::wstring &, bool)> &on_link = {});
 /** Whether `full` (a full Win32 name) is the null or the console device in the `\\.\` namespace (`NUL`, `CON`,
  * `CONIN$`, `CONOUT$`): no file and no link; it resolves as itself (reparse.cc). Printers and ports take the normal
  * checks. */
