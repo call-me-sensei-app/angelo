@@ -87,7 +87,7 @@ struct MTLVertexDescriptor {
   int num_vert_buffers;
   ::MTLPrimitiveTopologyClass prim_topology_class;
 
-  bool operator==(const MTLVertexDescriptor &other) const
+  bool layout_equals(const MTLVertexDescriptor &other) const
   {
     if ((this->max_attribute_value != other.max_attribute_value) ||
         (this->total_attributes != other.total_attributes) ||
@@ -95,9 +95,6 @@ struct MTLVertexDescriptor {
     {
       return false;
     }
-    if (this->prim_topology_class != other.prim_topology_class) {
-      return false;
-    };
 
     for (const int a : IndexRange(this->max_attribute_value + 1)) {
       if (!(this->attributes[a] == other.attributes[a])) {
@@ -105,16 +102,21 @@ struct MTLVertexDescriptor {
       }
     }
 
-    for (const int b : IndexRange(ARRAY_SIZE(this->buffer_layouts))) {
+    for (const int b : IndexRange(this->num_vert_buffers)) {
       if (!(this->buffer_layouts[b] == other.buffer_layouts[b])) {
         return false;
       }
     }
 
-    /* NOTE: No need to compare SSBO attributes, as these will match attribute bindings for the
-     * given shader. These are simply extra pre-resolved properties we want to include in the
-     * cache. */
     return true;
+  }
+
+  bool operator==(const MTLVertexDescriptor &other) const
+  {
+    if (this->prim_topology_class != other.prim_topology_class) {
+      return false;
+    }
+    return this->layout_equals(other);
   }
 
   uint64_t hash() const

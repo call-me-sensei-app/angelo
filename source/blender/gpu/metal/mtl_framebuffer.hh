@@ -104,6 +104,9 @@ class MTLFrameBuffer : public FrameBuffer {
   bool enabled_srgb_;
   /** Whether the primary Frame-buffer attachment is an SRGB target or not. */
   bool srgb_;
+  /** Monotonic identity and PSO-affecting format/mask/sRGB epoch for context MRU PSO cache. */
+  uint64_t fb_uid_ = 0;
+  uint64_t pso_epoch_ = 1;
 
   /**
    * Attachment width/height represent raw size of active frame-buffer attachments.
@@ -247,6 +250,16 @@ class MTLFrameBuffer : public FrameBuffer {
   bool get_is_srgb()
   {
     return srgb_;
+  }
+
+  uint64_t get_fb_uid() const
+  {
+    return fb_uid_;
+  }
+
+  uint64_t get_pso_epoch() const
+  {
+    return pso_epoch_;
   }
 
  private:

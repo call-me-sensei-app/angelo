@@ -463,7 +463,7 @@ def token_handle(connection_id):
     with _LOCK:
         return _HANDLES.get(connection_id)
 
-def tools_for(connection_id):
+def cached_tools(connection_id):
     with _LOCK:
         return list(_TOOLS.get(connection_id) or ())
 

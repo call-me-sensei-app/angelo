@@ -327,6 +327,29 @@ class PublishedPriceTests(unittest.TestCase):
                          {"input": 2.0, "output": 10.0, "cache_read": 0.20, "cache_write": 4.0})
         self.assertEqual(model_profiles.rates("k3.1-pro", "5m"), model_profiles.rates("kimi-k3.1-pro", "5m"))
 
+    def test_deepseek_and_qwen4_carry_published_rates_and_image_capabilities(self):
+        ds_flash = model_profiles.MODELS["deepseek-flash"]
+        ds_pro = model_profiles.MODELS["deepseek-v4-pro"]
+        self.assertEqual((ds_flash["runtime"], ds_flash["tier"], ds_flash["context_window"], ds_flash["images"]),
+                         ("codex", "balanced", 1048576, True))
+        self.assertEqual((ds_pro["runtime"], ds_pro["tier"], ds_pro["context_window"], ds_pro["images"]),
+                         ("codex", "balanced", 1048576, False))
+        self.assertEqual(model_profiles.resolve("deepseek-v4-flash"), "deepseek-flash")
+        self.assertEqual(model_profiles.rates("deepseek-flash"),
+                         {"input": 0.30, "output": 1.20, "cache_read": 0.006, "cache_write": 0.30})
+        self.assertEqual(model_profiles.rates("deepseek-v4-pro"),
+                         {"input": 1.32, "output": 3.96, "cache_read": 0.044, "cache_write": 1.32})
+        q4_max = model_profiles.MODELS["qwen4-max"]
+        q4_moe = model_profiles.MODELS["qwen4-35b-a3b"]
+        self.assertEqual((q4_max["runtime"], q4_max["tier"], q4_max["context_window"], q4_max["images"]),
+                         ("codex", "balanced", 1000000, True))
+        self.assertEqual((q4_moe["runtime"], q4_moe["tier"], q4_moe["context_window"], q4_moe["images"]),
+                         ("codex", "balanced", 1000000, True))
+        self.assertEqual(model_profiles.rates("qwen4-max"),
+                         {"input": 1.50, "output": 4.50, "cache_read": 0.075, "cache_write": 1.50})
+        self.assertEqual(model_profiles.rates("qwen4-35b-a3b"),
+                         {"input": 0.06, "output": 0.36, "cache_read": 0.003, "cache_write": 0.06})
+
     def test_every_row_is_sourced_and_tiered(self):
         for identity, facts in model_profiles.MODELS.items():
             with self.subTest(model=identity):

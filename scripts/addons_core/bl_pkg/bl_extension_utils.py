@@ -249,10 +249,16 @@ def command_output_from_json_0(
 
     # WIN32 needs to use a separate process-group else Blender will receive the "break", see #131947.
     creationflags = 0
+    startupinfo = None
     if sys.platform == "win32":
         creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
+        # Keep a console/process group for CTRL_BREAK cancellation, but do not surface
+        # an empty Windows Terminal window for background repository synchronization.
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
 
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, creationflags=creationflags) as ps:
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, creationflags=creationflags, startupinfo=startupinfo) as ps:
         stdout = ps.stdout
         assert stdout is not None
 

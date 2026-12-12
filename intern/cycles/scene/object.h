@@ -182,7 +182,7 @@ class ObjectManager {
 
   void device_free(Device *device, DeviceScene *dscene, bool force_free);
 
-  void tag_update(Scene *scene, const uint32_t flag);
+  void tag_update(Scene *scene, const uint32_t flag, const bool tag_lights = true);
 
   bool need_update() const;
 

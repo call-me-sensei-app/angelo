@@ -332,14 +332,43 @@ inline const ShaderInput *ShaderInterface::input_lookup(const ShaderInput *const
                                                         const StringRefNull name) const
 {
   const uint name_hash = BLI_hash_string(name.c_str());
-  /* Simple linear search for now. */
+  if (inputs_len > 12) {
+    /* `inputs` is sorted descending by `name_hash` in `ShaderInterface::sort_inputs()`. */
+    uint lo = 0;
+    uint hi = inputs_len;
+    while (lo < hi) {
+      const uint mid = lo + ((hi - lo) >> 1);
+      if (inputs[mid].name_hash > name_hash) {
+        lo = mid + 1;
+      }
+      else {
+        hi = mid;
+      }
+    }
+    if (lo < inputs_len && inputs[lo].name_hash == name_hash) {
+      if (lo + 1 < inputs_len && UNLIKELY(inputs[lo + 1].name_hash == name_hash)) {
+        /* Hash collision resolve. */
+        for (uint i = lo; i < inputs_len && inputs[i].name_hash == name_hash; i++) {
+          if (name == (name_buffer_ + inputs[i].name_offset)) {
+            return inputs + i;
+          }
+        }
+        return nullptr;
+      }
+      BLI_assert(name == (name_buffer_ + inputs[lo].name_offset));
+      return inputs + lo;
+    }
+    return nullptr;
+  }
+
+  /* Small array: linear scan is cache-friendlier than binary search. */
   for (int i = inputs_len - 1; i >= 0; i--) {
     if (inputs[i].name_hash == name_hash) {
       if ((i > 0) && UNLIKELY(inputs[i - 1].name_hash == name_hash)) {
         /* Hash collision resolve. */
         for (; i >= 0 && inputs[i].name_hash == name_hash; i--) {
           if (name == (name_buffer_ + inputs[i].name_offset)) {
-            return inputs + i; /* not found */
+            return inputs + i;
           }
         }
         return nullptr; /* not found */

@@ -702,7 +702,9 @@ static bool rna_Object_angelo_preview_mesh_set(Object *object,
     /* An expired old lease must not tag a replacement preview. Resolve the owner afresh if the
      * private Main is released without an explicit clear. The redraw also resets EEVEE sampling. */
     auto &lease = mesh->runtime->angelo_preview_reference;
+    bke::g_angelo_preview_active_leases.fetch_add(1, std::memory_order_acq_rel);
     lease = std::shared_ptr<Mesh *>(new Mesh *{mesh}, [document, object_uid](Mesh **value) {
+      bke::g_angelo_preview_active_leases.fetch_sub(1, std::memory_order_acq_rel);
       delete value;
       if (!BLI_thread_is_main() || G_MAIN != document) {
         return;

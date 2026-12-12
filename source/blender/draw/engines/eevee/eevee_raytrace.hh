@@ -158,6 +158,21 @@ class RayTraceModule {
   draw::PassSimple fast_gi_setup_ps_ = {"FastGI.Setup"};
   draw::PassSimple fast_gi_scan_ps_ = {"FastGI.Trace"};
   draw::PassSimple fast_gi_denoise_ps_ = {"FastGI.Denoise"};
+
+  struct WarmSpecKey {
+    bool valid = false;
+    int flag = 0;
+    int denoise_stages = 0;
+    int resolution_scale = 0;
+    int tracing_method = 0;
+    bool planar_probes_enabled = false;
+    bool use_fast_gi_scan = false;
+    gpu::Shader *tile_classify_sh = nullptr;
+    gpu::Shader *fast_gi_scan_sh = nullptr;
+
+    bool operator==(const WarmSpecKey &o) const = default;
+  };
+  WarmSpecKey last_warm_spec_key_;
   draw::PassSimple fast_gi_resolve_ps_ = {"FastGI.Resolve"};
 
   /** Dispatch with enough tiles for the whole screen. */

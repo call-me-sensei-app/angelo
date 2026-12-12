@@ -50,23 +50,14 @@ def _shown(row, key):
     return value if key == "label" and row.get("translate") is False else _label(value)
 
 
-def draw_glyph(view, glyph, tx, ty):
-    """A row's 32 px tile: attach (+), base_mesh (a head on shoulders), studio (a framed spark), flow (three linked
-    nodes), new (+ in teal), web (a globe), region (a frame with a teal quarter), link (two chain links), apps (a
-    plug), video (a film frame around a play mark), library (a magnifier over tiles), bake_maps (a 2 x 2 grid of
-    maps), tension (a spring), feedback (a speech bubble), select (a dashed marquee), goal (a target), plan (a
-    checklist), scatter (three trees), look (a lens), bevel (a rounded corner), detail (a block set into an arc),
-    shape_cut (a block with a bite), uv_layout (packed islands),
-    retopology (a quad grid), splat_mesh (splats to a triangle), collision_hulls (a U in three convex pieces),
-    rig_check (a figure and a check), hand (a hand), decal (a sticker on a curve), helpers (a wheel), pixel_art (a sprite of
-    square texels), layers (three stacked sheets), more (three dots), a folded composer control (its toolbar icon,
-    COMPOSER_ICONS); scene_glyphs draws sky, light_place, light_list, autofocus and decal; plus_glyphs draws markup, photo_3d, workflow,
-    web_preview, folder, rules, bug and idea; anything else a dot. Shapes and strokes only: no icon font, nothing
-    mirrored."""
+def draw_glyph(view, glyph, tx, ty, size=32, tile=True):
+    """A row's 32 px tile (or scaled to ``size`` with optional background ``tile``). Shapes and strokes only."""
     from . import plus_glyphs, render_glyphs, scene_glyphs, w3_card_glyphs
-    if render_glyphs.draw_tile(view, glyph, tx, ty) or w3_card_glyphs.draw_tile(view, glyph, tx, ty):
+    if w3_card_glyphs.draw_tile(view, glyph, tx, ty, size=size, tile=tile):
         return
-    if scene_glyphs.draw_tile(view, glyph, tx, ty):   # Sky and Sun, the light tools, Autofocus, Decals.
+    if size != 32 or not tile:
+        view, tx, ty = w3_card_glyphs.ScaledView(view, tx, ty, size=size, tile=tile), 0, 0
+    if render_glyphs.draw_tile(view, glyph, tx, ty) or scene_glyphs.draw_tile(view, glyph, tx, ty):
         return
     if plus_glyphs.draw_tile(view, glyph, tx, ty):   # Drawn at both sizes: the bar's and footer's marks too.
         return

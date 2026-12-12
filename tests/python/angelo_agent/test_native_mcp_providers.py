@@ -237,7 +237,7 @@ class McpOAuthProtocolTests(unittest.TestCase):
             self.assertEqual(token_seen["code"], ["authcode-xyz"])
             self.assertTrue(token_seen["code_verifier"][0])
             self.assertTrue(mcp_sessions.connection_ready(rec))
-            self.assertEqual(len(mcp_sessions.tools_for(rec["id"])), 1)
+            self.assertEqual(len(mcp_sessions.cached_tools(rec["id"])), 1)
             handle = mcp_sessions.token_handle(rec["id"])
             self.assertEqual(handle.redact("leak acc_live_999 and ref_live_888"), "leak [REDACTED] and [REDACTED]")
         finally:

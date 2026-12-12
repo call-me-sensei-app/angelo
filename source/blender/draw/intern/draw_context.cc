@@ -12,6 +12,7 @@
 
 #include "BLI_enum_flags.hh"
 #include "BLI_function_ref.hh"
+#include "BLI_hash.hh"
 #include "BLI_listbase.hh"
 #include "BLI_map.hh"
 #include "BLI_math_matrix_c.hh"
@@ -295,9 +296,9 @@ bool DRW_object_is_renderable(const Object *ob)
 
 Mesh *DRW_angelo_preview_mesh_get(const Object &object, bool *r_use_hide)
 {
-  if (!DRWContext::is_active() || !drw_get().options.angelo_preview_meshes ||
-      object.type != OB_MESH || object.mode != OB_MODE_OBJECT ||
-      (object.base_flag & BASE_FROM_DUPLI))
+  if (!bke::angelo_preview_mesh_any_active() || !DRWContext::is_active() ||
+      !drw_get().options.angelo_preview_meshes || object.type != OB_MESH ||
+      object.mode != OB_MODE_OBJECT || (object.base_flag & BASE_FROM_DUPLI))
   {
     return nullptr;
   }
@@ -1270,13 +1271,250 @@ void DRWContext::sync(iter_callback_t iter_callback)
   DRW_curves_update(*view_data_active->manager);
 }
 
+static uint32_t drw_enabled_engines_mask(const DRWViewData &view_data)
+{
+  uint32_t mask = 0;
+  auto bit = [&](const DrawEngine::Pointer &ptr, uint32_t b) {
+    if (ptr.instance != nullptr && ptr.instance->used) {
+      mask |= b;
+    }
+  };
+  bit(view_data.eevee, 1u << 0);
+  bit(view_data.workbench, 1u << 1);
+  bit(view_data.image, 1u << 2);
+  bit(view_data.external, 1u << 3);
+  bit(view_data.grease_pencil, 1u << 4);
+  bit(view_data.compositor, 1u << 5);
+  bit(view_data.overlay, 1u << 6);
+  bit(view_data.object_select, 1u << 7);
+  bit(view_data.edit_select, 1u << 8);
+#ifdef WITH_DRAW_DEBUG
+  bit(view_data.edit_select_debug, 1u << 9);
+#endif
+  return mask;
+}
+
+static uint64_t drw_hash_bytes(const void *ptr, const size_t size, uint64_t seed)
+{
+  const uint8_t *bytes = static_cast<const uint8_t *>(ptr);
+  uint64_t h = seed;
+  for (size_t i = 0; i < size; i++) {
+    h ^= uint64_t(bytes[i]);
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+
+static uint64_t drw_compute_retained_signature(const DRWContext &ctx)
+{
+  uint64_t h = 14695981039346656037ull;
+  auto mix = [&](const auto &val) { h = drw_hash_bytes(&val, sizeof(val), h); };
+
+  const int mode_int = int(ctx.mode);
+  mix(mode_int);
+  mix(ctx.options.draw_background);
+  mix(ctx.options.angelo_preview_meshes);
+  const bool is_playback = ctx.is_playback();
+  const bool is_navigating = ctx.is_navigating();
+  const bool is_painting = ctx.is_painting();
+  const bool is_transforming = ctx.is_transforming();
+  const bool is_comp = ctx.is_viewport_compositor_used();
+  mix(is_playback);
+  mix(is_navigating);
+  mix(is_painting);
+  mix(is_transforming);
+  mix(is_comp);
+  mix(G.debug_value);
+  mix(U.pixelsize);
+  mix(U.viewport_aa);
+  mix(U.gpu_flag);
+  mix(U.flag);
+
+  if (const Scene *scene = ctx.scene) {
+    mix(scene->display.shading);
+    mix(scene->display.light_direction);
+    mix(scene->display.shadow_shift);
+    mix(scene->display.shadow_focus);
+    mix(scene->display.viewport_aa);
+    mix(scene->r.alphamode);
+    mix(scene->r.preview_pixel_size);
+    mix(scene->r.mode);
+    mix(scene->r.border);
+    mix(scene->r.anisotropic_filter);
+    mix(scene->eevee.flag);
+    mix(scene->eevee.taa_samples);
+    mix(scene->eevee.shadow_resolution_scale);
+    mix(scene->eevee.shadow_pool_size);
+    mix(scene->eevee.gi_diffuse_bounces);
+    mix(scene->eevee.gi_cubemap_resolution);
+    mix(scene->eevee.ray_tracing_options);
+    mix(scene->eevee.ray_tracing_method);
+    mix(scene->eevee.fast_gi_method);
+    mix(scene->eevee.clamp_surface_direct);
+    mix(scene->eevee.clamp_surface_indirect);
+    mix(scene->eevee.direct_light_intensity);
+    mix(scene->eevee.indirect_light_intensity);
+  }
+  if (const ViewLayer *vl = ctx.view_layer) {
+    mix(vl->layflag);
+    mix(vl->passflag);
+    mix(vl->eevee.render_passes);
+    mix(vl->cryptomatte_flag);
+  }
+  if (const View3D *v3d = ctx.v3d) {
+    mix(v3d->shading);
+    mix(v3d->overlay);
+    mix(v3d->uv_checker);
+    mix(v3d->flag);
+    mix(v3d->flag2);
+    mix(v3d->gp_flag);
+    mix(v3d->gridflag);
+    mix(v3d->gridlines);
+    mix(v3d->gridsubdiv);
+    mix(v3d->grid);
+    mix(v3d->object_type_exclude_viewport);
+    mix(v3d->localvd);
+    mix(v3d->local_view_uid);
+    mix(v3d->local_collections_uid);
+    mix(v3d->clip_start);
+    mix(v3d->clip_end);
+    mix(v3d->lens);
+    mix(v3d->camera);
+    mix(v3d->render_border);
+    mix(v3d->debug_flag);
+    mix(v3d->scenelock);
+    mix(v3d->multiview_eye);
+    mix(v3d->bundle_size);
+    mix(v3d->bundle_drawtype);
+    mix(v3d->stereo3d_flag);
+    mix(v3d->stereo3d_camera);
+    mix(v3d->stereo3d_convergence_factor);
+    mix(v3d->stereo3d_volume_alpha);
+    mix(v3d->stereo3d_convergence_alpha);
+    const auto *vp_first = v3d->viewer_path.path.first();
+    const auto *vp_last = v3d->viewer_path.path.last();
+    mix(vp_first);
+    mix(vp_last);
+  }
+  if (const bTheme *theme = U.themes.first()) {
+    mix(theme->space_view3d);
+  }
+  if (const RegionView3D *rv3d = ctx.rv3d) {
+    mix(rv3d->persp);
+    mix(rv3d->rflag);
+    mix(rv3d->viewlock);
+    /* Note: `rv3d->pixsize` changes on every camera orbit/zoom and is only read by
+     * `overlay::Resources::update_theme_settings()`, which runs inside `overlay::Instance::init()`
+     * every frame prior to retained-sync selection; intentionally excluded from signature. */
+    const bool clip_enabled = RV3D_CLIPPING_ENABLED(ctx.v3d, rv3d);
+    mix(clip_enabled);
+    if (clip_enabled) {
+      mix(rv3d->clip);
+    }
+  }
+  return h;
+}
+
 void DRWContext::engines_init_and_sync(iter_callback_t iter_callback)
 {
   double start_time = BLI_time_now_seconds();
 
+  const bool gpulight_update = (this->rv3d != nullptr) &&
+                               ((this->rv3d->rflag & RV3D_GPULIGHT_UPDATE) != 0);
+
   view_data_active->foreach_enabled_engine([&](DrawEngine &instance) { instance.init(); });
 
-  view_data_active->manager->begin_sync(this->obact);
+  DRWViewData::RetainedSyncState &retained = view_data_active->retained_sync;
+  draw::Manager *manager = view_data_active->manager;
+
+  const uint32_t engines_mask = drw_enabled_engines_mask(*view_data_active);
+  /* Only retain for pure 3D viewport / offscreen-viewport Object-Mode renders with
+   * Workbench/EEVEE (+ optional Overlay), no active preview mesh leases, and valid manager. */
+  constexpr uint32_t kRetainableEnginesMask = (1u << 0) | (1u << 1) | (1u << 6);
+  const bool eligible_context =
+      (manager != nullptr) && (this->viewport != nullptr) && (this->v3d != nullptr) &&
+      (this->rv3d != nullptr) && (this->depsgraph != nullptr) &&
+      ELEM(this->mode, DRWContext::VIEWPORT, DRWContext::VIEWPORT_RENDER) &&
+      (this->object_edit == nullptr) && (this->object_pose == nullptr) &&
+      (this->object_mode == OB_MODE_OBJECT) && (engines_mask != 0) &&
+      ((engines_mask & ~kRetainableEnginesMask) == 0) && !bke::angelo_preview_mesh_any_active() &&
+      !gpulight_update;
+
+  const uint64_t eviction_epoch = draw::DRW_batch_cache_eviction_epoch_get();
+  const int2 vp_size = int2(this->size);
+  const float cfra = this->depsgraph ? DEG_get_ctime(this->depsgraph) : 0.0f;
+  const int obact_base_flag = this->obact ? this->obact->base_flag : 0;
+  const bool can_check_retained = eligible_context && retained.valid &&
+                                  manager->has_retained_handles() &&
+                                  !manager->has_deferred_textures();
+  const uint64_t sig_hash = can_check_retained ? drw_compute_retained_signature(*this) : 0;
+
+  const float4x4 cur_viewmat = (this->rv3d != nullptr) ? draw::View::default_get().viewmat() :
+                                                         float4x4::identity();
+  const float4x4 cur_winmat = (this->rv3d != nullptr) ? draw::View::default_get().winmat() :
+                                                        float4x4::identity();
+
+  DEGTransformDeltaCursor next_cursor = {};
+  Vector<Object *> moved_objects;
+
+  if (can_check_retained && retained.depsgraph == this->depsgraph &&
+      retained.scene == this->scene && retained.view_layer == this->view_layer &&
+      retained.v3d == this->v3d && retained.rv3d == this->rv3d &&
+      retained.obact == this->obact && retained.obact_base_flag == obact_base_flag &&
+      retained.enabled_engines_mask == engines_mask && retained.viewport_size == vp_size &&
+      retained.cfra == cfra && retained.batch_eviction_epoch == eviction_epoch &&
+      retained.signature_hash == sig_hash)
+  {
+    const bool camera_changed = (cur_viewmat != retained.prev_viewmat) ||
+                                (cur_winmat != retained.prev_winmat);
+    const DEGTransformDeltaStatus delta_status = DEG_query_transform_fast_lane_delta(
+        this->depsgraph, retained.deg_cursor, next_cursor, moved_objects);
+
+    if (delta_status == DEGTransformDeltaStatus::NoChange) {
+      bool all_can_retain = true;
+      view_data_active->foreach_enabled_engine([&](DrawEngine &instance) {
+        if (!instance.can_retain_sync(camera_changed)) {
+          all_can_retain = false;
+        }
+      });
+      if (all_can_retain) {
+        view_data_active->foreach_enabled_engine(
+            [&](DrawEngine &instance) { instance.retained_sync_view(*manager); });
+        retained.deg_cursor = next_cursor;
+        retained.prev_viewmat = cur_viewmat;
+        retained.prev_winmat = cur_winmat;
+        last_sync_time_ = float(BLI_time_now_seconds() - start_time);
+        return;
+      }
+    }
+    else if (delta_status == DEGTransformDeltaStatus::TransformOnly && !moved_objects.is_empty()) {
+      bool all_can_delta = true;
+      bool needs_prev_bounds = false;
+      view_data_active->foreach_enabled_engine([&](DrawEngine &instance) {
+        if (!instance.can_delta_sync_transforms(
+                moved_objects.as_span(), camera_changed, needs_prev_bounds))
+        {
+          all_can_delta = false;
+        }
+      });
+      if (all_can_delta && manager->can_delta_update_transforms(moved_objects.as_span())) {
+        manager->delta_update_transforms(moved_objects.as_span(), needs_prev_bounds);
+        view_data_active->foreach_enabled_engine([&](DrawEngine &instance) {
+          instance.delta_sync_transforms(moved_objects.as_span(), *manager);
+        });
+        retained.deg_cursor = next_cursor;
+        retained.prev_viewmat = cur_viewmat;
+        retained.prev_winmat = cur_winmat;
+        last_sync_time_ = float(BLI_time_now_seconds() - start_time);
+        return;
+      }
+    }
+  }
+
+  /* Tier 2: Full Sync. */
+  retained.valid = false;
+
+  manager->begin_sync(this->obact, eligible_context);
 
   view_data_active->foreach_enabled_engine([&](DrawEngine &instance) { instance.begin_sync(); });
 
@@ -1284,9 +1522,50 @@ void DRWContext::engines_init_and_sync(iter_callback_t iter_callback)
 
   view_data_active->foreach_enabled_engine([&](DrawEngine &instance) { instance.end_sync(); });
 
-  view_data_active->manager->end_sync();
+  manager->end_sync();
+
+  if (eligible_context && manager->has_retained_handles() && !manager->has_deferred_textures()) {
+    DEGTransformDeltaCursor fresh_cursor = {};
+    Vector<Object *> dummy_moved;
+    DEG_query_transform_fast_lane_delta(this->depsgraph, fresh_cursor, fresh_cursor, dummy_moved);
+    retained.valid = true;
+    retained.deg_cursor = fresh_cursor;
+    retained.signature_hash = drw_compute_retained_signature(*this);
+    retained.batch_eviction_epoch = draw::DRW_batch_cache_eviction_epoch_get();
+    retained.depsgraph = this->depsgraph;
+    retained.scene = this->scene;
+    retained.view_layer = this->view_layer;
+    retained.v3d = this->v3d;
+    retained.rv3d = this->rv3d;
+    retained.obact = this->obact;
+    retained.obact_base_flag = obact_base_flag;
+    retained.enabled_engines_mask = engines_mask;
+    retained.viewport_size = vp_size;
+    retained.cfra = cfra;
+    retained.prev_viewmat = cur_viewmat;
+    retained.prev_winmat = cur_winmat;
+  }
 
   last_sync_time_ = float(BLI_time_now_seconds() - start_time);
+}
+
+void DRW_viewport_invalidate_retained_sync(GPUViewport *viewport)
+{
+  if (viewport == nullptr) {
+    return;
+  }
+  DRWData **data_p = GPU_viewport_data_get(viewport);
+  if (data_p == nullptr || *data_p == nullptr) {
+    return;
+  }
+  for (DRWViewData *view_data : (*data_p)->view_data) {
+    if (view_data != nullptr) {
+      view_data->retained_sync.valid = false;
+      if (view_data->manager != nullptr) {
+        view_data->manager->invalidate_retained_handles();
+      }
+    }
+  }
 }
 
 /**
@@ -2099,17 +2378,36 @@ static bool depsgraph_contains_visible_grease_pencil_geometry(
 
 bool DRW_render_check_grease_pencil(Depsgraph *depsgraph, View3D *v3d)
 {
-  if (v3d && gpencil_object_is_excluded(v3d)) {
-    /* Grease pencil generated by other object types follows the visibility of their type,
-     * the grease pencil objects themselves are hidden by the per object filter. */
-    return depsgraph_contains_visible_grease_pencil_geometry(depsgraph, true);
-  }
-
-  if (gpencil_any_exists(depsgraph)) {
+  const bool exclude_gp = (v3d && gpencil_object_is_excluded(v3d));
+  if (!exclude_gp && gpencil_any_exists(depsgraph)) {
     return true;
   }
 
-  return depsgraph_contains_visible_grease_pencil_geometry(depsgraph, false);
+  /* Cache the full-depsgraph Grease Pencil geometry scan keyed by (depsgraph, update_count,
+   * exclude_gp). `DEG_get_update_count` is globally monotonic across all depsgraph evaluations,
+   * eliminating an O(|IDs|) traversal + hash lookup on every orbit/TAA/idle redraw. */
+  const uint64_t update_count = DEG_get_update_count(depsgraph);
+  struct GpencilScanCache {
+    const Depsgraph *depsgraph = nullptr;
+    uint64_t update_count = 0;
+    bool exclude_gp = false;
+    bool result = false;
+  };
+  static thread_local GpencilScanCache cache;
+  if (update_count != 0 && cache.depsgraph == depsgraph && cache.update_count == update_count &&
+      cache.exclude_gp == exclude_gp)
+  {
+    return cache.result;
+  }
+
+  const bool result = depsgraph_contains_visible_grease_pencil_geometry(depsgraph, exclude_gp);
+  if (update_count != 0) {
+    cache.depsgraph = depsgraph;
+    cache.update_count = update_count;
+    cache.exclude_gp = exclude_gp;
+    cache.result = result;
+  }
+  return result;
 }
 
 void DRW_render_gpencil(RenderEngine *engine, Depsgraph *depsgraph)

@@ -27,7 +27,7 @@ os.environ["ANGELO_STATE_DIR"] = str(OUT / "state")
 os.environ["ANGELO_CONNECTIONS_DIR"] = os.environ["ANGELO_STATE_DIR"]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import ui, console, chat_view, preview_branding
-from angelo_agent.chat_settings import normalize_models
+from angelo_agent.chat_settings import codex_turn_options, normalize_models
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # qa_boot, inside the app.
 import qa_boot  # noqa: E402  (Angelo's start-up is over: the shared boot gate)
 
@@ -80,7 +80,11 @@ def tick():
             b = store.add("ANTHROPIC", "SUBSCRIPTION", "Claude", reuse_native=True)
             unavailable = store.add("OPENAI", "API_KEY", "Disconnected API key")
             ui._authentication.status.update(codex_subscription="Connected to ChatGPT", claude_subscription="Connected to Claude")
-            gpt = normalize_models([{"model":"gpt-6.1-sol", "displayName":"GPT-6.1 Sol", "isDefault":True}])
+            gpt = normalize_models([
+                {"model": "gpt-6.1-sol", "displayName": "GPT-6.1 Sol", "isDefault": True},
+                {"model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra", "inputModalities": ["text", "image"],
+                 "supportedReasoningEfforts": [{"reasoningEffort": e} for e in ("low", "medium", "high", "xhigh", "max")]},
+            ])
             claude = normalize_models([{"value":"sonnet", "displayName":"Claude Sonnet", "isDefault":True}], "claude")
             ui.catalogs().entries.update({a["id"]:gpt, b["id"]:claude, unavailable["id"]:gpt})
             controller = ui.get_controller()
@@ -93,7 +97,12 @@ def tick():
             state["checks"]["both_connections_in_one_model_pool"] = {m["connection_id"] for m in choices} == {a["id"],b["id"]}
             state["checks"]["disconnected_profiles_not_offered"] = all(m["connection_id"] != unavailable["id"] for m in choices)
             chat_id, bootstrap_default = controller.state["id"], store.active
-            __import__("angelo_agent.grant_guard").grant_guard.stand_in().select_model(connection_id=b["id"], model="sonnet")
+            actions = __import__("angelo_agent.grant_guard").grant_guard.stand_in()
+            actions.select_model(connection_id=a["id"], model="gpt-6.3-astra")
+            state["checks"]["astra_selection_reaches_codex"] = (
+                controller.state["id"] == chat_id and controller.state["connection_id"] == a["id"]
+                and codex_turn_options(controller)["model"] == "gpt-6.3-astra")
+            actions.select_model(connection_id=b["id"], model="sonnet")
             state["checks"]["model_selection_stays_in_same_chat"] = controller.state["id"] == chat_id and controller.state["provider"] == "claude_subscription"
             state["checks"]["selection_does_not_activate_an_exclusive_global_account"] = store.active == bootstrap_default and {m["connection_id"] for m in ui.model_choices(controller)} == {a["id"],b["id"]}
             bpy.ops.angelo.open_chat(side="RIGHT")
@@ -112,6 +121,10 @@ def tick():
             return .5
         if state["phase"] == "models":
             capture("all-connected-models.png", window)
+            area = next(a for a in window.screen.areas if console.is_chat(a))
+            rows = chat_view._views[area.session_uid]["popover"]["rows"]
+            state["checks"]["astra_picker_label"] = any(
+                row["id"] == "gpt-6.3-astra" and row["name"] == "GPT-6.3 Astra" for row in rows)
             with bpy.context.temp_override(window=window):
                 bpy.ops.angelo.settings()
             state["phase"] = "preferences"

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Native Blender 5.3 staged kernels for the 4 Stylized Hair Toolkit scene-program verbs.
+"""Native Blender 5.3 staged kernels for the Stylized Hair Toolkit scene-program verbs.
 
 All operations run strictly on disposable staged IDs owned by ``StagedActionContext``
 with atomic commit/rollback, strict refusal codes, and zero mutation of linked/read-only targets.
@@ -374,20 +374,23 @@ def apply_stylized_hair_spec(context, operation):
     head_obj = context.resolve(params['head_object'])
     _mesh(context, head_obj, readonly=True)
     collider_names = [head_obj.name]
+    live_colliders = [current_name(context.extras, params['head_object'], head_obj)]
     seen_uids = {head_obj.session_uid}
     for ref in params['anatomy_colliders']:
         c_obj = context.resolve(ref)
         _mesh(context, c_obj, readonly=True)
         if c_obj.session_uid not in seen_uids:
             collider_names.append(c_obj.name)
+            live_colliders.append(current_name(context.extras, ref, c_obj))
             seen_uids.add(c_obj.session_uid)
 
-    cam_map = {}
+    cam_map, live_cameras = {}, {}
     for vk, cref in zip(params['camera_views'], params['cameras']):
         cam_obj = context.resolve(cref)
         if cam_obj.type != 'CAMERA':
             raise RefusalError(f'stylized_hair_spec camera {cam_obj.name!r} is not a CAMERA object', code='VALIDATION')
         cam_map[str(vk)] = cam_obj.name
+        live_cameras[str(vk)] = current_name(context.extras, cref, cam_obj)
 
     spec = json.loads(params['spec_json'])
     spec['head_object'] = head_obj.name
@@ -397,9 +400,18 @@ def apply_stylized_hair_spec(context, operation):
         spec['construction_method'] = params['construction_method']
     base_dir = Path(params['base_dir']) if params.get('base_dir') else Path('.')
 
-    result = hrunner.build_hair_from_spec(
-        spec, base_dir, context.scene, depsgraph=depsgraph, track_id=context.track_id, link_collections=False,
-    )
+    # Camera.view_frame uses scene aspect. A disposable stage starts in widescreen,
+    # even for square plates. Scope the reference frame to this operation only.
+    render = context.scene.render
+    prior_frame = render.resolution_x, render.resolution_y, render.pixel_aspect_x, render.pixel_aspect_y
+    try:
+        render.resolution_x, render.resolution_y = int(spec.get('img_w', 512)), int(spec.get('img_h', 512))
+        render.pixel_aspect_x = render.pixel_aspect_y = 1.0
+        result = hrunner.build_hair_from_spec(
+            spec, base_dir, context.scene, depsgraph=depsgraph, track_id=context.track_id, link_collections=False,
+        )
+    finally:
+        render.resolution_x, render.resolution_y, render.pixel_aspect_x, render.pixel_aspect_y = prior_frame
     all_built = [o for objs in result['built_by_layer'].values() for o in objs] + list(result.get('accessory_objs') or ())
     if not all_built:
         raise RefusalError('stylized_hair_spec produced zero hair objects', code='VALIDATION')
@@ -419,11 +431,15 @@ def apply_stylized_hair_spec(context, operation):
 
     audit = hrunner.audit_spec_build(context.scene, result, depsgraph=context.view_layer.depsgraph)
     preflight = hrunner.preflight_spec_widths(spec)
-    spec_sha256 = hashlib.sha256(json.dumps(spec, sort_keys=True).encode('utf-8')).hexdigest()
+    # Bind to temporary IDs while building, but keep reproducible names in the JSON and hash.
+    saved_spec = dict(spec, head_object=live_colliders[0], anatomy_colliders=live_colliders, cameras=live_cameras)
+    spec_sha256 = hashlib.sha256(json.dumps(saved_spec, sort_keys=True).encode('utf-8')).hexdigest()
+    quality_fields = ('hard_gates', 'silhouette_smoothness', 'silhouette_fairing', 'mask_warnings')
+    quality = {key: audit[key] for key in quality_fields if key in audit}
     persisted = False
     if params.get('persist_datablock', True):
         # Store directly on the staged root Empty so previews, commits, and Blender Undo stay 100% atomic.
-        root['angelo_hair_spec_json'] = json.dumps(result['spec'], indent=2)
+        root['angelo_hair_spec_json'] = json.dumps(saved_spec, indent=2)
         root['angelo_hair_spec_sha256'] = spec_sha256
         if result.get('construction_method'):
             root['angelo_hair_construction_method'] = result['construction_method']
@@ -433,6 +449,7 @@ def apply_stylized_hair_spec(context, operation):
             'total_locks': audit['total_locks'],
             'total_tris': audit['total_tris'],
             'anatomy_intersecting_locks': audit['anatomy_intersecting_locks'],
+            **quality,
         })
         persisted = True
 
@@ -454,4 +471,5 @@ def apply_stylized_hair_spec(context, operation):
         boundary_edges=audit['native']['boundary_edges'],
         uv_degenerate_faces=audit['native']['uv_degenerate_faces'],
         created_objects=len(created_names),
+        **quality,
     )

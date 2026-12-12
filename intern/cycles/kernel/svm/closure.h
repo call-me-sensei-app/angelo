@@ -396,11 +396,12 @@ ccl_device
           /* setup bsdf */
           sd->runtime_flag |= bsdf_microfacet_ggx_setup(bsdf);
           const bool is_multiggx = (distribution == CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID);
-          bsdf_microfacet_setup_fresnel_generalized_schlick(
+          const Spectrum specular_albedo = bsdf_microfacet_setup_fresnel_generalized_schlick(
               kg, bsdf, sd->wi, fresnel, is_multiggx);
 
-          /* Attenuate lower layers */
-          const Spectrum albedo = closure_layer_albedo(kg, sd, (ccl_private ShaderClosure *)bsdf);
+          /* This lobe has zero transmission. Reuse its reflection albedo with the
+           * energy-compensated weight, as in closure_layer_albedo(). */
+          const Spectrum albedo = bsdf->weight * reduce_max(specular_albedo);
           weight = closure_layering_weight(albedo, weight);
         }
       }

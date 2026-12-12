@@ -208,7 +208,7 @@ class Pins(unittest.TestCase):
         host_input = self.source("card_host_input.py")
         self.assertIn("if state.keyboard and ui.focus is not None and ui.focus not in order:", host_input)
         self.assertIn("and default(card) in plan.hit_actions()", host_input)
-        self.assertIn('if self.status and self.status[0] == "info":', self.source("providers_sheet.py"))
+        self.assertIn('if self.status and self.status[0] in {"info", "success"}:', self.source("providers_sheet.py"))
         modal = next(node for node in ast.walk(tree)
                      if isinstance(node, ast.FunctionDef) and node.name == "modal")
         outside = next((node for node in ast.walk(modal)

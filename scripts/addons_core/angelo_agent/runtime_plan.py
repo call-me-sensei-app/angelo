@@ -112,6 +112,8 @@ class Plans:
                                      models=models, write_catalog=True)
         if request.get("text_only") is True:
             command += ["-c", 'web_search="disabled"']
+        from . import policy_deny_read
+        policy_deny_read.require("codex", chat.workspace, env.get("CODEX_HOME"))
         return command, env, models
 
     def _claude(self, request, chat, settings, executable):
@@ -146,4 +148,6 @@ class Plans:
             prompt_cache_ttl=ttl, claude_direct_tools=options.get("claude_direct_tools", False),
             single_model=options.get("single_model", False)))
         runtime_environment.require_angelo_profile(chat.mode, env, settings.get("connection_id"))
+        from . import policy_deny_read
+        policy_deny_read.require("claude", getattr(chat, "workspace", None), claude_folder=env.get("CLAUDE_CONFIG_DIR"))
         return command, env

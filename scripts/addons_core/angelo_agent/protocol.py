@@ -21,6 +21,22 @@ class TransportClosed(RpcError):
     sent nothing, so ``Controller._run`` starts it once more on a fresh runtime (``unsent_loss``)."""
 
 
+def answer_error(error):
+    """The ``RpcError`` for a runtime's error answer: its own message, except a Codex sandbox refusal
+    (``policy_deny_read.sandbox_refusal``), shown translated in Angelo's words."""
+    message = str(error.get("message", "RPC failed")) if isinstance(error, dict) else "RPC failed"
+    from .policy_deny_read import sandbox_refusal
+    designed = sandbox_refusal(message)
+    if designed is None:
+        return RpcError(message)
+    print("Angelo: the agent runtime refused its sandbox: %s" % message[:2000], file=sys.stderr)
+    failure = RpcError(designed)
+    from .ui_text import notice
+    failure.i18n = notice(designed.template).get("i18n")
+    return failure
+
+
+_POLICY_METHODS = frozenset({"thread/start", "thread/resume", "thread/fork", "turn/start", "turn/steer"})
 DISCONNECTED = "Agent process has disconnected"   # TransportClosed's words (cache_affinity matches them).
 
 
@@ -88,6 +104,9 @@ class JsonRpcProcess:
                 raise TransportClosed(DISCONNECTED) from error   # Its pipe (or a worker's relay) ended under the write.
 
     def request(self, method, params=None, timeout=60):
+        if method in _POLICY_METHODS:   # New thread or user request: re-apply rules and re-verify (policy_gate).
+            from . import policy_gate
+            policy_gate.recheck(self.process, self.close)
         future = Future()
         with self._pending_lock:
             self._next_id += 1
@@ -132,7 +151,7 @@ class JsonRpcProcess:
                         future = self._pending.get(message["id"])
                     if future and not future.done():
                         if "error" in message:
-                            future.set_exception(RpcError(str(message["error"].get("message", "RPC failed"))))
+                            future.set_exception(answer_error(message["error"]))
                         else:
                             future.set_result(message.get("result"))
         finally:

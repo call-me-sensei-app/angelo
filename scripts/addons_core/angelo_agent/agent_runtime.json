@@ -1,16 +1,16 @@
 {
   "_about": "The one pin of Angelo's agent runtime: the patched OpenAI Codex build the app bundles (agent_runtime.py; doc/angelo/gpt_launch.rst, 'Agent runtime and prompt caching'). The app refuses a runtime that reports another version or lacks a listed feature; build_files/cmake/angelo_agent_runtime.cmake installs exactly the listed files, and a release build (ANGELO_REQUIRE_AGENT_RUNTIME) also its release_marker, which makes the app refuse a path in ANGELO_AGENT_RUNTIME; the release checks and the signer read the same lists. On Windows, upstream_signed names OpenAI's unchanged release executables, which ship with OpenAI's own Authenticode signature (upstream_signer): the signer keeps it and refuses to sign over it, and signs the rest (the fork-built codex.exe, codex-code-mode-host.exe and codex-windows-sandbox-setup.exe); macOS re-signs every file. Change a value here, nowhere else.",
   "name": "OpenAI Codex",
-  "version": "0.171.0",
+  "version": "0.177.3",
   "license": "Apache-2.0",
   "upstream": {
     "repository": "https://github.com/openai/codex",
-    "tag": "rust-v0.171.0",
+    "tag": "rust-v0.177.3",
     "feature_request": "https://github.com/openai/codex/issues/21796"
   },
   "fork": {
-    "branch": "angelo/rust-v0.171.0-2.4.0",
-    "commit": "4e260c4eff40d2988fe481a414c33b2faf0329a9",
+    "branch": "angelo/rust-v0.177.3-2.5.0",
+    "commit": "d54276f512e2de462cf9e740e169334606255ff9",
     "repository": "https://github.com/call-me-sensei-app/codex",
     "_public_commit": "public_commit and public_tag: the published branch's head (the same tree as commit, the one the bundled codex was built from) and its tag, added once the maintainer publishes the branch."
   },

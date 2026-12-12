@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -45,6 +46,14 @@ struct AngeloPreviewMesh {
   unsigned int source_uid = 0;
   bool use_hide = false;
 };
+
+/** Global count of live AngeloPreviewMesh leases for O(1) fast-out in DRW_angelo_preview_mesh_get. */
+inline std::atomic<uint32_t> g_angelo_preview_active_leases{0};
+
+inline bool angelo_preview_mesh_any_active()
+{
+  return g_angelo_preview_active_leases.load(std::memory_order_acquire) != 0;
+}
 
 /**
  * Angelo camera autofocus result of an evaluated camera object (camera_autofocus.cc): the focus

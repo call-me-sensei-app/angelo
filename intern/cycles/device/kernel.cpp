@@ -194,6 +194,8 @@ const char *device_kernel_as_string(DeviceKernel kernel)
     /* Generic */
     case DEVICE_KERNEL_PREFIX_SUM:
       return "prefix_sum";
+    case DEVICE_KERNEL_INTEGRATOR_PREPARE_INDIRECT_DISPATCH:
+      return "integrator_prepare_indirect_dispatch";
 
     case DEVICE_KERNEL_NUM:
       break;

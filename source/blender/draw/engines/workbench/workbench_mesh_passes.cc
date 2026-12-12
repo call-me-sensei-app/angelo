@@ -28,6 +28,7 @@ void MeshPass::init_pass(SceneResources &resources, DRWState state, int clip_pla
   use_custom_ids = true;
   is_empty_ = true;
   has_raster_draws_ = false;
+  last_tracked_batch_ = nullptr;
   tracked_batches_.clear();
   PassMain::init();
   state_set(state, clip_planes);
@@ -42,7 +43,8 @@ void MeshPass::init_pass(SceneResources &resources, DRWState state, int clip_pla
 
 void MeshPass::track_batch(gpu::Batch *batch)
 {
-  if (batch != nullptr) {
+  if (batch != nullptr && batch != last_tracked_batch_) {
+    last_tracked_batch_ = batch;
     tracked_batches_.append(batch);
   }
 }

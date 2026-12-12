@@ -1,19 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Declarative Mask-to-Hair Spec Runner for Angelo 2.4.0 Stylized Hair.
-
-Enforces artist-faithful lock tracing: every hair lock MUST be constructed through
-Angelo's native ``paint_mask_to_lock`` or ``trace_lock_from_camera`` (from registered
-mask PNGs or traced 2D rails/strokes) over smooth concentric layer guide domes — never
-raw ``from_pydata`` formulas or silhouette-cage optimizers.
-
-Pure-Python spec validation and 2D Catmull-Rom stroke expansion are importable without ``bpy``.
-"""
+"""Compile and audit declarative, multi-layer hair specs via Angelo's native lofts and tracers."""
 
 import math
 from pathlib import Path
 
-from . import hair_sculpt_mask_trace as mtrace, hair_sculpt_spec_refs as srefs
+from . import hair_sculpt_mask_trace as mtrace, hair_sculpt_spec_refs as srefs, hair_sculpt_spec_fairing as fairing
+from . import hair_sculpt_spec_prongs as prongs, hair_sculpt_spec_facing as facing, hair_sculpt_spec_shader as shader
 from .hair_sculpt_spec import HAIR_PROFILES, construction_method_preset
 from .refusal_codes import RefusalError
 
@@ -168,10 +161,8 @@ def validate_hair_spec(spec):
                 raise RefusalError(f'Unsupported lock mode {mode!r} on {lid!r}', code='VALIDATION')
             if mode not in ('spline_3d', 'sculpted_sheet') and lk.get('view') not in spec['cameras']:
                 raise RefusalError(f'Lock {lid!r} references unknown view {lk.get("view")!r}', code='VALIDATION')
-            if mode == 'sculpted_sheet':
-                sts = lk.get('strands') or ()
-                if len(sts) < 2 or any(len(st.get('points_xyz', ())) < 2 for st in sts):
-                    raise RefusalError(f'sculpted_sheet {lid!r} requires >=2 strands with >=2 points_xyz each', code='VALIDATION')
+            prongs.validate_lock(lk, mode)
+            facing.validate_lock(lk, mode, spec['cameras'])
             if mode == 'spline_3d':
                 if lk.get('view') and lk.get('view') not in spec['cameras']:
                     raise RefusalError(f'Lock {lid!r} references unknown view {lk.get("view")!r}', code='VALIDATION')
@@ -216,11 +207,13 @@ def validate_hair_spec(spec):
                             code='VALIDATION',
                         )
             total_locks += 1
+    shader.validate_edge_ink(spec.get('material'))
+    fairing.validate_scope(spec, infer_lock_mode)
     return {'layers': len(layers), 'locks': total_locks}
 
 
 def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None, link_collections=True):
-    """Execute a declarative Hair Spec exclusively through Angelo 2.4.0 native hair tracing APIs."""
+    """Execute a declarative hair spec through Angelo’s native hair tracing APIs."""
     import bmesh
     import bpy
     from mathutils import Vector
@@ -248,7 +241,7 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
     img_w = int(spec.get('img_w', 512))
     img_h = int(spec.get('img_h', 512))
     cams = {k: bpy.data.objects[v] for k, v in spec['cameras'].items() if v in bpy.data.objects}
-
+    facing.check_cameras(spec['layers'], cams)
     use_strand_mat = str((spec.get('material') or {}).get('highlight_mode', 'world_z')).lower() in ('strand_uv', 'anime_comb', 'dome_comb')
     cel_mat, clay_mat = sgeom.build_hair_materials(
         head_frame, spec.get('material'), track_id=track_id, create_clay_mat=link_collections, create_cel_mat=not use_strand_mat,
@@ -257,12 +250,13 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
         cel_mat = svis.build_strand_cel_material(head_frame, spec.get('material'), track_id=track_id)
     outline_cfg = svis.parse_outline_cfg(spec)
     built_by_layer, lock_records, prev_hair_objs, prev_layer_trees = {}, [], [], []
-    scalp_bvh = None
+    scalp_bvh, mask_warnings = None, []
     if spec.get('scalp_cap'):
         sc_cfg = spec['scalp_cap']
         if str(sc_cfg.get('mode', '')).lower() == 'silhouette_shell':
             sc_obj = sshell.build_silhouette_scalp_shell(
-                head_obj, sc_cfg, spec, base, cams, scene, dg, anatomy_bvh=anatomy_bvh, track_id=track_id, link_to_scene=link_collections,
+                head_obj, sc_cfg, spec, base, cams, scene, dg, anatomy_bvh=anatomy_bvh,
+                track_id=track_id, link_to_scene=link_collections, mask_warnings=mask_warnings,
             )
         else:
             sc_obj = sgeom.build_fitted_scalp_cap(
@@ -280,7 +274,9 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
         spec, scalp_bvh if scalp_bvh is not None else anatomy_bvh, head_frame, cams=cams, scene=scene,
     )
 
+    default_fairing = fairing.settings(spec)
     for lay in spec['layers']:
+        layer_fairing = fairing.settings(lay, default_fairing)
         lname = lay['name']
         coll = sgeom.ensure_collection(scene, lname) if link_collections else None
         is_crown_lay = not any(k in lname.lower() for k in ('nape', 'mid1', 'l2'))
@@ -304,7 +300,7 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
         max_w, layer_objs, same_layer_trees = lay.get('max_width_px'), [], []
         if isinstance(lay.get('shell'), dict):
             sh_obj = sshell.build_silhouette_volume_shell(
-                head_obj, lay, lay['shell'], spec, base, cams, scene, dg,
+                head_obj, lay, lay['shell'], spec, base, cams, scene, dg, mask_warnings=mask_warnings,
                 anatomy_bvh=anatomy_bvh, track_id=track_id, link_to_scene=link_collections,
             )
             if sh_obj is not None:
@@ -314,6 +310,7 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
         for lk in lay.get('locks', ()):
             lid = lk['id']
             mode = infer_lock_mode(lk)
+            config = fairing.settings(lk, layer_fairing)
             view = lk.get('view') or next(iter(cams))
             cam = cams[view]
             samples_v = int(lk.get('samples_v', lay.get('samples_v', 18)))
@@ -342,6 +339,7 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
                 from . import hair_sculpt_spec_sheets as ssheets
                 obj, info = ssheets.build_sculpted_sheet_object(
                     lid, lk, lay, cams, scene, img_w, img_h, anatomy_bvh, ref_center, head_frame, common_kw,
+                    include_strips=config is not None,
                 )
             elif mode == 'spline_3d':
                 obj, info = s3d.build_spline3d_lock_object(
@@ -400,7 +398,7 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
                 curl_lay = dict(lay, root_tuck_mm=0.0) if root_anchor != 'none' else lay
                 curl_lk = dict(lk, root_tuck_mm=0.0) if root_anchor != 'none' else lk
                 sgeom.apply_lock_tip_curl(obj, ref_center, curl_lk, layer_cfg=curl_lay)
-            # Optional radial inter-layer clearance + final anatomy-only clearance in world space!
+            # Apply final constraints in world space.
             bm_c = bmesh.new()
             try:
                 from . import mesh_transform
@@ -418,6 +416,9 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
                         hcoll.enforce_radial_layer_clearance(bm_c, hcoll.MultiColliderBVH(l_trees), l_clear_m, ref_center, root_exempt_v=l_ex, ring_groups=ring_tuples)
                 hcoll.enforce_mesh_bvh_clearance_ex(bm_c, anatomy_bvh, clearance_m, ref_center, root_exempt_v=0.0, ring_groups=ring_tuples)
                 sgeom.resolve_face_overlaps(bm_c, anatomy_bvh, ref_center, step_m=0.0008, max_passes=8)
+                if config:
+                    strips = info.get('strips') or [fairing.lock_strip(raw_groups)]
+                    report = fairing.finish(bm_c, config, strips, anatomy_bvh, clearance_m)
                 mesh_transform.bake(bm_c, mw.inverted()); bm_c.to_mesh(obj.data); obj.data.update()
             finally:
                 bm_c.free()
@@ -439,6 +440,7 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
             )
             lock_records.append({
                 'id': lid, 'layer': lname, 'mode': mode, 'view': view,
+                **({'fairing': report} if config else {}),
                 'tris': sum(max(0, len(p.vertices) - 2) for p in obj.data.polygons),
                 'width_px': w_stats, 'reproj_px': reproj, 'multiview_reproj_px': mv_reproj,
                 'traced_left_px': info['traced_left_px'], 'traced_right_px': info['traced_right_px'],
@@ -458,7 +460,7 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
         'construction_method': method, 'accessory_objs': accessory_objs, 'ref_ortho_scale': ref_ortho,
         'paint_over_ready': bool(method and construction_method_preset(method)['paint_over_ready']),
         'built_by_layer': built_by_layer, 'lock_records': lock_records,
-        'orig_sigs': orig_sigs, 'anatomy_objs': anatomy_objs,
+        'orig_sigs': orig_sigs, 'anatomy_objs': anatomy_objs, 'mask_warnings': mask_warnings,
         'cel_mat': cel_mat, 'clay_mat': clay_mat, 'head_frame': head_frame,
     }
 
@@ -466,11 +468,8 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
 def audit_spec_build(scene, result, depsgraph=None):
     """Audit topology, UV quality, anatomy-only clearance, parting dip, bare-head preservation & widths."""
     import bpy
-
-    from . import (
-        hair_sculpt_inspect as hinspect, hair_sculpt_spec_parting as spart,
-        hair_sculpt_spec_smooth as ssmooth, hair_sculpt_spec_visuals as svis,
-    )
+    from . import hair_sculpt_inspect as hinspect, hair_sculpt_spec_parting as spart
+    from . import hair_sculpt_spec_smooth as ssmooth, hair_sculpt_spec_visuals as svis
 
     dg = depsgraph if depsgraph is not None else bpy.context.evaluated_depsgraph_get()
     root_hygiene = spart.audit_crown_and_roots(result, dg)
@@ -489,9 +488,11 @@ def audit_spec_build(scene, result, depsgraph=None):
         'construction_method': result.get('construction_method'),
         'paint_over_ready': bool(result.get('paint_over_ready', False)),
         'root_hygiene': root_hygiene, 'silhouette_smoothness': silhouette_smoothness,
-        'parting_dip': parting_dip, 'mirror_audit': mirror_audit,
+        'parting_dip': parting_dip, 'mirror_audit': mirror_audit, 'mask_warnings': result.get('mask_warnings', []),
         'locks': [{k: v for k, v in r.items() if not k.startswith('traced_')} for r in result['lock_records']],
     }
+    if summary := fairing.summarize(result['lock_records']):
+        audit['silhouette_fairing'] = summary
     sp = result.get('spec') or {}
     audit['hard_gates'] = srefs.evaluate_spec_hard_gates(
         audit, max_tris=int(sp.get('max_tris', 15000)), allow_mirroring=bool(sp.get('allow_mirroring', False)),

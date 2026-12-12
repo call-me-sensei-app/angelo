@@ -73,6 +73,57 @@ def parts(count, triangles, same=None):
     return found
 
 
+def socket_rims(p, triangles, main, head, forward, a, b, c, width):
+    """Paired sockets can leave a recessed, wider-than-tall silhouette where the skin turns away."""
+    skin = np.zeros(len(p), dtype=bool)
+    skin[main] = True
+    tri = triangles[(skin & head)[triangles].all(axis=1)]
+    v0, v1, v2 = p[tri].transpose(1, 0, 2)
+    visible = np.cross(v1 - v0, v2 - v0) @ forward > 0.0
+    rims = []
+    for loop in open_loops(tri[visible]):
+        span_x = np.ptp(a[loop])
+        if (len(loop) >= 8 and 0.07 * width < span_x < 0.3 * width
+                and 0.14 * span_x < np.ptp(b[loop]) < 0.78 * span_x and np.ptp(c[loop]) > 0.08 * span_x
+                and np.linalg.norm(p[loop[0]] - p[loop[-1]]) < 0.35 * span_x):
+            rims.append(loop)
+    return rims
+
+
+def lip_surfaces(q, triangles):
+    """Two separate lip surfaces in the front of a mouth, even when joined by an internal cavity.
+
+    Work in eye spacings relative to the mouth. Start with a narrow strip down the middle of the
+    face. A mouth bag has two sheets here, each spanning the strip. Widen it until they connect at
+    the corners. A continuous patch or a pair of unrelated loose sheets is insufficient evidence.
+    """
+    x, y, z = q.T
+    near = (np.abs(x) < 0.72) & (np.abs(y) < 0.43) & (z > -0.38) & (z < 0.50)
+    tri = triangles[near[triangles].all(axis=1)]
+    if not len(tri):
+        return None
+    # Limit repeated connectivity work to this small region, even on a whole body.
+    ids, inverse = np.unique(tri, return_inverse=True)
+    local = inverse.reshape(-1, 3)
+    extent = np.abs(x[tri]).max(axis=1)
+    previous = None
+    for width in np.linspace(0.16, 0.72, 15):
+        sheets = [ids[p] for p in parts(len(ids), local[extent <= width])]
+        centre = [p for p in sheets if x[p].min() < -0.5 * width and x[p].max() > 0.5 * width
+                  and np.ptp(y[p]) > 0.11]
+        if len(centre) == 1 and previous is not None:
+            upper, lower = previous
+            if np.isin(upper[0], centre[0]) and np.isin(lower[0], centre[0]):
+                return upper, lower, float(width - 0.02)
+        if len(centre) != 2:
+            return None
+        upper, lower = sorted(centre, key=lambda p: y[p].mean(), reverse=True)
+        if y[upper].max() < 0.10 or y[lower].min() > -0.10 or y[upper].min() - y[lower].max() > 0.18:
+            return None
+        previous = upper, lower
+    return None
+
+
 def sphere(points):
     """(centre, radius, roundness): the least-squares sphere through points; roundness is the spread of their
     distances from the centre as a fraction of the radius (0 for a perfect sphere or a cap of one)."""

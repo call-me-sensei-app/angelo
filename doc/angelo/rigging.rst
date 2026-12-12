@@ -51,6 +51,12 @@ Modules
      - Rig from Markers' landmarks from a standing character's mesh, as plain data (no Blender)
    * - ``rig_auto_fit.py``
      - Rigify's human metarig fitted to the landmarks, as plain data (no Blender)
+   * - ``rig_auto_digits.py``, ``rig_auto_fingers.py``
+     - Separated finger geometry, hand frames and fingertip marker overrides
+   * - ``rig_auto_grip.py``
+     - Native hand grip drivers and one-time travel calibration on the evaluated skin
+   * - ``rig_auto_limits.py``, ``rig_twist_pose.py``, ``rig_twist_ui.py``
+     - Joint and twist limits, finger master curl, hinge-aware retargeting and armature panels
    * - ``rig_auto_review.py``
      - Rig from Markers' markers for the person's review: every marker completed, the doubtful ones named, the opening view
        framed, presses on stacked markers cycled (no Blender)
@@ -593,8 +599,8 @@ segments between, as in a Rigify forearm, ride along). The swing cones above nev
   before anything changes; on an unmarked bone, an artist's own IK Y limit where the bone hangs from its role parent's
   bone itself (the frames agree); else the role's range, so a rig nobody set any on keeps a body's ranges anyway, as
   with the swing cones.
-* **Limit While Posing** (``rig_twist_pose``; the Twist Limits panel's toggle, ``angelo.twist_limits_posing``, off by
-  default) holds each joint while the person poses by hand: a Limit Rotation in its **Swing Twist (Y)** mode (a native
+* **Limit While Posing** (``rig_twist_pose``; the Twist Limits panel's toggle, ``angelo.twist_limits_posing``) is on
+  for new Rig from Markers builds and opt-in on other rigs. It holds twist while posing using a Limit Rotation in its **Swing Twist (Y)** mode (a native
   mode of Angelo's Blender: ``use_swing_twist_y``, the twist about the bone's own length taken apart from the swing,
   so it holds when the joint bends past a right angle (short of a half-turn swing, where twist is undefined), where an
   Euler Y limit reads such a pose half a turn away), in local space, on each marked bone that hangs from its role
@@ -625,15 +631,14 @@ segments between, as in a Rigify forearm, ride along). The swing cones above nev
   inherited parent scale under 1e-5, an ill-conditioned object or custom space, a frame under a millionth of its largest
   component. As in Blender, coordinates near the float limit (around 1e38) can produce invalid poses with any
   constraint, this one included. Endpoints are always real and the range a directed arc, as Blender's other rotation
-  limits read it (a range across the half turn loops; a stored half-turn end holds cyclically). On a Rigify-generated
-  rig no deforming bone qualifies, since the person poses its controls and Angelo reads twist on the joints they turn:
-  the toggle refuses there. Its range and switch are driven from the bone's own properties by simple-expression drivers,
+  limits read it (a range across the half turn loops; a stored half-turn end holds cyclically). Rigify rigs use
+  aligned FK controls. New Rig from Markers limbs use their original joints after the IK/FK blend. The marked
+  deforming bone supplies the range and switch through simple-expression drivers,
   evaluated natively, so an edit in the panel holds at once and nothing runs in Python while posing; the influence
   driver reads the switch and both endpoints, so a property deleted later turns the limit off (a missing variable's
-  fallback). A binding the limit already has, however made or edited, is the person's and is never rewritten. A bone
-  hanging from another bone (a twist segment, a helper), not inheriting its parent's rotation, or
-  read back through an ``ORG-`` original on either side is skipped and named; the limit sits before Angelo's IK
-  constraints, so IK still places what it solves. A constraint is the feature's by the mark it is made with
+  fallback). A binding the limit already has, however made or edited, is the person's and is never rewritten. On other rigs a
+  bone hanging from a helper or skipping rotation inheritance is skipped and named. A limit precedes Angelo's
+  IK constraints so the solver can still place its targets. A constraint is the feature's by the mark it is made with
   (``is_twist_posing_limit``), whatever its name, mode or drivers become; every copy of constraints alone (Duplicate,
   Copy to Selected, Copy Constraints to Selected Bones, Link Constraints, an Edit Mode duplicate) drops the mark, while
   a copy of the whole armature keeps it with its drivers;
@@ -763,24 +768,84 @@ added, no armature changed, the mesh's data unchanged, no other object changed).
 names the hollow markers it used unchecked. An agent writing its own metarig and calling ``pose.rigify_generate`` is
 its own rigging, like any modelling it does.
 
-**Fingers** (``rig_auto_fingers``, ``rig_auto_hands``). Fingers are not read from the mesh: in 2.1.0, digits named
-from a hand's shape were wrong on 35 of 326 unseen counter-cases, so they are markers the person places and checks.
-Each hand has its middle fingertip (the hand's end marker, the wrist-to-middle-fingertip line the hand follows) and a
-thumb, index, ring and little fingertip. A fingertip never placed is a small open ring where its finger goes when it
-follows the hand (Rigify's human metarig fitted to the hand, ``REFERENCE``: pinned to the real metarig by
-``test_blender_rig_auto``); it follows the wrist and middle fingertip as they move, is no guess, and is never stored,
-so a rig built without fingertips is the rig the hand alone gives. Dragging a ring sets it (and its mirror, with M
-on); the built finger then turns and scales from its knuckle so its tip lands there, its knuckle where the hand puts
-it. A set fingertip too near or too far from its wrist for any hand (0.25 to 1.6 times the wrist-to-middle-fingertip
-length) or across the body's midline is to check. **F** frames the hand nearer the pointer; F again frames the whole
-body. The agent may propose fingertips by name (``THUMB_TIP_L``, ``INDEX_TIP_L``, ``RING_TIP_L``, ``PINKY_TIP_L``
-and their ``_R``), shown to check like its other markers. The receipt says fingers without a fingertip marker follow
-the hand's line while any is unset.
+**Hands and fingertip markers** (``rig_auto_digits``, ``rig_auto_fingers``, ``rig_auto_hands``).
+Press **F** over either hand to frame it. Check the wrist, middle fingertip and four smaller rings.
+An extended hand with four distinct shafts and a shorter thumb gets a measured fan. Successive cuts
+across the hand separate the connected surfaces beyond the webs. The thumb identifies the index
+side even on a rolled palm. The fitted knuckles and tips move with the wrist and middle fingertip
+in both the preview and the build. An open ring remains unstored until placed. Drag it to override
+the measured tip, with **M** for mirroring. Press **F** again to frame the body.
+
+A mitten, a hand without five clear branches or a hand with over 60,000 vertices in the search
+region uses the fitted reference hand. Check all fingertips on curled, crossed or partly fused hands.
+A fingertip cannot create an independent finger where the skin is joined. The agent may propose
+``THUMB_TIP_L``, ``INDEX_TIP_L``, ``RING_TIP_L``, ``PINKY_TIP_L`` and their ``_R`` partners.
+The same human review and marker ownership checks apply.
+
+**Default joint limits** (``rig_auto_limits``, ``rig_twist_ui``). Rig from Markers enables limits
+on newly generated humans. Select the rig and open :menuselection:`Armature Data --> Joint Limits`.
+**Use Joint Limits** bypasses or restores the generated bend limits, live twist limits and finger
+coupling together. Each joint has an enable checkbox and editable local minimum and maximum angles.
+Use **Twist Limits** for the body's separate axial ranges. Edits use Blender's regular Undo, animation
+and save/load paths. The switch leaves stored values intact. Pose Body and Retarget retain their own
+options for limiting requests. Previously saved rigs and imported armatures stay as they were.
+
+* **Left Grip** and **Right Grip** close each measured hand with a keyable slider. Grip adds
+  knuckle bend, finger curl and thumb opposition to the individual controls. **Grip Travel**
+  in each hand section sets the endpoint. The build samples up to 16 closing steps on the
+  actual skin and stops each hand at the last clear sample before a new triangle crossing.
+  This is a starting pose. Retest contact after changing the mesh, the individual controls or
+  the ranges. Existing crossings are excluded and contacts between samples can be missed.
+  Calibration needs separated digits, a mesh with up to 150,000 vertices and up to 12,000
+  hand triangles per side, and a viewport stack containing only armature deformation.
+  Other meshes keep the joint limits and individual finger controls.
+* Scale a finger master along its own Y to curl, and turn it to bend at the knuckle. The middle
+  joint can curl to 110 degrees. **Tip Follow** sets how much the end joint follows the master,
+  initially 0.67 for fingers and 1 for the thumb. Detail controls remain additive. The three
+  joint ranges per digit come from ``hand_rig.DEFAULT_LIMITS``, with mirrored spread and separate
+  thumb ranges. The local rotation limits see the combined master and detail pose.
+* The palm control can fan the fingers outward by 15 degrees. Its inward stop starts at the
+  fitted rest pose to keep the fingers from crossing. Edit the palm's Z range in **Joint Limits**
+  to change either stop. The two hands have mirrored ranges. Each finger still has its own spread.
+* The pelvis, chest, spine, neck, head, clavicles, palms, arms, legs, feet and toes have local
+  ranges. Root and torso placement remain free. Each hinge's straight endpoint accounts for
+  the bend in the fitted rest pose. The wrist and ankle are measured from the forearm and shin
+  after Rigify blends IK and FK. Rigify's **IK Stretch** starts at zero and is separately editable.
+  Rigify's own controls and the evaluated skin can diverge at a limit. Extreme poses still need
+  review for contact, self-intersection and the character's style.
+* Each foot keeps a shared hinge at the ball. It starts with 12 degrees of downward travel, 50 degrees
+  upward, 12 degrees of twist and 6 degrees of side motion in either direction. These are editable animation
+  defaults. In **Joint Limits**, expand **Left Arm and Leg** or **Right Arm and Leg** and edit the
+  toe's X range. To raise the heel while keeping the toe pads planted, use the foot's IK heel
+  control.
+* **Toe Controls** appears in **Joint Limits** for each foot with five distinct toes. Key **All toes**
+  for a shared gesture or key the five sliders separately. Negative values lift, zero returns to rest
+  and positive values curl. The shared and individual values add before the joint stops apply. For
+  example, set **All toes** to 0.4 and **Big toe** to -0.4 to leave the big toe straight.
+  **Left Toe Limits** and **Right Toe Limits** expose separate stops for the base and tip of the
+  big toe and the base, middle and tip of each smaller toe. **Use Joint Limits** bypasses the stops
+  without turning off the animation. Check floor and toe contact when combining gestures.
+* With limits enabled, Retarget projects an out-of-plane elbow or knee bend onto its permitted
+  arc and shares the angular difference between the two segments. A reachable direction is left
+  alone. A muted hinge or a customised off-axis range opts out. Retarget never treats a twist range
+  or its on/off setting as a possible IK/FK switch.
+
+**Individual toe fitting** (``rig_auto_toes``, ``rig_auto_toe_controls``). Rig from Markers looks for
+five connected branches beyond the ball after the shared foot weights are in place. It checks each
+side independently on the base mesh, using 50 to 12,000 vertices with at least half their weight
+on that side's shared toe bone. Shoes, fused tips, ambiguous shapes, out-of-range vertex counts
+and conflicting group or bone names can leave a foot with just the shared hinge. Check the build
+report for the fitted sides. Existing rigs are unchanged.
+
+The new joints inherit the common hinge. Only its weight is redistributed, with a transition across
+the toe pads and a fixed seam at the webbing. Bone drivers and constraints run without Python at
+playback. The ranges are editable animation defaults. There is no live collision solver. Game rigs
+keep the shared left and right toe roles and bake the extra deform bones with the rest of the pose.
 
 **Landmarks** (``rig_auto_landmarks``) come from the mesh alone, as a point cloud (the vertices, at most 40 000 of
 them evenly through the list plus the outermost along each axis, and 60 000 points spread over the faces by area,
-seeded) turned so the character faces -Y; past the cap a denser mesh costs only its evaluation and the area sampling,
-never more landmark work, and one evaluation serves the landmarks and the mesh's signature. The standing gate is on
+seeded) turned so the character faces -Y. The hand pass also examines local triangle connectivity. A single
+mesh evaluation serves the landmarks and the mesh's signature. The standing gate is on
 length and legs, never on width or depth alone (each extent between the 1st and 99th percentiles, so a prop held out
 never counts). The shin band's separate leg-sized cross-sections are counted (cells of 0.02 of the height joined
 within two cells, so one shin's hollow ring of samples is one section; a section wider than 0.25 of the height, a
@@ -800,14 +865,23 @@ reach the receipt. The plausibility rules still flag most of its markers (13-14 
 modal opens them hollow and an unmoved second Enter asks again; Esc cancels, and a build is one undo step. The
 outcome per shape is recorded in ``test_native_rig_auto_standing``. The legs and feet decide the facing: the
 shins part into two legs, forward is square to the line between them, and it is the side each foot reaches furthest
-past its own shin (no clear answer means -Y, with a note). From the front silhouette and cross-sections: the groin
+past its own shin (no clear answer means -Y, with a note). The finder keeps the measured turn for diagonal stances.
+The receipt still names the nearest axis. If the limb is bent, the finder fits two centre lines through consecutive
+cross-sections between shoulder and wrist or hip and ankle. Their intersection gives the elbow or knee when the
+change of direction is clear and both sides have enough samples. Straight or ambiguous limbs use the proportions
+below. The fitter reduces small sideways offsets from the line between the limb endpoints, preserving depth
+and the position along the limb. This keeps a slight measuring error from turning a knee or elbow sideways.
+The shoulder sits under the deltoid cap at a depth estimated from the upper arm. Placed markers take precedence.
+The front silhouette and cross-sections give the groin
 where the legs part; each leg followed down from it (hip joint 0.055 of the height above the groin; ankle where the
 leg's front-to-back depth has grown half way from the shin's to the foot's length, the middle of the foot's rise;
-heel, ball at 0.7 of the foot, toe tip; knee half way); each arm followed in from its furthest point until its
+heel, ball at 0.7 of the foot, toe endpoint on the forefoot's centre line, knee half way). Each arm is
+followed in from its furthest point until its
 outline jumps into the trunk (the shoulder joint), the fingertips then the point furthest along the arm, the elbow
 at 0.42 of shoulder to fingertip and the wrist at the narrowest cross-section between 0.62 and 0.86 (else 0.755:
 Drillis & Contini 1966); the head top, the neck where the head joins it, the neck's base at the top of the
-shoulders, the chin. Every guess (a robe that hides the groin, a wrist with no narrowing, a leg with no foot) is a
+shoulders, the chin. At the top of the neck, the nape and neck width keep a dense mouth interior
+from pulling the head pivot forward. Every guess (a robe that hides the groin, a wrist with no narrowing, a leg with no foot) is a
 note.
 
 **The marker modal** shows the landmarks as markers joined like a stick figure, in the front orthographic view,
@@ -833,10 +907,12 @@ recomputed each time, never read from a property a script could set.
 
 **The fit** (``rig_auto_fit``) moves each metarig bone with its part of the body: the limbs joint to joint, the
 torso, neck and head by the similarity that takes the metarig's own joints onto the measured ones (the spine's curve
-kept), the face with the head and stretched to the head's measured width and depth, the hands and fingers with the
+kept), the face stretched to the head's measured width and depth, the hands and fingers with the
 wrist-to-fingertip line; the head's base moves with the Chin marker and the pelvis with the Groin marker, as far as
-each was moved from where it was found, so every marker shown drives the rig. No finger is read from the mesh in 2.1.0, so Rig from Markers' receipt always says the fingers were
-not fitted (spread or curled fingers are off until moved). Rigify reads an elbow's or knee's bend direction from the chain, so a limb straighter than
+each was moved from where it was found, so every marker shown drives the rig. When the fitter has the chin
+and crown, it keeps the face upright in the character's frame. A sloping neck can then turn the head without
+moving the eyelids at rest. Rigify reads an elbow's or knee's
+bend direction from the chain, so a limb straighter than
 half the metarig's bend gets that bend. Roll axes turn with their bone.
 
 Rigify must be on to build the rig. The person's Rig from Markers turns it on in Preferences (Add-ons) when it is off, as
@@ -857,8 +933,25 @@ skinning (``moved``): a change is an error, never a rig that looks right and is 
 **Skinning** uses Blender's automatic weights; where they leave vertices unweighted (heat weighting fails on meshes
 that are not closed) the weights come from a stand-in through Data Transfer, nearest face interpolated, onto the
 deform bones' groups only. The stand-in is the mesh as evaluated (its modifiers applied, no shape keys, its own data),
-voxel remeshed at the character's height over 160 in world units, so an unapplied object scale (a centimetre FBX at
-0.01) changes nothing, and never more than 640 voxels along any of its axes; it is removed after. **The person's
+voxel remeshed at the character's height over 560 in world units, so an unapplied object scale (a centimetre FBX at
+0.01) changes nothing, and never more than 2240 voxels along any of its axes. The stand-in is then removed.
+Remaining gaps use distance to bone segments in world units. At knees and elbows the two adjoining deform
+segments share a smooth transition across the joint, scaled by the limb's thickness and capped at the shorter
+segment's length. It affects only vertices already weighted mainly to that pair. Around each shoulder the
+fitter blends nearby weights in space and favours the torso below the joint. At shoulders and hips,
+``rig_auto_transitions`` smooths the share of weight carried by the limb along mesh edges, keeping the
+relative weights of its twist bones. At the neck it eases rotation across the two neck segments and the
+head, fading jaw influence towards the collar. These adjustments run during the build. They add no
+playback handlers and leave existing rigs alone. Across the ball of each foot
+the weights follow the fitted toe axis. The transition is centred on the ball. A thick pad can
+widen the transition up to the first quarter of the toe segment, leaving room for individual toe joints. On skin mainly
+weighted to the foot and toe pair, the foot takes the toe's share behind this transition to
+keep the arch still. These are rest-pose weights.
+They cannot prevent every collision during animation. The final skin uses Preserve Volume and up to four
+normalized deform weights per vertex. A useful check is to bend an elbow past a right angle and look at the
+inside crease and the outside arc.
+
+**The person's
 vertex groups stay**: only groups named for the rig's deform bones are written, and a group of the person's with
 such a name has its weights kept and put back if the build fails. A build that fails after Rigify ran removes
 everything it made and puts the mesh's groups and weights, modifiers and parent back (a cancelled operator gets no
@@ -886,6 +979,36 @@ Validation
   unlike rigs, a hand past the arm's reach, feet planted, rotation modes kept, balance on a far reach against the
   same pose without it, the elbow's fold within range; ``test_blender_body_pose_r1``: R1's result kept on every case
   the reviews raised, or the stated property where Pose Body differs on purpose).
+* ``test_blender_rig_auto_body_motion`` checks the evaluated skin on two bundled bodies from head to toes.
+  It exercises individual controls and both ends of the joint limits. The eight sequences cover a
+  planted-foot squat, elbow and knee bends through 120 degrees, an arm raise, a stride, a torso turn,
+  outward palm spread, toe bends in both directions and an IK heel lift. It measures individual toe
+  tips and checks for movement under the arch and sliding during the lift. Surface checks exclude intersecting pairs
+  already present at rest and track touches within one float32 step at body scale separately.
+  The report lists larger contacts under ``unresolved`` only when the original gap, neutral gap,
+  penetration and error of fitting a single rigid motion to both triangles all fit within the measured
+  neutral skin displacement. The suite fails if that displacement reaches 0.001% of body height.
+  Another 22 motions include nods, side bends, shrugs, carrying poses and steps on both sides.
+  Across all 30 motions the suite flags edges shorter than one quarter or longer than three times
+  their original length. These are screens for severe distortion. Inspect the creases in motion as well.
+  It checks all 52 expression keys for movement outside the head and neck and evaluates ten
+  expressions through a head turn on each rig. Run with
+  ``--include test_blender_rig_auto_body_motion`` in the native suite runner. Set ``ANGELO_QA_BODY_PREVIEW=1``
+  to save evaluated pose arrays or ``ANGELO_QA_BODY_PREVIEW=render`` for Workbench frames as well.
+* ``test_blender_rig_auto_motion`` checks both hands on two bundled bodies, using labelled skin regions
+  independent of the geometry finder. It checks single-digit movement, side bends, combined turns,
+  IK and FK, a 65-frame close and release, contact between finger surfaces and reopening a saved pose with scripts disabled. Set
+  ``ANGELO_QA_HAND_PREVIEW=all`` for Workbench frames on a graphics-capable host.
+  ``test_blender_twist_limits_gui`` checks the panel, Undo of finger and toe ranges and restoring
+  the skin after a toe slider edit.
+* ``test_native_rig_auto_toes`` checks rotated, mirrored and reordered forefeet, joined shoes,
+  missing tips and disconnected trim. ``test_blender_rig_auto_toes`` checks a separate realistic
+  foot and both feet on two complete characters. It samples big-toe lift, simultaneous curl,
+  opposing motion and individual lifts. It records changes in triangle contacts, checks for new
+  intersections between previously separate skin regions, and measures edge stretch and arch drift.
+  On the standalone foot it checks each triangle pair. It also tests keyframes, edited stops,
+  reopening with scripts disabled and Unity, Unreal and Godot game-rig bakes. Set
+  ``ANGELO_QA_TOE_PREVIEW=1`` for pose arrays or ``ANGELO_QA_TOE_PREVIEW=render`` for Workbench frames.
 * Rig from Markers: host (``test_native_rig_auto_landmarks``: standing characters built from known joints, every landmark
   within 3% of height and the facing right, on development shapes, three seen sets (each ran once before the rules
   last changed) and held-out shapes fixed after the rules passed and before any run of them;

@@ -22,8 +22,12 @@ namespace blender::gpu {
 /** \name Creation & Deletion
  * \{ */
 
+static std::atomic<uint64_t> g_mtl_fb_next_uid{1};
+
 MTLFrameBuffer::MTLFrameBuffer(MTLContext *ctx, const char *name) : FrameBuffer(name)
 {
+  fb_uid_ = g_mtl_fb_next_uid.fetch_add(1, std::memory_order_relaxed);
+  pso_epoch_ = 1;
 
   context_ = ctx;
   is_dirty_ = true;
@@ -451,7 +455,11 @@ void MTLFrameBuffer::subpass_transition_impl(const GPUAttachmentState /*depth_at
 
   for (int i : color_attachment_states.index_range()) {
     /* The ignored state is baked into the PSO as color mask. */
-    mtl_color_attachments_[i].ignored = (color_attachment_states[i] == GPU_ATTACHMENT_IGNORE);
+    const bool ignored = (color_attachment_states[i] == GPU_ATTACHMENT_IGNORE);
+    if (mtl_color_attachments_[i].ignored != ignored) {
+      mtl_color_attachments_[i].ignored = ignored;
+      pso_epoch_++;
+    }
   }
 }
 
@@ -591,6 +599,7 @@ void MTLFrameBuffer::mark_dirty()
 {
   is_dirty_ = true;
   is_loadstore_dirty_ = true;
+  pso_epoch_++;
 }
 
 void MTLFrameBuffer::mark_loadstore_dirty()

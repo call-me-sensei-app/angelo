@@ -357,7 +357,7 @@ class SourceTests(PolicyCase):
         NIT 1): an unusable one turns the dependent key off and reports it."""
         unusable = {"url": "ftp://nope", "feed": "ftp://nope", "organization": "not-a-uuid", "domains": ["bad domain"],
                     "file": "/no/such/roots.pem", "text": "", "allow": "maybe", "require": "maybe", "disable": "maybe",
-                    "endpoints": [{"id": "x"}], "apps": 7}
+                    "endpoints": [{"id": "x"}], "apps": 7, "denied_folders": ["relative/not/abs"]}
         valid = UserSourceTests.WIDENING
         for key, needed in managed_policy.REQUIRES.items():
             field, kind = managed_policy.KEYS[key]
@@ -399,6 +399,7 @@ class UserSourceTests(unittest.TestCase):
                 "feed": "https://feed.example.test/feed.json", "organization": "6f1c2b9e-0000-4000-8000-000000000001",
                 "domains": ["example.test"], "file": "<roots>", "text": "help@example.test",
                 "apps": ["claude_code", "codex", "claude_desktop", "cursor", "vscode", "other"],
+                "denied_folders": ["/srv/confidential"],
                 "endpoints": [{"id": "a1" * 16, "name": "X", "baseUrl": "https://llm.example.test",
                                "formats": {"openai-responses": {"path": "/v1"}},
                                "models": [{"id": "m", "format": "openai-responses"}]}]}
@@ -842,6 +843,66 @@ class ReadsAndStatusTests(unittest.TestCase):
         self.assertEqual(team_status_bar.status_item(None, team_only, unavailable=True)[1], "ERROR")
         self.assertEqual([team_status_bar.short_number(n) for n in (999, 1250, 1250000, 3_000_000_000)],
                          ["999", "1.2K", "1.2M", "3B"])
+
+
+class DeniedReadFoldersTests(PolicyCase):
+    def test_sources_union_and_console_policy_adds_to_machine_policy(self):
+        policy = managed_policy.combine([
+            ("device", {"DeniedReadFolders": ["/srv/hr", "/srv/legal"]}),
+            ("user", {"DeniedReadFolders": ["/srv/legal", "~/.ssh"]}),
+        ])
+        self.assertEqual(policy.denied_read_folders, ("/srv/hr", "/srv/legal", "~/.ssh"))
+        self.assertEqual(policy.problems, ())
+        with_org = managed_policy.with_organization(policy, {"deniedReadFolders": ["/srv/finance", "/srv/hr"]})
+        self.assertEqual(with_org.denied_read_folders, ("/srv/hr", "/srv/legal", "~/.ssh", "/srv/finance"))
+        self.assertIn("deniedReadFolders", with_org.organization_keys)
+        self.assertEqual(with_org.problems, ())
+
+    def test_unusable_entries_are_reported_as_problems(self):
+        for bad in ("", "relative/folder", ["ok", "/abs"], [123], {"path": "/abs"}, ["/srv/a\x00b"]):
+            with self.subTest(bad=bad):
+                policy = managed_policy.combine([("device", {"DeniedReadFolders": bad})])
+                self.assertIn("DeniedReadFolders", policy.problems)
+        from angelo_agent.team_view import org_policy
+        bad_org = org_policy({"deniedReadFolders": ["not/absolute"]})
+        self.assertTrue(bad_org.get("deniedReadFoldersInvalid"))
+        combined = managed_policy.with_organization(Policy(), bad_org)
+        self.assertIn("DeniedReadFolders", combined.problems)
+
+    def test_windows_registry_multi_sz_and_expand_sz_for_denied_read_folders(self):
+        policy_key = r"SOFTWARE\Policies\Hyperbond\Angelo"
+
+        class Registry:
+            HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER = "HKLM", "HKCU"
+            KEY_READ, KEY_WOW64_64KEY = 1, 2
+            REG_SZ, REG_EXPAND_SZ, REG_DWORD, REG_MULTI_SZ = 1, 2, 4, 7
+            values = {
+                ("HKLM", policy_key): [("DeniedReadFolders", "%ProgramData%\\Corp\\Secrets", 2)],
+                ("HKCU", policy_key): [("DeniedReadFolders", ["C:\\Users\\*\\.ssh", "\\\\files\\hr"], 7)],
+                ("HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"): [("SystemRoot", "Z:\\Windows", 1)],
+                ("HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"):
+                    [("ProgramData", "%SystemDrive%\\ProgramData", 2)],
+            }
+
+            def OpenKey(self, hive, path, reserved, access):  # noqa: N802
+                if (hive, path) not in self.values:
+                    raise FileNotFoundError(2, path)
+                return (hive, path)
+
+            def EnumValue(self, key, index):  # noqa: N802
+                try:
+                    return self.values[key][index]
+                except IndexError:
+                    raise OSError("no more") from None
+
+            def CloseKey(self, key):  # noqa: N802
+                pass
+
+        with patch.dict(os.environ, {"ProgramData": "Q:\\Attacker"}):
+            policy = managed_policy.load("win32", {}, windows=lambda: managed_policy.windows_sources(Registry()))
+        self.assertEqual(policy.problems, ())
+        self.assertEqual(policy.denied_read_folders,
+                         ("Z:\\ProgramData\\Corp\\Secrets", "C:\\Users\\*\\.ssh", "\\\\files\\hr"))
 
 
 if __name__ == "__main__":

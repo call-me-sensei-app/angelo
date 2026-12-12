@@ -10,6 +10,9 @@ Lazy-imports ``numpy``.
 from dataclasses import dataclass
 import math
 
+from .cloth_arm_profile import measure_arms
+from .cloth_refit_orient import _split_side_base, identity_orient, infer_avatar_orientation
+
 
 N_SLICES = 48
 
@@ -41,6 +44,10 @@ class BodyFrame:
     bone_roles: dict        # semantic role -> bone name
     arm_y_l: float = 0.0    # Mean Y of left arm centerline
     arm_y_r: float = 0.0    # Mean Y of right arm centerline
+    orient: object = None   # AvatarOrient mapping world <-> canonical (-Y fwd, +X left)
+    elbow_info: dict = None  # side -> (x, y, z, forearm_angle_rad, wrist_y)
+    arm_paths: dict = None   # side -> canonical shoulder, elbow and wrist positions
+    arm_radii: dict = None   # side -> measured bicep, elbow and wrist radii
 
     def sample_slice(self, z_vals):
         """Interpolate (cx, cy, rx, ry) at array of heights ``z_vals``."""
@@ -55,34 +62,23 @@ class BodyFrame:
 
 
 def _name_side(name):
-    low = name.lower()
-    if any(low.endswith(s) for s in (".l", "_l", "-l", " left", "_left", ".left")) or low.startswith(("l_", "left_", "left.")):
-        return "L"
-    if any(low.endswith(s) for s in (".r", "_r", "-r", " right", "_right", ".right")) or low.startswith(("r_", "right_", "right.")):
-        return "R"
-    return ""
+    return _split_side_base(name)[0]
 
 
 def _name_hint_score(name, role):
     """Gentle tie-breaker score from bone name; geometry remains primary so unnamed bones still resolve."""
     low = name.lower()
     hints = {
-        "hips": ("hip", "pelvis", "root"),
-        "spine": ("spine", "waist", "abdomen"),
+        "hips": ("hip", "pelvis", "root"), "spine": ("spine", "waist", "abdomen"),
         "chest": ("chest", "upper_chest", "thorax", "spine.002", "spine2", "spine1"),
-        "neck": ("neck",),
-        "head": ("head",),
-        "clavicle": ("clavicle", "collar", "shoulder"),
+        "neck": ("neck",), "head": ("head",), "clavicle": ("clavicle", "collar", "shoulder"),
         "upper_arm": ("upper_arm", "upperarm", "arm_upper", "arm", "bicep", "humerus"),
         "forearm": ("forearm", "lower_arm", "lowerarm", "elbow", "ulna"),
         "thigh": ("thigh", "upper_leg", "upleg", "femur", "leg_upper"),
         "shin": ("shin", "calf", "lower_leg", "lowleg", "leg_lower", "knee"),
     }
     base = role[:-2] if role.endswith(("_l", "_r")) else role
-    for tok in hints.get(base, ()):
-        if tok in low:
-            return 0.35
-    return 0.0
+    return 0.35 if any(tok in low for tok in hints.get(base, ())) else 0.0
 
 
 def infer_bone_roles(bones, z_min, z_max, center_x, center_y):
@@ -100,21 +96,27 @@ def infer_bone_roles(bones, z_min, z_max, center_x, center_y):
         if p in children:
             children[p].append(b["name"])
 
-    def _norm_z(pt):
-        return (float(pt[2]) - z_min) / height
-
-    def _norm_x(pt):
-        return (float(pt[0]) - center_x) / height
-
+    def _norm_z(pt): return (float(pt[2]) - z_min) / height
+    def _norm_x(pt): return (float(pt[0]) - center_x) / height
     def _blen(b):
         h, t = b["head"], b["tail"]
         return math.sqrt((t[0] - h[0]) ** 2 + (t[1] - h[1]) ** 2 + (t[2] - h[2]) ** 2)
+    def _is_helper(name):
+        low = name.lower()
+        return low.startswith(("cor_", "cor.", "mch-", "mch_", "org-", "org_")) or any(
+            t in low for t in ("helper", "corrective", "twist")
+        )
 
-    deform_bones = [b for b in bones if b.get("deform", True)] or list(bones)
+    all_deform = [b for b in bones if b.get("deform", True)] or list(bones)
+    deform_bones = [b for b in all_deform if not _is_helper(b["name"])] or all_deform
     roles = {}
 
-    # 1. Central trunk bones: head & tail near midline (|x| < 0.055 * height)
+    # 1. Central trunk bones: unsided, near midline, and non-downward (never legs or COR helpers).
     trunk = [
+        b for b in deform_bones
+        if (not _name_side(b["name"])) and abs(_norm_x(b["head"])) < 0.055 and abs(_norm_x(b["tail"])) < 0.055
+        and _blen(b) > 0.015 * height and _norm_z(b["tail"]) >= _norm_z(b["head"]) - 0.02
+    ] or [
         b for b in deform_bones
         if abs(_norm_x(b["head"])) < 0.055 and abs(_norm_x(b["tail"])) < 0.055 and _blen(b) > 0.015 * height
     ]
@@ -179,6 +181,13 @@ def infer_bone_roles(bones, z_min, z_max, center_x, center_y):
             if 0.52 <= _norm_z(b["head"]) <= 0.90
             and (_norm_x(b["tail"]) - _norm_x(b["head"])) * sign > 0.015
         ]
+        if not arm_cands:
+            arm_cands = [
+                b for b in side_bones
+                if 0.56 <= _norm_z(b["head"]) <= 0.90
+                and abs(_norm_x(b["head"])) >= 0.06
+                and (_norm_z(b["head"]) - _norm_z(b["tail"])) > 0.05
+            ]
         clav_cands = [b for b in arm_cands if abs(_norm_x(b["head"])) < 0.095 and abs(_norm_x(b["tail"])) < 0.19]
         if clav_cands:
             clav = max(
@@ -199,7 +208,7 @@ def infer_bone_roles(bones, z_min, z_max, center_x, center_y):
                     (0.6 if b.get("parent") == clav_name else 0.0)
                     + _name_hint_score(b["name"], "upper_arm")
                     + 1.5 * (_blen(b) / height)
-                    - abs(_norm_x(b["head"]) - 0.11)
+                    - abs(_norm_x(b["head"]) * sign - 0.11)
                 ),
             )
             roles["upper_arm_" + side] = ua["name"]
@@ -235,15 +244,16 @@ def infer_bone_roles(bones, z_min, z_max, center_x, center_y):
 
 
 def _estimate_arm_angle_from_bones(bones, roles, side):
-    name = roles.get("upper_arm_" + side)
-    if not name:
-        return None, None
-    b = next((x for x in bones if x["name"] == name), None)
+    b = bones.get(roles.get("upper_arm_" + side))
     if b is None:
-        return None, None
-    dx = abs(float(b["tail"][0]) - float(b["head"][0]))
-    dz = float(b["head"][2]) - float(b["tail"][2])
-    return math.atan2(dz, max(dx, 1e-5)), b["head"]
+        return None, None, None
+    dx, dz = abs(float(b["tail"][0]) - float(b["head"][0])), float(b["head"][2]) - float(b["tail"][2])
+    el = None
+    fb = bones.get(roles.get("forearm_" + side))
+    if fb is not None:
+        fdx, fdz = abs(float(fb["tail"][0]) - float(fb["head"][0])), float(fb["head"][2]) - float(fb["tail"][2])
+        el = (float(fb["head"][0]), float(fb["head"][1]), float(fb["head"][2]), math.atan2(fdz, max(fdx, 1e-5)), float(fb["tail"][1]))
+    return math.atan2(dz, max(dx, 1e-5)), b["head"], el
 
 
 def _arm_vertex_mask_from_bones(verts, bones, bone_roles, center_x, height):
@@ -256,10 +266,8 @@ def _arm_vertex_mask_from_bones(verts, bones, bone_roles, center_x, height):
     by_name = {b["name"]: b for b in bones}
     children = {b["name"]: [] for b in bones}
     for b in bones:
-        p = b.get("parent")
-        if p in children:
-            children[p].append(b["name"])
-
+        if b.get("parent") in children:
+            children[b["parent"]].append(b["name"])
     arm_names = set()
     for role in ("upper_arm_l", "upper_arm_r"):
         q = [bone_roles[role]] if bone_roles.get(role) in by_name else []
@@ -273,19 +281,17 @@ def _arm_vertex_mask_from_bones(verts, bones, bone_roles, center_x, height):
 
     arm_segs = []
     for name in arm_names:
-        h = np.asarray(by_name[name]["head"], dtype=np.float64)
-        t = np.asarray(by_name[name]["tail"], dtype=np.float64)
+        h, t = np.asarray(by_name[name]["head"], dtype=np.float64), np.asarray(by_name[name]["tail"], dtype=np.float64)
         if not any(c in arm_names for c in children.get(name, ())):
             d = t - h
             dl = float(np.linalg.norm(d))
             if dl > 1e-5:
                 t = t + (d / dl) * (0.09 * height)
         arm_segs.append((h, t))
-
-    clav_names = {bone_roles.get("clavicle_l"), bone_roles.get("clavicle_r")}
+    clav = {bone_roles.get("clavicle_l"), bone_roles.get("clavicle_r")}
     core_segs = [
         (np.asarray(b["head"], dtype=np.float64), np.asarray(b["tail"], dtype=np.float64))
-        for b in bones if b["name"] not in arm_names and b["name"] not in clav_names and b.get("deform", True)
+        for b in bones if b["name"] not in arm_names and b["name"] not in clav and b.get("deform", True)
     ]
     if not core_segs:
         return np.zeros(n, dtype=bool)
@@ -294,17 +300,12 @@ def _arm_vertex_mask_from_bones(verts, bones, bone_roles, center_x, height):
         best = np.full(n, np.inf, dtype=np.float64)
         for h, t in segs:
             ab = t - h
-            ab2 = max(float(np.dot(ab, ab)), 1e-10)
-            u = np.clip(((verts - h) @ ab) / ab2, 0.0, 1.0)
-            proj = h[None, :] + u[:, None] * ab[None, :]
-            d2 = np.sum((verts - proj) ** 2, axis=1)
-            np.minimum(best, d2, out=best)
+            u = np.clip(((verts - h) @ ab) / max(float(np.dot(ab, ab)), 1e-10), 0.0, 1.0)
+            np.minimum(best, np.sum((verts - (h[None, :] + u[:, None] * ab[None, :])) ** 2, axis=1), out=best)
         return best
 
-    arm_d2 = _min_seg_d2(arm_segs)
-    core_d2 = _min_seg_d2(core_segs)
     sh_z = max(float(by_name[bone_roles[r]]["head"][2]) for r in ("upper_arm_l", "upper_arm_r") if r in bone_roles and bone_roles[r] in by_name)
-    return (arm_d2 < core_d2 * 0.88) & (np.abs(verts[:, 0] - center_x) > 0.060 * height) & (verts[:, 2] <= sh_z + 0.04 * height)
+    return (_min_seg_d2(arm_segs) < _min_seg_d2(core_segs) * 0.88) & (np.abs(verts[:, 0] - center_x) > 0.060 * height) & (verts[:, 2] <= sh_z + 0.04 * height)
 
 
 def _extract_trunk_pts(pts, center_x, height, t_s):
@@ -342,9 +343,12 @@ def infer_body_frame(body_verts, bones=None):
     """Infer profile-free ``BodyFrame`` directly from target body vertex array ``(M, 3)`` + optional bones."""
     import numpy as np
 
-    verts = np.asarray(body_verts, dtype=np.float64)
-    if verts.ndim != 2 or verts.shape[0] < 4 or verts.shape[1] != 3:
+    raw_verts = np.asarray(body_verts, dtype=np.float64)
+    if raw_verts.ndim != 2 or raw_verts.shape[0] < 4 or raw_verts.shape[1] != 3:
         raise ValueError("Target body requires at least 4 3D vertices")
+    orient = infer_avatar_orientation(raw_verts, bones)
+    verts = orient.to_canonical(raw_verts)
+    bones_c = orient.bones_to_canonical(bones or [])
 
     z = verts[:, 2]
     z_min, z_max = float(np.min(z)), float(np.max(z))
@@ -356,9 +360,9 @@ def infer_body_frame(body_verts, bones=None):
     center_x = float(np.median(mid_pts[:, 0]))
     center_y = float(np.median(mid_pts[:, 1]))
 
-    bone_roles = infer_bone_roles(bones or [], z_min, z_max, center_x, center_y)
-    by_name = {b["name"]: b for b in (bones or [])}
-    arm_vert_mask = _arm_vertex_mask_from_bones(verts, bones or [], bone_roles, center_x, height)
+    bone_roles = infer_bone_roles(bones_c, z_min, z_max, center_x, center_y)
+    by_name = {b["name"]: b for b in bones_c}
+    arm_vert_mask = _arm_vertex_mask_from_bones(verts, bones_c, bone_roles, center_x, height)
 
     edges_z = np.linspace(z_min, z_max, N_SLICES + 1)
     slice_z = 0.5 * (edges_z[:-1] + edges_z[1:])
@@ -398,14 +402,14 @@ def infer_body_frame(body_verts, bones=None):
         for arr in (slice_cx, slice_cy, slice_rx, slice_ry, slice_full_rx):
             arr[~valid] = np.interp(idx[~valid], idx[valid], arr[valid])
 
-    # Cap T-pose/continuous shoulder-join slices (0.72..0.86) against arm-free torso width
-    torso_band = (slice_z >= z_min + 0.52 * height) & (slice_z <= z_min + 0.73 * height) & valid
+    # Cap armpit/deltoid/shoulder-join slices (0.64..0.86) against arm-free torso width so rear delts never shift cy.
+    torso_band = (slice_z >= z_min + 0.52 * height) & (slice_z <= z_min + 0.68 * height) & valid
     base_rx = float(np.median(slice_rx[torso_band])) if np.any(torso_band) else 0.10 * height
-    base_rx = max(0.045 * height, min(0.16 * height, base_rx))
-    sh_cap_rx = min(0.165 * height, max(base_rx * 1.42, 0.115 * height))
+    base_rx = max(0.045 * height, min(0.15 * height, base_rx))
+    sh_cap_rx = min(0.145 * height, max(base_rx * 1.30, 0.105 * height))
     for s in range(N_SLICES):
         t_s = (slice_z[s] - z_min) / height
-        if 0.72 <= t_s <= 0.86 and slice_rx[s] > sh_cap_rx:
+        if 0.64 <= t_s <= 0.86 and slice_rx[s] > sh_cap_rx:
             lo, hi = edges_z[s], edges_z[s + 1]
             in_s = (z >= lo) & (z <= hi if s == N_SLICES - 1 else z < hi)
             pts = verts[in_s & (~arm_vert_mask)] if np.any(in_s & (~arm_vert_mask)) else verts[in_s]
@@ -416,41 +420,31 @@ def infer_body_frame(body_verts, bones=None):
                 slice_rx[s] = max(float(np.percentile(np.abs(capped[:, 0] - slice_cx[s]), 95)), 0.015 * height)
                 slice_ry[s] = max(float(np.percentile(np.abs(capped[:, 1] - slice_cy[s]), 95)), 0.015 * height)
 
-    slice_cx = _smooth_profile_1d(slice_cx)
-    slice_cy = _smooth_profile_1d(slice_cy)
-    slice_rx = _smooth_profile_1d(slice_rx)
-    slice_ry = _smooth_profile_1d(slice_ry)
+    for _ in range(2):
+        slice_cx, slice_cy = _smooth_profile_1d(slice_cx), _smooth_profile_1d(slice_cy)
+        slice_rx, slice_ry = _smooth_profile_1d(slice_rx), _smooth_profile_1d(slice_ry)
 
     bif_idx = np.flatnonzero(bifurcated)
     z_crotch = float(slice_z[bif_idx[-1]]) if len(bif_idx) else (z_min + 0.45 * height)
-    if "thigh_l" in bone_roles and bone_roles["thigh_l"] in by_name:
-        th_z = float(by_name[bone_roles["thigh_l"]]["head"][2])
-        z_crotch = max(z_min + 0.25 * height, min(z_max - 0.25 * height, th_z - 0.025 * height))
+    th_zs = [float(by_name[bone_roles[r]]["head"][2]) for r in ("thigh_l", "thigh_r") if r in bone_roles and bone_roles[r] in by_name]
+    if th_zs:
+        z_crotch = max(z_min + 0.25 * height, min(z_max - 0.25 * height, sum(th_zs) / len(th_zs) - 0.025 * height))
 
-    arm_l_ang, sh_l = _estimate_arm_angle_from_bones(bones or [], bone_roles, "l")
-    arm_r_ang, sh_r = _estimate_arm_angle_from_bones(bones or [], bone_roles, "r")
-    # Always derive geometric neck & topmost shoulder shelf from mesh so rough/offset rigs cannot drag z_shoulder down
+    arm_l_ang, sh_l, el_l = _estimate_arm_angle_from_bones(by_name, bone_roles, "l")
+    arm_r_ang, sh_r, el_r = _estimate_arm_angle_from_bones(by_name, bone_roles, "r")
     nk_idx = np.flatnonzero((slice_z >= z_min + 0.76 * height) & (slice_z <= z_min + 0.90 * height))
     neck_s = int(nk_idx[np.argmin(slice_rx[nk_idx])]) if len(nk_idx) else int(0.84 * N_SLICES)
     geom_z_neck, neck_rx = float(slice_z[neck_s]), float(slice_rx[neck_s])
     ch_band = (slice_z >= z_min + 0.62 * height) & (slice_z <= z_min + 0.74 * height)
     chest_rx = float(np.median(slice_rx[ch_band])) if np.any(ch_band) else base_rx
-    sh_thr = max(chest_rx * 1.18, neck_rx * 2.0, 0.105 * height)
-    sh_s = None
-    for s in range(neck_s - 1, -1, -1):
-        if (slice_z[s] - z_min) / height < 0.72:
-            break
-        if slice_full_rx[s] >= sh_thr:
-            sh_s = s
-            break
+    sh_thr = max(neck_rx * 2.05, min(chest_rx * 1.12, 0.105 * height), 0.095 * height)
+    sh_s = next((s for s in range(neck_s - 1, -1, -1) if (slice_z[s] - z_min) / height >= 0.72 and slice_full_rx[s] >= sh_thr), None)
     if sh_s is None:
         up_idx = np.flatnonzero((slice_z >= z_min + 0.74 * height) & (slice_z <= z_min + 0.85 * height))
         sh_s = int(up_idx[np.argmax(slice_rx[up_idx])]) if len(up_idx) else int(0.80 * N_SLICES)
-    geom_z_shoulder = float(slice_z[sh_s])
-    geom_sh_hx = min(max(float(slice_rx[sh_s]), chest_rx * 1.08), 0.165 * height)
+    geom_z_shoulder, geom_sh_hx = float(slice_z[sh_s]), min(max(float(slice_rx[sh_s]), chest_rx * 1.08), 0.165 * height)
     if sh_l is not None and sh_r is not None:
-        bone_z_sh = 0.5 * (float(sh_l[2]) + float(sh_r[2]))
-        bone_sh_hx = max(0.5 * abs(float(sh_l[0]) - float(sh_r[0])), 0.055 * height)
+        bone_z_sh, bone_sh_hx = 0.5 * (float(sh_l[2]) + float(sh_r[2])), max(0.5 * abs(float(sh_l[0]) - float(sh_r[0])), 0.055 * height)
         if bone_z_sh < geom_z_shoulder - 0.045 * height or bone_z_sh > geom_z_neck:
             z_shoulder, shoulder_half_x = geom_z_shoulder, min(bone_sh_hx, geom_sh_hx)
         else:
@@ -473,25 +467,32 @@ def infer_body_frame(body_verts, bones=None):
             z_neck = nk_z
 
     arm_band = (z >= z_crotch - 0.08 * height) & (z <= z_shoulder + 0.06 * height)
+    up_arm_lo = z_shoulder - 0.24 * height
     arm_y = {"l": center_y, "r": center_y}
     for is_left, side in ((True, "l"), (False, "r")):
         side_m = arm_band & ((verts[:, 0] > center_x + shoulder_half_x * 1.15) if is_left else (verts[:, 0] < center_x - shoulder_half_x * 1.15))
         pts = verts[side_m]
         if len(pts) >= 4:
-            arm_y[side] = float(np.median(pts[:, 1]))
-            dx, dz = np.abs(pts[:, 0] - center_x) - shoulder_half_x, z_shoulder - pts[:, 2]
-            ang = max(-0.4, min(1.35, float(math.atan2(float(np.dot(dx, dz)), max(float(np.dot(dx, dx)), 1e-6)))))
+            # Geometric midpoint of upper/mid arm Y (excludes bent elbow bias & forward-curled fingers).
+            up_pts = pts[(pts[:, 2] >= up_arm_lo) & (np.abs(pts[:, 0] - center_x) <= shoulder_half_x + 0.24 * height)]
+            ref_y = up_pts[:, 1] if len(up_pts) >= 4 else pts[:, 1]
+            arm_y[side] = 0.5 * (float(np.percentile(ref_y, 10)) + float(np.percentile(ref_y, 90)))
+            dx, dz = np.maximum(np.abs(pts[:, 0] - center_x) - shoulder_half_x, 0.0), z_shoulder - pts[:, 2]
+            r_arm = np.hypot(dx, np.maximum(dz, 0.0))
+            dm = (r_arm >= float(np.percentile(r_arm, 15))) & (r_arm <= float(np.percentile(r_arm, 65)))
+            ang = max(-0.4, min(1.35, float(math.atan2(float(np.mean(dz[dm] if np.any(dm) else dz)), max(float(np.mean(dx[dm] if np.any(dm) else dx)), 1e-5)))))
         else:
             ang = 0.65
         if is_left and arm_l_ang is None: arm_l_ang = ang
         if (not is_left) and arm_r_ang is None: arm_r_ang = ang
-
-    return BodyFrame(
+    frame = BodyFrame(
         z_min=z_min, z_max=z_max, height=height, center_x=center_x, center_y=center_y,
-        z_crotch=z_crotch, z_hip=z_hip, z_waist=z_waist, z_chest=z_chest,
-        z_shoulder=z_shoulder, z_neck=z_neck, shoulder_half_x=shoulder_half_x,
-        arm_angle_l=float(arm_l_ang), arm_angle_r=float(arm_r_ang),
-        slice_z=slice_z, slice_cx=slice_cx, slice_cy=slice_cy,
-        slice_rx=slice_rx, slice_ry=slice_ry, slice_full_rx=slice_full_rx,
-        bone_roles=bone_roles, arm_y_l=arm_y["l"], arm_y_r=arm_y["r"],
+        z_crotch=z_crotch, z_hip=z_hip, z_waist=z_waist, z_chest=z_chest, z_shoulder=z_shoulder, z_neck=z_neck,
+        shoulder_half_x=shoulder_half_x, arm_angle_l=float(arm_l_ang), arm_angle_r=float(arm_r_ang),
+        slice_z=slice_z, slice_cx=slice_cx, slice_cy=slice_cy, slice_rx=slice_rx, slice_ry=slice_ry,
+        slice_full_rx=slice_full_rx, bone_roles=bone_roles, arm_y_l=arm_y["l"], arm_y_r=arm_y["r"],
+        orient=orient if orient is not None else identity_orient((center_x, center_y)),
+        elbow_info={k: v for k, v in (("l", el_l), ("r", el_r)) if v is not None},
     )
+    frame.arm_paths, frame.arm_radii = measure_arms(frame, verts, by_name)
+    return frame

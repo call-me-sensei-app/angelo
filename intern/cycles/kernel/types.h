@@ -539,6 +539,14 @@ enum LightType {
   LIGHT_TRIANGLE
 };
 
+/* Analytic lamps eligible for forward ray intersections. */
+enum LightIntersectionFlag {
+  LIGHT_INTERSECT_CAMERA = (1 << 0),
+  LIGHT_INTERSECT_INDIRECT = (1 << 1),
+  LIGHT_INTERSECT_UNBOUNDED = (1 << 2),
+  LIGHT_INTERSECT_TREE = (1 << 3),
+};
+
 /* Guiding Distribution Type */
 
 enum GuidingDistributionType {
@@ -1652,8 +1660,11 @@ struct KernelLightTreeNode {
   /* Bits to skip in the bit trail, to skip nodes in for specialized trees. */
   uint8_t bit_skip;
 
-  /* Padding. */
-  uint8_t pad[11];
+  /* Only used on the ordinary, depth-first tree. Skip includes any embedded mesh subtrees. */
+  uint8_t light_intersection_flags;
+  uint8_t pad[2];
+  int skip_index;
+  int pad2;
 };
 static_assert_align(KernelLightTreeNode, 16);
 
@@ -1884,6 +1895,7 @@ enum DeviceKernel : int {
   DEVICE_KERNEL_CRYPTOMATTE_POSTPROCESS,
 
   DEVICE_KERNEL_PREFIX_SUM,
+  DEVICE_KERNEL_INTEGRATOR_PREPARE_INDIRECT_DISPATCH,
 
   /* CUDA-only specialized surface shading kernel for scenes without volume/SSS/hair/MNEE/linking.
    * Placed after DEVICE_GPU_KERNEL_INTEGRATOR_NUM so queue counter arrays keep their exact size. */

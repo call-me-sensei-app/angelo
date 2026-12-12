@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "bpy_angelo_guard_confine_changes.hh"
+#include "bpy_angelo_guard_confine_policy.hh"
 #include "bpy_angelo_guard_confine_remote.hh" /* `names_a_remote_file`: the judge refuses a remote name by its text. */
 
 namespace blender::angelo_guard {
@@ -296,7 +297,7 @@ class Families {
 /** `OsStartup`: a place the person's system, desktop, shells or other programs run code from on their own, or a
  * repository's hooks and configuration (said apart from Angelo's own startup folders: break-it review of 9e10d3476f3
  * S1). */
-enum class Refusal { None, Private, Startup, ToolOutput, Network, OsStartup, Outside };
+enum class Refusal { None, Private, Startup, ToolOutput, Network, OsStartup, Outside, Policy };
 
 inline bool is_startup_refusal(const Refusal verdict)
 {
@@ -385,6 +386,10 @@ struct Folders {
   Names open_private_names;
   Roots trusted_roots;
   Families families;
+  /** Deny-read rules (policy_deny_read.py): folders and files no confined access reaches, inside an open folder
+   * too, and the patterns that deny a path when it or a folder above it matches. */
+  Roots policy_roots;
+  PolicyGlobs policy_globs;
 
   /** Publish OS startup discovery. A partial scan keeps the last complete holds as well. */
   void publish_os_startup(Roots &scanned, bool replace_discovery, bool retain_previous = false);

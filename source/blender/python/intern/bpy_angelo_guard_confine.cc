@@ -54,6 +54,8 @@ const char *const DRIVER_CODE =
     "An agent script can't write a driver expression that runs Python. A simple expression (math on the driver's "
     "variables) works.";
 const char *const STYLE_MODULE = "An agent script can't set a style module: its Python runs when the scene renders.";
+const char *const POLICY =
+    "An agent script can't open this file or folder: a deny-read rule (yours or your organization's) covers it.";
 const char *const MARK = "<angelo-reviewed-script>";
 const char *const DRIVER = "<bpy driver>";
 

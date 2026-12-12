@@ -110,6 +110,7 @@ void BVHEmbree::build(Progress &progress,
                       const bool rtc_device_is_sycl_)
 {
   rtc_device = rtc_device_;
+  stats_ = stats;
   rtc_device_is_sycl = rtc_device_is_sycl_;
   assert(rtc_device);
 
@@ -154,17 +155,45 @@ void BVHEmbree::build(Progress &progress,
   rtcSetSceneBuildQuality(scene, build_quality);
 
   int i = 0;
+  top_level_records_.clear();
+  const bool track_top_level_records = params.top_level && dynamic;
+  if (track_top_level_records) {
+    top_level_records_.resize(objects.size());
+  }
   for (Object *ob : objects) {
     if (params.top_level) {
-      if (!ob->is_traceable()) {
-        ++i;
-        continue;
-      }
-      if (!ob->get_geometry()->is_instanced()) {
-        add_object(ob, i);
+      if (track_top_level_records) {
+        TopLevelRecord &rec = top_level_records_[i];
+        if (!ob->is_traceable()) {
+          rec.traceable = false;
+          ++i;
+          continue;
+        }
+        rec.traceable = true;
+        rec.instanced = ob->get_geometry()->is_instanced();
+        rec.has_motion = ob->use_motion();
+        rec.visibility_mask = ob->visibility_for_tracing();
+        if (!rec.instanced) {
+          add_object(ob, i);
+        }
+        else {
+          BVHEmbree *instance_bvh = static_cast<BVHEmbree *>(ob->get_geometry()->bvh.get());
+          rec.instanced_scene = instance_bvh ? instance_bvh->scene : nullptr;
+          rec.tfm = ob->get_tfm();
+          add_instance(ob, i);
+        }
       }
       else {
-        add_instance(ob, i);
+        if (!ob->is_traceable()) {
+          ++i;
+          continue;
+        }
+        if (!ob->get_geometry()->is_instanced()) {
+          add_object(ob, i);
+        }
+        else {
+          add_instance(ob, i);
+        }
       }
     }
     else {
@@ -172,11 +201,13 @@ void BVHEmbree::build(Progress &progress,
     }
     ++i;
     if (progress.get_cancel()) {
+      top_level_records_.clear();
       return;
     }
   }
 
   if (progress.get_cancel()) {
+    top_level_records_.clear();
     return;
   }
 
@@ -775,6 +806,67 @@ void BVHEmbree::add_curves(const Object *ob, const Hair *hair, const int i)
 void BVHEmbree::refit(Progress &progress)
 {
   progress.set_substatus("Refitting BVH nodes");
+
+  if (params.top_level) {
+    bool can_refit_tlas = (scene != nullptr && params.bvh_type == BVH_TYPE_DYNAMIC &&
+                           top_level_records_.size() == objects.size());
+    if (can_refit_tlas) {
+      for (size_t i = 0; i < objects.size(); ++i) {
+        Object *ob = objects[i];
+        const TopLevelRecord &rec = top_level_records_[i];
+        const bool traceable = ob->is_traceable();
+        if (traceable != rec.traceable) {
+          can_refit_tlas = false;
+          break;
+        }
+        if (!traceable) {
+          continue;
+        }
+        const bool instanced = ob->get_geometry()->is_instanced();
+        if (!instanced || !rec.instanced || ob->use_motion() || rec.has_motion ||
+            ob->visibility_for_tracing() != rec.visibility_mask)
+        {
+          can_refit_tlas = false;
+          break;
+        }
+        BVHEmbree *instance_bvh = static_cast<BVHEmbree *>(ob->get_geometry()->bvh.get());
+        if (instance_bvh == nullptr || instance_bvh->scene != rec.instanced_scene) {
+          can_refit_tlas = false;
+          break;
+        }
+      }
+    }
+
+    if (can_refit_tlas) {
+      for (size_t i = 0; i < objects.size(); ++i) {
+        TopLevelRecord &rec = top_level_records_[i];
+        if (!rec.traceable) {
+          continue;
+        }
+        Object *ob = objects[i];
+        const Transform &new_tfm = ob->get_tfm();
+        const bool tfm_changed = (memcmp(&new_tfm, &rec.tfm, sizeof(Transform)) != 0);
+        const bool geom_modified = ob->get_geometry()->is_modified();
+        if (tfm_changed || geom_modified) {
+          RTCGeometry geom_id = rtcGetGeometry(scene, unsigned(i * 2));
+          if (tfm_changed) {
+            rtcSetGeometryTransform(
+                geom_id, 0, RTC_FORMAT_FLOAT3X4_ROW_MAJOR, (const float *)&new_tfm);
+            rec.tfm = new_tfm;
+          }
+          /* Always re-commit instance geometry when child BLAS deformed so Embree refreshes
+           * the parent instance AABB even if the object transform did not change. */
+          rtcCommitGeometry(geom_id);
+        }
+      }
+      rtcCommitScene(scene);
+      return;
+    }
+
+    /* Topology or non-instanced geometry changed: fall back cleanly to full rebuild. */
+    build(progress, stats_, rtc_device, rtc_device_is_sycl);
+    return;
+  }
 
   /* Update all vertex buffers, then tell Embree to rebuild/-fit the BVHs. */
   unsigned geom_id = 0;

@@ -12,7 +12,7 @@ import threading
 import uuid
 
 from .script_confinement import (DRIVER, EXTENSIONS, FILE_EVENTS, GENERIC, GUARD, GUARD_EVENTS, GUARDED_ATTRIBUTES,
-                                 MARK, NATIVE, NETWORK, PRIVATE, PROCESS_EVENTS, PROGRAMS, STARTUP,
+                                 MARK, NATIVE, NETWORK, POLICY, PRIVATE, PROCESS_EVENTS, PROGRAMS, STARTUP,
                                  TOOL_OUTPUT, UNREADABLE_PATH, THREAD_EVENTS, ScriptConfined)
 
 
@@ -20,11 +20,13 @@ def build(checks, parts):
     """Every function the hook calls is bound here, once."""
     import _thread
     import os
-    resolve, sep, windows = checks.resolve, checks.sep, checks.on_windows
+    from .policy_globs import PolicyMatcher
+    resolve, sep, windows, altsep = checks.resolve, checks.sep, checks.on_windows, ("/" if checks.sep == "\\" else None)
     private_roots, write_roots, trusted_roots, tool_roots, discovery_roots = (checks.roots() for _ in range(5))
+    policy_rules = PolicyMatcher(checks)
     open_names, key, chat_parents, family = set(), checks.key, checks.roots(), checks.families()
     from .script_confinement_moves import MOVED_PROTECTED as moved_protected, build as build_moves
-    moved_refusal = build_moves(key, sep, (private_roots, write_roots, discovery_roots, tool_roots), family,
+    moved_refusal = build_moves(key, sep, (private_roots, policy_rules.roots, write_roots, discovery_roots, tool_roots), family,
                                 lambda resolved: own_chat_folder(resolved), open_names, GUARD)
     getframe, _isinstance, _str, _bytes, _int, _type = sys._getframe, isinstance, str, bytes, int, type
     _fsdecode, _split = os.fsdecode, os.path.split
@@ -38,7 +40,7 @@ def build(checks, parts):
     file_events, process_events, guard_events = dict(FILE_EVENTS), PROCESS_EVENTS, GUARD_EVENTS
     thread_events, guarded_attributes = THREAD_EVENTS, GUARDED_ATTRIBUTES
     private_reason, programs, native, guard, startup = PRIVATE, PROGRAMS, NATIVE, GUARD, STARTUP
-    network, tool_output, unreadable_path = NETWORK, TOOL_OUTPUT, UNREADABLE_PATH
+    network, tool_output, unreadable_path, policy_reason = NETWORK, TOOL_OUTPUT, UNREADABLE_PATH, POLICY
     network_prefixes = ("socket.", "http.client.", "urllib.Request", "ftplib.", "smtplib.", "imaplib.", "poplib.",
                         "nntplib.", "telnetlib.")
     local = threading.local()
@@ -146,7 +148,8 @@ def build(checks, parts):
                 if found >= 0 and found < cut:
                     cut = found
             text = text[:cut]
-            value = text[:text.rfind(sep) + 1] if sep in text else "."
+            last = max(text.rfind(sep), text.rfind(altsep) if altsep else -1)
+            value = text[:last + 1] if last >= 0 else "."
             role = "r"
         if value is None:
             return
@@ -159,11 +162,12 @@ def build(checks, parts):
         chain = checks.ancestors(resolved)
         if private_here(resolved, chain):
             refuse(private_reason, resolved)
+        if policy_rules.holds(resolved, chain) or (role == "target" and policy_rules.above(resolved)):
+            refuse(policy_reason, resolved)
         if role == "move":   # Carries what it holds to a path no root names (C: ``Folders::move_refusal``).
             role = "w"
-            if (private_roots.above(resolved) or write_roots.above(resolved) or discovery_roots.above(resolved)
-                    or tool_roots.above(resolved)
-                    or family.parent_within(resolved)):
+            if (private_roots.above(resolved) or policy_rules.above(resolved) or write_roots.above(resolved)
+                    or discovery_roots.above(resolved) or tool_roots.above(resolved) or family.parent_within(resolved)):
                 refuse(moved_protected, resolved)
             text = value if _isinstance(value, _str) else _fsdecode(value)
             stripped = text.rstrip(sep + "/")   # The entry itself, never what a trailing separator would follow.
@@ -306,10 +310,7 @@ def build(checks, parts):
         finally:
             local.busy = False
 
-    # A script's start and end on its thread. From its start until the executor's end event (``end``) the thread is
-    # confined even with no agent frame on it: a script that keeps the executor from reporting its end (it can rebind
-    # any module name, and in 3.13 write the executor's locals through ``frame.f_locals``) leaves the thread confined,
-    # failing closed. The snapshot ``sweep`` takes at the start lives here, out of every script's reach.
+    # A script's start and end on its thread: confined until the executor's end event (fails closed).
     sweeps = []   # (begin, end) from ``set_sweep``, once.
 
     def start():
@@ -418,11 +419,14 @@ def build(checks, parts):
             refuse(guard, "add_roots")   # Only Angelo's own code can register folders.
         add_roots(*args, **kwargs)
 
+    def add_policy_guarded(paths=(), patterns=()):
+        if on_stack(2):
+            refuse(guard, "add_policy")
+        policy_rules.add(paths, patterns)
+
     # Work started while confined runs confined (backed by the thread audit check above).
     def start_wrapper(original):
-        def start(function, *args, **kwargs):
-            return original(defer_function(function) if is_confined() else function, *args, **kwargs)
-        return start
+        return lambda function, *args, **kwargs: original(defer_function(function) if is_confined() else function, *args, **kwargs)
 
     for module, name in ((_thread, "start_new_thread"), (_thread, "start_new"), (_thread, "start_joinable_thread"),
                          (sys.modules.get("threading"), "_start_joinable_thread"),
@@ -484,8 +488,8 @@ def build(checks, parts):
         guarded_move._angelo_confined = True
         shutil.move = guarded_move
 
-    parts.update(confined=is_confined, defer=defer_function, add_roots=add_roots_guarded, confined_call=confined_call,
-                 add_chat_workspaces=add_chat_workspaces_guarded, run_chat=run_chat,
+    parts.update(confined=is_confined, defer=defer_function, add_roots=add_roots_guarded, add_policy=add_policy_guarded,
+                 confined_call=confined_call, add_chat_workspaces=add_chat_workspaces_guarded, run_chat=run_chat,
                  agent_code=agent_code, armed=lambda: armed[0], set_sweep=set_sweep,
                  check_path=check_path, installed_file=installed_file,
                  set_write_roots=write_policy.set_write_roots, clear_write_roots=write_policy.clear_write_roots,

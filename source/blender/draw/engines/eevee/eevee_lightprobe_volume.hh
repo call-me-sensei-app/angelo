@@ -244,6 +244,8 @@ class VolumeProbeModule {
   bool do_update_world_ = true;
   /** True if probe UBO/SSBO or atlas contents need to be synced on the next `set_view()`. */
   bool view_dirty_ = true;
+  /** Track last synced scene grid count to avoid redundant uploads when 0 grids exist. */
+  int last_synced_grid_count_ = -1;
 
  public:
   VolumeProbeModule(Instance &inst) : bake(inst), inst_(inst) {};

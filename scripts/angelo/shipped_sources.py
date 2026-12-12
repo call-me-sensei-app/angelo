@@ -72,9 +72,19 @@ FROM_LIBRARY = (
      "HIP RT's device headers for run-time compilation, from the pinned HIP RT library (HIPRT_INCLUDE_DIR)"),
 )
 BUILT_FILES = {
-    "addons_core/io_scene_gltf2/" + name: "the glTF add-on's draco/meshopt bridge library, built by CMake"
-    for stem in ("bf_intern_draco_bridge", "bf_intern_meshopt_bridge")
-    for name in ("lib%s.dylib" % stem, "lib%s.so" % stem, "%s.dll" % stem)
+    **{
+        "addons_core/io_scene_gltf2/" + name: "the glTF add-on's draco/meshopt bridge library, built by CMake"
+        for stem in ("bf_intern_draco_bridge", "bf_intern_meshopt_bridge")
+        for name in ("lib%s.dylib" % stem, "lib%s.so" % stem, "%s.dll" % stem)
+    },
+    **{
+        "addons_core/angelo_agent/" + name: "Angelo's native Metal/CPU deformable physics bridge library, built by CMake"
+        for name in (
+            "libbf_intern_angelo_deformable.dylib",
+            "libbf_intern_angelo_deformable.so",
+            "bf_intern_angelo_deformable.dll",
+        )
+    },
 }
 
 

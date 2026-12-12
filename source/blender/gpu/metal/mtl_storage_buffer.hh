@@ -80,6 +80,7 @@ class MTLStorageBuf : public StorageBuf {
   MTLStorageBuf(size_t size);
 
   void update(const void *data) override;
+  void update_sub(size_t offset, size_t size, const void *data) override;
   void bind(int slot) override;
   void unbind() override;
   void clear(uint32_t clear_value) override;

@@ -316,6 +316,9 @@ static PyMethodDef methods[] = {
     {"add_roots", guard_add_roots, METH_VARARGS,
      "add_roots(private, startup, families, trusted, tool_output=(), os_startup=(), work_folders=(), options={}): "
      "register roots and optionally replace app discovery (refused while confined)."},
+    {"add_policy", guard_add_policy, METH_VARARGS,
+     "add_policy(paths, patterns): deny-read rules, resolved paths and folded globs (add-only; refused while "
+     "confined)."},
     {"add_bytecode_loaders", guard_add_bytecode_loaders, METH_O,
      "add_bytecode_loaders(codes): installed loaders that may unmarshal a .pyc's verified bytes (add-only)."},
     {"set_compiler", guard_set_compiler, METH_O,
@@ -350,7 +353,8 @@ static PyMethodDef methods[] = {
     {"run_work", run_work, METH_VARARGS,
      "run_work(item, *extra): run a WorkItem, confined when a confined thread made it; anything else is refused."},
     {"judge_path", (PyCFunction)(void (*)(void))guard_judge_path_keywords, METH_VARARGS | METH_KEYWORDS,
-     "judge_path(path, write=False) -> 'private', 'startup', 'os_startup', 'tool_output', 'network', 'outside' or ''."},
+     "judge_path(path, write=False) -> 'private', 'startup', 'os_startup', 'tool_output', 'network', 'outside', "
+     "'policy' or ''."},
     {"set_write_roots", guard_set_write_roots, METH_VARARGS,
      "set_write_roots(chat_id, roots) -> int: publish this chat's write roots (refused while confined)."},
     {"clear_write_roots", guard_clear_write_roots, METH_NOARGS,

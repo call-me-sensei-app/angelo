@@ -34,7 +34,7 @@ from . import (
     anim_spec, anim_structure_spec, open_values, read_only, scene_binding, mode_fields, kind_notes, declared_aliases,
     action_selectors as _selectors, action_spatial_spec as _spatial, action_boolean_spec as _bools,
     action_ergonomics as _ergo, action_anime_spec as _anime, action_w4_registry as _w4, wrapped_op_kinds,
-    cloth_refit_spec as _cloth_refit,
+    cloth_refit_spec as _cloth_refit, action_v250_registry as _v250,
 )
 from .geometry_node_work import geometry_node_work  # noqa: F401  Re-exported: action_nodes, action_budget read it.
 # (canonical result, raw operation) -> None
@@ -46,7 +46,7 @@ _SPEC_RULES = {'world_configure': lambda result, raw: _canonical_world(result['p
                'create_primitive': _ergo.canonical_create_primitive,
                'object_align': _spatial.canonical_object_align, 'mesh_boolean': _bools.canonical_mesh_boolean,
                'pattern_linear': _ergo.canonical_pattern_linear, 'pattern_radial': _ergo.canonical_pattern_radial,
-               **_anime.anime_spec_rules(), **_w4.w4_spec_rules(), **_cloth_refit.cloth_refit_spec_rules(),
+               **_anime.anime_spec_rules(), **_w4.w4_spec_rules(), **_cloth_refit.cloth_refit_spec_rules(), **_v250.v250_spec_rules(),
                **{kind: material_rules.canonical for kind in material_rules.KINDS},
                **{kind: anim_spec.canonical for kind in anim_spec.KEY_KINDS},
                **{kind: anim_structure_spec.canonical for kind in anim_structure_spec.STRUCTURE_KINDS},
@@ -270,7 +270,7 @@ def affected_references(operation):
     if operation['kind'] in {'object_join', 'batch'}:
         refs.extend(params['sources'])
     refs.extend(material_rules.also(operation) + shape_key_spec.references(operation) + _anime.anime_references(operation)
-                + _cloth_refit.cloth_refit_references(operation))
+                + _cloth_refit.cloth_refit_references(operation) + _v250.v250_references(operation))
     if operation['kind'] == 'object_convert':
         refs.append(params['source'])
     if operation['kind'] in {'bone_set', 'hand_grab_prop'}:
@@ -290,7 +290,7 @@ def written_references(operation):
     if operation['kind'] in WRAPPED_KINDS:   # Its target when it mutates it, and its write handles.
         return wrapped_op_kinds.written(operation)
     refs = [] if (operation['target'] is None or operation['kind'] == 'shape_key_sync'
-                  or _anime.anime_read_only_target(operation)) else [operation['target']]
+                  or _anime.anime_read_only_target(operation) or _v250.v250_read_only_target(operation)) else [operation['target']]
     if operation['kind'] == 'object_join' or (operation['kind'] == 'batch' and batch_spec.moves_sources(
             operation['parameters'])):  # A batch that places or varies its unit moves the sources too.
         refs.extend(operation['parameters']['sources'])
@@ -299,7 +299,7 @@ def written_references(operation):
     if operation['kind'] == 'object_convert' and not operation['parameters']['keep_original']:
         refs.append(operation['parameters']['source'])  # Deleted after conversion.
     return tuple(refs + material_rules.also(operation) + shape_key_spec.written_extra(operation)
-                 + _cloth_refit.cloth_refit_written_extra(operation))
+                 + _cloth_refit.cloth_refit_written_extra(operation) + _v250.v250_written_extra(operation))
 
 
 def deleted_references(operation):
@@ -315,7 +315,7 @@ CREATES = {'create_primitive': ['object', 'mesh'], 'armature_create': ['object',
            'light_create': ['object', 'light'], 'mesh_separate': ['object', 'mesh'],
            'object_convert': ['object', 'mesh'], 'material_principled': ['material'], 'shader_nodes': ['material'],
            'geometry_nodes': ['node_group'], 'keyframe_insert': ['action_if_absent'],
-           **_anime.ANIME_CREATES, **_w4.W4_CREATES}
+           **_anime.ANIME_CREATES, **_w4.W4_CREATES, **_v250.V250_CREATES}
 # Kernels that only write settings through RNA on existing owners. Their writes are replayed by the settings log and
 # restored by the memfile Undo of a settings commit, which also restores Pose Mode (program_preimages'
 # SETTINGS_UNDO_MODES), so they bind objects in Pose Mode too. Every other kernel requires Object Mode.
@@ -376,17 +376,20 @@ def _catalog_intact(kind=None):
     return (kind in by_kind and ACTION_SCHEMAS.get(kind) is by_kind[kind]) if kind is not None else (
         len(ACTION_SCHEMAS) == len(items) and all(ACTION_SCHEMAS.get(k) is v for k, v in items))
 
+def _target_form(kind):
+    return 'null' if kind in CREATE_KINDS else 'scene_handle' if kind in scene_binding.SCENE_KINDS else 'document_handle_or_alias'
+
 @functools.lru_cache(maxsize=4)
 def _action_capabilities_json(_epoch):
     return json.dumps({'summary': CAPABILITIES, 'actions': [
-        {'kind': kind, 'target': 'null' if kind in CREATE_KINDS else 'document_handle_or_alias',
+        {'kind': kind, 'target': _target_form(kind),
          'parameters': schema, 'mutates': list(mutations(kind))}
         for kind, schema in ACTION_SCHEMAS.items()]}, ensure_ascii=False, separators=(",", ":"))
 
 @functools.lru_cache(maxsize=4)
 def _action_index_json(_epoch):
     return json.dumps({'summary': CAPABILITIES,
-                       'actions': [{'kind': kind, 'target': 'null' if kind in CREATE_KINDS else 'document_handle_or_alias',
+                       'actions': [{'kind': kind, 'target': _target_form(kind),
                                     'mutates': list(mutations(kind))} for kind in ACTION_SCHEMAS],
                        'lookup': 'Read exact parameter schemas with family ACTIONS and up to 32 names.'},
                       ensure_ascii=False, separators=(",", ":"))
@@ -394,7 +397,7 @@ def _action_index_json(_epoch):
 @functools.lru_cache(maxsize=128)
 def _catalog_kind_json(kind, _epoch):
     result = {'kind': kind, 'parameters': ACTION_SCHEMAS[kind],
-              'target': 'null' if kind in CREATE_KINDS else 'document_handle_or_alias', 'mutates': list(mutations(kind))}
+              'target': _target_form(kind), 'mutates': list(mutations(kind))}
     # What its schema can't say: its numbers' meaning, its fields by mode, or a wrapped kind's target and guide.
     note = wrapped_op_kinds.note(kind) if kind in WRAPPED_KINDS else kind_notes.note(kind)
     return json.dumps(dict(result, note=note) if note else result, ensure_ascii=False, separators=(",", ":"))
@@ -417,7 +420,7 @@ def catalog_meta(kind):
     """Metadata for one action kind without copying its raw parameter schema (used by plan_schema.lookup)."""
     if kind not in ACTION_SCHEMAS:
         raise ValueError('Unknown native action kind')
-    result = {'kind': kind, 'target': 'null' if kind in CREATE_KINDS else 'document_handle_or_alias', 'mutates': list(mutations(kind))}
+    result = {'kind': kind, 'target': _target_form(kind), 'mutates': list(mutations(kind))}
     note = wrapped_op_kinds.note(kind) if kind in WRAPPED_KINDS else kind_notes.note(kind)
     return dict(result, note=note) if note else result
 
@@ -468,6 +471,8 @@ def estimated_work(operation, shape=None):
             vertices, edges, faces = 2 * params['segments'] + 2, 3 * params['segments'], params['segments'] + (2 if params['cap_ends'] else 0)
     elif kind in _anime.ANIME_SCHEMAS:
         vertices, edges, faces = _anime.anime_work_counts(kind, params, (vertices, edges, faces))
+    elif (v250_c := _v250.v250_work_counts(kind, params, (vertices, edges, faces))) is not None:
+        vertices, edges, faces = v250_c
     elif (w4_c := _w4.w4_estimated_counts(kind, params, vertices, edges, faces)) is not None:
         vertices, edges, faces = w4_c
     elif kind in {'pattern_linear', 'pattern_radial'}:

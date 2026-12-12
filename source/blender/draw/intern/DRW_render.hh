@@ -106,6 +106,25 @@ struct DrawEngine {
   /** Command Submission. */
   virtual void draw(draw::Manager &manager) = 0;
 
+  /**
+   * Wave 2 Retained-Draw & TransformFastLane Delta-Sync hooks.
+   * Safe fail-closed defaults force a full sync unless an engine explicitly opts in.
+   */
+  virtual bool can_retain_sync(bool /*camera_changed*/) const
+  {
+    return false;
+  }
+  virtual bool can_delta_sync_transforms(Span<Object *> /*moved_objects*/,
+                                         bool /*camera_changed*/,
+                                         bool & /*r_needs_prev_bounds*/) const
+  {
+    return false;
+  }
+  virtual void retained_sync_view(draw::Manager & /*manager*/) {}
+  virtual void delta_sync_transforms(Span<Object *> /*moved_objects*/, draw::Manager & /*manager*/)
+  {
+  }
+
   /* Called when closing blender.
    * Cleanup all lazily initialized static members that have GPU resources.
    * Implemented on a case by case basis and called directly. */

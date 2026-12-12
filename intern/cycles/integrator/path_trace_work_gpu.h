@@ -146,6 +146,8 @@ class PathTraceWorkGPU : public PathTraceWork {
   /* Temporary buffer to get an array of queued path for a particular kernel. */
   device_vector<int> queued_paths_;
   device_vector<int> num_queued_paths_;
+  device_vector<uint> indirect_dispatch_args_shadow_;
+  device_vector<uint> indirect_dispatch_args_closest_;
   device_vector<uint> adaptive_num_active_pixels_;
 
   /* Tracks whether adaptive sampling convergence checks have run since buffer zeroing. */

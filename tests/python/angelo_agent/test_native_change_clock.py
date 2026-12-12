@@ -80,6 +80,12 @@ NEEDS_NONE = {
     "addons_core/angelo_agent/external_access.py:_key":
         "compares an app's key file identity (device, inode and time) for equality, so a reconnect revokes its "
         "conversation; a new key is written to a new file by an atomic replace, never rewritten in place",
+    "addons_core/angelo_agent/external_background_paths.py:app_connection_stamp":
+        "compares a connected app's key file identity (device, inode and time) for equality, so a reconnect revokes "
+        "its background session; a new key is written to a new file by an atomic replace, never rewritten in place",
+    "addons_core/angelo_agent/external_parts_fs.py:_part_owner_alive":
+        "compares a legacy part directory's age with a 15-second grace bound when no owner marker exists: a coarse "
+        "clock moves that by a tick, never misreads a file edit",
     "addons_core/angelo_agent/trusted_scripts.py:TrustedScripts._app_identity":
         "compares an app's key file identity (inode and time) for equality, so a session trust ends with a reconnect; "
         "a new key is written to a new file by an atomic replace, never rewritten in place within a clock tick",
@@ -897,6 +903,9 @@ SETTLED_IN = {
     "addons_core/angelo_agent/web_shader.py:_stats": ("info", {}),   # The #include expansion cache's keys.
     "addons_core/angelo_agent/web_world_key.py:_file": ("stat", {}),
     "addons_core/angelo_agent/worker_merge.py:precondition": ("os.stat(path)", {}),
+    "addons_core/angelo_agent/custom_shelves_store.py:load_shelves": ("st", {}),
+    "addons_core/angelo_agent/custom_shelves_store.py:save_shelves": ("st", {}),
+    "addons_core/angelo_agent/policy_sources.py:signature": ("info", {}),
     "modules/angelo_render_device/device.py:_read": ("found", {}),
 }
 

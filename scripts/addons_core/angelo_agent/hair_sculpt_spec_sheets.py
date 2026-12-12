@@ -8,7 +8,8 @@ and are unit-tested for strict closed 2-manifold topology, outward normals, and 
 
 import math
 
-from . import hair_sculpt_math as hmath
+from . import hair_sculpt_math as hmath, hair_sculpt_spec_fairing as fairing
+from . import hair_sculpt_spec_prongs as prongs
 
 
 def _clamp(val, lo, hi):
@@ -26,6 +27,7 @@ def build_spline_3d_rails_nu(
     *,
     cross_sections=5,
     twists_deg=None,
+    face_axis=None,
     arch_ratio=0.16,
     ref_center=None,
     root_u_dir=None,
@@ -44,7 +46,7 @@ def build_spline_3d_rails_nu(
     rails3 = s3d.build_spline_3d_rails(
         spine_pts, widths_m, twists_deg=twists_deg, arch_ratio=arch_ratio,
         ref_center=ref_center, root_u_dir=root_u_dir, root_blend_v=root_blend_v,
-        sample_us=sample_us, smooth_pchip=smooth_pchip,
+        sample_us=sample_us, smooth_pchip=smooth_pchip, face_axis=face_axis,
     )
     if nu == 3:
         return rails3
@@ -117,6 +119,8 @@ def build_sculpted_sheet_data(
     arch_ratio=0.10,
     strand_relief_m=0.0,
     ref_center=(0.0, 0.0, 0.11),
+    include_strips=False,
+    prong_profiles=None,
 ):
     """Build a closed 2-manifold HoYoverse-style continuous crown sheet splitting into K tapered 3D tips.
 
@@ -124,7 +128,7 @@ def build_sculpted_sheet_data(
     Below ``split_v``, each strand splits cleanly into an independent tapered 3D prong collapsing to a
     sharp razor tip vertex with airy breathing notches between tips.
 
-    Returns dict ``{verts, faces, face_uvs, root_vert_indices, ring_groups, tip_count}``.
+    Set include_strips to retain paired surface indices through each tip for fairing.
     """
     from . import hair_sculpt_spec_spline3d as s3d
 
@@ -137,10 +141,11 @@ def build_sculpted_sheet_data(
 
     # 1. Resample all K strand spines and build continuous (K+1) boundary seam curves across the upper sheet.
     spines = [s3d.catmull_rom_3d(c, samples=nv, tip_bias=float(tip_density_bias)) for c in strand_curves]
-    sp_outs = []
+    sp_outs, sp_sides = [], []
     for sp in spines:
-        outs, _sides = _strand_frames(sp, ref_center)
+        outs, sides = _strand_frames(sp, ref_center)
         sp_outs.append(outs)
+        sp_sides.append(sides)
 
     # Outer left/right wings extend past first/last spine by edge_wing_m (or half neighbor spacing).
     seams = [[] for _ in range(k_strands + 1)]
@@ -225,15 +230,10 @@ def build_sculpted_sheet_data(
     for k in range(k_strands):
         pf_k = [[upper_f[split_r][k * sub + i] for i in range(sub + 1)]]
         pb_k = [[upper_b[split_r][k * sub + i] for i in range(sub + 1)]]
-        # Capture half-width vectors at split_r so prong tapers smoothly from seam-to-seam to 0 at tip!
-        for r in range(split_r + 1, nv - 1):
-            tau = (r - split_r) / float(max(1, (nv - 1) - split_r))
-            # Graceful anime tip taper: opens an immediate subtle airy notch and narrows smoothly to razor tip!
-            w_scale = max(0.06, (1.0 - tau) ** 0.78)
+        profile = prong_profiles[k] if prong_profiles is not None else None
+        rows = prongs.edge_rows(spines[k], sp_sides[k], seams[k], seams[k + 1], split_r, profile)
+        for r, tau, p_l, p_m, p_r in rows:
             th_r = _row_thickness(r)
-            p_l_full, p_m, p_r_full = seams[k][r], spines[k][r], seams[k + 1][r]
-            p_l = hmath.v_lerp(p_m, p_l_full, w_scale)
-            p_r = hmath.v_lerp(p_m, p_r_full, w_scale)
             n_m = sp_outs[k][r]
             row_f, row_b = [], []
             for i in range(sub + 1):
@@ -340,11 +340,12 @@ def build_sculpted_sheet_data(
         'verts': verts, 'faces': faces, 'face_uvs': face_uvs,
         'root_vert_indices': root_verts, 'ring_groups': ring_groups,
         'tip_count': k_strands, 'split_r': split_r,
+        'strips': fairing.sheet_strips(upper_f, upper_b, prong_f, prong_b, prong_tip) if include_strips else None,
     }
 
 
 def build_sculpted_sheet_object(
-    lid, lk, lay, cams, scene, img_w, img_h, anatomy_bvh, ref_center, head_frame, common_kw,
+    lid, lk, lay, cams, scene, img_w, img_h, anatomy_bvh, ref_center, head_frame, common_kw, *, include_strips=False,
 ):
     """Build a Blender MESH object for ``mode == 'sculpted_sheet'`` with anatomy clearance & smooth normals."""
     import bmesh
@@ -371,10 +372,12 @@ def build_sculpted_sheet_object(
         edge_wing_m=float(lk.get('edge_wing_mm', lay.get('edge_wing_mm', 7.0))) * 0.001,
         arch_ratio=float(lk.get('arch_ratio', lay.get('arch_ratio', 0.10))),
         strand_relief_m=float(lk.get('strand_relief_mm', lay.get('strand_relief_mm', 0.0))) * 0.001,
-        ref_center=ref_center,
+        ref_center=ref_center, include_strips=include_strips, prong_profiles=prongs.profiles(lk),
     )
 
-    mesh = bpy.data.meshes.new(lid)
+    from .hair_sculpt_core import _track
+    track = common_kw.get('track_id')
+    mesh = _track(bpy.data.meshes.new(lid), track)
     bm = bmesh.new()
     try:
         uv_layer = bm.loops.layers.uv.new('UVMap')
@@ -395,18 +398,20 @@ def build_sculpted_sheet_object(
         bm.free()
     mesh.shade_smooth()
 
-    obj = bpy.data.objects.new(lid, mesh)
-    scene.collection.objects.link(obj)
+    obj = _track(bpy.data.objects.new(lid, mesh), track)
     obj[WALL_TAG] = True
     obj[LAYER_TAG] = lay.get('name', '')
     obj['angelo_spec_sheet'] = True
+    obj['angelo_sheet_strands'] = len(curves)
+    obj['angelo_sheet_split'] = data['split_r'] / float(len(data['ring_groups']) - 1)
     obj['angelo_sheet_root_verts'] = data['root_vert_indices']
 
     # Project outer boundary curves onto primary camera for overlay diagnostics
     cam_a = cams[lk.get('view') or next(iter(cams))]
     traced_l = [dfit.world_to_camera_px(cam_a, scene, Vector(p), img_w, img_h) for p in curves[0]]
     traced_r = [dfit.world_to_camera_px(cam_a, scene, Vector(p), img_w, img_h) for p in curves[-1]]
-    return obj, {'traced_left_px': traced_l, 'traced_right_px': traced_r, 'tip_count': data['tip_count']}
+    return obj, {'traced_left_px': traced_l, 'traced_right_px': traced_r,
+                 'tip_count': data['tip_count'], 'strips': data['strips']}
 
 
 def render_turntable_8view(

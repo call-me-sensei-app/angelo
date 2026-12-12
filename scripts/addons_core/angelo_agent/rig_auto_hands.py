@@ -33,7 +33,7 @@ def follow(session):
     fingertips, world space)."""
     body = session.body
     local = {n: body.from_world(p) for n, p in session.markers.items() if not is_tip(n)}
-    for name, point in rig_auto_fingers.defaults(local).items():
+    for name, point in rig_auto_fingers.defaults(local, getattr(body, "hands", None)).items():
         if name not in session.tips:
             session.markers[name] = body.to_world(point)
 
@@ -46,7 +46,7 @@ def complete(stored, placed, body, world):
     for name in tips:
         world[name] = stored[name]
     local = {n: body.from_world(p) for n, p in world.items()}
-    for name, point in rig_auto_fingers.defaults(local).items():
+    for name, point in rig_auto_fingers.defaults(local, getattr(body, "hands", None)).items():
         if name not in tips:
             world[name] = body.to_world(point)
     check = {n for n in tips if n not in placed}

@@ -26,7 +26,12 @@ POT = LOCALE_DIR / "angelo.pot"
 
 UI_MODULES = frozenset("""
 headless_busy_card headless_window_busy headless_window_lock headless_window_relay
-learn_card_draw learn_cards learn_chip learn_guide_presets learn_resolver learn_routes learn_rows learn_ui
+learn_card_draw learn_cards learn_chip learn_guide_presets learn_resolver learn_routes learn_routes_angelo_text learn_rows learn_ui
+takes_card takes_ui light_mixer_card light_mixer_ui animator_pack_card animator_pack_ui volume_array_card volume_array_ui shelves_migrator_card shelves_migrator_ui
+animator_trails_ghost char_conform_card char_conform_ops char_conform_overlay char_conform_pin_modal char_conform_ui char_precision_card char_precision_extra_ops char_precision_ui cloth_fabric_ops cloth_multilayer_ops deformable_solver_ops rig_transfer_card rig_transfer_joints_draw rig_transfer_joints_modal rig_transfer_live rig_transfer_ops rig_transfer_refit rig_transfer_ui
+garment_draw_panel garment_flat_retopo_ops garment_fold_draw garment_live_drape garment_pattern_ops garment_procedural_ops
+garment_studio_card garment_studio_ops garment_studio_ui poly_flow_extrude puppet_pose_modal puppet_pose_ops
+ref_board_overlay retopo_surface_draw tactile_hand_feel_modal wrinkle_maps_ops
 rules_ui rules_sheet project_rules_host composer_mention_ui crash_resume_ui context_folder_ui context_folder_host
 context_folder_write attachment_approvals one_file_checkpoint one_file_feedback
 loops_menu view3d_angelo_menu chat_band_overflow
@@ -90,7 +95,7 @@ version_carry_over_ui safe_start_notice carry_over_finish addon_server_notice
 conversations conversations_delete conversations_layout conversations_popover conversations_ui model_picker_ui
 agent_target_labels surface_focus
 
-checkpoint_store_text refused_saves moved_state_notice restored_document
+checkpoint_store_text refused_saves moved_state_notice restored_document viewport_hud
 """.split())
 
 # Modules whose text a model reads (tool specs, schemas, guidance, observations, prompts). They never translate:
@@ -104,7 +109,7 @@ read_spec data_path data_read data_read_rows data_read_values data_read_policy
 blend_file blend_file_listing blend_file_paths
 external_mcp_tools
 worker_spec visibility_facts
-library_spec library_agent blender_assets_agent blender_asset_previews
+library_spec library_agent blender_assets_agent blender_asset_previews char_conform_spec rig_transfer_spec
 """.split())
 
 # Modules with UI-looking code that never shows translatable chrome, and why.
@@ -203,6 +208,26 @@ NON_UI_MODULES = {
                     "agent, each with an n_ template a card or a drop shows translated (decal_spec.shown_text)",
     "team_runtime": "a team or endpoint runtime's launch: its refusals are English RpcErrors (n_ constants where new) "
                     "that the chat translates where it shows them (display_text.shown)",
+    "policy_deny_read": "organization and user deny-read policy engine (no drawing): its refusals and notices are n_ "
+                        "templates translated where the chat or preferences shows them",
+    "policy_sources": "reads Codex and Angelo deny-read policy sources (no drawing): place/detail n_ templates are "
+                      "translated by policy_deny_read.refusal_text",
+    "policy_claude": "reads Claude Code deny-read settings (no drawing): n_ detail templates are translated by "
+                     "policy_deny_read.refusal_text",
+    "policy_cloud": "checks Codex cloud policy bundle caches (no drawing): UNCONFIRMED n_ template is translated by "
+                    "policy_deny_read.refusal_text",
+    "policy_codex": "parses Codex TOML deny-read tables (no drawing, no text)",
+    "policy_globs": "globset-compatible path matcher for deny-read rules (no drawing, no text)",
+    "policy_owner": "verifies policy file ownership and bounded reads (no drawing, no text)",
+    "policy_gate": "process and request choke points for deny-read policies (no drawing, no text)",
+    "shelves_migrator_spec": "starter shelf definitions and Migrator Coach workflow table (no drawing): its labels, tips, "
+                             "descriptions and coach summaries are n_ constants translated where shelves_migrator_card "
+                             "and shelves_migrator_ui display them",
+    "deformable_solver_colliders": "scene-scoped collision surface resolver for Live Drape and timeline bakes (no "
+                                   "drawing): its refusals are n_ templates in display_text.Text, translated where "
+                                   "deformable_solver_ops and garment_live_drape report them",
+    "pose_space_rbf": "pose-space RBF corrective shape evaluator and frame-change handler (no drawing): its one "
+                      "refusal (RBF_BAKE_REFUSAL) is an n_ constant translated where autofocus bake reports it",
     "markup_message": "the marked-up message's blocks for the model (English); its one refusal, FULL_BOX, is an n_ "
                       "constant its callers translate where they show it",
     "picture_budget": "encodes the viewer's pictures within the chat's limit (no drawing): its one refusal is an n_ "
@@ -306,6 +331,11 @@ NON_UI_MODULES = {
     "chat_tables": "lays out a reply's markdown table (geometry and runs of the model's own text); no interface "
                    "text of its own",
     "rig_host": "the hand-rigging tools' results and refusals: model-facing English data, no interface text",
+    "rig_transfer_armature": "rig-transfer armature cloning, bone refit, and shape-key helpers; no interface text",
+    "rig_transfer_backup": "rig-transfer pre-transfer snapshot, batched weight I/O, and restore helpers; no interface text",
+    "rig_transfer_digits": "pure-NumPy 5-finger per-digit geometric segmentation for rig transfer; no interface text",
+    "rig_transfer_expr": "pure-Python safe AST linear driver compiler for rig transfer; no interface text",
+    "rig_transfer_studio_weights": "topology-diffused skin weights and procedural fallback for Angelo Studio Donor; no interface text",
     "hand_pose": "hand pose solving for the rig tools: model-facing English results, no interface text",
     "input_policy": "which modal operators hold a canvas's input; returns Blender's operator names, which the chat "
                     "translates (Blender's Operator context) where it shows them",
@@ -681,6 +711,11 @@ NON_UI_MODULES = {
     'fab_browser_windows_proof': 'Private Windows browser process/profile/pipe/evidence owner; no application interface text or account authority',
     'fab_login_transition': 'Bounded Fab operation, cancellation and result lifetime owner; no interface text',
     "program_cleanup": "immutable stage cleanup ownership, native residue tracking and admission gate; model-facing refusals, no interface text",
+    "char_precision_spec": "Character Precision specs and typed schemas; marks only menu/card labels with n_, draws nothing",
+    "cloth_fabric_library": "cited ISO/ASTM real-world textile parameter library; marks only fabric labels with n_, draws nothing",
+    "cloth_refit_pipeline": "clothing refit alignment and drape pipeline; draws nothing, its rpt_ templates are reported by operators",
+    "deformable_solver_spec": "unified deformable physics specs and typed schemas; marks only card/solver labels with n_, draws nothing",
+    "garment_studio_spec": "Garment Studio specs and typed schemas; marks only garment block labels with n_, draws nothing",
 }
 
 # C/C++ files that differ from Blender 5.2.2 and carry interface text (repo-relative, as the extractor records them).

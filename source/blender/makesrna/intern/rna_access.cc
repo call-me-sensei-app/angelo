@@ -3145,35 +3145,56 @@ void AngeloPropertyEdit::begin(PropertyRNA *prop, const char *identifier, const 
   }
 }
 
+void rna_Object_transform_update(Main *bmain, Scene *scene, PointerRNA *ptr);
+void rna_Object_matrix_world_update(Main *bmain, Scene *scene, PointerRNA *ptr);
+
+static bool rna_property_is_object_transform_only(const PointerRNA *ptr,
+                                                  const PropertyRNA *prop,
+                                                  const bool is_rna)
+{
+  return is_rna && ptr->owner_id != nullptr && ptr->type == RNA_Object &&
+         ((prop->flag & (PROP_NO_DEG_UPDATE | PROP_IDPROPERTY | PROP_CONTEXT_UPDATE)) == 0) &&
+         (prop->update == rna_Object_transform_update ||
+          prop->update == rna_Object_matrix_world_update);
+}
+
 /* Angelo: every depsgraph tag rna_property_update gives a change of `prop` (resolved, `is_rna` from
  * before resolving), under its own conditions; nothing else (no update callback, notifier or message).
  * One function, so a property reset (bpy `property_unset`) tags exactly as an assignment does. */
 static void rna_property_update_depsgraph(Main *bmain,
                                           PointerRNA *ptr,
                                           PropertyRNA *prop,
-                                          const bool is_rna)
+                                          const bool is_rna,
+                                          const bool already_tagged_transform = false)
 {
   if (is_rna && ptr->owner_id != nullptr && ((prop->flag & PROP_NO_DEG_UPDATE) == 0)) {
-    const short id_type = ptr->owner_id->id_type();
-    if (ID_TYPE_USE_COPY_ON_EVAL(id_type)) {
-      const uint flags = (prop->flag & PROP_DEG_SYNC_ONLY) ?
-                             ID_RECALC_SYNC_TO_EVAL :
-                             (ID_RECALC_SYNC_TO_EVAL | ID_RECALC_PARAMETERS);
-      if (ptr->type != nullptr && RNA_struct_is_ID(ptr->type) &&
-          prop == RNA_struct_name_property(RNA_ID))
-      {
-        /* #BKE_id_rename already notifies guarded bake watches iff the name actually changed.
-         * Keep Blender's own depsgraph sync tag without triggering a spurious bake invalidation
-         * on unchanged RNA/Properties confirms. */
-        if (bmain != nullptr) {
-          DEG_id_tag_update_ex_for_rename(bmain, ptr->owner_id, flags, false);
+    if (rna_property_is_object_transform_only(ptr, prop, is_rna)) {
+      if (!already_tagged_transform) {
+        DEG_id_tag_update_transform_only(ptr->owner_id);
+      }
+    }
+    else {
+      const short id_type = ptr->owner_id->id_type();
+      if (ID_TYPE_USE_COPY_ON_EVAL(id_type)) {
+        const uint flags = (prop->flag & PROP_DEG_SYNC_ONLY) ?
+                               ID_RECALC_SYNC_TO_EVAL :
+                               (ID_RECALC_SYNC_TO_EVAL | ID_RECALC_PARAMETERS);
+        if (ptr->type != nullptr && RNA_struct_is_ID(ptr->type) &&
+            prop == RNA_struct_name_property(RNA_ID))
+        {
+          /* #BKE_id_rename already notifies guarded bake watches iff the name actually changed.
+           * Keep Blender's own depsgraph sync tag without triggering a spurious bake invalidation
+           * on unchanged RNA/Properties confirms. */
+          if (bmain != nullptr) {
+            DEG_id_tag_update_ex_for_rename(bmain, ptr->owner_id, flags, false);
+          }
+          else {
+            DEG_id_tag_update_for_rename(ptr->owner_id, flags, false);
+          }
         }
         else {
-          DEG_id_tag_update_for_rename(ptr->owner_id, flags, false);
+          DEG_id_tag_update(ptr->owner_id, flags);
         }
-      }
-      else {
-        DEG_id_tag_update(ptr->owner_id, flags);
       }
     }
   }
@@ -3255,7 +3276,8 @@ static void rna_property_update(
   }
 
   /* Angelo: the depsgraph tags, in one function a property reset shares (RNA_property_update_depsgraph). */
-  rna_property_update_depsgraph(bmain, ptr, prop, is_rna);
+  const bool already_tagged_transform = rna_property_is_object_transform_only(ptr, prop, is_rna);
+  rna_property_update_depsgraph(bmain, ptr, prop, is_rna, already_tagged_transform);
 
   /* NOTE(@ideasman42): Regarding the #RNA_OperatorProperties check.
    * Operator properties use ID-property storage but aren't custom properties,

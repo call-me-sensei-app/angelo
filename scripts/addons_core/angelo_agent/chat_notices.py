@@ -110,6 +110,9 @@ _KNOWN = {
     "context": ("warn", n_("Chat too long"), n_("Start a new chat, or remove large attachments.")),
     "overloaded": ("error", n_("Provider is busy"), n_("The provider is overloaded right now. Try again in a moment.")),
     "offline": ("error", n_("Can't reach the provider"), n_("Check your internet connection, then try again.")),
+    # A model switch left reasoning items the provider refuses: nothing is broken, and retrying in this chat won't help.
+    "switched": ("warn", n_("This chat switched models"),
+                 n_("Open a new chat, or switch back to the model this chat started with.")),
 }
 _SWITCH = {"usage", "credits", "rate", "model", "overloaded", "offline"}  # Kinds Switch connection helps.
 

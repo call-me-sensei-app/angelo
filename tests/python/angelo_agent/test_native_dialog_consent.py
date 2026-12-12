@@ -429,11 +429,14 @@ class ToolAnnotationsAreFrozen(unittest.TestCase):
                          ("plan_schema.py", "deferred_references"), ("plan_schema.py", "lookup"),
                          ("plan_schema.py", "plan_arguments"), ("program_spec.py", "_operation_schema"),
                          ("tool_specs.py", "_catalog_cache_key"), ("tool_specs.py", "_snapshot_tool_refs"),
-                         ("tool_specs_codex.py", "_build_codex_tools")},
+                         ("tool_specs_codex.py", "_build_codex_tools"),
+                         ("external_direct_format.py", "exact_schema_for"),
+                         ("external_mcp_tools.py", "_build_direct_mcp_tools")},
         "display": {("plan_progress.py", "_complete"), ("plan_progress.py", "feed"), ("plan_progress.py", "named_tool"),
                     ("program_spec.py", "operation_error"), ("request_path.py", "_lookup_names"),
                     ("request_path.py", "_step_names"), ("request_path.py", "_typed_names")},
-        "normalizes, then validated": {("claude_direct_schema.py", "typed_arguments")}}
+        "normalizes, then validated": {("claude_direct_schema.py", "typed_arguments"),
+                                       ("mcp_media_args.py", "fit_arguments")}}
     MUTABLE = {"OPERATION_SCHEMAS", "ACTION_SCHEMAS", "PARAMETER_SCHEMAS", "RECIPE_SCHEMAS", "STRUCTURE_SCHEMAS",
                "PASS_SCHEMA", "VIEW_SCHEMA", "STEP_SCHEMA", "CAMERA_LIGHT_SCHEMAS"}
 

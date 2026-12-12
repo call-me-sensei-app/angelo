@@ -10,10 +10,10 @@ its body's range. Edits are Blender's own property edits: one Undo step each, sa
 import bpy
 from bpy.props import BoolProperty, StringProperty
 
-from . import rig_twist, rig_twist_pose
+from . import rig_auto_limits, rig_twist, rig_twist_pose
 from .rig_edit import RigError, explain
 from .skeleton_facts import MAX_BONES
-from .ui_text import iface_, list_join, rpt_
+from .ui_text import iface_, list_join, n_, rpt_
 
 
 def _armature(context, name=""):
@@ -159,7 +159,120 @@ class ANGELO_PT_twist_limits(bpy.types.Panel):
             layout.operator(ANGELO_OT_set_twist_limits.bl_idname)
 
 
-CLASSES = (ANGELO_OT_set_twist_limits, ANGELO_OT_twist_limits_posing, ANGELO_PT_twist_limits)
+def _toe_controls(layout, rig):
+    from . import rig_auto_toe_controls as toes
+
+    sides = [side for side in ("L", "R") if toes.key(side) in rig.keys()]
+    if not sides:
+        return
+    labels = (("big", n_("Big toe")), ("second", n_("Second")), ("middle", n_("Middle")),
+              ("fourth", n_("Fourth")), ("little", n_("Little")))
+    header, panel = layout.panel("angelo_toe_controls", default_closed=False)
+    header.label(text="Toe Controls")
+    if panel:
+        panel.label(text="Negative lifts, positive curls")
+        row = panel.row(align=True)
+        for side in sides:
+            column = row.column(align=True)
+            column.label(text="Left" if side == "L" else "Right")
+            for digit, label in (("all", n_("All toes")), *labels):
+                prop = toes.key(side, digit)
+                if prop in rig.keys():
+                    column.prop(rig, '["%s"]' % prop, text=label, slider=True)
+    for side in sides:
+        header, panel = layout.panel("angelo_toe_stops_" + side, default_closed=True)
+        header.label(text="Left Toe Limits" if side == "L" else "Right Toe Limits")
+        if panel is None:
+            continue
+        panel.active = bool(rig[rig_auto_limits.SWITCH])
+        for digit, label in labels:
+            box = panel.box()
+            box.label(text=label)
+            for (name, _), part in zip(toes.joints(side, digit),
+                                       (n_("Base"), n_("Tip")) if digit == "big" else (n_("Base"), n_("Middle"), n_("Tip"))):
+                bone = rig.pose.bones.get(name)
+                con = bone.constraints.get(rig_auto_limits.NAME) if bone else None
+                if con is None or con.type != 'LIMIT_ROTATION':
+                    continue
+                row = box.row(align=True)
+                row.prop(con, "enabled", text=part)
+                fields = row.row(align=True)
+                fields.active = con.enabled
+                fields.prop(con, "min_x", text="Min")
+                fields.prop(con, "max_x", text="Max")
+
+
+class ANGELO_PT_joint_limits(bpy.types.Panel):
+    """Direct edits on the rig and native constraints. Blender owns Undo and animation."""
+    bl_label = "Joint Limits"
+    bl_description = ""
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = "data"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = _armature(context)
+        return obj is not None and rig_auto_limits.SWITCH in obj.keys()
+
+    def draw(self, context):
+        from . import rig_auto_grip
+        layout, obj = self.layout, context.object
+        layout.prop(obj, '["%s"]' % rig_auto_limits.SWITCH, text="Use Joint Limits")
+        for side, text in (("L", n_("Left Grip")), ("R", n_("Right Grip"))):
+            if rig_auto_grip.GRIP + side in obj.keys():
+                row = layout.row(align=True)
+                row.active = bool(obj[rig_auto_limits.SWITCH])
+                row.prop(obj, '["%s"]' % (rig_auto_grip.GRIP + side), text=text, slider=True)
+        _toe_controls(layout, obj)
+        layout.label(text="Edit body roll in Twist Limits", icon='INFO')
+        layout.label(text="Finger master scale controls curl")
+        groups = (("body", n_("Torso, Neck and Head")), ("left", n_("Left Arm and Leg")),
+                  ("right", n_("Right Arm and Leg")), ("hand_l", n_("Left Hand")), ("hand_r", n_("Right Hand")))
+        for key, label in groups:
+            header, panel = layout.panel("angelo_joint_limits_" + key, default_closed=True)
+            header.label(text=label)
+            if panel is None:
+                continue
+            panel.active = bool(obj[rig_auto_limits.SWITCH])
+            if key.startswith("hand_"):
+                travel = rig_auto_grip.TRAVEL + key[-1].upper()
+                if travel in obj.keys():
+                    panel.prop(obj, '["%s"]' % travel, text="Grip Travel", slider=True)
+            for name, _bounds in rig_auto_limits.ranges(obj):
+                side = name[-1] if name.endswith((".L", ".R")) else None
+                finger = name.startswith(("ORG-f_", "ORG-thumb."))
+                hand = finger or name.startswith(("palm.", "ORG-hand."))
+                group = ("hand_" + side.lower() if hand else
+                         {"L": "left", "R": "right", None: "body"}[side])
+                if group != key:
+                    continue
+                pb = obj.pose.bones.get(name)
+                con = pb.constraints.get(rig_auto_limits.NAME) if pb else None
+                if not con or con.type != 'LIMIT_ROTATION':
+                    continue
+                title = name.removeprefix("ORG-")
+                box = panel.box()
+                box.prop(con, "enabled", text=title, translate=False)
+                if finger and ".01." in name:
+                    master = obj.pose.bones.get(title.replace(".01.", ".01_master."))
+                    if master and rig_auto_limits.FOLLOW in master.keys():
+                        box.prop(master, '["%s"]' % rig_auto_limits.FOLLOW, text="Tip Follow", slider=True)
+                for axis in "xyz":
+                    if not getattr(con, "use_limit_" + axis):
+                        continue
+                    row = box.row(align=True)
+                    row.active = con.enabled
+                    if finger:
+                        row.label(text={"x": "Curl", "y": "Twist", "z": "Spread"}[axis])
+                    else:
+                        row.label(text=axis.upper(), translate=False)
+                    row.prop(con, "min_" + axis, text="Min")
+                    row.prop(con, "max_" + axis, text="Max")
+
+
+CLASSES = (ANGELO_OT_set_twist_limits, ANGELO_OT_twist_limits_posing, ANGELO_PT_twist_limits, ANGELO_PT_joint_limits)
 
 
 def register():

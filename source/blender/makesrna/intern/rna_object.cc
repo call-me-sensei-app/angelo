@@ -359,18 +359,23 @@ static void rna_Object_internal_update(Main * /*bmain*/, Scene * /*scene*/, Poin
   DEG_id_tag_update(ptr->owner_id, ID_RECALC_TRANSFORM);
 }
 
+void rna_Object_transform_update(Main * /*bmain*/, Scene * /*scene*/, PointerRNA *ptr)
+{
+  DEG_id_tag_update_transform_only(ptr->owner_id);
+}
+
 static void rna_Object_internal_update_draw(Main * /*bmain*/, Scene * /*scene*/, PointerRNA *ptr)
 {
   DEG_id_tag_update(ptr->owner_id, ID_RECALC_SHADING);
   WM_main_add_notifier(NC_OBJECT | ND_DRAW, ptr->owner_id);
 }
 
-static void rna_Object_matrix_world_update(Main *bmain, Scene *scene, PointerRNA *ptr)
+void rna_Object_matrix_world_update(Main *bmain, Scene *scene, PointerRNA *ptr)
 {
   /* Don't use compatibility so we get predictable rotation. */
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
   BKE_object_apply_mat4(ob, ob->object_to_world().ptr(), false, true);
-  rna_Object_internal_update(bmain, scene, ptr);
+  rna_Object_transform_update(bmain, scene, ptr);
 }
 
 static void rna_Object_hide_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
@@ -3303,13 +3308,13 @@ static void rna_def_object(BlenderRNA *brna)
   RNA_def_property_editable_array_func(prop, "rna_Object_location_editable");
   RNA_def_property_ui_text(prop, "Location", "Location of the object");
   RNA_def_property_ui_range(prop, -FLT_MAX, FLT_MAX, 1, RNA_TRANSLATION_PREC_DEFAULT);
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   prop = RNA_def_property(srna, "rotation_quaternion", PROP_FLOAT, PROP_QUATERNION);
   RNA_def_property_float_sdna(prop, nullptr, "quat");
   RNA_def_property_editable_array_func(prop, "rna_Object_rotation_4d_editable");
   RNA_def_property_ui_text(prop, "Quaternion Rotation", "Rotation in Quaternions");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   /* XXX: for axis-angle, it would have been nice to have 2 separate fields for UI purposes, but
    * having a single one is better for Keyframing and other property-management situations...
@@ -3322,14 +3327,14 @@ static void rna_def_object(BlenderRNA *brna)
   RNA_def_property_float_array_default(prop, rna_default_axis_angle);
   RNA_def_property_ui_text(
       prop, "Axis-Angle Rotation", "Angle of Rotation for Axis-Angle rotation representation");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   prop = RNA_def_property(srna, "rotation_euler", PROP_FLOAT, PROP_EULER);
   RNA_def_property_float_sdna(prop, nullptr, "rot");
   RNA_def_property_editable_array_func(prop, "rna_Object_rotation_euler_editable");
   RNA_def_property_ui_range(prop, -FLT_MAX, FLT_MAX, 100, RNA_TRANSLATION_PREC_DEFAULT);
   RNA_def_property_ui_text(prop, "Euler Rotation", "Rotation in Eulers");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   prop = RNA_def_property(srna, "rotation_mode", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "rotmode");
@@ -3340,7 +3345,7 @@ static void rna_def_object(BlenderRNA *brna)
       "Rotation Mode",
       /* This description is shared by other "rotation_mode" properties. */
       "The kind of rotation to apply, values from other rotation modes are not used");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   FunctionRNA *func = RNA_def_function(
       srna, "convert_rotation_mode", "rna_Object_convert_rotation_mode");
@@ -3365,7 +3370,7 @@ static void rna_def_object(BlenderRNA *brna)
   RNA_def_property_editable_array_func(prop, "rna_Object_scale_editable");
   RNA_def_property_ui_range(prop, -FLT_MAX, FLT_MAX, 1, 3);
   RNA_def_property_ui_text(prop, "Scale", "Scaling of the object");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   prop = RNA_def_property(srna, "dimensions", PROP_FLOAT, PROP_XYZ_LENGTH);
   RNA_def_property_array(prop, 3);
@@ -3381,7 +3386,7 @@ static void rna_def_object(BlenderRNA *brna)
                            "Absolute bounding box dimensions of the object.\n"
                            "Warning: Assigning to it or its members multiple consecutive times "
                            "will not work correctly, as this needs up-to-date evaluated data");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   /* delta transforms */
   prop = RNA_def_property(srna, "delta_location", PROP_FLOAT, PROP_TRANSLATION);
@@ -3389,7 +3394,7 @@ static void rna_def_object(BlenderRNA *brna)
   RNA_def_property_ui_text(
       prop, "Delta Location", "Extra translation added to the location of the object");
   RNA_def_property_ui_range(prop, -FLT_MAX, FLT_MAX, 1, RNA_TRANSLATION_PREC_DEFAULT);
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   prop = RNA_def_property(srna, "delta_rotation_euler", PROP_FLOAT, PROP_EULER);
   RNA_def_property_float_sdna(prop, nullptr, "drot");
@@ -3398,7 +3403,7 @@ static void rna_def_object(BlenderRNA *brna)
       "Delta Rotation (Euler)",
       "Extra rotation added to the rotation of the object (when using Euler rotations)");
   RNA_def_property_ui_range(prop, -FLT_MAX, FLT_MAX, 100, RNA_TRANSLATION_PREC_DEFAULT);
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   prop = RNA_def_property(srna, "delta_rotation_quaternion", PROP_FLOAT, PROP_QUATERNION);
   RNA_def_property_float_sdna(prop, nullptr, "dquat");
@@ -3406,7 +3411,7 @@ static void rna_def_object(BlenderRNA *brna)
       prop,
       "Delta Rotation (Quaternion)",
       "Extra rotation added to the rotation of the object (when using Quaternion rotations)");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
 #  if 0 /* XXX not supported well yet... */
   prop = RNA_def_property(srna, "delta_rotation_axis_angle", PROP_FLOAT, PROP_AXISANGLE);
@@ -3417,7 +3422,7 @@ static void rna_def_object(BlenderRNA *brna)
       prop,
       "Delta Rotation (Axis Angle)",
       "Extra rotation added to the rotation of the object (when using Axis-Angle rotations)");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 #  endif
 
   prop = RNA_def_property(srna, "delta_scale", PROP_FLOAT, PROP_XYZ);
@@ -3425,20 +3430,20 @@ static void rna_def_object(BlenderRNA *brna)
   RNA_def_property_flag(prop, PROP_PROPORTIONAL);
   RNA_def_property_ui_range(prop, -FLT_MAX, FLT_MAX, 1, 3);
   RNA_def_property_ui_text(prop, "Delta Scale", "Extra scaling added to the scale of the object");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   /* transform locks */
   prop = RNA_def_property(srna, "lock_location", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "protectflag", OB_LOCK_LOCX, 3);
   RNA_def_property_ui_text(prop, "Lock Location", "Lock editing of location when transforming");
   RNA_def_property_ui_icon(prop, ICON_UNLOCKED, 1);
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   prop = RNA_def_property(srna, "lock_rotation", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "protectflag", OB_LOCK_ROTX, 3);
   RNA_def_property_ui_text(prop, "Lock Rotation", "Lock editing of rotation when transforming");
   RNA_def_property_ui_icon(prop, ICON_UNLOCKED, 1);
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   /* XXX this is sub-optimal - it really should be included above,
    *     but due to technical reasons we can't do this! */
@@ -3461,7 +3466,7 @@ static void rna_def_object(BlenderRNA *brna)
   RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "protectflag", OB_LOCK_SCALEX, 3);
   RNA_def_property_ui_text(prop, "Lock Scale", "Lock editing of scale when transforming");
   RNA_def_property_ui_icon(prop, ICON_UNLOCKED, 1);
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   /* matrix */
   prop = RNA_def_property(srna, "matrix_world", PROP_FLOAT, PROP_MATRIX);
@@ -3487,7 +3492,7 @@ static void rna_def_object(BlenderRNA *brna)
       "you get a matrix relative to the Armature object, not to the actual parent bone");
   RNA_def_property_float_funcs(
       prop, "rna_Object_matrix_local_get", "rna_Object_matrix_local_set", nullptr);
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   prop = RNA_def_property(srna, "matrix_basis", PROP_FLOAT, PROP_MATRIX);
   RNA_def_property_multi_array(prop, 2, rna_matrix_dimsize_4x4);
@@ -3500,7 +3505,7 @@ static void rna_def_object(BlenderRNA *brna)
                            "before constraints and parenting are applied");
   RNA_def_property_float_funcs(
       prop, "rna_Object_matrix_basis_get", "rna_Object_matrix_basis_set", nullptr);
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   /* Parent_inverse. */
   prop = RNA_def_property(srna, "matrix_parent_inverse", PROP_FLOAT, PROP_MATRIX);
@@ -3508,7 +3513,7 @@ static void rna_def_object(BlenderRNA *brna)
   RNA_def_property_multi_array(prop, 2, rna_matrix_dimsize_4x4);
   RNA_def_property_ui_text(
       prop, "Parent Inverse Matrix", "Inverse of object's parent matrix at time of parenting");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_transform_update");
 
   /* modifiers */
   prop = RNA_def_property(srna, "modifiers", PROP_COLLECTION, PROP_NONE);

@@ -106,6 +106,20 @@ def save_if_owed(controller, durable):
             controller._last_save = time.monotonic()
 
 
+def save_or_owe_if_leased(controller):
+    """Save ``controller``, or mark its save owed when another Angelo window or worker holds its file.
+
+    Used during runtime invalidation (for example removing a connection in Preferences > AI Providers): the runtime
+    is already invalidated in memory, and the pump's owed save writes it once the other holder lets go.
+    """
+    from .session_journal import JournalHosted
+    from .session_lease import JournalLeased
+    try:
+        controller.save()
+    except (JournalHosted, JournalLeased):
+        controller._save_owed = True
+
+
 def save_observed_state(controller, *, compact=False, compact_if_due=False, leave=False, changes_only=False):
     """Best-effort outcome/UI persistence, distinct from strict admission saves.
 

@@ -44,6 +44,7 @@
 #include "builder/pipeline_view_layer.h"
 
 #include "intern/debug/deg_debug.h"
+#include "intern/eval/deg_eval_transform_fast_lane.hh"
 
 #include "intern/eval/deg_eval_copy_on_write.h"
 
@@ -357,6 +358,12 @@ void DEG_graph_tag_relations_update(Depsgraph *graph)
   deg_graph->need_update_relations = true;
   deg_graph->need_full_relations_rebuild = true;
   deg_graph->pending_removed_ids.clear();
+  if (BLI_thread_is_main()) {
+    deg::promote_transform_fast_lane_to_entry_tags(deg_graph);
+    deg_graph->transform_fast_lane.reset();
+    deg_graph->transform_fast_lane_compiled = false;
+    deg_graph->invalidate_transform_delta_ring();
+  }
 
   /* NOTE: When relations are updated, it's quite possible that we've got new bases in the scene.
    * This means, we need to re-create flat array of bases in view layer. */

@@ -310,6 +310,8 @@ const char *path_refusal_reason(const Refusal verdict)
       return NETWORK;
     case Refusal::Outside:
       return OUTSIDE;
+    case Refusal::Policy:
+      return POLICY;
     case Refusal::None:
       return nullptr;
   }

@@ -40,10 +40,24 @@ Manager::~Manager()
   }
 }
 
-void Manager::begin_sync(Object *object_active)
+void Manager::begin_sync(Object *object_active, bool track_retained)
 {
   /* Add 2 to always have a non-null number even in case of overflow. */
   sync_counter_ = (global_sync_counter_ += 2);
+
+  track_retained_ = track_retained;
+  retained_valid_ = false;
+  if (!track_retained_) {
+    retained_objects_.clear();
+  }
+  else if (retained_objects_.capacity() > 64 &&
+           retained_objects_.size() * 4 < retained_objects_.capacity())
+  {
+    retained_objects_.clear();
+  }
+  else {
+    retained_objects_.clear_and_keep_capacity();
+  }
 
   matrix_buf.swap();
   bounds_buf.swap();
@@ -165,10 +179,10 @@ void Manager::end_sync()
 
   sync_layer_attributes();
 
-  matrix_buf.current().push_update();
-  bounds_buf.current().push_update();
-  infos_buf.current().push_update();
-  attributes_buf.push_update();
+  matrix_buf.current().push_update_used(resource_len_);
+  bounds_buf.current().push_update_used(resource_len_);
+  infos_buf.current().push_update_used(resource_len_);
+  attributes_buf.push_update_used(attribute_len_);
   layer_attributes_buf.push_update();
 
   /* Useful for debugging the following resource finalize. But will trigger the drawing of the GPU
@@ -190,7 +204,129 @@ void Manager::end_sync()
 
   DRW_submission_end();
 
+  retained_valid_ = track_retained_;
+
   GPU_debug_group_end();
+}
+
+static ObjectBounds finalize_bounds_cpu(const ObjectBounds &local_bounds,
+                                        const float4x4 &model_mat,
+                                        const bool neg_scale)
+{
+  /* Exact CPU equivalent of `draw_resource_finalize.bsl.hh:41-85`. */
+  ObjectBounds bounds = local_bounds;
+  if (drw_bounds_corners_are_valid(bounds)) {
+    const float3 p0 = bounds.bounding_corners[0].xyz();
+    float3 p01 = bounds.bounding_corners[1].xyz() - p0;
+    float3 p02 = bounds.bounding_corners[2].xyz() - p0;
+    float3 p03 = bounds.bounding_corners[3].xyz() - p0;
+    p01.x = math::max(p01.x, 1e-4f);
+    p02.y = math::max(p02.y, 1e-4f);
+    p03.z = math::max(p03.z, 1e-4f);
+    const float3 diagonal = p01 + p02 + p03;
+    const float3 center = p0 + diagonal * 0.5f;
+    const float min_axis = math::reduce_min(math::abs(diagonal));
+    const float3 sphere_center = math::transform_point(model_mat, center);
+    const float sphere_radius = math::length(math::transform_direction(model_mat, diagonal)) *
+                                0.5f;
+    bounds.bounding_sphere = float4(sphere_center, sphere_radius);
+    bounds.inner_sphere_radius_set(min_axis);
+    bounds.bounding_corners[0] = float4(math::transform_point(model_mat, p0),
+                                        bounds.bounding_corners[0].w);
+    bounds.bounding_corners[1] = float4(math::transform_direction(model_mat, p01),
+                                        bounds.bounding_corners[1].w);
+    bounds.bounding_corners[2] = float4(math::transform_direction(model_mat, p02),
+                                        bounds.bounding_corners[2].w);
+    bounds.bounding_corners[3] = float4(math::transform_direction(model_mat, p03),
+                                        bounds.bounding_corners[3].w);
+    if (neg_scale) {
+      bounds.bounding_corners[0] = float4(
+          bounds.bounding_corners[0].xyz() + bounds.bounding_corners[1].xyz(),
+          bounds.bounding_corners[0].w);
+      bounds.bounding_corners[1] = float4(-bounds.bounding_corners[1].xyz(),
+                                          bounds.bounding_corners[1].w);
+    }
+    if (bounds.bounding_sphere.w > 1e12f) {
+      bounds.bounding_sphere.w = -2.0f;
+    }
+    const float3 object_scale = float3(math::reduce_add(math::abs(model_mat[0].xyz())),
+                                       math::reduce_add(math::abs(model_mat[1].xyz())),
+                                       math::reduce_add(math::abs(model_mat[2].xyz())));
+    if (object_scale.x < 1e-10f || object_scale.y < 1e-10f || object_scale.z < 1e-10f) {
+      bounds.bounding_sphere.w = -2.0f;
+    }
+  }
+  return bounds;
+}
+
+bool Manager::can_delta_update_transforms(Span<Object *> moved_objects) const
+{
+  if (!retained_valid_ || resource_len_ <= 1 || moved_objects.is_empty()) {
+    return false;
+  }
+  for (const Object *ob : moved_objects) {
+    if (ob == nullptr || ob->type != OB_MESH || (ob->transflag & OB_DUPLI) != 0) {
+      return false;
+    }
+    const RetainedObjectRecord *rec = retained_objects_.lookup_ptr(ob);
+    if (rec == nullptr || !rec->single_handle || rec->has_shadow_terminator_offset) {
+      return false;
+    }
+    if (rec->resource_index == 0 || rec->resource_index >= resource_len_) {
+      return false;
+    }
+    const bool neg_scale = (ob->transflag & OB_NEG_SCALE) != 0;
+    if (neg_scale != rec->was_neg_scale) {
+      /* Handedness flip changes winding/ResourceHandle bit; require full sync. */
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Manager::delta_update_transforms(Span<Object *> moved_objects, bool update_prev_bounds)
+{
+  if (!can_delta_update_transforms(moved_objects)) {
+    return false;
+  }
+
+  DRW_submission_start();
+
+  if (update_prev_bounds && bounds_buf.previous().size() < resource_len_) {
+    /* Ensure `bounds_buf.previous()` covers all resource indices before sub-patching the K moved
+     * objects (ShadowModule::caster_update_ps_ only reads indices in `past_casters_updated_`). */
+    bounds_buf.previous().resize(resource_len_);
+  }
+
+  for (const Object *ob : moved_objects) {
+    RetainedObjectRecord *rec = retained_objects_.lookup_ptr(ob);
+    const uint32_t idx = rec->resource_index;
+    const float4x4 new_mat = ob->object_to_world();
+
+    if (update_prev_bounds) {
+      const ObjectBounds old_world_bounds = finalize_bounds_cpu(
+          rec->local_bounds, rec->last_model_mat, rec->was_neg_scale);
+      bounds_buf.previous()[idx] = old_world_bounds;
+      bounds_buf.previous().push_update_sub(idx, 1);
+    }
+
+    matrix_buf.current()[idx].sync(*ob);
+    matrix_buf.current().push_update_sub(idx, 1);
+
+    const ObjectBounds new_world_bounds = finalize_bounds_cpu(
+        rec->local_bounds, new_mat, rec->was_neg_scale);
+    bounds_buf.current()[idx] = new_world_bounds;
+    bounds_buf.current().push_update_sub(idx, 1);
+
+    rec->last_model_mat = new_mat;
+  }
+
+  GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+  DRW_submission_end();
+
+  /* Advance manager fingerprint so visibility & indirect commands refresh for moved bounds. */
+  sync_counter_ = (global_sync_counter_ += 2);
+  return true;
 }
 
 void Manager::debug_bind()

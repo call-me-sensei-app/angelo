@@ -16,7 +16,9 @@ from pathlib import Path
 from . import files, private_conventions
 
 
-PRIVATE, TOO_WIDE, UNCHECKED = "private", "too_wide", "unchecked"   # FolderRefused.reason
+PRIVATE, TOO_WIDE, UNCHECKED, ORG_DENIED, PERSONAL_DENIED = (
+    "private", "too_wide", "unchecked", "org_denied", "personal_denied"
+)   # FolderRefused.reason
 # A folder with a mount point below it holds whole drives or shares: too wide, wherever it is (re-read of
 # 1c2c4edaf48, S-1). With no mount table (Windows), children and grandchildren are looked at, up to SCAN_CAP folders.
 SCAN_CAP = 4096
@@ -147,3 +149,6 @@ def vet_root(folder):
     if (real == home or real in home.parents or not real.parts[1:] or os.path.ismount(str(real))
             or any(_within(root, str(real)) for root in roots) or _mount_below(real)):
         raise FolderRefused(TOO_WIDE)
+    from . import policy_deny_read
+    if policy_deny_read.denies(real):
+        raise FolderRefused(PERSONAL_DENIED if policy_deny_read.source_is_personal(real) else ORG_DENIED)

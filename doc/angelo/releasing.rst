@@ -1339,6 +1339,19 @@ Angelo 2.4.0 carries:
   ``Co-authored-by: KaiYe <11613080+yekailove@users.noreply.github.com>``
   before pushing the rest of ``Angelo 2.4.0``).
 
+Angelo 2.5.0 carries:
+
+* PR #2 (selected fixes from ``01e23147c281``): Conversations popover
+  ``plural_`` crash fix, per-row draw isolation, disjoint hover hit rects for
+  Rename/Delete, multi-window lease deferral on connection removal, Windows OS
+  timezone & day-qualified chat-list timestamps, hidden Windows console for
+  background extension sync, model-switch ``switched`` error card, shortened
+  repeat external MCP framing, and Windows UTF-8 test fixes (by yewangqiang /
+  ``@yekailove``; publish on top of the ``Angelo 2.4.0`` snapshot first as
+  primary ``Author: yewangqiang <yekai000000@gmail.com>`` with
+  ``Co-authored-by: KaiYe <11613080+yekailove@users.noreply.github.com>``
+  before pushing the rest of ``Angelo 2.5.0``).
+
 Upstream Blender fixes
 ======================
 
@@ -1507,7 +1520,7 @@ lacks a pinned setting. The runtime keeps
 upstream's version string, so a live eval's plan names the runtime file it ran
 and its SHA-256 (``plan.agent_runtime``, ``runtime_identity.py``).
 ``scripts/addons_core/angelo_agent/agent_runtime.json``
-pins it: the Codex version (``0.171.0``), the fork's branch and
+pins it: the Codex version (``0.177.3``), the fork's branch and
 commit, the feature and, per platform, the folder in the installed app and its
 files. Upstream names are kept, because Codex finds its code-mode host next to
 its own executable:
@@ -1525,8 +1538,8 @@ Linux      ``<folder>/agent-runtime``          ``codex``, ``codex-code-mode-host
 **Building it.** In the fork, on the pinned commit, as ``ANGELO.md`` there
 says (upstream's release profile, then ``strip -S -x`` on macOS). Build both
 ``codex`` and ``codex-code-mode-host`` on macOS.
-``scripts/angelo/build_agent_runtime_macos.sh`` accepts both names after
-``<fork checkout> <folder>`` and refuses to start beside another
+``scripts/angelo/build_agent_runtime_macos.sh`` builds both by default. It accepts
+individual names after ``<fork checkout> <folder>`` and refuses to start beside another
 run's timed benchmark trial (``agent_execution.rst``, "Reproducible validation").
 On Windows use upstream's MSVC Build Tools, Windows SDK and MSVC environment,
 with ``cargo build --target x86_64-pc-windows-msvc --release --bin codex
@@ -1534,6 +1547,13 @@ with ``cargo build --target x86_64-pc-windows-msvc --release --bin codex
 ``.pdb`` files apart, never bundled. Only ``codex-command-runner.exe`` remains
 OpenAI's unchanged signed release asset of the pinned tag, checked against its
 published SHA-256 and valid signature.
+
+2.5.0 pins fork commit ``d54276f512e2de462cf9e740e169334606255ff9``
+on ``angelo/rust-v0.177.3-2.5.0``. It carries the Angelo patches from
+``4e260c4eff40d2988fe481a414c33b2faf0329a9`` onto ``rust-v0.177.3``, which
+lists GPT-6.3 Astra in the bundled catalog. Build both executables from this
+revision. The host includes Angelo's image callback changes. The toolchain is
+Rust 1.99.1 with V8 152.2.0, webpki-roots 1.0.12 and rustls-webpki 0.103.16.
 
 2.4.0 pins fork commit ``4e260c4eff40d2988fe481a414c33b2faf0329a9`` (branch
 ``angelo/rust-v0.171.0-2.4.0``, from ``c4aede52c264``): ``codex-rs/Cargo.lock`` refreshes ``webpki-roots``
@@ -1710,8 +1730,8 @@ chat says so once (``agent_runtime.OWN_CODEX``). **Known limit (until the fork
 has a thread-store folder):** Angelo's threads (rollouts) are still written to
 ``CODEX_HOME/sessions``, beside the person's own Codex sessions, when they share
 the ChatGPT-plan sign-in. Every top-level and ``[features]`` key of the pinned
-fork's ``config.schema.json`` (109 and 233 at 0.171: 28 pinned, 5 passed on, 76
-the fork's default; 24, 1 and 208) is classified in
+fork's ``config.schema.json`` (109 and 257 at 0.177.3: 30 pinned, 5 passed on, 74
+the fork's default; 24, 1 and 232) is classified in
 ``tests/python/angelo_agent/codex_config_keys.py``;
 ``test_native_codex_config_keys`` checks both ways (each pinned key is set, each
 key a launch sets is pinned or passed on) and fails when the pin's fork moves
@@ -1725,8 +1745,9 @@ home) out of Rust panic locations and C ``__FILE__`` strings
 under the generic ``/usr/local`` prefix (OpenSSL compiles its prefix in), and
 ends with ``release_checks.py builder-paths`` on the result. The ELF check also
 requires the system's program interpreter, ``$ORIGIN``-only search folders and
-every needed symbol version within the pin's ``version_ceilings``. (The macOS
-recipe, ``build_agent_runtime_macos.sh``, still lacks the path remap: open.)
+every needed symbol version within the pin's ``version_ceilings``. The macOS
+recipe, ``build_agent_runtime_macos.sh``, also remaps Rust and native source
+paths and checks both stripped helpers with ``release_checks.py builder-paths``.
 
 1.1.1 pins fork commit ``caab709d09b56e552daa83c5f640996325affeb0`` (branch
 ``angelo/rust-v0.166.0-gemini-wire``): 1.0.11's commit plus the native Gemini wire (``wire_api = "gemini"``,

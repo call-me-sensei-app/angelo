@@ -228,7 +228,7 @@ def observe(window):
             "values": values, "unavailable_in_build": [path for path in SCENE_PATHS if path not in values],
             "world": summary(world, image), "world_users": world.users if world is not None else 0,
             "world_graph": world_graph_names(world), "world_shows": _world_shows(scene),
-            "images": images(), **_markers(scene), **_installed_engines(),
+            "images": images(), **_markers(scene), **_installed_engines(), **_v250(scene),
             "note": ("Bind scene edits with this handle and revision in an angelo_scene_program write_set; "
                      "property_set and world_configure take the scene handle as target. An environment or a TEX_IMAGE node uses an image "
                      "ID listed here. Values are the bound scene's current settings, not a render.")}
@@ -261,6 +261,13 @@ def _markers(scene):
     """Timeline markers for the read (marker_edit addresses them by name), only when there are any."""
     from .anim_markers import summary
     return {"markers": summary(scene)} if len(scene.timeline_markers) else {}
+
+
+def _v250(scene):
+    """Compact read-only v2.5.0 scene inspection (Takes & Light Mixer), only when present."""
+    from .scene_read_fields import v250_scene_summary
+    info = v250_scene_summary(scene)
+    return {"v250": info} if info else {}
 
 
 def world_graph_names(world, limit=48):

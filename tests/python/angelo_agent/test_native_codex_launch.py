@@ -53,7 +53,8 @@ class ProgramReferenceTests(unittest.TestCase):
             self.assertIn('kind:"%s"' % kind, typed)
         for kind in PLAN_CORE_CHECKS:
             self.assertIn('kind:"%s"' % kind, typed)
-        named = others.split("\n")[0].split("): ", 1)[1].rstrip(".").split(", ")
+        named = others.split("\n")[0].split("): ", 1)[1].rstrip(".").split(",")
+        self.assertEqual(named, [kind for kind in OPERATION_SCHEMAS if kind not in CODEX_REFERENCE_ACTIONS])
         for kind in OPERATION_SCHEMAS:
             self.assertEqual(kind in CODEX_REFERENCE_ACTIONS, ('kind:"%s"' % kind) in typed, kind)
             self.assertEqual(kind not in CODEX_REFERENCE_ACTIONS, kind in named, kind)
@@ -259,12 +260,13 @@ class ProgramReferenceTests(unittest.TestCase):
         # v2.4.0 integrated Track 1 Stylized Hair (+4 kinds) + Track 2 Clothing Refit (+3 kinds -> 103 kinds):
         # measured 17,486 B reference / 28,358 B team plan / 28,387 B forwarded.
         # v2.4.0 opt-r2 lossless prompt/reference tightening: 17,486 -> 17,418 B ref / 24,863 B team plan / 24,892 B fwd.
-        self.assertLessEqual(len(program_reference().encode()), 17460)
+        # v2.5.0 integrated (+25 deferred action kind names -> 128 kinds): measured 17,938 B ref / 25,383 B team plan / 25,412 B fwd.
+        self.assertLessEqual(len(program_reference().encode()), 17980)
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True).encode()),
-                             24920)
+                             25440)
         # A runtime that shows tools' pictures without image() reads that sentence instead (+29 B, image_proof).
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
-                                                    forwarded=True).encode()), 24950)
+                                                    forwarded=True).encode()), 25470)
 
     def test_a_correction_repeats_no_schema_the_reference_states(self):
         operations = [{"tool": "angelo_scene_program", "arguments": {"mode": "APPLY", "operations": [

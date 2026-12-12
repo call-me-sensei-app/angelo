@@ -1084,16 +1084,6 @@ struct Film {
         }
         else {
           float depth = reverse_z::read(texelFetch(depth_tx, film_sample.texel, 0).x);
-          float4 vector;
-          if (constants.use_panoramic) [[static_branch]] {
-            vector = camera.resolve_panoramic(views, vector_tx, film_sample.texel, depth);
-          }
-          else {
-            vector = camera.resolve_local(views, vector_tx, film_sample.texel, depth);
-          }
-          /* Transform to pixel space, matching Cycles format. */
-          vector *= float4(float2(uni.film.render_extent), float2(uni.film.render_extent));
-
           store_depth(texel_film, film_sample.texel, depth, out_depth);
           if (normal_id != -1) {
             float4 normal = texelFetch(
@@ -1105,7 +1095,18 @@ struct Film {
                 rp_color_tx, int3(film_sample.texel, uni.render_pass.position_id), 0);
             store_data(texel_film, uni.film.position_id, position, out_color);
           }
-          store_data(texel_film, uni.film.vector_id, vector, out_color);
+          if (uni.film.vector_id != -1) {
+            float4 vector;
+            if (constants.use_panoramic) [[static_branch]] {
+              vector = camera.resolve_panoramic(views, vector_tx, film_sample.texel, depth);
+            }
+            else {
+              vector = camera.resolve_local(views, vector_tx, film_sample.texel, depth);
+            }
+            /* Transform to pixel space, matching Cycles format. */
+            vector *= float4(float2(uni.film.render_extent), float2(uni.film.render_extent));
+            store_data(texel_film, uni.film.vector_id, vector, out_color);
+          }
         }
         store_distance(texel_film, film_sample.weight);
       }

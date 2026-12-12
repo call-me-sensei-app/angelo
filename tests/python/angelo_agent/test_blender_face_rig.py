@@ -12,9 +12,8 @@ Run by ``run_native_suites.py --include test_blender_face_rig`` (BACKGROUND). Pr
   24 fps frames, values matching the take, and a face whose keys use other spellings (``eyeBlink_L``) driven too;
 * refusals that name their cause (a Mirror modifier, no markers, swapped mouth corners) and leave nothing.
 
-Recorded, not asserted (development cases: the finder was tuned while looking at them): every head and body of
-the bundled Human Base Meshes, each
-run end to end with its proposed markers: which landmarks were found or guessed, the checks, the timings, and
+On bundled meshes with folded sockets and mouth interiors, measure closure and jaw motion on the written keys.
+Record every development case end to end with its proposed markers, found or guessed landmarks, checks, timings and
 Workbench pictures (neutral with markers, jaw open + smile, blink + brows) under ANGELO_QA_DIR/views for review.
 
 No provider, account or network. Writes results.json under ANGELO_QA_DIR.
@@ -309,6 +308,41 @@ def load(path):
     return meshes
 
 
+def folded_motion(face, others):
+    """Measure the actual key blocks on opposite rims, including heads with no separate eyeball objects."""
+    from angelo_agent import face_rig_parts, face_rig_regions
+    marks = fb.read_markers(face, bpy.context.scene)
+    mesh = fb.Gathered(face, others)
+    parts, radius, lids, _ = face_rig_parts.classify(mesh.points, mesh.triangles, marks, mesh.same)
+    if "LIP_SURFACES" not in parts or not all((lids or {}).get(t, {}).get("socket") for t in "LR"):
+        return None
+    f = face_rig_regions.Face(mesh.points, marks, parts, radius, lids)
+    n = len(face.data.vertices)
+
+    def coords(name):
+        points = np.array([v.co[:] for v in face.data.shape_keys.key_blocks[name].data])
+        return f.frame.to_local(points)
+
+    ratios = []
+    for sign, tag, side in ((1, "L", "Left"), (-1, "R", "Right")):
+        q = f.p[:n] - f.eye(sign)
+        after = coords("eyeBlink" + side) - f.eye(sign)
+        theta = np.arctan2(q[:, 1], q[:, 2])
+        r = f.radius(sign)
+        dist = np.linalg.norm(q, axis=1) / r
+        centre = (abs(q[:, 0]) < 0.36 * r) & (dist > 0.6) & (dist < 1.65) & (f.role[:n] == 0)
+        edges = [np.interp(0., *lids[tag][key]) for key in ("lower", "upper")]
+        pair = [np.argmin(np.where(centre, abs(theta - y) + 0.1 * abs(q[:, 0]) / r, np.inf)) for y in edges]
+        gap = np.ptp(theta[pair])
+        ratios.append(float(np.ptp(np.arctan2(after[pair, 1], after[pair, 2])) / gap) if gap > 0.1 else 1.)
+    labels = parts["LIP_SURFACES"][0][:n]
+    q = f.p[:n] - f.mouth
+    middle = (abs(q[:, 0]) < 0.15) & (abs(q[:, 1]) < 0.16) & (q[:, 2] > -0.05)
+    jaw = np.linalg.norm(coords("jawOpen") - f.p[:n], axis=1)
+    return {"blink_gap_ratio": ratios, "upper": float(jaw[middle & (labels == 1)].mean()),
+            "lower": float(jaw[middle & (labels == -1)].mean())}
+
+
 def development_meshes():
     seen = {}
     views = OUT / "views"
@@ -358,10 +392,15 @@ def development_meshes():
             entry["checks"] = {c["name"]: c["passed"] for c in record["checks"]}
             entry["failed_details"] = [c["detail"] for c in record["checks"] if not c["passed"]]
             entry["notes"] = record["notes"]
+            entry["folded_motion"] = folded_motion(face, others)
             entry["pictures"] = pictures(face, views / Path(name).stem)
         except Exception:
             entry["error"] = traceback.format_exc()[-1500:]
     report["observed"]["development"] = seen
+    folded = [e["folded_motion"] for e in seen.values() if e.get("folded_motion")]
+    check("folded_sockets_close", len(folded) >= 2 and all(max(m["blink_gap_ratio"]) < 0.25 for m in folded),
+          measured=len(folded))
+    check("folded_lips_part", bool(folded) and all(m["upper"] < 0.05 and m["lower"] > 0.15 for m in folded))
     check("development_ran", bool(seen) and all("error" not in e for e in seen.values()), count=len(seen))
 
 

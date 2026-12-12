@@ -171,24 +171,32 @@ class _Shapes:
     def brow(self, s):
         return self.f.L["BROW_L" if s > 0 else "BROW_R"]
 
+    def brow_scale(self, s):
+        # Blend eye size and interocular spacing so a
+        # large stylized eye does not drag the forehead and crown along with the brow.
+        return np.sqrt(self.f.eye_scale(s))
+
     def brow_down(self, s):
         f = self.f
-        region = f.blob(self.brow(s) + np.array([0.0, 0.05, 0.0]), (0.55, 0.42, 0.5), f.ke, f.ke)
-        return _move(region * smoothstep(-0.05, 0.12, f.side_x(s)), (-0.05 * s, -0.09 * f.ke, 0.02))
+        k = self.brow_scale(s)
+        region = f.blob(self.brow(s) + np.array([0.0, 0.05, 0.0]), (0.55, 0.42, 0.5), k, k)
+        return _move(region * smoothstep(-0.05, 0.12, f.side_x(s)), (-0.05 * s, -0.09 * k, 0.02))
 
     def brow_outer_up(self, s):
         f = self.f
-        region = f.blob(self.brow(s) + np.array([0.2 * s, 0.05, -0.05]), (0.4, 0.45, 0.5), f.ke, f.ke)
-        return _move(region * smoothstep(0.0, 0.15, f.side_x(s)), (0.0, 0.10 * f.ke, 0.0))
+        k = self.brow_scale(s)
+        region = f.blob(self.brow(s) + np.array([0.2 * s, 0.05, -0.05]), (0.4, 0.45, 0.5), k, k)
+        return _move(region * smoothstep(0.0, 0.15, f.side_x(s)), (0.0, 0.10 * k, 0.0))
 
     def browInnerUp(self):
         f = self.f
         total = self.zero.copy()
         for s in (1.0, -1.0):
             B = self.brow(s)
+            k = self.brow_scale(s)
             centre = np.array([0.36 * B[0], B[1] + 0.05, B[2]])
-            region = f.blob(centre, (0.35, 0.45, 0.5), f.ke, f.ke) * smoothstep(-0.12, 0.05, f.side_x(s))
-            total += _move(region, (-0.02 * s, 0.10 * f.ke, 0.0))
+            region = f.blob(centre, (0.35, 0.45, 0.5), k, k) * smoothstep(-0.12, 0.05, f.side_x(s))
+            total += _move(region, (-0.02 * s, 0.10 * k, 0.0))
         return total
 
     def cheekPuff(self):
@@ -204,9 +212,10 @@ class _Shapes:
     def cheek_squint(self, s):
         f = self.f
         E = f.eye(s)
-        centre = E + np.array([0.12 * s, -2.5 * f.eye_radius, 0.9 * f.eye_radius])
-        region = f.blob(centre, (0.38, 0.28, 0.4), f.ke, f.ke) * smoothstep(0.0, 0.15, f.side_x(s))
-        return _move(region, (0.0, 0.06 * f.ke, 0.02 * f.ke))
+        k = f.eye_scale(s)
+        centre = E + np.array([0.12 * s, -2.5 * f.radius(s), 0.9 * f.radius(s)])
+        region = f.blob(centre, (0.38, 0.28, 0.4), k, k) * smoothstep(0.0, 0.15, f.side_x(s))
+        return _move(region, (0.0, 0.06 * k, 0.02 * k))
 
     def sneer(self, s):
         f = self.f
@@ -228,9 +237,9 @@ class _Shapes:
             rad = np.linalg.norm(q, axis=1)
             safe_r = np.maximum(rad, 1e-9)
             front = smoothstep(0.05, 0.35, q[:, 2] / safe_r)
-            moving = smoothstep(0.0, 0.18, np.abs(turn)) * front * frame["mask"]
-            # Compensate 50% linear-blend chord dip so eyelids clear the eyeball at both 50% and 100% blink.
-            r_clear = self.f.eye_radius * (1.12 / np.maximum(np.cos(0.5 * np.clip(turn, -1.2, 1.2)), 0.78))
+            moving = smoothstep(0.0, 0.08, np.abs(turn)) * front * frame["mask"]
+            # At half blink the key interpolates along a chord. Compensate for that dip on this eye only.
+            r_clear = self.f.radius(s) * (1.015 / np.cos(0.5 * np.clip(turn, -1.2, 1.2)) ** 2)
             push = moving * np.maximum(0.0, r_clear - rad)
             if np.any(push > 1e-12):
                 moved = moved + (push / safe_r)[:, None] * q

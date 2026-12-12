@@ -804,6 +804,7 @@ void MTLComputeState::reset_state()
 {
   /* Reset Cached pipeline state. */
   this->bound_pso = nil;
+  this->last_bound_shader_uid = 0;
 
   this->compute_bindings = {};
 }

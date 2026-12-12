@@ -348,6 +348,8 @@ class DepsgraphNodeBuilder : public DepsgraphBuilder {
     uint32_t previous_eval_flags = 0;
     /* Mesh CustomData mask from the previous depsgraph. */
     DEGCustomDataMeshMasks previous_customdata_masks = {};
+    /* Delta-COW eligibility from the previous depsgraph when reusing an expanded `id_cow`. */
+    bool previous_need_full_cow_sync = true;
   };
 
  protected:

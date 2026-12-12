@@ -1,5 +1,5 @@
 {
- "captured": "2026-12-10",
+ "captured": "2026-12-12",
  "layouts": {
   "gemini": {
    "declaration_keys": [
@@ -20,6 +20,7 @@
     "interleaved-thinking-2025-05-14",
     "mid-conversation-tool-changes-2026-07-01",
     "per-turn-control-2026-07-01",
+    "prompt-caching-scope-2026-01-05",
     "thinking-token-count-2026-05-13"
    ],
    "defer_loading": [
@@ -78,8 +79,8 @@
   }
  },
  "runtime": {
-  "claude_code": "2.1.316",
-  "codex_commit": "4e260c4eff40d2988fe481a414c33b2faf0329a9",
-  "codex_version": "0.171.0"
+  "claude_code": "2.1.304",
+  "codex_commit": "d54276f512e2de462cf9e740e169334606255ff9",
+  "codex_version": "0.177.3"
  }
 }

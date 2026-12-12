@@ -108,6 +108,9 @@ void BKE_main_init_from_reference(Main &bmain, const Main &reference)
 void BKE_main_clear(Main &bmain)
 {
   BKE_main_id_name_lookup_clear(bmain);
+  /* Angelo: invalidate any generation-checked caches holding ID pointers into this Main before
+   * bulk no-main teardown bypasses individual free increments. */
+  bmain.angelo_id_free_generation.fetch_add(1, std::memory_order_release);
   /* Angelo: an open ownership span can no longer account for its document cleared as a whole
    * (BKE_angelo_id_ownership.hh). */
   blender::bke::angelo::id_ownership_note_main_cleared(&bmain);

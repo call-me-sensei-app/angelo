@@ -128,6 +128,7 @@ class MTLComputeState {
   MTLCommandBufferManager &cmd;
 
   id<MTLComputePipelineState> bound_pso = nil;
+  uint64_t last_bound_shader_uid = 0;
 
   MTLBindingCache<gpu::MTLComputeCommandEncoder> compute_bindings;
 
@@ -794,6 +795,27 @@ class MTLContext : public Context {
 
   /* Active shader specialization constants state. */
   shader::SpecializationConstants constants_state;
+  uint64_t constants_state_epoch_ = 1;
+  uint64_t last_bound_vdesc_uid_ = 0;
+
+  struct MTLRenderPSOMRUCache {
+    MTLRenderPipelineStateInstance *psi = nullptr;
+    uint64_t destroy_epoch = 0;
+    uint64_t shader_uid = 0;
+    MTLPrimitiveTopologyClass prim_type = MTLPrimitiveTopologyClassUnspecified;
+    uint64_t fb_uid = 0;
+    uint64_t fb_epoch = 0;
+    uint64_t constants_epoch = 0;
+  };
+  MTLRenderPSOMRUCache last_render_pso_;
+
+  struct MTLComputePSOMRUCache {
+    const MTLComputePipelineStateInstance *psi = nullptr;
+    uint64_t destroy_epoch = 0;
+    uint64_t shader_uid = 0;
+    uint64_t constants_epoch = 0;
+  };
+  MTLComputePSOMRUCache last_compute_pso_;
 
   void specialization_constants_set(const shader::SpecializationConstants *constants_state);
 

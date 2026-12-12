@@ -51,7 +51,18 @@ HOLDING_TOOLS = frozenset({"angelo.accept_native_preview",
                            # Stylized Hair guide curve draw tool: drag strokes, F bridge, E thicken, Esc ends.
                            "angelo.stylized_hair_draw",
                            # Stylized Hair 2D profile editor overlay: drags profile vertices live; Enter/Esc ends.
-                           "angelo.stylized_hair_profile_editor"})
+                           "angelo.stylized_hair_profile_editor",
+                           # v2.5.0 interactive 3D viewport hand tools (Esc/Enter ends, orbit/quit passes).
+                           "angelo.garment_draw_panel",
+                           "angelo.garment_sketch_folds",
+                           "angelo.garment_live_drape",
+                           "angelo.retopo_surface_draw",
+                           "angelo.puppet_pose_modal",
+                           "angelo.pose_tween_slider",
+                           "angelo.tactile_hand_feel",
+                           "angelo.anim_motion_trail_edit",
+                           "angelo.char_conform_pin_modal",
+                           "angelo.rig_transfer_joints_modal"})
 
 # Blender's auto-save waits while any modal operator runs, and the chat's input handler runs in every window that
 # shows the chat: before 1.0.6 Angelo never auto-saved with the chat open. The canvases and overlays above only

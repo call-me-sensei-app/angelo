@@ -112,6 +112,13 @@ Key                                  Type           Default  Effect
                                                              beside it (``updates_and_reports.rst``).
 ``DisableCrashReporting``            boolean        false    true: no crash dialog, report or upload; the crash log
                                                              stays in the temporary folder.
+``DeniedReadFolders``                string list    —        Folders or glob patterns (absolute or ``~``-relative) that
+                                                             Angelo's agent scripts, file tools, context folders and chat
+                                                             attachments may not read (``policy_deny_read.py``). Multiple
+                                                             managed sources union (strictly narrowing). An unusable entry
+                                                             still enforces every valid entry and stops agent chats until
+                                                             fixed. Angelo also enforces Codex and Claude Code deny-read
+                                                             rules on macOS, Windows and Linux (:doc:`script_confinement`).
 ===================================  =============  =======  ============================================================
 
 **Unusable values are never ignored.** A value of the wrong type or form is
@@ -164,7 +171,7 @@ turns off stays off; the app list is the apps all of them allow):
    * Every key that would grant, redirect or name anything is left out:
      ``ExtraCACertificates``, ``CustomEndpoints`` (an empty list too),
      ``ConsoleURL``, ``GatewayURL``, ``UpdateFeedURL``, ``Organization``,
-     ``EmailDomains``, ``ExternalApps`` and ``AdminContact``. Deliver those through one of the
+     ``EmailDomains``, ``ExternalApps``, ``DeniedReadFolders`` and ``AdminContact``. Deliver those through one of the
      managed sources above.
    * What it left out, and what was unusable in it, are said as the file's own
      (never as the organization's), on AI Providers and in Preferences' Angelo
@@ -219,8 +226,9 @@ Windows registry and Group Policy
 ---------------------------------
 
 Booleans are ``REG_DWORD`` (1 or 0), text is ``REG_SZ`` (or ``REG_EXPAND_SZ``,
-see below), and ``EmailDomains`` is ``REG_MULTI_SZ`` (or a comma-separated
-``REG_SZ``). In a ``REG_EXPAND_SZ`` value, a variable such as ``%ProgramData%``
+see below), and ``EmailDomains`` is ``REG_MULTI_SZ`` (or a comma-separated ``REG_SZ``), and
+``DeniedReadFolders`` is ``REG_MULTI_SZ`` (or a single path or JSON array in
+``REG_SZ`` / ``REG_EXPAND_SZ``). In a ``REG_EXPAND_SZ`` value, a variable such as ``%ProgramData%``
 expands only from what ``HKEY_LOCAL_MACHINE`` records: the machine environment
 (``SYSTEM\CurrentControlSet\Control\Session Manager\Environment``) and the
 system folders (``SystemRoot``, ``windir``, ``SystemDrive``, ``ProgramData``,

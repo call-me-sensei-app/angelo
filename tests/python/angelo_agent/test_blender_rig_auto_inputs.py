@@ -52,7 +52,7 @@ import rig_auto_shapes  # noqa: E402
 
 REPORT = OUT / "rig-auto-inputs.json"
 SCALE_SECONDS = 120.0   # a scaled character's whole build through the stand-in (a hang at 0.01 never ends)
-EXPECTED = 17
+EXPECTED = 20
 state = {"success": False, "checks": {}, "details": {}, "seconds": {}}
 
 
@@ -149,6 +149,11 @@ def parent_case():
     if rig is None:
         return
     check("every_parented_vertex_weighted", unweighted(obj, rig) == 0)
+    deform = {b.name for b in rig.data.bones if b.use_deform}
+    groups = {g.index for g in obj.vertex_groups if g.name in deform}
+    rows = [[g.weight for g in v.groups if g.group in groups and g.weight > 0] for v in obj.data.vertices]
+    check("all_deform_weights_normalized_and_capped",
+          all(len(row) <= 4 and abs(sum(row) - 1.0) < 2e-6 for row in rows), max(map(len, rows)))
     rig.pose.bones["root"].location = (0.0, 0.0, 0.0)
     rig.pose.bones["torso"].location = (0.0, 0.0, 0.3)   # Rigify's torso carries the body.
     bpy.context.view_layer.update()
@@ -287,6 +292,53 @@ def order_case():
           {"order": order, "result": {k: result.get(k) for k in ("rig", "refused", "error")}})
 
 
+def hinge_case():
+    """A hard seam on a centimetre mesh with split twist bones, bent a little past a right angle."""
+    from angelo_agent import rig_auto_weights
+    arm = bpy.data.objects.new("Hinge", bpy.data.armatures.new("Hinge"))
+    bpy.context.scene.collection.objects.link(arm)
+    select(arm)
+    bpy.ops.object.mode_set(mode='EDIT')
+    names = ("DEF-upper_arm.L", "DEF-upper_arm.L.001", "DEF-forearm.L", "DEF-shin.R", "DEF-thigh.R")
+    for name, start in zip(names, (-0.4, -0.2, 0.0, 0.7, 0.5)):
+        bone = arm.data.edit_bones.new(name)
+        bone.head, bone.tail = (0, start, 0), (0, start + 0.2, 0)
+    bpy.ops.object.mode_set(mode='OBJECT')
+    mesh = bpy.data.meshes.new("Elbow")
+    verts = [(3.0 * math.cos(a), y, 3.0 * math.sin(a))
+             for y in range(-10, 11) for a in np.arange(12) * math.pi / 6.0]
+    # An unrelated nearby vertex with too many groups and one with a tiny but valid weight.
+    mesh.from_pydata(verts + [(0, 0, 0), (0, 0, 2)], [(i, i + 12) for i in range(len(verts) - 12)], [])
+    obj = bpy.data.objects.new("Elbow", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    obj.scale = (0.01,) * 3
+    groups = [obj.vertex_groups.new(name=name) for name in names]
+    for g in groups:
+        g.add([len(verts)], 0.09, 'REPLACE')
+    groups[4].add([len(verts) + 1], 1e-7, 'REPLACE')
+    groups[1].add(list(range(120)), 1.0, 'REPLACE')
+    groups[2].add(list(range(120, len(verts))), 1.0, 'REPLACE')
+    mod = obj.modifiers.new("Armature", "ARMATURE")
+    mod.object, mod.use_deform_preserve_volume = arm, True
+    forearm = arm.pose.bones[names[2]]
+    forearm.rotation_mode = "XYZ"
+    forearm.rotation_euler.x = math.radians(100.0)
+    bpy.context.view_layer.update()
+
+    def longest_edge():
+        co = evaluated(obj)[:len(verts)].reshape(-1, 12, 3)
+        return float(np.linalg.norm(np.diff(co, axis=0), axis=2).max())
+
+    before = longest_edge()
+    rig_auto_weights.clean_weights(obj, arm, 1.7)
+    bpy.context.view_layer.update()
+    after = longest_edge()
+    check("hinge_spreads_the_bend", after < before * 0.6 and abs(groups[2].weight(120) - 0.5) < 1e-5,
+          {"before": before, "after": after})
+    check("isolated_vertices_keep_normalized_skin", len(mesh.vertices[-2].groups) == 4
+          and abs(groups[4].weight(len(verts) + 1) - 1.0) < 1e-6)
+
+
 def main():
     try:
         bpy.ops.preferences.addon_enable(module="rigify")
@@ -297,6 +349,7 @@ def main():
         shape_keys_case()
         parts_case()
         order_case()
+        hinge_case()
         state["success"] = len(state["checks"]) == EXPECTED and all(state["checks"].values())
     except Exception:
         state["error"] = traceback.format_exc()

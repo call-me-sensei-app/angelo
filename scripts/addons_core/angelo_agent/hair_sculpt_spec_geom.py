@@ -353,12 +353,17 @@ def store_spec_in_blend(spec, spec_sha256, audit_summary=None):
 
 
 def load_spec_from_blend(root_obj=None):
-    """Load persisted Hair Spec JSON from ``AngeloHairSpec.json`` datablock or an object's custom property."""
+    """Prefer an explicitly selected staged assembly over a previous file-based build."""
+    if root_obj is not None:
+        raw = root_obj.get('angelo_hair_spec_json')
+        if isinstance(raw, str) and raw.strip():
+            return json.loads(raw)
     txt = bpy.data.texts.get('AngeloHairSpec.json')
     if txt is not None and txt.as_string().strip():
         return json.loads(txt.as_string())
-    candidates = [root_obj] if root_obj is not None else list(bpy.data.objects)
-    for o in candidates:
+    if root_obj is not None:
+        return None
+    for o in bpy.data.objects:
         raw = o.get('angelo_hair_spec_json') if o is not None else None
         if isinstance(raw, str) and raw.strip():
             return json.loads(raw)

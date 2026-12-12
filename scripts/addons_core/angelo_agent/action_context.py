@@ -6,6 +6,8 @@ The executor supplies copies only. This module never resolves global names or
 evaluates a dependency graph; action_budget owns pre-evaluation work limits."""
 
 import math
+import re
+import weakref
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -72,6 +74,8 @@ class StagedActionContext:
                 self.owned_ids.add(staged.data)
             self.assert_staged(staged)
             self.topology_versions[staged] = 0
+        global _LAST_CONTEXT
+        _LAST_CONTEXT = weakref.ref(self)
 
     def admit_object(self, reference, staged):
         if type(reference) is not str or not reference or reference.startswith('$') or reference in self.objects:
@@ -145,6 +149,8 @@ class StagedActionContext:
         return staged
 
     def resolve(self, reference):
+        global _LAST_CONTEXT
+        _LAST_CONTEXT = weakref.ref(self)
         if type(reference) is not str:
             raise RefusalError('A native target requires a staged reference', code='VALIDATION')
         if reference in self.scene_handles:
@@ -298,12 +304,57 @@ def _edge_selection(bm, params):
 
 
 
+_STAGED_COPY_RE = re.compile(r'__angelo_copy_[0-9a-fA-F]+_')
+_LAST_CONTEXT = None
+
+
+def _live_name_map(context=None):
+    ctx = context if context is not None else (_LAST_CONTEXT() if _LAST_CONTEXT is not None else None)
+    if ctx is None:
+        return {}
+    live = ctx.extras.get('live_names') or {}
+    renames = ctx.extras.get('renames') or {}
+    mapping = {}
+    for handle, staged in ctx.objects.items():
+        try:
+            staged_name = staged.name
+        except ReferenceError:
+            continue
+        actual = renames.get(handle) or live.get(handle)
+        if actual and staged_name.startswith('__angelo_copy_'):
+            mapping[staged_name] = actual
+    return mapping
+
+
+def _scrub_staging(value, mapping):
+    """Scrub ``__angelo_copy_<hex>_`` prefixes recursively using live-name resolution first."""
+    if isinstance(value, str):
+        if '__angelo_copy_' not in value:
+            return value
+        if value in mapping:
+            return mapping[value]
+        for staged_name, actual in sorted(mapping.items(), key=lambda kv: len(kv[0]), reverse=True):
+            if staged_name in value:
+                value = value.replace(staged_name, actual)
+        return _STAGED_COPY_RE.sub('', value)
+    if isinstance(value, list):
+        return [_scrub_staging(item, mapping) for item in value]
+    if isinstance(value, tuple):
+        return [_scrub_staging(item, mapping) for item in value]
+    if isinstance(value, dict):
+        return {key: _scrub_staging(val, mapping) for key, val in value.items()}
+    return value
+
+
 def _readback(obj, operation, **extra):
-    result = {'kind': operation['kind'], 'target': operation['target'], 'object': obj.name,
+    mapping = _live_name_map()
+    name = mapping.get(obj.name, _STAGED_COPY_RE.sub('', obj.name))
+    result = {'kind': operation['kind'], 'target': operation['target'], 'object': name,
               'object_type': obj.type}
     if obj.type == 'MESH':
         result.update(_counts(obj.data))
-    result.update(extra)
+    if extra:
+        result.update(_scrub_staging(extra, mapping))
     return result
 
 

@@ -1,22 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The chat's side of its folders attached as context (``context_folder``, ``context_folder_grants``): grants, the
-manifests, the tools' dispatch.
+"""Chat-side host for attached context folders (``context_folder``, ``context_folder_grants``): grants, manifests, dispatch.
 
-* ``attach`` / ``make_working`` / ``detach``: the person's grants for this chat (``ui_context_folder``'s operator and
-  each folder card's Make working folder and Remove). A worker's chat never has one (its runtimes work on a worker's
-  copy).
-* ``labels``: each folder's name for the model, in attach order; a name two folders share gets " (2)", " (3)"...
-  The model names a folder by it (``folder``), never by a path.
-* ``observation``: the request's ``context_folders`` field (``console.submit``): each folder's path-free manifest with
-  its role (``working`` or ``reference``), built on a thread of its own and kept for ``MANIFEST_TTL`` seconds;
-  ``{"folder": name, "role": ..., "pending": true}`` while it is built. A state field, so a delta sends it only when it
-  changed and ``null`` once the last folder is removed.
-* ``start``: the controller's dispatch of ``angelo_context_folder`` (main thread): it builds the named folder's
-  ``ReadOnlyFolder`` (refusing every Angelo state folder, as the file tools do) and runs the call on a ``FolderJob``
-  thread. A chat with no folder gets an error result at once. Pictures the tool views are kept in the chat's own
-  references folder. Writes are ``context_folder_write``'s, on the working folder only.
-No bpy at import (the controller imports this module).
+* ``attach`` / ``make_working`` / ``detach``: per-chat folder grants (worker chats never have folders).
+* ``labels``: unique attach-order names (" (2)", " (3)"...); model never sees paths.
+* ``observation``: cached (``MANIFEST_TTL``) path-free manifests built on a background thread (``pending`` while building).
+* ``start``: dispatches ``angelo_context_folder`` on a ``FolderJob`` thread; viewed pictures stage in chat references;
+  writes go through ``context_folder_write`` on the working folder only. No bpy at import.
 """
 
 import os
@@ -72,8 +62,7 @@ def grants(directory):
 
 
 def worker_chat(controller):
-    """A worker's chat, on either path: a lane chat in Angelo (``remote_executor``) or one its worker hosts
-    (``chat_host``, design A′, whose store is the lead's state folder). Neither has folders (break-it S2)."""
+    """True for a worker's chat (``remote_executor`` or ``chat_host``), which never holds context folders (break-it S2)."""
     return (getattr(controller, "remote_executor", None) is not None
             or getattr(controller, "chat_host", None) is not None)
 
@@ -97,9 +86,7 @@ def summary(controller):
 
 
 def inherit(old_controller, new_controller):
-    """Carry forward ``old_controller``'s human-granted context folders onto ``new_controller`` as read-only reference
-    folders (e.g. when an External app's conversation moves to another .blend or starts a fresh chat). Emits a
-    standard reference-folder card per inherited folder so the person can see and remove each one individually."""
+    """Carry ``old_controller``'s granted folders onto ``new_controller`` as read-only reference folders with cards."""
     if old_controller is None or new_controller is None or worker_chat(old_controller) or worker_chat(new_controller):
         return 0
     store_dir = getattr(getattr(new_controller, "store", None), "directory", None)
@@ -123,13 +110,8 @@ def inherit(old_controller, new_controller):
         if callable(emit):
             for record in added:
                 folder_name = record["path"].name or str(record["path"])
-                emit("message", {
-                    "role": "system",
-                    "notice": True,
-                    "context_folder": folder_name,
-                    "context_folder_id": record["id"],
-                    **notice(ATTACHED, name=folder_name),
-                })
+                emit("message", {"role": "system", "notice": True, "context_folder": folder_name,
+                                 "context_folder_id": record["id"], **notice(ATTACHED, name=folder_name)})
             if hasattr(new_controller, "version"):
                 new_controller.version += 1
     return count
@@ -148,17 +130,23 @@ def records_with_labels(store, chat):
 
 def working(controller):
     """The working folder's label record while it may be written, else None."""
+    from . import policy_deny_read
     store = _store(controller)
     for record in labels(controller):
-        if record["working"] and store.writable(controller.state["id"], record["id"]) is not None:
+        folder = store.writable(controller.state["id"], record["id"])
+        if record["working"] and folder is not None and not policy_deny_read.denies(folder):
             return record
     return None
 
 
 def folder_of(controller):
     """The working folder, else the first readable one (None without any)."""
+    from . import policy_deny_read
     store = _store(controller)
-    return None if store is None else store.get(controller.state["id"])
+    if store is None:
+        return None
+    folder = store.get(controller.state["id"])
+    return None if folder is not None and policy_deny_read.denies(folder) else folder
 
 
 def default_record(records):
@@ -191,6 +179,9 @@ def resolve(controller, name):
     folder = store.readable(chat, chosen["id"])
     if folder is None:
         return None, "The attached folder can't be opened now; the person can attach it again"   # i18n: model-facing
+    from . import policy_deny_read
+    if policy_deny_read.denies(folder):
+        return None, policy_deny_read.TOOL_DENIED
     return chosen, folder
 
 
@@ -217,6 +208,8 @@ def attach(controller, folder):
         folder_id = store.attach(chat, folder)
         _generations[(chat, folder_id)] = uuid.uuid4().hex
     script_confinement.refresh_active_roots()
+    from . import policy_deny_read
+    policy_deny_read.open_workspace(folder)
     write_roots.on_grant_change(chat, controller=controller, grants_store=store)
     _end_stale_implicit_reads(controller)
     return folder_id
@@ -241,8 +234,7 @@ def make_working(controller, folder_id):
 
 
 def detach(controller, folder_id=None, announce=True):
-    """One folder off the chat (None: every folder). Narrowing: anyone may. When the working folder goes and another
-    becomes the working one, the chat says so (``NOW_WORKING``; break-it M3)."""
+    """Remove one folder (or all if None); announces ``NOW_WORKING`` if another becomes working (break-it M3)."""
     chat, store = controller.state["id"], grants(controller.store.directory)
     with _lock:   # First: nothing of it is delivered from here on.
         ids = [folder_id] if folder_id is not None else [record["id"] for record in store.records(chat)]
@@ -275,8 +267,7 @@ def announce_working(controller, record):
 
 
 def forget_chat(directory, chat_id):
-    """A chat deleted (to Recently Deleted): its folder grants end with it, and nothing of a read under way is
-    delivered. Restoring the chat asks for the folders again (F-4)."""
+    """Drop all folder grants and in-flight reads for a deleted chat (restoring asks again; F-4)."""
     store = grants(directory)
     with _lock:
         for record in store.records(chat_id):
@@ -358,6 +349,7 @@ def working_workspace(controller, record):
 
 def observation(controller):
     """The manifests for this request (a list, attach order), or None without a folder; refreshes stale ones."""
+    from . import policy_deny_read
     records = labels(controller)
     if not records:
         return None
@@ -367,6 +359,9 @@ def observation(controller):
         role = "working" if record["working"] else "reference"
         if folder is None:
             found.append({"folder": record["label"], "role": role, "unreadable": True})
+            continue
+        if policy_deny_read.denies(folder):
+            found.append({"folder": record["label"], "role": role, "unreadable": True, "limits": ["deny_read"]})
             continue
         key = (chat, record["id"])
         with _lock:
@@ -385,8 +380,11 @@ def observation(controller):
 
 
 def _build(entry, workspace, label):
+    from . import policy_deny_read
     try:
         value = context_folder.manifest(workspace, label)
+    except policy_deny_read.Denied:
+        value = {"folder": label, "unreadable": True, "limits": ["deny_read"]}
     except (OSError, ValueError):
         value = {"folder": label, "unreadable": True}
     with _lock:
@@ -443,8 +441,7 @@ def start(controller, call):
 # The folder cards (chat_notices) -----------------------------------------------------------------------------------
 
 def card_folder(controller, message):
-    """The label record of the folder a card names while it is attached, without touching the disk: by the card's
-    folder id, or (a card from before several folders) by its name when only one folder has it. None otherwise."""
+    """Label record of the attached folder named by a card (by folder id, or unique name for legacy cards); no disk I/O."""
     recipe = message.get("i18n")
     fields = recipe[1] if isinstance(recipe, (list, tuple)) and len(recipe) > 1 and isinstance(recipe[1], dict) else {}
     folder_id, name = message.get("context_folder_id"), fields.get("name")
@@ -456,8 +453,7 @@ def card_folder(controller, message):
 
 
 def attached_stands(controller, message=None):
-    """A card's pills are drawn while its folder is attached to this chat: from what is saved and held, never the
-    disk (asked at each redraw, on the main thread; F-5). Without ``message``: whether any folder is attached."""
+    """Whether ``message``'s folder (or any folder, if None) is currently attached, from held state only (F-5)."""
     if message is None:
         return bool(labels(controller))
     return card_folder(controller, message) is not None

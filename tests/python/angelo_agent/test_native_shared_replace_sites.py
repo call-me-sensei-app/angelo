@@ -159,6 +159,7 @@ READERS = {
     ("update_download.py", "_digest_of"): "the downloaded file its replace puts in place",
     ("usage_meter.py", "_saved"): "usage.json",
     ("worker_routing.py", "registry"): "worker-chats.json",
+    ("custom_shelves_store.py", "load_shelves"): "custom_shelves.json",
 }
 
 _FOLDER_SYNC = "Opens a folder to sync it after a replace: no file is read."

@@ -84,6 +84,7 @@ OperationNode *ComponentNode::find_operation(OperationIDKey key) const
         if (ELEM(key.opcode,
                  OperationCode::TRANSFORM_INIT,
                  OperationCode::TRANSFORM_LOCAL,
+                 OperationCode::TRANSFORM_PARENT,
                  OperationCode::TRANSFORM_EVAL,
                  OperationCode::TRANSFORM_SIMULATION_INIT,
                  OperationCode::TRANSFORM_FINAL))
@@ -188,6 +189,7 @@ OperationNode *ComponentNode::add_operation_uninitialized(OperationCode opcode,
    * drivers or modifiers). */
   constexpr int64_t kOperationsMapThreshold = 8;
 
+  BLI_assert(!is_collapsed);
   OperationNode *op_node = find_operation(opcode, name, name_tag);
   if (!op_node) {
     DepsNodeFactory *factory = type_get_factory(NodeType::OPERATION);

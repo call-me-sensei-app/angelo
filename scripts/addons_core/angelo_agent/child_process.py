@@ -291,17 +291,19 @@ class ChildProcess(subprocess.Popen):
     def __init__(self, args, keep_gui_programs=False, *, retain_job=False, _rules_applied=False, **kwargs):
         if type(retain_job) is not bool or (retain_job and keep_gui_programs):
             raise ValueError("A retained job cannot preserve unrelated GUI programs")
+        launch = None
         if not _rules_applied:   # Constructed directly (Fab's Windows browser); popen/run applied them already.
+            from . import policy_gate
             from .runtime_environment import own_runtime_rules
+            launch = policy_gate.check(args, kwargs)
             own_runtime_rules(args, kwargs, keep_path=keep_gui_programs)
-        self._retain_job = retain_job
-        self._job_lifecycle_lock = threading.RLock()
-        self._job_force_attempted = False
-        self._passive_drained_job = None
-        self._job_ready = False
-        self._job, self._keep_gui = None, keep_gui_programs
+        self._retain_job, self._job_lifecycle_lock, self._job_force_attempted = retain_job, threading.RLock(), False
+        self._passive_drained_job, self._job_ready, self._job, self._keep_gui = None, False, None, keep_gui_programs
         kwargs["creationflags"] = kwargs.get("creationflags", 0) | CREATE_NO_WINDOW | CREATE_SUSPENDED
         super().__init__(args, **kwargs)
+        if launch is not None:
+            from .policy_gate import remember
+            remember(self, launch)
         try:
             if retain_job:
                 # Publish the partial owner before attachment/resume can fail.
@@ -454,23 +456,21 @@ class ChildProcess(subprocess.Popen):
 
 
 def popen(args, *, keep_gui_programs=False, **kwargs):
-    """A ``ChildProcess`` on Windows; elsewhere ``subprocess.Popen`` (looked up per call) with UTF-8 text.
-
-    ``keep_gui_programs``: ending the child never ends a windowed program it started (a sign-in's browser); for
-    Angelo's own runtime it also keeps the person's PATH, which the browser opener needs
-    (``runtime_environment.own_runtime_rules``).
-    POSIX ``terminate()`` ends only the child itself already.
-    """
+    """``ChildProcess`` on Windows; elsewhere ``subprocess.Popen`` with UTF-8 text and policy gate."""
+    from . import policy_gate
     from .runtime_environment import own_runtime_rules
+    launch = policy_gate.check(args, kwargs)
     own_runtime_rules(args, kwargs, keep_path=keep_gui_programs)
     if os.name != "nt":
-        return subprocess.Popen(args, **_utf8(kwargs))
-    return ChildProcess(args, keep_gui_programs=keep_gui_programs, _rules_applied=True, **_utf8(kwargs))
+        return policy_gate.remember(subprocess.Popen(args, **_utf8(kwargs)), launch)
+    return policy_gate.remember(ChildProcess(args, keep_gui_programs=keep_gui_programs, _rules_applied=True, **_utf8(kwargs)), launch)
 
 
 def run(args, **kwargs):
-    """``subprocess.run`` with UTF-8 text; on Windows on a ``ChildProcess`` whose timeout ends the whole tree."""
+    """``subprocess.run`` with UTF-8 text and policy gate; on Windows uses ``ChildProcess``."""
+    from . import policy_gate
     from .runtime_environment import own_runtime_rules
+    policy_gate.check(args, kwargs)
     own_runtime_rules(args, kwargs, keep_path=False)
     if os.name != "nt":
         return subprocess.run(args, **_utf8(kwargs))

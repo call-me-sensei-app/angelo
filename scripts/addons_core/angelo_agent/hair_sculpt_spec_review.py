@@ -51,6 +51,7 @@ from angelo_agent import (  # noqa: E402,F401
     hair_sculpt_spec_refs as _srefs,
     hair_sculpt_spec_runner as runner,
     hair_sculpt_spec_visuals as _svis,
+    owned_paths,
 )
 
 
@@ -65,7 +66,6 @@ def _load_rgba(path):
 
 
 def _save_rgba(arr, path):
-    from . import owned_paths
     target = owned_paths.require_writable(Path(path))
     h, w, _ = arr.shape
     im = bpy.data.images.new('_spec_out', width=w, height=h, alpha=True)
@@ -187,7 +187,6 @@ def run_spec_cli(spec_path, mode='full'):
     base_dir = spec_file.parent
     spec_text = spec_file.read_text(encoding='utf-8')
     spec_sha256 = hashlib.sha256(spec_text.encode('utf-8')).hexdigest()
-    from . import owned_paths
     spec = json.loads(spec_text)
 
     src_blend = (base_dir / spec['source_blend']).resolve()
@@ -484,6 +483,7 @@ def run_spec_cli(spec_path, mode='full'):
         'mirror_audit': audit.get('mirror_audit'), 'id_matte_fragments': audit.get('id_matte_fragments'),
         'map_structure_fidelity': audit.get('map_structure_fidelity'),
         'hard_gates': audit.get('hard_gates'), 'native_audit': audit['native'],
+        'silhouette_fairing': audit.get('silhouette_fairing'), 'mask_warnings': audit.get('mask_warnings'),
     }, indent=2))
     hg = audit.get('hard_gates') or {}
     print('HARD_GATES:', 'PASS' if hg.get('passed') else f"FAIL {hg.get('failures')}")

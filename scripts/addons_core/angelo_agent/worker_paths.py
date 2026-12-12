@@ -23,6 +23,7 @@ before the worker starts or its chat exists, naming the folder and support code 
 import sys
 from pathlib import Path
 
+from . import private_io
 from .refusal_codes import RefusalError
 from .ui_text import n_, notice
 

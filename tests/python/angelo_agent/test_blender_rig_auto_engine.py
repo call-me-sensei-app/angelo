@@ -201,18 +201,23 @@ def chain(tag, source):
           <= ESTIMATE_RATIO[1], {"estimate_s": estimate, "elapsed_s": elapsed, "ratio": ratio})
     face = retarget._facing_turn(game_rig.role_map(source)[1], game_rig.role_map(rig)[1])   # As retarget turns it.
     worst, travel = 0.0, 0.0
+    per_role = {}
     for frame in SAMPLES:
         bpy.context.scene.frame_set(frame)
         for role in LIMBS:
             if role in roles:
                 d_src, _, _ = world_dir(source, SOURCE[role])
                 d_rig, _, _ = world_dir(rig, roles[role])
-                worst = max(worst, angle(face @ d_src, d_rig))
+                error = angle(face @ d_src, d_rig)
+                worst = max(worst, error)
+                per_role[role] = round(max(per_role.get(role, 0.0), error), 3)
             else:
                 worst = 180.0
         travel = max(travel, float(np.linalg.norm(evaluated(obj, hand) - rest_hand)))
-    check(tag + "_limbs_follow_the_source", worst < LIMB_DEGREES, {"worst_degrees": round(worst, 2),
-                                                                    "missing": [r for r in LIMBS if r not in roles]})
+    check(tag + "_limbs_follow_the_source", worst < LIMB_DEGREES and rig.get("angelo_joint_limits") and
+          all(rig.pose.bones[n].get("angelo_twist_on") for n in roles.values()
+              if "angelo_twist_on" in rig.pose.bones[n].keys()),
+          {"worst_degrees": round(worst, 2), "by_role": per_role, "missing": [r for r in LIMBS if r not in roles]})
     bpy.context.scene.frame_set(SAMPLES[0])
     check(tag + "_source_unchanged", all(source.pose.bones[n].matrix_basis == m for n, m in before.items()))
     height = max(v.co.z for v in obj.data.vertices) - min(v.co.z for v in obj.data.vertices)

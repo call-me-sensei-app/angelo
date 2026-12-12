@@ -149,8 +149,43 @@ NOT_A_GRANT = {
         "angelo.stylized_hair_mirror", "angelo.stylized_hair_outline", "angelo.stylized_hair_profile_editor",
         "angelo.stylized_hair_scissors", "angelo.stylized_hair_trace_view",
         "angelo.shape_key_batch", "angelo.shape_key_cleanup", "angelo.shape_key_sort", "angelo.shape_key_sync",
-        # v2.4.0 Profile-Free Avatar Clothing Refit (doc/angelo/clothing_refit.rst): undoable scene/mesh/pose/driver edits only.
-        "angelo.cloth_refit", "angelo.cloth_refit_clipping", "angelo.cloth_refit_export",
+        # v2.4.0 / v2.5.0 Profile-Free Avatar Clothing Refit & Multi-Layer Fit (doc/angelo/clothing_refit.rst): undoable scene/mesh/pose/driver edits only.
+        "angelo.cloth_refit", "angelo.cloth_refit_multilayer", "angelo.cloth_refit_clipping",
+        "angelo.cloth_refit_export", "angelo.cloth_refit_restore", "angelo.fabric_physics",
+        # v2.5.0 Garment Studio (doc/angelo/garment_studio.rst): undoable scene/mesh/material/modifier edits only.
+        "angelo.garment_draw_panel", "angelo.garment_sketch_folds", "angelo.garment_pattern_create",
+        "angelo.garment_sew_drape", "angelo.garment_quad_finalize", "angelo.garment_trim_shade",
+        "angelo.garment_stylized_folds", "angelo.garment_extract_patterns", "angelo.garment_pattern_edit",
+        "angelo.garment_auto_arrange", "angelo.garment_measure_ease", "angelo.garment_diagnose",
+        "angelo.garment_live_drape", "angelo.garment_flat_retopo", "angelo.garment_procedural_shell",
+        "angelo.deformable_simulate", "angelo.deformable_reset", "angelo.wrinkle_tension_maps",
+        # v2.5.0 Character Modeling Precision Pack (doc/angelo/char_precision.rst): undoable mesh/shape-key edits & read-only audit.
+        "angelo.retopo_surface_draw", "angelo.retopo_insert_loop", "angelo.retopo_extend_strip",
+        "angelo.mesh_set_flow", "angelo.mesh_flow_connect", "angelo.mesh_smart_extrude",
+        "angelo.pose_rbf_capture", "angelo.ref_board_audit", "angelo.ref_board_load_images",
+        "angelo.hair_sculpt_polish",
+        # v2.5.0 Character Conform (3D Head+Body Conform & 2D Turnaround Silhouette Fit): undoable mesh/rig/shape-key edits & read-only detection.
+        "angelo.char_conform_run", "angelo.char_conform_detect_landmarks",
+        "angelo.char_conform_restore", "angelo.char_conform_pin_modal",
+        # v2.5.0 Rig & Skinning Transfer (target-preserving donor rig, COR helpers, correctives & joint-nudge refit): undoable mesh/rig edits only.
+        "angelo.rig_transfer_run", "angelo.rig_transfer_refit", "angelo.rig_transfer_restore",
+        "angelo.rig_transfer_joints_modal", "angelo.rig_transfer_build_studio_donor",
+        # v2.5.0 Takes & Render Overrides (doc/angelo/takes.rst): undoable scene take switches & batch render.
+        "angelo.take_manage", "angelo.take_batch_render",
+        # v2.5.0 Light Mixer & Gobos/IES (doc/angelo/light_mixer.rst): undoable light-group mixing & procedural gobo nodes.
+        "angelo.light_mixer_setup", "angelo.light_mixer_push", "angelo.light_gobo_apply",
+        # v2.5.0 Animator Tactile Pack (doc/angelo/animator_pack.rst): undoable space switch, bone masks, ghost overlay,
+        # interactive 3D motion trail knot editor, live tactile hand feel, full-body puppet posing, foot planting, mirror paste & tweening.
+        "angelo.anim_space_switch", "angelo.anim_bone_mask", "angelo.anim_ghost_overlay",
+        "angelo.anim_motion_trail_edit",
+        "angelo.tactile_hand_feel", "angelo.tactile_hand_feel_apply",
+        "angelo.puppet_pose_modal", "angelo.pose_tween_slider",
+        "angelo.puppet_pose_plant_feet", "angelo.puppet_pose_fit_ground",
+        "angelo.puppet_pose_mirror", "angelo.puppet_pose_tween",
+        # v2.5.0 Volume SDF, Parametric Array, Metric UV & 2.5D Snap (doc/angelo/volume_array.rst): undoable mesh/UV/snap edits.
+        "angelo.volume_sdf_build", "angelo.parametric_array_build", "angelo.uv_real_world_scale", "angelo.snap_25d",
+        # v2.5.0 Custom Shelves & Workflow Migrator Coach (doc/angelo/shelves_migrator.rst): allowlisted non-grant shelf & pie UI.
+        "angelo.shelf_run_item", "angelo.custom_pie_open", "angelo.toggle_proportional_edit",
         # Pixel Art (2.2.0, doc/angelo/pixel_art.rst): the set-up is one Undo step on the active mesh (a UV map, a
         # texture, one material, a palette); each Pixel Pencil stroke is one native Undo step on that texture.
         "angelo.pixel_art", "angelo.pixel_paint",
@@ -170,11 +205,23 @@ NOT_A_GRANT = {
                                 "(.gpl) beside it, vouched for that call only; a path a script names is refused "
                                 "(owned_paths.require_writable), and nothing is written unless both may be"),
     **dict.fromkeys(("angelo.detail_card", "angelo.anime_card", "angelo.hand_grab_card", "angelo.shape_key_card",
-                     "angelo.stylized_hair_card", "angelo.cloth_refit_card"),
+                     "angelo.stylized_hair_card", "angelo.cloth_refit_card", "angelo.garment_studio_card",
+                     "angelo.char_precision_card", "angelo.char_conform_card", "angelo.rig_transfer_card", "angelo.takes_card", "angelo.light_mixer_card",
+                     "angelo.animator_pack_card", "angelo.volume_array_card", "angelo.shelves_migrator_card"),
                     _OPENS),   # Opens a native corner card; its controls run only undoable scene edits.
     **dict.fromkeys(("angelo.shape_key_preset_save", "angelo.shape_key_preset_load"),
                     "reads or writes a shape-key JSON preset file at the path the person chose (or a script's "
                     "confined path checked by owned_paths.require_writable); no account, consent, spend or setting"),
+    "angelo.garment_import_pattern": ("reads a DXF-AAMA or SVG 2D sewing pattern file chosen by the person in its "
+                                      "file browser and creates flat pattern meshes in the scene; no account, consent, spend or setting"),
+    "angelo.garment_export_pattern": ("writes a DXF-AAMA 2D sewing pattern file at the path the person confirmed in "
+                                      "its save browser (checked by owned_paths.require_writable); no account, consent, spend or setting"),
+    "angelo.wrinkle_export_pack": ("writes baked dynamic wrinkle PNG maps and wrinkle_pack.json into the export folder "
+                                   "the person confirmed in its file browser (checked by owned_paths.require_writable); "
+                                   "no account, consent, spend or setting"),
+    "angelo.ref_board_audit_sheet": ("writes a 5-view character pre-review audit JSON sheet to the user-chosen path "
+                                     "(checked by owned_paths.require_writable) or returns it in memory; no account, "
+                                     "consent, spend or setting"),
     "angelo.uv_inspect": ("turns on the UV editor's inspection overlay (doc/angelo/uv_inspect.rst), switching to the "
                           "UV Editing workspace when none is open (leaving Director without saving the startup "
                           "preference); reads UVs, writes no data, file, account or setting"),
@@ -464,6 +511,9 @@ NOT_GRANT_STATE = {
     "path:checkpoint-policy.json": ("the person's snapshot capture and retention settings: how much of their own "
                                     "history Angelo keeps; saved only when a human confirms (checkpoint_policy.save, "
                                     "user_confirmed) and never on a model's behalf; no permission"),
+    "custom_shelves_store.SHELVES_FILE": (
+        "declarative JSON of user custom shelves & 8-slot radial pie menu (custom_shelves.json): validated against "
+        "a closed allowlist of safe non-grant scene/card operators; grants nothing and executes no scripts"),
     "antigravity_home.FAMILY": ("the folder in the account store that holds each Gemini subscription connection's "
                                 "folder: it grants nothing itself; the sign-in mark and the CLI settings inside are "
                                 "judged by their own names (antigravity_home.MARK, path:settings.json)"),   # antigravity_home._staged_write: a unique staged name renamed over its file.
@@ -629,6 +679,7 @@ NOT_GRANT_STATE = {
         "path:.%s.%s.tmp",
         "path:.%s.tmp",
         "path:angelo_preset_",
+        "path:angelo-policy-fetch-",
     ), _N_SCRATCH),
     "path:%s.%s%s.unreadable": ("a rules file this build could not read, moved aside under a time stamp (project_rules): "
                                 "never read again, so it decides nothing"),
@@ -661,6 +712,16 @@ _X_PATH_RULE = "a name only given to a path rule (where a file would go), never 
 _FAB_CHROME_PROBE = "fab_browser_profile_session_windows.WindowsProfileLease._inactive_observation"
 NOT_STATE = {
     "rig_twist_pose.NAME": "the name of a constraint it puts on the person's armature (the posing twist limit), no file",
+    "rig_auto_limits.NAME": "the name of a bone joint-limit constraint put on the person's armature, no file",
+    **dict.fromkeys(("path:agent-runtime-release.json", "path:deformable_opt_2026_12_08.npz",
+                     "rig_transfer_studio_donor._STUDIO_BLEND"), _X_SHIPPED),
+    **dict.fromkeys(("path:/proc/sys/kernel/osrelease", "path:Codex", "path:OpenAI", "path:managed_config.toml",
+                     "path:requirements.toml", "path:settings.local.json", "policy_claude.MDM_DOMAIN",
+                     "policy_claude.MDM_FOLDER", "policy_claude.SERVER_MANAGED", "policy_claude.WSL_SYSTEM",
+                     "policy_sources.CLOUD_CACHE", "policy_sources.MDM_DOMAIN", "policy_sources.UNIX_SYSTEM"),
+                    _X_OTHER),
+    **dict.fromkeys(("garment_studio_spec.UV_METRIC_NAME", "garment_studio_spec.UV_PACKED_NAME"),
+                    "Blender mesh UV layer names (UVMap and UVMap_Packed) on authored garments, no file"),
     "bake_maps_held.OWNER_PREFIX": ("the ID property key earlier builds marked a bake's held image or node with; a "
                                     "bake removes it from a proven live ID, no file"),
     "bake_maps_aov.AOV_PREFIX": "internal Cycles shader AOV name prefix for multi-AOV PBR baking, no file",
@@ -736,6 +797,25 @@ NOT_STATE = {
         # The + menu's folded composer rows' action and feature prefix ("composer_approval"): a name, never a file.
         "chat_destinations.FOLD_PREFIX",
         "pixel_art.LAYOUT_MAP",   # The UV map Pixel Art lays its texels out on: a mesh attribute's name.
+        # v2.5.0 Garment Studio / Wrinkle Maps / Pattern Tools / Flat Retopo / Procedural Shell / Deformable Physics:
+        # Blender modifier, Geometry Nodes group, shader frame, shape key, and text-block names; never state files.
+        "deformable_solver_spec.CACHE_MOD_NAME",
+        "deformable_solver_spec.TEAR_MOD_NAME",
+        "deformable_solver_spec.TEAR_NG_NAME",
+        "garment_flat_retopo_tools.SEAM_STATUS_TEXT_NAME",
+        "garment_pattern_spec.FLAT_SK_NAME",
+        "garment_procedural_spec.BODY_MASK_MOD_NAME",
+        "garment_studio_spec.SUBSURF_MOD_NAME",
+        "garment_studio_spec.WEIGHTED_NORMAL_MOD_NAME",
+        "wrinkle_maps_spec.WRINKLE_MOD_NAME",
+        "wrinkle_maps_spec.WRINKLE_NODE_GROUP_NAME",
+        "wrinkle_maps_spec.WRINKLE_SHADER_FRAME_NAME",
+        "volume_sdf_engine.SDF_MOD_NAME",
+        "parametric_array_geonodes.ARRAY_MOD_NAME",
+        "rig_transfer_studio_donor.STUDIO_DONOR_MESH_NAME",
+        "rig_transfer_studio_donor.STUDIO_DONOR_RIG_NAME",
+        "rig_transfer_backup.TRANSFER_ARMATURE_MOD_NAME",
+        "path:_",
     ), _X_NOT_FILE),
     **dict.fromkeys((
         "fal_video.VIDEO_FILE", "hidden_copy.SUFFIX", "job_render_outputs.JPEG2000_CODESTREAM",
@@ -762,6 +842,12 @@ NOT_STATE = {
         # external_background_paths / external_background_cli: non-clobbering working copy suffix ("<stem> (Angelo copy).blend"),
         # short 0o700 blank-scene staging blend ("a.blend") and Blender's "@" atomic save suffix under the user's output folder.
         "path:).blend", "path:a.blend", "path:@",
+        # v2.5.0 dynamic wrinkle map exports, pattern SVG export, takes batch output & deformable simulation point-cache directory: user outputs, never grant state.
+        "path:%s.png",
+        "path:wrinkle_pack.json",
+        "path:angelo-sim-cache",
+        "path:angelo-takes",
+        "path:.svg",
     ), _X_OUTPUT),
     **dict.fromkeys((
         "cli_client._IDENTITY_FILE", "view_looks.MATCAP", "path:angelo_change_clock.py", "path:angelo_headless.py",
@@ -774,6 +860,9 @@ NOT_STATE = {
         "path:index.html", "path:release_notes.json", "path:api_drift.json", "path:human_base_meshes",
         "path:human_base_meshes.json", "path:base_mesh_thumbs", "path:unity_package", "path:unreal_plugin",
         "path:godot_addon", "path:update_helpers", "path:web_preview", "path:session_page", "path:modules", "path:angelo_identity.json",
+        # v2.5.0 shipped native deformable physics shared library and bundled read-only Apache-2.0 learned optimizer weights.
+        "deformable_native_bridge._LIB_PATH", "deformable_solver_utils.DEFAULT_WEIGHTS_FILENAME",
+        "path:addons_core", "path:angelo_agent", "path:native",
         "path:config.ocio", "path:release/branding/angelo/exports",
         "scatter_spec.PRESET_DIR", "path:biomes", "path:%s.angelo-biome.json",   # The shipped biome presets.
     ), _X_SHIPPED),
@@ -850,6 +939,7 @@ NOT_STATE = {
         "path:.mp4",
         "path:.part",
         "path:.png",
+        "path:.pc2",
         "path:.py",
         "path:.tmp",
         "path:.cmd",

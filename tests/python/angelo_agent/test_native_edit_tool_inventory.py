@@ -72,6 +72,16 @@ REVIEWED = {
         "notes identity, mode and dependency-graph updates; a guarded timer checks the card's mesh revision and view"),
     ('card_host.py', '_wake', 'timer', '_end_nudge'): UI,
     ('card_host.py', 'register', 'handler:load_pre', '_load_pre'): LIFECYCLE,
+    # v2.5.0 Animator Motion Trail interactive modal HUD & Pose-Space quaternion RBF runtime evaluator.
+    ('animator_trails_ghost.py', 'ANGELO_OT_anim_motion_trail_edit.invoke', 'draw', '_draw_trail_edit_hud'): DRAW,
+    ('pose_space_rbf.py', 'ensure_rbf_runtime_handler', 'handler:depsgraph_update_post', '_on_rbf_runtime_update'): (
+        "evaluates non-scripted quaternion RBF shape-key weights for authored multi-axis/multi-pose corrective entries "
+        "stored on mesh.data; never touches unrelated objects or pushes Undo steps"),
+    ('pose_space_rbf.py', 'ensure_rbf_runtime_handler', 'handler:frame_change_post', '_on_rbf_runtime_update'): (
+        "evaluates non-scripted quaternion RBF shape-key weights on frame playback for authored multi-axis/multi-pose "
+        "corrective entries stored on mesh.data; never pushes Undo steps"),
+    ('pose_space_rbf.py', 'ensure_rbf_runtime_handler', 'handler:load_pre', '_on_rbf_load_pre'): LIFECYCLE,
+    ('char_precision_ui.py', 'register', 'handler:load_post', '_on_rbf_load_post'): LIFECYCLE,
     ('card_scene.py', 'register', 'handler:undo_pre', 'before_history'): LIFECYCLE,
     ('card_scene.py', 'register', 'handler:redo_pre', 'before_history'): LIFECYCLE,
     ('card_scene.py', 'register', 'handler:undo_post', 'after_history'): LIFECYCLE,
@@ -343,6 +353,70 @@ REVIEWED = {
         "edits nothing"),
     ('hair_sculpt_tool.py', 'ANGELO_OT_stylized_hair_draw.invoke', 'draw', 'draw_mod.draw_hud'): (
         "draws the stylized hair tool's HUD text in its 3D view from the tool's own settings; edits nothing"),
+    ('garment_draw_panel.py', 'ANGELO_OT_garment_draw_panel.invoke', 'draw', '_draw_panel_3d'): (
+        "draws the garment panel corner points and outline preview in its 3D view from the tool's own state; edits nothing"),
+    ('garment_draw_panel.py', 'ANGELO_OT_garment_draw_panel.invoke', 'draw', 'draw_panel_hud'): (
+        "draws the garment panel draw tool's HUD text in its 3D view from the tool's own state; edits nothing"),
+    ('garment_fold_draw.py', 'ANGELO_OT_garment_sketch_folds.invoke', 'draw', '_draw_fold_strokes_3d'): (
+        "draws Peak (cyan) and Valley (yellow) fold sketch strokes in its 3D view from the tool's own state; edits nothing"),
+    ('garment_fold_draw.py', 'ANGELO_OT_garment_sketch_folds.invoke', 'draw', 'draw_fold_hud'): (
+        "draws the stylized fold sketch tool's HUD text in its 3D view from the tool's own state; edits nothing"),
+    ('garment_pattern_tools.py', 'install_diagnosis_overlay', 'draw', '_draw_diagnosis_3d'): (
+        "draws 3D cloth penetration markers and seam correspondence lines from cached diagnosis results; edits no scene data"),
+    ('garment_pattern_tools.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('garment_flat_retopo_maps.py', 'install_retopo_overlay', 'draw', '_draw_retopo_overlay_3d'): (
+        "draws 2D flat retopo seam status, corner anchors, and 2D-to-3D selection link markers; edits no scene data"),
+    ('garment_flat_retopo_maps.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('garment_live_drape.py', 'ANGELO_OT_garment_live_drape.invoke', 'draw', '_draw_drape_pins_3d'): (
+        "draws gold dressmaker pin markers for the active live drape session in its 3D view; edits nothing"),
+    ('garment_live_drape.py', 'ANGELO_OT_garment_live_drape.invoke', 'draw', '_draw_drape_hud'): (
+        "draws the live cloth drape modal HUD text in its 3D view from the tool's own state; edits nothing"),
+    ('tactile_hand_feel_modal.py', 'ANGELO_OT_tactile_hand_feel.invoke', 'draw', '_draw_hand_feel_3d'): (
+        "draws the tactile palm sensor ring for the active hand-feel session in its 3D view; edits nothing"),
+    ('tactile_hand_feel_modal.py', 'ANGELO_OT_tactile_hand_feel.invoke', 'draw', '_draw_hand_feel_hud'): (
+        "draws the tactile hand-feel modal HUD text in its 3D view from the tool's own state; edits nothing"),
+    ('tactile_hand_feel.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('puppet_pose_modal.py', 'ANGELO_OT_puppet_pose_modal.invoke', 'draw', '_draw_puppet_3d'): (
+        "draws the puppet pose world root ring and colored role handles in its 3D view; edits nothing"),
+    ('puppet_pose_modal.py', 'ANGELO_OT_puppet_pose_modal.invoke', 'draw', '_draw_puppet_hud'): (
+        "draws the puppet pose modal HUD text in its 3D view from the tool's own state; edits nothing"),
+    ('puppet_pose_modal.py', 'ANGELO_OT_pose_tween_slider.invoke', 'draw', '_draw_tween_hud'): (
+        "draws the viewport pose tweener HUD text in its 3D view from the tool's own state; edits nothing"),
+    ('retopo_surface_draw.py', 'ANGELO_OT_retopo_surface_draw.invoke', 'draw', '_draw_retopo_3d'): (
+        "draws the manual retopology dots and quad preview in its 3D view from the tool's own BMesh; edits nothing"),
+    ('retopo_surface_draw.py', 'ANGELO_OT_retopo_surface_draw.invoke', 'draw', 'draw_retopo_hud'): (
+        "draws the manual retopology HUD text in its 3D view from the tool's own state; edits nothing"),
+    ('ref_board_overlay.py', 'set_overlay_report', 'draw', '_draw_ref_audit_3d'): (
+        "draws 3D IN/OUT silhouette gap markers from cached audit results; reads or writes no scene data"),
+    ('ref_board_overlay.py', 'set_overlay_report', 'draw', 'draw_ref_audit_hud'): (
+        "draws 5-View Reference Audit summary HUD from cached audit results; reads or writes no scene data"),
+    ('char_conform_pin_modal.py', 'ANGELO_OT_char_conform_pin_modal.invoke', 'draw', '_draw_pin_3d'): (
+        "draws 3D landmark correspondence pins and guide lines between base and target meshes; edits nothing"),
+    ('char_conform_pin_modal.py', 'ANGELO_OT_char_conform_pin_modal.invoke', 'draw', '_draw_pin_hud'): (
+        "draws the Character Conform landmark pinning HUD pill in its 3D view; edits nothing"),
+    ('char_conform_overlay.py', 'set_conform_overlay', 'draw', '_draw_conform_hotspots_3d'): (
+        "draws 3D error hotspot markers from cached Character Conform diagnostics; reads or writes no scene data"),
+    ('char_conform_overlay.py', 'set_conform_overlay', 'draw', '_draw_conform_hud'): (
+        "draws the Character Conform error heatmap legend HUD pill in its 3D view; reads or writes no scene data"),
+    ('char_conform_overlay.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('rig_transfer_joints_modal.py', 'ANGELO_OT_rig_transfer_joints_modal.invoke', 'draw', '_draw_joints_3d'): (
+        "draws 3D draggable joint pivot handles and bone skeleton links for Rig & Skinning Transfer; edits nothing"),
+    ('rig_transfer_joints_modal.py', 'ANGELO_OT_rig_transfer_joints_modal.invoke', 'draw', '_draw_joints_hud'): (
+        "draws the Rig & Skinning Transfer joint adjustment HUD pill and 2D labels in its 3D view; edits nothing"),
+    ('conversations_ui.py', '_write_owed', 'timer', '_retry'): (
+        "retries writing a pending chat display name to disk while another instance holds the file; edits no scene data"),
+    ('garment_flat_retopo_maps.py', 'toggle_live_3d_mirror_sync', 'handler:depsgraph_update_post', '_on_depsgraph_update_post'): (
+        "user-toggled live 2D-to-3D garment mirror sync; guarded by active/busy flags and runs only when explicitly enabled"),
+    ('learn_viewport_guide.py', '_set_handlers', 'draw', '_draw_2d'): (
+        "draws the 3D Viewport Trace Guide step HUD pill in its 3D view; edits nothing"),
+    ('learn_viewport_guide.py', '_set_handlers', 'draw', '_draw_3d'): (
+        "draws 3D trace guide reference lines in its 3D view; edits nothing"),
+    ('pose_space_rbf.py', 'ensure_rbf_runtime_handler', 'handler:frame_change_pre', '_on_rbf_runtime_update'): (
+        "evaluates non-scripted pose-space RBF corrective shape-key weights on frame changes; guarded against re-entry"),
+    ('ref_board_overlay.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('animator_trails_ghost.py', 'install_ghost_overlay', 'draw', '_draw_overlay_3d'): (
+        "draws 3D onion-skin mesh ghost lines and motion-trail curves/knots from cached snapshots; edits no scene data"),
+    ('animator_trails_ghost.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
     ('hair_sculpt_tool.py', 'start', 'timer',
      'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
     # A worker merge's own import (worker_merge_allocations.MergeAllocations.importing): its blend_import handlers
@@ -448,6 +522,7 @@ REVIEWED = {
     ('hair_sculpt_inspect.py', 'set_inspect_mode', 'draw', '_draw_inspect_hud'): (
         "draws cached hair inspection HUD metrics from module state; reads no scene data during draw"),
     ('hair_sculpt_inspect.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('rig_transfer_joints_modal.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
 }
 
 
@@ -498,6 +573,38 @@ REVIEWED_MODALS = {
     ('hair_profile_editor.py', 'ANGELO_OT_stylized_hair_profile_editor'): (
         "the person's own 2D hair profile canvas editor: edits profile vertices only on their pointer drags, clicks, "
         "and keys; ends cleanly via cancel() and passes timers and window events on (overlay_passes)"),
+    ('garment_draw_panel.py', 'ANGELO_OT_garment_draw_panel'): (
+        "the person's own garment panel drawing tool: it places corners on clicks, toggles mirror on M, builds a panel "
+        "on Enter and cancels on Escape or right-click; all timers and window events pass through"),
+    ('garment_fold_draw.py', 'ANGELO_OT_garment_sketch_folds'): (
+        "the person's own stylized fold sketch tool: places Peak/Valley fold points on clicks, switches role on P/V/Tab, "
+        "toggles mirror on M, adjusts depth on [/], commits folds on Enter and cancels on Escape/right-click; timers pass"),
+    ('garment_live_drape.py', 'ANGELO_OT_garment_live_drape'): (
+        "the person's own interactive live cloth drape tool: drags cloth on LMB, smooths on Shift+LMB, pins on P, "
+        "toggles gravity/strengthen on G/S, commits on Enter and restores initial geometry on Escape"),
+    ('tactile_hand_feel_modal.py', 'ANGELO_OT_tactile_hand_feel'): (
+        "the person's own interactive tactile hand-feel tool: drags hand on LMB to auto-sense surfaces and conform "
+        "fingers live, switches mode on 1/2/3, commits on Enter and restores initial pose on Escape"),
+    ('puppet_pose_modal.py', 'ANGELO_OT_puppet_pose_modal'): (
+        "the person's own interactive full-body puppet posing tool: drags body roles on LMB, freezes/locks on F/Shift+F, "
+        "toggles hand-feel on H, commits on Enter and restores initial pose on Escape"),
+    ('puppet_pose_modal.py', 'ANGELO_OT_pose_tween_slider'): (
+        "the person's own interactive viewport pose tweener: scrubs breakdown/push/relax/blend on mouse move, "
+        "toggles overshoot on E, commits & keys on click/Enter and restores initial pose on Escape"),
+    ('char_conform_pin_modal.py', 'ANGELO_OT_char_conform_pin_modal'): (
+        "the person's own Character Conform 3D landmark pinning tool: clicks base and target points to add "
+        "correspondence pairs, toggles L/R mirror on M, solo on H, X-Ray on X, clears on C, undoes on Backspace, "
+        "saves pins on Enter and cancels cleanly on Escape/right-click; navigation and window events pass through"),
+    ('rig_transfer_joints_modal.py', 'ANGELO_OT_rig_transfer_joints_modal'): (
+        "the person's own Rig & Skinning Transfer interactive joint-pivot nudge tool: drags body/finger joint "
+        "handles on LMB, toggles L/R mirror on M, fingers on G, hand framing on F, X-Ray on X, resets on R/Shift+R, "
+        "commits and refits on Enter and cancels cleanly on Escape/right-click; navigation/window events pass through"),
+    ('retopo_surface_draw.py', 'ANGELO_OT_retopo_surface_draw'): (
+        "the person's own manual surface retopology tool: places surface dots on clicks, builds quads, relaxes on R, "
+        "toggles mirror on M, commits on Enter and cancels on Escape or right-click; timers/window events pass through"),
+    ('animator_trails_ghost.py', 'ANGELO_OT_anim_motion_trail_edit'): (
+        "the person's own interactive 3D motion trail knot editor: picks and drags keyframe knots on LMB, commits on "
+        "Enter/Space, restores original keyframes on Escape/right-click, and passes navigation/timers/quit through"),
 }
 
 

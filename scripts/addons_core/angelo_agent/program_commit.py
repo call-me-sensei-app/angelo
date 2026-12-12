@@ -241,9 +241,8 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             stage_links.commit(stage, replaced, source_map)
             from .shape_key_sync import remap_staged_drivers
             remap_staged_drivers(stage, journals, new_objects, source_map, field_journal)
-            if stage.extras.get("cloth_refit_toggles"):
-                from .cloth_refit_export import commit_staged_toggles
-                commit_staged_toggles(stage, source_map, undo_journal)
+            from . import v250_commit_hooks
+            v250_commit_hooks.apply(stage, self.scene, source_map, undo_journal)
             _adopt_names(replaced, field_journal)
             apply_renames(stage, field_journal)  # action_set RENAME, after names are adopted.
             owned_identities = capture_cleanup_identities(stage.owned_ids + list(stage.context.created_ids))
@@ -265,6 +264,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             from .program_identities import _repoint_lineart_collections
             _repoint_lineart_collections(stage, self.scene)
             link_new_objects(self, stage, new_objects, membership_journal, scope)
+            v250_commit_hooks.apply_post_link(stage, self.scene, undo_journal)
             self._apply_collection_intents(stage, membership_journal)
             verify_new_memberships(self, stage, new_objects)  # Exactly the staged collections, or a rollback.
             from .action_visibility import apply_intents

@@ -9,6 +9,35 @@ The format is checked by `scripts/angelo/changelog.py` and described in
 [the updates and reports contract](doc/angelo/updates_and_reports.rst). Add the new release at the
 top; run `python3 scripts/angelo/changelog.py export` after editing.
 
+## 2.5.0 — 2026-12-12
+Based on Blender 5.3.1.
+
+Angelo 2.5 brings character conforming, rig transfer, multi-layer clothing refit, Garment Studio physics and wrinkle maps, Character Precision retopo and pose correctives, Takes, Light Mixer, Animator Pack, Volume SDF and Arrays, Custom Shelves and GPT-6.3 Astra.
+
+### Highlights
+- Fit a character to a 3D scan or 2D turnaround and transfer donor rigs, helper bones and skin weights while keeping target topology.
+- Draft garment panels, simulate cloth and soft bodies on Metal GPU or CPU, bake dynamic wrinkle maps and fit stacked clothing layers.
+- Retopologize on surfaces with Set Flow and Smart Extrude, capture pose-space RBF correctives and audit silhouettes across 5 views.
+- Compare scene takes with non-destructive overrides, rebalance lights after rendering with Light Mixer and project procedural gobos.
+- Choose GPT-6.3 Astra on supported connections, connect DeepSeek or Qwen4 API keys and customize shelves and radial pie menus.
+
+### New
+- Character Conform wraps a clean character mesh onto a 3D sculpt or 2D turnaround while seating eyes and lashes and refitting worn clothing.
+- Transfer Rig and Skinning copies donor skeletons, helper bones, skin weights and corrective shape keys onto unrigged characters with a built-in Studio Donor and interactive joint nudging.
+- Garment Studio adds 2D flat retopology, procedural garment shells, live drape recording, fold sketching, dynamic wrinkle and tension maps and unified cloth and tetrahedral soft-body simulation.
+- Stylized Hair adds tip shaping, silhouette refinement, Pose Lock and 5-layer sculpting helpers with solo and exploded layer inspection.
+- Animator Pack adds Live Puppet Pose, Tactile Hand Feel, a Viewport Pose Tweener, Plant Feet Between Keys, Zero-Pop Space Switching, Action Layer bone masks, editable 3D motion trails, mesh ghosting and a 2D rig picker.
+- Volume, Array and Metric UV adds Geometry-Nodes Volume Builder SDF booleans, Grid, Radial, Spline and Phyllotaxis arrays, 1:1 Real-World Map Size UVs and 2.5D Surface Snap.
+- Custom Shelves and Guide lets you pin modeling, rigging and lookdev tools to custom shelves and an 8-slot radial pie menu, paired with the Workflow Migrator Coach.
+- Connect DeepSeek and Alibaba Cloud Qwen4 API keys directly alongside existing providers, and choose GPT-6.3 Astra on supported connections while existing chats keep their selected model.
+
+### Improved
+- The bundled Codex runtime is now 0.177.3. Refresh models to see the choices available to your account.
+- Interactive transform edits reuse cached dependency-graph data for faster viewport feedback.
+
+### For IT administrators
+- Organizations can now configure denied-read folder rules so coding agents cannot read or inspect protected local directories.
+
 ## 2.4.0 — 2026-12-11
 Based on Blender 5.3.1.
 

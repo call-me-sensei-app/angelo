@@ -3,13 +3,16 @@
 """Profile-Free Clothing Refit corner card (``card_host``): non-modal card over the 3D view.
 
 Auto-detects the target avatar body mesh, garment mesh, and armature from live selection, exposes
-profile-free alignment + XPBD cloth collision controls, multi-pose movement-clipping scan & repair,
-and Shape Key / avatar toggle export. Imports NO ``bpy`` and NO ``numpy`` (host-tested in LTR & RTL).
+profile-free alignment + XPBD cloth collision controls, 1-click original-shape restore, multi-pose
+movement-clipping scan & repair (with selectable pose battery & weight transfer mode inside Refit
+Options), and Shape Key / avatar toggle export. Imports NO ``bpy`` and NO ``numpy``.
 """
 
 from dataclasses import dataclass
 
 from . import card_fold, card_keep_clear as keep, card_kit as kit
+from .cloth_fabric_library import FABRIC_UI_CHOICES
+from .cloth_refit_spec import FIT_PRESET_CLEARANCE_MM
 from .ui_text import iface_, is_rtl, join, language, n_
 
 KIND = "cloth_refit"
@@ -22,18 +25,24 @@ BODY_LABEL = n_("Body: {name}")
 GARMENT_LABEL = n_("Garment: {name}")
 RIG_LABEL = n_("Rig: {name}")
 UNRIGGED_NOTE = n_("No armature on {body} — rest-pose fit and static clipping check only")
-MULTI_SELECTED_NOTE = n_("Using first 2 selected meshes")
+MULTI_SELECTED_NOTE = n_("Refit Garment fits {garment}; Fit Stacked Layers drapes all {count} selected garments.")
 SWAP_ROLES = n_("Swap Body / Garment")
+RESTORE_ORIG = n_("Restore Original")
 
 PLACEMENT_LABEL = n_("Placement")
 FIT_LABEL = n_("Fit Clearance")
-FIT_CAPTION = n_("2 / 3.5 / 7.5 mm")
+FIT_CAPTION = n_("Clearance: {mm:.1f} mm")
+FABRIC_LABEL = n_("Fabric Material")
+WEIGHT_MODE_LABEL = n_("Weight Transfer")
+POSE_BATTERY_LABEL = n_("Pose Battery")
 REFIT_OPTIONS = n_("Refit Options")
 MATCH_POSE_LABEL = n_("Match A/T rest pose")
-TRANSFER_WEIGHTS_LABEL = n_("Transfer weights (4-bone cap)")
+TRANSFER_WEIGHTS_LABEL = n_("Transfer weights (geodesic 4-bone)")
 REQUIRES_ARMATURE = n_("Requires an armature on the body")
 RIGID_TRIM_LABEL = n_("Keep buttons & trim rigid")
+SPRING_HEM_LABEL = n_("Tag loose hems for spring physics")
 REFIT_GARMENT = n_("Refit Garment")
+REFIT_MULTILAYER = n_("Fit Stacked Layers ({count})")
 
 CLIPPING_SECTION = n_("Movement Clipping")
 REPAIR_METHOD_LABEL = n_("Repair Method")
@@ -57,6 +66,18 @@ FIT_CHOICES = (
     ("STANDARD", n_("Standard")),
     ("LOOSE", n_("Loose")),
 )
+FABRIC_CHOICES = (("AUTO", n_("Auto (Saved Fabric or Fit)")),) + FABRIC_UI_CHOICES
+WEIGHT_MODE_CHOICES = (
+    ("GEODESIC", n_("Geodesic (Anti-Leak)")),
+    ("SURFACE", n_("Surface Proximity")),
+)
+POSE_CHOICES = (
+    ("STANDARD", n_("Standard (5 Poses)")),
+    ("UPPER_BODY", n_("Upper Body")),
+    ("LOWER_BODY", n_("Lower Body")),
+    ("FULL", n_("Full (7 Poses)")),
+    ("EXTENDED", n_("Extended (11 Poses)")),
+)
 FIX_CHOICES = (
     ("HYBRID", n_("Hybrid (Push + Corrective)")),
     ("REST_PUSH", n_("Push Cloth Outward")),
@@ -72,7 +93,6 @@ EXPORT_CHOICES = (
 
 INFO_KIND, WARN_KIND, ERROR_KIND, SUCCESS_KIND = "info", "warn", "error", "success"  # i18n: ui_kit_status notice kinds
 
-# Session placement & fold memory (mirrors flesh_card.SESSION so dragging stays clear of the avatar).
 SESSION = {"collapsed": None, "anchor": None}
 
 
@@ -96,6 +116,7 @@ class Snapshot:
     single_name: str = ""
     clipping_summary: str = ""
     keep_clear: tuple = keep.NOTHING
+    has_original: bool = False
 
     @property
     def ready(self):
@@ -105,15 +126,19 @@ class Snapshot:
 class ClothRefitCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"refit", "fix_clipping", "export"})
+    scene_actions = frozenset({"refit", "refit_multilayer", "restore_original", "fix_clipping", "export", "fabric_physics"})
 
     def __init__(self, source):
         self.source = source
         self.align_mode = "AUTO"
         self.fit_preset = "STANDARD"
+        self.fabric_preset = "AUTO"
+        self.weight_transfer_mode = "GEODESIC"
+        self.pose_profile = "STANDARD"
         self.match_rest_pose = True
         self.transfer_weights = True
         self.preserve_rigid_islands = True
+        self.tag_spring_chains = False
         self.fix_mode = "HYBRID"
         self.export_mode = "BOTH"
         self.sync_body_shape_keys = True
@@ -121,7 +146,7 @@ class ClothRefitCard(kit.BaseCard):
         self.refit_opts_open = False
         self.export_open = False
         self.open_choice = None
-        self.status = None   # (notice kind, title, body): card kit status contract
+        self.status = None
         self.error = ""
         self._version = 0
         self.fold = card_fold.Fold(SESSION["collapsed"])
@@ -141,10 +166,10 @@ class ClothRefitCard(kit.BaseCard):
         self.screen = state.keep_clear
         return (
             state.body_name, state.garment_name, state.armature_name, state.garment_verts,
-            state.selected_count, state.single_name, state.clipping_summary, state.keep_clear,
-            self.align_mode, self.fit_preset, self.match_rest_pose, self.transfer_weights,
-            self.preserve_rigid_islands, self.fix_mode, self.export_mode,
-            self.sync_body_shape_keys, self.mask_covered_body,
+            state.selected_count, state.single_name, state.clipping_summary, state.keep_clear, state.has_original,
+            self.align_mode, self.fit_preset, self.fabric_preset, self.weight_transfer_mode, self.pose_profile,
+            self.match_rest_pose, self.transfer_weights, self.preserve_rigid_islands, self.tag_spring_chains,
+            self.fix_mode, self.export_mode, self.sync_body_shape_keys, self.mask_covered_body,
             self.refit_opts_open, self.export_open, self.open_choice,
             self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
         )
@@ -197,9 +222,15 @@ class ClothRefitCard(kit.BaseCard):
         if not rigged:
             b.paragraph(iface_(UNRIGGED_NOTE, body=state.body_name), 11.5, kit.MUTED, leading=1.35)
         if state.selected_count > 2:
-            b.paragraph(iface_(MULTI_SELECTED_NOTE), 11.5, kit.MUTED, leading=1.3)
+            b.paragraph(
+                iface_(MULTI_SELECTED_NOTE, garment=state.garment_name, count=state.selected_count - 1),
+                11.5, kit.MUTED, leading=1.3,
+            )
         b.gap(3)
-        b.buttons([("swap_roles", None, iface_(SWAP_ROLES), "secondary", True)], align="left", size=12.0, height=28)
+        row_btns = [("swap_roles", None, iface_(SWAP_ROLES), "secondary", True)]
+        if state.has_original:
+            row_btns.append(("restore_original", None, iface_(RESTORE_ORIG), "secondary", True))
+        b.buttons(row_btns, align="left", size=12.0, height=28)
 
     def _build(self, view, scale, region_w, ui, state, folded=False):
         b = kit.Builder(view, scale, min(WIDTH * scale, region_w - 40 * scale), ui, padding=16)
@@ -220,25 +251,39 @@ class ClothRefitCard(kit.BaseCard):
             b.notice(ERROR_KIND, self.error)
             b.gap(5)
         elif self.status:
-            kind, title, body = self.status   # Named parts: translation scanner reads each one.
+            kind, title, body = self.status
             b.notice(kind, title, body)
             b.gap(5)
 
         self._build_targets(b, state, rigged)
-        b.gap(6)
+        b.gap(4)
         b.rule()
-        b.gap(6)
+        b.gap(4)
 
         _picker_label(b, PLACEMENT_LABEL)
         self._choice(b, "align_mode", ALIGN_CHOICES, self.align_mode)
-        b.gap(5)
+        b.gap(4)
         _picker_label(b, FIT_LABEL)
         self._choice(b, "fit_preset", FIT_CHOICES, self.fit_preset)
         b.gap(2)
-        b.paragraph(iface_(FIT_CAPTION), 11.5, kit.MUTED, leading=1.2)
-        b.gap(3)
+        b.paragraph(
+            iface_(FIT_CAPTION, mm=float(FIT_PRESET_CLEARANCE_MM.get(self.fit_preset, 3.5))),
+            11.5, kit.MUTED, leading=1.2,
+        )
+        b.gap(2)
         b.disclosure("toggle_refit_opts", iface_(REFIT_OPTIONS), self.refit_opts_open, size=12.5)
         if self.refit_opts_open:
+            b.gap(4)
+            _picker_label(b, FABRIC_LABEL)
+            self._choice(b, "fabric_preset", FABRIC_CHOICES, self.fabric_preset)
+            b.buttons([("fabric_physics", None, iface_("Fabric Physics"), "secondary", state.ready)], height=28)
+            b.gap(4)
+            _picker_label(b, WEIGHT_MODE_LABEL)
+            self._choice(b, "weight_transfer_mode", WEIGHT_MODE_CHOICES, self.weight_transfer_mode, enabled=rigged)
+            if rigged:
+                b.gap(4)
+                _picker_label(b, POSE_BATTERY_LABEL)
+                self._choice(b, "pose_profile", POSE_CHOICES, self.pose_profile)
             b.gap(4)
             b.toggle("match_rest_pose", None, iface_(MATCH_POSE_LABEL), self.match_rest_pose)
             b.gap(3)
@@ -250,24 +295,35 @@ class ClothRefitCard(kit.BaseCard):
             )
             b.gap(3)
             b.toggle("preserve_rigid_islands", None, iface_(RIGID_TRIM_LABEL), self.preserve_rigid_islands)
-        b.gap(5)
-        b.buttons([("refit", None, iface_(REFIT_GARMENT), "primary", state.ready)], align="left", height=34)
-        b.gap(6)
+            b.gap(3)
+            b.toggle("tag_spring_chains", None, iface_(SPRING_HEM_LABEL), self.tag_spring_chains)
+        b.gap(4)
+        fit_btns = [("refit", None, iface_(REFIT_GARMENT), "primary", state.ready)]
+        if state.selected_count >= 3:
+            fit_btns.append((
+                "refit_multilayer", None, iface_(REFIT_MULTILAYER, count=state.selected_count - 1),
+                "secondary", state.ready,
+            ))
+        b.buttons(fit_btns, align="left", height=32)
+        b.gap(4)
         b.rule()
-        b.gap(6)
+        b.gap(4)
 
         _picker_label(b, REPAIR_METHOD_LABEL)
         fix_choices = FIX_CHOICES if rigged else tuple(c for c in FIX_CHOICES if c[0] != "CORRECTIVE_KEYS")
         eff_fix = self.fix_mode if (rigged or self.fix_mode != "CORRECTIVE_KEYS") else "REST_PUSH"
         self._choice(b, "fix_mode", fix_choices, eff_fix)
-        b.gap(5)
+        b.gap(4)
         b.buttons([
             ("scan_clipping", None, iface_(SCAN_POSES if rigged else CHECK_REST), "secondary", state.ready),
             ("fix_clipping", None, iface_(REPAIR_CLIPPING), "secondary", state.ready),
-        ], align="left", height=32)
-        b.gap(6)
+        ], align="left", height=30)
+        if state.clipping_summary:
+            b.gap(3)
+            b.paragraph(state.clipping_summary, 11.5, kit.MUTED, leading=1.25)
+        b.gap(4)
         b.rule()
-        b.gap(5)
+        b.gap(4)
 
         b.disclosure("toggle_export", iface_(EXPORT_SECTION), self.export_open, size=12.5)
         if self.export_open:
@@ -281,8 +337,8 @@ class ClothRefitCard(kit.BaseCard):
             b.gap(5)
             b.buttons([("export", None, iface_(CREATE_EXPORT), "secondary", state.ready)], align="left", height=32)
 
-        b.gap(8)
-        b.buttons([("done", None, iface_(DONE), "secondary", True)])
+        b.gap(5)
+        b.buttons([("done", None, iface_(DONE), "secondary", True)], height=30)
         b.collapse_button("collapse", False)
         b.close_button("done")
         return b
@@ -291,9 +347,13 @@ class ClothRefitCard(kit.BaseCard):
         return {
             "align_mode": self.align_mode,
             "fit_preset": self.fit_preset,
+            "fabric_preset": self.fabric_preset,
+            "weight_transfer_mode": self.weight_transfer_mode,
+            "pose_profile": self.pose_profile,
             "match_rest_pose": self.match_rest_pose,
             "transfer_weights": self.transfer_weights,
             "preserve_rigid_islands": self.preserve_rigid_islands,
+            "tag_spring_chains": self.tag_spring_chains,
             "fix_mode": self.fix_mode,
             "export_mode": self.export_mode,
             "sync_body_shape_keys": self.sync_body_shape_keys,
@@ -342,6 +402,12 @@ class ClothRefitCard(kit.BaseCard):
             self.align_mode, self.open_choice = value, None
         elif action == "fit_preset":
             self.fit_preset, self.open_choice = value, None
+        elif action == "fabric_preset":
+            self.fabric_preset, self.open_choice = value, None
+        elif action == "weight_transfer_mode":
+            self.weight_transfer_mode, self.open_choice = value, None
+        elif action == "pose_profile":
+            self.pose_profile, self.open_choice = value, None
         elif action == "fix_mode":
             self.fix_mode, self.open_choice = value, None
         elif action == "export_mode":
@@ -352,6 +418,8 @@ class ClothRefitCard(kit.BaseCard):
             self.transfer_weights = not self.transfer_weights
         elif action == "preserve_rigid_islands":
             self.preserve_rigid_islands = not self.preserve_rigid_islands
+        elif action == "tag_spring_chains":
+            self.tag_spring_chains = not self.tag_spring_chains
         elif action == "sync_body_shape_keys":
             self.sync_body_shape_keys = not self.sync_body_shape_keys
         elif action == "mask_covered_body":
@@ -374,6 +442,8 @@ class ClothRefitCard(kit.BaseCard):
                 kind = INFO_KIND if action == "scan_clipping" else SUCCESS_KIND
                 body = ""
             if ok:
+                if action == "fabric_physics":
+                    self.fabric_preset = "AUTO"
                 self.status = (kind, title, body) if title else None
                 self.error = ""
             else:

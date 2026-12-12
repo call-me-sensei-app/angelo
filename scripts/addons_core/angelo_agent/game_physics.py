@@ -230,6 +230,7 @@ def _transform_paths(obj):
         return frozenset()
     from io_scene_gltf2.angelo_physics import fitting
     from .anim_channels import every_curve
+    fitting.ensure_watching(watch_animation=True)
     slot = data.action_slot
     key = (fitting.animation[0], int(data.action.session_uid) if data.action else None, slot.handle if slot else None,
            len(every_curve(data.action, slot)), len(data.nla_tracks), len(data.drivers))

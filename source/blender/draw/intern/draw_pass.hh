@@ -93,21 +93,32 @@ template<typename T,
 class SubPassVector {
  private:
   Vector<std::unique_ptr<Vector<T, block_size>>, 0> blocks_;
+  int64_t active_blocks_ = 0;
 
  public:
   void clear()
   {
-    blocks_.clear();
+    for (int64_t i = 0; i < active_blocks_; i++) {
+      blocks_[i]->clear();
+    }
+    const int64_t retain_limit = std::max<int64_t>(4, active_blocks_ * 2);
+    if (blocks_.size() > retain_limit) {
+      blocks_.resize(retain_limit);
+    }
+    active_blocks_ = 0;
   }
 
   int64_t append_and_get_index(T &&elem)
   {
     /* Do not go over the inline size so that existing members never move. */
-    if (blocks_.is_empty() || blocks_.last()->size() == block_size) {
-      blocks_.append(std::make_unique<Vector<T, block_size>>());
+    if (active_blocks_ == 0 || blocks_[active_blocks_ - 1]->size() == block_size) {
+      if (active_blocks_ == blocks_.size()) {
+        blocks_.append(std::make_unique<Vector<T, block_size>>());
+      }
+      active_blocks_++;
     }
-    return blocks_.last()->append_and_get_index(std::move(elem)) +
-           (blocks_.size() - 1) * block_size;
+    return blocks_[active_blocks_ - 1]->append_and_get_index(std::move(elem)) +
+           (active_blocks_ - 1) * block_size;
   }
 
   T &operator[](int64_t index)

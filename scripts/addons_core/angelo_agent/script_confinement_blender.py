@@ -232,12 +232,23 @@ def install_app(bpy):
             unshared_semaphores(guard.confined)
         from . import grant_guard   # Grant operators refused at the operator call in C while confined.
         guard.add_denied_operators(sorted(set(grant_guard.REGISTRY) | grant_guard.ACCOUNT_OPERATORS))
+        _apply_policy()
         return len(_native_installed) == 1
     if first:
         defer_registrars(bpy)
         gate_operators(bpy)
         install_sweeps(bpy, trusted=trusted)
+    _apply_policy()
     return first
+
+
+def _apply_policy():
+    """Load all readable organization/user deny-read rules into confinement at startup."""
+    from . import policy_deny_read
+    try:
+        policy_deny_read.apply()
+    except Exception as error:   # Never block add-on registration; runtime launch checks re-verify.
+        print("Angelo: couldn't read the deny-read policy (%s)" % type(error).__name__)
 
 
 def unshared_semaphores(confined):
@@ -305,7 +316,8 @@ def install_sweeps(bpy, package=None, *, trusted=None):
     from .strict_flag import enabled as strict_enabled   # C's flag: one atomic load, never RNA (the coordinator's (Q)).
     set_sweep(*script_confinement_sweep.blender_sweep(
         bpy, defer, is_agent_function, grant_guard.WIDENING, getattr(grant_guard, "_widens", None), preferences,
-        package or __package__, protective=(STRICT,), resync=strict_sync, protecting_now=strict_enabled))
+        package or __package__, protective=(STRICT,), resync=strict_sync, protecting_now=strict_enabled,
+        trusted_packages=("io_scene_gltf2.angelo_physics",)))
 
 
 def _installed_file_function(folders):

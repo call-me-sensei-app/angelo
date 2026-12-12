@@ -30,6 +30,7 @@ class MetalDeviceQueue : public DeviceQueue {
 
   int num_sort_partitions(int max_num_paths, uint max_scene_shaders) const override;
   bool supports_local_atomic_sort() const override;
+  bool supports_indirect_dispatch() const override;
 
   void init_execution() override;
   void load_image_info() override;
@@ -37,6 +38,11 @@ class MetalDeviceQueue : public DeviceQueue {
   bool enqueue(DeviceKernel kernel,
                const int work_size,
                const DeviceKernelArguments &args) override;
+
+  bool enqueue_indirect(DeviceKernel kernel,
+                        device_ptr work_size_ptr,
+                        device_ptr indirect_args_ptr,
+                        const DeviceKernelArguments &args) override;
 
   bool synchronize() override;
 
@@ -55,6 +61,13 @@ class MetalDeviceQueue : public DeviceQueue {
   void begin_capture();
   void end_capture();
   void prepare_resources();
+
+  bool enqueue_impl(DeviceKernel kernel,
+                    const int work_size,
+                    const DeviceKernelArguments &args,
+                    id<MTLBuffer> indirect_buf,
+                    NSUInteger indirect_offset,
+                    bool pipeline_already_updated);
 
   id<MTLComputeCommandEncoder> get_compute_encoder(DeviceKernel kernel);
   id<MTLBlitCommandEncoder> get_blit_encoder();

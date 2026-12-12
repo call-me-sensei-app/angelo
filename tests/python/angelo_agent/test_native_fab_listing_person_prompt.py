@@ -92,6 +92,7 @@ class _Chrome:
         # Offline at the browser: no name resolves, and Chrome's own background traffic is off; the fixtures arrive
         # through DevTools only.
         args = [program, '--headless=new', '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check',
+                '--use-mock-keychain', '--password-store=basic',
                 '--host-resolver-rules=MAP * ~NOTFOUND', '--disable-background-networking',
                 '--disable-component-update', '--no-pings', '--user-data-dir=' + self.profile.name,
                 '--window-size=1440,900', 'about:blank']

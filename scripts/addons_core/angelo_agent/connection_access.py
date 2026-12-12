@@ -178,7 +178,11 @@ def scope_digest(connection_id):
             return _team().binding(record).scope_digest()
         except (ValueError, RuntimeError):
             return None
-    if is_mcp(record["mode"]):
+    try:
+        mcp = is_mcp(record["mode"])
+    except ValueError:
+        mcp = False
+    if mcp:
         from . import mcp_sessions
         handle = mcp_sessions.token_handle(connection_id)
         return handle.scope_digest() if handle is not None else None

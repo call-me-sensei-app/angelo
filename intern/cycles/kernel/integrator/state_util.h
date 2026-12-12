@@ -124,10 +124,8 @@ ccl_device_forceinline void integrator_state_write_shadow_ray_self(
    * used then preserving self.object and self.prim might not be as useful, but it definitely does
    * not harm. */
 
-  INTEGRATOR_STATE_ARRAY_WRITE(
-      state, shadow_isect, INTEGRATOR_SHADOW_ISECT_SIZE - 1, object) = ray->self.object;
-  INTEGRATOR_STATE_ARRAY_WRITE(
-      state, shadow_isect, INTEGRATOR_SHADOW_ISECT_SIZE - 1, prim) = ray->self.prim;
+  INTEGRATOR_STATE_WRITE(state, shadow_ray, self_object) = ray->self.object;
+  INTEGRATOR_STATE_WRITE(state, shadow_ray, self_prim) = ray->self.prim;
 
   INTEGRATOR_STATE_WRITE(state, shadow_ray, self_light_object) = ray->self.light_object;
   INTEGRATOR_STATE_WRITE(state, shadow_ray, self_light_prim) = ray->self.light_prim;
@@ -136,10 +134,8 @@ ccl_device_forceinline void integrator_state_write_shadow_ray_self(
 ccl_device_forceinline void integrator_state_read_shadow_ray_self(
     ConstIntegratorShadowState state, ccl_private Ray *ccl_restrict ray)
 {
-  ray->self.object = INTEGRATOR_STATE_ARRAY(
-      state, shadow_isect, INTEGRATOR_SHADOW_ISECT_SIZE - 1, object);
-  ray->self.prim = INTEGRATOR_STATE_ARRAY(
-      state, shadow_isect, INTEGRATOR_SHADOW_ISECT_SIZE - 1, prim);
+  ray->self.object = INTEGRATOR_STATE(state, shadow_ray, self_object);
+  ray->self.prim = INTEGRATOR_STATE(state, shadow_ray, self_prim);
   ray->self.light_object = INTEGRATOR_STATE(state, shadow_ray, self_light_object);
   ray->self.light_prim = INTEGRATOR_STATE(state, shadow_ray, self_light_prim);
 }
@@ -543,7 +539,9 @@ ccl_device_inline void integrator_state_move(KernelGlobals kg,
   INTEGRATOR_STATE_WRITE(state, path, queued_kernel) = 0;
 
 #  ifdef __MNEE__
-  if (INTEGRATOR_STATE(to_state, path, mnee) & PATH_MNEE_SAMPLED) {
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_MNEE) &&
+      (INTEGRATOR_STATE(to_state, path, mnee) & PATH_MNEE_SAMPLED))
+  {
     const IntegratorShadowState slot = INTEGRATOR_STATE(to_state, path, mnee_shadow_state);
     integrator_state_write_mnee_shadow_owner(slot, to_state);
   }

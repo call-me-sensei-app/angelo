@@ -150,7 +150,8 @@ void MTLStateManager::set_write_mask(const GPUWriteMask value)
       (((value & GPU_WRITE_GREEN) != 0) ? MTLColorWriteMaskGreen : MTLColorWriteMaskNone) |
       (((value & GPU_WRITE_BLUE) != 0) ? MTLColorWriteMaskBlue : MTLColorWriteMaskNone) |
       (((value & GPU_WRITE_ALPHA) != 0) ? MTLColorWriteMaskAlpha : MTLColorWriteMaskNone);
-  pipeline_state.dirty_flags |= MTL_PIPELINE_STATE_PSO_FLAG;
+  pipeline_state.dirty_flags |= (MTL_PIPELINE_STATE_PSO_FLAG |
+                                 MTL_PIPELINE_STATE_DEPTHSTENCIL_FLAG);
 }
 
 static MTLCompareFunction gpu_depth_function_to_metal(GPUDepthTest depth_func)

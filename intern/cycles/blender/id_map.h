@@ -54,6 +54,11 @@ template<typename K, typename T, typename Flags = uint> class id_map {
     b_recalc.insert(id_ptr);
   }
 
+  void clear_recalc()
+  {
+    b_recalc.clear();
+  }
+
   bool check_recalc(const blender::ID *id)
   {
     return id && b_recalc.contains(id);
@@ -142,30 +147,26 @@ template<typename K, typename T, typename Flags = uint> class id_map {
 
   void post_sync(bool do_delete = true)
   {
-    map<K, T *> new_map;
-    set<T *> nodes_to_delete;
-    using TMapPair = pair<const K, T *>;
-    typename map<K, T *>::iterator jt;
-
-    for (jt = b_map.begin(); jt != b_map.end(); jt++) {
-      TMapPair &pair = *jt;
-
-      if (do_delete && used_set.find(pair.second) == used_set.end()) {
-        flags.erase(pair.second);
-        nodes_to_delete.insert(pair.second);
+    if (do_delete) {
+      set<T *> nodes_to_delete;
+      for (auto jt = b_map.begin(); jt != b_map.end();) {
+        if (used_set.find(jt->second) == used_set.end()) {
+          flags.erase(jt->second);
+          nodes_to_delete.insert(jt->second);
+          jt = b_map.erase(jt);
+        }
+        else {
+          ++jt;
+        }
       }
-      else {
-        new_map[pair.first] = pair.second;
-      }
-    }
 
-    if (!nodes_to_delete.empty()) {
-      scene->delete_nodes(nodes_to_delete);
+      if (!nodes_to_delete.empty()) {
+        scene->delete_nodes(nodes_to_delete);
+      }
     }
 
     used_set.clear();
     b_recalc.clear();
-    b_map = new_map;
   }
 
   const map<K, T *> &key_to_scene_data()

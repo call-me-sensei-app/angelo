@@ -85,6 +85,9 @@ STREAMING_OK = n_("{format}: replies stream as they are written")
 BUFFERED = n_("{format}: the server sent the whole reply at once after {seconds} s. It buffers streamed replies, which "
               "makes Angelo look frozen; turn response buffering off for this route.")
 STREAMING_UNKNOWN = n_("{format}: the reply was too short or fast to tell whether the server streams it")
+VISION_OK = n_("{format}: {model} accepts image input")
+VISION_TEXT_ONLY = n_("{format}: {model} is text-only (no image input). Viewport views and image attachments are "
+                      "turned off for it.")
 CACHE_KEY_KEPT = n_("{format}: the prompt cache key reached the model")
 CACHE_KEY_CHANGED = n_("{format}: the server changed the prompt cache key, so prompt caching may not work")
 KEY_REFUSED = n_("{format}: the server refused your key (HTTP {status}: {message}). Check the key in AI Providers, "
@@ -119,6 +122,7 @@ class Finding:
 @dataclass(frozen=True)
 class Report:
     findings: tuple
+    detected_images: tuple = ()   # ((model id, bool), ...): server-reported image support read during this check.
 
     @property
     def ok(self):
@@ -373,7 +377,8 @@ def _quiet(text):
     pass
 
 
-def check_format(opener, endpoint, format_id, key, shapes=None, context_tokens=None, progress=_quiet):
+def check_format(opener, endpoint, format_id, key, shapes=None, context_tokens=None, progress=_quiet,
+                 detected_images=None):
     """The findings for one format; a failed request ends that format's checks with its reason. ``context_tokens``:
     also check that the server keeps a request that long (``endpoint_check_context``). ``progress(text)``: told each
     step as it starts (a ``Text``), from the check's own thread."""
@@ -403,13 +408,20 @@ def check_format(opener, endpoint, format_id, key, shapes=None, context_tokens=N
     except _Failure as failure:
         findings.append(failure.finding)
     if context_tokens:
+        from . import endpoint_capabilities as capabilities
         from . import endpoint_check_context as context
         from . import endpoint_check_window as served
-        ask = served.asker(opener, endpoint, format_id, key)
+        ask = capabilities.cached_asker(served.asker(opener, endpoint, format_id, key))
         for model in endpoint.models_in(format_id):
             findings.append(context.finding(context.sender(opener, endpoint, format_id, key, model.id), format_id,
                                             model.id, context_tokens, label,
                                             lambda name=model.id: served.read(ask, name), progress))
+            vision = capabilities.read(ask, model.id)
+            if vision is not None:
+                if isinstance(detected_images, dict):
+                    detected_images[model.id] = vision
+                findings.append(Finding(OK if vision else WARNING,
+                                        Text(VISION_OK if vision else VISION_TEXT_ONLY, format=label, model=model.id)))
     return findings
 
 
@@ -424,8 +436,9 @@ def run(endpoint, key, opener=None, shapes=None, context_tokens=None, progress=_
             raise ValueError("Key rejected: this model server does not accept a key")
         key = credential_binding.clean_key(key, route=endpoint_routes.route(endpoint), endpoint=endpoint)
     opener = opener or _opener(endpoint.personal)
-    findings = []
+    findings, detected = [], {}
     for format_id, _form in endpoint.formats:
         if endpoint.models_in(format_id):
-            findings += check_format(opener, endpoint, format_id, key, shapes, context_tokens, progress)
-    return Report(tuple(findings))
+            findings += check_format(opener, endpoint, format_id, key, shapes, context_tokens, progress,
+                                     detected_images=detected)
+    return Report(tuple(findings), tuple(detected.items()))

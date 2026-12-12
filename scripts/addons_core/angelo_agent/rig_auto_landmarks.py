@@ -9,6 +9,8 @@ only where it does not (an elbow or knee inside a straight limb); the person mov
 before the rig is built. Each guess is a note, never silence.
 
 * **Groin**: the lowest height where the front silhouette closes between the legs.
+* **Bends**: where a bend is visible, two fitted centre lines locate the elbow or knee. The proportions below
+  supply the fallback on straight or ambiguous limbs.
 * **Legs** (each side): the leg's outline followed down from the groin, row by row. Hip joint above the groin by
   ``HIP_ABOVE_GROIN``; ankle where the leg's front-to-back depth has grown half way from the shin's to the foot's
   length (the joint sits in the middle of the foot's rise); heel, ball and toe tip from the foot's points; knee half
@@ -28,7 +30,8 @@ All points are in the body's frame (faces -Y, left toward +X, floor at z = 0); `
 
 import numpy as np
 
-from .rig_auto_body import Body, Silhouette
+from .rig_auto_body import Body, Silhouette, bend_pivot
+from .rig_auto_foot import toe_endpoint
 
 HIP_ABOVE_GROIN = 0.055   # of height: hip joints above the crotch (ANSUR crotch ~0.47 H; hip joint ~0.53 H)
 GROIN_FALLBACK = 0.47     # of height, when the legs never part (a long coat, a robe)
@@ -192,18 +195,18 @@ def _leg(body, sil, groin, side, out, notes, tag, legs):
         foot = ankle + np.array([[0.0, 0.05 * h, -ankle_z], [0.0, -0.1 * h, -ankle_z], [0.0, -0.1 * h, 0.0]])
     front_y = float(np.percentile(foot[:, 1], 1))
     back_y = float(np.percentile(foot[:, 1], 99))
-    tip = foot[foot[:, 1] <= front_y + 0.01 * h]
     heel = foot[foot[:, 1] >= back_y - 0.01 * h]
-    toe = np.array([_median(tip, 0, ankle[0]), front_y, float(np.clip(_median(tip, 2), 0.0, ankle_z))])
     heel_p = np.array([_median(heel, 0, ankle[0]), back_y, 0.0])
     ball_y = back_y + BALL_AT * (front_y - back_y)
     near = foot[np.abs(foot[:, 1] - ball_y) < 0.01 * h]
     ball_z = 0.5 * (float(near[:, 2].min()) + float(near[:, 2].max())) if len(near) else 0.25 * ankle_z
     ball = np.array([_median(near, 0, ankle[0]), ball_y, ball_z])
+    toe = toe_endpoint(foot, ankle, ball, front_y)
     knee_z = 0.5 * (hip[2] + ankle[2])
     ring = leg[np.abs(leg[:, 2] - knee_z) < 0.012 * h]
     knee = np.array([_median(ring, 0, 0.5 * (hip[0] + ankle[0])), _median(ring, 1, 0.5 * (hip[1] + ankle[1])),
                      knee_z])
+    knee = bend_pivot(leg, hip, ankle, knee, RING_POINTS)
     out.update({"HIP_" + tag: hip, "KNEE_" + tag: knee, "ANKLE_" + tag: ankle, "HEEL_" + tag: heel_p,
                 "BALL_" + tag: ball, "TOE_" + tag: toe})
 
@@ -267,8 +270,10 @@ def _furthest_along(points, start, direction, h):
     return np.array([_median(end, k) for k in range(3)])
 
 
-def _arm_y(body, x, z, radius):
+def _arm_y(body, x, z, radius, *, shoulder=False):
     near = body.points[(np.abs(body.points[:, 0] - x) < radius) & (np.abs(body.points[:, 2] - z) < radius)]
+    if shoulder and len(near) >= RING_POINTS:   # Chest samples on one side can outnumber the other.
+        return float(np.mean(np.percentile(near[:, 1], [5, 95])))
     return _median(near, 1)
 
 
@@ -330,10 +335,11 @@ def _arm(body, sil, groin, side, out, measures, notes, tag, legs):
         row_e = sil.row(z_extrap)
         pick = min(sh_runs, key=lambda r: 0 if r[0] <= row_e <= r[1] else min(abs(r[0] - row_e), abs(r[1] - row_e)))
         z_top_sh = max(z_top_sh, sil.z(pick[1]))
-    # Keep shoulder_z seated under the acromion/deltoid cap (not sunk into the chest on flat T-poses).
-    shoulder_z = float(np.clip(max(z_extrap, z_top_sh - 1.15 * arm_r), z_extrap - 0.5 * arm_r, z_extrap + 1.0 * arm_r))
+    # Keep a steep arm's extrapolated centreline below the deltoid cap.
+    depth = np.clip(0.5 * (clean[-1, 3] - clean[-1, 2]), arm_r, 1.5 * arm_r)
+    shoulder_z = float(min(z_extrap + arm_r, z_top_sh - depth))
     radius = 0.03 * h
-    shoulder = np.array([shoulder_x, _arm_y(body, shoulder_x, shoulder_z, radius), shoulder_z])
+    shoulder = np.array([shoulder_x, _arm_y(body, shoulder_x, shoulder_z, radius, shoulder=True), shoulder_z])
     for _ in range(2):   # The tip again, along the arm now that the shoulder is known.
         direction = tip - shoulder
         if np.linalg.norm(direction) > 0.0:
@@ -373,6 +379,7 @@ def _arm(body, sil, groin, side, out, measures, notes, tag, legs):
         else:
             notes.append("the %s wrist is placed by proportion (no narrowing between forearm and hand)" % tag)
     wrist, _ = at(wrist_f)
+    elbow = bend_pivot(above, shoulder, wrist, elbow, RING_POINTS)
     from . import rig_auto_fingers
     out.update({"SHOULDER_" + tag: shoulder, "ELBOW_" + tag: elbow, "WRIST_" + tag: wrist, "HAND_TIP_" + tag: tip})
     hand_fit = rig_auto_fingers.hand_geometry(body, wrist, tip, side)
@@ -380,9 +387,10 @@ def _arm(body, sil, groin, side, out, measures, notes, tag, legs):
         measures["hand_fit_" + tag] = hand_fit
 
 
-def _centre_y(body, z, half_width, default):
+def _centre_y(body, z, half_width, default, *, neck=False):
     ring = body.points[(np.abs(body.points[:, 2] - z) < 0.01 * body.height) & (np.abs(body.points[:, 0]) < half_width)]
-    return _median(ring, 1, default)
+    y = _median(ring, 1, default)  # Dense mouth interiors can pull the median ahead of the neck.
+    return max(y, np.percentile(ring[:, 1], 95) - half_width) if neck and len(ring) >= 8 else y
 
 
 def _head(body, sil, out, measures, notes):
@@ -411,7 +419,7 @@ def _head(body, sil, out, measures, notes):
             base_z = sil.z(row)
             break
     half = 0.5 * neck_width
-    head_base = np.array([0.0, _centre_y(body, neck_z, half, top[1]), neck_z])
+    head_base = np.array([0.0, _centre_y(body, neck_z, half, top[1], neck=True), neck_z])
     neck = np.array([0.0, _centre_y(body, base_z, 2 * half, head_base[1]), base_z])
     head_h = max(h - neck_z, 1e-6)
     head = body.points[(body.points[:, 2] > neck_z) & (body.points[:, 2] < neck_z + CHIN_SPAN * head_h)
@@ -463,8 +471,30 @@ def find(vertices, triangles, face=None, seed=0):
     for tag, side in SIDES.items():
         _leg(body, sil, groin, side, out, notes, tag, legs)
         _arm(body, sil, groin, side, out, measures, notes, tag, legs)
+    _hands(body, vertices, triangles, out, measures)
     _head(body, sil, out, measures, notes)
     missing = [m for m in MARKERS if m not in out]
     if missing:
         notes.append("not found: %s" % ", ".join(missing))
     return Landmarks(body, out, measures, notes)
+
+
+def _hands(body, vertices, triangles, out, measures):
+    """Refine only hands with a readable fan. The modal and metarig share the same measurement."""
+    from . import rig_auto_digits
+    body.hands = {}
+    for tag, side in SIDES.items():
+        wrist, middle = "WRIST_" + tag, "HAND_TIP_" + tag
+        if wrist not in out or middle not in out:
+            continue
+        hand = rig_auto_digits.measure(np.asarray(vertices), np.asarray(triangles),
+                                       body.to_world(out[wrist]), body.to_world(out[middle]), side)
+        if hand is None:
+            continue
+        hand["fingers"] = {key: tuple(body.from_world(p) for p in pair) for key, pair in hand["fingers"].items()}
+        origin = body.from_world(np.zeros(3))
+        for key in ("across", "dorsal"):
+            hand[key] = body.from_world(hand[key]) - origin
+        out[wrist] = hand["wrist"] = body.from_world(hand["wrist"])
+        out[middle] = hand["fingers"]["MIDDLE"][1]
+        body.hands[tag] = measures["hand_fit_" + tag] = hand

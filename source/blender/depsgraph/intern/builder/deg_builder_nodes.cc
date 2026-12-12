@@ -110,6 +110,7 @@
 #include "intern/depsgraph_tag.hh"
 #include "intern/depsgraph_type.hh"
 #include "intern/eval/deg_eval_copy_on_write.h"
+#include "intern/eval/deg_eval_transform_fast_lane.hh"
 #include "intern/eval/deg_eval_visibility.h"
 #include "intern/node/deg_node.hh"
 #include "intern/node/deg_node_component.hh"
@@ -161,12 +162,14 @@ IDNode *DepsgraphNodeBuilder::add_id_node(ID *id)
   IDComponentsMask previously_visible_components_mask = 0;
   uint32_t previous_eval_flags = 0;
   DEGCustomDataMeshMasks previous_customdata_masks;
+  bool previous_need_full_cow_sync = true;
   IDInfo *id_info = id_info_hash_.lookup_ptr(id->session_uid);
   if (id_info != nullptr) {
     id_cow = id_info->id_cow;
     previously_visible_components_mask = id_info->previously_visible_components_mask;
     previous_eval_flags = id_info->previous_eval_flags;
     previous_customdata_masks = id_info->previous_customdata_masks;
+    previous_need_full_cow_sync = id_info->previous_need_full_cow_sync;
     /* Tag ID info to not free the evaluated ID pointer. */
     id_info->id_cow = nullptr;
   }
@@ -174,6 +177,9 @@ IDNode *DepsgraphNodeBuilder::add_id_node(ID *id)
   id_node->previously_visible_components_mask = previously_visible_components_mask;
   id_node->previous_eval_flags = previous_eval_flags;
   id_node->previous_customdata_masks = previous_customdata_masks;
+  if (id_cow != nullptr) {
+    id_node->need_full_cow_sync.store(previous_need_full_cow_sync, std::memory_order_release);
+  }
 
   /* NOTE: Zero number of components indicates that ID node was just created. */
   const bool is_newly_created = id_node->components.is_empty();
@@ -328,6 +334,11 @@ ID *DepsgraphNodeBuilder::ensure_cow_id(ID *id_orig)
 
 void DepsgraphNodeBuilder::begin_build()
 {
+  /* Promote any pending fast-lane dirty roots BEFORE `id_node->id_cow` is moved into
+   * `id_info_hash_` and nulled below, so `id_cow->recalc` keeps `ID_RECALC_TRANSFORM` and
+   * `saved_entry_tags_` captures the promoted operations cleanly. */
+  promote_transform_fast_lane_to_entry_tags(graph_);
+
   /* Store existing evaluated versions of datablock, so we can re-use
    * them for new ID nodes. */
   for (IDNode *id_node : graph_->id_nodes) {
@@ -340,6 +351,8 @@ void DepsgraphNodeBuilder::begin_build()
     if (deg_eval_copy_is_needed(id_node->id_type) && id_node->id_orig != id_node->id_cow) {
       if (deg_eval_copy_is_expanded(id_node->id_cow)) {
         id_info.id_cow = id_node->id_cow;
+        id_info.previous_need_full_cow_sync =
+            id_node->need_full_cow_sync.load(std::memory_order_acquire);
       }
       else {
         /* This ID has not been expanded yet. Don't reuse it like already expanded IDs. */
@@ -362,6 +375,21 @@ void DepsgraphNodeBuilder::begin_build()
   for (const OperationNode *op_node : graph_->operations) {
     if (op_node->flag & DEPSOP_FLAG_NEEDS_UPDATE) {
       needs_update_operations_.append_as(op_node);
+      if (op_node->owner->is_collapsed && op_node->owner->type == NodeType::TRANSFORM) {
+        /* If a relations rebuild expands this previously-collapsed TRANSFORM component (e.g. a
+         * rigid body world or constraint was added), ensure LOCAL/PARENT/EVAL/SIMULATION_INIT
+         * also receive DEPSOP_FLAG_NEEDS_UPDATE rather than only TRANSFORM_FINAL. */
+        for (const OperationCode extra_opcode : {OperationCode::TRANSFORM_INIT,
+                                                 OperationCode::TRANSFORM_LOCAL,
+                                                 OperationCode::TRANSFORM_PARENT,
+                                                 OperationCode::TRANSFORM_EVAL,
+                                                 OperationCode::TRANSFORM_SIMULATION_INIT})
+        {
+          PersistentOperationKey key(op_node);
+          key.opcode = extra_opcode;
+          needs_update_operations_.append(std::move(key));
+        }
+      }
     }
   }
 
@@ -1163,20 +1191,33 @@ void DepsgraphNodeBuilder::build_object_transform(Object *object)
 {
   OperationNode *op_node;
   Object *ob_cow = get_cow_datablock(object);
-  const bool can_collapse = (object->parent == nullptr) && object->constraints.is_empty() &&
-                            (object->adt == nullptr) && (object->rigidbody_object == nullptr) &&
+  const bool can_collapse = object->constraints.is_empty() && (object->adt == nullptr) &&
+                            (object->rigidbody_object == nullptr) &&
                             (scene_ == nullptr || scene_->rigidbody_world == nullptr);
   if (can_collapse) {
-    /* Collapse INIT -> LOCAL -> EVAL -> SIMULATION_INIT -> FINAL into one TRANSFORM_FINAL op
-     * (saves 4 OperationNodes + 4 Relations per simple object, inline 8 B capture). */
-    op_node = add_operation_node(&object->id,
-                                 NodeType::TRANSFORM,
-                                 OperationCode::TRANSFORM_FINAL,
-                                 [ob_cow](blender::Depsgraph *depsgraph) {
-                                   BKE_object_eval_local_transform(depsgraph, ob_cow);
-                                   BKE_object_eval_uber_transform(depsgraph, ob_cow);
-                                   BKE_object_eval_transform_final(depsgraph, ob_cow);
-                                 });
+    /* Collapse INIT -> LOCAL (-> PARENT) -> EVAL -> SIMULATION_INIT -> FINAL into a single
+     * TRANSFORM_FINAL operation for simple objects (both unparented and parented). */
+    if (object->parent != nullptr) {
+      op_node = add_operation_node(&object->id,
+                                   NodeType::TRANSFORM,
+                                   OperationCode::TRANSFORM_FINAL,
+                                   [ob_cow](blender::Depsgraph *depsgraph) {
+                                     BKE_object_eval_local_transform(depsgraph, ob_cow);
+                                     BKE_object_eval_parent(depsgraph, ob_cow);
+                                     BKE_object_eval_uber_transform(depsgraph, ob_cow);
+                                     BKE_object_eval_transform_final(depsgraph, ob_cow);
+                                   });
+    }
+    else {
+      op_node = add_operation_node(&object->id,
+                                   NodeType::TRANSFORM,
+                                   OperationCode::TRANSFORM_FINAL,
+                                   [ob_cow](blender::Depsgraph *depsgraph) {
+                                     BKE_object_eval_local_transform(depsgraph, ob_cow);
+                                     BKE_object_eval_uber_transform(depsgraph, ob_cow);
+                                     BKE_object_eval_transform_final(depsgraph, ob_cow);
+                                   });
+    }
     op_node->set_as_entry();
     op_node->set_as_exit();
     op_node->owner->is_collapsed = true;

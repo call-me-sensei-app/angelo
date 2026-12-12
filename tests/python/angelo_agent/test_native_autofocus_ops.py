@@ -225,6 +225,9 @@ class ShippedFrameHandlerTests(unittest.TestCase):
         "stage_guard.py": "holds and releases a stage scene's evaluation (the sampler refuses stage scenes)",
         "pixel_art_paint.py": "drops its cached paint surfaces when their object or mesh changes (frame_change_post "
                               "too): the scene is not touched",
+        "pose_space_rbf.py": "evaluates multi-axis/multi-pose quaternion RBF corrective shape keys on frame change "
+                             "(its contract's check refuses Bake Autofocus while any scene mesh carries active "
+                             "runtime RBF entries)",
         "video_encode_child.py": "the encoder child process only (it never bakes): quits when its parent is gone",
         "render_extensions.py": "reads the lists and keeps the contracts",
         "view_motion.py": "reads the lists (counts handlers for a report)",
@@ -232,7 +235,7 @@ class ShippedFrameHandlerTests(unittest.TestCase):
     # Callbacks each module registers on a frame-change list, directly or through scene_changes.watch.
     REGISTERED = {"web_preview.py": "_on_depsgraph", "engine_link_follow.py": "_on_depsgraph",
                   "detail_frame_life.py": "on_update", "stage_guard.py": ("_before", "_observed"),
-                  "pixel_art_paint.py": "_forget"}
+                  "pixel_art_paint.py": "_forget", "pose_space_rbf.py": "_on_rbf_runtime_update"}
 
     def test_every_shipped_frame_handler_user_is_listed(self):
         found = set()

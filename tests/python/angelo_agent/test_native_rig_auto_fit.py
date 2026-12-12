@@ -129,6 +129,16 @@ class Fit(unittest.TestCase):
         measures.update(chin=points["CHIN"].copy(), groin=points["GROIN"].copy())
         return points, measures
 
+    def test_a_crown_behind_the_neck_does_not_turn_the_eyes(self):
+        points, measures = self.with_chin_and_groin()
+        still, _ = rig_auto_fit.fit(self.bones, points, measures)
+        for delta in (-.035, .02):
+            changed = dict(points, HEAD_TOP=points["HEAD_TOP"] + [0., delta, 0.])
+            fitted, _ = rig_auto_fit.fit(self.bones, changed, measures)
+            for eye in ("eye.L", "eye.R"):
+                np.testing.assert_allclose(fitted[eye], still[eye], atol=1e-8)
+            np.testing.assert_allclose(fitted["spine.006"][1], changed["HEAD_TOP"], atol=1e-8)
+
     def test_the_chin_moves_the_heads_base_and_the_groin_the_pelvis(self):
         points, measures = self.with_chin_and_groin()
         still, _ = rig_auto_fit.fit(self.bones, points, measures)

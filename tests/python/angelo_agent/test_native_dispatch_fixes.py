@@ -40,7 +40,7 @@ def ui_class(name, namespace):
     path = Path(__file__).resolve().parents[3] / "scripts/addons_core/angelo_agent/ui.py"
     if name in {"ANGELO_OT_trusted_scripts", "ANGELO_OT_set_approval"}:
         path = path.with_name("trusted_scripts_ui.py")
-    module = ast.parse(path.read_text())
+    module = ast.parse(path.read_text(encoding="utf-8"))
     definition = next(node for node in module.body if isinstance(node, ast.ClassDef) and node.name == name)
     # The operator's own body: its grant guard (only the person's click) has its own test (test_native_grant_operators).
     definition.decorator_list = [d for d in definition.decorator_list if "grant_guard" not in ast.unparse(d)]
@@ -345,7 +345,7 @@ class DispatchFixTests(unittest.TestCase):
         self.assertEqual(result["mutation_stage"], "Verify native sculpt brush")
         self.assertEqual(result["request_checkpoint"], self.controller.request_checkpoint)
         self.assertIn("Restore the request snapshot", result["recovery"])
-        self.assertNotIn("private-test-token", self.controller.store.path.read_text())
+        self.assertNotIn("private-test-token", self.controller.store.path.read_text(encoding="utf-8"))
 
     def test_immutable_recovery_metadata_survives_result_encoding_failure(self):
         from types import MappingProxyType

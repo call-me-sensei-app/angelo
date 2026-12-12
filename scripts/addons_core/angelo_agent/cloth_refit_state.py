@@ -8,7 +8,7 @@ Lazy-imports ``numpy`` so non-simulation callers stay lightweight. Uses zero ``a
 import hashlib
 import math
 
-from .cloth_refit_spec import ORIG_COORDS_ATTR, ORIG_FP_PROP, REFIT_KEY_PROP
+from .cloth_refit_spec import ORIG_COORDS_ATTR, ORIG_FP_PROP, REFIT_KEY_PROP, REFIT_KEYS_MAP_PROP
 
 _DEFORM_ONLY_MODIFIERS = frozenset({
     "ARMATURE", "CAST", "CORRECTIVE_SMOOTH", "CURVE", "DISPLACE", "HOOK",
@@ -134,10 +134,21 @@ def read_mesh_rest_coords(garment_obj):
     return buf.reshape(n, 3).astype(np.float64)
 
 
+def get_managed_refit_keys(garment_obj):
+    """Return set of refit-managed shape key names recorded across avatars on ``garment_obj.data``."""
+    raw = garment_obj.data.get(REFIT_KEYS_MAP_PROP)
+    names = set()
+    if raw:
+        names.update(s for s in str(raw).split("\n") if s)
+    tracked = garment_obj.data.get(REFIT_KEY_PROP)
+    if tracked:
+        names.add(str(tracked))
+    return names
+
+
 def is_refit_export_key_name(garment_obj, kb_name):
     """True if ``kb_name`` is a refit-managed export shape key (``Refit_*`` or tracked export key)."""
-    tracked = garment_obj.data.get(REFIT_KEY_PROP)
-    if tracked and kb_name == str(tracked):
+    if kb_name in get_managed_refit_keys(garment_obj):
         return True
     return kb_name.startswith("Refit_")
 
@@ -231,10 +242,21 @@ def write_original_coords(garment_obj, orig_co, *, refitted_co=None):
         mesh[ORIG_FP_PROP] = coords_fingerprint(refitted_co)
 
 
+def refresh_original_coords_fingerprint(garment_obj):
+    """Refresh stored refit fingerprint after Angelo's own clipping/export edits so re-refit stays drift-free."""
+    mesh = garment_obj.data
+    if mesh.attributes.get(ORIG_COORDS_ATTR) is not None and ORIG_FP_PROP in mesh:
+        mesh[ORIG_FP_PROP] = coords_fingerprint(effective_garment_local_coords(garment_obj))
+
+
 def mark_refit_export_key(garment_obj, key_name):
-    """Record or clear the refit-managed export shape key name on ``garment_obj.data``."""
+    """Record or clear the active refit-managed export shape key while preserving multi-avatar key history."""
     if key_name:
-        garment_obj.data[REFIT_KEY_PROP] = str(key_name)
+        k = str(key_name)
+        garment_obj.data[REFIT_KEY_PROP] = k
+        known = get_managed_refit_keys(garment_obj)
+        known.add(k)
+        garment_obj.data[REFIT_KEYS_MAP_PROP] = "\n".join(sorted(known))
     elif REFIT_KEY_PROP in garment_obj.data:
         del garment_obj.data[REFIT_KEY_PROP]
 
@@ -322,3 +344,42 @@ def resolve_export_coords(garment_obj, kname, original_key):
     else:
         orig_co = basis_co.copy()
     return orig_co, refitted_co
+
+
+def add_rest_delta_to_garment(garment_obj, delta_local):
+    """Apply rest-space displacement cleanly, preserving Basis when an active ``Refit_*`` key is live."""
+    import numpy as np
+
+    n = len(garment_obj.data.vertices)
+    if len(delta_local) != n or n == 0:
+        return
+    if not np.all(np.isfinite(delta_local)):
+        raise ValueError("Non-finite rest-space clipping correction")
+
+    stored_fp = garment_obj.data.get(ORIG_FP_PROP)
+    fp_was_valid = bool(stored_fp) and (str(stored_fp) == coords_fingerprint(effective_garment_local_coords(garment_obj)))
+
+    active_refit = find_active_refit_key(garment_obj)
+    if active_refit is not None:
+        scale = 1.0 / max(float(active_refit.value), 0.5)
+        write_key_block_coords(active_refit, read_key_block_coords(active_refit, n) + delta_local * scale)
+        garment_obj.data.update()
+        if fp_was_valid:
+            garment_obj.data[ORIG_FP_PROP] = coords_fingerprint(effective_garment_local_coords(garment_obj))
+        return
+
+    keys = getattr(garment_obj.data, "shape_keys", None)
+    if keys is not None and len(keys.key_blocks) >= 1:
+        for kb in keys.key_blocks:
+            if kb.name == "Original_Fit":
+                continue
+            write_key_block_coords(kb, read_key_block_coords(kb, n) + delta_local)
+    co = np.empty(n * 3, dtype=np.float32)
+    garment_obj.data.vertices.foreach_get("co", co)
+    flat = (co.reshape(n, 3).astype(np.float64) + delta_local).astype(np.float32).ravel()
+    if not np.all(np.isfinite(flat)):
+        raise ValueError("Non-finite garment coordinates after rest-space clipping correction")
+    garment_obj.data.vertices.foreach_set("co", flat)
+    garment_obj.data.update()
+    if fp_was_valid:
+        garment_obj.data[ORIG_FP_PROP] = coords_fingerprint(effective_garment_local_coords(garment_obj))

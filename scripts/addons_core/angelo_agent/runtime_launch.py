@@ -33,7 +33,7 @@ def child_environment(mode, api_key=""):
     env = runtime_environment.inherited(os.environ)
     # The app sets these per child; an inherited copy under any spelling is dropped.
     for suffix in ("XAI_API_KEY", "MINIMAX_API_KEY", "MINIMAX_PLAN_KEY", "KIMI_API_KEY", "KIMI_CODE_KEY",
-                   "GEMINI_API_KEY", "TEAM_GRANT_KEY", "ENDPOINT_KEY"):
+                   "DEEPSEEK_API_KEY", "QWEN_API_KEY", "GEMINI_API_KEY", "TEAM_GRANT_KEY", "ENDPOINT_KEY"):
         product_env.clear(suffix, env)
     # Angelo's own secrets (``*_SECRET``: the cache-key secrets) reach no child, whose shell tools could read them.
     for name in [name for name in env if name.upper().startswith(_PRODUCT) and name.upper().endswith("SECRET")]:
@@ -221,7 +221,7 @@ def _codex_command(executable, mode, state_dir, reuse_login, connection_id, api_
         "features.code_mode_host": "true", "features.code_mode_only": "false",
         "features.sleep_tool": "false", "features.tool_suggest": "false",
         "features.remote_plugin": "false", "features.multi_agent": "false", "features.multi_agent_v2": "false",
-        "features.goals": "false", "tools.view_image": "false", "features.view_image": "false",
+        "features.goals": "false", "features.view_image": "false",
         # Codex snapshots the person's login shell (``bash -lc``, measured on Ubuntu 24.04) for its shell tools, which
         # Angelo turns off: the snapshot would only start a program nothing uses.
         "features.shell_snapshot": "false",
@@ -240,6 +240,9 @@ def _codex_command(executable, mode, state_dir, reuse_login, connection_id, api_
         "otel.log_user_prompt": "false", "otel.log_agent_responses": "false", "otel.log_guardian_assessments": "false",
         "features.memories": "false", "memories.generate_memories": "false", "memories.use_memories": "false",
         "history.persistence": '"none"', "approvals_reviewer": '"user"', "project_root_markers": "[]",
+        # No workspace AGENTS.md reaches Codex's own sandbox (which Windows refuses under deny-read rules;
+        # Angelo enforces deny-read rules across its own tools instead).
+        "project_doc_max_bytes": "0",
         "features.apps": "false", "features.plugins": "false", "features.hooks": "false",
         "features.browser_use": "false", "features.computer_use": "false", "features.in_app_browser": "false",
         "features.image_generation": "false", "features.skill_search": "false",
@@ -263,6 +266,12 @@ def _codex_command(executable, mode, state_dir, reuse_login, connection_id, api_
         # the next one. Off by default; set so a person's own config.toml can't turn it on for Angelo's threads.
         "features.instant_interrupt": "false",
     }
+    if bundled_runtime:
+        # Angelo handles questions in chat. It has no handler for Codex's requestUserInput RPC.
+        overrides["tools.experimental_request_user_input.enabled"] = "false"
+    else:
+        # Older personal CLIs also read the former tools switch. The 0.177.3 runtime only reads features.view_image.
+        overrides["tools.view_image"] = "false"
     from . import context_rebase
     try:
         billing = billing_kind(mode)

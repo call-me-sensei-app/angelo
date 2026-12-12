@@ -111,6 +111,7 @@ Refusal Folders::judge_impl(const std::string &path,
     return Refusal::Private;
   }
 #endif
+  const bool check_policy = policy_roots.size() > 0;
   std::optional<Identity> file;
   std::vector<Identity> chain;
   if (trace.resolved_ancestors) {
@@ -118,7 +119,7 @@ Refusal Folders::judge_impl(const std::string &path,
     file = trace.resolved_ancestors->entry;
   }
   else {
-    chain = ancestors(*resolved, check_startup ? &file : nullptr, trace.git,
+    chain = ancestors(*resolved, (check_startup || check_policy) ? &file : nullptr, trace.git,
                       check_startup ? &trace.parent : nullptr, trace.write_info);
   }
   const bool puts_here = write && (change == Change::Moved || change == Change::Linked);
@@ -173,6 +174,12 @@ Refusal Folders::judge_impl(const std::string &path,
   else if (private_roots.holds(*resolved, chain) || families.holds(*resolved)) {
     return Refusal::Private;
   }
+  /* A deny-read rule: any access, inside an open folder too, and no link aimed into or above a denied folder. */
+  if (policy_roots.holds(*resolved, chain, file) || policy_globs.holds(*resolved) ||
+      (link_target && policy_roots.above(*resolved)))
+  {
+    return Refusal::Policy;
+  }
   if (link_target &&
       (private_roots.above(*resolved) || startup_roots.above(*resolved) || os_startup_roots.above(*resolved) ||
        tool_roots.above(*resolved)))
@@ -180,7 +187,7 @@ Refusal Folders::judge_impl(const std::string &path,
     return Refusal::Private;
   }
   if (write && (use == PathUse::WriterFolder || intent == WriteIntent::RemoveTree) &&
-      (private_roots.above(*resolved) || families.parent_within(*resolved)))
+      (private_roots.above(*resolved) || policy_roots.above(*resolved) || families.parent_within(*resolved)))
   {
     return Refusal::Private;
   }
@@ -237,6 +244,7 @@ Refusal Folders::place(const std::string &path,
     }
     return resolve_reached_network ? Refusal::Network : Refusal::Private;
   }
+  const bool check_policy = policy_roots.size() > 0;
   std::optional<Identity> file;
   std::vector<Identity> chain;
   if (trace.resolved_ancestors) {
@@ -244,7 +252,7 @@ Refusal Folders::place(const std::string &path,
     file = trace.resolved_ancestors->entry;
   }
   else {
-    chain = ancestors(*resolved, check_startup ? &file : nullptr, nullptr,
+    chain = ancestors(*resolved, (check_startup || check_policy) ? &file : nullptr, nullptr,
                       check_startup ? &trace.parent : nullptr);
   }
   std::optional<std::string> open = chat_parents.child_holding(*resolved, chat_key);
@@ -263,6 +271,11 @@ Refusal Folders::place(const std::string &path,
   }
   else if (private_roots.holds(*resolved, chain) || families.holds(*resolved)) {
     return Refusal::Private;
+  }
+  if (policy_roots.holds(*resolved, chain, file) || policy_globs.holds(*resolved) ||
+      (link_target && policy_roots.above(*resolved)))
+  {
+    return Refusal::Policy;
   }
   if (link_target &&
       (private_roots.above(*resolved) || startup_roots.above(*resolved) || os_startup_roots.above(*resolved) ||

@@ -36,7 +36,7 @@ from .validation_spec import MODIFIER_PROPERTIES
 from . import action_bones_spec as bone_spec
 from . import particle_rules
 from . import anim_spec, anim_structure_spec, hand_grab_spec
-from . import node_edit_spec, derived_everyday, shape_key_spec, action_anime_spec as _anime, cloth_refit_spec as _cloth_refit
+from . import node_edit_spec, derived_everyday, shape_key_spec, action_anime_spec as _anime, cloth_refit_spec as _cloth_refit, action_v250_registry as _v250
 from .program_names import created_name
 
 DEFAULT_PRIMITIVE_NAME = "Angelo Primitive"
@@ -79,10 +79,12 @@ TRANSFORM_KEEPS = frozenset({"modifier_add", "modifier_configure", "material_pri
 # (transforms, parents, constraints, keyframes, mesh edits) may change them, and
 # so may modifiers (the check reads evaluated bounds once there is one).
 DIMENSIONS_KEEPS = frozenset({"material_principled", "shader_nodes", "material_assign", "material_pbr_preset"}) | _UV_EDITS
-MODIFIER_KEEPS = _ALL_KINDS - {"modifier_configure", "modifier_remove", "modifier_apply", "operator_run"}
+MODIFIER_KEEPS = _ALL_KINDS - {"modifier_configure", "modifier_remove", "modifier_apply", "operator_run", "rig_transfer"}
 # Kinds that change a modifier stack's membership or order.
 STACK_EDITS = frozenset({"modifier_add", "modifier_remove", "modifier_move", "modifier_apply", "geometry_nodes",
-                         "armature_bind"})
+                         "armature_bind", "deformable_physics_sim", "garment_procedural_shell", "garment_sew_drape",
+                         "garment_stylized_folds", "garment_trim_shade", "parametric_array_build", "volume_sdf_build",
+                         "wrinkle_tension_maps", "rig_transfer"})
 # A stack check survives later kinds that keep membership and order; removals,
 # applies and moves keep removed names absent, so an absent-only check merges.
 STACK_KEEPS = _ALL_KINDS - STACK_EDITS - {"operator_run"}
@@ -91,11 +93,13 @@ MEMBERSHIP_KEEPS = _ALL_KINDS
 # A curve's splines and points: only another curve_points or an operator may change them.
 CURVE_KEEPS = _ALL_KINDS - {"curve_points", "operator_run"}
 # A UV layer stays present and finite under every kind but a topology edit.
-UV_KEEPS = _ALL_KINDS - _MESH_EDITS - {"modifier_apply", "object_join", "operator_run"}
+UV_KEEPS = _ALL_KINDS - _MESH_EDITS - {"modifier_apply", "object_join", "operator_run", "garment_quad_finalize",
+                                       "garment_flat_retopo", "garment_procedural_shell", "garment_pattern_tools",
+                                       "garment_sew_drape", "garment_trim_shade", "volume_sdf_build"}
 # Key checks read the active Action: a new key or a push-down changes what they see, as do
 # structural key edits, pasted keys, another Action and layer edits (keyed shape_key_batch is checked in _keeps).
 KEYS_KEEPS = _ALL_KINDS - {"keyframe_insert", "nla_push_down", "keyframe_edit", "keyframe_copy", "action_set",
-                           "anim_layer"}
+                           "anim_layer", "anim_space_switch", "puppet_body_pose", "tactile_hand_feel"}
 NLA_KEEPS = _ALL_KINDS - {"keyframe_insert", "property_keyframe", "keyframe_copy", "action_set", "nla_edit",
                           "nla_push_down", "anim_layer"}
 # An F-Curve modifier: its own channel's modifiers, or the channel itself, may change.
@@ -105,25 +109,28 @@ FMODIFIER_KEEPS = _ALL_KINDS - {"fcurve_modifier", "keyframe_edit", "keyframe_co
 MARKER_KEEPS = _ALL_KINDS
 # operator_run and bulk shape key / clothing refit operations drop earlier shape_key checks they could falsify.
 SHAPE_KEY_KEEPS = _ALL_KINDS - {"operator_run", "shape_key_sync", "shape_key_cleanup", "shape_key_batch",
-                                "cloth_refit_avatar", "cloth_refit_clipping_fix", "cloth_refit_export_toggle"}
+                                "cloth_refit_avatar", "cloth_refit_multilayer",
+                                "cloth_refit_clipping_fix", "cloth_refit_export_toggle"} - _v250.V250_SHAPE_KEY_DROPS
 # Slot contents and per-face material indexes: material/shader assignments and
 # topology edits may change them.
 MATERIAL_KEEPS = frozenset({"transform", "parent_set", "constraint_add", "keyframe_insert", "modifier_add",
                             "modifier_configure", "geometry_nodes", "camera_configure", "light_configure",
                             "property_set"}) | _UV_EDITS
-PARENT_KEEPS = _ALL_KINDS - {"parent_set", "armature_bind"}
+PARENT_KEEPS = _ALL_KINDS - {"parent_set", "armature_bind", "rig_transfer"}
 # No other kind writes an allow-listed setting; a later property_set on the
 # same owner merges into the earlier check (later values win).
-PROPERTY_KEEPS = _ALL_KINDS - {"operator_run"}
+PROPERTY_KEEPS = _ALL_KINDS - {"operator_run", "scene_take_manage", "light_mixer_adjust", "light_gobo_ies"}
 # A constraint's settings: only another configure of the same object may change them.
-CONSTRAINT_KEEPS = _ALL_KINDS - {"constraint_configure", "operator_run"}
+CONSTRAINT_KEEPS = _ALL_KINDS - {"constraint_configure", "operator_run", "anim_space_switch"}
 # A bone's rest, pose and settings: bone_set (bone_spec.keeps decides), hand_grab_prop and
 # armature, pose or transform operators write them.
-BONE_KEEPS = _ALL_KINDS - {"operator_run", "hand_grab_prop"}
+BONE_KEEPS = _ALL_KINDS - {"operator_run", "hand_grab_prop", "anim_space_switch", "tactile_hand_feel", "puppet_body_pose", "rig_transfer"}
 # A node tree: kinds that replace slot materials, remove modifiers or rebuild the World drop it;
 # a node_edit of another root tree keeps it (node_edit_spec.keeps).
 NODE_GRAPH_KEEPS = _ALL_KINDS - {"node_edit", "material_principled", "shader_nodes", "material_assign",
-                                 "material_pbr_preset", "modifier_remove", "modifier_apply", "operator_run", "world_configure"}
+                                 "material_pbr_preset", "modifier_remove", "modifier_apply", "operator_run",
+                                 "world_configure", "garment_trim_shade", "garment_procedural_shell",
+                                 "wrinkle_tension_maps", "light_gobo_ies", "scene_take_manage"}
 
 
 def identity(check):
@@ -142,7 +149,7 @@ def identity(check):
 
 def _reference(operation):
     if operation["kind"] in {"create_primitive", "create_lathe", "create_sweep", "object_duplicate", "create_object",
-                             "object_convert", "camera_create", "light_create", "anime_character_base"}:
+                             "object_convert", "camera_create", "light_create", "anime_character_base", "garment_pattern_create"}:
         alias = operation["parameters"].get("alias")
         return None if not alias else (alias if alias.startswith("$") else "$" + alias)
     return operation["target"]
@@ -410,7 +417,8 @@ def derive_checks(operations):
             written = set()
         else:
             extra = (operation["parameters"].get("also") or () if operation["kind"] in material_rules.KINDS
-                     else shape_key_spec.written_extra(operation) + _cloth_refit.cloth_refit_written_extra(operation))
+                     else shape_key_spec.written_extra(operation) + _cloth_refit.cloth_refit_written_extra(operation)
+                     + _v250.v250_written_extra(operation))
             written = {reference} | set(extra)
         written.discard(None)
         if written:

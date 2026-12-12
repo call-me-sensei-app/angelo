@@ -66,7 +66,10 @@ POINTER_FIELDS = frozenset({"parent", "mirror_object", "operand", "object", "tar
                             "compare_targets", "source", "sources", "also", "armature", "camera", "expected", "props",
                             "mesh", "reference", "cutter", "cutters", "other", "subjects", "surface", "pivot_object",
                             "light_target", "garment_object", "eyes", "hair", "garments",
-                            "body_object", "source_body", "curve", "curves", "head_object", "scalp_object"})
+                            "body_object", "source_body", "curve", "curves", "head_object", "scalp_object",
+                            "anatomy_colliders", "attachments", "cameras", "cascade_garments", "colliders",
+                            "collision_objects", "coupled_targets", "donor_armature", "donor_mesh", "guide_object",
+                            "light", "pin_target", "target_body_object", "target_mesh"})
 # Enums spelled other than as Blender identifiers (UPPER_CASE), each for its own reason.
 SPELLINGS = {
     "source": "library backend identifiers (angelo, blender, fab), not Blender RNA enums",
@@ -81,6 +84,7 @@ SPELLINGS = {
     "view_transform": "Blender OCIO view transform names (Standard, AgX)",
     "up_axis": "signed object up axis for object_place_on_surface (Z, Y, X, -Z, -Y, -X)",
     "keep": "what a MOTION pose holds: the whole body or one hand or foot (body, left_hand...), as its receipt says",
+    "role": "humanoid skeletal joint role names (Hips, Spine, LeftHand...) matching puppet_pose_spec.ROLE_ORDER",
     **{name: "the backend's own vocabulary (Media Studio, team library)"
        for name in ("aspect", "background", "quality", "kind", "purposes", "space")}}
 # Colours Blender stores without alpha: Light.color and World.color (and the checks of those settings).
@@ -507,7 +511,9 @@ class ValueConventionTests(unittest.TestCase):
                     continue
                 with self.subTest(path=path):
                     self.assertEqual((member["items"]["minimum"], member["items"]["maximum"]), (0, 1))
-                    self.assertEqual(member["minItems"], 3 if owner in RGB_OWNERS else 4)
+                    # A take's background socket takes RGBA, its per-light overrides write Light.color.
+                    rgb = owner in RGB_OWNERS or path.endswith("/light_overrides/items/color")
+                    self.assertEqual(member["minItems"], 3 if rgb else 4)
                     self.assertEqual(member["maxItems"], member["minItems"])
         bounds = {"location": 100000, "scale": 1000, "rotation": 2 * math.pi}
         for field, limit in bounds.items():

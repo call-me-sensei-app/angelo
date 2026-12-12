@@ -40,6 +40,7 @@
 #include "intern/eval/deg_eval_copy_on_write.h"
 #include "intern/eval/deg_eval_flush.h"
 #include "intern/eval/deg_eval_stats.h"
+#include "intern/eval/deg_eval_transform_fast_lane.hh"
 #include "intern/eval/deg_eval_visibility.h"
 #include "intern/node/deg_node.hh"
 #include "intern/node/deg_node_component.hh"
@@ -374,6 +375,157 @@ void schedule_children(DepsgraphEvalState *state,
   }
 }
 
+void schedule_node_serial(DepsgraphEvalState *state,
+                          OperationNode *node,
+                          bool dec_parents,
+                          Vector<OperationNode *, 64> &queue);
+
+void schedule_children_serial(DepsgraphEvalState *state,
+                              OperationNode *node,
+                              Vector<OperationNode *, 64> &queue)
+{
+  for (Relation *rel : node->outlinks) {
+    OperationNode *child = static_cast<OperationNode *>(rel->to);
+    BLI_assert(child->type == NodeType::OPERATION);
+    if (child->scheduled) {
+      /* Happens when having cyclic dependencies. */
+      continue;
+    }
+    schedule_node_serial(state, child, (rel->flag & RELATION_FLAG_CYCLIC) == 0, queue);
+  }
+}
+
+void schedule_node_serial(DepsgraphEvalState *state,
+                          OperationNode *node,
+                          bool dec_parents,
+                          Vector<OperationNode *, 64> &queue)
+{
+  if (!check_operation_node_visible(state, node)) {
+    return;
+  }
+  if ((node->flag & DEPSOP_FLAG_NEEDS_UPDATE) == 0) {
+    return;
+  }
+  if (dec_parents) {
+    BLI_assert(node->num_links_pending > 0);
+    node->num_links_pending -= 1;
+  }
+  if (node->num_links_pending != 0) {
+    return;
+  }
+  if (!need_evaluate_operation_at_stage(state, node)) {
+    return;
+  }
+  if (!node->scheduled) {
+    node->scheduled = true;
+    if (node->is_noop()) {
+      node->flag &= ~DEPSOP_FLAG_CLEAR_ON_EVAL;
+      schedule_children_serial(state, node, queue);
+    }
+    else {
+      queue.append(node);
+    }
+  }
+}
+
+void evaluate_graph_serial_stage(DepsgraphEvalState *state, const EvaluationStage stage)
+{
+  state->stage = stage;
+
+  calculate_pending_parents_if_needed(state);
+
+  Vector<OperationNode *, 64> queue;
+  for (OperationNode *node : state->graph->dirty_operations) {
+    if ((node->flag & DEPSOP_FLAG_NEEDS_UPDATE) == 0) {
+      continue;
+    }
+    schedule_node_serial(state, node, false, queue);
+  }
+
+  for (int64_t head = 0; head < queue.size(); head++) {
+    OperationNode *operation_node = queue[head];
+    evaluate_node(state, operation_node);
+    schedule_children_serial(state, operation_node, queue);
+  }
+}
+
+bool can_evaluate_serially(const Depsgraph *graph)
+{
+  if (DEG_checkpoint_runtime_is_active(graph->bmain) || (G.debug & G_DEBUG_DEPSGRAPH_NO_THREADS)) {
+    return true;
+  }
+  /* Count non-NOOP dirty ops (NOOP parameter/instancing wrappers take nanoseconds and should not
+   * trigger multi-threaded TBB spinup for small transform hierarchies). Allow up to 256
+   * lightweight non-NOOP ops (~128 objects of transform+sync propagation) serially, or up to 64
+   * ops when at most one heavy op (geometry/pose/particles/compositor/sequencer) is dirty. */
+  constexpr int64_t kMaxSerialLightOps = 256;
+  constexpr int64_t kMaxSerialWithHeavy = 64;
+  constexpr int64_t kMaxTotalDirtyEntries = 1024;
+  if (graph->dirty_operations.size() > kMaxTotalDirtyEntries) {
+    return false;
+  }
+  constexpr uint kDeltaAllowedRecalc = ID_RECALC_TRANSFORM | ID_RECALC_SYNC_TO_EVAL |
+                                       ID_RECALC_PARAMETERS | ID_RECALC_SELECT |
+                                       ID_RECALC_EDITORS | ID_RECALC_TAG_FOR_UNDO;
+  int64_t active_ops = 0;
+  int heavy_ops = 0;
+  for (const OperationNode *op : graph->dirty_operations) {
+    if ((op->flag & DEPSOP_FLAG_NEEDS_UPDATE) == 0 || op->is_noop()) {
+      continue;
+    }
+    active_ops++;
+    const NodeType comp_type = op->owner->type;
+    bool is_lightweight = false;
+    switch (comp_type) {
+      case NodeType::TRANSFORM:
+        /* Exclude heavy constraint evaluation (Shrinkwrap/Follow Path/IK) and Bullet rigid-body
+         * ops so multi-object constraint/physics graphs keep parallel TBB evaluation. */
+        is_lightweight = ELEM(op->opcode,
+                              OperationCode::TRANSFORM_INIT,
+                              OperationCode::TRANSFORM_LOCAL,
+                              OperationCode::TRANSFORM_PARENT,
+                              OperationCode::TRANSFORM_EVAL,
+                              OperationCode::TRANSFORM_SIMULATION_INIT,
+                              OperationCode::TRANSFORM_FINAL);
+        break;
+      case NodeType::COPY_ON_EVAL: {
+        /* Only treat Object COPY_ON_EVAL as lightweight when it will take the in-place delta-COW
+         * fast path; full datablock teardowns/re-expansions benefit from TBB parallelism. */
+        const IDNode *id_node = op->owner->owner;
+        is_lightweight = (id_node->id_type == ID_OB) && !id_node->is_cow_explicitly_tagged &&
+                         !id_node->need_full_cow_sync.load(std::memory_order_acquire) &&
+                         deg_eval_copy_is_expanded(id_node->id_cow) &&
+                         (id_node->id_cow->recalc & ID_RECALC_TRANSFORM) != 0 &&
+                         (id_node->id_cow->recalc & ~kDeltaAllowedRecalc) == 0;
+        break;
+      }
+      case NodeType::SYNCHRONIZATION:
+      case NodeType::SHADING:
+      case NodeType::OBJECT_FROM_LAYER:
+      case NodeType::INSTANCING:
+      case NodeType::VISIBILITY:
+      case NodeType::HIERARCHY:
+        is_lightweight = true;
+        break;
+      default:
+        /* Non-NOOP PARAMETERS ops (DRIVER, MASK_EVAL, MOVIECLIP_EVAL, PARAMETERS_EVAL) and
+         * GEOMETRY/POSE/PARTICLES/COMPOSITOR/SEQUENCER ops are treated as heavy. */
+        is_lightweight = false;
+        break;
+    }
+    if (!is_lightweight) {
+      heavy_ops++;
+      if (heavy_ops > 1) {
+        return false;
+      }
+    }
+    if (active_ops > (heavy_ops == 0 ? kMaxSerialLightOps : kMaxSerialWithHeavy)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* Evaluate given stage of the dependency graph evaluation using multiple threads.
  *
  * NOTE: Will assign the `state->stage` to the given stage. */
@@ -450,6 +602,16 @@ TaskPool *deg_evaluate_task_pool_create(DepsgraphEvalState *state)
 
 }  // namespace
 
+uint64_t deg_next_update_count()
+{
+  /* A global atomic is used as opposed to incrementing the update count per Depsgraph to protect
+   * against the case where the Depsgraph is being recreated for each update and used to feed the
+   * same running engine instances. This can happen when using a brute force update pattern (see
+   * #135635). */
+  static std::atomic<uint64_t> global_update_count = 0;
+  return global_update_count.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 void deg_evaluate_on_refresh(Depsgraph *graph)
 {
   if (DEG_checkpoint_runtime_is_active(graph->bmain) &&
@@ -464,16 +626,11 @@ void deg_evaluate_on_refresh(Depsgraph *graph)
     return;
   }
 
-  /* The update counts can be used to check if the Depsgraph was changed since the last time it was
-   * cached by comparing its current update count with the one stored at the moment the Depsgraph
-   * data were cached.
-   *
-   * A global atomic is used as opposed to incrementing the update count per Depsgraph to protect
-   * against the case where the Depsgraph is being recreated for each update and used to feed the
-   * same running engine instances. This can happen when using a brute force update pattern (see
-   * #135635). */
-  static std::atomic<uint64_t> global_update_count = 0;
-  graph->update_count = global_update_count.fetch_add(1) + 1;
+  /* Any normal evaluation may update Object local transforms outside the fast-lane; invalidate
+   * cached descendant local matrices in O(1). */
+  invalidate_transform_fast_lane_local_cache(graph);
+
+  graph->update_count = deg_next_update_count();
 
   graph->debug.begin_graph_evaluation();
 
@@ -529,30 +686,47 @@ void deg_evaluate_on_refresh(Depsgraph *graph)
    *
    * - Single-threaded pass of all remaining operations. */
 
-  TaskPool *task_pool = deg_evaluate_task_pool_create(&state);
+  if (can_evaluate_serially(graph)) {
+    if (DEG_checkpoint_runtime_is_active(graph->bmain)) {
+      graph->checkpoint_pool_has_no_workers = true;
+    }
+    evaluate_graph_serial_stage(&state, EvaluationStage::COPY_ON_EVAL);
 
-  evaluate_graph_threaded_stage(&state, task_pool, EvaluationStage::COPY_ON_EVAL);
+    if (graph->has_animated_visibility || graph->need_update_nodes_visibility) {
+      state.need_update_pending_parents = true;
+      evaluate_graph_serial_stage(&state, EvaluationStage::DYNAMIC_VISIBILITY);
+      deg_graph_flush_visibility_flags_if_needed(graph);
+      state.need_update_pending_parents = true;
+    }
 
-  if (graph->has_animated_visibility || graph->need_update_nodes_visibility) {
-    /* Update pending parents including only the ones which are affecting operations which are
-     * affecting visibility. */
-    state.need_update_pending_parents = true;
-
-    evaluate_graph_threaded_stage(&state, task_pool, EvaluationStage::DYNAMIC_VISIBILITY);
-
-    deg_graph_flush_visibility_flags_if_needed(graph);
-
-    /* Update parents to an updated visibility and evaluation stage.
-     *
-     * Need to do it regardless of whether visibility is actually changed or not: current state of
-     * the pending parents are all zeroes because it was previously calculated for only visibility
-     * related nodes and those are fully evaluated by now. */
-    state.need_update_pending_parents = true;
+    evaluate_graph_serial_stage(&state, EvaluationStage::THREADED_EVALUATION);
   }
+  else {
+    TaskPool *task_pool = deg_evaluate_task_pool_create(&state);
 
-  evaluate_graph_threaded_stage(&state, task_pool, EvaluationStage::THREADED_EVALUATION);
+    evaluate_graph_threaded_stage(&state, task_pool, EvaluationStage::COPY_ON_EVAL);
 
-  BLI_task_pool_free(task_pool);
+    if (graph->has_animated_visibility || graph->need_update_nodes_visibility) {
+      /* Update pending parents including only the ones which are affecting operations which are
+       * affecting visibility. */
+      state.need_update_pending_parents = true;
+
+      evaluate_graph_threaded_stage(&state, task_pool, EvaluationStage::DYNAMIC_VISIBILITY);
+
+      deg_graph_flush_visibility_flags_if_needed(graph);
+
+      /* Update parents to an updated visibility and evaluation stage.
+       *
+       * Need to do it regardless of whether visibility is actually changed or not: current state
+       * of the pending parents are all zeroes because it was previously calculated for only
+       * visibility related nodes and those are fully evaluated by now. */
+      state.need_update_pending_parents = true;
+    }
+
+    evaluate_graph_threaded_stage(&state, task_pool, EvaluationStage::THREADED_EVALUATION);
+
+    BLI_task_pool_free(task_pool);
+  }
 
   evaluate_graph_single_threaded_if_needed(&state);
 

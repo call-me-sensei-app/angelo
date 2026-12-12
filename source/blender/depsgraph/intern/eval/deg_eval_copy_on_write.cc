@@ -66,6 +66,7 @@
 #include "BKE_mesh_types.hh"
 #include "BKE_modifier.hh"
 #include "BKE_object.hh"
+#include "BKE_object_types.hh"
 #include "BKE_pointcache.h"
 
 #include "SEQ_relations.hh"
@@ -886,6 +887,48 @@ ID *deg_update_eval_copy_datablock(const Depsgraph *depsgraph, const IDNode *id_
       return id_cow;
     }
   }
+
+  /* Fast delta sync for opt-in pure transform-channel edits on an already-expanded Object: copy
+   * only transform fields in-place instead of tearing down, re-copying, and remapping the full
+   * Object datablock (materials, modifiers, constraints, IDProperties, ObjectRuntime).
+   * Fail-closed: any explicit COW tag, non-transform tag (`need_full_cow_sync`), flushed
+   * non-transform recalc flag, missing `ID_RECALC_TRANSFORM`, or mode/sculpt mismatch falls
+   * through to full re-expansion. */
+  constexpr uint kDeltaAllowedRecalc = ID_RECALC_TRANSFORM | ID_RECALC_SYNC_TO_EVAL |
+                                       ID_RECALC_PARAMETERS | ID_RECALC_SELECT |
+                                       ID_RECALC_EDITORS | ID_RECALC_TAG_FOR_UNDO;
+  if (id_node->id_type == ID_OB && check_datablock_expanded(id_cow) &&
+      !id_node->is_cow_explicitly_tagged &&
+      !id_node->need_full_cow_sync.load(std::memory_order_acquire) &&
+      (id_cow->recalc & ID_RECALC_TRANSFORM) != 0 &&
+      (id_cow->recalc & ~kDeltaAllowedRecalc) == 0)
+  {
+    const Object *ob_orig = id_cast<const Object *>(id_orig);
+    Object *ob_cow = id_cast<Object *>(id_cow);
+    if (ob_cow->mode == ob_orig->mode &&
+        ob_cow->runtime->sculpt_session == ob_orig->runtime->sculpt_session)
+    {
+      BKE_object_tfm_copy(ob_cow, ob_orig);
+      ob_cow->rotmode = ob_orig->rotmode;
+      memcpy(ob_cow->parentinv, ob_orig->parentinv, sizeof(ob_cow->parentinv));
+      ob_cow->flag = ob_orig->flag;
+      ob_cow->protectflag = ob_orig->protectflag;
+      ob_cow->trackflag = ob_orig->trackflag;
+      ob_cow->upflag = ob_orig->upflag;
+      ob_cow->par1 = ob_orig->par1;
+      ob_cow->par2 = ob_orig->par2;
+      ob_cow->par3 = ob_orig->par3;
+      ob_cow->parent_bone_head_tail_factor = ob_orig->parent_bone_head_tail_factor;
+      constexpr int kEvalTransflags = OB_NEG_SCALE | OB_DUPLIPARTS;
+      ob_cow->transflag = eObject_TransFlag((ob_cow->transflag & kEvalTransflags) |
+                                            (ob_orig->transflag & ~kEvalTransflags));
+      return id_cow;
+    }
+  }
+
+  /* Clear before full expansion using acquire-release so any concurrent tag arriving during
+   * expansion leaves `need_full_cow_sync` set for the next refresh (no lost dirty bit). */
+  id_node->need_full_cow_sync.exchange(false, std::memory_order_acq_rel);
 
   RuntimeBackup backup(depsgraph);
   backup.init_from_id(id_cow);

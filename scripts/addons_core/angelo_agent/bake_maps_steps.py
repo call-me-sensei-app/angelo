@@ -13,7 +13,7 @@ import bpy
 import numpy
 
 from . import bake_maps_aov as aov, bake_maps_emit as graph, bake_maps_extra as extra
-from . import bake_maps_held, bake_maps_scratch as scratch, job_bake_targets as targets, live_target
+from . import bake_maps_held, bake_maps_pack as pack, bake_maps_scratch as scratch, job_bake_targets as targets, live_target
 from .bake_maps_spec import DESTINATION_CHANGED, BakeMapsError  # noqa: F401  (the runner's failure)
 from .ui_text import n_
 
@@ -271,7 +271,7 @@ class StepRun:
         self.window, self.windowed = window, window is not None
         self.scene = scene if scene is not None else (window.scene if window is not None else bpy.context.scene)
         self.request_samples = request_samples   # The request's samples: AO's ray count when given.
-        self.image, self.cage = None, None
+        self.image, self.cage, self._margin = None, None, 0
         self.images = []   # A multi-pass step's image per lighting map, the first being ``image``.
         self.cover_image = None   # A multi-pass step's coverage image (LIGHTS).
         self.hits_image = None   # Its coverage without the margin: the texels whose rays hit (LIGHTS).
@@ -311,9 +311,7 @@ class StepRun:
             node_set.activate()   # Adding graphs can move the active image node.
 
     def _still_measured(self, plan):
-        """A high-to-low step's target as its distances were measured, and its automatic cage when one was planned
-        (``bake_cage_host.bake_cage_for``: made for this bake and removed with its other data, in the job's scene and
-        view layer); else the step refuses (``TARGET_CHANGED``)."""
+        """Target measurement check and automatic cage creation (else ``TARGET_CHANGED``)."""
         from . import bake_cage_host
         with self._context():
             depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -344,6 +342,7 @@ class StepRun:
         sources = self.step.from_sources
         if self.step.key == graph.COVERAGE:   # Only the faces' own texels (bake_maps_atlas).
             margin = 0
+        self._margin = int(margin)
         bake_type = extra.parse(self.step.key[0])[1] if self.step.bake_type == LIGHTS else self.step.bake_type
         properties = {"type": bake_type, "use_clear": True, "target": 'IMAGE_TEXTURES',
                       "save_mode": 'INTERNAL', "margin": margin, "margin_type": 'ADJACENT_FACES',
@@ -452,9 +451,7 @@ class StepRun:
         return cover
 
     def _read_image(self, image, key, width, geometry=False, packed=False, masks=True, cover=None):
-        """One scratch image's tiles ``[(tile, (h, w, width) array)]``, each tile removed once read (Python reaches
-        only an image's first tile); ``masks``: record the texels it wrote (one per step: its images share them);
-        ``cover``: the texels covered, per tile in order, in place of the image's alpha (a lighting map)."""
+        """One scratch image's tiles ``[(tile, (h, w, width) array)]``; removes each tile once read."""
         if packed:
             neutral = numpy.asarray([NEUTRAL.get(part, (0.0,))[0] for part in key] + [0.0] * (3 - len(key)),
                                     dtype=numpy.float32)
@@ -471,6 +468,8 @@ class StepRun:
             wrote = cover[len(tiles)] if cover is not None else pixels[..., 3] >= 0.5
             if not geometry:
                 values[~wrote] = neutral
+                if cover is None and self.step.from_sources and self._margin > 0 and wrote.any():
+                    pack.fill_missed_texels(values, wrote, min(self._margin, 32), backface_normal=(key == "NORMAL"), neutral=neutral)
             tiles.append((number, values))
             written.append(wrote)
             if masks:

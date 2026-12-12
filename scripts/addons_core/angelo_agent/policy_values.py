@@ -71,3 +71,59 @@ def _file(value):
 def _text(value):
     text = value.strip() if isinstance(value, str) else ""
     return text if 0 < len(text) <= 200 and not UNSAFE_TEXT.search(text) else None
+
+
+def _valid_denied_entry(text, platform=None):
+    """Whether ``text`` is an absolute or ``~``-relative path/glob usable in ``DeniedReadFolders``."""
+    import ntpath
+    import posixpath
+    import sys
+    from . import policy_globs
+    if not isinstance(text, str):
+        return None
+    item = text.strip()
+    if not item or len(item) > 4096 or any(ord(c) < 32 or c == "\x7f" for c in item):
+        return None
+    plat = platform or sys.platform
+    is_home = item == "~" or item.startswith("~/") or (plat == "win32" and item.startswith("~\\"))
+    # Accept POSIX absolute ("/..."), Windows drive ("C:\..." / "C:/..."), or UNC ("\\host\share" / "//host/share").
+    is_win_abs = (len(item) >= 3 and item[0].isalpha() and item[1] == ":" and item[2] in ("\\", "/")) or (
+        item.startswith("\\\\") or item.startswith("//"))
+    is_abs = ntpath.isabs(item) if plat == "win32" else (posixpath.isabs(item) or is_win_abs)
+    if not (is_home or is_abs):
+        return None
+    if not is_home and plat == "win32" and not is_win_abs:
+        return None   # Drive-relative "\foo" has no volume letter.
+    try:
+        policy_globs.expand(item, plat != "win32")
+    except policy_globs.TooManyAlternatives:
+        return None
+    return item
+
+
+def _denied_folders(value, platform=None):
+    """``(valid tuple, has_problem)`` for ``DeniedReadFolders`` (plist array, JSON array, ``REG_MULTI_SZ``, or a
+    single path / JSON-array string in ``REG_SZ``/``REG_EXPAND_SZ``). Every valid entry is kept; any unusable entry
+    or wrong container type sets ``has_problem`` so enforcement fails closed while still blocking every valid folder."""
+    import json
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return (), True
+        if stripped.startswith("["):
+            try:
+                value = json.loads(stripped)
+            except ValueError:
+                return (), True
+        else:
+            value = [stripped]
+    if not isinstance(value, (list, tuple)):
+        return (), True
+    kept, problem = [], False
+    for raw in value:
+        valid = _valid_denied_entry(raw, platform)
+        if valid is None:
+            problem = True
+        elif valid not in kept:
+            kept.append(valid)
+    return tuple(kept), problem

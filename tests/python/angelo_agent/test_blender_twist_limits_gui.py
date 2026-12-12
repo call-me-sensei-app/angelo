@@ -161,6 +161,32 @@ def steps():
     check("posing_toggle_works_on_rigify", rigify_posing == {'FINISHED'} and rig_twist_pose.enabled(rig)
           and "forearm_fk.L" in rigify_limited and "hand_fk.L" in rigify_limited,
           {"result": str(rigify_posing), "limited": sorted(rigify_limited)})
+    # Run the auto-rig post-generation step on this fresh human. An ordinary Rigify
+    # rig has no Joint Limits panel until the generated defaults are installed.
+    from angelo_agent import rig_auto_limits
+    cls = rig_twist_ui.ANGELO_PT_joint_limits
+    check("ordinary_rig_keeps_its_settings", not cls.poll(bpy.context))
+    bpy.utils.unregister_class(cls)
+    cls.bl_options = set()
+    cls.bl_order = -110
+    bpy.utils.register_class(cls)
+    rig_twist_pose.remove(rig)
+    rig_auto_limits.install(rig, ("L", "R"))
+    bpy.ops.ed.undo_push(message="Generated joint limits")
+    yield 0.8
+    check("joint_panel_on_generated_human", cls.poll(bpy.context) and rig[rig_auto_limits.SWITCH]
+          and rig.get("angelo_grip_L") == 0.0 and rig.get("angelo_grip_R") == 0.0)
+    capture("panel-joints.png")
+    path = 'pose.bones["ORG-f_index.02.L"].constraints["%s"].max_x' % rig_auto_limits.NAME
+    with bpy.context.temp_override(window=window(), object=rig, active_object=rig):
+        edited = bpy.ops.wm.context_set_float('EXEC_DEFAULT', True, data_path="object." + path, value=math.radians(72))
+    yield 0.5
+    check("finger_field_edited", edited == {'FINISHED'} and abs(math.degrees(rig.path_resolve(path)) - 72) < 0.001)
+    with bpy.context.temp_override(window=window()):
+        bpy.ops.ed.undo()
+    yield 0.5
+    rig = bpy.data.objects[rig_name]
+    check("joint_limit_undo", abs(math.degrees(rig.path_resolve(path)) - 110) < 0.001)
     from qa_humanoid import humanoid
     roles = ["Hips", "Spine", "Chest", "Neck", "Head"] + [side + part for side in ("Left", "Right") for part in (
         "Shoulder", "UpperArm", "LowerArm", "Hand", "UpperLeg", "LowerLeg", "Foot", "Toes")]
@@ -177,6 +203,49 @@ def steps():
           and all(c.use_swing_twist_y and c.use_limit_y and c.owner_space == 'LOCAL' for c in limits),
           {"limits": len(limits)})
     capture("panel-posing.png")
+
+    # The sliders appear only on a character with five distinct toes.
+    from rig_motion_fixture import body, skin, update
+    from angelo_agent import rig_auto
+    with bpy.context.temp_override(window=window()):
+        mesh = body("female")
+        result = rig_auto.build(bpy.context, mesh)
+        rig = bpy.data.objects[result["rig"]]
+        rig_name, mesh_name = rig.name, mesh.name
+        properties_area()
+        bpy.ops.ed.undo_push(message="Fitted foot")
+    yield 0.8
+    rest = skin(mesh)
+    # wm.context_set_float cannot find the Undo owner of an ID property
+    # directly on the object. Record the slider edit as its own step.
+    with bpy.context.temp_override(window=window()):
+        rig["angelo_toe_big_L"] = -0.7
+        update(rig)
+        bpy.ops.ed.undo_push(message="Lift big toe")
+    yield 0.8
+    check("toe_slider_moves_skin", rig["angelo_toe_big_L"] == -0.7 and abs(skin(mesh) - rest).max() > .002)
+    area = properties_area()
+    region = next(r for r in area.regions if r.type == 'WINDOW')
+    with bpy.context.temp_override(window=window(), area=area, region=region):
+        bpy.ops.view2d.scroll_down(page=True)
+    yield 0.5
+    capture("panel-toes.png")
+    path = 'pose.bones["DEF-toe_big.01.L"].constraints["%s"].max_x' % rig_auto_limits.NAME
+    with bpy.context.temp_override(window=window(), object=rig, active_object=rig):
+        edit = bpy.ops.wm.context_set_float('EXEC_DEFAULT', True, data_path="object." + path, value=math.radians(9))
+    yield 0.5
+    check("toe_limit_edited", edit == {'FINISHED'} and abs(math.degrees(rig.path_resolve(path)) - 9) < 0.001)
+    with bpy.context.temp_override(window=window()):
+        bpy.ops.ed.undo()
+    yield 0.5
+    rig = bpy.data.objects[rig_name]
+    check("toe_limit_undo", abs(math.degrees(rig.path_resolve(path)) - 24) < 0.001 and
+          rig["angelo_toe_big_L"] == -0.7)
+    with bpy.context.temp_override(window=window()):
+        bpy.ops.ed.undo()
+    yield 0.8
+    check("toe_slider_undo", bpy.data.objects[rig_name].get("angelo_toe_big_L") == 0. and
+          (abs(skin(bpy.data.objects[mesh_name]) - rest)).max() < 1e-5)
 
 
 def run():

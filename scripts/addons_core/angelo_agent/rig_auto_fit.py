@@ -170,7 +170,10 @@ def fit(bones, measured, measures=None):
             ref_bot = np.array([0.0, ref["HEAD_BASE"][1], ref["face_z_min"]])
             ref_top = np.array([0.0, ref["HEAD_BASE"][1], ref["face_z_max"]])
             tgt_bot = np.array([head_base[0], head_base[1], chin_z])
-            tgt_top = np.array([m["HEAD_TOP"][0], m["HEAD_TOP"][1], top_z])
+            # The line from the upper neck to the crown is not the gaze axis.
+            # Keep the facial cage upright in the fitted body's frame so a
+            # sloped neck does not engage Rigify's eyelid follow at rest.
+            tgt_top = np.array([head_base[0], head_base[1], top_z])
             face_base_map = Map(ref_bot, ref_top, tgt_bot, tgt_top)
             if ref["head_half_width"] and "head_half_width" in measures:
                 stretch[0, 0] = min(0.90 * measures["head_half_width"] / (face_base_map.scale * ref["head_half_width"]),
@@ -265,6 +268,9 @@ def _seat_hands(bones, out, m, measures):
         if length < 1e-6:
             continue
         along = vec / length
+        if "wrist" in hf:
+            from .rig_auto_digits import fit_to_markers
+            hf = fit_to_markers(hf, wrist, hand_tip)
         across = np.asarray(hf["across"], float)
         dorsal = np.asarray(hf["dorsal"], float)
         arch = float(hf["arch"])

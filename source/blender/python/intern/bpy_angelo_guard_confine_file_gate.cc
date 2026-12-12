@@ -299,6 +299,9 @@ bool BPY_angelo_guard_read_refused_raise(const char *path)
     case Refusal::Private:
       refuse(PRIVATE, path);
       return true;
+    case Refusal::Policy:
+      refuse(POLICY, path);
+      return true;
   }
   refuse(PRIVATE, path);
   return true;

@@ -38,9 +38,13 @@ RESULT = "ok"  # i18n: the tool result the model reads
 def shapes(endpoint, catalog):
     """``{model id: (kind, lite)}`` of ``endpoint``'s Responses models from the runtime's bundled catalog
     (``endpoint_catalog.bundled``): each mapped model's profile entry decides; unmapped ones are ``PLAIN``."""
+    from . import endpoint_catalog
     found = {}
     for model in endpoint.models_in("openai-responses"):
-        entry = catalog.get(model.profile or "") or {}
+        entry = endpoint_catalog.entry(model.profile, catalog) if model.profile else None
+        if not entry:
+            found[model.id] = PLAIN
+            continue
         kind = CUSTOM if str(entry.get("tool_mode") or "").startswith("code_mode") else FUNCTION
         found[model.id] = (kind, bool(entry.get("use_responses_lite")))
     return found

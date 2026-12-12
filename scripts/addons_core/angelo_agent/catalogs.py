@@ -63,7 +63,10 @@ class ModelCatalogs:
                 self.events.put((identity, generation, provider.list_models(), ""))
             except Exception as error:
                 value = str(error).replace(api_key, "[REDACTED]") if api_key else str(error)
-                self.events.put((identity, generation, [], value[:400]))
+                reason = error.args[0] if error.args else None
+                from .display_text import Text   # Keep translatable refusals (policy_deny_read) translated.
+                kept = reason if isinstance(reason, Text) and value == str(reason) and len(value) <= 4000 else value[:400]
+                self.events.put((identity, generation, [], kept))
             finally:
                 if provider:
                     provider.close()

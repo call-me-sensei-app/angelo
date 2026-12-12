@@ -176,6 +176,59 @@ class ApiProviderTests(unittest.TestCase):
         self.assertEqual([m["id"] for m in SPECS["kimi_api"]["models"] if m["default"]], ["kimi-k3.1-pro"])
         self.assertEqual([m["id"] for m in SPECS["kimi_team"]["models"]], ["kimi-k3.1-pro", "kimi-k3"])
         self.assertNotIn("kimi-k3.1-pro-highspeed", [m["id"] for m in SPECS["kimi_api"]["models"]])
+        self.assertEqual([m["id"] for m in SPECS["deepseek_api"]["models"]], ["deepseek-flash", "deepseek-v4-pro"])
+        self.assertEqual([m["id"] for m in SPECS["deepseek_api"]["models"] if m["default"]], ["deepseek-flash"])
+        self.assertEqual([m["id"] for m in SPECS["qwen_api"]["models"]], ["qwen4-max", "qwen4-35b-a3b"])
+        self.assertEqual([m["id"] for m in SPECS["qwen_api"]["models"] if m["default"]], ["qwen4-max"])
+
+    def test_deepseek_and_qwen_personal_api_connections_and_codex_catalogs(self):
+        """Individual BYOK DeepSeek API and Qwen API connect over Codex Responses with exact capabilities."""
+        legacy_ds = check_connection("deepseek_api", KEY,
+                                     lambda _req: {"data": [{"id": "deepseek-chat"}, {"id": "deepseek-reasoner"}]})
+        self.assertEqual((legacy_ds.state, legacy_ds.models), ("no_models", []))
+
+        expected = (
+            ("deepseek_api", "DEEPSEEK", "https://api.deepseek.com/v1", "ANGELO_DEEPSEEK_API_KEY",
+             "deepseek-flash", "1048576",
+             {"deepseek-flash": (1048576, ["text", "image"]), "deepseek-v4-pro": (1048576, ["text"])}),
+            ("qwen_api", "QWEN", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "ANGELO_QWEN_API_KEY",
+             "qwen4-max", "1000000",
+             {"qwen4-max": (1000000, ["text", "image"]), "qwen4-35b-a3b": (1000000, ["text", "image"])}),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            store = ConnectionStore(directory)
+            for mode, provider, base_url, env_key, default_model, default_ctx, model_caps in expected:
+                with self.subTest(mode=mode):
+                    record = store.add(provider, "API_KEY")
+                    self.assertEqual(record["mode"], mode)
+                    req = probe_request(mode, KEY)
+                    self.assertEqual(req.full_url, base_url + "/models")
+                    res = check_connection(mode, KEY, lambda _r, m=mode: catalog(m))
+                    self.assertTrue(res.verified)
+                    self.assertEqual([m["id"] for m in res.models], list(model_caps))
+                    with patch.dict(os.environ, {
+                        "DEEPSEEK_API_KEY": "leaked-ds", "DASHSCOPE_API_KEY": "leaked-dash",
+                        "QWEN_API_KEY": "leaked-qwen", env_key: "leaked-env",
+                    }):
+                        command, env = codex_command("/official/codex", mode, directory, True, record["id"], KEY)
+                    config = dict(v.split("=", 1) for i, v in enumerate(command) if i > 0 and command[i - 1] == "-c")
+                    self.assertEqual(env[env_key], KEY)
+                    for dropped in ("DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY", "QWEN_API_KEY"):
+                        self.assertNotIn(dropped, env)
+                    self.assertEqual(json.loads(config[f"model_providers.{mode}.base_url"]), base_url)
+                    self.assertEqual(json.loads(config[f"model_providers.{mode}.env_key"]), env_key)
+                    self.assertEqual(json.loads(config["model"]), default_model)
+                    self.assertEqual(config["model_context_window"], default_ctx)
+                    self.assertEqual(json.loads(config["model_reasoning_effort"]), "high")
+                    self.assertEqual(config["web_search"], '"disabled"')
+                    catalog_path = Path(json.loads(config["model_catalog_json"]))
+                    written = {m["slug"]: m for m in json.loads(catalog_path.read_text(encoding="utf-8"))["models"]}
+                    self.assertEqual(set(written), set(model_caps))
+                    for mid, (win, modalities) in model_caps.items():
+                        self.assertEqual((written[mid]["context_window"], written[mid]["max_context_window"]), (win, win))
+                        self.assertEqual(written[mid]["input_modalities"], modalities)
+                        self.assertEqual(written[mid]["truncation_policy"], {"mode": "bytes", "limit": 10000})
+                        self.assertFalse(written[mid]["use_responses_lite"])
 
     def test_minimax_m4_is_the_sole_selectable_minimax_model(self):
         listed = check_connection("minimax_api", KEY, lambda request: catalog("minimax_api"))

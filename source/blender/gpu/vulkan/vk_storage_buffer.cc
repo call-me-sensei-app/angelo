@@ -85,6 +85,27 @@ void VKStorageBuffer::update(const void *data)
   }
 }
 
+void VKStorageBuffer::update_sub(size_t offset, size_t size, const void *data)
+{
+  BLI_assert(usage_ != GPU_USAGE_STREAM);
+  if (size == 0 || data == nullptr) {
+    return;
+  }
+  VKContext &context = *VKContext::get();
+  ensure_allocated();
+  if (!buffer_.is_allocated()) {
+    return;
+  }
+  BLI_assert(offset + size <= size_in_bytes_);
+  VKStagingBuffer staging_buffer(
+      buffer_, VKStagingBuffer::Direction::HostToDevice, offset, size);
+  VKBuffer &host_buffer = staging_buffer.host_buffer_get();
+  if (host_buffer.is_allocated()) {
+    host_buffer.update_immediately(data);
+    staging_buffer.copy_to_device(context);
+  }
+}
+
 void VKStorageBuffer::ensure_allocated()
 {
   if (!buffer_.is_allocated()) {

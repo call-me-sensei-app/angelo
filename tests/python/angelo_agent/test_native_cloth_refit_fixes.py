@@ -88,6 +88,10 @@ class ClothRefitSpecAndStagedRegressionTests(unittest.TestCase):
         v_hi, _, _ = spec.cloth_refit_work_counts("cloth_refit_avatar", {"sim_steps": 60, "weight_smooth_iters": 20, "transfer_weights": True}, base)
         self.assertEqual(v_low, 1000)
         self.assertGreater(v_hi, v_low * 8)
+        self.assertEqual(spec.MAX_SIM_SUBSTEPS, 180)
+        v_long, _, _ = spec.cloth_refit_work_counts(
+            "cloth_refit_avatar", {"sim_steps": 180, "weight_smooth_iters": 20, "transfer_weights": True}, base)
+        self.assertGreater(v_long, v_hi)
 
         vc_std, _, _ = spec.cloth_refit_work_counts("cloth_refit_clipping_fix", {"pose_profile": "LOWER_BODY", "max_iterations": 2}, base)
         vc_full, _, _ = spec.cloth_refit_work_counts(
@@ -106,6 +110,7 @@ class ClothRefitSpecAndStagedRegressionTests(unittest.TestCase):
         fake_bpy.types = SimpleNamespace(Operator=object, Object=object, Mesh=object, Armature=object)
         fake_bpy.props = SimpleNamespace(
             StringProperty=lambda **kw: None, BoolProperty=lambda **kw: None,
+            FloatVectorProperty=lambda **kw: None,
             FloatProperty=lambda **kw: None, IntProperty=lambda **kw: None, EnumProperty=lambda **kw: None,
         )
         fake_bpy.utils = SimpleNamespace(register_class=lambda c: None, unregister_class=lambda c: None, escape_identifier=lambda s: s)
@@ -279,6 +284,7 @@ class ClothRefitSpecAndStagedRegressionTests(unittest.TestCase):
         fake_bpy.types = SimpleNamespace(Operator=object)
         fake_bpy.props = SimpleNamespace(
             StringProperty=lambda **kw: None, BoolProperty=lambda **kw: None,
+            FloatVectorProperty=lambda **kw: None,
             FloatProperty=lambda **kw: None, IntProperty=lambda **kw: None, EnumProperty=lambda **kw: None,
         )
         fake_bpy.ops = SimpleNamespace(

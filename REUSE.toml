@@ -22,7 +22,7 @@ SPDX-FileCopyrightText = "2026 Hyperbond Studio Pte. Ltd."
 SPDX-License-Identifier = "GPL-2.0-or-later"
 
 [[annotations]]
-path = "scripts/addons_core/angelo_agent/assets/hero-sculptors-conservatory.webp"
+path = "scripts/addons_core/angelo_agent/assets/hero-lantern-promenade.webp"
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Hyperbond Studio Pte. Ltd."
 SPDX-License-Identifier = "GPL-2.0-or-later"
@@ -178,3 +178,11 @@ path = "scripts/addons_core/angelo_agent/device_profiles/*.json"
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Hyperbond Studio Pte. Ltd."
 SPDX-License-Identifier = "GPL-2.0-or-later"
+
+# Pretrained Neural Deformable Optimizer weights (zhojyu/nedo), Apache-2.0; deformable_opt_LICENSE.txt beside it records source & SHA-256.
+[[annotations]]
+path = ["scripts/addons_core/angelo_agent/assets/deformable_opt_2026_12_08.npz",
+        "scripts/addons_core/angelo_agent/assets/deformable_opt_LICENSE.txt"]
+precedence = "closest"
+SPDX-FileCopyrightText = ["zhojyu/nedo contributors", "2026 Hyperbond Studio Pte. Ltd."]
+SPDX-License-Identifier = "Apache-2.0"

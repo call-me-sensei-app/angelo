@@ -1,0 +1,174 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd. -->
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Pick a hair lock · Angelo</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f3ef;color:#271e23;font:15px/1.5 system-ui,sans-serif;margin:0}
+main{width:min(1180px,94%);margin:32px auto}
+h1,h2{font:normal clamp(32px,4vw,51px)/1.12 Georgia,serif;letter-spacing:-.035em;margin:8px 0 17px}
+h2{font-size:28px;overflow-wrap:anywhere}
+p{color:#675e62;margin:6px 0 16px}
+header,label{font-weight:650;letter-spacing:.13em;color:#873253;text-transform:uppercase;font-size:11px}
+nav,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+nav{padding:16px 0;border-top:1px solid #ded5d0}
+nav div{display:flex;flex-wrap:wrap;gap:5px}
+button,select,input{background:white;color:inherit;font:500 14px/1.4 system-ui;border:1px solid #d9cfca;border-radius:7px;padding:9px 13px;cursor:pointer}
+button[aria-pressed=true],#copy{color:white;background:#291f25;border-color:#291f25}
+button:hover,select:hover{border-color:#892d58}
+:focus-visible{outline:3px solid #b34973;outline-offset:3px}
+article{display:grid;grid-template-columns:1.12fr 1fr;gap:18px;align-items:start}
+figure,aside{background:white;border:1px solid #dbd2cc;border-radius:14px;margin:0;overflow:hidden;min-width:0}
+#surface{position:relative;cursor:crosshair}
+img{display:block;width:100%;height:auto}
+#pin{position:absolute;transform:translate(-50%,-50%);width:15px;height:15px;border-radius:50%;box-shadow:0 0 0 1px #272023;background:#b83e72;border:3px solid white;pointer-events:none}
+figcaption{padding:13px 16px;border-top:1px solid #eee8e4;overflow-wrap:anywhere}
+aside{padding:24px}select{width:100%;margin:7px 0 18px}
+#path{flex:1 1 14em;font:14px ui-monospace,monospace;background:#faf6f3;cursor:text;min-width:0}
+#meta,#status{font-size:13px;overflow-wrap:anywhere}
+#status{min-height:20px;margin:5px 0 8px;color:#893453}
+pre{max-height:clamp(180px,28vh,360px);overflow:auto;font:13px/1.5 ui-monospace,monospace;border-radius:8px;background:#f5f2ef;padding:15px;margin:7px 0 0}
+@media(max-width:760px){article{grid-template-columns:1fr}main{margin:20px auto}aside{padding:17px}button{padding:8px 10px}header{margin-top:10px}}
+</style>
+<main>
+<header>Angelo &nbsp; / &nbsp; Stylized hair</header>
+<h1>Pick a hair lock</h1>
+<p>Click a visible lock to find its JSON. Use the list for hidden locks. The scalp and uncertain edges are excluded.</p>
+<nav aria-label="View and material"><div id="angles"></div><div id="modes"></div></nav>
+<article>
+<figure>
+<div id="surface"><img id="render" alt="Hair review"><span id="pin" hidden></span></div>
+<figcaption id="hover">Select a point on the hair.</figcaption>
+</figure>
+<aside>
+<label for="locks">All locks</label><select id="locks"></select>
+<h2 id="name"></h2>
+<p id="meta"></p>
+<label for="path">JSON pointer</label>
+<div class="row"><input id="path" readonly><button id="copy">Copy path</button></div>
+<div id="status" role="status"></div>
+<label for="json">Lock from the reviewed file</label>
+<pre id="json" tabindex="0"></pre>
+</aside>
+</article>
+<p>Use the path with the reviewed JSON. After reordering the layers or locks, check the name and rebuild the review.</p>
+</main>
+<script type="application/json" id="data"><!--LOCK_DATA--></script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const {views, locks} = JSON.parse(el("data").textContent);
+const names = {"000":"Front","090":"Left","180":"Back","270":"Right"};
+const canvas = document.createElement("canvas");
+const ctx = canvas.getContext("2d", {willReadFrequently:true});
+const target = new URLSearchParams(location.hash.slice(1));
+let angle = Object.keys(views).includes(target.get("view")) ? target.get("view") :
+  (views["000"] ? "000" : Object.keys(views)[0]);
+let mode = target.get("mode") === "clay" ? "clay" : "cel", ready = false, ticket = 0;
+
+function choose(i) {
+  const item = locks[i];
+  el("copy").disabled = false;
+  el("locks").value = String(i);
+  el("name").textContent = item.name;
+  el("meta").textContent = [item.layer, item.mode, item.tris+" triangles"].join("  ·  ");
+  el("path").value = item.path;
+  el("json").textContent = JSON.stringify(item.lock, null, 2);
+  el("json").scrollTop = 0;
+  el("status").textContent = "";
+  el("pin").hidden = true;
+}
+const prompt = new Option("Select a lock…", "");
+prompt.disabled = true;
+el("locks").add(prompt);
+el("locks").value = "";
+locks.forEach((item,i) => el("locks").add(new Option(item.name,i)));
+el("locks").onchange = () => choose(Number(el("locks").value));
+el("copy").onclick = async () => {
+  el("path").select();
+  try {
+    await navigator.clipboard.writeText(el("path").value);
+    el("status").textContent = "Path copied";
+  } catch {
+    el("status").textContent = "Path selected. Press Ctrl+C or ⌘C to copy.";
+  }
+};
+function show() {
+  const id = ++ticket;
+  ready = false;
+  el("pin").hidden = true;
+  el("hover").textContent = "Loading view…";
+  for(const b of document.querySelectorAll("nav button"))
+    b.setAttribute("aria-pressed", String(b.value === angle || b.value === mode));
+  const ids = new Image(), image = el("render");
+  ids.src = views[angle];
+  image.src = mode === "id" ? ids.src : ".spec_renders/"+mode+"_"+angle+".png";
+  image.alt = names[angle]+" hair render";
+  return Promise.all([ids.decode(),image.decode()]).then(() => {
+    if(id !== ticket) return;
+    canvas.width = ids.naturalWidth;
+    canvas.height = ids.naturalHeight;
+    if(image.naturalWidth !== canvas.width || image.naturalHeight !== canvas.height)
+      throw new Error("Mismatched render size");
+    ctx.drawImage(ids,0,0);
+    el("hover").textContent = "Select a point on the hair.";
+    ready = true;
+  }).catch(() => {
+    if(id === ticket) el("hover").textContent = "Could not load the matching renders. Keep .spec_renders beside this page.";
+  });
+}
+function button(group,key,title) {
+  const b = document.createElement("button");
+  b.value = key;
+  b.textContent = title;
+  b.onclick = () => {
+    if(group === "angles") angle = key;
+    else mode = key;
+    return show();
+  };
+  el(group).append(b);
+}
+for(const key of ["000","090","180","270"]) if(views[key]) button("angles",key,names[key]);
+for(const [key,title] of [["cel","Color"],["clay","Clay"],["id","Lock IDs"]]) button("modes",key,title);
+
+function pick(event) {
+  if(!ready) return;
+  const box = el("render").getBoundingClientRect();
+  locate((event.clientX - box.left)/box.width, (event.clientY - box.top)/box.height, event.type === "click");
+}
+function locate(u,v,select) {
+  if(!ready || !(u>=0 && u<1 && v>=0 && v<1)) return;
+  const x = Math.floor(canvas.width*u), y = Math.floor(canvas.height*v);
+  const px = ctx.getImageData(x,y,1,1).data;
+  const hits = px[3] >= 250 ? locks.filter(item => item.rgb.every((c,i)=>Math.abs(px[i]-c)<=4)) : [];
+  const item = hits.length === 1 ? hits[0] : null;
+  const where = names[angle]+" · "+x+", "+y+" px · ";
+  el("hover").textContent = where+(item ? item.name : "No distinct lock here");
+  if(!select) return;
+  if(!item) {
+    el("pin").hidden = true;
+    el("status").textContent = "No distinct lock there. Click inside a lock.";
+    return;
+  }
+  choose(locks.indexOf(item));
+  el("pin").style.left = u*100+"%";
+  el("pin").style.top = v*100+"%";
+  el("pin").hidden = false;
+  el("status").textContent = where+item.name;
+}
+el("surface").onpointermove = pick;
+el("surface").onclick = pick;
+el("name").textContent = "Select a lock";
+el("meta").textContent = locks.length+" locks in this review";
+el("copy").disabled = true;
+show().then(() => {
+  if(ticket !== 1 || !ready || el("locks").value) return;
+  if(target.has("u") && target.has("v")) locate(Number(target.get("u")),Number(target.get("v")),true);
+  else locate(0.5,0.29,true);
+});
+</script>
+</html>

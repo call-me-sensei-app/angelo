@@ -87,12 +87,15 @@ MTLBatch::VertexDescriptorShaderInterfacePair *MTLBatch::MTLVertexDescriptorCach
   return nullptr;
 }
 
+static std::atomic<uint64_t> g_mtl_vdesc_next_uid{1};
+
 bool MTLBatch::MTLVertexDescriptorCache::insert(
     MTLBatch::VertexDescriptorShaderInterfacePair &data)
 {
   vertex_descriptor_cache_ensure();
   for (int i = 0; i < GPU_VAO_STATIC_LEN; ++i) {
     if (cache_[i].interface == nullptr || cache_[i].cache_life_index != cache_life_index_) {
+      data.uid = g_mtl_vdesc_next_uid.fetch_add(1, std::memory_order_relaxed);
       cache_[i] = data;
       cache_[i].cache_life_index = cache_life_index_;
       return true;
@@ -333,15 +336,12 @@ void MTLBatch::prepare_vertex_descriptor_and_bindings(MutableSpan<MTLVertBuf *> 
 
   /* Here we populate the MTLContext vertex descriptor and resolve which buffers need to be bound.
    */
-  MTLStateManager *state_manager = static_cast<MTLStateManager *>(
-      MTLContext::get()->state_manager);
+  MTLContext *ctx = MTLContext::get();
+  MTLStateManager *state_manager = static_cast<MTLStateManager *>(ctx->state_manager);
   MTLRenderPipelineStateDescriptor &desc = state_manager->get_pipeline_descriptor();
   const MTLShaderInterface &interface = active_shader_->get_interface();
   uint16_t attr_mask = interface.enabled_attr_mask_;
   uint32_t buffer_mask = interface.vertex_buffer_mask();
-
-  /* Reset vertex descriptor to default state. */
-  desc.reset_vertex_descriptor();
 
   /* Fetch Vertex Buffers. */
   Span<VertBuf *> mtl_verts(this->verts, GPU_BATCH_VBO_MAX_LEN);
@@ -359,7 +359,13 @@ void MTLBatch::prepare_vertex_descriptor_and_bindings(MutableSpan<MTLVertBuf *> 
 
   VertexDescriptorShaderInterfacePair *pair = this->vao_cache.find(&interface);
   if (pair) {
-    desc.vertex_descriptor = pair->vertex_descriptor;
+    if (ctx->last_bound_vdesc_uid_ != pair->uid) {
+      if (!desc.vertex_descriptor.layout_equals(pair->vertex_descriptor)) {
+        desc.vertex_descriptor = pair->vertex_descriptor;
+        ctx->pipeline_state.dirty_flags |= MTL_PIPELINE_STATE_PSO_FLAG;
+      }
+      ctx->last_bound_vdesc_uid_ = pair->uid;
+    }
     attr_mask = pair->attr_mask;
     num_buffers = pair->num_buffers;
 
@@ -371,6 +377,10 @@ void MTLBatch::prepare_vertex_descriptor_and_bindings(MutableSpan<MTLVertBuf *> 
     }
   }
   else {
+    /* Reset vertex descriptor to default state. */
+    desc.reset_vertex_descriptor();
+    ctx->pipeline_state.dirty_flags |= MTL_PIPELINE_STATE_PSO_FLAG;
+
     VertexDescriptorShaderInterfacePair pair{};
     pair.interface = &interface;
 
@@ -402,7 +412,11 @@ void MTLBatch::prepare_vertex_descriptor_and_bindings(MutableSpan<MTLVertBuf *> 
     pair.attr_mask = attr_mask;
     pair.vertex_descriptor = desc.vertex_descriptor;
     pair.num_buffers = num_buffers;
-    if (!this->vao_cache.insert(pair)) {
+    if (this->vao_cache.insert(pair)) {
+      ctx->last_bound_vdesc_uid_ = pair.uid;
+    }
+    else {
+      ctx->last_bound_vdesc_uid_ = 0;
       CLOG_DEBUG(&LOG,
                  "Cache is full (Size: %d), vertex descriptor will not be cached",
                  GPU_VAO_STATIC_LEN);

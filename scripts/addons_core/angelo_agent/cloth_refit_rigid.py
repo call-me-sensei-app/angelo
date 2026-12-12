@@ -146,6 +146,14 @@ def bind_rigid_islands(verts, tris, cloth_mask, rigid_islands):
     area2 = np.linalg.norm(np.cross(e1, e2), axis=1)
     area_eps = np.maximum(1e-12, 1e-7 * e1_len * np.maximum(e2_len, e3_len))
     good_mask = (e1_len > 1e-9) & (area2 > area_eps)
+    if np.count_nonzero(good_mask) >= 16:
+        med_a2 = float(np.median(area2[good_mask]))
+        min_e = np.minimum(np.minimum(e1_len, e2_len), e3_len)
+        med_e = float(np.median(min_e[good_mask]))
+        # Exclude tiny rolled-hem rim slivers so buttons/hardware always bind to stable full-size cloth quads.
+        non_sliver = good_mask & (area2 >= 0.25 * med_a2) & (min_e >= 0.30 * med_e)
+        if np.count_nonzero(non_sliver) >= 4:
+            good_mask = non_sliver
     cand_tris = cloth_tris[good_mask] if np.any(good_mask) else cloth_tris
     use_frame = bool(np.any(good_mask))
     tri_centers = v[cand_tris].mean(axis=1)
@@ -306,27 +314,38 @@ def classify_garment_region(cloth_verts, cloth_edges=None):
         spanning = [c for c in comps if c["x_min"] < gcx - 0.02 * gh and c["x_max"] > gcx + 0.02 * gh]
         return max(spanning, key=lambda c: len(c["idx"])) if spanning else None
 
-    mid_c, up_c = _central_comp(mid_comps), _central_comp(up_comps)
-    trunk_rx = max((mid_c["rx"] if mid_c else (up_c["rx"] if up_c else float(np.percentile(adx, 75)))), 1e-4)
-    trunk_ry = max((mid_c["ry"] if mid_c else (up_c["ry"] if up_c else trunk_rx * 0.75)), 1e-4)
+    # A broad band crossing an armhole can connect both sleeves to the bodice.
+    # Use a section with three separate components before treating a wide
+    # lower silhouette as a flared skirt. This also keeps cuffs out of trunk_rx.
+    def _between_sleeves(comps):
+        center = _central_comp(comps)
+        if center is None or len(comps) < 3:
+            return None
+        left = any(c["x_min"] > gcx and c["mean_x"] > center["x_max"] for c in comps)
+        right = any(c["x_max"] < gcx and c["mean_x"] < center["x_min"] for c in comps)
+        return center if left and right else None
+
+    separated = _between_sleeves(mid_comps) or _between_sleeves(up_comps) or _between_sleeves(low_comps)
+    if not separated and cloth_edges is not None:
+        for level in (0.42, 0.62):
+            narrow = _band_components(cloth_verts, cloth_edges, gz_min + (level - 0.05) * gh,
+                                      gz_min + (level + 0.05) * gh, gh)
+            separated = _between_sleeves(narrow)
+            if separated:
+                break
+    trunk = separated or _central_comp(mid_comps) or _central_comp(up_comps)
+    trunk_rx = max(trunk["rx"] if trunk else float(np.percentile(adx, 75)), 1e-4)
+    trunk_ry = max(trunk["ry"] if trunk else trunk_rx * 0.75, 1e-4)
 
     top_m = z >= gz_min + 0.65 * gh
     bot_m = z <= gz_min + 0.35 * gh
     upper_rx = float(np.percentile(adx[top_m], 96)) if np.any(top_m) else float(np.percentile(adx, 95))
     lower_rx = float(np.percentile(adx[bot_m], 92)) if np.any(bot_m) else upper_rx
 
-    def _has_bilateral_sleeves(comps, ref_rx):
-        if len(comps) < 3:
-            return False
-        has_c = any(c["x_min"] < gcx - 0.02 * gh and c["x_max"] > gcx + 0.02 * gh for c in comps)
-        has_l = any(c["mean_x"] > gcx + ref_rx * 0.85 for c in comps)
-        has_r = any(c["mean_x"] < gcx - ref_rx * 0.85 for c in comps)
-        return has_c and has_l and has_r
-
     spans_mid_low = any(c["x_min"] < gcx - 0.025 * gh and c["x_max"] > gcx + 0.025 * gh for c in low_comps)
     left_low = [c for c in low_comps if c["mean_x"] > gcx + 0.015 * gh]
     right_low = [c for c in low_comps if c["mean_x"] < gcx - 0.015 * gh]
-    has_3comp_sleeves = _has_bilateral_sleeves(mid_comps, trunk_rx) or _has_bilateral_sleeves(up_comps, trunk_rx)
+    has_3comp_sleeves = separated is not None
     # Two disjoint lower legs with empty center and no 3-component sleeves => PANTS (must precede width-ratio sleeve test)
     is_pants = (not has_3comp_sleeves) and (not spans_mid_low) and bool(left_low) and bool(right_low)
 
@@ -344,24 +363,27 @@ def classify_garment_region(cloth_verts, cloth_edges=None):
 
     top_band = cloth_verts[z >= gz_min + 0.80 * gh]
     top_waist_rx = float(np.percentile(np.abs(top_band[:, 0] - gcx), 90)) if len(top_band) >= 4 else upper_rx
+    top_waist_ry = float(np.percentile(np.abs(top_band[:, 1] - gcy), 90)) if len(top_band) >= 4 else trunk_ry
     top_neck_band = cloth_verts[(z >= gz_min + 0.90 * gh) & (adx <= trunk_rx * 1.25)]
     top_neck_rx = float(np.percentile(np.abs(top_neck_band[:, 0] - gcx), 90)) if len(top_neck_band) >= 4 else top_waist_rx
     is_skirt = (not has_sleeves) and (not is_pants) and (lower_rx > top_waist_rx * 1.12)
+    aspect_tall = gh / max(2.0 * trunk_rx, 1e-4)
 
     if has_sleeves:
-        region = "SLEEVED_UPPER"
+        region = "SLEEVED_DRESS" if aspect_tall > 2.60 else "SLEEVED_UPPER"
     elif is_pants:
         region = "PANTS"
     elif is_skirt:
         region = "SKIRT"
-    elif gh / max(2.0 * trunk_rx, 1e-4) > 1.85:
+    elif aspect_tall > 2.15:
         region = "DRESS"
     else:
         region = "TORSO_TOP"
 
     return {
         "region": region, "gz_min": gz_min, "gz_max": gz_max, "gh": gh,
-        "gcx": gcx, "gcy": gcy, "top_rx": max(top_waist_rx, 1e-4), "top_neck_rx": max(top_neck_rx, 1e-4),
+        "gcx": gcx, "gcy": gcy, "top_rx": max(top_waist_rx, 1e-4), "top_ry": max(top_waist_ry, 1e-4),
+        "top_neck_rx": max(top_neck_rx, 1e-4),
         "mid_rx": trunk_rx, "trunk_rx": trunk_rx, "trunk_ry": trunk_ry,
         "upper_rx": max(upper_rx, 1e-4), "lower_rx": max(lower_rx, 1e-4),
     }
@@ -397,3 +419,63 @@ def smooth_delta_field(delta, edges, cloth_mask, iterations=3, lam=0.45):
         np.add.at(acc, i1, d[i0])
         d[move] = (1.0 - lam) * d[move] + lam * (acc[move] / deg[move, None])
     return d
+
+
+def sample_garment_trunk_profile(cloth_verts, ginfo, z_query, n_slices=14):
+    """Estimate smooth per-height garment trunk ``(cx, cy, rx, ry)`` excluding sleeves.
+
+    Matches ``BodyFrame.sample_slice``'s median/95th-percentile estimator so aligning a garment
+    onto its own body produces a near-identity scale (~1.0) without doubling anatomical curves.
+    """
+    import numpy as np
+
+    gz_min, gh = float(ginfo["gz_min"]), max(float(ginfo["gh"]), 1e-4)
+    gcx, gcy = float(ginfo["gcx"]), float(ginfo["gcy"])
+    trunk_rx = max(float(ginfo["trunk_rx"]), 1e-4)
+    trunk_ry = max(float(ginfo["trunk_ry"]), 1e-4)
+    region = str(ginfo.get("region") or "")
+
+    pts = cloth_verts
+    if region in ("SLEEVED_UPPER", "SLEEVED_DRESS"):
+        t_mask = np.abs(pts[:, 0] - gcx) <= trunk_rx * 1.32
+        if int(np.count_nonzero(t_mask)) >= 8:
+            pts = pts[t_mask]
+
+    z_p = pts[:, 2]
+    edges = np.linspace(gz_min, gz_min + gh, n_slices + 1)
+    sz = 0.5 * (edges[:-1] + edges[1:])
+    scx = np.full(n_slices, gcx, dtype=np.float64)
+    scy = np.full(n_slices, gcy, dtype=np.float64)
+    srx = np.full(n_slices, trunk_rx, dtype=np.float64)
+    sry = np.full(n_slices, trunk_ry, dtype=np.float64)
+    valid = np.zeros(n_slices, dtype=bool)
+    half_w = 0.90 * (gh / float(n_slices))
+
+    for k in range(n_slices):
+        in_k = np.abs(z_p - sz[k]) <= half_w
+        if int(np.count_nonzero(in_k)) < 4:
+            continue
+        sp = pts[in_k]
+        valid[k] = True
+        cx_k = float(np.median(sp[:, 0]))
+        cy_k = float(np.median(sp[:, 1]))
+        scx[k], scy[k] = cx_k, cy_k
+        srx[k] = max(float(np.percentile(np.abs(sp[:, 0] - cx_k), 95)), trunk_rx * 0.45)
+        sry[k] = max(float(np.percentile(np.abs(sp[:, 1] - cy_k), 95)), trunk_ry * 0.45)
+
+    if np.any(valid) and not np.all(valid):
+        idx = np.arange(n_slices)
+        for arr in (scx, scy, srx, sry):
+            arr[~valid] = np.interp(idx[~valid], idx[valid], arr[valid])
+    for _ in range(2):
+        for arr in (scx, scy, srx, sry):
+            if n_slices >= 3:
+                arr[1:-1] = 0.2 * arr[:-2] + 0.6 * arr[1:-1] + 0.2 * arr[2:]
+
+    zq = np.asarray(z_query, dtype=np.float64)
+    return (
+        np.interp(zq, sz, scx),
+        np.interp(zq, sz, scy),
+        np.interp(zq, sz, srx),
+        np.interp(zq, sz, sry),
+    )

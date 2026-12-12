@@ -22,7 +22,8 @@ STYLE_ENGINES = {
 def _ensure_node_tree(context, material):
     if material.node_tree is None:
         raise RefusalError('Material has no shader node tree', code='INTERNAL_ERROR')
-    context.owned_ids.add(material.node_tree)
+    if context is not None and hasattr(context, 'owned_ids'):
+        context.owned_ids.add(material.node_tree)
     return material.node_tree
 
 

@@ -24,6 +24,11 @@ void deg_editors_id_update(const DEGEditorUpdateContext *update_ctx, ID *id)
   }
 }
 
+bool deg_editors_id_update_is_set()
+{
+  return deg_editor_update_id_cb != nullptr;
+}
+
 void deg_editors_scene_update(const DEGEditorUpdateContext *update_ctx, bool updated)
 {
   if (deg_editor_update_scene_cb != nullptr) {

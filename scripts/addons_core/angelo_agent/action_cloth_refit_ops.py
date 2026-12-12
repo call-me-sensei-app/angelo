@@ -6,6 +6,8 @@ Runs strictly on disposable staged IDs owned by ``StagedActionContext``. Every d
 raises ``RefusalError(message, code=...)`` (never unclassified plain exceptions).
 """
 
+import re
+
 from .action_budget import _modifier_bound, _update_stage
 from .action_context import _mesh, _readback
 from .cloth_refit_clipping import detect_and_fix_clipping
@@ -43,10 +45,37 @@ def _resolve_armature(context, params, body_obj, kind):
     return find_body_armature(body_obj)
 
 
+_STAGED_COPY_PREFIX_RE = re.compile(r"__angelo_copy_[0-9a-fA-F]+_")
+
+
+def clean_staged_receipt(value, staged_to_live=None):
+    """Strip internal ``__angelo_copy_<hex>_`` stage prefixes and restore live object names in receipts."""
+    if isinstance(value, str):
+        if staged_to_live and value in staged_to_live:
+            return staged_to_live[value]
+        return _STAGED_COPY_PREFIX_RE.sub("", value)
+    if isinstance(value, dict):
+        return {k: clean_staged_receipt(v, staged_to_live) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean_staged_receipt(v, staged_to_live) for v in value]
+    if isinstance(value, tuple):
+        return tuple(clean_staged_receipt(v, staged_to_live) for v in value)
+    return value
+
+
+def _stage_name_map(context, pairs):
+    mapping = {}
+    for ref, obj in pairs:
+        if obj is not None:
+            mapping[obj.name] = _live_name(context, ref, obj)
+    return mapping
+
+
 def _live_name(context, ref, fallback_obj):
     if not ref:
-        return fallback_obj.name
-    return context.extras.get("live_names", {}).get(ref, fallback_obj.name)
+        return _STAGED_COPY_PREFIX_RE.sub("", fallback_obj.name)
+    raw = context.extras.get("live_names", {}).get(ref, fallback_obj.name)
+    return _STAGED_COPY_PREFIX_RE.sub("", raw)
 
 
 def apply_cloth_refit_avatar(context, obj, operation):
@@ -85,10 +114,14 @@ def apply_cloth_refit_avatar(context, obj, operation):
             bend_stiffness=params["bend_stiffness"],
             sim_steps=params["sim_steps"],
             pin_groups=params["pin_groups"],
+            fabric_preset=params["fabric_preset"],
+            variant_seed=params["variant_seed"],
             transfer_weights=params["transfer_weights"],
+            weight_transfer_mode=params["weight_transfer_mode"],
             weight_smooth_iters=params["weight_smooth_iters"],
             preserve_rigid_islands=params["preserve_rigid_islands"],
             max_bone_influences=params["max_bone_influences"],
+            tag_spring_chains=params["tag_spring_chains"],
             store_as_shape_key=params["store_as_shape_key"],
             shape_key_name=params["shape_key_name"],
             avatar_label=live_body,
@@ -103,15 +136,21 @@ def apply_cloth_refit_avatar(context, obj, operation):
 
     _update_stage(context)
     _modifier_bound(context, obj, prospective=True)
-    return _readback(obj, operation, **res)
+    name_map = _stage_name_map(context, [
+        (operation["target"], obj), (params["body_object"], body_obj),
+        (params.get("source_body"), src_body), (params.get("armature"), arm_obj),
+    ])
+    return _readback(obj, operation, **clean_staged_receipt(res, name_map))
 
 
 def apply_cloth_refit_clipping_fix(context, obj, operation):
     """Staged kernel for ``cloth_refit_clipping_fix``: multi-pose clipping scan & automatic repair."""
     params = operation["parameters"]
-    _mesh(context, obj)
-    _require_private_keys(context, obj)
-    _check_not_linked_or_override(obj, "cloth_refit_clipping_fix target")
+    scan_only = bool(params.get("scan_only", False))
+    _mesh(context, obj, readonly=scan_only)
+    if not scan_only:
+        _require_private_keys(context, obj)
+        _check_not_linked_or_override(obj, "cloth_refit_clipping_fix target")
 
     writes_body = cloth_refit_writes_body("cloth_refit_clipping_fix", params)
     body_obj = context.resolve(params["body_object"])
@@ -124,8 +163,10 @@ def apply_cloth_refit_clipping_fix(context, obj, operation):
     if arm_obj is not None:
         _check_not_linked_or_override(arm_obj, "cloth_refit_clipping_fix armature")
         if arm_obj not in context.owned_ids:
+            live_arm = _STAGED_COPY_PREFIX_RE.sub("", arm_obj.name)
             raise RefusalError(
-                "cloth_refit_clipping_fix cannot pose an undeclared or borrowed armature: declare armature in parameters",
+                "cloth_refit_clipping_fix cannot pose an undeclared or borrowed armature: "
+                "pass parameters['armature']=%r explicitly so the stage can pose an owned copy" % live_arm,
                 code="UNSUPPORTED",
             )
 
@@ -155,6 +196,7 @@ def apply_cloth_refit_clipping_fix(context, obj, operation):
             mask_group=eff_mask_grp,
             mask_modifier=eff_mask_mod,
             preserve_rigid_islands=params["preserve_rigid_islands"],
+            scan_only=scan_only,
             stage_context=context,
         )
     except OverflowError as err:
@@ -169,7 +211,10 @@ def apply_cloth_refit_clipping_fix(context, obj, operation):
         _modifier_bound(context, body_obj, prospective=True)
         writes[body_ref] = ["object", "mesh", "modifiers", "vertex_groups", "kind:cloth_refit_clipping_fix"]
     extra = {"writes": writes} if writes else {}
-    return _readback(obj, operation, **extra, **res)
+    name_map = _stage_name_map(context, [
+        (operation["target"], obj), (params["body_object"], body_obj), (params.get("armature"), arm_obj),
+    ])
+    return _readback(obj, operation, **extra, **clean_staged_receipt(res, name_map))
 
 
 def apply_cloth_refit_export_toggle(context, obj, operation):
@@ -252,4 +297,7 @@ def apply_cloth_refit_export_toggle(context, obj, operation):
 
     _update_stage(context)
     extra = {"writes": writes} if writes else {}
-    return _readback(obj, operation, **extra, **res)
+    name_map = _stage_name_map(context, [
+        (operation["target"], obj), (params["body_object"], body_obj), (params.get("armature"), arm_obj),
+    ])
+    return _readback(obj, operation, **extra, **clean_staged_receipt(res, name_map))

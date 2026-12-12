@@ -11,6 +11,7 @@
 
 #include "kernel/light/area.h"
 #include "kernel/light/background.h"
+#include "kernel/light/intersect.h"
 #include "kernel/light/point.h"
 #include "kernel/light/spot.h"
 #include "kernel/light/sun.h"
@@ -247,7 +248,50 @@ ccl_device_forceinline int lights_intersect_impl(KernelGlobals kg,
   const bool is_indirect_ray = !(path_visibility & PATH_RAY_VISIBILITY_CAMERA);
 #endif
 
-  for (int lamp = 0; lamp < kernel_data.integrator.num_lights; lamp++) {
+  const int flags = kernel_data.integrator.light_intersection_flags;
+  const int required = (path_visibility & PATH_RAY_VISIBILITY_CAMERA) ? LIGHT_INTERSECT_CAMERA :
+                                                                      LIGHT_INTERSECT_INDIRECT;
+  if (is_main_path && !(flags & required)) {
+    return num_hits;
+  }
+
+  /* The dedicated shadow-linking path uses reservoir sampling in lamp order. Only closest-hit
+   * queries can visit lamps in spatial order. The root's right child contains distant lights. */
+  const bool use_tree = is_main_path && (flags & LIGHT_INTERSECT_TREE);
+  int node = use_tree ? kernel_data_fetch(light_tree_nodes, 0).inner.left_child : 0;
+  const int stop = use_tree ? kernel_data_fetch(light_tree_nodes, 0).inner.right_child : 0;
+  int index = 0;
+  int end = use_tree ? 0 : kernel_data.integrator.num_lights;
+
+  while (index < end || node < stop) {
+    if (index == end) {
+      const ccl_global KernelLightTreeNode *knode = &kernel_data_fetch(light_tree_nodes, node);
+      node = knode->skip_index;
+      if (!(knode->light_intersection_flags & required)) {
+        continue;
+      }
+      if (!(knode->light_intersection_flags & LIGHT_INTERSECT_UNBOUNDED) &&
+          !light_intersects_box(ray->P, ray->D, knode->bbox))
+      {
+        continue;
+      }
+      if (knode->type == LIGHT_TREE_INNER) {
+        node = knode->inner.left_child;
+        continue;
+      }
+      index = knode->leaf.first_emitter;
+      end = index + knode->num_emitters;
+      continue;
+    }
+
+    int lamp = index++;
+    if (use_tree) {
+      const int id = kernel_data_fetch(light_tree_emitters, lamp).light.id;
+      if (id >= 0) {
+        continue; /* Mesh light. */
+      }
+      lamp = ~id;
+    }
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, lamp);
     const int object = klight->object_id;
 
@@ -353,9 +397,14 @@ ccl_device_forceinline int lights_intersect_impl(KernelGlobals kg,
     }
     else
 #endif
-        if (t >= isect->t)
     {
-      continue;
+      /* Geometry wins ties. Among coincident lamps the original scan chose the lowest ID. */
+      if (t >= isect->t &&
+          !(use_tree && t == isect->t && isect->prim != PRIM_NONE &&
+            isect->type == PRIMITIVE_LAMP && lamp < isect->prim))
+      {
+        continue;
+      }
     }
 
     isect->t = t;
@@ -381,7 +430,9 @@ ccl_device bool lights_intersect(KernelGlobals kg,
                                  const PathRayVisibility path_visibility,
                                  const uint32_t path_flag)
 {
-  const uint8_t path_mnee = INTEGRATOR_STATE(state, path, mnee);
+  const uint8_t path_mnee = (kernel_data.kernel_features & KERNEL_FEATURE_MNEE) ?
+                                INTEGRATOR_STATE(state, path, mnee) :
+                                0;
   const int receiver_forward = light_link_receiver_forward(kg, state);
 
   lights_intersect_impl<true>(kg,

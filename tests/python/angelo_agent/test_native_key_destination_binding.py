@@ -222,6 +222,7 @@ class DestinationNormalizationTests(unittest.TestCase):
         self.assertTrue(credential_binding.routes_compatible_for_sharing("gemini_images_api", "gemini_api"))
         self.assertFalse(credential_binding.routes_compatible_for_sharing("codex_api", "claude_api"))
         self.assertFalse(credential_binding.routes_compatible_for_sharing("grok_api", "minimax_api"))
+        self.assertFalse(credential_binding.routes_compatible_for_sharing("deepseek_api", "qwen_api"))
         self.assertFalse(credential_binding.routes_compatible_for_sharing("gemini_api", "openai_images_api"))
 
 
@@ -237,6 +238,10 @@ class IssuerMismatchTests(unittest.TestCase):
             ("grok_api", "sk-ant-api03-secret12345"),
             ("minimax_api", "sk-ant-api03-secret12345"),
             ("kimi_api", "sk-proj-openai12345"),
+            ("deepseek_api", "sk-ant-api03-secret12345"),
+            ("deepseek_api", "sk-proj-openai12345"),
+            ("qwen_api", "xai-grokkey12345"),
+            ("qwen_api", "AIzaSyGoogleKey1234567890"),
             ("gemini_api", "xai-grokkey12345"),
             ("openai_images_api", "AIzaSyGoogleKey1234567890"),
             ("gemini_images_api", "sk-ant-api03-secret12345"),

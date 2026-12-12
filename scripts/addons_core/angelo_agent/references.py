@@ -14,7 +14,7 @@ from . import owned_paths, pdf_text, thread_start
 from .image_proof import digest, url_digest
 from .reference_errors import NO_TEXT_NOTE, ImageMissing, ReferencePending  # noqa: F401  (also ``references.``)
 from .refusal_codes import coded
-from .ui_text import n_
+from .ui_text import iface_, n_
 
 MAX_IMAGES = 4
 MAX_TOOL_IMAGES = 6
@@ -31,11 +31,8 @@ PDF_PENDING_NOTE = ("This PDF's text is being extracted off Blender's main threa
                     "call angelo_read_reference again for it. Nothing else is needed.")
 
 
-# Files whose text needs a reader this install must carry: suffix -> (whether it is here, the person's reason on
-# the file's chip, the model's error). ``content`` refuses with the model's and ``problem`` shows the person's, from
-# this one table, so the chip and what the agent reads never disagree (chat-surface audit: a PDF whose text could
-# not be read was reported only to the model). PDFs are read by the bundled pypdf (``pdf_text``), so this fails
-# only on a damaged install.
+# Files whose text needs a reader this install must carry: suffix -> (available, chip reason, model error).
+# ``content`` refuses with the model's and ``problem`` shows the person's; PDFs use bundled pypdf (``pdf_text``).
 UNREAD = n_("This file's text couldn't be read. Attach a text copy or pictures of its pages instead.")
 LOCKED = n_("This PDF is locked or protected, so its text can't be read. Attach an unlocked copy or pictures of "
             "its pages instead.")
@@ -106,13 +103,15 @@ class ReferenceStore:
     def import_images(self, paths, existing=()):
         if not paths or len(existing) + len(paths) > MAX_IMAGES:
             raise ValueError("Attach up to four files per message")
-        # Validate every input before writing any, so a failed picker submission
-        # doesn't leave a half-attached selection.
+        # Validate every input before writing any so a failed pick leaves no partial attachment.
+        from . import policy_deny_read
         loaded = []
         for source in paths:
             source = Path(source)
             if not source.is_file() or source.is_symlink():
                 raise ValueError("Choose a regular image file, not a link")
+            if policy_deny_read.denies(source):
+                raise ValueError(iface_("Couldn't attach {name}: a file access rule doesn't allow Angelo to read it.", name=source.name))
             suffix = source.suffix.lower()
             if suffix not in FILE_TYPES:
                 raise ValueError("Supported attachments: images, text/code, PDF and Blender/3D assets")

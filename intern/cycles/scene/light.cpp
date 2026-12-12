@@ -749,10 +749,25 @@ void LightManager::device_update_distribution(Device * /*unused*/,
   dscene->light_distribution.copy_to_device();
 }
 
+/* Use the packed shader flags, including object visibility and the per-light MIS decision.
+ * The dedicated shadow-linking kernel has different eligibility and keeps its ordered scan. */
+static int light_intersection_flags(const KernelLight &light)
+{
+  if (light.type == LIGHT_BACKGROUND || light.type == LIGHT_SUN ||
+      ((light.type == LIGHT_POINT || light.type == LIGHT_SPOT) && light.spot.radius == 0.0f))
+  {
+    return 0;
+  }
+  return ((light.shader_id & SHADER_EXCLUDE_CAMERA) ? 0 : LIGHT_INTERSECT_CAMERA) |
+         ((light.shader_id & SHADER_USE_MIS) ? LIGHT_INTERSECT_INDIRECT : 0);
+}
+
 /* Arguments for functions to convert the light tree to the kernel representation. */
 struct LightTreeFlatten {
   const Scene *scene;
   const LightTreeEmitter *emitters;
+  const KernelLight *lights;
+  int num_bounded_lights = 0;
   const uint *object_lookup_offset;
   uint *light_array;
   uint *triangle_array;
@@ -778,6 +793,8 @@ static void light_tree_node_copy_to_device(KernelLightTreeNode &knode,
 
   knode.bit_trail = node.bit_trail;
   knode.bit_skip = 0;
+  knode.light_intersection_flags = 0;
+  knode.skip_index = 0;
   knode.type = static_cast<LightTreeNodeType>(node.type);
 
   if (node.is_leaf() || node.is_distant()) {
@@ -797,12 +814,13 @@ static int light_tree_flatten(LightTreeFlatten &flatten,
                               KernelLightTreeEmitter *kemitters,
                               int &next_node_index);
 
-static void light_tree_leaf_emitters_copy_and_flatten(LightTreeFlatten &flatten,
-                                                      const LightTreeNode &node,
-                                                      KernelLightTreeNode *knodes,
-                                                      KernelLightTreeEmitter *kemitters,
-                                                      int &next_node_index)
+static int light_tree_leaf_emitters_copy_and_flatten(LightTreeFlatten &flatten,
+                                                     const LightTreeNode &node,
+                                                     KernelLightTreeNode *knodes,
+                                                     KernelLightTreeEmitter *kemitters,
+                                                     int &next_node_index)
 {
+  int flags = 0;
   /* Convert emitters to kernel representation. */
   for (int i = 0; i < node.get_leaf().num_emitters; i++) {
     const int emitter_index = i + node.get_leaf().first_emitter_index;
@@ -829,6 +847,20 @@ static void light_tree_leaf_emitters_copy_and_flatten(LightTreeFlatten &flatten,
     }
     else if (emitter.is_light()) {
       /* Light object. */
+      const KernelLight &light = flatten.lights[~emitter.prim_id];
+      const int light_flags = light_intersection_flags(light);
+      if (light_flags) {
+        flags |= light_flags;
+        /* The sampling tree drops zero-energy measures. Its area bounds also assume orthogonal
+         * axes, which the exact quad test need not have. Never cull these by their sampling box.
+         */
+        if (light.type == LIGHT_AREA || emitter.measure.is_zero()) {
+          flags |= LIGHT_INTERSECT_UNBOUNDED;
+        }
+        else {
+          flatten.num_bounded_lights++;
+        }
+      }
       kemitter.light.id = emitter.prim_id;
       kemitter.visibility_flag = 0;
       kemitter.object_id = emitter.object_id;
@@ -873,6 +905,7 @@ static void light_tree_leaf_emitters_copy_and_flatten(LightTreeFlatten &flatten,
     }
     kemitter.bit_trail = node.bit_trail;
   }
+  return flags;
 }
 
 static int light_tree_flatten(LightTreeFlatten &flatten,
@@ -885,9 +918,11 @@ static int light_tree_flatten(LightTreeFlatten &flatten,
   const int node_index = next_node_index++;
   int left_child = -1;
   int right_child = -1;
+  int flags = 0;
 
   if (node->is_leaf() || node->is_distant()) {
-    light_tree_leaf_emitters_copy_and_flatten(flatten, *node, knodes, kemitters, next_node_index);
+    flags = light_tree_leaf_emitters_copy_and_flatten(
+        flatten, *node, knodes, kemitters, next_node_index);
   }
   else if (node->is_inner()) {
     left_child = light_tree_flatten(flatten,
@@ -900,6 +935,8 @@ static int light_tree_flatten(LightTreeFlatten &flatten,
                                      knodes,
                                      kemitters,
                                      next_node_index);
+    flags = knodes[left_child].light_intersection_flags |
+            knodes[right_child].light_intersection_flags;
   }
   else {
     /* Instance node that is not inner or leaf, but just references another. */
@@ -907,6 +944,8 @@ static int light_tree_flatten(LightTreeFlatten &flatten,
   }
 
   light_tree_node_copy_to_device(knodes[node_index], *node, left_child, right_child);
+  knodes[node_index].light_intersection_flags = flags;
+  knodes[node_index].skip_index = next_node_index;
 
   return node_index;
 }
@@ -1067,7 +1106,8 @@ void LightManager::device_update_tree(Device * /*unused*/,
 
   /* TODO: For now, we'll start with a smaller number of max lights in a node.
    * More benchmarking is needed to determine what number works best. */
-  LightTree light_tree(scene, dscene, progress, 8);
+  constexpr int max_lights_in_leaf = 8;
+  LightTree light_tree(scene, dscene, progress, max_lights_in_leaf);
   LightTreeNode *root = light_tree.build(scene, dscene);
   if (progress.get_cancel()) {
     return;
@@ -1077,6 +1117,7 @@ void LightManager::device_update_tree(Device * /*unused*/,
   LightTreeFlatten flatten;
   flatten.scene = scene;
   flatten.emitters = light_tree.get_emitters();
+  flatten.lights = dscene->lights.data();
   flatten.object_lookup_offset = dscene->object_lookup_offset.data();
   /* We want to create separate arrays corresponding to triangles and lights,
    * which will be used to index back into the light tree for PDF calculations. */
@@ -1105,6 +1146,11 @@ void LightManager::device_update_tree(Device * /*unused*/,
     if (root) {
       int next_node_index = 0;
       light_tree_flatten(flatten, root, knodes, kemitters, next_node_index);
+      /* Only the regular tree is laid out in depth-first order. The linked tree can share
+       * children, and a receiver's root can omit lights visible to the camera. */
+      if (flatten.num_bounded_lights > max_lights_in_leaf) {
+        kintegrator->light_intersection_flags |= LIGHT_INTERSECT_TREE;
+      }
     }
   }
   else {
@@ -1428,6 +1474,7 @@ void LightManager::device_update_lights(DeviceScene *dscene, Scene *scene)
 
   int light_index = 0;
   int portal_index = kintegrator->num_lights;
+  kintegrator->light_intersection_flags = 0;
 
   for (const Object *object : scene->objects) {
     if (!object->get_geometry()->is_light()) {
@@ -1441,6 +1488,7 @@ void LightManager::device_update_lights(DeviceScene *dscene, Scene *scene)
     }
     else if (light->is_enabled) {
       light->copy_to_kernel(klights + light_index, scene, object);
+      kintegrator->light_intersection_flags |= light_intersection_flags(klights[light_index]);
       light_index++;
     }
   }

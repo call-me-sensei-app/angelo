@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Closed native Stylized Hair Toolkit specs, presets, and validation rules (pure Python, no bpy, no numpy).
 
-Defines the 4 deferred staged stylized-hair scene-program operations:
+Defines the 5 deferred staged stylized-hair scene-program operations:
 - ``stylized_hair_panel``: 3D floating Drawing Panel guide ribbon/shell anchored to a head or standalone
 - ``stylized_hair_wall``: curve-to-wall quad loft (F) + optional tapered volume extrusion (E) + optional Pose Lock LBS unpose
 - ``stylized_hair_braid``: modular all-quad link-based braid array swept along a guide curve
 - ``stylized_hair_highlight``: EEVEE Next & Cycles stylized anime hair angel-ring highlight shader
+- ``stylized_hair_spec``: build an editable assembly from declarative layer and lock JSON
 """
 
 from . import read_only
@@ -313,8 +314,14 @@ HAIR_NOTES = {
         "SCULPTED_SHEETS (HoYoverse-style smooth closed multi-tip sheets with clean low-seam UVs ideal for hand-painting "
         "/ texture-painting over or low mobile poly budgets + minimal accent locks), or "
         "LAYERED_CLUMPS (100% individual volumetric Big/Medium/Small nu=5 clumps for maximum 3D depth & per-lock physics). "
-        "Enforces parting-valley domes, anatomy-only clearance, persisted AngeloHairSpec.json datablock, and full 11-sheet "
-        "+ 8-view turntable review on every build (clump color-ID map prefers gemini-nano-banana-3 8K edit_mode)."
+        "Set base_dir to the folder containing the spec for relative masks and check mask_warnings. "
+        'Edit spec_json and preview. Set "silhouette_fairing":{"max_shift_mm":0} to locate sharp turns through '
+        'sheet tips, then set a small positive budget on selected locks, e.g. {"max_shift_mm":2,"range_v":[0.5,1]}. '
+        'On spline_3d, "face_view":{"view":"000","strength":0.7} rolls a lock toward a bound camera at build time. '
+        'On sculpted_sheet, "prong_widths_mm":[24,16,7,0] sets independent end widths on a lock or strand. '
+        'For strand_uv or anime_comb materials try "edge_ink_strength":0.65. '
+        "Read silhouette_fairing.worst, silhouette_smoothness and hard_gates. Apply stores the spec on the root by "
+        "default. Run the review CLI separately for rendered comparisons."
     ),
 }
 

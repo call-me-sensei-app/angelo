@@ -86,8 +86,12 @@ class BakeDeviceErrorTest(unittest.TestCase):
         # bake's sync_data returns at once and no object is marked as the bake target. The further images of one
         # bake keep the target and need no sync.
         target = code(body(read("intern/cycles/blender/sync.cpp"), "void BlenderSync::set_bake_target("))
-        self.assertIn("if (b_bake_target != &b_object || b_bake_depsgraph != &b_depsgraph) { has_updates_ = true; }",
-                      target)
+        # A transform-only update would skip marking the new bake target.
+        self.assertIn(
+            "if (b_bake_target != &b_object || b_bake_depsgraph != &b_depsgraph) { "
+            "has_updates_ = true; transform_only_eligible_ = false; transform_only_objects_.clear(); }",
+            target,
+        )
         self.assertIn("b_bake_target = &b_object; b_bake_depsgraph = &b_depsgraph;", target)
         self.assertIn("sync->set_bake_target(b_object, *b_depsgraph);", code(read("intern/cycles/blender/session.cpp")))
         sync = code(body(read("intern/cycles/blender/sync.cpp"), "void BlenderSync::sync_data("))

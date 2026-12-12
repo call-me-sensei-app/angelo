@@ -208,6 +208,9 @@ struct IntegratorStateGPU {
   /* Partition/key offsets used when writing sorted active indices. */
   ccl_global int *sort_partition_key_offsets;
 
+  /* Device-side work size for indirect kernel dispatch (points to num_queued_paths_). */
+  ccl_global int *indirect_work_size;
+
   /* Divisor used to partition active indices by locality when sorting by material. */
   uint sort_partition_divisor;
 };

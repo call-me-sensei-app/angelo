@@ -36,6 +36,7 @@ BUSY = n_("its part was busy with another change")
 RECOVERY = n_("its part needs to be recovered first")
 FAILED = n_("something went wrong in its worker")
 NO_CONNECTION = n_("this chat's connection can't be used now: it was removed, signed out or not allowed")
+DENY_READ = n_("a file-access policy can't be applied")
 
 BY_CODE = {"STALE_SETTING": CHANGED, "STALE_REVISION": CHANGED, "STALE_DEPENDENCY": CHANGED, "STALE_CONTEXT": CHANGED,
            "FRAME_CHANGED": CHANGED, "EXPIRED": CHANGED, "CANCELLED": ENDED_FIRST, "DECLINED": TURNED_DOWN,
@@ -48,7 +49,7 @@ SUPPORT = {TIMED_OUT: "WRK-NO-ANSWER", GONE: "WRK-ENDED", CONSENT: "WRK-CONSENT"
            ENDED_FIRST: "WRK-TURN-ENDED", TURNED_DOWN: "WRK-TURNED-DOWN", NOT_OPEN: "WRK-NOT-OPEN",
            MOVED_ON: "WRK-MOVED-ON", READ_ONLY: "WRK-READ-ONLY", NOT_VALID: "WRK-INVALID",
            UNSUPPORTED: "WRK-UNSUPPORTED", BUSY: "WRK-BUSY", RECOVERY: "WRK-RECOVERY", FAILED: "WRK-INTERNAL",
-           NO_CONNECTION: "WRK-NO-CONNECTION"}
+           NO_CONNECTION: "WRK-NO-CONNECTION", DENY_READ: "WRK-DENY-READ"}
 BY_SUPPORT = {code: chosen for chosen, code in SUPPORT.items()}
 APPROVAL_LOST = "WRK-APPROVAL-LOST"   # An Approve the worker never received (``worker_mirror_settle``).
 

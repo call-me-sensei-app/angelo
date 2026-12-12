@@ -456,6 +456,35 @@ highlight shaders: chat bar :menuselection:`+ --> Model --> Stylized Hair`, or *
 
 Contract: :doc:`stylized_hair`.
 
+Garment Studio
+==============
+
+Draft clean all-quad tailored clothing directly on any avatar body from 13 parametric 2D pattern blocks (tees, collared
+shirt, 2-piece hoodie, open blazer, pleated and A-line skirts, tailored and cargo trousers, dress, scarf, cape and
+harness straps) with 6 size charts and DXF-AAMA/SVG import-export, extract pattern-free procedural body shells with
+zippers/rips/pockets, retopologize 2D flat panels, or draw custom 3D panels directly on the avatar surface with live
+L/R mirroring (**Draw Panel**). Sew pattern seams and simulate cloth, soft bodies, hair, or volumetric meshes under
+real-world 12-fabric physics on native Apple Metal GPU / Accelerate AMX / portable C++17 with the bundled 113K
+learned optimizer and interactive **Live Drape**, refine folds into clean game-ready quads with Dynamic Wrinkle &
+Tension Maps, 1:1 metric + packed UVs, proxy-blended smooth normals and Seam AO, and finish with clamped rolled hems,
+structured collars, seam piping, rigid hardware (buttons, zipper pulls, buckles), stylized fabric shaders and weighted
+outlines: chat bar :menuselection:`+ --> Model --> Garment Studio`, or **F3** > **Garment Studio**.
+
+Contract: :doc:`garment_studio`.
+
+Character Precision
+===================
+
+Draw clean surface-snapped quads directly over any high-poly sculpt with live L/R symmetry, ``L`` loop insert, ``E``
+boundary strip extend, and surface-locked relax (**Manual Retopo**), fit edge loops smoothly onto surrounding surface
+curvature (**Set Flow** / **Flow Connect**), push-pull faces with automatic wall welding and internal face cleanup
+(**Smart Extrude**), bake posed joint correctives into rest-space Shape Keys driven by smooth multi-axis quaternion
+RBF interpolation with 1-click L/R mirroring (**Pose-Space RBF Correctives**), and load orthographic reference planes
+or score silhouette accuracy across five views with 3D **IN**/**OUT** gap markers and audit sheets (**5-View Reference
+Audit**): chat bar :menuselection:`+ --> Model --> Character Precision`, or **F3** > **Character Precision**.
+
+Contract: :doc:`char_precision`.
+
 Quick Helpers
 =============
 
@@ -611,6 +640,58 @@ toggles from a non-modal corner card: chat bar :menuselection:`+ --> Rig --> Clo
 Refit**.
 
 Contract: :doc:`clothing_refit`.
+
+Takes & Overrides
+=================
+
+Store multiple non-destructive scene variations (camera, world lighting, AgX look, collection visibility, clay or
+custom material overrides, frame range, and Cycles/EEVEE render presets) in one file, switch takes cleanly without
+override bleed, and batch-render all marked takes from a non-modal corner card: chat bar
+:menuselection:`+ --> Render --> Takes & Overrides`, or **F3** > **Takes & Overrides**.
+
+Contract: :doc:`takes`.
+
+Light Mixer & Gobos
+===================
+
+Split scene lights and World into Cycles Light Groups wired into a live non-destructive Compositor mixer, adjust
+per-light EV exposure, color tint, solo, and mute without re-rendering, bake mixer edits back into live lights with
+**Push to Scene Lights**, and attach 8 procedural Gobo / real ``IESNA:LM-63-2002`` IES shader projection profiles from
+a non-modal corner card: chat bar :menuselection:`+ --> Render --> Light Mixer & Gobos`, or **F3** > **Light Mixer & Gobos**.
+
+Contract: :doc:`light_mixer`.
+
+Animator Pack
+=============
+
+Switch bone parent/constraint spaces across frames with zero world-space pop, apply per-bone/collection masks to
+Blender 5.3 Action Layers, pick and drag 3D Motion Trail keyframe knots in the viewport, capture 3D onion-skin Mesh
+Ghosts, select controls from an auto-generated 2D Rig Picker, pose hands with **Live Tactile Hand Feel**, and pose
+characters interactively with **Full-Body Puppet Posing** and the **Viewport Pose Tweener** via a non-modal corner
+card: chat bar :menuselection:`+ --> Rig --> Animator Pack`, or **F3** > **Animator Pack**.
+
+Contract: :doc:`animator_pack`.
+
+Volume, Array & Metric UV
+=========================
+
+Combine meshes with live non-destructive Geometry Nodes Volume Builder SDF CSG + smooth/dilate/erode, generate live
+non-destructive or baked Grid/Radial/Spline/Phyllotaxis Parametric Arrays with seeded jitter, calibrate UV islands to
+exact 1:1 Real-World Map Size in meters (with automatic metric box UV projection), and snap objects in 2.5D with a
+locked work-plane axis from a non-modal corner card: chat bar
+:menuselection:`+ --> Model --> Volume, Array & Metric UV`, or **F3** > **Volume, Array & Metric UV**.
+
+Contract: :doc:`volume_array`.
+
+Custom Shelves & Guide
+======================
+
+Pin allowlisted modeling, rigging, and lookdev operators onto JSON-persisted Custom Shelves and an 8-slot dynamic
+Radial Pie Menu, and translate standard 3D workflow concepts and shortcuts into Angelo paths with the built-in
+Workflow Migrator Coach from a non-modal corner card: chat bar
+:menuselection:`+ --> Model --> Custom Shelves & Guide`, or **F3** > **Custom Shelves & Guide**.
+
+Contract: :doc:`shelves_migrator`.
 
 Web export and live browser preview
 ===================================

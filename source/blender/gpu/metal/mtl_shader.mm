@@ -90,14 +90,19 @@ std::string shader_stage_define(const ShaderStage stage)
 /** \name Creation / Destruction.
  * \{ */
 
+static std::atomic<uint64_t> g_mtl_shader_next_uid{1};
+std::atomic<uint64_t> MTLShader::shader_destroy_epoch_{1};
+
 /* Create empty shader to be populated later. */
 MTLShader::MTLShader(MTLContext *ctx, const char *name) : Shader(name)
 {
   context_ = ctx;
+  shader_uid_ = g_mtl_shader_next_uid.fetch_add(1, std::memory_order_relaxed);
 }
 
 MTLShader::~MTLShader()
 {
+  shader_destroy_epoch_.fetch_add(1, std::memory_order_release);
   /* Before anything a queued pipeline build reads is freed. */
   if (MTLPipelinePrebuilder *prebuilder = MTLBackend::pipeline_prebuilder()) {
     prebuilder->forget(this);
@@ -690,6 +695,29 @@ MTLRenderPipelineStateInstance *MTLShader::bake_current_pipeline_state(
   /* Resolve Context Frame-buffer state. */
   MTLFrameBuffer *framebuffer = ctx->get_current_framebuffer();
 
+  /* 1-entry MRU PSO fast-path: check dirty flag first to skip atomic epoch load and framebuffer
+   * queries on misses, and hit across distinct batches sharing identical vertex descriptor layouts
+   * (MTL_PIPELINE_STATE_PSO_FLAG is set whenever layout_equals() detects a real layout change). */
+  if (!(ctx->pipeline_state.dirty_flags & MTL_PIPELINE_STATE_PSO_FLAG) &&
+      ctx->last_render_pso_.psi != nullptr &&
+      ctx->last_render_pso_.shader_uid == this->shader_uid_ &&
+      ctx->last_render_pso_.prim_type == prim_type &&
+      ctx->last_render_pso_.constants_epoch == ctx->constants_state_epoch_ &&
+      ctx->last_render_pso_.fb_uid == framebuffer->get_fb_uid() &&
+      ctx->last_render_pso_.fb_epoch == framebuffer->get_pso_epoch() &&
+      ctx->last_render_pso_.destroy_epoch == MTLShader::shader_destroy_epoch() &&
+      !GPU_compile_ahead_is_active())
+  {
+    if (r_queued) {
+      *r_queued = false;
+    }
+    return ctx->last_render_pso_.psi;
+  }
+
+  const uint64_t destroy_epoch = MTLShader::shader_destroy_epoch();
+  const uint64_t fb_uid = framebuffer->get_fb_uid();
+  const uint64_t fb_epoch = framebuffer->get_pso_epoch();
+
   /* Update global pipeline descriptor. */
   MTLStateManager *state_manager = static_cast<MTLStateManager *>(
       MTLContext::get()->state_manager);
@@ -769,7 +797,19 @@ MTLRenderPipelineStateInstance *MTLShader::bake_current_pipeline_state(
     }
     return pipeline_state;
   }
-  return bake_graphic_pipeline_state(ctx, prim_type, pipeline_descriptor, true);
+  MTLRenderPipelineStateInstance *psi = bake_graphic_pipeline_state(
+      ctx, prim_type, pipeline_descriptor, true);
+  if (psi != nullptr) {
+    ctx->pipeline_state.dirty_flags &= ~MTL_PIPELINE_STATE_PSO_FLAG;
+    ctx->last_render_pso_.psi = psi;
+    ctx->last_render_pso_.destroy_epoch = destroy_epoch;
+    ctx->last_render_pso_.shader_uid = this->shader_uid_;
+    ctx->last_render_pso_.prim_type = prim_type;
+    ctx->last_render_pso_.fb_uid = fb_uid;
+    ctx->last_render_pso_.fb_epoch = fb_epoch;
+    ctx->last_render_pso_.constants_epoch = ctx->constants_state_epoch_;
+  }
+  return psi;
 }
 
 MTLRenderPipelineStateInstance *MTLShader::queue_graphic_pipeline_state(

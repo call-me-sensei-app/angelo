@@ -26,6 +26,19 @@ NO_MATCH = n_("Nothing matches “{query}”")
 UNAVAILABLE_MODE = n_("Switch to Object Mode or check your selection first")
 UNAVAILABLE_CONTEXT = n_("Not available for the current selection or scene")
 QUERY_LIMIT = 80
+# English search aliases for v2.5.0 tools so workflow terms not in a feature's title still match immediately.
+_FEATURE_KEYWORDS = {
+    "animator_pack": "puppet tactile tween breakdown ghost motion trail space switcher picker",  # i18n: search aliases
+    "garment_studio": "wrinkle fold drape pattern sew zipper retopo pocket fabric cloth",  # i18n: search aliases
+    "char_conform": "conform silhouette head body wrap turnaround template shape key anatomy",  # i18n: search aliases
+    "rig_transfer": "transfer rig skinning weights bind armature skeleton cor helper corrective shape key joints refit studio donor fingers",  # i18n: search aliases
+    "char_precision": "retopo set flow smart extrude rbf corrective 5-view",  # i18n: search aliases
+    "light_mixer": "gobo ies light mixer exposure solo mute",  # i18n: search aliases
+    "volume_array": "sdf csg array metric uv snap phyllotaxis",  # i18n: search aliases
+    "shelves_migrator": "pie shelf shelves migrator guide coach",  # i18n: search aliases
+    "takes": "takes override clay batch render",  # i18n: search aliases
+    "cloth_refit": "refit multilayer garment armor clipping",  # i18n: search aliases
+}
 
 
 def mode(popup):
@@ -84,14 +97,15 @@ def search(query, chosen, fit_target, worker, shown, *, overflow=()):
             group = None
         if row["kind"] not in ("row", "group"):
             continue
-        # As shown, and as written in the source: people type a feature's English name in any language ("render",
-        # "uv") and product names (EEVEE, Cycles) are never translated.
+        # As shown, and as written in the source: match title, subtitle, and any optional keywords.
         title = _folded(shown(row, "label")) + "\n" + _folded(_source(row))
-        if row.get("feature") == "learn":
-            title += "\n" + _folded(shown(row, "subtitle")) + "\n" + _folded(_source_subtitle(row))
+        sub = _folded(shown(row, "subtitle")) + "\n" + _folded(_source_subtitle(row))
+        kw = _folded(" ".join(str(k) for k in (row.get("keywords") or ())))
+        extra = _folded(_FEATURE_KEYWORDS.get(row.get("feature") or "", ""))
+        haystack = "\n".join(part for part in (title, sub, kw, extra) if part)
         place = (_folded(shown(group, "label")) + "\n" + _folded(_source(group))) \
             if group is not None and row is not group else ""
-        if wanted in title or (place and wanted in place):
+        if wanted in haystack or (place and wanted in place):
             result = dict(row, depth=0, open=False)   # A group's result opens its page: a closed chevron.
             if row.get("depth") and group is not None:   # Where it lives, then what it does (the row's own lines).
                 own, place = shown(row, "subtitle"), shown(group, "label")

@@ -122,6 +122,22 @@ class StrictSchemaContractTests(unittest.TestCase):
                     "properties": {"n": {"type": "string", "enum": ["a", 1]}}}
         self.assertTrue(any("is not of type string" in problem for problem in strict_problems(mistyped)))
 
+    def test_only_identical_ordered_shapes_share_string_discriminators(self):
+        def member(name, fields):
+            props = {"kind": {"const": name}, **{field: {"type": "number"} for field in fields}}
+            return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+        choices = [member("start", "xy"), member("reverse", "yx"), member("end", "xy"),
+                   member("short", "x"), member("middle", "xy")]
+        root = {"type": "object", "properties": {"point": {"oneOf": choices}}, "required": ["point"],
+                "additionalProperties": False}
+        variants = strict_schema.strict_schema(root)["properties"]["point"]["anyOf"]
+        self.assertEqual([list(v["properties"]) for v in variants],
+                         [["kind", "x", "y"], ["kind", "y", "x"], ["kind", "x"]])
+        self.assertEqual(variants[0]["properties"]["kind"], {"type": "string", "enum": ["start", "end", "middle"]})
+        self.assertEqual(variants[1]["properties"]["kind"]["const"], "reverse")
+        self.assertEqual(variants[2]["properties"]["kind"]["const"], "short")
+
     def test_consts_and_enums_carry_their_type(self):
         def strict_of(node):
             return strict_schema.strict_schema({"type": "object", "additionalProperties": False, "required": ["x"],

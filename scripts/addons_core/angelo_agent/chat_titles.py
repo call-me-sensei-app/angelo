@@ -139,6 +139,7 @@ LIVE = {"Connecting": n_("Connecting"), "Sending": n_("Sending"),
         "Making the World's picture for the web export": n_("Making the World's picture…"), "Waiting for workers": n_("Waiting for the worker agents"),
         "Compiling shaders for a view": n_("Compiling shaders for a view"),
         "External work": n_("Working for a connected app"), "External read": n_("Reading for a connected app"),
+        "External tool": n_("Working for a connected app"), "Worker edit": n_("Working in Angelo"),
         "Searching the Angelo Library": n_("Searching the Angelo Library"),
         "Checking a mesh for games": n_("Checking a mesh for games"),   # game_ready_host.STATUS
         "Importing from the Angelo Library": n_("Adding from the Angelo Library"),

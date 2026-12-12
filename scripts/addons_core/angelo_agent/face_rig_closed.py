@@ -99,11 +99,11 @@ def corners(sa, sb, sc, middle, seam, spacing):
     _, above = across(sa, sb, sc, seam + 0.12 * spacing, middle, reach, spacing)
     _, below = across(sa, sb, sc, seam - 0.12 * spacing, middle, reach, spacing)
     groove = 0.5 * (above + below) - at
-    if not np.isfinite(groove).any():
-        return None
     centre = int(np.argmin(np.abs(grid - middle)))
+    if not np.isfinite(groove[centre]):
+        return None   # A strip may sample the cheeks alone. No centre from which to follow the groove.
     deepest = float(np.nanmax(groove[max(0, centre - 5):centre + 6]))
-    if not deepest >= GROOVE_DEPTH * spacing:
+    if deepest < GROOVE_DEPTH * spacing or groove[centre] < GROOVE_END * deepest:
         return None
     ends = []
     for direction in (1, -1):

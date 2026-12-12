@@ -222,8 +222,9 @@ const char *Folders::move_refusal(const std::string &given,
   {
     /* By path: a root at or below the source (a root named before its folder exists has no identity yet). Through
      * `above` and `holds` only: they are what every kind of root a `Roots` keeps answers to. */
-    if (private_roots.above(*resolved) || startup_roots.above(*resolved) || os_startup_roots.above(*resolved) ||
-        tool_roots.above(*resolved) || families.parent_within(*resolved))
+    if (private_roots.above(*resolved) || policy_roots.above(*resolved) || policy_globs.above(*resolved) ||
+        startup_roots.above(*resolved) || os_startup_roots.above(*resolved) || tool_roots.above(*resolved) ||
+        families.parent_within(*resolved))
     {
       return protected_text;
     }
@@ -249,8 +250,12 @@ const char *Folders::move_refusal(const std::string &given,
    * another way, or moved by Angelo's own code since it was named), and a privately named folder where it is
    * private, below the folder of the chat this region runs for (the rule `judge` applies: no other folder is open,
    * so nowhere else is a name private rather than the whole folder). */
+  const bool has_policy_globs = policy_globs.size() > 0;
   const ProtectedEntry check = [&, this](const WalkEntry &found) {
     const std::string suffix = SEP + found.relative;
+    if (has_policy_globs && policy_globs.holds(*resolved + suffix)) {
+      return true;
+    }
     /* A whole checkout or package project carries its own startup names. A trash operation
      * has no checked destination and may not carry these names away. */
     const bool was_startup = startup_entry(*resolved, from_trace, suffix);
@@ -270,8 +275,8 @@ const char *Folders::move_refusal(const std::string &given,
     if (found.identity) {
       /* `holds` with no path, only this identity as the chain: is it the identity of one of the roots. */
       const std::vector<Identity> chain{*found.identity};
-      if (private_roots.holds(std::string(), chain) || startup_roots.holds(std::string(), chain) ||
-          os_startup_roots.holds(std::string(), chain) ||
+      if (private_roots.holds(std::string(), chain) || policy_roots.holds(std::string(), chain) ||
+          startup_roots.holds(std::string(), chain) || os_startup_roots.holds(std::string(), chain) ||
           tool_roots.holds(std::string(), chain) || families.parent_identity(*found.identity))
       {
         return true;

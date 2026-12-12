@@ -315,6 +315,7 @@ mirror holds no work, so one writer and one runner exist per chat:
   ``WRK-TURNED-DOWN``      it was already declined (DECLINED)
   ``WRK-NOT-OPEN``         never sent: no worker hosts the chat
   ``WRK-NO-CONNECTION``    its model did not start: its pinned connection is unusable
+  ``WRK-DENY-READ``        its model did not start: a file-access policy could not be applied
   ``WRK-MOVED-ON``         the chat in its worker had moved on (OWNERSHIP)
   ``WRK-READ-ONLY``        the chat is set to Read only
   ``WRK-INVALID``          the request was invalid or too large (VALIDATION, CHECK_FAILED, LIMIT_EXCEEDED)

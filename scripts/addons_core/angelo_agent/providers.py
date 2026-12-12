@@ -52,7 +52,7 @@ from .plan_validation import (EMPTY_PLAN, RefusalMemory, lookups_only as _lookup
 # The instruction text a Codex thread reads (codex_text), re-exported for the providers' callers and the suites.
 from .codex_text import (CODEX_CONTEXT_GUIDANCE, CODEX_DEFERRED_GUIDANCE, CODEX_DEFERRED_INSTRUCTIONS,  # noqa: E402,F401
                          CODEX_FULL_INSTRUCTIONS, CODEX_REPLY_GUIDANCE, CODEX_TOOLS_GUIDANCE, CORE_INSTRUCTIONS,
-                         DIRECTOR_GUIDANCE, INSTRUCTIONS, VIEW_GUIDANCE, codex_instructions, voice_instructions)
+                         DIRECTOR_GUIDANCE, INSTRUCTIONS, VIEW_GUIDANCE, codex_instructions, filter_image_tools, model_allows_images, voice_instructions)
 
 
 # Codex usage-limit errors (CodexErrorInfo, codex-cli 0.160.0): the chat row
@@ -262,6 +262,11 @@ class CodexProvider:
         executable = find_executable("codex", chosen("codex"))
         self._runtime_kind = agent_runtime.kind(executable)  # Bundled, override or the person's own: receipts.
         command, env = self._command(executable, self.controller, models=models)
+        if not catalog_only:
+            from . import policy_deny_read, policy_gate
+            decision = policy_deny_read.require("codex", self.controller.workspace, env.get("CODEX_HOME"),
+                                                projects=policy_gate.chat_folders(self.controller))
+            policy_deny_read.notify_skipped(self.controller, decision)
         self._scope.new_transport()
         plan = plan_mode(self.controller, not team_runtime.openai_service(mode))
         if plan and not catalog_only:
@@ -304,8 +309,9 @@ class CodexProvider:
             self.controller.models = models
             self.controller.emit("models", {"models": models})
             parameters, selected = self._thread_parameters(models)
-            tools = lambda: codex_tools(getattr(self.controller, "allowed_tools", None),  # noqa: E731 (built late)
-                                        short_identifiers=self._short_identifiers(), defer=team_runtime.openai_service(mode))
+            images = model_allows_images(models, selected, mode)
+            tools = lambda: filter_image_tools(codex_tools(getattr(self.controller, "allowed_tools", None),  # noqa: E731 (built late)
+                                               short_identifiers=self._short_identifiers(), defer=team_runtime.openai_service(mode)), images)
             if opening:
                 return codex_connect.prepare_opening(self, parameters, tools)
             if self.controller.state.get("toolset_version", 1) < TOOLSET_VERSION:
@@ -351,7 +357,7 @@ class CodexProvider:
             base = voice_instructions(allowed) if voice else codex_instructions(
                 short_identifiers=self._short_identifiers(), deferred=team_runtime.openai_service(mode),
                 team=allowed is None, plan=plan_mode(self.controller, not team_runtime.openai_service(mode)),
-                allowed=allowed, forwarded=image_proof.forwards_images(self))
+                allowed=allowed, forwarded=image_proof.forwards_images(self), images=model_allows_images(models, selected, mode))
         parameters = {"cwd": str(self.controller.workspace), "modelProvider": mode if external else "openai",
                       "sandbox": "read-only", "approvalPolicy": "on-request", "serviceTier": "default",
                       "baseInstructions": base + getattr(self.controller, "instructions", "") + ("" if voice else lead_guidance(self.controller))}
@@ -370,7 +376,7 @@ class CodexProvider:
         if not self.has_warm_runtime():
             return self.connect(voice=True)
         parameters, selected = self._thread_parameters(self.controller.models, voice=True)
-        parameters["dynamicTools"] = dynamic_tools(getattr(self.controller, "allowed_tools", None))
+        parameters["dynamicTools"] = filter_image_tools(dynamic_tools(getattr(self.controller, "allowed_tools", None)), model_allows_images(self.controller.models, selected, self.controller.state["provider"]))
         result = self.rpc.request("thread/start", parameters)
         if isinstance(self.rpc, codex_runtime.Lease):
             self.rpc.own(result["thread"]["id"], voice=True)  # Its realtime events reach this chat, its turns its own.
@@ -754,6 +760,9 @@ class ClaudeProvider:
         return normalize_models(models, "claude")
 
     def _write(self, message, transport, *, owner, cleanup=False):
+        if message.get("type") == "user":
+            from . import policy_gate
+            policy_gate.recheck(transport.process, lambda: (transport.retired.set(), getattr(transport.process, "kill", lambda: None)()))
         encoded = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
         with self._lifecycle_lock, transport.lock:
             cleanup = cleanup and message.get("request", {}).get("subtype") == "interrupt"
@@ -798,12 +807,17 @@ class ClaudeProvider:
             return None
         command, initialize = claude_session(executable, context, native_id, self.settings.get("model"))
         check_command_budget(command)
+        from . import policy_deny_read, policy_gate
+        decision = policy_deny_read.require("claude", context.workspace, claude_folder=env.get("CLAUDE_CONFIG_DIR"),
+                                            projects=policy_gate.chat_folders(context))
+        policy_deny_read.notify_skipped(context, decision)
         with self._lifecycle_lock:
             if not self._current(owner):
                 return None
             process = launch(command, env=env, cwd=str(context.workspace),
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, encoding="utf-8", bufsize=1)
+            policy_gate.note_projects(process, context)
             transport = ClaudeTransport(process, owner, resumed=bool(native_id), native_id=native_id,
                                         effort=command[command.index("--effort") + 1])
             if not self._current(owner):

@@ -787,8 +787,10 @@ void DepsgraphRelationBuilder::build_object(Object *object)
     build_object(object->parent);
     /* Parent relationship. */
     build_object_parent(object);
-    /* Local -> parent. */
-    add_relation(local_transform_key, parent_transform_key, "ObLocal -> ObParent");
+    /* Local -> parent (implicit inside the single op when transform is collapsed). */
+    if (!transform_collapsed) {
+      add_relation(local_transform_key, parent_transform_key, "ObLocal -> ObParent");
+    }
   }
 
   if (find_node(OperationKey{&object->id, NodeType::INSTANCING, OperationCode::INSTANCE_GEOMETRY}) !=

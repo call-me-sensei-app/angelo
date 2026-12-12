@@ -607,6 +607,26 @@ if(WITH_PYTHON)
     )
   endif()
 
+  # Angelo's native Metal GPU / Apple Accelerate / C++17 deformable physics bridge library.
+  if(TARGET bf_intern_angelo_deformable)
+    if(WITH_INSTALL_PORTABLE OR WITH_PYTHON_MODULE)
+      set(ANGELO_DEF_INSTALL_DIR "${TARGETDIR_LIB}")
+    else()
+      set(ANGELO_DEF_INSTALL_DIR "${TARGETDIR_VER_LIBS}/scripts/addons_core/angelo_agent")
+    endif()
+    if(GLTF_BRIDGE_RPATH)
+      set_target_properties(bf_intern_angelo_deformable PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "${GLTF_BRIDGE_RPATH}"
+      )
+    endif()
+    install(
+      PROGRAMS $<TARGET_FILE:bf_intern_angelo_deformable>
+      DESTINATION ${ANGELO_DEF_INSTALL_DIR}
+    )
+    unset(ANGELO_DEF_INSTALL_DIR)
+  endif()
+
   unset(GLTF_BRIDGE_INSTALL_DIR)
   unset(GLTF_BRIDGE_RPATH)
 
