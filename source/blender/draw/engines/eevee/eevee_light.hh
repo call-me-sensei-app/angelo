@@ -199,6 +199,7 @@ class LightModule {
   void begin_sync();
   void sync_light(const ObjectRef &ob_ref);
   void end_sync();
+  void retained_sync_view();
 
   /**
    * Update acceleration structure for the given view.

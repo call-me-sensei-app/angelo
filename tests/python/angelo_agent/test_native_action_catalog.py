@@ -94,20 +94,21 @@ class NativeActionCatalogTests(unittest.TestCase):
         # 178,547 -> 196,833 (measured). 210,000: adding hand_grab_prop and 3 shape key toolkit kinds (78 total)
         # took it 196,833 -> 205,554 (measured). 245,000: Wave 4 Top-8 + 6 Anime Character Pipeline ops (92 total).
         # 255,000: Wave 5 anim_layer + 3 wrapped kinds (96 total).
-        # 280,000: v2.4.0 Stylized Hair (5 kinds incl. stylized_hair_spec) + Profile-Free Clothing Refit (3 kinds) = 104 total.
-        self.assertLess(len(encoded), 280000)
+        # 280,000: v2.4.0 Stylized Hair (5 kinds) + Profile-Free Clothing Refit (3 kinds) = 104 total.
+        # 355,000: v2.5.0 Multi-Layer Cloth, Garment Studio, Wrinkle Maps, Char Precision, Takes,
+        # Light Mixer, Animator Pack, Volume Array, Shelves Migrator, Pattern Tools, Flat Retopo,
+        # Procedural Garment Shell, Unified Deformable Physics, Tactile Hand Feel, Puppet Body Pose,
+        # Character Conform & Rig Transfer (131 total).
+        self.assertLess(len(encoded), 355000)
         from angelo_agent.action_catalog import action_index
         index = action_index()
-        # Raised 16,000 -> 22,000 for 104 action kinds.
-        self.assertLess(len(json.dumps(index, allow_nan=False)), 22000)
+        # Raised 26,500 -> 27,500 for 131 action kinds.
+        self.assertLess(len(json.dumps(index, allow_nan=False)), 27500)
         self.assertEqual([entry['kind'] for entry in index['actions']], list(ACTION_SCHEMAS))
-        # 54, then six animation kinds and node_edit; then material_assign and batch; then mesh_bend;
-        # then hand_grab_prop, 3 shape key toolkit kinds, 4 modeling kinds, 6 anime ops, 8 Wave 4 ops,
-        # 6 Wave 4 anime character pipeline ops, anim_layer, 3 wrapped kinds, 5 stylized hair ops,
-        # and 3 clothing refit ops (104 total).
-        self.assertEqual(len(discovery["actions"]), 104)
+        # 104 through v2.4.0, plus 27 v2.5.0 deferred actions (131 total).
+        self.assertEqual(len(discovery["actions"]), 131)
         discovery['summary']['kinds'].clear()
-        self.assertEqual(len(CAPABILITIES["kinds"]), 104)
+        self.assertEqual(len(CAPABILITIES["kinds"]), 131)
         for kind in ACTION_SCHEMAS:
             detail = catalog(kind)
             detail['parameters'].clear()

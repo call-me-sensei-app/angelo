@@ -61,7 +61,7 @@ CONNECT = {
                    "loading": n_("Loading Gemini models…")}},
 }
 ALREADY_CONNECTED = n_("Already connected · switch this chat to it")
-API_KEY = {"label": n_("Use an API key"), "note": n_("Claude, OpenAI, Grok, MiniMax or Kimi, billed to that API account")}
+API_KEY = {"label": n_("Use an API key"), "note": n_("Claude, OpenAI, Grok, DeepSeek, Qwen, MiniMax or Kimi, billed to that API account")}
 NO_CLI = n_("Have a Claude or ChatGPT subscription? Install Claude Code or the Codex CLI, "
             "then restart Angelo to connect it here.")
 MISSING_RUNTIME = "Native runtime unavailable"  # i18n: protocol status value from authentication.py, compared never shown

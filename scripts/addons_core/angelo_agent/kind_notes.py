@@ -16,6 +16,7 @@ from . import anim_spec, anim_structure_spec, node_edit_spec
 from .action_anime_spec import ANIME_NOTES
 from .action_w4_registry import W4_NOTES
 from .cloth_refit_spec import CLOTH_REFIT_NOTES
+from .action_v250_registry import V250_NOTES
 from .action_camera_light_spec import settings_statement, type_table
 from .action_schemas import BEND_NOTE, ORIGIN_FIELDS
 from .batch_spec import PLACEMENT_NOTE
@@ -60,6 +61,8 @@ def note(kind):
         return W4_NOTES[kind]
     if kind in CLOTH_REFIT_NOTES:
         return CLOTH_REFIT_NOTES[kind]
+    if kind in V250_NOTES:
+        return V250_NOTES[kind]
     if kind in MODE_FIELDS and MODE_FIELDS[kind][0] != 'edits':
         return mode_statement(kind)
     return None

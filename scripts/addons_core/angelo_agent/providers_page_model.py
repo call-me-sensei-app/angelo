@@ -153,13 +153,18 @@ def gemini_row(ui, policy, account):
 
 
 def _attention(ui, policy):
-    from . import saved_keys_ui, version_carry_over
+    from . import policy_deny_read, saved_keys_ui, version_carry_over
     notices = []
+    rule_count, rule_sources = policy_deny_read.active_summary()
+    sources_text = join([iface_(name) if name == "Angelo policy" else name for name in rule_sources], separator=", ")
     if policy.managed:
         from . import policy_notes
         lines = [shown(note) for note in policy_notes.organization(policy)]
         if not policy.allow_personal_connections:
             lines.append(shown(managed_policy.off_reason(policy, "allow_personal_connections", managed_policy.PERSONAL_OFF)))
+        if rule_count:
+            lines.append(plural_(rule_count, "{count} file access rule active ({sources}).",
+                                 "{count} file access rules active ({sources}).", sources=sources_text))
         lines.append(shown(managed_policy.contact(policy)))
         locks = [label for flag, label in (
             (not policy.allow_auto_approval, iface_("Always allow scripts")),
@@ -170,13 +175,23 @@ def _attention(ui, policy):
             (not policy.allow_collaborators, iface_("Collaborators")),
             (not policy.allow_personal_connections, iface_("Personal connections")),
             (not policy.allow_personal_media_connections, iface_("Personal media connections")),
-            (not policy.allow_voice, iface_("Voice"))) if flag]
+            (not policy.allow_voice, iface_("Voice")),
+            (bool(policy.denied_read_folders) or "DeniedReadFolders" in policy.keys
+             or "deniedReadFolders" in policy.organization_keys or rule_count > 0, iface_("File access rules"))) if flag]
         from . import team_account_ui
         # The policies the External AI apps card explains are buttons to it (providers_page_jump); the rest say where.
         jumps = {iface_("External AI apps"): "jump_external_apps", iface_("Add-ons that accept connections"):
                  "jump_external_apps"}
         notices.append({"title": shown(Text(team_account_ui.MANAGED)), "lines": lines, "locks": locks, "glyph": "lock",
                         "lock_actions": {label: jumps[label] for label in locks if label in jumps}})
+    elif rule_count:
+        notices.append({
+            "title": iface_("File access rules are active"),
+            "lines": [plural_(rule_count,
+                              "{count} file access rule keeps Angelo out of protected folders ({sources}).",
+                              "{count} file access rules keep Angelo out of protected folders ({sources}).",
+                              sources=sources_text)],
+            "locks": [iface_("File access rules")], "glyph": "lock"})
     from . import policy_notes
     for note in policy_notes.own_file(policy):   # The person's own policy file, managed policy or not (its sentence).
         notices.append({"title": shown(note), "lines": [], "glyph": "lock"})

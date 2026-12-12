@@ -311,7 +311,7 @@ def record_kept_elsewhere(extras, originals, deleted, bound):
 _NAMED_CREATIONS = frozenset({
     "create_primitive", "create_object", "camera_create", "light_create",
     "armature_create", "create_lathe", "create_sweep", "anime_character_base",
-    "stylized_hair_panel", "stylized_hair_wall", "stylized_hair_braid", "stylized_hair_spec",
+    "stylized_hair_panel", "stylized_hair_wall", "stylized_hair_braid", "stylized_hair_spec", "garment_pattern_create",
 })
 
 
@@ -325,6 +325,8 @@ def _request(operation):
     if kind == "scene_studio_setup" and params.get("camera_name"):
         cam_alias = params.get("camera_alias")
         return (("$" + cam_alias.lstrip("$")) if cam_alias else None), params["camera_name"]
+    if kind == "rig_transfer" and str(params.get("operation", "TRANSFER")).upper() in ("TRANSFER", "BUILD_STUDIO_DONOR") and params.get("rig_name"):
+        return reference, params["rig_name"]
     if (kind in _NAMED_CREATIONS or kind in {"object_duplicate", "object_convert"}) and params.get("name"):
         return reference, params["name"]
     return None

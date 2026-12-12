@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Covered-body Mask modifier classification, Smooth-Mask boundary sampling, and mask writing.
 
-Sibling helper for ``cloth_refit_poses`` so every module stays strictly under the 500-line ceiling.
+Evaluates morphed body shape keys during ray-casting, protects multilingual rigs' head/hands/feet
+via geometry-inferred bone descendants, and cleanly clears stale mask vertices whenever coverage shrinks.
 """
 
+from .cloth_body_eval import eval_body_rest_world, find_body_armature
+from .cloth_refit_align import infer_body_frame
+from .cloth_refit_sim import compute_vertex_normals
 from .cloth_refit_spec import mask_group_name, mask_modifier_name
 from .cloth_refit_state import (
     check_invertible_matrix,
@@ -45,21 +49,16 @@ def mask_viewport_driver_fcurves(obj, mods):
 
 
 def _barycentric_vec(p, a, b, c):
-    v0 = b - a
-    v1 = c - a
-    v2 = p - a
-    d00 = float(v0.dot(v0))
-    d01 = float(v0.dot(v1))
-    d11 = float(v1.dot(v1))
-    d20 = float(v2.dot(v0))
-    d21 = float(v2.dot(v1))
+    v0, v1, v2 = b - a, c - a, p - a
+    d00, d01, d11 = float(v0.dot(v0)), float(v0.dot(v1)), float(v1.dot(v1))
+    d20, d21 = float(v2.dot(v0)), float(v2.dot(v1))
     denom = d00 * d11 - d01 * d01
     if abs(denom) < 1e-12:
         return (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
     v = (d11 * d20 - d01 * d21) / denom
     w = (d00 * d21 - d01 * d20) / denom
-    u = 1.0 - v - w
-    u, v, w = max(0.0, u), max(0.0, v), max(0.0, w)
+    u = max(0.0, 1.0 - v - w)
+    v, w = max(0.0, v), max(0.0, w)
     s = u + v + w
     return (u / s, v / s, w / s) if s > 1e-12 else (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
 
@@ -113,8 +112,8 @@ def is_smooth_masked_hit(loc, tri_idx, body_verts, body_tris, smooth_mask_tris):
     return False
 
 
-def _protected_body_verts(body_obj, gh):
-    """Collect exposed anatomical body vertices (head, face, neck-top, hands, feet) never to be masked."""
+def _protected_body_verts(body_obj, gh, b_world):
+    """Collect exposed anatomical body vertices (head, face, hands, feet) using geometry-inferred roles + tokens."""
     protected = set()
     for gname in ("angelo_head", "angelo_face", "angelo_scalp"):
         vg = body_obj.vertex_groups.get(gname)
@@ -122,20 +121,45 @@ def _protected_body_verts(body_obj, gh):
             for v in body_obj.data.vertices:
                 if any(g.group == vg.index and g.weight > 0.35 for g in v.groups):
                     protected.add(v.index)
-    # Protect hand/finger/foot/head bones on standard clothing (> 20cm tall, not gloves/shoes/hats)
     if gh >= 0.20:
-        arm_mod = next((m for m in body_obj.modifiers if m.type == "ARMATURE" and m.object is not None), None)
-        arm = arm_mod.object if arm_mod is not None else (body_obj.parent if body_obj.parent and body_obj.parent.type == "ARMATURE" else None)
+        arm = find_body_armature(body_obj)
+        prot_names = set()
         if arm is not None and arm.type == "ARMATURE":
-            prot_tokens = ("hand", "finger", "thumb", "index", "middle", "ring", "pinky", "palm", "wrist", "foot", "toe", "head")
-            prot_groups = {
-                vg.index for vg in body_obj.vertex_groups
-                if any(tok in vg.name.lower() for tok in prot_tokens)
-            }
-            if prot_groups:
-                for v in body_obj.data.vertices:
-                    if sum(g.weight for g in v.groups if g.group in prot_groups) > 0.40:
-                        protected.add(v.index)
+            mw = arm.matrix_world
+            bones_info, children = [], {}
+            for b in arm.data.bones:
+                h, t = mw @ b.head_local, mw @ b.tail_local
+                bones_info.append({
+                    "name": b.name, "head": (float(h.x), float(h.y), float(h.z)),
+                    "tail": (float(t.x), float(t.y), float(t.z)),
+                    "parent": b.parent.name if b.parent else None, "deform": bool(b.use_deform),
+                })
+                children.setdefault(b.name, [])
+                if b.parent is not None:
+                    children.setdefault(b.parent.name, []).append(b.name)
+            roles = infer_body_frame(b_world, bones_info).bone_roles if len(b_world) >= 4 else {}
+
+            def _collect_desc(root_name, include_self=True):
+                q = ([root_name] if include_self else list(children.get(root_name, ()))) if root_name else []
+                while q:
+                    cur = q.pop(0)
+                    if cur not in prot_names:
+                        prot_names.add(cur)
+                        q.extend(children.get(cur, ()))
+
+            _collect_desc(roles.get("head"), include_self=True)
+            for limb_end in ("forearm_l", "forearm_r", "shin_l", "shin_r"):
+                _collect_desc(roles.get(limb_end), include_self=False)
+
+        prot_tokens = ("hand", "finger", "thumb", "index", "middle", "ring", "pinky", "palm", "wrist", "foot", "toe", "head")
+        prot_groups = {
+            vg.index for vg in body_obj.vertex_groups
+            if vg.name in prot_names or any(tok in vg.name.lower() for tok in prot_tokens)
+        }
+        if prot_groups:
+            for v in body_obj.data.vertices:
+                if sum(g.weight for g in v.groups if g.group in prot_groups) > 0.40:
+                    protected.add(v.index)
     return protected
 
 
@@ -147,7 +171,6 @@ def _inner_wall_ray_hit(g_bvh, origin, rdir, wn, max_dist):
     align = float(hn.normalized().dot(wn))
     if align > 0.15:
         return True
-    # Support solidified double-walled garments: inner lining (< -0.15) backed within 15mm by outer shell (> 0.15)
     if align < -0.15:
         hit2, hn2, _hi2, dist2 = g_bvh.ray_cast(hit + rdir * 0.0005, rdir, 0.015)
         if hit2 is not None and dist2 <= 0.015 and hn2.length > 1e-6 and float(hn2.normalized().dot(wn)) > 0.15:
@@ -182,7 +205,6 @@ def update_covered_body_mask(
         g_tris = [t[::-1] for t in g_tris]
     g_bvh = BVHTree.FromPolygons(g_verts, g_tris, all_triangles=True)
 
-    # Detect open garment boundary vertices (neckline scoop, sleeve cuffs, hem) for 3D safety margin
     edge_uses = {}
     for poly in g_mesh.polygons:
         vs = poly.vertices
@@ -207,25 +229,34 @@ def update_covered_body_mask(
     border_margin = min(0.028, 0.14 * gh)
     max_ray = min(0.080, max(0.045, 0.16 * gh))
 
-    protected = _protected_body_verts(body_obj, gh)
+    # Evaluate active body morph shape keys so morphed body skin is ray-cast accurately.
+    b_world, _b_edges, b_tris, _b_src = eval_body_rest_world(body_obj)
+    b_norms = compute_vertex_normals(b_world, b_tris)
+    protected = _protected_body_verts(body_obj, gh, b_world)
 
-    bmw = body_obj.matrix_world
-    b_nmat = bmw.to_3x3().inverted().transposed()
     covered = set()
-    tilt = 0.30  # ~17 deg tangent spread for multi-ray local enclosure
-    for v in body_obj.data.vertices:
-        if v.index in protected:
+    strict_covered = set()
+    tilt = 0.30
+    n_bv = len(body_obj.data.vertices)
+    for vi in range(min(n_bv, len(b_world))):
+        if vi in protected:
             continue
-        wco = bmw @ v.co
-        if wco.z < z_lo or wco.z > z_hi:
+        p = b_world[vi]
+        if p[2] < z_lo or p[2] > z_hi:
             continue
+        wco = Vector((float(p[0]), float(p[1]), float(p[2])))
+        bdist = 1e6
         if border_kd is not None:
             _bco, _bi, bdist = border_kd.find(wco)
             if bdist < border_margin:
                 continue
-        wn = (b_nmat @ v.normal).normalized() if v.normal.length > 1e-6 else Vector((wco.x, wco.y, 0.0)).normalized()
+        nv = b_norms[vi]
+        wn = Vector((float(nv[0]), float(nv[1]), float(nv[2])))
+        if wn.length < 1e-6:
+            wn = Vector((wco.x, wco.y, 0.0))
         if wn.length < 1e-6:
             continue
+        wn.normalize()
         origin = wco - wn * 0.002
         hits = 1 if _inner_wall_ray_hit(g_bvh, origin, wn, wn, max_ray) else 0
         if hits > 0:
@@ -235,12 +266,11 @@ def update_covered_body_mask(
             for rdir in ((wn + t1 * tilt).normalized(), (wn - t1 * tilt).normalized(), (wn + t2 * tilt).normalized()):
                 if _inner_wall_ray_hit(g_bvh, origin, rdir, wn, max_ray):
                     hits += 1
-                    if hits >= 2:
-                        break
         if hits >= 2:
-            covered.add(v.index)
+            covered.add(vi)
+            if hits >= 3 and bdist >= border_margin * 1.35:
+                strict_covered.add(vi)
 
-    # 1-ring topological erosion so non-smooth MASK faces never punch jagged cutouts past open seams
     if covered and len(body_obj.data.edges) > 0:
         adj = {vi: [] for vi in covered}
         for e in body_obj.data.edges:
@@ -250,19 +280,21 @@ def update_covered_body_mask(
             if b in adj:
                 adj[b].append(a)
         eroded = {vi for vi, nbs in adj.items() if nbs and all(nb in covered for nb in nbs)}
-        if eroded:
-            covered = eroded
+        covered = eroded if eroded else strict_covered
 
     if extra_body_verts and verified_base_indices and first_topology_modifier(body_obj) is None:
-        n_bv = len(body_obj.data.vertices)
         for vi in extra_body_verts:
             idx = int(vi)
             if 0 <= idx < n_bv and idx not in protected:
                 covered.add(idx)
 
+    # Always clear stale weights from previous runs (including when coverage shrinks to zero!).
+    existing_vg = body_obj.vertex_groups.get(eff_group)
+    if existing_vg is not None and n_bv > 0:
+        existing_vg.remove(list(range(n_bv)))
     if not covered:
         return 0
-    vg = body_obj.vertex_groups.get(eff_group) or body_obj.vertex_groups.new(name=eff_group)
+    vg = existing_vg or body_obj.vertex_groups.new(name=eff_group)
     vg.add(sorted(covered), 1.0, "REPLACE")
     mod = body_obj.modifiers.get(eff_mod)
     if mod is None:

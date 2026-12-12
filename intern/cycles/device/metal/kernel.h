@@ -60,12 +60,12 @@ const char *kernel_type_as_string(MetalPipelineType pso_type);
  * cache lookups never race with live KernelData / feature updates on the session thread. */
 struct MetalKernelSnapshot {
   string kernels_md5;
-  string global_defines_md5;
   uint64_t kernel_features = 0;
   bool use_metalrt = false;
   int max_threads_per_threadgroup = 512;
   KernelData kernel_data_ = {};
   bool has_kernel_data = false;
+  bool required_only = false;
 };
 
 /* A pipeline object that can be shared between multiple instances of MetalDeviceQueue. */

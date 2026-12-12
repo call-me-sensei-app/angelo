@@ -652,6 +652,15 @@ bool oneapi_enqueue_kernel(KernelContext *kernel_context,
           oneapi_call(kg, cgh, global_size, local_size, args, oneapi_kernel_prefix_sum);
           break;
         }
+        case DEVICE_KERNEL_INTEGRATOR_PREPARE_INDIRECT_DISPATCH: {
+          oneapi_call(kg,
+                      cgh,
+                      global_size,
+                      local_size,
+                      args,
+                      oneapi_kernel_integrator_prepare_indirect_dispatch);
+          break;
+        }
         case DEVICE_KERNEL_VOLUME_GUIDING_FILTER_X: {
           oneapi_call(
               kg, cgh, global_size, local_size, args, oneapi_kernel_volume_guiding_filter_x);

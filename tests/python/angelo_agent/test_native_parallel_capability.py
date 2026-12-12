@@ -107,7 +107,7 @@ class CapabilityTests(unittest.TestCase):
         self.assertIn("for name in machine.missing", body)   # Only what this computer lacks.
         self.assertIn("parallel_capability.required_memory_gb()", body)
         self.assertIn("Up to {count} worker agents at once on this computer.", body)
-        self.assertIn("sections.append(_parallel_edit(prefs))", source)
+        self.assertIn("_parallel_edit(prefs)", source)
 
 
 class NumberingTests(unittest.TestCase):

@@ -601,6 +601,26 @@ PyObject *guard_run_chat(PyObject * /*self*/, PyObject * /*args*/)
   return PyUnicode_FromString(chat_id_of(run_chat()).c_str());
 }
 
+/** `add_policy(paths, patterns)`: deny-read rules (policy_deny_read.py `enforced`): resolved folders and files, and
+ * folded glob patterns. Add-only; refused while confined. A path on a share nobody connected is held by its text
+ * (`Roots::add`, refusing), never dropped. */
+PyObject *guard_add_policy(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *paths, *patterns;
+  if (!PyArg_ParseTuple(args, "OO:add_policy", &paths, &patterns)) {
+    return nullptr;
+  }
+  if (refuse_if_confined("add_policy")) {
+    return nullptr;
+  }
+  if (!add_each(paths, [](const std::string &path) { folders().policy_roots.add(path, true); }) ||
+      !add_each(patterns, [](const std::string &pattern) { folders().policy_globs.add(pattern); }))
+  {
+    return nullptr;
+  }
+  Py_RETURN_NONE;
+}
+
 PyObject *guard_judge_path(PyObject * /*self*/, PyObject *args)
 {
   /* For tests and the Python fallback's parity: how a path would be judged for a confined thread. */
@@ -622,6 +642,7 @@ PyObject *guard_judge_path(PyObject * /*self*/, PyObject *args)
                               refusal == Refusal::ToolOutput ? "tool_output" :
                               refusal == Refusal::Network    ? "network" :
                               refusal == Refusal::Outside    ? "outside" :
+                              refusal == Refusal::Policy     ? "policy" :
                                                                "");
 }
 

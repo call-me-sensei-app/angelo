@@ -12,11 +12,10 @@ the eye marker's own place, never because some round pair was found somewhere on
 * **Rigid**: any other loose part inside the mouth (teeth, gums), moved whole with the jaw when below the mouth line.
 * Everything else is skin (lashes and brows that are loose parts follow the skin's weights).
 
-``MOUTH_OPEN`` says whether the lips are parted by an opening in the mesh: the jaw then parts them at their meeting
-line; joined lips are stretched over a wider band instead (a crisp split of joined lips makes a flat panel).
+``MOUTH_OPEN`` covers both an open boundary and lips that turn back into a mouth cavity. A continuous
+patch of skin across the mouth gets a wider jaw blend.
 
-The eye's radius is the eyeballs' mean when measured. Lid edges are measured from the eye openings when the face
-mesh has them: the angle of the opening's top and bottom above the eye's axis.
+Each eye has its own radius. Lid angles come from open boundaries or from the silhouette of a recessed socket.
 """
 
 import numpy as np
@@ -26,7 +25,7 @@ from .face_rig_frame import Frame
 
 CENTRE = 0.45     # Eye radii: how far a part's sphere centre may be from the eye marker.
 ROUND = 0.12      # Of the radius: how far a part's points may lie from its sphere.
-EYE_SIZE = (0.08, 0.45)   # An eyeball's radius in eye spacings (a 63 mm spacing: 5 to 28 mm).
+EYE_SIZE = (0.08, 0.50)   # In eye spacings. Two equally sized spheres touch at half a spacing.
 MIN_POINTS = 8
 
 
@@ -40,7 +39,7 @@ def classify(points, triangles, landmarks, same=None, kit=None):
     loose = mesh.parts(len(points), triangles, same)
     out = {"EYE_L": np.zeros(0, int), "EYE_R": np.zeros(0, int), "TONGUE": np.zeros(0, int), "RIGID": []}
     notes = []
-    radii = []
+    radii = {}
     skin = set(range(len(loose)))
     if len(loose):
         skin.discard(0)   # The largest part is the face's skin, whatever is round on it.
@@ -81,6 +80,7 @@ def classify(points, triangles, landmarks, same=None, kit=None):
     for tag in ("L", "R"):
         eye = frame.to_local(landmarks["EYE_" + tag])
         chosen = []
+        caps = []
         for k in sorted(skin):
             part = loose[k]
             if len(part) < MIN_POINTS or (kit_verts and any(int(v) in kit_verts for v in part[:4])):
@@ -91,15 +91,20 @@ def classify(points, triangles, landmarks, same=None, kit=None):
                 continue
             # Reject shallow curved dishes/ribbons whose centroid sits near the sphere surface (~1.0 r).
             if np.linalg.norm(pts_p.mean(axis=0) - centre) > 0.55 * radius:
+                # A separate cornea can be a cap, but a curved sheet alone is no evidence of an eyeball.
+                if np.linalg.norm(centre - eye) < 0.12 * radius and np.min(pts_p[:, 2] - eye[2]) > 0.35 * radius:
+                    caps.append((k, radius))
                 continue
             if np.linalg.norm(centre - eye) <= CENTRE * radius:
                 chosen.append((k, radius))
         if chosen:
-            outer = max(r for _, r in chosen)   # The eyeball is the largest; an iris or cornea shell shares it.
+            ball = max(r for _, r in chosen)
+            chosen.extend((k, r) for k, r in caps if 0.90 * ball <= r <= 1.10 * ball)
             out["EYE_" + tag] = np.concatenate([loose[k] for k, _ in chosen])
-            radii.append(outer)
+            radii[tag] = max(r for _, r in chosen)
             skin.difference_update(k for k, _ in chosen)
-    eye_radius = float(np.mean(radii)) * frame.scale if radii else None
+    out["EYE_RADII"] = radii   # Face units. Keep the scalar in head units for callers with a single measurement.
+    eye_radius = float(np.mean(list(radii.values()))) * frame.scale if radii else None
     mouth = 0.5 * (frame.to_local(landmarks["MOUTH_L"]) + frame.to_local(landmarks["MOUTH_R"]))
     half = 0.5 * (frame.to_local(landmarks["MOUTH_L"])[0] - frame.to_local(landmarks["MOUTH_R"])[0])
     chin = frame.to_local(landmarks["CHIN"])
@@ -142,8 +147,16 @@ def classify(points, triangles, landmarks, same=None, kit=None):
         in_skin = np.zeros(len(points), dtype=bool)
         in_skin[loose[0]] = True
         skin_tris = triangles[in_skin[triangles].all(axis=1)]
-    lids = measure_lids(local, skin_tris, frame, landmarks, eye_radius)
+    lids = measure_lids(local, skin_tris, frame, landmarks, eye_radius, radii)
     out["MOUTH_OPEN"] = mouth_open(local, skin_tris, mouth, half)
+    if not out["MOUTH_OPEN"]:
+        folded = mesh.lip_surfaces(local - mouth, skin_tris)
+        if folded is not None:
+            upper, lower, width = folded
+            labels = np.zeros(len(points), dtype=np.int8)
+            labels[upper], labels[lower] = 1, -1
+            out["LIP_SURFACES"] = (labels[same] if same is not None else labels, width)
+            out["MOUTH_OPEN"] = True
     if not out["MOUTH_OPEN"]:
         notes.append("the lips are joined (no mouth opening): opening the jaw stretches them rather than parting them")
     return out, eye_radius, lids, notes
@@ -201,16 +214,70 @@ def _edges(q):
     return out[0], out[1]
 
 
-def measure_lids(local, triangles, frame, landmarks, eye_radius):
+def _section_angle(a, b, x):
+    point = a + (b - a) * ((x - a[:, 0]) / (b[:, 0] - a[:, 0]))[:, None]
+    return np.arctan2(point[:, 1], point[:, 2])
+
+
+def _socket_edges(q, triangles, radius):
+    """Find the uninterrupted window between folded-back lids on a watertight head.
+
+    Slice near the eye in planes perpendicular to the eye line. Each triangle covers an interval of
+    angles from the eye centre. A gap between the merged intervals sees daylight through the lids.
+    Discard the back of the socket and require a continuous gap across the iris before trusting it.
+    """
+    v = q / radius
+    d = np.linalg.norm(v, axis=1)
+    near = (np.hypot(v[:, 1], v[:, 2]) > 0.45) & (d < 2.2) & (v[:, 2] > -0.25)
+    tri = v[triangles[near[triangles].all(axis=1)]]
+    if not len(tri):
+        return None
+    tri = np.take_along_axis(tri, np.argsort(tri[:, :, 0], axis=1, kind="stable")[:, :, None], axis=1)
+    windows = []
+    for x in np.linspace(-1.5, 1.5, 31):
+        hit = (tri[:, 0, 0] <= x) & (tri[:, 2, 0] > x)
+        a, b, c = tri[hit].transpose(1, 0, 2)
+        left = _section_angle(a, c, x)
+        right = _section_angle(b, np.where((b[:, 0] > x)[:, None], a, c), x)
+        start, end = np.minimum(left, right), np.maximum(left, right)
+        order = np.argsort(start, kind="stable")
+        low, up = np.maximum.accumulate(end[order])[:-1], start[order][1:]
+        gaps = np.flatnonzero((up - low > 0.04) & (low > -1.6) & (up < 1.2))
+        if not len(gaps):
+            continue
+        i = gaps[np.argmax(up[gaps] - low[gaps])]
+        if windows:
+            prev, bottom, top = windows[-1][-1]
+        if not windows or x - prev > 0.15 or low[i] > top or up[i] < bottom:
+            windows.append([])
+        windows[-1].append((x, low[i], up[i]))
+    window = max((w for w in windows if w[0][0] <= 0.15 and w[-1][0] >= -0.15), key=len, default=[])
+    if len(window) < 7:
+        return None
+    xs, low, up = np.array(window).T
+    if not 0.15 < np.median(up - low) < 1.45:
+        return None
+    # Extend to the corners with zero gap. Soften sampling noise across the section planes.
+    middle = (low + up) * 0.5
+    xs = np.r_[xs[0] - 0.12, xs, xs[-1] + 0.12] * radius
+
+    def edge(values):
+        y = np.r_[middle[0], values, middle[-1]]
+        y[1:-1] = 0.25 * (y[:-2] + 2 * y[1:-1] + y[2:])
+        return xs, y
+
+    return {"upper": edge(up), "lower": edge(low), "socket": True}
+
+
+def measure_lids(local, triangles, frame, landmarks, eye_radius, radii=None):
     """{"L"/"R": {"upper": (across, angle), "lower": (across, angle)}}: each eye opening's top and bottom edges as
     profiles across the eye (face units, relative to the eye marker) of the angle above the eye's axis, or None
     when the mesh has no opening around an eye."""
     loops = mesh.open_loops(triangles)
-    if not loops:
-        return None
-    radius = (eye_radius / frame.scale) if eye_radius else 0.19
+    fallback = (eye_radius / frame.scale) if eye_radius else 0.19
     found = {}
     for tag in ("L", "R"):
+        radius = (radii or {}).get(tag, fallback)
         eye = frame.to_local(landmarks["EYE_" + tag])
         best = None
         for loop in loops:
@@ -227,4 +294,8 @@ def measure_lids(local, triangles, frame, landmarks, eye_radius):
                 best = (score, {"upper": upper, "lower": lower})
         if best is not None:
             found[tag] = best[1]
+        else:
+            socket = _socket_edges(local - eye, triangles, radius)
+            if socket is not None:
+                found[tag] = socket
     return found or None

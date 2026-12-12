@@ -41,7 +41,17 @@ CLASSES = {"angelo.accept_native_preview": "grant", "angelo.flow_menu": "pointer
            "angelo.scatter_paint": "ends only",    # Scatter Paint: strokes commit on release; Return/Enter only end it.
            "angelo.stylized_hair_draw": "pointer only",  # Stylized Hair Draw: LMB/hotkeys draw/bridge/thicken; no Return/Enter.
            "angelo.stylized_hair_profile_editor": "pointer only",  # 2D Hair Profile Editor: Apply/Cancel buttons; no Return/Enter.
-           "angelo.helper_wheel": "refuses agents, hover"}   # Quick Helpers wheel: agent invoke refused; hover starts None.
+           "angelo.helper_wheel": "refuses agents, hover",   # Quick Helpers wheel: agent invoke refused; hover starts None.
+           "angelo.pose_tween_slider": "refuses agents, pointer armed",
+           "angelo.char_conform_pin_modal": "refuses agents, pointer armed",
+           "angelo.puppet_pose_modal": "refuses agents, pointer armed",
+           "angelo.garment_sketch_folds": "refuses agents, pointer armed",
+           "angelo.retopo_surface_draw": "refuses agents, pointer armed",
+           "angelo.rig_transfer_joints_modal": "refuses agents, pointer armed",
+           "angelo.anim_motion_trail_edit": "refuses agents, pointer armed",
+           "angelo.garment_live_drape": "refuses agents, pointer armed",
+           "angelo.garment_draw_panel": "refuses agents, pointer armed",
+           "angelo.tactile_hand_feel": "refuses agents, pointer armed"}
 KEYS = ("'RET'", "'NUMPAD_ENTER'", '"RET"', '"NUMPAD_ENTER"')
 
 
@@ -106,6 +116,29 @@ class HoldingToolConfirms(unittest.TestCase):
                     choose = ast.unparse(method(cls, "_choose"))
                     self.assertIn("if index is None", choose)
                     self.assertLess(choose.index("if index is None"), choose.index("_operator("))
+                elif kind == "refuses agents, pointer armed":
+                    inv_node = method(cls, "invoke")
+                    invoke = ast.unparse(inv_node)
+                    self.assertLess(invoke.index("agent_tool_scope.agent_acting()"),
+                                    invoke.index("modal_handler_add"))
+                    armed_init = False
+                    for stmt in ast.walk(inv_node):
+                        if not isinstance(stmt, ast.Assign):
+                            continue
+                        for tgt in stmt.targets:
+                            if ast.unparse(tgt) == "self._armed" and isinstance(stmt.value, ast.Constant) and stmt.value.value is False:
+                                armed_init = True
+                            elif isinstance(tgt, ast.Tuple) and isinstance(stmt.value, ast.Tuple) and len(tgt.elts) == len(stmt.value.elts):
+                                for te, ve in zip(tgt.elts, stmt.value.elts):
+                                    if ast.unparse(te) == "self._armed" and isinstance(ve, ast.Constant) and ve.value is False:
+                                        armed_init = True
+                    self.assertTrue(armed_init, "invoke must initialize self._armed = False")
+                    step = ast.unparse(method(cls, "_modal_step") or method(cls, "modal"))
+                    self.assertIn("self._armed = True", step)
+                    enter_idx = min(step.index(k) for k in KEYS if k in step)
+                    enter = step[enter_idx:]
+                    self.assertIn("_armed", enter)
+                    self.assertLess(enter.index("_armed"), enter.index("return {'FINISHED'}"))
                 else:
                     invoke = ast.unparse(method(cls, "invoke"))
                     self.assertLess(invoke.index("refusal(context, obj)"), invoke.index("modal_handler_add"))

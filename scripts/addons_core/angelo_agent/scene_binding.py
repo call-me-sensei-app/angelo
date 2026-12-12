@@ -33,10 +33,11 @@ Pure Python; no Blender access.
 import re
 
 from .action_schemas import OPERATION_SCHEMAS
+from .action_v250_registry import V250_SCENE_KINDS
 from .rna_rules import SCENE, owner_of
 
 # Kinds whose only possible target is the bound scene: a null or missing target means it.
-SCENE_KINDS = frozenset({"world_configure", "marker_edit", "anime_lighting", "scene_studio_setup"})
+SCENE_KINDS = frozenset({"world_configure", "marker_edit", "anime_lighting", "scene_studio_setup"}) | V250_SCENE_KINDS
 # Kinds that edit the scene or an object depending on their parameters: a plan may leave the scene's target out.
 SCENE_OR_OBJECT_KINDS = frozenset({"property_set", "visibility_set", "node_edit", "anime_lineart"})
 _HANDLE = re.compile(r"^(?:o\d+|scn:[0-9a-f]{32}:\d+|\$[A-Za-z][A-Za-z0-9_]{0,31})$")

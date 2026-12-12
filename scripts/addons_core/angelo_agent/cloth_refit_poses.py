@@ -1,13 +1,30 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Pose-battery application, evaluated BVH penetration queries, and damped inverse-LBS push.
+"""Yaw-invariant pose-battery application, IK constraint muting, and batched SVD inverse-LBS push.
 
-Sibling helper for ``cloth_refit_clipping``; delegates Mask classification and writing to
-``cloth_refit_mask`` (re-exporting ``update_covered_body_mask``) so every module stays under 500 lines.
+Re-exports evaluated world surface queries from ``cloth_pose_eval`` and mask helpers from
+``cloth_refit_mask`` so every module stays strictly under the 500-line ceiling.
 """
 
+import contextlib
 import math
 
+from .cloth_clipping_skin import (
+    decompose_bone_rot_scale,
+    garment_extra_deform_modifiers,
+    garment_uses_dual_quaternion,
+    invert_dq_skinning_jacobians,
+    invert_push_via_one_ring_jacobian,
+)
+from .cloth_pose_eval import (  # noqa: F401
+    close_world_surface,
+    eval_garment_world,
+    eval_world_bvh,
+    eval_world_surface,
+    measure_pose_penetration,
+    measure_surface_penetration,
+    muted_body_masks,
+)
 from .cloth_refit_mask import (  # noqa: F401
     active_mask_specs,
     classify_masked_tris,
@@ -16,7 +33,9 @@ from .cloth_refit_mask import (  # noqa: F401
     update_covered_body_mask,
 )
 from .cloth_refit_spec import POSE_DEFINITIONS
-from .cloth_refit_state import check_invertible_matrix, first_topology_modifier
+from .cloth_refit_state import check_invertible_matrix
+
+_BLOCKING_CONSTRAINTS = frozenset({"IK", "COPY_ROTATION", "COPY_TRANSFORMS", "DAMPED_TRACK", "LOCKED_TRACK", "TRACK_TO"})
 
 
 def armature_bones_world(armature_obj):
@@ -55,12 +74,8 @@ def restore_pose(armature_obj, scene, saved, *, restore_frame=False):
     """Restore timeline frame/subframe (only if changed) FIRST, then restore captured pose channels."""
     snap, saved_time = saved
     if scene is not None and saved_time is not None:
-        if isinstance(saved_time, tuple):
-            sf, ssub = int(saved_time[0]), float(saved_time[1])
-        else:
-            sf, ssub = int(saved_time), 0.0
-        cur_f = int(scene.frame_current)
-        cur_sub = float(getattr(scene, "frame_subframe", 0.0))
+        sf, ssub = (int(saved_time[0]), float(saved_time[1])) if isinstance(saved_time, tuple) else (int(saved_time), 0.0)
+        cur_f, cur_sub = int(scene.frame_current), float(getattr(scene, "frame_subframe", 0.0))
         if restore_frame or cur_f != sf or abs(cur_sub - ssub) > 1e-6:
             scene.frame_set(sf, subframe=ssub)
     if armature_obj is not None and armature_obj.pose is not None:
@@ -73,25 +88,79 @@ def restore_pose(armature_obj, scene, saved, *, restore_frame=False):
             pb.rotation_axis_angle, pb.scale = aa, scl
 
 
-def _world_axis_for_action(role, axis_code):
+@contextlib.contextmanager
+def muted_pose_constraints(armature_obj, bone_names):
+    """Temporarily mute IK/rotation constraints on targeted pose bones so FK battery poses evaluate cleanly."""
+    saved = []
+    try:
+        if armature_obj is not None and armature_obj.pose is not None:
+            for bname in bone_names:
+                pb = armature_obj.pose.bones.get(bname)
+                if pb is None:
+                    continue
+                for con in getattr(pb, "constraints", ()):
+                    if getattr(con, "type", "") in _BLOCKING_CONSTRAINTS and not getattr(con, "mute", False):
+                        saved.append((con, bool(con.mute)))
+                        con.mute = True
+        yield
+    finally:
+        for con, prev in saved:
+            con.mute = prev
+
+
+def _world_axis_for_action(role, axis_code, orient=None, rest_dir_world=None):
     from mathutils import Vector
 
     is_left = role.endswith("_l")
     if axis_code in ("ABDUCT", "SHRUG"):
-        return Vector((0.0, -1.0, 0.0)) if is_left else Vector((0.0, 1.0, 0.0))
-    if axis_code == "FLEX_FWD":
+        v = Vector((0.0, -1.0, 0.0)) if is_left else Vector((0.0, 1.0, 0.0))
+    elif axis_code == "FLEX_FWD":
         if "arm" in role or "clavicle" in role:
-            return Vector((0.0, 0.0, -1.0)) if is_left else Vector((0.0, 0.0, 1.0))
-        if "thigh" in role or "shin" in role:
-            return Vector((-1.0, 0.0, 0.0))
-        return Vector((1.0, 0.0, 0.0))
-    if axis_code == "BEND_KNEE":
-        return Vector((1.0, 0.0, 0.0))
-    if axis_code == "BEND_ELBOW":
-        return Vector((0.0, 0.0, -1.0)) if is_left else Vector((0.0, 0.0, 1.0))
-    if axis_code == "TWIST":
-        return Vector((0.0, 0.0, 1.0))
-    return Vector((1.0, 0.0, 0.0))
+            # Swing any T-pose OR A-pose arm cleanly forward toward -Y (never smash A-pose hands into pelvis!).
+            if rest_dir_world is not None and rest_dir_world.length > 1e-5:
+                rd = rest_dir_world
+                if orient is not None and not orient.is_canonical:
+                    import numpy as np
+                    rc = orient.to_canonical_vecs(np.array([[rd.x, rd.y, rd.z]], dtype=np.float64))[0]
+                    rd = Vector((float(rc[0]), float(rc[1]), float(rc[2])))
+                a_xz = Vector((rd.x, 0.0, rd.z))
+                if a_xz.length > 1e-4:
+                    v = a_xz.normalized().cross(Vector((0.0, -1.0, 0.0))).normalized()
+                else:
+                    v = Vector((0.0, 0.0, -1.0)) if is_left else Vector((0.0, 0.0, 1.0))
+            else:
+                v = Vector((0.0, 0.0, -1.0)) if is_left else Vector((0.0, 0.0, 1.0))
+        elif "thigh" in role or "shin" in role:
+            v = Vector((-1.0, 0.0, 0.0))
+        else:
+            v = Vector((1.0, 0.0, 0.0))
+    elif axis_code == "BEND_KNEE":
+        v = Vector((1.0, 0.0, 0.0))
+    elif axis_code == "BEND_ELBOW":
+        if rest_dir_world is not None and rest_dir_world.length > 1e-5:
+            rd = rest_dir_world
+            if orient is not None and not orient.is_canonical:
+                import numpy as np
+                rc = orient.to_canonical_vecs(np.array([[rd.x, rd.y, rd.z]], dtype=np.float64))[0]
+                rd = Vector((float(rc[0]), float(rc[1]), float(rc[2])))
+            a_xz = Vector((rd.x, 0.0, rd.z))
+            if a_xz.length > 1e-4:
+                v = a_xz.normalized().cross(Vector((0.0, -1.0, 0.0))).normalized()
+            else:
+                v = Vector((0.0, 0.0, -1.0)) if is_left else Vector((0.0, 0.0, 1.0))
+        else:
+            v = Vector((0.0, 0.0, -1.0)) if is_left else Vector((0.0, 0.0, 1.0))
+    elif axis_code == "REACH_ACROSS":
+        v = Vector((0.0, 0.25, -0.968)).normalized() if is_left else Vector((0.0, -0.25, 0.968)).normalized()
+    elif axis_code == "TWIST":
+        v = Vector((0.0, 0.0, 1.0))
+    else:
+        v = Vector((1.0, 0.0, 0.0))
+    if orient is not None and not orient.is_canonical:
+        import numpy as np
+        rot = orient.from_canonical_vecs(np.array([[v.x, v.y, v.z]], dtype=np.float64))[0]
+        return Vector((float(rot[0]), float(rot[1]), float(rot[2]))).normalized()
+    return v
 
 
 def _set_pb_local_quat(pb, q_local):
@@ -105,17 +174,18 @@ def _set_pb_local_quat(pb, q_local):
         pb.rotation_euler = q_local.to_euler(mode)
 
 
-def apply_pose_definition(armature_obj, bone_roles, pose_id, saved_pose):
-    """Apply a profile-free pose definition to ``armature_obj``; return primary ``(bone_name, q_local)``."""
+def apply_pose_definition_full(armature_obj, bone_roles, pose_id, saved_pose, *, orient=None):
+    """Apply a yaw-invariant pose definition; return ``(primary_bone, primary_q, role_quats_dict)``."""
     from mathutils import Quaternion
 
     restore_pose(armature_obj, None, (saved_pose, None))
     if armature_obj is None or armature_obj.pose is None or pose_id not in POSE_DEFINITIONS:
-        return None, None
+        return None, None, {}
 
     _cat, primary_role, rotations = POSE_DEFINITIONS[pose_id]
     mw = armature_obj.matrix_world
     primary_info = (None, None)
+    role_quats = {}
 
     for role, axis_code, degrees in rotations:
         bone_name = bone_roles.get(role)
@@ -125,7 +195,8 @@ def apply_pose_definition(armature_obj, bone_roles, pose_id, saved_pose):
         rest_b = armature_obj.data.bones.get(bone_name)
         if pb is None or rest_b is None:
             continue
-        w_axis = _world_axis_for_action(role, axis_code)
+        rest_dir_w = mw.to_3x3() @ (rest_b.tail_local - rest_b.head_local)
+        w_axis = _world_axis_for_action(role, axis_code, orient=orient, rest_dir_world=rest_dir_w)
         r_world = (mw @ rest_b.matrix_local).to_3x3().normalized()
         try:
             local_axis = (r_world.inverted() @ w_axis).normalized()
@@ -133,143 +204,38 @@ def apply_pose_definition(armature_obj, bone_roles, pose_id, saved_pose):
             local_axis = w_axis
         q_local = Quaternion(local_axis, math.radians(float(degrees)))
         _set_pb_local_quat(pb, q_local)
+        role_quats[role] = (bone_name, q_local)
         if role == primary_role or primary_info[0] is None:
             primary_info = (bone_name, q_local)
-    return primary_info
+    return primary_info[0], primary_info[1], role_quats
 
 
-def eval_world_bvh(obj, depsgraph):
-    """Build world-space BVH of ``obj`` with winding fix, muted Mask drivers, and Smooth-Mask classification."""
-    from mathutils.bvhtree import BVHTree
+def apply_pose_definition(armature_obj, bone_roles, pose_id, saved_pose, *, orient=None):
+    """Backwards-compatible 2-tuple wrapper returning ``(primary_bone, primary_q)``."""
+    bname, qloc, _rq = apply_pose_definition_full(armature_obj, bone_roles, pose_id, saved_pose, orient=orient)
+    return bname, qloc
 
-    mask_specs = active_mask_specs(obj)
-    muted_fcs = []
-    saved_vp = []
-    if mask_specs:
-        mods = [m for m, *_rest in mask_specs]
-        for fc in mask_viewport_driver_fcurves(obj, mods):
-            muted_fcs.append((fc, bool(fc.mute)))
-            fc.mute = True
-        for mod in mods:
-            saved_vp.append((mod, bool(mod.show_viewport)))
-            mod.show_viewport = False
-        obj.update_tag()
-        depsgraph.update()
 
+def verify_pose_applied(armature_obj, bone_name, rest_matrices, expected_q):
+    """Verify evaluated pose bone actually rotated after ``view_layer.update()`` (catches locked/driven rigs)."""
+    if armature_obj is None or not bone_name or expected_q is None:
+        return True
+    exp_ang = abs(float(expected_q.angle))
+    if exp_ang < 0.05:
+        return True
+    pb = armature_obj.pose.bones.get(bone_name)
+    r0 = rest_matrices.get(bone_name)
+    if pb is None or r0 is None:
+        return True
     try:
-        ev = obj.evaluated_get(depsgraph)
-        mesh = ev.to_mesh()
-        try:
-            mesh.calc_loop_triangles()
-            mw = obj.matrix_world
-            verts = [mw @ v.co for v in mesh.vertices]
-            tris = [tuple(t.vertices) for t in mesh.loop_triangles]
-            if tris and float(mw.to_3x3().determinant()) < 0.0:
-                tris = [t[::-1] for t in tris]
-            topo_matches = (
-                first_topology_modifier(obj) is None
-                and len(mesh.vertices) == len(obj.data.vertices)
-                and len(mesh.polygons) == len(obj.data.polygons)
-            )
-            hidden_tris, smooth_mask_tris = classify_masked_tris(mesh, tris, mask_specs)
-            if not verts or not tris:
-                return None, [], [], hidden_tris, smooth_mask_tris, topo_matches
-            return BVHTree.FromPolygons(verts, tris, all_triangles=True), verts, tris, hidden_tris, smooth_mask_tris, topo_matches
-        finally:
-            ev.to_mesh_clear()
-    finally:
-        if saved_vp or muted_fcs:
-            for fc, prev_mute in muted_fcs:
-                fc.mute = prev_mute
-            for mod, prev_vp in saved_vp:
-                mod.show_viewport = prev_vp
-            obj.update_tag()
-            depsgraph.update()
+        actual_ang = abs(float((r0.inverted() @ pb.matrix.to_3x3()).to_quaternion().angle))
+    except ValueError:
+        return True
+    return actual_ang >= min(0.08, exp_ang * 0.25)
 
 
-def eval_garment_world(garment_obj, depsgraph):
-    import numpy as np
-
-    ev = garment_obj.evaluated_get(depsgraph)
-    mesh = ev.to_mesh()
-    try:
-        mesh.calc_loop_triangles()
-        mw = garment_obj.matrix_world
-        verts = np.array([tuple(mw @ v.co) for v in mesh.vertices], dtype=np.float64)
-        tris = np.array([tuple(t.vertices) for t in mesh.loop_triangles], dtype=np.int32)
-        return verts, tris
-    finally:
-        ev.to_mesh_clear()
-
-
-def measure_pose_penetration(
-    body_bvh, g_verts, g_tris, clearance_m,
-    hidden_body_tris=None, *, body_verts=None, body_tris=None, smooth_mask_tris=None,
-):
-    """Measure exact vertex & triangle-centroid penetration against evaluated posed ``body_bvh``."""
-    import numpy as np
-    from mathutils import Vector
-
-    n = len(g_verts)
-    pen_depth = np.zeros(n, dtype=np.float64)
-    push_world = np.zeros((n, 3), dtype=np.float64)
-    hit_body_tris = set()
-
-    if n == 0:
-        return 0, 0.0, pen_depth, push_world, hit_body_tris
-    if body_bvh is None:
-        raise ValueError("Target body has no evaluated surface faces to measure clipping")
-
-    find = body_bvh.find_nearest
-    for i in range(n):
-        p = g_verts[i]
-        pv = Vector((float(p[0]), float(p[1]), float(p[2])))
-        loc, norm, tri_idx, _dist = find(pv)
-        if loc is None or norm.length < 1e-6:
-            continue
-        ti = int(tri_idx)
-        if (hidden_body_tris and ti in hidden_body_tris) or is_smooth_masked_hit(loc, ti, body_verts, body_tris, smooth_mask_tris):
-            continue
-        nn = norm.normalized()
-        signed = float((pv - loc).dot(nn))
-        if signed < -1e-4:
-            pen_depth[i] = -signed
-            hit_body_tris.add(ti)
-        if signed < clearance_m:
-            need = clearance_m - signed
-            push_world[i] = (nn.x * need, nn.y * need, nn.z * need)
-
-    max_tri_pen = 0.0
-    for tri in g_tris:
-        i0, i1, i2 = int(tri[0]), int(tri[1]), int(tri[2])
-        c = (g_verts[i0] + g_verts[i1] + g_verts[i2]) / 3.0
-        cv = Vector((float(c[0]), float(c[1]), float(c[2])))
-        loc, norm, tri_idx, _dist = find(cv)
-        if loc is None or norm.length < 1e-6:
-            continue
-        ti = int(tri_idx)
-        if (hidden_body_tris and ti in hidden_body_tris) or is_smooth_masked_hit(loc, ti, body_verts, body_tris, smooth_mask_tris):
-            continue
-        nn = norm.normalized()
-        signed = float((cv - loc).dot(nn))
-        if signed < -1e-4:
-            max_tri_pen = max(max_tri_pen, -signed)
-            hit_body_tris.add(ti)
-        if signed < clearance_m * 0.85:
-            need = clearance_m - signed
-            delta = np.array([nn.x * need, nn.y * need, nn.z * need], dtype=np.float64)
-            dnorm = float(np.linalg.norm(delta))
-            for idx in (i0, i1, i2):
-                if dnorm > float(np.linalg.norm(push_world[idx])):
-                    push_world[idx] = delta
-
-    clipped = int(np.count_nonzero(pen_depth > 1e-4))
-    max_pen_m = max(float(np.max(pen_depth)) if n else 0.0, max_tri_pen)
-    return clipped, max_pen_m, pen_depth, push_world, hit_body_tris
-
-
-def world_push_to_rest_local(garment_obj, armature_obj, push_world):
-    """Map posed world-space push vectors into garment rest local space via damped SVD inverse LBS."""
+def world_push_to_rest_local(garment_obj, armature_obj, push_world, *, rest_world=None, eval_world=None, edges=None):
+    """Map posed world-space push vectors into garment rest local space (DQ, LBS, or arbitrary deform stack)."""
     import numpy as np
 
     n = len(garment_obj.data.vertices)
@@ -282,6 +248,14 @@ def world_push_to_rest_local(garment_obj, armature_obj, push_world):
     nz_idx = np.flatnonzero(np.linalg.norm(push_world, axis=1) > 1e-6)
     if len(nz_idx) == 0:
         return out
+
+    # Arbitrary non-Armature deformer stack (LATTICE, SIMPLE_DEFORM, CORRECTIVE_SMOOTH, SURFACE_DEFORM, etc.):
+    if (
+        rest_world is not None and eval_world is not None and edges is not None
+        and len(eval_world) == n and len(rest_world) == n
+        and garment_extra_deform_modifiers(garment_obj)
+    ):
+        return invert_push_via_one_ring_jacobian(rest_world, eval_world, edges, push_world, gw_inv3)
 
     if armature_obj is None or armature_obj.pose is None:
         out[nz_idx] = push_world[nz_idx] @ gw_inv3.T
@@ -299,34 +273,45 @@ def world_push_to_rest_local(garment_obj, armature_obj, push_world):
                 rb_inv = rb.matrix_local.inverted()
             except ValueError:
                 continue
-            mat = arm_w @ pb.matrix @ rb_inv @ arm_w_inv
-            vg_to_deform[vg.index] = np.array(mat.to_3x3(), dtype=np.float64)
+            vg_to_deform[vg.index] = np.array((arm_w @ pb.matrix @ rb_inv @ arm_w_inv).to_3x3(), dtype=np.float64)
 
-    eye3 = np.eye(3, dtype=np.float64)
     verts = garment_obj.data.vertices
-    for i in nz_idx:
-        v = verts[int(i)]
-        m = np.zeros((3, 3), dtype=np.float64)
-        wsum = 0.0
-        for g in v.groups:
-            dm = vg_to_deform.get(g.group)
-            if dm is not None and g.weight > 1e-6:
-                m += dm * float(g.weight)
-                wsum += float(g.weight)
-        m = (m / wsum) if wsum > 1e-6 else eye3
+    if garment_uses_dual_quaternion(garment_obj, armature_obj):
+        bone_dq_map = {gi: decompose_bone_rot_scale(dm) for gi, dm in vg_to_deform.items()}
+        m_inv = invert_dq_skinning_jacobians(
+            nz_idx,
+            lambda vi: ((g.group, float(g.weight)) for g in verts[vi].groups),
+            bone_dq_map,
+        )
+    else:
+        k_n = len(nz_idx)
+        mats = np.broadcast_to(np.eye(3, dtype=np.float64), (k_n, 3, 3)).copy()
+        for k, vi in enumerate(nz_idx):
+            m = np.zeros((3, 3), dtype=np.float64)
+            wsum = 0.0
+            for g in verts[int(vi)].groups:
+                dm = vg_to_deform.get(g.group)
+                if dm is not None and g.weight > 1e-6:
+                    m += dm * float(g.weight)
+                    wsum += float(g.weight)
+            if wsum > 1e-6:
+                mats[k] = m / wsum
         try:
-            u, s, vt = np.linalg.svd(m)
-            s_inv = np.where(s > 0.1, 1.0 / s, 0.0)
-            m_inv = (vt.T * s_inv[None, :]) @ u.T
+            u, s, vt = np.linalg.svd(mats)
+            s_inv = np.where(s > 0.1, 1.0 / np.maximum(s, 0.1), 0.0)
+            m_inv = np.einsum("nij,nj,nkj->nik", np.swapaxes(vt, 1, 2), s_inv, u)
         except np.linalg.LinAlgError:
-            m_inv = eye3
-        rest_v = gw_inv3 @ (m_inv @ push_world[int(i)])
-        ref_norm = float(np.linalg.norm(gw_inv3 @ push_world[int(i)]))
-        r_norm = float(np.linalg.norm(rest_v))
-        max_norm = 3.0 * ref_norm
-        if r_norm > max_norm and r_norm > 1e-12:
-            rest_v = rest_v * (max_norm / r_norm)
-        out[int(i)] = rest_v
+            m_inv = np.broadcast_to(np.eye(3, dtype=np.float64), (k_n, 3, 3))
+
+    pw_nz = push_world[nz_idx]
+    rest_l = np.einsum("nij,nj->ni", m_inv, pw_nz) @ gw_inv3.T
+    ref_l = pw_nz @ gw_inv3.T
+    r_norm = np.linalg.norm(rest_l, axis=1)
+    max_norm = 3.0 * np.linalg.norm(ref_l, axis=1)
+    over = (r_norm > max_norm) & (r_norm > 1e-12)
+    if np.any(over):
+        rest_l[over] *= (max_norm[over] / r_norm[over])[:, None]
+    out[nz_idx] = rest_l
     return out
 
 
@@ -357,7 +342,6 @@ def smooth_rest_delta(delta, edges, cloth_mask, rigid_islands, *, border_verts=N
                 has_deg = (deg > 0.0) & cloth_mask
                 orig_dir = np.zeros_like(d)
                 orig_dir[pushed] = d[pushed] / orig_mags[pushed, None]
-                # 3-ring smooth falloff: non-pushed rings blend smoothly; pushed vertices keep full clearance
                 for falloff in (0.65, 0.50, 0.35):
                     acc = np.zeros_like(d)
                     np.add.at(acc, i0, d[i1])
@@ -371,8 +355,7 @@ def smooth_rest_delta(delta, edges, cloth_mask, rigid_islands, *, border_verts=N
                     if np.any(pm):
                         sm = 0.65 * d[pm] + 0.35 * avg[pm]
                         proj = np.sum(sm * orig_dir[pm], axis=1)
-                        deficit = np.maximum(0.0, orig_mags[pm] - proj)
-                        d[pm] = sm + orig_dir[pm] * deficit[:, None]
+                        d[pm] = sm + orig_dir[pm] * np.maximum(0.0, orig_mags[pm] - proj)[:, None]
                 if border_verts is not None and len(border_verts) > 0:
                     bmask = np.zeros(n, dtype=bool)
                     bmask[border_verts] = True
@@ -386,6 +369,5 @@ def smooth_rest_delta(delta, edges, cloth_mask, rigid_islands, *, border_verts=N
         idx = np.asarray(comp, dtype=np.int32)
         mags = np.linalg.norm(d[idx], axis=1)
         if float(np.max(mags)) > 1e-6:
-            best = idx[int(np.argmax(mags))]
-            d[idx] = d[best][None, :]
+            d[idx] = d[idx[int(np.argmax(mags))]][None, :]
     return d

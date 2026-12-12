@@ -112,7 +112,7 @@ def _deferred_lines():
     checks = list(DEFERRED_CHECKS) + ["modifier:" + kind for kind in DEFERRED_MODIFIER_CHECKS]
     actions = [kind for kind in OPERATION_SCHEMAS if kind not in CODEX_REFERENCE_ACTIONS]
     return ("Other action kinds (angelo_agent_capabilities {family:\"ACTIONS\",names:[...]}): "
-            + ", ".join(actions) + ".\nOther check kinds ({family:\"CHECKS\"}): " + ", ".join(checks) + ".")
+            + ",".join(actions) + ".\nOther check kinds ({family:\"CHECKS\"}): " + ",".join(checks) + ".")
 
 
 def _scene_lines(aliases=None):
@@ -372,7 +372,8 @@ def lean_tool_reference(allowed=None, *, short_identifiers=True, include_scene_l
     if "angelo_scene_program" in shared_names:
         from .action_schemas import SETTINGS_NOTE
         lines.append("Program settings: " + SETTINGS_NOTE)
-        lines.append("Anime/stylized: use anime_* action kinds.")
+        lines.append("Anime: anime_*.")
+        lines.append("v2.5: garment_*, deformable_*, wrinkle_*, takes, light_*, pose, volume.")
     if "angelo_execute_python" in shared_names:
         lines.append(_script_targets_note())
     if shared_def:

@@ -174,7 +174,7 @@ static int id_free(Main *bmain, void *idv, int flag, const bool use_flag_from_id
 
   /* Angelo: an ID leaves this Main: pointers a batch holds into it may be gone (#Main). */
   if ((flag & LIB_ID_FREE_NO_MAIN) == 0) {
-    bmain->angelo_id_free_generation.fetch_add(1, std::memory_order_relaxed);
+    bmain->angelo_id_free_generation.fetch_add(1, std::memory_order_release);
   }
   BKE_libblock_free_datablock(id, flag);
 
@@ -327,7 +327,7 @@ static size_t id_delete(Main *bmain, Set<ID *> &ids_to_delete, const BKEIDDelete
     blender::bke::angelo::id_ownership_note_freed(bmain, id_iter->session_uid);
     BLI_remlink(lb, id_iter);
     /* Angelo: an ID leaves this Main (it is freed below as no-main): see #Main. */
-    bmain->angelo_id_free_generation.fetch_add(1, std::memory_order_relaxed);
+    bmain->angelo_id_free_generation.fetch_add(1, std::memory_order_release);
     BKE_main_namemap_remove_id(*bmain, *id_iter);
     ids_to_delete.add(id_iter);
     id_remapper.add(id_iter, nullptr);

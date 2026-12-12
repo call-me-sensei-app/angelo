@@ -515,6 +515,19 @@ void ShaderCache::compile_thread_func()
   }
 }
 
+/* Generic MetalRT kernels can corrupt pending caustic paths or lose contributions from
+ * transparent shadow layers. Require scene constants only for the affected dispatches. */
+static bool needs_scene_constants(DeviceKernel kernel, const MetalKernelSnapshot &snapshot)
+{
+  if (!snapshot.use_metalrt || !snapshot.has_kernel_data) {
+    return false;
+  }
+  const KernelData &data = snapshot.kernel_data_;
+  return (kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE && data.integrator.use_caustics) ||
+         (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW && data.integrator.transparent_shadows &&
+          (data.kernel_features & KERNEL_FEATURE_TRANSPARENT));
+}
+
 bool ShaderCache::is_kernel_required(DeviceKernel device_kernel,
                                      const MetalKernelSnapshot &snapshot,
                                      MetalPipelineType pso_type) const
@@ -540,9 +553,16 @@ bool ShaderCache::is_kernel_required(DeviceKernel device_kernel,
       /* Skip the MNEE kernel if the scene doesn't require it. */
       return false;
     }
+    /* A MetalRT manifold walk always uses the specialized intersection pipeline. */
+    if (snapshot.use_metalrt && pso_type == PSO_GENERIC) {
+      return false;
+    }
   }
 
   if (pso_type != PSO_GENERIC) {
+    if (snapshot.required_only && !needs_scene_constants(device_kernel, snapshot)) {
+      return false;
+    }
     /* Only specialize kernels where it can make an impact. */
     if (device_kernel < DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST ||
         device_kernel > DEVICE_KERNEL_INTEGRATOR_MEGAKERNEL)
@@ -558,8 +578,7 @@ bool ShaderCache::is_kernel_required(DeviceKernel device_kernel,
     }
 
     /* Prune specialized kernels that are provably unreachable for the active scene using the
-     * immutable snapshot captured alongside kernels_md5. PSO_GENERIC still provides a fallback for
-     * all kernels if anything changes dynamically. */
+     * immutable snapshot captured alongside kernels_md5. */
     if (snapshot.has_kernel_data) {
       const KernelData &kd = snapshot.kernel_data_;
       switch (device_kernel) {
@@ -837,18 +856,43 @@ std::shared_ptr<const MetalKernelPipeline> ShaderCache::get_best_pipeline(
     /* Snapshot target checksums under existing_devices_mutex before acquiring cache_mutex to
      * obey global lock order and eliminate unsynchronized reads of device->kernels_md5. */
     string target_md5[PSO_NUM];
+    MetalPipelineType required = PSO_GENERIC;
+    int request_device_id = 0;
     uint64_t observed_md5_gen = 0;
     {
       thread_scoped_lock dev_lock(MetalDevice::existing_devices_mutex);
       observed_md5_gen = device->md5_generation.load(std::memory_order_acquire);
       for (int p = 0; p < PSO_NUM; p++) {
         if (const auto &snap = device->kernel_snapshot[p]) {
+          if (snap->required_only && !needs_scene_constants(kernel, *snap)) {
+            continue;
+          }
           target_md5[p] = snap->kernels_md5;
         }
         else {
           target_md5[p] = device->kernels_md5[p];
         }
       }
+      const MetalPipelineType type = kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE ?
+                                         PSO_SPECIALIZED_INTERSECT :
+                                         PSO_SPECIALIZED_SHADE;
+      const auto &snapshot = device->kernel_snapshot[type];
+      if (snapshot && needs_scene_constants(kernel, *snapshot)) {
+        required = type;
+        target_md5[PSO_GENERIC].clear();
+        if (device->device_id && should_load_kernel(kernel, *snapshot, type, device->device_id)) {
+          request_device_id = device->device_id;
+        }
+      }
+      else if (kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE && device->use_metalrt) {
+        /* A stale dispatch without current caustic constants has no generic pipeline. */
+        return nullptr;
+      }
+    }
+
+    /* Queue a missing specialization on demand. Compilation can take the device lock. */
+    if (request_device_id) {
+      MetalDevice::compile_and_load(request_device_id, required);
     }
 
     thread_scoped_lock lock(cache_mutex);
@@ -881,6 +925,13 @@ std::shared_ptr<const MetalKernelPipeline> ShaderCache::get_best_pipeline(
         }
         best_match->usage_count += 1;
         return best_match;
+      }
+
+      /* There is no generic fallback for these kernels. Propagate compilation failure to
+       * the queue instead of waiting indefinitely for a request that no longer exists. */
+      if (required != PSO_GENERIC && !find_in_flight_locked(kernel, required, target_md5[required]))
+      {
+        return nullptr;
       }
 
       const uint64_t start_ver = cache_version.load(std::memory_order_acquire);

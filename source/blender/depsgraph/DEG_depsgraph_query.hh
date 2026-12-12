@@ -556,6 +556,34 @@ bool DEG_foreach_evaluated_ID(const Depsgraph *depsgraph,
  */
 std::optional<double> DEG_get_last_evaluation_time(const Depsgraph *depsgraph);
 
+/**
+ * Cursor and result status for querying pure TransformFastLane deltas recorded since a
+ * consumer's previous sync (supports multiple independent viewports/consumers).
+ */
+struct DEGTransformDeltaCursor {
+  uint64_t update_count = 0;
+  uint64_t delta_seq = 0;
+  uint64_t structural_epoch = 0;
+};
+
+enum class DEGTransformDeltaStatus {
+  NoChange,
+  TransformOnly,
+  FullSyncNeeded,
+};
+
+/**
+ * Query whether `depsgraph` has had no changes, ONLY TransformFastLane object transforms, or
+ * requires a full sync since `prev_cursor`. Always fills `r_next_cursor`. When returning
+ * `TransformOnly`, appends deduplicated evaluated `Object *` pointers to `r_moved_objects`.
+ * Strictly fail-closed on graph rebuilds, non-fast-lane evaluations, autofocus, or ring overflow.
+ */
+DEGTransformDeltaStatus DEG_query_transform_fast_lane_delta(
+    const Depsgraph *depsgraph,
+    const DEGTransformDeltaCursor &prev_cursor,
+    DEGTransformDeltaCursor &r_next_cursor,
+    Vector<Object *> &r_moved_objects);
+
 /** \} */
 
 }  // namespace blender

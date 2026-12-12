@@ -508,6 +508,115 @@ def _cloth_refit(stack):
     return cloth_refit_card.ClothRefitCard(source)
 
 
+def _garment_studio(stack):
+    from angelo_agent import garment_studio_card
+    _patch(stack, garment_studio_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = garment_studio_card.Snapshot(body_name="AvatarBody", garment_name="Tailored Blazer", tri_count=2140)
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return garment_studio_card.GarmentStudioCard(source)
+
+
+def _char_precision(stack):
+    from angelo_agent import char_precision_card
+    _patch(stack, char_precision_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = char_precision_card.Snapshot(mesh_name="HeroHead", ref_name="HeroRef", armature_name="HeroRig", tri_count=6420)
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return char_precision_card.CharPrecisionCard(source)
+
+
+def _char_conform(stack):
+    from angelo_agent import char_conform_card
+    _patch(stack, char_conform_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = char_conform_card.Snapshot(source_name="BaseBody", target_name="TargetMesh", has_backup=True)
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return char_conform_card.CharConformCard(source)
+
+
+def _rig_transfer(stack):
+    from angelo_agent import rig_transfer_card
+    _patch(stack, rig_transfer_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = rig_transfer_card.Snapshot(
+        donor_name="DonorBody",
+        target_name="TargetMesh",
+        donor_armature="DonorRig",
+        target_armature="TargetMesh_Rig",
+        donor_bones=58,
+        donor_helpers=12,
+        donor_keys=8,
+        override_count=2,
+        has_backup=True,
+        has_refit_backup=True,
+        last_wrap_mm=1.4,
+    )
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return rig_transfer_card.RigTransferCard(source)
+
+
+def _takes(stack):
+    from angelo_agent import takes_card
+    _patch(stack, takes_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = takes_card.Snapshot(
+        active_take="Hero_Day",
+        takes=(
+            takes_card.TakeItem(name="Hero_Day", marked=True, active=True, summary="HeroCam, Cycles"),
+            takes_card.TakeItem(name="Clay_Turntable", marked=True, active=False, summary="Clay, EEVEE"),
+        ),
+        camera_name="HeroCam",
+        render_engine="CYCLES",
+    )
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return takes_card.TakesCard(source)
+
+
+def _light_mixer(stack):
+    from angelo_agent import light_mixer_card
+    _patch(stack, light_mixer_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = light_mixer_card.Snapshot(
+        channels=(
+            light_mixer_card.MixerChannelItem("LG_KeyLight", ev=0.5, muted=False, solo=False),
+            light_mixer_card.MixerChannelItem("LG_RimLight", ev=-0.5, muted=False, solo=False),
+        ),
+        active_light="KeyLight",
+        active_gobo="WINDOW_BLINDS",
+    )
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return light_mixer_card.LightMixerCard(source)
+
+
+def _animator_pack(stack):
+    from angelo_agent import animator_pack_card
+    _patch(stack, animator_pack_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = animator_pack_card.Snapshot(
+        armature_name="HeroRig",
+        active_bone="Hand.L",
+        mesh_name="HeroMesh",
+        picker_bones=("Head", "Chest", "Hand.L", "Hand.R", "Foot.L", "Foot.R"),
+        overlay_active=False,
+    )
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return animator_pack_card.AnimatorPackCard(source)
+
+
+def _volume_array(stack):
+    from angelo_agent import volume_array_card
+    _patch(stack, volume_array_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = volume_array_card.Snapshot(mesh_name="BlockA", other_name="CutterB")
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return volume_array_card.VolumeArrayCard(source)
+
+
+def _shelves_migrator(stack):
+    from angelo_agent import shelves_migrator_card
+    _patch(stack, shelves_migrator_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = shelves_migrator_card.Snapshot(
+        active_shelf="Modeling Essentials",
+        shelf_names=("Modeling Essentials", "Character & Garment", "Lookdev & Render"),
+        items=(("Set Flow", "angelo.mesh_set_flow"), ("Smart Extrude", "angelo.mesh_smart_extrude")),
+    )
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return shelves_migrator_card.ShelvesMigratorCard(source)
+
+
 def _flesh(stack):
     """On a posed body with a collider and a selection (test_native_flesh's source), this session's choices fresh,
     with no objects on screen (keep-clear is card_keep_clear's and card_fold's own tests')."""
@@ -564,6 +673,15 @@ FACTORIES = {
     ("setup_card", "SetupCard"): _setup,
     ("shape_key_card", "ShapeKeyCard"): _shape_keys,
     ("cloth_refit_card", "ClothRefitCard"): _cloth_refit,
+    ("garment_studio_card", "GarmentStudioCard"): _garment_studio,
+    ("char_precision_card", "CharPrecisionCard"): _char_precision,
+    ("char_conform_card", "CharConformCard"): _char_conform,
+    ("rig_transfer_card", "RigTransferCard"): _rig_transfer,
+    ("takes_card", "TakesCard"): _takes,
+    ("light_mixer_card", "LightMixerCard"): _light_mixer,
+    ("animator_pack_card", "AnimatorPackCard"): _animator_pack,
+    ("volume_array_card", "VolumeArrayCard"): _volume_array,
+    ("shelves_migrator_card", "ShelvesMigratorCard"): _shelves_migrator,
     ("skeleton_report_card", "SkeletonReportCard"): _skeleton,
     ("sky_card", "SkyCard"): _sky,
     ("start_card", "StartCard"): _start,

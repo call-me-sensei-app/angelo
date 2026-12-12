@@ -9,6 +9,7 @@
 #pragma once
 
 #include <memory>
+#include <atomic>
 
 #include "intern/node/deg_node.hh"
 
@@ -163,11 +164,20 @@ struct IDNode : public Node {
   /* Copy-on-Write component has been explicitly tagged for update. */
   bool is_cow_explicitly_tagged;
 
+  /* True when any non-transform update requires full Copy-on-Eval re-expansion instead of an
+   * in-place transform-channel sync. Fail-closed: initialized true, set true on any non-transform
+   * tag, and cleared only after full `deg_expand_eval_copy_datablock` completes. */
+  mutable std::atomic<bool> need_full_cow_sync;
+
   /* Present in `Depsgraph::dirty_id_nodes` for sparse recalc clearing. */
   bool in_dirty_ids;
 
   /* Transient marker used during O(N) single-pass incremental removal compaction. */
   bool is_being_removed = false;
+  /* Fast-lane recalc clear hint: when true, only `fast_lane_tfm_comp` has `is_user_modified`
+   * set, allowing `DEG_ids_clear_recalc` to skip scanning `components`. */
+  bool fast_lane_only_tfm_modified;
+  ComponentNode *fast_lane_tfm_comp;
 
   /* Accumulate recalc flags from multiple update passes. */
   int id_cow_recalc_backup;

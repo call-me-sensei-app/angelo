@@ -1,8 +1,8 @@
 {
  "generated_by": "scripts/angelo/i18n/extract_pot.py",
  "upstream": {
-  "upstream/blender-v5.3-release": "d76c863a8a2d6d34d4d0e4efff0c03ea88d36981",
-  "upstream/main": "3bb5f29bfd333cb96683ba2b77cad398f5cd8528"
+  "upstream/blender-v5.3-release": "6dba84d904e6d8ed72ba6c96396bd0417bf821b5",
+  "upstream/main": "7946f97e8a802c8f24e322da956340a1ee17bafc"
  },
  "note": "Text Blender's own sources write that Blender's catalogues lack: never Angelo's to translate.",
  "msgids": [
@@ -1860,6 +1860,7 @@
   "Roll of the end handle",
   "Roll of the start handle",
   "Root linked ID to pack",
+  "Rules",
   "Run before each redraw",
   "Run before invoke",
   "Running Modal",

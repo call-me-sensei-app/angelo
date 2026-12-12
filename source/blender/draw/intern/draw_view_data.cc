@@ -77,6 +77,11 @@ void DRW_view_data_default_lists_from_viewport(DRWViewData *view_data, GPUViewpo
 
 void DRWViewData::clear(bool free_instance_data)
 {
+  this->retained_sync.valid = false;
+  if (this->manager) {
+    this->manager->invalidate_retained_handles();
+  }
+
   GPU_FRAMEBUFFER_FREE_SAFE(this->dfbl.default_fb);
   GPU_FRAMEBUFFER_FREE_SAFE(this->dfbl.overlay_fb);
   GPU_FRAMEBUFFER_FREE_SAFE(this->dfbl.in_front_fb);

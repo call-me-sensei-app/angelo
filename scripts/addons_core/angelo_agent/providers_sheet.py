@@ -1,16 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The connection sheet: add or edit an AI connection on Angelo's canvas (replaces the stock dialog).
+"""Connection sheet card (``BaseCard``) for adding or editing AI connections via ``angelo.new_connection``.
 
-A ``card_host`` card (``BaseCard``): ``card_host`` shows it over the 3D view when the chat's "Use an API key"
-row opens it, and ``providers_page_host`` over the AI Providers page. It lays out with ``card_kit.Builder`` and
-the kit's components (segmented control, dropdown, text field with a masked secret, toggle, notice), and saves
-through the same operator as before (``angelo.new_connection`` with ``EXEC_DEFAULT``), then shows the live check:
-checking, works, or the reason in coral with a fix. The key lives only in the sheet's ``FieldState`` and the
-operator call: it is cleared once a save commits (whether credential setup or the live check succeeds or not)
-and on cancel, close, or file load, while staying in the field if validation, a policy check, a pre-save
-operator error, or a grant refusal declines the save before a record is committed. It is never logged or drawn
-unmasked unless Show is on.
+Shown by ``card_host`` over the 3D view or ``providers_page_host`` over the AI Providers page. Keys stay only in
+``FieldState`` and are cleared on committed save, cancel, close, or file load (kept on pre-save refusal); never logged
+or drawn unmasked unless Show is on.
 """
 
 import time
@@ -18,9 +12,8 @@ import time
 import bpy
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard)
-from . import alibaba_models, card_kit as kit, connection_form, credential_binding, display_text, ui_kit_field as field
+from . import alibaba_models, card_kit as kit, connection_form, credential_binding, display_text, ui_kit_field as field, ui_tokens as tk
 from .card_kit import BaseCard
-from . import ui_tokens as tk
 from .provider_registry import CODING, GENAI, PROVIDER_NAMES, is_mcp
 from .ui_text import iface_, n_
 
@@ -59,7 +52,6 @@ class ConnectionSheet(BaseCard):
         self.record_id, self.started, self._version = "", 0.0, 0
         self._fix_method()
 
-    # -- data ----------------------------------------------------------------------------------------------
     def _providers(self):
         from .provider_registry import provider_choice_items
         from .providers_page_groups import provider_dropdown_label
@@ -137,11 +129,10 @@ class ConnectionSheet(BaseCard):
         from . import native_suggestions, ui
         found = native_suggestions.reuse_by_default(self.provider, ui._authentication.status)  # A check that finishes.
         sec = getattr(self, "secret", None)
-        return (self._version, self.key.text, sec.text if sec else "", self.name.text, self.model.text,
-                self.workspace.text, self.region, self.key.editing, sec.editing if sec else False, self.name.editing,
-                self.model.editing, self.workspace.editing, self.key.revealed, sec.revealed if sec else False,
-                self.key.cursor, sec.cursor if sec else None, self.name.cursor, self.model.cursor,
-                self.workspace.cursor, self.select_open, self.region_open, self.highlight, found)
+        return (self._version, self.key.text, sec.text if sec else "", self.name.text, self.model.text, self.workspace.text,
+                self.region, self.key.editing, sec.editing if sec else False, self.name.editing, self.model.editing,
+                self.workspace.editing, self.key.revealed, sec.revealed if sec else False, self.key.cursor, sec.cursor if sec else None,
+                self.name.cursor, self.model.cursor, self.workspace.cursor, self.select_open, self.region_open, self.highlight, found)
 
     def _changed(self, host):
         self._version += 1
@@ -174,7 +165,6 @@ class ConnectionSheet(BaseCard):
         finally:
             self._wiping = False
 
-    # -- layout --------------------------------------------------------------------------------------------
     def layout(self, view, region_w, region_h, scale, ui):
         from . import connect_settle
         plan = kit.fit(lambda s: self._plan(view, region_w, region_h, s, ui), region_w, region_h, scale)
@@ -198,13 +188,10 @@ class ConnectionSheet(BaseCard):
         else:
             b.paragraph(iface_("What it is for"), 12.5)
             b.gap(4)
-            b.segmented("group", [(CODING, iface_("Coding agents")), (GENAI, iface_("Media generation"))], self.group,
-                        width=b.inner)
+            b.segmented("group", [(CODING, iface_("Coding agents")), (GENAI, iface_("Media generation"))], self.group, width=b.inner)
             b.gap(14)
-            b.select("provider_open", None, self._providers(), self.provider,
-                     open=lambda: not self.connection_id and self.select_open,
-                     highlighted=self.highlight, label=iface_("Provider"), option_action="provider",
-                     close_action="provider_close")
+            b.select("provider_open", None, self._providers(), self.provider, open=lambda: not self.connection_id and self.select_open,
+                     highlighted=self.highlight, label=iface_("Provider"), option_action="provider", close_action="provider_close")
             if len(self._methods()) > 1:
                 b.gap(14)
                 b.paragraph(iface_("Connect with"), 12.5)
@@ -215,22 +202,22 @@ class ConnectionSheet(BaseCard):
         b.text_field("field", "name", self.name, placeholder=provider, label=iface_("Name (optional)"))
         connection_form.plan_workspace_fields(self, b, editing)
         if self._uses_key():
-            from .provider_registry import plan_terms
+            from .provider_registry import SPECS, plan_terms
             mode = self._mode()
-            terms = plan_terms(mode) if mode else None
+            spec, terms = (SPECS.get(mode) if mode else None), (plan_terms(mode) if mode else None)
             b.gap(14)
-            b.text_field("field", "key", self.key, placeholder=connection_form.key_placeholder(mode, editing),
-                         label=connection_form.key_label(mode, editing))
+            b.text_field("field", "key", self.key, placeholder=connection_form.key_placeholder(mode, editing), label=connection_form.key_label(mode, editing))
             connection_form.plan_secret_field(self, b, mode, editing)
             b.gap(6)
-            b.paragraph(iface_(terms["note"]) if terms else
-                        iface_("API usage is billed to your {provider} account.", provider=provider), 12, tk.MUTED)
+            b.paragraph(iface_(terms["note"]) if terms else iface_("API usage is billed to your {provider} account.", provider=provider), 12, tk.MUTED)
             if (extra_hint := connection_form.key_hint(mode)):
                 b.paragraph(extra_hint, 12, tk.MUTED)
+            if spec and spec.get("endpoint_note"):
+                b.gap(4)
+                b.paragraph(iface_(spec["endpoint_note"]), 12, tk.MUTED)
             if self._key_url():   # Where the provider issues keys, opened in the browser (only on a click).
                 b.gap(6)
-                b.buttons([], left=[("get_key", None, iface_("Get a {provider} key in your browser", provider=provider),
-                                     "secondary", True)], size=12.5, height=30)
+                b.buttons([], left=[("get_key", None, iface_("Get a {provider} key in your browser", provider=provider), "secondary", True)], size=12.5, height=30)
             b.gap(8)
             if saved_keys_ui.available():
                 b.toggle("remember", None, saved_keys_ui.TEXT.remember, self.remember)
@@ -249,10 +236,19 @@ class ConnectionSheet(BaseCard):
         b.gap(12)
         b.disclosure("advanced", iface_("Advanced"), self.advanced)
         if self.advanced:
+            from .provider_registry import SPECS
+            models = (SPECS.get(self._mode()) or {}).get("models", ())
+            default_m = next((m for m in models if m.get("default")), models[0] if models else None)
+            placeholder = iface_("Default: {model}", model=default_m["name"]) if default_m else iface_("Runtime default")
             b.gap(6)
-            b.text_field("field", "model", self.model, placeholder=iface_("Runtime default"), label=iface_("Model ID"))
+            b.text_field("field", "model", self.model, placeholder=placeholder, label=iface_("Model ID"))
             b.gap(4)
-            b.paragraph(iface_("Blank uses the runtime's default model."), 12, tk.MUTED)
+            hint = iface_("Blank uses {model}.", model=default_m["name"]) if default_m else iface_("Blank uses the runtime's default model.")
+            b.paragraph(hint, 12, tk.MUTED)
+            if any(not m.get("images", True) for m in models) and any(m.get("images") for m in models):
+                no_img = ", ".join(m["name"] for m in models if not m.get("images"))
+                b.gap(2)
+                b.paragraph(iface_("{models} is text-only (no viewport screenshots).", models=no_img), 12, tk.MUTED)
         if self.status:
             b.gap(14)
             kind, title, body = self.status
@@ -260,13 +256,11 @@ class ConnectionSheet(BaseCard):
         b.gap(18)
         busy = bool(self.status and self.status[0] in {"info", "success"})
         confirm = iface_("Save") if self.editing else iface_("Connect")
-        b.buttons([("cancel", None, iface_("Close") if busy else iface_("Cancel"), "secondary", True),
-                   ("submit", None, confirm, "primary", not busy)])
+        b.buttons([("cancel", None, iface_("Close") if busy else iface_("Cancel"), "secondary", True), ("submit", None, confirm, "primary", not busy)])
         height = b.height()
         y_top = min(region_h - 16 * s, (region_h + height) / 2)
         return b.place((region_w - width) / 2, y_top, True, (region_w, region_h))
 
-    # -- actions -------------------------------------------------------------------------------------------
     def _target(self):
         return connection_form.sheet_target(self)
 

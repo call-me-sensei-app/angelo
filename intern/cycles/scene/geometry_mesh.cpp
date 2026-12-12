@@ -20,6 +20,7 @@
 #include "scene/shader_nodes.h"
 
 #include "util/progress.h"
+#include "util/tbb.h"
 
 CCL_NAMESPACE_BEGIN
 
@@ -64,24 +65,54 @@ void GeometryManager::device_update_mesh(Device * /*unused*/,
     const bool copy_all_data = dscene->tri_shader.need_realloc() ||
                                dscene->tri_vindex.need_realloc();
 
+    struct MeshPackJob {
+      Mesh *mesh;
+      bool pack_shaders;
+      bool pack_triangles;
+    };
+    vector<MeshPackJob> pack_jobs;
+    pack_jobs.reserve(scene->geometry.size());
     for (Geometry *geom : scene->geometry) {
       if (geom->is_mesh() || geom->is_volume()) {
         Mesh *mesh = static_cast<Mesh *>(geom);
-
-        if (mesh->shader_is_modified() || mesh->smooth_is_modified() ||
-            mesh->triangles_is_modified() || copy_all_data)
-        {
-          mesh->pack_shaders(scene, &tri_shader[mesh->prim_offset]);
+        const bool do_shaders = mesh->shader_is_modified() || mesh->smooth_is_modified() ||
+                                mesh->triangles_is_modified() || copy_all_data;
+        const bool do_tris = mesh->triangles_is_modified() || copy_all_data;
+        if (do_shaders || do_tris) {
+          pack_jobs.push_back({mesh, do_shaders, do_tris});
         }
+      }
+    }
 
-        if (mesh->triangles_is_modified() || copy_all_data) {
-          mesh->pack_triangles(&tri_vindex[mesh->prim_offset]);
+    if (pack_jobs.size() >= 8) {
+      parallel_for(size_t(0), pack_jobs.size(), [&](size_t idx) {
+        if (progress.get_cancel()) {
+          return;
         }
-
+        const MeshPackJob &job = pack_jobs[idx];
+        if (job.pack_shaders) {
+          job.mesh->pack_shaders(scene, &tri_shader[job.mesh->prim_offset]);
+        }
+        if (job.pack_triangles) {
+          job.mesh->pack_triangles(&tri_vindex[job.mesh->prim_offset]);
+        }
+      });
+    }
+    else {
+      for (const MeshPackJob &job : pack_jobs) {
+        if (job.pack_shaders) {
+          job.mesh->pack_shaders(scene, &tri_shader[job.mesh->prim_offset]);
+        }
+        if (job.pack_triangles) {
+          job.mesh->pack_triangles(&tri_vindex[job.mesh->prim_offset]);
+        }
         if (progress.get_cancel()) {
           return;
         }
       }
+    }
+    if (progress.get_cancel()) {
+      return;
     }
 
     /* vertex coordinates */

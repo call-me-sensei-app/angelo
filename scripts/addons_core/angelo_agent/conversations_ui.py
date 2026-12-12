@@ -34,10 +34,12 @@ _pending_timer_active = False
 
 
 def keep_sentence():
-    """How long a deleted chat stays restorable, in the interface language."""
+    """How long a deleted chat stays restorable, in the interface language.
+
+    ``plural_`` fills ``{count}`` from its first argument: passing ``count=`` as well raises TypeError.
+    """
     return plural_(conversations.KEEP_DAYS, "It moves to Recently Deleted, where you can restore it for {count} day.",
-                   "It moves to Recently Deleted, where you can restore it for {count} days.",
-                   count=conversations.KEEP_DAYS)
+                   "It moves to Recently Deleted, where you can restore it for {count} days.")
 
 
 def _ui():

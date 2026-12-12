@@ -58,6 +58,7 @@ PREFERENCES = n_("An agent script can't change Preferences. Ask the person to ch
 DRIVER_CODE = n_("An agent script can't write a driver expression that runs Python. A simple expression (math on the "
                  "driver's variables) works.")
 STYLE_MODULE = n_("An agent script can't set a style module: its Python runs when the scene renders.")
+POLICY = n_("An agent script can't open this file or folder: a deny-read rule (yours or your organization's) covers it.")
 COLOR_LIBRARY = n_("An agent script can't give OpenImageIO a colour configuration, context or option of its own, or "
                    "have OpenColorIO merge or pack configurations. OpenImageIO's colour work uses the default "
                    "configuration; for a configuration of your own, apply a PyOpenColorIO processor to the pixels.")
@@ -71,7 +72,7 @@ LIBRARY_CRASH = n_("An agent script can't call this OpenImageIO function: in the
 LIBRARY_SUBCLASS = n_("An agent script can't make an object of its own subclass of this library class: in the version "
                       "Angelo bundles, such an object crashes the app when it is freed. Use the library's class itself.")
 REASONS = (PRIVATE, PROGRAMS, NATIVE, GUARD, STARTUP, OS_STARTUP, TOOL_OUTPUT, AUTORUN, OPERATOR, GRANT, NETWORK,
-           PROCESS, PREFERENCES, DRIVER_CODE, STYLE_MODULE, COLOR_LIBRARY, COLOR_UNCHECKED,
+           PROCESS, PREFERENCES, DRIVER_CODE, STYLE_MODULE, POLICY, COLOR_LIBRARY, COLOR_UNCHECKED,
            UNREADABLE_PATH, LIBRARY_CRASH, LIBRARY_SUBCLASS)
 
 
@@ -97,7 +98,7 @@ class _PythonConfined(PermissionError):
     """
 
     def __init__(self, reason, what=""):
-        what = "" if reason in (NETWORK, OUTSIDE) else what
+        what = "" if reason in (NETWORK, OUTSIDE, POLICY) else what
         super().__init__(reason + (" (" + what + ")" if what else ""))
         self.reason, self.what = reason, what
 
@@ -294,6 +295,18 @@ def _run_python(code, namespace, finish=None, chat=""):
 
 
 _chat_parents = []   # What ``open_chat_workspaces`` was given before the Python hook was built (applied at install).
+_pending_policy = []   # Deny-read rules added before ``install`` (``add_policy``).
+
+
+def add_policy(paths=(), patterns=()):
+    """Deny-read rules (``policy_deny_read.enforced``): resolved folders/files and folded globs (add-only; refused
+    while confined). Before confinement is installed (host tests), queued until ``install``."""
+    if _guard is not None:
+        _guard.add_policy(list(paths), list(patterns))
+    elif _hook:
+        _hook["add_policy"](list(paths), list(patterns))
+    else:
+        _pending_policy.append((tuple(paths), tuple(patterns)))
 
 
 def open_chat_workspaces(parent, private_names=()):
@@ -356,5 +369,8 @@ def install(private=(), write_only=(), families=(), trusted=(), platform=None, t
     parts["add_roots"](private, write_only, families, trusted, tool_output)
     for parent, names in _chat_parents:
         parts["add_chat_workspaces"]([parent], list(names))
+    for paths, patterns in _pending_policy:
+        parts["add_policy"](paths, patterns)
+    _pending_policy.clear()
     _hook = MappingProxyType(parts)   # Read-only: a script cannot swap what Angelo's own callers reach here.
     return True

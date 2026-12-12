@@ -58,6 +58,8 @@ extern const char *const PROCESS;
 extern const char *const PREFERENCES;
 extern const char *const DRIVER_CODE;
 extern const char *const STYLE_MODULE;
+/** A deny-read rule of the person's or their organization's file policy covers the path. */
+extern const char *const POLICY;
 
 /** The file name every agent script compiles under (script_source.SCRIPT_FILE) and a driver expression's. */
 extern const char *const MARK;
@@ -389,6 +391,7 @@ PyObject *guard_run_confined(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *guard_set_compiler(PyObject *self, PyObject *function);
 PyObject *guard_set_sweep(PyObject *self, PyObject *args);
 PyObject *guard_add_roots(PyObject *self, PyObject *args);
+PyObject *guard_add_policy(PyObject *self, PyObject *args);
 PyObject *guard_add_chat_workspaces(PyObject *self, PyObject *args);
 PyObject *guard_chat_workspace(PyObject *self, PyObject *arg);
 PyObject *guard_run_chat(PyObject *self, PyObject *args);

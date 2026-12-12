@@ -82,6 +82,10 @@ class RenderBuffers {
     return extent_;
   }
 
+  /* Return true if any active pass (motion blur, DoF temporal stabilize, Vector pass, or
+   * live-viewport TAA reprojection) consumes `vector_tx`. */
+  bool needs_vector_tx() const;
+
   gpu::TextureFormat vector_tx_format();
 };
 

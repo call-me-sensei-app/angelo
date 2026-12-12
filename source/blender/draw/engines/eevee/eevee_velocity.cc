@@ -306,24 +306,39 @@ void VelocityModule::geometry_steps_fill()
 
   /* Copy back the #VelocityGeometryIndex into #VelocityObjectData which are
    * indexed using persistent keys (unlike geometries which are indexed by volatile ID). */
-  for (VelocityObjectData &vel : velocity_map.values()) {
-    const VelocityGeometryData &geom = geometry_map.lookup_default(vel.id, VelocityGeometryData());
-    vel.geo.len[step_] = geom.len;
-    vel.geo.ofs[step_] = geom.ofs;
-    /* Avoid reuse. */
-    vel.id = 0;
+  if (geometry_map.is_empty()) {
+    for (VelocityObjectData &vel : velocity_map.values()) {
+      vel.geo.len[step_] = 0;
+      vel.geo.ofs[step_] = 0;
+      vel.id = 0;
+    }
   }
-
-  geometry_map.clear();
+  else {
+    for (VelocityObjectData &vel : velocity_map.values()) {
+      const VelocityGeometryData &geom = geometry_map.lookup_default(vel.id,
+                                                                     VelocityGeometryData());
+      vel.geo.len[step_] = geom.len;
+      vel.geo.ofs[step_] = geom.ofs;
+      /* Avoid reuse. */
+      vel.id = 0;
+    }
+    geometry_map.clear();
+  }
 }
 
 void VelocityModule::step_swap()
 {
-  auto swap_steps = [&](eVelocityStep step_a, eVelocityStep step_b) {
+  auto swap_steps = [&](eVelocityStep step_a, eVelocityStep step_b, bool keep_camera_ptrs) {
     std::swap(object_steps[step_a], object_steps[step_b]);
     std::swap(geometry_steps[step_a], geometry_steps[step_b]);
-    std::swap(camera_steps[step_a], camera_steps[step_b]);
-    std::swap(step_time[step_a], step_time[step_b]);
+    if (keep_camera_ptrs) {
+      *camera_steps[step_a] = *static_cast<CameraData *>(camera_steps[step_b]);
+      step_time[step_a] = step_time[step_b];
+    }
+    else {
+      std::swap(camera_steps[step_a], camera_steps[step_b]);
+      std::swap(step_time[step_a], step_time[step_b]);
+    }
     std::swap(object_steps_usage[step_a], object_steps_usage[step_b]);
 
     for (VelocityObjectData &vel : velocity_map.values()) {
@@ -337,27 +352,85 @@ void VelocityModule::step_swap()
   };
 
   if (inst_.is_viewport()) {
+    if (retained_sync_active_) {
+      /* Wave 2 retained frame: copy CameraData in place (never swap UBO/SSBO pointers that
+       * retained passes hold!) and update only the K moved objects in CPU STEP_PREVIOUS (no
+       * velocity consumers are active on Tier 1 frames; next Full Sync uploads the full buffer). */
+      *camera_steps[STEP_PREVIOUS] = *static_cast<CameraData *>(camera_steps[STEP_CURRENT]);
+      step_time[STEP_PREVIOUS] = step_time[STEP_CURRENT];
+      for (const auto &[slot, mat] : pending_delta_transforms_) {
+        (*object_steps[STEP_PREVIOUS])[slot] = mat;
+      }
+      pending_delta_transforms_.clear();
+      retained_sync_active_ = false;
+      return;
+    }
     geometry_steps_fill();
     /* For viewport we only use the last rendered redraw as previous frame.
-     * We swap current with previous step at the end of a redraw.
-     * We do not support motion blur as it is rendered to avoid conflicting motions
-     * for temporal reprojection. */
-    swap_steps(eVelocityStep::STEP_PREVIOUS, eVelocityStep::STEP_CURRENT);
+     * Keep camera_steps UBO pointers stable across viewport frames so retained passes remain
+     * bound to the exact prev/curr UBO instances. */
+    swap_steps(eVelocityStep::STEP_PREVIOUS, eVelocityStep::STEP_CURRENT, true);
   }
   else {
     /* Render case: The STEP_CURRENT is left untouched. */
-    swap_steps(eVelocityStep::STEP_PREVIOUS, eVelocityStep::STEP_NEXT);
+    swap_steps(eVelocityStep::STEP_PREVIOUS, eVelocityStep::STEP_NEXT, false);
   }
 }
 
 void VelocityModule::begin_sync()
 {
+  retained_sync_active_ = false;
+  pending_delta_transforms_.clear();
   step_ = STEP_CURRENT;
   step_camera_sync();
   object_steps_usage[step_] = 0;
 
   /* STEP_NEXT is not used for viewport. (See #131134) */
   BLI_assert(!inst_.is_viewport() || object_steps_usage[STEP_NEXT] == 0);
+}
+
+void VelocityModule::retained_sync_camera()
+{
+  /* Flush any prior pending delta transforms if a previous draw was skipped before step_swap(). */
+  for (const auto &[slot, mat] : pending_delta_transforms_) {
+    (*object_steps[STEP_PREVIOUS])[slot] = mat;
+  }
+  pending_delta_transforms_.clear();
+  retained_sync_active_ = true;
+  step_ = STEP_CURRENT;
+  step_camera_sync();
+  camera_steps[STEP_PREVIOUS]->push_update();
+  camera_steps[STEP_CURRENT]->push_update();
+}
+
+bool VelocityModule::can_delta_sync_transforms(Span<Object *> moved_objects) const
+{
+  if (!geometry_map.is_empty()) {
+    return false;
+  }
+  for (Object *ob : moved_objects) {
+    ObjectRef ob_ref(ob, nullptr, nullptr);
+    const VelocityObjectData *vel = velocity_map.lookup_ptr(ObjectKey(ob_ref));
+    if (vel == nullptr || vel->geo.do_deform || vel->obj.ofs[STEP_PREVIOUS] == uint(-1) ||
+        int(vel->obj.ofs[STEP_PREVIOUS]) >= object_steps_usage[STEP_PREVIOUS])
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+void VelocityModule::delta_sync_transforms(Span<Object *> moved_objects)
+{
+  retained_sync_camera();
+  pending_delta_transforms_.reserve(moved_objects.size());
+  for (Object *ob : moved_objects) {
+    ObjectRef ob_ref(ob, nullptr, nullptr);
+    const VelocityObjectData *vel = velocity_map.lookup_ptr(ObjectKey(ob_ref));
+    if (vel != nullptr && vel->obj.ofs[STEP_PREVIOUS] != uint(-1)) {
+      pending_delta_transforms_.append({vel->obj.ofs[STEP_PREVIOUS], ob->object_to_world()});
+    }
+  }
 }
 
 void VelocityModule::end_sync()
@@ -383,16 +456,22 @@ void VelocityModule::end_sync()
 
   /* Avoid uploading more data to the GPU as well as an extra level of
    * indirection on the GPU by copying back offsets the to VelocityIndex. */
+  const bool geom_map_empty = geometry_map.is_empty();
   for (VelocityObjectData &vel : velocity_map.values()) {
     /* Disable deform if vertex count mismatch. */
     if (inst_.is_viewport()) {
       /* Current geometry step will be copied at the end of the frame.
        * Thus vel.geo.len[STEP_CURRENT] is not yet valid and the current length is manually
        * retrieved. */
-      gpu::VertBuf *pos_buf =
-          geometry_map.lookup_default(vel.id, VelocityGeometryData()).pos_buf_get();
-      vel.geo.do_deform = pos_buf != nullptr &&
-                          (vel.geo.len[STEP_PREVIOUS] == GPU_vertbuf_get_vertex_len(pos_buf));
+      if (geom_map_empty) {
+        vel.geo.do_deform = false;
+      }
+      else {
+        gpu::VertBuf *pos_buf =
+            geometry_map.lookup_default(vel.id, VelocityGeometryData()).pos_buf_get();
+        vel.geo.do_deform = pos_buf != nullptr &&
+                            (vel.geo.len[STEP_PREVIOUS] == GPU_vertbuf_get_vertex_len(pos_buf));
+      }
     }
     else {
       vel.geo.do_deform = (vel.geo.len[STEP_CURRENT] != 0) &&
@@ -404,12 +483,16 @@ void VelocityModule::end_sync()
     vel.obj.resource_index = uint(-1);
   }
 
-  object_steps[STEP_PREVIOUS]->push_update();
-  object_steps[STEP_NEXT]->push_update();
+  object_steps[STEP_PREVIOUS]->push_update_used(size_t(object_steps_usage[STEP_PREVIOUS]));
+  if (!inst_.is_viewport()) {
+    object_steps[STEP_NEXT]->push_update_used(size_t(object_steps_usage[STEP_NEXT]));
+  }
   camera_steps[STEP_PREVIOUS]->push_update();
   camera_steps[STEP_CURRENT]->push_update();
-  camera_steps[STEP_NEXT]->push_update();
-  indirection_buf.push_update();
+  if (!inst_.is_viewport()) {
+    camera_steps[STEP_NEXT]->push_update();
+  }
+  indirection_buf.push_update_used(size_t(max_resource_index_ + 1));
 }
 
 bool VelocityModule::object_has_velocity(const Object *ob)

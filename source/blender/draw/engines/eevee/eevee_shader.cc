@@ -278,7 +278,8 @@ bool ShaderModule::request_specializations(bool block_until_ready,
                                            int shadow_ray_count,
                                            int shadow_ray_step_count,
                                            bool use_split_indirect,
-                                           bool use_lightprobe_eval)
+                                           bool use_lightprobe_eval,
+                                           bool use_fused_combine)
 {
   std::lock_guard lock(mutex_);
 
@@ -287,7 +288,8 @@ bool ShaderModule::request_specializations(bool block_until_ready,
        shadow_ray_count,
        shadow_ray_step_count,
        use_split_indirect,
-       use_lightprobe_eval},
+       use_lightprobe_eval,
+       use_fused_combine},
       [&]() {
         Vector<AsyncSpecializationHandle> handles;
         for (int i : IndexRange(3)) {
@@ -307,6 +309,7 @@ bool ShaderModule::request_specializations(bool block_until_ready,
             set_value("use_split_indirect", use_split_indirect);
             set_value("use_lightprobe_eval", use_lightprobe_eval);
             set_value("use_transmission", use_transmission);
+            set_value("use_fused_combine", use_fused_combine);
             set_value("shadow_ray_count", shadow_ray_count);
             set_value("shadow_ray_step_count", shadow_ray_step_count);
             handles.append(GPU_shader_async_specialization(specialization));

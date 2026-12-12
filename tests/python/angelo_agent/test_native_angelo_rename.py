@@ -107,6 +107,7 @@ class ProductEnvironmentTests(unittest.TestCase):
         keys = {spec["env_key"] for spec in SPECS.values() if spec.get("env_key")}
         self.assertEqual(keys, {"ANGELO_XAI_API_KEY", "ANGELO_MINIMAX_API_KEY", "ANGELO_MINIMAX_PLAN_KEY",
                                 "ANGELO_KIMI_API_KEY", "ANGELO_KIMI_CODE_KEY",
+                                "ANGELO_DEEPSEEK_API_KEY", "ANGELO_QWEN_API_KEY",
                                 "ANGELO_GEMINI_API_KEY", "ANGELO_TEAM_GRANT_KEY"})
         inherited = {name: "leak" for key in keys
                      for name in (key, key.replace("ANGELO_", "SENSEI_"), key.replace("ANGELO_", "TOONLAB_"))}

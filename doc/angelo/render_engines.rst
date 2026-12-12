@@ -171,6 +171,49 @@ device such as the CPU can still start sampling. Once rendering is running, a fa
 on ends the render with its error; the noisy-image fallback applies only to reported denoise failures where rendering
 continues and output succeeds.
 
+Cycles render work in 2.5.0
+---------------------------
+
+The renderer keeps the scene's sample count, bounce limits, adaptive sampling
+and denoising settings. The following changes affect how it does that work.
+
+* When tracing a ray toward a lamp, Cycles can skip groups of point and spot
+  lights using the existing light tree. The final intersection test is unchanged.
+  Geometry still wins ties and coincident lamps keep their original ordering.
+  A subtree containing eligible area lights or lights missing from the sampling
+  bounds bypasses the box test. Linked trees and the dedicated shadow-linking
+  pass keep the ordered scan. See ``scene/light.cpp``, ``kernel/light/light.h``
+  and the ``KernelLightIntersect`` tests.
+* The Principled shader reuses the reflection albedo computed for sampling
+  the coat and specular layers. The layer weight still includes the energy
+  correction. The transmission calculation is separate.
+* On Metal, the initial path allocation now takes camera resolution into account.
+  The queue refills at a quarter of its capacity, so the ceiling allows about
+  four passes over the frame, rounded up to a power of two. It ranges from
+  1,048,576 to 16,777,216 states before the memory budget is applied.
+  Bakes and the M1 family retain their previous policy. Existing allocations
+  can be reused after a resize. See ``MetalDeviceQueue::concurrent_states_params``.
+* The process retains the expanded Metal source and one generic and one
+  specialized program text across renders. The source directory and compiler
+  defines select the text. Devices still check scene constants separately.
+  A failed compilation discards the cached source so the next render can retry.
+  Restart the app or set ``CYCLES_METAL_NO_SOURCE_CACHE=1`` before launch to
+  pick up kernel edits in the same directory.
+* A caustic path that has reserved a shadow slot counts as one main path.
+  Cycles reads the queue counters between dependent steps in scenes using
+  manifold next event estimation (MNEE). On MetalRT, the generic kernels for
+  caustic intersections and transparent shadow shading can produce incorrect
+  pixels. Those dispatches wait for a shader compiled with the scene constants,
+  even if optional kernel optimization is off. A new shader variant can delay
+  the first frame. Other dispatches can still start with generic kernels.
+
+To isolate path allocation, compare the same scene and GPU with and without
+``CYCLES_CONCURRENT_STATES_MAX=16777216`` on a machine with enough memory.
+Check the allocation in the Cycles debug log. Time the first shader compilation
+separately, repeat each render and compare the median times. A new batch size
+can change the order of floating-point additions. Compare repeated renders on
+the same device as well as Blender's original reference images.
+
 While the engine prepares the preview
 =====================================
 

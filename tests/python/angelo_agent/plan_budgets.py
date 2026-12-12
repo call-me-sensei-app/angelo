@@ -143,11 +143,16 @@ entry that states the measured size (doc/angelo/agent_integration.rst).
 # v2.4.0 Track 1 Stylized Hair Toolkit (+4 deferred kinds: measured 59,263 B legacy ON; lean stays <= 2,800 B, +0 B).
 # v2.4.0 Track 2 Clothing Refit (+3 deferred kinds: cloth_refit_avatar/clipping_fix/export_toggle;
 # measured 59,339 B legacy ON; lean stays 2,664 B OFF / 2,734 B ON, +0 B).
-PLAN_BUDGET_BYTES = 59380
+# v2.5.0 integrated (+28 deferred kinds -> 131 total: 7 core, 124 deferred; Garment Studio, Patterns/Retopo,
+# Procedural Garment Shell, Deformable Physics, Wrinkle Maps, Char Precision, Takes, Light Mixer, Animator Pack,
+# Tactile Hand Feel, Puppet Pose, Volume SDF, Parametric Array, Metric UV):
+# measured 59,749 B legacy OFF / 59,819 B legacy ON; lean stays 2,685 B OFF / 2,755 B ON (+0 B).
+PLAN_BUDGET_BYTES = 59860
 # v2.4.0 opt-r2: schema factoring (factor_object_oneof) + lossless description tightening + prompt/reference prose tightening:
-# lean plan schema stays 2,664 B OFF / 2,734 B ON; Claude lean appended instructions drop 37,096 -> 34,268 B OFF (34,829 B ON incl. lead announcement).
+# lean plan schema stays 2,685 B OFF / 2,755 B ON; v2.5.0 128 kinds Claude lean appended instructions measured
+# 34,807 B OFF / 35,368 B ON incl. lead announcement (+539 B for 25 deferred action kind names).
 LEAN_PLAN_BUDGET_BYTES = 2800
-CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 34900
+CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 35420
 # Claude's instructions with the plan.
 # Raised 10,680 -> 10,720: the background-job sentence took the instructions 10,617 -> 10,714 B
 # (+97, measured; long_jobs.rst, "Model-visible bytes").
@@ -316,4 +321,6 @@ CLAUDE_INSTRUCTION_BUDGET_BYTES = 13550
 # v2.4.0 Track 4 (learn-viewport-guide): deferred read-only angelo_coach_guide tool (SHOW/CLEAR/HAIR_PRESET/
 # MEASURE_FIT, 3D reference curves/ribbons/arrows/rings/boxes/spheres/points, step progress & shortcut HUD):
 # measured 93,856 B (+1,342 B; still -21,001 B / -18.3% below v2.3.0's 114,857 B; lean plan +21 B = 2,685 B OFF / 2,755 B ON).
-DECLARED_TOOLS_BUDGET_BYTES = 93940
+# v2.5.0 integrated (+25 deferred action kind names -> 128 total kinds):
+# measured 94,401 B (+545 B; still -20,456 B / -17.8% below v2.3.0's 114,857 B; lean plan unchanged at 2,685 B OFF / 2,755 B ON).
+DECLARED_TOOLS_BUDGET_BYTES = 94460

@@ -16,6 +16,26 @@ Architecture (learned from HoYoverse cel-hair rendering, 100% procedural & chara
 """
 
 
+def validate_edge_ink(cfg):
+    """Reject malformed edge settings before the builder creates any scene data."""
+    from .refusal_codes import RefusalError
+
+    keys = {'edge_ink_strength', 'edge_ink_width', 'edge_ink_rgb'}
+    if not isinstance(cfg, dict) or not keys.intersection(cfg):
+        return
+    if str(cfg.get('highlight_mode', '')).lower() not in ('strand_uv', 'anime_comb', 'dome_comb'):
+        raise RefusalError('edge_ink requires strand_uv, anime_comb or dome_comb highlight_mode', code='VALIDATION')
+    for key, lo, hi in (('edge_ink_strength', 0, 1), ('edge_ink_width', 0.005, 0.25)):
+        value = cfg.get(key)
+        if key in cfg and (type(value) not in (int, float) or not lo <= value <= hi):
+            raise RefusalError(f'material.{key} must be between {lo} and {hi}', code='VALIDATION')
+    if 'edge_ink_rgb' in cfg:
+        rgb = cfg['edge_ink_rgb']
+        if (not isinstance(rgb, (tuple, list)) or len(rgb) != 3
+                or any(type(c) not in (int, float) or not 0 <= c <= 1 for c in rgb)):
+            raise RefusalError('material.edge_ink_rgb requires three numbers in [0,1]', code='VALIDATION')
+
+
 def _rgb3(val, default):
     if isinstance(val, (list, tuple)) and len(val) >= 3:
         return (max(0.0, float(val[0])), max(0.0, float(val[1])), max(0.0, float(val[2])))
@@ -43,6 +63,9 @@ def parse_anime_hair_shader_cfg(style_cfg=None):
     return {
         'mode': 'anime_comb' if is_comb else 'strand_uv',
         'base_rgb': base_rgb,
+        'edge_ink_strength': max(0.0, min(1.0, float(cfg.get('edge_ink_strength', 0.0)))),
+        'edge_ink_width': max(0.005, min(0.25, float(cfg.get('edge_ink_width', 0.07)))),
+        'edge_ink_rgb': _rgb3(cfg.get('edge_ink_rgb'), _lerp_rgb((0.0, 0.0, 0.0), shadow_rgb, 0.40)),
         'shadow_rgb': shadow_rgb,
         'highlight_rgb': hi_rgb,
         'secondary_highlight_rgb': sec_hi_rgb,
@@ -283,6 +306,25 @@ def build_anime_hair_cel_material(head_frame, style_cfg=None, track_id=None):
         rim_zone = _map_range(nt, z_dome, -0.35, 0.25, 0.35, 1.0, clamp=True)
         rim_fac = _math(nt, 'MULTIPLY', _math(nt, 'MULTIPLY', fresnel, rim_zone, clamp=True), _math(nt, 'MULTIPLY', ao_hi_gate, p['rim_strength'], clamp=True), clamp=True)
         final_col = _mix_rgba(nt, rim_fac, col_curl, p['rim_rgb'])
+
+    if p['edge_ink_strength'] > 0.0:
+        # U runs across a lock, so the painted edge narrows with the tip in every view.
+        # Sheets pack multiple strands into one UV span. Preserve the paint UV map.
+        count = nt.nodes.new('ShaderNodeAttribute')
+        count.attribute_type = 'OBJECT'
+        count.attribute_name = 'angelo_sheet_strands'
+        repeats = _math(nt, 'MAXIMUM', count.outputs['Fac'], 1.0)
+        strand_u = _math(nt, 'FRACT', _math(nt, 'MULTIPLY', repeats, u_sock))
+        edge_dist = _math(nt, 'MINIMUM', strand_u, _math(nt, 'SUBTRACT', 1.0, strand_u))
+        width = p['edge_ink_width']
+        ink = _map_range(nt, edge_dist, width * 0.24, width, p['edge_ink_strength'], 0.0, clamp=True)
+        split = nt.nodes.new('ShaderNodeAttribute')
+        split.attribute_type = 'OBJECT'
+        split.attribute_name = 'angelo_sheet_split'
+        # The crown is welded. Bring the seams in as the tips separate.
+        free_end = _math(nt, 'SUBTRACT', v_sock, split.outputs['Fac'])
+        fade = _map_range(nt, free_end, -0.16, 0.05, 0.0, 1.0, clamp=True)
+        final_col = _mix_rgba(nt, _math(nt, 'MULTIPLY', ink, fade), final_col, p['edge_ink_rgb'])
 
     bsdf_col = _scale_rgba(nt, final_col, p['bsdf_albedo_scale']) if abs(p['bsdf_albedo_scale'] - 1.0) > 1e-4 else final_col
     nt.links.new(bsdf_col, bsdf.inputs['Base Color'])

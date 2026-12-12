@@ -1482,6 +1482,23 @@ void BKE_sound_update_scene(Depsgraph *depsgraph, Scene *scene)
 {
   sound_verify_evaluated_id(&scene->id);
 
+  bke::SceneAudioRuntime &audio = scene->runtime->audio;
+  const bool has_speakers = DEG_id_type_any_exists(depsgraph, ID_SPK) ||
+                            !audio.speaker_handles.is_empty();
+  /* Also sync once if `sound_scene` was newly created (e.g. after a preview evaluation cleared
+   * `recalc` before sound init) so the listener pose matches `scene->camera`. */
+  const bool listener_uninitialized =
+      (scene->camera != nullptr && audio.sound_scene != nullptr &&
+       !audio.sound_scene->getAnimProperty(aud::AP_LOCATION)->isAnimated());
+  const bool camera_changed =
+      (scene->camera != nullptr) &&
+      (listener_uninitialized || (scene->camera->id.recalc & ID_RECALC_TRANSFORM) != 0 ||
+       (scene->id.recalc &
+        (ID_RECALC_FRAME_CHANGE | ID_RECALC_AUDIO_LISTENER | ID_RECALC_SYNC_TO_EVAL)) != 0);
+  if (!has_speakers && !camera_changed) {
+    return;
+  }
+
   Set<AUD_SequenceEntry> new_set;
   float quat[4];
 
@@ -1498,7 +1515,6 @@ void BKE_sound_update_scene(Depsgraph *depsgraph, Scene *scene)
     DEG_OBJECT_ITER_END;
   }
 
-  bke::SceneAudioRuntime &audio = scene->runtime->audio;
   for (AUD_SequenceEntry handle : audio.speaker_handles) {
     audio.sound_scene->remove(handle);
   }

@@ -79,50 +79,11 @@ T_PARTICLES, T_SHAPE_KEY = n_("Configure Particles"), n_("Set Shape Key Value")
 T_SHADER_NODES, T_GEO_NODES, T_NODE_EDIT = n_("Build Shader Nodes"), n_("Build Geometry Nodes"), n_("Edit Node Graph")
 
 # Localized Angelo UI titles, menu trail labels, and hints (symbolic keys from ``learn_routes_angelo``).
-_ANGELO_TITLES = {
-    "hair_panel": n_("Stylized Hair Panel"), "hair_wall": n_("Stylized Hair Wall"),
-    "hair_braid": n_("Stylized Hair Braid"), "hair_highlight": n_("Stylized Hair Highlight"),
-    "hair_spec": n_("Stylized Hair Spec"), "stylized_hair": n_("Stylized Hair"), "cloth_refit": n_("Clothing Refit"),
-    "cloth_clipping": n_("Fix Clothing Clipping"), "cloth_export": n_("Export Clothing Fit & Toggle"),
-    "anime_cel": n_("Anime Cel Shader"), "anime_outline": n_("Anime Outline"),
-    "anime_normals": n_("Anime Face Normals"), "anime_lineart": n_("Anime Line Art"),
-    "anime_hair_strand": n_("Anime Hair Strand"), "anime_lighting": n_("Anime 3-Point Lighting"),
-    "anime_char_base": n_("Anime Character Base"), "anime_eye_kit": n_("Anime Eye Kit"),
-    "anime_hair_style": n_("Anime Hair Style"), "anime_face_sdf": n_("Anime Face SDF Shader"),
-    "anime_garment_fit": n_("Anime Garment Fit"), "anime_char_check": n_("Anime Character Check"),
-    "anime_toolkit": n_("Anime & Stylized"), "flesh": n_("Flesh"), "hand_grab": n_("Hand Grab"),
-    "face_expressions": n_("Face Expressions"), "rig_auto": n_("Rig from Markers"), "rig_twist": n_("Twist limits"),
-    "decals": n_("Decals"), "scatter": n_("Scatter"), "pixel_art": n_("Pixel Art"),
-    "bevel_edit": n_("Edit Bevels"), "light_place": n_("Place Light"), "sky": n_("Sky and Sun"),
-    "bake_maps": n_("Bake maps…"), "sk_sync": n_("Sync Shape Keys"), "sk_cleanup": n_("Clean Up Shape Keys"),
-    "sk_batch": n_("Batch Edit Shape Keys"), "shape_keys": n_("Shape Key Toolkit"),
-    "anim_layers": n_("Animation Layers"), "ai_motion": n_("Motion from Words…"),
-}
-_ANGELO_PATH_LABELS = {
-    "plus": "+",   # i18n: symbol of the chat bar's + button
-    "create": n_("Create"), "render": n_("Render"), "model": n_("Model"), "rig": n_("Rig"),
-    "stylized_hair": n_("Stylized Hair"), "cloth_refit": n_("Clothing Refit"),
-    "anime_toolkit": n_("Anime & Stylized"), "flesh": n_("Flesh"), "hand_grab": n_("Hand Grab"),
-    "face_expressions": n_("Face Expressions"), "rig_auto": n_("Rig from Markers"), "pose_body": n_("Pose Body"),
-    "rig_retarget": n_("Retarget animation"), "root_motion": n_("Root motion"), "rig_twist": n_("Twist limits"),
-    "decals": n_("Decals"), "scatter": n_("Scatter"), "pixel_art": n_("Pixel Art"),
-    "bevel_edit": n_("Edit Bevels"), "light_place": n_("Place Light"), "sky": n_("Sky and Sun"),
-    "bake_maps": n_("Bake maps…"), "shape_keys": n_("Shape Key Toolkit"),
-    "anim_layers": n_("Animation Layers"), "ai_motion": n_("Motion from Words…"),
-}
-_ANGELO_NOTES = {
-    "hair_card": n_("Open Angelo's Stylized Hair card from the chat + menu (Trace Guides are available on the card)."),
-    "hair_wall_keys": n_("In Draw Stylized Hair Guides: F bridges curves into a wall, E thickens, 1–4 picks profile."),
-    "hair_braid_keys": n_("In Draw Stylized Hair Guides: draw a guide curve and press B (or click Braid on the card)."),
-    "hair_spec_card": n_("Declarative Spec-Only hair assembly (stored in the blend file for resumable iteration)."),
-    "cloth_refit_card": n_("Select garment and body, then open Clothing Refit from the chat + menu."),
-    "anime_card": n_("Open Angelo's Anime & Stylized card from the chat + menu to adjust style and character controls."),
-    "flesh_card": n_("Select posed mesh and colliders, then open Flesh from the chat + menu."),
-    "hand_grab_card": n_("Select the armature and prop mesh, then open Hand Grab from the chat + menu."),
-    "shape_key_card": n_("Select the source and target meshes, then open Shape Key Toolkit from the chat + menu."),
-    "anim_layers_panel": n_("Also available in the 3D Viewport sidebar (N) under Animation > Animation Layers."),
-    "angelo_card": n_("Open this tool from Angelo's chat + menu or F3 search."),
-}
+from .learn_routes_angelo_text import (  # noqa: E402
+    ANGELO_NOTES as _ANGELO_NOTES,
+    ANGELO_PATH_LABELS as _ANGELO_PATH_LABELS,
+    ANGELO_TITLES as _ANGELO_TITLES,
+)
 
 _ADD, _OBJECT, _MESH, _POSE = ("VIEW3D_MT_add",), ("VIEW3D_MT_object",), ("VIEW3D_MT_edit_mesh",), ("VIEW3D_MT_pose",)
 _PRIMITIVES = {

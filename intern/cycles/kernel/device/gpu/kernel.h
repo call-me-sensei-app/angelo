@@ -163,7 +163,15 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
 {
   const int global_index = ccl_gpu_global_id_x();
 
-  if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
+  if (work_size < 0) {
+    /* Indirect dispatch: read active count written on device by integrator_queued_paths_array. */
+    const int indirect_count = *kernel_integrator_state.indirect_work_size;
+    if (global_index < indirect_count) {
+      const int state = (path_index_array) ? path_index_array[global_index] : global_index;
+      ccl_gpu_kernel_call(integrator_intersect_closest(nullptr, state, render_buffer));
+    }
+  }
+  else if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
     const int state = (path_index_array) ? path_index_array[global_index] : global_index;
     ccl_gpu_kernel_call(integrator_intersect_closest(nullptr, state, render_buffer));
   }
@@ -178,7 +186,18 @@ ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
 {
   const int global_index = ccl_gpu_global_id_x();
 
-  if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
+  if (work_size < 0) {
+    /* Indirect dispatch: read shadow slot upper bound written on device by shade_surface, and
+     * filter by queued_kernel so non-constant light NEE shadow slots are skipped safely. */
+    const int indirect_count = *kernel_integrator_state.next_shadow_path_index;
+    if (global_index < indirect_count &&
+        INTEGRATOR_STATE(global_index, shadow_path, queued_kernel) ==
+            DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW)
+    {
+      ccl_gpu_kernel_call(integrator_intersect_shadow(nullptr, global_index, render_buffer));
+    }
+  }
+  else if (ccl_gpu_kernel_within_bounds(global_index, work_size)) {
     const int state = (path_index_array) ? path_index_array[global_index] : global_index;
     ccl_gpu_kernel_call(integrator_intersect_shadow(nullptr, state, render_buffer));
   }
@@ -697,6 +716,24 @@ ccl_gpu_kernel_threads(GPU_PARALLEL_PREFIX_SUM_DEFAULT_BLOCK_SIZE) ccl_gpu_kerne
     prefix_sum, ccl_global int *counter, ccl_global int *prefix_sum, const int num_values)
 {
   gpu_parallel_prefix_sum(ccl_gpu_global_id_x(), counter, prefix_sum, num_values);
+}
+ccl_gpu_kernel_postfix
+
+ccl_gpu_kernel(GPU_KERNEL_BLOCK_NUM_THREADS, GPU_KERNEL_MAX_REGISTERS)
+    ccl_gpu_kernel_signature(integrator_prepare_indirect_dispatch,
+                             const ccl_global int *work_size_ptr,
+                             ccl_global uint *indirect_args,
+                             const int threads_per_block)
+{
+  if (ccl_gpu_global_id_x() == 0) {
+    const int count = *work_size_ptr;
+    const uint groups = (count > 0 && threads_per_block > 0) ?
+                            uint((count + threads_per_block - 1) / threads_per_block) :
+                            0u;
+    indirect_args[0] = groups;
+    indirect_args[1] = 1u;
+    indirect_args[2] = 1u;
+  }
 }
 ccl_gpu_kernel_postfix
 

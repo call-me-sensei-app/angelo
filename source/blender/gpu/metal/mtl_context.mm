@@ -33,6 +33,7 @@
 
 #include "BLI_time.hh"
 
+#include <condition_variable>
 #include <fstream>
 #include <string>
 
@@ -75,6 +76,18 @@ MTLBufferPool *MTLContext::global_memory_manager = nullptr;
 std::atomic<int> MTLContext::max_drawables_in_flight = 0;
 std::atomic<int64_t> MTLContext::avg_drawable_latency_us = 0;
 int64_t MTLContext::frame_latency[MTL_FRAME_AVERAGE_COUNT] = {0};
+/* Intentionally leaked sync primitives so async Metal completion handlers firing during
+ * process teardown never touch destroyed C++ static objects. */
+static std::mutex &mtl_drawable_wait_mutex()
+{
+  static std::mutex *m = new std::mutex();
+  return *m;
+}
+static std::condition_variable &mtl_drawable_wait_cv()
+{
+  static std::condition_variable *cv = new std::condition_variable();
+  return *cv;
+}
 
 /* -------------------------------------------------------------------- */
 /** \name GHOST Context interaction.
@@ -700,8 +713,20 @@ void MTLContext::free_dummy_resources()
 void MTLContext::specialization_constants_set(
     const shader::SpecializationConstants *constants_state)
 {
-  this->constants_state = (constants_state != nullptr) ? *constants_state :
-                                                         shader::SpecializationConstants{};
+  const Span<shader::SpecializationConstant::Value> next_values =
+      (constants_state != nullptr) ? constants_state->values.as_span() :
+                                     Span<shader::SpecializationConstant::Value>{};
+  const Span<gpu::shader::Type> next_types = (constants_state != nullptr) ?
+                                                 constants_state->types.as_span() :
+                                                 Span<gpu::shader::Type>{};
+  const bool changed = (this->constants_state.values.as_span() != next_values) ||
+                       (this->constants_state.types.as_span() != next_types);
+  if (changed) {
+    this->constants_state = (constants_state != nullptr) ? *constants_state :
+                                                           shader::SpecializationConstants{};
+    this->constants_state_epoch_++;
+    this->pipeline_state.dirty_flags |= MTL_PIPELINE_STATE_PSO_FLAG;
+  }
 }
 
 /** \} */
@@ -1251,30 +1276,34 @@ bool MTLContext::ensure_render_pipeline_state(MTLPrimitiveType mtl_prim_type)
 
   /** Dynamic Per-draw Render State on RenderCommandEncoder. */
   /* State: Viewport. */
-  if (this->pipeline_state.num_active_viewports > 1) {
-    /* Multiple Viewports. */
-    MTLViewport viewports[GPU_MAX_VIEWPORTS];
-    for (int v = 0; v < this->pipeline_state.num_active_viewports; v++) {
-      MTLViewport &viewport = viewports[v];
-      viewport.originX = (double)this->pipeline_state.viewport_offset_x[v];
-      viewport.originY = (double)this->pipeline_state.viewport_offset_y[v];
-      viewport.width = (double)this->pipeline_state.viewport_width[v];
-      viewport.height = (double)this->pipeline_state.viewport_height[v];
+  if (this->pipeline_state.dirty_flags & MTL_PIPELINE_STATE_VIEWPORT_FLAG) {
+    if (this->pipeline_state.num_active_viewports > 1) {
+      /* Multiple Viewports. */
+      MTLViewport viewports[GPU_MAX_VIEWPORTS];
+      for (int v = 0; v < this->pipeline_state.num_active_viewports; v++) {
+        MTLViewport &viewport = viewports[v];
+        viewport.originX = (double)this->pipeline_state.viewport_offset_x[v];
+        viewport.originY = (double)this->pipeline_state.viewport_offset_y[v];
+        viewport.width = (double)this->pipeline_state.viewport_width[v];
+        viewport.height = (double)this->pipeline_state.viewport_height[v];
+        viewport.znear = 0.0f;
+        viewport.zfar = 1.0f;
+      }
+      [rec setViewports:viewports count:this->pipeline_state.num_active_viewports];
+    }
+    else {
+      /* Single Viewport. */
+      MTLViewport viewport;
+      viewport.originX = (double)this->pipeline_state.viewport_offset_x[0];
+      viewport.originY = (double)this->pipeline_state.viewport_offset_y[0];
+      viewport.width = (double)this->pipeline_state.viewport_width[0];
+      viewport.height = (double)this->pipeline_state.viewport_height[0];
       viewport.znear = 0.0f;
       viewport.zfar = 1.0f;
+      [rec setViewport:viewport];
     }
-    [rec setViewports:viewports count:this->pipeline_state.num_active_viewports];
-  }
-  else {
-    /* Single Viewport. */
-    MTLViewport viewport;
-    viewport.originX = (double)this->pipeline_state.viewport_offset_x[0];
-    viewport.originY = (double)this->pipeline_state.viewport_offset_y[0];
-    viewport.width = (double)this->pipeline_state.viewport_width[0];
-    viewport.height = (double)this->pipeline_state.viewport_height[0];
-    viewport.znear = 0.0f;
-    viewport.zfar = 1.0f;
-    [rec setViewport:viewport];
+    this->pipeline_state.dirty_flags = (this->pipeline_state.dirty_flags &
+                                        ~MTL_PIPELINE_STATE_VIEWPORT_FLAG);
   }
 
   /* State: Scissor. */
@@ -1486,6 +1515,8 @@ void MTLContext::ensure_depth_stencil_state()
       [rec setDepthBias:0 slopeScale:0 clamp:0];
     }
   }
+  this->pipeline_state.dirty_flags = (this->pipeline_state.dirty_flags &
+                                      ~MTL_PIPELINE_STATE_DEPTHSTENCIL_FLAG);
 }
 
 /** \} */
@@ -1511,6 +1542,17 @@ const MTLComputePipelineStateInstance *MTLContext::ensure_compute_pipeline_state
   /* Verify this is a compute shader. */
   MTLShader *active_shader = this->pipeline_state.active_shader;
 
+  /* 1-entry MRU compute PSO fast-path (avoids specialization vector copy, mutex lock & hash). */
+  const uint64_t destroy_epoch = MTLShader::shader_destroy_epoch();
+  const uint64_t shader_uid = active_shader->shader_uid();
+  if (this->last_compute_pso_.psi != nullptr &&
+      this->last_compute_pso_.destroy_epoch == destroy_epoch &&
+      this->last_compute_pso_.shader_uid == shader_uid &&
+      this->last_compute_pso_.constants_epoch == this->constants_state_epoch_)
+  {
+    return this->last_compute_pso_.psi;
+  }
+
   /* Set descriptor to default shader constants . */
   MTLComputePipelineStateDescriptor compute_pipeline_descriptor(this->constants_state.values);
 
@@ -1521,6 +1563,10 @@ const MTLComputePipelineStateInstance *MTLContext::ensure_compute_pipeline_state
     MTL_LOG_WARNING("No valid compute PSO for compute dispatch!", );
     return nullptr;
   }
+  this->last_compute_pso_.psi = compute_pso_inst;
+  this->last_compute_pso_.destroy_epoch = destroy_epoch;
+  this->last_compute_pso_.shader_uid = shader_uid;
+  this->last_compute_pso_.constants_epoch = this->constants_state_epoch_;
   return compute_pso_inst;
 }
 
@@ -1544,12 +1590,6 @@ void MTLContext::compute_dispatch(int groups_x_len, int groups_y_len, int groups
       this->main_command_buffer.ensure_begin_compute_encoder();
   BLI_assert(compute_encoder != nil);
 
-  MTLPushConstantBuf *pc_buf = shader->get_push_constant_buf();
-  if (pc_buf) {
-    /* Always tag dirty since we have a new encoder for each dispatch. */
-    pc_buf->tag_dirty();
-  }
-
   if (G.debug & G_DEBUG_GPU) {
     main_command_buffer.unfold_pending_debug_groups();
     [compute_encoder pushDebugGroup:[NSString stringWithFormat:@"Dispatch(Shader:%s)",
@@ -1559,6 +1599,12 @@ void MTLContext::compute_dispatch(int groups_x_len, int groups_y_len, int groups
   /* Bind PSO. */
   MTLComputeState &cs = this->main_command_buffer.get_compute_state();
   cs.bind_pso(pipe_state_inst->pso);
+
+  MTLPushConstantBuf *pc_buf = shader->get_push_constant_buf();
+  if (assign_if_different(cs.last_bound_shader_uid, shader->shader_uid()) && pc_buf) {
+    /* Re-upload push constants only when entering a fresh compute encoder or switching shaders. */
+    pc_buf->tag_dirty();
+  }
 
   if (G.debug & G_DEBUG_GPU) {
     [compute_encoder pushDebugGroup:@"ApplyState"];
@@ -1613,12 +1659,6 @@ void MTLContext::compute_dispatch_indirect(StorageBuf *indirect_buf)
       this->main_command_buffer.ensure_begin_compute_encoder();
   BLI_assert(compute_encoder != nil);
 
-  MTLPushConstantBuf *pc_buf = shader->get_push_constant_buf();
-  if (pc_buf) {
-    /* Always tag dirty since we have a new encoder for each dispatch. */
-    pc_buf->tag_dirty();
-  }
-
   if (G.debug & G_DEBUG_GPU) {
     main_command_buffer.unfold_pending_debug_groups();
     [compute_encoder pushDebugGroup:[NSString stringWithFormat:@"DispatchIndirect(Shader:%s)",
@@ -1628,6 +1668,12 @@ void MTLContext::compute_dispatch_indirect(StorageBuf *indirect_buf)
   /* Bind PSO. */
   MTLComputeState &cs = this->main_command_buffer.get_compute_state();
   cs.bind_pso(pipe_state_inst->pso);
+
+  MTLPushConstantBuf *pc_buf = shader->get_push_constant_buf();
+  if (assign_if_different(cs.last_bound_shader_uid, shader->shader_uid()) && pc_buf) {
+    /* Re-upload push constants only when entering a fresh compute encoder or switching shaders. */
+    pc_buf->tag_dirty();
+  }
 
   if (G.debug & G_DEBUG_GPU) {
     [compute_encoder pushDebugGroup:@"ApplyState"];
@@ -2037,8 +2083,14 @@ void present(MTLRenderPassDescriptor *blit_descriptor,
     perf_max_drawables = 2;
   }
 
-  while (MTLContext::max_drawables_in_flight > min_ii(perf_max_drawables, MTL_MAX_DRAWABLES)) {
-    BLI_time_sleep_ms(1);
+  const int max_allowed_drawables = min_ii(perf_max_drawables, MTL_MAX_DRAWABLES);
+  if (MTLContext::max_drawables_in_flight.load(std::memory_order_acquire) > max_allowed_drawables)
+  {
+    std::unique_lock<std::mutex> lock(mtl_drawable_wait_mutex());
+    mtl_drawable_wait_cv().wait(lock, [&]() {
+      return MTLContext::max_drawables_in_flight.load(std::memory_order_acquire) <=
+             max_allowed_drawables;
+    });
   }
 
   /* Present is submitted in its own CMD Buffer to ensure drawable reference released as early as
@@ -2081,7 +2133,11 @@ void present(MTLRenderPassDescriptor *blit_descriptor,
                   int(MTLCommandBufferManager::num_active_cmd_bufs_in_system));
 
     /* Drawable count and latency management. */
-    MTLContext::max_drawables_in_flight--;
+    {
+      std::lock_guard<std::mutex> lock(mtl_drawable_wait_mutex());
+      MTLContext::max_drawables_in_flight--;
+    }
+    mtl_drawable_wait_cv().notify_all();
     std::chrono::time_point completion_time = std::chrono::high_resolution_clock::now();
     int64_t microseconds_per_frame = std::chrono::duration_cast<std::chrono::microseconds>(
                                          completion_time - submission_time)

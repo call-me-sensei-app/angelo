@@ -874,7 +874,7 @@ SUITES = (
           Report("game-physics-gui.json", require_complete_phase=True)),
     Suite("test_blender_twist_limits_gui.py", GUI,
           "Twist limits in a window: the + menu's Rig row, the armature's Twist Limits panel empty and filled on a "
-          "generated Rigify rig, an edited range shown and one Undo restoring it",
+          "generated Rigify rig, finger and toe limits, toe sliders and Undo",
           Report("twist-limits-gui.json", require_complete_phase=True)),
     Suite("test_blender_godot_physics_e2e.py", BACKGROUND,
           "Game physics end to end: held-out models marked in Angelo and imported by real Godot editors, headless; "
@@ -4084,6 +4084,20 @@ SUITES = (
           "placed marker wins, refusals and a failed build leave nothing behind",
           Report("rig-auto.json"), timeout=900,   # 408-472 s measured on the Linux lane VM (2026-11-26/27).
           notes="Background; procedural characters (rig_auto_shapes); Rigify enabled for the run; no network."),
+    Suite("test_blender_rig_auto_motion.py", BACKGROUND,
+          "New Rig from Markers rigs on skinned characters: bilateral finger curls and wrist motion, body "
+          "limits with IK and FK, editable ranges, bypass and persistence",
+          Report("rig-auto-motion.json"), timeout=900, options_env=("ANGELO_QA_HAND_PREVIEW",), needs_opengl=True,
+          notes="Background, bundled human meshes and Rigify, no network."),
+    Suite("test_blender_rig_auto_toes.py", BACKGROUND,
+          "Automatic toe chains, independent skin motion, intersections, edited stops, saved keys and game rig bakes",
+          Report("rig-auto-toes.json"), timeout=900, options_env=("ANGELO_QA_TOE_PREVIEW",), needs_opengl=True,
+          notes="Background, bundled human meshes and Rigify, no network."),
+    Suite("test_blender_rig_auto_body_motion.py", BACKGROUND,
+          "Skinned full-body poses on two generated human rigs, including bilateral joint travel, "
+          "skin strain across 30 motions, foot planting, facial expressions and the return to rest",
+          Report("rig-auto-body-motion.json"), timeout=900, options_env=("ANGELO_QA_BODY_PREVIEW",), needs_opengl=True,
+          notes="Background, bundled human meshes and Rigify, no network."),
     Suite("test_blender_rig_auto_inputs.py", BACKGROUND,
           "Rig from Markers on the character files people have: a parent (a glTF or FBX root) kept with the mesh "
           "where it stands and the rig under it; a bone parent, an empty Armature modifier and shared mesh data "
@@ -4638,6 +4652,9 @@ SUITES = (
           "rest<->posed mapping (< 0.5 mm), link-based braid arrays, EEVEE Next & Cycles anime hair highlight shader, "
           "staged scene-program commit/Undo, linked-library refusal, and HairCard/AnimeCard live scene actions",
           marker="ANGELO_STYLIZED_HAIR_TEST_OK", needs_opengl=True),   # Renders with EEVEE (render.render).
+    Suite("test_blender_hair_motion.py", BACKGROUND, "Static guide construction, self-contact refusal, "
+          "tip lag, neighbor projection, wind, moving obstacles, deterministic bakes and random-access playback",
+          marker="ANGELO_HAIR_MOTION_TEST_OK"),
     Suite("test_blender_hair_upgrades.py", BACKGROUND, "Stylized Hair 2.4.0 upgrades: outward-safe inverted-normal "
           "BVH colliders, multi-mesh collision_objects with root_exempt_v & rigid_ring_clearance, tip-safe "
           "anime_outline, cranium-only neck-trim framing, concentric LAYER_SHELL panels, single-spine locks, "
@@ -4662,6 +4679,127 @@ SUITES = (
           "export round-trip, transactional angelo_scene_program commit + Undo, and linked-data refusal",
           Report("cloth-refit.json"),
           marker="ANGELO_CLOTH_REFIT_TEST_OK", timeout=240),
+    Suite("test_blender_cloth_fit_v2.py", BACKGROUND,
+          "Multi-layer Clothing Fit v2: cited 9-fabric physics, simultaneous 3-layer stacked drape (0.00 mm body & "
+          "inter-layer clipping), anti-leak geodesic weight isolation across sleeves & skirts, spring-bone hem tagging, "
+          "extended pose battery sweep, staged cloth_refit_multilayer commit + Undo, and linked-data refusal",
+          Report("cloth-fit-v2.json"),
+          marker="ANGELO_CLOTH_FIT_V2_TEST_OK", timeout=240),
+    Suite("test_blender_cloth_refit_v250_audit.py", BACKGROUND,
+          "Clothing Autofit v2.5.0 4-way audit regression suite: native C++17 BVH parity, atomic GarmentTransaction "
+          "rollback, morphed shape-key body evaluation, zero-delta facial key skip, multi-avatar Refit key preservation, "
+          "one-click Restore Original, garment-only deform bone retention, stale mask clearing, IK constraint muting & "
+          "unilateral L/R corrective keys, staged scan_only non-mutation, and dense-mesh native BVH benchmark",
+          Report("cloth-refit-v250-audit.json"),
+          marker="ANGELO_CLOTH_REFIT_V250_AUDIT_TEST_OK", timeout=240,
+          timing_headroom=TimingHeadroom(12.0, 0.136, 0.35, "dense_mesh_refit_s", "s")),
+    Suite("test_blender_cloth_sleeve_fit.py", BACKGROUND,
+          "Sleeves follow both wrists in rest and posed meshes after single and layered avatar refits",
+          Report("cloth-sleeve-fit.json"),
+          marker="ANGELO_CLOTH_SLEEVE_FIT_OK", timeout=120),
+    Suite("test_blender_cloth_fabric.py", BACKGROUND,
+          "Fabric editor, independent layer settings, stiffness response, leather shader, live drape and DAT",
+          Report("cloth-fabric.json"),
+          marker="ANGELO_FABRIC_TEST_OK", timeout=240),
+    Suite("test_blender_garment_studio.py", BACKGROUND,
+          "Garment Studio tailored pattern workflow: end-to-end 3-layer tailored outfit (Fitted Tee + Pleated Skirt + "
+          "Open Blazer) via staged angelo_scene_program, 3D surface panel draw, <= 4,500 tris/garment budget, zero "
+          "non-manifold edges, zero body penetration, clean-fold proxy normals, Seam AO, rolled hems, collars, piping, "
+          "rigid hardware, stylized fabric shader, PREVIEW/APPLY/Undo rollback, and linked-data refusal",
+          Report("garment-studio.json"),
+          marker="ANGELO_GARMENT_STUDIO_TEST_OK", timeout=240),
+    Suite("test_blender_char_precision.py", BACKGROUND,
+          "Character Modeling Precision Pack: BVH surface-snapped manual retopology (dots, quads, loop insert, strip "
+          "extend, relax, X-mirror), staged mesh_set_flow & mesh_smart_extrude (0 non-manifold) + Undo, multi-axis "
+          "pose_rbf_corrective with inverse LBS + L/R mirror, 5-view ref_board_audit IoU/gap detection, hair layer "
+          "collider orientation/clearance/clamped outline/solo-explode, and linked-data refusal",
+          Report("char-precision.json"),
+          marker="ANGELO_CHAR_PRECISION_TEST_OK", timeout=240),
+    Suite("test_blender_char_conform.py", BACKGROUND,
+          "Character Conform (3D Head+Body & 2D Turnaround Silhouette Fit): rigged humanoid conform onto arbitrary "
+          "target with Blink/Smile shape-key Jacobian transfer, armature bone refit, rigid-socket spherical eyeball "
+          "seating, UV-matched vertex-shuffled conform, 2D Angelo_Ref_Front/Right silhouette fitting, HYBRID mode, "
+          "write_as_shape_key, read-only INSPECT/DETECT_LANDMARKS, policy_deny_read/linked-data refusal, Undo/Restore, "
+          "and live Character Conform card LTR/RTL <= 535 px layout",
+          Report("char-conform.json"),
+          marker="ANGELO_CHAR_CONFORM_TEST_OK", timeout=240),
+    Suite("test_blender_rig_transfer.py", BACKGROUND,
+          "Rig & Skinning Transfer (target-topology-preserving donor rig, COR helpers, correctives & joint refit): "
+          "T-pose donor -> A-pose target transfer with 12 COR helpers, 8 corrective shape keys, AST scripted-to-native "
+          "driver compilation (0 SCRIPTED drivers), confidence-masked part/digit-isolated harmonic weight inpainting, "
+          "cross-section joint-pivot centering, interactive joint override + Refit + Undo Refit + Full Restore, "
+          "built-in Studio Donor transfer, worn-garment cascade, staged PREVIEW/APPLY/Undo, linked refusal, and live "
+          "RigTransferCard LTR/RTL <= 535 px layout + CharConformCard handoff",
+          Report("rig-transfer.json"),
+          marker="ANGELO_RIG_TRANSFER_TEST_OK", timeout=240),
+    Suite("test_blender_takes.py", BACKGROUND,
+          "Takes & Render Overrides v1: non-destructive Base snapshot capture/restore, camera/world/AgX/collection/"
+          "clay-material/frame-range/engine overrides with zero cross-take bleed, Batch Render Marked plan & restore, "
+          "staged scene_take_manage PREVIEW/APPLY/Undo rollback, and linked-scene refusal",
+          Report("takes.json"),
+          marker="ANGELO_TAKES_TEST_OK", timeout=180),
+    Suite("test_blender_light_mixer.py", BACKGROUND,
+          "Interactive Post-Render Light Mixer + Procedural Gobos/IES: automatic Cycles Light Groups, linear multi-pass "
+          "EV/tint/solo/mute compositing, Push to Scene Lights & baseline reset, all 8 procedural shader-node Gobo/IES "
+          "projectors, staged light_mixer_adjust & light_gobo_ies PREVIEW/APPLY/Undo rollback, and linked-scene refusal",
+          Report("light-mixer.json"),
+          marker="ANGELO_LIGHT_MIXER_TEST_OK", timeout=180),
+    Suite("test_blender_animator_pack.py", BACKGROUND,
+          "Animator Tactile Pack: zero-pop CHILD_OF space switching (< 0.1 mm trajectory pop across WORLD/BONE/OBJECT), "
+          "Action Layer per-bone F-Curve masking, 3D motion-trail sampling & direct knot nudging, 3D onion-skin mesh "
+          "ghosting capture/overlay, auto-generated 2D Rig Picker selection, staged PREVIEW/APPLY/Undo & linked refusal",
+          Report("animator-pack.json"),
+          marker="ANGELO_ANIMATOR_PACK_TEST_OK", timeout=180),
+    Suite("test_blender_volume_array.py", BACKGROUND,
+          "Volume Builder SDF + Parametric Array + Metric UV + 2.5D Snap: manifold SDF CSG UNION/DIFFERENCE + smooth "
+          "& dilate, Grid/Radial/Spline/Phyllotaxis arrays, 1:1 Real-World Map Size UV calibration, plane-locked 2.5D "
+          "surface snap, staged PREVIEW/APPLY/Undo rollback, and linked-mesh refusal",
+          Report("volume-array.json"),
+          marker="ANGELO_VOLUME_ARRAY_TEST_OK", timeout=180),
+    Suite("test_blender_shelves_migrator.py", BACKGROUND,
+          "Custom Shelves / Pie Menu Editor & Workflow Migrator Coach: JSON persistence round-trip, closed safe "
+          "operator allowlist enforcement refusing grant/script operators, dynamic ANGELO_MT_custom_pie registration, "
+          "angelo.shelf_run_item execution & refusal, and Workflow Migrator Coach lookups",
+          Report("shelves-migrator.json"),
+          marker="ANGELO_SHELVES_MIGRATOR_TEST_OK", timeout=180),
+    Suite("test_blender_wrinkle_maps.py", BACKGROUND,
+          "Dynamic Wrinkle & Tension Maps: live zero-Python Geometry Nodes edge-strain tension modifier responding "
+          "to real Armature elbow bend and facial expression shape keys, physics-simulated & shape-key tangent-space "
+          "Normal_Rest/Compress/Stretch + Wrinkle_AO + RGBA region mask baking, live shader wiring, PNG+JSON game "
+          "export pack, staged PREVIEW/APPLY/Undo rollback, and linked-mesh refusal",
+          Report("wrinkle-maps.json"),
+          marker="ANGELO_WRINKLE_MAPS_TEST_OK", timeout=180),
+    Suite("test_blender_v250_cards_ux.py", BACKGROUND,
+          "v2.5.0 Cards & Live UI/UX: real Blender 5.3 launch, LTR/RTL layout (<= 535 px), bespoke icons, Undo "
+          "safety, and end-to-end live actions for all 8 v2.5.0 cards (Garment Studio + Wrinkles + Folds, Character "
+          "Precision Hair Layers, Takes, Light Mixer Tint/Gobo, Animator Pack Space/Ghosts/Picker, Volume & Array, "
+          "Custom Shelves/Pie Editor, Clothing Refit Multi-Layer UI, and Fold Draw non-destructive RMB)",
+          Report("v250-cards-ux.json"),
+          marker="ANGELO_V250_CARDS_UX_TEST_OK", timeout=180),
+    Suite("test_blender_garment_pattern_retopo.py", BACKGROUND,
+          "Full Garment Pattern I/O, Tailoring Edits, 2D Flat Cloth Retopo, Procedural Body-Shell Garments, "
+          "Unified Cloth/Soft-Body DAT Physics, ST-kNN VT/EE Collision, Wrinkle Region Masks & Frame Bake, "
+          "Bevel Selected Folds, and staged PREVIEW/APPLY/Undo across all 4 new verbs",
+          Report("garment-pattern-retopo.json"),
+          marker="ANGELO_GARMENT_PATTERN_RETOPO_TEST_OK", timeout=240),
+    Suite("test_blender_tactile_puppet_pose.py", BACKGROUND,
+          "Live Tactile Hand Feel contour grasping across Suzanne/torus/cone/sphere/cube on multi-mesh rigs, "
+          "Full-Body Puppet Posing (16-slot constraints, torso avoidance, Look-At, foot contact, Fit Ground, "
+          "Plant Feet Between Keys, Mirror Paste, Breakdown/Push/Relax/Blend tweening) & staged PREVIEW/APPLY/Undo",
+          Report("tactile-puppet-pose.json"),
+          marker="ANGELO_TACTILE_PUPPET_POSE_TEST_OK", timeout=180, needs_opengl=True),
+    Suite("test_blender_deformable_gpu.py", BACKGROUND,
+          "Native Apple Metal GPU + Accelerate AMX + portable C++17 Deformable Physics Engine and bundled "
+          "113,574-parameter Apache-2.0 learned optimizer: 3-way NumPy/Accelerate/Metal parity, cloth + body BVH + "
+          "DAT collision, soft-attach neural parity, plasticity/tearing, coarse-mesh broadphase, LiveDrapeSession GPU, "
+          "and staged deformable_physics_sim PREVIEW/APPLY/Undo",
+          marker="DEFORMABLE_GPU_ALL_PASSED", timeout=240, serial=True),
+    Suite("test_blender_org_file_rules.py", BACKGROUND,
+          "Your organization's file rules in compiled C++ _bpy._angelo_guard: Angelo DeniedReadFolders, Codex "
+          "requirements.toml, and Claude Code managed-settings.json enforced across confined open/listdir/symlink/"
+          "hardlink/glob/rename/bpy.data.texts.load, FileWorkspace, context folders, and attachments",
+          Report("org-file-rules.json"),
+          marker="ANGELO_ORG_FILE_RULES_TEST_OK", timeout=180),
 )
 # The suites on production_jobs_harness, which discounts Cycles' kernel loads (test_native_kernel_load keeps it whole).
 KERNEL_LOAD_CAPPED = ("test_blender_disk_simulation.py", "test_blender_fluid_jobs.py", "test_blender_fluid_varied.py",

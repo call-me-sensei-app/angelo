@@ -46,6 +46,13 @@ enum eDRWLevelOfDetail {
 
 /* Common Object */
 
+/**
+ * Monotonic generation bumped whenever mesh/object GPU batch caches are freed, dirtied, or
+ * evicted (used by retained draw sync to fail-closed before touching stale batch pointers).
+ */
+uint64_t DRW_batch_cache_eviction_epoch_get();
+void DRW_batch_cache_eviction_epoch_bump();
+
 gpu::Batch *DRW_cache_object_all_edges_get(Object *ob);
 gpu::Batch *DRW_cache_object_edge_detection_get(Object *ob, bool *r_is_manifold);
 gpu::Batch *DRW_cache_object_surface_get(Object *ob);

@@ -39,6 +39,7 @@ set(SRC
   integrator_render_scheduler_test.cpp
   integrator_tile_test.cpp
   kernel_camera_projection_test.cpp
+  kernel_light_intersect_test.cpp
   kernel_sample_branched_index_test.cpp
   render_graph_finalize_test.cpp
   scene_sky_disc_energy_test.cpp

@@ -32,6 +32,29 @@ _suspect = {}    # Object.session_uid -> whether its data was updated too, for `
 _SIMPLE = frozenset({"BOOLEAN", "INT", "FLOAT", "ENUM", "STRING"})
 _measuring = [False]   # Set while ``rest_bounds`` switches modifiers itself: the updates that causes are its own.
 animation = [0]   # Counts Action updates, loads, undos and redos: a key for caches of what animation moves.
+_registered = [False]
+_watching_animation = [False]
+
+
+def ensure_watching(watch_animation=False):
+    """Lazily attach ``_on_depsgraph`` only once a cache entry or animation-counter reader needs it."""
+    if watch_animation:
+        _watching_animation[0] = True
+    if not _registered[0]:
+        return
+    import bpy
+    handlers = bpy.app.handlers.depsgraph_update_post
+    if _on_depsgraph not in handlers:
+        handlers.append(_on_depsgraph)
+
+
+def _unwatch():
+    if not _registered[0] or _cache or _watching_animation[0]:
+        return
+    import bpy
+    handlers = bpy.app.handlers.depsgraph_update_post
+    if _on_depsgraph in handlers:
+        handlers.remove(_on_depsgraph)
 
 
 def armature_deformed(obj):
@@ -141,6 +164,7 @@ def signature(obj, vertices=True):
 
 def store(obj, bounds):
     _cache[obj.session_uid] = (signature(obj), bounds, obj)
+    ensure_watching()
 
 
 def cached_bounds(obj):
@@ -217,6 +241,8 @@ def settle():
         if changed:
             del _cache[uid]
             request(obj)
+    if not _cache and not _pending:
+        _unwatch()
     return None
 
 
@@ -230,6 +256,7 @@ def clear():
     _cache.clear()
     _pending.clear()
     _suspect.clear()
+    _unwatch()
 
 
 def _on_depsgraph(_scene, depsgraph):
@@ -241,7 +268,9 @@ def _on_depsgraph(_scene, depsgraph):
 
 def _on_load(*_args):   # A file load, an undo or a redo replaces the objects the cache holds.
     animation[0] += 1
+    _watching_animation[0] = False
     clear()
+    _unwatch()
 
 
 def register():
@@ -249,9 +278,12 @@ def register():
     from bpy.app.handlers import persistent
     global _on_depsgraph, _on_load
     _on_depsgraph, _on_load = persistent(_on_depsgraph), persistent(_on_load)
-    bpy.app.handlers.depsgraph_update_post.append(_on_depsgraph)
+    _registered[0] = True
     for handlers in _replacing(bpy):
-        handlers.append(_on_load)
+        if _on_load not in handlers:
+            handlers.append(_on_load)
+    if _cache or _watching_animation[0]:
+        ensure_watching()
 
 
 def _replacing(bpy):
@@ -260,6 +292,9 @@ def _replacing(bpy):
 
 def unregister():
     import bpy
+    animation[0] += 1
+    _registered[0] = False
+    _watching_animation[0] = False
     for handlers, function in [(bpy.app.handlers.depsgraph_update_post, _on_depsgraph)] + [
             (handlers, _on_load) for handlers in _replacing(bpy)]:
         if function in handlers:

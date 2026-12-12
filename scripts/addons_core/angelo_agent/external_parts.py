@@ -147,8 +147,13 @@ class PartChannels(_PartMergeMixin, _PartOpsMixin):
         if approval == "READ_ONLY":
             return f"This External conversation is in Read only mode; switch to Auto in Angelo to {what}"
         if policy.require_ask_for_edits or not policy.allow_auto_approval:
-            return (f"Organization policy requires human Ask approval for scene edits, so unattended parallel "
-                    f"part edits are unavailable to {what}")
+            field = "require_ask_for_edits" if policy.require_ask_for_edits else "allow_auto_approval"
+            reason = managed_policy.off_reason(
+                policy, field,
+                f"Organization policy requires human Ask approval for scene edits, so unattended parallel "
+                f"part edits are unavailable to {what}",
+            )
+            return str(reason)
         if approval != "AUTO_BOUNDED" or not grant_authority.chat_in_auto(controller.state.get("id", "")):
             return (f"Parallel part workers require Auto mode in Angelo to {what} (Ask mode restricts automatic "
                     "edits). Switch the External conversation to Auto in Angelo.")

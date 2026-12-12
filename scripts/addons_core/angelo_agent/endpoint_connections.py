@@ -177,7 +177,9 @@ def set_personal(endpoints, allowed=False):
     """The person's own endpoints in Angelo's process (``personal_endpoint_ui``), and whether the policy lets
     personal connections be used now; a launch refuses while ``allowed`` is False (``team_runtime``)."""
     global _personal, _personal_allowed
+    from . import endpoint_capabilities
     _personal, _personal_allowed = tuple(endpoints), bool(allowed)
+    endpoint_capabilities.prune_detected({e.id for e in _personal})
 
 
 def admits(mode):
@@ -288,7 +290,7 @@ def _profile_model(profile):
     return profile_model(profile)
 
 
-def _model(entry, default):
+def _model(entry, default, *, detected=None):
     """An endpoint model as a connection's model entry (``provider_registry._model``'s shape)."""
     known = _profile_model(entry.profile) if entry.profile else None
     if known is None and entry.profile:   # A model_profiles model no coding connection lists (its facts only).
@@ -296,9 +298,17 @@ def _model(entry, default):
         facts = MODELS[entry.profile]
         known = {"efforts": list(_PROFILE_EFFORTS), "images": facts["images"],
                  "context_window": facts["context_window"]}
+    if detected is not None:
+        images = bool(detected)
+    elif entry.images is not None:
+        images = entry.images
+    elif known is not None:
+        images = bool(known["images"])
+    else:
+        images = True   # Unknown capability: never clip a multimodal server model (codex_text.model_allows_images).
     return {"id": entry.id, "name": entry.id, "description": "",
             "efforts": list(known["efforts"]) if known else [],
-            "images": bool(known["images"]) if known else False, "fast_tier": None,
+            "images": images, "fast_tier": None,
             "context_window": known.get("context_window", 0) if known else 0, "default": default,
             "runtime_default_alias": False, "profile": entry.profile, "untested": entry.profile is None}
 
@@ -316,6 +326,7 @@ def _openai_service(endpoint, format_id):
 
 def build_spec(endpoint, format_id):
     """The registry-shaped spec of one endpoint format."""
+    from . import endpoint_capabilities
     from .provider_registry import CODING
     wire, personal, label = FORMATS[format_id]
     form = endpoint.format(format_id)
@@ -330,7 +341,9 @@ def build_spec(endpoint, format_id):
             "auth_scheme": form.scheme, "extra_headers": dict(endpoint.extra_headers),
             "web_search": False,   # Codex's web search is a hosted OpenAI tool; a server may not pass it through.
             "openai_service": _openai_service(endpoint, format_id),
-            "models": [_model(m, index == 0) for index, m in enumerate(models)], "removed": False}
+            "models": [_model(m, index == 0,
+                              detected=endpoint_capabilities.detected(endpoint.id, m.id) if endpoint.personal else None)
+                       for index, m in enumerate(models)], "removed": False}
     if endpoint.personal:   # The window Test connection checks the server holds (PERSONAL_CONTEXT).
         for model in spec["models"]:
             model["context_window"] = PERSONAL_CONTEXT[runtime]

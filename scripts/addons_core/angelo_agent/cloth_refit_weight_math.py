@@ -3,12 +3,16 @@
 """Pure-NumPy bounded-memory dense & sparse top-K weight math for clothing refit.
 
 Lazy-imports ``numpy`` so pure-Python callers stay dependency-free. Every dense path enforces
-``MAX_WEIGHT_WORK_BYTES`` before allocating and chunks edge/row operations; sparse ``(N, K)``
+``MAX_WEIGHT_WORK_BYTES`` before allocating and chunks edge/row operations; vectorized sparse ``(N, K)``
 helpers scale independently of total rig bone count.
 """
 
 from .cloth_refit_align import detect_rigid_islands
 from .cloth_refit_spec import MAX_WEIGHT_WORK_BYTES
+from .cloth_refit_weight_smooth import (  # noqa: F401
+    prune_and_normalize_sparse_fast as prune_and_normalize_sparse,
+    smooth_weights_sparse_fast as smooth_weights_sparse,
+)
 
 _CHUNK_BYTES = 8 * 1024 * 1024
 
@@ -140,7 +144,7 @@ def _knn_idw_weights_numpy(query_pts, body_verts, body_weights, k=6):
 
     k_eff = max(1, min(int(k), n_b))
     out = np.zeros((n_q, n_bones), dtype=np.float64)
-    chunk = max(1, min(512, _CHUNK_BYTES // max(1, k_eff * n_bones * 8)))
+    chunk = max(1, min(512, _CHUNK_BYTES // max(1, k_eff * n_bones * 8, n_b * 24)))
     for start in range(0, n_q, chunk):
         end = min(start + chunk, n_q)
         diff = q[start:end, None, :] - b[None, :, :]
@@ -222,71 +226,10 @@ def pack_sparse_row(acc_dict, k_cap, min_weight=1e-5):
     return cols, vals
 
 
-def smooth_weights_sparse(
-    g_idx, g_val, edges, cloth_mask=None, iterations=4, lam=0.45, min_weight=1e-5, active_mask=None,
+def unify_rigid_islands_sparse(
+    g_idx, g_val, garment_verts, rigid_islands, sample_point_fn=None, min_weight=1e-5, island_parts=None,
 ):
-    """Memory-bounded sparse top-K Jacobi Laplacian smoothing (O(N*K) memory regardless of bone count)."""
-    import numpy as np
-
-    n, k_cap = g_idx.shape
-    iters = max(0, int(iterations))
-    if n == 0 or k_cap == 0 or iters == 0 or len(edges) == 0:
-        return g_idx.copy(), g_val.copy()
-
-    e = np.asarray(edges, dtype=np.int32).reshape(-1, 2)
-    if cloth_mask is not None:
-        cm = np.asarray(cloth_mask, dtype=bool)
-        e = e[cm[e[:, 0]] & cm[e[:, 1]]]
-    if len(e) == 0:
-        return g_idx.copy(), g_val.copy()
-
-    adj = [[] for _ in range(n)]
-    for a, b in e:
-        ia, ib = int(a), int(b)
-        if 0 <= ia < n and 0 <= ib < n and ia != ib:
-            adj[ia].append(ib)
-            adj[ib].append(ia)
-
-    cur_idx = g_idx.copy()
-    cur_val = g_val.copy()
-    am = None if active_mask is None else np.asarray(active_mask, dtype=bool)
-    movable = [
-        u for u in range(n)
-        if adj[u] and (cloth_mask is None or bool(cloth_mask[u])) and (am is None or bool(am[u]))
-    ]
-    if not movable:
-        return cur_idx, cur_val
-
-    keep_self = 1.0 - float(lam)
-    for _ in range(iters):
-        next_idx = cur_idx.copy()
-        next_val = cur_val.copy()
-        for u in movable:
-            acc = {}
-            u_cols = cur_idx[u]
-            u_vals = cur_val[u]
-            for j in range(k_cap):
-                c = int(u_cols[j])
-                if c >= 0 and u_vals[j] > 0.0:
-                    acc[c] = acc.get(c, 0.0) + keep_self * float(u_vals[j])
-            nbrs = adj[u]
-            inv_deg = float(lam) / float(len(nbrs))
-            for nb in nbrs:
-                n_cols = cur_idx[nb]
-                n_vals = cur_val[nb]
-                for j in range(k_cap):
-                    c = int(n_cols[j])
-                    if c >= 0 and n_vals[j] > 0.0:
-                        acc[c] = acc.get(c, 0.0) + inv_deg * float(n_vals[j])
-            cols, vals = pack_sparse_row(acc, k_cap, min_weight=min_weight)
-            next_idx[u] = cols
-            next_val[u] = vals
-        cur_idx, cur_val = next_idx, next_val
-    return cur_idx, cur_val
-
-
-def unify_rigid_islands_sparse(g_idx, g_val, garment_verts, rigid_islands, sample_point_fn=None, min_weight=1e-5):
-    """Assign each rigid island a single unified sparse weight row (zero shear)."""
+    """Assign each rigid island a single unified sparse weight row (respecting bound cloth ``part_id``)."""
     import numpy as np
 
     out_idx = g_idx.copy()
@@ -295,12 +238,16 @@ def unify_rigid_islands_sparse(g_idx, g_val, garment_verts, rigid_islands, sampl
     if k_cap == 0:
         return out_idx, out_val
     v = np.asarray(garment_verts, dtype=np.float64)
-    for comp in rigid_islands:
+    for ci, comp in enumerate(rigid_islands):
         if not comp:
             continue
         idx = np.asarray(comp, dtype=np.int32)
         if sample_point_fn is not None:
-            acc = sample_point_fn(v[idx].mean(axis=0))
+            cent = v[idx].mean(axis=0)
+            if island_parts is not None and ci < len(island_parts):
+                acc = sample_point_fn(cent, int(island_parts[ci]))
+            else:
+                acc = sample_point_fn(cent)
         else:
             acc = {}
             for vi in idx:
@@ -312,25 +259,4 @@ def unify_rigid_islands_sparse(g_idx, g_val, garment_verts, rigid_islands, sampl
         if cols[0] >= 0:
             out_idx[idx] = cols
             out_val[idx] = vals
-    return out_idx, out_val
-
-
-def prune_and_normalize_sparse(g_idx, g_val, max_influences=4, min_weight=1e-5):
-    """Prune sparse ``(N, K)`` rows to ``max_influences`` (0 = keep all K) and normalize each row to 1.0."""
-    import numpy as np
-
-    n, k_in = g_idx.shape
-    k_out = k_in if int(max_influences) <= 0 else min(k_in, int(max_influences))
-    out_idx = np.full((n, k_out), -1, dtype=np.int32)
-    out_val = np.zeros((n, k_out), dtype=np.float64)
-    for i in range(n):
-        acc = {}
-        for j in range(k_in):
-            c = int(g_idx[i, j])
-            w = float(g_val[i, j])
-            if c >= 0 and w >= min_weight:
-                acc[c] = acc.get(c, 0.0) + w
-        cols, vals = pack_sparse_row(acc, k_out, min_weight=min_weight)
-        out_idx[i] = cols
-        out_val[i] = vals
     return out_idx, out_val

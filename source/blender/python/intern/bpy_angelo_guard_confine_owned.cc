@@ -1432,6 +1432,10 @@ static bool refuse_if_denied(const Refusal refusal, const std::string &path)
     refuse(NETWORK, path.c_str());
     return true;
   }
+  if (refusal == Refusal::Policy) {
+    refuse(POLICY, path.c_str());
+    return true;
+  }
   refuse(PRIVATE, path.c_str());
   return true;
 }

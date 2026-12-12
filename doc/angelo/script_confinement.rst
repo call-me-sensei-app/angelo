@@ -141,6 +141,7 @@ translated (``activity_text.friendly_error``; every catalogue has it):
   variables) works."
 * "An agent script can't set a style module: its Python runs when the scene renders."
 * "An agent script can't change how Angelo's process runs: its limits, priority, identity or what runs at fork."
+* "An agent script can't open this file or folder: a deny-read rule (yours or your organization's) covers it."
 * "Not while an agent script is running: only your own click in Angelo can do this." (a grant)
 
 A private-file refusal whose path is a chat attachment's own copy (``<state>/references/<chat>/<id>.<ext>``) is said
@@ -750,6 +751,54 @@ handed to a script.
     state a script rebinds (``sys.path``, ``meta_path``, ``path_hooks``, ``path_importer_cache``, ``pycache_prefix``,
     ``dont_write_bytecode``) goes back exactly at the region's end, and the sweep puts back what a script changed
     inside them (entries, and a cached finder's ``path``).
+
+Deny-read policies
+------------------
+
+Angelo enforces your organization's (and your own) file-access deny-read rules across its agent scripts, workspace
+file tools, context folders and chat attachments, on macOS, Windows and Linux, whichever AI runtime a chat uses
+(``policy_deny_read.py``, ``policy_sources.py``, ``policy_codex.py``, ``policy_claude.py``, ``policy_globs.py``,
+``policy_gate.py``). Coding-agent runtimes enforce deny-read rules only for their own built-in tools, which Angelo
+disables; Angelo reads all policy sources directly and enforces them natively in C confinement and file tools.
+
+**Where the rules come from** (unioned across all sources):
+
+* **Angelo managed policy** (``enterprise_policy.rst``): ``DeniedReadFolders`` from macOS MDM
+  (``studio.hyperbond.angelo``), Windows Group Policy / Registry (``HKLM`` and ``HKCU\SOFTWARE\Policies\Hyperbond\Angelo``),
+  Linux (``/etc/angelo/policy.json``), and the signed-in organization's desktop app policy (``deniedReadFolders``).
+* **OpenAI Codex** (``policy_sources.py``, ``policy_codex.py``, ``policy_cloud.py``): ``[permissions.filesystem]
+  deny_read`` and ``deny``/``none`` entries in permission profiles across ``/etc/codex/{requirements,config,managed_config}.toml``
+  (Linux, macOS), Windows Group Policy ``HKLM\SOFTWARE\Policies\OpenAI\Codex\RequirementsPath`` (or
+  ``%ProgramData%\OpenAI\Codex\{requirements,config}.toml``), macOS forced MDM preferences (``com.openai.codex``
+  ``requirements_toml_base64`` and ``config_toml_base64``), Codex cloud policy caches (``cloud-config-bundle-cache.json``,
+  ``managed-config-*.json``), user/profile ``config.toml`` files, workspace/context-folder ``.codex/config.toml``, and
+  ``configRequirements/read`` ``denyRead`` when reported by the runtime. Codex is launched with
+  ``project_doc_max_bytes = 0`` so workspace ``AGENTS.md`` files never trigger Windows sandbox startup failures.
+* **Claude Code** (``policy_claude.py``): ``permissions.deny`` entries for ``Read``, ``Grep``, ``Glob``, ``LS`` and
+  ``NotebookRead`` and ``sandbox.filesystem.denyRead`` paths across ``managed-settings.json`` / ``managed-settings.d/*.json``
+  (macOS ``/Library/Application Support/ClaudeCode``, Linux ``/etc/claude-code``, Windows ``C:\Program Files\ClaudeCode``),
+  Windows ``HKLM``/``HKCU\SOFTWARE\Policies\ClaudeCode`` (``Settings``), macOS MDM ``com.anthropic.claudecode``,
+  WSL inherited Windows policy files and registry, server-managed ``remote-settings.json``, user ``settings.json``, and
+  workspace/context-folder ``.claude/{settings,settings.local}.json``.
+
+**How rules are enforced.** Literal folders/files and glob patterns (``*``, ``?``, ``[...]``, ``**``, ``{a,b}``) are
+pushed add-only into the native C guard (``_bpy._angelo_guard.add_policy``: ``Folders::policy_roots`` and
+``PolicyGlobs``, raising ``Refusal::Policy``) and the Python stand-in, checked before open chat-workspace exemptions
+and move/link/delete guards. File tools (``files.FileWorkspace``) refuse denied paths during path resolution, descriptor
+walks and directory listings; context folders (``context_folder_roots.vet_root``, ``context_folder_host``,
+``context_folder.ReadOnlyFolder``) block attaching denied folders, re-check saved grants, and hide/skip denied
+subfolders during ``LIST``, ``READ``, ``SEARCH``, ``VIEW`` and manifests (recording ``limits: ["deny_read"]``); direct
+chat attachments (``references.ReferenceStore.import_images``) refuse files inside denied folders. Unconfined human
+Blender operations are unaffected.
+
+**Fail-closed gates** (``policy_gate.py``). Every Codex, Claude Code and Gemini CLI process start (``child_process``)
+and every Codex ``thread/*``/``turn/*`` or Claude user message re-applies enforceable rules and refuses to start or
+ends the runtime (``DenyReadRefused``; ``WRK-DENY-READ`` for workers) when an organization or unreadable source cannot
+be read, parsed or mapped safely (including malformed types, unknown keys under ``permissions.filesystem``, bare
+``Read``/``Grep``/``Glob``/``LS``/``NotebookRead``, ``:root``/``:minimal``/unknown tokens, ``> 256`` brace alternatives,
+or an unconfirmed cloud policy cache for a ChatGPT Business/Enterprise/Education/SCI account). Only a file positively
+verified as the person's own default user settings (``policy_owner.personal``) is skipped when unreadable, logged and
+shown once in chat (``SKIPPED``).
 
 Work that outlives the script
 -----------------------------

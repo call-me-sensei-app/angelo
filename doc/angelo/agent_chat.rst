@@ -66,7 +66,10 @@ Editor and conversations
 * The conversation menu's search finds a chat by its title, the person's requests and (2.1.0) Angelo's replies
   (``conversation_search``: the newest replies within the same budget as requests). Without a search the list is
   grouped by when each chat was last used: Today, Yesterday, Previous 7 days, Previous 30 days, Earlier (local
-  calendar days, ``conversations_layout.GROUPS``); headings are never keyboard stops.
+  calendar days, ``conversations_layout.GROUPS``); headings are never keyboard stops. Chat-list activity and deletion
+  labels always include a day (Today, Yesterday or the full date via ``ui_formats.format_when``). On Windows, displayed
+  times and calendar day grouping use the operating system's time zone rather than a process ``TZ`` override; other
+  hosts use the standard library's local clock.
 * **@-mentions** (2.1.0, ``composer_mentions``, ``composer_mention_ui``): typing ``@`` at the start of a word lists
   the chat scene's objects, collections and the file's own materials whose names match what follows (names starting
   with it first, at most eight). Up and Down move, Return, Tab or a click inserts ``@<name>`` through the composer's

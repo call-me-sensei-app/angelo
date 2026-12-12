@@ -56,7 +56,9 @@ ccl_device_inline void write_optical_depth(KernelGlobals kg,
     return;
   }
 
-  if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_VOLUME_PRIMARY_TRANSMIT) {
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_VOLUME) &&
+      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_VOLUME_PRIMARY_TRANSMIT))
+  {
     kernel_assert(kernel_data.film.pass_volume_majorant != PASS_UNUSED);
 
     const float optical_depth = INTEGRATOR_STATE(state, path, optical_depth);

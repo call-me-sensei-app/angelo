@@ -321,8 +321,13 @@ def check_policy(state_directory, client=None, environ=None, *, steering=True, a
         if why is not None:
             return "organization_policy", str(why)
     if steering and (policy.require_ask_for_edits or not policy.allow_auto_approval):
-        return "refused", ("Organization policy requires human Ask approval for scene edits, so background mode "
-                           "allows read-only inspection/checks only (open the file in Angelo's window to edit).")
+        field = "require_ask_for_edits" if policy.require_ask_for_edits else "allow_auto_approval"
+        reason = managed_policy.off_reason(
+            policy, field,
+            "Organization policy requires human Ask approval for scene edits, so background mode "
+            "allows read-only inspection/checks only (open the file in Angelo's window to edit).",
+        )
+        return "refused", str(reason)
     return None
 
 

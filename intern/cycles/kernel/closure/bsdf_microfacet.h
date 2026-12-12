@@ -1091,7 +1091,7 @@ ccl_device void bsdf_microfacet_setup_fresnel_conductor(KernelGlobals kg,
   }
 }
 
-ccl_device void bsdf_microfacet_setup_fresnel_generalized_schlick(
+ccl_device Spectrum bsdf_microfacet_setup_fresnel_generalized_schlick(
     KernelGlobals kg,
     ccl_private MicrofacetBsdf *bsdf,
     const float3 wi,
@@ -1101,7 +1101,8 @@ ccl_device void bsdf_microfacet_setup_fresnel_generalized_schlick(
   fresnel->f0 = saturate(fresnel->f0);
   bsdf->fresnel_type = MicrofacetFresnel::GENERALIZED_SCHLICK;
   bsdf->fresnel = fresnel;
-  bsdf->sample_weight *= average(bsdf_microfacet_estimate_albedo(kg, wi, bsdf, true, true));
+  const Spectrum albedo = bsdf_microfacet_estimate_albedo(kg, wi, bsdf, true, true);
+  bsdf->sample_weight *= average(albedo);
 
   if (preserve_energy) {
     Spectrum Fss = one_spectrum();
@@ -1128,6 +1129,7 @@ ccl_device void bsdf_microfacet_setup_fresnel_generalized_schlick(
 
     microfacet_ggx_preserve_energy(kg, bsdf, wi, Fss);
   }
+  return albedo;
 }
 
 ccl_device void bsdf_microfacet_setup_fresnel_f82_tint(KernelGlobals kg,
@@ -1166,15 +1168,17 @@ ccl_device void bsdf_microfacet_setup_fresnel_constant(KernelGlobals kg,
   microfacet_ggx_preserve_energy(kg, bsdf, wi, color);
 }
 
-ccl_device void bsdf_microfacet_setup_fresnel_dielectric(KernelGlobals kg,
-                                                         ccl_private MicrofacetBsdf *bsdf,
-                                                         const float3 wi)
+ccl_device Spectrum bsdf_microfacet_setup_fresnel_dielectric(KernelGlobals kg,
+                                                             ccl_private MicrofacetBsdf *bsdf,
+                                                             const float3 wi)
 {
   bsdf->fresnel_type = MicrofacetFresnel::DIELECTRIC;
-  bsdf->sample_weight *= average(bsdf_microfacet_estimate_albedo(kg, wi, bsdf, true, true));
+  const Spectrum albedo = bsdf_microfacet_estimate_albedo(kg, wi, bsdf, true, true);
+  bsdf->sample_weight *= average(albedo);
 
   const float Fss = fresnel_dielectric_Fss(bsdf->ior);
   microfacet_ggx_preserve_energy(kg, bsdf, wi, make_spectrum(Fss));
+  return albedo;
 }
 
 /* GGX microfacet with Smith shadow-masking from:
@@ -1615,9 +1619,8 @@ ccl_device Spectrum bsdf_coat_setup(KernelGlobals kg,
         /* Add flag only if the closure is actually allocated in `sd->closure`. */
         sd->runtime_flag |= runtime_flag;
       }
-      bsdf_microfacet_setup_fresnel_dielectric(kg, bsdf, sd->wi);
-
-      albedo = bsdf_microfacet_estimate_albedo(kg, sd->wi, bsdf, true, false);
+      /* A coat only reflects, so its sampling albedo is also its reflection albedo. */
+      albedo = bsdf_microfacet_setup_fresnel_dielectric(kg, bsdf, sd->wi);
     }
   }
 

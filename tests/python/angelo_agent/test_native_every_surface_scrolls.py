@@ -120,6 +120,7 @@ class Built:
         region = region or self.region
         ui.view_w = float(region[0])
         built, placed = self, []
+        self.header = set()
 
         def watching(original):
             def place(builder, *args, **kwargs):
@@ -231,6 +232,8 @@ class EveryCardTests(unittest.TestCase):
         language; a right-to-left one mirrors it as it is drawn, so its Tab runs right to left on screen). Header
         buttons (x, collapse) may come first or last. Laid out in a view tall enough that nothing scrolls."""
         plan = built.plan(kit.UiState(), TALL)
+        if plan.scroll:
+            plan = built.plan(kit.UiState(), (TALL[0], max(TALL[1], int(plan.full_height) + 400)))
         seen, places = {}, []
         rects = {}
         for rect, action, value in plan.hits:

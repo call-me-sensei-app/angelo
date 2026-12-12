@@ -1379,7 +1379,7 @@ void BKE_libblock_management_main_remove(Main *bmain, void *idv)
     BLI_SCOPED_DEFER([&]() { BKE_main_unlock(bmain); });
     BLI_remlink(lb, id);
     /* Angelo: an ID leaves this Main (moved out, not freed): see #Main. */
-    bmain->angelo_id_free_generation.fetch_add(1, std::memory_order_relaxed);
+    bmain->angelo_id_free_generation.fetch_add(1, std::memory_order_release);
     bmain->angelo_undo_relations_unchanged = false;
     BKE_main_namemap_remove_id(*bmain, *id);
     id->tag |= ID_TAG_NO_MAIN;

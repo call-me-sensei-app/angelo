@@ -888,7 +888,14 @@ static void recalcData_objects(TransInfo *t)
 
       /* Sets recalc flags fully, instead of flushing existing ones
        * otherwise proxies don't function correctly. */
-      DEG_id_tag_update(&ob->id, ID_RECALC_TRANSFORM);
+      if (ob->mode == OB_MODE_OBJECT &&
+          (t->options & (CTX_OBMODE_XFORM_OBDATA | CTX_OBMODE_XFORM_SKIP_CHILDREN)) == 0)
+      {
+        DEG_id_tag_update_transform_only(&ob->id);
+      }
+      else {
+        DEG_id_tag_update(&ob->id, ID_RECALC_TRANSFORM);
+      }
     }
   }
 

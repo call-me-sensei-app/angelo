@@ -305,6 +305,10 @@ def _net_candidate(node):
             if callee in NON_DISPLAY_CALLS and callee not in CANVAS_SINKS and callee not in NATIVE_CALLS \
                     and callee not in EXPLICIT_CALLS:
                 return False
+            if (callee == "new" and isinstance(ancestor.func, ast.Attribute)
+                    and isinstance(ancestor.func.value, ast.Attribute)
+                    and ancestor.func.value.attr == "keymaps"):
+                return False
         if isinstance(ancestor, ast.Dict) and node in ancestor.keys:
             return False
         if isinstance(ancestor, (ast.FunctionDef, ast.ClassDef)):

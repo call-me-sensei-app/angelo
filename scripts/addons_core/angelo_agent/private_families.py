@@ -42,6 +42,7 @@ SCRATCH_PREFIXES = (
     "angelo-bake-check-",   # bake_check_host: the bake check's pictures, removed when it closes.
     "angelo-bake-headless-",   # bake_maps_headless: ephemeral staging folder for zero-arg packed headless bakes.
     "angelo-app-attach-",   # external_attach: a connected app's image attachments, decoded before their import.
+    "angelo-policy-fetch-",   # policy_gate: isolated empty folder for Codex cloud policy fetch before cache confirms.
 )
 
 # (prefix, parent or None for the temporary folder) of every family.

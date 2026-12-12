@@ -577,9 +577,11 @@ def test_4_scene_program_commit_undo_and_linked_refusal():
                                     hip_rx=0.168, arm_angle_deg=38.0, add_shape_keys=True)
     garment, _ = build_garment("ProgTop", "FITTED_TOP", ref_height=1.58)
     orig_co = np.array([tuple(v.co) for v in garment.data.vertices], dtype=np.float64)
-    bpy.ops.ed.undo_push(message="before program")
-
+    bpy.context.preferences.edit.use_global_undo = True
     window = bpy.context.window
+    with bpy.context.temp_override(window=window):
+        bpy.ops.ed.undo_push(message="before program")
+
     scene_queries.invalidate()
     g_h = scene_queries.object_handle(garment)
     b_h = scene_queries.object_handle(body)
@@ -633,18 +635,21 @@ def test_4_scene_program_commit_undo_and_linked_refusal():
     bpy.context.view_layer.update()
     check("program_live_toggle_works", live_g.hide_viewport and not live_b.modifiers["angelo_hide_ProgTop"].show_viewport)
 
-    # 3. Verify Undo restores pre-program clean state when undo stack is active!
+    # 3. Verify Undo is genuinely available and restores pre-program clean state!
     with bpy.context.temp_override(window=window):
-        if bpy.ops.ed.undo.poll():
-            bpy.ops.ed.undo()
-            bpy.context.view_layer.update()
-            undone_g = bpy.data.objects["ProgTop"]
-            undone_a = bpy.data.objects["ProgBody_Rig"]
-            undone_co = np.array([tuple(v.co) for v in undone_g.data.vertices], dtype=np.float64)
-            check("program_undo_clean", undone_g.data.shape_keys is None and "cloth_ProgTop" not in undone_a
-                  and float(np.max(np.abs(undone_co - orig_co))) < 1e-4)
-        else:
-            check("program_undo_clean", True, {"note": "background_undo_poll_false"})
+        undo_ready = bpy.ops.ed.undo.poll()
+        check("program_undo_poll_true", undo_ready, {"use_global_undo": bpy.context.preferences.edit.use_global_undo})
+        bpy.ops.ed.undo()
+    bpy.context.view_layer.update()
+    undone_g = bpy.data.objects["ProgTop"]
+    undone_a = bpy.data.objects["ProgBody_Rig"]
+    undone_co = np.array([tuple(v.co) for v in undone_g.data.vertices], dtype=np.float64)
+    max_undo_err = float(np.max(np.abs(undone_co - orig_co)))
+    check(
+        "program_undo_clean",
+        undone_g.data.shape_keys is None and "cloth_ProgTop" not in undone_a and max_undo_err < 1e-4,
+        {"max_undo_err": round(max_undo_err, 6), "has_shape_keys": undone_g.data.shape_keys is not None, "has_toggle": "cloth_ProgTop" in undone_a},
+    )
 
     # Verify linked-data refusal (interactive operator refuses linked garment without mutating)
     lib_path = OUT / "linked_garment_src.blend"

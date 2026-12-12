@@ -413,6 +413,9 @@ class DeferredLayer : DeferredLayerBase {
   bool use_raytracing_ = false;
   bool use_screen_transmission_ = false;
   bool use_screen_reflection_ = false;
+  /* Wave 3: Fuse Deferred.Light + Deferred.Combine directly onto combined_fb when no RT, SSS,
+   * split radiance, feedback output, or deferred combine render passes are active. */
+  bool use_fused_combine_ = false;
   /* Maximum GBuffer closure bin count actually emitted by any material in this layer [0..3]. */
   int closure_bin_count_ = 0;
   /* True if any material in this layer uses MA_BL_THICKNESS_FROM_SHADOW. */
@@ -462,6 +465,8 @@ class DeferredLayer : DeferredLayerBase {
   static bool do_modify_radiance(const Instance &inst);
   /* Is the radiance split for the lighting pass. */
   static bool do_split_direct_indirect_radiance(const Instance &inst);
+  /* Are any deferred-combine output render passes enabled. */
+  static bool has_combine_render_passes(const Instance &inst);
 
   /* Returns the radiance buffer to feed the next layer. */
   gpu::Texture *render(View &render_view,

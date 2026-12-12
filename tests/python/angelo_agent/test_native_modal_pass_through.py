@@ -238,7 +238,18 @@ class AuditTests(unittest.TestCase):
               # Its own wider rule: timers, window events and every Ctrl/Cmd or F-key shortcut.
               "connect_hero.py": "if event.type in WINDOW_EVENTS or event.ctrl or event.oskey or function_key:",
               # Passes everything except Return and Escape, which decide its review card wherever the pointer is.
-              "agent_workspace_ui.py": "return review_card.wait(self, context, event)"}
+              "agent_workspace_ui.py": "return review_card.wait(self, context, event)",
+              # v2.4.0/v2.5.0 interactive 3D viewport hand tools (Esc/Enter ends, orbit/timers/quit pass).
+              "hair_sculpt_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "garment_draw_panel.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "garment_fold_draw.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "garment_live_drape.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "retopo_surface_draw.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "puppet_pose_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "tactile_hand_feel_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "animator_trails_ghost.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "char_conform_pin_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "rig_transfer_joints_modal.py": "input_policy.overlay_passes(event, context.window_manager)"}
     REFRESH = ("intro.py", "card_host.py", "connect_hero.py", "providers_page_host.py", "flow_menu.py")
 
     def test_every_modal_handler_is_known_and_consults_the_policy(self):

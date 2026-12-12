@@ -230,7 +230,8 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         self._owned.setdefault(label, set()).add(controller.state["id"])
         app = app_name(label, self.apps().get(label))
         words = payload["message"] + (GOAL_LINE % payload["goal"] if payload.get("goal") else "")
-        text = transcript.framed(app, words)
+        first = not any(row.get("request_kind") == "external_task" for row in controller.state.get("messages", ()))
+        text = transcript.framed(app, words, first=first)
         try:   # Attachments first: a refused one changes nothing, the model and effort included.
             references = self.env.attach(controller, payload.get("attachments") or ())
         except (OSError, ValueError) as error:

@@ -123,9 +123,11 @@ class PerModelTextTests(unittest.TestCase):
         # v2.4.0 Track 1 Stylized Hair Toolkit (4 deferred kinds: 100 kinds): measured 28,285 / 28,314 (+87 B).
         # v2.4.0 Track 2 Clothing Refit (3 deferred kinds: 103 kinds): measured 28,358 / 28,387 (+73 B).
         # v2.4.0 opt-r2 lossless prompt tightening: 28,358 -> 24,863 B (-3,495 B); limit 24,920 / 24,950.
-        # v2.4.0 Stylized Hair Spec-Only builder (stylized_hair_spec, +1 deferred kind -> 104 kinds): +20 B -> 24,883 / 24,912 B.
-        self.assertEqual(digest(text), ("be7721e4e28e", 24883))
-        self.assertLessEqual(len(text.encode()), 24920)
+        # v2.5.0 integrated (+25 deferred action kind names -> 128 kinds): measured 25,383 / 25,412 (+520 B; still -2,975 B below pre-R2).
+        # With Character Conform, Rig Transfer and Stylized Hair Spec, 131 deferred kinds.
+        # Omitting spaces between deferred action and check names saves 141 bytes on both routes.
+        self.assertEqual(digest(text), ("5e7313c1e1ec", 25295))
+        self.assertLessEqual(len(text.encode()), 25440)
         # On a runtime that shows tools' pictures without image() (image_proof.codex_guidance): that sentence only,
         # +29 B. Every other runtime keeps the text above. The release the API facts name (Blender 5.3): +0 B, 26,137.
         forwarded = providers.codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
@@ -137,8 +139,8 @@ class PerModelTextTests(unittest.TestCase):
         automatic = ("adds one data:image URL per further line, each shown to you automatically;\n"
                      "image(url) is optional (its second argument")
         self.assertEqual(forwarded, text.replace(manual, automatic))
-        self.assertEqual(len(forwarded.encode()), 24912)  # Same native policy, plus only the 29B picture fact.
-        self.assertLessEqual(len(forwarded.encode()), 24950)
+        self.assertEqual(len(forwarded.encode()), 25324)  # Same native policy, plus only the 29B picture fact.
+        self.assertLessEqual(len(forwarded.encode()), 25470)
 
     def test_deferred_sculpt_policy_arrives_before_any_family_lookup(self):
         from itertools import product
@@ -155,7 +157,7 @@ class PerModelTextTests(unittest.TestCase):
                 self.assertNotIn("mesh_revision", codex_tail(None, deferred=True, team=team))
                 # A non-sculpt lookup receives the same initial policy; no family request is required.
                 if plan:
-                    self.assertLessEqual(len(text.encode()), 24950 if forwarded else 24920)
+                    self.assertLessEqual(len(text.encode()), 25470 if forwarded else 25440)
         restricted = set(COLLABORATOR_TOOLS) - set(SCULPT_NAMES)
         self.assertNotIn(SCULPT_SENTENCE, codex_tail(restricted, deferred=True, team=False))
         for name in SCULPT_NAMES:

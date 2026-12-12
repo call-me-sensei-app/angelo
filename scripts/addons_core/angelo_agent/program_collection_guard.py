@@ -24,7 +24,7 @@ PLANNED_COLLECTION = object()  # Sentinel for a collection created earlier by th
 _CREATED_OBJECT_KINDS = frozenset({
     "create_primitive", "create_object", "camera_create", "light_create",
     "armature_create", "create_lathe", "create_sweep", "anime_character_base", "scene_studio_setup",
-    "stylized_hair_panel", "stylized_hair_wall", "stylized_hair_braid", "stylized_hair_spec",
+    "stylized_hair_panel", "stylized_hair_wall", "stylized_hair_braid", "stylized_hair_spec", "garment_pattern_create", "rig_transfer",
 })
 
 

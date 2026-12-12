@@ -117,7 +117,7 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_surface_shad
       return TRANSPARENT_SHADOW_EVAL_CACHE_MISS;
     }
   }
-  else {
+  else if (kernel_data.kernel_features & KERNEL_FEATURE_VOLUME) {
     INTEGRATOR_STATE_WRITE(state, shadow_path, volume_bounds_bounce) += 1;
     if (INTEGRATOR_STATE(state, shadow_path, volume_bounds_bounce) > VOLUME_BOUNDS_MAX) {
       return TRANSPARENT_SHADOW_EVAL_OPAQUE;
@@ -251,9 +251,13 @@ ccl_device_inline TransparentShadowEvalResult integrate_transparent_shadow(
 
   if (shadow_intersections_has_remaining(packed_num_hits)) {
     /* There are more hits that we could not recorded due to memory usage,
-     * adjust ray to intersect again from the last hit. */
+     * adjust ray to intersect again from the last hit and advance self-intersection info. */
     const float last_hit_t = INTEGRATOR_STATE_ARRAY(state, shadow_isect, num_recorded_hits - 1, t);
     INTEGRATOR_STATE_WRITE(state, shadow_ray, tmin) = intersection_t_offset(last_hit_t);
+    INTEGRATOR_STATE_WRITE(state, shadow_ray, self_object) = INTEGRATOR_STATE_ARRAY(
+        state, shadow_isect, num_recorded_hits - 1, object);
+    INTEGRATOR_STATE_WRITE(state, shadow_ray, self_prim) = INTEGRATOR_STATE_ARRAY(
+        state, shadow_isect, num_recorded_hits - 1, prim);
   }
 
   return TRANSPARENT_SHADOW_EVAL_CONTINUE;

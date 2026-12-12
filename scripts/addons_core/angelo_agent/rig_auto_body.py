@@ -8,8 +8,8 @@ numpy only, no Blender.
   densely as a dense one and a dense one costs no more to measure past the cap than at it. The sampling is seeded:
   the same mesh always gives the same points.
 * **Facing**: the shins part into two legs, so forward is square to the line between them, and each foot reaches
-  further forward of its own shin than its heel reaches back. The nearest of the four ground-plane directions (-Y,
-  +Y, -X, +X) is used; when the legs or feet don't show it (a robe, boots that are round) the character faces -Y,
+  further forward of its own shin than its heel reaches back. The frame keeps this angle even between the four
+  ground-plane axes. When the legs or feet don't show it (a robe, boots that are round) the character faces -Y,
   Blender's convention, and a note says so.
 * **Frame**: the points turned so the character faces -Y with its left side toward +X (Rigify's metarig convention),
   its midline at x = 0 and the floor at z = 0. ``to_world`` maps a point of this frame back.
@@ -164,19 +164,19 @@ def _two_legs(band):
     return a, b
 
 
-def facing(points):
-    """``(name, reach, note)``: the forward direction of a standing character; ``note`` is None when its feet show it.
+def _facing_frame(points):
+    """Return the nearest facing label, reach, note and turn into the character's front view.
 
     The shins, cut above any shoe or boot top, part into two legs; the line between them is across the body, so
     forward is square to it. Each foot reaches further past its own shin forward than back: the side both feet reach
-    furthest toward is the front. It is reported as the nearest of the four ground-plane directions."""
+    furthest toward is the front. Keep the measured turn so the two feet stay separate in the silhouette."""
     z0, z1 = float(points[:, 2].min()), float(points[:, 2].max())
     height = z1 - z0
     low = points[points[:, 2] < z0 + FOOT_BAND * height][:, :2]
     band = points[(points[:, 2] > z0 + SHIN_BAND[0] * height) & (points[:, 2] < z0 + SHIN_BAND[1] * height)][:, :2]
     legs = _two_legs(band) if len(low) >= 8 and len(band) >= 16 else None
     if legs is None:
-        return "-Y", 0.0, "no two legs over feet on the floor: facing -Y assumed"
+        return "-Y", 0.0, "no two legs over feet on the floor: facing -Y assumed", 0.0
     across = legs[0] - legs[1]
     across /= np.linalg.norm(across)
     forward = np.array([-across[1], across[0]])
@@ -189,13 +189,91 @@ def facing(points):
             reach[sign] += float(np.percentile(foot @ (sign * forward), 99))
     sign = max(reach, key=reach.get)
     if reach[sign] < 2 * FACING_MIN * height or reach[sign] < FACING_RATIO * max(reach[-sign], 1e-9):
-        return "-Y", reach[sign], "the feet don't show which way the character faces: facing -Y assumed"
+        return "-Y", reach[sign], "the feet don't show which way the character faces: facing -Y assumed", 0.0
     front = sign * forward
     best = max(DIRECTIONS, key=lambda name: float(DIRECTIONS[name][0] @ front))
-    note = None
-    if float(DIRECTIONS[best][0] @ front) < np.cos(np.radians(20.0)):
-        note = "the character faces between two axes: turned to face %s" % best
-    return best, reach[sign] / 2, note
+    angle = float(np.arctan2(-front[0], -front[1]))
+    # Ignore sampling noise below one silhouette cell at half a body's height from the midline.
+    if abs(np.sin(angle - DIRECTIONS[best][1])) < 2.0 * CELL:
+        angle = DIRECTIONS[best][1]
+    return best, reach[sign] / 2, None, angle
+
+
+def facing(points):
+    """The four-way label, reach and note used in the rig receipt."""
+    return _facing_frame(points)[:3]
+
+
+def bend_pivot(points, start, end, fallback, min_points):
+    """Stabilize the bend plane of a nearly straight limb in the body's front view.
+
+    A tiny sideways error can turn the hinge almost ninety degrees. Ease the
+    automatic estimate toward the chord in XZ, retaining depth and joint station.
+    A pronounced bend keeps its measured plane. Placed markers are applied later.
+    """
+    pivot = _fit_pivot(points, start, end, fallback, min_points)
+    chord = end - start
+    length = np.linalg.norm(chord)
+    across = np.array([chord[2], 0., -chord[0]])
+    span = np.linalg.norm(across)
+    if length < 1e-9 or span < 0.5 * length:
+        return pivot
+    across /= span
+    sideways = np.dot(pivot - start, across)
+    # Judge the lateral bend alone. A forward bend is no evidence of a side bend.
+    retain = np.clip((abs(sideways) / length - 0.06) / 0.04, 0., 1.)
+    return pivot - (1. - retain) * sideways * across
+
+
+def _fit_pivot(points, start, end, fallback, min_points):
+    """Fit two straight centre lines meeting at a hinge, only when they explain a clear bend.
+
+    Use cross-section centres, independent of the density on either side of the limb. Work in
+    fractions of the shoulder-wrist or hip-ankle chord. Avoid the trunk, hand and foot at the ends.
+    """
+    chord = end - start
+    length = np.linalg.norm(chord)
+    if length <= 1e-9:
+        return fallback
+    axis = chord / length
+    rel = (points - start) / length
+    along = rel @ axis
+    offset = rel - along[:, None] * axis
+    near = np.einsum("ij,ij->i", offset, offset) < 0.25 ** 2
+    along, offset = along[near], offset[near]
+    slices = np.linspace(0.18, 0.82, 21)
+    centres = []
+    for t in slices:
+        ring = offset[np.abs(along - t) < 0.018]
+        if len(ring) < min_points:
+            return fallback
+        bounds = np.percentile(ring, [5, 95], axis=0)
+        centres.append(bounds.mean(axis=0))
+    centres = np.asarray(centres)
+    # A cut near the armpit may also contain the chest. Keep the longest continuous run, breaking
+    # where the centre jumps farther sideways than the distance between two slices.
+    jumps = np.linalg.norm(np.diff(centres, axis=0), axis=1) > np.diff(slices)
+    run = max(np.split(np.arange(len(slices)), np.flatnonzero(jumps) + 1), key=len)
+    slices, centres = slices[run], centres[run]
+    if len(slices) < 12:
+        return fallback
+    line = np.column_stack((np.ones(len(slices)), slices))
+    base = np.linalg.lstsq(line, centres, rcond=None)[0]
+    error = np.sum((centres - line @ base) ** 2)
+    best = None
+    # Continuous broken line. The coefficient of the ramp is the change in slope at its start.
+    for t in np.linspace(0.34, 0.66, 33):
+        design = np.column_stack((line, np.maximum(slices - t, 0.0)))
+        fit = np.linalg.lstsq(design, centres, rcond=None)[0]
+        residual = np.sum((centres - design @ fit) ** 2)
+        if best is None or residual < best[0]:
+            best = residual, t, fit
+    residual, t, fit = best
+    if (residual > 0.3 * error or np.linalg.norm(fit[2]) < 0.15 or
+            min(np.sum(slices < t), np.sum(slices > t)) < 4):
+        return fallback   # A straight limb, noisy clothing, or a curve without a distinct joint.
+    pivot = start + t * chord + length * (fit[0] + t * fit[1])
+    return pivot if np.linalg.norm(pivot - fallback) < 0.20 * length else fallback
 
 
 def parts(vertices, triangles):
@@ -272,11 +350,10 @@ class Body:
         if len(world) < 16:
             raise ValueError("too few points to measure a character")
         self.notes = []
-        name, _, note = facing(world) if face is None else (face, 0.0, None)
+        name, _, note, self.angle = _facing_frame(world) if face is None else (face, 0.0, None, DIRECTIONS[face][1])
         if note:
             self.notes.append(note)
         self.facing = name
-        self.angle = DIRECTIONS[name][1]
         turned = _turn(world, self.angle)
         self.floor = float(turned[:, 2].min())
         self.height = float(turned[:, 2].max()) - self.floor

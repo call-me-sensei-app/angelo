@@ -310,6 +310,14 @@ class BlenderSync {
    * synchronized at all. */
   bool has_updates_ = true;
 
+  /* Wave 2 transform-only fast-lane state: true when every update since the last full
+   * sync_data() was a pure non-instancer, non-light, non-camera ID_RECALC_TRANSFORM on
+   * already-synced instanced geometry objects. */
+  bool has_synced_once_ = false;
+  bool transform_only_eligible_ = false;
+  const blender::Depsgraph *transform_only_depsgraph_ = nullptr;
+  set<blender::Object *> transform_only_objects_;
+
   float frame_last_synced = 0;
 };
 

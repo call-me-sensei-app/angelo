@@ -98,6 +98,36 @@ BASE_SPECS = {
                                          images=True, context=KIMI_CODE_DEFAULT_WINDOW, default=True),
                                   _model("k3", "Kimi K3", efforts=("low", "high", "max"),
                                          images=True, context=KIMI_CODE_DEFAULT_WINDOW)]},
+    # DeepSeek API (api-docs.deepseek.com/api/create-response and /quick_start/pricing, checked 2026-12-10):
+    # OpenAI Responses API at https://api.deepseek.com/v1, 1,048,576 context, reasoning none/low/high/max (default
+    # high). DeepSeek Flash (DeepSeek-V4.1-Flash-1017) supports native image inputs and is the connection default so
+    # viewport renders work out of the box; DeepSeek V4 Pro (DeepSeek-V4-Pro-0813) is text-only (images=False).
+    # Legacy aliases deepseek-chat and deepseek-reasoner were retired 2026-07-24 and are not admitted.
+    "deepseek_api": {"group": CODING, "provider": "DEEPSEEK", "method": "API_KEY", "runtime": "codex",
+                     "name": "DeepSeek API", "base_url": "https://api.deepseek.com/v1", "probe": "/models",
+                     "env_key": "ANGELO_DEEPSEEK_API_KEY",
+                     "key_url": "https://platform.deepseek.com/api_keys",
+                     "docs": "https://api-docs.deepseek.com/api/create-response",
+                     "models": [_model("deepseek-flash", "DeepSeek Flash", efforts=("none", "low", "high", "max"),
+                                       images=True, context=1048576, default=True),
+                                _model("deepseek-v4-pro", "DeepSeek V4 Pro", efforts=("none", "low", "high", "max"),
+                                       images=False, context=1048576)]},
+    # Qwen API / Alibaba Cloud Model Studio international (Singapore) endpoint
+    # (alibabacloud.com/help/en/model-studio/models, checked 2026-12-10): OpenAI Responses API at
+    # https://dashscope-intl.aliyuncs.com/compatible-mode/v1, 1,000,000 context, native text + image inputs,
+    # reasoning low/high/xhigh (default high; "none" is omitted because Qwen4 disables thinking via "off" /
+    # enable_thinking=false rather than OpenAI's "none"). Qwen4 Max is default; Apache-2.0 Qwen4 35B A3B is selectable.
+    "qwen_api": {"group": CODING, "provider": "QWEN", "method": "API_KEY", "runtime": "codex",
+                 "name": "Qwen API", "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                 "probe": "/models", "env_key": "ANGELO_QWEN_API_KEY",
+                 "key_url": "https://modelstudio.console.alibabacloud.com/?tab=api-keys",
+                 "docs": "https://www.alibabacloud.com/help/en/model-studio/models",
+                 "endpoint_note": n_("Uses the Alibaba Cloud Model Studio international (Singapore) endpoint "
+                                     "(dashscope-intl.aliyuncs.com); mainland China (aliyun.com) keys won't work here."),
+                 "models": [_model("qwen4-max", "Qwen4 Max", efforts=("low", "high", "xhigh"),
+                                   images=True, context=1000000, default=True),
+                            _model("qwen4-35b-a3b", "Qwen4 35B A3B", efforts=("low", "high", "xhigh"),
+                                   images=True, context=1000000)]},
     # Gemini 4 Carbon and Gemini 4 Neon through the agent runtime's native Gemini wire (doc/angelo/ai_providers.rst,
     # "Gemini 4 Carbon", "Gemini 4 Neon"): they are the Gemini coding models Angelo offers (maintainer 2026-11-23; Argon stays
     # out). Carbon stays the connection's default, at medium (chat_settings.DEFAULT_EFFORT_EXCEPTIONS); Neon runs at
@@ -223,3 +253,16 @@ BASE_SPECS = {
                                        for identity, entry in magnific_models.MODELS.items()),
                                       key=lambda m: not m["default"])},
 }
+
+# Legacy Preferences EnumProperty items (``ui.PROVIDERS``), kept here so ``ui.py`` stays under its size pin.
+LEGACY_PROVIDERS = [
+    ("codex_subscription", n_("ChatGPT / Codex subscription"), n_("Use the official Codex runtime and native ChatGPT login")),
+    ("codex_api", n_("OpenAI API key"), n_("Usage is billed to your OpenAI API account")),
+    ("claude_subscription", n_("Claude subscription"), n_("Sign in through the unmodified Claude Code binary")),
+    ("claude_api", n_("Claude API key"), n_("Usage is billed to your Claude API account")),
+    ("grok_api", n_("Grok API key"), n_("Grok through the Codex runtime, billed to your xAI account")),
+    ("minimax_api", n_("MiniMax API key"), n_("MiniMax M4 through the Codex runtime")),
+    ("kimi_api", n_("Kimi API key"), n_("Kimi K3.1 and K3 through the Codex runtime")),
+    ("deepseek_api", n_("DeepSeek API key"), n_("DeepSeek Flash and V4 Pro through the Codex runtime")),
+    ("qwen_api", n_("Qwen API key"), n_("Qwen4 Max and Qwen4 35B A3B via Alibaba Cloud Model Studio international (Singapore) endpoint")),
+]

@@ -77,6 +77,22 @@ SURFACES = {
     ("hair_sculpt_inspect.py", "_draw_inspect_hud"): (A, None, "centred one-line inspection HUD pill at the top of the 3D view; text shaped through chat_view"),
     # 3D Viewport Trace Guide step HUD pill: display-only overlay mirrored in RTL via canvas_rtl.begin/end.
     ("learn_viewport_guide.py", "_draw_2d"): (M, "learn_viewport_guide.py", None),
+    # Garment Studio 3D panel & stylized fold draw HUD pills: display-only overlays mirrored in RTL via canvas_rtl.begin/end.
+    ("garment_draw_panel.py", "draw_panel_hud"): (M, "garment_draw_panel.py", None),
+    ("garment_fold_draw.py", "draw_fold_hud"): (M, "garment_fold_draw.py", None),
+    # Character Precision Pack HUD pills: display-only overlays mirrored in RTL via canvas_rtl.begin/end.
+    ("retopo_surface_draw.py", "draw_retopo_hud"): (M, "retopo_surface_draw.py", None),
+    ("ref_board_overlay.py", "draw_ref_audit_hud"): (M, "ref_board_overlay.py", None),
+    # Character Conform Landmark Pin modal & Error Heatmap HUD pills: display-only overlays mirrored in RTL via canvas_rtl.begin/end.
+    ("char_conform_pin_modal.py", "_draw_pin_hud"): (M, "char_conform_pin_modal.py", None),
+    ("char_conform_overlay.py", "_draw_conform_hud"): (M, "char_conform_overlay.py", None),
+    ("rig_transfer_joints_modal.py", "_draw_joints_hud"): (M, "rig_transfer_joints_draw.py", None),
+    # v2.5.0 Live Drape, Puppet Pose, Pose Tween, Tactile Hand Feel & Motion Trail Edit HUD pills: display-only mirrored in RTL.
+    ("garment_live_drape.py", "_draw_drape_hud"): (M, "garment_live_drape.py", None),
+    ("puppet_pose_modal.py", "_draw_puppet_hud"): (M, "puppet_pose_modal.py", None),
+    ("puppet_pose_modal.py", "_draw_tween_hud"): (M, "puppet_pose_modal.py", None),
+    ("tactile_hand_feel_modal.py", "_draw_hand_feel_hud"): (M, "tactile_hand_feel_modal.py", None),
+    ("animator_trails_ghost.py", "_draw_trail_edit_hud"): (M, "animator_trails_ghost.py", None),
 }
 
 

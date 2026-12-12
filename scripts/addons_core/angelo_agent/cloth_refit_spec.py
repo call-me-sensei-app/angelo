@@ -5,6 +5,7 @@
 Imports NO ``bpy`` and NO ``numpy`` so bare system ``python3`` release gates and schema registries stay dependency-free.
 """
 
+import hashlib
 import re
 
 from . import read_only
@@ -20,21 +21,35 @@ from .action_schema_types import (
     obj,
     text,
 )
+from .cloth_fabric_library import FABRIC_PRESETS, LAYER_ORDER_MAX, LAYER_ORDER_MIN
+from .cloth_refit_pose_spec import (  # noqa: F401
+    BILATERAL_POSE_ROLES,
+    POSE_DEFINITIONS,
+    POSE_PROFILES,
+    POSE_PROGRESSION_FAMILIES,
+)
 
-MAX_GARMENT_VERTS = 150_000
+MAX_GARMENT_VERTS = 1_000_000
+MAX_GARMENT_VERTS_DIRECT = 150_000
+PROXY_CAGE_THRESHOLD = 40_000
 MAX_BODY_VERTS = 250_000
-MAX_SIM_SUBSTEPS = 60
+# Allow up to one second of settling at the drape solver's 180 Hz cap.
+# Default preview lengths and the step-dependent work budgets stay unchanged.
+MAX_SIM_SUBSTEPS = 180
 MAX_CLIPPING_POSES = 12
 MAX_CLIPPING_ITERS = 16
 MAX_BONE_INFLUENCES = 8
 MAX_WEIGHT_WORK_BYTES = 128 * 1024 * 1024
 MAX_BODY_SPARSE_K = 8
 
+DRAPE_MODES = ("STANDARD", "PATTERN_PRESERVING")
+
 DEFAULT_MASK_GROUP = "angelo_covered"
 DEFAULT_MASK_MODIFIER = "angelo_hide_covered"
 ORIG_COORDS_ATTR = "angelo_refit_orig_co"
 ORIG_FP_PROP = "angelo_refit_last_fp"
 REFIT_KEY_PROP = "angelo_refit_export_key"
+REFIT_KEYS_MAP_PROP = "angelo_refit_avatar_keys"
 
 ALIGN_MODES = ("AUTO", "BODY_FRAME", "NONE")
 FIT_PRESETS = ("SNUG", "STANDARD", "LOOSE")
@@ -45,103 +60,26 @@ FIT_PRESET_BEND_STIFFNESS = read_only.frozen({"SNUG": 0.42, "STANDARD": 0.30, "L
 
 CLIPPING_FIX_MODES = ("REST_PUSH", "CORRECTIVE_KEYS", "BODY_MASK", "HYBRID")
 EXPORT_MODES = ("SHAPE_KEY", "ORIGINAL_KEY", "TOGGLE", "BOTH")
-POSE_BATTERY_PROFILES = ("STANDARD", "UPPER_BODY", "LOWER_BODY", "FULL")
-
-# Deterministic profile-free anatomical test poses:
-# Each entry maps (pose_id, category, primary_role, ((role, axis_code, degrees), ...)).
-# Anatomical axis codes are resolved from the avatar's inferred spatial frame (zero conversion profiles):
-#   ABDUCT    : swing limb outward/upward away from body midline (mirrored L/R)
-#   FLEX_FWD  : swing limb or trunk forward toward avatar front
-#   TWIST     : axial twist around avatar up axis
-#   BEND_KNEE : flex lower leg backward
-#   BEND_ELBOW: flex forearm forward/inward
-#   SHRUG     : lift shoulder/clavicle upward
-POSE_DEFINITIONS = read_only.frozen({
-    "arms_raised": (
-        "UPPER",
-        "upper_arm_l",
-        (
-            ("clavicle_l", "SHRUG", 14.0),
-            ("clavicle_r", "SHRUG", 14.0),
-            ("upper_arm_l", "ABDUCT", 72.0),
-            ("upper_arm_r", "ABDUCT", 72.0),
-        ),
-    ),
-    "arms_forward": (
-        "UPPER",
-        "upper_arm_l",
-        (
-            ("upper_arm_l", "FLEX_FWD", 62.0),
-            ("upper_arm_r", "FLEX_FWD", 62.0),
-            ("forearm_l", "BEND_ELBOW", 36.0),
-            ("forearm_r", "BEND_ELBOW", 36.0),
-        ),
-    ),
-    "torso_twist_l": (
-        "TORSO",
-        "chest",
-        (
-            ("spine", "TWIST", 20.0),
-            ("chest", "TWIST", 22.0),
-        ),
-    ),
-    "torso_twist_r": (
-        "TORSO",
-        "chest",
-        (
-            ("spine", "TWIST", -20.0),
-            ("chest", "TWIST", -22.0),
-        ),
-    ),
-    "crouch_bend": (
-        "LOWER",
-        "thigh_l",
-        (
-            ("thigh_l", "FLEX_FWD", 52.0),
-            ("thigh_r", "FLEX_FWD", 52.0),
-            ("shin_l", "BEND_KNEE", 64.0),
-            ("shin_r", "BEND_KNEE", 64.0),
-            ("spine", "FLEX_FWD", 16.0),
-        ),
-    ),
-    "shoulder_shrug": (
-        "UPPER",
-        "clavicle_l",
-        (
-            ("clavicle_l", "SHRUG", 18.0),
-            ("clavicle_r", "SHRUG", 18.0),
-            ("upper_arm_l", "ABDUCT", -16.0),
-            ("upper_arm_r", "ABDUCT", -16.0),
-        ),
-    ),
-    "stride_step": (
-        "LOWER",
-        "thigh_l",
-        (
-            ("thigh_l", "FLEX_FWD", 44.0),
-            ("thigh_r", "FLEX_FWD", -26.0),
-            ("shin_l", "BEND_KNEE", 28.0),
-            ("shin_r", "BEND_KNEE", 36.0),
-        ),
-    ),
-})
-
-POSE_PROFILES = read_only.frozen({
-    "STANDARD": ("arms_raised", "arms_forward", "torso_twist_l", "crouch_bend", "shoulder_shrug"),
-    "UPPER_BODY": ("arms_raised", "arms_forward", "torso_twist_l", "shoulder_shrug"),
-    "LOWER_BODY": ("crouch_bend", "stride_step"),
-    "FULL": (
-        "arms_raised", "arms_forward", "torso_twist_l", "torso_twist_r",
-        "crouch_bend", "shoulder_shrug", "stride_step",
-    ),
-})
+POSE_BATTERY_PROFILES = ("STANDARD", "UPPER_BODY", "LOWER_BODY", "FULL", "EXTENDED")
+WEIGHT_TRANSFER_MODES = ("GEODESIC", "SURFACE")
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_]+")
 
 
 def sanitize_slug(raw, fallback="garment", max_len=42):
-    """Turn an arbitrary Blender object name into a clean ASCII identifier slug."""
-    cleaned = _SLUG_RE.sub("_", str(raw or "")).strip("_")
+    """Turn an arbitrary Blender object name into a collision-safe ASCII identifier slug.
+
+    Pure-ASCII names keep clean readable slugs; names containing non-ASCII (e.g. CJK) characters
+    append a short deterministic 4-hex suffix so distinct localized names never collide.
+    """
+    raw_s = str(raw or "")
+    cleaned = _SLUG_RE.sub("_", raw_s).strip("_")
+    has_non_ascii = any(ord(ch) > 127 for ch in raw_s)
+    if has_non_ascii:
+        h4 = hashlib.sha1(raw_s.encode("utf-8")).hexdigest()[:4]
+        base = cleaned if cleaned else fallback
+        room = max(1, int(max_len) - 5)
+        return ("%s_%s" % (base[:room].rstrip("_") or fallback[:room], h4))[:max_len]
     return (cleaned[:max_len] if cleaned else fallback)
 
 
@@ -150,7 +88,7 @@ def refit_shape_key_name(avatar_name, custom_name=None, *, original_key=False):
     if custom_name and str(custom_name).strip():
         cleaned = str(custom_name).strip()[:63]
         if cleaned == "Basis":
-            raise ValueError("shape_key_name cannot be 'Basis'")
+            raise ValueError("Shape key name cannot be 'Basis'")
         return cleaned
     if original_key:
         return "Original_Fit"
@@ -202,12 +140,41 @@ CLOTH_REFIT_AVATAR_SCHEMA = obj({
     "sim_steps": integer(0, MAX_SIM_SUBSTEPS, 18),
     "pin_groups": dict(array(text(64), 0, 8, []), uniqueItems=True),
     "transfer_weights": boolean(True),
+    "weight_transfer_mode": enum(WEIGHT_TRANSFER_MODES, "GEODESIC"),
     "weight_smooth_iters": integer(0, 20, 4),
     "preserve_rigid_islands": boolean(True),
     "max_bone_influences": integer(0, MAX_BONE_INFLUENCES, 4),
+    "fabric_preset": nullable(enum(FABRIC_PRESETS)),
+    "variant_seed": integer(0, 999999, 0),
+    "tag_spring_chains": boolean(False),
     "store_as_shape_key": boolean(False),
     "shape_key_name": nullable(text(64)),
 }, ["body_object"])
+
+CLOTH_REFIT_MULTILAYER_SCHEMA = obj({
+    "body_object": POINTER,
+    "garments": dict(array(POINTER, 1, 6), uniqueItems=True),
+    "source_body": NULLABLE_POINTER,
+    "armature": NULLABLE_POINTER,
+    "layer_orders": array(integer(LAYER_ORDER_MIN, LAYER_ORDER_MAX), 0, 7, []),
+    "fabric_presets": array(enum(FABRIC_PRESETS), 0, 7, []),
+    "align_mode": enum(ALIGN_MODES, "AUTO"),
+    "match_rest_pose": boolean(True),
+    "layer_gap_mm": number(0.3, 12.0, 1.8),
+    "clearance_mm": nullable(number(0.0, 40.0)),
+    "ease_mm": number(-5.0, 40.0, 0.0),
+    "hem_offset_mm": number(-150.0, 150.0, 0.0),
+    "pin_groups": dict(array(text(64), 0, 8, []), uniqueItems=True),
+    "sim_steps": integer(0, MAX_SIM_SUBSTEPS, 24),
+    "variant_seed": integer(0, 999999, 0),
+    "self_collision": boolean(True),
+    "transfer_weights": boolean(True),
+    "weight_transfer_mode": enum(WEIGHT_TRANSFER_MODES, "GEODESIC"),
+    "weight_smooth_iters": integer(0, 20, 4),
+    "preserve_rigid_islands": boolean(True),
+    "max_bone_influences": integer(0, MAX_BONE_INFLUENCES, 4),
+    "tag_spring_chains": boolean(False),
+}, ["body_object", "garments"])
 
 CLOTH_REFIT_CLIPPING_FIX_SCHEMA = obj({
     "body_object": POINTER,
@@ -223,6 +190,7 @@ CLOTH_REFIT_CLIPPING_FIX_SCHEMA = obj({
     "mask_covered_body": boolean(False),
     "mask_group": nullable(text(64)),
     "preserve_rigid_islands": boolean(True),
+    "scan_only": boolean(False),
 }, ["body_object"])
 
 CLOTH_REFIT_EXPORT_TOGGLE_SCHEMA = obj({
@@ -240,6 +208,7 @@ CLOTH_REFIT_EXPORT_TOGGLE_SCHEMA = obj({
 
 CLOTH_REFIT_SCHEMAS = {
     "cloth_refit_avatar": CLOTH_REFIT_AVATAR_SCHEMA,
+    "cloth_refit_multilayer": CLOTH_REFIT_MULTILAYER_SCHEMA,
     "cloth_refit_clipping_fix": CLOTH_REFIT_CLIPPING_FIX_SCHEMA,
     "cloth_refit_export_toggle": CLOTH_REFIT_EXPORT_TOGGLE_SCHEMA,
 }
@@ -248,25 +217,37 @@ CLOTH_REFIT_KINDS = frozenset(CLOTH_REFIT_SCHEMAS)
 
 CLOTH_REFIT_MUTATIONS = {
     "cloth_refit_avatar": ("object", "mesh", "modifiers", "vertex_groups"),
+    "cloth_refit_multilayer": ("object", "mesh", "modifiers", "vertex_groups"),
     "cloth_refit_clipping_fix": ("object", "mesh", "modifiers", "vertex_groups"),
     "cloth_refit_export_toggle": ("object", "mesh", "modifiers", "vertex_groups"),
 }
 
 CLOTH_REFIT_NOTES = {
     "cloth_refit_avatar": (
-        "cloth_refit_avatar: profile-free refit of target garment mesh onto body_object (optional source_body & "
-        "armature). Auto-aligns proportions and A/T rest pose, runs XPBD cloth collision with clearance_mm/ease_mm/"
-        "hem_offset_mm/pin_groups, transfers smoothed bone weights with rigid-island preservation & 4-bone cap."
+        "cloth_refit_avatar: profile-free refit of target garment mesh onto body_object (optional source_body, "
+        "armature, fabric_preset, variant_seed). Auto-aligns proportions and A/T rest pose, runs XPBD cloth "
+        "collision, transfers part-isolated GEODESIC bone weights with rigid-island preservation & 4-bone cap. "
+        "A successful refit saves the chosen fabric_preset on the garment. For example, use JACKET_LEATHER for "
+        "a leather jacket, SATIN_WEAVE for silk satin, SILK_SATIN_88 for lightweight silk satin, "
+        "SILK_CHIFFON for sheer silk, COTTON_JERSEY for a tee "
+        "or HEAVY_DENIM for jeans. Shading is separate."
+    ),
+    "cloth_refit_multilayer": (
+        "cloth_refit_multilayer: simultaneously drapes target + additional stacked garments onto body_object using "
+        "L0..L4 layer_orders, coupled inter-layer & self-collision, seeded settled variants, anti-leak geodesic "
+        "weight transfer, and optional spring-bone hem tagging. Supply fabric_presets in target-first order "
+        "followed by the listed garments, one preset per mesh."
     ),
     "cloth_refit_clipping_fix": (
         "cloth_refit_clipping_fix: sweeps deterministic multi-pose test battery (and optional frame_start..frame_end) "
         "on target garment vs body_object, fixes penetration via REST_PUSH, pose-driven CORRECTIVE_KEYS, BODY_MASK, "
-        "or HYBRID, and returns exact pre/post clipped counts and max_penetration_mm."
+        "or HYBRID (or scan_only=True for non-mutating diagnostics), and returns exact pre/post clipped counts and "
+        "max_penetration_mm. Pass armature explicitly in parameters whenever body_object is rigged."
     ),
     "cloth_refit_export_toggle": (
         "cloth_refit_export_toggle: saves non-destructive Shape Key (SHAPE_KEY Refit_<Avatar>, ORIGINAL_KEY "
         "Original_Fit, or BOTH) with body shape_key_sync, and/or wires avatar TOGGLE property driving garment "
-        "visibility and covered-body MASK modifier."
+        "visibility and covered-body MASK modifier. Pass armature explicitly to attach the toggle to the rig."
     ),
 }
 
@@ -281,7 +262,7 @@ def canonical_cloth_refit_avatar(result, _raw=None):
         raise ValueError("cloth_refit_avatar armature must differ from target garment")
     sk_name = params.get("shape_key_name")
     if sk_name is not None and str(sk_name).strip() == "Basis":
-        raise ValueError("cloth_refit_avatar shape_key_name cannot be 'Basis'")
+        raise ValueError("Shape key name cannot be 'Basis' for cloth_refit_avatar")
 
 
 def canonical_cloth_refit_clipping_fix(result, _raw=None):
@@ -307,12 +288,33 @@ def canonical_cloth_refit_export_toggle(result, _raw=None):
         raise ValueError("cloth_refit_export_toggle armature must differ from target garment")
     sk_name = params.get("shape_key_name")
     if sk_name is not None and str(sk_name).strip() == "Basis":
-        raise ValueError("cloth_refit_export_toggle shape_key_name cannot be 'Basis'")
+        raise ValueError("Shape key name cannot be 'Basis' for cloth_refit_export_toggle")
+
+
+def canonical_cloth_refit_multilayer(result, _raw=None):
+    params, target = result["parameters"], result["target"]
+    body = params["body_object"]
+    if body == target:
+        raise ValueError("cloth_refit_multilayer body_object must differ from target garment")
+    if params["source_body"] is not None and params["source_body"] in (target, body):
+        raise ValueError("cloth_refit_multilayer source_body must differ from target garment and body_object")
+    if params["armature"] is not None and params["armature"] == target:
+        raise ValueError("cloth_refit_multilayer armature must differ from target garment")
+    garments = params["garments"]
+    for ref in garments:
+        if ref in (target, body, params["source_body"], params["armature"]):
+            raise ValueError("cloth_refit_multilayer garments must be distinct from target, body_object, source_body, and armature")
+    total_g = 1 + len(garments)
+    if params["layer_orders"] and len(params["layer_orders"]) != total_g:
+        raise ValueError("cloth_refit_multilayer layer_orders length must match total garments (%d)" % total_g)
+    if params["fabric_presets"] and len(params["fabric_presets"]) != total_g:
+        raise ValueError("cloth_refit_multilayer fabric_presets length must match total garments (%d)" % total_g)
 
 
 def cloth_refit_spec_rules():
     return {
         "cloth_refit_avatar": canonical_cloth_refit_avatar,
+        "cloth_refit_multilayer": canonical_cloth_refit_multilayer,
         "cloth_refit_clipping_fix": canonical_cloth_refit_clipping_fix,
         "cloth_refit_export_toggle": canonical_cloth_refit_export_toggle,
     }
@@ -323,7 +325,9 @@ def cloth_refit_references(operation):
     if kind not in CLOTH_REFIT_KINDS:
         return []
     refs = [params["body_object"]]
-    if kind == "cloth_refit_avatar" and params.get("source_body") is not None:
+    if kind == "cloth_refit_multilayer":
+        refs.extend(params.get("garments") or ())
+    if kind in ("cloth_refit_avatar", "cloth_refit_multilayer") and params.get("source_body") is not None:
         refs.append(params["source_body"])
     if params.get("armature") is not None:
         refs.append(params["armature"])
@@ -332,6 +336,8 @@ def cloth_refit_references(operation):
 
 def cloth_refit_writes_body(kind, params):
     if kind == "cloth_refit_clipping_fix":
+        if params.get("scan_only"):
+            return False
         return bool(params.get("mask_covered_body")) or params.get("fix_mode") == "BODY_MASK"
     if kind == "cloth_refit_export_toggle":
         mode = params.get("export_mode", "BOTH")
@@ -344,6 +350,8 @@ def cloth_refit_written_extra(operation):
     if kind not in CLOTH_REFIT_KINDS:
         return []
     extra = []
+    if kind == "cloth_refit_multilayer":
+        extra.extend(params.get("garments") or ())
     if cloth_refit_writes_body(kind, params):
         extra.append(params["body_object"])
     if kind == "cloth_refit_export_toggle" and params.get("export_mode") in ("TOGGLE", "BOTH"):
@@ -356,17 +364,18 @@ def cloth_refit_work_counts(kind, params, base_counts):
     v, e, f = base_counts
     if kind not in CLOTH_REFIT_KINDS:
         return v, e, f
-    if kind == "cloth_refit_avatar":
+    if kind in ("cloth_refit_avatar", "cloth_refit_multilayer"):
         steps = max(0, int(params.get("sim_steps", 18)))
         w_iters = max(0, int(params.get("weight_smooth_iters", 4))) if params.get("transfer_weights", True) else 0
-        mult = max(1, 1 + (steps // 6) + (w_iters // 4))
+        layers_n = (1 + len(params.get("garments") or ())) if kind == "cloth_refit_multilayer" else 1
+        mult = max(1, (1 + (steps // 6) + (w_iters // 4)) * layers_n)
         return v * mult, e * mult, f * mult
     if kind == "cloth_refit_clipping_fix":
         poses = 1 + len(POSE_PROFILES.get(params.get("pose_profile", "STANDARD"), POSE_PROFILES["STANDARD"]))
         fs, fe = params.get("frame_start"), params.get("frame_end")
         if fs is not None and fe is not None and fe >= fs:
             poses += ((int(fe) - int(fs)) // max(1, int(params.get("frame_step", 5)))) + 1
-        iters = max(1, int(params.get("max_iterations", 6)))
+        iters = 1 if params.get("scan_only") else max(1, int(params.get("max_iterations", 6)))
         mult = max(1, poses + iters)
         return v * mult, e * mult, f * mult
     mult = 2 if (params.get("sync_body_shape_keys", True) or params.get("mask_covered_body", True)) else 1

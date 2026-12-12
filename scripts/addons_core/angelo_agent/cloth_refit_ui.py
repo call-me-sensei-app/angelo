@@ -7,6 +7,7 @@ search via ``angelo.cloth_refit_card``. Actions run Undoable operators in the ca
 """
 
 import contextlib
+import json
 
 import bpy
 
@@ -17,13 +18,14 @@ from . import (
     cloth_refit_ops as ops,
     live_windows,
 )
+from .cloth_body_eval import find_body_armature, score_body_candidate
 from .cloth_refit_spec import (
     FIT_PRESET_BEND_STIFFNESS,
     FIT_PRESET_CLEARANCE_MM,
     FIT_PRESET_EASE_MM,
     FIT_PRESET_STIFFNESS,
+    ORIG_COORDS_ATTR,
 )
-from .cloth_refit_weights import find_body_armature
 from .display_text import operator_reason
 from .ui_text import iface_, n_, plural_
 
@@ -33,6 +35,7 @@ GLYPH = "cloth_refit"
 FAILED = n_("Clothing refit action could not run")
 
 REFIT_CLEAN_UNRIGGED = n_("Refitted {garment} onto {body}: 0 clips (rest pose)")
+RESTORE_DONE = n_("Restored original shape of {garment}")
 CLIP_NEXT_STEP = n_("Click Repair Clipping or switch Fit to Loose.")
 
 REST_CLEAN = n_("Rest-pose check clean on {garment}: 0 clipped vertices (rig the body to test movement poses)")
@@ -52,11 +55,17 @@ POSE_LABELS = {
     "arms_raised": n_("Arms Raised"),
     "arms_forward": n_("Arms Forward"),
     "torso_twist_l": n_("Torso Twist"),
+    "torso_twist_r": n_("Torso Twist Right"),
     "crouch_bend": n_("Crouch Bend"),
     "shoulder_shrug": n_("Shoulder Shrug"),
     "stride_step": n_("Stride Step"),
-    "arm_cross": n_("Arms Crossed"),
+    "seated_chair": n_("Seated Chair"),
+    "deep_squat": n_("Deep Squat"),
+    "cross_body_reach": n_("Cross-Body Reach"),
+    "arm_overhead": n_("Arm Overhead"),
 }
+MULTI_CLEAN = n_("Fitted {count} stacked garments onto {body}: 0 body clips, 0 inter-layer clips")
+MULTI_WARN = n_("Fitted {count} stacked garments onto {body}: {body_clips} body, {layer_clips} inter-layer clips")
 FRAME_LABEL = n_("Frame {frame}")
 
 
@@ -78,6 +87,15 @@ def _export_mode_label(mode):
     return mode
 
 
+def _has_cached_original(garment):
+    mesh = getattr(garment, "data", None)
+    attrs = getattr(mesh, "attributes", None)
+    if attrs is None or not hasattr(attrs, "get"):
+        return False
+    attr = attrs.get(ORIG_COORDS_ATTR)
+    return attr is not None and len(getattr(attr, "data", ())) == len(getattr(mesh, "vertices", ()))
+
+
 def _detect_selection(view_layer):
     """Infer ``(body_obj, garment_obj, selected_mesh_count)`` from selected meshes in ``view_layer``."""
     if view_layer is None:
@@ -93,12 +111,7 @@ def _detect_selection(view_layer):
     if count < 2:
         return (selected[0], None, count) if selected else (None, None, 0)
 
-    rigged = [o for o in selected if find_body_armature(o) is not None]
-    if len(rigged) == 1:
-        body = rigged[0]
-    else:
-        # Prefer mesh with largest vertical height (avatar body is taller than individual garments)
-        body = max(selected, key=lambda o: float(getattr(o, "dimensions", (0, 0, 0))[2]))
+    body = max(selected, key=score_body_candidate)
     garment = next((o for o in selected if o != body), None)
     return body, garment, count
 
@@ -267,6 +280,7 @@ class Live:
             single_name=self._single_name,
             clipping_summary=self._clipping_summary,
             keep_clear=screen,
+            has_original=_has_cached_original(garment) if garment is not None else False,
         )
 
     def apply(self, action, options, host):
@@ -284,10 +298,16 @@ class Live:
         area = next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None) if window else None
         if area is not None:
             outer["area"] = area
+        sel_garments = [
+            obj for obj in layer.objects
+            if obj.type == "MESH" and obj.library is None and obj != body and obj.select_get(view_layer=layer)
+        ]
+        if garment not in sel_garments:
+            sel_garments.insert(0, garment)
         inner = {
             "scene": scene, "view_layer": layer,
             "active_object": garment, "object": garment,
-            "selected_objects": [garment, body],
+            "selected_objects": (sel_garments + [body]) if action == "refit_multilayer" else [garment, body],
         }
         stack = contextlib.ExitStack()
         try:
@@ -299,26 +319,78 @@ class Live:
 
         with stack:
             try:
-                result = _invoke_op(action, options, garment.name, body.name, has_armature=has_armature)
-            except (ReferenceError, RuntimeError) as error:
+                if action == "fabric_physics":
+                    from .cloth_fabric_ops import open_fabric
+
+                    result = open_fabric(garment, options.get("fabric_preset"))
+                    if result & {"RUNNING_MODAL", "FINISHED"}:
+                        return True, card_mod.INFO_KIND, "", ""
+                    return False, card_mod.ERROR_KIND, iface_(FAILED), ""
+                if action == "refit":
+                    from .cloth_fabric_settings import garment_controls
+
+                    key, _ = garment_controls(garment, options.get("fabric_preset"))
+                    options = dict(options, fabric_preset=key or "AUTO")
+                result = _invoke_op(
+                    action, options, garment.name, body.name,
+                    has_armature=has_armature,
+                    garment_names=json.dumps([g.name for g in sel_garments]),
+                )
+            except (ValueError, ReferenceError, RuntimeError) as error:
                 return False, card_mod.ERROR_KIND, operator_reason(error), ""
 
         if not (result & {"FINISHED"}):
             return False, card_mod.ERROR_KIND, iface_(FAILED), ""
 
+        if action == "restore_original":
+            self._clipping_summary = ""
+            return True, card_mod.SUCCESS_KIND, iface_(RESTORE_DONE, garment=garment.name), ""
+        if action == "refit_multilayer":
+            from . import cloth_multilayer_ops as multi_ops
+
+            self._clipping_summary = ""
+            rec_m = multi_ops.last_multilayer_receipt()
+            cnt = int(rec_m.get("garment_count", 0))
+            bc = int(rec_m.get("post_body_clipped_verts", 0))
+            lc = int(rec_m.get("post_inter_layer_clipped_verts", 0))
+            if bc == 0 and lc == 0:
+                return True, card_mod.SUCCESS_KIND, iface_(MULTI_CLEAN, count=cnt, body=body.name), ""
+            return True, card_mod.WARN_KIND, iface_(MULTI_WARN, count=cnt, body=body.name, body_clips=bc, layer_clips=lc), ""
         rec = ops.last_receipt()
         if action in ("scan_clipping", "fix_clipping"):
             kind, title, note = _format_clipping_status(action, garment.name, rec)
             self._clipping_summary = title
             return True, kind, title, note
         if action == "refit":
+            self._clipping_summary = ""
             kind, title, note = _format_refit_status(garment.name, body.name, rec)
             return True, kind, title, note
         kind, title, note = _format_export_status(options["export_mode"], garment.name, rec)
         return True, kind, title, note
 
 
-def _invoke_op(action, options, garment_name, body_name, *, has_armature=True):
+def _invoke_op(action, options, garment_name, body_name, *, has_armature=True, garment_names=""):
+    if action == "restore_original":
+        return bpy.ops.angelo.cloth_refit_restore("EXEC_DEFAULT", True, garment_name=garment_name)
+    fabric = options.get("fabric_preset", "AUTO")
+    fabric_val = "" if fabric == "AUTO" else str(fabric)
+    wmode = str(options.get("weight_transfer_mode", "GEODESIC"))
+    if action == "refit_multilayer":
+        g_list = [n.strip() for n in (garment_names or garment_name).split(",") if n.strip()]
+        # The picker belongs to the named garment. Keep every other layer on Auto.
+        f_presets = ",".join(fabric_val if name == garment_name else "" for name in g_list) if fabric_val else ""
+        return bpy.ops.angelo.cloth_refit_multilayer(
+            "EXEC_DEFAULT", True,
+            body_name=body_name,
+            garment_names=garment_names or garment_name,
+            fabric_presets=f_presets,
+            align_mode=options["align_mode"],
+            match_rest_pose=bool(options["match_rest_pose"]),
+            transfer_weights=bool(options["transfer_weights"]) and has_armature,
+            weight_transfer_mode=wmode,
+            preserve_rigid_islands=bool(options["preserve_rigid_islands"]),
+            tag_spring_chains=bool(options.get("tag_spring_chains", False)),
+        )
     if action == "refit":
         preset = options["fit_preset"]
         return bpy.ops.angelo.cloth_refit(
@@ -328,19 +400,25 @@ def _invoke_op(action, options, garment_name, body_name, *, has_armature=True):
             match_rest_pose=bool(options["match_rest_pose"]),
             clearance_mm=FIT_PRESET_CLEARANCE_MM.get(preset, 3.5),
             ease_mm=FIT_PRESET_EASE_MM.get(preset, 3.5),
-            stiffness=FIT_PRESET_STIFFNESS.get(preset, 0.78),
-            bend_stiffness=FIT_PRESET_BEND_STIFFNESS.get(preset, 0.30),
+            stiffness=0.82 if fabric_val else FIT_PRESET_STIFFNESS.get(preset, 0.78),
+            bend_stiffness=0.35 if fabric_val else FIT_PRESET_BEND_STIFFNESS.get(preset, 0.30),
+            fabric_preset=fabric_val,
             transfer_weights=bool(options["transfer_weights"]) and has_armature,
+            weight_transfer_mode=wmode,
             preserve_rigid_islands=bool(options["preserve_rigid_islands"]),
+            tag_spring_chains=bool(options.get("tag_spring_chains", False)),
         )
     if action in ("scan_clipping", "fix_clipping"):
         fix_mode = options["fix_mode"]
         if (not has_armature) and fix_mode == "CORRECTIVE_KEYS":
             fix_mode = "REST_PUSH"
+        preset = options.get("fit_preset", "STANDARD")
         return bpy.ops.angelo.cloth_refit_clipping(
             "EXEC_DEFAULT", True,
             garment_name=garment_name, body_name=body_name,
+            pose_profile=str(options.get("pose_profile", "STANDARD")),
             fix_mode=fix_mode,
+            clearance_mm=FIT_PRESET_CLEARANCE_MM.get(preset, 3.0),
             mask_covered_body=(fix_mode == "BODY_MASK"),
             preserve_rigid_islands=bool(options["preserve_rigid_islands"]),
             scan_only=(action == "scan_clipping"),
@@ -391,6 +469,7 @@ def register():
     chat_destinations.register(chat_destinations.Feature(
         "cloth_refit", TITLE, WHY, glyph=GLYPH, order=57,
         operator="angelo.cloth_refit_card", owner="cloth_refit_ui", opens="card",
+        keywords=("cloth", "clothing", "garment", "layer", "multilayer", "outfit", "refit", "weights", "clipping"),  # i18n: search keywords
     ))
 
 

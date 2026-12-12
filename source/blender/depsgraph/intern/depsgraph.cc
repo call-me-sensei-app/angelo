@@ -43,6 +43,7 @@
 #include "intern/depsgraph_relation.hh"
 
 #include "intern/eval/deg_eval_copy_on_write.h"
+#include "intern/eval/deg_eval_transform_fast_lane.hh"
 
 #include "intern/node/deg_node.hh"
 #include "intern/node/deg_node_component.hh"
@@ -76,6 +77,7 @@ Depsgraph::Depsgraph(Main *bmain, Scene *scene, ViewLayer *view_layer, eEvaluati
       is_active(false),
       use_visibility_optimization(true),
       is_evaluating(false),
+      active_tag_writers(0),
       is_render_pipeline_depsgraph(false),
       use_editors_update(false),
       physics_relations_effector(nullptr),
@@ -124,6 +126,7 @@ TimeSourceNode *Depsgraph::find_time_source() const
 
 void Depsgraph::tag_time_source()
 {
+  promote_transform_fast_lane_to_entry_tags(this);
   time_source->tag_update(this, DEG_UPDATE_SOURCE_TIME);
 }
 
@@ -183,6 +186,11 @@ static void clear_id_nodes_conditional(Depsgraph::IDDepsNodes *id_nodes, const F
 
 void Depsgraph::clear_id_nodes()
 {
+  /* Reset fast-lane before freeing ID nodes so it never retains dangling node pointers. */
+  transform_fast_lane.reset();
+  transform_fast_lane_compiled = false;
+  invalidate_transform_delta_ring();
+
   /* Free memory used by ID nodes. */
 
   /* Stupid workaround to ensure we free IDs in a proper order. */
@@ -306,10 +314,16 @@ void Depsgraph::drain_pending_entry_tags()
   }
 }
 
+bool Depsgraph::has_fast_lane_dirty() const
+{
+  return transform_fast_lane != nullptr && transform_fast_lane->has_dirty();
+}
+
 bool Depsgraph::has_entry_tags() const
 {
   return !entry_tags.is_empty() ||
-         has_pending_off_thread_entry_tags.load(std::memory_order_acquire);
+         has_pending_off_thread_entry_tags.load(std::memory_order_acquire) ||
+         has_fast_lane_dirty();
 }
 
 void Depsgraph::mark_operation_dirty_direct(OperationNode *node)
@@ -431,6 +445,13 @@ void DEG_graph_replace_owners(Depsgraph *depsgraph,
 {
   deg::Depsgraph *deg_graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
 
+  if (BLI_thread_is_main()) {
+    deg::promote_transform_fast_lane_to_entry_tags(deg_graph);
+    deg_graph->transform_fast_lane.reset();
+    deg_graph->transform_fast_lane_compiled = false;
+    deg_graph->invalidate_transform_delta_ring();
+  }
+
   const bool do_update_register = deg_graph->bmain != bmain;
   if (do_update_register && deg_graph->bmain != nullptr) {
     deg::unregister_graph(deg_graph);
@@ -439,6 +460,8 @@ void DEG_graph_replace_owners(Depsgraph *depsgraph,
   deg_graph->bmain = bmain;
   deg_graph->scene = scene;
   deg_graph->view_layer = view_layer;
+  deg_graph->built_id_free_generation =
+      (bmain != nullptr) ? bmain->angelo_id_free_generation.load(std::memory_order_acquire) : 0;
 
   if (do_update_register) {
     deg::register_graph(deg_graph);
@@ -507,6 +530,12 @@ void DEG_make_active(Depsgraph *depsgraph)
 void DEG_make_inactive(Depsgraph *depsgraph)
 {
   deg::Depsgraph *deg_graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
+  if (BLI_thread_is_main()) {
+    deg::promote_transform_fast_lane_to_entry_tags(deg_graph);
+    deg_graph->transform_fast_lane.reset();
+    deg_graph->transform_fast_lane_compiled = false;
+    deg_graph->invalidate_transform_delta_ring();
+  }
   deg_graph->is_active = false;
 }
 

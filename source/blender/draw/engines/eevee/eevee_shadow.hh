@@ -401,7 +401,18 @@ class ShadowModule {
                    bool has_transparent_shadows,
                    bool has_time_dependent_shadows,
                    bool has_offset_shadows);
-  void end_sync();
+  void end_sync(bool retained = false);
+  void retained_sync_view();
+  bool can_delta_sync_transforms(Span<Object *> moved_objects) const;
+  void delta_sync_transforms(Span<Object *> moved_objects);
+  bool needs_full_update() const
+  {
+    return do_full_update_;
+  }
+  bool has_jittered_transparent_casters() const
+  {
+    return !jittered_transparent_casters_.is_empty();
+  }
 
   void set_lights_data();
 

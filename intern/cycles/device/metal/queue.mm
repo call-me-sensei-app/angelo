@@ -13,6 +13,7 @@
 #  include "device/metal/graphics_interop.h"
 #  include "device/metal/kernel.h"
 
+#  include "util/math.h"
 #  include "util/path.h"
 #  include "util/string.h"
 #  include "util/time.h"
@@ -276,6 +277,17 @@ ConcurrentStatesParams MetalDeviceQueue::concurrent_states_params() const
   /* Keep 10% of the working set free, and only grow within half of the remaining memory.
    * Limit to 4x the baseline, we see diminishing returns after that. */
   params.max = params.baseline * 4;
+
+  /* A large memory budget alone can allocate gigabytes of states even for a small frame.
+   * PathTraceWorkGPU refills at one quarter capacity. Aim for one pass over the camera
+   * frame at that point, rounding up for sort partitions. Keep enough parallelism for
+   * small frames. Bake dimensions are independent of the camera. */
+  const KernelData &data = metal_device_->launch_params->data;
+  const double pixels = double(data.cam.width) * data.cam.height;
+  if (!data.bake.use && pixels >= 1 && pixels < params.baseline) {
+    const int frame_paths = int(next_power_of_two(uint(pixels) - 1));
+    params.max = max(params.baseline / 4, frame_paths * 4);
+  }
   return params;
 }
 
@@ -303,6 +315,11 @@ int MetalDeviceQueue::num_sort_partitions(int max_num_paths, uint max_scene_shad
 bool MetalDeviceQueue::supports_local_atomic_sort() const
 {
   return metal_device_->use_local_atomic_sort();
+}
+
+bool MetalDeviceQueue::supports_indirect_dispatch() const
+{
+  return true;
 }
 
 static void zero_resource(void *address_in_arg_buffer, int index = 0)
@@ -342,22 +359,50 @@ static id<MTLBuffer> patch_resource(void *address_in_arg_buffer, int index = 0)
 
 void MetalDeviceQueue::init_execution()
 {
-  /* Populate blas_array. */
-  uint64_t *blas_array = (uint64_t *)metal_device_->blas_buffer.contents;
-  for (uint64_t slot = 0; slot < metal_device_->blas_array.size(); ++slot) {
-    write_resource(blas_array, metal_device_->blas_array[slot], slot);
+  /* Populate blas_array only when BLAS/TLAS state changed since last sync. */
+  {
+    std::lock_guard<std::recursive_mutex> lock(metal_device_->metal_mem_map_mutex);
+    const uint64_t target_blas_epoch = metal_device_->blas_epoch_.load(std::memory_order_acquire);
+    if (metal_device_->synced_blas_epoch_ != target_blas_epoch) {
+      if (mtlCommandBuffer_) {
+        synchronize();
+      }
+      if (metal_device_->blas_buffer && !metal_device_->blas_array.empty()) {
+        uint64_t *blas_array = (uint64_t *)metal_device_->blas_buffer.contents;
+        for (uint64_t slot = 0; slot < metal_device_->blas_array.size(); ++slot) {
+          write_resource(blas_array, metal_device_->blas_array[slot], slot);
+        }
+      }
+      metal_device_->synced_blas_epoch_ = target_blas_epoch;
+    }
   }
 
-  /* Populate image bindings. */
+  /* Populate image bindings if changed. */
   load_image_info();
 
-  /* Synchronize memory copies. */
-  synchronize();
+  /* Synchronize only if pending commands remain on this queue. */
+  if (mtlCommandBuffer_) {
+    synchronize();
+  }
 }
 
 void MetalDeviceQueue::load_image_info()
 {
-  /* TODO: Can this be optimized to only update info ids that changed? */
+  /* Fast early-out when image_info / image_info_id_map has not changed since last sync. */
+  {
+    std::lock_guard<std::recursive_mutex> lock(metal_device_->metal_mem_map_mutex);
+    const uint64_t target_epoch = metal_device_->image_info_epoch_.load(std::memory_order_acquire);
+    const device_vector<KernelImageInfo> &image_info = metal_device_->image_info;
+    const size_t min_bindings_length = sizeof(void *) * image_info.size();
+    if (metal_device_->synced_image_info_epoch_ == target_epoch &&
+        image_info.host_pointer == image_info.shared_pointer &&
+        (image_info.size() == 0 ||
+         (image_info.device_pointer != 0 && metal_device_->image_bindings != nil &&
+          metal_device_->image_bindings.length >= min_bindings_length)))
+    {
+      return;
+    }
+  }
 
   /* Buffers below are modified and possibly reallocated, so pending kernels must finish first.
    * This is why it's done here rather than in image_alloc(). */
@@ -366,6 +411,7 @@ void MetalDeviceQueue::load_image_info()
   /* CPU render threads may allocate images on this device concurrently, which can grow
    * image_info and image_info_id_map on the host. */
   std::lock_guard<std::recursive_mutex> lock(metal_device_->metal_mem_map_mutex);
+  const uint64_t synced_epoch = metal_device_->image_info_epoch_.load(std::memory_order_acquire);
 
   device_vector<KernelImageInfo> &image_info = metal_device_->image_info;
   id<MTLBuffer> &image_bindings = metal_device_->image_bindings;
@@ -402,11 +448,68 @@ void MetalDeviceQueue::load_image_info()
       }
     }
   }
+  metal_device_->synced_image_info_epoch_ = synced_epoch;
 }
 
 bool MetalDeviceQueue::enqueue(DeviceKernel kernel,
                                const int work_size,
                                const DeviceKernelArguments &args)
+{
+  return enqueue_impl(kernel, work_size, args, nil, 0, false);
+}
+
+bool MetalDeviceQueue::enqueue_indirect(DeviceKernel kernel,
+                                        device_ptr work_size_ptr,
+                                        device_ptr indirect_args_ptr,
+                                        const DeviceKernelArguments &args)
+{
+  if (metal_device_->have_error()) {
+    return false;
+  }
+
+  MetalDevice::MetalMem *indirect_mmem = reinterpret_cast<MetalDevice::MetalMem *>(
+      indirect_args_ptr);
+  if (!indirect_mmem || !indirect_mmem->mtlBuffer) {
+    metal_device_->set_error(string_printf("Missing indirect dispatch buffer for %s\n",
+                                           device_kernel_as_string(kernel)));
+    return false;
+  }
+
+  /* Resolve and lock the target pipeline before computing the threadgroup count on GPU so a
+   * concurrent background PSO specialization cannot change num_threads_per_block between
+   * integrator_prepare_indirect_dispatch and dispatchThreadgroupsWithIndirectBuffer:. */
+  if (!active_pipelines_[kernel].update(metal_device_, kernel)) {
+    if (!metal_device_->is_cancelled() && !metal_device_->have_error()) {
+      metal_device_->set_error(string_printf("Could not activate pipeline for %s\n",
+                                             device_kernel_as_string(kernel)));
+    }
+    return false;
+  }
+
+  const int num_threads_per_block = active_pipelines_[kernel].num_threads_per_block;
+  if (num_threads_per_block <= 0) {
+    return false;
+  }
+
+  /* Populate MTLDispatchThreadgroupsIndirectArguments on GPU. */
+  const DeviceKernelArguments prepare_args(
+      &work_size_ptr, &indirect_args_ptr, &num_threads_per_block);
+  if (!enqueue_impl(
+          DEVICE_KERNEL_INTEGRATOR_PREPARE_INDIRECT_DISPATCH, 1, prepare_args, nil, 0, false))
+  {
+    return false;
+  }
+
+  return enqueue_impl(
+      kernel, 0, args, indirect_mmem->mtlBuffer, NSUInteger(indirect_mmem->offset), true);
+}
+
+bool MetalDeviceQueue::enqueue_impl(DeviceKernel kernel,
+                                    const int work_size,
+                                    const DeviceKernelArguments &args,
+                                    id<MTLBuffer> indirect_buf,
+                                    NSUInteger indirect_offset,
+                                    bool pipeline_already_updated)
 {
   @autoreleasepool {
     update_capture(kernel);
@@ -418,9 +521,9 @@ bool MetalDeviceQueue::enqueue(DeviceKernel kernel,
     debug_enqueue_begin(kernel, work_size);
 
     LOG_TRACE << "Metal queue launch " << device_kernel_as_string(kernel) << ", work_size "
-              << work_size;
+              << work_size << (indirect_buf ? " (indirect)" : "");
 
-    if (!active_pipelines_[kernel].update(metal_device_, kernel)) {
+    if (!pipeline_already_updated && !active_pipelines_[kernel].update(metal_device_, kernel)) {
       if (!metal_device_->is_cancelled() && !metal_device_->have_error()) {
         metal_device_->set_error(string_printf(
             "Could not activate pipeline for %s\n", device_kernel_as_string(kernel)));
@@ -436,9 +539,10 @@ bool MetalDeviceQueue::enqueue(DeviceKernel kernel,
     if (label_command_encoders_) {
       /* Add human-readable labels if we're doing any form of debugging / profiling. */
       mtlComputeCommandEncoder.label = [NSString
-          stringWithFormat:@"Metal queue launch %s, work_size %d",
+          stringWithFormat:@"Metal queue launch %s, work_size %d%s",
                            device_kernel_as_string(kernel),
-                           work_size];
+                           work_size,
+                           indirect_buf ? " (indirect)" : ""];
     }
     MetalDispatchPipeline &active_pipeline = active_pipelines_[kernel];
 
@@ -549,10 +653,23 @@ bool MetalDeviceQueue::enqueue(DeviceKernel kernel,
       encoder_shared_mem_bytes_ = shared_mem_bytes;
     }
 
-    MTLSize size_threads_per_dispatch = MTLSizeMake(work_size, 1, 1);
     MTLSize size_threads_per_threadgroup = MTLSizeMake(num_threads_per_block, 1, 1);
-    [mtlComputeCommandEncoder dispatchThreads:size_threads_per_dispatch
-                        threadsPerThreadgroup:size_threads_per_threadgroup];
+    if (indirect_buf != nil) {
+      if (!metal_device_->mtlResidencySet_enabled) {
+        [mtlComputeCommandEncoder useResource:indirect_buf usage:MTLResourceUsageRead];
+      }
+      /* Ensure bindless writes from integrator_prepare_indirect_dispatch are visible to the
+       * command processor indirect-dispatch argument fetch. */
+      [mtlComputeCommandEncoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+      [mtlComputeCommandEncoder dispatchThreadgroupsWithIndirectBuffer:indirect_buf
+                                                  indirectBufferOffset:indirect_offset
+                                                 threadsPerThreadgroup:size_threads_per_threadgroup];
+    }
+    else {
+      MTLSize size_threads_per_dispatch = MTLSizeMake(work_size, 1, 1);
+      [mtlComputeCommandEncoder dispatchThreads:size_threads_per_dispatch
+                          threadsPerThreadgroup:size_threads_per_threadgroup];
+    }
 
     metal_device_->prepare_residency();
 
@@ -695,7 +812,8 @@ void MetalDeviceQueue::zero_to_device(device_memory &mem)
     }
 
     /* Allocate on demand. */
-    if (mem.device_pointer == 0) {
+    const bool newly_allocated = (mem.device_pointer == 0);
+    if (newly_allocated) {
       metal_device_->mem_alloc(mem);
     }
 
@@ -705,6 +823,41 @@ void MetalDeviceQueue::zero_to_device(device_memory &mem)
     std::lock_guard<std::recursive_mutex> lock(metal_device_->metal_mem_map_mutex);
     MetalDevice::MetalMem &mmem = *metal_device_->metal_mem_map.at(&mem);
     if (mmem.mtlBuffer) {
+      /* Fast-path: clear small 4-byte-aligned buffers (e.g. per-bounce queue counters) inline
+       * inside an already-open serial compute encoder to avoid Compute->Blit->Compute encoder
+       * teardown and MTLFence flushes. */
+      if (mtlComputeEncoder_ && !profiling_enabled_ && !is_capturing_ && mmem.size <= 1024 &&
+          (mmem.size & 3) == 0 && (mmem.offset & 3) == 0)
+      {
+        if (id<MTLComputePipelineState> zero_pso = metal_device_->get_zero_u32_pso()) {
+          if (newly_allocated) {
+            if (metal_device_->mtlResidencySet_enabled) {
+              metal_device_->prepare_residency();
+            }
+            else {
+              [mtlComputeEncoder_
+                  useResource:mmem.mtlBuffer
+                        usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+            }
+          }
+          const uint32_t count = uint32_t(mmem.size >> 2);
+          if (encoder_shared_mem_bytes_ != 0) {
+            [mtlComputeEncoder_ setThreadgroupMemoryLength:0 atIndex:0];
+            encoder_shared_mem_bytes_ = 0;
+          }
+          /* Order prior untracked bindless accesses before direct setBuffer: clear, and flush
+           * the direct write before subsequent untracked bindless accesses in this encoder. */
+          [mtlComputeEncoder_ memoryBarrierWithScope:MTLBarrierScopeBuffers];
+          [mtlComputeEncoder_ setComputePipelineState:zero_pso];
+          [mtlComputeEncoder_ setBuffer:mmem.mtlBuffer offset:mmem.offset atIndex:0];
+          [mtlComputeEncoder_ setBytes:&count length:sizeof(count) atIndex:1];
+          const NSUInteger tg = std::min<NSUInteger>(count, zero_pso.maxTotalThreadsPerThreadgroup);
+          [mtlComputeEncoder_ dispatchThreads:MTLSizeMake(count, 1, 1)
+                        threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+          [mtlComputeEncoder_ memoryBarrierWithScope:MTLBarrierScopeBuffers];
+          return;
+        }
+      }
       id<MTLBlitCommandEncoder> blitEncoder = get_blit_encoder();
       [blitEncoder fillBuffer:mmem.mtlBuffer range:NSMakeRange(mmem.offset, mmem.size) value:0];
     }

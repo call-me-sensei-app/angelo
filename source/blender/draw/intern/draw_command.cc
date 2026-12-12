@@ -185,8 +185,6 @@ void Draw::execute(RecordingState &state) const
     state.instance_offset += instance_len;
   }
 
-  GPU_shader_get_default_constant_state(state.shader).is_empty();
-
   if (is_primitive_expansion()) {
     /* Expanded draw-call. */
     IndexRange expanded_range = GPU_batch_draw_expanded_parameter_get(
@@ -848,8 +846,8 @@ void DrawMultiBuf::generate_commands(Vector<Header, 0> & /*headers*/,
     group.total_counter = group.front_facing_counter = group.back_facing_counter = 0;
   }
 
-  group_buf_.push_update();
-  prototype_buf_.push_update();
+  group_buf_.push_update_used(group_count_);
+  prototype_buf_.push_update_used(prototype_count_);
   /* Allocate enough for the expansion pass. */
   resource_id_buf_.get_or_resize(resource_id_count_ * view_len * (use_custom_ids ? 2 : 1));
   /* Two commands per group (inverted and non-inverted scale). */

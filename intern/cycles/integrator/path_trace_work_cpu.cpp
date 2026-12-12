@@ -24,32 +24,14 @@
 
 CCL_NAMESPACE_BEGIN
 
-/* Create TBB arena for execution of path tracing and rendering tasks. */
-static inline tbb::task_arena local_tbb_arena_create(const Device *device)
-{
-  /* TODO: limit this to number of threads of CPU device, it may be smaller than
-   * the system number of threads when we reduce the number of CPU threads in
-   * CPU + GPU rendering to dedicate some cores to handling the GPU device. */
-  return tbb::task_arena(device->info.cpu_threads);
-}
-
-/* Get ThreadKernelGlobalsCPU for the current thread. */
-static inline ThreadKernelGlobalsCPU *kernel_thread_globals_get(
-    vector<ThreadKernelGlobalsCPU> &kernel_thread_globals)
-{
-  const int thread_index = tbb::this_task_arena::current_thread_index();
-  DCHECK_GE(thread_index, 0);
-  DCHECK_LE(thread_index, kernel_thread_globals.size());
-
-  return &kernel_thread_globals[thread_index];
-}
-
 PathTraceWorkCPU::PathTraceWorkCPU(Device *device,
                                    Film *film,
                                    DeviceScene *device_scene,
                                    const bool *cancel_requested_flag)
     : PathTraceWork(device, film, device_scene, cancel_requested_flag),
-      kernels_(Device::get_cpu_kernels())
+      kernels_(Device::get_cpu_kernels()),
+      local_arena_(device->info.cpu_threads > 0 ? device->info.cpu_threads :
+                                                  tbb::task_arena::automatic)
 {
   DCHECK_EQ(device->info.type, DEVICE_CPU);
 }
@@ -81,31 +63,50 @@ void PathTraceWorkCPU::render_samples(RenderStatistics &statistics,
     }
   }
 
-  tbb::task_arena local_arena = local_tbb_arena_create(device_);
-  local_arena.execute([&]() {
-    parallel_for(int64_t(0), total_pixels_num, [&](int64_t work_index) {
-      if (is_cancel_requested()) {
-        return;
-      }
+  local_arena_.execute([&]() {
+    parallel_for(blocked_range<int64_t>(0, total_pixels_num, 1),
+                 [&](const blocked_range<int64_t> &r) {
+                   if (is_cancel_requested()) {
+                     return;
+                   }
 
-      const int y = work_index / image_width;
-      const int x = work_index - y * image_width;
+                   const int thread_index = tbb::this_task_arena::current_thread_index();
+                   DCHECK_GE(thread_index, 0);
+                   DCHECK_LT(size_t(thread_index), kernel_thread_globals_->size());
+                   ThreadKernelGlobalsCPU *kernel_globals = &(*kernel_thread_globals_)[thread_index];
+                   /* Allocate once per chunk on the thread's private L1-hot stack (no per-frame
+                    * heap zero-init, no cross-thread cache-line sharing, amortized over chunk). */
+                   IntegratorStateCPU integrator_states[2];
 
-      KernelWorkTile work_tile;
-      work_tile.x = effective_buffer_params_.full_x + x;
-      work_tile.y = effective_buffer_params_.full_y + y;
-      work_tile.w = 1;
-      work_tile.h = 1;
-      work_tile.start_sample = start_sample;
-      work_tile.sample_offset = sample_offset;
-      work_tile.num_samples = 1;
-      work_tile.offset = effective_buffer_params_.offset;
-      work_tile.stride = effective_buffer_params_.stride;
+                   KernelWorkTile work_tile;
+                   work_tile.w = 1;
+                   work_tile.h = 1;
+                   work_tile.start_sample = start_sample;
+                   work_tile.sample_offset = sample_offset;
+                   work_tile.num_samples = 1;
+                   work_tile.offset = effective_buffer_params_.offset;
+                   work_tile.stride = effective_buffer_params_.stride;
 
-      ThreadKernelGlobalsCPU *kernel_globals = kernel_thread_globals_get(*kernel_thread_globals_);
+                   int y = int(r.begin() / image_width);
+                   int x = int(r.begin() - int64_t(y) * image_width);
 
-      render_samples_full_pipeline(kernel_globals, work_tile, samples_num);
-    });
+                   for (int64_t work_index = r.begin(); work_index < r.end(); ++work_index) {
+                     if (is_cancel_requested()) {
+                       return;
+                     }
+
+                     work_tile.x = effective_buffer_params_.full_x + x;
+                     work_tile.y = effective_buffer_params_.full_y + y;
+
+                     render_samples_full_pipeline(
+                         kernel_globals, integrator_states, work_tile, samples_num);
+
+                     if (++x == image_width) {
+                       x = 0;
+                       ++y;
+                     }
+                   }
+                 });
   });
   if (device_->profiler.active()) {
     for (ThreadKernelGlobalsCPU &kernel_globals : *kernel_thread_globals_) {
@@ -117,12 +118,11 @@ void PathTraceWorkCPU::render_samples(RenderStatistics &statistics,
 }
 
 void PathTraceWorkCPU::render_samples_full_pipeline(ThreadKernelGlobalsCPU *kernel_globals,
+                                                    IntegratorStateCPU *integrator_states,
                                                     const KernelWorkTile &work_tile,
                                                     const int samples_num)
 {
   const bool has_bake = device_scene_->data.bake.use;
-
-  IntegratorStateCPU integrator_states[2];
 
   IntegratorStateCPU *state = &integrator_states[0];
   IntegratorStateCPU *shadow_catcher_state = nullptr;
@@ -222,8 +222,7 @@ void PathTraceWorkCPU::copy_to_display(PathTraceDisplay *display,
   PassAccessor::Destination destination = get_display_destination_template(display, pass_mode);
   destination.pixels_half_rgba = rgba_half;
 
-  tbb::task_arena local_arena = local_tbb_arena_create(device_);
-  local_arena.execute([&]() {
+  local_arena_.execute([&]() {
     pass_accessor.get_render_tile_pixels(buffers_.get(), effective_buffer_params, destination);
   });
 
@@ -263,10 +262,8 @@ int PathTraceWorkCPU::adaptive_sampling_converge_filter_count_active(const float
 
   uint num_active_pixels = 0;
 
-  tbb::task_arena local_arena = local_tbb_arena_create(device_);
-
   /* Check convergency and do x-filter in a single `parallel_for`, to reduce threading overhead. */
-  local_arena.execute([&]() {
+  local_arena_.execute([&]() {
     parallel_for(full_y, full_y + height, [&](int y) {
       ThreadKernelGlobalsCPU *kernel_globals = kernel_thread_globals_->data();
 
@@ -291,7 +288,7 @@ int PathTraceWorkCPU::adaptive_sampling_converge_filter_count_active(const float
   });
 
   if (num_active_pixels) {
-    local_arena.execute([&]() {
+    local_arena_.execute([&]() {
       parallel_for(full_x, full_x + width, [&](int x) {
         ThreadKernelGlobalsCPU *kernel_globals = kernel_thread_globals_->data();
         kernels_.adaptive_sampling_filter_y(
@@ -310,10 +307,8 @@ void PathTraceWorkCPU::cryptomatte_postproces()
 
   float *render_buffer = buffers_->buffer.data();
 
-  tbb::task_arena local_arena = local_tbb_arena_create(device_);
-
   /* Check convergency and do x-filter in a single `parallel_for`, to reduce threading overhead. */
-  local_arena.execute([&]() {
+  local_arena_.execute([&]() {
     parallel_for(0, height, [&](int y) {
       ThreadKernelGlobalsCPU *kernel_globals = kernel_thread_globals_->data();
       int pixel_index = y * width;
@@ -336,12 +331,10 @@ void PathTraceWorkCPU::denoise_volume_guiding_buffers()
 
   float *render_buffer = buffers_->buffer.data();
 
-  tbb::task_arena local_arena = local_tbb_arena_create(device_);
-
   const blocked_range2d<int> range(min_x, max_x, min_y, max_y);
 
   /* Filter in x direction. */
-  local_arena.execute([&]() {
+  local_arena_.execute([&]() {
     parallel_for(range, [&](const blocked_range2d<int> r) {
       ThreadKernelGlobalsCPU *kernel_globals = kernel_thread_globals_->data();
       for (int y = r.cols().begin(); y < r.cols().end(); ++y) {
@@ -355,7 +348,7 @@ void PathTraceWorkCPU::denoise_volume_guiding_buffers()
 
   /* Filter in y direction. Unlike `filter_x`, the inner loop of `filter_y` is serially run inside
    * the kernel, to avoid the need of intermediate buffers. */
-  local_arena.execute([&]() {
+  local_arena_.execute([&]() {
     parallel_for(min_x, max_x, [&](int x) {
       ThreadKernelGlobalsCPU *kernel_globals = kernel_thread_globals_->data();
       kernels_.volume_guiding_filter_y(

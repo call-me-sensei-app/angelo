@@ -103,6 +103,9 @@ int refuse(const char *reason, const char *what)
   if (reason == OUTSIDE || (reason != nullptr && std::strcmp(reason, OUTSIDE) == 0)) {
     what = nullptr; /* Only the person can read the recorded folder. */
   }
+  if (reason == POLICY || (reason != nullptr && std::strcmp(reason, POLICY) == 0)) {
+    what = nullptr; /* Never leak a resolved denied host path through a symlink probe. */
+  }
   const bool unreadable = judged_unreadable && reason == PRIVATE;
   judged_unreadable = false;
   if (unreadable) {

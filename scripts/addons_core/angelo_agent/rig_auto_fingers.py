@@ -2,15 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Rig from Markers' fingertip markers (doc/angelo/rigging.rst, "Fingers"). numpy only, no Blender.
 
-Fingers are not read from the mesh: digits named from a mesh's shape were wrong too often on unseen hands (2.1.0's
-fingers review: 35 misnamed of 326 counter-cases). Instead each hand has a fingertip marker per finger the person
-(or the agent, from a render) places, and the person checks:
+Use the connected finger fan measured by rig_auto_digits when complete, otherwise the metarig's own positions.
+Each hand has fingertip markers the person (or the agent, from a render) places, and the person checks:
 
 * The middle finger's tip is the hand's own end marker (``HAND_TIP``): the hand follows the wrist-to-middle-fingertip
   line, as before. ``MARKERS`` adds the thumb, index, ring and little fingertips.
-* **Unset** (never placed): a fingertip sits where the fitted metarig puts that finger now, following the hand
-  (``defaults``), is drawn as a small open ring, is neither a guess nor doubtful, and is never stored or used by the
-  fit, so a rig built without fingertips is the rig built before them.
+* **Unset** (never placed): a fingertip follows the measured or reference hand in the preview and fit
+  (``defaults``). Its small open ring is never stored as a placed marker.
 * **Set** (placed by the person, or proposed by the agent): the finger's chain turns and scales from its knuckle so
   its tip lands on the marker (``fit``); its knuckle stays where the hand puts it.
 * ``doubtful`` names a set fingertip that is too near or too far from its wrist for any hand (``REACH`` of the
@@ -60,13 +58,19 @@ def _hand_map(side, wrist, hand_tip):
     return Map(ref_wrist, ref["MIDDLE"][1], wrist, hand_tip)
 
 
-def defaults(markers):
+def defaults(markers, hands=None):
     """{fingertip: point} where the fitted metarig puts each finger following its hand, from ``markers``' wrists and
     middle fingertips (the body's frame, as ``rig_auto_review.complete`` gives them)."""
     out = {}
     for side in ("L", "R"):
         wrist, tip = markers.get("WRIST_" + side), markers.get("HAND_TIP_" + side)
         if wrist is None or tip is None or np.linalg.norm(np.asarray(tip) - np.asarray(wrist)) < 1e-9:
+            continue
+        if hands and side in hands:
+            from .rig_auto_digits import fit_to_markers
+            fitted = fit_to_markers(hands[side], wrist, tip)
+            for digit in DIGITS:
+                out["%s_TIP_%s" % (digit, side)] = fitted["fingers"][digit][1]
             continue
         hand = _hand_map(side, np.asarray(wrist, float), np.asarray(tip, float))
         _wrist, ref = reference(side)
@@ -117,29 +121,8 @@ def fit(bones, maps, part, measured):
             part[bone] = name
 
 
-def _finger_runs(w_f, length):
-    """Detect 4 separated finger clusters along the palm-across axis in the distal finger band."""
-    w_lo, w_hi = float(w_f.min()), float(w_f.max())
-    span = w_hi - w_lo
-    if span < 0.12 * length:
-        return None, None
-    bins = max(24, min(96, int(np.ceil(span / max(0.008 * length, 1e-4)))))
-    hist, edges = np.histogram(w_f, bins=bins, range=(w_lo, w_hi))
-    peak = float(np.percentile(hist[hist > 0], 75)) if np.any(hist > 0) else 0.0
-    if peak < 2.0:
-        return None, None
-    for frac in (0.12, 0.22, 0.32):
-        occ = hist >= max(2.0, frac * peak)
-        padded = np.concatenate([[False], occ, [False]])
-        cuts = np.flatnonzero(padded[1:] != padded[:-1])
-        runs = [(int(a), int(b) - 1) for a, b in zip(cuts[::2], cuts[1::2]) if hist[a:b].sum() >= 6]
-        if len(runs) == 4:
-            return runs, edges
-    return None, None
-
-
 def hand_geometry(body, wrist, tip, side):
-    """Measure palm plane (across, dorsal), dorsal arch, and separated 5-finger shafts when present."""
+    """Estimate the fallback palm plane and dorsal arch before testing for separated digits."""
     vec = tip - wrist
     length = float(np.linalg.norm(vec))
     if length < 1e-4:
@@ -152,7 +135,7 @@ def hand_geometry(body, wrist, tip, side):
     hmask = (u >= 0.04 * length) & (u <= 1.04 * length) & (pdist <= 0.78 * length)
     if int(np.count_nonzero(hmask)) < 24:
         return None
-    u_h, perp_h, pts_h = u[hmask], perp[hmask], body.points[hmask]
+    u_h, perp_h = u[hmask], perp[hmask]
     palm_m = (u_h >= 0.12 * length) & (u_h <= 0.52 * length)
     p_perp = perp_h[palm_m] if int(np.count_nonzero(palm_m)) >= 12 else perp_h
     centred = p_perp - p_perp.mean(axis=0)
@@ -167,47 +150,5 @@ def hand_geometry(body, wrist, tip, side):
     dorsal = side * np.cross(along, across)
     dorsal /= max(float(np.linalg.norm(dorsal)), 1e-12)
     k_band = (u_h >= 0.42 * length) & (u_h <= 0.56 * length)
-    arch = float(np.median((pts_h[k_band] - wrist) @ dorsal)) if int(np.count_nonzero(k_band)) >= 6 else 0.0
-    # Detect separated 4 fingers past the inter-finger webbing (0.65..0.90 L).
-    f_band = (u_h >= 0.65 * length) & (u_h <= 0.90 * length)
-    fingers = None
-    if int(np.count_nonzero(f_band)) >= 32:
-        w_f = (pts_h[f_band] - wrist) @ across
-        runs, edges = _finger_runs(w_f, length)
-        if runs is not None:
-            all_w = (pts_h - wrist) @ across
-            all_d = (pts_h - wrist) @ dorsal
-            fingers = {}
-            idx_edge = edges[runs[0][0]]
-            for digit, (a, b) in zip(("INDEX", "MIDDLE", "RING", "PINKY"), runs):
-                lo_e, hi_e = edges[a], edges[b + 1]
-                cm = (u_h >= 0.50 * length) & (all_w >= lo_e) & (all_w <= hi_e)
-                if int(np.count_nonzero(cm)) < 6:
-                    continue
-                c_u = u_h[cm]
-                w_c = float(np.median(all_w[cm]))
-                near_k = cm & (u_h <= 0.68 * length)
-                d_k = float(np.median(all_d[near_k])) if np.any(near_k) else arch
-                tip_u = float(np.percentile(c_u, 98))
-                t_sub = cm & (u_h >= tip_u - 0.06 * length)
-                d_t = float(np.median(all_d[t_sub])) if np.any(t_sub) else d_k
-                fingers[digit] = (
-                    wrist + 0.48 * length * along + w_c * across + d_k * dorsal,
-                    wrist + tip_u * along + w_c * across + d_t * dorsal,
-                )
-            # Thumb: cluster on the -across side beyond index outer edge.
-            tm = (u_h >= 0.05 * length) & (u_h <= 0.80 * length) & (all_w < idx_edge - 0.035 * length)
-            if int(np.count_nonzero(tm)) >= 12:
-                t_pts = pts_h[tm]
-                dist_w = np.linalg.norm(t_pts - wrist, axis=1)
-                far = t_pts[dist_w >= float(np.percentile(dist_w, 90))]
-                t_tip = np.median(far, axis=0)
-                t_dir = t_tip - wrist
-                t_dir /= max(float(np.linalg.norm(t_dir)), 1e-12)
-                t_proj = (t_pts - wrist) @ t_dir
-                near = t_pts[t_proj <= float(np.percentile(t_proj, 22))]
-                t_base = np.median(near, axis=0)
-                fingers["THUMB"] = (t_base, t_tip)
-            if len(fingers) < 4:
-                fingers = None
-    return {"across": across, "dorsal": dorsal, "arch": arch, "fingers": fingers}
+    arch = float(np.median(perp_h[k_band] @ dorsal)) if int(np.count_nonzero(k_band)) >= 6 else 0.0
+    return {"across": across, "dorsal": dorsal, "arch": arch, "fingers": None}

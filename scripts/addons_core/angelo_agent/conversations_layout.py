@@ -13,9 +13,9 @@ without a search is grouped by when each chat was last used, ``GROUPS``, in loca
 row but a note or a heading (``stops``).
 """
 
-import datetime
 import time
 
+from .ui_formats import local_date
 from .ui_text import iface_, n_
 
 MARGIN = 8
@@ -40,10 +40,10 @@ def shown_title(record):
 
 def group(updated, now):
     """The heading of a chat last used at ``updated`` (seconds), counted in local calendar days before ``now``."""
-    try:
-        days = (datetime.date.fromtimestamp(now) - datetime.date.fromtimestamp(updated)).days
-    except (OverflowError, OSError, ValueError, TypeError):
+    today, last_used = local_date(now), local_date(updated)
+    if today is None or last_used is None:
         return GROUPS[-1][1]
+    days = (today - last_used).days
     return next(label for limit, label in GROUPS if limit is None or days <= limit)
 
 

@@ -129,12 +129,14 @@ def validate(arguments):
 def _target(controller, arguments):
     """``(folder id, label, workspace)`` of the chat's working folder, or a ``Refusal`` said for the model. A worker's
     chat, on either path, is refused as every tool it can't run is (``worker_refusals``; S2)."""
-    from . import context_folder_host as host
+    from . import context_folder_host as host, policy_deny_read
     if host.worker_chat(controller):
         from . import worker_refusals
         worker_refusals.admit(TOOL, arguments)
     working = host.working(controller)
     if working is None:
+        if any(record["working"] and policy_deny_read.denies(record["path"]) for record in host.labels(controller)):
+            raise Refusal(policy_deny_read.TOOL_DENIED, code="READ_ONLY")
         raise Refusal(NO_WORKING, code=_code(NO_WORKING))
     named = arguments.get("folder")
     if named is not None and named != working["label"]:
@@ -144,6 +146,8 @@ def _target(controller, arguments):
         raise Refusal(UNKNOWN_FOLDER, code=_code(UNKNOWN_FOLDER))
     try:
         return working["id"], working["label"], host.working_workspace(controller, working)
+    except policy_deny_read.Denied:
+        raise Refusal(policy_deny_read.TOOL_DENIED, code="READ_ONLY") from None
     except ValueError:
         raise Refusal(NO_WORKING, code=_code(NO_WORKING)) from None
 
@@ -151,16 +155,20 @@ def _target(controller, arguments):
 def said(error):
     """The model's sentence for a refusal: the tool's own as it is, anything a lower layer raised as one sentence that
     names no file-tool internals (break-it NIT: "Snapshot storage ...")."""
+    from . import policy_deny_read
+    if isinstance(error, policy_deny_read.Denied):
+        return policy_deny_read.TOOL_DENIED
     return str(error) if isinstance(error, Refusal) else ELSEWHERE
 
 
 def _code(text):
     """The closed refusal code of one of this tool's refusals (``refusal_codes``): never UNKNOWN, which would read as a
     change that may have happened and hold the request's other edits."""
+    from . import policy_deny_read
     return {REFERENCE_ONLY: "OWNERSHIP", INSIDE_REFERENCE: "OWNERSHIP", NO_WORKING: "UNSUPPORTED",
             NO_PUBLISH: "UNSUPPORTED", TOO_MANY: "LIMIT_EXCEEDED", CHANGED: "STALE_CONTEXT",
             SWITCHED: "STALE_CONTEXT", ASKS: "OWNERSHIP", ASKS_CONFIG: "OWNERSHIP",
-            NOT_ALLOWED: "READ_ONLY"}.get(text, "VALIDATION")
+            NOT_ALLOWED: "READ_ONLY", policy_deny_read.TOOL_DENIED: "READ_ONLY"}.get(text, "VALIDATION")
 
 
 def refused(text):
@@ -180,6 +188,8 @@ def precondition(controller, call):
         return folder_id, workspace.signature(check_path(call.arguments["path"]))
     except RefusalError:
         raise   # Its own refusal, or a worker's chat's (worker_refusals): coded, path-free, nothing ran.
+    except files.policy_deny_read.Denied:
+        raise refused(files.policy_deny_read.TOOL_DENIED) from None
     except PermissionError:   # C refused the place (its message holds the path).
         raise refused(NOT_ALLOWED) from None
     except OSError as error:   # Never the error's file name: it is a path on the person's disk.
@@ -239,6 +249,9 @@ def run(controller, call):
     except RefusalError as error:   # Its own refusal (Refusal), or a worker's chat's (worker_refusals): coded.
         from .refusal_codes import refusal_code
         return {"error": str(error)[:500], "error_code": refusal_code(error), "written": False, "scene_changed": False}
+    except files.policy_deny_read.Denied:
+        return {"error": files.policy_deny_read.TOOL_DENIED, "error_code": "READ_ONLY", "written": False,
+                "scene_changed": False}
     except PermissionError:   # C refused the place: said as such, never with its path, which C's message holds.
         return {"error": NOT_ALLOWED, "error_code": _code(NOT_ALLOWED), "written": False, "scene_changed": False}
     except OSError as error:   # Never the error's file name: it is a path on the person's disk.

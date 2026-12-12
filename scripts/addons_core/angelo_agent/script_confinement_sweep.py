@@ -380,24 +380,27 @@ def native_python_sweep(package, installed_file):
 
 
 def blender_sweep(bpy, defer, is_agent_function, widening=(), widens=None, preferences=None, package=None,
-                  protective=(), resync=None, protecting_now=None):
+                  protective=(), resync=None, protecting_now=None, trusted_packages=()):
     """(begin, end) for Blender's places: ``bpy.app.handlers`` lists, ``bpy.app.driver_namespace``, texts that run at
     load, and the widening Angelo settings (``preferences()`` gives them): ``widening`` widen as ``widens`` says,
     ``protective`` ones (Strict script protection) widen when they turn off, so one a run turned off is put back on;
     while one of them is on at the run's start, a setting whose RNA definition changed is reported (C refuses that to a
     script) and ``resync()`` runs last. With every protective setting off (the default), the run reads no definition
     and re-syncs nothing: those reads cost every script measurably (Ruling 17: the macOS bench, 2026-11-22).
-    A handler that is a function of Angelo's own ``package`` is left as it is (Angelo's code added it)."""
+    A handler that is a function of Angelo's own ``package`` (or ``trusted_packages``) is left as it is (Angelo's code
+    added it)."""
     _list, _dict, _id, _getattr, _setattr, _hash, _callable = list, dict, id, getattr, setattr, hash, callable
-    _isinstance, _str, _Exception, _enumerate, list_type = isinstance, str, Exception, enumerate, list
+    _isinstance, _str, _Exception, _enumerate, list_type, _any = isinstance, str, Exception, enumerate, list, any
     handlers = bpy.app.handlers
     names = [name for name in dir(handlers) if not name.startswith("_")
              and _isinstance(_getattr(handlers, name, None), list_type)]
+    trusted = tuple(pkg for pkg in ((package,) if package is not None else ()) + tuple(trusted_packages) if pkg)
 
     def angelo_function(item):
         module = _getattr(item, "__module__", None)
-        return (package is not None and _isinstance(module, _str) and (module == package or module.startswith(
-            package + ".")) and _getattr(item, "__code__", None) is not None and not is_agent_function(item))
+        return (bool(trusted) and _isinstance(module, _str) and
+                _any(module == pkg or module.startswith(pkg + ".") for pkg in trusted) and
+                _getattr(item, "__code__", None) is not None and not is_agent_function(item))
 
     def texts_now():
         found = {}

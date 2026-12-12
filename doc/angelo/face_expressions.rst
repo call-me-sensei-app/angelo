@@ -83,7 +83,7 @@ with your own click on the card's button.
    where each landmark was proposed and how (``status``), how the way the face looks was chosen (``facing``: the
    chosen side's evidence and the other's, their margin, whether a standing body's feet decided it and whether the
    head's own symmetry set the axis; None when the axis was given), how the eyes were read (``eyes``: openings,
-   eyeballs, lids with the bulge's height in eye spacings, or proportion), what the person confirmed (``confirmed``,
+   eyeballs, recessed sockets, lids with the bulge's height in eye spacings, or proportion), what the person confirmed (``confirmed``,
    below) and its ``doubts`` (``face_rig_trust``): a required landmark placed by proportion, feet and face that
    disagree, an unclear side (margin under 0.5, one feature's worth, with no feet), eyes read from lid bulges under
    0.05 eye spacings (about 3 mm), and what is only unchecked: a way the face looks that was given (Face Looks
@@ -218,18 +218,23 @@ Parts
 ``face_rig_parts.classify`` runs on the confirmed markers, so a part is an eyeball only when it is round about the eye
 marker's own place, never because a round pair was found somewhere on the head (the lesson of the 2.1.0 rigging face
 review, where decoy round pairs won silently): a loose part whose least-squares sphere is centred within 0.45 radii of
-an eye marker, its points within 12 % of the radius, sized 0.08-0.45 eye spacings (an iris or cornea shell on the same
-centre joins it). The loose part nearest the TONGUE marker is the tongue. Any other loose part inside the mouth is
+an eye marker, its points within 12 % of the radius, sized 0.08-0.50 eye spacings. A shallow cornea cap can follow
+a matching globe at the marker. The loose part nearest the TONGUE marker is the tongue. Any other loose part inside the mouth is
 rigid (teeth, gums): it moves whole with the jaw below the mouth line and never with lip shapes. Everything else is
-skin; loose lashes and brows follow the skin's weights. The largest part is always skin. Lid edges are measured from
-the eye openings when the mesh has them.
+skin. Loose lashes and brows follow the skin's weights. The largest part is always skin.
+
+Each eye uses its own measured radius. On heads with no open edge around the eye, the finder looks for a paired
+outline where the skin turns into the sockets. The blink measures the visible gap between upper and lower lids
+in cross-sections through each eye. If that gap is ambiguous, the lids use the estimated opening. Check both
+half and full blinks, especially on low-resolution heads or eyes with separate corneas.
 
 The 52 shapes
 -------------
 
 ``face_rig_shapes.generate`` returns each shape's offsets at full strength. The jaw turns about its hinge (``jawOpen``,
 0.40 rad at 1) over the region below the mouth line, read from the side about the hinge so the line runs on to it,
-fading under the chin and at the ears; ``jawLeft``/``Right``/``Forward`` slide that region; ``mouthClose`` undoes
+fading under the chin and at the ears. On skin, this fade runs diagonally towards the hinge to keep
+the collar still on short necks. ``jawLeft``/``Right``/``Forward`` slide that region. ``mouthClose`` undoes
 ``jawOpen``'s travel on the lower lip. Lids turn about the eye's centre (so they slide over the eyeball and never sink
 into it): a blink meets a quarter of the way up the opening. Eyeballs turn whole about their centres for ``eyeLook*``
 (0.42 rad up/down, 0.60 rad in/out) with the lids following a little. Lips, corners, cheeks, brows and nose move by
@@ -240,13 +245,12 @@ Keys are added relative to the mesh's reference key, value 0, range 0-1. The Key
 unchanged (``replace_own``; ``replace_edited`` for sculpted ones too) and never a key the person made with an ARKit
 name (Ownership, above). The face's Key holds the last run's checks and notes (``angelo_face_checks``, JSON).
 
-Joined lips (no mouth opening in the mesh, ``face_rig_parts.mouth_open``) are opened by stretching: the jaw blends
-over the lips' height across their meeting line (a crisp split of joined lips makes a flat panel); a mouth with an
-opening parts at the line. The jaw's slides (forward, left, right) always blend over the lips' height, so joined lips
-shear without folding. Lids move as a monotonic remap of each point's angle about the eye's side-to-side axis: each
-lid squeezes toward a meeting line and its travel fades beyond its edge over at least twice the travel, so no point
-overtakes its neighbour and lids fold nothing, open eyes or closed (a closed eye's surface is squeezed to no less
-than 8 % of its span).
+An open boundary or two lip surfaces that connect at the corners allow the lips to part. On heads with a mouth
+cavity, the finder follows each surface into the fold. The lower lip follows the jaw while the upper lip stays
+on the face. The motion blends out at the corners. If the mouth is a single continuous patch, the jaw stretches
+that skin over a wider band. Face Expressions never cuts the mesh. Jaw slides blend over the lips' height.
+Lid travel fades beyond the measured edge. For an estimated opening, a full blink keeps at least 8 % of the
+original angular span to reduce folding.
 
 A Mirror modifier is refused (apply it first: a mirrored half-face would copy Left shapes onto the Right), as is a mesh
 in Edit Mode.

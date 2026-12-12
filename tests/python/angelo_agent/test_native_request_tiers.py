@@ -63,7 +63,7 @@ class FoldTests(unittest.TestCase):
         requests = [request(250_000, read=240_000), request(300_000, read=280_000, write=5_000),
                     request(600_000, read=550_000)]
         usage = dict(request_tiers.summed(requests), requests=3, turns=1, above_step=request_tiers.fold(requests))
-        for model in (SOL, "gpt-6.2-astra", "claude-haiku-5-5", "grok-4.7", "grok-4.6", "claude-opus-5-5",
+        for model in (SOL, "gpt-6.3-astra", "gpt-6.2-astra", "claude-haiku-5-5", "grok-4.7", "grok-4.6", "claude-opus-5-5",
                       "MiniMax-M4", "MiniMax-M3", "kimi-k3.1-pro", "k3.1-pro", "kimi-k3", "k3"):
             with self.subTest(model=model):
                 expected = round(usd(requests, model), 4)

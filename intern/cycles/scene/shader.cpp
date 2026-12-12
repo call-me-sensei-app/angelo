@@ -306,6 +306,7 @@ void Shader::set_graph(unique_ptr<ShaderGraph> &&graph_)
 
   /* assign graph */
   graph = std::move(graph_);
+  cached_svm_nodes.clear();
 
   /* Store info here before graph optimization to make sure that
    * nodes that get optimized away still count. */
@@ -895,6 +896,9 @@ uint64_t ShaderManager::get_kernel_features(Scene *scene)
 
     /* Gather requested features from all the nodes from the graph nodes. */
     kernel_features |= get_graph_kernel_features(shader->graph.get());
+    if (shader->has_surface_transparent) {
+      kernel_features |= KERNEL_FEATURE_TRANSPARENT;
+    }
     ShaderNode *output_node = shader->graph->output();
     if (output_node->input("Displacement")->link != nullptr) {
       kernel_features |= KERNEL_FEATURE_NODE_BUMP;

@@ -105,6 +105,9 @@ ALLOWED = {
     ("pixel_art_ui", "CardActions.export"): ("the Pixel Art card's Export… opens the export's save browser "
                                              "(INVOKE_DEFAULT, no path): the file is the person's pick, which the "
                                              "operator checks itself (pixel_art_export.export, require_writable)"),
+    ("garment_studio_ui", "Live.apply"): ("Garment Studio card's Export Pattern and Export Wrinkles buttons open "
+                                          "save browsers (INVOKE_DEFAULT, no path): the chosen path is checked by "
+                                          "each export operator itself (require_writable)"),
     ("cloth_refit_ui", "_invoke_op"): ("bpy.ops.angelo.cloth_refit_export saves in-scene Shape Keys, body shape-key "
                                        "drivers, and toggle/Mask setup on Blender objects; it takes no filesystem "
                                        "path and writes no file"),

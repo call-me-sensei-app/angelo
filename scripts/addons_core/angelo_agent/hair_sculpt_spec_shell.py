@@ -1,12 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Multi-view silhouette-fitted continuous sculpted hair shells for Angelo 2.4.0.
-
-Builds watertight, Genshin-bar sculpted shells (L1 fitted scalp with exact hairline spikes,
-L3 closed rear inner volume, L4 continuous curved bob shell) directly from calibrated N-view
-(4/6/8-view) silhouette masks over the character's bare head — with zero holes, zero vertical
-zebra gaps, zero anatomy hits, subtle vertical strand-fluting, and clean root->tip Hair flow UVs.
-"""
+"""Fit closed scalp and volume shells to calibrated silhouettes around a bare head."""
 
 import json
 import math
@@ -60,7 +54,7 @@ def _is_occluded(pack, pt, anatomy_bvh, tol_m=0.0025):
     return loc is not None and hit_d < (depth - tol_m)
 
 
-def _sample_view_data(spec, base_dir, lname, cams, scene, img_w, img_h, explicit_masks=None):
+def _sample_view_data(spec, base_dir, lname, cams, scene, img_w, img_h, explicit_masks, warnings, fallback):
     base = Path(base_dir)
     refs = spec.get('review_references') or spec.get('references') or {}
     m_map = explicit_masks or refs.get('isolated_masks', {}).get(lname, {})
@@ -72,6 +66,11 @@ def _sample_view_data(spec, base_dir, lname, cams, scene, img_w, img_h, explicit
         m = _load_mask_alpha(p, img_w, img_h)
         sdf, nx, ny = mask_sdf_jfa_2d(m)
         views[v] = {'pack': _cam_ortho_pack(cams[v], scene, img_w, img_h), 'mask': m, 'sdf': sdf, 'nx': nx, 'ny': ny, 'empty': int(m.sum()) <= 10}
+    if warnings is not None and len(warnings) < 8:
+        missing = [v for v in m_map if v in cams and v not in views]
+        if missing or not views:
+            warnings.append({'layer': lname, 'missing_views': missing[:8], 'loaded_count': len(views),
+                             'fallback': None if views else fallback})
     return views
 
 
@@ -128,9 +127,9 @@ def _clamp_anatomy(pt, center, anatomy_bvh, min_clear_m):
 
 
 def build_silhouette_scalp_shell(
-    head_obj, cfg, spec, base_dir, cams, scene, depsgraph, *, anatomy_bvh=None, track_id=None, link_to_scene=True,
+    head_obj, cfg, spec, base_dir, cams, scene, depsgraph, *, anatomy_bvh=None, track_id=None,
+    link_to_scene=True, mask_warnings=None,
 ):
-    """Build L1 fitted scalp cap whose 360-deg hairline rim & thickness match calibrated N-view Sheet 2 masks."""
     import bmesh
     from mathutils import Vector
     from . import hair_sculpt_collision as hcoll, hair_sculpt_core as core
@@ -140,7 +139,7 @@ def build_silhouette_scalp_shell(
     head_bvh = hcoll.build_combined_world_bvh([head_obj], depsgraph)
     ray_r, lname = max(rx, ry, rz) * 2.5, cfg.get('layer', 'L1_Scalp')
     img_w, img_h = int(spec.get('img_w', 512)), int(spec.get('img_h', 512))
-    views = _sample_view_data(spec, base_dir, lname, cams, scene, img_w, img_h, cfg.get('mask_views'))
+    views = _sample_view_data(spec, base_dir, lname, cams, scene, img_w, img_h, cfg.get('mask_views'), mask_warnings, 'fitted_scalp')
     if not views:
         from . import hair_sculpt_spec_geom as sgeom
         return sgeom.build_fitted_scalp_cap(head_obj, cfg, scene, depsgraph, anatomy_bvh=anatomy_bvh, track_id=track_id, link_to_scene=link_to_scene)
@@ -281,9 +280,9 @@ def build_silhouette_scalp_shell(
 
 
 def build_silhouette_volume_shell(
-    head_obj, lay, shell_cfg, spec, base_dir, cams, scene, depsgraph, *, anatomy_bvh=None, track_id=None, link_to_scene=True,
+    head_obj, lay, shell_cfg, spec, base_dir, cams, scene, depsgraph, *, anatomy_bvh=None, track_id=None,
+    link_to_scene=True, mask_warnings=None,
 ):
-    """Build a watertight sculpted continuous hair volume shell (L3/L4) fitted to N-view Sheet 2 masks."""
     import bmesh
     from mathutils import Vector
     from . import hair_sculpt_core as core
@@ -292,7 +291,7 @@ def build_silhouette_volume_shell(
     center, (rx, ry, rz) = Vector(frame['center']), frame['radii']
     lname = lay['name']
     img_w, img_h = int(spec.get('img_w', 512)), int(spec.get('img_h', 512))
-    views = _sample_view_data(spec, base_dir, lname, cams, scene, img_w, img_h, shell_cfg.get('mask_views'))
+    views = _sample_view_data(spec, base_dir, lname, cams, scene, img_w, img_h, shell_cfg.get('mask_views'), mask_warnings, 'skipped_shell')
     if not views:
         return None
 

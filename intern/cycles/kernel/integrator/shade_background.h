@@ -114,7 +114,9 @@ ccl_device_inline ShaderEvalResult integrate_background(
   }
 
 #ifdef __MNEE__
-  if (INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_CULL_LIGHT_CONNECTION) {
+  if ((kernel_data.kernel_features & KERNEL_FEATURE_MNEE) &&
+      (INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_CULL_LIGHT_CONNECTION))
+  {
     if (kernel_data.background.use_mis) {
       for (int lamp = 0; lamp < kernel_data.integrator.num_lights; lamp++) {
         /* This path should have been resolved with mnee, it will
@@ -169,6 +171,11 @@ ccl_device_inline ShaderEvalResult integrate_background(
 ccl_device_inline ShaderEvalResult integrate_sun_lights(
     KernelGlobals kg, IntegratorState state, ccl_global float *ccl_restrict render_buffer)
 {
+  /* Distant lights are exactly suns and backgrounds. */
+  if (kernel_data.integrator.num_distant_lights == kernel_data.integrator.num_background_lights) {
+    return SHADER_EVAL_OK;
+  }
+
   const float3 ray_D = INTEGRATOR_STATE(state, ray, D);
   const float ray_time = INTEGRATOR_STATE(state, ray, time);
   const int lamp_offset = integrator_shade_background_cache_miss_get_resume_offset(state);
@@ -209,7 +216,9 @@ ccl_device_inline ShaderEvalResult integrate_sun_lights(
 #endif
 
 #ifdef __MNEE__
-    if (INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_CULL_LIGHT_CONNECTION) {
+    if ((kernel_data.kernel_features & KERNEL_FEATURE_MNEE) &&
+        (INTEGRATOR_STATE(state, path, mnee) & PATH_MNEE_CULL_LIGHT_CONNECTION))
+    {
       /* This path should have been resolved with mnee, it will
        * generate a firefly for small lights since it is improbable. */
       if (klight->use_caustics) {

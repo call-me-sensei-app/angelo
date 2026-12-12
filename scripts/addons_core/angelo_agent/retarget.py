@@ -46,7 +46,7 @@ import time
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from . import ik_controls, retarget_feet, rig_drive, rig_pose_write, rig_twist, skeleton_profiles, timer_jobs
+from . import ik_controls, retarget_feet, rig_auto_limits, rig_drive, rig_pose_write, rig_twist, skeleton_profiles, timer_jobs
 from .wrapped_op_cost import frame_check
 from .game_rig import role_map
 from .rig_edit import RigError, frames, scene_time, set_time, top_above, use_action
@@ -324,6 +324,7 @@ def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, 
     twist_held, twist_frames = set(), {}   # {role: the frames its request was held on}
     # Read back even when no control moves them (listed in "unpaired"): what the rig does.
     twist = rig_twist.Prepared(target, body_roles, twist_ranges, write={r for r, _, _ in pairs}, verify=checking)
+    hinges = rig_auto_limits.retarget_hinges(target, body_roles) if limits else ()
     read = rig_pose_write.PlainPoses(source) if rig_pose_write.PlainPoses.plain(source) else None
     yield
     s_feet = {s_roles[side + part] for side in ("Left", "Right") for part in ("Foot", "Toes")   # Ankles and balls.
@@ -366,6 +367,7 @@ def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, 
                     desired[t_name] = local
                 else:
                     desired[t_name] = ("rotation", local)
+            rig_auto_limits.fit_hinges(hinges, desired)
             held = rig_twist.clamp_desired(twist, desired)   # The request shaped; the rig read back below.
             for role in held:
                 twist_held.add(role)

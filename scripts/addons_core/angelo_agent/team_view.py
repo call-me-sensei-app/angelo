@@ -170,5 +170,14 @@ def org_policy(value):
     if value.get("externalApps") is not None:   # The apps it allows; anything but a list of known ids narrows.
         from .app_policy import parse_apps
         policy["externalApps"] = parse_apps(value["externalApps"])[0]
+    if value.get("deniedReadFolders") is not None:
+        from .policy_values import _denied_folders
+        folders, unusable = _denied_folders(value["deniedReadFolders"])
+        policy["deniedReadFolders"] = folders
+        if unusable or value.get("deniedReadFoldersInvalid") is True:
+            policy["deniedReadFoldersInvalid"] = True
+    elif value.get("deniedReadFoldersInvalid") is True:
+        policy["deniedReadFolders"] = []
+        policy["deniedReadFoldersInvalid"] = True
     policy["adminContact"] = admin_contact(value.get("adminContact"))
     return policy

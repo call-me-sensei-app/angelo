@@ -860,9 +860,12 @@ def test_declarative_spec_runner_scalp_stroke_curl_and_audit():
     win = bpy.context.window
     binds = _bind(win, ("ProgHead", "ProgEar", "ProgFront"))
     prog_spec = {
+        "silhouette_fairing": {"max_shift_mm": 3.0, "range_v": [0.15, 1.0]},
         "img_w": 256, "img_h": 256,
-        "material": {"highlight_mode": "anime_comb", "base_rgb": [0.12, 0.06, 0.04], "shadow_rgb": [0.05, 0.02, 0.015], "highlight_rgb": [0.42, 0.25, 0.18]},
-        "scalp_cap": {"layer": "L1_Scalp", "clearance_mm": 2.0, "thickness_mm": 1.0},
+        "material": {"highlight_mode": "anime_comb", "base_rgb": [0.12, 0.06, 0.04], "shadow_rgb": [0.05, 0.02, 0.015], "highlight_rgb": [0.42, 0.25, 0.18],
+                     "edge_ink_strength": 0.8, "edge_ink_width": 0.06},
+        "scalp_cap": {"layer": "L1_Scalp", "clearance_mm": 2.0, "thickness_mm": 1.0,
+                      "mode": "silhouette_shell", "mask_views": {"000": "_missing_test_scalp.png"}},
         "tie_anchors": [{
             "id": "high_tie",
             "center_xyz": [0.0, 0.08, 0.18],
@@ -874,10 +877,25 @@ def test_declarative_spec_runner_scalp_stroke_curl_and_audit():
             "locks": [{
                 "id": "P_L5_01", "view": "000", "profile": "DIAMOND",
                 "center_px": [[128, 52], [122, 118], [126, 174]], "widths_px": [20, 16, 2],
+            }, {
+                # A horizontal lock has vertical width. On a fresh widescreen stage this
+                # 26 px lock exceeds the 32 px cap unless the square spec sets the frame.
+                "face_view": {"view": "000", "strength": 0.75},
+                "id": "P_Cross", "view": "000", "mode": "spline_3d", "seat_root": False,
+                "points_xyz": [[-0.06, -0.13, 0.12], [0, -0.13, 0.12], [0.06, -0.13, 0.12]],
+                "widths_px": [26, 26, 0], "silhouette_fairing": False,
+            }, {
+                "prong_widths_mm": [24, 18, 10, 0],
+                "id": "P_Sheet", "mode": "sculpted_sheet", "samples_v": 12,
+                "strands": [
+                    {"points_xyz": [[x, 0.09, 0.20], [x, 0.13, 0.12], [x + 0.025, 0.13, 0.08],
+                                    [x + 0.01, 0.12, 0.07], [x - 0.015, 0.12, 0.09]]}
+                    for x in (-0.016, 0.016)
+                ],
             }],
         }],
     }
-    pres = _commit_program(win, {
+    program = {
         "mode": "APPLY",
         "read_set": [binds["ProgHead"], binds["ProgEar"], binds["ProgFront"]],
         "write_set": [],
@@ -894,18 +912,54 @@ def test_declarative_spec_runner_scalp_stroke_curl_and_audit():
                 "alias": "phsr",
             },
         }],
-    })
+    }
+    sgeom.store_spec_in_blend({"head_object": "EarlierBuild"}, "old")
+    objects_before = set(bpy.data.objects.keys())
+    meshes_before = set(bpy.data.meshes.keys())
+    preview = _commit_program(win, dict(program, mode="PREVIEW"))
+    check(f"staged_hair_spec_preview ({preview.get('error')})", preview.get("status") == "preview")
+    check("preview_released_hair_and_sheet",
+          set(bpy.data.objects.keys()) == objects_before and set(bpy.data.meshes.keys()) == meshes_before)
+    pres = _commit_program(win, program)
     check(f"staged_hair_spec_committed ({pres.get('status')}: {pres.get('error')})", pres.get("status") == "committed")
     root = bpy.data.objects.get("ProgHairSpecRoot")
     check("staged_hair_spec_root_and_children_with_accessory",
-          root is not None and len(root.children) == 3 and any(c.get("angelo_hair_accessory") for c in root.children))
+          root is not None and len(root.children) == 5
+          and any(c.get("angelo_hair_accessory") for c in root.children)
+          and any(c.get("angelo_spec_sheet") for c in root.children))
     check("staged_hair_spec_no_unused_worldz_cel_mat",
           not any(m.name.startswith("Angelo_Hair_Chestnut_Cel") for m in bpy.data.materials))
     check("staged_hair_spec_persisted_on_root",
           root is not None and sgeom.load_spec_from_blend(root)["layers"][0]["locks"][0]["id"] == "P_L5_01")
+    saved_spec = sgeom.load_spec_from_blend(root)
+    check("staged_hair_preserves_source_names",
+          saved_spec == dict(prog_spec, head_object="ProgHead", anatomy_colliders=["ProgHead", "ProgEar"],
+                             cameras={"000": "ProgFront"}))
+    sheet = next(c for c in root.children if c.get("angelo_spec_sheet"))
+    ink_nodes = {n.attribute_name for n in sheet.active_material.node_tree.nodes if n.type == "ATTRIBUTE"}
+    check("staged_hair_inks_only_the_split_sheet",
+          sheet.get("angelo_sheet_strands") == 2 and 0 < sheet.get("angelo_sheet_split") < 1
+          and {"angelo_sheet_strands", "angelo_sheet_split"} <= ink_nodes)
+    check("staged_hair_keeps_file_spec_separate", sgeom.load_spec_from_blend()["head_object"] == "EarlierBuild")
     op_out = (pres.get("operation_results") or [{}])[0]
     check("staged_hair_spec_zero_hits_and_open_edges",
           op_out.get("anatomy_intersecting_locks") == 0 and op_out.get("boundary_edges") == 0)
+
+    check("staged_hair_uses_reference_aspect", op_out["total_locks"] == 3
+          and op_out["layer_width_stats"]["L5_OuterBase"]["max_px"] <= 32)
+    check("missing_scalp_mask_reports_fallback", op_out["mask_warnings"] == [{
+        "layer": "L1_Scalp", "missing_views": ["000"], "loaded_count": 0, "fallback": "fitted_scalp",
+    }])
+    report = op_out["silhouette_fairing"]
+    check("fairing_staged_and_persisted",
+          report == preview["operation_results"][0]["silhouette_fairing"]
+          == json.loads(root["angelo_hair_spec_audit"])["silhouette_fairing"]
+          and sgeom.load_spec_from_blend(root)["silhouette_fairing"] == prog_spec["silhouette_fairing"])
+    check("fairing_reports_lock_and_sheet",
+          report["locks"] == 2 and report["strands"] == 3 and 0 < report["max_shift_mm"] <= 3.001
+          and report["worst_after_deg"] < report["worst_before_deg"]
+          and {m["id"] for m in report["worst"]} == {"P_L5_01", "P_Sheet"}
+          and "hard_gates" in op_out and "silhouette_smoothness" in op_out)
 
     # Verify swept-back hairline root anchor (ponytail/bun temple gather) stays flat & perpendicular to flow on BOTH sides!
     from angelo_agent import hair_sculpt_spec_parting as spart
@@ -920,6 +974,11 @@ def test_declarative_spec_runner_scalp_stroke_curl_and_audit():
         flow_u = (mid - rp).normalized()
         check(f"swept_hairline_root_perp_flow_{side_tag}", abs(u_vec.dot(flow_u)) < 0.35)
         check(f"swept_hairline_root_tangent_scalp_{side_tag}", abs(u_vec.dot(rf["n_mid"])) < 0.35)
+
+    bpy.ops.ed.undo_push(message="after hair spec")
+    bpy.ops.ed.undo()
+    check("staged_hair_spec_undo_releases_sheet_and_root",
+          set(bpy.data.objects.keys()) == objects_before and set(bpy.data.meshes.keys()) == meshes_before)
 
 
 test_inverted_normal_collider_pushes_outward()

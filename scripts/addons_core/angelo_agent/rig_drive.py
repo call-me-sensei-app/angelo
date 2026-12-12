@@ -232,6 +232,8 @@ def _switches(target, name, depth=12):
         if pb.parent:
             stack.append(pb.parent.name)
         for c in pb.constraints:
+            if getattr(c, "is_twist_posing_limit", False):
+                continue   # A range or its switch is never an IK/FK control to try or key.
             if getattr(c, "target", None) is target and getattr(c, "subtarget", ""):
                 stack.append(c.subtarget)
             fc = by_path.get('pose.bones["%s"].constraints["%s"].influence' % (

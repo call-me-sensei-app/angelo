@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Twist limits while the person poses by hand (doc/angelo/rigging.rst, "Twist limits"), opt-in.
+"""Twist limits while posing. On for new Rig from Markers rigs, opt-in for other rigs.
 
 Each marked bone (``rig_twist.marked``) whose parent is its role parent's bone (from the armature's whole role map,
 hips and clavicles included) and that inherits its parent's rotation gets a Limit Rotation in its Swing Twist (Y) mode
@@ -71,9 +71,10 @@ def _rigify_control(obj, def_bone):
 
 
 def _eligible_pairs(obj):
-    """([(target_bone, source_bone, role)], [bones skipped]): resolves direct bones on plain rigs and aligned FK
-    controls on Rigify rigs (driven from each marked ``DEF-*`` bone's twist properties)."""
+    """Resolve direct bones, Rigify FK controls or new auto-rig limb joints after the IK/FK blend.
+    Each entry is (target, property source, role). Also return the skipped bones."""
     from .game_rig import role_map
+    from .rig_auto_limits import LIMB, SWITCH
     marked = rig_twist.marked(obj)
     if not marked:
         return [], []
@@ -88,6 +89,11 @@ def _eligible_pairs(obj):
             continue
         if is_rigify and bone.startswith("DEF-"):
             ctrl = _rigify_control(obj, bone)
+            # For new auto-rigs use the joint after Rigify blends FK and IK. Its Y axis is
+            # the exact one read back for twist. Older and third-party rigs keep FK only.
+            org = "ORG-" + bone[4:]
+            if SWITCH in obj.keys() and bone[4:].rsplit(".", 1)[0] in LIMB and org in obj.pose.bones:
+                ctrl = org
             if ctrl is not None:
                 ok.append((ctrl, bone, role))
             else:
@@ -171,6 +177,7 @@ def _variable(driver, obj, bone, name, key, fallback):
 def _drive(obj, bone, c):
     """Give ``c`` each of this feature's drivers it lacks: one it has, however made or edited, is the person's to keep
     and is never rewritten (no released version made other bindings: the feature is new in 2.2.0)."""
+    from . import rig_auto_limits
     have = {f.data_path for f in (obj.animation_data.drivers if obj.animation_data else ())}
     for prop, key, expression, fallback in DRIVEN:
         if c.path_from_id(prop) in have:
@@ -180,6 +187,9 @@ def _drive(obj, bone, c):
         _variable(driver, obj, bone, "v", key, fallback)
         for name, guard_key, guard_fallback in GUARDS.get(prop, ()):
             _variable(driver, obj, bone, name, guard_key, guard_fallback)
+        if prop == "influence" and rig_auto_limits.SWITCH in obj.keys():
+            rig_auto_limits.variable(driver, obj)
+            driver.expression = "active and " + expression
 
 
 def _make(obj, bone, source=None):

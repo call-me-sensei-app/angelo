@@ -16,7 +16,8 @@ from .ui_text import n_
 GROUPS = ((CODING, n_("Coding agents"), n_("Models that operate Angelo through the native agent runtime")),
           (GENAI, n_("Media generation"), n_("Image, 3D and video providers used by Media Studio and Generation Flows")))
 PROVIDER_NAMES = {"OPENAI": "OpenAI", "ANTHROPIC": "Anthropic", "XAI": "Grok / xAI",
-                  "MINIMAX": "MiniMax", "KIMI": "Kimi / Moonshot", "GOOGLE": "Google Gemini",
+                  "MINIMAX": "MiniMax", "KIMI": "Kimi / Moonshot", "DEEPSEEK": "DeepSeek",
+                  "QWEN": "Qwen / Alibaba", "GOOGLE": "Google Gemini",
                   "BYTEPLUS": "BytePlus", "TRIPO": "Tripo", "MESHY": "Meshy", "FAL": "fal",
                   "ALIBABA": "Alibaba Model Studio", "HIGGSFIELD": "Higgsfield",
                   "SCENARIO": "Scenario", "MAGNIFIC": "Magnific", "ENDPOINT": "Organization endpoint"}
@@ -27,7 +28,9 @@ SPECS = dict(BASE_SPECS)
 # default, so it never runs on Codex's generic fallback (10 KB of tool output, generic shell and patch tools). Gemini 4
 # Neon: the same Gemini 4 API as Carbon, "no request schema changes" (Google, 2026-11-23); the pinned runtime's
 # Gemini wire lists Carbon alone (fork 6077550be47, model-provider/src/gemini/models.json).
-RUNTIME_ENTRY_LIKE = {"gemini-4-neon": "gemini-4-carbon"}
+# Both Astra versions use code mode and Responses Lite with the same text/image tool layout and window.
+# This copies runtime metadata only. The model ID sent to the provider always stays the selected one.
+RUNTIME_ENTRY_LIKE = {"gemini-4-neon": "gemini-4-carbon", "gpt-6.3-astra": "gpt-6.2-astra"}
 
 
 def registry_model(identity):
@@ -96,11 +99,12 @@ _TEAM_ROUTES = (
 # model's input budget from model_profiles (922,000 for every GPT-6 model). Codex caps it at its catalog's
 # max_context_window (872,000 for every GPT-6 model in codex-cli 0.171.0's models-manager/models.json, as in
 # 0.169.1), so it compacts before the API's input limit.
-# A Codex without the model in its bundled catalog runs it on the generic fallback (no code mode): the team
-# route needs a runtime whose bundled catalog lists the model (gpt-6.2-*: codex-cli 0.169.1 and later).
+# The team route uses RUNTIME_ENTRY_LIKE when the bundled catalog lacks a newer model.
 _CODEX_TEAM_MODELS = (
     _model("gpt-6.2-sol", "GPT-6.2 Sol", efforts=("low", "medium", "high"), images=True,
            context=_PROFILES["gpt-6.2-sol"]["context_window"], default=True),
+    _model("gpt-6.3-astra", "GPT-6.3 Astra", efforts=("low", "medium", "high", "xhigh", "max"), images=True,
+           context=_PROFILES["gpt-6.3-astra"]["context_window"]),
     _model("gpt-6.2-astra", "GPT-6.2 Astra", efforts=("low", "medium", "high"), images=True,
            context=_PROFILES["gpt-6.2-astra"]["context_window"]),
     _model("gpt-6.1-sol", "GPT-6.1 Sol", efforts=("low", "medium", "high"), images=True,

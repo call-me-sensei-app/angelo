@@ -15,8 +15,32 @@ side of the benchmark harness. The general runtime boundary is in
 Model IDs
 =========
 
-The shipped Astra and Sol are GPT-6.2 from Angelo 2.1.0 (OpenAI released them
-on 2026-11-17; coordinator's ruling 2026-11-18): ``gpt-6.2-astra`` (display
+GPT-6.3 Astra (``gpt-6.3-astra``) is a separate choice. A saved GPT-6.2 Astra
+chat keeps its model and thread. GPT-6.2 Sol remains the team default.
+
+* On personal ChatGPT and OpenAI API connections, use **Refresh models**.
+  The picker follows the runtime's ``model/list``, including effort choices,
+  images and the optional Fast tier. For ChatGPT, OpenAI requires Codex
+  0.177.1 or later and account access
+  (https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex).
+  Angelo 2.5.0 bundles Codex 0.177.3 with the Angelo patches. A normal
+  launch supports Astra 6.3 when the connected account offers it. No
+  separate Codex installation or runtime override is required.
+* Team OpenAI and mapped Responses endpoints have no account catalog.
+  A native 6.3 entry wins. When the runtime lists only 6.2 Astra,
+  ``endpoint_catalog.entry`` takes its code mode, Responses Lite, tool
+  truncation and context limits for 6.3. The request carries the selected
+  6.3 ID or the endpoint's alias. The runtime caps the extended window at
+  872,000 tokens, of which 95% are usable. Test connection uses the same
+  tool layout. The loopback test in ``test_native_codex_context_window.py``
+  exercises a tool call and its result on the pinned runtime.
+* The `GPT-6.3 Astra model page <https://developers.openai.com/api/docs/models/gpt-6.3-astra>`_
+  (checked 2026-12-12) gives the same input and output limits, standard
+  text prices, 30-minute cache rates and long-context step as 6.2 Astra
+  below. Angelo uses text and image input with fixed effort. Audio input
+  and persistent reasoning are outside this chat path.
+
+The 6.2 benchmark pair introduced in Angelo 2.1.0 is ``gpt-6.2-astra`` (display
 "GPT-6.2-Astra") and ``gpt-6.2-sol`` ("GPT-6.2-Sol"), both ``visibility:
 list``. GPT-6 Astra and GPT-6.1 Sol stay selectable while OpenAI serves them.
 Facts, each from OpenAI's own pages (read 2026-11-18, windows re-read 2026-11-20):
@@ -43,10 +67,8 @@ Facts, each from OpenAI's own pages (read 2026-11-18, windows re-read 2026-11-20
   6.2 models first in rust-v0.169.1, with ``minimal_client_version`` 0.166.0
   and ``max_context_window`` 872,000 (Codex caps ``model_context_window``
   there; rust-v0.171.0's catalog has the same cap for every GPT-6 model). A
-  subscription's server catalog may offer them to 0.166; a team
-  connection, the OpenAI API mode and a custom endpoint mapped to them read
-  the bundled catalog, so they need 0.169.1 or later. Angelo 2.1.0 bundles
-  0.171.0 (the newest stable, 2026-11-19), so every route can offer them.
+  subscription's server catalog may offer them to 0.166. Team connections
+  and mapped endpoints read the bundled catalog and need 0.169.1 or later.
 
 Earlier generation:
 
@@ -165,7 +187,7 @@ experimental ``cacheAffinityKey`` (1-64 visible ASCII characters) on
 thread ID as ``prompt_cache_key`` and ``session-id`` and is persisted in the
 thread's rollout. Stock Codex ignores the field. Angelo returns to stock Codex
 once upstream ships the feature (openai/codex#21796). The build is pinned in
-``agent_runtime.json`` (Codex ``0.171.0``, the fork's commit, the
+``agent_runtime.json`` (Codex ``0.177.3``, the fork's commit, the
 feature and each platform's files); how it is built, checked, bundled, signed
 and licensed is in ``releasing.rst``, "Agent runtime".
 
@@ -245,7 +267,7 @@ and licensed is in ``releasing.rst``, "Agent runtime".
   send plain JSON, and no app-server schema shows one. The release checks load,
   offline, a throwaway provider declaring each pinned value (each must load)
   and an unpinned value (it must be refused as unknown). Stock Codex 0.163.0
-  accepts the unknown value and is refused; the pinned 0.171.0 build passes.
+  accepts the unknown value and is refused; the pinned 0.177.3 build passes.
 * **First run.** Where Angelo carries the runtime, the connect card always
   offers ChatGPT (``first_run.built_in``) and never asks for a Codex CLI to be
   installed; Claude Code is still found as before.

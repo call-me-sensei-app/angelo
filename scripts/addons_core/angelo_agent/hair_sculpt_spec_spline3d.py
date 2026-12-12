@@ -9,6 +9,7 @@ Blender builder hook at the bottom for ``hair_sculpt_spec_runner.py`` (``mode ==
 import math
 
 from . import hair_sculpt_math as hmath, hair_sculpt_spec_smooth as ssmooth
+from . import hair_sculpt_spec_facing as facing
 
 
 def _clamp(val, lo, hi):
@@ -175,6 +176,7 @@ def build_spline_3d_rails(
     widths_m,
     *,
     twists_deg=None,
+    face_axis=None,
     arch_ratio=0.14,
     ref_center=None,
     root_u_dir=None,
@@ -260,6 +262,8 @@ def build_spline_3d_rails(
         outs.append(out_v)
         prev_t, prev_out, prev_side = tang, out_v, side_v
 
+    if face_axis is not None:
+        tws = facing.aimed_twists(sides, outs, tws, *face_axis)
     hw_ls, hw_rs, arch_hs = [], [], []
     ar = float(arch_ratio)
     for i, p in enumerate(pts):
@@ -447,17 +451,12 @@ def build_spline3d_lock_object(
     twists = lk.get('twists_deg', lk.get('twist_deg'))
     arch_ratio = float(lk.get('arch_ratio', lay.get('arch_ratio', 0.14)))
     cross_sec = int(lk.get('cross_sections', lay.get('cross_sections', 3)))
-    if cross_sec >= 5:
-        from . import hair_sculpt_spec_sheets as ssheets
-        rails_3d = ssheets.build_spline_3d_rails_nu(
-            spine_3d, widths_m, cross_sections=5, twists_deg=twists, arch_ratio=arch_ratio,
-            ref_center=ref_center, root_u_dir=root_u_dir, root_blend_v=blend_v, sample_us=arc_us, smooth_pchip=smooth_curve,
-        )
-    else:
-        rails_3d = build_spline_3d_rails(
-            spine_3d, widths_m, twists_deg=twists, arch_ratio=arch_ratio,
-            ref_center=ref_center, root_u_dir=root_u_dir, root_blend_v=blend_v, sample_us=arc_us, smooth_pchip=smooth_curve,
-        )
+    from . import hair_sculpt_spec_sheets as ssheets
+    rails_3d = ssheets.build_spline_3d_rails_nu(
+        spine_3d, widths_m, cross_sections=cross_sec, twists_deg=twists, arch_ratio=arch_ratio,
+        ref_center=ref_center, root_u_dir=root_u_dir, root_blend_v=blend_v, sample_us=arc_us,
+        smooth_pchip=smooth_curve, face_axis=facing.camera_axis(lk, cams),
+    )
 
     th_list = lk.get('thicknesses_mm')
     base_th_m = float(common_kw['extrude_thickness'])

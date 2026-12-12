@@ -53,6 +53,11 @@ CASES = (
     ("skeleton_check", "EXEC_DEFAULT", {}), ("sky", "INVOKE_DEFAULT", {}), ("camera_look", "INVOKE_DEFAULT", {}),
     ("ai_render", "EXEC_DEFAULT", {}), ("bevel_edit_tool", "EXEC_DEFAULT", {}),
     ("stylized_hair_card", "EXEC_DEFAULT", {}), ("cloth_refit_card", "EXEC_DEFAULT", {}),
+    ("garment_studio_card", "EXEC_DEFAULT", {}), ("char_precision_card", "EXEC_DEFAULT", {}),
+    ("char_conform_card", "EXEC_DEFAULT", {}), ("rig_transfer_card", "EXEC_DEFAULT", {}),
+    ("takes_card", "EXEC_DEFAULT", {}), ("light_mixer_card", "EXEC_DEFAULT", {}),
+    ("animator_pack_card", "EXEC_DEFAULT", {}), ("volume_array_card", "EXEC_DEFAULT", {}),
+    ("shelves_migrator_card", "EXEC_DEFAULT", {}),
 )
 VIEW_CHANGERS = {"uv_checker", "photo_drop", "light_place"}   # They change what the window's views draw.
 # What each launch must do on this fixture, asserted exactly (W-20 r2: no case passes by asking for nothing): the
@@ -69,11 +74,18 @@ EXPECT = {
     "sky": ("sky", set()), "camera_look": ("camera_look", {"A Camera"}), "ai_render": ("ai_render", set()),
     "bevel_edit_tool": ("bevel_edit", {"A Mesh"}),
     "stylized_hair_card": ("stylized_hair", KITS), "cloth_refit_card": ("cloth_refit", {"A Mesh"}),
+    "garment_studio_card": ("garment_studio", {"A Mesh"}), "char_precision_card": ("char_precision", {"A Mesh"}),
+    "char_conform_card": ("char_conform", {"A Mesh"}), "rig_transfer_card": ("rig_transfer", {"A Mesh"}),
+    "takes_card": ("takes", set()), "light_mixer_card": ("light_mixer", set()),
+    "animator_pack_card": ("animator_pack", KITS), "volume_array_card": ("volume_array", {"A Mesh"}),
+    "shelves_migrator_card": ("shelves_migrator", set()),
 }
 # Each launch's own result (an INVOKE or a card that only opens ends CANCELLED: opening changes nothing, no Undo step).
 FINISHES = {"tension_map", "anime_card", "shape_key_card", "hand_grab_card", "render_engine_set", "ai_inbetween",
             "ai_motion", "bake_maps", "face_card", "skeleton_check", "ai_render", "bevel_edit_tool",
-            "stylized_hair_card", "cloth_refit_card"}
+            "stylized_hair_card", "cloth_refit_card", "garment_studio_card", "char_precision_card",
+            "char_conform_card", "rig_transfer_card", "takes_card",
+            "light_mixer_card", "animator_pack_card", "volume_array_card", "shelves_migrator_card"}
 # Guarded launchers (grant_guard: only the person's click): a script's call refuses; the person's, stood in for by
 # C's harness scope (this suite runs with --enable-event-simulate), launches.
 GRANTED = {"ai_render"}

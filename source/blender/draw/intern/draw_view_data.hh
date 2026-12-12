@@ -12,7 +12,10 @@
 #pragma once
 
 #include "BLI_map.hh"
+#include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector_types.hh"
+
+#include "DEG_depsgraph_query.hh"
 
 #include "DRW_render.hh"
 #include "draw_context_private.hh"
@@ -95,6 +98,29 @@ struct DRWViewData {
 
   /** New per view/viewport manager. Null if not supported by current hardware. */
   draw::Manager *manager = nullptr;
+
+  /**
+   * Wave 2 Retained-Draw & TransformFastLane Delta-Sync state for this viewport view.
+   * Invalidated automatically on resize, engine switch, or any signature mismatch.
+   */
+  struct RetainedSyncState {
+    bool valid = false;
+    DEGTransformDeltaCursor deg_cursor = {};
+    uint64_t signature_hash = 0;
+    uint64_t batch_eviction_epoch = 0;
+    const Depsgraph *depsgraph = nullptr;
+    const Scene *scene = nullptr;
+    const ViewLayer *view_layer = nullptr;
+    const View3D *v3d = nullptr;
+    const RegionView3D *rv3d = nullptr;
+    const Object *obact = nullptr;
+    int obact_base_flag = 0;
+    uint32_t enabled_engines_mask = 0;
+    int2 viewport_size = {0, 0};
+    float cfra = 0.0f;
+    float4x4 prev_viewmat = float4x4::identity();
+    float4x4 prev_winmat = float4x4::identity();
+  } retained_sync;
 
  public:
   DRWViewData();

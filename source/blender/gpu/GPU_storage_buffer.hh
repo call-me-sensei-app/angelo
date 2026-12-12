@@ -41,6 +41,11 @@ void GPU_storagebuf_free(gpu::StorageBuf *ssbo);
 void GPU_storagebuf_usage_size_set(gpu::StorageBuf *ssbo, size_t size);
 size_t GPU_storagebuf_usage_size_get(const gpu::StorageBuf *ssbo);
 void GPU_storagebuf_update(gpu::StorageBuf *ssbo, const void *data);
+/**
+ * Update a byte sub-range [offset, offset + size) of an already-populated storage buffer
+ * in GPU command-stream order without replacing the entire buffer.
+ */
+void GPU_storagebuf_update_sub(gpu::StorageBuf *ssbo, size_t offset, size_t size, const void *data);
 
 void GPU_storagebuf_bind(gpu::StorageBuf *ssbo, int slot);
 void GPU_storagebuf_unbind(gpu::StorageBuf *ssbo);

@@ -27,6 +27,8 @@ PRIVATE_FOLDER = n_("Angelo can't read that folder: it holds keys, credentials o
 TOO_WIDE_FOLDER = n_("That folder is too wide to read: your home folder and whole drives hold private files. Choose "
                      "a project folder inside it")
 UNCHECKED_FOLDER = n_("Angelo can't open that folder to check it. Choose a project folder Angelo can open")
+ORG_DENIED_FOLDER = n_("Your organization's file access rules don't allow Angelo to read that folder. Choose another folder")
+PERSONAL_DENIED_FOLDER = n_("A file access rule in your settings doesn't allow Angelo to read that folder. Choose another folder")
 TOO_MANY_FOLDERS = n_("A chat can have {count} folders. Remove one from its card first")
 ALREADY_ATTACHED = n_("That folder is attached to this chat already")
 OVERLAPS = n_("That folder is inside a folder this chat has, or holds one. Choose a separate folder")
@@ -75,8 +77,10 @@ class ANGELO_OT_context_folder(Operator):
             return {'CANCELLED'}
         except context_folder.FolderRefused as refused:   # Whoever picked it (the 2.1.0 break-it review, F-1).
             self.report({'WARNING'}, rpt_({context_folder.PRIVATE: PRIVATE_FOLDER,
-                                           context_folder.UNCHECKED: UNCHECKED_FOLDER}.get(refused.reason,
-                                                                                         TOO_WIDE_FOLDER)))
+                                           context_folder.UNCHECKED: UNCHECKED_FOLDER,
+                                           context_folder.ORG_DENIED: ORG_DENIED_FOLDER,
+                                           context_folder.PERSONAL_DENIED: PERSONAL_DENIED_FOLDER}.get(
+                                               refused.reason, TOO_WIDE_FOLDER)))
             return {'CANCELLED'}
         except (OSError, ValueError):
             self.report({'WARNING'}, rpt_(NOT_A_FOLDER))

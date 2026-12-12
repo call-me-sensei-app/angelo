@@ -43,7 +43,7 @@ Known limit: with two Preferences windows open, a hint or scroll in one can appl
 
 
 Coding Agents contains ChatGPT/Codex and Claude subscriptions, their separate API
-connections, Grok/MiniMax/Kimi API connections, and flat-rate coding-plan
+connections, Grok/MiniMax/Kimi/DeepSeek/Qwen API connections, and flat-rate coding-plan
 connections (MiniMax M Plan and Kimi Code). The model picker merges ready
 coding accounts into searchable provider groups. It has ONE Default row scoped
 to the current chat's account, not two recommended options. Selecting a model
@@ -1932,12 +1932,13 @@ form never offers ``TEAM``.
   host, before any setting, so the team route stays uncompressed. Keys are never on
   argv or in a file. ``codex_team`` takes the personal OpenAI mode's path
   (``team_runtime.openai_service``): deferred tools and typed plans. It has no
-  account catalog, so its models are pinned (GPT-6.2 Sol, the default,
-  GPT-6.2 Astra, GPT-6.1 Sol and GPT-6 Astra, efforts low/medium/high). The
-  6.2 models need a runtime whose bundled catalog lists them (codex-cli
-  0.169.1 and later); an older one runs them on Codex's generic fallback,
-  without code mode. Catalog and balance probes are never
-  sent: the gateway refuses them.
+  account catalog. Its choices are GPT-6.2 Sol (default), GPT-6.3 Astra,
+  GPT-6.2 Astra, GPT-6.1 Sol and GPT-6 Astra. All support low, medium
+  and high effort. GPT-6.3 Astra also offers extra high and max.
+  If the bundled catalog lacks GPT-6.3 Astra, Angelo copies 6.2 Astra's
+  compatible tool and context metadata under the new ID locally
+  (``gpt_launch.rst``, "Model IDs"). Catalog and balance probes are never
+  sent to the gateway.
 * **Media Studio, Flows and AI Enhance** use the in-memory access token
   (``Authorization: Bearer``) against the provider's gateway route
   (``generative.bind_team_generation``, transport ``studio_http.py``). The
@@ -2637,7 +2638,10 @@ and never one temporary file. An unmapped model is offered, labelled "not rated 
 (``endpoint_connections.MODEL_UNRATED``: Angelo has not measured its reliability; not "untested", which beside Test
 connection reads as "the test didn't run"); it
 has no effort control, and its turns send no reasoning level (the server's
-default applies), and Codex uses its generic metadata. A format whose every model
+default applies), and Codex uses its generic metadata. Image input on an
+endpoint model follows its explicit ``images`` flag when declared, else its
+mapped profile's ``images`` capability, and otherwise defaults to allowed so
+unmapped multimodal models are never clipped. A format whose every model
 maps to an OpenAI model gets the OpenAI request features (deferred tools, typed
 plans); any other gets the function-calling form every Responses server accepts,
 since a server may translate other models. Mapping a name to an OpenAI model
@@ -2759,7 +2763,12 @@ coding connections. **Add** opens the sheet (``personal_endpoint_sheet``):
   with the route it was given for (``endpoint_routes``), never in a file.
 * **Find models** reads the server's ``/v1/models`` off the main thread
   (``endpoint_discovery``) and lists every model it names, in its order; the first
-  is ticked, and the person ticks any others. Angelo picks none by its name.
+  is ticked, and the person ticks any others. Angelo picks none by its name. When
+  ``/v1/models`` advertises image-input modalities (``endpoint_capabilities``:
+  ``architecture.input_modalities``, ``input_modalities``, ``modalities``,
+  ``capabilities``), Angelo records each model's image capability on add; models
+  whose server doesn't advertise modalities still allow image input by default so
+  vision-capable local models are never blocked.
 * **Agent runtime**: Codex over the Responses API (``/v1/responses``), or Claude
   Code over the Messages API (``/v1/messages``).
 * **Name (optional)**: the usual server's name at its default address, else the
@@ -2971,7 +2980,13 @@ qwen3:8b, the live evaluation's default six tasks):
   (``endpoint_check_window``) took 304 s (Ollama) and 299 s (LM Studio) at
   65,536 and passed; at 131,072 Ollama's long request ran past 600 s and was
   reported too slow, and LM Studio's Messages API gave no counts (a warning).
-  Read from the server, the same windows answer in seconds. Tasks: Codex on
+  Read from the server, the same windows answer in seconds. Test connection also
+reads each model's server-reported image-input capability from those same APIs
+(``endpoint_capabilities``: ``/v1/models`` modalities, llama.cpp and Strata
+``/props`` ``modalities.vision``, LM Studio ``/api/v1/models``
+``capabilities.vision`` and ``/api/v0/models`` ``type``, and Ollama
+``/api/show`` ``capabilities``), reports whether each model accepts images or is
+text-only, and refreshes open chats if a server's live vision state changed. Tasks: Codex on
   Ollama 1 of 18 (the model wrote its tool calls as JSON text with tool names of
   its own, which the server did not parse as calls: ``tool_text_notice``), Codex
   on LM Studio 3 of 18 (LM Studio parsed the calls; most were invalid), Claude
@@ -3036,15 +3051,18 @@ connections`_) use the same adapter: their ``model_providers`` entry's base URL
 is the provider's route on the organization's Angelo gateway and its key, a
 grant key, is in ``ANGELO_TEAM_GRANT_KEY``.
 
-===================== ======================== ==================================
-Connection            Admitted models          Official base URL
-===================== ======================== ==================================
-Grok API              grok-4.7, grok-4.6       https://api.x.ai/v1
-MiniMax API           MiniMax-M4               https://api.minimax.io/v1
-MiniMax M Plan        MiniMax-M4               https://api.minimax.io/v1
-Kimi API              kimi-k3.1-pro, kimi-k3   https://api.moonshot.ai/v1
-Kimi Code             k3.1-pro, k3             https://api.kimi.ai/coding/v1
-===================== ======================== ==================================
+===================== ============================= ======================================================
+Connection            Admitted models               Official base URL
+===================== ============================= ======================================================
+Grok API              grok-4.7, grok-4.6            https://api.x.ai/v1
+MiniMax API           MiniMax-M4                    https://api.minimax.io/v1
+MiniMax M Plan        MiniMax-M4                    https://api.minimax.io/v1
+Kimi API              kimi-k3.1-pro, kimi-k3        https://api.moonshot.ai/v1
+Kimi Code             k3.1-pro, k3                  https://api.kimi.ai/coding/v1
+DeepSeek API          deepseek-flash,               https://api.deepseek.com/v1
+                      deepseek-v4-pro
+Qwen API              qwen4-max, qwen4-35b-a3b      https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+===================== ============================= ======================================================
 
 GET /models checks the supplied key without inference. Only compatible admitted
 IDs returned by that key's catalog are selectable. The registry is deliberately
@@ -3064,12 +3082,20 @@ Reasoning: Grok 4.7 and 4.6 offer ``low``/``medium``/``high``/``xhigh``
 (always-on thinking; disabling thinking returns HTTP 400 on K3.1); MiniMax M4
 offers ``low``/``medium``/``high``/``xhigh``/``max`` (always-on adaptive
 thinking; ``none`` returns HTTP 400; vendor default ``max``, Angelo default
-``high``). MiniMax's 1M, Kimi's 1,048,576 and Grok's 500K context windows are
-supplied through a process-local Codex model catalog (``endpoint_catalog``,
-``model_catalog_json``) with both ``context_window`` and ``max_context_window``
-set and Codex's default ``bytes`` (10,000) tool-output truncation policy
-preserved so Codex does not clamp them to its 272K fallback maximum; all of
-these models take image inputs natively.
+``high``); DeepSeek Flash (default, native image input) and DeepSeek V4 Pro
+(text-only, ``images=False``) offer ``none``/``low``/``high``/``max`` across
+1,048,576 tokens (legacy ``deepseek-chat`` and ``deepseek-reasoner`` retired
+2026-07-24 are not admitted); Qwen4 Max (default) and Qwen4 35B A3B (Alibaba
+Cloud Model Studio international Singapore endpoint,
+``https://dashscope-intl.aliyuncs.com/compatible-mode/v1`` — known limit:
+mainland China ``aliyun.com`` keys are not accepted by this endpoint) offer
+``low``/``high``/``xhigh``
+(``none`` omitted) with native image input across 1,000,000 tokens. All of
+these context windows are supplied through a process-local Codex model catalog
+(``endpoint_catalog``, ``model_catalog_json``) with both ``context_window`` and
+``max_context_window`` set and Codex's default ``bytes`` (10,000) tool-output
+truncation policy preserved so Codex does not clamp them to its 272K fallback
+maximum.
 
 Flat-rate coding plans (``minimax_plan`` and ``kimi_code_plan``) use the
 ``plan_terms`` mechanism (``provider_registry.py``): each keeps its own key
@@ -3800,6 +3826,9 @@ Primary sources
 * `Kimi Code in Codex <https://www.kimi.com/code/docs/en/third-party-tools/codex>`__
 * `Kimi Code models <https://www.kimi.com/code/docs/en/kimi-code/models.html>`__
 * `Kimi Code membership benefits <https://www.kimi.com/code/docs/en/kimi-code/membership.html>`__
+* `DeepSeek Responses API <https://api-docs.deepseek.com/api/create-response>`__
+* `DeepSeek pricing and models <https://api-docs.deepseek.com/quick_start/pricing>`__
+* `Alibaba Cloud Model Studio (Qwen4 international / Singapore) <https://www.alibabacloud.com/help/en/model-studio/models>`__
 * `Codex configuration <https://learn.chatgpt.com/docs/config-file/config-reference>`__
 
 Expired sign-in in the chat

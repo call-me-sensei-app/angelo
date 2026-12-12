@@ -222,6 +222,7 @@ set(SRC_KERNEL_LIGHT_HEADERS
   light/background.h
   light/common.h
   light/distribution.h
+  light/intersect.h
   light/light.h
   light/point.h
   light/sample.h

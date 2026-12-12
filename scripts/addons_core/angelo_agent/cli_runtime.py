@@ -399,8 +399,10 @@ def launch(command, *, env, **kwargs):
     ``keep_gui_programs=True`` (sign-in): ending it never closes a browser it opened (``child_process``).
     In a worker with ``relay`` installed, Angelo starts it and this returns its ``runtime_relay.RelayedProcess``.
     """
-    if relay is not None:
-        return relay(command, env=env, **kwargs)
+    if relay is not None:   # Angelo (the lead) starts it; the worker keeps the launch record for ``recheck``.
+        from . import policy_gate
+        launch_info = policy_gate.check(command, dict(kwargs, env=env))
+        return policy_gate.remember(relay(command, env=env, **kwargs), launch_info)
     argv = runtime_command(command, env)
     owned_paths.runnable_argv(argv)   # Installed, on PATH or the person's pick, never one from state (C).
     return child_process.popen(argv, env=env, **kwargs)

@@ -37,12 +37,19 @@ def with_organization(policy, organization):
                      for key, name in ORG_REQUIREMENTS.items()})
     from .app_policy import narrowest
     stricter.update({name: narrowest(getattr(policy, name), organization.get(key)) for key, name in ORG_LISTS.items()})
+    org_denied = organization.get("deniedReadFolders")
+    if org_denied:
+        stricter["denied_read_folders"] = tuple(dict.fromkeys((*policy.denied_read_folders, *org_denied)))
+    problems = policy.problems
+    if organization.get("deniedReadFoldersInvalid") and "DeniedReadFolders" not in problems:
+        problems = (*problems, "DeniedReadFolders")
     restricted = frozenset(key for key, name in ORG_FIELDS.items() if not organization.get(key, True)) | frozenset(
         key for key in ORG_REQUIREMENTS if organization.get(key) is True) | frozenset(
-        key for key in ORG_LISTS if organization.get(key) is not None)
+        key for key in ORG_LISTS if organization.get(key) is not None) | frozenset(
+        ("deniedReadFolders",) if org_denied or organization.get("deniedReadFoldersInvalid") else ())
     return replace(policy, **stricter, admin_contact=policy.admin_contact or organization.get("adminContact", ""),
                    scenario_project_id=organization.get("scenarioProjectId", "") or policy.scenario_project_id,
-                   organization_keys=restricted)
+                   organization_keys=restricted, problems=problems)
 
 
 def with_kept_organization(policy, directory, environ=None):

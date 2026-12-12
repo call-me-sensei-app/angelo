@@ -172,8 +172,9 @@ class ClothRefitSpecTests(unittest.TestCase):
     def test_bare_import_without_numpy(self):
         code = (
             "import sys; sys.path.insert(0, %r); sys.modules['numpy'] = None; "
-            "from angelo_agent import cloth_refit_spec, cloth_refit_card, wrapped_ops; "
-            "assert len(cloth_refit_spec.CLOTH_REFIT_SCHEMAS) == 3; "
+            "from angelo_agent import cloth_refit_spec, cloth_refit_card, cloth_fabric_library, wrapped_ops; "
+            "assert len(cloth_refit_spec.CLOTH_REFIT_SCHEMAS) == 4; "
+            "assert len(cloth_fabric_library.FABRIC_PRESETS) == 16; "
             "assert wrapped_ops.registry() is not None"
         ) % str(ROOT / "scripts/addons_core")
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
@@ -494,11 +495,13 @@ class ClothRefitCardTests(unittest.TestCase):
         fake_bpy.types = SimpleNamespace(Operator=object)
         fake_bpy.props = SimpleNamespace(
             StringProperty=lambda **kw: None, BoolProperty=lambda **kw: None,
+            FloatVectorProperty=lambda **kw: None,
             FloatProperty=lambda **kw: None, IntProperty=lambda **kw: None, EnumProperty=lambda **kw: None,
         )
         fake_bpy.ops = SimpleNamespace(
             angelo=SimpleNamespace(
                 cloth_refit=lambda *a, **kw: fake_ops.append(("refit", kw)) or {"FINISHED"},
+                cloth_refit_multilayer=lambda *a, **kw: fake_ops.append(("multi", kw)) or {"FINISHED"},
                 cloth_refit_clipping=lambda *a, **kw: fake_ops.append(("clipping", kw)) or {"FINISHED"},
                 cloth_refit_export=lambda *a, **kw: fake_ops.append(("export", kw)) or {"FINISHED"},
             )
@@ -529,6 +532,9 @@ class ClothRefitCardTests(unittest.TestCase):
             self.assertEqual(fake_ops[-1][1]["fix_mode"], "REST_PUSH")
             cloth_refit_ui._invoke_op("refit", opts, "Shirt", "Body", has_armature=False)
             self.assertFalse(fake_ops[-1][1]["transfer_weights"])
+            wool = dict(opts, fabric_preset="WOOL_GABARDINE")
+            cloth_refit_ui._invoke_op("refit_multilayer", wool, "Coat", "Body", garment_names="Shirt,Coat,Cape")
+            self.assertEqual(fake_ops[-1][1]["fabric_presets"], ",WOOL_GABARDINE,")
 
             # 2. Human pose labels & honest unrigged feedback (never "Pose sweep clean" at 0 poses!)
             self.assertEqual(cloth_refit_ui.human_pose_label("arms_raised"), "Arms Raised")

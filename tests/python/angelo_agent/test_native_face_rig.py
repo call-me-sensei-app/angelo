@@ -12,6 +12,7 @@ import suite_isolation  # noqa: F401  First: this test never sees a real provide
 
 import sys
 import unittest
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -89,6 +90,15 @@ class Frames(unittest.TestCase):
 
 
 class Proposal(unittest.TestCase):
+    def test_cheeks_alone_do_not_define_mouth_corners(self):
+        from angelo_agent import face_rig_closed
+        across = np.tile([-0.65, 0.65], 3)
+        height = np.repeat([0., 0.12, -0.12], 2)
+        depth = np.repeat([0., 0.1, 0.1], 2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            self.assertIsNone(face_rig_closed.corners(across, height, depth, 0., 0., 1.))
+
     def check(self, head, up=(0, 0, 1), forward=(0, -1, 0), tolerance=0.2, guessed_ok=False):
         pts, tris, truth, _ = head
         out = landmarks.propose(pts, tris, up, forward)
@@ -142,6 +152,29 @@ class Proposal(unittest.TestCase):
 
 
 class Parts(unittest.TestCase):
+    def test_continuous_skin_does_not_create_a_lid_gap_or_an_open_mouth(self):
+        for size in (0.012, 0.020, 0.024):
+            pts, tris, truth, _ = heads.head(openings=False, eye_radius=size)
+            parts, _, lids, _ = parts_mod.classify(pts, tris, spec.validate(truth))
+            self.assertIsNone(lids)
+            self.assertFalse(parts["MOUTH_OPEN"])
+
+    def test_cornea_requires_a_globe_and_moves_with_it(self):
+        pts, tris, truth, labels = heads.head()
+        eye = np.array(truth["EYE_R"])
+        points, faces = heads._sphere(eye, 0.0125, rings=16, segments=32)
+        faces = faces[(points[faces, 1] < eye[1] - 0.008).all(axis=1)]
+        ids, index = np.unique(faces, return_inverse=True)
+        pts = np.vstack((pts, points[ids]))
+        cap = np.arange(len(pts) - len(ids), len(pts))
+        tris = np.vstack((tris, cap[index.reshape(-1, 3)]))
+        parts, radius, lids, _ = parts_mod.classify(pts, tris, spec.validate(truth))
+        self.assertTrue(np.isin(cap, parts["EYE_R"]).all())
+        self.assertTrue(np.isin(labels["EYE_R"], parts["EYE_R"]).all())
+        out, _ = shapes.generate(pts, truth, parts, radius, lids, only={"eyeLookUpRight", "eyeBlinkRight"})
+        self.assertLess(np.abs(out["eyeBlinkRight"][cap]).max(), 1e-10)
+        self.assertGreater(np.linalg.norm(out["eyeLookUpRight"][cap], axis=1).min(), 0.002)
+
     def test_eyeballs_teeth_and_tongue_by_the_markers(self):
         pts, tris, truth, truth_parts = heads.head(teeth=True, tongue=True)
         found, radius, lids, _ = parts_mod.classify(pts, tris, spec.validate(truth))
@@ -161,6 +194,21 @@ class Parts(unittest.TestCase):
 
 
 class Shapes(unittest.TestCase):
+    def test_resizing_one_globe_does_not_change_the_other_lid(self):
+        pts, tris, truth, labels = heads.head()
+        marks = spec.validate(truth)
+        before = None
+        for scale in (1.0, 1.4, 0.7):
+            p = pts.copy()
+            right = labels["EYE_R"]
+            p[right] = marks["EYE_R"] + (p[right] - marks["EYE_R"]) * scale
+            parts, radius, lids, _ = parts_mod.classify(p, tris, marks)
+            out, _ = shapes.generate(p, marks, parts, radius, lids, only={"eyeBlinkLeft", "eyeWideLeft"})
+            if before is None:
+                before = out
+            for name in out:
+                np.testing.assert_allclose(out[name], before[name], atol=1e-10)
+
     def test_every_variant_passes_its_checks(self):
         for variant in VARIANTS:
             for turn in TURNS:

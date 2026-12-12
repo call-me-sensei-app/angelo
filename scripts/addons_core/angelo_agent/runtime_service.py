@@ -131,6 +131,9 @@ class RuntimeService(Plans, Probes):
             if op == "runtime.kill":
                 return self.kill(request)
         except Exception as error:   # Its words cross to the worker: never with the key.
+            from .policy_deny_read import DenyReadRefused
+            if isinstance(error, DenyReadRefused):   # Said translated in the worker's chat (runtime_relay).
+                raise Refused("WRK-DENY-READ") from None
             raise RpcError(self._redact(chat, str(error))) from None
         raise RpcError("Unknown runtime request")
 

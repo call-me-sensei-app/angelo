@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Non-destructive Blendshape / Shape Key export and avatar garment toggle setup.
 
-Reuses ``shape_key_sync`` for body-to-garment shape-key driver linking and supports both direct
-interactive Blender operators and transactional staged commits via ``commit_staged_toggles``.
+Vectorizes body-to-garment shape-key transfer (``np.einsum``), skips zero-delta facial blendshapes
+on torso/lower garments, refreshes stale synced keys & covered-body masks on re-export, preserves
+multi-avatar ``Refit_*`` keys, and enforces body topology-modifier safety before masking.
 """
 
 from . import shape_key_sync as sk
+from .cloth_body_eval import find_body_armature, mesh_world_arrays_fast
 from .cloth_refit_mask import update_covered_body_mask
 from .cloth_refit_rigid import (
     apply_rigid_islands,
@@ -36,6 +38,7 @@ from .cloth_refit_state import (  # noqa: F401
     check_mask_modifier_slot,
     check_mesh_finite_coords,
     effective_garment_local_coords,
+    first_topology_modifier,
     is_refit_export_key_name,
     mark_refit_export_key,
     read_key_block_coords,
@@ -44,11 +47,11 @@ from .cloth_refit_state import (  # noqa: F401
     topo_order_shape_keys,
     write_key_block_coords,
 )
-from .cloth_refit_weights import _barycentric_on_tri, find_body_armature
+from .cloth_weight_sampling import barycentric_on_tri as _barycentric_on_tri
 
 
 def _sync_body_shape_keys_to_garment(body_obj, garment_obj, *, ref_coords=None, depsgraph=None, identity_map=None, stage_context=None):
-    """Transfer missing body relative shape keys with barycentric+IDW smoothing & rigid-island preservation."""
+    """Vectorized transfer of active body shape keys (skipping zero-delta facial keys & refreshing stale keys)."""
     import numpy as np
     from mathutils import Vector
     from mathutils.bvhtree import BVHTree
@@ -63,14 +66,11 @@ def _sync_body_shape_keys_to_garment(body_obj, garment_obj, *, ref_coords=None, 
 
     bmw, gmw = body_obj.matrix_world, garment_obj.matrix_world
     mat_b2g = np.array(gmw.to_3x3().inverted() @ bmw.to_3x3(), dtype=np.float64)
-
     basis = src_keys.key_blocks[0]
-    b_mesh = body_obj.data
-    b_mesh.calc_loop_triangles()
-    b_world_vecs = [bmw @ item.co for item in basis.data]
-    b_tris = [tuple(t.vertices) for t in b_mesh.loop_triangles]
-    if b_tris and float(bmw.to_3x3().determinant()) < 0.0:
-        b_tris = [t[::-1] for t in b_tris]
+    b_basis_local = read_key_block_coords(basis, n_b)
+    b_world, _be, b_tris_np = mesh_world_arrays_fast(body_obj, local_override=b_basis_local)
+    b_world_vecs = [Vector((float(p[0]), float(p[1]), float(p[2]))) for p in b_world]
+    b_tris = b_tris_np.tolist() if len(b_tris_np) else []
     b_bvh = BVHTree.FromPolygons(b_world_vecs, b_tris, all_triangles=True) if b_tris else None
     kd = KDTree(n_b)
     for i, co in enumerate(b_world_vecs):
@@ -86,27 +86,19 @@ def _sync_body_shape_keys_to_garment(body_obj, garment_obj, *, ref_coords=None, 
     g_ref_co = np.asarray(
         ref_coords if ref_coords is not None else effective_garment_local_coords(garment_obj), dtype=np.float64,
     )
-    g_mesh = garment_obj.data
-    g_mesh.calc_loop_triangles()
-    g_edges = (
-        np.array([(e.vertices[0], e.vertices[1]) for e in g_mesh.edges], dtype=np.int32)
-        if len(g_mesh.edges) else np.zeros((0, 2), dtype=np.int32)
-    )
-    g_tris = (
-        np.array([tuple(t.vertices) for t in g_mesh.loop_triangles], dtype=np.int32)
-        if len(g_mesh.loop_triangles) else np.zeros((0, 3), dtype=np.int32)
-    )
+    g_world, g_edges, g_tris = mesh_world_arrays_fast(garment_obj, local_override=g_ref_co)
     cloth_mask, rigid_islands = detect_rigid_islands(g_ref_co, g_edges)
     rigid_bindings = bind_rigid_islands(g_ref_co, g_tris, cloth_mask, rigid_islands)
 
-    # Precompute smooth barycentric + Gaussian-IDW body sampling weights per cloth vertex
+    # Pack sparse barycentric+IDW sampling weights ONCE into (N_g, K_max) arrays for O(1)-loop einsum transfer!
     k_eff = min(6, n_b)
-    samples = []
+    k_max = k_eff + 3
+    sample_idx = np.zeros((n_g, k_max), dtype=np.int32)
+    sample_w = np.zeros((n_g, k_max), dtype=np.float64)
     for gi in range(n_g):
         if not cloth_mask[gi]:
-            samples.append(())
             continue
-        p = gmw @ Vector((float(g_ref_co[gi, 0]), float(g_ref_co[gi, 1]), float(g_ref_co[gi, 2])))
+        p = Vector((float(g_world[gi, 0]), float(g_world[gi, 1]), float(g_world[gi, 2])))
         nbrs = kd.find_n(p, k_eff)
         dmin = nbrs[0][2] if nbrs else 0.0
         sigma = max(dmin * 1.5, 0.018)
@@ -130,28 +122,29 @@ def _sync_body_shape_keys_to_garment(body_obj, garment_obj, *, ref_coords=None, 
                     for bi, bw in idw.items():
                         comb[bi] = comb.get(bi, 0.0) + bw * blend_idw
                 atten = 2.718281828 ** (-((max(0.0, dist - 0.05) / 0.12) ** 2))
-        samples.append(tuple((bi, bw * atten) for bi, bw in (comb or idw).items() if bw > 1e-7))
+        items = [(bi, bw * atten) for bi, bw in (comb or idw).items() if bw > 1e-7]
+        for j, (bi, bw) in enumerate(items[:k_max]):
+            sample_idx[gi, j] = bi
+            sample_w[gi, j] = bw
 
     dst_basis = dst_keys.key_blocks[0]
-    created = []
-    for src_kb in topo_order_shape_keys(src_keys.key_blocks):
-        if src_kb.name in dst_keys.key_blocks:
-            continue
-        dst_kb = garment_obj.shape_key_add(name=src_kb.name, from_mix=False)
-        dst_kb.slider_min, dst_kb.slider_max, dst_kb.value = src_kb.slider_min, src_kb.slider_max, float(src_kb.value)
-        created.append((src_kb, dst_kb))
-
     ref_state = {dst_basis.name: g_ref_co}
-    for src_kb, dst_kb in created:
+    for src_kb in topo_order_shape_keys(src_keys.key_blocks):
+        if is_refit_export_key_name(garment_obj, src_kb.name) or src_kb.name == "Original_Fit":
+            continue
         src_rel = src_kb.relative_key if (src_kb.relative_key is not None and src_kb.relative_key != src_kb) else basis
+        b_delta = (read_key_block_coords(src_kb, n_b) - read_key_block_coords(src_rel, n_b)) @ mat_b2g.T
+        g_delta = np.einsum("nk,nkd->nd", sample_w, b_delta[sample_idx])
+        max_mag = float(np.max(np.linalg.norm(g_delta, axis=1))) if n_g else 0.0
+        # Skip zero-delta keys (e.g. facial ARKit/VRM blendshapes on pants/shirts) unless already present.
+        existing_dst = dst_keys.key_blocks.get(src_kb.name)
+        if existing_dst is None and max_mag < 1e-4:
+            continue
+        dst_kb = existing_dst if existing_dst is not None else garment_obj.shape_key_add(name=src_kb.name, from_mix=False)
+        dst_kb.slider_min, dst_kb.slider_max, dst_kb.value = src_kb.slider_min, src_kb.slider_max, float(src_kb.value)
         dst_rel = dst_keys.key_blocks.get(src_rel.name) if src_rel != basis else dst_basis
         dst_rel = dst_basis if (dst_rel is None or dst_rel == dst_kb) else dst_rel
         dst_kb.relative_key = dst_rel
-        b_delta = (read_key_block_coords(src_kb, n_b) - read_key_block_coords(src_rel, n_b)) @ mat_b2g.T
-        g_delta = np.zeros((n_g, 3), dtype=np.float64)
-        for gi, s_items in enumerate(samples):
-            if s_items:
-                g_delta[gi] = sum(b_delta[bi] * bw for bi, bw in s_items)
         g_delta = smooth_delta_field(g_delta, g_edges, cloth_mask, iterations=3, lam=0.45)
         base_ref = ref_state.get(dst_rel.name, g_ref_co)
         morphed_ref = base_ref + g_delta
@@ -226,17 +219,18 @@ def export_refit_shape_key(
             if other == kb:
                 continue
             if original_key and is_refit_export_key_name(garment_obj, other.name):
-                write_key_block_coords(other, new_basis)
+                # Preserve prior avatars' Refit_* absolute shapes relative to new Basis while deactivating them.
                 other.value = 0.0
+                if shift_mag > 1e-7:
+                    write_key_block_coords(other, read_key_block_coords(other, n))
                 continue
             if (not original_key) and other.name == "Original_Fit":
                 write_key_block_coords(other, new_basis)
                 other.value = 0.0
                 continue
             if (not original_key) and is_refit_export_key_name(garment_obj, other.name):
+                # Preserve previously exported Refit_<OtherAvatar> absolute target coordinates when Basis resets to orig_co!
                 other.value = 0.0
-                if shift_mag > 1e-7:
-                    write_key_block_coords(other, read_key_block_coords(other, n) + basis_shift)
                 continue
             if shift_mag > 1e-7:
                 write_key_block_coords(other, read_key_block_coords(other, n) + basis_shift)
@@ -317,6 +311,12 @@ def apply_garment_toggle_drivers(
         check_invertible_matrix(body_obj.matrix_world, body_obj.name)
         check_invertible_matrix(garment_obj.matrix_world, garment_obj.name)
         check_mask_modifier_slot(body_obj, mod_name)
+        topo_mod = first_topology_modifier(body_obj)
+        if topo_mod is not None:
+            raise ValueError(
+                "Cannot write base-mesh body mask while topology-changing modifier '%s' is active on '%s'"
+                % (topo_mod.name, body_obj.name)
+            )
 
     controller_obj[toggle_prop] = 1 if vis else 0
     try:
@@ -326,19 +326,10 @@ def apply_garment_toggle_drivers(
         pass
     controller_obj.update_tag()
 
+    # Always recompute covered-body mask on toggle export so stale pre-refit coverage never persists.
     masked_n = 0
     if mask_covered_body:
-        existing_vg = body_obj.vertex_groups.get(eff_group)
-        existing_mod = body_obj.modifiers.get(mod_name)
-        if existing_vg is None or existing_mod is None:
-            masked_n = update_covered_body_mask(body_obj, garment_obj, mask_group=eff_group, mask_modifier=mod_name)
-        else:
-            masked_n = sum(
-                1 for v in body_obj.data.vertices
-                if any(g.group == existing_vg.index and g.weight > 0.5 for g in v.groups)
-            )
-            if masked_n == 0:
-                masked_n = update_covered_body_mask(body_obj, garment_obj, mask_group=eff_group, mask_modifier=mod_name)
+        masked_n = update_covered_body_mask(body_obj, garment_obj, mask_group=eff_group, mask_modifier=mod_name)
 
     garment_obj.hide_viewport = not vis
     garment_obj.hide_render = not vis
@@ -417,22 +408,20 @@ def export_garment_setup(
     out = {"export_mode": export_mode}
     try:
         if export_mode in ("SHAPE_KEY", "ORIGINAL_KEY", "BOTH"):
-            sk_info = export_refit_shape_key(
+            out.update(export_refit_shape_key(
                 garment_obj, body_obj,
                 original_key=(export_mode == "ORIGINAL_KEY"),
                 shape_key_name=shape_key_name,
                 sync_body_shape_keys=sync_body_shape_keys,
                 depsgraph=depsgraph, identity_map=identity_map, stage_context=stage_context,
-            )
-            out.update(sk_info)
+            ))
 
         if export_mode in ("TOGGLE", "BOTH"):
-            tog_info = apply_garment_toggle_drivers(
+            out.update(apply_garment_toggle_drivers(
                 controller, garment_obj, body_obj,
                 toggle_prop=tprop, default_visible=default_visible,
                 mask_covered_body=mask_covered_body, mask_group=eff_group, mask_modifier=eff_mod,
-            )
-            out.update(tog_info)
+            ))
     except Exception:
         restore_garment_geom(garment_obj, geom_snap)
         _restore_obj_drivers(garment_obj, g_paths, g_drv_snap)

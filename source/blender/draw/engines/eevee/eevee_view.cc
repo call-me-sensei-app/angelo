@@ -234,15 +234,17 @@ void ShadingView::render()
                       GPU_ATTACHMENT_TEXTURE(rbufs.combined_tx));
 
   const bool with_raycast = inst_.pipelines.has_raycast;
+  const bool with_vector = rbufs.needs_vector_tx();
   prepass_fb_.ensure(
       GPU_ATTACHMENT_TEXTURE(rbufs.depth_tx),
       with_raycast ? GPU_ATTACHMENT_TEXTURE(rbufs.prepass_normal_tx) : GPU_ATTACHMENT_NONE,
       with_raycast ? GPU_ATTACHMENT_TEXTURE(rbufs.object_id_tx) : GPU_ATTACHMENT_NONE,
-      GPU_ATTACHMENT_TEXTURE(rbufs.vector_tx));
-  prepass_hide_from_raycast_fb_.ensure(GPU_ATTACHMENT_TEXTURE(rbufs.depth_tx),
-                                       GPU_ATTACHMENT_NONE,
-                                       GPU_ATTACHMENT_NONE,
-                                       GPU_ATTACHMENT_TEXTURE(rbufs.vector_tx));
+      with_vector ? GPU_ATTACHMENT_TEXTURE(rbufs.vector_tx) : GPU_ATTACHMENT_NONE);
+  prepass_hide_from_raycast_fb_.ensure(
+      GPU_ATTACHMENT_TEXTURE(rbufs.depth_tx),
+      GPU_ATTACHMENT_NONE,
+      GPU_ATTACHMENT_NONE,
+      with_vector ? GPU_ATTACHMENT_TEXTURE(rbufs.vector_tx) : GPU_ATTACHMENT_NONE);
 
   GBuffer &gbuf = inst_.gbuffer;
   if (!gbuf_held_) {
@@ -261,11 +263,13 @@ void ShadingView::render()
                      GPU_ATTACHMENT_TEXTURE_LAYER(gbuf.closure_tx.layer_view(1), 0));
 
   if (!reuse_gbuffer) {
-    /* If camera has any motion, compute motion vector in the film pass. Otherwise, we avoid float
-     * precision issue by setting the motion of all static geometry to 0. */
-    /* TODO: Clear using GPU_framebuffer. */
-    float4 clear_velocity = float4(inst_.velocity.camera_has_motion() ? VELOCITY_INVALID : 0.0f);
-    GPU_texture_clear(rbufs.vector_tx, GPU_DATA_FLOAT, &clear_velocity);
+    if (with_vector) {
+      /* If camera has any motion, compute motion vector in the film pass. Otherwise, we avoid
+       * float precision issue by setting the motion of all static geometry to 0. */
+      /* TODO: Clear using GPU_framebuffer. */
+      float4 clear_velocity = float4(inst_.velocity.camera_has_motion() ? VELOCITY_INVALID : 0.0f);
+      GPU_texture_clear(rbufs.vector_tx, GPU_DATA_FLOAT, &clear_velocity);
+    }
     if (with_raycast) {
       rbufs.object_id_tx.clear(uint4(0));
       rbufs.prepass_normal_tx.clear(float4(0.0f));

@@ -6,8 +6,8 @@ from contextlib import ExitStack, contextmanager
 import os, stat, sys, uuid  # noqa: E401
 from pathlib import Path
 
-from . import anchored_windows, change_clock, nofollow, private_conventions, private_roots
-from .private_conventions import subtree_mounts  # noqa: F401 - file tools' name for it
+from . import (anchored_windows, change_clock, nofollow, policy_deny_read, private_conventions, private_roots)
+from .private_conventions import Families, member as _member, subtree_mounts  # noqa: F401 - file tools' name
 from .checkpoint_filesystem import (_file_info, _open_directory_at, _open_file, _private_directory,
     _replace_file, _unlink_file, assert_directory_identity, directory_info, entry_info, entry_name,
     iter_names, publish_new_file, require_anchored_files, same_file, sync_directory)
@@ -110,25 +110,11 @@ def _owner_token(folder=None, path=None):
         return None
 
 
-def _member(prefixes, name):
-    """Whether ``name`` (as on disk, else as requested) is a declared private family member's, by the system's own
-    path rule (``os.path.normcase``: unchanged on POSIX)."""
-    folded = os.path.normcase(name)
-    return any(folded.startswith(os.path.normcase(prefix)) for prefix in prefixes)
-
-
 def _identity(path):
     try:
         return folder_identity(os.stat(path))
     except (OSError, ValueError):
         return None
-
-
-class Families(dict):
-    def of(self, identity, path):
-        """The prefixes of the families whose parent is this folder: by identity, else by its spelled path."""
-        return ((self.get(identity) if identity is not None else None)
-                or (self.get(("path", private_conventions.key(path))) if path is not None else None))
 
 
 class FileWorkspace:
@@ -152,6 +138,7 @@ class FileWorkspace:
         # Agent scripts reach the chat's own folder only while they run for that chat (``chat_workspace``, in C):
         # a file tool's workspace opens nothing to scripts.
         self.own = self._is_own(own)
+        policy_deny_read.open_workspace(self.root)   # Workspace-relative deny-read rules reach scripts too.
 
     @property
     def lexical(self):
@@ -254,8 +241,10 @@ class FileWorkspace:
                         raise ValueError(PRIVATE_MESSAGE)
                     if parent and _member(parent, (_canonical_path(current) or lexical).name):
                         raise ValueError(PRIVATE_MESSAGE)
-                # The convention, on the system's path for the folder opened: every folder above it as it really is.
-                self._refuse_convention(_canonical_path(current) or lexical)
+                # The convention and deny-read rules, on the system's path for the folder opened.
+                spelled = _canonical_path(current) or lexical
+                policy_deny_read.refuse_tool_path(spelled, self.root)
+                self._refuse_convention(spelled)
                 yield current
             finally:
                 if owned:
@@ -319,6 +308,7 @@ class FileWorkspace:
         path = lexical.resolve()
         if not path.is_relative_to(self.root):
             raise ValueError("File tools cannot follow a link outside the selected workspace")
+        policy_deny_read.refuse_tool_path(path, self.root)
         self._refuse_private(path)
         self._refuse_convention(path)
         relative_path(str(path.relative_to(self.root)))
@@ -342,6 +332,7 @@ class FileWorkspace:
 
     def _list(self, path, offset=0):
         entries, skipped, mounts = [], 0, subtree_mounts()
+        self._denied_omitted = False
         with self._folder(path) as folder:
             private = self._private()
             lexical, spelled = self.lexical, _canonical_path(folder) or path
@@ -357,6 +348,9 @@ class FileWorkspace:
                 if name.startswith("."):
                     continue
                 info = entry_info(folder, name)
+                if policy_deny_read.denies(spelled / name, workspaces=(self.root,)):
+                    self._denied_omitted = True
+                    continue
                 if (stat.S_ISLNK(info.st_mode) or self._is_private(folder_identity(info), private, path=path / name)
                         or str(path / name) in mounts
                         or (prefixes and _member(prefixes, name))
@@ -369,7 +363,10 @@ class FileWorkspace:
                                     "bytes": info.st_size if stat.S_ISREG(info.st_mode) else None})
                 if len(entries) > 200:
                     break
-        return {"path": str(path.relative_to(self.root)), "entries": entries[:200], "limit": 200, "more": len(entries) > 200}
+        result = {"path": str(path.relative_to(self.root)), "entries": entries[:200], "limit": 200, "more": len(entries) > 200}
+        if self._denied_omitted:
+            result["limits"] = ["deny_read"]
+        return result
 
     def _admit(self, info):
         return info   # A file about to be read (its own stat, or None): every one here; a narrower workspace checks.

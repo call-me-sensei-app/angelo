@@ -40,6 +40,7 @@
 #include "BKE_volume.hh"
 
 #include <atomic>
+#include <cmath>
 
 #include "MEM_guardedalloc.h"
 
@@ -117,11 +118,73 @@ void BKE_object_eval_constraints(Depsgraph *depsgraph, Scene *scene, Object *ob)
 void BKE_object_eval_transform_final(Depsgraph *depsgraph, Object *ob)
 {
   DEG_debug_print_eval(depsgraph, __func__, ob->id.name, ob);
-  /* Make sure inverse matrix is always up to date. This way users of it
-   * do not need to worry about recalculating it. */
-  invert_m4_m4_safe(ob->runtime->world_to_object.ptr(), ob->object_to_world().ptr());
+  const float (*mat)[4] = ob->object_to_world().ptr();
+  float (*inv)[4] = ob->runtime->world_to_object.ptr();
+  bool is_negative = false;
+
+  /* Fast exact affine 3x3 + translation inverse (also computes determinant for OB_NEG_SCALE in
+   * one pass). Falls back to general 4x4 invert_m4_m4_safe for non-affine, non-finite, or
+   * near-singular matrices so degenerate scale / NaN / Inf handling stays identical. */
+  if (mat[0][3] == 0.0f && mat[1][3] == 0.0f && mat[2][3] == 0.0f && mat[3][3] == 1.0f &&
+      std::isfinite(mat[3][0]) && std::isfinite(mat[3][1]) && std::isfinite(mat[3][2]))
+  {
+    const double a00 = mat[0][0], a01 = mat[0][1], a02 = mat[0][2];
+    const double a10 = mat[1][0], a11 = mat[1][1], a12 = mat[1][2];
+    const double a20 = mat[2][0], a21 = mat[2][1], a22 = mat[2][2];
+
+    /* Rows of adjugate(A) = cross products of columns (a1 x a2, a2 x a0, a0 x a1). */
+    const double r00 = a11 * a22 - a12 * a21;
+    const double r01 = a12 * a20 - a10 * a22;
+    const double r02 = a10 * a21 - a11 * a20;
+
+    const double det = a00 * r00 + a01 * r01 + a02 * r02;
+    if (std::isfinite(det) && std::abs(det) > 1e-30) {
+      const double inv_det = 1.0 / det;
+      const double r10 = a21 * a02 - a22 * a01;
+      const double r11 = a22 * a00 - a20 * a02;
+      const double r12 = a20 * a01 - a21 * a00;
+
+      const double r20 = a01 * a12 - a02 * a11;
+      const double r21 = a02 * a10 - a00 * a12;
+      const double r22 = a00 * a11 - a01 * a10;
+
+      inv[0][0] = float(r00 * inv_det);
+      inv[1][0] = float(r01 * inv_det);
+      inv[2][0] = float(r02 * inv_det);
+      inv[0][3] = 0.0f;
+
+      inv[0][1] = float(r10 * inv_det);
+      inv[1][1] = float(r11 * inv_det);
+      inv[2][1] = float(r12 * inv_det);
+      inv[1][3] = 0.0f;
+
+      inv[0][2] = float(r20 * inv_det);
+      inv[1][2] = float(r21 * inv_det);
+      inv[2][2] = float(r22 * inv_det);
+      inv[2][3] = 0.0f;
+
+      const double tx = mat[3][0];
+      const double ty = mat[3][1];
+      const double tz = mat[3][2];
+      inv[3][0] = float(-(r00 * tx + r01 * ty + r02 * tz) * inv_det);
+      inv[3][1] = float(-(r10 * tx + r11 * ty + r12 * tz) * inv_det);
+      inv[3][2] = float(-(r20 * tx + r21 * ty + r22 * tz) * inv_det);
+      inv[3][3] = 1.0f;
+
+      is_negative = (det < 0.0);
+    }
+    else {
+      invert_m4_m4_safe(inv, mat);
+      is_negative = is_negative_m4(mat);
+    }
+  }
+  else {
+    invert_m4_m4_safe(inv, mat);
+    is_negative = is_negative_m4(mat);
+  }
+
   /* Set negative scale flag in object. */
-  if (is_negative_m4(ob->object_to_world().ptr())) {
+  if (is_negative) {
     ob->transflag |= OB_NEG_SCALE;
   }
   else {

@@ -54,15 +54,7 @@ _api_connections, _tool_pump_cursor = ApiConnections(), 0
 _tools_wait = live_windows.Wait()   # No tools while a window is between screens (bounded) or the main window has no screen.
 _transient_preferences = _restoring_snapshot = _capturing_checkpoint = False
 
-PROVIDERS = [
-    ("codex_subscription", n_("ChatGPT / Codex subscription"), n_("Use the official Codex runtime and native ChatGPT login")),
-    ("codex_api", n_("OpenAI API key"), n_("Usage is billed to your OpenAI API account")),
-    ("claude_subscription", n_("Claude subscription"), n_("Sign in through the unmodified Claude Code binary")),
-    ("claude_api", n_("Claude API key"), n_("Usage is billed to your Claude API account")),
-    ("grok_api", n_("Grok API key"), n_("Grok through the Codex runtime, billed to your xAI account")),
-    ("minimax_api", n_("MiniMax API key"), n_("MiniMax M4 through the Codex runtime")),
-    ("kimi_api", n_("Kimi API key"), n_("Kimi K3.1 and K3 through the Codex runtime")),
-]
+from .provider_specs import LEGACY_PROVIDERS as PROVIDERS
 
 
 def preferences():

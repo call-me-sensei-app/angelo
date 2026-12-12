@@ -22,6 +22,7 @@ class Origins : Overlay {
  private:
   StorageVectorBuffer<VertexData> point_buf_;
   select::SelectBuf select_buf_;
+  Map<const Object *, int64_t> origin_index_map_;
 
   PassSimple ps_ = {"Origins"};
 
@@ -33,6 +34,14 @@ class Origins : Overlay {
     const bool is_paint_mode = (state.object_mode & (OB_MODE_ALL_PAINT)) != 0;
     enabled_ = state.is_space_v3d() && !is_paint_mode && state.show_object_origins();
     point_buf_.clear();
+    if (origin_index_map_.capacity() > 64 &&
+        origin_index_map_.size() * 4 < origin_index_map_.capacity())
+    {
+      origin_index_map_.clear();
+    }
+    else {
+      origin_index_map_.clear_and_keep_capacity();
+    }
   }
 
   void object_sync(Manager & /*manager*/,
@@ -51,24 +60,65 @@ class Origins : Overlay {
 
     const Object *ob = ob_ref.object;
     const bool is_library = ID_REAL_USERS(&ob->id) > 1 || ID_IS_LINKED(ob);
-    BKE_view_layer_synced_ensure(
-        *DEG_get_bmain(state.depsgraph), state.scene, const_cast<ViewLayer *>(state.view_layer));
     const float4 location = float4(ob->object_to_world().location(), 0.0f);
 
-    if (ob == BKE_view_layer_active_object_get(state.view_layer)) {
+    if (ob == state.object_active) {
+      origin_index_map_.add_overwrite(ob, int64_t(point_buf_.size()));
       select_buf_.select_append(res.select_id(ob_ref));
       point_buf_.append(VertexData{location, res.theme.colors.active_object});
     }
     else if (ob->base_flag & BASE_SELECTED) {
+      origin_index_map_.add_overwrite(ob, int64_t(point_buf_.size()));
       select_buf_.select_append(res.select_id(ob_ref));
       point_buf_.append(VertexData{location,
                                    is_library ? res.theme.colors.library_select :
                                                 res.theme.colors.object_select});
     }
     else if (state.v3d_flag & V3D_DRAW_CENTERS) {
+      origin_index_map_.add_overwrite(ob, int64_t(point_buf_.size()));
       select_buf_.select_append(res.select_id(ob_ref));
       point_buf_.append(
           VertexData{location, is_library ? res.theme.colors.library : res.theme.colors.deselect});
+    }
+  }
+
+  bool can_delta_sync_transforms(Span<Object *> moved_objects, const State &state) const
+  {
+    if (!enabled_) {
+      return true;
+    }
+    for (const Object *ob : moved_objects) {
+      const bool should_have = (ob == state.object_active) ||
+                               ((ob->base_flag & BASE_SELECTED) != 0) ||
+                               ((state.v3d_flag & V3D_DRAW_CENTERS) != 0);
+      const int64_t *idx_ptr = origin_index_map_.lookup_ptr(ob);
+      if (should_have != (idx_ptr != nullptr)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void delta_sync_transforms(Span<Object *> moved_objects)
+  {
+    if (!enabled_) {
+      return;
+    }
+    bool any_updated = false;
+    for (const Object *ob : moved_objects) {
+      if (const int64_t *idx_ptr = origin_index_map_.lookup_ptr(ob)) {
+        if (!any_updated) {
+          DRW_submission_start();
+          any_updated = true;
+        }
+        const int64_t idx = *idx_ptr;
+        point_buf_[idx].pos_ = float4(ob->object_to_world().location(), 0.0f);
+        point_buf_.push_update_sub(size_t(idx), 1);
+      }
+    }
+    if (any_updated) {
+      GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+      DRW_submission_end();
     }
   }
 

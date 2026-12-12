@@ -124,6 +124,17 @@ class Turns:
             connection, session = self._connection, self._session
         if connection is None or not connection.alive() or session is None:
             raise self._lost(AcpEnded("disconnected"))
+        from . import policy_deny_read, policy_gate
+        process = getattr(connection, "process", None)
+        decision = policy_gate.recheck(process, self.close)
+        if decision is None:
+            try:
+                decision = policy_deny_read.require(policy_gate.GEMINI, getattr(context, "workspace", None),
+                                                    projects=policy_gate.chat_folders(context))
+            except policy_deny_read.DenyReadRefused:
+                self.close()
+                raise
+        policy_deny_read.notify_skipped(context, decision)
         try:
             self._settle_effort(context, connection, session)
         except AcpEnded as ended:

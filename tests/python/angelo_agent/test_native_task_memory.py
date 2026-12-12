@@ -332,7 +332,7 @@ class TaskMemoryPersistenceTests(unittest.TestCase):
         for name in ("AdmittedEvidence", "admit_evidence", "scope_token", "validate_provenance", "PROVENANCE_KINDS"):
             self.assertIs(getattr(task_memory, name), getattr(memory_evidence, name))
         for module in (task_memory, memory_evidence):
-            self.assertLessEqual(len(Path(module.__file__).read_text().splitlines()), 500)
+            self.assertLessEqual(len(Path(module.__file__).read_text(encoding="utf-8").splitlines()), 500)
         class RuntimeObject:
             def __repr__(self):
                 raise AssertionError("Never inspect runtime internals")

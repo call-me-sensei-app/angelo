@@ -57,8 +57,20 @@ class BVHEmbree : public BVH {
                                const bool update);
 
   RTCDevice rtc_device;
+  Stats *stats_ = nullptr;
   bool rtc_device_is_sycl;
   enum RTCBuildQuality build_quality;
+
+  /* Wave 2 top-level instance tracking for dynamic Embree TLAS refit. */
+  struct TopLevelRecord {
+    bool traceable = false;
+    bool instanced = false;
+    bool has_motion = false;
+    RTCScene instanced_scene = nullptr;
+    uint visibility_mask = 0;
+    Transform tfm = transform_identity();
+  };
+  vector<TopLevelRecord> top_level_records_;
 };
 
 CCL_NAMESPACE_END

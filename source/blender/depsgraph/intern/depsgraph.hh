@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 
 #include "MEM_guardedalloc.h"
 
@@ -50,6 +51,7 @@ struct Node;
 struct OperationNode;
 struct Relation;
 struct TimeSourceNode;
+struct TransformFastLane;
 
 /* Dependency Graph object */
 struct Depsgraph {
@@ -84,8 +86,10 @@ struct Depsgraph {
   void add_entry_tag(OperationNode *node);
   /* Merge any off-main-thread / during-evaluation entry tags into `entry_tags`. */
   void drain_pending_entry_tags();
-  /* True if either `entry_tags` or staged off-thread entry tags are non-empty. */
+  /* True if either `entry_tags`, staged off-thread entry tags, or fast-lane dirty roots are
+   * non-empty. */
   bool has_entry_tags() const;
+  bool has_fast_lane_dirty() const;
 
   /* Track operations/ID nodes touched by sparse updates to avoid O(N) full-graph scans. */
   void mark_operation_dirty(OperationNode *node);
@@ -175,6 +179,32 @@ struct Depsgraph {
   std::atomic<bool> has_untracked_recalc_ids;
   std::atomic<bool> flush_state_dirty;
 
+  /* Compiled fail-closed flat transform fast-lane (lazily built on first opt-in transform edit,
+   * invalidated on graph clear, deactivation, owner swap, or relations rebuild). */
+  std::unique_ptr<TransformFastLane> transform_fast_lane;
+  bool transform_fast_lane_compiled = false;
+  uint64_t built_id_free_generation = 0;
+
+  /* Monotonic ring buffer recording evaluated Object* transforms performed exclusively by
+   * `try_evaluate_transform_fast_lane`, allowing downstream render/draw caches (including
+   * multiple viewports reading at independent cadences) to perform O(K) delta updates without
+   * mutating depsgraph state or relying on `dirty_id_nodes` (cleared before wm_draw_update). */
+  struct TransformFastLaneDeltaEntry {
+    Object *ob_cow = nullptr;
+    uint64_t update_count = 0;
+  };
+  static constexpr uint32_t kTransformFastLaneDeltaRingSize = 256;
+  TransformFastLaneDeltaEntry transform_delta_ring[kTransformFastLaneDeltaRingSize] = {};
+  uint64_t transform_delta_write_seq = 0;
+  uint64_t transform_delta_structural_epoch = 1;
+  uint64_t last_non_fast_lane_update_count = 0;
+
+  void invalidate_transform_delta_ring()
+  {
+    transform_delta_structural_epoch++;
+    last_non_fast_lane_update_count = update_count;
+  }
+
   /* Convenience Data ................... */
 
   /* XXX: should be collected after building (if actually needed?) */
@@ -215,6 +245,10 @@ struct Depsgraph {
   DepsgraphDebug debug;
 
   std::atomic<bool> is_evaluating;
+  /* Count of threads currently executing `graph_id_tag_update` against this graph. Paired with
+   * `is_evaluating` via seq_cst to serialize fast-lane evaluation admission against concurrent
+   * off-main-thread taggers that may write non-atomic `ID::recalc`. */
+  std::atomic<uint32_t> active_tag_writers;
 
   /**
    * Angelo: the Python wrapper of this graph (#RNA_struct_instance), invalidated with the

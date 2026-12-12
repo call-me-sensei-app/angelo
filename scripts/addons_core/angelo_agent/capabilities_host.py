@@ -4,15 +4,44 @@
 this build's runtime facts. Split out of ``blender_tools``; ``BlenderExecutor`` answers the tool here."""
 
 import copy
+from pathlib import Path
 
 import bpy
 
 
+def _deformable_backend_facts():
+    """Report deformable solver backend and learned-weights readiness via lazy safe import."""
+    recommended, device, weights_ready = 'NUMPY', 'NumPy CPU', False
+    try:
+        from . import deformable_native_bridge
+        info = deformable_native_bridge.native_backend_info()
+        if isinstance(info, dict):
+            recommended = str(info.get('recommended_backend') or recommended)
+            device = str(info.get('device_name') or device)
+    except Exception:  # noqa: BLE001 - optional native bridge never fails capabilities discovery.
+        pass
+    try:
+        from .deformable_solver_utils import default_neural_weights_path
+        weights_ready = bool(default_neural_weights_path().is_file())
+    except Exception:  # noqa: BLE001 - fallback stat without requiring numpy in lightweight host stubs.
+        weights_ready = (Path(__file__).resolve().parent / 'assets' / 'deformable_opt_2026_12_08.npz').is_file()
+    return {
+        'recommended_backend': recommended,
+        'device_name': device,
+        'neural_weights_ready': weights_ready,
+    }
+
+
 def _runtime_facts():
     """This build's feature availability without importing action_kernels or copying the full action catalog."""
-    opensubdiv = bool(bpy.app.build_options.opensubdiv)
+    opts = bpy.app.build_options
+    opensubdiv = bool(opts.opensubdiv)
+    features = {'opensubdiv': opensubdiv}
+    if hasattr(opts, 'openvdb'):
+        features['openvdb'] = bool(opts.openvdb)
+        features['deformable_backend'] = _deformable_backend_facts()
     return {
-        'runtime_features': {'opensubdiv': opensubdiv},
+        'runtime_features': features,
         'unavailable_in_this_build': [] if opensubdiv else [
             'modifier SUBSURF with nonzero levels',
             'geometry node SUBDIVIDE_MESH with nonzero Level'],

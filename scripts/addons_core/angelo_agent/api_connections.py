@@ -292,7 +292,8 @@ def read_probe(request):
         return value
     except urllib.error.HTTPError as error:
         error.close()
-        messages = {401: Text(n_("API key was rejected")),
+        qwen_401 = n_("API key was rejected. Qwen API uses the international (Singapore) endpoint (dashscope-intl.aliyuncs.com); mainland China keys won't work here")
+        messages = {401: Text(qwen_401 if "dashscope-intl.aliyuncs.com" in request.full_url else n_("API key was rejected")),
                     403: Text(n_("API key has insufficient permissions for this check")),
                     402: "Provider requires billing or credits", 404: "Provider check endpoint is unavailable",
                     429: "Provider rate limit reached; try the check again later"}

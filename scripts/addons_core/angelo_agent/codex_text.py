@@ -50,6 +50,35 @@ fast, any view. RENDERED renders SCENE_CAMERA as F12 does (engine, lights, world
 read-only. States any uncertainty (never present uncertain view as final).
 """
 
+IMAGE_ONLY_TOOLS = frozenset({"angelo_view", "angelo_sculpt_view", "angelo_rig_hand_views"})
+TEXT_ONLY_VIEW_GUIDANCE = (
+    "\nThis model is text-only (no viewport screenshots); verify geometry, proportions, and layout using "
+    "angelo_scene_object, angelo_scene_bounds, ref_board_audit, and action receipts.\n"
+)
+
+
+def model_allows_images(models, selected, mode=None):
+    """Whether ``selected`` accepts image inputs (True when unknown so multimodal models are never clipped)."""
+    entry = next((m for m in (models or ()) if isinstance(m, dict) and m.get("id") == selected), None)
+    if entry is None and selected:
+        from .provider_registry import profile_model, spec_for
+        if mode:
+            try:
+                entry = next((m for m in spec_for(mode).get("models", ()) if m.get("id") == selected), None)
+            except ValueError:
+                entry = None
+        if entry is None:
+            entry = profile_model(selected)
+    return True if entry is None else bool(entry.get("images", True))
+
+
+def filter_image_tools(tools, images=True):
+    """Filter out image-only tools from a declared tool list when ``images`` is False."""
+    return tools if images else [
+        t for t in tools
+        if t.get("name") not in IMAGE_ONLY_TOOLS and t.get("name", "").removeprefix("more__") not in IMAGE_ONLY_TOOLS
+    ]
+
 
 DIRECTOR_GUIDANCE = """
 Director Mode is the default presentation: chat + passive scene preview only; use host tools (never tell users to open Properties/Media Studio for supported ops). Call angelo_set_workspace_mode only on user request.
@@ -134,16 +163,17 @@ def codex_tail(allowed, *, deferred, team):
                           PLAN_SENTENCE + "\n"), allowed)
 
 
-def _shared(allowed, deferred, forwarded=False):
+def _shared(allowed, deferred, forwarded=False, images=True):
     """What every thread of its runtime reads before its own tail: the core, views and (code mode) exec text, or the
     deferred-kinds guidance a thread that declares every family reads; each block where the thread has its tools.
     ``forwarded``: the runtime shows tools' pictures without image() (``image_proof.codex_guidance``)."""
-    core = told(CORE_BLOCKS, allowed) + VIEW_GUIDANCE
+    core = told(CORE_BLOCKS, allowed) + (VIEW_GUIDANCE if images else TEXT_ONLY_VIEW_GUIDANCE)
     tools = image_proof.codex_guidance(CODEX_TOOLS_GUIDANCE, forwarded)
     return core + (tools if deferred else told((CODEX_DEFERRED_GUIDANCE,), allowed))
 
 
-def codex_instructions(*, short_identifiers, deferred, plan=False, team=False, allowed=None, forwarded=False):
+def codex_instructions(*, short_identifiers, deferred, plan=False, team=False, allowed=None, forwarded=False,
+                       images=True):
     """A Codex thread's base instructions: byte-identical for the same arguments (``team``: it declares the team family).
 
     ``deferred``: the thread's tools defer the sculpt, Studio and Flow families
@@ -152,10 +182,10 @@ def codex_instructions(*, short_identifiers, deferred, plan=False, team=False, a
     (Controller._context_blocks). ``plan``: its turns end with a typed plan
     (codex_plan.plan_mode). ``allowed``: the thread's tools (None: every tool);
     what names a tool it lacks is left out (``codex_tail``). ``forwarded``: its runtime shows tools' pictures without
-    image() (``image_proof.codex_guidance``).
+    image() (``image_proof.codex_guidance``). ``images``: False for text-only models (swaps ``VIEW_GUIDANCE``).
     """
     from .codex_reference import checks_reference, program_reference
-    text = _shared(allowed, deferred, forwarded)
+    text = _shared(allowed, deferred, forwarded, images)
     if short_identifiers:
         text += CODEX_CONTEXT_GUIDANCE + ("" if plan else CODEX_REPLY_GUIDANCE)
     reference = program_reference(short_identifiers=short_identifiers, plan=plan)

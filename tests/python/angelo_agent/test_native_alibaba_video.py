@@ -134,8 +134,12 @@ class WorkspaceAndRequestTests(unittest.TestCase):
         for bad_region in ("ap-south-1", "us-west-2", "ap-southeast-1.evil"):
             with self.subTest(bad_region=bad_region), self.assertRaises(ValueError):
                 alibaba_models.valid_region(bad_region)
+        # Qwen API (coding BYOK) uses dashscope-intl.aliyuncs.com, so it is an admitted provider host
+        # in studio_http, while remaining strictly rejected as an Alibaba Model Studio video workspace host.
+        self.assertFalse(alibaba_models.is_workspace_host("dashscope-intl.aliyuncs.com"))
+        self.assertTrue(studio_http.admitted_service_host("dashscope-intl.aliyuncs.com"))
         for bad_host in (
-            "dashscope-intl.aliyuncs.com",
+            "dashscope.aliyuncs.com",
             "maas.aliyuncs.com",
             "evil.maas.aliyuncs.com",
             "a.b.ap-southeast-1.maas.aliyuncs.com",

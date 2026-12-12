@@ -33,6 +33,7 @@ CREDENTIALS = frozenset({
     "OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
     "AWS_BEARER_TOKEN_BEDROCK",
     "XAI_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY", "MINIMAX_API_KEY",
+    "DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY", "QWEN_API_KEY",
     "GEMINI_API_KEY", "GOOGLE_API_KEY", "ARK_API_KEY", "TRIPO_API_KEY", "MESHY_API_KEY",
     # Where Claude Code reads a stored sign-in, independently of CLAUDE_CONFIG_DIR, and the
     # credentials an enclosing Claude Code session hands its children (Claude Code 2.1.293's

@@ -123,6 +123,7 @@ set(SRC
   bpy_angelo_guard_confine_callbacks.cc
   bpy_angelo_guard_confine_carriers.cc
   bpy_angelo_guard_confine_path_info.cc
+  bpy_angelo_guard_confine_policy.cc
   bpy_angelo_guard_confine_paths.cc
   bpy_angelo_guard_confine_modules.cc
   bpy_angelo_guard_confine_native_init.cc
@@ -311,6 +312,7 @@ set(SRC
   bpy_angelo_guard_confine_tree.hh
   bpy_angelo_guard_confine_native.hh
   bpy_angelo_guard_confine_paths.hh
+  bpy_angelo_guard_confine_policy.hh
   bpy_angelo_guard_confine_chats_code.hh
   bpy_angelo_guard_confine_pipeline.hh
   bpy_angelo_guard_confine_record.hh
@@ -720,6 +722,7 @@ if(WITH_GTESTS)
     bpy_angelo_guard_confine_owned_test.cc
     bpy_angelo_guard_confine_tree_test.cc
     bpy_angelo_guard_confine_paths_test.cc
+    bpy_angelo_guard_confine_policy_test.cc
     tests/bpy_angelo_guard_confine_tasks_win_test.cc
     tests/bpy_angelo_guard_confine_write_roots_test.cc
     bpy_angelo_guard_confine_startup_boundary_test.cc

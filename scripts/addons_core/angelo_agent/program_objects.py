@@ -111,6 +111,12 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
                 # Sharing facts of every tree node_edit or a material edit in place may change; a private World copy.
                 from .node_edit_commit import prepare
                 prepare(self, stage)
+            if "scene_take_manage" in kinds:
+                from .action_takes_ops import prepare_stage_takes
+                prepare_stage_takes(self.scene, stage)
+            if "light_mixer_adjust" in kinds:
+                from .action_light_mixer_ops import prepare_stage_light_mixer
+                prepare_stage_light_mixer(self.scene, stage)
             self.finish_stage(stage)
             from .program_material_facts import initialize_clones
             initialize_clones(stage)

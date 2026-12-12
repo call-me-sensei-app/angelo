@@ -157,23 +157,48 @@ def edit_bones(obj):
     previous = view_layer.objects.active
     previous_mode = previous.mode if previous is not None else 'OBJECT'
     hidden, hidden_viewport = obj.hide_get(), obj.hide_viewport
-    if bpy.context.mode != 'OBJECT':
+    if previous is not None and previous_mode != 'OBJECT':
+        with bpy.context.temp_override(active_object=previous, object=previous,
+                                       edit_object=previous if previous_mode == 'EDIT' else None,
+                                       selected_objects=[previous], selected_editable_objects=[previous]):
+            bpy.ops.object.mode_set(mode='OBJECT')
+    elif bpy.context.mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
     obj.hide_viewport = False
     obj.hide_set(False)
+    if not obj.visible_get(view_layer=view_layer):
+        obj.hide_set(hidden)
+        obj.hide_viewport = hidden_viewport
+        if previous is not None and previous_mode != 'OBJECT' and previous.visible_get(view_layer=view_layer):
+            try:
+                with bpy.context.temp_override(active_object=previous, object=previous,
+                                               selected_objects=[previous], selected_editable_objects=[previous]):
+                    bpy.ops.object.mode_set(mode=previous_mode)
+            except RuntimeError:
+                pass
+        raise RigError("hidden", obj.name)
     view_layer.objects.active = obj
     try:
-        bpy.ops.object.mode_set(mode='EDIT')
+        with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj],
+                                       selected_editable_objects=[obj]):
+            bpy.ops.object.mode_set(mode='EDIT')
         yield obj.data.edit_bones
     finally:
-        if bpy.context.mode != 'OBJECT':
-            bpy.ops.object.mode_set(mode='OBJECT')
+        try:
+            if obj.mode != 'OBJECT' or bpy.context.mode != 'OBJECT':
+                with bpy.context.temp_override(active_object=obj, object=obj, edit_object=obj if obj.mode == 'EDIT' else None,
+                                               selected_objects=[obj], selected_editable_objects=[obj]):
+                    bpy.ops.object.mode_set(mode='OBJECT')
+        except RuntimeError:
+            pass
         obj.hide_set(hidden)
         obj.hide_viewport = hidden_viewport
         view_layer.objects.active = previous
         if previous is not None and previous_mode != 'OBJECT' and previous.visible_get(view_layer=view_layer):
             try:
-                bpy.ops.object.mode_set(mode=previous_mode)
+                with bpy.context.temp_override(active_object=previous, object=previous,
+                                               selected_objects=[previous], selected_editable_objects=[previous]):
+                    bpy.ops.object.mode_set(mode=previous_mode)
             except RuntimeError:   # A mode the object can't re-enter now (it was removed meanwhile): stays out.
                 pass
 

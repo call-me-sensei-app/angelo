@@ -180,9 +180,11 @@ void Scene::device_update(Device *device_, Progress &progress)
   }
 
   const bool print_stats = need_data_update();
+  bool had_data_update = print_stats;
   bool kernels_reloaded = false;
 
   while (true) {
+    had_data_update |= need_data_update();
     if (update_stats) {
       update_stats->clear();
     }
@@ -292,6 +294,11 @@ void Scene::device_update(Device *device_, Progress &progress)
   }
 
   /* Update objects after geometry preprocessing. */
+  bool need_prim_offsets_update = object_manager->need_update() ||
+                                  geometry_manager->need_update() ||
+                                  dscene.object_prim_offset.size() != objects.size() ||
+                                  (!objects.empty() &&
+                                   dscene.object_prim_offset.device_pointer == 0);
   progress.set_status("Updating Objects");
   object_manager->device_update(device, &dscene, this, progress);
 
@@ -305,6 +312,8 @@ void Scene::device_update(Device *device_, Progress &progress)
   if (progress.get_cancel() || device->have_error()) {
     return;
   }
+
+  need_prim_offsets_update |= geometry_manager->need_update();
 
   /* Camera and shaders must be ready here for adaptive subdivision and displacement. */
   progress.set_status("Updating Meshes");
@@ -323,8 +332,10 @@ void Scene::device_update(Device *device_, Progress &progress)
   }
 
   /* Update BVH primitive objects with final geometry. */
-  progress.set_status("Updating Primitive Offsets");
-  object_manager->device_update_prim_offsets(device, &dscene, this);
+  if (need_prim_offsets_update) {
+    progress.set_status("Updating Primitive Offsets");
+    object_manager->device_update_prim_offsets(device, &dscene, this);
+  }
 
   if (progress.get_cancel() || device->have_error()) {
     return;
@@ -399,7 +410,9 @@ void Scene::device_update(Device *device_, Progress &progress)
   }
 
   if (device->have_error() == false) {
-    dscene.data.volume_stack_size = get_volume_stack_size();
+    if (had_data_update || need_prim_offsets_update || dscene.data.volume_stack_size < 2) {
+      dscene.data.volume_stack_size = get_volume_stack_size();
+    }
 
     progress.set_status("Updating Device", "Writing constant memory");
     device->const_copy_to("data", &dscene.data, sizeof(dscene.data));
@@ -541,6 +554,16 @@ void Scene::enable_update_stats()
 void Scene::update_kernel_features()
 {
   if (!need_update()) {
+    return;
+  }
+
+  /* Camera-only orbit fast path: skip O(N_objects + N_shaders) feature scan when no scene data
+   * or OSL camera feature bit changed and kernels are already loaded. */
+  const uint64_t cam_features = camera->get_kernel_features();
+  if (kernels_loaded && !need_data_update() && dscene.data.kernel_features != 0 &&
+      (dscene.data.kernel_features & KERNEL_FEATURE_OSL_CAMERA) ==
+          (cam_features & KERNEL_FEATURE_OSL_CAMERA))
+  {
     return;
   }
 

@@ -64,6 +64,7 @@ def propose(points, triangles, up=(0.0, 0.0, 1.0), forward=None, hints=None):
     features are found; a standing body faces the way its feet point. The choice is in the notes and in ``facing``
     (its margin: the chosen side's evidence over the other's, negative when the face disagrees with the feet)."""
     p = np.asarray(points, float)
+    triangles = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
     up = np.asarray(up, float) / np.linalg.norm(up)
     shared = _Shared(p, triangles)
     if forward is not None:
@@ -191,6 +192,11 @@ def _propose(p, triangles, up, forward, span=None, shared=None, hints=None):
     loops = [loop for loop in shared.loops if head[loop].all()]
     eyes = _eye_openings(loops, a, b, c, middle, width, bottom, top, front_c, back_c)
     balls = _eyeballs(shared.balls, a, b, c, middle, width, bottom, top, front_c, back_c)
+    sockets = None
+    if balls is None and eyes is None and shared.loose:
+        rims = mesh.socket_rims(p, triangles, shared.loose[0], head, forward, a, b, c, width)
+        sockets = _eye_openings(rims, a, b, c, middle, width, bottom, top, front_c, back_c)
+        eyes = sockets
     spacing = None
     if balls is not None:
         (cl, rl), (cr, rr) = balls
@@ -204,7 +210,7 @@ def _propose(p, triangles, up, forward, span=None, shared=None, hints=None):
         radius = EYE_RADIUS * spacing
         for name, (ea, eb, ec) in zip(("EYE_L", "EYE_R"), eyes):
             out.set(name, point(ea, eb, ec - radius), "FOUND")
-        out.eyes_by = "openings"
+        out.eyes_by = "sockets" if sockets is not None else "openings"
     heights, profile = profile_mod.profile(sa, sb, sc, middle, max(BAND * width, 1e-6), bottom, top)
     eye_b = float(np.asarray(out.landmarks["EYE_L"]) @ up) if spacing else None
     mouth_loop = _mouth_opening(loops, a, b, c, middle, width, eye_b, front_c, back_c)
@@ -240,7 +246,7 @@ def _propose(p, triangles, up, forward, span=None, shared=None, hints=None):
             out.notes.append("no eyeballs, eye openings or lids standing out: the eyes are placed at the bridge of the "
                              "nose (move their markers onto the eyes)")
     _mouth_and_chin(out, p, surface, forward, point, heights, profile, nose_k, mouth_loop, a, b, c, middle, spacing,
-                    (sa, sb, sc))
+                    (sa, sb, sc), triangles)
     eye_l, eye_r = np.asarray(out.landmarks["EYE_L"]), np.asarray(out.landmarks["EYE_R"])
     for name, eye, sign in (("BROW_L", eye_l, 1.0), ("BROW_R", eye_r, -1.0)):
         target = eye + 0.40 * spacing * up + 0.03 * sign * spacing * lateral
@@ -304,7 +310,7 @@ def _repair(out, p, forward, up, lateral, spacing, bottom):
     fixes = {
         "lips": lambda: [out.landmarks.pop(n, None) for n in ("LIP_UPPER", "LIP_LOWER")],
         # Above each eye by its own size (a cartoon's big eyes reach past where an adult's brow would be).
-        "brows": lambda: [out.set("BROW_" + t, on_face(-(0.15 + 2.2 * lift), 0.5 * sign), "GUESSED")
+        "brows": lambda: [out.set("BROW_" + t, on_face(-(0.15 + 1.5 * lift), 0.5 * sign), "GUESSED")
                           for t, sign in (("L", 1.0), ("R", -1.0))],
         "mouth and chin": lambda: [out.set("MOUTH_L", on_face(PROPORTIONS["mouth"], MOUTH_HALF), "GUESSED"),
                                    out.set("MOUTH_R", on_face(PROPORTIONS["mouth"], -MOUTH_HALF), "GUESSED"),
@@ -424,7 +430,7 @@ def _chin(heights, profile, low_k, spacing):
 
 
 def _mouth_and_chin(out, p, surface, forward, point, heights, profile, nose_k, mouth_loop, a, b, c, middle, spacing,
-                    across):
+                    across, triangles):
     below = np.arange(nose_k + 1, len(heights))
     bumps = [k for k in profile_mod.peaks(profile) if k > nose_k + 1]
     if mouth_loop is not None:
@@ -454,7 +460,14 @@ def _mouth_and_chin(out, p, surface, forward, point, heights, profile, nose_k, m
             low_k = min(seam_k + 2, len(heights) - 1)
             out.notes.append("the lips were not found on the profile: the mouth is placed by proportion")
         seam_b = heights[seam_k]
-        ends = closed.corners(*across, middle, seam_b, spacing)
+        q = np.column_stack((a - middle, b - seam_b, c - profile[seam_k])) / max(spacing, 1e-9)
+        folded = mesh.lip_surfaces(q, triangles)
+        if folded is not None:
+            upper, lower, half = folded
+            ends = (middle + half * spacing, middle - half * spacing)
+            seam_b = 0.5 * (b[upper].min() + b[lower].max())
+        else:
+            ends = closed.corners(*across, middle, seam_b, spacing)
         status = "FOUND" if ends is not None else "GUESSED"
         ends = ends or (middle + MOUTH_HALF * spacing, middle - MOUTH_HALF * spacing)
         for name, ca in (("MOUTH_L", ends[0]), ("MOUTH_R", ends[1])):

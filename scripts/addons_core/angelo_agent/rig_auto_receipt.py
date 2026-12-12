@@ -17,7 +17,9 @@ from .ui_text import iface_, rpt_
 
 
 def _unset(result):
-    return any(name not in (result.get("markers") or {}) for name in rig_auto_fingers.MARKERS)
+    measured = result.get("measured_hands", ())
+    return any(name[-1] not in measured and name not in (result.get("markers") or {})
+               for name in rig_auto_fingers.MARKERS)
 
 
 def rigged(obj, result, guessed=()):
@@ -72,6 +74,29 @@ def extra(obj, result):
                 out.append(unclear(rig, set(result["twist_check"])))
     elif "twist_limits" in result:   # None: setting them failed; an empty list: no joint they apply to.
         out.append(rpt_("Twist limits were not set on {rig}: set them with Set Twist Limits", rig=result["rig"]))
+    if result.get("measured_hands"):
+        out.append(rpt_("Fitted the separated fingers on {hands}. Check the fingertip markers with F",
+                        hands=", ".join(result["measured_hands"])))
+    if result.get("joint_limits"):
+        out.append(rpt_("Joint limits are on for {rig}. Edit or disable them in Armature Data > Joint Limits",
+                        rig=result["rig"]))
+        travel = result["joint_limits"].get("grip", {})
+        if any(travel.values()):
+            out.append(rpt_("Use the Grip sliders in Joint Limits to close the measured hands. Check contact "
+                            "again after editing the pose or Grip Travel"))
+        if any(not value for value in travel.values()):
+            out.append(rpt_("A hand touched itself at the first sample. Check its pose before increasing Grip Travel"))
+        toes = result["joint_limits"].get("toes")
+        if toes:
+            out.append(rpt_("Individual toes fitted on {sides}. Animate them in Joint Limits > Toe Controls",
+                            sides=", ".join(toes)))
+        if toes is not None and len(toes) < 2:
+            out.append(rpt_("Kept the shared toe joint only on {sides}. Check for shoes, joined toes or conflicting "
+                            "vertex groups", sides=", ".join(s for s in ("L", "R") if s not in toes)))
+        skipped = result["joint_limits"]["skipped"]
+        if skipped:
+            out.append(rpt_("Check these joints where a posing limit could not be installed on {rig}. {bones}",
+                            rig=result["rig"], bones=", ".join(skipped)))
     return out
 
 

@@ -6,7 +6,7 @@ Preserves keyframes, F-Modifiers, and all driver variable/target properties (inc
 transform channels, and spaces). Uses zero ``as_pointer()`` calls; lazy-imports ``numpy``.
 """
 
-from .cloth_refit_spec import ORIG_COORDS_ATTR, ORIG_FP_PROP, REFIT_KEY_PROP
+from .cloth_refit_spec import ORIG_COORDS_ATTR, ORIG_FP_PROP, REFIT_KEY_PROP, REFIT_KEYS_MAP_PROP
 from .cloth_refit_state import (
     read_key_block_coords,
     read_mesh_rest_coords,
@@ -183,6 +183,7 @@ def snapshot_garment_geom(garment_obj):
     orig_attr = read_original_coords(garment_obj, check_fingerprint=False)
     fp_val = mesh.get(ORIG_FP_PROP)
     key_prop = mesh.get(REFIT_KEY_PROP)
+    keys_map = mesh.get(REFIT_KEYS_MAP_PROP)
 
     keys = getattr(mesh, "shape_keys", None)
     sk_snap = None
@@ -195,6 +196,8 @@ def snapshot_garment_geom(garment_obj):
                 "value": float(kb.value),
                 "slider_min": float(kb.slider_min),
                 "slider_max": float(kb.slider_max),
+                "mute": bool(getattr(kb, "mute", False)),
+                "vertex_group": str(getattr(kb, "vertex_group", "") or ""),
                 "relative_key": kb.relative_key.name if kb.relative_key is not None else keys.key_blocks[0].name,
             })
         sk_snap = {
@@ -209,6 +212,8 @@ def snapshot_garment_geom(garment_obj):
         "fp_val": fp_val,
         "had_key_prop": REFIT_KEY_PROP in mesh,
         "key_prop": key_prop,
+        "had_keys_map": REFIT_KEYS_MAP_PROP in mesh,
+        "keys_map": keys_map,
         "shape_keys": sk_snap,
     }
 
@@ -242,6 +247,10 @@ def restore_garment_geom(garment_obj, snap):
             kb.slider_min = b["slider_min"]
             kb.slider_max = b["slider_max"]
             kb.value = b["value"]
+            if "mute" in b:
+                kb.mute = b["mute"]
+            if "vertex_group" in b:
+                kb.vertex_group = b["vertex_group"]
             write_key_block_coords(kb, b["co"])
         for b in sk_snap["blocks"]:
             kb = dst_keys.key_blocks.get(b["name"])
@@ -265,6 +274,10 @@ def restore_garment_geom(garment_obj, snap):
         mesh[REFIT_KEY_PROP] = snap["key_prop"]
     elif REFIT_KEY_PROP in mesh:
         del mesh[REFIT_KEY_PROP]
+    if snap.get("had_keys_map"):
+        mesh[REFIT_KEYS_MAP_PROP] = snap["keys_map"]
+    elif REFIT_KEYS_MAP_PROP in mesh:
+        del mesh[REFIT_KEYS_MAP_PROP]
     mesh.update()
 
 
@@ -320,6 +333,9 @@ def restore_mask_group_and_mod(body_obj, snap):
         all_v = list(range(len(body_obj.data.vertices)))
         if all_v:
             vg.remove(all_v)
+        buckets = {}
         for vi, w in snap["vg_weights"]:
-            vg.add([vi], w, "REPLACE")
+            buckets.setdefault(round(float(w), 6), []).append(vi)
+        for w, vlist in buckets.items():
+            vg.add(vlist, w, "REPLACE")
     body_obj.update_tag()

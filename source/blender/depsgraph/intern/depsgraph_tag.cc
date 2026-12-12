@@ -45,6 +45,7 @@
 #include "intern/depsgraph_update.hh"
 #include "intern/eval/deg_eval_copy_on_write.h"
 #include "intern/eval/deg_eval_flush.h"
+#include "intern/eval/deg_eval_transform_fast_lane.hh"
 #include "intern/node/deg_node.hh"
 #include "intern/node/deg_node_component.hh"
 #include "intern/node/deg_node_factory.hh"
@@ -534,6 +535,7 @@ void graph_tag_ids_for_visible_update(Depsgraph *graph)
   if (!graph->need_tag_id_on_graph_visibility_update) {
     return;
   }
+  promote_transform_fast_lane_to_entry_tags(graph);
 
   const bool do_time = graph->need_tag_id_on_graph_visibility_time_update;
   Main *bmain = graph->bmain;
@@ -662,11 +664,28 @@ NodeType geometry_tag_to_component(const ID *id)
   return NodeType::UNDEFINED;
 }
 
-void id_tag_update(Main *bmain, ID *id, uint flags, eUpdateSource update_source)
+void id_tag_update(Main *bmain,
+                   ID *id,
+                   uint flags,
+                   eUpdateSource update_source,
+                   const bool transform_only_cow)
 {
-  graph_id_tag_update(bmain, nullptr, id, flags, update_source);
-  for (deg::Depsgraph *depsgraph : deg::get_all_registered_graphs(bmain)) {
-    graph_id_tag_update(bmain, depsgraph, id, flags, update_source);
+  const bool try_fast_lane = transform_only_cow && (flags == ID_RECALC_TRANSFORM) &&
+                             (update_source == DEG_UPDATE_SOURCE_USER_EDIT) &&
+                             (id->id_type() == ID_OB) && ((G.debug & G_DEBUG_DEPSGRAPH_TAG) == 0);
+  if (try_fast_lane) {
+    id->recalc |= ID_RECALC_TRANSFORM;
+    for (deg::Depsgraph *depsgraph : deg::get_all_registered_graphs(bmain)) {
+      if (!try_tag_transform_fast_lane(bmain, depsgraph, id)) {
+        graph_id_tag_update(bmain, depsgraph, id, flags, update_source, true);
+      }
+    }
+  }
+  else {
+    graph_id_tag_update(bmain, nullptr, id, flags, update_source, transform_only_cow);
+    for (deg::Depsgraph *depsgraph : deg::get_all_registered_graphs(bmain)) {
+      graph_id_tag_update(bmain, depsgraph, id, flags, update_source, transform_only_cow);
+    }
   }
 
   if (update_source & DEG_UPDATE_SOURCE_USER_EDIT) {
@@ -700,19 +719,46 @@ static void set_id_update_count(ID *id)
   }
 }
 
-void graph_id_tag_update(
-    Main *bmain, Depsgraph *graph, ID *id, uint flags, eUpdateSource update_source)
+void graph_id_tag_update(Main *bmain,
+                         Depsgraph *graph,
+                         ID *id,
+                         uint flags,
+                         eUpdateSource update_source,
+                         const bool transform_only_cow)
 {
   const int debug_flags = (graph != nullptr) ?
                               DEG_debug_flags_get(
                                   reinterpret_cast<::blender::Depsgraph *>(graph)) :
                               G.debug;
-  if (graph != nullptr && graph->is_evaluating.load(std::memory_order_acquire)) {
-    graph->has_untracked_recalc_ids.store(true, std::memory_order_release);
-    if (debug_flags & G_DEBUG_DEPSGRAPH_TAG) {
-      printf("ID tagged for update during dependency graph evaluation.\n");
+  struct ActiveTagWriterGuard {
+    Depsgraph *graph = nullptr;
+    bool active = false;
+    explicit ActiveTagWriterGuard(Depsgraph *g) : graph(g) {}
+    ~ActiveTagWriterGuard()
+    {
+      if (active) {
+        graph->active_tag_writers.fetch_sub(1, std::memory_order_release);
+      }
     }
-    return;
+  } tag_writer_guard(graph);
+  if (graph != nullptr) {
+    /* Publish tag-writer admission BEFORE checking `is_evaluating` (seq_cst Dekker pair with
+     * `try_evaluate_transform_fast_lane`), so no off-thread tagger can slip past `is_evaluating`
+     * and race on non-atomic `id_cow->recalc` while the fast lane is running. */
+    graph->active_tag_writers.fetch_add(1, std::memory_order_seq_cst);
+    tag_writer_guard.active = true;
+    if (graph->is_evaluating.load(std::memory_order_seq_cst)) {
+      graph->has_untracked_recalc_ids.store(true, std::memory_order_release);
+      if (debug_flags & G_DEBUG_DEPSGRAPH_TAG) {
+        printf("ID tagged for update during dependency graph evaluation.\n");
+      }
+      return;
+    }
+  }
+  if (graph != nullptr) {
+    /* Any non-fast-lane tag arriving on the main thread promotes pending fast-lane dirty roots
+     * into standard `entry_tags` so mixed edits run the full depsgraph seamlessly. */
+    promote_transform_fast_lane_to_entry_tags(graph);
   }
   if (debug_flags & G_DEBUG_DEPSGRAPH_TAG) {
     printf("%s: id=%s flags=%s source=%s\n",
@@ -735,6 +781,18 @@ void graph_id_tag_update(
    * Allows to have more granularity than a node-factory based flags. */
   if (id_node != nullptr) {
     id_node->id_cow->recalc |= flags;
+    /* Only callers opting in via DEG_*_transform_only may keep delta-COW eligible; any default
+     * DEG_id_tag_update(&ob->id, ID_RECALC_TRANSFORM) fails closed to full COW sync because
+     * various operators mutate non-transform Object fields (constraints, pd, rigidbody, etc.)
+     * while tagging only ID_RECALC_TRANSFORM. */
+    const bool is_transform_only = transform_only_cow && (id_node->id_type == ID_OB) &&
+                                   (flags == ID_RECALC_TRANSFORM);
+    const bool is_non_cow_only = (flags != 0) &&
+                                 ((flags & ~(ID_RECALC_EDITORS | ID_RECALC_SELECT |
+                                             ID_RECALC_TAG_FOR_UNDO | ID_RECALC_SHADING)) == 0);
+    if (!is_transform_only && !is_non_cow_only) {
+      id_node->need_full_cow_sync.store(true, std::memory_order_release);
+    }
   }
   /* When ID is tagged for update based on an user edits store the recalc flags in the original ID.
    * This way IDs in the undo steps will have this flag preserved, making it possible to restore
@@ -888,6 +946,34 @@ void DEG_id_tag_update_ex(Main *bmain, ID *id, uint flags)
   deg::id_tag_update(bmain, id, flags, deg::DEG_UPDATE_SOURCE_USER_EDIT);
 }
 
+void DEG_id_tag_update_transform_only(ID *id)
+{
+  DEG_id_tag_update_ex_transform_only(G.main, id);
+}
+
+void DEG_id_tag_update_ex_transform_only(Main *bmain, ID *id)
+{
+  if (id == nullptr) {
+    return;
+  }
+  bake_tag_input(bmain, *id, ID_RECALC_TRANSFORM);
+  deg::id_tag_update(bmain, id, ID_RECALC_TRANSFORM, deg::DEG_UPDATE_SOURCE_USER_EDIT, true);
+}
+
+void DEG_graph_id_tag_update_transform_only(Main *bmain, Depsgraph *depsgraph, ID *id)
+{
+  if (id == nullptr) {
+    return;
+  }
+  bake_tag_input(bmain, *id, ID_RECALC_TRANSFORM);
+  deg::Depsgraph *graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
+  if (deg::try_tag_transform_fast_lane(bmain, graph, id)) {
+    return;
+  }
+  deg::graph_id_tag_update(
+      bmain, graph, id, ID_RECALC_TRANSFORM, deg::DEG_UPDATE_SOURCE_USER_EDIT, true);
+}
+
 static void bake_tag_rename_input(Main *bmain, const ID &id, const uint flags)
 {
   if (const bke::id::BakeInputHooks *hooks =
@@ -1015,10 +1101,12 @@ void DEG_editors_update(Depsgraph *depsgraph, bool time)
 static void deg_graph_clear_id_recalc_flags(ID *id)
 {
   id->recalc &= ~ID_RECALC_ALL;
-  bNodeTree *ntree = bke::node_tree_from_id(id);
-  /* Clear embedded node trees too. */
-  if (ntree) {
-    ntree->id.recalc &= ~ID_RECALC_ALL;
+  if (id->id_type() != ID_OB) {
+    bNodeTree *ntree = bke::node_tree_from_id(id);
+    /* Clear embedded node trees too. */
+    if (ntree) {
+      ntree->id.recalc &= ~ID_RECALC_ALL;
+    }
   }
   /* XXX And what about scene's master collection here? */
 }
@@ -1051,11 +1139,19 @@ void DEG_ids_clear_recalc(Depsgraph *depsgraph, const bool backup)
     /* TODO: we clear original ID recalc flags here, but this may not work
      * correctly when there are multiple depsgraph with others still using
      * the recalc flag. */
-    id_node->is_user_modified = false;
-    id_node->is_cow_explicitly_tagged = false;
-    for (deg::ComponentNode *component_node : id_node->components.values()) {
-      component_node->is_user_modified = false;
+    if (id_node->is_user_modified) {
+      id_node->is_user_modified = false;
+      if (id_node->fast_lane_only_tfm_modified && id_node->fast_lane_tfm_comp != nullptr) {
+        id_node->fast_lane_tfm_comp->is_user_modified = false;
+      }
+      else {
+        for (deg::ComponentNode *component_node : id_node->components.values()) {
+          component_node->is_user_modified = false;
+        }
+      }
     }
+    id_node->fast_lane_only_tfm_modified = false;
+    id_node->is_cow_explicitly_tagged = false;
     deg_graph_clear_id_recalc_flags(id_node->id_cow);
     if (deg_graph->is_active) {
       deg_graph_clear_id_recalc_flags(id_node->id_orig);

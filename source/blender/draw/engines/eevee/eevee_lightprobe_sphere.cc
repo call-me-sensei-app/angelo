@@ -285,7 +285,10 @@ void SphereProbeModule::remap_to_octahedral_projection(const SphereProbeAtlasCoo
 void SphereProbeModule::set_view(View & /*view*/)
 {
   const float clamp_indirect = instance_.uniform_data.data.clamp.surface_indirect;
-  if (!view_dirty_ && !instance_.draw_overlays && last_clamp_indirect_ == clamp_indirect) {
+  const bool need_overlay_display = instance_.draw_overlays &&
+                                    !instance_.light_probes.sphere_map_.is_empty();
+  if (!view_dirty_ && !need_overlay_display && last_clamp_indirect_ == clamp_indirect) {
+    do_display_draw_ = false;
     return;
   }
 

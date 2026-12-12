@@ -51,7 +51,7 @@ from .request_fences import DeliveryOwner, RequestFence
 from . import guard_work, script_store  # Scripts by id: resolve_call builds a patch's code; angelo_script reads one.
 from .pending_delivery import ToolCall
 from .tool_finalization import (DISPLAY_EVENTS, complete_result, journal_tool, save_if_owed,
-                                save_observed_state, serialization_failure)
+                                save_observed_state, save_or_owe_if_leased, serialization_failure)
 from .memory_projects import admit_restore_scope, bind_saved_memory, confirm_rebind_memory, rebind_review
 from . import chat_pending, steering, steering_delivery, task_memory, program_completion, program_camera, usage_meter, merge_hold, edit_tool_hold, recovery_reads, stale_binding, unsent_loss, thread_start
 from .controller_external import ExternalRequests, bound_target
@@ -598,7 +598,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             self._start_turn(steering_delivery.with_steers(self._request_text, self._request_steers()),
                              self._turn_observation, user_row=False)
         except Exception as error:
-            self._append_row({"role": "error", "text": self.redact(error)})
+            self._append_row({"role": "error", "text": self.redact(error), "i18n": getattr(error, "i18n", None)})
             self.version, data["status"] = self.version + 1, "failed"   # Not a normal end (chat_pending.turn_ended).
             message_end.ended(self, data)   # Final failure, including pending-message status and goal accounting.
 
@@ -1104,7 +1104,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 job.cancel()
                 if key in self.pending:
                     self.finish_tool(self.pending[key], {"error_code": 'OWNERSHIP', "error": "The delegated connection was invalidated"})
-        self.save()
+        save_or_owe_if_leased(self)
 
     def runtime_context(self):
         if (self._runtime_context is None
@@ -1250,7 +1250,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 while not voice.stopped.wait(0.2) and not self.cancelled:
                     pass
             except Exception as error:
-                self.emit("message", {"role": "error", "text": self.redact(error)})
+                self.emit("message", {"role": "error", "text": self.redact(error), "i18n": getattr(error, "i18n", None)})
             finally:
                 # Cut off subsequent delegation before closing the audio session.
                 self.cancelled = True
@@ -1281,7 +1281,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 if self.voice:
                     self.voice.append_text(text)
             except Exception as error:
-                self.emit("message", {"role": "error", "text": self.redact(error)})
+                self.emit("message", {"role": "error", "text": self.redact(error), "i18n": getattr(error, "i18n", None)})
         threading.Thread(target=append, daemon=True).start()
 
     def send(self, text, observation=None, *, recovery_evidence=None, host_request=None, host_kind=None, references=None, pending=(), submission=None, use_composer_choices=True, from_plan=False, consumes_draft=None):

@@ -300,11 +300,15 @@ def _icon(view, name, rect):
         view.shape(x, y, w, h, kit.TEAL_SOFT, r)
         draw_glyph(view, x + 4 * s, y + 4 * s, 32 * s, kit.TEAL)
     elif name in ("scatter", "look", "sky", "light_place", "light_list", "motion", "pixel_art",
-                  "anime_style", "hand_grab", "shape_keys", "stylized_hair", "cloth_refit"):
-        # The + menu tile's glyph (chat_add_menu.draw_glyph), centred in the disc.
+                  "anime_style", "hand_grab", "shape_keys", "stylized_hair", "cloth_refit",
+                  "garment_studio", "char_precision", "char_conform", "rig_transfer", "takes", "light_mixer",
+                  "animator_pack", "volume_array", "shelves_migrator"):
+        # The + menu tile's glyph (chat_add_menu.draw_glyph), scaled inside the disc and upright in RTL.
         from .chat_add_menu import draw_glyph
         view.shape(x, y, w, h, kit.TEAL_SOFT, r)
-        draw_glyph(view, name, cx - 16, cy - 16)
+        glyph_size = w - 4 * s
+        with canvas_rtl.upright(x + 2 * s, glyph_size) as gx:
+            draw_glyph(view, name, gx, y + 2 * s, size=glyph_size, tile=False)
     elif name == "face":   # Face Expressions' card: two eyes and a smile in the disc.
         view.shape(x, y, w, h, kit.TEAL_SOFT, r)
         for dx in (-6, 6):

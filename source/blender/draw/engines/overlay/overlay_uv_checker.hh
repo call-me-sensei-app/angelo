@@ -55,6 +55,11 @@ class UVChecker : Overlay {
            !res.is_selection() && !state.is_depth_only_drawing;
   }
 
+  bool is_pending(const Resources &res, const State &state) const
+  {
+    return is_enabled(res, state) && !enabled_;
+  }
+
   void begin_sync(Resources &res, const State &state) final
   {
     enabled_ = is_enabled(res, state);

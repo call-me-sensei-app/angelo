@@ -85,8 +85,11 @@ void RenderBuffers::acquire(int2 extent, gpu::TextureFormat raycast_depth_format
                                                  GPU_TEXTURE_USAGE_SHADER_READ |
                                                  GPU_TEXTURE_USAGE_SHADER_WRITE;
 
-  /* TODO(fclem): Make vector pass allocation optional if no TAA or motion blur is needed. */
-  vector_tx.acquire_2d(extent, vector_tx_format(), usage_attachment_read_write);
+  const bool use_vector_tx = needs_vector_tx();
+  vector_tx.acquire_2d(use_vector_tx ? extent : int2(1),
+                       vector_tx_format(),
+                       use_vector_tx ? usage_attachment_read_write :
+                                       GPU_TEXTURE_USAGE_SHADER_READ);
   if (inst_.pipelines.has_raycast) {
     raycast_depth_tx.acquire_2d(extent, raycast_depth_format, GPU_TEXTURE_USAGE_SHADER_READ);
     object_id_tx.acquire_2d(extent, object_id_format, usage_attachment_read);
@@ -144,6 +147,15 @@ void RenderBuffers::release()
 
   rp_color_tx.release();
   rp_value_tx.release();
+}
+
+bool RenderBuffers::needs_vector_tx() const
+{
+  const eViewLayerEEVEEPassType enabled_passes = inst_.film.enabled_passes_get();
+  return inst_.motion_blur.postfx_enabled() || inst_.depth_of_field.enabled() ||
+         ((enabled_passes & EEVEE_RENDER_PASS_VECTOR) != 0) ||
+         (inst_.is_viewport() && !inst_.is_viewport_image_render &&
+          ((inst_.scene->eevee.flag & SCE_EEVEE_TAA_REPROJECTION) != 0));
 }
 
 gpu::TextureFormat RenderBuffers::vector_tx_format()

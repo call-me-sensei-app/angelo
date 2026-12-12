@@ -8,6 +8,8 @@
 #include "device/device.h"
 
 #include "scene/background.h"
+#include "scene/film.h"
+#include "scene/integrator.h"
 #include "scene/light.h"
 #include "scene/mesh.h"
 #include "scene/scene.h"
@@ -75,15 +77,42 @@ void SVMShaderManager::device_update_specific(Device *device,
 
   const double start_time = time_dt();
 
-  /* test if we need to update */
-  device_free(device, dscene, scene);
+  /* Free only SVM bytecode; keep static BSDF lookup tables & thin_film_table resident
+   * across material edits (Scene::free_memory still calls device_free on teardown). */
+  dscene->svm_nodes.free();
 
-  /* Build all shaders. */
+  const bool shaders_structure_changed = (update_flags & ~ShaderManager::SHADER_MODIFIED) != 0;
+  const bool can_reuse_cached_svm = !shaders_structure_changed && !scene->film->is_modified() &&
+                                    !scene->integrator->is_modified();
+  const Shader *background_shader = scene->background->get_shader(scene);
+
+  vector<EmissionSampling> prev_emission_sampling(num_shaders);
+  for (int i = 0; i < num_shaders; i++) {
+    prev_emission_sampling[i] = scene->shaders[i]->emission_sampling;
+  }
+
+  /* Build modified shaders; reuse cached bytecode for unmodified shaders. */
   TaskPool task_pool;
   vector<array<int>> shader_svm_nodes(num_shaders);
   for (int i = 0; i < num_shaders; i++) {
-    task_pool.push([this, scene, &progress, &shader_svm_nodes, i] {
-      device_update_shader(scene, scene->shaders[i], progress, &shader_svm_nodes[i]);
+    Shader *shader = scene->shaders[i];
+    const bool is_bg = (shader == background_shader);
+    if (can_reuse_cached_svm && !shader->is_modified() && !shader->has_aov_output_node &&
+        !shader->cached_svm_nodes.empty() && shader->cached_svm_background == is_bg)
+    {
+      shader_svm_nodes[i] = shader->cached_svm_nodes;
+      continue;
+    }
+    task_pool.push([this, scene, &progress, &shader_svm_nodes, i, is_bg] {
+      Shader *s = scene->shaders[i];
+      device_update_shader(scene, s, progress, &shader_svm_nodes[i]);
+      if (!progress.get_cancel() && !s->has_aov_output_node) {
+        s->cached_svm_nodes = shader_svm_nodes[i];
+        s->cached_svm_background = is_bg;
+      }
+      else {
+        s->cached_svm_nodes.clear();
+      }
     });
   }
   task_pool.wait_work();
@@ -107,8 +136,12 @@ void SVMShaderManager::device_update_specific(Device *device,
   for (int i = 0; i < num_shaders; i++) {
     Shader *shader = scene->shaders[i];
 
+    const bool was_modified = shader->is_modified();
     shader->clear_modified();
-    if (shader->emission_sampling != EMISSION_SAMPLING_NONE) {
+    if (((was_modified || shaders_structure_changed) &&
+         shader->emission_sampling != EMISSION_SAMPLING_NONE) ||
+        shader->emission_sampling != prev_emission_sampling[i])
+    {
       scene->light_manager->tag_update(scene, LightManager::SHADER_COMPILED);
     }
 

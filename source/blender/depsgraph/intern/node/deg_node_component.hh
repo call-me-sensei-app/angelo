@@ -169,7 +169,7 @@ struct ComponentNode : public Node {
   /* Accumulated flag from operations. Is initialized and used during updates flush. */
   bool is_user_modified;
 
-  /* True when redundant intra-component no-op stages were collapsed into #entry_operation. */
+  /* True when redundant intra-component stages were collapsed into #entry_operation. */
   bool is_collapsed;
 };
 

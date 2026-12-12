@@ -9,6 +9,7 @@
  */
 
 #include <array>
+#include <atomic>
 #include <optional>
 
 #include "MEM_guardedalloc.h"
@@ -192,6 +193,17 @@ static void mesh_cd_calc_used_gpu_layers(const Object &object,
                                          VectorSet<std::string> *r_attributes,
                                          DRW_MeshCDMask *r_cd_used)
 {
+  bool any_mat = false;
+  for (const GPUMaterial *gpumat : materials) {
+    if (gpumat != nullptr) {
+      any_mat = true;
+      break;
+    }
+  }
+  if (!any_mat) {
+    return;
+  }
+
   constexpr bke::AttributeMetaData UV_METADATA{bke::AttrDomain::Corner, bke::AttrType::Float2};
   const Mesh &me_final = editmesh_final_or_this(object, mesh);
 
@@ -459,6 +471,18 @@ static MeshBatchCache *mesh_batch_cache_get(Mesh &mesh)
   return mesh.runtime->batch_cache;
 }
 
+static std::atomic<uint64_t> g_drw_batch_cache_eviction_epoch{1};
+
+uint64_t DRW_batch_cache_eviction_epoch_get()
+{
+  return g_drw_batch_cache_eviction_epoch.load(std::memory_order_acquire);
+}
+
+void DRW_batch_cache_eviction_epoch_bump()
+{
+  g_drw_batch_cache_eviction_epoch.fetch_add(1, std::memory_order_release);
+}
+
 static void mesh_batch_cache_check_vertex_group(MeshBatchCache &cache,
                                                 const DRW_MeshWeightState *wstate)
 {
@@ -467,6 +491,7 @@ static void mesh_batch_cache_check_vertex_group(MeshBatchCache &cache,
       mbc->buff.vbos.remove(VBOType::VertexGroupWeight);
     }
     GPU_BATCH_CLEAR_SAFE(cache.batch.surface_weights);
+    DRW_batch_cache_eviction_epoch_bump();
 
     cache.batch_ready &= ~MBC_SURFACE_WEIGHTS;
 
@@ -554,6 +579,7 @@ void DRW_mesh_batch_cache_dirty_tag(Mesh *mesh, eMeshBatchDirtyMode mode)
   if (!mesh->runtime->batch_cache) {
     return;
   }
+  DRW_batch_cache_eviction_epoch_bump();
   MeshBatchCache &cache = *mesh->runtime->batch_cache;
   switch (mode) {
     case BKE_MESH_BATCH_DIRTY_SELECT:
@@ -639,6 +665,7 @@ static void mesh_batch_cache_clear(MeshBatchCache &cache)
 
 void DRW_mesh_batch_cache_free(draw::MeshBatchCache *batch_cache)
 {
+  DRW_batch_cache_eviction_epoch_bump();
   mesh_batch_cache_clear(*batch_cache);
   MEM_delete(batch_cache);
 }
@@ -1122,6 +1149,7 @@ void DRW_mesh_batch_cache_free_old(Mesh *mesh, int ctime)
   }
 
   if (ctime - cache->lastmatch > U.vbotimeout) {
+    DRW_batch_cache_eviction_epoch_bump();
     mesh_batch_cache_discard_shaded_tri(*cache);
   }
 
@@ -1177,6 +1205,7 @@ void DRW_mesh_batch_cache_create_requested(TaskGraph &task_graph,
       mbc->buff.vbos.remove(VBOType::Tension);
     }
     GPU_BATCH_CLEAR_SAFE(cache.batch.surface_tension);
+    DRW_batch_cache_eviction_epoch_bump();
     cache.batch_ready &= ~MBC_TENSION_OVERLAY;
     cache.tension_used = cache.tension_needed;
   }
@@ -1198,69 +1227,78 @@ void DRW_mesh_batch_cache_create_requested(TaskGraph &task_graph,
        MBC_WIRE_LOOPS_EDITUVS | MBC_UV_FACES | MBC_EDITUV_FACES_STRETCH_AREA |
        MBC_EDITUV_FACES_STRETCH_ANGLE | MBC_EDITUV_FACES | MBC_EDITUV_EDGES | MBC_EDITUV_VERTS))
   {
-    /* Modifiers will only generate an orco layer if the mesh is deformed. */
-    if (cache.cd_needed.orco != 0) {
-      /* Orco is always extracted from final mesh. */
-      const Mesh *me_final = (mesh.runtime->edit_mesh) ? BKE_object_get_editmesh_eval_final(&ob) :
-                                                         &mesh;
-      if (CustomData_get_layer(&me_final->vert_data, CD_ORCO) == nullptr) {
-        /* Skip orco calculation */
-        cache.cd_needed.orco = false;
+    const bool has_needed_attrs = !cache.cd_needed.uv.is_empty() ||
+                                  !cache.cd_needed.uv_checker.is_empty() ||
+                                  !cache.cd_needed.tan.is_empty() ||
+                                  !cache.attr_needed.is_empty() || cache.cd_needed.orco ||
+                                  cache.cd_needed.tan_orco || cache.cd_needed.sculpt_overlays;
+    if (has_needed_attrs) {
+      /* Modifiers will only generate an orco layer if the mesh is deformed. */
+      if (cache.cd_needed.orco != 0) {
+        /* Orco is always extracted from final mesh. */
+        const Mesh *me_final = (mesh.runtime->edit_mesh) ? BKE_object_get_editmesh_eval_final(&ob) :
+                                                           &mesh;
+        if (CustomData_get_layer(&me_final->vert_data, CD_ORCO) == nullptr) {
+          /* Skip orco calculation */
+          cache.cd_needed.orco = false;
+        }
       }
-    }
 
-    /* Verify that all surface batches have needed attribute layers, i.e. that none of the shaders
-     * need vertex buffers that aren't currently cached. */
-    /* TODO(fclem): We could be a bit smarter here and only do it per
-     * material. */
-    /* The UV checkers' maps are aliased in the UV buffer's format, so a new one re-extracts once. */
-    const bool uvs_overlap = drw_attributes_overlap(&cache.cd_used.uv, &cache.cd_needed.uv) &&
-                             drw_attributes_overlap(&cache.cd_used.uv_checker,
-                                                    &cache.cd_needed.uv_checker);
-    const bool tan_overlap = drw_attributes_overlap(&cache.cd_used.tan, &cache.cd_needed.tan);
-    const bool attr_overlap = drw_attributes_overlap(&cache.attr_used, &cache.attr_needed);
-    if (!uvs_overlap || !tan_overlap || !attr_overlap ||
-        (cache.cd_needed.orco && !cache.cd_used.orco) ||
-        (cache.cd_needed.tan_orco && !cache.cd_used.tan_orco) ||
-        (cache.cd_needed.sculpt_overlays && !cache.cd_used.sculpt_overlays))
-    {
-      FOREACH_MESH_BUFFER_CACHE (cache, mbc) {
-        if (!uvs_overlap) {
-          mbc->buff.vbos.remove(VBOType::UVs);
-          cd_uv_update = true;
-        }
-        if (!tan_overlap || cache.cd_used.tan_orco != cache.cd_needed.tan_orco) {
-          mbc->buff.vbos.remove(VBOType::Tangents);
-        }
-        if (cache.cd_used.orco != cache.cd_needed.orco) {
-          mbc->buff.vbos.remove(VBOType::Orco);
-        }
-        if (cache.cd_used.sculpt_overlays != cache.cd_needed.sculpt_overlays) {
-          mbc->buff.vbos.remove(VBOType::SculptData);
-        }
-        if (!attr_overlap) {
-          for (int i = 0; i < GPU_MAX_ATTR; i++) {
-            mbc->buff.vbos.remove(VBOType(int8_t(VBOType::Attr0) + i));
+      /* Verify that all surface batches have needed attribute layers, i.e. that none of the
+       * shaders need vertex buffers that aren't currently cached. */
+      /* TODO(fclem): We could be a bit smarter here and only do it per
+       * material. */
+      /* The UV checkers' maps are aliased in the UV buffer's format, so a new one re-extracts
+       * once. */
+      const bool uvs_overlap = drw_attributes_overlap(&cache.cd_used.uv, &cache.cd_needed.uv) &&
+                               drw_attributes_overlap(&cache.cd_used.uv_checker,
+                                                      &cache.cd_needed.uv_checker);
+      const bool tan_overlap = drw_attributes_overlap(&cache.cd_used.tan, &cache.cd_needed.tan);
+      const bool attr_overlap = drw_attributes_overlap(&cache.attr_used, &cache.attr_needed);
+      if (!uvs_overlap || !tan_overlap || !attr_overlap ||
+          (cache.cd_needed.orco && !cache.cd_used.orco) ||
+          (cache.cd_needed.tan_orco && !cache.cd_used.tan_orco) ||
+          (cache.cd_needed.sculpt_overlays && !cache.cd_used.sculpt_overlays))
+      {
+        FOREACH_MESH_BUFFER_CACHE (cache, mbc) {
+          if (!uvs_overlap) {
+            mbc->buff.vbos.remove(VBOType::UVs);
+            cd_uv_update = true;
+          }
+          if (!tan_overlap || cache.cd_used.tan_orco != cache.cd_needed.tan_orco) {
+            mbc->buff.vbos.remove(VBOType::Tangents);
+          }
+          if (cache.cd_used.orco != cache.cd_needed.orco) {
+            mbc->buff.vbos.remove(VBOType::Orco);
+          }
+          if (cache.cd_used.sculpt_overlays != cache.cd_needed.sculpt_overlays) {
+            mbc->buff.vbos.remove(VBOType::SculptData);
+          }
+          if (!attr_overlap) {
+            for (int i = 0; i < GPU_MAX_ATTR; i++) {
+              mbc->buff.vbos.remove(VBOType(int8_t(VBOType::Attr0) + i));
+            }
           }
         }
-      }
-      /* We can't discard batches at this point as they have been
-       * referenced for drawing. Just clear them in place. */
-      for (int i = 0; i < cache.mat_len; i++) {
-        GPU_BATCH_CLEAR_SAFE(cache.surface_per_mat[i]);
-      }
-      GPU_BATCH_CLEAR_SAFE(cache.batch.surface);
-      GPU_BATCH_CLEAR_SAFE(cache.batch.sculpt_overlays);
-      cache.batch_ready &= ~(MBC_SURFACE | MBC_SURFACE_PER_MAT | MBC_SCULPT_OVERLAYS);
+        /* We can't discard batches at this point as they have been
+         * referenced for drawing. Just clear them in place. */
+        for (int i = 0; i < cache.mat_len; i++) {
+          GPU_BATCH_CLEAR_SAFE(cache.surface_per_mat[i]);
+        }
+        GPU_BATCH_CLEAR_SAFE(cache.batch.surface);
+        GPU_BATCH_CLEAR_SAFE(cache.batch.sculpt_overlays);
+        DRW_batch_cache_eviction_epoch_bump();
+        cache.batch_ready &= ~(MBC_SURFACE | MBC_SURFACE_PER_MAT | MBC_SCULPT_OVERLAYS);
 
-      mesh_cd_layers_type_merge(&cache.cd_used, cache.cd_needed);
-      drw_attributes_merge(&cache.attr_used, &cache.attr_needed);
+        mesh_cd_layers_type_merge(&cache.cd_used, cache.cd_needed);
+        drw_attributes_merge(&cache.attr_used, &cache.attr_needed);
+      }
+      mesh_cd_layers_type_merge(&cache.cd_used_over_time, cache.cd_needed);
+      cache.cd_needed.clear();
+
+      drw_attributes_merge(&cache.attr_used_over_time, &cache.attr_needed);
+      cache.attr_needed.clear();
     }
-    mesh_cd_layers_type_merge(&cache.cd_used_over_time, cache.cd_needed);
-    cache.cd_needed.clear();
-
-    drw_attributes_merge(&cache.attr_used_over_time, &cache.attr_needed);
-    cache.attr_needed.clear();
   }
 
   if ((batch_requested & MBC_EDITUV) || cd_uv_update) {
@@ -1289,6 +1327,7 @@ void DRW_mesh_batch_cache_create_requested(TaskGraph &task_graph,
       GPU_BATCH_CLEAR_SAFE(cache.batch.edituv_edges);
       GPU_BATCH_CLEAR_SAFE(cache.batch.edituv_verts);
       GPU_BATCH_CLEAR_SAFE(cache.batch.edituv_fdots);
+      DRW_batch_cache_eviction_epoch_bump();
       cache.batch_ready &= ~MBC_EDITUV;
     }
   }

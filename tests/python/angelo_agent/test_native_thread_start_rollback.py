@@ -168,7 +168,7 @@ class ChatRunners(unittest.TestCase):
 
     def test_a_connection_check_that_cant_start_fails_and_a_retry_runs(self):
         checks = api_connections.ApiConnections()
-        record = {"id": "c1", "mode": "openai_api"}
+        record = {"id": "c1", "mode": "codex_api"}
         verified = api_connections.CheckResult("verified", "ok", True)
         with mock.patch.object(api_connections, "check_connection", return_value=verified):
             with failing_starts():

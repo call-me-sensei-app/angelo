@@ -37,6 +37,7 @@ RESEND = {
     "usage": False,        # The limit holds until it resets (Switch connection).
     "model": False,        # This connection can't use the model: choose another first.
     "context": False,      # The same request is as long again: a new chat, or fewer attachments.
+    "switched": False,     # Provider refused prior model's reasoning items: open a new chat or switch back.
 }
 
 

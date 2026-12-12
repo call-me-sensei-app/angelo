@@ -225,7 +225,8 @@ class ShaderModule {
                        int shadow_ray_count,
                        int shadow_ray_step_count,
                        bool use_split_indirect,
-                       bool use_lightprobe_eval)
+                       bool use_lightprobe_eval,
+                       bool use_fused_combine)
     {
       BLI_assert(render_buffers_shadow_id >= -1);
       BLI_assert(shadow_ray_count >= 1 && shadow_ray_count <= 4);
@@ -236,6 +237,7 @@ class ShaderModule {
       hash_value_ = (hash_value_ << 4) | (shadow_ray_step_count - 1);
       hash_value_ = (hash_value_ << 1) | uint64_t(use_split_indirect);
       hash_value_ = (hash_value_ << 1) | uint64_t(use_lightprobe_eval);
+      hash_value_ = (hash_value_ << 1) | uint64_t(use_fused_combine);
     }
 
     uint64_t hash() const
@@ -279,7 +281,8 @@ class ShaderModule {
                                int shadow_ray_count,
                                int shadow_ray_step_count,
                                bool use_split_indirect,
-                               bool use_lightprobe_eval);
+                               bool use_lightprobe_eval,
+                               bool use_fused_combine);
 
   gpu::Shader *static_shader_get(eShaderType shader_type);
   GPUMaterial *material_shader_get(blender::Material *blender_mat,

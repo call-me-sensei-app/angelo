@@ -30,6 +30,7 @@
 
 #include "intern/depsgraph.hh"
 #include "intern/eval/deg_eval_copy_on_write.h"
+#include "intern/eval/deg_eval_transform_fast_lane.hh"
 #include "intern/node/deg_node_component.hh"
 #include "intern/node/deg_node_id.hh"
 
@@ -376,6 +377,9 @@ bool DEG_id_is_fully_evaluated(const Depsgraph *depsgraph, const ID *id_eval)
   if (!id_node) {
     return false;
   }
+  if (deg::transform_fast_lane_id_is_dirty(deg_graph, id_orig)) {
+    return false;
+  }
   for (deg::ComponentNode *component : id_node->components.values()) {
     for (deg::OperationNode *operation : component->operations) {
       if (operation->flag & deg::DEPSOP_FLAG_NEEDS_UPDATE) {
@@ -404,6 +408,14 @@ static bool operation_needs_update(const ID &id,
   if (!id_node) {
     return false;
   };
+  if (ELEM(component_type,
+           deg::NodeType::TRANSFORM,
+           deg::NodeType::COPY_ON_EVAL,
+           deg::NodeType::PARAMETERS) &&
+      deg::transform_fast_lane_id_is_dirty(&deg_graph, id_orig))
+  {
+    return true;
+  }
   const deg::ComponentNode *component_node = id_node->find_component(component_type);
   if (!component_node) {
     return false;
@@ -444,6 +456,63 @@ std::optional<double> DEG_get_last_evaluation_time(const Depsgraph *depsgraph)
   }
   const deg::Depsgraph &deg_graph = *reinterpret_cast<const deg::Depsgraph *>(depsgraph);
   return deg_graph.debug.total_evaluation_time();
+}
+
+DEGTransformDeltaStatus DEG_query_transform_fast_lane_delta(
+    const Depsgraph *depsgraph,
+    const DEGTransformDeltaCursor &prev_cursor,
+    DEGTransformDeltaCursor &r_next_cursor,
+    Vector<Object *> &r_moved_objects)
+{
+  r_moved_objects.clear();
+  if (depsgraph == nullptr) {
+    r_next_cursor = {};
+    return DEGTransformDeltaStatus::FullSyncNeeded;
+  }
+  const deg::Depsgraph *deg_graph = reinterpret_cast<const deg::Depsgraph *>(depsgraph);
+  r_next_cursor.update_count = deg_graph->update_count;
+  r_next_cursor.delta_seq = deg_graph->transform_delta_write_seq;
+  r_next_cursor.structural_epoch = deg_graph->transform_delta_structural_epoch;
+
+  if (prev_cursor.update_count == 0 || prev_cursor.structural_epoch == 0 ||
+      prev_cursor.structural_epoch != r_next_cursor.structural_epoch ||
+      deg_graph->need_update_relations || deg_graph->need_update_nodes_visibility ||
+      r_next_cursor.update_count < prev_cursor.update_count ||
+      deg_graph->last_non_fast_lane_update_count > prev_cursor.update_count ||
+      r_next_cursor.delta_seq < prev_cursor.delta_seq)
+  {
+    return DEGTransformDeltaStatus::FullSyncNeeded;
+  }
+
+  if (r_next_cursor.update_count == prev_cursor.update_count &&
+      r_next_cursor.delta_seq == prev_cursor.delta_seq)
+  {
+    return DEGTransformDeltaStatus::NoChange;
+  }
+
+  /* Fail closed if camera autofocus is active (may mutate evaluated camera runtime) or ring wrapped. */
+  const uint64_t delta_count = r_next_cursor.delta_seq - prev_cursor.delta_seq;
+  if (deg_graph->has_autofocus_camera || delta_count == 0 ||
+      delta_count > deg::Depsgraph::kTransformFastLaneDeltaRingSize)
+  {
+    return DEGTransformDeltaStatus::FullSyncNeeded;
+  }
+
+  r_moved_objects.reserve(int64_t(delta_count));
+  for (uint64_t seq = prev_cursor.delta_seq; seq < r_next_cursor.delta_seq; seq++) {
+    const uint32_t slot = uint32_t(seq & (deg::Depsgraph::kTransformFastLaneDeltaRingSize - 1));
+    const deg::Depsgraph::TransformFastLaneDeltaEntry &entry =
+        deg_graph->transform_delta_ring[slot];
+    if (entry.ob_cow == nullptr || entry.update_count <= prev_cursor.update_count) {
+      return DEGTransformDeltaStatus::FullSyncNeeded;
+    }
+    if (!r_moved_objects.contains(entry.ob_cow)) {
+      r_moved_objects.append(entry.ob_cow);
+    }
+  }
+
+  return r_moved_objects.is_empty() ? DEGTransformDeltaStatus::FullSyncNeeded :
+                                      DEGTransformDeltaStatus::TransformOnly;
 }
 
 }  // namespace blender

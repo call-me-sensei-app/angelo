@@ -3028,31 +3028,60 @@ void BKE_object_rot_to_mat3(const Object *ob, float mat[3][3], bool use_drot)
   if (ob->rotmode > 0) {
     /* Euler rotations
      * (will cause gimbal lock, but this can be alleviated a bit with rotation orders). */
+    const bool zero_rot = (ob->rot[0] == 0.0f && ob->rot[1] == 0.0f && ob->rot[2] == 0.0f);
+    const bool apply_drot = use_drot &&
+                            (ob->drot[0] != 0.0f || ob->drot[1] != 0.0f || ob->drot[2] != 0.0f);
+    if (zero_rot) {
+      if (apply_drot) {
+        eulO_to_mat3(mat, ob->drot, ob->rotmode);
+      }
+      else {
+        unit_m3(mat);
+      }
+      return;
+    }
+    if (!apply_drot) {
+      eulO_to_mat3(mat, ob->rot, ob->rotmode);
+      return;
+    }
     eulO_to_mat3(rmat, ob->rot, ob->rotmode);
     eulO_to_mat3(dmat, ob->drot, ob->rotmode);
+    mul_m3_m3m3(mat, dmat, rmat);
+    return;
   }
   else if (ob->rotmode == ROT_MODE_AXISANGLE) {
     /* axis-angle - not really that great for 3D-changing orientations */
+    const bool apply_drot = use_drot && (ob->drotAngle != 0.0f);
+    if (!apply_drot) {
+      axis_angle_to_mat3(mat, ob->rotAxis, ob->rotAngle);
+      return;
+    }
     axis_angle_to_mat3(rmat, ob->rotAxis, ob->rotAngle);
     axis_angle_to_mat3(dmat, ob->drotAxis, ob->drotAngle);
+    mul_m3_m3m3(mat, dmat, rmat);
+    return;
   }
   else {
-    /* Quaternions are normalized before use to eliminate scaling issues. */
+    /* Quaternions are normalized before use to eliminate scaling issues.
+     * Note that `normalize_qt` maps `(0, 0, 0, 0)` (and underflowing `dw * dw == 0`) to
+     * `(0, 1, 0, 0)` (180-deg X rotation), not identity, so only skip `dquat` when `dw * dw > 0`
+     * and finite. */
     float tquat[4];
-
+    const float dw = ob->dquat[0];
+    const bool identity_dquat = (ob->dquat[1] == 0.0f && ob->dquat[2] == 0.0f &&
+                                 ob->dquat[3] == 0.0f && (dw * dw) > 0.0f && std::isfinite(dw));
+    const bool apply_drot = use_drot && !identity_dquat;
     normalize_qt_qt(tquat, ob->quat);
+    if (!apply_drot) {
+      quat_to_mat3(mat, tquat);
+      return;
+    }
     quat_to_mat3(rmat, tquat);
 
     normalize_qt_qt(tquat, ob->dquat);
     quat_to_mat3(dmat, tquat);
-  }
-
-  /* combine these rotations */
-  if (use_drot) {
     mul_m3_m3m3(mat, dmat, rmat);
-  }
-  else {
-    copy_m3_m3(mat, rmat);
+    return;
   }
 }
 
@@ -3224,15 +3253,30 @@ void BKE_object_tfm_copy(Object *object_dst, const Object *object_src)
 
 void BKE_object_to_mat3(const Object *ob, float r_mat[3][3]) /* no parent */
 {
-  float smat[3][3];
-  float rmat[3][3];
+  const float sx = ob->scale[0] * ob->dscale[0];
+  const float sy = ob->scale[1] * ob->dscale[1];
+  const float sz = ob->scale[2] * ob->dscale[2];
 
-  /* Scale. */
-  BKE_object_scale_to_mat3(ob, smat);
+  if (ob->rotmode > 0 && ob->rot[0] == 0.0f && ob->rot[1] == 0.0f && ob->rot[2] == 0.0f &&
+      ob->drot[0] == 0.0f && ob->drot[1] == 0.0f && ob->drot[2] == 0.0f)
+  {
+    r_mat[0][0] = sx;
+    r_mat[0][1] = 0.0f;
+    r_mat[0][2] = 0.0f;
+    r_mat[1][0] = 0.0f;
+    r_mat[1][1] = sy;
+    r_mat[1][2] = 0.0f;
+    r_mat[2][0] = 0.0f;
+    r_mat[2][1] = 0.0f;
+    r_mat[2][2] = sz;
+    return;
+  }
 
-  /* Rotation. */
-  BKE_object_rot_to_mat3(ob, rmat, true);
-  mul_m3_m3m3(r_mat, rmat, smat);
+  /* Rotation, then right-multiply by diagonal scale (scales each column). */
+  BKE_object_rot_to_mat3(ob, r_mat, true);
+  mul_v3_fl(r_mat[0], sx);
+  mul_v3_fl(r_mat[1], sy);
+  mul_v3_fl(r_mat[2], sz);
 }
 
 void BKE_object_to_mat4(const Object *ob, float r_mat[4][4])

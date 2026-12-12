@@ -34,6 +34,8 @@ CASES = {
     "overloaded": ['API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
                    "503 Service Unavailable", "The server is busy; we are experiencing high demand."],
     "offline": ["API Error: Connection error.", "Request timed out.", "getaddrinfo ENOTFOUND api.anthropic.com"],
+    "switched": ['{"error":{"message":"Invalid encrypted reasoning","type":"invalid_request_error",'
+                 '"param":"","code":"validation_error"}}'],
     "unknown": ["IndexError: list index out of range (line 7)", "Something odd happened.", ""],
 }
 
@@ -57,8 +59,13 @@ class NoticeKindTests(unittest.TestCase):
     def test_every_kind_is_declared(self):
         self.assertEqual(set(CASES), set(notice_kinds.KINDS))
 
+    def test_a_model_switch_says_what_to_do_instead_of_something_went_wrong(self):
+        card = (Path(notice_kinds.__file__).parent / "chat_notices.py").read_text(encoding="utf-8")
+        self.assertIn('n_("This chat switched models")', card)
+        self.assertIn('n_("Open a new chat, or switch back to the model this chat started with.")', card)
+
     def test_the_card_has_a_title_for_every_known_kind(self):
-        source = (Path(notice_kinds.__file__).parent / "chat_notices.py").read_text()
+        source = (Path(notice_kinds.__file__).parent / "chat_notices.py").read_text(encoding="utf-8")
         for name in notice_kinds.KINDS:
             if name not in {"usage", "unknown"}:
                 self.assertIn('"%s": (' % name, source)

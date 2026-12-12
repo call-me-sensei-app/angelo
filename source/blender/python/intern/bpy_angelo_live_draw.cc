@@ -42,6 +42,7 @@
 #include "BLI_set.hh"
 #include "BLI_vector.hh"
 
+#include "../../draw/DRW_engine.hh"
 #include "../../draw/engines/eevee/eevee_material_shared.hh"
 
 #include "DEG_depsgraph.hh"
@@ -218,14 +219,17 @@ PyObject *live_draw(PyObject * /*self*/, PyObject *args, PyObject *kwds)
     Py_DECREF(items);
   }
   struct Hidden { /* Put back also when drawing throws. */
+    GPUViewport *viewport = nullptr;
     Vector<std::pair<Object *, decltype(Object::base_flag)>> objects;
     ~Hidden()
     {
       for (const auto &[object, flag] : objects) {
         object->base_flag = flag;
       }
+      DRW_viewport_invalidate_retained_sync(viewport);
     }
-  } hidden;
+  } hidden{offscreen->viewport};
+  DRW_viewport_invalidate_retained_sync(offscreen->viewport);
   if (py_only != Py_None) {
     DEGObjectIterSettings settings = {nullptr};
     settings.depsgraph = depsgraph;

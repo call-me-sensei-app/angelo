@@ -289,7 +289,9 @@ DICTIONARIES = {("character_compose.py", "override['window'] = window"),
                 ("hair_card.py", "override['view_layer'] = layer"),
                 # temp_override keywords for stylized_hair_card invoked synchronously in anime_ui._open_hair_card.
                 ("anime_ui.py", "inner['scene'] = scene"),
-                ("anime_ui.py", "inner['view_layer'] = view_layer")}
+                ("anime_ui.py", "inner['view_layer'] = view_layer"),
+                # temp_override dict built by animator_pack_ui._invoke_view3d_modal and consumed synchronously.
+                ("animator_pack_ui.py", "override['window'] = window")}
 # Closures over a window, scene or view layer that run within the call that made them (sort keys, draw and read
 # helpers, an operator's own import): never deferred to a timer, a lane or a callback.
 SYNCHRONOUS = {
@@ -316,6 +318,9 @@ SYNCHRONOUS = {
     ("root_motion.py", "extract_root_motion"),   # keyed_snapshot.restore_after_rewrite calls its evaluate at once.
     ("cloth_refit_clipping.py", "detect_and_fix_clipping"),   # _run_rest_push runs synchronously within the call.
     ("cloth_refit_clipping.py", "_sweep_poses"),   # _eval_one runs synchronously within _sweep_poses.
+    ("action_light_mixer_ops.py", "_exec_mixer_op"),   # _finish runs synchronously within _exec_mixer_op.
+    ("deformable_solver_ops.py", "run_deformable_simulation"),   # _sync_frame_colliders runs synchronously in the frame loop.
+    ("garment_flat_retopo_ops.py", "apply_garment_flat_retopo"),   # _get_guide/_get_retopo run synchronously in the call.
 }
 # Generators holding one in their frame, and why that is safe.
 GENERATORS = {

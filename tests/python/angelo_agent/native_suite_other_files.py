@@ -513,6 +513,10 @@ HELPERS = frozenset({
     "motion_gui_jobs.py",      # The MOTION job with a stand-in worker, for the motion job and file-change GUI suites.
     "motion_held_clips.py",    # Held-out edits of the real walk for the control-rig suite (test_blender_motion_control_rig).
     "rig_auto_shapes.py",   # Standing characters from known joints for the auto-rig tests (host and background).
+    "rig_motion_fixture.py",   # Shared skinned meshes, joint measurements and Workbench motion previews.
+    "rig_motion_contact.py",   # Surface separation and rigid contact checks on the evaluated skin.
+    "rig_motion_regions.py",   # Combined gestures and facial expressions on generated human rigs.
+    "cloth_fabric_motion_checks.py", "cloth_fabric_swatch.py",   # Imported by the fabric suite.
     "qa_clip_files.py",   # A clip set read back (glTF animations, clip FBX via the importer) for the clip suites.
     "qa_boot.py", "qa_fixtures.py", "qa_flow_view.py", "qa_frames.py", "qa_input.py", "qa_machine.py", "qa_operator.py",
     "qa_waits.py", "qa_stale_frames.py", "installed_engine_fixture.py",

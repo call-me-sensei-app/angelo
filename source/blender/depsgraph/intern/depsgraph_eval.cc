@@ -26,6 +26,7 @@
 #include "intern/eval/deg_eval.h"
 #include "intern/eval/deg_eval_copy_on_write.h"
 #include "intern/eval/deg_eval_flush.h"
+#include "intern/eval/deg_eval_transform_fast_lane.hh"
 
 #include "intern/node/deg_node.hh"
 #include "intern/node/deg_node_id.hh"
@@ -80,14 +81,31 @@ static void deg_flush_updates_and_refresh(deg::Depsgraph *deg_graph,
     BKE_scene_frame_set(deg_graph->scene_cow, deg_graph->frame);
   }
 
+  /* Tier 2 compiled transform fast-lane: when ONLY opt-in pure Object transforms are dirty and
+   * all runtime fail-closed invariants hold, evaluate contiguous DFS-preorder subtrees directly
+   * without FlushQueue, entry_tags, or operation scheduling. Any failure promotes pending roots
+   * into `entry_tags` and falls through cleanly to standard flush + evaluation. */
+  if (deg_graph->has_fast_lane_dirty()) {
+    const uint64_t update_count = deg_graph->update_count;
+    if (deg::try_evaluate_transform_fast_lane(deg_graph)) {
+      if (deg_graph->update_count != update_count && !deg_graph->checkpoint_evaluation_aborted) {
+        evaluate_camera_autofocus(deg_graph);
+      }
+      return;
+    }
+  }
+
   deg::graph_tag_ids_for_visible_update(deg_graph);
   deg::deg_graph_flush_updates(deg_graph);
   BLI_assert(deg_graph->sync_writeback_callbacks.is_empty());
   deg_graph->sync_writeback = sync_writeback;
   const uint64_t update_count = deg_graph->update_count;
   deg::deg_evaluate_on_refresh(deg_graph);
-  if (deg_graph->update_count != update_count && !deg_graph->checkpoint_evaluation_aborted) {
-    evaluate_camera_autofocus(deg_graph);
+  if (deg_graph->update_count != update_count) {
+    deg_graph->invalidate_transform_delta_ring();
+    if (!deg_graph->checkpoint_evaluation_aborted) {
+      evaluate_camera_autofocus(deg_graph);
+    }
   }
 
   if ((deg_graph->sync_writeback == DEG_EVALUATE_SYNC_WRITEBACK_YES) && deg_graph->is_active) {

@@ -2878,5 +2878,182 @@
    "Media Studio",
    false
   ]
+ ],
+ "The bundled Codex runtime is now 0.177.3. Refresh models to see the choices available to your account.": [
+  [
+   "Refresh models",
+   null
+  ]
+ ],
+ "Angelo 2.5 brings character conforming, rig transfer, multi-layer clothing refit, Garment Studio physics and wrinkle maps, Character Precision retopo and pose correctives, Takes, Light Mixer, Animator Pack, Volume SDF and Arrays, Custom Shelves and GPT-6.3 Astra.": [
+  [
+   "Animator Pack",
+   false
+  ],
+  [
+   "Character Precision",
+   false
+  ],
+  [
+   "Custom",
+   false
+  ],
+  [
+   "Garment Studio",
+   false
+  ],
+  [
+   "Light Mixer",
+   false
+  ],
+  [
+   "Takes",
+   false
+  ],
+  [
+   "Volume SDF",
+   false
+  ]
+ ],
+ "Fit a character to a 3D scan or 2D turnaround and transfer donor rigs, helper bones and skin weights while keeping target topology.": [],
+ "Draft garment panels, simulate cloth and soft bodies on Metal GPU or CPU, bake dynamic wrinkle maps and fit stacked clothing layers.": [
+  [
+   "Metal",
+   false
+  ]
+ ],
+ "Compare scene takes with non-destructive overrides, rebalance lights after rendering with Light Mixer and project procedural gobos.": [
+  [
+   "Light Mixer",
+   false
+  ]
+ ],
+ "Choose GPT-6.3 Astra on supported connections, connect DeepSeek or Qwen4 API keys and customize shelves and radial pie menus.": [],
+ "Character Conform wraps a clean character mesh onto a 3D sculpt or 2D turnaround while seating eyes and lashes and refitting worn clothing.": [
+  [
+   "Character Conform",
+   false
+  ]
+ ],
+ "Transfer Rig and Skinning copies donor skeletons, helper bones, skin weights and corrective shape keys onto unrigged characters with a built-in Studio Donor and interactive joint nudging.": [
+  [
+   "Skinning",
+   false
+  ],
+  [
+   "Studio",
+   false
+  ],
+  [
+   "Transfer Rig",
+   false
+  ]
+ ],
+ "Garment Studio adds 2D flat retopology, procedural garment shells, live drape recording, fold sketching, dynamic wrinkle and tension maps and unified cloth and tetrahedral soft-body simulation.": [
+  [
+   "Garment Studio",
+   false
+  ]
+ ],
+ "Stylized Hair adds tip shaping, silhouette refinement, Pose Lock and 5-layer sculpting helpers with solo and exploded layer inspection.": [
+  [
+   "Pose Lock",
+   false
+  ],
+  [
+   "Stylized Hair",
+   false
+  ]
+ ],
+ "Animator Pack adds Live Puppet Pose, Tactile Hand Feel, a Viewport Pose Tweener, Plant Feet Between Keys, Zero-Pop Space Switching, Action Layer bone masks, editable 3D motion trails, mesh ghosting and a 2D rig picker.": [
+  [
+   "Action Layer",
+   false
+  ],
+  [
+   "Animator Pack",
+   false
+  ],
+  [
+   "Live Puppet Pose",
+   false
+  ],
+  [
+   "Plant Feet Between Keys",
+   false
+  ],
+  [
+   "Space",
+   false
+  ],
+  [
+   "Tactile Hand Feel",
+   false
+  ],
+  [
+   "Viewport Pose Tweener",
+   false
+  ]
+ ],
+ "Volume, Array and Metric UV adds Geometry-Nodes Volume Builder SDF booleans, Grid, Radial, Spline and Phyllotaxis arrays, 1:1 Real-World Map Size UVs and 2.5D Surface Snap.": [
+  [
+   "2.5D Surface Snap",
+   false
+  ],
+  [
+   "Array",
+   false
+  ],
+  [
+   "Grid",
+   false
+  ],
+  [
+   "Metric UV",
+   false
+  ],
+  [
+   "Phyllotaxis",
+   false
+  ],
+  [
+   "Radial",
+   false
+  ],
+  [
+   "Real-World Map Size",
+   false
+  ],
+  [
+   "Spline",
+   false
+  ],
+  [
+   "Volume Builder SDF",
+   false
+  ]
+ ],
+ "Custom Shelves and Guide lets you pin modeling, rigging and lookdev tools to custom shelves and an 8-slot radial pie menu, paired with the Workflow Migrator Coach.": [
+  [
+   "Guide",
+   false
+  ],
+  [
+   "Workflow Migrator Coach",
+   false
+  ]
+ ],
+ "Connect DeepSeek and Alibaba Cloud Qwen4 API keys directly alongside existing providers, and choose GPT-6.3 Astra on supported connections while existing chats keep their selected model.": [],
+ "Interactive transform edits reuse cached dependency-graph data for faster viewport feedback.": [],
+ "Organizations can now configure denied-read folder rules so coding agents cannot read or inspect protected local directories.": [],
+ "Retopologize on surfaces with Set Flow and Smart Extrude, capture pose-space RBF correctives and audit silhouettes across 5 views.": [
+  [
+   "Set Flow",
+   false
+  ],
+  [
+   "Smart Extrude",
+   false
+  ]
  ]
 }

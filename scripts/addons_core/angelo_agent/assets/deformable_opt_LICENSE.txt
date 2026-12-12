@@ -1,0 +1,12 @@
+Third-Party License Notices for Angelo Deformable Physics Optimizer Weights
+
+1. Pretrained Optimizer Weights (deformable_opt_2026_12_08.npz)
+   Derived from checkpoints/2026-12-08.pt in zhojyu/nedo (Neural Deformable Optimizer,
+   Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, and Anka He Chen).
+   Converted from PyTorch archive to non-executable NumPy .npz without weight modification.
+   License: Apache License 2.0 (see doc/license/Apache2-license.txt).
+   SHA-256: 10f8385b0ee25ba2c4fa0034c6d56a33a50c5b5d316dbc001b949437991db6ae
+
+2. Divide-and-Truncate (DAT) Separating-Plane Contact Projection
+   Formulation based on Newton Physics DAT (Copyright 2025-2026 The Newton Developers).
+   License: Apache License 2.0 (see doc/license/Apache2-license.txt).

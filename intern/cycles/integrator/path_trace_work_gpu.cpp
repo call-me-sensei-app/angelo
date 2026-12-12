@@ -105,6 +105,10 @@ PathTraceWorkGPU::PathTraceWorkGPU(Device *device,
           device, "integrator_next_shadow_path_index", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
       queued_paths_(device, "queued_paths", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
       num_queued_paths_(device, "num_queued_paths", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
+      indirect_dispatch_args_shadow_(
+          device, "indirect_dispatch_args_shadow", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
+      indirect_dispatch_args_closest_(
+          device, "indirect_dispatch_args_closest", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
       adaptive_num_active_pixels_(
           device, "adaptive_num_active_pixels", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
       work_tiles_(device, "work_tiles", MEM_READ_WRITE),
@@ -248,6 +252,18 @@ void PathTraceWorkGPU::alloc_integrator_queue()
   if (num_queued_paths_.size() == 0) {
     num_queued_paths_.alloc(1);
     num_queued_paths_.zero_to_device();
+  }
+  integrator_state_gpu_.indirect_work_size = (int *)num_queued_paths_.device_pointer;
+
+  if (queue_->supports_indirect_dispatch()) {
+    if (indirect_dispatch_args_shadow_.size() == 0) {
+      indirect_dispatch_args_shadow_.alloc(4);
+      indirect_dispatch_args_shadow_.zero_to_device();
+    }
+    if (indirect_dispatch_args_closest_.size() == 0) {
+      indirect_dispatch_args_closest_.alloc(4);
+      indirect_dispatch_args_closest_.zero_to_device();
+    }
   }
 
   if (queued_paths_.size() != max_num_paths_) {
@@ -517,7 +533,13 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
    * buffer without an intermediate host synchronization. Shadow kernels and non-shadow-creating
    * main kernels operate on disjoint path states and disjoint queue counter slots, so chaining
    * one of each in an in-order queue preserves exact host-known launch sizes and counters. */
+  const bool use_mnee = (device_scene_->data.kernel_features & KERNEL_FEATURE_MNEE) != 0;
   auto find_chainable_kernel = [&](const DeviceKernel primary_kernel) -> DeviceKernel {
+    /* Caustic paths own pending shadow slots across kernel boundaries. Read back both queues
+     * before scheduling their next iteration. */
+    if (use_mnee) {
+      return DEVICE_KERNEL_NUM;
+    }
     const int primary_queued = queue_counter->num_queued[primary_kernel];
     if (kernel_is_shadow_path(primary_kernel)) {
       /* Primary is a shadow kernel: look for an eligible non-shadow-creating main kernel. */
@@ -636,11 +658,68 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
   /* Schedule kernel with maximum number of queued items. */
   enqueue_path_iteration(kernel, num_paths_limit);
 
-  /* Chain an independent secondary kernel (shadow <-> non-shadow-creating main) in the same
-   * command buffer to eliminate redundant CPU-GPU synchronization round-trips. */
-  const DeviceKernel chained_kernel = find_chainable_kernel(kernel);
-  if (chained_kernel != DEVICE_KERNEL_NUM) {
-    enqueue_path_iteration(chained_kernel);
+  if (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE && !has_shadow_catcher() && !use_mnee) {
+    /* Chain strictly disjoint main shading kernels (neither creates shadow paths nor receives
+     * transitions from SHADE_SURFACE) into the same command buffer. */
+    if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND] > 0) {
+      enqueue_path_iteration(DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
+    }
+    if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_FORWARD] > 0) {
+      enqueue_path_iteration(DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_FORWARD);
+    }
+
+    if (queue_->supports_indirect_dispatch()) {
+      const int num_active_shadow_before =
+          queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE] +
+          queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW] +
+          queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW] +
+          queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING];
+
+      /* When the shadow pool started empty at index 0, all shadow rays spawned by SHADE_SURFACE
+       * occupy [0, *next_shadow_path_index). Trace INTERSECT_SHADOW immediately on GPU without a
+       * CPU round-trip; non-constant light SHADE_LIGHT_NEE slots are filtered in-kernel. */
+      if (num_active_shadow_before == 0 && integrator_next_shadow_path_index_.data()[0] == 0) {
+        device_ptr d_null_path_index = 0;
+        int indirect_work_size = -1;
+        const DeviceKernelArguments shadow_args(
+            &d_null_path_index, &buffers_->buffer.device_pointer, &indirect_work_size);
+        queue_->enqueue_indirect(DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW,
+                                 integrator_next_shadow_path_index_.device_pointer,
+                                 indirect_dispatch_args_shadow_.device_pointer,
+                                 shadow_args);
+      }
+
+      /* Chain the next bounce's INTERSECT_CLOSEST indirectly when all queued SHADE_SURFACE paths
+       * ran, no secondary intersection stages are enabled, and tile refilling won't be delayed. */
+      const uint64_t secondary_intersect_features = KERNEL_FEATURE_SUBSURFACE |
+                                                    KERNEL_FEATURE_VOLUME |
+                                                    KERNEL_FEATURE_NODE_RAYTRACE |
+                                                    KERNEL_FEATURE_SHADOW_LINKING;
+      if (queue_counter->num_queued[kernel] <= num_paths_limit &&
+          !(device_scene_->data.kernel_features & secondary_intersect_features) &&
+          (work_tile_scheduler_.is_done() ||
+           queue_counter->num_queued[kernel] >= min_num_active_main_paths_ * 2))
+      {
+        compute_queued_paths(DEVICE_KERNEL_INTEGRATOR_QUEUED_PATHS_ARRAY,
+                             DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
+        device_ptr d_queued_paths = queued_paths_.device_pointer;
+        int indirect_work_size = -1;
+        const DeviceKernelArguments closest_args(
+            &d_queued_paths, &buffers_->buffer.device_pointer, &indirect_work_size);
+        queue_->enqueue_indirect(DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST,
+                                 num_queued_paths_.device_pointer,
+                                 indirect_dispatch_args_closest_.device_pointer,
+                                 closest_args);
+      }
+    }
+  }
+  else {
+    /* Chain an independent secondary kernel (shadow <-> non-shadow-creating main) in the same
+     * command buffer to eliminate redundant CPU-GPU synchronization round-trips. */
+    const DeviceKernel chained_kernel = find_chainable_kernel(kernel);
+    if (chained_kernel != DEVICE_KERNEL_NUM) {
+      enqueue_path_iteration(chained_kernel);
+    }
   }
 
   /* Update next shadow path index for kernels that can add shadow paths. */
@@ -1116,7 +1195,11 @@ int PathTraceWorkGPU::num_active_main_paths_paths()
         << "Invalid number of queued states for kernel "
         << device_kernel_as_string(static_cast<DeviceKernel>(i));
 
-    if (!kernel_is_shadow_path((DeviceKernel)i)) {
+    /* A pending MNEE slot belongs to an already counted main path. It occupies shadow storage
+     * only. Counting it twice makes the main path compaction range include dead slots. */
+    if (i != DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING &&
+        !kernel_is_shadow_path((DeviceKernel)i))
+    {
       num_paths += queue_counter->num_queued[i];
     }
   }

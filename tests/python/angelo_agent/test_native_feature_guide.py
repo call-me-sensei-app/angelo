@@ -199,7 +199,8 @@ class ExampleTests(unittest.TestCase):
                    "learn",   # The how-to cards are the person's view of steps already made; the agent has no call.
                    # 2.1.0: their typed operations come with the wrapped-op runner; until then the person runs them.
                    "splat_mesh", "collision_hulls",
-                   "rules"}   # Standing rules are only ever the person's own words: the agent can't write them.
+                   "rules",   # Standing rules are only ever the person's own words: the agent can't write them.
+                   "shelves_migrator"}   # User-managed custom shelves, pie menu & workflow lookup card; no agent call.
         for guide in feature_guide.GUIDES:
             with self.subTest(feature=guide.id):
                 self.assertEqual(bool(guide.examples), guide.id not in without, "add a validated example")

@@ -105,6 +105,45 @@ class Doubt(unittest.TestCase):
         self.assertEqual(fingers.doubtful(m, set()), [])
 
 
+class SeparatedHands(unittest.TestCase):
+    """Unlabelled shafts with a splayed thumb, independent of the two native mesh fixtures."""
+
+    @staticmethod
+    def fan(count=5):
+        from rig_auto_shapes import tube
+        points, triangles = [], []
+        for w, end in ((-0.19, 0.92), (-0.05, 1.0), (0.08, 0.96), (0.19, 0.84), (-0.34, 0.62))[:count]:
+            start = 0.48 if end > 0.8 else 0.3
+            v, t = tube((w * 0.8, start, 0), (w, end, 0), 0.045, 0.036, rings=12)
+            triangles.extend(t + len(points))
+            points.extend(v)
+        return np.array(points), np.array(triangles)
+
+    def test_rotated_mirrored_and_scaled_without_face_labels(self):
+        from angelo_agent.rig_auto_digits import measure
+        pts, tris = self.fan()
+        for side, scale in ((1, 0.01), (-1, 3), (1, 100)):
+            c, s = np.cos(1.8), np.sin(1.8)
+            frame = scale * np.array([[side * c, 0, side * s], [s, 0, -c], [0, 1, 0]])
+            wrist = np.array([2., -3., 5.])
+            hand = measure(pts @ frame + wrist, tris, wrist, wrist + frame[1], side)
+            self.assertIsNotNone(hand)
+            for key, w in zip(("THUMB", "INDEX", "MIDDLE", "RING", "PINKY"), (-0.34, -0.19, -0.05, 0.08, 0.19)):
+                across = (hand["fingers"][key][1] - wrist) @ frame[0] / scale ** 2
+                self.assertAlmostEqual(across, w, delta=0.02)
+            markers = {"WRIST_L": wrist, "HAND_TIP_L": wrist + frame[2]}
+            placed = fingers.defaults(markers, {"L": hand})
+            for key in fingers.DIGITS:
+                offset = placed[key + "_TIP_L"] - wrist
+                self.assertGreater(offset @ frame[2], 0.5 * scale ** 2)
+
+    def test_missing_thumb_or_mitten_keeps_manual_markers(self):
+        from angelo_agent.rig_auto_digits import measure
+        for count in (1, 3, 4):
+            points, tris = self.fan(count)
+            self.assertIsNone(measure(points, tris, np.zeros(3), np.array([0., 1., 0.]), 1))
+
+
 class AgentNames(unittest.TestCase):
     def test_the_agent_may_name_fingertips(self):
         text = json.dumps({name: [0.1, 0.2, 0.3] for name in fingers.MARKERS})

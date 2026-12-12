@@ -169,8 +169,23 @@ void BKE_callback_exec_null(Main *bmain, eCbEvent evt)
   BKE_callback_exec(bmain, nullptr, 0, evt);
 }
 
+static bool callback_event_has_active_handlers(const eCbEvent evt)
+{
+  ASSERT_CALLBACKS_INITIALIZED();
+  for (const bCallbackFuncStore &funcstore : callback_slots[evt]) {
+    if (funcstore.has_handlers == nullptr || funcstore.has_handlers(funcstore.arg)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void BKE_callback_exec_id(Main *bmain, ID *id, eCbEvent evt)
 {
+  if (!callback_event_has_active_handlers(evt)) {
+    return;
+  }
+
   PointerRNA id_ptr = RNA_id_pointer_create(id);
 
   PointerRNA *pointers[1] = {&id_ptr};
@@ -180,6 +195,10 @@ void BKE_callback_exec_id(Main *bmain, ID *id, eCbEvent evt)
 
 void BKE_callback_exec_id_depsgraph(Main *bmain, ID *id, Depsgraph *depsgraph, eCbEvent evt)
 {
+  if (!callback_event_has_active_handlers(evt)) {
+    return;
+  }
+
   PointerRNA id_ptr = RNA_id_pointer_create(id);
 
   PointerRNA depsgraph_ptr = RNA_pointer_create_discrete(nullptr, RNA_Depsgraph, depsgraph);
