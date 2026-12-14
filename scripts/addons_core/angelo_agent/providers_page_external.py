@@ -3,7 +3,7 @@
 """The AI Providers page's "External AI apps (MCP)" card, as data (``providers_page_model`` draws it).
 
 Angelo's own MCP server: the access switch (the CLI's) on top, then one row per
-app Angelo sets up (Claude Code, Codex and Claude Desktop), each with a button that names the
+app Angelo sets up (Claude Code and Codex), each with a button that names the
 app it connects. A connected app works through Angelo's agent: it sends it
 messages, follows its progress and sees what it sees; approvals and Stop stay
 the person's. Every string is translated here.
@@ -57,6 +57,7 @@ def act(ops, action, value):
     properties = {"app": app}
     if client:
         properties["client"] = client
+    forget_discovery()   # Connect, Copy Setup or Disconnect changes what the file system would answer.
     getattr(ops, ACTIONS[action])('EXEC_DEFAULT', **properties)
 
 
@@ -98,8 +99,54 @@ def _live_clients():
         return set()
 
 
+# A page build re-reads every app's install and settings: one found CLI costs tens of milliseconds on Windows (an npm
+# search), and the page rebuilds at most every 50 ms while it is open, which made scrolling stutter (2026-12-11). These
+# answers can change outside Angelo too: keep them for at most five seconds, and refresh after setup work changes
+# its busy/result state. Clearing only before an asynchronous Connect can cache the old settings while it runs.
+DISCOVERY_SECONDS = 5.0
+_discovery = {}
+
+
+def _discovered(kind, app, function, *args):
+    """``function(*args)``'s answer, reused for ``DISCOVERY_SECONDS`` (``forget_discovery`` drops it)."""
+    import time
+    now = time.monotonic()
+    key = (kind, app, args)   # elsewhere depends on the interpreter, state directory and default client too.
+    busy, result = app in external_ui._busy, external_ui.results.get(app)
+    cached = _discovery.get(key)
+    if cached is not None and now - cached[0] < DISCOVERY_SECONDS and cached[2] is function \
+            and cached[3] == busy and cached[4] is result:
+        return cached[1]
+    value = function(*args)
+    # Expired contexts must not accumulate when the person switches profiles or interpreters.
+    for old_key, old in list(_discovery.items()):
+        if now - old[0] >= DISCOVERY_SECONDS:
+            del _discovery[old_key]
+    # external_ui replaces a result on completion (success or failure), even if no build saw the app busy.
+    _discovery[key] = (now, value, function, busy, result)
+    return value
+
+
+def forget_discovery():
+    """The person acted on a row (Connect, Copy Setup, Disconnect): ask the file system again on the next build."""
+    _discovery.clear()
+
+
+def _installed(app):
+    return _discovered("installed", app, external_setup.installed, app)
+
+
+def _has_entry(app):
+    return _discovered("entry", app, external_setup.has_entry, app)
+
+
+def _elsewhere(app, state):
+    return _discovered("elsewhere", app, external_setup.elsewhere, app, external_ui._python(), state,
+                       DEFAULT_CLIENT[app])
+
+
 def _app_rows(state, locked):
-    """One row per app Angelo knows, one per other MCP app connected (each its own client), then one to add another.
+    """One row per app Angelo knows, one per other MCP client connected (each its own client), then one to add another.
     Connected means a record with a readable key (``snapshot``: break-it review S1)."""
     from .external_clients import reported
     from .external_copy import generic_clients, number
@@ -110,22 +157,21 @@ def _app_rows(state, locked):
     for app in APP_ORDER:
         name = APP_NAMES[app]   # Product names as written (Blender's catalogue has "Cursor": the 3D cursor).
         row = {"kind": "connection", "glyph": APP_GLYPHS[app], "name": name, "lines": [], "buttons": [], "app": app}
-        where = (external_setup.elsewhere(app, external_ui._python(), state, DEFAULT_CLIENT[app])
-                 if app in external_ui.OFFERED and external_setup.installed(app) else "")
+        where = (_elsewhere(app, state) if app in external_ui.OFFERED and _installed(app) else "")
         if DEFAULT_CLIENT[app] in connected:
             _connected(row, DEFAULT_CLIENT[app], app)
             if where:   # It would start another build's server: never "Connected" (2.0.1 internal test).
                 row["chip"] = (iface_(ELSEWHERE_CHIP), "muted", False)
                 row["lines"][-1:] = [iface_(ELSEWHERE, app=name, where=where)]
                 _button(row, iface_("Connect {app}", app=name), "mcp_connect", app, "primary", first=True)
-            elif DEFAULT_CLIENT[app] not in live and app in external_ui.OFFERED and external_setup.installed(app) \
-                    and not external_setup.has_entry(app):
+            elif DEFAULT_CLIENT[app] not in live and app in external_ui.OFFERED and _installed(app) \
+                    and not _has_entry(app):
                 # Copied before it was installed, or its settings lost the entry: Connect writes them (S3). An app on
                 # the connection right now reached Angelo from wherever its setup was pasted: Connected, nothing to add.
                 row["chip"] = (iface_(NOT_SET_UP_CHIP, app=name), "muted", False)
                 row["lines"][-1:] = [iface_("Adds Angelo to {app}'s MCP settings for your user.", app=name)]
                 _button(row, iface_("Connect {app}", app=name), "mcp_connect", app, "primary", first=True)
-        elif app in external_ui.OFFERED and external_setup.installed(app):
+        elif app in external_ui.OFFERED and _installed(app):
             row["lines"].append(iface_(ELSEWHERE, app=name, where=where) if where else
                                 iface_("Adds Angelo to {app}'s MCP settings for your user.", app=name))
             _button(row, iface_("Connect {app}", app=name), "mcp_connect", app, "primary")

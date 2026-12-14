@@ -407,6 +407,14 @@ connection for this conversation. Ask the person to connect Claude or ChatGPT in
 Connecting an app
 =================
 
+The card reuses filesystem discovery for up to five seconds (``providers_page_external``): installed-app,
+settings-entry and other-build probes are not repeated on every page build while typing or scrolling.
+Results are scoped by their inputs, including the Python interpreter, state directory and default client.
+Connect, Copy Setup and Disconnect invalidate discovery; busy/result changes invalidate it again when asynchronous
+setup finishes, including failure or completion between two draws. Live connections are not cached with discovery.
+Settings changed outside Angelo may take the five-second interval to appear. Expired contexts are removed on the
+next uncached probe. ``test_native_external_discovery_cache`` covers these rules with a controlled clock and worker.
+
 Preferences > AI Providers > **External AI apps (MCP)** lists Claude Code, Codex, Claude Desktop, Cursor and VS Code,
 each MCP app connected by Copy Setup, and *MCP app* for any other MCP client, each with a button that names what it
 does ("Connect Claude Code", "Connect Codex", "Connect Claude Desktop"; "Copy Setup" for the others and for an app
