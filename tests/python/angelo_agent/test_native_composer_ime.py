@@ -181,6 +181,66 @@ class KeysWhileComposing(ComposerIme):
         self.assertEqual(self.line.body, "abc")
 
 
+class WindowsTsfKeys(ComposerIme):
+    """Real modal path: TSF owns a composition even without any Blender START event."""
+
+    def setUp(self):
+        super().setUp()
+        from angelo_agent import composer_ime_windows
+        self.tsf = composer_ime_windows
+        self.line.body, self.line.current_character = "测试", 2
+        self.draw()
+        self.assertFalse(self.context.window.is_ime_composing)
+        self.context.window.ime_owner = "SCRIPT"
+        self.state["focused"] = True
+        platform = mock.patch.object(sys, "platform", "win32")
+        platform.start()
+        self.addCleanup(platform.stop)
+
+    def test_tsf_backspaces_preserve_committed_text_then_normal_delete_resumes(self):
+        with mock.patch.object(self.tsf, "composing", return_value=True):
+            for _ in range(4):
+                self.send(self.event('BACK_SPACE', *self.centre()))
+                self.assertEqual((self.line.body, self.line.current_character), ("测试", 2))
+        with mock.patch.object(self.tsf, "composing", return_value=False):
+            self.send(self.event('BACK_SPACE', *self.centre()))
+        self.assertEqual(self.line.body, "测")
+
+    def test_tsf_return_does_not_send_or_insert_a_newline(self):
+        sent = []
+        self.patch(sys.modules["angelo_agent.console"], "execute", lambda context: sent.append(True))
+        with mock.patch.object(self.tsf, "composing", return_value=True):
+            self.send(self.event('RET', *self.centre()))
+        self.assertEqual(sent, [])
+        self.assertEqual(self.line.body, "测试")
+
+    def test_tsf_arrows_do_not_move_the_draft_caret(self):
+        with mock.patch.object(self.tsf, "composing", return_value=True):
+            self.send(self.event('LEFT_ARROW', *self.centre()))
+        self.assertEqual(self.line.current_character, 2)
+
+    def test_tsf_fallback_never_claims_another_field_or_unfocused_composer(self):
+        from angelo_agent import composer_ime
+        event = self.event('BACK_SPACE', *self.centre())
+        with mock.patch.object(self.tsf, "composing", return_value=True) as query:
+            self.context.window.ime_owner = "BUTTON"
+            self.assertFalse(composer_ime.handle(event, self.context.window, self.state, self.line))
+            self.context.window.ime_owner = "SCRIPT"
+            self.state["focused"] = False
+            self.assertFalse(composer_ime.handle(event, self.context.window, self.state, self.line))
+            self.state["focused"] = True
+            self.assertFalse(composer_ime.handle(event, self.context.window, self.state, self.line, accepts=False))
+            query.assert_not_called()
+
+    def test_tsf_fallback_does_not_query_for_mouse_moves_or_normal_letters(self):
+        from angelo_agent import composer_ime
+        with mock.patch.object(self.tsf, "composing", return_value=True) as query:
+            for kind in ('MOUSEMOVE', 'A'):
+                event = self.event(kind, *self.centre())
+                self.assertFalse(composer_ime.handle(event, self.context.window, self.state, self.line))
+            query.assert_not_called()
+
+
 class ShownInline(ComposerIme):
     def test_the_composition_is_drawn_in_the_draft_where_it_lands(self):
         self.line.body, self.line.current_character = "hello world", 6

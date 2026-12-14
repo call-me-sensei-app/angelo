@@ -50,6 +50,21 @@ def composing(window):
     return bool(getattr(window, "is_ime_composing", False))
 
 
+# A TSF composition may stay outside Blender's IMM preedit events. Only ask
+# on keys that would edit/accept that composition, never on draws or mouse moves.
+_TSF_KEYS = frozenset({"BACK_SPACE", "DEL", "RET", "NUMPAD_ENTER", "LEFT_ARROW", "RIGHT_ARROW",
+                       "UP_ARROW", "DOWN_ARROW", "HOME", "END", "ESC", "SPACE"})
+
+
+def _windows_owns_key(event, window, state, accepts):
+    import sys
+    if (sys.platform != "win32" or event.type not in _TSF_KEYS or not accepts
+            or not state.get("focused", True) or getattr(window, "ime_owner", None) != "SCRIPT"):
+        return False
+    from . import composer_ime_windows
+    return composer_ime_windows.composing()
+
+
 def _track(state, window, kind):
     """What the composer shows of the composition after this event (``state["composer_ime"]``)."""
     text = "" if kind == "IME_COMPOSITE_END" or not composing(window) else (window.ime_composition or "")
@@ -72,7 +87,7 @@ def handle(event, window, state, line, session=None, controller=None, accepts=Tr
             state["ime_target"] = True   # Its next draw keeps the session here (``place``), even if not focused.
             _track(state, window, event.type)
         return True   # Never the Console's: ``console.insert`` would type past the composer.
-    return composing(window) and _keyboard(event)
+    return _keyboard(event) and (composing(window) or _windows_owns_key(event, window, state, accepts))
 
 
 def preview(state, line):

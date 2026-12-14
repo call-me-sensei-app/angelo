@@ -583,6 +583,16 @@ Composer
   input method events take) pin it. The composition events are ``Event.type`` only, never a key-map's: no key
   press makes one, so the key-map editor and ``keymap_items.new`` refuse them (``test_blender_keymap_event_types``). A system input method's candidate window is checked by hand on macOS and
   Windows.
+
+  On Windows, an input method may keep its preedit in TSF without updating Blender's IMM composition flag.
+  ``composer_ime_windows`` queries the existing GUI thread's TSF manager before composition-editing keys
+  (Backspace, Delete, Return, arrows, Home/End, Escape and Space). Only a confirmed active composition owns
+  these keys, and only while an accepting, focused composer owns the window's ``SCRIPT`` IME session.
+  A missing manager or failed query leaves the existing handling unchanged. No TSF manager is created,
+  focus changed, text read, keys injected, or COM interface retained between queries. Normal deletion resumes
+  as soon as no composition is present. This protects the chat composer; it does not change the native Console.
+  ``test_native_composer_ime.WindowsTsfKeys`` exercises the real chat modal; ``test_native_composer_ime_windows``
+  checks COM call signatures, result consistency, failure fallback and reference cleanup without a GUI.
 * A narrow chat never drops a name. A card's title (approval, preview, background job) wraps onto a second row
   rather than losing words (``chat_card_draw.title_rows``); only a title longer than two rows is cut, at the end
   of its second row. Its chips never run under the card's picture or past its edge: a chip that would starts
