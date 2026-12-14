@@ -50,17 +50,25 @@ class FinishedTests(unittest.TestCase):
         rows = [request("Build the railings"), reply("a"), request("also make them blue", steer=True), reply("b")]
         self.assertFalse(external_status.finished(rows, 0))
 
-    def test_a_workers_brief_or_a_goal_round_ends_it_too(self):
-        for kind in ("worker_brief", "angelo_goal", "external_task"):
+    def test_a_new_external_task_ends_it_but_internal_continuations_do_not(self):
+        rows = [request("Make a cube"), request("Next task", request_kind="external_task")]
+        self.assertTrue(external_status.finished(rows, 0))
+        for kind in ("angelo_goal", "angelo_event", "angelo_continue", "native_preview_accept"):
             with self.subTest(kind=kind):
-                rows = [request("Make a cube"), request("the next one", request_kind=kind)]
-                self.assertTrue(external_status.finished(rows, 0))
+                rows = [request("Make a cube"), request("continuation", request_kind=kind)]
+                self.assertFalse(external_status.finished(rows, 0),
+                                 "goal rounds and host continuations belong to the running task")
 
 
 class ResultBoundaryTests(unittest.TestCase):
     def test_a_steer_does_not_cut_the_result_short(self):
-        rows = [request("Build the railings"), reply("first"), request("also blue", steer=True), reply("second")]
+        from angelo_agent import external_result
+        rows = [request("Build the railings"), reply("first"),
+                {"role": "system", "host_summary": True, "text": "Added railings."},
+                request("also blue", steer=True), reply("second"),
+                {"role": "system", "host_summary": True, "text": "Painted blue."}]
         self.assertEqual(external_status.result(rows, 0)["summary"], "second")
+        self.assertEqual(external_result.changes(rows, 0)["changes"], ["Added railings.", "Painted blue."])
 
     def test_the_next_task_does(self):
         rows = [request("Build the railings"), reply("first"), request("Now the lamps"), reply("second")]
@@ -170,6 +178,58 @@ class TaskEndTests(unittest.TestCase):
         channels = Channels.build(tasks={task: None}, held={task: (item, None)})
         found, _completed = status_of(channels, Chat(rows, live=True, inbox=inbox), task)
         self.assertNotIn("expired", found, "it waits to be sent: keep following it")
+
+    def test_a_removed_held_message_and_default_paused_latest_task_expire(self):
+        rows = [request("Build the railings")]
+        inbox = steering.Inbox()
+        item = inbox.hold("Now the lamps", steerable=False)
+        task = "%s:h%d" % (CONVERSATION, item.id)
+        channels = Channels.build(tasks={task: None}, held={task: (item, None)})
+        inbox.take(item.id)   # Person clicked Remove in the tray.
+        found, _completed = status_of(channels, Chat(rows, live=True, inbox=inbox), task)
+        self.assertTrue(found["expired"], found)
+        self.assertIn("removed from the queue", found["not_sent"]["why"])
+        # Default (unnamed) status also reports expiry when the latest task is paused.
+        paused_inbox = steering.Inbox()
+        paused_inbox.load([{"text": "Later", "mode": "queue"}], "stopped")
+        p_item = paused_inbox.items()[0]
+        p_task = "%s:h%d" % (CONVERSATION, p_item.id)
+        p_channels = Channels.build(tasks={p_task: None}, held={p_task: (p_item, None)})
+        latest, _ = status_of(p_channels, Chat(rows, inbox=paused_inbox), "")
+        self.assertTrue(latest["expired"], latest)
+        self.assertEqual(latest["task"], p_task)
+
+    def test_waiting_status_does_not_park_or_loop_on_finished_or_expired_task(self):
+        from angelo_agent.external_mcp_agent import AgentTools
+        rows = [request("Build the railings"), reply("done"), request("Now the lamps")]
+        task = "%s:0" % CONVERSATION
+        channels = Channels.build(tasks={task: {"input": 0}})
+        chat = Chat(rows, live=True)
+        self.assertTrue(channels._task_settled(chat, APP, task), "finished task must not park behind later turn")
+        self.assertTrue(channels._task_settled(chat, APP, "%s:999" % CONVERSATION), "unknown task settles immediately")
+        # Long-poll _gather exits at once when result or expired is present even if turn == "running".
+        for payload in ({"turn": "running", "result": {"summary": "done"}, "cursor": "c:1:1", "rows": []},
+                        {"turn": "running", "expired": True, "task": task, "cursor": "c:1:1", "rows": []}):
+            calls = []
+            tools = object.__new__(AgentTools)
+            tools.agent_request = lambda args, wait=0.0, p=payload: (calls.append(args), {"code": "ok", "result": p})[1]
+            tools._cancelled_request = lambda _i: False
+            tools._progress = lambda *a: None
+            out = tools._gather("1", {}, None, "c:0:0", 10.0, "brief", {"action": "status", "task": task})
+            self.assertEqual(len(calls), 1, "must return immediately on finished/expired status")
+            self.assertFalse(out["isError"])
+
+    def test_status_for_task_with_no_open_conversation_returns_expired(self):
+        channels = Channels.build()
+        channels._named = lambda _label, _conv: None
+        channels._state = lambda _ctrl, _label: {"turn": "idle", "conversation": None, "queued": 0}
+        replied = []
+        channels._reply = lambda work, ctrl, code, msg, result=None: replied.append((code, result))
+        task = "%s:7" % CONVERSATION
+        channels._read(object(), APP, {"action": "status", "task": task})
+        self.assertEqual(replied[0][0], "ok")
+        self.assertTrue(replied[0][1]["expired"])
+        self.assertEqual(replied[0][1]["task"], task)
 
 
 class LiveTests(unittest.TestCase):

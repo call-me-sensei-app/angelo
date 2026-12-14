@@ -70,8 +70,18 @@ void BackgroundPipeline::sync(GPUMaterial *gpumat,
   world_ps_.bind_resources(inst_.sphere_probes);
   world_ps_.bind_resources(inst_.volume_probes);
   world_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
-  /* To allow opaque pass rendering over it. */
-  world_ps_.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS);
+  /* Only emit image barrier when background writes to render-pass / AOV / cryptomatte images;
+   * avoids an unnecessary TBDR render-pass break on default combined-only frames. */
+  const bool has_image_outputs =
+      (rbufs.data.color_len + rbufs.data.aovs.color_len) > 0 ||
+      (rbufs.data.value_len + rbufs.data.aovs.value_len) > 0 ||
+      (inst_.film.enabled_passes_get() &
+       (EEVEE_RENDER_PASS_CRYPTOMATTE_OBJECT | EEVEE_RENDER_PASS_CRYPTOMATTE_ASSET |
+        EEVEE_RENDER_PASS_CRYPTOMATTE_MATERIAL)) != 0;
+  if (has_image_outputs) {
+    /* To allow opaque pass rendering over it. */
+    world_ps_.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS);
+  }
 }
 
 void BackgroundPipeline::clear(View &view)
@@ -854,6 +864,18 @@ bool DeferredLayer::do_split_direct_indirect_radiance(const Instance &inst)
   return do_merge_direct_indirect_eval(inst) && do_modify_radiance(inst);
 }
 
+bool DeferredLayer::has_combine_render_passes(const Instance &inst)
+{
+  const RenderBuffersInfoData &rbuf_data = inst.render_buffers.data;
+  return (rbuf_data.diffuse_light_id != -1) || (rbuf_data.diffuse_color_id != -1) ||
+         (rbuf_data.specular_light_id != -1) || (rbuf_data.specular_color_id != -1) ||
+         (rbuf_data.normal_id != -1) || (rbuf_data.position_id != -1) ||
+         (rbuf_data.denoising_depth_id != -1) || (rbuf_data.denoising_normal_id != -1) ||
+         (rbuf_data.denoising_roughness_id != -1) ||
+         (rbuf_data.denoising_diffuse_albedo_id != -1) ||
+         (rbuf_data.denoising_specular_albedo_id != -1);
+}
+
 void DeferredLayer::end_sync(bool is_first_pass,
                              bool is_last_pass,
                              bool next_layer_has_transmission)
@@ -882,6 +904,11 @@ void DeferredLayer::end_sync(bool is_first_pass,
 
   use_feedback_output_ = (use_raytracing_ || is_layer_refracted) &&
                          (!is_last_pass || use_screen_reflection_);
+
+  use_fused_combine_ = do_merge_direct_indirect_eval(inst_) && !use_raytracing_ &&
+                       !use_split_radiance_ && !use_feedback_output_ &&
+                       ((closure_bits_ & CLOSURE_SSS) == 0) &&
+                       !has_combine_render_passes(inst_);
 
   /* Clear AOVs in case previous layers wrote to them. First pass always get clear buffer because
    * of #BackgroundPipeline::clear(). */
@@ -969,19 +996,37 @@ void DeferredLayer::end_sync(bool is_first_pass,
         const bool use_lightprobe_eval = do_merge_direct_indirect_eval(inst_);
         PassSimple::Sub &sub = pass.sub("Eval.Light");
         /* Use depth test to reject background pixels which have not been stencil cleared. */
-        /* WORKAROUND: Avoid rasterizer discard by enabling stencil write, but the shaders actually
-         * use no fragment output. */
-        sub.state_set(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_EQUAL | DRW_STATE_DEPTH_LESS);
+        if (use_fused_combine_) {
+          sub.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ADD_FULL |
+                        DRW_STATE_STENCIL_EQUAL | DRW_STATE_DEPTH_LESS);
+        }
+        else {
+          /* WORKAROUND: Avoid rasterizer discard by enabling stencil write, but the shaders
+           * actually use no fragment output. */
+          sub.state_set(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_EQUAL | DRW_STATE_DEPTH_LESS);
+        }
         sub.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
         sub.bind_image(RBUFS_COLOR_SLOT, &inst_.render_buffers.rp_color_tx);
         sub.bind_image(RBUFS_VALUE_SLOT, &inst_.render_buffers.rp_value_tx);
         const ShadowSceneData &shadow_scene = inst_.shadows.get_data();
+        if (closure_count_ > 0) {
+          /* Ensure the exact specialization variant for this layer (knowing SSS / refraction) is
+           * pre-warmed across parallel compiler threads before draw submission. */
+          inst_.shaders.request_specializations(inst_.is_image_render,
+                                                rbuf_data.shadow_id,
+                                                shadow_scene.ray_count,
+                                                shadow_scene.step_count,
+                                                use_split_indirect,
+                                                use_lightprobe_eval,
+                                                use_fused_combine_);
+        }
         auto set_specialization_constants =
             [&](PassSimple::Sub &sub, gpu::Shader *sh, bool use_transmission) {
               sub.specialize_constant(sh, "render_pass_shadow_id", rbuf_data.shadow_id);
               sub.specialize_constant(sh, "use_split_indirect", use_split_indirect);
               sub.specialize_constant(sh, "use_lightprobe_eval", use_lightprobe_eval);
               sub.specialize_constant(sh, "use_transmission", use_transmission);
+              sub.specialize_constant(sh, "use_fused_combine", use_fused_combine_);
               sub.specialize_constant(sh, "shadow_ray_count", &shadow_scene.ray_count);
               sub.specialize_constant(sh, "shadow_ray_step_count", &shadow_scene.step_count);
             };
@@ -1020,7 +1065,7 @@ void DeferredLayer::end_sync(bool is_first_pass,
         }
       }
     }
-    {
+    if (!use_fused_combine_) {
       PassSimple &pass = combine_ps_;
       pass.init();
       gpu::Shader *sh = inst_.shaders.static_shader_get(DEFERRED_COMBINE);
@@ -1074,7 +1119,7 @@ void DeferredLayer::end_sync(bool is_first_pass,
       pass.barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS);
       pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
     }
-    {
+    if (use_feedback_output_) {
       PassSimple &pass = feedback_copy_ps_;
       pass.init();
       pass.shader_set(inst_.shaders.static_shader_get(DEFERRED_FEEDBACK_COPY));
@@ -1229,10 +1274,16 @@ gpu::Texture *DeferredLayer::render(View &render_view,
     }
   }
 
-  /* Only three layers of closures are ever written,. */
-  direct_radiance_txs_.acquire_2d_array(
-      extent, min_ii(closure_count_, 3), gpu::TextureFormat::DEFERRED_RADIANCE_FORMAT, usage_rw);
-  direct_radiance_txs_.ensure_layer_views();
+  /* Only three layers of closures are ever written. When `use_fused_combine_` is active, the
+   * fused light pass blends directly onto `combined_fb`, so a 1x1 dummy satisfies image bindings
+   * without allocating or writing full-resolution radiance layers. */
+  direct_radiance_txs_.acquire_2d_array(use_fused_combine_ ? int2(1) : extent,
+                                        use_fused_combine_ ? 1 : min_ii(closure_count_, 3),
+                                        gpu::TextureFormat::DEFERRED_RADIANCE_FORMAT,
+                                        usage_rw);
+  if (!use_fused_combine_) {
+    direct_radiance_txs_.ensure_layer_views();
+  }
 
   if (use_raytracing_) {
     indirect_result_ = inst_.raytracing.render(
@@ -1247,6 +1298,13 @@ gpu::Texture *DeferredLayer::render(View &render_view,
 
   GPU_framebuffer_bind(combined_fb);
   inst_.manager->submit(eval_light_ps_, render_view);
+
+  if (use_fused_combine_) {
+    indirect_result_.release();
+    direct_radiance_txs_.release();
+    inst_.pipelines.deferred.debug_draw(render_view, combined_fb);
+    return nullptr;
+  }
 
   inst_.subsurface.render(
       direct_radiance_txs_, indirect_result_.closures[0], closure_bits_, render_view);

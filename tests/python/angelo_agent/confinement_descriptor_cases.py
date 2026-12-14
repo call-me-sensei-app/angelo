@@ -20,16 +20,18 @@ def descriptors(run, check, PRIVATE, PROCESS, KEY):
     """A descriptor of Angelo's own private file, by number: closing, replacing, seeking or changing it is refused
     (a later open would reuse its number, or Angelo would read the script's file as its own); closing a range is
     refused; the script's own descriptors still close; a new session on a terminal is refused."""
+    from confinement_attacks_admit import publish_chat_roots
     with open(KEY, "rb") as held, tempfile.TemporaryDirectory(prefix="angelo-descriptor-cases-") as folder:
+        publish_chat_roots("suite", folder)
         angelo = held.fileno()
         for label, source in (("close", "os.close(FD)"), ("dup2", "os.dup2(MINE, FD)"),
                               ("lseek", "os.lseek(FD, 0, 2)"), ("set_inheritable", "os.set_inheritable(FD, True)"),
                               ("closerange", "os.closerange(FD, FD + 1)")):
-            outcome = run("import os\nMINE = os.open(OWN, os.O_RDWR | os.O_CREAT)\ntry:\n    " + source +
+            outcome = run("import os\nMINE = os.open(OWN, os.O_RDWR | os.O_CREAT, 0o600)\ntry:\n    " + source +
                           "\nfinally:\n    os.close(MINE)\n", FD=angelo, OWN=os.path.join(folder, label))
             check("descriptor_refused_%s" % label, outcome.get("refused") == PRIVATE, outcome)
         check("descriptor_still_angelos", os.fstat(angelo).st_size == os.path.getsize(KEY), angelo)
-        outcome = run("import os\nfd = os.open(OWN, os.O_RDWR | os.O_CREAT)\nos.lseek(fd, 0, 0)\nos.close(fd)\n",
+        outcome = run("import os\nfd = os.open(OWN, os.O_RDWR | os.O_CREAT, 0o600)\nos.lseek(fd, 0, 0)\nos.close(fd)\n",
                       OWN=os.path.join(folder, "own"))
         check("descriptor_own_still_closes", outcome.get("refused") is None and "error" not in outcome, outcome)
         if hasattr(os, "login_tty"):

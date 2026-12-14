@@ -1016,13 +1016,16 @@ only while a job is queued or running.
   ``approval_notify``, sits in the same Background jobs section, on by default). An approval card has a deadline
   (``approval_wait.UNTIL``), so a person who is in another application can lose the step. While a card waits and
   Angelo's window is not the front window, Angelo says "Angelo needs your approval: <the card's title>"
-  (``desktop_say``: a system notification where the platform has one, else the attention call) and beeps once on
-  Windows, where a taskbar flash alone is easy to miss. This alert asks for the taskbar flash even where the job
+  (``desktop_say``: a system notification where the platform has one, else the attention call) and requests an alert
+  sound on Windows, where a taskbar flash alone is easy to miss. This alert asks for the taskbar flash even where the job
   calls wait for their own Windows check (``flash_taskbar(verified_only=False)``): a flash changes nothing else, and
   its outcome is still only a returned word. One ask per card, then at most one more every two minutes while it still
   waits (``GAP``). Windows suppresses this alert while Angelo is in front; other desktops use their system's
   notification presentation policy. Nothing is said once the card is answered or removed. The Windows corner card
   does not activate itself or take keyboard focus. It runs on the UI pump, never in a background or automation run.
+  Notification failures are caught at the approval-alert boundary, as at the job-notification boundary: an OS or
+  preferences error must not escape the callback and unregister the main UI timer. This does not approve a card
+  or change its deadline; the person still answers it in Angelo.
 * **Permission and fallbacks.** macOS asks once ever whether Angelo may post
   notifications: when the first job of a session starts, while the person is at
   the computer; the permission is read again at every job start, so a change in

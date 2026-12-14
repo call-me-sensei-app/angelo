@@ -89,6 +89,11 @@ class ModeTransfer : Overlay {
     /* Request redraws until the object fades out (enabled_ will be reset to false). */
     DRW_viewport_request_redraw();
   }
+
+  bool is_active() const
+  {
+    return enabled_;
+  }
 };
 
 }  // namespace blender::draw::overlay

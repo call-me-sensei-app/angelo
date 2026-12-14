@@ -126,6 +126,24 @@ class Manager {
    */
   Vector<std::unique_ptr<DeferredTexture>> deferred_textures_;
 
+  struct RetainedObjectRecord {
+    uint32_t resource_index = 0;
+    ObjectBounds local_bounds = {};
+    float4x4 last_model_mat = float4x4::identity();
+    bool was_neg_scale = false;
+    bool has_shadow_terminator_offset = false;
+    bool single_handle = false;
+  };
+
+  /**
+   * Side-table populated during retainable full sync so Tier 1 TransformFastLane delta updates
+   * can patch ONLY the K moved objects' matrices and finalized bounds in O(K). Skipped on F12
+   * and other non-retainable draws to avoid hash-map allocation/rehash overhead.
+   */
+  Map<const Object *, RetainedObjectRecord> retained_objects_;
+  bool track_retained_ = false;
+  bool retained_valid_ = false;
+
   /** Number of sync done by managers. Used for fingerprint. */
   static std::atomic<uint32_t> global_sync_counter_;
 
@@ -348,8 +366,36 @@ class Manager {
     return resource_len_;
   }
 
+  /**
+   * Return true if the manager holds a valid retained handle table from a previous full sync.
+   */
+  bool has_retained_handles() const
+  {
+    return retained_valid_ && resource_len_ > 1;
+  }
+
+  void invalidate_retained_handles()
+  {
+    retained_valid_ = false;
+    retained_objects_.clear();
+  }
+
+  /**
+   * Validate and patch ONLY the K moved objects' matrices & finalized world bounds in-place
+   * via GPU_storagebuf_update_sub (O(K)). Transactional: returns false without mutating GPU
+   * state if any moved object cannot be safely delta-patched (caller falls back to full sync).
+   */
+  bool can_delta_update_transforms(Span<Object *> moved_objects) const;
+  bool delta_update_transforms(Span<Object *> moved_objects, bool update_prev_bounds = false);
+
+  /** Return true if view's cached visibility matches this manager's current state. */
+  bool is_view_visibility_valid(const View &view) const
+  {
+    return view.manager_fingerprint_ == (sync_counter_ | (uint64_t(resource_len_) << 32));
+  }
+
   /** TODO(fclem): The following should become private at some point. */
-  void begin_sync(Object *object_active = nullptr);
+  void begin_sync(Object *object_active = nullptr, bool track_retained = false);
   void end_sync();
 
   void load_deferred_textures();
@@ -382,6 +428,14 @@ inline ResourceHandleRange Manager::resource_handle(const ObjectRef &ref, float 
                               ELEM(object_active->mode, OB_MODE_TEXTURE_PAINT, OB_MODE_SCULPT)) &&
                              ref.object->mode == object_active->mode;
   if (ref.duplis_) {
+    if (track_retained_) {
+      if (ref.object) {
+        retained_objects_.lookup_or_add_default(ref.object).single_handle = false;
+      }
+      if (ref.dupli_parent_) {
+        retained_objects_.lookup_or_add_default(ref.dupli_parent_).single_handle = false;
+      }
+    }
     uint start = resource_len_;
 
     ObjectBounds proto_bounds;
@@ -408,11 +462,35 @@ inline ResourceHandleRange Manager::resource_handle(const ObjectRef &ref, float 
                                resource_len_ - start);
   }
   else {
-    matrix_buf.current().get_or_resize(resource_len_).sync(*ref.object);
-    bounds_buf.current().get_or_resize(resource_len_).sync(*ref.object, inflate_bounds);
-    infos_buf.current()
-        .get_or_resize(resource_len_)
-        .sync(ref, is_active_object, is_active_edit_mode);
+    const uint idx = resource_len_;
+    matrix_buf.current().get_or_resize(idx).sync(*ref.object);
+    ObjectBounds &dst_bounds = bounds_buf.current().get_or_resize(idx);
+    dst_bounds.sync(*ref.object, inflate_bounds);
+    infos_buf.current().get_or_resize(idx).sync(ref, is_active_object, is_active_edit_mode);
+    if (track_retained_) {
+      if (!ref.is_dupli() && ref.object != nullptr) {
+        retained_objects_.add_or_modify(
+            ref.object,
+            [&](RetainedObjectRecord *rec) {
+              rec->resource_index = idx;
+              rec->local_bounds = dst_bounds;
+              rec->last_model_mat = ref.object->object_to_world();
+              rec->was_neg_scale = (ref.object->transflag & OB_NEG_SCALE) != 0;
+              rec->has_shadow_terminator_offset =
+                  ref.object->shadow_terminator_normal_offset > 0.0f;
+              rec->single_handle = true;
+            },
+            [&](RetainedObjectRecord *rec) { rec->single_handle = false; });
+      }
+      else {
+        if (ref.object) {
+          retained_objects_.lookup_or_add_default(ref.object).single_handle = false;
+        }
+        if (ref.dupli_parent_) {
+          retained_objects_.lookup_or_add_default(ref.dupli_parent_).single_handle = false;
+        }
+      }
+    }
     return ResourceHandle(resource_len_++, (ref.object->transflag & OB_NEG_SCALE) != 0);
   }
 }
@@ -423,6 +501,9 @@ inline ResourceHandleRange Manager::resource_handle(const ObjectRef &ref,
                                                     const float3 *bounds_half_extent)
 {
   BLI_assert(!ref.duplis_);
+  if (track_retained_ && ref.object) {
+    retained_objects_.lookup_or_add_default(ref.object).single_handle = false;
+  }
   bool is_active_object = ref.is_active(object_active);
   bool is_active_edit_mode = object_active &&
                              (DRW_object_is_in_edit_mode(object_active) ||
@@ -468,6 +549,9 @@ inline ResourceHandle Manager::resource_handle_for_psys(const ObjectRef &ref,
                                                         const float4x4 &model_matrix)
 {
   BLI_assert(!ref.duplis_);
+  if (track_retained_ && ref.object) {
+    retained_objects_.lookup_or_add_default(ref.object).single_handle = false;
+  }
   bool is_active_object = ref.is_active(object_active);
   bool is_active_edit_mode = object_active &&
                              (DRW_object_is_in_edit_mode(object_active) ||
@@ -485,7 +569,18 @@ inline void Manager::update_handle_bounds(ResourceHandle handle,
                                           const ObjectRef &ref,
                                           float inflate_bounds)
 {
-  bounds_buf.current()[handle.index()].sync(*ref.object, inflate_bounds);
+  ObjectBounds &dst_bounds = bounds_buf.current()[handle.index()];
+  dst_bounds.sync(*ref.object, inflate_bounds);
+  if (track_retained_ && ref.object) {
+    if (RetainedObjectRecord *rec = retained_objects_.lookup_ptr(ref.object)) {
+      if (rec->single_handle && rec->resource_index == handle.index()) {
+        rec->local_bounds = dst_bounds;
+      }
+      else {
+        rec->single_handle = false;
+      }
+    }
+  }
 }
 
 inline void Manager::extract_object_attributes(ResourceHandleRange handle,
@@ -515,6 +610,18 @@ inline void Manager::extract_object_attributes(ResourceHandleRange handle,
                                                const ObjectRef &ref,
                                                Span<GPUMaterial *> materials)
 {
+  bool any_uniform_attr = false;
+  for (const GPUMaterial *mat : materials) {
+    const GPUUniformAttrList *attr_list = GPU_material_uniform_attributes(mat);
+    if (attr_list != nullptr && !BLI_listbase_is_empty(&attr_list->list)) {
+      any_uniform_attr = true;
+      break;
+    }
+  }
+  if (!any_uniform_attr) {
+    return;
+  }
+
   Map<uint32_t, const GPUUniformAttr *, 4> attributes;
 
   for (const GPUMaterial *mat : materials) {
@@ -544,6 +651,12 @@ inline void Manager::extract_object_attributes(ResourceHandleRange handle,
 inline void Manager::extract_all_object_attributes(ResourceHandleRange handle,
                                                    const ObjectRef &ref)
 {
+  if (ref.object->id.properties == nullptr &&
+      (ref.object->data == nullptr || ref.object->data->properties == nullptr))
+  {
+    return;
+  }
+
   /* TODO: Make find_property_rgba public and call it directly. */
   Vector<const char *, 8> attrs;
 

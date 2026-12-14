@@ -136,6 +136,11 @@ class Shader : public Node {
   /* determined before compiling */
   uint id;
 
+  /* Wave 2: Per-shader compiled SVM bytecode cache to avoid recompiling unmodified shaders
+   * when only one material changes. */
+  array<int> cached_svm_nodes;
+  bool cached_svm_background = false;
+
 #ifdef WITH_OSL
   /* Compiled osl shading state references. */
   struct OSLCache {

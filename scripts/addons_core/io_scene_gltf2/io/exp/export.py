@@ -114,7 +114,7 @@ def save_gltf(gltf, export_settings, encoder, glb_buffer):
         tmp_path = None
         try:
             with tempfile.NamedTemporaryFile(
-                    mode="wb", dir=target_dir, prefix=".glb_", suffix=".tmp", delete=False) as file:
+                    mode="wb", dir=target_dir, prefix="angelo_glb_", suffix=".tmp", delete=False) as file:
                 tmp_path = file.name
                 file.write(header)
                 file.write(json_header)
@@ -123,7 +123,10 @@ def save_gltf(gltf, export_settings, encoder, glb_buffer):
                     file.write(b' ' * spaces_gltf)
                 if length_bin > 0:
                     file.write(bin_header)
-                    file.write(binary)
+                    if hasattr(binary, "write_to"):
+                        binary.write_to(file)
+                    else:
+                        file.write(binary)
                     if zeros_bin:
                         file.write(b'\0' * zeros_bin)
             os.replace(tmp_path, filepath)

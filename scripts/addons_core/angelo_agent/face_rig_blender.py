@@ -209,6 +209,90 @@ class Gathered:
         self.triangles = self.same[np.concatenate(tris)] if tris else np.zeros((0, 3), np.int64)
 
 
+def anime_hints(head):
+    """Read Angelo's ``angelo_anime_landmarks`` JSON property into head-space face_rig landmark hints, or None."""
+    raw = head.get("angelo_anime_landmarks")
+    if not isinstance(raw, str):
+        return None
+    try:
+        alm = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    req = ("eye_l", "eye_r", "nose_tip", "mouth_center", "chin", "head_center")
+    if not isinstance(alm, dict) or not all(k in alm for k in req):
+        return None
+    eye_l = np.asarray(alm["eye_l"], float)
+    eye_r = np.asarray(alm["eye_r"], float)
+    spacing = float(np.linalg.norm(eye_l - eye_r))
+    if spacing <= 1e-6:
+        return None
+    eye_mid = 0.5 * (eye_l + eye_r)
+    chin = np.asarray(alm["chin"], float)
+    nose = np.asarray(alm["nose_tip"], float)
+    hc = np.asarray(alm["head_center"], float)
+    lat = (eye_l - eye_r) / spacing
+    up = (eye_mid - chin) - float(np.dot(eye_mid - chin, lat)) * lat
+    up_n = float(np.linalg.norm(up))
+    if up_n <= 1e-6:
+        return None
+    up = up / up_n
+    fwd = np.cross(lat, up)
+    fwd_n = float(np.linalg.norm(fwd))
+    if fwd_n <= 1e-6:
+        return None
+    fwd = fwd / fwd_n
+    if float(np.dot(fwd, nose - hc)) < 0.0:
+        fwd = -fwd
+    eye_size = alm.get("eye_size") or [0.45 * spacing, 0.35 * spacing]
+    eye_rad = 0.5 * float(eye_size[1])
+    recess = 0.19 * spacing * fwd
+    mc = np.asarray(alm["mouth_center"], float)
+    head_rx = float((alm.get("head_radii") or [spacing])[0])
+    mouth_half = max(0.155 * head_rx, 0.16 * spacing)
+    nose_h = float(np.dot(nose - eye_mid, up))
+    lms = {
+        "EYE_L": tuple((eye_l - recess).tolist()),
+        "EYE_R": tuple((eye_r - recess).tolist()),
+        "NOSE_TIP": tuple(nose.tolist()),
+        "MOUTH_L": tuple((mc + mouth_half * lat).tolist()),
+        "MOUTH_R": tuple((mc - mouth_half * lat).tolist()),
+        "LIP_UPPER": tuple((mc + 0.002 * up).tolist()),
+        "LIP_LOWER": tuple((mc - 0.004 * up).tolist()),
+        "CHIN": tuple(chin.tolist()),
+        "JAW": tuple((eye_mid + (nose_h - 0.05 * spacing) * up - 1.15 * spacing * fwd).tolist()),
+    }
+    if "brow_l" in alm and "brow_r" in alm:
+        lms["BROW_L"] = tuple(np.asarray(alm["brow_l"], float).tolist())
+        lms["BROW_R"] = tuple(np.asarray(alm["brow_r"], float).tolist())
+    return {"landmarks": lms, "forward": fwd.tolist(), "eye_radius": eye_rad, "eyes_by": "anime"}
+
+
+def anime_kit(gathered):
+    """Extract Angelo anime eye-kit vertex index arrays (in ``gathered`` index space) for L/R sides, or None."""
+    groups = {"L": {"sclera": [], "iris": [], "lashes": [], "brows": []},
+              "R": {"sclera": [], "iris": [], "lashes": [], "brows": []}}
+    mapping = (("eye_l", "L", "sclera"), ("eye_r", "R", "sclera"),
+               ("iris_l", "L", "iris"), ("iris_r", "R", "iris"),
+               ("lashes_l", "L", "lashes"), ("lashes_r", "R", "lashes"),
+               ("brows_l", "L", "brows"), ("brows_r", "R", "brows"))
+    found = False
+    for obj, (lo, _hi) in zip(gathered.objects, gathered.ranges):
+        vgs = obj.vertex_groups
+        present = [(vgs[name].index, side, role) for name, side, role in mapping if name in vgs]
+        if not present:
+            continue
+        by_gi = {gi: (side, role) for gi, side, role in present}
+        for v in obj.data.vertices:
+            for g in v.groups:
+                hit = by_gi.get(g.group)
+                if hit is not None and g.weight > 0.5:
+                    groups[hit[0]][hit[1]].append(lo + v.index)
+                    found = True
+    if not found:
+        return None
+    return {s: {k: np.array(v, dtype=np.int64) for k, v in d.items()} for s, d in groups.items()}
+
+
 def within(part, head, margin=0.1):
     """Whether ``part``'s bounds lie inside ``head``'s (grown by ``margin`` of its size): an eyeball, teeth or a tongue
     of this face, never another object that happens to be selected (the default cube swamped a face's proposal)."""
@@ -367,6 +451,7 @@ def write_keys(gathered, plan, replace_own=True, replace_edited=False):
                     continue
             else:
                 block = obj.shape_key_add(name=name, from_mix=False)
+                block.value = 0.0
             block.relative_key = reference
             block.slider_min, block.slider_max = 0.0, 1.0
             block.data.foreach_set("co", (base + d).astype(np.float32).ravel())

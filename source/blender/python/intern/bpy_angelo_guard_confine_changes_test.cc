@@ -296,4 +296,20 @@ TEST_F(ConfinementChangesTest, fails_closed_and_recovers)
   EXPECT_TRUE(made(plain_ + "/a.py"));
 }
 
+TEST_F(ConfinementChangesTest, script_wrote_ignores_byte_equal_persons_file)
+{
+  const std::string persons = plain_ + "/persons_doc.blend";
+  const std::string scripts = plain_ + "/scripts_backup.blend";
+  const std::string payload = "BLENDER-v503 identical document bytes";
+  person_writes(persons, payload);
+  script_writes(scripts, payload);
+  changes_settle();
+  /* `agent_made` matches by bytes (so copied script code stays confined), whereas `script_wrote`
+   * judges document authorship by file identity and path only: the person's original stays theirs. */
+  EXPECT_TRUE(made(scripts));
+  EXPECT_TRUE(made(persons));
+  EXPECT_TRUE(folders_.script_wrote(scripts));
+  EXPECT_FALSE(folders_.script_wrote(persons));
+}
+
 }  // namespace blender::angelo_guard::tests

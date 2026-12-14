@@ -107,7 +107,7 @@ class CapabilityTests(unittest.TestCase):
         self.assertIn("for name in machine.missing", body)   # Only what this computer lacks.
         self.assertIn("parallel_capability.required_memory_gb()", body)
         self.assertIn("Up to {count} worker agents at once on this computer.", body)
-        self.assertIn("sections.append(_parallel_edit(prefs))", source)
+        self.assertIn("_parallel_edit(prefs)", source)
 
 
 class NumberingTests(unittest.TestCase):
@@ -252,13 +252,14 @@ class ProgressTests(unittest.TestCase):
         self.assertIn("angelo_execute_python", worker)   # Approved in Angelo as any chat's (worker_script).
         self.assertIsNone(lead)   # The lead keeps every tool.
         source = (ADDON / "tool_specs.py").read_text(encoding="utf-8")
+        codex_source = (ADDON / "tool_specs_codex.py").read_text(encoding="utf-8")
         declared = source[source.index("def declared("):source.index("def native_plan_schema(")]
         self.assertIn('tool["name"] not in PART_NAMES', declared)   # …declares no worker's tool.
-        self.assertIn("for tool in declared(allowed):", source)
+        self.assertIn("for tool in _ts.declared(allowed):", codex_source)
 
     def test_voice_and_apps_never_get_the_family(self):
         source = (ADDON / "tool_specs.py").read_text(encoding="utf-8")
-        voice = source[source.index("def dynamic_tools("):source.index("# Codex threads on OpenAI")]
+        voice = source[source.index("def dynamic_tools("):source.index("from .tool_specs_codex import")]
         self.assertIn('t["name"] not in FAMILY_NAMES', voice)
         self.assertTrue(worker_spec.PROGRESS.startswith(worker_spec.PREFIX))   # external_clients.NEVER_FOR_APPS.
         from angelo_agent import remote_executor   # A worker's progress runs as its chat's own (worker_refusals).

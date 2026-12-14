@@ -44,6 +44,12 @@ class WorkTileScheduler {
    * Optionally pass max_work_size to do nothing if there is no tile small enough. */
   bool get_work(KernelWorkTile *work_tile, const int max_work_size = 0);
 
+  /* Returns true when all scheduled work tiles have already been handed out. */
+  bool is_done() const
+  {
+    return next_work_index_ >= total_work_size_;
+  }
+
  protected:
   void reset_scheduler_state();
 

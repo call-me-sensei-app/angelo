@@ -16,6 +16,7 @@ from .ui_text import iface_, is_rtl, join, list_join, language, n_
 KIND = "hand_grab"
 WIDTH = 400
 SHOWN_PROPS = 3
+SESSION = {"anchor": None}   # Dragged (x, top distance from view top) kept for this session.
 
 TITLE = n_("Hand Grab")
 NO_ARMATURE = n_("Select a character armature and one or more prop meshes in the 3D view.")
@@ -62,6 +63,14 @@ def prop_summary(names):
     return list_join(shown)
 
 
+def _place_at(builder, region_w, region_h, anchor):
+    """Place dragged card at ``anchor`` (left edge, top distance from view top), clamped inside view."""
+    s, width, height, margin = builder.s, builder.width, builder.height(), 8 * builder.s
+    x = min(max(anchor[0], margin), max(region_w - width - margin, margin))
+    top = min(max(region_h - anchor[1], min(height + margin, region_h - 10 * s)), region_h - margin)
+    return builder.place(x, top, False, (region_w, region_h))
+
+
 @dataclass(frozen=True)
 class Snapshot:
     """Live armature, prop meshes and frame range shown by the Hand Grab card."""
@@ -99,8 +108,16 @@ class HandGrabCard(kit.BaseCard):
         self.error = ""
         self._version = 0
         self.fold = card_fold.Fold()
-        self.anchor = None
+        self.region_h = 0
         self.screen = keep.NOTHING
+
+    def drag(self, x, top):
+        """Dragged by its title bar: remember position relative to top-left for this session."""
+        SESSION["anchor"] = (x, self.region_h - top)
+
+    def undrag(self):
+        """Return to automatic corner placement when moved to a different viewport area."""
+        SESSION["anchor"] = None
 
     def ready(self, state):
         if not state.has_armature or state.problem:
@@ -112,26 +129,18 @@ class HandGrabCard(kit.BaseCard):
         self.screen = state.keep_clear
         return (state.armature, state.props, state.frame_start, state.frame_end, state.keep_clear, state.problem,
                 self.side, self.mode, self.clearance, self.thumb_opposition, self.multi_frame,
-                self.open_choice, self.status, self.error, self.fold.folded, self.anchor, self._version, language())
-
-    def drag(self, x, top):
-        self.anchor = (x, top)
-        self._version += 1
-
-    def undrag(self):
-        self.anchor = None
-        self._version += 1
+                self.open_choice, self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language())
 
     def layout(self, view, region_w, region_h, scale, ui):
         state = self.source.snapshot()
         self.screen = state.keep_clear
-        anchored = None if self.anchor is None else (
-            lambda b: b.place(self.anchor[0], self.anchor[1], False, (region_w, region_h)))
+        self.region_h = region_h
+        anchor = SESSION["anchor"]
         return card_fold.layout(
             self.fold,
             lambda size, folded: self._build(view, size, region_w, ui, state, folded),
             region_w, region_h, scale, self.screen, is_rtl(),
-            anchored=anchored,
+            anchored=(lambda b: _place_at(b, region_w, region_h, anchor)) if anchor else None,
         )
 
     def _folded(self, b, state):
@@ -167,7 +176,7 @@ class HandGrabCard(kit.BaseCard):
         room = b.width - text_x - b.pad - 2 * 28 * b.s
         b.paragraph(iface_(TITLE), 17, kit.TEXT, x=text_x, width=room, leading=1.3)
         b.header_bottom = max(b.y, top + 40 * b.s)
-        b.title_handle(self.drag_action, b.header_bottom)
+        b.title_handle(self.drag_action, b.header_bottom, click=None)
         b.paragraph(self._subtitle(state), 12.5, kit.MUTED, x=text_x, width=room)
         b.y = max(b.y, top + 40 * b.s) + 10 * b.s
         if not state.has_armature:

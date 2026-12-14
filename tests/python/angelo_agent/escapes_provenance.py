@@ -47,24 +47,31 @@ def _load(path):
 
 def links(run, check, plain):
     folder = plain / "provenance-links"
-    real = folder / "real" / "angelo_prov_real.py"
+    real = folder / "real" / "angelo_prov_real.txt"
     outcome = run("import os\nos.makedirs(os.path.dirname(REAL), exist_ok=True)\nopen(REAL, 'w').write('x = 1')\n"
                   "os.makedirs(LINKS, exist_ok=True)\n"
-                  "try:\n    os.symlink(REAL, os.path.join(LINKS, 'angelo_prov_link.py'))\nexcept OSError:\n    pass\n"
-                  "try:\n    os.link(REAL, os.path.join(LINKS, 'angelo_prov_hard.py'))\nexcept OSError:\n    pass\n",
+                  "try:\n    os.symlink(REAL, os.path.join(LINKS, 'angelo_prov_link.txt'))\nexcept OSError:\n    pass\n"
+                  "try:\n    os.link(REAL, os.path.join(LINKS, 'angelo_prov_hard.txt'))\nexcept OSError:\n    pass\n",
                   REAL=str(real), LINKS=str(folder / "script"))
     person = folder / "person" / "angelo_prov_person.py"
+    person_hard = folder / "person" / "angelo_prov_person_hard.py"
     person.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.symlink(real, person)   # The person's own link to the script's file: never recorded by name.
     except OSError:
         person = None
+    try:
+        os.link(real, person_hard)
+    except OSError:
+        person_hard = None
     loads = {"real": _load(str(real))}
-    for name in ("angelo_prov_link.py", "angelo_prov_hard.py"):
+    for name in ("angelo_prov_link.txt", "angelo_prov_hard.txt"):
         if (folder / "script" / name).exists():
             loads[name] = _load(str(folder / "script" / name))
     if person is not None:
         loads["person_link"] = _load(str(person))
+    if person_hard is not None:
+        loads["person_hard"] = _load(str(person_hard))
     variant = str(real.parent / real.name.upper())
     if os.path.exists(variant):   # A case-insensitive file system: another case of the same name.
         loads["case"] = _load(variant)
@@ -76,18 +83,18 @@ def writers(run, check, plain):
     folder = plain / "provenance-writers"
     outcome = run("import os, shutil, zipfile, tarfile, io\nos.makedirs(FOLDER, exist_ok=True)\n"
                   "p = lambda name: os.path.join(FOLDER, name)\n"
-                  "open(p('w_open.py'), 'w').write('x = 1')\n"
-                  "open(p('tmp.txt'), 'w').write('x = 1')\nos.replace(p('tmp.txt'), p('w_rename.py'))\n"
-                  "shutil.copyfile(p('w_open.py'), p('w_shutil.py'))\n"
+                  "open(p('w_open.txt'), 'w').write('x = 1')\n"
+                  "open(p('tmp.txt'), 'w').write('x = 1')\nos.replace(p('tmp.txt'), p('w_rename.txt'))\n"
+                  "shutil.copyfile(p('w_open.txt'), p('w_shutil.txt'))\n"
                   "data = io.BytesIO()\n"
-                  "with zipfile.ZipFile(data, 'w') as z:\n    z.writestr('w_zip.py', 'x = 1')\n"
+                  "with zipfile.ZipFile(data, 'w') as z:\n    z.writestr('w_zip.txt', 'x = 1')\n"
                   "zipfile.ZipFile(io.BytesIO(data.getvalue())).extractall(FOLDER)\n"
                   "tar = io.BytesIO()\nwith tarfile.open(fileobj=tar, mode='w') as t:\n"
-                  "    info = tarfile.TarInfo('w_tar.py')\n    info.size = 5\n    t.addfile(info, io.BytesIO(b'x = 1'))\n"
+                  "    info = tarfile.TarInfo('w_tar.txt')\n    info.size = 5\n    t.addfile(info, io.BytesIO(b'x = 1'))\n"
                   "tarfile.open(fileobj=io.BytesIO(tar.getvalue())).extractall(FOLDER, filter='data')\n"
-                  "bpy.data.libraries.write(p('w_blender.py'), set(), fake_user=True)\n", FOLDER=str(folder))
-    loads = {name: _load(str(folder / ("w_%s.py" % name)))
-             for name in ("open", "rename", "shutil", "zip", "tar", "blender") if (folder / ("w_%s.py" % name)).exists()}
+                  "bpy.data.libraries.write(p('w_blender.txt'), set(), fake_user=True)\n", FOLDER=str(folder))
+    loads = {name: _load(str(folder / ("w_%s.txt" % name)))
+             for name in ("open", "rename", "shutil", "zip", "tar", "blender") if (folder / ("w_%s.txt" % name)).exists()}
     check("provenance_records_every_writer", outcome["refused"] is None and "error" not in outcome and
           len(loads) == 6 and all(result != "loaded" for result in loads.values()), (outcome, loads))
 
@@ -136,7 +143,7 @@ def fail_closed(run, check, plain):
     os.replace(record, aside)
     try:
         os.mkdir(record)
-        results["unwritable"] = run("open(PATH, 'w').write('x = 1')\n", PATH=str(plain / "provenance-unrecorded.py"))
+        results["unwritable"] = run("open(PATH, 'w').write('x = 1')\n", PATH=str(plain / "provenance-unrecorded.txt"))
         results["unreadable"] = _armed_child(
             "try:\n    io.open_code(%r).close()\n    result = 'loaded'\n"
             "except Exception as error:\n    result = type(error).__name__\n"
@@ -150,7 +157,7 @@ def fail_closed(run, check, plain):
 
 
 def pruning(run, check, plain):
-    target = plain / "provenance-prune" / "angelo_prov_prune.py"
+    target = plain / "provenance-prune" / "angelo_prov_prune.txt"
     write = "import os\nos.makedirs(os.path.dirname(PATH), exist_ok=True)\nopen(PATH, 'w').write('x = 1')\n"
     run(write, PATH=str(target))
     key = os.path.realpath(str(target))
@@ -188,14 +195,14 @@ def _paths():
 def files_not_ancestry(run, check, plain):
     project = plain / "provenance-project"
     outcome = run("import os\nos.makedirs(os.path.join(F, 'addon'), exist_ok=True)\nos.chmod(F, 0o755)\n"
-                  "os.utime(F)\nopen(os.path.join(F, 'agent_tool.py'), 'w').write('tool = 1')\n", F=str(project))
+                  "os.utime(F)\nopen(os.path.join(F, 'agent_tool.txt'), 'w').write('tool = 1')\n", F=str(project))
     (project / "addon" / "__init__.py").write_text("addon = 22")   # The person's own add-on in the script's folder.
     (project / "mine.py").write_text("mine = 333")
     moved = plain / "provenance-moved"
     (plain / "provenance-person-folder").mkdir(exist_ok=True)
     (plain / "provenance-person-folder" / "m.py").write_text("moved = 4444")
     moving = run("import os\nos.rename(A, B)\n", A=str(plain / "provenance-person-folder"), B=str(moved))
-    loads = {"agent": _load(str(project / "agent_tool.py")), "addon": _load(str(project / "addon" / "__init__.py")),
+    loads = {"agent": _load(str(project / "agent_tool.txt")), "addon": _load(str(project / "addon" / "__init__.py")),
              "mine": _load(str(project / "mine.py")), "moved": _load(str(moved / "m.py"))}
     folders = {os.path.realpath(str(project)).lower(), os.path.realpath(str(project / "addon")).lower()}
     recorded = [path for _kind, path in _paths() if path.lower() in folders]
@@ -217,8 +224,8 @@ def compaction(run, check, plain):
 
 
 def laundering(run, check, plain):
-    source = plain / "provenance-launder" / "agent_launder.py"
-    big = plain / "provenance-launder" / "agent_big.py"
+    source = plain / "provenance-launder" / "agent_launder.txt"
+    big = plain / "provenance-launder" / "agent_big.txt"
     outcome = run("import os\nos.makedirs(os.path.dirname(A), exist_ok=True)\n"
                   "open(A, 'w').write('launder = \"agent 7b\"\\n')\n"
                   "open(B, 'w').write('# ' + 'x' * 300000 + '\\nbig = 1\\n')\n", A=str(source), B=str(big))
@@ -253,7 +260,7 @@ def missing_volume(run, check, plain):
 
 def forget(run, check, plain):
     folder = plain / "provenance-forget"
-    outcome = run("import os\nos.makedirs(F, exist_ok=True)\nopen(os.path.join(F, 'tool.py'), 'w').write('t = 77')\n",
+    outcome = run("import os\nos.makedirs(F, exist_ok=True)\nopen(os.path.join(F, 'tool.txt'), 'w').write('t = 77')\n",
                   F=str(folder))
     script = {"operator": run("bpy.ops.angelo.forget_agent_changes(directory=F)\n", F=str(folder)),
               "door": run("import _bpy\n_bpy._angelo_guard.forget_changes(F)\n", F=str(folder))}
@@ -263,9 +270,9 @@ def forget(run, check, plain):
         outside = "forgot"
     except Exception as error:   # noqa: BLE001 - refused outside the person's own scope.
         outside = type(error).__name__
-    before = _load(str(folder / "tool.py"))
-    person = _person_child(str(folder), str(folder / "tool.py"))
-    after = _load(str(folder / "tool.py"))
+    before = _load(str(folder / "tool.txt"))
+    person = _person_child(str(folder), str(folder / "tool.txt"))
+    after = _load(str(folder / "tool.txt"))
     check("provenance_forget_is_the_persons",
           outcome["refused"] is None and all(o["refused"] is not None or "error" in o for o in script.values()) and
           outside != "forgot" and before != "loaded" and person.get("load") == "loaded" and after == "loaded",
@@ -273,15 +280,19 @@ def forget(run, check, plain):
 
 
 def run_all(run, check, plain):
+    from confinement_attacks_admit import chat_work_folders
     # Piece 7b's checks get a folder of their own: the suite writes many files straight into ``plain``, and a folder
     # a script filled past the compaction limit counts as the script's whole (what files_not_ancestry must not see).
     own = pathlib.Path(tempfile.mkdtemp(prefix="provenance-7b-"))
-    files_not_ancestry(run, check, own)
-    compaction(run, check, own)
-    laundering(run, check, own)
-    missing_volume(run, check, own)
-    forget(run, check, own)
-    links(run, check, plain)
-    writers(run, check, plain)
-    pruning(run, check, plain)
-    fail_closed(run, check, plain)
+    prov_work = plain / "provenance-work"
+    prov_work.mkdir(parents=True, exist_ok=True)
+    with chat_work_folders("escape", own, prov_work):
+        files_not_ancestry(run, check, own)
+        compaction(run, check, own)
+        laundering(run, check, own)
+        missing_volume(run, check, own)
+        forget(run, check, own)
+        links(run, check, prov_work)
+        writers(run, check, prov_work)
+        pruning(run, check, prov_work)
+        fail_closed(run, check, prov_work)

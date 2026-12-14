@@ -460,8 +460,8 @@ SCHEMA = {
 CARD_FIELDS = frozenset({"maps", "margin", "depth"})   # job_spec.validate_job(..., person=True) only.
 FIELDS = frozenset({"target", "targets", "sources", "cage", "extrusion", "ray_distance", "output", "resolution",
                     "samples", "format", "pairs", *SCHEMA})
-DESCRIPTION = ("BAKE_MAPS bakes a texture set: every PBR map the materials use, as files in output. for_engine "
-               "sets that engine's packing (for_link: glTF's, which its link sends). " + extra.DESCRIPTION)
+DESCRIPTION = ("BAKE_MAPS bakes PBR maps used by materials into output; for_engine sets packing (for_link: glTF). "
+               + extra.DESCRIPTION)
 
 # The validators above read these as registered, read only (read_only.seal; the tools' schemas keep the originals).
 read_only.seal(globals(), 'BASE_NAMES', 'PACKED_NAMES', 'DEFAULT_RESOLUTION', 'FORMATS', 'ENGINE_PACKING', 'MESH_FILES',

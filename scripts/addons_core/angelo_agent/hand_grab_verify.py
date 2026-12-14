@@ -147,7 +147,8 @@ def measure(res, points, source, prop_surf, is_self, shell, clearance, labels=No
     res["robust_max_penetration_finger_radii"] = round(max((m["depth_radii"] for m, _g in active), default=0.0), 4)
     palm = Z.palm_depth_points(contact, points[palm_rows])
     res["palm_depth_finger_radii"] = round(palm[0], 4)
-    res["status"], res["past_clearance"] = Z.verdict(res["mode"], res["digits"], clearance, palm, raw)
+    res["status"], res["past_clearance"] = Z.verdict(res["mode"], res["digits"], clearance, palm, raw,
+                                                     grip_style=res.get("grip_style"))
 
 
 def evaluated_report(res, mesh_positions, prop_surf, is_self, shell, clearance):

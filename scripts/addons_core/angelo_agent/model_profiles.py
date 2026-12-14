@@ -21,6 +21,8 @@ SOURCES = {
     "xai": "https://docs.x.ai/developers/models/grok-4.6",
     "minimax": "https://platform.minimax.io/docs/guides/pricing-paygo",
     "kimi": "https://platform.kimi.ai/docs/pricing/chat",
+    "deepseek": "https://api-docs.deepseek.com/quick_start/pricing",
+    "qwen": "https://www.alibabacloud.com/help/en/model-studio/models",
     "google": "https://aistudio.google.com/docs/whats-new-gemini-4-carbon",
 }
 TIERS = ("fast", "balanced", "strong")
@@ -73,7 +75,8 @@ MODELS = {
     # read 2026-11-20 states a 1,050,000-token window and 128,000 maximum output; the 6.2 pages also state the
     # 922,000 maximum input that the others' budget is derived as. In Codex on a subscription the default context is
     # 272,000 (Astra) and 500,000 (Sol); Codex's own catalog sets that (doc/angelo/gpt_launch.rst, "Model IDs").
-    # GPT-6.2 Astra and Sol (OpenAI, 2026-11-17): the shipped Astra and Sol.
+    # GPT-6.3 Astra retains the 6.2 Astra input budget and standard 30-minute cache rates.
+    "gpt-6.3-astra": _openai("gpt-6.3-astra", "strong", 1050000, 128000, 8.0, 40.0, 0.40, read_on="2026-12-12"),
     "gpt-6.2-astra": _openai("gpt-6.2-astra", "strong", 1050000, 128000, 8.0, 40.0, 0.40, read_on="2026-11-20"),
     "gpt-6.2-sol": _openai("gpt-6.2-sol", "balanced", 1050000, 128000, 2.0, 10.0, 0.10, read_on="2026-11-20"),
     # Earlier generation, selectable while OpenAI serves it.
@@ -120,6 +123,29 @@ MODELS = {
                       "prices": _prices(2.0, 10.0, 0.20, 2.0, 4.0)},
     "kimi-k3": {"runtime": "codex", "tier": "balanced", "aliases": ("k3",), "context_window": 1048576, "images": True,
                 "source": "kimi", "prices": _prices(3.0, 15.0, 0.30, 3.0, 6.0)},
+    # DeepSeek V4 / V4.1 (api-docs.deepseek.com/quick_start/pricing, read 2026-12-10): 1,048,576 context, automatic
+    # context caching without a write surcharge (writes cost input rate). Rates use DeepSeek's standard peak tariff
+    # (off-peak hours are 50% lower: $0.15/$0.60/$0.003 for Flash and $0.66/$1.98/$0.022 for V4 Pro) so estimates
+    # never under-state spend. deepseek-flash supports native image input; deepseek-v4-pro is text-only.
+    "deepseek-flash": {"runtime": "codex", "tier": "balanced", "aliases": ("deepseek-v4-flash",),
+                       "context_window": 1048576, "images": True, "source": "deepseek", "read_on": "2026-12-10",
+                       "page": "https://api-docs.deepseek.com/quick_start/pricing",
+                       "prices": _prices(0.30, 1.20, 0.006, 0.30)},
+    "deepseek-v4-pro": {"runtime": "codex", "tier": "balanced", "aliases": (),
+                        "context_window": 1048576, "images": False, "source": "deepseek", "read_on": "2026-12-10",
+                        "page": "https://api-docs.deepseek.com/quick_start/pricing",
+                        "prices": _prices(1.32, 3.96, 0.044, 1.32)},
+    # Qwen4 (Alibaba Cloud Model Studio international / Singapore, alibabacloud.com/help/en/model-studio/models,
+    # read 2026-12-10): 1,000,000 context, native text + image inputs, implicit caching without a write surcharge
+    # (writes cost input rate; cache hits at 0.05x input).
+    "qwen4-max": {"runtime": "codex", "tier": "balanced", "aliases": (), "context_window": 1000000, "images": True,
+                  "source": "qwen", "read_on": "2026-12-10",
+                  "page": "https://www.alibabacloud.com/help/en/model-studio/models",
+                  "prices": _prices(1.50, 4.50, 0.075, 1.50)},
+    "qwen4-35b-a3b": {"runtime": "codex", "tier": "balanced", "aliases": (), "context_window": 1000000, "images": True,
+                      "source": "qwen", "read_on": "2026-12-10",
+                      "page": "https://www.alibabacloud.com/help/en/model-studio/models",
+                      "prices": _prices(0.06, 0.36, 0.003, 0.06)},
 }
 
 

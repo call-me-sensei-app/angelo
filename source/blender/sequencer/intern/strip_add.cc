@@ -206,6 +206,9 @@ Strip *add_effect_strip(Scene *scene, ListBaseT<Strip> *seqbase, LoadData *load_
 void add_image_set_directory(Strip *strip, const char *dirpath)
 {
   STRNCPY(strip->data->dirpath, dirpath);
+  if (strip->runtime != nullptr && BLI_angelo_agent_origin_active()) {
+    BLI_angelo_note_strip_provenance(strip->runtime->session_uid.hash(), "directory", true);
+  }
 }
 
 void add_image_load_file(Scene *scene, Strip *strip, size_t strip_frame, const char *filename)
@@ -312,7 +315,7 @@ static bool strip_file_refused(const char *filepath_abs)
     return false;
   }
   const BLI_FileGate *gate = BLI_fileops_gate_get();
-  return gate != nullptr && gate->refused(filepath_abs, false);
+  return gate != nullptr && gate->refused(filepath_abs, BLI_FileOperation::Read, 0);
 }
 
 #ifdef WITH_AUDASPACE

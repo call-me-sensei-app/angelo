@@ -75,6 +75,11 @@ CLASSIFIED = {
     "studio_agent.py:execute:<get>": "the started callback of the binding Angelo's own studio built for this call",
     "view_depth.py:_encoded:<get>": "the encoder in the plan its own caller built for this one picture",
     "worker_values.py:decode_error:<get>": REGISTRY,
+    "external_direct_delivery.py:_evict_key:on_evict": "eviction callback placed by external_direct_delivery itself on its private _direct_calls record (no script reaches it)",
+    "external_direct_delivery.py:_trim_direct_cache:cb": "eviction callback placed by external_direct_delivery itself on its private _direct_calls record (no script reaches it)",
+    "external_direct_delivery.py:_prepare_delivery_response:annotate": "recovery annotator placed by external_direct_dispatch itself on its private _direct_calls record (no script reaches it)",
+    "external_direct_delivery.py:_run_record_cleanup:cleanup": "cleanup callback placed by external_direct_dispatch itself on its private _direct_calls record (no script reaches it)",
+    "external_service.py:_finish:on_delivered": "delivery callback placed by external_direct_delivery itself on its private work.response dict (no script reaches it)",
 }
 
 

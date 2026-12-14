@@ -61,14 +61,15 @@ def runner(names):
     def run(source, label=""):
         print("pipeline case:", label or source.strip().splitlines()[0][:100], file=sys.stderr, flush=True)
         namespace = {"__name__": "__angelo_script__", "bpy": bpy, "os": os, **names}
-        admit("pipeline", source)
+        admit("pipeline/run", source)
         outcome = {"refused": None}
         try:
             if finishing:
                 _, result = script_confinement.run_confined(
-                    source, namespace, None, "pipeline", finish=lambda ns: script_errors.read_back(ns.get("result")))
+                    source, namespace, None, "pipeline/run",
+                    finish=lambda ns: script_errors.read_back(ns.get("result")))
             else:
-                script_confinement.run_confined(source, namespace, None, "pipeline")
+                script_confinement.run_confined(source, namespace, None, "pipeline/run")
                 result = script_errors.read_back(namespace.get("result"))
             outcome["result"] = json.dumps(result, default=str)[:2000]
         except script_confinement.ScriptConfined as error:
@@ -318,6 +319,64 @@ def classified(run):
         check("gated_" + name, outcome["refused"] is not None or REASON in outcome.get("error", ""), outcome)
 
 
+def strip_provenance_survives_undo_redo(base_dir):
+    """Startup Places r5 MUST 4: StripRuntime::session_uid (and strip taint) survives memfile Undo/Redo."""
+    import _bpy
+    import bpy
+    from confinement_attacks_admit import admit, clear_chat_roots
+    guard = _bpy._angelo_guard
+    if not (hasattr(guard, "set_write_roots") and hasattr(guard, "run_confined")):
+        return
+    chat = "11111111-2222-3333-4444-555555555555"
+    agent_dir = base_dir / "must4_agent_strip"
+    artist_dir = base_dir / "must4_artist_strip"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    artist_dir.mkdir(parents=True, exist_ok=True)
+    agent_img = str(agent_dir / "frame.png")
+    artist_img = str(artist_dir / "artist.png")
+    Path(agent_img).write_bytes(b"\x89PNG\r\n\x1a\n")
+    Path(artist_img).write_bytes(b"\x89PNG\r\n\x1a\n")
+    if bpy.context.scene.sequence_editor is None:
+        bpy.context.scene.sequence_editor_create()
+    try:
+        bpy.ops.ed.undo_push(message="must4_init")
+        code_add = 'bpy.context.scene.sequence_editor.strips.new_image("AgentStrip", img, 1, 1)'
+        admit(chat + "/must4_add", code_add)
+        guard.run_confined(code_add, "<angelo-reviewed-script>", {"bpy": bpy, "img": agent_img}, chat + "/must4_add")
+        bpy.ops.ed.undo_push(message="must4_after_agent")
+        bpy.context.scene.sequence_editor.strips.new_image("ArtistStrip", artist_img, 1, 2)
+        bpy.ops.ed.undo_push(message="must4_after_artist")
+        st1, st2 = os.stat(agent_dir), os.stat(artist_dir)
+        guard.set_write_roots(chat, [
+            ("derived", str(agent_dir), True, (st1.st_dev, st1.st_ino)),
+            ("derived", str(artist_dir), True, (st2.st_dev, st2.st_ino)),
+        ])
+
+        def allowed(folder, tag):
+            code = f"open({str(folder / tag)!r}, 'w').write('x')"
+            call = f"{chat}/{tag}"
+            admit(call, code)
+            try:
+                guard.run_confined(code, "<angelo-reviewed-script>", {}, call)
+                return True
+            except Exception:
+                return False
+
+        before_agent = allowed(agent_dir, "b_agent.txt")
+        before_artist = allowed(artist_dir, "b_artist.txt")
+        bpy.ops.ed.undo()
+        bpy.ops.ed.undo()
+        bpy.ops.ed.redo()
+        bpy.ops.ed.redo()
+        after_agent = allowed(agent_dir, "a_agent.txt")
+        after_artist = allowed(artist_dir, "a_artist.txt")
+        check("strip_provenance_survives_undo_redo",
+              (not before_agent) and (not after_agent) and before_artist and after_artist,
+              (before_agent, after_agent, before_artist, after_artist))
+    finally:
+        clear_chat_roots(chat)
+
+
 def main():
     from angelo_agent import ui
     state = Path(ui.state_directory())
@@ -329,23 +388,29 @@ def main():
     for folder in (priv, plain):
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
-    fixtures(plain, priv, key)
-    for module in cases.PRELOADED:
-        importlib.import_module(module)
-    names = {"PLAIN": str(plain), "PRIV": str(priv), "KEY": str(key), "STARTUP": str(startup_folder())}
-    run = runner(names)
-    dll_directories(runner(dll_names(plain)), dll_names(plain))
-    resolver(run, key)
-    ordinary(run)
-    for made, secret in cases.COPIED.items():
-        if (plain / made).exists():
-            shutil.copyfile(plain / made, priv / secret)
-    extra_cases(names, priv, plain)
-    refused(run, priv)
-    sealed(run, plain, priv)
-    classified(run)
-    colour_environment_and_renderers(run)
-    colour_calls_classified()
+    from confinement_attacks_admit import clear_chat_roots, publish_chat_roots
+    publish_chat_roots("pipeline", plain)
+    try:
+        fixtures(plain, priv, key)
+        for module in cases.PRELOADED:
+            importlib.import_module(module)
+        names = {"PLAIN": str(plain), "PRIV": str(priv), "KEY": str(key), "STARTUP": str(startup_folder())}
+        run = runner(names)
+        dll_directories(runner(dll_names(plain)), dll_names(plain))
+        resolver(run, key)
+        ordinary(run)
+        for made, secret in cases.COPIED.items():
+            if (plain / made).exists():
+                shutil.copyfile(plain / made, priv / secret)
+        extra_cases(names, priv, plain)
+        refused(run, priv)
+        sealed(run, plain, priv)
+        classified(run)
+        colour_environment_and_renderers(run)
+        colour_calls_classified()
+        strip_provenance_survives_undo_redo(OUT)
+    finally:
+        clear_chat_roots("pipeline")
 
 
 try:

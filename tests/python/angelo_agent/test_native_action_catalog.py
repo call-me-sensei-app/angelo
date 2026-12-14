@@ -55,6 +55,7 @@ class NativeActionCatalogTests(unittest.TestCase):
                  'action_selectors', 'action_spatial_spec', 'action_spatial',
                  'action_boolean_spec', 'action_boolean_ops', 'action_ergonomics',
                  'action_npr_nodes', 'action_anime_spec', 'action_anime_shaders', 'action_anime_ops',
+                 'action_hair_ops', 'hair_sculpt_spec', 'hair_sculpt_math', 'hair_sculpt_braid_math',
                  'action_w4_registry',
                  'action_parametric_spec', 'action_parametric_math', 'action_parametric_ops',
                  'action_mesh_hygiene_spec', 'action_mesh_hygiene_ops',
@@ -63,6 +64,7 @@ class NativeActionCatalogTests(unittest.TestCase):
         pure = {'action_catalog', 'action_schema_types', 'action_schemas', 'action_camera_light_spec',
                 'action_properties', 'action_world_spec', 'action_selectors', 'action_spatial_spec',
                 'action_boolean_spec', 'action_ergonomics', 'action_npr_nodes', 'action_anime_spec',
+                'hair_sculpt_spec', 'hair_sculpt_math', 'hair_sculpt_braid_math',
                 'action_w4_registry',
                 'action_parametric_spec', 'action_parametric_math', 'action_mesh_hygiene_spec',
                 'action_pbr_spec', 'action_studio_spec', 'action_placement_spec'}
@@ -92,18 +94,21 @@ class NativeActionCatalogTests(unittest.TestCase):
         # 178,547 -> 196,833 (measured). 210,000: adding hand_grab_prop and 3 shape key toolkit kinds (78 total)
         # took it 196,833 -> 205,554 (measured). 245,000: Wave 4 Top-8 + 6 Anime Character Pipeline ops (92 total).
         # 255,000: Wave 5 anim_layer + 3 wrapped kinds (96 total).
-        self.assertLess(len(encoded), 255000)
+        # 280,000: v2.4.0 Stylized Hair (5 kinds) + Profile-Free Clothing Refit (3 kinds) = 104 total.
+        # 355,000: v2.5.0 Multi-Layer Cloth, Garment Studio, Wrinkle Maps, Char Precision, Takes,
+        # Light Mixer, Animator Pack, Volume Array, Shelves Migrator, Pattern Tools, Flat Retopo,
+        # Procedural Garment Shell, Unified Deformable Physics, Tactile Hand Feel, Puppet Body Pose,
+        # Character Conform & Rig Transfer (131 total).
+        self.assertLess(len(encoded), 355000)
         from angelo_agent.action_catalog import action_index
         index = action_index()
-        # Raised 16,000 -> 20,000 for 96 action kinds.
-        self.assertLess(len(json.dumps(index, allow_nan=False)), 20000)
+        # Raised 26,500 -> 27,500 for 131 action kinds.
+        self.assertLess(len(json.dumps(index, allow_nan=False)), 27500)
         self.assertEqual([entry['kind'] for entry in index['actions']], list(ACTION_SCHEMAS))
-        # 54, then six animation kinds and node_edit; then material_assign and batch; then mesh_bend;
-        # then hand_grab_prop, 3 shape key toolkit kinds, 4 modeling kinds, 6 anime ops, 8 Wave 4 ops,
-        # 6 Wave 4 anime character pipeline ops, anim_layer, and 3 wrapped kinds (96 total).
-        self.assertEqual(len(discovery["actions"]), 96)
+        # 104 through v2.4.0, plus 27 v2.5.0 deferred actions (131 total).
+        self.assertEqual(len(discovery["actions"]), 131)
         discovery['summary']['kinds'].clear()
-        self.assertEqual(len(CAPABILITIES["kinds"]), 96)
+        self.assertEqual(len(CAPABILITIES["kinds"]), 131)
         for kind in ACTION_SCHEMAS:
             detail = catalog(kind)
             detail['parameters'].clear()

@@ -269,8 +269,8 @@ def unclip_digit(solver, deformer, prop_contact, digit_index, angles, target_sd)
     return "budget" if solver.ran_out is not None else "still_penetrating"
 
 
-def approach_spread(solver, deformer, prop_contact, digit_index, angles, target_sd):
-    """Optionally steer MCP spread toward a narrow prop if spread=0 sweeps past without contacting."""
+def approach_spread(solver, deformer, prop_contact, digit_index, angles, target_sd, grip_style="AUTO"):
+    """Steer MCP spread: fan naturally around wide spherical props, or steer toward a narrow prop if spread=0 misses."""
     if not deformer.has_skin(digit_index):
         return
     digit = solver.hand.digits[digit_index]
@@ -287,17 +287,32 @@ def approach_spread(solver, deformer, prop_contact, digit_index, angles, target_
         for frac in (0.25, 0.5, 0.75, 1.0):
             if solver.out_of_time("aligning finger spread"):
                 return best
-            set_joint(trial, j0, 0, max(angles[j0][0], frac * hi_f), solver.limits)
+            f0 = max(angles[j0][0], frac * hi_f)
+            set_joint(trial, j0, 0, f0, solver.limits)
+            if grip_style != "SURFACE" and len(digit.joints) >= 2:
+                set_joint(trial, digit.joints[1], 0, max(angles[digit.joints[1]][0], 1.15 * f0), solver.limits)
+            if grip_style != "SURFACE" and len(digit.joints) >= 3:
+                set_joint(trial, digit.joints[2], 0, max(angles[digit.joints[2]][0], 0.75 * f0), solver.limits)
             sd, _, _ = digit_sd(deformer, prop_contact, digit_index, trial)
             if sd < best:
                 best = sd
-            if sd < target_sd + CONTACT_BAND:
+            if sd < target_sd:
                 return best
         return best
 
     cur_s = angles[j0][1]
+    prop = prop_contact.prop
+    if grip_style in ("AUTO", "POWER") and prop is not None and not prop.empty:
+        ext = prop.bbox_max - prop.bbox_min
+        min_e, max_e = float(np.min(ext)), float(np.max(ext))
+        if min_e >= 3.5 * solver.r and max_e / max(min_e, 1e-6) < 2.2:
+            fan = {"index": 8.0, "middle": 0.0, "ring": -6.0, "little": -12.0}.get(digit.role, 0.0)
+            fan_c = min(max(fan, lo_s), hi_s)
+            if abs(fan_c - cur_s) > 0.5 and probe(fan_c) <= target_sd:
+                set_joint(angles, j0, 1, fan_c, solver.limits)
+                return
     base_best = probe(cur_s)
-    if base_best <= target_sd + CONTACT_BAND:
+    if base_best <= target_sd:
         return
     candidates = sorted(
         [float(s) for s in np.linspace(lo_s, hi_s, 7) if abs(s - cur_s) > 0.5],
@@ -310,13 +325,13 @@ def approach_spread(solver, deformer, prop_contact, digit_index, angles, target_
         d = probe(s_val)
         if d < best_d - 0.15:
             best_s, best_d = s_val, d
-            if d <= target_sd + CONTACT_BAND:
+            if d <= target_sd:
                 break
     if best_s != cur_s:
         set_joint(angles, j0, 1, best_s, solver.limits)
 
 
-def _sweep_step(prop_contact, solver):
+def sweep_step(prop_contact, solver):
     prop = prop_contact.prop
     if prop is None or prop.empty:
         return COARSE_STEP
@@ -326,7 +341,7 @@ def _sweep_step(prop_contact, solver):
 
 
 def sweep_joint(solver, deformer, prop_contact, digit_index, joint_pos, angles, target_sd,
-                hi_flex, extra_blocked=None, check_palm=True):
+                hi_flex, extra_blocked=None, check_palm=True, couple_dip=False):
     """Coarse forward sweep + bisection to 0.15 deg for one joint's flex. Returns ``stopped_by``."""
     if not deformer.has_skin(digit_index):
         return "no_skin"
@@ -342,10 +357,17 @@ def sweep_joint(solver, deformer, prop_contact, digit_index, joint_pos, angles, 
     hi_flex = min(hi_flex, limits[j]["flex"][1])
     if cur >= hi_flex - 1e-6:
         return "limit"
+    j_dip = digit.joints[2] if (couple_dip and joint_pos == 1 and len(digit.joints) >= 3) else None
+    dip_cur = angles[j_dip][0] if j_dip is not None else 0.0
+
+    def _apply(trial, flex_val):
+        set_joint(trial, j, 0, flex_val, limits)
+        if j_dip is not None:
+            set_joint(trial, j_dip, 0, max(dip_cur, min(0.67 * flex_val, limits[j_dip]["flex"][1])), limits)
 
     def evaluate(flex_val):
         trial = dict(angles)
-        set_joint(trial, j, 0, flex_val, limits)
+        _apply(trial, flex_val)
         pts = deformer.deform(digit_index, trial)
         if not len(pts):
             return True, "no_skin"
@@ -361,7 +383,7 @@ def sweep_joint(solver, deformer, prop_contact, digit_index, joint_pos, angles, 
                 return True, reason
         return False, None
 
-    step = _sweep_step(prop_contact, solver)
+    step = sweep_step(prop_contact, solver)
     last_clear = cur
     first_blocked = None
     block_reason = None
@@ -383,14 +405,14 @@ def sweep_joint(solver, deformer, prop_contact, digit_index, joint_pos, angles, 
         theta = nxt
     if first_blocked is None:
         if timed_out or theta < hi_flex - 1e-6:
-            set_joint(angles, j, 0, last_clear, limits)
+            _apply(angles, last_clear)
             return "budget"
-        set_joint(angles, j, 0, hi_flex, limits)
+        _apply(angles, hi_flex)
         return "limit"
     lo, hi = last_clear, first_blocked
     while hi - lo > BISECT_TOL:
         if solver.out_of_time("wrapping digits"):
-            set_joint(angles, j, 0, lo, limits)
+            _apply(angles, lo)
             return "budget"
         mid = 0.5 * (lo + hi)
         blocked, reason = evaluate(mid)
@@ -399,13 +421,14 @@ def sweep_joint(solver, deformer, prop_contact, digit_index, joint_pos, angles, 
             block_reason = reason
         else:
             lo = mid
-    set_joint(angles, j, 0, lo, limits)
+    _apply(angles, lo)
     return block_reason or "prop"
 
 
 def wrap_finger(solver, deformer, prop_contact, digit_index, angles, target_sd,
-                grip_style, spread_to_fit, max_curl):
-    """Progressive MCP -> PIP -> DIP wrap for one non-thumb finger."""
+                grip_style, spread_to_fit, max_curl, extra_blocked=None):
+    """Physiologically coupled MCP -> PIP -> DIP wrap for one non-thumb finger."""
+    from . import hand_prop_settle as Z
     digit = solver.hand.digits[digit_index]
     n_j = len(digit.joints)
     if not deformer.has_skin(digit_index):
@@ -413,21 +436,34 @@ def wrap_finger(solver, deformer, prop_contact, digit_index, angles, target_sd,
     if solver.out_of_time("wrapping fingers"):
         return ["budget"] * n_j
     if spread_to_fit:
-        approach_spread(solver, deformer, prop_contact, digit_index, angles, target_sd)
+        approach_spread(solver, deformer, prop_contact, digit_index, angles, target_sd, grip_style=grip_style)
     u_status = unclip_digit(solver, deformer, prop_contact, digit_index, angles, target_sd)
     if u_status == "budget":
         return ["budget"] * n_j
+    his = []
+    for i, j in enumerate(digit.joints):
+        hi_f = solver.limits[j]["flex"][1]
+        if max_curl is not None:
+            hi_f = min(hi_f, float(max_curl))
+        if grip_style == "PINCH" and digit.role in PINCH_RELAX and i < 3:
+            hi_f = min(hi_f, PINCH_RELAX[digit.role][i])
+        his.append(hi_f)
+    if grip_style != "SURFACE" and n_j >= 2:
+        Z.coupled_curl(solver, deformer, prop_contact, digit_index, angles, target_sd, his, extra_blocked=extra_blocked)
     joint_stops = []
     for i, j in enumerate(digit.joints):
         if solver.out_of_time("wrapping fingers"):
             joint_stops.extend(["budget"] * (n_j - len(joint_stops)))
             break
-        hi_flex = solver.limits[j]["flex"][1]
-        if max_curl is not None:
-            hi_flex = min(hi_flex, float(max_curl))
-        if grip_style == "PINCH" and digit.role in PINCH_RELAX and i < 3:
-            hi_flex = min(hi_flex, PINCH_RELAX[digit.role][i])
-        stop = sweep_joint(solver, deformer, prop_contact, digit_index, i, angles, target_sd, hi_flex)
+        hi_flex = his[i]
+        if i == 2 and n_j >= 3:
+            pip_f = angles[digit.joints[1]][0]
+            hi_flex = min(hi_flex, max(12.0, 0.85 * pip_f + 10.0))
+        if grip_style == "SURFACE" and i > 0:
+            cap = max(14.0, angles[digit.joints[0]][0] + 12.0) if i == 1 else min(20.0, max(10.0, 0.75 * angles[digit.joints[1]][0] + 6.0))
+            hi_flex = min(hi_flex, cap)
+        stop = sweep_joint(solver, deformer, prop_contact, digit_index, i, angles, target_sd, hi_flex,
+                           extra_blocked=extra_blocked, couple_dip=(i == 1 and grip_style != "SURFACE"))
         joint_stops.append(stop)
         if stop in ("budget", "no_skin"):
             joint_stops.extend([stop] * (n_j - len(joint_stops)))

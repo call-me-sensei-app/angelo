@@ -54,6 +54,54 @@ ccl_device_forceinline int get_object_id()
 #endif
 }
 
+ccl_device_forceinline int get_hit_object_id()
+{
+#ifdef __OBJECT_MOTION__
+  /* Always get the instance ID from the TLAS
+   * There might be a motion transform node between TLAS and BLAS which does not have one. */
+  return optixGetInstanceIdFromHandle(optixHitObjectGetTransformListHandle(0));
+#else
+  return optixHitObjectGetInstanceId();
+#endif
+}
+
+ccl_device_forceinline void get_hit_object_intersection(ccl_private Intersection *isect)
+{
+  const int object = get_hit_object_id();
+  const int prim = optixHitObjectGetPrimitiveIndex();
+  const uint hit_kind = optixHitObjectGetHitKind();
+
+  isect->t = optixHitObjectGetRayTmax();
+  isect->object = object;
+
+  if (optixGetPrimitiveType(hit_kind) == OPTIX_PRIMITIVE_TYPE_TRIANGLE) {
+    /* Triangle. */
+    const float2 barycentrics = optixHitObjectGetTriangleBarycentrics();
+    isect->u = barycentrics.x;
+    isect->v = barycentrics.y;
+    isect->prim = prim;
+    isect->type = kernel_data_fetch(objects, object).primitive_type;
+  }
+#ifdef __HAIR__
+  else if (hit_kind != CUSTOM_PRIMITIVE_HIT_KIND_POINT) {
+    /* Curve. */
+    const KernelCurveSegment segment = kernel_data_fetch(curve_segments, prim);
+    isect->u = __uint_as_float(optixHitObjectGetAttribute_0());
+    isect->v = __uint_as_float(optixHitObjectGetAttribute_1());
+    isect->prim = segment.prim;
+    isect->type = segment.type;
+  }
+#endif
+  else {
+    /* Point. */
+    kernel_assert(hit_kind == CUSTOM_PRIMITIVE_HIT_KIND_POINT);
+    isect->u = 0.0f;
+    isect->v = 0.0f;
+    isect->prim = prim;
+    isect->type = kernel_data_fetch(objects, object).primitive_type;
+  }
+}
+
 ccl_device_forceinline Intersection get_intersection()
 {
   Intersection isect;
@@ -422,34 +470,39 @@ ccl_device_intersect bool scene_intersect(KernelGlobals kg,
     ray_flags |= OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT;
   }
 
-  optixTrace(intersection_ray_valid(ray) ? kernel_data.device_bvh : 0,
-             ray->P,
-             ray->D,
-             ray->tmin,
-             ray->tmax,
-             ray->time,
-             ray_mask,
-             ray_flags,
-             0, /* SBT offset for PG_HITD */
-             0,
-             0,
-             p0,
-             p1,
-             p2,
-             p3,
-             p4,
-             p5,
-             p6,
-             p7);
+  optixTraverse(intersection_ray_valid(ray) ? kernel_data.device_bvh : 0,
+                ray->P,
+                ray->D,
+                ray->tmin,
+                ray->tmax,
+                ray->time,
+                ray_mask,
+                ray_flags,
+                0, /* SBT offset for PG_HITD */
+                0,
+                0,
+                p0,
+                p1,
+                p2,
+                p3,
+                p4,
+                p5,
+                p6,
+                p7);
 
-  isect->t = __uint_as_float(p0);
-  isect->u = __uint_as_float(p1);
-  isect->v = __uint_as_float(p2);
-  isect->prim = p3;
-  isect->object = p4;
-  isect->type = p5;
+  if (optixHitObjectIsHit()) {
+    get_hit_object_intersection(isect);
+    return true;
+  }
 
-  return p5 != PRIMITIVE_NONE;
+  /* 'kernel_path_lamp_emission' checks intersection distance, so set it even on a miss. */
+  isect->t = ray->tmax;
+  isect->u = 0.0f;
+  isect->v = 0.0f;
+  isect->prim = 0;
+  isect->object = OBJECT_NONE;
+  isect->type = PRIMITIVE_NONE;
+  return false;
 }
 
 ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
@@ -627,35 +680,39 @@ ccl_device_intersect bool scene_intersect_volume(KernelGlobals kg,
     ray_mask = 0xFF;
   }
 
-  optixTrace(intersection_ray_valid(ray) ? kernel_data.device_bvh : 0,
-             ray->P,
-             ray->D,
-             ray->tmin,
-             ray->tmax,
-             ray->time,
-             ray_mask,
-             /* Need to always call into __anyhit__kernel_optix_volume_test. */
-             OPTIX_RAY_FLAG_ENFORCE_ANYHIT,
-             3, /* SBT offset for PG_HITV */
-             0,
-             0,
-             p0,
-             p1,
-             p2,
-             p3,
-             p4,
-             p5,
-             p6,
-             p7);
+  optixTraverse(intersection_ray_valid(ray) ? kernel_data.device_bvh : 0,
+                ray->P,
+                ray->D,
+                ray->tmin,
+                ray->tmax,
+                ray->time,
+                ray_mask,
+                /* Need to always call into __anyhit__kernel_optix_volume_test. */
+                OPTIX_RAY_FLAG_ENFORCE_ANYHIT,
+                3, /* SBT offset for PG_HITV */
+                0,
+                0,
+                p0,
+                p1,
+                p2,
+                p3,
+                p4,
+                p5,
+                p6,
+                p7);
 
-  isect->t = __uint_as_float(p0);
-  isect->u = __uint_as_float(p1);
-  isect->v = __uint_as_float(p2);
-  isect->prim = p3;
-  isect->object = p4;
-  isect->type = p5;
+  if (optixHitObjectIsHit()) {
+    get_hit_object_intersection(isect);
+    return true;
+  }
 
-  return p5 != PRIMITIVE_NONE;
+  isect->t = ray->tmax;
+  isect->u = 0.0f;
+  isect->v = 0.0f;
+  isect->prim = 0;
+  isect->object = OBJECT_NONE;
+  isect->type = PRIMITIVE_NONE;
+  return false;
 }
 #endif
 

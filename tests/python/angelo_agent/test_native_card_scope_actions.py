@@ -592,7 +592,7 @@ class ReviewR3Tests(unittest.TestCase):
     def test_the_board_goes_where_its_layer_includes_it(self):
         build = source("face_rig_controls.py", "build")
         self.assertIn("scene_homes.included(context.view_layer)", build)
-        self.assertIn("usable=lambda c: c.as_pointer() in shown", build)
+        self.assertIn("usable=lambda c: c.session_uid in shown", build)
         included = module_function("scene_homes.py", "included")
         shown, hidden = Collection("Shown"), Collection("Hidden")
         under = Collection("Under")
@@ -602,9 +602,9 @@ class ReviewR3Tests(unittest.TestCase):
             SimpleNamespace(exclude=True, collection=hidden, children=[
                 SimpleNamespace(exclude=False, collection=under, children=[])])]))
         found = included(layer)
-        self.assertIn(shown.as_pointer(), found)
-        self.assertNotIn(hidden.as_pointer(), found)
-        self.assertNotIn(under.as_pointer(), found)   # Under an excluded one: not in the layer either.
+        self.assertIn(shown.session_uid, found)
+        self.assertNotIn(hidden.session_uid, found)
+        self.assertNotIn(under.session_uid, found)   # Under an excluded one: not in the layer either.
 
     def test_scatter_carries_each_slots_own_object(self):
         resolve = source("scatter_ui.py", "resolve_assets")

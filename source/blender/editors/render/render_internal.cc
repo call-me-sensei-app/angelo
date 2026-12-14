@@ -43,6 +43,7 @@
 #include "BKE_object.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
+#include "BKE_scene_runtime.hh"
 #include "BKE_screen.hh"
 
 #include "DEG_depsgraph.hh"
@@ -50,6 +51,7 @@
 #include "WM_api.hh"
 #include "WM_types.hh"
 
+#include "ED_node.hh"
 #include "ED_render.hh"
 #include "ED_screen.hh"
 #include "ED_util.hh"
@@ -705,7 +707,18 @@ static void render_endjob(void *rjv)
   /* XXX render stability hack */
   G.is_rendering = false;
   WM_main_add_notifier(NC_SCENE | ND_RENDER_RESULT, nullptr);
-  DEG_id_tag_update(&rj->scene->id, ID_RECALC_COMPOSITOR);
+
+  /* Invalidate interactive compositor frame cache so Viewer/Backdrop never replay pre-render
+   * frames, and refresh Viewer/Node Previews without overwriting the final Render Result. */
+  if (rj->scene && rj->scene->runtime) {
+    rj->scene->runtime->compositor.cache.clear_frames();
+    ViewLayer *view_layer = (BLI_findindex(&rj->scene->view_layers, rj->view_layer) != -1) ?
+                                rj->view_layer :
+                                BKE_view_layer_default_render(rj->scene);
+    if (rj->main && view_layer) {
+      ED_node_compositor_job(rj->main, rj->scene, view_layer, false, false);
+    }
+  }
 
   /* Finally unlock the user interface (if it was locked). */
   if (rj->interface_locked) {

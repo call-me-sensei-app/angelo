@@ -412,7 +412,8 @@ class SavedKeyTests(TeamHostsCase):
         records = {}
         for mode in sorted(HTTP_MODES):
             spec = spec_for(mode)
-            record = ui.store.add(spec["provider"], spec["method"], spec["name"], group=spec["group"])
+            extra = {"workspace_id": "llm-fixture01", "region": "ap-southeast-1"} if spec.get("workspace_host") else {}
+            record = ui.store.add(spec["provider"], spec["method"], spec["name"], group=spec["group"], **extra)
             if record["mode"] == mode:
                 records[record["id"]] = record
         managed_policy.reset()   # The machine policy again, as its managed source says.
@@ -450,7 +451,8 @@ class SavedKeyTests(TeamHostsCase):
 
     def test_the_fence_sees_the_checks_a_permissive_policy_would_send(self):
         ui, records, backend = self.saved_keys()
-        managed_policy.reset(replace(managed_policy.current(), allow_personal_connections=True))
+        managed_policy.reset(replace(managed_policy.current(), allow_personal_connections=True,
+                                     allow_personal_media_connections=True))
         probes = {r["mode"]: probe_request(r["mode"], spec_for(r["mode"]).get("key_prefix", "") + KEY)
                   for r in records.values()}
         expected = {urlsplit(request.full_url).hostname for request in probes.values() if request is not None}

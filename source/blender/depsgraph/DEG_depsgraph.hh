@@ -141,6 +141,16 @@ const char *DEG_update_tag_as_string(IDRecalcFlag flag);
 void DEG_id_tag_update(ID *id, unsigned int flags);
 void DEG_id_tag_update_ex(Main *bmain, ID *id, unsigned int flags);
 /**
+ * Opt-in fast path for callers that exclusively modified `Object` transform channels
+ * (`loc/rot/quat/rotAxis/rotAngle/scale`, deltas, `rotmode`, `parentinv`, `protectflag`,
+ * `trackflag`, `upflag`, non-eval `transflag`, `par1..3`, `parent_bone_head_tail_factor`).
+ * Allows Copy-on-Eval to delta-sync transform fields in-place when no non-transform tag is
+ * pending. Standard #DEG_id_tag_update(..., ID_RECALC_TRANSFORM) always fails closed to full COW.
+ */
+void DEG_id_tag_update_transform_only(ID *id);
+void DEG_id_tag_update_ex_transform_only(Main *bmain, ID *id);
+void DEG_graph_id_tag_update_transform_only(Main *bmain, Depsgraph *depsgraph, ID *id);
+/**
  * Tag given ID for an update in all dependency graphs after an identity-preserving datablock
  * rename. Only callers that actually changed the ID's name (such as #BKE_id_rename) should pass
  * \a notify_bake = true; RNA post-edit sync tags that also fire on unchanged confirms pass

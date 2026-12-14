@@ -30,7 +30,7 @@ def tree(scene):
     found, seen, stack = [], set(), [scene.collection]
     while stack:
         collection = stack.pop()
-        key = collection.as_pointer()
+        key = collection.session_uid
         if key not in seen:
             seen.add(key)
             found.append(collection)
@@ -39,12 +39,12 @@ def tree(scene):
 
 
 def exclusive(scene):
-    """The pointers of the collections in ``scene``'s hierarchy that no other scene's hierarchy holds."""
+    """The session numbers of the collections in ``scene``'s hierarchy that no other scene's hierarchy holds."""
     import bpy
-    own = {collection.as_pointer() for collection in tree(scene)}
+    own = {collection.session_uid for collection in tree(scene)}
     for other in bpy.data.scenes:
         if other != scene:
-            own.difference_update(collection.as_pointer() for collection in tree(other))
+            own.difference_update(collection.session_uid for collection in tree(other))
     return own
 
 
@@ -60,19 +60,19 @@ def home(scene, candidates=(), usable=None):
     layer); else ``scene.collection``. Never a collection another scene also holds."""
     own = exclusive(scene)
     for collection in candidates:
-        if collection.as_pointer() in own and _takes_objects(collection) and (usable is None or usable(collection)):
+        if collection.session_uid in own and _takes_objects(collection) and (usable is None or usable(collection)):
             return collection
     return scene.collection
 
 
 def included(view_layer):
-    """The pointers of the collections ``view_layer`` includes (not excluded, nor under an excluded one): an object
-    linked only to others is not in that view layer, and cannot be made its active object."""
+    """The session numbers of the collections ``view_layer`` includes (not excluded, nor under an excluded one): an
+    object linked only to others is not in that view layer, and cannot be made its active object."""
     found, stack = set(), [view_layer.layer_collection]
     while stack:
         item = stack.pop()
         if not item.exclude:
-            found.add(item.collection.as_pointer())
+            found.add(item.collection.session_uid)
             stack.extend(item.children)
     return found
 
@@ -82,7 +82,7 @@ def own_collection(scene, wanted):
     else None: a tagged collection an action reuses (face markers) is never one another scene shares."""
     own = exclusive(scene)
     return next((collection for collection in tree(scene)
-                 if collection.as_pointer() in own and _takes_objects(collection) and wanted(collection)), None)
+                 if collection.session_uid in own and _takes_objects(collection) and wanted(collection)), None)
 
 
 def in_scene(scene, obj):

@@ -86,12 +86,34 @@ void GLStorageBuf::update(const void *data)
     this->init();
   }
 
+  const size_t upload_size = (usage_size_in_bytes_ > 0 && usage_size_in_bytes_ <= size_in_bytes_) ?
+                                 usage_size_in_bytes_ :
+                                 size_in_bytes_;
   if (GLContext::direct_state_access_support) {
-    glNamedBufferSubData(ssbo_id_, 0, size_in_bytes_, data);
+    glNamedBufferSubData(ssbo_id_, 0, upload_size, data);
   }
   else {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo_id_);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, size_in_bytes_, data);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, upload_size, data);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  }
+}
+
+void GLStorageBuf::update_sub(size_t offset, size_t size, const void *data)
+{
+  if (size == 0 || data == nullptr) {
+    return;
+  }
+  if (ssbo_id_ == 0) {
+    this->init();
+  }
+  BLI_assert(offset + size <= size_in_bytes_);
+  if (GLContext::direct_state_access_support) {
+    glNamedBufferSubData(ssbo_id_, offset, size, data);
+  }
+  else {
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo_id_);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, offset, size, data);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
   }
 }

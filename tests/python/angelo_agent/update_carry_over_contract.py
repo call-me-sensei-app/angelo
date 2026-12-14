@@ -117,15 +117,31 @@ def chat_checks(prefix, chat, loaded, listed, same_base):
     return checks
 
 
-def preferences_kept(same_base, rewritten, before, after):
+def without_disabled_addon(reading, module):
+    """Copy of a preference reading with one safely-disabled add-on removed (same-base safe-start only)."""
+    if not module or not reading:
+        return reading
+    prefixes = (f"addons[{module}].", f"addons.{module}.")
+    cleaned = {key: value for key, value in reading.items() if not key.startswith(prefixes)}
+    if "addons" in cleaned and isinstance(cleaned["addons"], list):
+        cleaned["addons"] = [name for name in cleaned["addons"] if name != module]
+    if "addons[]" in cleaned and isinstance(cleaned["addons[]"], int) and module in (reading.get("addons") or ()):
+        cleaned["addons[]"] = cleaned["addons[]"] - 1
+    return cleaned
+
+
+def preferences_kept(same_base, rewritten, before, after, *, disabled_addon=None):
     """The person's preferences after the update. Across bases the earlier version's own file is never touched
     (byte for byte). On one base both versions use one file, and every Angelo rewrites it on a plain relaunch (the
     control of 2026-11-20: the published 2.0.0 relaunched as itself rewrote it), so every value a person can change,
-    as the earlier app reads it before the update and after going back, must be the same (``update_carry_over_prefs``)."""
+    as the earlier app reads it before the update and after going back, must be the same (``update_carry_over_prefs``).
+    In the same-base ``--crashing-addon`` run, safe-start is required to disable that add-on in the shared preferences
+    file; every other preference and add-on must still be unchanged."""
     if not same_base:
         return {"earlier_preferences_unchanged": not rewritten}
+    expected = without_disabled_addon(before, disabled_addon) if disabled_addon else before
     return {"earlier_preference_values_unchanged": bool(before) and bool(after)
-            and not update_carry_over_prefs.differences(before, after)}
+            and not update_carry_over_prefs.differences(expected, after)}
 
 
 # What the person did to their preferences before the update (update_carry_over_seed: a theme colour and an asset

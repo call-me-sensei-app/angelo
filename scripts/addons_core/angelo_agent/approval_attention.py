@@ -103,6 +103,16 @@ def _toast(heading, body, platform=sys.platform, seconds=20):
 
 
 def check(controllers, now=None, platform=sys.platform, say=None, enabled=None, allowed=None, beep=None, toast=None):
+    """Best effort: notification failures must never unregister the main UI pump timer."""
+    try:
+        return _check(controllers, now=now, platform=platform, say=say, enabled=enabled,
+                      allowed=allowed, beep=beep, toast=toast)
+    except Exception as error:
+        print("Angelo: the approval notification failed:", type(error).__name__, error)
+        return 0
+
+
+def _check(controllers, now=None, platform=sys.platform, say=None, enabled=None, allowed=None, beep=None, toast=None):
     """Ask about chats whose cards wait; foreground suppression is provided by the platform attention route.
 
     Returns how many asks were posted (an attention word is a post; ``foreground``, ``unsupported`` and a failed

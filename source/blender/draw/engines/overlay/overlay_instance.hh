@@ -61,6 +61,8 @@ namespace blender::draw::overlay {
 class Instance : public DrawEngine {
   const SelectionType selection_type_;
   bool clipping_enabled_;
+  bool has_camera_dependent_overlays_ = false;
+  bool has_cpu_transform_overlays_ = false;
 
  public:
   ShapeCache shapes;
@@ -137,6 +139,13 @@ class Instance : public DrawEngine {
   void object_sync(ObjectRef &ob_ref, Manager &manager) final;
   void end_sync() final;
   void draw(Manager &manager) final;
+
+  bool can_retain_sync(bool camera_changed) const final;
+  bool can_delta_sync_transforms(Span<Object *> moved_objects,
+                                 bool camera_changed,
+                                 bool &r_needs_prev_bounds) const final;
+  void retained_sync_view(Manager &manager) final;
+  void delta_sync_transforms(Span<Object *> moved_objects, Manager &manager) final;
 
  private:
   bool object_is_selected(const ObjectRef &ob_ref);

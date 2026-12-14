@@ -46,10 +46,9 @@ def schema(handle):
 
 FIELDS = ("target", "segments", "between", "poses", "path", "reach", "root_motion", "seed")
 # Sent with every request, so only what the agent chooses by; ai_motion.rst has the rest.
-DESCRIPTION = ("MOTION animates target (an armature) from segments in plain physical words (seconds<=10 each), "
-               "along path (a curve) or reaching objects as segments end (reach); poses hold the target's own pose at "
-               "a scene frame. Or between [from, to] (keyed frames %.2g-%.2g s apart) fills the motion between them. "
-               % BETWEEN_SECONDS)   # The schema gives each field's shape; only what it can't say is here.
+DESCRIPTION = ("MOTION animates armature target from segments (seconds<=10 each), along curve path or reaching "
+               "objects at segment ends (reach); poses hold target pose at frame; or between [from,to] (%.2g-%.2g s) "
+               "fills in-between motion. " % BETWEEN_SECONDS)   # The schema gives each field's shape; only what it can't say is here.
 
 
 def validate(args, request, handle, refuse):

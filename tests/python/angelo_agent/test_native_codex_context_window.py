@@ -11,6 +11,8 @@ loopback Responses SSE stub (no network egress, no real keys, no billing). Verif
    (matching Codex's no-catalog baseline byte-for-byte on a 26,400-byte dynamic tool output).
 3. An organization Responses endpoint mixing an unmapped GPT model with a mapped 1M alias never widens the
    unmapped model's context window while granting the mapped alias its full catalog window.
+4. Team GPT-6.3 Astra sends its own model ID and runs a dynamic tool through Responses Lite code mode.
+5. The personal picker sees Astra 6.3 in the runtime's own model/list without a team catalog override.
 
 Host runs without a built/pinned Codex binary skip this module via ``environment_skip`` (set
 ``ANGELO_TEST_CODEX`` to the pinned binary path to execute it directly).
@@ -67,7 +69,7 @@ def _codex_identity():
 class _LocalResponses:
     """Loopback Responses SSE server returning controlled token counts and optional dynamic tool calls."""
 
-    def __init__(self, input_tokens=100, *, call_tool=None):
+    def __init__(self, input_tokens=100, *, call_tool=None, code_mode=False):
         self.input_tokens = input_tokens
         self.call_tool = call_tool
         self.bodies = []
@@ -90,7 +92,10 @@ class _LocalResponses:
                 body = json.loads(raw)
                 outer.bodies.append(body)
                 tokens = outer.input_tokens
-                if outer.call_tool and len(outer.bodies) == 1:
+                if code_mode and outer.call_tool and len(outer.bodies) == 1:
+                    item = {"type": "custom_tool_call", "id": "ctc_1", "call_id": "call_1",
+                            "name": "exec", "input": f"text(await tools.{outer.call_tool}({{}}));"}
+                elif outer.call_tool and len(outer.bodies) == 1:
                     item = {"type": "function_call", "id": "fc_1", "call_id": "call_1",
                             "name": outer.call_tool, "arguments": "{}"}
                 else:
@@ -150,10 +155,10 @@ def _override_launch(command, mode, port, *, drop_catalog=False):
 
 
 def _drive_codex(codex, mode, model_id, effort, *, extended_context_1m, input_tokens=100, turns=1,
-                 drop_catalog=False, tool_text=None, models=None):
+                 drop_catalog=False, tool_text=None, models=None, code_mode=False):
     """Launch real Codex via ``codex_command`` and return ``(modelContextWindow, compacted_count, bodies, cfg)``."""
     tool_name = "get_scene" if tool_text is not None else None
-    server = _LocalResponses(input_tokens=input_tokens, call_tool=tool_name)
+    server = _LocalResponses(input_tokens=input_tokens, call_tool=tool_name, code_mode=code_mode)
     try:
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory) / "workspace"
@@ -181,10 +186,12 @@ def _drive_codex(codex, mode, model_id, effort, *, extended_context_1m, input_to
                 if method == "turn/completed":
                     turn_done.set()
 
-            def on_request(method, _params):
-                if method == "item/tool/call" and tool_text is not None:
-                    return {"contentItems": [{"type": "inputText", "text": tool_text}], "success": True}
-                return {}
+            def on_request(request_id, method, params):
+                if method == "item/tool/call" and tool_text is not None and params.get("tool") == tool_name:
+                    rpc.respond(request_id, {"contentItems": [{"type": "inputText", "text": tool_text}],
+                                             "success": True})
+                else:
+                    rpc.write({"id": request_id, "error": {"code": -32601, "message": "Unexpected host request"}})
 
             rpc = JsonRpcProcess(command, env=env, cwd=str(workspace), on_event=on_event, on_request=on_request)
             try:
@@ -272,6 +279,10 @@ class PinnedCodexContextWindowTests(unittest.TestCase):
             ("kimi_code_plan", "k3", "high", 249036),
             ("grok_api", "grok-4.7", "high", 475000),
             ("grok_api", "grok-4.6", "high", 475000),
+            ("deepseek_api", "deepseek-flash", "high", 996147),
+            ("deepseek_api", "deepseek-v4-pro", "high", 996147),
+            ("qwen_api", "qwen4-max", "high", 950000),
+            ("qwen_api", "qwen4-35b-a3b", "high", 950000),
         )
         for mode, model_id, effort, usable_window in expected:
             with self.subTest(mode=mode, model=model_id, effort=effort):
@@ -280,6 +291,45 @@ class PinnedCodexContextWindowTests(unittest.TestCase):
                 self.assertEqual(window, usable_window)
                 self.assertEqual(bodies[0]["model"], model_id)
                 self.assertNotIn("text", bodies[0], "must not send OpenAI verbosity field to Responses providers")
+
+    def test_personal_picker_finds_astra_6_3_in_the_native_catalog(self):
+        from angelo_agent.chat_settings import normalize_models
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(agent_runtime, "is_agent_runtime", return_value=True):
+                command, env = runtime_launch.codex_command(
+                    self.codex, "codex_subscription", directory, reuse_login=False)
+            self.assertFalse(any(arg.startswith("model_catalog_json=") for arg in command))
+            env.update(CODEX_HOME=directory, HOME=directory, HTTPS_PROXY="http://127.0.0.1:1",
+                       HTTP_PROXY="http://127.0.0.1:1")
+            rpc = JsonRpcProcess(command, env=env, cwd=directory)
+            try:
+                rpc.request("initialize", {
+                    "clientInfo": {"name": "angelo_test", "title": "Angelo Test", "version": "0.1.0"},
+                    "capabilities": {"experimentalApi": True},
+                }, timeout=30)
+                rpc.notify("initialized")
+                models = normalize_models(rpc.request("model/list", {}, timeout=30)["data"])
+            finally:
+                rpc.close()
+        by_id = {model["id"]: model for model in models}
+        self.assertIn("gpt-6.3-astra", by_id)
+        astra = by_id["gpt-6.3-astra"]
+        self.assertTrue(astra["images"])
+        self.assertTrue({"low", "medium", "high", "xhigh", "max"}.issubset(astra["efforts"]))
+
+    def test_team_astra_6_3_uses_its_own_id_and_runs_a_tool_in_code_mode(self):
+        # Keep even the gateway's unauthenticated /health compression check offline.
+        with mock.patch("angelo_agent.gateway_capabilities.request_encodings", return_value=frozenset()):
+            window, _, bodies, _ = _drive_codex(
+                self.codex, "codex_team", "gpt-6.3-astra", "high", extended_context_1m=True,
+                tool_text="fixture-scene-result", code_mode=True)
+        self.assertEqual(window, 828400)  # 95% of the pinned runtime's 872,000-token maximum.
+        self.assertEqual([body["model"] for body in bodies], ["gpt-6.3-astra", "gpt-6.3-astra"])
+        self.assertEqual(bodies[0]["reasoning"]["effort"], "high")
+        declarations = [item for item in bodies[0]["input"] if item.get("type") == "additional_tools"]
+        self.assertIn("get_scene", json.dumps(declarations))
+        outputs = [item for item in bodies[1]["input"] if item.get("type") == "custom_tool_call_output"]
+        self.assertIn("fixture-scene-result", json.dumps(outputs))
 
     def test_kimi_code_plan_verified_tiers_on_real_codex(self):
         """MUST 1d runtime fixture: Kimi Code Plus and Moderato (and unknown tier) keep 262,144 (249,036 usable),
@@ -344,6 +394,8 @@ class PinnedCodexContextWindowTests(unittest.TestCase):
             ("kimi_api", "kimi-k3.1-pro"),
             ("kimi_code_plan", "k3.1-pro"),
             ("grok_api", "grok-4.7"),
+            ("deepseek_api", "deepseek-flash"),
+            ("qwen_api", "qwen4-max"),
         ):
             with self.subTest(mode=mode, model=model_id):
                 _, _, baseline_bodies, _ = _drive_codex(
@@ -472,12 +524,9 @@ class PinnedCodexContextWindowTests(unittest.TestCase):
             return orig_scoped(provider_self, method, params, transport=transport)
 
         with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory) / "workspace"
-            workspace.mkdir()
             conn_id = str(uuid.uuid4())
             kimi_key = KEY + "-" + conn_id
             ctrl = Controller(directory)
-            ctrl.workspace = workspace
             self.addCleanup(ctrl.close)
             ctrl.select("kimi_code_plan",
                         {"connection_id": conn_id, "auth_directory": directory, "extended_context_1m": True},

@@ -53,6 +53,8 @@ class MTLBatch : public Batch {
      * This is initially set to the cache life index of MTLBatch. If the batch has been modified,
      * this index is incremented to cheaply invalidate existing cache entries. */
     uint32_t cache_life_index = 0;
+    /* Monotonic ID identifying this cached vertex descriptor for context-level MRU PSO cache. */
+    uint64_t uid = 0;
   };
 
   class MTLVertexDescriptorCache {

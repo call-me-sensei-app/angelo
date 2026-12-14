@@ -446,7 +446,10 @@ class AuditTests(unittest.TestCase):
 
     def test_a_paused_fal_3d_job_offers_the_local_stop(self):   # Source-level: the menu's condition (bpy-free test).
         source = (ROOT / "scripts/addons_core/angelo_agent/studio_asset_ops.py").read_text()
-        self.assertIn('provider == PROVIDER_NAMES["FAL"] and followed and asset["status"] in RESUMABLE', source)
+        self.assertIn('elif provider in cancelable and followed and asset["status"] in RESUMABLE:', source)
+        self.assertIn('PROVIDER_NAMES["FAL"]', source)
+        self.assertIn('PROVIDER_NAMES["ALIBABA"]', source)
+        self.assertIn('PROVIDER_NAMES["HIGGSFIELD"]', source)
 
 
 class PolygonCountTests(unittest.TestCase):

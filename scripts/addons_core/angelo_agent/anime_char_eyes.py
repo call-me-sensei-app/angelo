@@ -16,17 +16,23 @@ from .anime_char_common import build_local_bvh, read_landmarks
 from .anime_char_shaders import build_flat_emissive_material, build_iris_material, build_sclera_material
 
 
-def _project_face(bvh, x, z, head_center, head_ry, offset_m):
-    """Project (x, z) onto the front (-Y) face surface and push outward by ``offset_m``."""
+def _project_face_with_normal(bvh, x, z, head_center, head_ry, offset_m):
+    """Project (x, z) onto front (-Y) face surface, returning ``(pos, outward_normal)``."""
     y_start = head_center.y - head_ry * 2.5 - 0.10
     hit, norm, _idx, _dist = bvh.ray_cast(Vector((x, y_start, z)), Vector((0.0, 1.0, 0.0)), head_ry * 4.5 + 0.25)
     if hit is not None:
-        out = (norm * 0.55 + Vector((0.0, -1.0, 0.0)) * 0.45).normalized()
-        return hit + out * offset_m
+        out = (norm * 0.65 + Vector((0.0, -1.0, 0.0)) * 0.35).normalized()
+        return hit + out * offset_m, out
     dx = (x - head_center.x) / max(head_ry, 1e-4)
     dz = (z - head_center.z) / max(head_ry, 1e-4)
     y_est = head_center.y - head_ry * math.sqrt(max(0.05, 1.0 - min(0.95, 0.65 * (dx * dx + dz * dz))))
-    return Vector((x, y_est - offset_m, z))
+    out = Vector((dx * 0.5, -1.0, dz * 0.3)).normalized()
+    return Vector((x, y_est, z)) + out * offset_m, out
+
+
+def _project_face(bvh, x, z, head_center, head_ry, offset_m):
+    """Project (x, z) onto the front (-Y) face surface and push outward by ``offset_m``."""
+    return _project_face_with_normal(bvh, x, z, head_center, head_ry, offset_m)[0]
 
 
 def _eye_contour(u, shape):
@@ -62,10 +68,11 @@ def _add_ribbon(bm, bvh, head_c, head_ry, pts_xz, widths, depth_t, offset_m, uv_
         if nz < 0:
             nx, nz = -nx, -nz
         hw = 0.5 * w
-        p_t = _project_face(bvh, x + nx * hw, z + nz * hw, head_c, head_ry, offset_m)
-        p_b = _project_face(bvh, x - nx * hw, z - nz * hw, head_c, head_ry, offset_m)
+        p_t, out_t = _project_face_with_normal(bvh, x + nx * hw, z + nz * hw, head_c, head_ry, offset_m)
+        p_b, out_b = _project_face_with_normal(bvh, x - nx * hw, z - nz * hw, head_c, head_ry, offset_m)
         vt, vb = bm.verts.new(p_t), bm.verts.new(p_b)
-        vtb, vbb = bm.verts.new(p_t + Vector((0.0, depth_t, 0.0))), bm.verts.new(p_b + Vector((0.0, depth_t, 0.0)))
+        # Extrude back face along local inward surface normal so ribbons seat flush with zero air gap!
+        vtb, vbb = bm.verts.new(p_t - out_t * depth_t), bm.verts.new(p_b - out_b * depth_t)
         vset.update((vt, vb, vtb, vbb))
         front_top.append(vt)
         front_bot.append(vb)
@@ -118,7 +125,7 @@ def _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups):
                 px = ec.x + side * (0.5 * eye_w * u_n)
                 pz = ec.z + 0.5 * eye_h * (zl + (zu - zl) * v_f)
                 dome = max(0.0, 1.0 - 0.65 * (u_n * u_n + (2.0 * v_f - 1.0) ** 2))
-                vt = bm.verts.new(_project_face(bvh, px, pz, head_c, head_ry, 0.0007 + 0.0008 * dome))
+                vt = bm.verts.new(_project_face(bvh, px, pz, head_c, head_ry, 0.0004 + 0.0005 * dome))
                 vgroups[f'eye_{s_key}'].add(vt)
                 row.append(vt)
             sc_grid.append(row)
@@ -135,8 +142,8 @@ def _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups):
                 )):
                     lp[uv_layer].uv = uv
 
-        # 2. Depth-offset parallax Anime Iris disc (mat_idx = 1) — tall & soulful
-        iris_rx, iris_rz, iris_z_off = 0.31 * eye_w, 0.44 * eye_h, 0.02 * eye_h
+        # 2. Depth-offset parallax Anime Iris disc (mat_idx = 1) — tall, tucked & soulful
+        iris_rx, iris_rz, iris_z_off = 0.30 * eye_w, 0.45 * eye_h, 0.065 * eye_h
         n_ir = 10
         ir_grid = []
         for j in range(n_ir + 1):
@@ -152,7 +159,7 @@ def _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups):
                 zu, zl = _eye_contour(u_eye, shape)
                 pz = max(ec.z + 0.5 * eye_h * zl + 0.0004, min(ec.z + 0.5 * eye_h * zu - 0.0004, pz))
                 r2 = min(1.0, du * du + dv * dv)
-                vt = bm.verts.new(_project_face(bvh, px, pz, head_c, head_ry, 0.0021 - 0.0003 * (1.0 - r2)))
+                vt = bm.verts.new(_project_face(bvh, px, pz, head_c, head_ry, 0.0012 - 0.0002 * (1.0 - r2)))
                 vgroups[f'iris_{s_key}'].add(vt)
                 row.append(vt)
             ir_grid.append(row)
@@ -165,40 +172,40 @@ def _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups):
                 f.material_index = 1
                 for lp in f.loops:
                     co = lp.vert.co
-                    uu = 0.5 + 0.5 * ((co.x - ec.x) * side / max(iris_rx, 1e-5))
+                    # Unmirrored horizontal UV so catchlights align to ONE consistent light side on BOTH eyes!
+                    uu = 0.5 + 0.5 * ((co.x - ec.x) / max(iris_rx, 1e-5))
                     vv = 0.5 + 0.5 * ((co.z - (ec.z + iris_z_off)) / max(iris_rz, 1e-5))
                     lp[uv_layer].uv = (max(0.0, min(1.0, uu)), max(0.0, min(1.0, vv)))
 
-        # 3. Sculpted 3D Upper Eyelash Ribbon + Tapered Curved Outer Wing (mat_idx = 2)
+        # 3. Sculpted 3D Upper Eyelash Ribbon + Tapered Curved Outer Wing (mat_idx = 2, flush seated)
         lash_pts, lash_ws = [], []
         for k in range(15):
             u_n = -1.00 + 2.18 * (k / 14.0)
             zu, _zl = _eye_contour(max(-0.99, min(0.99, u_n)), shape)
             wing_t = max(0.0, (u_n - 0.72) / 0.46)
             wing_lift = (0.28 if shape in ('CAT', 'ALMOND') else 0.14) * (wing_t ** 1.4)
-            lash_pts.append((ec.x + side * (0.5 * eye_w * u_n), ec.z + 0.5 * eye_h * (zu + wing_lift) + 0.04 * eye_h))
-            # Thickest over upper-outer eyelid, tapering gracefully inward & flicking sharp at outer wing tip
+            lash_pts.append((ec.x + side * (0.5 * eye_w * u_n), ec.z + 0.5 * eye_h * (zu + wing_lift) + 0.03 * eye_h))
             t_k = k / 14.0
             outer_boost = math.exp(-((t_k - 0.66) / 0.34) ** 2)
             tip_fade = math.sin(math.pi * max(0.04, min(0.96, t_k))) ** 0.75
             lash_ws.append(eye_h * (0.04 + 0.18 * tip_fade * (0.55 + 0.75 * outer_boost)))
-        _add_ribbon(bm, bvh, head_c, head_ry, lash_pts, lash_ws, 0.0022, 0.0033, uv_layer, 2, vgroups[f'lashes_{s_key}'])
+        _add_ribbon(bm, bvh, head_c, head_ry, lash_pts, lash_ws, 0.0024, 0.0018, uv_layer, 2, vgroups[f'lashes_{s_key}'])
 
-        # 4. Delicate Partial Lower Lash Accent + Double-Eyelid Crease (mat_idx = 2)
+        # 4. Delicate Partial Lower Lash Accent (mat_idx = 2) + Soft Warm Eyelid Crease (mat_idx = 8)
         low_pts, low_ws, cr_pts, cr_ws = [], [], [], []
         for k in range(9):
-            u_l = -0.10 + 1.06 * (k / 8.0)  # Soft partial outer-bottom accent (never a harsh closed oval!)
+            u_l = -0.10 + 1.06 * (k / 8.0)
             _zu, zl = _eye_contour(max(-0.98, min(0.98, u_l)), shape)
             low_pts.append((ec.x + side * (0.5 * eye_w * u_l), ec.z + 0.5 * eye_h * zl - 0.015 * eye_h))
-            low_ws.append(eye_h * (0.012 + 0.022 * math.sin(math.pi * (k / 8.0))))
+            low_ws.append(eye_h * (0.012 + 0.020 * math.sin(math.pi * (k / 8.0))))
             u_c = -0.78 + 1.62 * (k / 8.0)
             zu_c, _ = _eye_contour(max(-0.98, min(0.98, u_c)), shape)
-            cr_pts.append((ec.x + side * (0.5 * eye_w * u_c), ec.z + 0.5 * eye_h * zu_c + 0.22 * eye_h))
-            cr_ws.append(eye_h * (0.014 + 0.014 * math.sin(math.pi * (k / 8.0))))
-        _add_ribbon(bm, bvh, head_c, head_ry, low_pts, low_ws, 0.0009, 0.0021, uv_layer, 2, vgroups[f'lashes_{s_key}'])
-        _add_ribbon(bm, bvh, head_c, head_ry, cr_pts, cr_ws, 0.0007, 0.0020, uv_layer, 2, vgroups[f'lashes_{s_key}'])
+            cr_pts.append((ec.x + side * (0.5 * eye_w * u_c), ec.z + 0.5 * eye_h * zu_c + 0.21 * eye_h))
+            cr_ws.append(eye_h * (0.011 + 0.012 * math.sin(math.pi * (k / 8.0))))
+        _add_ribbon(bm, bvh, head_c, head_ry, low_pts, low_ws, 0.0016, 0.0011, uv_layer, 2, vgroups[f'lashes_{s_key}'])
+        _add_ribbon(bm, bvh, head_c, head_ry, cr_pts, cr_ws, 0.0012, 0.0007, uv_layer, 8, vgroups[f'lashes_{s_key}'])
 
-        # 5. Floating Stylized Eyebrow Ribbon (mat_idx = 3)
+        # 5. Flush-Seated Stylized Eyebrow Ribbon (mat_idx = 3 — zero profile air gap!)
         br_pts, br_ws = [], []
         brow_len = eye_w * 1.12
         for k in range(11):
@@ -208,7 +215,7 @@ def _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups):
             br_pts.append((bc.x + side * dx_l, bc.z + dz_l))
             taper = math.sin(math.pi * max(0.06, min(0.94, k / 10.0))) * (1.15 - 0.45 * (k / 10.0))
             br_ws.append(eye_h * (0.04 + 0.10 * taper))
-        _add_ribbon(bm, bvh, head_c, head_ry, br_pts, br_ws, 0.0018, 0.0034, uv_layer, 3, vgroups[f'brows_{s_key}'])
+        _add_ribbon(bm, bvh, head_c, head_ry, br_pts, br_ws, 0.0015, 0.0008, uv_layer, 3, vgroups[f'brows_{s_key}'])
 
 
 def _add_mouth_assembly(bm, bvh, lm, uv_layer, vgroups, include_interior):
@@ -224,13 +231,13 @@ def _add_mouth_assembly(bm, bvh, lm, uv_layer, vgroups, include_interior):
         u = -1.0 + 2.0 * (k / 10.0)
         m_pts.append((mc.x + 0.5 * mouth_w * u, mc.z + 0.0022 * (u * u) - 0.0004 * math.cos(math.pi * u)))
         m_ws.append(0.00055 + 0.00055 * (math.cos(0.5 * math.pi * u) ** 0.8))
-    _add_ribbon(bm, bvh, head_c, head_ry, m_pts, m_ws, 0.0006, 0.0011, uv_layer, 6, vgroups['mouth_interior'])
+    _add_ribbon(bm, bvh, head_c, head_ry, m_pts, m_ws, 0.0012, 0.0007, uv_layer, 6, vgroups['mouth_interior'])
 
     for k in range(7):
         u = -1.0 + 2.0 * (k / 6.0)
         lip_pts.append((mc.x + 0.26 * mouth_w * u, mc.z - 0.0044 + 0.0008 * (u * u)))
         lip_ws.append(0.0008 + 0.0014 * math.cos(0.5 * math.pi * u))
-    _add_ribbon(bm, bvh, head_c, head_ry, lip_pts, lip_ws, 0.0004, 0.0007, uv_layer, 7, vgroups['mouth_interior'])
+    _add_ribbon(bm, bvh, head_c, head_ry, lip_pts, lip_ws, 0.0009, 0.00045, uv_layer, 7, vgroups['mouth_interior'])
 
     if not include_interior:
         return
@@ -307,8 +314,9 @@ def create_anime_eye_kit(context, target_obj, params):
         build_flat_emissive_material(context, f'{prefix}_Brows', params['brow_color']),
         build_flat_emissive_material(context, f'{prefix}_Teeth', [0.98, 0.96, 0.95, 1.0]),
         build_flat_emissive_material(context, f'{prefix}_Tongue', [0.85, 0.42, 0.46, 1.0]),
-        build_flat_emissive_material(context, f'{prefix}_MouthLine', [0.44, 0.18, 0.21, 1.0]),
-        build_flat_emissive_material(context, f'{prefix}_LipTint', [0.90, 0.65, 0.63, 1.0]),
+        build_flat_emissive_material(context, f'{prefix}_MouthLine', [0.54, 0.24, 0.26, 1.0]),
+        build_flat_emissive_material(context, f'{prefix}_LipTint', [0.92, 0.66, 0.64, 1.0]),
+        build_flat_emissive_material(context, f'{prefix}_Crease', [0.64, 0.44, 0.44, 1.0]),
     ]
     for m in mats:
         mesh.materials.append(m)

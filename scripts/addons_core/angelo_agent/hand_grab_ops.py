@@ -161,6 +161,9 @@ def execute_grab(scene, view_layer, armature, mesh_obj, prop_objects, params,
     if do_key:
         K.check_keying_preflight(armature, staged_context=staged_context, target_ref=target_ref)
         K.check_time_map(scene)
+        if staged_context is not None:
+            HD.check_live_time_map(K)
+            staged_context.extras[K.KEYED_TIME_MAP] = True
     if f_start is not None:
         K.check_frame_safety(scene)
 

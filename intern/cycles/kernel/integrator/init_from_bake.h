@@ -227,11 +227,17 @@ ccl_device bool integrator_init_from_bake(KernelGlobals kg,
     const int shader_flags = kernel_data_fetch(shaders, shader_index).flags;
 
     /* Fast path for position and normal passes not affected by shaders. */
-    if (kernel_data.film.pass_position != PASS_UNUSED) {
+    if (kernel_data.film.pass_position != PASS_UNUSED &&
+        kernel_data.film.pass_aov_color == PASS_UNUSED &&
+        kernel_data.film.pass_aov_value == PASS_UNUSED)
+    {
       film_write_pass_float3(buffer + kernel_data.film.pass_position, P);
       return true;
     }
-    if (kernel_data.film.pass_normal != PASS_UNUSED && !(shader_flags & SD_HAS_BUMP)) {
+    if (kernel_data.film.pass_normal != PASS_UNUSED &&
+        kernel_data.film.pass_aov_color == PASS_UNUSED &&
+        kernel_data.film.pass_aov_value == PASS_UNUSED && !(shader_flags & SD_HAS_BUMP))
+    {
       film_write_pass_float3(buffer + kernel_data.film.pass_normal, N);
       return true;
     }

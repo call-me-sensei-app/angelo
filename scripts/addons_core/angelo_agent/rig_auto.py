@@ -16,8 +16,8 @@ gets Rigify's human metarig fitted to its landmarks, Rigify generates the rig, a
 4. **Skin** (``rig_auto_skin``): Blender's automatic weights, or where they leave vertices unweighted a voxel-remeshed
    stand-in of the evaluated mesh through Data Transfer, onto the deform bones' groups only. All built-in operators;
    a failure of one is a translated ``RigError`` naming the step.
-5. **Twist limits** (``rig_twist.write``): each joint's range about its own length, on its deforming pose bone's own
-   properties, for the person to edit; posing and retargeting keep to them.
+5. **Joint limits** (``rig_auto_limits``): editable rotation limits and finger coupling, with twist ranges
+   stored by ``rig_twist.write`` for posing and retargeting too.
 
 What a build refuses, and what it keeps (the mesh's place and parent, the person's groups and weights, the objects
 that exist), is ``rig_auto_skin``'s: the mesh never moves, and a failed build puts everything back. Separate meshes
@@ -284,6 +284,65 @@ def build(context, obj, skin='AUTO', use_markers=True, progress=None):
         raise
 
 
+def _polish_rigify(rig):
+    """Post-generation Rigify ergonomics: lock forearm_fk Y (routing pronation cleanly through hand_fk where
+    B-bone/segment twist distribution operates) and add a leaf-only soft auto-clavicle follow on DEF-shoulder."""
+    for s in ("L", "R"):
+        fk = rig.pose.bones.get("forearm_fk." + s)
+        if fk is not None:
+            fk.lock_rotation[1] = True
+        sh = rig.pose.bones.get("DEF-shoulder." + s)
+        ua = rig.pose.bones.get("ORG-upper_arm." + s)
+        if sh is not None and ua is not None and not sh.bone.children:
+            con = sh.constraints.new('COPY_ROTATION')
+            con.name = "Angelo Auto Clavicle"
+            con.target = rig
+            con.subtarget = ua.name
+            con.owner_space = 'LOCAL'
+            con.target_space = 'LOCAL'
+            con.mix_mode = 'AFTER'
+            con.use_x, con.use_y, con.use_z = True, False, True
+            con.influence = 0.22
+
+
+def _attach_children(context, obj, rig, body, points, kept):
+    """Attach direct child meshes parented to ``obj`` (e.g. anime eye kits, hair, garments) so they follow the rig:
+    head-region attachments bone-parent to DEF-spine.006; body-spanning garments get Data-Transfer skinning."""
+    head_bone = "DEF-spine.006" if "DEF-spine.006" in rig.data.bones else None
+    neck_z = float(body.to_world(points["NECK"])[2]) if "NECK" in points else (body.floor + 0.80 * body.height)
+    children = [o for o in bpy.data.objects if o.parent is obj and o.type == 'MESH' and o.visible_get()
+                and not any(m.type == 'ARMATURE' and m.object for m in o.modifiers)]
+    for child in children:
+        kept.watch_child(child)
+        corners = np.array([list(c) + [1.0] for c in child.bound_box]) @ np.array(child.matrix_world).T
+        lo_z, hi_z = float(corners[:, 2].min()), float(corners[:, 2].max())
+        if head_bone is not None and lo_z >= neck_z - 0.03 * body.height:
+            world = child.matrix_world.copy()
+            child.parent = rig
+            child.parent_type = 'BONE'
+            child.parent_bone = head_bone
+            bone_m = rig.matrix_world @ rig.pose.bones[head_bone].matrix
+            child.matrix_parent_inverse = bone_m.inverted()
+            child.matrix_world = world
+        else:
+            transfer = child.modifiers.new("Weights", 'DATA_TRANSFER')
+            transfer.object = obj
+            transfer.use_vert_data = True
+            transfer.data_types_verts = {'VGROUP_WEIGHTS'}
+            transfer.vert_mapping = 'POLYINTERP_NEAREST'
+            skinning.select_only(context, child)
+            skinning.op("stand_in", bpy.ops.object.datalayout_transfer, modifier=transfer.name)
+            skinning.op("stand_in", bpy.ops.object.modifier_apply, modifier=transfer.name)
+            arm_mod = child.modifiers.new("Armature", 'ARMATURE')
+            arm_mod.object = rig
+            arm_mod.use_deform_preserve_volume = True
+            world = child.matrix_world.copy()
+            child.parent = rig
+            child.parent_type = 'OBJECT'
+            child.matrix_parent_inverse = rig.matrix_world.inverted()
+            child.matrix_world = world
+
+
 def _build(context, obj, found, points, skin, kept, tell):
     body = found.body
     tell(1)
@@ -311,6 +370,7 @@ def _build(context, obj, found, points, skin, kept, tell):
     if rig is None:
         raise RigError("generate_failed", "no rig")
     rig[METARIG_OF] = obj.name
+    _polish_rigify(rig)
     metarig.hide_set(True)
     tell(3)
     kept.keep_groups(skinning.deform_names(rig))   # A group of the person's a deform bone's name would overwrite.
@@ -319,18 +379,24 @@ def _build(context, obj, found, points, skin, kept, tell):
     if left:
         raise RigError("unweighted", left)
     skinning.keep_parent(context, kept, rig, metarig)
-    from . import rig_twist
+    _attach_children(context, obj, rig, body, points, kept)
+    from . import rig_auto_grip, rig_auto_limits, rig_auto_toe_controls, rig_twist
     try:   # Each joint's twist range, on the rig for the person to edit (rig_twist); never fails the build.
         twisted, unclear, _ = rig_twist.write(rig)
     except (RigError, ValueError) as error:   # The receipt says so in the person's language (rig_auto_receipt).
         twisted, unclear = None, set()
         notes.append("twist limits not set: %s" % error)
+    surfaces = rig_auto_grip.prepare(obj, body.hands)
+    joint_limits = rig_auto_limits.install(rig, surfaces)
+    joint_limits["toes"] = rig_auto_toe_controls.install(context, obj, rig)
+    joint_limits["grip"] = rig_auto_grip.calibrate(context, obj, rig, surfaces)
     skinning.select_only(context, rig)
     world = {name: [float(c) for c in body.to_world(p)] for name, p in points.items()
              if name in ALL_MARKERS}
     return {"rig": rig.name, "metarig": metarig.name, "skin": how, "notes": notes, "markers": world,
             "facing": body.facing, "height": body.height, "parent": kept.parent.name if kept.parent else None,
-            "twist_limits": sorted(twisted) if twisted is not None else None, "twist_check": sorted(unclear)}
+            "twist_limits": sorted(twisted) if twisted is not None else None, "twist_check": sorted(unclear),
+            "joint_limits": joint_limits, "measured_hands": sorted(body.hands)}
 
 
 from . import grant_guard  # noqa: E402  Last: the entries wrap the functions above.

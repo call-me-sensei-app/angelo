@@ -361,8 +361,11 @@ def main():
         report["preference_values_compared"] = len(set(before_values) | set(after_values))
         report["tools"] = tools()
         report["preference_exclusions"] = dict(update_carry_over_prefs.EXCLUDED)
-        report["preference_differences"] = update_carry_over_prefs.differences(before_values, after_values)
-        for name, ok in contract.preferences_kept(report["same_base"], rewritten, before_values, after_values).items():
+        disabled_addon = seed.get("crashing_addon") if (report["same_base"] and args.crashing_addon) else None
+        expected_before = contract.without_disabled_addon(before_values, disabled_addon) if disabled_addon else before_values
+        report["preference_differences"] = update_carry_over_prefs.differences(expected_before, after_values)
+        for name, ok in contract.preferences_kept(
+                report["same_base"], rewritten, before_values, after_values, disabled_addon=disabled_addon).items():
             check(name, ok)
         entries = report["phases"].get("update", {}).get("sign_ins", [])
         if args.skip_sign_in:

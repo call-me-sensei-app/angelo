@@ -34,6 +34,8 @@ uint64_t BPY_app_handlers_error_count()
   return handler_error_count;
 }
 
+static bool bpy_app_generic_callback_has_handlers(void *arg);
+
 void bpy_app_generic_callback(Main *main,
                               PointerRNA **pointers,
                               const int pointers_num,
@@ -434,6 +436,7 @@ PyObject *BPY_app_handlers_struct()
       funcstore->func = bpy_app_generic_callback;
       funcstore->alloc = 0;
       funcstore->checkpoint_python_dispatch = true;
+      funcstore->has_handlers = bpy_app_generic_callback_has_handlers;
       funcstore->arg = POINTER_FROM_INT(pos);
       BKE_callback_add(funcstore, eCbEvent(pos));
     }
@@ -490,6 +493,19 @@ static PyObject *choose_arguments(PyObject *func, PyObject *args_all, PyObject *
     return args_single;
   }
   return args_all;
+}
+
+static bool bpy_app_generic_callback_has_handlers(void *arg)
+{
+  if (!Py_IsInitialized() || !PyGILState_Check()) {
+    /* Fail closed when this thread does not already hold the Python GIL (e.g., render/compositor
+     * worker threads or unlocked C++ callers) so we never read `PyList_GET_SIZE` without the GIL
+     * and never block acquiring it on an emptiness probe. */
+    return true;
+  }
+  const int cb_index = POINTER_AS_INT(arg);
+  PyObject *cb_list = py_cb_array[cb_index];
+  return cb_list != nullptr && PyList_GET_SIZE(cb_list) != 0;
 }
 
 /* the actual callback - not necessarily called from py */

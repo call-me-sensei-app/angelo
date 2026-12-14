@@ -101,7 +101,7 @@ class ANGELO_FlowGenerateVideoNode(_GeneratorNode, Node):
     angelo_type = "GENERATE_VIDEO"
     prompt_hint = n_("Prompt: subject, motion and camera")
     model_choice: _models("VIDEO")
-    duration: IntProperty(name="Length", description="Seconds of video; the price is per second", min=1, max=30,
+    duration: IntProperty(name="Length", description="Seconds of video; the price is per second", min=1, max=45,
                           get=_get_duration, set=_set_duration)
     resolution: _choice("resolution", "resolutions")
     aspect: _choice("aspect", "aspects")

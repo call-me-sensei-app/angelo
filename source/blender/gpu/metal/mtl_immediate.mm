@@ -103,6 +103,8 @@ void MTLImmediate::end()
 
     /* Reset vertex descriptor to default state. */
     desc.reset_vertex_descriptor();
+    context_->last_bound_vdesc_uid_ = 0;
+    context_->pipeline_state.dirty_flags |= MTL_PIPELINE_STATE_PSO_FLAG;
     desc.vertex_descriptor.total_attributes = interface.attr_len_;
     desc.vertex_descriptor.max_attribute_value = 0;
     desc.vertex_descriptor.num_vert_buffers = 1;

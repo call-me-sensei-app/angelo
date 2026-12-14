@@ -5727,9 +5727,10 @@ struct AutoComplete {
   int matches;
   char *truncate;
   const char *startname;
+  bool is_utf8;
 };
 
-AutoComplete *autocomplete_begin(const char *startname, size_t maxncpy)
+AutoComplete *autocomplete_begin(const char *startname, size_t maxncpy, bool is_utf8)
 {
   AutoComplete *autocpl;
 
@@ -5738,6 +5739,7 @@ AutoComplete *autocomplete_begin(const char *startname, size_t maxncpy)
   autocpl->matches = 0;
   autocpl->truncate = MEM_new_array_zeroed<char>(maxncpy, __func__);
   autocpl->startname = startname;
+  autocpl->is_utf8 = is_utf8;
 
   return autocpl;
 }
@@ -5781,6 +5783,14 @@ void autocomplete_update_name(AutoComplete *autocpl, const StringRef name)
 
 int autocomplete_end(AutoComplete *autocpl, char *autoname)
 {
+  if (autocpl->is_utf8) {
+    /* Byte-wise matching can stop part way through a multi-byte character. */
+    char *truncate = autocpl->truncate;
+    size_t len_bytes;
+    BLI_strnlen_utf8_ex(truncate, strlen(truncate), &len_bytes);
+    truncate[len_bytes] = '\0';
+  }
+
   int match = AUTOCOMPLETE_NO_MATCH;
   if (autocpl->truncate[0]) {
     if (autocpl->matches == 1) {

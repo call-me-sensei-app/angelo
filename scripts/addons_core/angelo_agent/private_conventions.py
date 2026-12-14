@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 from . import storage
+from .script_confinement import STARTUP_MESSAGE as STARTUP_MESSAGE   # files.py names it.
 
 
 def _strip(text):
@@ -33,11 +34,28 @@ def _strip(text):
 
 
 def key(path):
-    return os.path.normcase(_strip(os.fspath(path)))
+    folded = os.path.normcase(_strip(os.fspath(path)))
+    return folded.lower() if sys.platform == "darwin" else folded   # APFS compares names case-insensitively.
 
 
 def inside(path_key, root_key):
     return path_key == root_key or path_key.startswith(root_key.rstrip(os.sep) + os.sep)
+
+
+def member(prefixes, name):
+    """Whether ``name`` (as on disk, else as requested) is a declared private family member's, by the system's own
+    path rule (``os.path.normcase``: unchanged on POSIX)."""
+    folded = os.path.normcase(name)
+    return any(folded.startswith(os.path.normcase(prefix)) for prefix in prefixes)
+
+
+class Families(dict):
+    """{parent folder's identity, or ("path", its key): the family prefixes declared there} (``files``)."""
+
+    def of(self, identity, path):
+        """The prefixes of the families whose parent is this folder: by identity, else by its spelled path."""
+        return ((self.get(identity) if identity is not None else None)
+                or (self.get(("path", key(path))) if path is not None else None))
 
 
 def canonical(path, platform=None, strict=False):

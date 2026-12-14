@@ -143,13 +143,15 @@ def _bar(view, state, popup, geometry, items, width, height):
     stops = []
     for index, rect in geometry["attach"]:
         item = items[index]
+        active_learn = item.get("feature") == "learn" and state.get("learn_mode") not in (None, "", "OFF")
         _highlight(view, popup, rect, item["action"], item["value"])
         if popup.get("hover") != (item["action"], item["value"]) and not _focused(popup, item["action"], item["value"]):
-            view.shape(*rect, ui_tokens.HIGHLIGHT, 9)
+            view.shape(*rect, ui_tokens.TEAL_SOFT if active_learn else ui_tokens.HIGHLIGHT, 9)
         compact = geometry.get("attach_compact")
         cx, cy = rect[0] + (rect[2] / 2 if compact else 17), rect[1] + rect[3] / 2
+        paper = ui_tokens.over(ui_tokens.TEAL_SOFT, ui_tokens.MENU) if active_learn else ui_tokens.HIGHLIGHT
         plus_glyphs.small(view, item.get("glyph"), cx - plus_glyphs.SMALL / 2, cy - plus_glyphs.SMALL / 2,
-                          ui_tokens.HIGHLIGHT)   # Its own mark (test_native_plus_menu_glyphs: none borrowed).
+                          paper)   # Its own mark (test_native_plus_menu_glyphs: none borrowed).
         if not compact:   # Icon-only when the field needs the room; the hover strip still names the button.
             view.text(item["title"], rect[0] + 30, rect[1] + 12, layout.TITLE)
         _hit(view, state, rect, item["action"], item["value"], None, width, height)

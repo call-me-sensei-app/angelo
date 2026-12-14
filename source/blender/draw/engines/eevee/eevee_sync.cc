@@ -127,6 +127,8 @@ void SyncModule::sync_alpha_blended_passes(const ObjectHandle &ob_handle,
     return;
   }
 
+  inst_.has_alpha_blend_objects_ = true;
+
   blender::Material *blender_mat = GPU_material_get_material(material.shading.gpumat);
 
   for (int instance : IndexRange(ob_handle.instances_count())) {
@@ -224,7 +226,12 @@ void SyncModule::sync_mesh(const ObjectRef &ob_ref)
 
   ObjectHandle ob_handle = sync_object(ob_ref, inst_.manager->unique_handle(ob_ref));
 
-  bool has_motion = inst_.velocity.step_object_sync(ob_handle);
+  /* Keep velocity_map populated even when vector_tx has no consumers, but only bind velocity
+   * prepass shaders (which write vector_tx and inhibit retained delta-sync) when vector_tx is
+   * actually allocated and consumed. */
+  bool has_motion = inst_.velocity.step_object_sync(ob_handle) &&
+                    inst_.render_buffers.needs_vector_tx();
+  inst_.has_any_object_motion_ |= has_motion;
 
   MaterialArray &material_array = inst_.materials.material_array_get(ob_handle, has_motion);
 
@@ -347,7 +354,12 @@ void SyncModule::sync_pointcloud(const ObjectRef &ob_ref)
 
   ObjectHandle ob_handle = sync_object(ob_ref, inst_.manager->unique_handle(ob_ref));
 
-  bool has_motion = inst_.velocity.step_object_sync(ob_handle);
+  /* Keep velocity_map populated even when vector_tx has no consumers, but only bind velocity
+   * prepass shaders (which write vector_tx and inhibit retained delta-sync) when vector_tx is
+   * actually allocated and consumed. */
+  bool has_motion = inst_.velocity.step_object_sync(ob_handle) &&
+                    inst_.render_buffers.needs_vector_tx();
+  inst_.has_any_object_motion_ |= has_motion;
   eMaterialGeometry mat_geom_type = to_pointcloud_material_geometry(ob_ref.object);
 
   Material material = inst_.materials.material_get(
@@ -483,7 +495,9 @@ void SyncModule::sync_curves(const ObjectRef &ob_ref, HairParticleInfo const *ha
                                             hair_particle->sub_key) :
                                sync_object(ob_ref, inst_.manager->unique_handle(ob_ref));
 
-  bool has_motion = inst_.velocity.step_object_sync(ob_handle, hair_particle);
+  bool has_motion = inst_.velocity.step_object_sync(ob_handle, hair_particle) &&
+                    inst_.render_buffers.needs_vector_tx();
+  inst_.has_any_object_motion_ |= has_motion;
   Material material = inst_.materials.material_get(
       ob_handle, has_motion, mat_nr - 1, MAT_GEOM_CURVES);
 

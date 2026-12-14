@@ -14,6 +14,7 @@
 #include "CLG_log.h"
 
 #include "BKE_global.hh"
+#include "BKE_main.hh"
 
 #include "DNA_scene_types.h"
 
@@ -169,6 +170,15 @@ void AbstractBuilderPipeline::build_step_finalize()
 #endif
   /* Relations are up to date. */
   deg_graph_->need_update_relations = false;
+  deg_graph_->has_built_graph = true;
+  deg_graph_->need_full_relations_rebuild = false;
+  deg_graph_->has_shifted_base_indices = false;
+  deg_graph_->pending_removed_ids.clear();
+  deg_graph_->full_build_count++;
+  deg_graph_->built_id_free_generation =
+      (deg_graph_->bmain != nullptr) ?
+          deg_graph_->bmain->angelo_id_free_generation.load(std::memory_order_acquire) :
+          0;
   /* Freshly built graph performs one full pass to establish sparse dirty-tracking invariants. */
   deg_graph_->reset_sparse_tracking();
 }

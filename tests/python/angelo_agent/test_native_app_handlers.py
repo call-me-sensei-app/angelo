@@ -98,6 +98,7 @@ REASONS = {   # "module:function" -> why its operations in OPERATIONS are safe a
     "scene_changes:watch": "a registration helper: what each caller passes is checked at its call (helper sites)",
     "script_after:collecting": "depsgraph_update_post handed to change_feed.collecting (its _on_update: see "
                                "change_feed:collecting)",
+    "script_confinement_startup:register_app_folders": "registers refresh_active_roots wrapped in handlers.persistent on load_post and save_post",
     "script_confinement_sweep:begin": "reads each list's entries (ids) before a script runs",
     "script_confinement_sweep:blender_sweep": "names the lists (reads whether each is a list)",
     "script_confinement_sweep:end": "reads the lists after a script, and replaces in place a handler the script added "
@@ -127,8 +128,11 @@ REASONS = {   # "module:function" -> why its operations in OPERATIONS are safe a
     "view_capture_pool:_hooks": "the (list, handler) pairs _ensure_hooks adds and cleanup removes",
     "view_capture_pool:cleanup": REMOVAL,
     "view_motion:scene_effects": "reads the lists' length only",
+    "worker_host:save": "_capture_written, added and removed around one synchronous save (try/finally)",
     "worker_merge_allocations:importing": "enter/snapshot/capture on blend_import_pre/post, added and removed around "
                                           "one synchronous blend import (try/finally)",
+    "write_roots_hooks:register": "callbacks marked _bpy_persistent and wrapped in persistent when available",
+    "write_roots_hooks:unregister": REMOVAL,
 }
 OPERATIONS = {   # "module:function:operation" -> how many times it is there; every one not proven persistent.
     "__init__:_remove_deferred_load_handler:getattr(handlers, 'load_post', None)": 1,
@@ -202,6 +206,8 @@ OPERATIONS = {   # "module:function:operation" -> how many times it is there; ev
     'scene_changes:watch:handlers.append(function)': 1,
     "script_after:collecting:getattr(getattr(getattr(bpy, 'app', None), 'handlers', None), "
     "'depsgraph_update_post', None)": 1,
+    'script_confinement_startup:register_app_folders:handlers.load_post': 1,
+    'script_confinement_startup:register_app_folders:handlers.save_post': 1,
     'script_confinement_sweep:begin:_getattr(handlers, name)': 1,
     'script_confinement_sweep:blender_sweep:_getattr(handlers, name, None)': 1,
     'script_confinement_sweep:end:_getattr(handlers, name)': 1,
@@ -240,11 +246,16 @@ OPERATIONS = {   # "module:function:operation" -> how many times it is there; ev
     'view_capture_pool:cleanup:getattr(handlers, name, None)': 1,
     'view_motion:scene_effects:bpy.app.handlers.frame_change_post': 1,
     'view_motion:scene_effects:bpy.app.handlers.frame_change_pre': 1,
+    "worker_host:save:getattr(getattr(getattr(bpy, 'app', None), 'handlers', None), 'save_post', None)": 1,
+    'worker_host:save:save_post.append(_capture_written)': 1,
     'worker_merge_allocations:importing:handlers.blend_import_post': 1,
     'worker_merge_allocations:importing:handlers.blend_import_post.insert(0, capture)': 1,
     'worker_merge_allocations:importing:handlers.blend_import_pre': 2,
     'worker_merge_allocations:importing:handlers.blend_import_pre.append(snapshot)': 1,
     'worker_merge_allocations:importing:handlers.blend_import_pre.insert(0, enter)': 1,
+    'write_roots_hooks:register:getattr(handlers, attr, None)': 1,
+    'write_roots_hooks:register:lst.append(cb)': 1,
+    'write_roots_hooks:unregister:getattr(handlers, attr, None)': 1,
 }
 
 

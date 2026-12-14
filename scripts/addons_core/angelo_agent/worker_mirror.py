@@ -210,7 +210,7 @@ class MirrorController(Controller):
             raise MirrorRefused(Text(NOT_ACCEPTED, why=text, code=code))
         return answer
 
-    def send(self, text, observation=None, *, recovery_evidence=None, host_request=None, host_kind=None, references=None, pending=(), submission=None, use_composer_choices=True):
+    def send(self, text, observation=None, *, recovery_evidence=None, host_request=None, host_kind=None, references=None, pending=(), submission=None, use_composer_choices=True, from_plan=False, consumes_draft=None):
         """The person's message or classified host request to the worker, without waiting.
         (``worker_mirror_ops``): the turn shows as sending until the worker confirms it, or comes back unsent. The
         worker observes its own document, so ``observation`` and ``recovery_evidence`` (the lead's) are never sent.
@@ -244,10 +244,16 @@ class MirrorController(Controller):
         self.status = ops.SENDING
         self._turn_message, self._host_request = text, host_request   # A message never sent goes back (finish).
         self._persons_send = persons   # Only the person's (request_rows).
+        inferred_consumes = (persons and not pending and submission is None and use_composer_choices
+                             and getattr(self, "_plan_choice", None) is None
+                             and getattr(self, "_consumes_plan_draft", True))
+        will_consume = inferred_consumes if consumes_draft is None else (bool(consumes_draft) and persons)
         self._sending = (ops.submit if callable(self.send_op) else park.held)(
             self, "chat.send", "send", before=before, text=text, attachments=drafts,
             host_request=list(host_request) if host_request is not None else None,
-            **({"host_kind": host_kind} if host_kind is not None else {}))   # The person's: as before.
+            **({"host_kind": host_kind} if host_kind is not None else {}),
+            **({"from_plan": True} if from_plan and persons else {}),
+            **({"consumes_draft": False} if not will_consume else {}))   # The person's: as before.
         from . import worker_mirror_prewarm
         worker_mirror_prewarm.sent(self)   # Its prewarm, if any, is the worker's request's now.
 

@@ -118,16 +118,27 @@ int BLI_rename_overwrite(const char *from, const char *to) ATTR_NONNULL();
  *
  * \return zero on success (matching 'remove' behavior).
  */
+enum class BLI_FileOperation { Read, WriteExisting, CreateFile, CreateDirectory, Remove, Copy, RemoveTree };
+
 /**
- * The confinement's file gate (Angelo, doc/angelo/script_confinement.rst): while it is set, every open, rename,
- * delete, copy, touch and folder creation here asks `refused(path, write)` first and fails with `EACCES` when it
- * says so. `depth`/`enter`/`leave` carry a confined thread's state to a job thread it starts (`WM_jobs_start`).
+ * The confinement's file gate (Angelo, doc/angelo/script_confinement.rst). File operations give the gate
+ * their operation and, for file creation or a mode-preserving copy, the mode they will apply.
+ * The job callbacks carry the originating confinement through delayed starts and each invocation.
  */
 struct BLI_FileGate {
-  bool (*refused)(const char *path, bool write);
-  int (*depth)();
-  void (*enter)(int depth);
-  void (*leave)(int depth);
+  bool (*path_refused)(const char *path, BLI_FileOperation operation, int mode);
+  bool refused(const char *path, BLI_FileOperation operation, int mode) const
+  {
+    return path_refused(path, operation, mode);
+  }
+  /** Capture the caller's write pin and confinement, or null for an ordinary job. */
+  void *(*capture_job)();
+  void (*release_job)(void *pin);
+  /** Associate a writer job with the captured pin for its task pool. A null pin removes the association. */
+  void (*bind_job)(const void *writer_job, const void *pin);
+  /** Enter using the captured pin. The token returned here restores the calling thread at leave. */
+  void *(*enter_job)(const void *pin);
+  void (*leave_job)(void *token);
   /** Whether a text may be written to a .blend still marked to run when the file opens (`Text *`): false for a
    * text a confined thread made or changed so (the confinement's snapshot). Null: always. */
   bool (*load_time_kept)(const void *text);
@@ -150,6 +161,10 @@ struct BLI_FileGate {
   /** A confined thread set `identifier` on this instance. The gate uses the owner and RNA
    * ancestry to find its stable identity. */
   void (*script_property_set)(const PointerRNA &ptr, const char *identifier);
+  /** Native C path editors (e.g. Sequencer add/change operators) note a property set by owner UID and RNA type. */
+  void (*script_native_property_set)(unsigned int owner_session_uid,
+                                     const void *struct_type,
+                                     const char *identifier);
   /** Whether a lookup of `path` (an exists, stat, folder or file test; `follow_last`: its last component followed)
    * would reach the network for a confined thread: a remote name, a link to a share nobody connected, a folder of
    * the automounter's maps of any host (break-it-confine-reparse-b7d499c M7). Null: never. */
@@ -161,8 +176,46 @@ struct BLI_FileGate {
   /** A write is about to change which folders exist or where they are (made, removed, moved): lookups resolved before
    * are read again. A content write doesn't call it. Null: nothing. */
   void (*folders_changed)();
+  /** POSIX descriptor opens. An installed opener owns both the verdict and the open. */
+  int (*open_descriptor)(const char *path, int flags, int mode);
+  /** Publish and bind a job-scoped verified write-root snapshot on the main thread when a person-started
+   * background writer job starts (unrelated main-thread edits never touch or block it). Null without Python. */
+  void (*bind_person_job)(const void *writer_job);
+  /** Whether the current action originates from an agent script or a file-picker/modal a script opened
+   * (`confined_now() || WM_angelo_in_agent_modal()`). Null: falls back to `confined`. */
+  bool (*agent_origin)();
+  /** Record or clear per-strip sequencer path provenance keyed by `strip->runtime->session_uid`.
+   * `prop == nullptr` marks the whole strip as agent-originated; `prop != nullptr` sets or clears that
+   * strip property's agent/person origin without tainting other strips in the scene. */
+  void (*strip_provenance_set)(uint64_t strip_uid, const char *prop, bool is_agent);
+  /** Propagate per-strip provenance when a strip is duplicated. */
+  void (*strip_provenance_copy)(uint64_t src_uid, uint64_t dst_uid);
+  /** Record or clear agent provenance for a `bUserAssetLibrary *`. */
+  void (*asset_library_origin_set)(const void *library, bool is_agent);
+  /** Forget a freed `bUserAssetLibrary *` from provenance tracking. */
+  void (*asset_library_origin_forget)(const void *library);
+  /** Whether a data-block session UID is script-originated (`originated`). */
+  bool (*id_script_originated)(unsigned int session_uid);
+  /** Propagate property taint from `src_uid` to `dst_uid` across native copies/pastes. */
+  void (*script_owner_property_propagate)(unsigned int src_uid,
+                                          unsigned int dst_uid,
+                                          const char *struct_name,
+                                          const char *identifier,
+                                          const char *value_str,
+                                          bool force_taint);
+  /** Whether a file on disk was directly authored by a confined script (`script_wrote`). */
+  bool (*file_script_wrote)(const char *filepath);
+  /** Serialize per-strip provenance flags into a 64-bit bitmask for Undo/Clipboard. */
+  uint64_t (*strip_provenance_snapshot)(uint64_t strip_uid);
+  /** Restore per-strip provenance flags from a 64-bit bitmask. */
+  void (*strip_provenance_restore)(uint64_t strip_uid, uint64_t bits);
+  /** Prune strip provenance records to only those present in `keep_uids`. */
+  void (*strip_provenance_prune)(const uint64_t *keep_uids, size_t keep_count);
 };
 void BLI_fileops_gate_set(const BLI_FileGate *gate);
+/** A move admitted as rename-only must return the filesystem's rename failure before copying. */
+void BLI_fileops_gate_set(const BLI_FileGate *gate,
+                         bool (*move_destination_refused)(const char *, const char *, bool *));
 /** Whether the gate refuses a lookup of `path` (`BLI_FileGate::lookup_refused`); `errno` is EACCES when it does. */
 bool BLI_fileops_gate_refuses_lookup(const char *path, bool follow_last);
 /** Whether the gate refuses moving `path` to the trash: what the move would carry (`move_refused`), and the path as a
@@ -188,11 +241,182 @@ const BLI_FileGate *BLI_fileops_gate_get();
 extern std::atomic<int> BLI_fileops_confine_open;
 extern std::atomic<int> BLI_fileops_confine_codes;
 extern std::atomic<bool> BLI_fileops_confine_always;
+extern std::atomic<int> BLI_fileops_agent_modal_open;
+extern std::atomic<bool> BLI_fileops_strip_taint_any;
 inline bool BLI_fileops_confine_possible()
 {
   return BLI_fileops_confine_open.load(std::memory_order_relaxed) != 0 ||
          BLI_fileops_confine_codes.load(std::memory_order_relaxed) != 0 ||
          BLI_fileops_confine_always.load(std::memory_order_relaxed);
+}
+
+inline bool BLI_fileops_agent_origin_possible()
+{
+  return BLI_fileops_confine_possible() ||
+         BLI_fileops_agent_modal_open.load(std::memory_order_relaxed) != 0;
+}
+
+inline bool BLI_angelo_agent_origin_active()
+{
+  if (!BLI_fileops_agent_origin_possible()) {
+    return false;
+  }
+  const BLI_FileGate *gate = BLI_fileops_gate_get();
+  if (gate == nullptr) {
+    return false;
+  }
+  if (gate->agent_origin != nullptr) {
+    return gate->agent_origin();
+  }
+  return gate->confined != nullptr && gate->confined();
+}
+
+inline void BLI_angelo_note_native_property_set(const unsigned int owner_session_uid,
+                                                const void *struct_type,
+                                                const char *identifier)
+{
+  if (owner_session_uid == 0 || struct_type == nullptr || identifier == nullptr ||
+      !BLI_angelo_agent_origin_active())
+  {
+    return;
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->script_native_property_set != nullptr)
+  {
+    gate->script_native_property_set(owner_session_uid, struct_type, identifier);
+  }
+}
+
+inline void BLI_angelo_note_strip_provenance(const uint64_t strip_uid,
+                                             const char *prop,
+                                             const bool is_agent)
+{
+  if (strip_uid == 0) {
+    return;
+  }
+  if (is_agent) {
+    BLI_fileops_strip_taint_any.store(true, std::memory_order_relaxed);
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->strip_provenance_set != nullptr)
+  {
+    gate->strip_provenance_set(strip_uid, prop, is_agent);
+  }
+}
+
+inline void BLI_angelo_copy_strip_provenance(const uint64_t src_uid, const uint64_t dst_uid)
+{
+  if (src_uid == 0 || dst_uid == 0 || src_uid == dst_uid) {
+    return;
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->strip_provenance_copy != nullptr)
+  {
+    gate->strip_provenance_copy(src_uid, dst_uid);
+  }
+}
+
+inline void BLI_angelo_note_asset_library_origin(const void *library)
+{
+  if (library == nullptr) {
+    return;
+  }
+  const bool is_agent = BLI_angelo_agent_origin_active();
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->asset_library_origin_set != nullptr)
+  {
+    gate->asset_library_origin_set(library, is_agent);
+  }
+}
+
+inline void BLI_angelo_forget_asset_library_origin(const void *library)
+{
+  if (library == nullptr) {
+    return;
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->asset_library_origin_forget != nullptr)
+  {
+    gate->asset_library_origin_forget(library);
+  }
+}
+
+inline bool BLI_angelo_id_script_originated(const unsigned int session_uid)
+{
+  if (session_uid == 0) {
+    return false;
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->id_script_originated != nullptr)
+  {
+    return gate->id_script_originated(session_uid);
+  }
+  return false;
+}
+
+inline void BLI_angelo_propagate_property_provenance(const unsigned int src_uid,
+                                                     const unsigned int dst_uid,
+                                                     const char *struct_name,
+                                                     const char *identifier,
+                                                     const char *value_str = nullptr,
+                                                     const bool force_taint = false)
+{
+  if (dst_uid == 0 || struct_name == nullptr || identifier == nullptr) {
+    return;
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->script_owner_property_propagate != nullptr)
+  {
+    gate->script_owner_property_propagate(
+        src_uid, dst_uid, struct_name, identifier, value_str, force_taint);
+  }
+}
+
+inline bool BLI_angelo_file_script_wrote(const char *filepath)
+{
+  if (filepath == nullptr || filepath[0] == '\0') {
+    return false;
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->file_script_wrote != nullptr)
+  {
+    return gate->file_script_wrote(filepath);
+  }
+  return false;
+}
+
+inline uint64_t BLI_angelo_strip_provenance_snapshot(const uint64_t strip_uid)
+{
+  if (strip_uid == 0) {
+    return 0;
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->strip_provenance_snapshot != nullptr)
+  {
+    return gate->strip_provenance_snapshot(strip_uid);
+  }
+  return 0;
+}
+
+inline void BLI_angelo_strip_provenance_restore(const uint64_t strip_uid, const uint64_t bits)
+{
+  if (strip_uid == 0 || bits == 0) {
+    return;
+  }
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->strip_provenance_restore != nullptr)
+  {
+    gate->strip_provenance_restore(strip_uid, bits);
+  }
+}
+
+inline void BLI_angelo_strip_provenance_prune(const uint64_t *keep_uids, const size_t keep_count)
+{
+  if (const BLI_FileGate *gate = BLI_fileops_gate_get();
+      gate != nullptr && gate->strip_provenance_prune != nullptr)
+  {
+    gate->strip_provenance_prune(keep_uids, keep_count);
+  }
 }
 
 int BLI_delete(const char *path, bool dir, bool recursive) ATTR_NONNULL();

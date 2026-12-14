@@ -178,12 +178,17 @@ class ANGELO_OT_studio_generate(Operator):
                 raise ValueError(n_("Connect this model's API account in AI Providers"))
             if state["kind"] == "VIDEO":
                 return self._invoke_video(context, state, model)
-            if not state["prompt"].strip() and (state["kind"] == "IMAGE" or not state["references"]):
+            from . import studio_provider_ui
+            if not state["prompt"].strip() and (
+                    state["kind"] == "IMAGE" and not studio_provider_ui.prompt_optional(state, model)
+                    or state["kind"] != "IMAGE" and not state["references"]):
                 raise ValueError(n_("Describe what you want to generate"))
             self._scope = binding_scope(model)   # The key this dialog shows and bills (start_job).
+            opts = studio_provider_ui.collect_options(state, model)
             from .studio_generation import validate_generation
-            validate_generation(model["mode"], model["id"], state["prompt"], state, state["references"])
+            validate_generation(model["mode"], model["id"], state["prompt"], opts, state["references"])
             self._snapshot = {k: state[k] for k in ("kind", "prompt", "aspect", "resolution", "quality", "background", "size", "polycount", "texture", "folder")}
+            self._snapshot["options"] = opts
             self._snapshot["references"] = [dict(r) for r in state["references"]]
             if state["kind"] == "3D":   # Its price and what is sent, as shown under Generate (studio_3d_price).
                 from . import studio_3d_price
@@ -243,7 +248,7 @@ class ANGELO_OT_studio_generate(Operator):
         if state.get("prompt_unused"):
             dialog.add(iface_("Only the image is sent: this model takes no prompt with an image."), 'INFO')
         dialog.add(iface_(media_disclosure.ONE_OUTPUT))
-        if model["mode"] == "meshy_api" and state["texture"] and not state["references"]:
+        if model["mode"] == "meshy_api" and not str(model["id"]).startswith("meshy-t3") and state["texture"] and not state["references"]:
             dialog.add(iface_("Two billable stages: geometry preview + textured refine."), 'INFO')
         if not model["verified"] and not model.get("team"):
             dialog.add(iface_("Key/model access has not been verified yet."), 'ERROR')
@@ -265,7 +270,7 @@ class ANGELO_OT_studio_generate(Operator):
                 redraw()
                 return {'FINISHED'}
             start_job(state["kind"], state["prompt"].strip(), model, folder,
-                      {k: state[k] for k in ("aspect", "resolution", "quality", "background", "size", "polycount", "texture")},
+                      state.get("options") or {k: state[k] for k in ("aspect", "resolution", "quality", "background", "size", "polycount", "texture")},
                       state["references"], price=state.get("price"), scope=self._scope)
             return {'FINISHED'}
         except (OSError, ValueError, GenerationError) as error:
@@ -307,7 +312,7 @@ def start_job(kind, prompt, model, folder, options, references, inputs=None, pri
     library()
     if len(core._jobs.active) >= 4:
         raise ValueError(n_("Four generations are already running"))
-    asset = library().add(kind, prompt, model["name"], model["connection"], folder, mode=model["mode"],
+    asset = library().add(kind, prompt, model["name"], model["connection"], folder, mode=binding.mode,
                           model_id=model["id"], options=dict(options), reference_names=[r["name"] for r in references],
                           **({"price": price} if price is not None or kind in {"VIDEO", "3D"} else {}))
     core._jobs.start(asset, binding, asset["options"], references if inputs is None else inputs)

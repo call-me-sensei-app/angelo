@@ -106,6 +106,11 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             for handle in stage.binding["writes"]:
                 original, staged = stage.originals[handle], stage.objects[handle]
                 resources = stage.changes.get(handle, set())
+                colliders = stage.binding.get("colliders")
+                if colliders is not None and colliders.is_contact_free(original) and (
+                        "modifiers" in resources or "kind:operator_run" in resources):
+                    raise ProgramError("Contact-free FLESH edit attempted to write modifiers; refusing to preserve "
+                                       "live FLESH colliders", code='INTERNAL_ERROR')
                 if resources & {"kind:transform_apply", "kind:origin_set"} and len(original.children):
                     raise ProgramError("Applying transforms or moving the origin would move this object's live children",
                                        code='UNSUPPORTED')
@@ -236,6 +241,8 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             stage_links.commit(stage, replaced, source_map)
             from .shape_key_sync import remap_staged_drivers
             remap_staged_drivers(stage, journals, new_objects, source_map, field_journal)
+            from . import v250_commit_hooks
+            v250_commit_hooks.apply(stage, self.scene, source_map, undo_journal)
             _adopt_names(replaced, field_journal)
             apply_renames(stage, field_journal)  # action_set RENAME, after names are adopted.
             owned_identities = capture_cleanup_identities(stage.owned_ids + list(stage.context.created_ids))
@@ -257,6 +264,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             from .program_identities import _repoint_lineart_collections
             _repoint_lineart_collections(stage, self.scene)
             link_new_objects(self, stage, new_objects, membership_journal, scope)
+            v250_commit_hooks.apply_post_link(stage, self.scene, undo_journal)
             self._apply_collection_intents(stage, membership_journal)
             verify_new_memberships(self, stage, new_objects)  # Exactly the staged collections, or a rollback.
             from .action_visibility import apply_intents

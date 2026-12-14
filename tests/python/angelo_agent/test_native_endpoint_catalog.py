@@ -160,6 +160,30 @@ class Listings(Case):
 
 
 class Entries(Case):
+    def test_team_adds_only_missing_astra_metadata_and_prefers_a_native_entry(self):
+        spec = provider_registry.SPECS["codex_team"]
+        self.assertTrue(endpoint_catalog.needs_catalog(spec))
+        for mode in ("codex_subscription", "codex_api"):
+            self.assertFalse(endpoint_catalog.needs_catalog(provider_registry.SPECS[mode]))
+        earlier = dict(GPT, slug="gpt-6.2-astra", tool_mode="code_mode_only", max_context_window=872000,
+                       supported_reasoning_levels=[{"effort": e} for e in ("low", "medium", "high", "xhigh", "max", "ultra")])
+        catalog = {row["slug"]: row for row in (GPT, earlier)}
+        with patch.object(endpoint_catalog, "bundled", return_value=catalog):
+            path = endpoint_catalog.write("codex", spec, self.home.name, own=True)
+            rows = self.written(path)
+            self.assertEqual(rows[1:], [GPT, earlier])
+            added = rows[0]
+            self.assertEqual(added["slug"], "gpt-6.3-astra")
+            self.assertEqual((added["tool_mode"], added["use_responses_lite"]), ("code_mode_only", True))
+            self.assertEqual(added["max_context_window"], 872000)
+            self.assertEqual([level["effort"] for level in added["supported_reasoning_levels"]],
+                             ["low", "medium", "high", "xhigh", "max"])
+            native = dict(added, max_context_window=900000)
+            catalog[native["slug"]] = native
+            self.assertIs(endpoint_catalog.entry(native["slug"], catalog), native)
+            self.assertIsNone(endpoint_catalog.write("codex", spec, self.home.name, own=True))
+            self.assertFalse(Path(path).exists(), "a native catalog replaces the previously needed override")
+
     def test_neon_s_levels_claim_no_other_model_s_default(self):
         neon = endpoint_catalog.entry("gemini-4-neon", {"gemini-4-carbon": CARBON})
         self.assertEqual(neon["default_reasoning_level"], "high")
@@ -201,6 +225,10 @@ class NonCatalogResponsesTests(Case):
         "k3": 262144,
         "grok-4.7": 500000,
         "grok-4.6": 500000,
+        "deepseek-flash": 1048576,
+        "deepseek-v4-pro": 1048576,
+        "qwen4-max": 1000000,
+        "qwen4-35b-a3b": 1000000,
     }
 
     def test_every_non_openai_responses_model_gets_matching_context_and_max_context(self):
@@ -236,7 +264,7 @@ class NonCatalogResponsesTests(Case):
                     self.assertEqual(built["truncation_policy"], {"mode": "bytes", "limit": 10000})
                     self.assertEqual([level["effort"] for level in built["supported_reasoning_levels"]],
                                      model["efforts"])
-                    self.assertEqual(built["input_modalities"], ["text", "image"])
+                    self.assertEqual(built["input_modalities"], ["text", "image"] if model["images"] else ["text"])
         self.assertEqual(seen, set(self.EXPECTED_WINDOWS))
         for other in ("gpt-6.2-sol", "gpt-6.1-sol", "gemini-4-carbon", "gemini-4-neon", "claude-opus-5-5", "unknown"):
             with self.subTest(other=other):
@@ -249,7 +277,7 @@ class NonCatalogResponsesTests(Case):
         with patch.object(endpoint_catalog.child_process, "run", runtime):
             for mode in ("minimax_api", "minimax_plan", "minimax_team",
                          "kimi_api", "kimi_code_plan", "kimi_team",
-                         "grok_api", "grok_team"):
+                         "grok_api", "grok_team", "deepseek_api", "qwen_api"):
                 with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                     command, _env = runtime_launch.codex_command(
                         "/official/codex", mode, directory, True, api_key="k-test")
@@ -267,11 +295,14 @@ class NonCatalogResponsesTests(Case):
                                      max(self.EXPECTED_WINDOWS[m] for m in expected_ids))
             self.assertEqual(runtime.calls, [], "registry Responses providers need not spawn debug models --bundled")
 
-        with tempfile.TemporaryDirectory() as directory:
+    def test_a_catalog_without_any_compatible_astra_is_left_alone(self):
+        from angelo_agent import runtime_launch
+        with patch.object(endpoint_catalog, "bundled", return_value={GPT["slug"]: GPT}), \
+                patch("angelo_agent.gateway_capabilities.request_encodings", return_value=frozenset()):
             command, _env = runtime_launch.codex_command(
-                "/official/codex", "codex_team", directory, True, api_key="k-test")
+                "/official/codex", "codex_team", self.home.name, True, api_key="k-test")
             config = dict(v.split("=", 1) for i, v in enumerate(command) if i > 0 and command[i - 1] == "-c")
-            self.assertNotIn("model_catalog_json", config, "OpenAI team models use Codex's own bundled catalog")
+            self.assertNotIn("model_catalog_json", config)
 
     def test_custom_endpoint_mapped_to_non_catalog_responses_profiles_gets_their_metadata(self):
         from angelo_agent import custom_endpoints
@@ -342,9 +373,9 @@ class NonCatalogResponsesTests(Case):
     def test_org_endpoint_mapped_gpt_row_uses_profile_window_bounded_by_runtime_max(self):
         """Mapped org-endpoint rows take their profile's window, bounded by the runtime model maximum (872K for
         gpt-6.2-astra -> 828,400 usable), while unmapped GPT rows keep Codex's unmodified baseline."""
-        from angelo_agent import custom_endpoints, endpoint_connections
+        from angelo_agent import custom_endpoints, endpoint_check_tools, endpoint_connections
         astra = {
-            "slug": "gpt-6.2-astra", "use_responses_lite": True,
+            "slug": "gpt-6.2-astra", "use_responses_lite": True, "tool_mode": "code_mode_only",
             "context_window": 272000, "max_context_window": 872000, "effective_context_window_percent": 95,
             "truncation_policy": {"mode": "tokens", "limit": 10000},
         }
@@ -359,6 +390,7 @@ class NonCatalogResponsesTests(Case):
             "models": [
                 {"id": "gpt-5.6-sol", "format": "openai-responses"},
                 {"id": "corp-astra", "format": "openai-responses", "profile": "gpt-6.2-astra"},
+                {"id": "corp-new", "format": "openai-responses", "profile": "gpt-6.3-astra"},
                 {"id": "corp-m4", "format": "openai-responses", "profile": "MiniMax-M4"},
             ],
         })
@@ -370,6 +402,11 @@ class NonCatalogResponsesTests(Case):
 
         path = endpoint_catalog.write("codex", spec, self.home.name, fake_runtime, wire=None, own=False)
         written = {m["slug"]: m for m in self.written(path)}
+        self.assertEqual(written["corp-new"]["context_window"], 872000)
+        self.assertEqual(written["corp-new"]["tool_mode"], "code_mode_only")
+        shapes = endpoint_check_tools.shapes(org_ep, {astra["slug"]: astra})
+        self.assertEqual(shapes["corp-new"], (endpoint_check_tools.CUSTOM, True))
+        self.assertEqual(shapes["gpt-5.6-sol"], endpoint_check_tools.PLAIN)
         # Mapped GPT: profile 922,000 bounded by runtime max_context_window 872,000 -> 828,400 usable.
         self.assertEqual(written["corp-astra"]["context_window"], 872000)
         self.assertEqual(written["corp-astra"]["max_context_window"], 872000)

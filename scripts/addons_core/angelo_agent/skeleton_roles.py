@@ -166,14 +166,24 @@ def joint_ends(rig, view):
     near = max(0.002 * float(np.ptp(heads, axis=0).max()), 1e-9)   # a child on the bone's own joint says nothing
     for i in view.bones:
         kids = [c for c in view.children[i] if float(np.linalg.norm(rig.heads[c] - rig.heads[i])) > near]
+        parent = view.parent[i]
         if kids:   # the child that carries the chain on (a VRM thigh's skirt bones are leaves); fingers tie
             sizes = {c: len(view.subtree(c)) for c in kids}
-            kids = [c for c in kids if sizes[c] == max(sizes.values())]
-            end = np.mean(rig.heads[kids], axis=0)
-            if float(np.linalg.norm(end - rig.heads[i])) > near:
-                ends[i] = end
-                continue
-        parent = view.parent[i]
+            top_size = max(sizes.values())
+            kids = [c for c in kids if sizes[c] == top_size]
+            if top_size == 1 and len(kids) > 1 and parent >= 0:
+                inc = _unit(rig.heads[i] - rig.heads[parent])
+                if inc is not None:
+                    scores = {c: float(inc @ _unit(rig.heads[c] - rig.heads[i], np.zeros(3))) for c in kids}
+                    best = max(scores.values())
+                    # Off-axis leaf accessories (eyes, jaw on a head) don't define the parent's bone direction;
+                    # among collinear leaves (thumb + middle tip), keep those continuing along the parent.
+                    kids = [] if best < math.cos(math.radians(30.0)) else [c for c in kids if scores[c] >= best - 0.04]
+            if kids:
+                end = np.mean(rig.heads[kids], axis=0)
+                if float(np.linalg.norm(end - rig.heads[i])) > near:
+                    ends[i] = end
+                    continue
         if parent >= 0:
             limit = 2.0 * float(np.linalg.norm(rig.heads[i] - rig.heads[parent]))
             segment = rig.tails[i] - rig.heads[i]

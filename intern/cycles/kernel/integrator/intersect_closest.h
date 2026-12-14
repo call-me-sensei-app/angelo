@@ -469,7 +469,7 @@ ccl_device void integrator_intersect_closest(KernelGlobals kg,
 
 #ifdef __MNEE__
   /* Path culling logic for MNEE (removes fireflies at the cost of bias) */
-  if (kernel_data.integrator.use_caustics) {
+  if (kernel_data.integrator.use_caustics && (kernel_data.kernel_features & KERNEL_FEATURE_MNEE)) {
     /* The following firefly removal mechanism works by culling light connections when
      * a ray comes from a caustic caster directly after bouncing off a different caustic
      * receiver */

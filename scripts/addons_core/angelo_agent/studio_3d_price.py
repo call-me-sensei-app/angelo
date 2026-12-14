@@ -64,6 +64,8 @@ def price_line(state, model):
 def count_note(model):
     """What the polygon count means for ``model`` when it is only a target the model may exceed, else ""."""
     from . import fal_3d
+    if model and str(model.get("id", "")).startswith("meshy-t3"):
+        return iface_("Meshy T3 outputs clean quad topology (100–15,000 quads) in one generation.")
     if model and fal_3d.MODELS.get(model.get("id"), {}).get("polycount_target"):
         return iface_("This model treats the count as a target and may return more triangles where the shape needs it.")
     return ""

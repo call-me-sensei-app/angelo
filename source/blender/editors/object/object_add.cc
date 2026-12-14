@@ -2619,6 +2619,7 @@ static wmOperatorStatus object_delete_exec(bContext *C, wmOperator *op)
   const bool confirm = op->flag & OP_IS_INVOKE;
   uint changed_count = 0;
   uint tagged_count = 0;
+  bool has_unlinked_only = false;
 
   if (CTX_data_edit_object(C)) {
     return OPERATOR_CANCELLED;
@@ -2748,6 +2749,7 @@ static wmOperatorStatus object_delete_exec(bContext *C, wmOperator *op)
     else {
       /* Object is used in multiple scenes. Delete the object from the current scene only. */
       base_free_and_unlink_no_indirect_check(bmain, scene, ob);
+      has_unlinked_only = true;
       changed_count += 1;
     }
   };
@@ -2799,7 +2801,12 @@ static wmOperatorStatus object_delete_exec(bContext *C, wmOperator *op)
     if (scene->id.tag & ID_TAG_DOIT) {
       scene->id.tag &= ~ID_TAG_DOIT;
 
-      DEG_relations_tag_update(bmain);
+      if (has_unlinked_only) {
+        DEG_relations_tag_update(bmain);
+      }
+      else {
+        DEG_relations_tag_update_for_deleted_ids(bmain);
+      }
 
       DEG_id_tag_update(&scene->id, ID_RECALC_SELECT);
       WM_event_add_notifier(C, NC_SCENE | ND_OB_ACTIVE, scene);

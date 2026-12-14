@@ -65,6 +65,9 @@ def _namespace(controllers, records=None):
             "worker_consent_lead": SimpleNamespace(changed=lambda: None),
             "preferences_ui": SimpleNamespace(redraw=lambda: None), "RuntimeError": RuntimeError, "Text": str,
             "gemini_subscription": gemini_subscription,
+            "is_mcp": lambda mode: False,
+            "mcp_sessions": SimpleNamespace(forget=lambda identity, folder: None),
+            "connection_directory": lambda: "",
             "n_": str}
 
 

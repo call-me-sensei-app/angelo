@@ -109,6 +109,11 @@ def selection_section(window, view_layer):
         section["edit"] = {"vertices": mesh.total_vert_sel, "edges": mesh.total_edge_sel,
                            "faces": mesh.total_face_sel,
                            "select_mode": list(window.scene.tool_settings.mesh_select_mode)}
+    if active is not None:
+        from .scene_read_fields import v250_object_markers
+        markers = v250_object_markers(active)
+        if markers:
+            section["v250"] = markers
     return section
 
 
@@ -148,13 +153,18 @@ def viewport_section(window):
 
 def scene_section(window, scene, view_layer):
     camera, screen = scene.camera, window.screen
-    return {"scene": scene.name, "view_layer": getattr(view_layer, "name", None), "frame": scene.frame_current,
-            "range": [scene.frame_start, scene.frame_end],
-            "preview_range": [scene.frame_preview_start, scene.frame_preview_end] if scene.use_preview_range else None,
-            "fps": round(scene.render.fps / (scene.render.fps_base or 1.0), 3),
-            "playing": bool(screen.is_animation_playing) if screen is not None else None,
-            "camera": getattr(camera, "name", None), "unit_system": scene.unit_settings.system,
-            "unit_scale": round(float(scene.unit_settings.scale_length), 6)}
+    section = {"scene": scene.name, "view_layer": getattr(view_layer, "name", None), "frame": scene.frame_current,
+               "range": [scene.frame_start, scene.frame_end],
+               "preview_range": [scene.frame_preview_start, scene.frame_preview_end] if scene.use_preview_range else None,
+               "fps": round(scene.render.fps / (scene.render.fps_base or 1.0), 3),
+               "playing": bool(screen.is_animation_playing) if screen is not None else None,
+               "camera": getattr(camera, "name", None), "unit_system": scene.unit_settings.system,
+               "unit_scale": round(float(scene.unit_settings.scale_length), 6)}
+    from .scene_read_fields import v250_scene_summary
+    v250 = v250_scene_summary(scene)
+    if v250:
+        section["v250"] = v250
+    return section
 
 
 def render_section(scene):

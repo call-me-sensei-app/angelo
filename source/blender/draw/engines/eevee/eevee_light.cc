@@ -575,6 +575,19 @@ void LightModule::end_sync()
   debug_pass_sync();
 }
 
+void LightModule::retained_sync_view()
+{
+  /* Repack updated light shadow tilemap metadata (e.g., sun clipmap origin shifted on camera
+   * orbit) without discarding lights or rebuilding culling passes. */
+  int sun_lights_idx = 0;
+  int local_lights_idx = sun_lights_len_;
+  for (const Light &light : light_map_.values()) {
+    int dst_idx = is_sun_light(light.type) ? sun_lights_idx++ : local_lights_idx++;
+    light_buf_[dst_idx] = light;
+  }
+  light_buf_.push_update();
+}
+
 void LightModule::shape_display_pass_sync()
 {
   shape_display_ps_.init();

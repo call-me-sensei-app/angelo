@@ -62,6 +62,12 @@ class SigninReconnectTests(unittest.TestCase):
                             connection_settings=lambda mode, record: {'connection_id': record['id'],
                                 'reuse_codex_login': record['reuse_native'], 'auth_directory': self.scratch.name},
                             state_directory=lambda: self.scratch.name, preferences_ui=NS(redraw=mock.Mock()),
+                            report_refusal=lambda _op: None,
+                            connection_in_use=lambda cid: any(
+                                (c.busy and c.state.get('connection_id') == cid)
+                                or any(job.connection_id == cid for job in c.delegate_jobs.values())
+                                for c in self.ui._controllers.values()
+                            ),
                             rpt_=lambda text: text, error_message=str)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[operator], type_ignores=[])),
                      str(ADDON / 'ui.py'), 'exec'), self.globals)

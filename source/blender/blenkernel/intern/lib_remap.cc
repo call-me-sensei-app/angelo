@@ -85,6 +85,13 @@ struct IDRemap {
   /** The ID in which we are replacing old_id by new_id usages. */
   ID *id_owner;
   int flag;
+  /**
+   * Angelo: set when any surviving datablock clears a pointer to nullptr outside ordinary
+   * collection/view-layer hierarchy and UI links (e.g. IDProperty, disabled modifier, node
+   * socket, Scene::camera, parent/constraint/driver target). Forces a full depsgraph rebuild so
+   * no surviving evaluated `id_cow` can retain a dangling pointer to a freed `id_cow`.
+   */
+  bool has_non_hierarchy_null_remap = false;
 };
 
 /* IDRemap->flag enums defined in BKE_lib.h */
@@ -192,6 +199,17 @@ static void foreach_libblock_remap_callback_apply(ID *id_owner,
         id_ptr == reinterpret_cast<ID **>(&id_cast<Object *>(id_self)->instance_collection))))
   {
     remap_changed_links().add({id_self, new_id});
+  }
+
+  if (new_id == nullptr && new_id != old_id && id_remap_data->type == ID_REMAP_TYPE_REMAP) {
+    const short self_type = GS(id_self->name);
+    const bool is_expected_hierarchy_or_ui_unlink =
+        (self_type == ID_GR && (cb_flag & IDWALK_CB_OVERRIDE_LIBRARY_HIERARCHY_DEFAULT) != 0) ||
+        (self_type == ID_SCE && (cb_flag & IDWALK_CB_DIRECT_WEAK_LINK) != 0) ||
+        ELEM(self_type, ID_SCR, ID_WS, ID_WM);
+    if (!is_expected_hierarchy_or_ui_unlink) {
+      id_remap_data->has_non_hierarchy_null_remap = true;
+    }
   }
 
   /* Angelo: a pointer changed in place, with or without an undo step of its own; memfile undo
@@ -676,8 +694,12 @@ static void libblock_remap_reset_remapping_status_fn(ID *old_id, ID *new_id)
  * \param id_remapper: the `old_id` -> `new_id` mappings to apply.
  * \param remap_flags: combination of #ID_REMAP_* flags.
  */
-static void libblock_remap_data(
-    Main *bmain, ID *id, eIDRemapType remap_type, IDRemapper &id_remapper, const int remap_flags)
+static void libblock_remap_data(Main *bmain,
+                                ID *id,
+                                eIDRemapType remap_type,
+                                IDRemapper &id_remapper,
+                                const int remap_flags,
+                                bool *r_has_non_hierarchy_null_remap = nullptr)
 {
   IDRemap id_remap_data = {
       /*type*/ remap_type,
@@ -685,6 +707,7 @@ static void libblock_remap_data(
       /*id_remapper*/ id_remapper,
       /*id_owner*/ nullptr,
       /*flag*/ remap_flags,
+      /*has_non_hierarchy_null_remap*/ false,
   };
 
   const bool include_ui = (remap_flags & ID_REMAP_FORCE_UI_POINTERS) != 0;
@@ -745,6 +768,9 @@ static void libblock_remap_data(
   /* Angelo: every remap and relink comes through here and may rewrite any object's instance
    * collection (#CollectionRuntime::shown). */
   BKE_collection_instancing_changed();
+  if (r_has_non_hierarchy_null_remap != nullptr) {
+    *r_has_non_hierarchy_null_remap = id_remap_data.has_non_hierarchy_null_remap;
+  }
 }
 
 static void libblock_remap_foreach_idpair(ID *old_id,
@@ -875,7 +901,13 @@ void BKE_libblock_remap_multiple_locked(Main *bmain, IDRemapper &mappings, const
   /* Clear after any bake drain (which unlocks Main to join the worker) so nested teardown remaps
    * cannot leave stale links in the set consumed by this remap's instancing-cycle repair. */
   remap_changed_links_clear();
-  libblock_remap_data(bmain, nullptr, ID_REMAP_TYPE_REMAP, mappings, remap_flags);
+  bool has_non_hierarchy_null_remap = false;
+  libblock_remap_data(bmain,
+                      nullptr,
+                      ID_REMAP_TYPE_REMAP,
+                      mappings,
+                      remap_flags,
+                      &has_non_hierarchy_null_remap);
 
   /* Perform collection cleanup and sync once for the entire remap batch before per-ID postprocess
    * (and before node-tree updates unlock Main), avoiding O(K * C) redundant collection resyncs.
@@ -1004,8 +1036,28 @@ void BKE_libblock_remap_multiple_locked(Main *bmain, IDRemapper &mappings, const
     BKE_main_collection_sync_remap(bmain);
   }
   /* Tag depsgraph relations once before per-ID node-tree updates unlock Main so reentrant
-   * callbacks see tagged relations; also keep the final tag after all callbacks finish. */
-  DEG_relations_tag_update(bmain);
+   * callbacks see tagged relations; also keep the final tag after all callbacks finish.
+   * For pure deletion remaps (all changing pairs map to nullptr without skip flags), carry
+   * removed IDs to depsgraphs so standalone deletions can update incrementally without a full
+   * graph rebuild. */
+  const bool is_pure_deletion_remap =
+      !has_non_hierarchy_null_remap && all_pairs_deleted && changed_pairs_num > 0 &&
+      (remap_flags & ID_REMAP_INTERNAL_DELETION_BATCH) != 0 &&
+      (remap_flags & (ID_REMAP_SKIP_NEVER_NULL_USAGE | ID_REMAP_SKIP_INDIRECT_USAGE |
+                      ID_REMAP_SKIP_OVERRIDE_LIBRARY | ID_REMAP_SKIP_UPDATE_TAGGING)) == 0;
+  if (is_pure_deletion_remap) {
+    Vector<DEGRemovedID> removed_ids;
+    removed_ids.reserve(changed_pairs_num);
+    mappings.iter([&](ID *old_id, ID *new_id) {
+      if (old_id != nullptr && new_id == nullptr) {
+        removed_ids.append({old_id, old_id->session_uid, static_cast<short>(GS(old_id->name))});
+      }
+    });
+    DEG_relations_tag_ids_removed(bmain, removed_ids);
+  }
+  else {
+    DEG_relations_tag_update(bmain);
+  }
 
   /* Angelo: in a deletion of two or more objects (every pair that changes anything has a null
    * destination) when meta-balls exist in Main, the meta-ball basis update of the removed objects
@@ -1041,8 +1093,13 @@ void BKE_libblock_remap_multiple_locked(Main *bmain, IDRemapper &mappings, const
     remap_editor_id_reference_cb(mappings);
   }
 
-  /* Full rebuild of DEG! */
-  DEG_relations_tag_update(bmain);
+  if (is_pure_deletion_remap) {
+    DEG_relations_tag_update_for_deleted_ids(bmain);
+  }
+  else {
+    /* Full rebuild of DEG! */
+    DEG_relations_tag_update(bmain);
+  }
 }
 
 void BKE_libblock_remap_multiple_raw(Main *bmain, IDRemapper &mappings, const int remap_flags)
@@ -1281,6 +1338,15 @@ void BKE_libblock_relink_multiple(Main *bmain,
       }
       if (need_collection_sync) {
         BKE_main_collection_sync_remap(bmain);
+      }
+
+      if ((remap_flags & ID_REMAP_INTERNAL_DELETION_BATCH) != 0 &&
+          (remap_flags & ID_REMAP_SKIP_USER_CLEAR) != 0 && !need_collection_sync)
+      {
+        /* Deletion cleanup pass (called exclusively by #id_delete on already-removed IDs):
+         * preserve incremental removal mode if no earlier call requested a full rebuild. */
+        DEG_relations_tag_update_for_deleted_ids(bmain);
+        return;
       }
 
       break;

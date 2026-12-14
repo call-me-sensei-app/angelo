@@ -38,6 +38,7 @@ optional and false when omitted; ``reply`` is optional for an edit.
 """
 
 import copy
+import functools
 import json
 
 from .generic_settings import TYPE_PATTERN as GENERIC_TYPE_PATTERN
@@ -80,6 +81,16 @@ def _check_kind(variant):
     return kind + ":" + properties["type"]["const"] if kind == "modifier" else kind
 
 
+def _clone_json(value):
+    if isinstance(value, dict):
+        return {k: _clone_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_json(item) for item in value]
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    return copy.deepcopy(value)
+
+
 def model_schema(node):
     """Return a constraint-equivalent copy without redundant keywords.
 
@@ -94,7 +105,7 @@ def model_schema(node):
     result = {}
     for key, value in node.items():
         if key in ("enum", "const", "default", "examples"):
-            result[key] = copy.deepcopy(value)
+            result[key] = _clone_json(value)
         elif key == "properties" and isinstance(value, dict):
             result[key] = {name: model_schema(child) for name, child in value.items()}
         else:
@@ -299,8 +310,20 @@ def plan_document(tools, allowed=None, core=PLAN_CORE_ACTIONS):
     return schema
 
 
+@functools.lru_cache(maxsize=256)
+def _exact_json(serialized):
+    schema = compact_schema(model_schema(json.loads(serialized)), min_shared_bytes=PLAN_MIN_SHARED_BYTES)
+    return json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+
+
 def _exact(schema):
-    return compact_schema(model_schema(schema))
+    serialized = json.dumps(schema, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return json.loads(_exact_json(serialized))
+
+
+def clear_caches():
+    """Clear bounded exact-schema lookup caches (called on add-on unregister)."""
+    _exact_json.cache_clear()
 
 
 def lookup(family, names, hidden=frozenset(), features_available=None, engines=None, see=None):
@@ -327,9 +350,9 @@ def lookup(family, names, hidden=frozenset(), features_available=None, engines=N
         if guidance:
             result["guidance"] = guidance
     elif family == "ACTIONS":
-        from .action_catalog import catalog
+        from .action_catalog import catalog_meta
         found = [name for name in names if name in ACTION_SCHEMAS]
-        result = {"actions": [dict(catalog(kind), parameters=_exact(ACTION_SCHEMAS[kind])) for kind in found]}
+        result = {"actions": [dict(catalog_meta(kind), parameters=_exact(ACTION_SCHEMAS[kind])) for kind in found]}
     elif family == "CHECKS":
         # "modifier" names every modifier check variant; "modifier:BEVEL" one of them.
         variants = {_check_kind(variant): variant for variant in CHECK_VARIANTS}
@@ -421,80 +444,6 @@ def deferred_references(operations, core=PLAN_CORE_ACTIONS, modifiers=PLAN_CORE_
             (("TOOLS", tools), ("ACTIONS", actions), ("CHECKS", checks)) if values}
 
 
-class PlanRejected(ValueError):
-    """The host rejected a typed plan before any operation ran, after its correction rounds."""
-
-
-def _correction_schemas(operations, core=PLAN_CORE_ACTIONS, modifiers=PLAN_CORE_MODIFIERS):
-    """Exact feedback for deferred references and invalid parameters, never execution authority."""
-    from .action_catalog import catalog
-    bounded = []
-    # Match the existing plan (64), program (32) and authored-check (32) limits, even for malformed input.
-    for operation in operations[:64] if isinstance(operations, list) else ():
-        if not isinstance(operation, dict) or not isinstance(operation.get("tool"), str):
-            continue
-        arguments = operation.get("arguments")
-        fields = {key: arguments[key][:MAX_OPERATIONS] for key in ("operations", "checks", "expected_checks")
-                  if isinstance(arguments, dict) and isinstance(arguments.get(key), list)}
-        bounded.append({"tool": operation["tool"], "arguments": fields})
-    references = deferred_references(bounded, core, modifiers)
-    actions, submitted_types = set(references.get("ACTIONS", ())), {}
-    for operation in bounded:
-        if operation["tool"] != "angelo_scene_program":
-            continue
-        for item in operation["arguments"].get("operations", ()):
-            if not isinstance(item, dict) or not isinstance(item.get("kind"), str):
-                continue
-            kind, parameters = item["kind"], item.get("parameters")
-            if kind not in ACTION_SCHEMAS:
-                continue
-            if kind in MODIFIER_KINDS:
-                subtype = parameters.get("type") if isinstance(parameters, dict) else None
-                if not isinstance(subtype, str) or subtype not in MODIFIER_SETTINGS:
-                    submitted_types[kind] = None  # Unknown/missing type needs the complete fallback schema.
-                elif submitted_types.setdefault(kind, set()) is not None:
-                    submitted_types[kind].add(subtype)
-            try:
-                _validate(parameters, ACTION_SCHEMAS[kind], "operation.parameters")
-            except (ValueError, TypeError, RecursionError):
-                actions.add(kind)
-    schemas = {family: lookup(family, names) for family, names in references.items() if family != "ACTIONS"}
-    if actions:
-        entries = []
-        for kind in sorted(actions)[:MAX_LOOKUP_NAMES]:
-            schema, selected = ACTION_SCHEMAS[kind], submitted_types.get(kind)
-            if selected:
-                variants = [variant for variant in schema["oneOf"]
-                            if variant["properties"]["type"].get("const") in selected]
-                schema = variants[0] if len(variants) == 1 else {"oneOf": variants}
-            entries.append(dict(catalog(kind), parameters=_exact(schema)))
-        schemas["ACTIONS"] = {"actions": entries}
-    return schemas
-
-
-def deferred_schemas(name, arguments, core=PLAN_CORE_ACTIONS):
-    """Exact correction schemas for one rejected call ({} if none); ``core``: the kinds its model reads exactly."""
-    return _correction_schemas([{"tool": name, "arguments": arguments}], core)
-
-def rejection_prompt(problems, operations, core=PLAN_CORE_ACTIONS, modifiers=PLAN_CORE_MODIFIERS):
-    """The next round's prompt after the host rejected a plan before running it."""
-    schemas = _correction_schemas(operations, core, modifiers)
-    text = ("The host rejected your last plan before running any of its operations; nothing changed. "
-            "Fix these problems and submit a corrected plan:\n" + "\n".join(problems))
-    if schemas:
-        text += ("\nExact schemas of deferred references and invalid action parameters "
-                 "(these, not the generic plan variants, are what the host validates):\n"
-                 + json.dumps(schemas, separators=(",", ":")))
-    return text
-
-
-def staged_rejection_prompt(problem, operations, core=PLAN_CORE_ACTIONS, modifiers=PLAN_CORE_MODIFIERS):
-    """The next round's prompt after a plan stopped before any live change (on its stage or at dispatch)."""
-    text = ("The host stopped your last plan before it changed the scene; nothing changed. Fix this and "
-            "submit a corrected plan (it is approved again):\n" + problem)
-    schemas = {family: lookup(family, names)
-               for family, names in deferred_references(operations, core, modifiers).items()}
-    if schemas:
-        text += ("\nExact schemas of the deferred tools, action kinds and checks it used:\n"
-                 + json.dumps(schemas, separators=(",", ":")))
-    return text
+from .plan_schema_corrections import (
+    PlanRejected, _correction_schemas, deferred_schemas, rejection_prompt, staged_rejection_prompt,
+)

@@ -40,8 +40,8 @@ _PATTERNS = (
                 r"|payment required|\b402\b|billing"),
     ("context", r"context (?:length|window)|maximum context|prompt is too long|too many tokens|context_length_exceeded"
                 r"|input (?:is )?too long|exceeds the (?:model's )?(?:maximum|context)|conversation is too long"),
-    # The provider refused the reasoning items a previous model of this chat left (a model switch): its own kind, so
-    # the card says what to do instead of "Something went wrong" (2026-12-07).
+    # The provider refused reasoning items left by a previous model after a model switch: actionable card instead of
+    # the generic failure title.
     ("switched", r"invalid[ _-]?encrypted[ _-]?reasoning|encrypted[ _-]?content[^.]{0,40}(?:invalid|rejected)"),
     ("model", r"model[^.\n]{0,60}(?:not found|not available|unavailable|not supported|does not exist|doesn't exist"
               r"|is not accessible)|model_not_found|(?:unsupported|unknown|invalid) model"

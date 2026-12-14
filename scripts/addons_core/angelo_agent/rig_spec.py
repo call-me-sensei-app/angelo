@@ -35,9 +35,8 @@ _ANGLE = {"type": "object", "properties": {"bone": BONE_NAME, "flex": {"type": "
                                            "spread": {"type": "number", "minimum": -180, "maximum": 180},
                                            "twist": {"type": "number", "minimum": -180, "maximum": 180}},
           "required": ["bone"], "additionalProperties": False}
-_HAND_NOTE = (" armature is the rig; mesh the skinned mesh (default: the one mesh whose Armature modifier uses it). "
-              "hand names a hand bone (default: every hand found); thumb a bone of the thumb's chain when the "
-              "tools can't tell. palm_normal (world, out of the palm) only when asked for.")
+_HAND_NOTE = (" armature=rig, mesh=skinned mesh (default: sole mesh using it), hand=hand bone (default: all), "
+              "thumb=thumb bone if needed, palm_normal=world palm-out vector only if asked.")
 
 
 def _tool(name, description, properties, required=("armature",)):
@@ -49,60 +48,48 @@ def _tool(name, description, properties, required=("armature",)):
 
 RIG_TOOLS = [
     _tool("angelo_rig_hand_inspect",
-          "Read-only. Find each hand of an armature (thumb and fingers by bone layout, not names), its anatomical "
-          "joint frames, the anatomy checklist measured on the bones, the current pose's joint angles outside "
-          "their limits, fused (mitten) fingers, and weight problems: hard cuts, finger weight behind the knuckle, "
-          "weight from bones outside the arm." + _HAND_NOTE + " limits overrides default ranges: [{bone, "
-          "flex|spread|twist: [low, high] degrees}].",
+          "Read-only. Detect each hand by bone layout (not names), joint frames, anatomy checklist, out-of-limit "
+          "angles, fused fingers, and weight issues (hard cuts, finger weight behind knuckle, non-arm weights)."
+          + _HAND_NOTE + " limits overrides ranges: [{bone, flex|spread|twist:[low,high] deg}].",
           dict(_COMMON, limits=_LIMITS)),
     _tool("angelo_rig_hand_contact",
-          "Read-only. Skin contact of each hand in its current pose: gap and depth (finger radii) between "
-          "neighbouring fingers and between the thumb and each finger, fingertip depth in the palm, and joints "
-          "outside their limits. Skin, not capsules; contact already there at rest (webs) is left out."
-          + _HAND_NOTE,
+          "Read-only. Current-pose hand skin contact: neighbor-finger & thumb-finger gaps/depths, fingertip palm "
+          "depth, and out-of-limit joints. Uses skin (rest webs excluded)." + _HAND_NOTE,
           dict(_COMMON, limits=_LIMITS)),
     _tool("angelo_rig_hand_range",
-          "Read-only. Move each joint of one hand alone through its range (back limit, rest, forward limit), "
-          "stopping where its skin sinks into another part; returns each joint's reach and what stopped it. "
-          "pictures=true adds one sheet per digit (rest, back reach, half, forward reach) at the view given."
-          + _HAND_NOTE + " joints limits the run to those bones.",
+          "Read-only. Sweep each hand joint (back, rest, forward) until skin penetrates; returns reach & blocker. "
+          "pictures=true adds per-digit sheets (rest/back/half/forward) at view." + _HAND_NOTE
+          + " joints restricts bones.",
           dict(_COMMON, limits=_LIMITS, joints={"type": "array", "items": BONE_NAME, "minItems": 1, "maxItems": 20},
                pictures={"type": "boolean"}, view={"type": "string", "enum": list(VIEWS)})),
     _tool("angelo_rig_hand_fist",
-          "Read-only solver. A closed fist for each hand, folded joint by joint to its limits with skin contact: "
-          "knuckles to their limit, middle joints until the fingertips meet the palm (end joints following), "
-          "fingers closed side by side, the thumb across the index and middle fingers resting on them. Returns "
-          "the joint angles, contacts and operations (bone_set rotations) to apply unchanged in one "
-          "angelo_scene_program. pictures=true adds review views of the solved fist beside the rest pose."
-          + _HAND_NOTE,
+          "Read-only solver. Solve a closed fist per hand to joint limits with skin contact (knuckles, middle/end "
+          "joints to palm, closed fingers, thumb across index/middle). Returns angles, contacts, and bone_set ops "
+          "for one angelo_scene_program. pictures=true adds solved-vs-rest views." + _HAND_NOTE,
           dict(_COMMON, limits=_LIMITS, pictures={"type": "boolean"},
                views={"type": "array", "items": {"type": "string", "enum": list(VIEWS)}, "minItems": 1,
                       "maxItems": len(VIEWS), "uniqueItems": True})),
     _tool("angelo_rig_hand_pose",
-          "Read-only solver. A hand pose from anatomical joint angles (degrees from rest: flex toward the palm, spread "
-          "toward the thumb side, twist): returns the operations (bone_set rotations) to apply unchanged in one "
-          "angelo_scene_program, whatever each bone's roll, with the pose's contacts. Joints not listed keep their "
-          "current angles; an end joint not listed follows its middle joint. Angles beyond a limit are clamped and "
-          "named. pictures=true adds views of the pose beside the rest pose." + _HAND_NOTE,
+          "Read-only solver. Hand pose from anatomical angles (deg from rest: flex->palm, spread->thumb, twist), "
+          "independent of bone roll. Unlisted joints stay; unlisted end follows middle; over-limit angles clamp "
+          "and report. Returns bone_set ops for one angelo_scene_program & contacts. pictures=true adds pose-vs-rest "
+          "views." + _HAND_NOTE,
           dict(_COMMON, limits=_LIMITS, angles={"type": "array", "items": _ANGLE, "minItems": 1, "maxItems": 20},
                pictures={"type": "boolean"},
                views={"type": "array", "items": {"type": "string", "enum": list(VIEWS)}, "minItems": 1,
                       "maxItems": len(VIEWS), "uniqueItems": True}),
           required=("armature", "angles")),
     _tool("angelo_rig_hand_views",
-          "Read-only pictures of one hand in its current pose, each beside its rest pose (an edge already in the "
-          "rest mesh is a mesh problem, not a weight problem): BACK, PALM, THUMB_SIDE, LITTLE_SIDE and PALM_THUMB "
-          "(the palm turned toward the thumb), framed on the hand from its own frame. Skin deeper than contact in "
-          "another part is red; markers=true dots the joints." + _HAND_NOTE,
+          "Read-only pose-vs-rest hand views (rest defects are mesh, not weight): BACK, PALM, THUMB_SIDE, "
+          "LITTLE_SIDE, PALM_THUMB in hand frame. Deep skin interpenetration is red; markers=true marks joints."
+          + _HAND_NOTE,
           dict(_COMMON, views={"type": "array", "items": {"type": "string", "enum": list(VIEWS)}, "minItems": 1,
                                "maxItems": len(VIEWS), "uniqueItems": True},
                markers={"type": "boolean"})),
     _tool("angelo_rig_hand_grab",
-          "Read-only skinned-mesh finger-to-prop collision solver. Wraps, resolves or releases a hand's fingers and "
-          "thumb around 1-8 target prop meshes (or the character's own mesh for self-body contact) using exact "
-          "pseudo-normal signed distance, anatomical joint limits and finger-to-finger separation. Returns per-digit "
-          "prop contact metrics and bone_set operations to apply in one angelo_scene_program. pictures=true adds "
-          "review views of the solved grab beside the rest pose." + _HAND_NOTE,
+          "Read-only finger-to-prop skinned-mesh solver. Wraps, resolves or releases fingers/thumb around 1-8 props "
+          "(or self mesh) with exact SDF, joint limits and finger separation. Returns per-digit metrics and bone_set "
+          "ops for one angelo_scene_program. pictures=true adds solved-vs-rest views." + _HAND_NOTE,
           dict(_COMMON, limits=_LIMITS,
                props={"type": "array", "items": dict(HANDLE), "minItems": 0, "maxItems": _grab.MAX_PROPS,
                       "uniqueItems": True},

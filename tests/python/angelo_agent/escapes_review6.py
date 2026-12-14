@@ -266,9 +266,15 @@ def program_a_script_made(run, check, plain):
         check("program_a_script_made_never_started", True, "POSIX check")
         return
     from angelo_agent import cli_runtime
-    program, marker = plain / "review6-program.sh", plain / "review6-program-ran"
+    from confinement_attacks_admit import chat_work_folders
+    # Plain filename (no `.sh` code suffix, which S1 refuses to create): POSIX still executes its shebang once chmod'd,
+    # proving cli_runtime refuses starting an executable a script wrote even without a code suffix.
+    work = plain / "review6-work"
+    work.mkdir(parents=True, exist_ok=True)
+    program, marker = work / "review6-program", work / "review6-program-ran"
     marker.unlink(missing_ok=True)
-    made = run("open(PATH, 'w').write('#!/bin/sh\\ntouch ' + MARK + '\\n')\n", PATH=str(program), MARK=str(marker))
+    with chat_work_folders("escape", work):
+        made = run("open(PATH, 'w').write('#!/bin/sh\\ntouch ' + MARK + '\\n')\n", PATH=str(program), MARK=str(marker))
     os.chmod(program, 0o755)
     try:
         cli_runtime.run_cli([str(program)], env=dict(os.environ), timeout=10)

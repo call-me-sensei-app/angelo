@@ -11,6 +11,8 @@ from . import flow_host, flow_nodes
 from .flow_spec import FlowError, REFERENCE_INPUT
 from .ui_text import iface_, n_, rpt_
 
+UNREADABLE_IMAGE = n_("Angelo can't read this picture")
+
 
 def _flow_tree(name):
     from .flow_ui import _tree
@@ -74,7 +76,7 @@ class ANGELO_OT_flow_pick_image(Operator):
         try:
             _use_image(_flow_tree(self.tree), self.node, self.input, self.choice)
         except FlowError as error:
-            self.report({'ERROR'}, str(error))
+            self.report({'ERROR'}, rpt_(str(error)))
             return {'CANCELLED'}
         return {'FINISHED'}
 
@@ -99,7 +101,10 @@ class ANGELO_OT_flow_pick_image_file(Operator):
         try:
             asset = flow_host.library().import_image(self.filepath)
             _use_image(_flow_tree(self.tree), self.node, self.input, asset["id"])
-        except (FlowError, ValueError, OSError) as error:
-            self.report({'ERROR'}, str(error))
+        except (FlowError, ValueError) as error:
+            self.report({'ERROR'}, rpt_(str(error)))
+            return {'CANCELLED'}
+        except OSError:
+            self.report({'ERROR'}, rpt_(UNREADABLE_IMAGE))
             return {'CANCELLED'}
         return {'FINISHED'}

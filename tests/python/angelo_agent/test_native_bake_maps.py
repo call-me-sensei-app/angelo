@@ -256,6 +256,68 @@ class CardAndTextTests(unittest.TestCase):
         self.assertTrue(lines[-1].startswith("Bakes into temporary images"))
         self.assertEqual(bake_maps_text.title(facts), "Bake the texture set of Crate")
 
+    def test_fill_missed_texels_heals_interior_ray_misses_without_mutating_wrote(self):
+        color = numpy.zeros((24, 24, 3), dtype=numpy.float32)
+        weight = numpy.zeros((24, 24, 1), dtype=numpy.float32)
+        wrote = numpy.zeros((24, 24), dtype=bool)
+        wrote[2:14, 2:14] = True
+        wrote[6:10, 6:10] = False   # Interior 4x4 ray-miss hole (e.g. eye corner / nostril / ear crevice).
+        color[wrote] = (0.8, 0.6, 0.5)
+        weight[wrote] = 1.0
+        wrote_before = wrote.copy()
+
+        pack.fill_missed_texels(color, wrote, radius=0)
+        numpy.testing.assert_allclose(color[7, 7], (0.0, 0.0, 0.0))
+
+        pack.fill_missed_texels(color, wrote, radius=3)
+        pack.fill_missed_texels(weight, wrote, radius=3)
+        numpy.testing.assert_array_equal(wrote, wrote_before)
+        numpy.testing.assert_allclose(color[6:10, 6:10], numpy.broadcast_to((0.8, 0.6, 0.5), (4, 4, 3)), atol=1e-5)
+        numpy.testing.assert_allclose(weight[6:10, 6:10], 1.0, atol=1e-5)
+        numpy.testing.assert_allclose(color[22, 22], (0.0, 0.0, 0.0))   # Far UV gutter stays neutral.
+
+        channels, _facts = pack.finish({"BASE_COLOR": color, "WEIGHT": weight}, (24, 24), "PNG")
+        numpy.testing.assert_allclose(channels["BASE_COLOR"][6:10, 6:10],
+                                      numpy.broadcast_to((0.8, 0.6, 0.5), (4, 4, 3)), atol=1e-5)
+
+    def test_fill_missed_texels_diagonal_frontier_and_backface_normals(self):
+        # 1. Diagonal-only frontier texel (weight sum 0.7 < 1.0) must keep exact neighbor color (no 0.7^k darkening!).
+        color = numpy.zeros((8, 8, 3), dtype=numpy.float32)
+        wrote = numpy.zeros((8, 8), dtype=bool)
+        wrote[2, 2] = True
+        color[2, 2] = (0.8, 0.6, 0.5)
+        pack.fill_missed_texels(color, wrote, radius=4)
+        numpy.testing.assert_allclose(color[3, 3], (0.8, 0.6, 0.5), atol=1e-5)
+        numpy.testing.assert_allclose(color[5, 5], (0.8, 0.6, 0.5), atol=1e-5)
+
+        # 2. High-to-low tangent-space NORMAL bake rejects backface/extreme-grazing hits (B < 0.62) and renormalizes.
+        normals = numpy.zeros((16, 16, 3), dtype=numpy.float32)
+        wrote_n = numpy.zeros((16, 16), dtype=bool)
+        wrote_n[2:14, 2:14] = True
+        # Valid slightly tilted front-facing tangent normal: unit vec (0.3, 0.1, sqrt(0.9)) -> RGB ~ (0.65, 0.55, 0.974)
+        v_ok = numpy.asarray([0.3, 0.1, float(numpy.sqrt(0.90))], dtype=numpy.float32)
+        rgb_ok = v_ok * 0.5 + 0.5
+        normals[wrote_n] = rgb_ok
+        # Valid 45-degree front-facing bevel (B ~ 0.854 >= 0.62) must stay completely untouched!
+        v_bev = numpy.asarray([float(numpy.sqrt(0.5)), 0.0, float(numpy.sqrt(0.5))], dtype=numpy.float32)
+        rgb_bev = v_bev * 0.5 + 0.5
+        normals[3:5, 3:5] = rgb_bev
+        # Inverted / extreme-grazing cross-wall palm/crevice hit (B = 0.25 < 0.62, Nz = -0.5)
+        normals[7:10, 7:10] = (0.45, 0.50, 0.25)
+        wrote_before = wrote_n.copy()
+
+        pack.fill_missed_texels(normals, wrote_n, radius=4, backface_normal=True, neutral=(0.5, 0.5, 1.0))
+        numpy.testing.assert_array_equal(wrote_n, wrote_before)
+        # Valid bevel untouched
+        numpy.testing.assert_allclose(normals[3:5, 3:5], numpy.broadcast_to(rgb_bev, (2, 2, 3)), atol=1e-6)
+        # Backface hole smoothly healed to front-facing unit tangent normals matching neighbors
+        healed = normals[7:10, 7:10]
+        self.assertTrue(bool(numpy.all(healed[..., 2] > 0.90)))
+        numpy.testing.assert_allclose(healed, numpy.broadcast_to(rgb_ok, (3, 3, 3)), atol=1e-4)
+        vecs = healed * 2.0 - 1.0
+        lengths = numpy.sqrt(numpy.sum(vecs * vecs, axis=-1))
+        numpy.testing.assert_allclose(lengths, numpy.ones((3, 3), dtype=numpy.float32), atol=1e-5)
+
 
 def _exr_header_end(data):
     """The offset just past an EXR header: attributes (name, type, size, value) until an empty name."""

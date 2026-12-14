@@ -134,6 +134,12 @@ class DeviceQueue {
     return false;
   }
 
+  /* Does device support indirect compute dispatch using device-computed work sizes? */
+  virtual bool supports_indirect_dispatch() const
+  {
+    return false;
+  }
+
   /* Initialize execution of kernels on this queue.
    *
    * Will, for example, load all data required by the kernels from Device to global or path state.
@@ -154,6 +160,16 @@ class DeviceQueue {
   virtual bool enqueue(DeviceKernel kernel,
                        const int work_size,
                        const DeviceKernelArguments &args) = 0;
+
+  /* Enqueue kernel execution whose threadgroup count is computed on-device from *work_size_ptr
+   * into indirect_args_ptr (at least 3 uint32_t elements) without host synchronization. */
+  virtual bool enqueue_indirect(DeviceKernel /*kernel*/,
+                                device_ptr /*work_size_ptr*/,
+                                device_ptr /*indirect_args_ptr*/,
+                                const DeviceKernelArguments & /*args*/)
+  {
+    return false;
+  }
 
   /* Wait unit all enqueued kernels have finished execution.
    * Return false if there was an error executing any of the enqueued kernels. */

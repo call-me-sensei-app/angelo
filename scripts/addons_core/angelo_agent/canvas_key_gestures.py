@@ -11,7 +11,7 @@ import time
 
 ACTIVATE = frozenset({'RET', 'NUMPAD_ENTER', 'SPACE'})
 
-# Window pointer (or None for callers without a window) -> (down, presses, fresh, seen).
+# Window session number (or None for callers without a window) -> (down, presses, fresh, seen).
 _WINDOWS = {}
 # A held key's events come at least this often (auto-repeat); one silent longer was let go where the chat's window could
 # not see it (a modal took its key-up), so its next press is its own again: a missed key-up costs no deliberate tap.
@@ -21,7 +21,8 @@ STALE = 1.0
 def _window_key(window):
     if window is None or isinstance(window, int):
         return window
-    return getattr(window, "session_uid", None)
+    uid = getattr(window, "session_uid", None)
+    return uid if isinstance(uid, int) else None
 
 
 def _keys(window=None):

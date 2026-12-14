@@ -11,7 +11,15 @@ from ....io.com.path import path_to_uri
 from ....io.exp import binary_data as gltf2_io_binary_data, image_data as gltf2_io_image_data
 from ....io.exp.user_extensions import export_user_extensions
 from ..cache import cached
-from .encode_image import Channel, ExportImage, FillImage, FillImageTile, FillImageRGB2BW
+from .encode_image import (
+    Channel,
+    ExportImage,
+    FillImage,
+    FillImageTile,
+    FillImageRGB2BW,
+    can_defer_image_encoding,
+    register_deferred_image,
+)
 from .search_node_tree import get_texture_node_from_socket, detect_anisotropy_nodes
 
 
@@ -66,15 +74,37 @@ def gather_image(
 
     factor = factor_uri if image_data is not None else factor_buffer_view
 
-    image = __make_image(
-        buffer_view,
-        __gather_extensions(blender_shader_sockets, export_settings),
-        __gather_extras(blender_shader_sockets, export_settings),
-        mime_type,
-        name,
-        image_data,
-        export_settings
-    )
+    extensions = __gather_extensions(blender_shader_sockets, export_settings)
+    extras = __gather_extras(blender_shader_sockets, export_settings)
+    pending_holder = None
+    if buffer_view is not None and getattr(buffer_view, "_pending", False):
+        pending_holder = buffer_view
+    elif isinstance(image_data, gltf2_io_image_data.ImageData) and getattr(image_data, "_pending", False):
+        pending_holder = image_data
+
+    if pending_holder is not None:
+        image = gltf2_io.Image(
+            buffer_view=buffer_view,
+            extensions=extensions,
+            extras=extras,
+            mime_type=mime_type,
+            name=name,
+            uri=image_data
+        )
+        register_deferred_image(image, pending_holder, export_settings)
+    else:
+        image = __make_image(
+            buffer_view,
+            extensions,
+            extras,
+            mime_type,
+            name,
+            image_data,
+            export_settings
+        )
+        if not extensions and extras is None:
+            seen_images = export_settings.setdefault("_angelo_seen_images", {})
+            seen_images.setdefault((buffer_view, mime_type, name, image_data), image)
 
     export_user_extensions('gather_image_hook', export_settings, image, export_image, blender_shader_sockets)
 
@@ -124,6 +154,19 @@ def __filter_image(sockets, export_settings):
 @cached
 def __gather_buffer_view(image_data, mime_type, name, export_settings):
     if export_settings['gltf_format'] != 'GLTF_SEPARATE':
+        if can_defer_image_encoding(export_settings) and image_data.can_defer(mime_type):
+            prepared = image_data.prepare_native_job(mime_type, export_settings)
+            if prepared is not None:
+                kind, payload = prepared
+                if kind == "direct":
+                    if len(payload) == 0:
+                        export_settings['log'].warning("Image data is empty, not exporting image")
+                        return None, None
+                    return gltf2_io_binary_data.BinaryData(data=payload), None
+                bv = gltf2_io_binary_data.BinaryData(data=b"")
+                bv._pending = True
+                bv._angelo_job = (image_data, mime_type, payload)
+                return bv, None
         data, factor = image_data.encode(mime_type, export_settings)
         if len(data) == 0:
             export_settings['log'].warning("Image data is empty, not exporting image")
@@ -227,6 +270,22 @@ def __gather_uri(image_data, mime_type, name, export_settings):
     # This is the uri that will be used in the glTF file (if using GLTF_SEPARATE)
     # Or will be converted to buffer_view (if using GLB)
     if export_settings['gltf_format'] == 'GLTF_SEPARATE':
+        if can_defer_image_encoding(export_settings) and image_data.can_defer(mime_type):
+            prepared = image_data.prepare_native_job(mime_type, export_settings)
+            if prepared is not None:
+                kind, payload = prepared
+                if kind == "direct":
+                    if len(payload) == 0:
+                        export_settings['log'].warning("Image data is empty, not exporting image")
+                        return None, None
+                    image = gltf2_io_image_data.ImageData(data=payload, mime_type=mime_type, name=name)
+                    set_real_uri(image, export_settings)
+                    return image, None
+                image = gltf2_io_image_data.ImageData(data=b"", mime_type=mime_type, name=name)
+                image._pending = True
+                image._angelo_job = (image_data, mime_type, payload)
+                set_real_uri(image, export_settings)
+                return image, None
         # as usual we just store the data in place instead of already resolving the references
         data, factor = image_data.encode(mime_type, export_settings)
         if len(data) == 0:
@@ -522,7 +581,7 @@ def get_gltf_image_from_blender_image(blender_image_name, export_settings):
     image_data, _ = __gather_uri(export_image, mime_type, name, export_settings)
     buffer_view, _ = __gather_buffer_view(export_image, mime_type, name, export_settings)
 
-    return gltf2_io.Image(
+    gltf_img = gltf2_io.Image(
         buffer_view=buffer_view,
         extensions=None,
         extras=None,
@@ -530,6 +589,11 @@ def get_gltf_image_from_blender_image(blender_image_name, export_settings):
         name=name,
         uri=image_data
     )
+    if buffer_view is not None and getattr(buffer_view, "_pending", False):
+        register_deferred_image(gltf_img, buffer_view, export_settings)
+    elif isinstance(image_data, gltf2_io_image_data.ImageData) and getattr(image_data, "_pending", False):
+        register_deferred_image(gltf_img, image_data, export_settings)
+    return gltf_img
 
 
 def __get_mime_type_of_image(blender_image_name, export_settings):

@@ -445,3 +445,12 @@ def display_notice(message):
     """The text to draw for a chat message: its template in the active language, else its stored text."""
     recipe = stored_recipe(message)
     return message["text"] if recipe is None else iface_(recipe[0], **_filled(recipe, iface_))
+
+
+# Write-root refusal card wording (``write_refusal_notice``; person-only, never sent to a model).
+WRITE_REFUSED = n_("An agent script was refused writing in “{folder}”.")
+WRITE_ALLOW_BUTTON = n_("Allow writing in {folder} for this chat")
+WRITE_NON_GRANTABLE = n_("An agent script was refused writing in {folder}. Angelo never lets scripts change "
+                         "hidden, startup or program files.")
+WRITE_ALLOWED = n_("Agent scripts can now write in “{folder}” for this chat.")
+WRITE_FOLDER_CHANGED = n_("“{folder}” moved or is no longer there, so writing wasn't allowed.")

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "BLI_linear_allocator.hh"
 #include "BLI_string_ref.hh"
 
 #include "intern/node/deg_node.hh"
@@ -23,7 +24,10 @@ struct DepsNodeFactory {
 
   virtual int id_recalc_tag() const = 0;
 
-  virtual Node *create_node(const ID *id, const char *subdata, StringRef name) const = 0;
+  virtual Node *create_node(const ID *id,
+                            const char *subdata,
+                            StringRef name,
+                            LinearAllocator<> *allocator = nullptr) const = 0;
 };
 
 template<class ModeObjectType> struct DepsNodeFactoryImpl : public DepsNodeFactory {
@@ -32,7 +36,10 @@ template<class ModeObjectType> struct DepsNodeFactoryImpl : public DepsNodeFacto
 
   int id_recalc_tag() const override;
 
-  Node *create_node(const ID *id, const char *subdata, StringRef name) const override;
+  Node *create_node(const ID *id,
+                    const char *subdata,
+                    StringRef name,
+                    LinearAllocator<> *allocator = nullptr) const override;
 };
 
 /* Register typeinfo */

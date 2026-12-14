@@ -137,6 +137,18 @@ class LaunchTests(unittest.TestCase):
         command, _settings, _env = launch(EVERYTHING)
         self.assertEqual(command[1:3], ["app-server", FLAG])
 
+    def test_each_runtime_uses_its_supported_tool_switches(self):
+        for bundled in (True, False):
+            with self.subTest(bundled=bundled):
+                _, settings, _ = launch(EVERYTHING, runtime=bundled)
+                self.assertEqual(settings["features.view_image"], "false")
+                if bundled:
+                    self.assertNotIn("tools.view_image", settings)
+                    self.assertEqual(settings["tools.experimental_request_user_input.enabled"], "false")
+                else:
+                    self.assertNotIn("tools.experimental_request_user_input.enabled", settings)
+                    self.assertEqual(settings["tools.view_image"], "false")
+
     def test_a_pin_without_the_flag_starts_nothing(self):
         """Fail closed: never the person's config.toml silently loaded instead."""
         with self.assertRaises(RpcError):

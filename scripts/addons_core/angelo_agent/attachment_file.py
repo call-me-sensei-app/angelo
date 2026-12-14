@@ -24,8 +24,9 @@ character). The confinement is unchanged, and no script is ever handed a file. T
   content with the team library's checks. Never a ``.blend`` (it can carry scripts and drivers); a text attachment is
   read with ``angelo_read_reference``.
 * **Approval**: Auto runs it without a card (``auto_reason``), Ask shows one naming the file (``card_target``), a
-  read-only chat refuses it (``Controller._execute_tool``); a worker chat and a connected app's conversation never
-  run it.
+  read-only chat refuses it (``Controller._execute_tool``); a worker chat never runs it. An external app's
+  conversation may bring in a file from a human-granted context folder (``{path, folder?}``), never a chat reference
+  (``{reference}``).
 * ``write_copy`` is a grant entry (``grant_guard.entry``): agent code that calls it is refused.
 
 Model-facing text is English, never translated; the card's text is ``attachment_approvals``'.
@@ -68,6 +69,8 @@ SPEC = {
 }
 NOT_ATTACHED = ("No file with that reference id is attached to this chat; nothing was brought in. Use a reference id "
                 "from this chat's attachments.")   # i18n: model-facing
+EXTERNAL_REFERENCE_REFUSED = ("External apps can bring files in only from a folder attached to this chat as context "
+                              "({path, folder?}), not by chat reference id; nothing was brought in.")   # i18n: model-facing
 GONE = "That attachment's file is no longer there; nothing was brought in. Ask the person to attach it again."   # i18n: model-facing
 UNAVAILABLE = "The attachment couldn't be read now (%s); nothing was brought in."   # i18n: model-facing
 TEXT = ("This attachment is text, not a picture or model; read it with angelo_read_reference {\"reference\": "
@@ -328,6 +331,8 @@ def refused_up_front(controller, call):
 
 def _up_front(controller, reference):
     """The refusal of an attachment call its records alone decide, else None (no file is opened)."""
+    if getattr(controller, "external_client", ""):
+        return {"error": EXTERNAL_REFERENCE_REFUSED, "error_code": "UNSUPPORTED", "scene_changed": False}
     record = attached(controller, reference)
     if record is None:
         return {"error": NOT_ATTACHED, "error_code": "VALIDATION", "scene_changed": False}

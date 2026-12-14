@@ -11,10 +11,12 @@
 #include "intern/eval/deg_eval_flush.h"
 
 #include <algorithm>
-#include <deque>
+
+#include "MEM_guardedalloc.h"
 
 #include "BLI_listbase.hh"
 #include "BLI_task_c.hh"
+#include "BLI_threads.hh"
 #include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
 
@@ -40,6 +42,7 @@
 #include "intern/node/deg_node_time.hh"
 
 #include "intern/eval/deg_eval_copy_on_write.h"
+#include "intern/eval/deg_eval_transform_fast_lane.hh"
 
 /* Invalidate data-block data when update is flushed on it.
  *
@@ -65,7 +68,81 @@ enum {
   COMPONENT_STATE_DONE = 2,
 };
 
-using FlushQueue = std::deque<OperationNode *>;
+/* Stack-buffered ring-buffer deque to avoid per-flush heap allocations on sparse updates while
+ * preserving exact push_front / push_back / pop_front traversal order. */
+class FlushQueue {
+  static constexpr size_t kInlineCap = 64;
+  static_assert((kInlineCap & (kInlineCap - 1)) == 0, "kInlineCap must be a power of two");
+  OperationNode *inline_buf_[kInlineCap];
+  OperationNode **data_ = inline_buf_;
+  size_t cap_ = kInlineCap;
+  size_t head_ = 0;
+  size_t size_ = 0;
+
+  void grow()
+  {
+    const size_t new_cap = cap_ * 2;
+    OperationNode **new_data = MEM_new_array_uninitialized<OperationNode *>(new_cap, __func__);
+    const size_t mask = cap_ - 1;
+    for (size_t i = 0; i < size_; i++) {
+      new_data[i] = data_[(head_ + i) & mask];
+    }
+    if (data_ != inline_buf_) {
+      MEM_delete(data_);
+    }
+    data_ = new_data;
+    cap_ = new_cap;
+    head_ = 0;
+  }
+
+ public:
+  FlushQueue() = default;
+  ~FlushQueue()
+  {
+    if (data_ != inline_buf_) {
+      MEM_delete(data_);
+    }
+  }
+  FlushQueue(const FlushQueue &) = delete;
+  FlushQueue &operator=(const FlushQueue &) = delete;
+
+  bool empty() const
+  {
+    return size_ == 0;
+  }
+
+  OperationNode *front() const
+  {
+    BLI_assert(size_ > 0);
+    return data_[head_];
+  }
+
+  void pop_front()
+  {
+    BLI_assert(size_ > 0);
+    head_ = (head_ + 1) & (cap_ - 1);
+    size_--;
+  }
+
+  void push_back(OperationNode *node)
+  {
+    if (size_ == cap_) {
+      grow();
+    }
+    data_[(head_ + size_) & (cap_ - 1)] = node;
+    size_++;
+  }
+
+  void push_front(OperationNode *node)
+  {
+    if (size_ == cap_) {
+      grow();
+    }
+    head_ = (head_ - 1) & (cap_ - 1);
+    data_[head_] = node;
+    size_++;
+  }
+};
 
 namespace {
 
@@ -113,23 +190,20 @@ inline void flush_schedule_entrypoints(Depsgraph *graph,
   }
 }
 
-inline void flush_handle_id_node(Depsgraph *graph,
-                                 IDNode *id_node,
-                                 Vector<IDNode *, 64> &flushed_ids)
+inline void flush_handle_id_node(IDNode *id_node, Vector<IDNode *, 64> &flushed_ids)
 {
   if (id_node->custom_flags != ID_STATE_MODIFIED) {
     id_node->custom_flags = ID_STATE_MODIFIED;
     flushed_ids.append(id_node);
-    graph->mark_id_node_dirty(id_node);
   }
 }
 
 /* TODO(sergey): We can reduce number of arguments here. */
-inline void flush_handle_component_node(Depsgraph *graph,
-                                        IDNode *id_node,
+inline void flush_handle_component_node(IDNode *id_node,
                                         ComponentNode *comp_node,
                                         FlushQueue *queue,
-                                        Vector<ComponentNode *, 64> &flushed_comps)
+                                        Vector<ComponentNode *, 64> &flushed_comps,
+                                        Vector<OperationNode *, 64> &dirty_ops_to_track)
 {
   /* We only handle component once. */
   if (comp_node->custom_flags == COMPONENT_STATE_DONE) {
@@ -157,7 +231,7 @@ inline void flush_handle_component_node(Depsgraph *graph,
         continue;
       }
       op->flag |= DEPSOP_FLAG_NEEDS_UPDATE;
-      graph->mark_operation_dirty(op);
+      dirty_ops_to_track.append(op);
     }
   }
   /* when some target changes bone, we might need to re-run the
@@ -187,6 +261,7 @@ inline OperationNode *flush_schedule_children(OperationNode *op_node,
     ComponentNode *component_node = op_node->owner;
     component_node->is_user_modified = true;
     component_node->owner->is_user_modified = true;
+    component_node->owner->fast_lane_only_tfm_modified = false;
   }
 
   OperationNode *result = nullptr;
@@ -203,6 +278,11 @@ inline OperationNode *flush_schedule_children(OperationNode *op_node,
       continue;
     }
     OperationNode *to_node = static_cast<OperationNode *>(rel->to);
+    /* Any upstream flush entering COPY_ON_EVAL (e.g., ob->data:COPY_ON_EVAL -> ob:COPY_ON_EVAL)
+     * requires a full datablock re-expansion, not delta transform COW. */
+    if (to_node->owner->type == NodeType::COPY_ON_EVAL) {
+      to_node->owner->owner->need_full_cow_sync.store(true, std::memory_order_release);
+    }
     /* Always flush flushable flags, so children always know what happened
      * to their parents. */
     to_node->flag |= (op_node->flag & DEPSOP_FLAG_FLUSH);
@@ -336,6 +416,7 @@ void deg_graph_flush_updates(Depsgraph *graph)
   graph->time_source->flush_update_tag(graph);
 
   graph->drain_pending_entry_tags();
+  promote_transform_fast_lane_to_entry_tags(graph);
 
   /* Nothing to update, early out. */
   if (graph->entry_tags.is_empty()) {
@@ -346,6 +427,7 @@ void deg_graph_flush_updates(Depsgraph *graph)
     flush_prepare(graph);
   }
   Vector<OperationNode *, 64> flushed_ops;
+  Vector<OperationNode *, 64> dirty_ops_to_track;
   Vector<ComponentNode *, 64> flushed_comps;
   Vector<IDNode *, 64> flushed_ids;
   /* Starting from the tagged "entry" nodes, flush outwards. */
@@ -364,18 +446,43 @@ void deg_graph_flush_updates(Depsgraph *graph)
     while (op_node != nullptr) {
       /* Tag operation as required for update. */
       op_node->flag |= DEPSOP_FLAG_NEEDS_UPDATE;
-      graph->mark_operation_dirty(op_node);
+      dirty_ops_to_track.append(op_node);
       /* Inform corresponding ID and component nodes about the change. */
       ComponentNode *comp_node = op_node->owner;
       IDNode *id_node = comp_node->owner;
-      flush_handle_id_node(graph, id_node, flushed_ids);
-      flush_handle_component_node(graph, id_node, comp_node, &queue, flushed_comps);
+      flush_handle_id_node(id_node, flushed_ids);
+      flush_handle_component_node(id_node, comp_node, &queue, flushed_comps, dirty_ops_to_track);
       /* Flush to nodes along links. */
       op_node = flush_schedule_children(op_node, &queue, flushed_ops);
     }
   }
-  /* Inform editors about all changes. */
+  /* Inform editors and accumulate component recalc flags into `id_cow->recalc` BEFORE registering
+   * dirty IDs / publishing `has_untracked_recalc_ids` (release-after-recalc-write invariant). */
   flush_editors_id_update(graph, &update_ctx, flushed_ids);
+  /* Batch-register dirty ops and IDs using the exact main-thread + `!is_evaluating` guard of
+   * `mark_operation_dirty` / `mark_id_node_dirty` (no spinlock: `graph->lock` only guards
+   * `pending_off_thread_entry_tags`). */
+  if (!dirty_ops_to_track.is_empty() || !flushed_ids.is_empty()) {
+    if (!BLI_thread_is_main() || graph->is_evaluating.load(std::memory_order_acquire)) {
+      if (!dirty_ops_to_track.is_empty()) {
+        graph->has_untracked_dirty_ops.store(true, std::memory_order_release);
+      }
+      if (!flushed_ids.is_empty()) {
+        graph->has_untracked_recalc_ids.store(true, std::memory_order_release);
+      }
+    }
+    else {
+      for (OperationNode *op : dirty_ops_to_track) {
+        graph->mark_operation_dirty_direct(op);
+      }
+      for (IDNode *id_node : flushed_ids) {
+        if (!id_node->in_dirty_ids) {
+          id_node->in_dirty_ids = true;
+          graph->dirty_id_nodes.append(id_node);
+        }
+      }
+    }
+  }
   /* Reset evaluation result tagged which is tagged for update to some state
    * which is obvious to catch. */
   invalidate_tagged_evaluated_data(graph);

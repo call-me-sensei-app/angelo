@@ -194,6 +194,7 @@ def delete(directory, record, *, shown=False, now=None, keep_workspace=False):
     identity = _identity(record.get("id"))
     if identity is None:
         raise ValueError(Text(NOT_LISTED))
+    _PENDING.pop(identity, None)   # A deleted chat never gets a deferred rename written back over its gone file.
     folder = _folder(directory) / identity
     if _exists(folder):
         if _retained(folder):
@@ -203,6 +204,9 @@ def delete(directory, record, *, shown=False, now=None, keep_workspace=False):
         owned_paths.require_writable(sub).mkdir(parents=True, exist_ok=True, mode=0o700)
     entry = {"version": 1, "record": {key: record.get(key) for key in ("id", "title", "provider", "updated")},
              "deleted": time.time() if now is None else now, "shown": bool(shown), "recovery": True}
+    document = record.get("document")
+    if isinstance(document, str) and document:
+        entry["record"]["document"] = document   # Undo restores this file's list membership too.
     workspace = chat_workspace.folder(directory, identity)
     if workspace is not None and _exists(workspace):
         saved_keep = chat_workspace.kept_for_document(workspace)

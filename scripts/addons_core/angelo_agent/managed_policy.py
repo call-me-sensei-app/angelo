@@ -45,7 +45,7 @@ from .policy_cache import begin_read, check_reads_with, machine, machine_checked
 from .display_text import Text
 from .managed_organization import (ORG_FIELDS, ORG_LISTS, ORG_REQUIREMENTS, strictest as _strictest,  # noqa: F401
                                   until_signed_in, with_kept_organization, with_organization)
-from .policy_values import _boolean, _domains, _feed_url, _file, _organization, _text, _url
+from .policy_values import _boolean, _denied_folders, _domains, _feed_url, _file, _organization, _text, _url
 from .ui_text import n_
 
 DOMAIN = "studio.hyperbond.angelo"  # The bundle identifier (doc/angelo/app_identity.rst).
@@ -55,7 +55,7 @@ LINUX_FILE = "/etc/angelo/policy.json"
 TEST_FILE_VARIABLE = "POLICY_FILE"  # ANGELO_POLICY_FILE
 
 NARROW = {"allow": False, "require": True, "disable": True}   # The one value of a kind that only takes access away.
-NARROWS = frozenset(NARROW) | {"apps"}   # Kinds every source can only narrow (``combine``: the stricter value wins).
+NARROWS = frozenset(NARROW) | {"apps", "denied_folders"}   # Kinds every source can only narrow (``combine``: the stricter value wins).
 # Policy key -> (Policy field, kind).
 KEYS = {
     "ConsoleURL": ("console_url", "url"),
@@ -64,6 +64,7 @@ KEYS = {
     "Organization": ("organization", "organization"),
     "EmailDomains": ("email_domains", "domains"),
     "AllowPersonalConnections": ("allow_personal_connections", "allow"),
+    "AllowPersonalMediaConnections": ("allow_personal_media_connections", "allow"),
     "AllowLocalCLIAccess": ("allow_local_cli_access", "allow"),
     "AllowExternalApps": ("allow_external_apps", "allow"),
     "ExternalApps": ("external_app_kinds", "apps"),
@@ -79,6 +80,7 @@ KEYS = {
     "DisableCrashReporting": ("disable_crash_reporting", "disable"),
     "UpdateFeedURL": ("update_feed_url", "feed"),
     "CustomEndpoints": ("custom_endpoints", "endpoints"),
+    "DeniedReadFolders": ("denied_read_folders", "denied_folders"),
 }
 # A key that applies only beside another: an organization's own model servers run on that organization's seats only.
 REQUIRES = {"CustomEndpoints": ("Organization",)}
@@ -95,6 +97,7 @@ class Policy:
     organization: str = ""
     email_domains: tuple = ()
     allow_personal_connections: bool = True
+    allow_personal_media_connections: bool = True  # False: Media Studio & Flows use organization/team keys only.
     allow_local_cli_access: bool = True
     allow_external_apps: bool = True      # False: no app connected over Angelo's MCP may use it (app_policy).
     external_app_kinds: tuple | None = None    # The app kinds that may (app_policy.APPS); None: any.
@@ -112,6 +115,9 @@ class Policy:
     # The organization's own model servers (custom_endpoints.Endpoint, …), or None when the policy doesn't set them
     # (the console's then apply). Set, it wins over the console's, even when empty (endpoint_connections).
     custom_endpoints: tuple | None = None
+    scenario_project_id: str = ""   # Optional org-assigned Scenario project ID (per-team project scoping).
+    # Folders and globs AI tools and agent scripts may not read (DeniedReadFolders; unioned across sources).
+    denied_read_folders: tuple = ()
     keys: frozenset = frozenset()   # Keys a source set.
     sources: tuple = ()             # Where they came from, for the About text.
     problems: tuple = ()            # Managed keys whose values were unusable and applied restrictively.
@@ -130,6 +136,11 @@ class Policy:
     def team_only(self):
         """Only team connections may be used: personal ones are off, or a team sign-in is required first."""
         return not self.allow_personal_connections or self.require_team_sign_in
+
+    @property
+    def media_team_only(self):
+        """Only organization/team keys may be used in Media Studio and Generation Flows."""
+        return not self.allow_personal_connections or not self.allow_personal_media_connections or self.require_team_sign_in
 
     def locked(self, key):
         return key in self.keys
@@ -174,6 +185,10 @@ def parse(entries):
             parsed, unusable = parse_apps(value)
             if unusable:   # An unknown id is left out (the others apply), never read as "any app".
                 problems.append(key)
+        elif kind == "denied_folders":
+            parsed, unusable = _denied_folders(value)
+            if unusable:   # Every valid folder still applies; the problem is reported and fails closed at chat start.
+                problems.append(key)
         elif kind == "domains":
             parsed = _domains(value)
             if parsed is None:  # Unusable domains admit no email: sign-in is refused, never widened.
@@ -188,10 +203,12 @@ def parse(entries):
 
 
 def _stricter(kind, first, second):
-    """The stricter of two values of a key that only narrows (a switch, the app list)."""
+    """The stricter of two values of a key that only narrows (a switch, the app list, denied folders)."""
     if kind == "apps":
         from .app_policy import narrowest
         return narrowest(first, second)
+    if kind == "denied_folders":
+        return tuple(dict.fromkeys((*first, *second)))
     return (first and second) if kind == "allow" else (first or second)
 
 
@@ -385,6 +402,7 @@ def reset(policy=None):
 CONTACT_ADMIN = n_("Contact your admin for access.")
 CONTACT_ADMIN_AT = n_("Contact your admin for access: {contact}")
 PERSONAL_OFF = n_("Your organization allows only its Angelo team connections.")
+PERSONAL_MEDIA_OFF = n_("Your organization allows only its Angelo team keys for Media Studio and Generation Flows.")
 SIGN_IN_REQUIRED = n_("Your organization requires signing in to its Angelo team first.")
 WRONG_ORGANIZATION = n_("Your organization requires a different Angelo team. Sign in again and choose it.")
 WRONG_EMAIL = n_("Your organization requires signing in with your work account ({domains}).")
@@ -427,10 +445,12 @@ def admit(policy, org_id, email):
     return None
 
 
-def personal_refusal(policy, team_signed_in):
+def personal_refusal(policy, team_signed_in, *, group=None):
     """Why a personal connection (a subscription or an API key) may not be used now, or None."""
     if not policy.allow_personal_connections:
         return off_reason(policy, "allow_personal_connections", PERSONAL_OFF)
+    if group == "GENAI" and not policy.allow_personal_media_connections:
+        return off_reason(policy, "allow_personal_media_connections", PERSONAL_MEDIA_OFF)
     if policy.require_team_sign_in and not team_signed_in:
         return Text(SIGN_IN_REQUIRED)
     return None

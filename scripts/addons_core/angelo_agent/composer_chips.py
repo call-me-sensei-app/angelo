@@ -11,7 +11,7 @@ via ``chat_band_overflow``.
 import math
 
 from . import canvas_controls, chat_goal, chat_guard, chat_layout, chat_welcome_scroll, chosen_tools
-from . import planning_card, scroll_input, ui_tokens as tk
+from . import learn_chip, planning_card, scroll_input, ui_tokens as tk
 from .ui_text import iface_
 
 
@@ -22,7 +22,8 @@ TIGHT_DRAFT_PAD = 3
 
 
 def status_rows(controller):
-    return tuple(module for label, module in (("The goal chip", chat_goal), ("The plan chip", planning_card))
+    return tuple(module for label, module in (("The goal chip", chat_goal), ("The plan chip", planning_card),
+                                              ("The learn chip", learn_chip))
                  if chat_guard.call(label, module.chip_shown, controller, default=False))
 
 

@@ -127,6 +127,38 @@ class Readiness(unittest.TestCase):
         data["sections"][0]["rows"][0]["name"] = "Changed later"
         self.assertEqual(result["rows"][0], "ChatGPT", "Retained facts never alias a live connection row")
 
+    def test_category_groups_nav_bar_media_subgroups_and_dropdown_labels(self):
+        from angelo_agent import providers_page_groups as pg
+        from angelo_agent.providers_page_model import summary
+        pairs = [
+            ({"provider": "FAL", "mode": "fal_api", "name": "fal key"}, {"kind": "connection", "name": "fal key", "lines": ["fal"]}),
+            ({"provider": "TRIPO", "mode": "tripo_mcp", "name": "Tripo Sub"}, {"kind": "connection", "name": "Tripo Sub", "lines": ["Tripo"]}),
+            ({"provider": "MESHY", "mode": "meshy_mcp", "name": "Meshy Sub"}, {"kind": "connection", "name": "Meshy Sub", "lines": ["Meshy"]}),
+        ]
+        grouped = pg.group_media_rows(pairs)
+        self.assertEqual([r["kind"] for r in grouped], ["divider", "connection", "connection", "divider", "connection"])
+        self.assertEqual([r["name"] for r in grouped if r["kind"] == "connection"], ["Meshy Sub", "Tripo Sub", "fal key"])
+        self.assertIn("3D models", pg.provider_dropdown_label("GENAI", "TRIPO", "Tripo"))
+        self.assertEqual(pg.provider_dropdown_label("CODING", "OPENAI", "OpenAI"), "OpenAI")
+
+        data = model()
+        data["sections"][0].update(group_id="group_coding", group_title="Chat & coding")
+        data["sections"].append({
+            "title": "Media generation", "group_id": "group_media", "group_title": "Media Studio & assets",
+            "rows": grouped,
+        })
+        data["nav"] = pg.nav_for(data["sections"])
+        self.assertEqual([a for _, a, _ in data["nav"]], ["jump_coding", "jump_media"])
+        self.assertNotIn(None, summary(data)["rows"])
+        for width in (1100, 380):
+            plan = page.layout(FakeView(), data, width, 2000, 1.0, kit.UiState())
+            self.assertTrue({"group_coding", "group_media"} <= set(plan.anchors))
+            self.assertTrue({"jump_coding", "jump_media"} <= {a for _, a, _ in plan.hits})
+            x, _, w, _ = plan.card
+            for (rx, _, rw, _), action, _ in plan.hits:
+                self.assertGreaterEqual(rx, x - 1, (width, action))
+                self.assertLessEqual(rx + rw, x + w + 7, (width, action))
+
     def test_the_new_modules_stay_small_and_ui_py_does_not_grow(self):
         for name in ("providers_page_layout.py", "providers_page_draw.py", "providers_page_model.py",
                      "providers_page_host.py", "providers_page_team.py"):

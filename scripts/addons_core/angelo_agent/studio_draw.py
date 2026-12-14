@@ -16,7 +16,7 @@ from . import canvas_focus, canvas_rtl, card_kit as kit, chat_view as canvas, ui
 from .studio_previews import preview_alive, release_preview
 from .studio_state import (ASPECTS, FOLDER_ROWS, KIND_LABELS, OPTION_LABELS, account_line, button_width, card_status,
                            footer_height, model_label, setup_text)
-from . import studio_3d_price, studio_enter, studio_media_tiles, studio_video_ui
+from . import studio_3d_price, studio_enter, studio_media_tiles, studio_provider_ui, studio_video_ui
 from .ui_formats import format_date
 from .ui_text import iface_, n_
 
@@ -216,48 +216,18 @@ def create_panel(state, rect):
         if video:
             top = studio_video_ui.settings(state, model, px, cw, top)
         elif state["kind"] == "IMAGE":
-            top -= 28
-            label(iface_("Aspect ratio"), px, top)
-            top -= 37
-            cell = (cw - 24) / 5
-            for index, ratio in enumerate(ASPECTS):
-                button(state, (px + index * (cell + 6), top, cell, 30), ratio, "aspect", ratio, active=state["aspect"] == ratio, size=11)
-            top -= 29
-            label(iface_("Resolution"), px, top)
-            top -= 37
-            from .studio_controls import capabilities
-            ctrl = capabilities(mode, model["id"]) if model and mode else {}
-            sizes = ("1K", "2K") if mode == "openai_images_api" else tuple(ctrl.get("resolution", ("1K", "2K", "4K")))
-            if state["resolution"] not in sizes:
-                state["resolution"] = sizes[0]
-            for index, resolution in enumerate(sizes):
-                button(state, (px + index * 55, top, 49, 30), resolution, "resolution", resolution, active=state["resolution"] == resolution, size=11)
-            if mode != "gemini_images_api":
-                top -= 29
-                label(iface_("Output size override"), px, top)
-                top -= 40
-                field(state, (px, top, cw, 32), "size", iface_("Preset, or 1536x1024"))
-            if mode == "openai_images_api":
-                top -= 29
-                label(iface_("Quality"), px, top)
-                top -= 39
-                button(state, (px, top, cw, 32), iface_(OPTION_LABELS.get(state["quality"], state["quality"])), "quality")
-            if "background" in ctrl:
-                top -= 29
-                label(iface_("Background"), px, top)
-                top -= 39
-                bg = state["background"]
-                button(state, (px, top, cw, 32), iface_(OPTION_LABELS.get(bg, bg), "Angelo" if bg == "transparent" else None), "background")
+            top = studio_provider_ui.draw_image_settings(state, model, px, cw, top)
         else:
+            is_quad = bool(model and str(model.get("id", "")).startswith("meshy-t3"))
             top -= 28
-            label(iface_("Target polygon count · triangles"), px, top)
+            label(iface_("Target polygon count · quads") if is_quad else iface_("Target polygon count · triangles"), px, top)
             top -= 40
             field(state, (px, top, cw, 32), "polycount", "10000")
             top -= 41
             button(state, (px, top, cw, 32), iface_("Textures & PBR · On") if state["texture"] else iface_("Textures & PBR · Off"), "texture", active=state["texture"])
             top -= 26
             top -= paragraph(iface_("One reference image or a text prompt. GLB stays in the library until you import it."), px, top, cw, 11, max_rows=3) - 12
-            if mode == "meshy_api" and not state["references"] and state["texture"]:
+            if mode == "meshy_api" and not is_quad and not state["references"] and state["texture"]:
                 top -= 28
                 top -= paragraph(iface_("Meshy text + texture runs two billable stages: preview, then refine."), px, top, cw, 11, max_rows=3) - 12
             if studio_3d_price.count_note(model):   # A count the model treats as a target, said before Generate.

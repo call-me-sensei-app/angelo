@@ -211,15 +211,34 @@ class AntigravityProvider(Launches, Turns):
             raise gemini_subscription.failure(gemini_subscription.SIGN_IN, not_sent=True)
         return connection_id
 
+    def _enforce_policy(self, context):
+        from . import policy_deny_read, policy_gate
+        with self._lock:
+            connection = self._connection
+        process = getattr(connection, "process", None)
+        try:
+            decision = policy_gate.note_projects(process, context)
+            if decision is None:
+                decision = policy_deny_read.require(policy_gate.GEMINI, getattr(context, "workspace", None),
+                                                    projects=policy_gate.chat_folders(context))
+        except policy_deny_read.DenyReadRefused:
+            self.close()
+            raise
+        policy_deny_read.notify_skipped(context, decision)
+
     def connect(self, *, turn=True):
+        from . import policy_deny_read, policy_gate
         context = self.controller
         connection_id = self._admit(context, turn=turn)
         bound = antigravity_home.binding(self._state_dir(context), connection_id)
         generation = bound[0] if bound is not None else None
         with self._lock:
-            if self.has_warm_runtime() and generation is not None and generation == self._generation:
-                return self._session
-        self._open(context, connection_id)   # Cold, or a sign-in replaced the one this process was started on.
+            warm = self.has_warm_runtime() and generation is not None and generation == self._generation
+        if not warm:
+            policy_deny_read.require(policy_gate.GEMINI, getattr(context, "workspace", None),
+                                     projects=policy_gate.chat_folders(context))
+            self._open(context, connection_id)   # Cold, or a sign-in replaced the one this process was started on.
+        self._enforce_policy(context)
         return self._session
 
     def _tool_turn(self, server):

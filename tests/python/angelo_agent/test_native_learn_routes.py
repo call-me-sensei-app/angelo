@@ -40,7 +40,8 @@ _ITEM_CALLS = {"operator", "operator_enum", "operator_menu_enum"}
 
 # Parameters that reach every route a kind can answer with (a kind left out is tried with none).
 SAMPLES = {
-    "create_primitive": [{"primitive": kind} for kind in learn_routes._PRIMITIVES],
+    "create_primitive": [{"primitive": kind} for kind in learn_routes._PRIMITIVES] + [
+        {"primitive": "PIPE", "outer_radius": 0.5, "inner_radius": 0.3, "depth": 1.0, "segments": 24}],
     "create_object": [{"type": "EMPTY"}, {"type": "EMPTY", "display": "CUBE"}, {"type": "TEXT"},
                       {"type": "CURVE"}, {"type": "CURVE", "shape": "CIRCLE"}],
     "light_create": [{}, *({"settings": {"light_type": kind}} for kind in learn_routes._LIGHTS)],
@@ -55,6 +56,7 @@ SAMPLES = {
     "collection_link": [{"mode": "LINK"}, {"mode": "MOVE"}],
     "visibility_set": [{"hidden": True}, {"hidden": False}],
     "mesh_delete": [{"mode": "FACES"}, {"mode": "FACES_ONLY"}, {"mode": "FACES_KEEP_BOUNDARY"}],
+    "mesh_recalculate_normals": [{"inside": False}, {"inside": True}],
     "mesh_separate": [{"mode": mode} for mode in learn_routes._SEPARATE],
     # From the schemas, so a deleted route leaves a sample without one (test_native_learn_routes_steps).
     # From the schema, every operation with and without Angelo's normals pass (test_native_learn_routes_steps
@@ -63,7 +65,11 @@ SAMPLES = {
                          for operation in action_mesh_hygiene_spec.BRIDGE_FILL_OPERATIONS for normals in (False, True)
                          for chosen in ({}, {"edge_indices": [1, 2]})],
     "modifier_add": [{"type": kind} for kind in learn_routes.MODIFIER_PAGE] + [{"type": "NODES"}],
-    "material_assign": [{"face_indices": [0]}],
+    "material_assign": [{}, {"face_indices": [0]}, {"face_selector": {"preset": "TOP"}}],
+    "node_edit": [{"material": "Skin"}, {"modifier": "GeoNodes"}],
+    "bone_set": [{"bone": "Arm.L", "location": [0, 0, 0.1]}, {"bone": "Arm.L", "rotation": [0, 0, 0.5]},
+                 {"bone": "Arm.L", "scale": [1.2, 1.2, 1.2]}, {"bone": "Arm.L", "rotation_mode": "XYZ"},
+                 {"bone": "Arm.L", "head": [0, 0, 0], "tail": [0, 0, 1]}],
     "uv_project": [{"method": method} for method in learn_routes._UV_PROJECT],
     "constraint_add": [{"type": "TRACK_TO"}],
     "operator_run": [{"operator": name} for name in sorted(action_operator_spec.ALLOWED)],
@@ -267,12 +273,16 @@ class BlenderMenus(unittest.TestCase):
                     self.assertTrue(label(self.sources, menu), "a menu a person can read")
 
     def test_the_last_menu_holds_the_operator(self):
+        obj_edit_src = (ROOT / "source/blender/editors/object/object_edit.cc").read_text(encoding="utf-8")
         for kind, parameters, route in all_routes():
             if not (route.operator and route.menus):
                 continue
             items = drawn(self.sources, route.menus[-1], "items")
             with self.subTest(kind=kind, operator=route.operator, menu=route.menus[-1]):
-                if route.operator == "object.modifier_add" and len(route.menus) > 1:
+                if route.popup_menu:
+                    self.assertIn(route.popup_menu, drawn(self.sources, route.menus[-1], "menus"))
+                    self.assertIn('"%s"' % route.popup_menu, obj_edit_src)
+                elif route.operator == "object.modifier_add" and len(route.menus) > 1:
                     self.assertIn((route.operator, dict(route.properties)["type"]), items)
                 elif route.operator == "object.modifier_add":   # A type no page lists: the path stops at the menu.
                     self.assertNotIn(dict(route.properties)["type"], learn_routes.MODIFIER_PAGE)
@@ -287,7 +297,10 @@ class BlenderMenus(unittest.TestCase):
                 continue   # A modifier's entry is its type's name, drawn by the pages' own helper (the test above).
             calls = [call for call in drawn(self.sources, route.menus[-1], "calls") if call[1] == route.operator]
             with self.subTest(kind=kind, operator=route.operator, parameters=parameters, calls=sorted(calls)):
-                if route.submenu:
+                if route.popup_menu:
+                    self.assertEqual(route.item, "")
+                    self.assertIn(route.popup_menu, drawn(self.sources, route.menus[-1], "menus"))
+                elif route.submenu:
                     self.assertIn(("operator_menu_enum", route.operator, route.item), calls)
                     self.assertTrue(route.choice)
                 elif route.choice:
@@ -432,6 +445,267 @@ class Cards(unittest.TestCase):
     def test_an_operator_no_header_menu_holds_has_no_path(self):
         (found,) = learn_routes.hand({"kind": "operator_run", "parameters": {"operator": "mesh.select_mode"}}).routes
         self.assertEqual((found.menus, found.item), ((), ""))   # Only the Ctrl Tab menu, which search leaves out.
+
+    def test_bone_set_teaches_pose_mode_and_edit_mode_not_object_mode(self):
+        lookup = Lookup(operators={"transform.rotate", "transform.translate"},
+                        menus={"VIEW3D_MT_pose", "VIEW3D_MT_transform_armature"},
+                        keys={"transform.rotate": ("R",)})
+        pose_rot = {"kind": "bone_set", "target": "HeroRig",
+                    "parameters": {"bone": "UpperArm.L", "rotation": [0, 0, 1.5707963]}}
+        (step,) = learn_cards.steps(row(pose_rot), lookup)
+        self.assertEqual(step.needs[0], "<POSE>")
+        self.assertIn("Object: HeroRig", step.needs)
+        self.assertIn("Bone: UpperArm.L", step.needs)
+        self.assertEqual(step.keys, ("R",))
+        self.assertTrue(any("90°" in val for _, val in step.settings))
+        self.assertIn("Ctrl+Tab", step.note)
+        # Default / pose_settings stays in Pose Mode, never Object Mode.
+        (pose_cfg,) = learn_cards.steps(
+            row({"kind": "bone_set", "target": "HeroRig",
+                 "parameters": {"bone": "Spine", "rotation_mode": "XYZ"}}), lookup)
+        self.assertEqual(pose_cfg.needs[0], "<POSE>")
+        self.assertEqual(pose_cfg.path, ("<PROPERTIES>", "<BONE>"))
+        self.assertIn(("Rotation Mode", "XYZ"), pose_cfg.settings)
+        # Rest-pose geometry edits teach Edit Mode + Bone tab.
+        (rest_step,) = learn_cards.steps(
+            row({"kind": "bone_set", "target": "HeroRig",
+                 "parameters": {"bone": "Spine", "head": [0, 0, 0], "tail": [0, 0, 1]}}), lookup)
+        self.assertEqual(rest_step.needs[0], "<EDIT>")
+        self.assertEqual(rest_step.path, ("<PROPERTIES>", "<BONE>"))
+        self.assertTrue(any(label == "Tail" for label, _ in rest_step.settings))
+
+    def test_collection_link_uses_popup_menu_keys_and_settings(self):
+        lookup = Lookup(operators={"object.move_to_collection", "object.link_to_collection"},
+                        menus={"VIEW3D_MT_object", "VIEW3D_MT_object_collection"},
+                        menu_keys={"OBJECT_MT_move_to_collection": "M", "OBJECT_MT_link_to_collection": "Shift M"})
+        (move,) = learn_cards.steps(row({"kind": "collection_link", "target": "Chair",
+                                         "parameters": {"mode": "MOVE", "collection": "Props", "create": True}}), lookup)
+        (link,) = learn_cards.steps(row({"kind": "collection_link", "target": "Chair",
+                                         "parameters": {"mode": "LINK", "collection": "Props"}}), lookup)
+        self.assertEqual(move.keys, ("M",))
+        self.assertEqual(link.keys, ("Shift M",))
+        self.assertEqual(move.path[:3], ("<VIEW_3D>", "<VIEW3D_MT_object>", "<VIEW3D_MT_object_collection>"))
+        self.assertIn(("Collection", "Props"), move.settings)
+        self.assertIn(("New Collection", "On"), move.settings)
+
+    def test_create_primitive_pipe_builds_two_stock_steps_with_wall_thickness(self):
+        lookup = Lookup(operators={"mesh.primitive_cylinder_add", "object.modifier_add"},
+                        menus={"VIEW3D_MT_add", "VIEW3D_MT_mesh_add", learn_routes.MODIFIER_MENU,
+                               learn_routes.MODIFIER_PAGE["SOLIDIFY"]})
+        pipe = {"kind": "create_primitive", "parameters": {
+            "primitive": "PIPE", "name": "Pipe01", "outer_radius": 0.5, "inner_radius": 0.3, "depth": 1.2, "segments": 24}}
+        found = learn_cards.steps(row(pipe), lookup)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(found[0].title, "<mesh.primitive_cylinder_add>")
+        self.assertIn(("Cap Fill Type", "Nothing"), found[0].settings)
+        self.assertIn("Object: Pipe01", found[0].needs)
+        self.assertEqual(found[1].title, "<object.modifier_add>")
+        self.assertIn(("Thickness", "0.2 m"), found[1].settings)
+        self.assertIn(("Offset", "-1"), found[1].settings)
+
+    def test_target_object_name_from_aliases_changes_fields_and_resolver(self):
+        class ResolvingLookup(Lookup):
+            def object_name(self, handle):
+                return "LiveChair" if handle == "scn:obj:99" else ""
+
+        lookup = ResolvingLookup(operators={"mesh.bevel", "transform.translate"},
+                                 menus={"VIEW3D_MT_edit_mesh_edges"})
+        msg = {"role": "activity", "tool": "angelo_scene_program",
+               "arguments": {"operations": [
+                   {"kind": "create_primitive", "parameters": {"primitive": "CUBE", "alias": "box", "name": "HeroBox"}},
+                   {"kind": "transform", "target": "$box", "parameters": {"location": [1, 0, 0]}},
+                   {"kind": "mesh_bevel", "target": "scn:obj:42", "parameters": {"edge_indices": [0], "offset": 0.01}},
+                   {"kind": "mesh_bevel", "target": "scn:obj:99", "parameters": {"edge_indices": [0], "offset": 0.01}},
+                   {"kind": "mesh_bevel", "target": "scn:obj:unknown", "parameters": {"edge_indices": [0], "offset": 0.01}},
+                   {"kind": "stylized_hair_panel", "parameters": {"scalp": "HeadMesh", "preset": "FRONT_BANGS"}},
+                   {"kind": "cloth_refit_avatar", "parameters": {"garment": "Jacket", "body": "BodyMesh"}},
+               ]},
+               "result": {"changes": {"modified": [{"handle": "scn:obj:42", "name": "TableTop"}]}}}
+        found = learn_cards.steps(msg, lookup)
+        by_idx = {s.index: s for s in found}
+        self.assertIn("Object: HeroBox", by_idx[1].needs)
+        self.assertIn("Object: TableTop", by_idx[2].needs)
+        self.assertIn("Object: LiveChair", by_idx[3].needs)
+        self.assertFalse(any("scn:" in pill for pill in by_idx[4].needs))
+        self.assertIn("Object: HeadMesh", by_idx[5].needs)
+        self.assertIn("Object: Jacket", by_idx[6].needs)
+
+    def test_face_selector_and_edge_selector_are_described_in_needs(self):
+        lookup = Lookup(operators={"mesh.extrude_region_move", "view3d.edit_mesh_extrude_move_normal",
+                                   "mesh.bevel", "mesh.subdivide"},
+                        menus={"VIEW3D_MT_edit_mesh_faces", "VIEW3D_MT_edit_mesh_edges"})
+        extrude_top = {"kind": "mesh_extrude", "target": "Mug",
+                       "parameters": {"face_selector": {"preset": "TOP"}, "translation": [0, 0, 0.2]}}
+        extrude_z = {"kind": "mesh_extrude", "target": "Mug",
+                     "parameters": {"face_selector": {"coord_axis": "z", "coord_min": 0.5}, "translation": [0, 0, 0.1]}}
+        bevel_sharp = {"kind": "mesh_bevel", "target": "Mug",
+                       "parameters": {"edge_selector": {"boundary": "ONLY", "sharp_angle": 30}, "offset": 0.02, "segments": 2}}
+        legacy_sel = {"kind": "mesh_bevel", "target": "Mug", "parameters": {"selector": "sharp", "offset": 0.01}}
+        subdiv = {"kind": "mesh_subdivide", "target": "Mug",
+                  "parameters": {"face_selector": {"preset": "TOP"}, "cuts": 2}}
+        found = learn_cards.steps(row(extrude_top, extrude_z, bevel_sharp, legacy_sel, subdiv), lookup)
+        self.assertIn("Top faces", found[0].needs)
+        self.assertIn("Faces where Z >= 0.5", found[1].needs)
+        self.assertTrue(any("Boundary edges" in n and "30°" in n for n in found[2].needs))
+        self.assertIn("Sharp edges", found[3].needs)
+        self.assertIn("Tab toggles Edit Mode", found[0].note)
+        self.assertIn("3 selects Faces", found[0].note)
+        self.assertIn("2 selects Edges", found[2].note)
+        self.assertIn("F9", found[2].note)
+        self.assertIn("F9 adjusts last operation settings", found[4].note)
+
+    def test_all_twelve_settings_kinds_emit_concrete_values_and_no_generic_placeholders(self):
+        lookup = Lookup(operators={"object.modifier_add", "material.new"}, menus={"NODE_MT_add"})
+        ops = [
+            {"kind": "modifier_configure", "target": "Cube",
+             "parameters": {"modifier": "Subsurf", "type": "SUBSURF", "settings": {"levels": 2, "render_levels": 3}}},
+            {"kind": "camera_configure", "target": "Camera", "parameters": {"settings": {"lens": 50.0, "clip_end": 200.0}}},
+            {"kind": "light_configure", "target": "KeyLight",
+             "parameters": {"settings": {"light_type": "AREA", "energy": 350.0, "color": [1.0, 0.8, 0.6], "size": 2.0}}},
+            {"kind": "bone_set", "target": "Rig", "parameters": {"bone": "Head", "rotation_mode": "XYZ"}},
+            {"kind": "constraint_configure", "target": "Camera",
+             "parameters": {"constraint": "Track", "influence": 0.75, "settings": {"track_axis": "TRACK_NEGATIVE_Z"}}},
+            {"kind": "world_configure", "parameters": {"color": [0.1, 0.2, 0.4], "strength": 1.5}},
+            {"kind": "shape_key_value", "target": "Face", "parameters": {"name": "Smile", "value": 0.8, "frame": 12}},
+            {"kind": "particle_set", "target": "Grass", "parameters": {"modifier": "Hair", "settings": {"count": 500}}},
+            {"kind": "property_set", "target": "Cube", "parameters": {"values": {"angelo_physics.body": "RIGID"}}},
+            {"kind": "shader_nodes", "target": "Cube", "parameters": {
+                "name": "Chrome", "nodes": [{"type": "ShaderNodeBsdfPrincipled", "inputs": {"Metallic": 1.0}}],
+                "links": [{"from": "a", "to": "b"}]}},
+            {"kind": "geometry_nodes", "target": "Cube", "parameters": {
+                "name": "Scatter", "nodes": [{"type": "GeometryNodeDistributePointsOnFaces"}], "links": [{"a": 1}]}},
+            {"kind": "node_edit", "target": "Cube", "parameters": {
+                "material": "Chrome", "edits": [{"op": "set", "node": "Principled", "inputs": {"Roughness": 0.15}}]}},
+        ]
+        found = learn_cards.steps(row(*ops), lookup)
+        self.assertEqual(len(found), 12)
+        for step in found:
+            with self.subTest(kind=step.kind):
+                self.assertNotIn("Change a", step.title)
+                self.assertTrue(step.settings, "expected concrete settings for %s" % step.kind)
+        by_kind = {s.kind: s for s in found}
+        self.assertIn(("Color", "#FFCC99"), by_kind["light_configure"].settings)
+        self.assertIn(("Power", "350 W"), by_kind["light_configure"].settings)
+        self.assertIn(("Focal Length", "50 mm"), by_kind["camera_configure"].settings)
+        self.assertEqual(by_kind["shader_nodes"].path[0], "<SHADER_EDITOR>")
+        self.assertEqual(by_kind["geometry_nodes"].path[0], "<GEOMETRY_EDITOR>")
+
+    def test_material_principled_assign_lights_and_keyframes_show_values(self):
+        lookup = Lookup(operators={"material.new", "object.light_add", "anim.keyframe_insert",
+                                   "anim.keyframe_insert_button", "object.modifier_add"},
+                        menus={"VIEW3D_MT_add", "VIEW3D_MT_light_add", "VIEW3D_MT_object",
+                               "VIEW3D_MT_object_animation", learn_routes.MODIFIER_MENU,
+                               learn_routes.MODIFIER_PAGE["FLESH"]})
+        ops = [
+            {"kind": "material_principled", "target": "Car", "parameters": {
+                "name": "RedPaint", "inputs": {"Base Color": [0.8, 0.1, 0.1, 1.0], "Metallic": 0.9, "Roughness": 0.2}}},
+            {"kind": "material_assign", "target": "Car", "parameters": {"material": "RedPaint", "slot": 0}},
+            {"kind": "light_create", "parameters": {"name": "Rim", "settings": {"light_type": "SPOT", "energy": 200}}},
+            {"kind": "modifier_add", "target": "Body",
+             "parameters": {"type": "FLESH", "settings": {"joint_bulge": 0.5, "softness": 0.4}}},
+            {"kind": "keyframe_insert", "target": "Car",
+             "parameters": {"property": "location", "frame": 24, "value": [0, 2, 0], "interpolation": "BEZIER"}},
+            {"kind": "property_keyframe", "target": "Car",
+             "parameters": {"frame": 48, "interpolation": "LINEAR", "values": {"hide_render": False}}},
+        ]
+        found = learn_cards.steps(row(*ops), lookup)
+        by_kind = {s.kind: s for s in found}
+        self.assertIn(("Base Color", "#CC1A1A"), by_kind["material_principled"].settings)
+        self.assertIn(("Metallic", "0.9"), by_kind["material_principled"].settings)
+        self.assertEqual(by_kind["material_assign"].path, ("<PROPERTIES>", "<MATERIAL>"))
+        self.assertIn(("Material", "RedPaint"), by_kind["material_assign"].settings)
+        self.assertIn(("Power", "200 W"), by_kind["light_create"].settings)
+        self.assertIn(("Joint Bulge", "0.5"), by_kind["modifier_add"].settings)
+        self.assertIn(("Frame", "24"), by_kind["keyframe_insert"].settings)
+        self.assertIn(("Interpolation", "LINEAR"), by_kind["property_keyframe"].settings)
+
+    def test_angelo_native_kinds_show_exact_angelo_ui_paths_and_settings(self):
+        lookup = Lookup(operators={"angelo.pose_body", "angelo.retarget_animation", "angelo.extract_root_motion"})
+        cases = [
+            ("stylized_hair_panel", {"scalp": "Head", "preset": "FRONT_BANGS", "width": 0.18}, ("+", "Model", "Stylized Hair")),
+            ("cloth_refit_avatar", {"garment": "Coat", "body": "Body", "ease_mm": 6.0}, ("+", "Rig", "Clothing Refit")),
+            ("anime_character_base", {"body_type": "TEEN", "height_m": 1.62}, ("+", "Create", "Render", "Anime & Stylized")),
+            ("hand_grab_prop", {"armature": "Rig", "hand": "RIGHT", "grip_style": "PINCH"}, ("+", "Rig", "Hand Grab")),
+            ("shape_key_sync", {"action": "SYNC", "match_mode": "EXACT"}, ("+", "Rig", "Shape Key Toolkit")),
+            ("anim_layer", {"operation": "ADD", "name": "AdditiveHead", "mix_mode": "ADD"}, ("+", "Rig", "Animation Layers")),
+            ("body_pose", {"targets": ["hand_r"]}, ("+", "Rig", "Pose Body")),
+            # Prefix fallbacks for future/unlisted Angelo action kinds
+            ("anime_character", {"body_type": "ADULT"}, ("+", "Create", "Render", "Anime & Stylized")),
+            ("flesh_setup", {"softness": 0.4}, ("+", "Rig", "Flesh")),
+            ("face_rig_build", {"preset": "STANDARD"}, ("+", "Rig", "Face Expressions")),
+            ("rig_auto_fit", {"rig_type": "HUMANOID"}, ("+", "Rig", "Rig from Markers")),
+            ("rig_twist_setup", {"chain": "forearm"}, ("+", "Rig", "Twist limits")),
+            ("decal_stamp", {"size": 0.2}, ("+", "Model", "Decals")),
+            ("scatter_rocks", {"density": 10}, ("+", "Create", "Scatter")),
+            ("pixel_art_render", {"pixel_size": 4}, ("+", "Model", "Pixel Art")),
+            ("bevel_edit_run", {"width": 0.02}, ("+", "Model", "Edit Bevels")),
+            ("light_place_key", {"energy": 250}, ("+", "Create", "Render", "Place Light")),
+            ("sky_preset", {"preset": "SUNSET"}, ("+", "Create", "Render", "Sky and Sun")),
+            ("bake_maps_run", {"resolution": 2048}, ("+", "Create", "Render", "Bake maps…")),
+            ("motion_transfer", {"preset": "WALK"}, ("+", "Rig", "Motion from Words…")),
+        ]
+        for kind, params, expected_path in cases:
+            with self.subTest(kind=kind):
+                (step,) = learn_cards.steps(row({"kind": kind, "parameters": params}), lookup)
+                self.assertEqual(step.path, expected_path)
+                self.assertNotEqual(step.title, learn_cards.T_OWN)
+                self.assertTrue(step.settings, "expected settings for %s" % kind)
+
+    def test_accept_preview_rows_build_learn_cards(self):
+        lookup = Lookup(operators={"mesh.bevel"}, menus={"VIEW3D_MT_edit_mesh_edges"})
+        preview_row = {"role": "activity", "tool": "angelo_accept_preview",
+                       "arguments": {"preview_id": "p1", "program": {"operations": [BEVEL]}}}
+        self.assertTrue(learn_cards.has_card(preview_row))
+        (step,) = learn_cards.steps(preview_row, lookup)
+        self.assertEqual(step.kind, "mesh_bevel")
+        result_row = {"role": "activity", "tool": "angelo_accept_preview",
+                      "arguments": {"preview_id": "p1"}, "result": {"program": {"operations": [BEVEL]}}}
+        self.assertTrue(learn_cards.has_card(result_row))
+        (step2,) = learn_cards.steps(result_row, lookup)
+        self.assertEqual(step2.kind, "mesh_bevel")
+
+    def test_resolver_ignores_report_kmi_property_and_dedups_darwin(self):
+        import types
+        from unittest import mock
+        from angelo_agent import learn_resolver
+
+        class FakeProp:
+            def __init__(self, identifier, default, ptype="BOOLEAN"):
+                self.identifier, self.default, self.type, self.is_enum_flag = identifier, default, ptype, False
+
+        class FakeRNA:
+            def __init__(self, props):
+                self.properties = {p.identifier: p for p in props}
+
+        class FakeKmiProps:
+            def __init__(self, values):
+                self._values = values
+                self.bl_rna = FakeRNA([FakeProp("report", False), FakeProp("confirm", True),
+                                       FakeProp("apply_as", "DATA", "ENUM"), FakeProp("rna_type", None, "POINTER")])
+
+            def is_property_set(self, name):
+                return name in self._values
+
+            def __getattr__(self, name):
+                return self._values.get(name, self.bl_rna.properties[name].default)
+
+        class FakeKmi:
+            def __init__(self, values):
+                self.properties = FakeKmiProps(values)
+
+        lookup = object.__new__(learn_resolver.Lookup)
+        # Keymap item sets report=True (modifier_apply/remove) or confirm=False (Industry Compatible object.delete).
+        self.assertTrue(lookup._is(FakeKmi({"report": True}), ()))
+        self.assertTrue(lookup._is(FakeKmi({"confirm": False}), ()))
+        self.assertFalse(lookup._is(FakeKmi({"apply_as": "SHAPE"}), ()))
+        # Darwin dedup collapses Cmd+A / Ctrl+A twin bindings while keeping distinct keys.
+        cmd_a = types.SimpleNamespace(type="A", shift=False, alt=False, oskey=True, ctrl=False)
+        ctrl_a = types.SimpleNamespace(type="A", shift=False, alt=False, oskey=False, ctrl=True)
+        key_x = types.SimpleNamespace(type="X", shift=False, alt=False, oskey=False, ctrl=False)
+        with mock.patch.object(learn_resolver.sys, "platform", "darwin"):
+            self.assertEqual(
+                learn_resolver.Lookup._dedup_darwin([("⌘ A", cmd_a), ("⌃ A", ctrl_a), ("X", key_x)]),
+                ["⌘ A", "X"])
 
 
 if __name__ == "__main__":

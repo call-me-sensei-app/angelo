@@ -145,6 +145,11 @@ class RefreshTasks:
             shared = self._shared.read(token)
             if (shared is not None and shared["access"] not in {stale, self._access}
                     and shared["expires_in"] > ACCESS_MARGIN):
+                if sid and self._sid_ended_now(sid):
+                    ended = self._ended_elsewhere(epoch, sid) or self._ending_error(sid)
+                    self._end(epoch, Text(SIGNED_OUT_NOTE) if ended.ended == END_SIGNED_OUT else ended.message,
+                              ended=ended.ended, erase=False)
+                    raise ended
                 if not self._accept(shared, epoch, sid=sid, borrowed=True):   # Another's answer: never revoked here.
                     raise SignInRequired(self._view.message or Text(SIGNED_OUT_NOTE))
                 self._update(stored=self._view.stored or "saved")
@@ -188,43 +193,39 @@ class RefreshTasks:
         waiting = shares and (self._record.holder_elsewhere() or self._indoubt_live())
         # An older build moved the generation while a store call may still land: what it did isn't known yet.
         unsettled = waiting and team_signins.moved_by_older_build(entry)
-        dropped, chosen, chosen_sid, wait, revoke = "", "", "", None, False
+        dropped, chosen, chosen_sid, wait, revoke, ledger_ended, ledger_signed_out = "", "", "", None, False, False, False
         with self._lock:
             if epoch != self._epoch:
                 raise SignInRequired(Text(SIGNED_OUT_NOTE))
             if self._closed:  # Quitting: nothing new is presented (``close`` saves what is in flight).
                 raise TeamError(Text(LOCKED))
-            mine, sid, had = self._refresh_token, self._kept_sid or self._sid, self._shared_sign_in   # The token's own.
-            first = mine   # The token this window held before anything below (for why its sign-in ended).
+            mine, sid, had = self._refresh_token, self._kept_sid or self._sid, self._shared_sign_in
+            first = mine
+            held = sid or (team_signins.owner(entry, fingerprint(first)) if (shares or had) and first else "")
+            if had and held:
+                pending_value = {"t": self._accepted_at, "seen": self._accepted_seen} if self._pending_gen and held == self._sid else None
+                ledger_ended, ledger_signed_out = self._sid_ended_in(held, entry, files, pending_value=pending_value)
             kept = bool(mine) and mine == self._kept_marked
-            # A token only this process can hold: unsaved, kept, a new sign-in not recorded yet, or saved where
-            # no other process can read it.
-            own = (self._unsaved or kept or self._pending_gen or not shares
-                   or self._view.stored == "unreadable")
-            # A new sign-in not committed yet (its id is in no record yet: ``_commit`` ends it if a Sign Out covers
-            # it); a window that shares nothing needs no id.
-            status = (team_signins.CURRENT if not shares or (self._pending_gen and sid not in entry["signins"])
-                      else team_signins.state(entry, sid, files))
+            own = self._unsaved or kept or self._pending_gen or not shares or self._view.stored == "unreadable"
+            token_sid = sid or held
+            status = (team_signins.CURRENT if not shares or (self._pending_gen and token_sid not in entry["signins"])
+                      else team_signins.state(entry, token_sid, files))
             older = shares and self._older_move(entry)
-            # Its sign-in ended, or another replaced it, or (a token only this window holds) an older build signed in
-            # or out since.
-            if mine and sid and (status != team_signins.CURRENT or (own and older)):
+            if mine and (ledger_ended or (token_sid and (status != team_signins.CURRENT or (own and older)))):
                 dropped, mine, self._refresh_token, self._kept_marked, self._unsaved = mine, "", "", "", False
                 self._used_preds[:], self._kept_sid = [], ""   # Its consumed-token evidence goes with it.
-                # Revoked only when this build ended or replaced its sign-in (a tombstone: never an inference), and
-                # only one this window alone held.
-                revoke = own and status != team_signins.CURRENT and \
-                    (entry["signins"].get(sid) or {}).get("ended") is not None
+                revoke = (own and (ledger_ended or status != team_signins.CURRENT)
+                          and (entry["signins"].get(token_sid) or {}).get("ended") is not None)
             usable = bool(mine) and (kept or not marked(mine, spent))
             if usable and own:
-                chosen, chosen_sid = mine, sid
+                chosen, chosen_sid = mine, token_sid
             elif problem and shares:
-                wait = Text(READ_LATER, problem=problem)
+                wait = None if ledger_ended else Text(READ_LATER, problem=problem)
             elif stored and not marked(stored, spent):
                 self._generation, self._shared_sign_in = entry["gen"], True  # The sign-in every window shares.
                 chosen, chosen_sid = stored, stored_sid
             elif usable and not unsettled and not older:  # The store holds none or an older one: presenting it heals.
-                chosen, chosen_sid = mine, sid
+                chosen, chosen_sid = mine, token_sid
         if dropped:
             self._release_holder_if_free()
             if revoke and not problem and stored != dropped:   # Still the stored one: others may renew it.
@@ -233,18 +234,15 @@ class RefreshTasks:
             return chosen, chosen_sid
         if wait is not None:
             raise TeamError(wait)
-        # First, whatever this window could read (team rel12): while another window holds the live token (its confirmed
-        # successor's too) or a store call that may have emptied the slot is in doubt, this window waits, unless its own
-        # sign-in is known ended: never an unreadable store or an empty slot read as a sign-out then.
+        if ledger_ended:
+            if ledger_signed_out:
+                raise SignInRequired(Text(SIGN_IN), ended=END_SIGNED_OUT, erase=False)
+            raise SignInRequired(Text(LOST), erase=False)
         if (waiting or self._record.holder_elsewhere()) and (
-                not sid or status != team_signins.ENDED or entry["signins"].get(sid, {}).get("replaced")):
+                not token_sid or status != team_signins.ENDED or entry["signins"].get(token_sid, {}).get("replaced")):
             raise TeamError(Text(HELD_ELSEWHERE))
         if problem:  # A store this window can't read again this session: no sign-out or loss is known (as at startup).
             raise SignInRequired(Text(STORE_UNREAD, problem=problem), ended=END_NONE, erase=False)
-        # Why its sign-in ended, read from the sign-in of the token this window holds (installed or not: a restore that
-        # has no id yet): a Sign Out in any window of any build is a sign-out, whatever this window still holds of it
-        # (review of rel9, MUST 5); the console or a lost answer elsewhere is a loss (review of rel10, MUST 2).
-        held = sid or (team_signins.owner(entry, fingerprint(first)) if shares and first else "")
         held_status = team_signins.state(entry, held, files) if held else status
         # A Sign Out that covers this sign-in (written or folded), or one that ended it or the one that replaced it; a
         # Sign Out made before it says nothing about it (``team_signins.covers``).
@@ -466,8 +464,10 @@ class RefreshTasks:
     def _task_refresh(self, epoch):
         try:
             with self._refresh_lock:
-                with self._lock:  # A caller may have refreshed (access_token) while this task waited.
-                    held = self._access and self._access_expiry - self._monotonic() > ACCESS_MARGIN
+                with self._lock:  # A caller may have refreshed (access_token) or signed out while this task waited.
+                    if epoch != self._epoch:
+                        return
+                    held = self._view.status != OFFLINE and self._access and self._access_expiry - self._monotonic() > ACCESS_MARGIN
                 if not held:
                     self._refresh(epoch)
         except SignInRequired:

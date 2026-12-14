@@ -200,7 +200,95 @@ def palm_depth_points(prop_contact, points):
     return depth_m / prop_contact.r, depth_m
 
 
-def verdict(mode, digit_summaries, target_sd, palm=None, raw=None):
+def coupled_curl(solver, deformer, prop_contact, digit_index, angles, target_sd, his, extra_blocked=None):
+    """Natural anatomical 3-joint flexion cascade (MCP : PIP : DIP = 1 : 1.15 : 0.75) up to first contact."""
+    digit = solver.hand.digits[digit_index]
+    limits = solver.limits
+    ratios = (1.0, 1.15, 0.75)
+    base = [angles[j][0] for j in digit.joints]
+    max_t = max((max(0.0, his[i] - base[i]) / ratios[min(i, 2)] for i in range(len(digit.joints))), default=0.0)
+    if max_t <= 1e-6:
+        return
+    sb_mask = prop_contact.digit_self_body_mask[digit_index]
+
+    def _set_t(trial, t):
+        for i, j in enumerate(digit.joints):
+            D.set_joint(trial, j, 0, min(base[i] + ratios[min(i, 2)] * t, his[i]), limits)
+
+    def _blocked(t):
+        trial = dict(angles)
+        _set_t(trial, t)
+        pts = deformer.deform(digit_index, trial)
+        if not len(pts):
+            return True
+        if prop_contact.measure_points(pts, self_body_mask=sb_mask)["contact_sd_radii"] < target_sd:
+            return True
+        if deformer.palm_depth(pts, digit_index) >= C.PALM_DEPTH:
+            return True
+        return bool(extra_blocked is not None and extra_blocked(pts, trial)[0])
+
+    step = D.sweep_step(prop_contact, solver)
+    lo, hi = 0.0, None
+    t = 0.0
+    while t < max_t - 1e-6 and not solver.out_of_time("wrapping digits"):
+        nxt = min(t + step, max_t)
+        if _blocked(nxt):
+            hi = nxt
+            break
+        lo, t = nxt, nxt
+    if hi is None:
+        _set_t(angles, lo)
+        return
+    while hi - lo > D.BISECT_TOL and not solver.out_of_time("wrapping digits"):
+        mid = 0.5 * (lo + hi)
+        if _blocked(mid):
+            hi = mid
+        else:
+            lo = mid
+    _set_t(angles, lo)
+
+
+def thumb_opposition_cost(solver, deformer, prop_contact, trial, grip_style, finger_tip_target=None):
+    """Anatomical opposition & anti-hitchhiker/anti-hyperextension penalty for thumb wrap scoring."""
+    thumb = solver.hand.thumb.joints
+    j0 = thumb[0]
+    fl, sp, tw = trial[j0]
+    # Penalize hyper-extended MCP/IP joints (< 0 deg) during wrapping.
+    cost = 0.18 * sum(max(0.0, -trial[j][0]) for j in thumb[1:])
+    if grip_style != "SURFACE":
+        # Prevent backward hitchhiker CMC splay (negative flex / negative spread).
+        cost += 0.08 * max(0.0, 2.0 - fl) + 0.12 * max(0.0, 12.0 - sp) + 0.01 * abs(tw)
+    # Pad-normal opposition: reward thumb distal volar pad facing INTO the prop surface normal.
+    chain = deformer.chains[0]
+    saved = deformer._posed_buf[chain].copy()
+    try:
+        deformer._eval_chain(chain, trial)
+        j_last = thumb[-1]
+        tail4 = np.append(solver.skel.tails[j_last], 1.0)
+        p_tip = (deformer._posed_buf[j_last] @ deformer.inv_rest[j_last] @ tail4)[:3]
+        rot = deformer._posed_buf[j_last][:3, :3] @ deformer.inv_rest[j_last][:3, :3]
+        pad_dir = rot @ solver.frames[j_last].r
+        n_p = float(np.linalg.norm(pad_dir))
+        if n_p > 1e-12:
+            pad_dir = pad_dir / n_p
+    finally:
+        deformer._posed_buf[chain] = saved
+    if prop_contact.prop is not None and not prop_contact.prop.empty and grip_style != "SURFACE":
+        sd_tip, _, normals = prop_contact.prop.signed_distance(
+            p_tip[None], reach=prop_contact.reach_m, max_back_depth=prop_contact.max_back_m,
+            open_shell_thickness=prop_contact.open_shell_m,
+        )
+        if math.isfinite(float(sd_tip[0])) and float(np.linalg.norm(normals[0])) > 1e-6:
+            prop_n = normals[0] / float(np.linalg.norm(normals[0]))
+            align = float(pad_dir @ (-prop_n))
+            cost += 1.6 * max(0.0, 0.35 - align)
+    if grip_style == "PINCH" and finger_tip_target is not None:
+        dist_r = float(np.linalg.norm(p_tip - finger_tip_target)) / max(solver.r, 1e-9)
+        cost += 1.8 * max(0.0, dist_r - 2.6)
+    return cost
+
+
+def verdict(mode, digit_summaries, target_sd, palm=None, raw=None, grip_style=None):
     """(status, [{role, depth_finger_radii, depth_meters}] past the clearance) for a solved grab; ``palm`` is the
     palm's (depth_finger_radii, depth_meters), reported as role ``palm`` when past it. ``raw`` ({role: finger
     radii}) are the unrounded depths the decision uses when given (the summaries' are rounded for reading)."""
@@ -214,4 +302,9 @@ def verdict(mode, digit_summaries, target_sd, palm=None, raw=None):
         return "penetrating", past
     if mode == "WRAP" and not any(d["contacted"] for d in digit_summaries if d["active"]):
         return "missed", []
+    if mode == "WRAP" and grip_style == "PINCH":
+        by_role = {d["role"]: d for d in digit_summaries if d["active"]}
+        if "thumb" in by_role and "index" in by_role:
+            if not (by_role["thumb"]["contacted"] and by_role["index"]["contacted"]):
+                return "missed", []
     return "clear", []

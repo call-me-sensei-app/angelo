@@ -147,7 +147,7 @@ PyObject *guard_thread_cpu_ns(PyObject * /*self*/, PyObject * /*args*/)
 
     def test_the_native_reader_exposes_only_the_calling_threads_cpu_time(self):
         self.check_reader(self.READER.read_bytes().decode("utf-8"))
-        table = (ROOT / "source/blender/python/intern/bpy_angelo_guard_confine.cc").read_text(encoding="utf-8")
+        table = (ROOT / "source/blender/python/intern/bpy_angelo_guard_confine_module.cc").read_text(encoding="utf-8")
         self.assertRegex(table, r'\{"thread_cpu_ns", guard_thread_cpu_ns, METH_NOARGS,')
 
     def test_the_reading_of_the_native_reader_finds_a_change(self):

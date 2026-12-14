@@ -16,6 +16,7 @@ struct ID;
 namespace deg {
 
 void deg_editors_id_update(const DEGEditorUpdateContext *update_ctx, ID *id);
+bool deg_editors_id_update_is_set();
 
 void deg_editors_scene_update(const DEGEditorUpdateContext *update_ctx, bool updated);
 

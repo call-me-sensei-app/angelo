@@ -292,7 +292,7 @@ class WorkerProcess:
     def _chat_channel(self):
         """A': this worker's chats' events and model runtimes (``worker_chat_wiring``); off: neither."""
         from . import worker_chat_lifecycle
-        if not worker_chat_lifecycle.enabled():
+        if not worker_chat_lifecycle.enabled(self.environ):
             return {}
         from . import worker_chat_wiring
         return worker_chat_wiring.attach(self)

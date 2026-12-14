@@ -80,6 +80,12 @@ NEEDS_NONE = {
     "addons_core/angelo_agent/external_access.py:_key":
         "compares an app's key file identity (device, inode and time) for equality, so a reconnect revokes its "
         "conversation; a new key is written to a new file by an atomic replace, never rewritten in place",
+    "addons_core/angelo_agent/external_background_paths.py:app_connection_stamp":
+        "compares a connected app's key file identity (device, inode and time) for equality, so a reconnect revokes "
+        "its background session; a new key is written to a new file by an atomic replace, never rewritten in place",
+    "addons_core/angelo_agent/external_parts_fs.py:_part_owner_alive":
+        "compares a legacy part directory's age with a 15-second grace bound when no owner marker exists: a coarse "
+        "clock moves that by a tick, never misreads a file edit",
     "addons_core/angelo_agent/trusted_scripts.py:TrustedScripts._app_identity":
         "compares an app's key file identity (inode and time) for equality, so a session trust ends with a reconnect; "
         "a new key is written to a new file by an atomic replace, never rewritten in place within a clock tick",
@@ -139,6 +145,9 @@ NEEDS_NONE = {
     "addons_core/angelo_agent/motion_job_safety.py:sweep_clips": "an age (an hour) for motion clips a crashed or quit "
                                                                   "job left; a running job's clip is minutes old",
     "addons_core/angelo_agent/memory_projects.py:_stamp": "the shape of the receipt's stamp, settled at admission",
+    "addons_core/angelo_agent/pixel_art_export_io.py:_copy_previous":
+        "copies the prior PNG's access and modification times onto its same-export recovery backup descriptor; never "
+        "used as a freshness witness",
     "addons_core/angelo_agent/pycache_retention.py:prune": "an age for unused bytecode folders",
     "addons_core/angelo_agent/references.py:ReferenceStore.content": "attachments are immutable: a new one, a new file",
     "addons_core/angelo_agent/session_journal.py:discard_stale": "an age for leftover temporary files",
@@ -894,6 +903,9 @@ SETTLED_IN = {
     "addons_core/angelo_agent/web_shader.py:_stats": ("info", {}),   # The #include expansion cache's keys.
     "addons_core/angelo_agent/web_world_key.py:_file": ("stat", {}),
     "addons_core/angelo_agent/worker_merge.py:precondition": ("os.stat(path)", {}),
+    "addons_core/angelo_agent/custom_shelves_store.py:load_shelves": ("st", {}),
+    "addons_core/angelo_agent/custom_shelves_store.py:save_shelves": ("st", {}),
+    "addons_core/angelo_agent/policy_sources.py:signature": ("info", {}),
     "modules/angelo_render_device/device.py:_read": ("found", {}),
 }
 

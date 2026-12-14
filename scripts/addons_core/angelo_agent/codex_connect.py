@@ -109,6 +109,12 @@ def _verify_account(rpc, mode, api_key):
             identity = cache_affinity.api_key_identity(api_key)
             kind = "api_key_hmac"
         rpc.note_account(account, identity=identity, kind=kind)
+    return account
+
+
+def _check_policy(rpc, controller, account):
+    from . import policy_gate
+    policy_gate.verify_codex_connect(rpc, controller, account)
 
 
 def _check_mcp_isolation(rpc):
@@ -133,9 +139,9 @@ def checks(rpc, controller, mode, external, models=None, *, force=False):
     if runtime is None:
         if mode == "codex_api" and api_key:
             rpc.request("account/login/start", {"type": "apiKey", "apiKey": api_key})
-        if not external:
-            _verify_account(rpc, mode, api_key)
+        account = _verify_account(rpc, mode, api_key) if not external else None
         _check_mcp_isolation(rpc)
+        _check_policy(rpc, controller, account)
         if not external:
             models = [m for m in normalize_models(rpc.request("model/list", {}).get("data", [])) if "/" not in m["id"]]
         return models
@@ -152,9 +158,11 @@ def checks(rpc, controller, mode, external, models=None, *, force=False):
             expected_gen=captured_gen, expected_stamp=captured_stamp)
         if cached is not None:
             cached_models, acct_cached = cached
+            account = None
             if not external and not (can_cache_acct and acct_cached):
-                _verify_account(rpc, mode, api_key)
+                account = _verify_account(rpc, mode, api_key)
             _check_mcp_isolation(rpc)
+            _check_policy(rpc, controller, account)
             with runtime.lock:
                 if runtime.dead or runtime.retired:
                     raise Retired("This Codex app-server was retired")
@@ -163,9 +171,9 @@ def checks(rpc, controller, mode, external, models=None, *, force=False):
             continue
         if mode == "codex_api" and api_key:
             rpc.request("account/login/start", {"type": "apiKey", "apiKey": api_key})
-        if not external:
-            _verify_account(rpc, mode, api_key)
+        account = _verify_account(rpc, mode, api_key) if not external else None
         _check_mcp_isolation(rpc)
+        _check_policy(rpc, controller, account)
         fetched = models if external else [
             m for m in normalize_models(rpc.request("model/list", {}).get("data", [])) if "/" not in m["id"]]
         if runtime_store_checks(runtime, mode, external, fetched, key_fingerprint=key_fp,

@@ -574,7 +574,7 @@ class NativeTests(unittest.TestCase):
     def test_it_is_built_and_registered(self):
         self.assertIn("  bpy_angelo_guard_strict.cc\n", (INTERN / "CMakeLists.txt").read_text(encoding="utf-8"))
         self.assertIn("PyModule_AddFunctions(module, strict_methods);",
-                      (INTERN / "bpy_angelo_guard_confine.cc").read_text(encoding="utf-8"))
+                      (INTERN / "bpy_angelo_guard_confine_module.cc").read_text(encoding="utf-8"))
 
     def test_a_confined_preference_write_is_refused_in_c(self):
         """``BPY_angelo_guard_write_refusal`` refuses a confined thread's write to any add-on preference."""

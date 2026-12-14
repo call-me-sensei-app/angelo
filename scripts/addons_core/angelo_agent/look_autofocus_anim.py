@@ -45,24 +45,26 @@ def _slot_curves(action, handle):
     every state counts here); ``anim_utils.action_get_channelbag_for_slot`` gives only the active layer's, the one
     editing and keying use, so a lower layer's keys would go unseen."""
     if action is None:
-        return
+        return []
     slot = next((item for item in action.slots if item.handle == handle), None)
     if slot is None:
-        return
-    seen = set()
+        return []
+    seen, found = set(), []
     for layer in action.layers:
         for strip in layer.strips:
             bag = strip.channelbag(slot) if getattr(strip, "type", "KEYFRAME") == "KEYFRAME" else None
             if bag is None or bag.as_pointer() in seen:
                 continue
             seen.add(bag.as_pointer())
-            yield from bag.fcurves
+            found.extend(bag.fcurves)
+    return found
 
 
 def _strip_curves(strip):
-    yield from _slot_curves(strip.action, strip.action_slot_handle)
+    found = list(_slot_curves(strip.action, strip.action_slot_handle))
     for inner in strip.strips:   # A meta strip's own strips.
-        yield from _strip_curves(inner)
+        found.extend(_strip_curves(inner))
+    return found
 
 
 def _places_all(owner):
@@ -70,25 +72,28 @@ def _places_all(owner):
     ``"action"`` (the active action's slot), ``"tweak"`` (the action Tweak Mode set aside) or ``"strip"``."""
     animation = owner.animation_data
     if animation is None:
-        return
-    yield from (("driver", driver) for driver in animation.drivers)
-    yield from (("action", curve) for curve in _slot_curves(animation.action, animation.action_slot_handle))
+        return []
+    found = [("driver", driver) for driver in animation.drivers]
+    found.extend(("action", curve) for curve in _slot_curves(animation.action, animation.action_slot_handle))
     if animation.use_tweak_mode:   # The action set aside, the active one again once Tweak Mode ends.
-        yield from (("tweak", curve) for curve in _slot_curves(animation.action_tweak_storage,
-                                                               animation.action_slot_handle_tweak_storage))
+        found.extend(("tweak", curve) for curve in _slot_curves(animation.action_tweak_storage,
+                                                                animation.action_slot_handle_tweak_storage))
     for track in animation.nla_tracks:
         for strip in track.strips:
-            yield from (("strip", curve) for curve in _strip_curves(strip))
+            found.extend(("strip", curve) for curve in _strip_curves(strip))
+    return found
 
 
 def _places(owner):
     """``_places_all`` with each curve once: NLA strips reusing one action and slot reach the same curves again, which
     would count one curve twice (review r41 NIT)."""
-    seen = set()
+    seen, found = set(), []
     for place, curve in _places_all(owner):
-        if curve.as_pointer() not in seen:
-            seen.add(curve.as_pointer())
-            yield place, curve
+        pointer = curve.as_pointer()
+        if pointer not in seen:
+            seen.add(pointer)
+            found.append((place, curve))
+    return found
 
 
 def _owners(camera):

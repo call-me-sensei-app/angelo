@@ -173,22 +173,30 @@ class ANGELO_OT_studio_asset(Operator):
             if asset["kind"] == "IMAGE":
                 op = row.operator("angelo.studio_asset_action", text="Use as reference", icon='IMAGE')
                 op.action, op.asset_id, op.area_pointer = "REFERENCE", self.asset_id, self.area_pointer
+                mf = row.operator("angelo.magnific_finish", text="Finish with Magnific…", icon='SHADERFX')
+                mf.source, mf.asset_id, mf.target = "STUDIO_ASSET", self.asset_id, "STUDIO_LIBRARY"
             op = row.operator("angelo.studio_export", text="Export…", icon='EXPORT')
             op.asset_id = self.asset_id
             layout.label(text=iface_("Drag items into the 3D view, onto objects, the Outliner, the chat or a node editor"),
                          translate=False)
         # The job's provider from its record (a saved task, its mode, a saved fal request: studio_state.job_provider),
         # and what it makes: a Seedream image is not a BytePlus video, nor a mode-less BytePlus task fal's (Codex r2).
+        from .provider_registry import SPECS
         from .studio_state import job_provider
         active, provider = self.asset_id in core._jobs.active, job_provider(asset)
-        followed = asset["kind"] in {"VIDEO", "3D"} or (provider == PROVIDER_NAMES["FAL"] and asset["kind"] == "IMAGE")
+        is_mcp_job = bool(SPECS.get(asset.get("mode", ""), {}).get("mcp_provider") or asset.get("mcp_task"))
+        cancelable = {PROVIDER_NAMES["FAL"], PROVIDER_NAMES["ALIBABA"], PROVIDER_NAMES["HIGGSFIELD"]}
+        followed = asset["kind"] in {"VIDEO", "3D"} or (provider in {PROVIDER_NAMES["FAL"], PROVIDER_NAMES["HIGGSFIELD"]}
+                                                        and asset["kind"] == "IMAGE")
         if active and provider == PROVIDER_NAMES["BYTEPLUS"] and asset["kind"] == "VIDEO":   # A created task can't
             layout.label(text="BytePlus can't stop a video once it's sent: it finishes, is billed and is saved here.")
-        elif active and provider == PROVIDER_NAMES["FAL"] and followed:
-            op = layout.operator("angelo.studio_asset_action", text=iface_("Cancel at fal"), translate=False)
+        elif active and not is_mcp_job and provider in cancelable and followed:
+            op = layout.operator("angelo.studio_asset_action", text=iface_("Cancel at {provider}", provider=provider),
+                                 translate=False)
             op.action, op.asset_id, op.request = "CANCEL", self.asset_id, request_of(asset)   # What was shown.
-            layout.label(text="fal cancels a queued request; one already started may still finish and be billed.")
-        elif provider == PROVIDER_NAMES["FAL"] and followed and asset["status"] in RESUMABLE:   # Paused: fal 3D too.
+            layout.label(text=iface_("{provider} cancels a queued request; one already started may still finish and be billed.",
+                                     provider=provider), translate=False)
+        elif provider in cancelable and followed and asset["status"] in RESUMABLE:
             op = layout.operator("angelo.studio_asset_action", text="Stop local monitoring")
             op.action, op.asset_id, op.request = "STOP_LOCAL", self.asset_id, request_of(asset)
         elif self.asset_id in core._jobs.active:

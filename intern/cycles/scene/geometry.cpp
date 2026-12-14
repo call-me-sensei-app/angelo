@@ -837,6 +837,49 @@ void GeometryManager::device_update(Device *device,
 
   LOG_INFO << "Total " << scene->geometry.size() << " meshes.";
 
+  /* Wave 2 transform-only fast-lane for dynamic BVHs: when ONLY object transforms changed
+   * and no geometry or shader requires geometry/attribute/mesh rebuild, jump straight to
+   * updating object bounds and refitting the scene TLAS. */
+  if (scene->params.bvh_type == BVH_TYPE_DYNAMIC && scene->bvh != nullptr &&
+      (update_flags & ~(OBJECT_MANAGER | TRANSFORM_MODIFIED)) == 0 &&
+      (update_flags & TRANSFORM_MODIFIED) != 0)
+  {
+    bool any_geom_or_shader_dirty = false;
+    for (Geometry *geom : scene->geometry) {
+      if (geom->is_modified() || geom->need_update_bvh_for_offset) {
+        any_geom_or_shader_dirty = true;
+        break;
+      }
+    }
+    if (!any_geom_or_shader_dirty) {
+      for (Shader *shader : scene->shaders) {
+        if (shader->need_update_uvs || shader->need_update_attribute ||
+            shader->need_update_displacement || shader->need_update_shadow_transparency ||
+            shader->shadow_transparency_needs_realloc)
+        {
+          any_geom_or_shader_dirty = true;
+          break;
+        }
+      }
+    }
+    if (!any_geom_or_shader_dirty) {
+      const bool motion_blur = scene->need_motion() == Scene::MOTION_BLUR;
+      for (Object *object : scene->objects) {
+        object->compute_bounds(motion_blur);
+      }
+      if (!progress.get_cancel()) {
+        device_update_bvh(device, dscene, scene, progress);
+      }
+      if (!progress.get_cancel()) {
+        dscene->data.bvh.bvh_layout = BVHParams::best_bvh_layout(
+            scene->params.bvh_layout,
+            device->get_bvh_layout_mask(dscene->data.kernel_features));
+        update_flags = UPDATE_NONE;
+      }
+      return;
+    }
+  }
+
   bool true_displacement_used = false;
   bool curve_need_update_shadow_transparency = false;
   size_t num_tessellation = 0;
@@ -847,6 +890,10 @@ void GeometryManager::device_update(Device *device,
         scene->update_stats->geometry.times.add_entry({"device_update (normals)", time});
       }
     });
+
+    vector<Mesh *> meshes_needing_normals;
+    vector<PointCloud *> pointclouds_needing_radii;
+    meshes_needing_normals.reserve(scene->geometry.size());
 
     for (Geometry *geom : scene->geometry) {
       if (geom->is_modified()) {
@@ -862,11 +909,11 @@ void GeometryManager::device_update(Device *device,
             if (mesh->get_subdivision_type() != Mesh::SUBDIVISION_CATMULL_CLARK)
 #endif
             {
-              mesh->add_vertex_normals();
+              meshes_needing_normals.push_back(mesh);
             }
           }
           else {
-            mesh->add_vertex_normals();
+            meshes_needing_normals.push_back(mesh);
           }
 
           /* Test if we need displacement. */
@@ -876,14 +923,36 @@ void GeometryManager::device_update(Device *device,
         }
         else if (geom->is_pointcloud()) {
           /* Precompute gsplat bounding sphere for faster access to its bounds. */
-          PointCloud *pointcloud = static_cast<PointCloud *>(geom);
-          pointcloud->update_gsplat_radii();
+          pointclouds_needing_radii.push_back(static_cast<PointCloud *>(geom));
         }
       }
+    }
 
+    if (meshes_needing_normals.size() >= 8) {
+      parallel_for(size_t(0), meshes_needing_normals.size(), [&](size_t idx) {
+        if (progress.get_cancel()) {
+          return;
+        }
+        meshes_needing_normals[idx]->add_vertex_normals();
+      });
+    }
+    else {
+      for (Mesh *mesh : meshes_needing_normals) {
+        mesh->add_vertex_normals();
+        if (progress.get_cancel()) {
+          return;
+        }
+      }
+    }
+
+    for (PointCloud *pointcloud : pointclouds_needing_radii) {
+      pointcloud->update_gsplat_radii();
       if (progress.get_cancel()) {
         return;
       }
+    }
+    if (progress.get_cancel()) {
+      return;
     }
 
     for (Geometry *geom : scene->geometry) {
@@ -1047,8 +1116,10 @@ void GeometryManager::device_update(Device *device,
   /* Update displacement. */
   bool displacement_done = false;
   {
-    /* Copy constant data needed by shader evaluation. */
-    device->const_copy_to("data", &dscene->data, sizeof(dscene->data));
+    if (true_displacement_used || curve_need_update_shadow_transparency) {
+      /* Copy constant data needed by shader evaluation. */
+      device->const_copy_to("data", &dscene->data, sizeof(dscene->data));
+    }
 
     const scoped_callback_timer timer([scene](double time) {
       if (scene->update_stats) {

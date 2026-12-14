@@ -2,15 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Rig from Markers' fingertip markers (doc/angelo/rigging.rst, "Fingers"). numpy only, no Blender.
 
-Fingers are not read from the mesh: digits named from a mesh's shape were wrong too often on unseen hands (2.1.0's
-fingers review: 35 misnamed of 326 counter-cases). Instead each hand has a fingertip marker per finger the person
-(or the agent, from a render) places, and the person checks:
+Use the connected finger fan measured by rig_auto_digits when complete, otherwise the metarig's own positions.
+Each hand has fingertip markers the person (or the agent, from a render) places, and the person checks:
 
 * The middle finger's tip is the hand's own end marker (``HAND_TIP``): the hand follows the wrist-to-middle-fingertip
   line, as before. ``MARKERS`` adds the thumb, index, ring and little fingertips.
-* **Unset** (never placed): a fingertip sits where the fitted metarig puts that finger now, following the hand
-  (``defaults``), is drawn as a small open ring, is neither a guess nor doubtful, and is never stored or used by the
-  fit, so a rig built without fingertips is the rig built before them.
+* **Unset** (never placed): a fingertip follows the measured or reference hand in the preview and fit
+  (``defaults``). Its small open ring is never stored as a placed marker.
 * **Set** (placed by the person, or proposed by the agent): the finger's chain turns and scales from its knuckle so
   its tip lands on the marker (``fit``); its knuckle stays where the hand puts it.
 * ``doubtful`` names a set fingertip that is too near or too far from its wrist for any hand (``REACH`` of the
@@ -60,13 +58,19 @@ def _hand_map(side, wrist, hand_tip):
     return Map(ref_wrist, ref["MIDDLE"][1], wrist, hand_tip)
 
 
-def defaults(markers):
+def defaults(markers, hands=None):
     """{fingertip: point} where the fitted metarig puts each finger following its hand, from ``markers``' wrists and
     middle fingertips (the body's frame, as ``rig_auto_review.complete`` gives them)."""
     out = {}
     for side in ("L", "R"):
         wrist, tip = markers.get("WRIST_" + side), markers.get("HAND_TIP_" + side)
         if wrist is None or tip is None or np.linalg.norm(np.asarray(tip) - np.asarray(wrist)) < 1e-9:
+            continue
+        if hands and side in hands:
+            from .rig_auto_digits import fit_to_markers
+            fitted = fit_to_markers(hands[side], wrist, tip)
+            for digit in DIGITS:
+                out["%s_TIP_%s" % (digit, side)] = fitted["fingers"][digit][1]
             continue
         hand = _hand_map(side, np.asarray(wrist, float), np.asarray(tip, float))
         _wrist, ref = reference(side)
@@ -115,3 +119,36 @@ def fit(bones, maps, part, measured):
             continue
         for bone in chain:
             part[bone] = name
+
+
+def hand_geometry(body, wrist, tip, side):
+    """Estimate the fallback palm plane and dorsal arch before testing for separated digits."""
+    vec = tip - wrist
+    length = float(np.linalg.norm(vec))
+    if length < 1e-4:
+        return None
+    along = vec / length
+    rel = body.points - wrist
+    u = rel @ along
+    perp = rel - np.outer(u, along)
+    pdist = np.linalg.norm(perp, axis=1)
+    hmask = (u >= 0.04 * length) & (u <= 1.04 * length) & (pdist <= 0.78 * length)
+    if int(np.count_nonzero(hmask)) < 24:
+        return None
+    u_h, perp_h = u[hmask], perp[hmask]
+    palm_m = (u_h >= 0.12 * length) & (u_h <= 0.52 * length)
+    p_perp = perp_h[palm_m] if int(np.count_nonzero(palm_m)) >= 12 else perp_h
+    centred = p_perp - p_perp.mean(axis=0)
+    vals, vecs = np.linalg.eigh(centred.T @ centred)
+    if vals[-1] <= 1e-12 or vals[-2] <= 1e-12:
+        return None
+    across = vecs[:, -1]
+    across -= float(across @ along) * along
+    across /= max(float(np.linalg.norm(across)), 1e-12)
+    if float(across @ np.array([0.0, 1.0, 0.0])) < 0.0:
+        across = -across
+    dorsal = side * np.cross(along, across)
+    dorsal /= max(float(np.linalg.norm(dorsal)), 1e-12)
+    k_band = (u_h >= 0.42 * length) & (u_h <= 0.56 * length)
+    arch = float(np.median(perp_h[k_band] @ dorsal)) if int(np.count_nonzero(k_band)) >= 6 else 0.0
+    return {"across": across, "dorsal": dorsal, "arch": arch, "fingers": None}

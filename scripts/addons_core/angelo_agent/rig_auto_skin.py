@@ -22,12 +22,14 @@
 import bpy
 import numpy as np
 
+from . import rig_auto_weights as _weights
 from .rig_auto_body import bone_pieces
 from .rig_edit import RigError
 from .ui_text import n_
 
-PROXY_VOXELS = 160      # the stand-in's voxel: the character's height over this
+PROXY_VOXELS = 560      # the stand-in's voxel: fine enough (~2.8 mm at 1.58 m) to preserve separated 5-finger hands
 PROXY_CAP = 4 * PROXY_VOXELS   # the most voxels along any of the stand-in's own axes (a squashed or stretched object)
+PROXY_FACES = 30000     # decimate bulky 560-voxel proxies after remesh (keeps separated fingers, keeps heat solve fast)
 MOVED = 1e-5            # of the character's height: the most the mesh's world placement may differ after skinning
 UNEVEN = 1e-4           # a parent whose world scale differs between axes by more than this ratio shears a rig under it
 STEPS = {"metarig": n_("adding the metarig"), "mode": n_("changing mode"), "heat": n_("automatic weights"),
@@ -172,17 +174,28 @@ def _stand_in(context, obj, height):
     remesh.voxel_size = voxel_size(height, proxy.matrix_world, co.min(axis=0), co.max(axis=0))
     select_only(context, proxy)
     op("remesh", bpy.ops.object.modifier_apply, modifier=remesh.name)
+    # Collapse flat torso/limb quads while preserving topologically separated high-curvature fingers so heat stays fast.
+    if len(proxy.data.polygons) > int(PROXY_FACES * 1.2):
+        dec = proxy.modifiers.new("Decimate", 'DECIMATE')
+        dec.ratio = PROXY_FACES / len(proxy.data.polygons)
+        op("remesh", bpy.ops.object.modifier_apply, modifier=dec.name)
     return proxy
 
 
 def _proxy_weights(context, obj, rig, height):
     """Weights from a voxel-remeshed stand-in of ``obj`` (closed by construction), moved over by Data Transfer onto
-    the deform bones' groups only."""
+    the deform bones' groups only, with automatic capsule fallback if heat weighting leaves any vertices unweighted."""
     proxy = _stand_in(context, obj, height)
     try:
         _keep_bone_pieces(proxy, rig)
         select_only(context, proxy, rig, active=rig)
-        op("heat", bpy.ops.object.parent_set, type='ARMATURE_AUTO', keep_transform=True)
+        try:
+            op("heat", bpy.ops.object.parent_set, type='ARMATURE_AUTO', keep_transform=True)
+        except RigError:
+            pass
+        missing = _weights.unweighted_indices(proxy, rig)
+        if len(missing):
+            _weights.capsule_weights(proxy, rig, only_verts=missing)
         deform = deform_names(rig)
         for group in [g for g in obj.vertex_groups if g.name in deform]:
             obj.vertex_groups.remove(group)
@@ -206,14 +219,24 @@ def _proxy_weights(context, obj, rig, height):
 
 
 def skin(context, obj, rig, mode, height):
-    """Skin ``obj`` to ``rig``: "heat" or "proxy" (see the module's text)."""
+    """Skin ``obj`` to ``rig``: "heat" or "proxy" (see the module's text), with DQS volume preservation and weight hygiene."""
     how = "proxy"
     if mode != 'PROXY':
         select_only(context, obj, rig, active=rig)
-        op("heat", bpy.ops.object.parent_set, type='ARMATURE_AUTO', keep_transform=True)
-        how = "heat" if not unweighted(obj, rig) else "proxy"
+        try:
+            op("heat", bpy.ops.object.parent_set, type='ARMATURE_AUTO', keep_transform=True)
+            how = "heat" if not unweighted(obj, rig) else "proxy"
+        except RigError:
+            how = "proxy"
     if how == "proxy":
         _proxy_weights(context, obj, rig, height)
+    missing = _weights.unweighted_indices(obj, rig)
+    if len(missing):
+        _weights.capsule_weights(obj, rig, only_verts=missing)
+    _weights.clean_weights(obj, rig, height)
+    for mod in obj.modifiers:
+        if mod.type == 'ARMATURE' and mod.object == rig:
+            mod.use_deform_preserve_volume = True
     _armature_before_smoothing(context, obj, rig)
     return how
 
@@ -263,6 +286,12 @@ class Snapshot:
         self.groups = [g.name for g in obj.vertex_groups]
         self.modifiers = {m.name for m in obj.modifiers}
         self.weights = {}   # group name -> (indices, weights): only the groups a build may overwrite
+        self.children = []
+
+    def watch_child(self, child):
+        self.children.append((child, child.parent, child.parent_type, child.parent_bone,
+                              child.matrix_parent_inverse.copy(), child.matrix_basis.copy(),
+                              {g.name for g in child.vertex_groups}, {m.name for m in child.modifiers}))
 
     def keep_groups(self, names):
         """Keep the weights of the person's groups named in ``names`` (the deform bones'), before skinning."""
@@ -352,3 +381,10 @@ class Snapshot:
         for modifier in [m for m in obj.modifiers if m.name not in self.modifiers]:
             obj.modifiers.remove(modifier)
         self.put_parent_back()
+        for child, par, ptype, pbone, inv, bas, groups, mods in self.children:
+            for g in [g for g in child.vertex_groups if g.name not in groups]:
+                child.vertex_groups.remove(g)
+            for m in [m for m in child.modifiers if m.name not in mods]:
+                child.modifiers.remove(m)
+            child.parent, child.parent_type, child.parent_bone = par, ptype, pbone
+            child.matrix_parent_inverse, child.matrix_basis = inv, bas

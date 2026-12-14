@@ -106,12 +106,69 @@ def replace(source, target, attempts=ATTEMPTS, shown=None, told=True, *, verify=
     return retried(checked, source, target, attempts, shown, told)
 
 
+def _publish_new_exclusive_copy(source, target, *, verify=None):
+    """POSIX no-hard-link fallback: atomically create ``target`` with ``O_CREAT | O_EXCL`` (never ``os.replace``)."""
+    _owned.require_writable(target)
+    _owned.require_writable(source)
+    if verify is not None:
+        verify()
+    src_fd = open_shared(source, nofollow=True)
+    dst_fd = -1
+    dst_identity = None
+    try:
+        src_info = os.fstat(src_fd)
+        if not stat.S_ISREG(src_info.st_mode):
+            raise OSError(errno.EINVAL, "staged source is not a regular file", os.fspath(source))
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        dst_fd = os.open(target, flags, (src_info.st_mode & 0o777) or 0o600)
+        dst_info = os.fstat(dst_fd)
+        dst_identity = (dst_info.st_dev, dst_info.st_ino)
+        _owned.own(target)
+        with os.fdopen(src_fd, "rb") as src_file:
+            src_fd = -1
+            with os.fdopen(dst_fd, "wb") as dst_file:
+                dst_fd = -1
+                while chunk := src_file.read(1 << 20):
+                    dst_file.write(chunk)
+                dst_file.flush()
+                os.fsync(dst_file.fileno())
+                dst_info = os.fstat(dst_file.fileno())
+                dst_identity = (dst_info.st_dev, dst_info.st_ino)
+    except BaseException:
+        if dst_fd >= 0:
+            os.close(dst_fd)
+        if src_fd >= 0:
+            os.close(src_fd)
+        if dst_identity is not None:
+            try:
+                cur = os.lstat(target)
+                if (cur.st_dev, cur.st_ino) == dst_identity:
+                    os.unlink(target)
+            except OSError:
+                pass
+        raise
+    try:
+        os.unlink(source)
+    except FileNotFoundError:
+        pass
+    except BaseException:
+        try:
+            cur = os.lstat(target)
+            if (cur.st_dev, cur.st_ino) == dst_identity:
+                os.unlink(target)
+        except OSError:
+            pass
+        raise
+    return dst_identity
+
+
 def publish_new(source, target, attempts=ATTEMPTS, shown=None, told=True, *, verify=None):
     """Publish ``source`` at an absent ``target`` without overwriting an entry that arrived meanwhile.
 
     POSIX links ``source`` to ``target`` atomically (raising ``FileExistsError`` if anything arrived) and unlinks
-    ``source``, keeping the same owned inode at link count 1; filesystems without hard links (FAT32/exFAT) re-check
-    absence before replacing. Windows renames without replacing under ``retried``.
+    ``source``, keeping the same owned inode at link count 1; filesystems without hard links (FAT32/exFAT) create
+    ``target`` atomically with ``O_CREAT | O_EXCL`` and copy (never calling ``os.replace``). Returns the new
+    ``(st_dev, st_ino)`` when the copy fallback ran, else ``None``. Windows renames without replacing under ``retried``.
     """
     _owned.require_writable(target)
     _owned.require_writable(source)
@@ -123,14 +180,9 @@ def publish_new(source, target, attempts=ATTEMPTS, shown=None, told=True, *, ver
         except OSError as error:
             if error.errno not in _NO_HARD_LINKS:
                 raise
-            if verify is not None:
-                verify()
-            if os.path.lexists(target):
-                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), os.fspath(target)) from error
-            os.replace(source, target)
-            return
+            return _publish_new_exclusive_copy(source, target, verify=verify)
         os.unlink(source)
-        return
+        return None
 
     def rename_new(source, target):
         _owned.require_writable(target)

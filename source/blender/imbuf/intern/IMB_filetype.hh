@@ -173,6 +173,7 @@ extern const char *imb_file_extensions_jpeg[];
 
 bool imb_is_a_jpeg(const unsigned char *mem, size_t size);
 bool imb_savejpeg(ImBuf *ibuf, const char *filepath, ImBufFlags flags);
+Vector<uint8_t> imb_save_buffer_jpeg(ImBuf *ibuf, ImBufFlags flags);
 ImBuf *imb_load_jpeg(const unsigned char *buffer,
                      size_t size,
                      ImBufFlags flags,

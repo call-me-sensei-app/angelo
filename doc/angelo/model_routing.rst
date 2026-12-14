@@ -470,13 +470,13 @@ an account, so one run serves every connection whose catalog offers the
 model.
 
 A tier can hold more than one model: Fable 5.2 ($8 / $40 per million tokens)
-is strong beside Opus 5.5 at half its rates, and GPT-6.2 Astra ($8 / $40) is
-strong beside GPT-6 Astra ($10 / $50). Inside a tier the cheaper published
+is strong beside Opus 5.5 at half its rates, and GPT-6.3 and 6.2 Astra
+($8 / $40) are strong beside GPT-6 Astra ($10 / $50). Inside a tier the cheaper published
 rates (input plus output) come first, whatever order a catalog lists them in,
 so a fallback without a default and an escalation reach Opus 5.5 before Fable
-5.2 and GPT-6.2 Astra before GPT-6 Astra (``_within_tier``); a model without
-rates comes last, and equal rates (GPT-6.2 Sol and GPT-6.1 Sol) keep the
-catalog's order. Auto only moves to a cheaper tier than the best measured
+5.2 and either newer Astra before GPT-6 Astra (``_within_tier``). A model without
+rates comes last. Equal rates keep the catalog's order. Each Astra version
+requires its own measurements for Auto. Auto only moves to a cheaper tier than the best measured
 model, so Fable 5.2 runs when the person picks it in the model picker.
 
 Tiers in ``MODELS``:
@@ -490,8 +490,8 @@ Tiers in ``MODELS``:
    * - claude-fable-5-2 / claude-opus-5-5 / claude-sonnet-5-5 / claude-haiku-5-5
      - strong / strong / balanced / fast
      - explicit, per model, 512-token minimum
-   * - gpt-6.2-astra / gpt-6.2-sol (shipped), gpt-6-astra / gpt-6.1-sol, gpt-6-luna
-     - strong / balanced, strong / balanced, fast
+   * - gpt-6.3-astra, gpt-6.2-astra / gpt-6.2-sol, gpt-6-astra / gpt-6.1-sol, gpt-6-luna
+     - strong, strong / balanced, strong / balanced, fast
      - automatic, 1,024-token minimum, 30-minute retention
    * - grok-4.7 / grok-4.6
      - balanced / balanced

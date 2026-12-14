@@ -56,7 +56,7 @@ class Proposal:
             self.notes.append(note)
 
 
-def propose(points, triangles, up=(0.0, 0.0, 1.0), forward=None):
+def propose(points, triangles, up=(0.0, 0.0, 1.0), forward=None, hints=None):
     """A ``Proposal`` for the head in ``points`` (its own space). With no ``forward``, the way the face looks is
     found: the side-to-side axis is the one (of every direction square to ``up``, in 5 degree steps) the head is most
     nearly mirror-symmetric across, and of the two ways square to it, the face's side is the one where the middle line
@@ -64,10 +64,11 @@ def propose(points, triangles, up=(0.0, 0.0, 1.0), forward=None):
     features are found; a standing body faces the way its feet point. The choice is in the notes and in ``facing``
     (its margin: the chosen side's evidence over the other's, negative when the face disagrees with the feet)."""
     p = np.asarray(points, float)
+    triangles = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
     up = np.asarray(up, float) / np.linalg.norm(up)
     shared = _Shared(p, triangles)
     if forward is not None:
-        return _propose(p, triangles, up, np.asarray(forward, float), shared=shared)
+        return _propose(p, triangles, up, np.asarray(forward, float), shared=shared, hints=hints)
     facing, (bottom, top, (lo, hi)), by_head = orient.facing_axis(p, triangles, up)
     spans = {1.0: (bottom, top, (lo, hi)), -1.0: (bottom, top, (-hi, -lo))}   # Turned round, left is right.
     surface = shared.surface
@@ -77,7 +78,8 @@ def propose(points, triangles, up=(0.0, 0.0, 1.0), forward=None):
     # the way its feet point: on real characters hair and accessories on the back of the head can out-score the face
     # (lane notes, set 3), so the feet decide, and when the face's own evidence points the other way the record says
     # so (``facing["agrees"]``): the proposal is then not to be trusted without a look.
-    sides = {sign: _propose(p, triangles, up, sign * facing, spans[sign], shared=shared) for sign in (1.0, -1.0)}
+    sides = {sign: _propose(p, triangles, up, sign * facing, spans[sign], shared=shared, hints=hints)
+             for sign in (1.0, -1.0)}
     if feet:
         sign = float(feet)
     else:
@@ -111,24 +113,56 @@ class _Shared:
         return self._get("surface", lambda: mesh.surface_samples(self.p, self.triangles))
 
     @property
+    def loose(self):
+        return self._get("loose", lambda: mesh.parts(len(self.p), self.triangles))
+
+    @property
     def loops(self):
-        return self._get("loops", lambda: mesh.open_loops(self.triangles))
+        """Open loops belonging to the main skin component only (never loose 2D teeth/sclera cards)."""
+        def make():
+            if not self.loose:
+                return mesh.open_loops(self.triangles)
+            skin = np.zeros(len(self.p), dtype=bool)
+            skin[self.loose[0]] = True
+            return [lp for lp in mesh.open_loops(self.triangles) if skin[lp].all()]
+        return self._get("loops", make)
 
     @property
     def balls(self):
         """(part, centre, radius) of each loose part past the largest (the skin) that is round enough for an eye."""
         def make():
             out = []
-            for part in mesh.parts(len(self.p), self.triangles)[1:]:
+            for part in self.loose[1:]:
                 if len(part) >= 8:
-                    centre, radius, roundness = mesh.sphere(self.p[part])
-                    if roundness <= 0.12:
+                    pts = self.p[part]
+                    centre, radius, roundness = mesh.sphere(pts)
+                    # Reject shallow curved sheets/dishes whose centroid lies near the sphere surface (~1.0 r).
+                    if roundness <= 0.12 and radius > 1e-9 and np.linalg.norm(pts.mean(axis=0) - centre) <= 0.55 * radius:
                         out.append((part, centre, radius))
             return out
         return self._get("balls", make)
 
 
-def _propose(p, triangles, up, forward, span=None, shared=None):
+def _apply_hints(out, hints, forward, up, lateral, middle, surface, bottom):
+    """Apply authored head-space landmark hints (e.g. Angelo anime head metadata) when facing agrees."""
+    hint_fwd = hints.get("forward")
+    if hint_fwd is not None and float(np.dot(forward, np.asarray(hint_fwd, float))) < 0.35:
+        return False
+    lms = hints.get("landmarks") or {}
+    if not {"EYE_L", "EYE_R", "NOSE_TIP", "MOUTH_L", "MOUTH_R", "CHIN"} <= set(lms):
+        return False
+    for name, pt in lms.items():
+        out.set(name, pt, "FOUND")
+    out.eye_radius = hints.get("eye_radius")
+    out.eyes_by = hints.get("eyes_by", "anime")
+    out.evidence = 6.0
+    spacing = float(np.linalg.norm(np.subtract(out.landmarks["EYE_L"], out.landmarks["EYE_R"])))
+    _mirror_pairs(out, middle, lateral)
+    _repair(out, surface, forward, up, lateral, spacing, bottom)
+    return True
+
+
+def _propose(p, triangles, up, forward, span=None, shared=None, hints=None):
     """The proposal with the face looking along ``forward``."""
     forward = forward - (forward @ up) * up
     forward = forward / np.linalg.norm(forward)
@@ -153,9 +187,16 @@ def _propose(p, triangles, up, forward, span=None, shared=None):
     width = float(sa[shead].max() - sa[shead].min())
     front_c = float(sc[shead].max())
     back_c = float(sc[shead].min())
+    if hints and _apply_hints(out, hints, forward, up, lateral, middle, surface, bottom):
+        return out
     loops = [loop for loop in shared.loops if head[loop].all()]
     eyes = _eye_openings(loops, a, b, c, middle, width, bottom, top, front_c, back_c)
     balls = _eyeballs(shared.balls, a, b, c, middle, width, bottom, top, front_c, back_c)
+    sockets = None
+    if balls is None and eyes is None and shared.loose:
+        rims = mesh.socket_rims(p, triangles, shared.loose[0], head, forward, a, b, c, width)
+        sockets = _eye_openings(rims, a, b, c, middle, width, bottom, top, front_c, back_c)
+        eyes = sockets
     spacing = None
     if balls is not None:
         (cl, rl), (cr, rr) = balls
@@ -169,7 +210,7 @@ def _propose(p, triangles, up, forward, span=None, shared=None):
         radius = EYE_RADIUS * spacing
         for name, (ea, eb, ec) in zip(("EYE_L", "EYE_R"), eyes):
             out.set(name, point(ea, eb, ec - radius), "FOUND")
-        out.eyes_by = "openings"
+        out.eyes_by = "sockets" if sockets is not None else "openings"
     heights, profile = profile_mod.profile(sa, sb, sc, middle, max(BAND * width, 1e-6), bottom, top)
     eye_b = float(np.asarray(out.landmarks["EYE_L"]) @ up) if spacing else None
     mouth_loop = _mouth_opening(loops, a, b, c, middle, width, eye_b, front_c, back_c)
@@ -205,7 +246,7 @@ def _propose(p, triangles, up, forward, span=None, shared=None):
             out.notes.append("no eyeballs, eye openings or lids standing out: the eyes are placed at the bridge of the "
                              "nose (move their markers onto the eyes)")
     _mouth_and_chin(out, p, surface, forward, point, heights, profile, nose_k, mouth_loop, a, b, c, middle, spacing,
-                    (sa, sb, sc))
+                    (sa, sb, sc), triangles)
     eye_l, eye_r = np.asarray(out.landmarks["EYE_L"]), np.asarray(out.landmarks["EYE_R"])
     for name, eye, sign in (("BROW_L", eye_l, 1.0), ("BROW_R", eye_r, -1.0)):
         target = eye + 0.40 * spacing * up + 0.03 * sign * spacing * lateral
@@ -269,7 +310,7 @@ def _repair(out, p, forward, up, lateral, spacing, bottom):
     fixes = {
         "lips": lambda: [out.landmarks.pop(n, None) for n in ("LIP_UPPER", "LIP_LOWER")],
         # Above each eye by its own size (a cartoon's big eyes reach past where an adult's brow would be).
-        "brows": lambda: [out.set("BROW_" + t, on_face(-(0.15 + 2.2 * lift), 0.5 * sign), "GUESSED")
+        "brows": lambda: [out.set("BROW_" + t, on_face(-(0.15 + 1.5 * lift), 0.5 * sign), "GUESSED")
                           for t, sign in (("L", 1.0), ("R", -1.0))],
         "mouth and chin": lambda: [out.set("MOUTH_L", on_face(PROPORTIONS["mouth"], MOUTH_HALF), "GUESSED"),
                                    out.set("MOUTH_R", on_face(PROPORTIONS["mouth"], -MOUTH_HALF), "GUESSED"),
@@ -371,10 +412,13 @@ def _mouth_opening(loops, a, b, c, middle, width, eye_b, front_c, back_c):
 
 def _chin(heights, profile, low_k, spacing):
     """(index, prominence) of the chin: the profile point below the lower lip standing out most in front of the chord
-    from the lower lip to the head's bottom (a chin need not be a bump of its own on a rounded head; on a body the chord
-    runs to the neck, and the throat behind the chin is never chosen)."""
-    start = min(low_k + 2, len(heights) - 2)
-    end = len(heights) - 1
+    from the lower lip to below the chin (skipping the lower-lip bump itself and clamping above a long neck)."""
+    below_lip = np.flatnonzero(heights <= heights[low_k] - 0.28 * spacing)
+    start = int(below_lip[0]) if len(below_lip) else min(low_k + 2, len(heights) - 2)
+    start = min(max(start, low_k + 2), len(heights) - 2)
+    cap_h = heights[low_k] - 1.15 * spacing
+    below_cap = np.flatnonzero(heights <= cap_h)
+    end = int(below_cap[0]) if len(below_cap) and int(below_cap[0]) > start + 2 else len(heights) - 1
     if end - start < 2:
         return end, 0.0
     h0, c0, h1, c1 = heights[low_k], profile[low_k], heights[end], profile[end]
@@ -386,7 +430,7 @@ def _chin(heights, profile, low_k, spacing):
 
 
 def _mouth_and_chin(out, p, surface, forward, point, heights, profile, nose_k, mouth_loop, a, b, c, middle, spacing,
-                    across):
+                    across, triangles):
     below = np.arange(nose_k + 1, len(heights))
     bumps = [k for k in profile_mod.peaks(profile) if k > nose_k + 1]
     if mouth_loop is not None:
@@ -396,10 +440,13 @@ def _mouth_and_chin(out, p, surface, forward, point, heights, profile, nose_k, m
         out.set("MOUTH_R", p[right], "FOUND")
         centre = np.abs(la - middle) <= 0.25 * (la.max() - la.min())
         mid = mouth_loop[centre] if centre.any() else mouth_loop
-        top_v = mid[np.argmax(b[mid])]
-        bot_v = mid[np.argmin(b[mid])]
-        out.set("LIP_UPPER", p[top_v], "FOUND")
-        out.set("LIP_LOWER", p[bot_v], "FOUND")
+        tol = 1e-3 * max(spacing, 1e-6)
+        top_band = mid[b[mid] >= b[mid].max() - tol]
+        bot_band = mid[b[mid] <= b[mid].min() + tol]
+        top_v = top_band[np.argmin(np.abs(a[top_band] - middle))]
+        bot_v = bot_band[np.argmin(np.abs(a[bot_band] - middle))]
+        out.set("LIP_UPPER", point(middle, b[top_v], c[top_v]), "FOUND")
+        out.set("LIP_LOWER", point(middle, b[bot_v], c[bot_v]), "FOUND")
         low_k = int(np.argmin(np.abs(heights - b[bot_v])))
     else:
         lips = closed.lips(heights, profile, bumps, nose_k, spacing, LIP_REACH)   # Just below the nose, never the neck.
@@ -413,7 +460,14 @@ def _mouth_and_chin(out, p, surface, forward, point, heights, profile, nose_k, m
             low_k = min(seam_k + 2, len(heights) - 1)
             out.notes.append("the lips were not found on the profile: the mouth is placed by proportion")
         seam_b = heights[seam_k]
-        ends = closed.corners(*across, middle, seam_b, spacing)
+        q = np.column_stack((a - middle, b - seam_b, c - profile[seam_k])) / max(spacing, 1e-9)
+        folded = mesh.lip_surfaces(q, triangles)
+        if folded is not None:
+            upper, lower, half = folded
+            ends = (middle + half * spacing, middle - half * spacing)
+            seam_b = 0.5 * (b[upper].min() + b[lower].max())
+        else:
+            ends = closed.corners(*across, middle, seam_b, spacing)
         status = "FOUND" if ends is not None else "GUESSED"
         ends = ends or (middle + MOUTH_HALF * spacing, middle - MOUTH_HALF * spacing)
         for name, ca in (("MOUTH_L", ends[0]), ("MOUTH_R", ends[1])):

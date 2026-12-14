@@ -75,6 +75,13 @@ class ShortenTests(unittest.TestCase):
         self.assertTrue(name.endswith(" " + names.ELLIPSIS) or name.endswith(names.ELLIPSIS), name)
         self.assertNotIn(" pil", name)
 
+    def test_mixed_cjk_and_latin_cut_measures_columns_not_char_index(self):
+        # 12 CJK chars = 24 columns (>= BUDGET//2 = 22), followed by English words past 44 columns.
+        name = names.shorten("请把场景里面所有的金属材质 build a stone bridge across the river")
+        self.assertTrue(name.endswith(names.ELLIPSIS), name)
+        self.assertNotIn(" brid", name, "must cut at space boundary using display columns, not char index")
+        self.assertLessEqual(names._units(name), names.BUDGET + 1, name)
+
     def test_a_number_is_never_split_at_its_point_or_comma(self):
         for text in ("Increase the scale by 1.5 and keep the position", "Set 1,000 subdivisions and keep them even"):
             with self.subTest(text=text):
@@ -87,12 +94,18 @@ class ShortenTests(unittest.TestCase):
                          "检查模型（边缘要平整、表面要连续）后保存")
         self.assertEqual(names.shorten("只做一件事：从正上方查看立方体"),
                          "只做一件事：从正上方查看立方体")
+        self.assertEqual(names.shorten("按参考图（车不能压实线、车道要连续）改了一版，请跑一遍"),
+                         "按参考图（车不能压实线、车道要连续）改了一版")
+        self.assertEqual(names.shorten("只做一件事：用 angelo_view 从正上方拍叉口"),
+                         "只做一件事：用 angelo_view 从正上方拍叉口")
         self.assertEqual(names.shorten("Task: build a chair"), "Task: build a chair")
         self.assertFalse(names.shorten("把这个场景里所有的材质都改成红色（保持金属度为零）").endswith("（…"))
 
     def test_markdown_a_request_carries_is_not_part_of_its_name(self):
         self.assertEqual(names.shorten("不改场景：把**所有红色材质**列出来"), "不改场景：把所有红色材质列出来")
         self.assertEqual(names.shorten("检查模型（见 `sample.py`）"), "检查模型（见 sample.py）")
+        self.assertEqual(names.shorten("不改场景：把**所有沿 A 南侧的长白线**列出来"), "不改场景：把所有沿 A 南侧的长白线列出来")
+        self.assertEqual(names.shorten("改两处标线（都在 `kit/viaduct_kit.py` 里）"), "改两处标线（都在 kit/viaduct_kit.py 里）")
         self.assertEqual(names.shorten("Multiply 2 * 3 and keep the result"), "Multiply 2 * 3 and keep the result")
 
     def test_a_paste_is_named_by_its_first_line_or_its_code(self):
@@ -155,6 +168,14 @@ class SourceTests(unittest.TestCase):
         rows = [{"role": "user", "text": "External: " + APP, "request_kind": "external_session", "client": APP},
                 {"role": "system", "text": "MCP app 'example-client' works with Angelo's agent here."}]
         self.assertEqual(name_of_rows(rows), "External: " + APP)
+
+    def test_external_session_preserves_display_app_name(self):
+        rows = [{"role": "user", "text": "External: claude-code", "request_kind": "external_session",
+                 "client": "claude-code", "app": "claude_code"}]
+        self.assertEqual(name_of_rows(rows), "External: Claude Code")
+        other = [{"role": "user", "text": "External: codex", "request_kind": "external_session",
+                  "client": "codex", "app": "other"}]
+        self.assertEqual(name_of_rows(other), "External: codex (MCP app)")
 
     def test_a_workers_brief_names_its_chat(self):
         rows = [{"role": "user", "text": "Build the railings for the bridge, part 2 of 3",
@@ -266,6 +287,34 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(self.title(), "Build the railings for the bridge")
 
 
+class AutomaticNameCacheTests(unittest.TestCase):
+    def test_repeated_collection_updates_do_not_reshorten_the_same_row(self):
+        with tempfile.TemporaryDirectory() as directory:
+            collection = SessionCollection(directory)
+            state = SessionStore(directory, collection.active).load()
+            state["messages"] = [{"role": "user", "text": "Build a stone bridge across the river with pillars"}]
+            with mock.patch.object(names, "name_of", wraps=names.name_of) as named:
+                collection.update(state)
+                collection.update(state)
+                named.assert_called_once_with(state["messages"][0])
+            state["messages"] = [{"role": "user", "text": "Make a cube"}]
+            collection.update(state)
+            self.assertEqual(collection.records[state["id"]]["title"], "Make a cube")
+
+    def test_collection_uses_the_official_external_display_name_before_a_task_arrives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            collection = SessionCollection(directory)
+            state = SessionStore(directory, collection.active).load()
+            state["messages"] = [{"role": "user", "text": "External: claude-code",
+                                  "request_kind": "external_session", "client": "claude-code", "app": "claude_code"}]
+            collection.update(state)
+            self.assertEqual(collection.records[state["id"]]["title"], "External: Claude Code")
+            state["messages"].append({"role": "user", "text": external_transcript.framed("claude-code", "Make a cube"),
+                                      "request_kind": "external_task", "client": "claude-code"})
+            collection.update(state)
+            self.assertEqual(collection.records[state["id"]]["title"], "Make a cube")
+
+
 class HeldStore:
     """A chat's store while another live Angelo has the chat open (or a worker writes it): it refuses with ``error``
     until ``free``, then writes the chat's file as any save would."""
@@ -350,6 +399,16 @@ class RenameWhileAnotherWindowTests(unittest.TestCase):
         self.assertEqual(self.collection.records[self.identity]["title"], "Cube study")
         self.assertFalse(any(record["title"] == "Cube study" for record in other.records.values()),
                          "a profile's names stay in its own chat list")
+
+    def test_deleting_a_chat_cancels_its_pending_rename(self):
+        controller, store = self.controller()
+        conversations.rename(self.directory, self.collection, self.identity, "Hero arch", controller)
+        self.assertTrue(conversations.owed(self.identity))
+        conversations.delete(self.directory, self.collection.records[self.identity])
+        self.assertFalse(conversations.owed(self.identity))
+        store.free = True
+        self.assertEqual(conversations.write_pending(), 0, "deleted chat must not be resurrected by pending rename")
+        self.assertFalse((self.directory / "sessions" / (self.identity + ".json")).exists())
 
 
 if __name__ == "__main__":

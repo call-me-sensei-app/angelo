@@ -143,6 +143,29 @@ class CheckTests(unittest.TestCase):
         self.assertIn("Hidden", command)
         self.assertFalse(spawn.call_args.kwargs.get("shell", False))
 
+    def test_notification_failures_never_escape_into_the_ui_timer(self):
+        self.waiting(self.chat.call)
+        failure = mock.Mock(side_effect=RuntimeError("notification test failure"))
+        base = dict(now=0.0, platform="win32", say=self.say, enabled=True, allowed=True,
+                    beep=lambda platform: "unsupported")
+        for name in ("say", "beep", "toast"):
+            with self.subTest(route=name):
+                approval_attention._alerts.clear()
+                options = dict(base, **{name: failure})
+                with mock.patch("builtins.print"):
+                    self.assertEqual(approval_attention.check([self.chat], **options), 0)
+        approval_attention._alerts.clear()
+        with mock.patch.object(approval_attention, "preference", side_effect=RuntimeError("test")), \
+                mock.patch("builtins.print"):
+            self.assertEqual(approval_attention.check([self.chat], **dict(base, enabled=None)), 0)
+        with mock.patch.object(approval_attention.desktop_say, "allowed", side_effect=RuntimeError("test")), \
+                mock.patch("builtins.print"):
+            self.assertEqual(approval_attention.check([self.chat], **dict(base, allowed=None)), 0)
+        approval_attention._alerts.clear()
+        with mock.patch.object(approval_attention, "text", side_effect=RuntimeError("test")), \
+                mock.patch("builtins.print"):
+            self.assertEqual(approval_attention.check([self.chat], **base), 0)
+
     def test_a_chat_with_no_card_is_never_a_chat_to_say_anything_about(self):
         self.waiting(None)
         self.assertEqual(self.check(now=0.0), 0)

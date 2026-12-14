@@ -277,3 +277,67 @@ def constant_of(values):
         elif any(abs(a - b) > 1e-6 for a, b in zip(first, value)):
             return None
     return first
+
+
+def fill_missed_texels(values, wrote, radius, *, backface_normal=False, neutral=None):
+    """Smoothly inpaint missed high-to-low ray texels in ``values`` in-place from 8-connected valid neighbours.
+
+    When ``backface_normal`` is True (tangent-space normal bake from sources), texels with inverted or extreme
+    grazing tangent Z (``B < 0.62``, i.e. >76 deg cross-wall/backface hits) are treated as invalid and smoothly
+    inpainted (and re-normalized to unit tangent vectors) from valid front-facing neighbours.
+    Leaves ``wrote`` unmodified so callers retain exact hit masks for atlas merging.
+    """
+    steps = int(radius)
+    if steps <= 0 or not values.size or not wrote.any():
+        return values
+    valid, bad = wrote, None
+    if backface_normal and values.ndim == 3 and values.shape[2] >= 3:
+        bad = wrote & (values[..., 2] < 0.62)
+        if bad.any() and (wrote & (~bad)).any():
+            valid = wrote & (~bad)
+            if neutral is not None:
+                values[bad] = neutral
+        else:
+            bad = None
+    if valid.all():
+        return values
+    filled = valid.copy()
+    adj = numpy.empty_like(filled)
+    height, width = filled.shape
+    offsets = ((-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
+               (-1, -1, 0.7), (-1, 1, 0.7), (1, -1, 0.7), (1, 1, 0.7))
+    for _ in range(steps):
+        adj.fill(False)
+        adj[1:, :] |= filled[:-1, :]
+        adj[:-1, :] |= filled[1:, :]
+        adj[:, 1:] |= filled[:, :-1]
+        adj[:, :-1] |= filled[:, 1:]
+        adj[1:, 1:] |= filled[:-1, :-1]
+        adj[1:, :-1] |= filled[:-1, 1:]
+        adj[:-1, 1:] |= filled[1:, :-1]
+        adj[:-1, :-1] |= filled[1:, 1:]
+        rr, cc = numpy.nonzero(adj & (~filled))
+        if not len(rr):
+            break
+        acc = numpy.zeros((len(rr), values.shape[2]), dtype=numpy.float32)
+        cnt = numpy.zeros(len(rr), dtype=numpy.float32)
+        for dr, dc, wt in offsets:
+            nr, nc = rr + dr, cc + dc
+            ok = (nr >= 0) & (nr < height) & (nc >= 0) & (nc < width)
+            if not ok.any():
+                continue
+            idx = numpy.flatnonzero(ok)
+            hit = filled[nr[idx], nc[idx]]
+            if hit.any():
+                hi = idx[hit]
+                acc[hi] += wt * values[nr[hi], nc[hi]]
+                cnt[hi] += wt
+        values[rr, cc] = acc / numpy.maximum(cnt, numpy.float32(1e-6))[:, None]
+        filled[rr, cc] = True
+    if bad is not None:
+        vec = values[bad, :3] * numpy.float32(2.0) - numpy.float32(1.0)
+        nrm = numpy.sqrt(numpy.sum(vec * vec, axis=-1, keepdims=True))
+        vec = numpy.where(nrm > 1e-6, vec / numpy.maximum(nrm, numpy.float32(1e-6)),
+                          numpy.asarray([0.0, 0.0, 1.0], dtype=numpy.float32))
+        values[bad, :3] = vec * numpy.float32(0.5) + numpy.float32(0.5)
+    return values

@@ -35,7 +35,8 @@ from pathlib import Path
 
 from . import files, owned_paths
 from .context_folder_root import NOT_GRANTED, granted_root  # noqa: F401  (NOT_GRANTED: the tool's refusal)
-from .context_folder_roots import PRIVATE, TOO_WIDE, UNCHECKED, FolderRefused, vet_root  # noqa: F401  (what may be chosen)
+from .context_folder_roots import (ORG_DENIED, PERSONAL_DENIED, PRIVATE, TOO_WIDE, UNCHECKED, FolderRefused,  # noqa: F401
+                                   vet_root)
 from .context_folder_grants import (NAME, MAX_FOLDERS, AlreadyAttached, Grants, Overlaps, TooMany,  # noqa: F401
                                     digest, folder_digest)   # The chats' folders and their working folder (2.1.0).
 
@@ -50,9 +51,15 @@ MAX_HITS = 50
 MAX_SEARCHED_FILE = 1024 * 1024
 MAX_IMAGE = 5 * 1024 * 1024
 MAX_DEPTH = 12
-TEXT_SUFFIXES = frozenset({".txt", ".md", ".rst", ".py", ".json", ".csv", ".yaml", ".yml", ".obj", ".mtl", ".svg",
-                           ".gltf", ".ini", ".cfg", ".toml", ".xml", ".tscn", ".tres", ".gd", ".cs", ".shader",
-                           ".glsl", ".usda", ".js", ".ts", ".html", ".css", ".uproject", ".uplugin", ".log"})
+TEXT_SUFFIXES = frozenset({
+    ".txt", ".md", ".rst", ".py", ".json", ".csv", ".yaml", ".yml", ".obj", ".mtl", ".svg",
+    ".gltf", ".ini", ".cfg", ".toml", ".xml", ".tscn", ".tres", ".gd", ".gdshader", ".gdshaderinc",
+    ".cs", ".csproj", ".sln", ".shader", ".shadergraph", ".glsl", ".hlsl", ".hlsli", ".cginc",
+    ".usf", ".ush", ".wgsl", ".usda", ".js", ".ts", ".jsx", ".tsx", ".html", ".css",
+    ".uproject", ".uplugin", ".unity", ".prefab", ".mat", ".asset", ".anim", ".controller",
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".rs", ".lua", ".luau",
+    ".cmake", ".gradle", ".kt", ".swift", ".zig", ".odin", ".log",
+})
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 NAME_CHARS = 80        # A top-level name in the manifest, cut to this many characters (MANIFEST_BYTES).
 MANIFEST_BYTES = 6144  # One folder's manifest at most: 50 names of NAME_CHARS, 24 kinds, its counts.
@@ -248,9 +255,14 @@ class ReadOnlyFolder(files.FileWorkspace):
                 except OtherDrive:   # A drive mounted inside the folder: left out, and said so.
                     limits.add("other_drive")
                     break
+                except files.policy_deny_read.Denied:   # A deny-read rule covers it: left out, and said so.
+                    limits.add("deny_read")
+                    break
                 except ValueError:   # A folder too large to list (files' 4096 entries), or gone meanwhile.
                     limits.add("folder_size")
                     break
+                if getattr(self, "_denied_omitted", False):
+                    limits.add("deny_read")
                 for entry in listed["entries"]:
                     if visited[0] >= MAX_VISITED:
                         limits.add("entries")
@@ -307,6 +319,9 @@ def _search(workspace, query):
         except OtherDrive:   # Left out, and said so (re-read of 70142a371dd, N-3).
             limits.add("other_drive")
             continue
+        except files.policy_deny_read.Denied:   # A deny-read rule covers it: its words weren't looked at.
+            limits.add("deny_read")
+            continue
         except (OSError, ValueError):
             continue
         folded = fold(text)
@@ -329,6 +344,8 @@ def _read_window(workspace, relative, start, length):
         try:
             read = workspace.execute("angelo_read_file", {"path": relative, "start": start, "length": max(1, length - cut)})
             break
+        except files.policy_deny_read.Denied:
+            raise
         except ValueError:
             if cut == 3 or length - cut <= 1:
                 raise
@@ -346,6 +363,8 @@ def run(workspace, arguments, stage_image):
         result = {"path": listed["path"], "entries": listed["entries"], "limit": listed["limit"], "more": listed["more"]}
         if listed["more"]:
             result["next_start"] = start + len(listed["entries"])
+        if listed.get("limits"):
+            result["limits"] = list(listed["limits"])
         return result
     if action == "READ":
         read, rest = _read_window(workspace, relative, arguments.get("start", 0), arguments.get("length", READ_DEFAULT))

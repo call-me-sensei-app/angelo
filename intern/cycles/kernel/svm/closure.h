@@ -396,11 +396,12 @@ ccl_device
           /* setup bsdf */
           sd->runtime_flag |= bsdf_microfacet_ggx_setup(bsdf);
           const bool is_multiggx = (distribution == CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID);
-          bsdf_microfacet_setup_fresnel_generalized_schlick(
+          const Spectrum specular_albedo = bsdf_microfacet_setup_fresnel_generalized_schlick(
               kg, bsdf, sd->wi, fresnel, is_multiggx);
 
-          /* Attenuate lower layers */
-          const Spectrum albedo = closure_layer_albedo(kg, sd, (ccl_private ShaderClosure *)bsdf);
+          /* This lobe has zero transmission. Reuse its reflection albedo with the
+           * energy-compensated weight, as in closure_layer_albedo(). */
+          const Spectrum albedo = bsdf->weight * reduce_max(specular_albedo);
           weight = closure_layering_weight(albedo, weight);
         }
       }
@@ -587,10 +588,15 @@ ccl_device
     case CLOSURE_BSDF_RAY_PORTAL_ID: {
       const ccl_global SVMNodeRayPortalBsdfData &bsdf_data =
           svm_node_get<SVMNodeRayPortalBsdfData>(kg, &offset);
-      const Spectrum weight = closure_weight * mix_weight;
-      const float3 position = stack_load_float3_default(stack, bsdf_data.position_offset, sd->P);
-      const float3 direction = stack_load(stack, bsdf_data.direction);
-      bsdf_ray_portal_setup(sd, weight, position, direction);
+      IF_KERNEL_NODES_FEATURE (PORTAL) {
+        const Spectrum weight = closure_weight * mix_weight;
+        const float3 position = stack_load_float3_default(stack, bsdf_data.position_offset, sd->P);
+        const float3 direction = stack_load(stack, bsdf_data.direction);
+        bsdf_ray_portal_setup(sd, weight, position, direction);
+      }
+      else {
+        (void)bsdf_data;
+      }
       break;
     }
     case CLOSURE_BSDF_MICROFACET_GGX_ID:
@@ -860,6 +866,7 @@ ccl_device
           svm_node_get<SVMNodePrincipledHairBsdfData>(kg, &offset);
 
 #if defined(__HAIR__) && defined(__PRINCIPLED_HAIR__)
+      IF_KERNEL_NODES_FEATURE (PRINCIPLED_HAIR) {
       const Spectrum weight = closure_weight * mix_weight;
 
       const float alpha = stack_load(stack, hdata.offset);
@@ -1005,6 +1012,10 @@ ccl_device
 
           sd->runtime_flag |= bsdf_hair_huang_setup(sd, bsdf, path_flag);
         }
+      }
+      }
+      else {
+        (void)hdata;
       }
 #else
       (void)hdata;

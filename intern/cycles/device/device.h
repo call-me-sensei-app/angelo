@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdlib>
 #include <functional>
 
@@ -407,7 +408,7 @@ class GPUDevice : public Device {
   device_vector<KernelImageInfo> image_info;
   thread_mutex image_info_mutex;
   thread_mutex image_info_resize_mutex;
-  bool need_image_info = false;
+  std::atomic<bool> need_image_info{false};
   /* Returns true if the image info was copied to the device (meaning, some more
    * re-initialization might be needed). */
   virtual bool load_image_info(DeviceQueue *queue);

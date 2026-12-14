@@ -237,7 +237,27 @@ class StorageCommon : public DataBuffer<T, len, false>, NonMovable, NonCopyable 
   void push_update()
   {
     BLI_assert(device_only == false);
+    GPU_storagebuf_usage_size_set(ssbo_, sizeof(T) * this->len_);
     GPU_storagebuf_update(ssbo_, this->data_);
+  }
+
+  void push_update_used(size_t used_len)
+  {
+    BLI_assert(device_only == false);
+    const size_t clamped = std::min(size_t(this->len_), std::max<size_t>(1, used_len));
+    GPU_storagebuf_usage_size_set(ssbo_, sizeof(T) * clamped);
+    GPU_storagebuf_update(ssbo_, this->data_);
+  }
+
+  void push_update_sub(size_t start_index, size_t count)
+  {
+    BLI_assert(device_only == false);
+    if (count == 0 || start_index >= size_t(this->len_)) {
+      return;
+    }
+    const size_t clamped_count = std::min(count, size_t(this->len_) - start_index);
+    GPU_storagebuf_update_sub(
+        ssbo_, sizeof(T) * start_index, sizeof(T) * clamped_count, this->data_ + start_index);
   }
 
   void clear_to_zero()
@@ -480,6 +500,11 @@ class StorageVectorBuffer : public StorageArrayBuffer<T, len, false> {
   bool is_empty() const
   {
     return this->size() == 0;
+  }
+
+  void push_update_used()
+  {
+    StorageArrayBuffer<T, len, false>::push_update_used(size_t(item_len_));
   }
 
   /* Avoid confusion with the other clear. */

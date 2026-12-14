@@ -66,6 +66,7 @@
 #include "BKE_mesh_types.hh"
 #include "BKE_modifier.hh"
 #include "BKE_object.hh"
+#include "BKE_object_types.hh"
 #include "BKE_pointcache.h"
 
 #include "SEQ_relations.hh"
@@ -397,6 +398,7 @@ void view_layer_remove_disabled_bases(const Depsgraph *depsgraph,
     return;
   }
   ListBaseT<Base> enabled_bases = {nullptr, nullptr};
+  bool removed_any = false;
   BKE_view_layer_synced_ensure(*depsgraph->bmain, scene, view_layer);
   for (Base &base : BKE_view_layer_object_bases_get(view_layer)->items_mutable()) {
     /* TODO(sergey): Would be cool to optimize this somehow, or make it so
@@ -419,9 +421,15 @@ void view_layer_remove_disabled_bases(const Depsgraph *depsgraph,
         view_layer->basact = nullptr;
       }
       MEM_delete(&base);
+      removed_any = true;
     }
   }
   view_layer->object_bases = enabled_bases;
+  if (removed_any && view_layer->runtime != nullptr) {
+    /* Avoid leaving dangling `Base *` entries in a hash created by `BKE_view_layer_synced_ensure`
+     * above before `scene_setup_view_layers_after_remap` populates it for shifted base indices. */
+    view_layer->runtime->free_object_bases_hash();
+  }
 }
 
 void view_layer_update_orig_base_pointers(const ViewLayer *view_layer_orig,
@@ -458,6 +466,11 @@ void scene_setup_view_layers_after_remap(const Depsgraph *depsgraph,
   ViewLayer *view_layer_eval = reinterpret_cast<ViewLayer *>(scene_cow->view_layers.first_);
   view_layer_update_orig_base_pointers(view_layer_orig, view_layer_eval);
   view_layer_remove_disabled_bases(depsgraph, scene_cow, view_layer_eval);
+  if (depsgraph->has_shifted_base_indices && view_layer_eval != nullptr) {
+    /* Pre-populate the evaluated view layer's O(1) object->base hash single-threaded before any
+     * parallel OBJECT_BASE_FLAGS tasks can read it after incremental removal shifted indices. */
+    BKE_view_layer_base_find(view_layer_eval, nullptr);
+  }
   /* TODO(sergey): Remove objects from collections as well.
    * Not a HUGE deal for now, nobody is looking into those CURRENTLY.
    * Still not an excuse to have those. */
@@ -874,6 +887,48 @@ ID *deg_update_eval_copy_datablock(const Depsgraph *depsgraph, const IDNode *id_
       return id_cow;
     }
   }
+
+  /* Fast delta sync for opt-in pure transform-channel edits on an already-expanded Object: copy
+   * only transform fields in-place instead of tearing down, re-copying, and remapping the full
+   * Object datablock (materials, modifiers, constraints, IDProperties, ObjectRuntime).
+   * Fail-closed: any explicit COW tag, non-transform tag (`need_full_cow_sync`), flushed
+   * non-transform recalc flag, missing `ID_RECALC_TRANSFORM`, or mode/sculpt mismatch falls
+   * through to full re-expansion. */
+  constexpr uint kDeltaAllowedRecalc = ID_RECALC_TRANSFORM | ID_RECALC_SYNC_TO_EVAL |
+                                       ID_RECALC_PARAMETERS | ID_RECALC_SELECT |
+                                       ID_RECALC_EDITORS | ID_RECALC_TAG_FOR_UNDO;
+  if (id_node->id_type == ID_OB && check_datablock_expanded(id_cow) &&
+      !id_node->is_cow_explicitly_tagged &&
+      !id_node->need_full_cow_sync.load(std::memory_order_acquire) &&
+      (id_cow->recalc & ID_RECALC_TRANSFORM) != 0 &&
+      (id_cow->recalc & ~kDeltaAllowedRecalc) == 0)
+  {
+    const Object *ob_orig = id_cast<const Object *>(id_orig);
+    Object *ob_cow = id_cast<Object *>(id_cow);
+    if (ob_cow->mode == ob_orig->mode &&
+        ob_cow->runtime->sculpt_session == ob_orig->runtime->sculpt_session)
+    {
+      BKE_object_tfm_copy(ob_cow, ob_orig);
+      ob_cow->rotmode = ob_orig->rotmode;
+      memcpy(ob_cow->parentinv, ob_orig->parentinv, sizeof(ob_cow->parentinv));
+      ob_cow->flag = ob_orig->flag;
+      ob_cow->protectflag = ob_orig->protectflag;
+      ob_cow->trackflag = ob_orig->trackflag;
+      ob_cow->upflag = ob_orig->upflag;
+      ob_cow->par1 = ob_orig->par1;
+      ob_cow->par2 = ob_orig->par2;
+      ob_cow->par3 = ob_orig->par3;
+      ob_cow->parent_bone_head_tail_factor = ob_orig->parent_bone_head_tail_factor;
+      constexpr int kEvalTransflags = OB_NEG_SCALE | OB_DUPLIPARTS;
+      ob_cow->transflag = eObject_TransFlag((ob_cow->transflag & kEvalTransflags) |
+                                            (ob_orig->transflag & ~kEvalTransflags));
+      return id_cow;
+    }
+  }
+
+  /* Clear before full expansion using acquire-release so any concurrent tag arriving during
+   * expansion leaves `need_full_cow_sync` set for the next refresh (no lost dirty bit). */
+  id_node->need_full_cow_sync.exchange(false, std::memory_order_acq_rel);
 
   RuntimeBackup backup(depsgraph);
   backup.init_from_id(id_cow);

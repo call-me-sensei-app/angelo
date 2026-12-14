@@ -83,18 +83,25 @@ def root_url(address):
     return credential_binding.normalize_destination(address, personal=True, strip_v1=True)
 
 
-def describe(name, address, format_id, models, with_key):
+def describe(name, address, format_id, models, with_key, model_images=None):
     """The stored entry of a new personal endpoint, or None when any part is unusable. ``models``: the server's model
     names the person chose, in that format; ``with_key``: whether the person gave a key (credential ``member_key``),
-    else the server checks none."""
+    else the server checks none; ``model_images``: optional ``{model_id: bool}`` advertised by the server."""
     root = root_url(address)
     if root is None or format_id not in FORMAT_PATHS or not models:
         return None
+    images_map = model_images if isinstance(model_images, dict) else {}
+    described_models = []
+    for model in models:
+        item = {"id": model, "format": format_id}
+        if isinstance(images_map.get(model), bool):
+            item["images"] = images_map[model]
+        described_models.append(item)
     entry = {"id": uuid.uuid4().hex, "name": (name or "").strip()[:64] or urlsplit(root).hostname,
              "baseUrl": root, "server": "other",
              "formats": {format_id: {"path": FORMAT_PATHS[format_id]}},
              "credential": "member_key" if with_key else "none",
-             "models": [{"id": model, "format": format_id} for model in models]}
+             "models": described_models}
     return entry if custom_endpoints.endpoint(entry, source="personal") is not None else None
 
 

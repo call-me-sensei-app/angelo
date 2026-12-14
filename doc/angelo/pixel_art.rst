@@ -275,21 +275,23 @@ changed (``pixel_art_export``).
   from their own colour space to sRGB. Data textures bypass colour conversion.
 - **Publication.** Every PNG (whether new or replacing an existing file) and every replacement palette is staged
   in a same-directory temporary and published sequentially once both files are complete; a missing palette is
-  created exclusively and filled through its descriptor. If encoding or PNG publication fails before publication
-  completes, unfinished temporaries and a newly created palette are removed. Known limits: if replacing the
-  palette file fails after the PNG has already been published (for example, another application holds the
-  ``.gpl`` file open on Windows, or it is read-only or locked), the completed PNG stays in place and the palette
-  remains the previous file—the export reports which file failed and that the PNG was saved, and re-exporting
-  fixes the pair (same as 2.2.0; paired rollback is planned for 2.4.0). On POSIX, if hard-linking the staged PNG
+  created exclusively and filled through its descriptor. For a paired export over an existing PNG, Angelo streams a
+  before-image backup of the prior PNG (through a delete-sharing read verified against the observed stamp) into a
+  same-directory temporary before publishing either file, and verifies the published PNG before publishing the
+  palette. If encoding or publication of either file fails, Angelo rolls back the pair: a published PNG that
+  replaced an existing file is atomically restored from the backup (preserving prior native ownership status), a
+  published brand-new PNG is removed, and unfinished temporaries and a newly created palette are removed. Rollback
+  verifies the published PNG's witness just before acting so a second actor's intervening edit at the PNG's name is
+  never overwritten or deleted; if restoring or cleaning up a file fails, the backup temporary is kept on disk and
+  the operator reports every affected file. On success, removing the backup temporary is non-fatal and reports a
+  warning naming any leftover temporary. Known limits: on POSIX, if hard-linking the staged PNG
   to its final name succeeds but removing the temporary ``.part`` file fails, the export reports a PNG save
   failure while both names remain on disk (giving the PNG two hard links), so the next export refuses that PNG
-  until the leftover ``.part`` file is removed. A reader that holds a temporary or reservation open through
-  failure cleanup can leave that temporary file behind silently. A second writer that changes the PNG between PNG
-  publication and palette publication can leave a mismatched pair even when the export reports success. On
-  removable-media filesystems such as FAT32 or exFAT, a rename that changes the file identifier can prevent the
-  newly written palette from matching its native ownership record, so the next export can ask for confirmation
+  until the leftover ``.part`` file is removed. On removable-media filesystems such as FAT32 or exFAT, a rename
+  that changes the file identifier can cause post-publication verification of the PNG to refuse the pair or prevent
+  the newly written palette from matching its native ownership record, so the next export can ask for confirmation
   again; on POSIX mounts without hard links, publishing a new PNG falls back to checking absence before replacing
-  and carries the same second-actor window. Each replacement, cleanup, and native ownership registration checks
+  and carries a narrow second-actor window. Each replacement, cleanup, and native ownership registration checks
   the entry it acts on just before acting by its path; another process that changes that name in the moment
   between the check and the operation (a second actor) can still have its entry replaced or removed, or — if a
   ``.part`` temporary is replaced between its first verification and ownership registration — leave the guard's

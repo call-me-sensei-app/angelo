@@ -43,10 +43,11 @@ from .worker_script import SCRIPT
 def worker_verdict_key():
     """What ``OFFSCREEN_VERDICTS`` is keyed by: the program every worker runs (``worker_process.default_binary``,
     read now), never an attribute of a worker (they hold none since p10c-6). "" without bpy (a host test)."""
+    from .headless_window import HeadlessUnavailable
     from .worker_process import default_binary   # At the call: worker_process imports this module's neighbours.
     try:
         return str(default_binary())
-    except (ImportError, AttributeError):
+    except (ImportError, AttributeError, HeadlessUnavailable):
         return ""
 
 

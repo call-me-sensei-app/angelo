@@ -234,10 +234,38 @@ BVHMetal::~BVHMetal()
     build_owner->bvh = nullptr;
   }
   flush_pending_blas_builds();
+  release_tlas_cache();
   set_accel_struct(nil);
   if (null_BLAS) {
     [null_BLAS release];
   }
+}
+
+void BVHMetal::release_tlas_cache()
+{
+  if (tlas_instance_buf_) {
+    [tlas_instance_buf_ release];
+    tlas_instance_buf_ = nil;
+  }
+  if (tlas_scratch_buf_) {
+    [tlas_scratch_buf_ release];
+    tlas_scratch_buf_ = nil;
+  }
+  if (tlas_all_blas_) {
+    [tlas_all_blas_ release];
+    tlas_all_blas_ = nil;
+  }
+  for (int i = 0; i < 2; i++) {
+    if (tlas_ring_[i]) {
+      [tlas_ring_[i] release];
+      tlas_ring_[i] = nil;
+    }
+  }
+  tlas_ring_index_ = 0;
+  tlas_ring_size_[0] = 0;
+  tlas_ring_size_[1] = 0;
+  tlas_meta_.clear();
+  last_tlas_refit_same_blases = false;
 }
 
 /* A completed build's result, from its command buffer's completion handler: into the BVH when it still
@@ -1840,6 +1868,156 @@ bool BVHMetal::build_TLAS(Progress &progress,
 
   const bool use_instance_motion = motion_blur && num_motion_instances;
   const bool use_fast_trace_bvh = (params.bvh_type == BVH_TYPE_STATIC) || !support_refit_blas();
+  last_tlas_refit_same_blases = false;
+
+  /* Wave 2 persistent TLAS refit fast-path: when topology, BLASes, masks, options, and
+   * non-motion config match the previous build, patch only changed 4x3 transforms in-place
+   * and refit into the alternating ping-pong TLAS slot with zero GPU allocations. */
+  if (refit && !use_instance_motion && !use_fast_trace_bvh && accel_struct != nil &&
+      tlas_instance_buf_ != nil && tlas_all_blas_ != nil && tlas_extended_limits_ == extended_limits &&
+      num_instances > 0 && num_instances == tlas_meta_.size() &&
+      blas_array.size() == num_instances)
+  {
+    bool same_topology = true;
+    uint32_t idx = 0;
+    for (Object *ob : objects) {
+      const Geometry *geom = ob->get_geometry();
+      const BVHMetal *blas = static_cast<const BVHMetal *>(geom->bvh.get());
+      id<MTLAccelerationStructure> blas_as = (blas && blas->accel_struct && ob->is_traceable()) ?
+                                                 blas->accel_struct :
+                                                 null_BLAS;
+      if (blas_as == nil) {
+        same_topology = false;
+        break;
+      }
+      const uint32_t low_visibility_mask = ob->visibility_for_tracing() & 0xFF;
+      const uint32_t mask = (low_visibility_mask == 0) ? 0xFF : low_visibility_mask;
+      const uint32_t instance_options =
+          (blas && blas->accel_struct && ob->is_traceable() &&
+           (geom->is_mesh() || geom->is_volume()) && low_visibility_mask != 0) ?
+              uint32_t(MTLAccelerationStructureInstanceOptionOpaque) :
+              uint32_t(MTLAccelerationStructureInstanceOptionNonOpaque);
+      uint32_t primitive_offset = 0;
+      if (geom->is_hair()) {
+        primitive_offset = uint32_t(static_cast<const Hair *>(geom)->curve_segment_offset);
+      }
+      else if (geom->is_mesh() || geom->is_volume()) {
+        primitive_offset = uint32_t(static_cast<const Mesh *>(geom)->prim_offset);
+      }
+      else if (geom->is_pointcloud()) {
+        primitive_offset = uint32_t(static_cast<const PointCloud *>(geom)->prim_offset);
+      }
+      const TLASInstanceMeta &meta = tlas_meta_[idx];
+      if (meta.blas != blas_as || meta.user_id != primitive_offset || meta.mask != mask ||
+          meta.options != instance_options || meta.is_instanced != geom->is_instanced())
+      {
+        same_topology = false;
+        break;
+      }
+      idx++;
+    }
+
+    if (same_topology) {
+      MTLAccelerationStructureUserIDInstanceDescriptor *instances =
+          (MTLAccelerationStructureUserIDInstanceDescriptor *)[tlas_instance_buf_ contents];
+      idx = 0;
+      for (Object *ob : objects) {
+        TLASInstanceMeta &meta = tlas_meta_[idx];
+        if (meta.is_instanced) {
+          const Transform &new_tfm = ob->get_tfm();
+          if (memcmp(&new_tfm, &meta.tfm, sizeof(Transform)) != 0) {
+            float *t = (float *)&instances[idx].transformationMatrix;
+            const auto *src = (const float *)&new_tfm;
+            for (int k = 0; k < 12; k++) {
+              t[k] = src[(k / 3) + 4 * (k % 3)];
+            }
+            meta.tfm = new_tfm;
+          }
+        }
+        idx++;
+      }
+
+      MTLInstanceAccelerationStructureDescriptor *accelDesc =
+          [MTLInstanceAccelerationStructureDescriptor descriptor];
+      accelDesc.instanceCount = num_instances;
+      accelDesc.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeUserID;
+      accelDesc.instanceDescriptorBuffer = tlas_instance_buf_;
+      accelDesc.instanceDescriptorBufferOffset = 0;
+      accelDesc.instanceDescriptorStride = sizeof(MTLAccelerationStructureUserIDInstanceDescriptor);
+      accelDesc.instancedAccelerationStructures = tlas_all_blas_;
+      if (extended_limits) {
+        accelDesc.usage |= MTLAccelerationStructureUsageExtendedLimits;
+      }
+      accelDesc.usage |= (MTLAccelerationStructureUsageRefit |
+                          MTLAccelerationStructureUsagePreferFastBuild);
+
+      MTLAccelerationStructureSizes accelSizes = [mtl_device
+          accelerationStructureSizesWithDescriptor:accelDesc];
+      const int next_slot = tlas_ring_index_ ^ 1;
+      if (tlas_ring_[next_slot] == nil ||
+          tlas_ring_size_[next_slot] < accelSizes.accelerationStructureSize)
+      {
+        if (tlas_ring_[next_slot]) {
+          [tlas_ring_[next_slot] release];
+          tlas_ring_[next_slot] = nil;
+        }
+        tlas_ring_[next_slot] = [mtl_device
+            newAccelerationStructureWithSize:accelSizes.accelerationStructureSize];
+        tlas_ring_size_[next_slot] = tlas_ring_[next_slot] ?
+                                         accelSizes.accelerationStructureSize :
+                                         0;
+      }
+      const NSUInteger scratch_size = accelSizes.refitScratchBufferSize;
+      if (scratch_size > 0 &&
+          (tlas_scratch_buf_ == nil || [tlas_scratch_buf_ length] < scratch_size))
+      {
+        if (tlas_scratch_buf_) {
+          [tlas_scratch_buf_ release];
+        }
+        tlas_scratch_buf_ = [mtl_device newBufferWithLength:scratch_size
+                                                    options:MTLResourceStorageModePrivate];
+      }
+
+      id<MTLAccelerationStructure> dest = tlas_ring_[next_slot];
+      if (dest != nil && (scratch_size == 0 || tlas_scratch_buf_ != nil)) {
+        id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
+        id<MTLAccelerationStructureCommandEncoder> accelEnc =
+            accelCommands ? [accelCommands accelerationStructureCommandEncoder] : nil;
+        if (accelCommands && accelEnc) {
+          [accelEnc refitAccelerationStructure:accel_struct
+                                    descriptor:accelDesc
+                                   destination:dest
+                                 scratchBuffer:tlas_scratch_buf_
+                           scratchBufferOffset:0];
+          [accelEnc endEncoding];
+          [accelCommands commit];
+          [accelCommands waitUntilCompleted];
+          if (accelCommands.status == MTLCommandBufferStatusCompleted &&
+              accelCommands.error == nil)
+          {
+            set_accel_struct([dest retain]);
+            tlas_ring_index_ = next_slot;
+            last_tlas_refit_same_blases = true;
+            return true;
+          }
+        }
+      }
+      /* Refit fast-path failed; clear cache and fall through to clean full build. */
+      release_tlas_cache();
+      refit = false;
+    }
+    else {
+      release_tlas_cache();
+      refit = false;
+    }
+  }
+  else {
+    if (refit && tlas_instance_buf_ != nil) {
+      /* Cached TLAS topology/flags no longer match: force clean full build instead of refit. */
+      refit = false;
+    }
+    release_tlas_cache();
+  }
 
   NSMutableArray *all_blas = [NSMutableArray array];
   unordered_map<const BVHMetal *, int> instance_mapping;
@@ -2198,11 +2376,15 @@ bool BVHMetal::build_TLAS(Progress &progress,
   const bool ok = (accelCommands.status == MTLCommandBufferStatusCompleted &&
                    accelCommands.error == nil);
 
+  const bool keep_tlas_cache = (!use_instance_motion && !use_fast_trace_bvh && num_instances > 0 &&
+                                ok);
   if (motion_transforms_buf) {
     [motion_transforms_buf release];
   }
-  [instanceBuf release];
-  [scratchBuf release];
+  if (!keep_tlas_cache) {
+    [instanceBuf release];
+    [scratchBuf release];
+  }
 
   if (!ok) {
     const string err = string_printf("TLAS build failed (status=%ld)", (long)accelCommands.status);
@@ -2223,6 +2405,41 @@ bool BVHMetal::build_TLAS(Progress &progress,
   [all_blas enumerateObjectsUsingBlock:^(id<MTLAccelerationStructure> blas, NSUInteger, BOOL *) {
     unique_blas_array.push_back(blas);
   }];
+
+  if (keep_tlas_cache) {
+    tlas_instance_buf_ = instanceBuf;
+    tlas_scratch_buf_ = scratchBuf;
+    tlas_all_blas_ = [all_blas retain];
+    tlas_ring_[0] = [accel retain];
+    tlas_ring_[1] = nil;
+    tlas_ring_index_ = 0;
+    tlas_ring_size_[0] = accelSizes.accelerationStructureSize;
+    tlas_ring_size_[1] = 0;
+    tlas_extended_limits_ = extended_limits;
+    tlas_meta_.clear();
+    tlas_meta_.reserve(num_instances);
+    const MTLAccelerationStructureUserIDInstanceDescriptor *instances =
+        (const MTLAccelerationStructureUserIDInstanceDescriptor *)[instanceBuf contents];
+    uint32_t idx = 0;
+    for (Object *ob : objects) {
+      const Geometry *geom = ob->get_geometry();
+      const BVHMetal *blas = static_cast<const BVHMetal *>(geom->bvh.get());
+      id<MTLAccelerationStructure> blas_as = (blas && blas->accel_struct && ob->is_traceable()) ?
+                                                 blas->accel_struct :
+                                                 null_BLAS;
+      const MTLAccelerationStructureUserIDInstanceDescriptor &desc = instances[idx];
+      TLASInstanceMeta meta;
+      meta.blas = blas_as;
+      meta.accel_struct_index = desc.accelerationStructureIndex;
+      meta.user_id = desc.userID;
+      meta.mask = desc.mask;
+      meta.options = uint32_t(desc.options);
+      meta.is_instanced = geom->is_instanced();
+      meta.tfm = meta.is_instanced ? ob->get_tfm() : transform_identity();
+      tlas_meta_.push_back(meta);
+      idx++;
+    }
+  }
 
   return true;
 }

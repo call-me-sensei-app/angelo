@@ -60,12 +60,12 @@ class NoticeKindTests(unittest.TestCase):
         self.assertEqual(set(CASES), set(notice_kinds.KINDS))
 
     def test_a_model_switch_says_what_to_do_instead_of_something_went_wrong(self):
-        card = (Path(notice_kinds.__file__).parent / "chat_notices.py").read_text()
+        card = (Path(notice_kinds.__file__).parent / "chat_notices.py").read_text(encoding="utf-8")
         self.assertIn('n_("This chat switched models")', card)
         self.assertIn('n_("Open a new chat, or switch back to the model this chat started with.")', card)
 
     def test_the_card_has_a_title_for_every_known_kind(self):
-        source = (Path(notice_kinds.__file__).parent / "chat_notices.py").read_text()
+        source = (Path(notice_kinds.__file__).parent / "chat_notices.py").read_text(encoding="utf-8")
         for name in notice_kinds.KINDS:
             if name not in {"usage", "unknown"}:
                 self.assertIn('"%s": (' % name, source)

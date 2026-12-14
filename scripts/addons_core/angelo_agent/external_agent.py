@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Main thread: a connected app's channel to Angelo's agent in its External conversation (part of ``external_host``).
 
-An app never calls a tool: Angelo's MCP is an interface to Angelo's own agent, which the app starts and supervises like
-a sub-session, with the benefit a person gets in Angelo's chat. It sends the agent messages (``send``: a turn starts
-when the conversation is idle, else the message is steered into the running turn or queued after it, exactly as the
+This module owns the specialist-agent path; direct typed calls are owned by ``external_direct``. Here the app starts
+and supervises Angelo's own agent like a sub-session, with the benefit a person gets in Angelo's chat. It sends the
+agent messages (``send``: a turn starts when the conversation is idle, else the message is steered into the running
+turn or queued after it, exactly as the
 person's Enter does), stops the turn (``stop``: the person's Stop), follows the task it started (``status``: the step in
 progress, elapsed time, usage so far and, once the turn ends, its result) and observes: the transcript as the agent sees
 it (``read``, a long poll on the chat's change counter), a picture the agent got (``image``), the scene observation the
@@ -23,6 +24,7 @@ from . import external_send_facts as send_facts, external_status as status
 from .external_look import AgentLooks
 from . import external_visibility as visibility
 from .external_settings import WAITS_FOR_PERSON, choose
+from .external_status import EXPIRED_TASK, NOT_SENT_NEXT, NOT_SENT_WHY, not_sent_why
 from . import external_transcript as transcript
 from .external_app_names import display_name
 
@@ -33,16 +35,7 @@ GOAL_LINE = "\n\nKeep working until this is done (a goal): %s"
 # The goal an app sent, in its state until the agent holds one (then the held goal's summary): never invisible.
 GOAL_WITH_TASK = ("Sent with the task's message. Angelo's agent holds it as a goal (rounds, budget, score) when the "
                   "work needs more than one round; the state then shows that goal")
-# Paused messages (steering.PAUSED: "Not sent" in the chat's tray): Angelo sends none of them by itself.
-NOT_SENT_WHY = {"stopped": "the person stopped the turn before them", "failed": "the turn before them ended with a "
-                "problem", "not_started": "they did not reach Angelo's agent", "relaunch": "Angelo closed before "
-                "they were sent", "revoked": "access for this app ended before they were sent"}
-NOT_SENT_NEXT = ("Angelo never sends them by itself: the person sends or removes them in the chat's tray in Angelo, "
-                 "or send yours again with angelo_send")
 MAX_TASKS = 64   # Newest task ids retained per app; an older id is explicitly expired.
-# A task Angelo can no longer finish: it must say so, or an app waits for a result no turn will produce.
-EXPIRED_TASK = ("Angelo no longer follows this task: it was sent before Angelo's last restart, or more than %d newer "
-                "tasks came since. Read the conversation, or send the work again.")
 MAX_MESSAGE = 32000
 # A parked read answers a change no sooner than this after it was parked, so a reply streaming every tick costs the
 # launcher a few local reads a second, never one per tick; a turn that settles answers at once.
@@ -63,7 +56,6 @@ class AgentUi:
     is Angelo's ``ui`` module); tests substitute a bpy-free double."""
 
     def attach(self, controller, attachments):
-        """The app's attachments as the conversation's own references (``external_attach``)."""
         from .external_attach import attach
         return attach(self, controller, attachments)
 
@@ -91,7 +83,6 @@ class AgentUi:
         controller.stop()
 
     def models(self, controller):
-        """The models the person has connected, as the chat's model picker lists them (``ui.model_choices``)."""
         return self.ui.model_choices(controller)
 
     def models_loading(self, controller):
@@ -174,6 +165,11 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         mode = clean_options(old.state.get("options"))["approval"]
         record_end(self.env.state_directory(), label, old.state, goal_loop.goal_of(old))
         identity = self.create_conversation(label, previous=old.state["id"], approval=mode)
+        new_controller = self.conversation(label, create=False)
+        try:
+            from . import context_folder_host
+            context_folder_host.inherit(old, new_controller)
+        except Exception: pass  # noqa: BLE001 - inheriting folders never breaks conversation rotation.
         old.emit("message", {"role": "system", **notice(template, label=label, identity=identity)})
         _end_page(old.state["id"], "moved")
         self._owned.setdefault(label, set()).add(identity)
@@ -228,11 +224,13 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         controller, moved, error = self._current(label)
         if error:
             return self._reply(work, controller, *error, result=self._state(controller, label))
+        if getattr(controller, "_external_direct", False):
+            return self._reply(work, controller, "busy",
+                               "A direct tool call is currently running on this conversation; wait for it to finish "
+                               "before sending a message to Angelo's agent", result=self._state(controller, label))
         self._owned.setdefault(label, set()).add(controller.state["id"])
         app = app_name(label, self.apps().get(label))
         words = payload["message"] + (GOAL_LINE % payload["goal"] if payload.get("goal") else "")
-        # The long frame states the security facts once per conversation; later messages use the short one, so the
-        # app's own words are not buried under six lines of framing (2026-12-09).
         first = not any(row.get("request_kind") == "external_task" for row in controller.state.get("messages", ()))
         text = transcript.framed(app, words, first=first)
         try:   # Attachments first: a refused one changes nothing, the model and effort included.
@@ -292,41 +290,30 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
 
     def _read(self, work, label, payload):
         controller = self._named(label, payload.get("conversation"))
-        if payload.get("action") == "status" and payload.get("task"):
-            controller = self._task_conversation(label, payload["task"], controller)
+        is_status, asked = payload.get("action") == "status", payload.get("task") or ""
+        if is_status and asked:
+            controller = self._task_conversation(label, asked, controller)
         if controller is None:
-            return self._reply(work, None, "ok", "No conversation yet",
-                               result=dict(self._state(None, label), rows=[], cursor=None, more=False))
+            result = dict(self._state(None, label), rows=[], cursor=None, more=False)
+            if is_status and asked:
+                result.update(task=asked, expired=True, why=EXPIRED_TASK % MAX_TASKS)
+            return self._reply(work, None, "ok", "No conversation yet", result=result)
         after, wait = payload.get("after"), payload.get("wait", 0)
-        extra = {"task": payload.get("task") or ""} if payload.get("action") == "status" else None
+        extra = {"task": asked} if is_status else None
         if wait and not transcript.changed_since(after, controller.state["id"], controller.version) \
-                and self._live(controller):
+                and self._live(controller) and not (is_status and self._task_settled(controller, label, asked)):
             return self._park(work, controller, label, after, wait, payload.get("detail", "brief"), extra)
         return self._answer_read(work, controller, label, after, payload.get("detail", "brief"), extra)
 
     def _task_conversation(self, label, task, controller):
-        """The conversation ``task`` names, when it is another of this app's than ``controller`` (the app's chat moved
-        after a file or scene change since the task was sent): a task is followed across a move, never read as one
-        Angelo does not know. ``controller`` when the task names its own or a conversation this app never had here."""
-        conversation = task.rsplit(":", 1)[0] if isinstance(task, str) and ":" in task else ""
-        if not conversation or (controller is not None and controller.state["id"] == conversation):
-            return controller
-        if conversation in self._owned.get(label, ()):
-            return self.env.controllers().get(conversation) or controller
-        return controller
+        return status.task_conversation(task, controller, self._owned.get(label, ()), self.env.controllers)
 
     def _live(self, controller):
-        """Whether anything can still change without the app: a turn, a pending call, or a message waiting to be sent.
+        return status.is_live(controller)
 
-        A paused one ("Not sent": after a Stop, a failed turn, an access that ended or a relaunch) waits for the person
-        or the app's next send, so it is never what a parked read waits on: counted, it kept every status "live" and a
-        task's result from ever being answered, and an app following that task waited for a turn no one would start.
-        """
-        from .steering import PAUSED
-        inbox = getattr(controller, "inbox", None)
-        items = inbox.items() if hasattr(inbox, "items") else list(inbox or ())
-        return bool(controller.turn_running() or controller.pending
-                    or any(item.phase != PAUSED for item in items))
+    def _task_settled(self, controller, label, task):
+        return status.task_settled(controller, self._tasks.get(label, {}), self._held.get(label, {}),
+                                   task, live=self._live(controller))
 
     def _park(self, work, controller, label, after, wait, detail, extra=None):
         now = time.monotonic()
@@ -354,50 +341,25 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         return self._reply(work, controller, "ok", result["turn"], result=result)
 
     def _task_status(self, controller, label, task):
-        """The ``status`` fields of ``task`` (this app's latest when unnamed) in ``controller``.
-
-        It always says how the task ends: ``result`` once the task's own turn is over - its reply is final even while
-        the chat works on a later message (``external_status.finished``) - and ``expired`` with the reason when no turn
-        will ever finish it (Angelo restarted, the task was never sent, its message is paused). An app stops following
-        a task on either, so neither a task outside Angelo's newest ``MAX_TASKS`` nor one the person's Stop left unsent
-        can leave a client waiting for a result that will never come.
-        """
-        tasks, held = self._tasks.get(label, {}), self._held.get(label, {})
-        status.settle(tasks, held, controller)   # Held messages delivered since: bound to their request's row.
-        mine = [name for name in tasks if status.belongs(name, controller.state["id"])]
-        asked, task = task, task if task in tasks else (mine[-1] if mine and not task else None)
-        now = status.usage(controller)
-        from .external_result import completed, cost   # Ends at the next task's start: the result's own figure (P2-4).
-        mine_tasks = {name: tasks[name] for name in mine}
-        found = {"task": task, "step": status.step(controller), "elapsed_seconds": status.elapsed(controller),
-                 "usage": cost(mine_tasks, task, now) if task else None, "conversation_usage": now}
-        row = status.task_row(task, controller, held) if task else None
-        if row is not None and (not self._live(controller) or status.finished(controller.state["messages"], row)):
-            found["result"] = completed(status.result(controller.state["messages"], row), controller.state["messages"],
-                                        row, mine_tasks, task, now)
-        if asked and task is None:   # Not one of this conversation's, and none of this app's here any more.
-            found.update(task=asked, expired=True, why=EXPIRED_TASK % MAX_TASKS)
-        elif asked and row is None and asked in held:
-            item = held[asked][0]
-            from .steering import PAUSED
-            if item.phase == PAUSED:   # "Not sent": no turn will carry it, so a result would never come.
-                found.update(expired=True, not_sent={
-                    "why": not_sent_why([item.reason]),
-                    "next": "Send it again with angelo_send if you still want it"})
-        return found
+        return status.task_status(controller, self._tasks.get(label, {}), self._held.get(label, {}), task,
+                                  live=self._live(controller), max_tasks=MAX_TASKS,
+                                  expired_why=EXPIRED_TASK, not_sent_why=not_sent_why)
 
     def pump_agents(self):
         """Main thread, each tick: answer parked reads whose conversation changed, ended or timed out."""
         now = time.monotonic()
         for waiter in list(self._agent_waiters):
-            controller, work = waiter["controller"], waiter["work"]
-            settled = not self._live(controller) or self._state(controller, waiter["label"])["turn"] != waiter["turn"]
+            controller, work, extra = waiter["controller"], waiter["work"], waiter["extra"]
+            task_done = (extra is not None and "task" in extra
+                         and self._task_settled(controller, waiter["label"], extra.get("task") or ""))
+            settled = (not self._live(controller) or task_done
+                       or self._state(controller, waiter["label"])["turn"] != waiter["turn"])
             changed = settled or (controller.version != waiter["version"] and now - waiter["parked"] >= MIN_WAKE)
             if changed or now >= waiter["deadline"] or work.response is not None:
                 self._agent_waiters.remove(waiter)
                 if work.response is None:
-                    after = waiter["extra"].get("cursor", waiter["after"]) if waiter["extra"] else waiter["after"]
-                    self._answer_read(work, controller, waiter["label"], after, waiter["detail"], waiter["extra"])
+                    after = extra.get("cursor", waiter["after"]) if extra else waiter["after"]
+                    self._answer_read(work, controller, waiter["label"], after, waiter["detail"], extra)
 
     def close_agents(self, why):
         """Access turned off: every parked read is answered now (its work is the app's to read again later)."""
@@ -441,12 +403,14 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         model = selected_model(controller)
         models = self.env.models(controller)
         loading, error = self.env.models_loading(controller) if not models else (False, "")
+        from . import context_folder_host
         result = dict(self._state(controller, label), model=(model or {}).get("id") or options["model"],
                       effort=chat_effort(options, model), efforts=effort_choices(model), approval=options["approval"],
                       fast=options["fast"], models=[{key: m.get(key) for key in ("id", "name", "connection_id",
                                                                                    "connection_name", "billing")}
                                                     for m in models],
-                      consents={"trusted_scripts": bool(getattr(controller, "trusted_scripts", False))})
+                      consents={"trusted_scripts": bool(getattr(controller, "trusted_scripts", False))},
+                      context_folders=context_folder_host.summary(controller))
         if not models:   # Never an empty list the app can't tell from "nothing connected": say which it is.
             result["models_loading"], result["models_error"] = loading, error
         if needs:
@@ -462,13 +426,6 @@ class AgentChannels(AgentLooks, visibility.AgentVisibility):
         if controller is not None and ended(controller.state["id"]):
             state["live_page_ended"] = ended(controller.state["id"])
         return send_facts.with_live_page(state, controller) if controller is not None else state
-
-
-def not_sent_why(reasons):
-    """Why paused messages were not sent, in words (a refused send's own notice reads as not sent)."""
-    words = sorted({NOT_SENT_WHY.get(reason, "they were not sent") if isinstance(reason, str) else "they were not sent"
-                    for reason in reasons})
-    return "; ".join(words)
 
 
 def conversation_state(controller, asked_goal=None):
@@ -518,27 +475,23 @@ def conversation_state(controller, asked_goal=None):
                                                      "question with angelo_send first if it asked one)")
     elif asked_goal:   # The agent holds none yet: the app's own goal, as it sent it.
         state["goal"] = {"status": "with_task", "objective": asked_goal, "note": GOAL_WITH_TASK}
+    from . import context_folder_host
+    if (folders := context_folder_host.summary(controller)):
+        state["context_folders"] = folders
     return state
 
 
 def _shown(controller, call, recent=64):
-    """Whether ``call``'s activity row is in the transcript (its newest rows): only then does an app read it waiting."""
-    messages = controller.state.get("messages", ())
-    return any(message.get("call_id") == call.id for message in messages[-recent:])
+    return any(message.get("call_id") == call.id for message in controller.state.get("messages", ())[-recent:])
 
 
 def _end_page(identity, why):
-    """The conversation's live session page ends with its session (``session_page``, when this build has it)."""
-    try:
-        from . import session_page
-    except ImportError:
-        return
+    try: from . import session_page
+    except ImportError: return
     session_page.close(identity, why)
 
 
 def waiting(controllers, active_id, chat_shown=True):
-    """External subset of unseen cards; a hidden active chat is unseen too."""
     from .approval_wait import unseen
-    return [(controller.external_client, controller.state["id"])
-            for controller in unseen(controllers, active_id, chat_shown)
-            if getattr(controller, "external_client", "")]
+    return [(c.external_client, c.state["id"]) for c in unseen(controllers, active_id, chat_shown)
+            if getattr(c, "external_client", "")]

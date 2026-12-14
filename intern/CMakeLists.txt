@@ -86,3 +86,5 @@ endif()
 if(WITH_KTX)
   add_subdirectory(ktx_bridge)
 endif()
+
+add_subdirectory(angelo_deformable)

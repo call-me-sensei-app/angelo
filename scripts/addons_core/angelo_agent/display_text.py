@@ -106,6 +106,8 @@ def describe_error(error, failed=FAILED, redact=None):
     sentence = _refusal(error)
     if sentence:
         return redact(sentence)
+    if isinstance(error, PermissionError) and getattr(error, "refusal_code", None):
+        return Text(FILE_REASONS[errno.EACCES])
     _log(error, redact)
     if isinstance(error, (ConnectionError, TimeoutError)):
         return Text(CONNECTION_FAILED)

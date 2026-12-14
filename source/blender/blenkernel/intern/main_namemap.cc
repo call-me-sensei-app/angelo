@@ -18,6 +18,7 @@
 #include "BLI_listbase.hh"
 #include "BLI_map.hh"
 #include "BLI_math_base.hh"
+#include "BLI_mutex.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
@@ -358,6 +359,7 @@ void BKE_main_namemap_destroy(UniqueName_Map **r_name_map)
 void BKE_main_namemap_clear(Main &bmain)
 {
   auto bmain_namemap_clear = [](Main *bmain_iter) -> void {
+    BKE_main_id_name_lookup_clear(*bmain_iter);
     BKE_main_namemap_destroy(&bmain_iter->name_map);
     BKE_main_namemap_destroy(&bmain_iter->name_map_global);
     for (Library *lib_iter = bmain_iter->libraries.first(); lib_iter != nullptr;
@@ -594,23 +596,39 @@ bool BKE_main_namemap_get_unique_name(Main &bmain, ID &id, char *r_name)
 {
   std::string r_name_full = r_name;
   BLI_assert(r_name_full.size() < MAX_ID_NAME - 2);
+  const std::string old_name = (r_name == id.name + 2) ? r_name_full : std::string();
   const bool is_name_modified = namemap_get_name(bmain, id, r_name_full, false);
   BLI_assert(r_name_full.size() < MAX_ID_NAME - 2);
   BLI_strncpy(r_name, r_name_full.c_str(), MAX_ID_NAME - 2);
+  if (r_name == id.name + 2) {
+    if (is_name_modified && !old_name.empty()) {
+      BKE_main_id_name_lookup_remove_by_name(bmain, id.id_type(), id.lib, old_name, &id);
+    }
+    BKE_main_id_name_lookup_insert(bmain, id);
+  }
   return is_name_modified;
 }
 bool BKE_main_global_namemap_get_unique_name(Main &bmain, ID &id, char *r_name)
 {
   std::string r_name_full = r_name;
   BLI_assert(r_name_full.size() < MAX_ID_NAME - 2);
+  const std::string old_name = (r_name == id.name + 2) ? r_name_full : std::string();
   const bool is_name_modified = namemap_get_name(bmain, id, r_name_full, true);
   BLI_assert(r_name_full.size() < MAX_ID_NAME - 2);
   BLI_strncpy(r_name, r_name_full.c_str(), MAX_ID_NAME - 2);
+  if (r_name == id.name + 2) {
+    if (is_name_modified && !old_name.empty()) {
+      BKE_main_id_name_lookup_remove_by_name(bmain, id.id_type(), id.lib, old_name, &id);
+    }
+    BKE_main_id_name_lookup_insert(bmain, id);
+  }
   return is_name_modified;
 }
 
 void BKE_main_namemap_remove_id(Main &bmain, ID &id)
 {
+  BKE_main_id_name_lookup_remove(bmain, id);
+
   StringRef name = BKE_id_name(id);
   if (name.is_empty()) {
     /* Name is empty or not initialized yet, nothing to remove. */
@@ -783,5 +801,283 @@ bool BKE_main_namemap_validate(Main &bmain)
 {
   return main_namemap_validate_and_fix(bmain, false);
 }
+
+/* -------------------------------------------------------------------- */
+/** \name Lazy O(1) ID Name Lookup Cache
+ * \{ */
+
+struct MainIDNameLookup {
+  static constexpr int kCacheThreshold = 16;
+
+  struct LinkedKey {
+    std::string name;
+    const Library *lib;
+
+    uint64_t hash() const
+    {
+      return get_default_hash(name, lib);
+    }
+
+    friend bool operator==(const LinkedKey &a, const LinkedKey &b)
+    {
+      return a.lib == b.lib && a.name == b.name;
+    }
+  };
+
+  struct TypeCache {
+    bool populated = false;
+    bool has_linked = false;
+    /* True when a linked ID precedes a local ID in the ListBase (rare unsorted state);
+     * preserves exact #BLI_findstring first-match ordering via #any_by_name. */
+    bool linked_before_local = false;
+    Map<std::string, ID *> local_by_name;
+    Map<LinkedKey, ID *> linked_by_name_lib;
+    Map<std::string, ID *> first_linked_by_name;
+    Map<std::string, ID *> any_by_name;
+
+    void clear()
+    {
+      populated = false;
+      has_linked = false;
+      linked_before_local = false;
+      local_by_name.clear();
+      linked_by_name_lib.clear();
+      first_linked_by_name.clear();
+      any_by_name.clear();
+    }
+
+    void populate(const ListBaseT<ID> &lb)
+    {
+      clear();
+      populated = true;
+      bool seen_linked = false;
+      for (ID &id : lb) {
+        const StringRef name{BKE_id_name(id)};
+        if (id.lib == nullptr) {
+          if (seen_linked) {
+            linked_before_local = true;
+          }
+          local_by_name.add_as(name, &id);
+        }
+        else {
+          seen_linked = true;
+          has_linked = true;
+          linked_by_name_lib.add(LinkedKey{std::string(name), id.lib}, &id);
+          first_linked_by_name.add_as(name, &id);
+        }
+      }
+      if (linked_before_local) {
+        for (ID &id : lb) {
+          any_by_name.add_as(StringRef{BKE_id_name(id)}, &id);
+        }
+      }
+    }
+
+    ID *lookup_raw(const StringRef name, const std::optional<Library *> lib) const
+    {
+      if (lib.has_value()) {
+        if (*lib == nullptr) {
+          return local_by_name.lookup_default_as(name, nullptr);
+        }
+        if (!has_linked) {
+          return nullptr;
+        }
+        return linked_by_name_lib.lookup_default(LinkedKey{std::string(name), *lib}, nullptr);
+      }
+      if (linked_before_local) {
+        return any_by_name.lookup_default_as(name, nullptr);
+      }
+      if (ID *local_id = local_by_name.lookup_default_as(name, nullptr)) {
+        return local_id;
+      }
+      if (!has_linked) {
+        return nullptr;
+      }
+      return first_linked_by_name.lookup_default_as(name, nullptr);
+    }
+  };
+
+  std::array<TypeCache, INDEX_ID_MAX> types;
+};
+
+void BKE_main_id_name_lookup_clear(Main &bmain)
+{
+  std::scoped_lock lock(bmain.id_name_lookup_mutex);
+  MEM_SAFE_DELETE(bmain.id_name_lookup);
+}
+
+void BKE_main_id_name_lookup_invalidate_type(Main &bmain, const short id_type)
+{
+  std::scoped_lock lock(bmain.id_name_lookup_mutex);
+  if (bmain.id_name_lookup == nullptr) {
+    return;
+  }
+  const int type_index = BKE_idtype_idcode_to_index(id_type);
+  if (type_index >= 0 && type_index < INDEX_ID_MAX) {
+    bmain.id_name_lookup->types[type_index].clear();
+  }
+}
+
+void BKE_main_id_name_lookup_insert(Main &bmain, ID &id)
+{
+  /* Never index IDs that do not live in Main's top-level listbases (avoids dangling entries
+   * when `NO_MAIN` or embedded IDs are freed without calling Main removal hooks). */
+  if ((id.tag & ID_TAG_NO_MAIN) != 0 || (id.flag & ID_FLAG_EMBEDDED_DATA) != 0) {
+    return;
+  }
+  std::scoped_lock lock(bmain.id_name_lookup_mutex);
+  if (bmain.id_name_lookup == nullptr) {
+    return;
+  }
+  const int type_index = BKE_idtype_idcode_to_index(id.id_type());
+  if (type_index < 0 || type_index >= INDEX_ID_MAX) {
+    return;
+  }
+  MainIDNameLookup::TypeCache &cache = bmain.id_name_lookup->types[type_index];
+  if (!cache.populated) {
+    return;
+  }
+  const StringRef name{BKE_id_name(id)};
+  if (name.is_empty()) {
+    return;
+  }
+  if (cache.linked_before_local) {
+    cache.clear();
+    return;
+  }
+  if (id.lib == nullptr) {
+    cache.local_by_name.add_overwrite_as(name, &id);
+  }
+  else {
+    /* If another linked library already defines the same ID name, invalidate lazily so
+     * `first_linked_by_name` always preserves exact `BLI_findstring` list order. */
+    if (ID **existing_first = cache.first_linked_by_name.lookup_ptr_as(name)) {
+      if (*existing_first != &id) {
+        cache.clear();
+        return;
+      }
+    }
+    cache.has_linked = true;
+    cache.linked_by_name_lib.add_overwrite(
+        MainIDNameLookup::LinkedKey{std::string(name), id.lib}, &id);
+    cache.first_linked_by_name.add_as(name, &id);
+  }
+}
+
+void BKE_main_id_name_lookup_remove_by_name(Main &bmain,
+                                            const short id_type,
+                                            Library *lib,
+                                            const StringRef name,
+                                            const ID *expected_id)
+{
+  if (name.is_empty()) {
+    return;
+  }
+  std::scoped_lock lock(bmain.id_name_lookup_mutex);
+  if (bmain.id_name_lookup == nullptr) {
+    return;
+  }
+  const int type_index = BKE_idtype_idcode_to_index(id_type);
+  if (type_index < 0 || type_index >= INDEX_ID_MAX) {
+    return;
+  }
+  MainIDNameLookup::TypeCache &cache = bmain.id_name_lookup->types[type_index];
+  if (!cache.populated) {
+    return;
+  }
+  if (cache.linked_before_local) {
+    cache.clear();
+    return;
+  }
+  if (lib == nullptr) {
+    if (ID **slot = cache.local_by_name.lookup_ptr_as(name)) {
+      if (expected_id == nullptr || *slot == expected_id) {
+        cache.local_by_name.remove_as(name);
+      }
+    }
+  }
+  else {
+    const MainIDNameLookup::LinkedKey key{std::string(name), lib};
+    if (ID **slot = cache.linked_by_name_lib.lookup_ptr(key)) {
+      if (expected_id == nullptr || *slot == expected_id) {
+        cache.linked_by_name_lib.remove(key);
+      }
+    }
+    if (ID **first_slot = cache.first_linked_by_name.lookup_ptr_as(name)) {
+      if (expected_id == nullptr || *first_slot == expected_id) {
+        /* Another linked library may share the same ID name; rebuild lazily on next lookup. */
+        cache.clear();
+      }
+    }
+  }
+}
+
+void BKE_main_id_name_lookup_remove(Main &bmain, ID &id)
+{
+  BKE_main_id_name_lookup_remove_by_name(bmain, id.id_type(), id.lib, BKE_id_name(id), &id);
+}
+
+ID *BKE_main_id_name_lookup_find(Main *bmain,
+                                 const short id_type,
+                                 const char *name,
+                                 const std::optional<Library *> lib)
+{
+  if (bmain == nullptr || name == nullptr) {
+    return nullptr;
+  }
+  const ListBaseT<ID> *lb = which_libbase(bmain, id_type);
+  BLI_assert(lb != nullptr);
+  if (lb == nullptr) {
+    return nullptr;
+  }
+
+  const int type_index = BKE_idtype_idcode_to_index(id_type);
+  if (type_index < 0 || type_index >= INDEX_ID_MAX) {
+    return nullptr;
+  }
+
+  std::scoped_lock lock(bmain->id_name_lookup_mutex);
+  MainIDNameLookup *lookup = bmain->id_name_lookup;
+  if (lookup == nullptr || !lookup->types[type_index].populated) {
+    /* Small list fast-path: avoid allocating hash maps for lists with <= kCacheThreshold items. */
+    int count = 0;
+    ID *found = nullptr;
+    for (ID *id = lb->first(); id != nullptr; id = static_cast<ID *>(id->next)) {
+      if (found == nullptr && STREQ(id->name + 2, name) && (!lib || id->lib == *lib)) {
+        found = id;
+      }
+      count++;
+      if (count > MainIDNameLookup::kCacheThreshold) {
+        break;
+      }
+    }
+    if (count <= MainIDNameLookup::kCacheThreshold) {
+      return found;
+    }
+    if (lookup == nullptr) {
+      lookup = MEM_new<MainIDNameLookup>(__func__);
+      bmain->id_name_lookup = lookup;
+    }
+    lookup->types[type_index].populate(*lb);
+    if (found != nullptr) {
+      return found;
+    }
+  }
+
+  MainIDNameLookup::TypeCache &cache = lookup->types[type_index];
+  const StringRef name_ref(name);
+  ID *candidate = cache.lookup_raw(name_ref, lib);
+  if (candidate != nullptr) {
+    /* Self-verify against rogue direct C mutations to id->name or id->lib. */
+    if (STREQ(candidate->name + 2, name) && (!lib || candidate->lib == *lib)) {
+      return candidate;
+    }
+    cache.populate(*lb);
+    return cache.lookup_raw(name_ref, lib);
+  }
+  return nullptr;
+}
+
+/** \} */
 
 }  // namespace blender

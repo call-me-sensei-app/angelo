@@ -18,6 +18,7 @@ if a retry or toolset upgrade switches to a fresh context.
 from collections import OrderedDict
 from itertools import islice
 import json
+import threading
 import time
 
 from .scene_read_values import label
@@ -31,24 +32,27 @@ CAPTURE_BUDGET_SECONDS = 0.05
 _UNDELIVERED_SIG = ('__UNDELIVERED__',)
 
 _snapshots = OrderedDict()
+_lock = threading.Lock()
 
 
 def clear():
     """Drop all cached turn-context snapshots (add-on unregister / test cleanup)."""
-    _snapshots.clear()
+    with _lock:
+        _snapshots.clear()
 
 
 def reset(chat_id):
     """Invalidate the cached snapshot for one chat so its next turn emits full."""
     if chat_id is not None:
-        _snapshots.pop(chat_id, None)
+        with _lock:
+            _snapshots.pop(chat_id, None)
 
 
 def _rounded_tuple(values, places=6):
     return tuple(0 if (r := round(float(v), places)) == 0.0 else (int(r) if r.is_integer() else r) for v in values)
 
 
-def _object_signature(obj, hidden=None):
+def _object_signature(obj, hidden=None, layer=None):
     """Deterministic RNA signature covering transforms, rotation modes, parenting, data, modifiers, materials, mesh counts."""
     raw_name = str(getattr(obj, 'name', ''))[:1024]
     disp_name = label(raw_name)
@@ -104,9 +108,13 @@ def _object_signature(obj, hidden=None):
         mat_slots = 0
     vis = tuple(sorted(hidden.entry(obj).items())) if hidden is not None else ()
     mode = getattr(obj, 'mode', 'OBJECT')
-    sig = (raw_name, obj.type, xform, rot_mode, parent_uid, data_name, mesh_counts, dims, mod_count, mods, mat_slots, mode, vis)
+    try:
+        selected = bool(obj.select_get(view_layer=layer))
+    except (AttributeError, TypeError, ReferenceError):
+        selected = False
+    sig = (raw_name, obj.type, xform, rot_mode, parent_uid, data_name, mesh_counts, dims, mod_count, mods, mat_slots, mode, vis, selected)
     fallback_row = {'name': disp_name, 'type': obj.type, 'location': list(loc) if len(loc) == 3 else [0, 0, 0],
-                    'mode': mode, 'vis': dict(vis)}
+                    'selected': selected, 'mode': mode, 'vis': dict(vis)}
     return disp_name, sig, fallback_row
 
 
@@ -128,7 +136,7 @@ def capture_snapshot(scene, layer, epoch, native_id, hidden=None, *, budget_seco
                 'object_count': count, 'complete': False, 'objects': {}, 'fallback_rows': {},
             }
         handle = scene_queries.object_handle(obj)
-        disp_name, sig, fb = _object_signature(obj, hidden)
+        disp_name, sig, fb = _object_signature(obj, hidden, layer=layer)
         objects[handle] = (disp_name, sig)
         fallback_rows[handle] = fb
     return {
@@ -143,7 +151,8 @@ def plan(chat_id, native_id, rebased, current, changed_handles=(), *, feed_overf
         return None
     if not current or not current['complete'] or current['object_count'] < MIN_DELTA_OBJECTS:
         return None
-    prior = _snapshots.get(chat_id)
+    with _lock:
+        prior = _snapshots.get(chat_id)
     if prior is None or not prior['complete']:
         return None
     if prior['native_id'] != native_id:
@@ -180,11 +189,11 @@ def commit(chat_id, snapshot, *, native_id=None):
         return
     stored = dict(snapshot, native_id=bound_id)
     stored.pop('fallback_rows', None)  # Never retain extra fallback rows past delivery.
-    if chat_id in _snapshots:
-        _snapshots.move_to_end(chat_id)
-    elif len(_snapshots) >= MAX_SESSIONS:
-        _snapshots.popitem(last=False)
-    _snapshots[chat_id] = stored
+    with _lock:
+        _snapshots.pop(chat_id, None)
+        _snapshots[chat_id] = stored
+        while len(_snapshots) > MAX_SESSIONS:
+            _snapshots.popitem(last=False)
 
 
 def ordered_delta_objects(scene, layer, active, mentioned, recent, delta_plan, max_objects):
@@ -325,13 +334,13 @@ def expand_to_full(observation, pending_turn=None):
     emitted = {row['handle'] for row in entries}
     snap = getattr(pending_turn, '_delta_snapshot', None)
     fb_rows = snap.get('fallback_rows', {}) if isinstance(snap, dict) else {}
-    for handle, fb in fb_rows.items():
+    for handle, fb in sorted(fb_rows.items(), key=lambda kv: not kv[1].get('selected', False)):
         if len(entries) >= MAX_OBJECTS:
             break
         if handle in emitted:
             continue
         row = {'name': fb['name'], 'type': fb['type'], 'handle': handle, 'location': list(fb['location']),
-               'selected': False, 'active': False, **fb.get('vis', {})}
+               'selected': bool(fb.get('selected', False)), 'active': False, **fb.get('vis', {})}
         if fb.get('mode', 'OBJECT') != 'OBJECT':
             row['mode'] = fb['mode']
         entries.append(row)

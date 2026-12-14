@@ -4,7 +4,8 @@
 
 A real listener, the real ``external_mcp.Server`` (the stdio launcher's code), the real ``ExternalHost`` and
 ``Controller`` in a fresh /tmp profile, a stand-in provider and a fake executor; the test thread acts as Blender's
-main-thread pump. An app never calls a tool (``test_native_external_mcp``, ``test_native_external_removed``).
+main-thread pump. These tests cover the specialist-agent path; direct typed calls and parallel parts are covered
+by ``test_native_external_direct_parts_bg``.
 Contract: doc/angelo/external_mcp.rst.
 """
 
@@ -151,25 +152,29 @@ class AppEnvironment(Environment):
 
 
 class CatalogTests(unittest.TestCase):
-    def test_an_app_is_offered_the_agent_tools_and_no_angelo_tool(self):
+    def test_catalog_offers_agent_direct_and_part_tools_but_excludes_private_tools(self):
         from angelo_agent.tool_specs import TOOL_MAP
         answer = app_tools()
         names = {tool["name"] for tool in answer["tools"]}
-        self.assertEqual(names, {"angelo_send", "angelo_read", "angelo_status", "angelo_stop", "angelo_image",
-                                 "angelo_scene", "angelo_viewport", "angelo_settings", "angelo_new_chat",
-                                 # Angelo without its window (external_mcp_hidden, mcp_headless_window.rst).
-                                 "angelo_open_file", "angelo_file_status", "angelo_close_file", "angelo_show",
-                                 "angelo_answer_approval",
-                                 # Read-only visibility (external_mcp_visibility, test_native_external_visibility).
-                                 "angelo_look", "angelo_window", "angelo_state", "angelo_usage"})
-        self.assertEqual(names, NAMES)
-        self.assertFalse(names & set(TOOL_MAP), "an app never calls Angelo's own tools")
+        from angelo_agent.external_clients import DIRECT_EXCLUDED
+        from angelo_agent.external_mcp_tools import AGENT_NAMES, ALL_NAMES, DIRECT_NAMES, PART_NAMES
+        self.assertEqual(AGENT_NAMES, {"angelo_send", "angelo_read", "angelo_status", "angelo_stop", "angelo_image",
+                                       "angelo_scene", "angelo_viewport", "angelo_settings", "angelo_new_chat",
+                                       # Angelo without its window (external_mcp_hidden, mcp_headless_window.rst).
+                                       "angelo_open_file", "angelo_file_status", "angelo_close_file", "angelo_show",
+                                       "angelo_answer_approval",
+                                       # Read-only visibility (external_mcp_visibility, test_native_external_visibility).
+                                       "angelo_look", "angelo_window", "angelo_state", "angelo_usage"})
+        self.assertEqual(names, ALL_NAMES)
+        self.assertTrue(AGENT_NAMES < names and PART_NAMES < names and DIRECT_NAMES < names)
+        self.assertFalse(names & DIRECT_EXCLUDED, "workspace and private tools are never offered to an app")
         for tool in answer["tools"]:
             self.assertEqual(tool["inputSchema"]["type"], "object", tool["name"])
-            self.assertFalse(tool["inputSchema"].get("additionalProperties", True), tool["name"])
+            if tool["name"] in AGENT_NAMES | PART_NAMES:
+                self.assertFalse(tool["inputSchema"].get("additionalProperties", True), tool["name"])
             self.assertTrue(tool["description"])
         self.assertNotIn("Blender MCP", answer["instructions"], "Angelo never mentions another MCP server")
-        self.assertIn("never you", answer["instructions"])
+        self.assertIn("belong to the person in Angelo", answer["instructions"])
         # Codex repeats the instructions in every tool's description: they stay short.
         self.assertLess(len(answer["instructions"].encode("utf-8")), 2000)
 
@@ -455,8 +460,11 @@ class AppTests(AgentFixture):
         self.assertIsNone(value["step"])
         latest = self.call("angelo_status")["structuredContent"]
         self.assertEqual(latest["task"], task, "unnamed, status follows the app's latest task")
-        unknown = self.call("angelo_status", {"task": sent["conversation"] + ":999"})["structuredContent"]
-        self.assertIsNone(unknown["task"], "a task id Angelo never returned names no task")
+        unknown_id = sent["conversation"] + ":999"
+        unknown = self.call("angelo_status", {"task": unknown_id})["structuredContent"]
+        self.assertEqual(unknown["task"], unknown_id, "unknown task id is echoed with expired so clients stop waiting")
+        self.assertTrue(unknown.get("expired"), unknown)
+        self.assertIn("no longer follows", unknown.get("why", ""))
         self.assertNotIn(self.state, json.dumps(value), "no private path reaches the app")
 
     def test_an_idle_read_with_a_wait_answers_at_once(self):

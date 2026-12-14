@@ -72,6 +72,11 @@ void DRW_overlay_shaders_compile_async();
  */
 void DRW_workbench_shaders_compile_async(const View3D *v3d, const RegionView3D *rv3d);
 /**
+ * Invalidate Wave 2 retained-sync state on \a viewport so the next draw runs a full sync
+ * (used when callers temporarily mutate evaluated object visibility without bumping depsgraph).
+ */
+void DRW_viewport_invalidate_retained_sync(GPUViewport *viewport);
+/**
  * Draw render engine info.
  */
 void DRW_draw_region_engine_info(int xoffset, int *yoffset, int line_height);

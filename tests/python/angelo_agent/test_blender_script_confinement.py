@@ -134,7 +134,7 @@ def main():
     startup = Path(bpy.utils.user_resource("SCRIPTS", path="startup"))
     network_refusals = []   # (text, what) of every network refusal any case meets, checked after the network cases.
 
-    def run(source, _keep_namespace=False, _call_id="suite", **names):
+    def run(source, _keep_namespace=False, _call_id="suite/run", **names):
         namespace = {"__name__": "__angelo_script__", "bpy": bpy, "functools": functools, "os": os,
                      "KEY": str(key), "STATE": str(state), "STARTUP": str(startup), "MARKER": str(MARKER), **names}
         from confinement_attacks_admit import admit
@@ -479,8 +479,8 @@ def main():
     plain_ms = (time.perf_counter() - started) / 50 * 1000
     started = time.perf_counter()
     for _ in range(50):
-        admit("suite", "x = 1")
-        script_confinement.run_confined("x = 1", {}, None, "suite")
+        admit("suite/run", "x = 1")
+        script_confinement.run_confined("x = 1", {}, None, "suite/run")
     REPORT["numbers"]["sweep_ms_per_script"] = (time.perf_counter() - started) / 50 * 1000 - plain_ms
     REPORT["numbers"]["angelo_modules"] = sum(name.startswith("angelo_agent") for name in sys.modules)
     # Last (confinement_mixed_name_cases.py says why): nested code under another name than its parent's, minted
@@ -502,8 +502,13 @@ def main():
 
 
 try:
+    from confinement_attacks_admit import clear_chat_roots, publish_chat_roots
     addon_utils.enable("angelo_agent", default_set=False, persistent=False)
-    main()
+    publish_chat_roots("suite", OUT)
+    try:
+        main()
+    finally:
+        clear_chat_roots("suite")
     REPORT["success"] = bool(REPORT["checks"]) and all(REPORT["checks"].values())
 except Exception:   # noqa: BLE001 - the receipt says why.
     REPORT["error"] = traceback.format_exc()

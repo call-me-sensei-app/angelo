@@ -30,30 +30,25 @@ _EFFECT = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": Fal
 WEB_TOOLS = [
     {"name": CHECK,
      "description": (
-         "Read-only: what a web export for Three.js would lose (shader nodes, lights, modifiers, particles, effects), "
-         "each with its fix, and its estimated size budget (objects, triangles, textures, draw calls). The web never "
-         "looks identical to Blender: say what the findings say differs."),
+         "Read-only: report what Three.js web export loses (shaders, lights, modifiers, particles, effects) with fixes "
+         "and estimated budget (objects, tris, textures, draw calls). Report findings since web differs from Blender."),
      "inputSchema": {"type": "object", "properties": dict(_OPTIONS), "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
     {"name": EXPORT,
      "description": (
-         "Write one web-ready .glb for Three.js at output, a workspace-relative path (default " + DEFAULT_OUTPUT +
-         "; a taken name gets the next free one): meshopt or Draco meshes, WebP or KTX2 textures where this build "
-         "can, static objects that share materials merged into fewer draw calls (merge false keeps every object). "
-         "Objects with a current BAKE_MAPS material export with it (baked_materials false: their own). Returns the "
-         "measured budget (bytes, triangles, draw calls, textures), baked and the findings of angelo_web_check."),
+         "Write one Three.js .glb at workspace-relative output (default " + DEFAULT_OUTPUT + "; taken names get next "
+         "free): meshopt/Draco meshes, WebP/KTX2 textures when supported, static shared-material merge (merge=false "
+         "keeps separate), current BAKE_MAPS used unless baked_materials=false. Returns measured budget, baked, and "
+         "angelo_web_check findings."),
      "inputSchema": {"type": "object", "properties": dict(_OPTIONS, output={"type": "string", "minLength": 1,
                                                                              "maxLength": MAX_OUTPUT}),
                      "additionalProperties": False},
      "annotations": dict(_EFFECT)},
     {"name": PREVIEW,
      "description": (
-         "START opens the live web preview in the person's browser: a page on this computer only that shows the "
-         "scene in Three.js beside what doesn't carry over, and re-exports after every scene change; it returns "
-         "the URL, the budget and the findings. STOP ends it. A material's web shader (toon, rim glow, hologram or "
-         "a GLSL file, set in its Web Shader panel) shows only in the browser, never in Blender's viewport: verify "
-         "it with angelo_view image WEB (RENDERED, views [\"SCENE_CAMERA\"]), the page as the browser draws it, "
-         "with each web shader's compile status."),
+         "START opens local-only Three.js live web preview in browser (re-exports on scene edits; returns URL, budget, "
+         "findings); STOP ends it. Material web shaders (toon/rim/hologram/GLSL in Web Shader panel) render only in "
+         "browser: verify via angelo_view image WEB (RENDERED, views [\"SCENE_CAMERA\"]) with shader compile status."),
      "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": list(PREVIEW_ACTIONS)}},
                      "required": ["action"], "additionalProperties": False},
      "annotations": dict(_EFFECT)},

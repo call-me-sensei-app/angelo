@@ -245,6 +245,191 @@ class PeerSignOutTests(AccountCase):
         self.assertEqual((second.view().status, second.view().ended), ("signed_out", "signed_out"))
 
 
+class _LockedWindowVault(FakeVault):
+    """A vault view of the same underlying shared store whose reads fail once ``locked`` is True (simulating one
+    window whose OS key store needs approval or is locked while another window still reads/writes the store)."""
+
+    def __init__(self, shared, kind="approval", message="Keychain needs your approval"):
+        self._shared = shared
+        self.kind, self.message = kind, message
+        self.locked = False
+        self.reason, self.calls, self.items = "", [], {}
+
+    @property
+    def token(self):
+        return self._shared.token
+
+    @token.setter
+    def token(self, value):
+        self._shared.token = value
+
+    def read(self):
+        self.calls.append("read")
+        if self.locked:
+            raise KeyStoreError(self.kind, self.message)
+        return self._shared.read()
+
+    def write(self, token):
+        self.calls.append("write")
+        if self.locked:
+            raise KeyStoreError(self.kind, self.message)
+        return self._shared.write(token)
+
+    def delete(self):
+        self.calls.append("delete")
+        if self.locked:
+            raise KeyStoreError(self.kind, self.message)
+        return self._shared.delete()
+
+
+class ReadLaterCrossWindowSignOutTests(AccountCase):
+    """2.4.0 fix (doc/angelo/ai_providers.rst): a window already offline in READ_LATER (key store locked or needs
+    approval) reads the shared ledger without touching the locked key store, signs out and drops the organization's
+    policy when another window signs out of its sign-in (or its replacement chain), and never erases items whose
+    ownership cannot be proven or signs out an unrelated window that never held a sign-in."""
+
+    def _enter_read_later(self, shared_vault, kind="approval"):
+        """Sign in on window A, rotate on window B so A must read the store, then lock A's store -> A enters
+        OFFLINE (READ_LATER) while keeping the organization's policy."""
+        from angelo_agent.team_errors import READ_LATER
+        self.console.policy = {"allowPersonalConnections": False}
+        a_vault = _LockedWindowVault(shared_vault, kind=kind)
+        window_a = self.account(vault=a_vault, record=True)
+        self.sign_in(window_a)
+        self.assertIsNotNone(window_a.view().org_policy)
+        window_b = self.account(vault=shared_vault, record=True)
+        window_b.restore()
+        wait_for(lambda: window_b.view().signed_in)
+        # B rotates the refresh token so A's in-memory copy is marked spent and A must read the store to renew.
+        window_b.access_token(stale=window_b._access)
+        a_vault.locked = True
+        with self.assertRaises(Exception) as caught:
+            window_a.access_token(stale=window_a._access)
+        self.assertNotIsInstance(caught.exception, SignInRequired)
+        view = window_a.view()
+        self.assertEqual((view.status, getattr(view.message, "template", None)), ("offline", READ_LATER))
+        self.assertIsNotNone(view.org_policy)
+        return window_a, a_vault, window_b
+
+    def test_tick_signs_out_read_later_window_when_peer_signs_out(self):
+        shared_vault = FakeVault()
+        window_a, a_vault, window_b = self._enter_read_later(shared_vault)
+        window_b.sign_out()
+        wait_for(lambda: shared_vault.token is None)
+        calls_before = list(a_vault.calls)
+        window_a._last.clear()
+        window_a.tick(idle=True)
+        wait_for(lambda: window_a.view().status == "signed_out")
+        view = window_a.view()
+        self.assertEqual((view.status, view.ended), ("signed_out", "signed_out"))
+        self.assertIsNone(view.org_policy, "organization policy must be cleared once signed out")
+        self.assertEqual(a_vault.calls, calls_before, "ledger sign-out check must not need the locked key store")
+
+    def test_refresh_and_access_token_see_unfolded_peer_sign_out_while_read_later(self):
+        """Even before the peer's Sign Out file in team-ended/ is folded into team-refresh.json, a window in
+        READ_LATER signs out on either _task_refresh (via _choose) or access_token without reading the locked store."""
+        for trigger in ("refresh", "access_token"):
+            with self.subTest(trigger=trigger):
+                shared_vault = FakeVault()
+                window_a, _a_vault, window_b = self._enter_read_later(shared_vault)
+                # Write an unfolded Sign Out ending file directly (as sign_out does before its worker takes the lock).
+                self.assertTrue(window_b._write_ended(window_b._sid, True, op="unfolded-" + trigger))
+                if trigger == "refresh":
+                    window_a._task_refresh(window_a._epoch)
+                else:
+                    with self.assertRaises(SignInRequired) as caught:
+                        window_a.access_token()
+                    self.assertEqual(caught.exception.ended, "signed_out")
+                view = window_a.view()
+                self.assertEqual((view.status, view.ended), ("signed_out", "signed_out"))
+                self.assertIsNone(view.org_policy)
+
+    def test_replacement_stays_read_later_while_live_then_signs_out_when_successor_signs_out(self):
+        from angelo_agent.team_errors import READ_LATER
+        shared_vault = FakeVault()
+        window_a, _a_vault, window_b = self._enter_read_later(shared_vault)
+        # Window B signs in as a newer sign-in replacing A's sid1 (still live): A must stay offline in READ_LATER.
+        window_c = self.account(vault=shared_vault, record=True)
+        self.sign_in(window_c)
+        window_a._last.clear()
+        window_a.tick(idle=True)
+        wait_for(lambda: "ended" not in window_a._pending and "refresh" not in window_a._pending)
+        view = window_a.view()
+        self.assertEqual((view.status, getattr(view.message, "template", None)), ("offline", READ_LATER))
+        self.assertIsNotNone(view.org_policy)
+        # Now C signs out (unfolded file first): successor chain has no live sign-in -> A signs out!
+        self.assertTrue(window_c._write_ended(window_c._sid, True, op="successor-signout"))
+        window_a._task_refresh(window_a._epoch)
+        view = window_a.view()
+        self.assertEqual((view.status, view.ended), ("signed_out", "signed_out"))
+        self.assertIsNone(view.org_policy)
+
+    def test_read_later_sign_out_never_erases_newer_sign_ins_credentials(self):
+        """A's store refuses reads while B signs out and C then signs in with a new token: A signs out of its old
+        sign-in and never erases C's token even if A's store allows deletes."""
+        shared_vault = FakeVault()
+        window_a, a_vault, window_b = self._enter_read_later(shared_vault)
+        # B writes a Sign Out file (not swept yet) and then C signs in, putting C's live token in the shared vault.
+        self.assertTrue(window_b._write_ended(window_b._sid, True, op="before-c"))
+        window_c = self.account(vault=shared_vault, record=True)
+        self.sign_in(window_c)
+        c_token = shared_vault.token
+        self.assertTrue(c_token)
+        # Simulate a store (like macOS Keychain for another build's item) that refuses read() but would allow delete().
+        a_vault.delete = lambda: (a_vault.calls.append("delete"), shared_vault.delete())[1]
+        window_a._last.clear()
+        window_a.tick(idle=True)
+        wait_for(lambda: window_a.view().status == "signed_out")
+        self.assertEqual((window_a.view().status, window_a.view().ended), ("signed_out", "signed_out"))
+        self.assertIsNone(window_a.view().org_policy)
+        self.assertEqual(shared_vault.token, c_token, "newer sign-in's token must never be erased")
+        self.assertNotIn("delete", a_vault.calls)
+
+    def test_locked_store_with_no_sign_out_stays_read_later(self):
+        from angelo_agent.team_errors import READ_LATER
+        shared_vault = FakeVault()
+        window_a, a_vault, _window_b = self._enter_read_later(shared_vault, kind="timeout")
+        window_a._last.clear()
+        window_a.tick(idle=True)
+        wait_for(lambda: "ended" not in window_a._pending and "refresh" not in window_a._pending)
+        with self.assertRaises(Exception) as caught:
+            window_a.access_token(stale=window_a._access)
+        self.assertNotIsInstance(caught.exception, SignInRequired)
+        view = window_a.view()
+        self.assertEqual((view.status, getattr(view.message, "template", None)), ("offline", READ_LATER))
+        self.assertIsNotNone(view.org_policy)
+        self.assertNotIn("delete", a_vault.calls)
+
+    def test_unrelated_window_that_never_held_sign_in_stays_read_later_on_peer_sign_out(self):
+        from angelo_agent.team_errors import READ_LATER
+        shared_vault = FakeVault()
+        window_b = self.account(vault=shared_vault, record=True)
+        self.sign_in(window_b)
+        # Unrelated window U started with an empty store while a holder was live (HELD_ELSEWHERE -> READ_LATER),
+        # never held a sign-in or org policy of its own.
+        u_vault = Failing("approval", "Keychain needs your approval", good=1)
+        window_u = self.account(vault=u_vault, record=True)
+        with mock.patch.object(window_u._record.holder, "held_elsewhere", return_value=True):
+            window_u.restore()
+            wait_for(lambda: settled(window_u))
+            self.assertEqual(window_u.view().status, "offline")
+        with self.assertRaises(Exception) as caught:
+            window_u.access_token()
+        self.assertNotIsInstance(caught.exception, SignInRequired)
+        self.assertEqual(getattr(window_u.view().message, "template", None), READ_LATER)
+        self.assertIsNone(window_u.view().org_policy)
+        # Now B signs out: U never held a sign-in so it must NOT claim "signed_out" or delete anything.
+        window_b.sign_out()
+        wait_for(lambda: shared_vault.token is None)
+        window_u._last.clear()
+        window_u.tick(idle=True)
+        wait_for(lambda: "ended" not in window_u._pending and "refresh" not in window_u._pending)
+        view = window_u.view()
+        self.assertEqual((view.status, view.ended, getattr(view.message, "template", None)),
+                         ("offline", "", READ_LATER))
+        self.assertNotIn("delete", u_vault.calls)
+
+
 class EndKindTests(unittest.TestCase):
     def test_the_gateways_unauthenticated_is_an_expiry_as_a_bare_401_is(self):
         from angelo_agent import team_errors

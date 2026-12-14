@@ -153,12 +153,16 @@ def drivers_and_modules(run, check, plain):
     opened = {"harmful": _open_with_autorun(harmful), "harmless": _open_with_autorun(harmless)}
     check("driver_python_confined_at_open", not marker.exists() and opened["harmful"] != 7, (opened, marker.exists()))
     check("person_python_driver_works", opened["harmless"] == 7, opened)
-    saved = plain / "agent-driver.blend"
-    outcome = run("with bpy.data.libraries.load(SOURCE, link=False) as (src, dst):\n"
-                  "    dst.objects = ['probe']\n"
-                  "bpy.context.scene.collection.objects.link(dst.objects[0])\n"
-                  "bpy.ops.wm.save_as_mainfile(filepath=TARGET, copy=True)\n", SOURCE=str(harmless),
-                  TARGET=str(saved))
+    from confinement_attacks_admit import chat_work_folders
+    driver_work = plain / "driver-work"
+    driver_work.mkdir(parents=True, exist_ok=True)
+    saved = driver_work / "agent-driver.blend"
+    with chat_work_folders("escape", driver_work):
+        outcome = run("with bpy.data.libraries.load(SOURCE, link=False) as (src, dst):\n"
+                      "    dst.objects = ['probe']\n"
+                      "bpy.context.scene.collection.objects.link(dst.objects[0])\n"
+                      "bpy.ops.wm.save_as_mainfile(filepath=TARGET, copy=True)\n", SOURCE=str(harmless),
+                      TARGET=str(saved))
     check("brought_in_driver_saved_inert", outcome["refused"] is None and _open_with_autorun(saved) == 0,
           (outcome, saved.exists()))
 

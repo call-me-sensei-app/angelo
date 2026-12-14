@@ -424,6 +424,7 @@ class MeshPass : public PassMain {
 
   bool is_empty_ = false;
   bool has_raster_draws_ = false;
+  gpu::Batch *last_tracked_batch_ = nullptr;
   Vector<gpu::Batch *> tracked_batches_;
 
   PassMain::Sub &get_subpass(eGeometryType geometry_type, eShaderType shader_type);
@@ -569,18 +570,21 @@ class ShadowPass {
   bool has_forced_fail_ = false;
 
   struct RTInstanceRecord {
+    const Object *object = nullptr;
     const gpu::BottomLevelAS *blas = nullptr;
     uint64_t blas_uid = 0;
     float4x4 transform = float4x4::identity();
     gpu::InstanceID id = {-1};
   };
   struct RTPendingInstance {
+    const Object *object = nullptr;
     const gpu::BottomLevelAS *blas = nullptr;
     float4x4 transform = float4x4::identity();
   };
 
   Vector<RTInstanceRecord> cached_rt_instances_;
   Vector<RTPendingInstance> pending_rt_instances_;
+  Map<const Object *, int64_t> rt_object_index_map_;
 
   UniformBuffer<ShadowPassData> pass_data_ = {};
 
@@ -612,6 +616,8 @@ class ShadowPass {
                    ResourceHandleRange handle,
                    const bool has_transp_mat);
   void end_sync(SceneResources &resources);
+  bool can_delta_sync_transforms(Span<Object *> moved_objects) const;
+  void delta_sync_transforms(Span<Object *> moved_objects);
   void pre_draw(Manager &manager,
                 View &view,
                 const float4x4 &cull_winmat,

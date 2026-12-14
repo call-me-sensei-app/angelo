@@ -44,6 +44,7 @@ extern const char *const PROGRAMS;
 extern const char *const NATIVE;
 extern const char *const GUARD;
 extern const char *const STARTUP;
+extern const char *const OS_STARTUP;
 extern const char *const TOOL_OUTPUT;
 extern const char *const AUTORUN;
 extern const char *const OPERATOR;
@@ -57,6 +58,8 @@ extern const char *const PROCESS;
 extern const char *const PREFERENCES;
 extern const char *const DRIVER_CODE;
 extern const char *const STYLE_MODULE;
+/** A deny-read rule of the person's or their organization's file policy covers the path. */
+extern const char *const POLICY;
 
 /** The file name every agent script compiles under (script_source.SCRIPT_FILE) and a driver expression's. */
 extern const char *const MARK;
@@ -388,6 +391,7 @@ PyObject *guard_run_confined(PyObject *self, PyObject *args, PyObject *kwargs);
 PyObject *guard_set_compiler(PyObject *self, PyObject *function);
 PyObject *guard_set_sweep(PyObject *self, PyObject *args);
 PyObject *guard_add_roots(PyObject *self, PyObject *args);
+PyObject *guard_add_policy(PyObject *self, PyObject *args);
 PyObject *guard_add_chat_workspaces(PyObject *self, PyObject *args);
 PyObject *guard_chat_workspace(PyObject *self, PyObject *arg);
 PyObject *guard_run_chat(PyObject *self, PyObject *args);
@@ -447,6 +451,9 @@ bool test_retire_files_batch_mixed(const std::string &retire_path,
 bool born_since_first_region(const std::string &path);
 /** Where Angelo's code may write a path (writable_access.cc): private, made, or named by the person. */
 bool may_write(const std::string &path);
+enum class Refusal;
+/** As above, using the verdict already obtained for a tagged writer's final path (beside.cc). */
+bool may_write_with_verdict(const std::string &path, Refusal verdict);
 /** `may_write` for a writer that reads the property `*tag` (`typed_tag`): also a path the person typed there. */
 bool may_write_for(const std::string &path, const std::string *tag);
 bool may_write_confirmed_output(const std::string &path);
@@ -466,6 +473,24 @@ bool write_script_made_on_the_way(const std::string &plain);
 /** tagged.cc: the file gate records data-blocks and RNA property sets from confined threads. */
 void script_id_made(unsigned int session_uid, const char *source_file);
 void script_property_set(const PointerRNA &ptr, const char *identifier);
+void script_native_property_set(unsigned int owner_session_uid,
+                                const void *struct_type,
+                                const char *identifier);
+void strip_provenance_set(uint64_t strip_uid, const char *prop, bool is_agent);
+void strip_provenance_copy(uint64_t src_uid, uint64_t dst_uid);
+void asset_library_origin_set(const void *library, bool is_agent);
+void asset_library_origin_forget(const void *library);
+bool id_script_originated(unsigned int session_uid);
+void script_owner_property_propagate(unsigned int src_uid,
+                                     unsigned int dst_uid,
+                                     const char *struct_name,
+                                     const char *identifier,
+                                     const char *value_str,
+                                     bool force_taint);
+bool file_script_wrote(const char *filepath);
+uint64_t strip_provenance_snapshot(uint64_t strip_uid);
+void strip_provenance_restore(uint64_t strip_uid, uint64_t bits);
+void strip_provenance_prune(const uint64_t *keep_uids, size_t keep_count);
 void *script_property_edit_begin(const PointerRNA &ptr, const char *identifier, angelo_writers::PropertyEditKind kind);
 bool script_property_edit_end(void *edit, const PointerRNA &ptr, bool accepted,
                               const angelo_writers::PropertyValue *requested = nullptr);
@@ -480,8 +505,16 @@ enum class RNAPlace { None, Network, Folder, NamePart };
 RNAPlace rna_place_kind(PropertyRNA *prop);
 PyObject *guard_script_set(PyObject *self, PyObject *args);
 PyObject *guard_script_originated(PyObject *self, PyObject *arg);
+PyObject *guard_derived_ineligible(PyObject *self, PyObject *arg);
+PyObject *guard_asset_library_script_set(PyObject *self, PyObject *arg);
+PyObject *guard_strip_script_set(PyObject *self, PyObject *args);
 PyObject *guard_workspace_keep_alias(PyObject *self, PyObject *arg);
 PyObject *guard_workspace_dependency_is_remote(PyObject *self, PyObject *arg);
+/** beside.cc: person's last opened/saved document filepath (for live `//` resolution on main thread). */
+std::string person_document_filepath();
+/** beside.cc: true when a script/agent modal replaced the open document and the person has not
+ * subsequently opened or saved one (OP1-06). */
+bool document_replaced_by_agent();
 /** beside.cc: `output_allowed_for(path, owner_pointer, data_pointer, identifier)`, the writers' judge from Python. */
 PyObject *guard_output_allowed_for(PyObject *self, PyObject *args);
 PyObject *guard_folder_allowed_for(PyObject *self, PyObject *args);

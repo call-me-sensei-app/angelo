@@ -51,6 +51,28 @@ class InheritanceTests(unittest.TestCase):
         self.assertEqual(state["options"]["model"], "model-a")
         self.assertEqual(state["options"]["approval"], "READ_ONLY")
 
+    def test_inheritance_uses_the_shared_new_chat_model_policy(self):
+        from angelo_agent import new_chat_model
+        with mock.patch.object(new_chat_model, "for_chat", wraps=new_chat_model.for_chat) as policy:
+            state = self.create()
+        policy.assert_called_once_with(self.directory, self.shown, self.record["id"])
+        self.assertEqual(state["options"]["model"], "model-a")
+
+    def test_selection_catalog_takes_precedence_over_previous_runtime_models(self):
+        # A refreshed selection can remove a model while the old runtime still lists it.
+        self.shown.selection_models = [{"id": "model-b"}]
+        state = self.create()
+        self.assertEqual(state["connection_id"], self.record["id"])
+        self.assertNotEqual(state["options"].get("model"), "model-a")
+        self.assertEqual(state["options"]["approval"], "READ_ONLY")
+
+    def test_a_ready_connection_keeps_its_provider_mode(self):
+        self.record["mode"] = "claude_subscription"
+        state = self.create()
+        self.assertEqual(state["provider"], "claude_subscription")
+        self.assertEqual(state["connection_id"], self.record["id"])
+        self.assertEqual(state["options"]["approval"], "READ_ONLY")
+
     def test_removed_model_is_not_inherited(self):
         self.shown.models = [{"id": "model-b"}]
         state = self.create()

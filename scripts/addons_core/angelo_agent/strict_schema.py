@@ -2,31 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Strict structured-output variants of Angelo's JSON Schemas, and the way back.
 
-OpenAI's strict ``json_schema`` response format (what Codex's ``turn/start`` ``outputSchema`` becomes) accepts a
-subset of JSON Schema (https://developers.openai.com/api/docs/guides/structured-outputs, "Supported schemas", read
-2026-10-09): every object lists all its properties as ``required`` and sets ``additionalProperties: false``; unions
-are ``anyOf`` (no ``oneOf``, ``allOf`` or ``not``); the root is an object; at most 5,000 object properties, 10 levels
-of nesting, 1,000 enum values and 120,000 characters of property names, definition names, enum and const values.
-
-``strict_schema`` derives that variant from an ordinary schema, mechanically:
-
-* an optional property becomes required and nullable (``null`` = omitted); ``oneOf`` becomes ``anyOf``; ``not`` is
-  dropped;
-* an object the subset cannot express (open, a map, or deeper than ``max_depth``) becomes a string holding the object
-  as JSON text (``JSON_TEXT``);
-* properties keep the document's order, with each object's ``const`` discriminators first: the model writes them in
-  schema order, so the member it means is fixed before its other fields (compact the result with ``preserve_order``);
-* a property that only ``null`` fits (a creating operation's ``target``) is left out: the host knows it;
-* an object with a shape (``strict_shapes``) is a union of prefixes of one property order, so its trailing fields may
-  be left out instead of written as ``null``;
-* only ``STRICT_KEYWORDS`` survive: bounds on strings (pattern, length), ``format``, ``uniqueItems``, array bounds
-  above ``MAX_ITEMS_BOUND`` and defaults are left to the host's validator.
-
-The variant only shapes what the model writes. ``decode`` turns a strict value back into the ordinary form (drops the
-``null`` of an omitted optional property, restores a null-only one, parses JSON text), guided by the ORIGINAL schema,
-and the host then validates the result exactly as before. Dropped keywords and anyOf overlaps can therefore never let
-anything through that the original schema's validator rejects. ``strict_problems`` checks a variant against the subset
-and limits.
+Derives OpenAI's strict ``json_schema`` subset mechanically: optional properties become required and nullable
+(``null`` = omitted); ``oneOf`` becomes ``anyOf``; ``not`` is dropped; open/map/too-deep objects become JSON text
+strings (``JSON_TEXT``); ``const`` discriminators come first in property order; null-only properties are omitted;
+shaped objects (``strict_shapes``) become unions of prefixes; only ``STRICT_KEYWORDS`` survive. ``decode`` restores
+ordinary values guided by the original schema for exact host validation, and ``strict_problems`` checks subset limits.
 """
 
 import copy
@@ -137,6 +117,34 @@ def _typed_enum(values):
     return members[0] if len(members) == 1 else {"anyOf": members}
 
 
+def _share_discriminators(variants):
+    """Combine strict objects differing only in the first string constant, preserving distinct field orders."""
+    shared, result = {}, []
+    for variant in variants:
+        properties = variant.get("properties", {})
+        first = next(iter(properties), None)
+        choice = properties.get(first, {})
+        if choice.get("type") != "string" or "const" not in choice:
+            result.append(variant)
+            continue
+        # All other discriminator constants must still precede non-constant fields.
+        rest = list(properties.items())[1:]
+        if any("const" in child for _, child in rest):
+            result.append(variant)
+            continue
+        key = (first, json.dumps(rest, separators=(",", ":")))
+        if key not in shared:
+            shared[key] = properties
+            result.append(variant)
+            continue
+        original = shared[key][first]
+        if "const" in original:
+            # A short form can share the original leaf with a longer one.
+            original = shared[key][first] = {"type": "string", "enum": [original["const"]]}
+        original["enum"].append(choice["const"])
+    return result
+
+
 def _strict(node, depth, max_depth):
     if node is True or node == {}:
         raise ValueError("An unconstrained schema position has no strict form")
@@ -150,6 +158,7 @@ def _strict(node, depth, max_depth):
             for item in variant.get("anyOf", [variant]):
                 if item not in variants:
                     variants.append(item)
+        variants = _share_discriminators(variants)
         return variants[0] if len(variants) == 1 else {"anyOf": variants}
     if "const" in node:
         return {"type": _json_type(node["const"]), "const": copy.deepcopy(node["const"])}
@@ -187,25 +196,12 @@ def _strict(node, depth, max_depth):
 
 
 def _discriminators_first(properties):
-    """The ``const`` properties (a union member's tool, kind, recipe, primitive or type), which are written first.
-
-    The model writes a strict output's properties in schema order and a union member is fixed by the first properties
-    it writes. With the discriminator behind other fields, those fields chose the member and decoding then forced its
-    name: with properties in alphabetical order (``arguments`` before ``tool``, ``parameters`` before ``recipe``) a
-    program the model began with ``"mode"`` could only continue as a recipe, and "create a cube" ran fit-dimensions on
-    the default cube.
-    """
+    """Return ``const`` discriminator properties first so schema order fixes the union member before other fields."""
     return [name for name, child in properties.items() if "const" in child]
 
 
 def strict_schema(schema, *, max_depth=MAX_DEPTH):
-    """The strict variant of ``schema`` (references inlined; the caller may compact it again).
-
-    ``max_depth`` counts object levels from the root (1); an object at a deeper
-    level is carried as JSON text. Raises ValueError for a position the subset
-    cannot express at all (an unconstrained ``{}``), so a schema change that
-    would need one fails in tests, not in a model request.
-    """
+    """Strict variant of ``schema`` with refs inlined (objects deeper than ``max_depth`` become JSON text)."""
     root = _strict(inline_references(schema), 1, max_depth)
     if root.get("type") != "object":
         raise ValueError("A strict schema's root must be an object")
@@ -282,13 +278,9 @@ def _loads_bounded(text):
 
 
 def decode(value, schema, path=""):
-    """The ordinary form of a strict output ``value`` of the ORIGINAL ``schema``.
+    """Restore ordinary form of a strict ``value`` under the ORIGINAL ``schema`` (refs inlined first).
 
-    Inline references first (``inline_references``). A ``null`` optional
-    property is dropped; JSON text where the original has an object is parsed
-    and returned as written (the model read that object's exact schema). Raises
-    StrictDecodeError for JSON text that is not an object. Anything else passes
-    through for the host's exact validation, which rejects what does not fit.
+    Drops ``null`` optional fields, restores null-only fields, and parses JSON text objects (else StrictDecodeError).
     """
     members = _union(schema)
     if members is not None:
@@ -334,13 +326,7 @@ def _is_uuid(text):   # As the host reads a view_id (uuid.UUID): text no string 
 
 
 def encode(value, schema):
-    """The strict output a model would write for an ordinary ``value`` of ``schema`` (tests and measurements).
-
-    The inverse of ``decode`` for values the original schema accepts: omitted
-    optional properties become ``null`` (or are left out with the rest of a
-    shaped object's tail), and objects the strict variant carries as JSON text
-    are serialized. ``max_depth`` must match the variant's.
-    """
+    """Strict output for an ordinary ``value`` of ``schema`` (inverse of ``decode`` for tests and measurements)."""
     return _encode(value, inline_references(schema), 1, MAX_DEPTH)
 
 
@@ -432,14 +418,7 @@ def _node_problems(node, path, definitions):
 
 
 def strict_problems(schema):
-    """Where ``schema`` leaves OpenAI's strict subset or its documented limits (an empty list when it fits).
-
-    The rules are those of the platform API's validator, the stricter of the two OpenAI endpoints Codex reaches
-    (ChatGPT sign-in accepted a ``const`` without ``type``; an API key did not, 2026-10-09): every node is a bare
-    ``$ref``, an ``anyOf`` or a typed node whose keywords fit its type; every object closed with every property
-    required; the root an object; ``$defs`` only at the root; at most 10 levels (objects and arrays both counted, the
-    stricter reading), 5,000 properties, 1,000 enum values and 120,000 characters of names and values.
-    """
+    """List violations of OpenAI's platform API strict schema subset and limits (empty list when ``schema`` fits)."""
     problems, totals = [], {"properties": 0, "chars": 0, "enum": 0}
     definitions = schema.get("$defs", {})
     totals["chars"] += sum(len(name) for name in definitions)

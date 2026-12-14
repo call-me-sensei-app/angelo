@@ -160,7 +160,7 @@ def sheet_default(window, area, plan, card, host, region=None):
         return
     x, y, width, height = next(h[0] for h in plan.hits if h[1] == card.default_action)
     left = region.x + (region.width - (x + width) if is_rtl() else x)
-    grant_hints.answer_at((window.as_pointer(), left, region.y + y, width, height, "tab"), grant_guard.ticketed,
+    grant_hints.answer_at((window.session_uid, left, region.y + y, width, height, "tab"), grant_guard.ticketed,
                           "sheet.", "", None, card.act, card.default_action, None, host,
                           _promise=(window, "providers") + ring)
 

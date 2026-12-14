@@ -125,7 +125,11 @@ void VolumeProbeModule::init()
 
 void VolumeProbeModule::sync()
 {
-  view_dirty_ = true;
+  if (last_synced_grid_count_ != 0 || !inst_.light_probes.volume_map_.is_empty() ||
+      do_update_world_)
+  {
+    view_dirty_ = true;
+  }
   if (inst_.is_baking()) {
     bake.sync();
   }
@@ -288,8 +292,9 @@ void VolumeProbeModule::set_view(View & /*view*/)
       grids_infos_buf_[grids_len].grid_size_padded = int3(-1);
     }
 
-    bricks_infos_buf_.push_update();
+    bricks_infos_buf_.push_update_used();
     grids_infos_buf_.push_update();
+    last_synced_grid_count_ = int(grid_loaded.size());
   }
 
   /* Upload data for world. */

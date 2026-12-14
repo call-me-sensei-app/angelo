@@ -358,7 +358,8 @@ def build_pbr_preset_graph(context, material, params):
     """Build a verified Blender 5.3 procedural PBR Principled BSDF graph on ``material``."""
     if material.node_tree is None:
         raise RefusalError('Material has no shader node tree', code='INTERNAL_ERROR')
-    context.owned_ids.add(material.node_tree)
+    if context is not None:  # An Undoable garment operator owns its new material directly.
+        context.owned_ids.add(material.node_tree)
     tree = material.node_tree
     tree.nodes.clear()
     cfg = resolved_preset_values(params)

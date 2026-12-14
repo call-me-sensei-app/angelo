@@ -270,14 +270,23 @@ void Instance::init(const int2 &output_res,
   }
 
   if (loaded_shaders & DEFERRED_LIGHTING_SHADERS) {
-    bool ready = shaders.request_specializations(
-        is_image_render,
-        render_buffers.data.shadow_id,
-        shadows.get_data().ray_count,
-        shadows.get_data().step_count,
-        DeferredLayer::do_split_direct_indirect_radiance(*this),
-        DeferredLayer::do_merge_direct_indirect_eval(*this));
-    SET_FLAG_FROM_TEST(loaded_shaders, ready, DEFERRED_LIGHTING_SHADERS);
+    const bool use_split_indirect = DeferredLayer::do_split_direct_indirect_radiance(*this);
+    const bool use_lightprobe_eval = DeferredLayer::do_merge_direct_indirect_eval(*this);
+    const bool could_use_fused_combine = use_lightprobe_eval && !use_split_indirect &&
+                                         !DeferredLayer::has_combine_render_passes(*this);
+    /* For blocking image renders that might use fused light+combine, defer specialization
+     * pre-warming until DeferredLayer::end_sync() once scene closure_bits_ (e.g. SSS) and
+     * refraction feedback are known, avoiding compiling an unused variant synchronously. */
+    if (!(is_image_render && could_use_fused_combine)) {
+      bool ready = shaders.request_specializations(is_image_render,
+                                                   render_buffers.data.shadow_id,
+                                                   shadows.get_data().ray_count,
+                                                   shadows.get_data().step_count,
+                                                   use_split_indirect,
+                                                   use_lightprobe_eval,
+                                                   could_use_fused_combine);
+      SET_FLAG_FROM_TEST(loaded_shaders, ready, DEFERRED_LIGHTING_SHADERS);
+    }
   }
 
   if (is_image_render) {
@@ -365,6 +374,11 @@ void Instance::update_eval_members()
 
 void Instance::begin_sync()
 {
+  has_alpha_blend_objects_ = false;
+  has_any_object_motion_ = false;
+  has_non_mesh_objects_ = false;
+  sync_shaders_ready_ = false;
+
   /* Needs to be first for sun light parameters.
    * Also not skipped to be able to request world shader.
    * If engine shaders are not ready, will skip the pipeline sync. */
@@ -435,6 +449,7 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager & /*manager*/)
   }
 
   if (partsys_is_visible && ob != draw_ctx->object_edit) {
+    has_non_mesh_objects_ = true;
     auto sync_hair = [&](const HairParticleInfo &info) { sync.sync_curves(ob_ref, &info); };
     foreach_hair_particle(*this, ob_ref, sync_hair);
   }
@@ -448,17 +463,24 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager & /*manager*/)
         if (!sync.sync_sculpt(ob_ref)) {
           sync.sync_mesh(ob_ref);
         }
+        else {
+          has_non_mesh_objects_ = true;
+        }
         break;
       case OB_POINTCLOUD:
+        has_non_mesh_objects_ = true;
         sync.sync_pointcloud(ob_ref);
         break;
       case OB_VOLUME:
+        has_non_mesh_objects_ = true;
         sync.sync_volume(ob_ref);
         break;
       case OB_CURVES:
+        has_non_mesh_objects_ = true;
         sync.sync_curves(ob_ref);
         break;
       case OB_LIGHTPROBE:
+        has_non_mesh_objects_ = true;
         light_probes.sync_probe(ob_ref);
         break;
       default:
@@ -505,6 +527,123 @@ void Instance::end_sync()
   light_probes.end_sync();
   sphere_probes.end_sync();
   planar_probes.end_sync();
+  main_view.end_sync();
+
+  sync_shaders_ready_ = is_loaded(needed_shaders);
+  depsgraph_last_update_ = DEG_get_update_count(depsgraph);
+}
+
+bool Instance::can_retain_sync(bool camera_changed) const
+{
+  if (skip_render_ || !is_viewport() || is_light_bake || !sync_shaders_ready_) {
+    return false;
+  }
+  if (materials.queued_shaders_count > 0 || materials.queued_textures_count > 0 ||
+      materials.material_time_changed)
+  {
+    return false;
+  }
+  if (needs_lightprobe_sphere_passes() || needs_planar_probe_passes() ||
+      motion_blur.postfx_enabled() || camera.is_panoramic() || volume.will_enable() ||
+      shadows.needs_full_update() || shadows.has_jittered_transparent_casters())
+  {
+    return false;
+  }
+  if (has_any_object_motion_ || has_non_mesh_objects_) {
+    return false;
+  }
+  if (camera_changed && has_alpha_blend_objects_) {
+    return false;
+  }
+  return true;
+}
+
+bool Instance::can_delta_sync_transforms(Span<Object *> moved_objects,
+                                         bool camera_changed,
+                                         bool &r_needs_prev_bounds) const
+{
+  if (!can_retain_sync(camera_changed) || has_alpha_blend_objects_ || depth_of_field.enabled() ||
+      (film.enabled_passes_get() & EEVEE_RENDER_PASS_VECTOR) != 0)
+  {
+    return false;
+  }
+  for (const Object *ob : moved_objects) {
+    if (ob == nullptr || ob->type != OB_MESH) {
+      return false;
+    }
+  }
+  /* In live interactive viewport with TAA reprojection enabled, moving objects switch to the
+   * MAT_PIPE_PREPASS_DEFERRED_VELOCITY shader to write per-object motion vectors; fail closed
+   * there so interactive TAA reprojection stays 100% bit-exact. */
+  const bool interactive_mode_disabled = ((scene->eevee.flag & SCE_EEVEE_TAA_REPROJECTION) == 0) ||
+                                         is_viewport_image_render;
+  if (!interactive_mode_disabled) {
+    return false;
+  }
+  if (!velocity.can_delta_sync_transforms(moved_objects) ||
+      !shadows.can_delta_sync_transforms(moved_objects))
+  {
+    return false;
+  }
+  r_needs_prev_bounds = true;
+  return true;
+}
+
+void Instance::retained_sync_view(Manager & /*manager*/)
+{
+  velocity.retained_sync_camera();
+  if (is_viewport() && velocity.camera_has_motion()) {
+    sampling.reset();
+  }
+  const bool alpha_hash_subpixel_scale = !is_viewport() || !velocity.camera_has_motion();
+  pipelines.data.alpha_hash_scale = alpha_hash_subpixel_scale ? 0.1f : 1.0f;
+
+  if (sampling.finished_viewport() && !sampling.is_reset()) {
+    lookdev.sync();
+    depsgraph_last_update_ = DEG_get_update_count(depsgraph);
+    return;
+  }
+
+  depth_of_field.sync();
+  raytracing.sync();
+  hiz_buffer.sync();
+  main_view.sync();
+  film.sync();
+  ambient_occlusion.sync();
+  volume_probes.sync();
+  lookdev.sync();
+
+  shadows.retained_sync_view();
+  lights.retained_sync_view();
+  sampling.end_sync();
+  subsurface.end_sync();
+  film.end_sync();
+  main_view.end_sync();
+
+  depsgraph_last_update_ = DEG_get_update_count(depsgraph);
+}
+
+void Instance::delta_sync_transforms(Span<Object *> moved_objects, Manager & /*manager*/)
+{
+  velocity.delta_sync_transforms(moved_objects);
+  sampling.reset();
+  const bool alpha_hash_subpixel_scale = !is_viewport() || !velocity.camera_has_motion();
+  pipelines.data.alpha_hash_scale = alpha_hash_subpixel_scale ? 0.1f : 1.0f;
+
+  depth_of_field.sync();
+  raytracing.sync();
+  hiz_buffer.sync();
+  main_view.sync();
+  film.sync();
+  ambient_occlusion.sync();
+  volume_probes.sync();
+  lookdev.sync();
+
+  shadows.delta_sync_transforms(moved_objects);
+  lights.retained_sync_view();
+  sampling.end_sync();
+  subsurface.end_sync();
+  film.end_sync();
   main_view.end_sync();
 
   depsgraph_last_update_ = DEG_get_update_count(depsgraph);

@@ -129,7 +129,7 @@ def label_for(record):
 
 def stored_value(record, secret):
     """Serialize ``secret`` with its bound destination route for the OS key store."""
-    return credential_binding.pack_stored(credential_binding.provider_route(record["mode"]), secret)
+    return credential_binding.pack_stored(credential_binding.record_route(record), secret)
 
 
 def remember(record, secret):

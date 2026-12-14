@@ -40,6 +40,8 @@ EXEMPT = {
     ('library_overlay_draw', 'draw_panel'): 'measures the Credits label to size the footer; commits nothing',
     ('providers_sheet', '_plan'): 'connects a provider account the person chose; the bill notice is information on '
                                   'that page, and every billed action confirms again where it runs',
+    ('studio_asset_ops', 'draw'): 'shows details, export, and cancel/stop controls for an already-submitted asset; '
+                                  'commits no new purchase or billing',
 }
 
 

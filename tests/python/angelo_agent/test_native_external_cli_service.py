@@ -44,20 +44,29 @@ def call(tool, arguments=None, **extra):
 
 
 class NoToolTests(unittest.TestCase):
-    def test_every_tool_call_and_the_catalogue_are_refused_for_every_client_before_anything_is_queued(self):
+    def test_keyless_clients_and_blocked_tools_are_refused_before_anything_is_queued(self):
+        from angelo_agent.external_clients import DIRECT_EXCLUDED
         handler = service()
         app = ClientInfo("claude-code", CLIENT.peer, True)
-        for client in (CLIENT, app):
-            for name in sorted(TOOL_MAP):
-                with self.subTest(client=client.label, tool=name):
-                    envelope = handler.handle(call(name), client)
-                    self.assertEqual((envelope["code"], envelope["exit"]), ("refused", 4))
-                    self.assertEqual(envelope["message"], NO_TOOL_CALLS)
-            self.assertEqual(handler.handle({"command": "tools", "args": {}}, client)["code"], "refused")
+        # Keyless CLI labels without an app key cannot invoke any tool or catalogue.
+        for name in sorted(TOOL_MAP):
+            with self.subTest(client=CLIENT.label, tool=name):
+                envelope = handler.handle(call(name), CLIENT)
+                self.assertEqual((envelope["code"], envelope["exit"]), ("refused", 4))
+                self.assertEqual(envelope["message"], NO_TOOL_CALLS)
+        self.assertEqual(handler.handle({"command": "tools", "args": {}}, CLIENT)["code"], "refused")
         self.assertEqual(handler.handle({"command": "tools", "args": {"presentation": "mcp"}}, CLIENT)["code"],
                          "refused")
+        # Connected apps are still refused every blocked/private tool in DIRECT_EXCLUDED before queuing.
+        for name in sorted(DIRECT_EXCLUDED):
+            with self.subTest(client=app.label, tool=name):
+                envelope = handler.handle(call(name), app)
+                self.assertEqual((envelope["code"], envelope["exit"]), ("refused", 4))
+        # Connected apps CAN read the direct tool catalogue.
+        catalog = handler.handle({"command": "tools", "args": {}}, app)
+        self.assertEqual(catalog["code"], "ok")
+        self.assertTrue(len(catalog["result"]["tools"]) > 50)
         self.assertEqual(len(handler.work), 0)
-        self.assertIn("through Angelo's own agent", NO_TOOL_CALLS)
 
     def test_unknown_commands(self):
         handler = service()
@@ -149,8 +158,8 @@ class ClientTests(unittest.TestCase):
         return code, stdout.getvalue(), stderr.getvalue()
 
     def test_usage_errors_are_invalid_envelopes(self):
-        for argv in (["--client", "bad label", "status"], ["call", "angelo_inspect_scene"], ["tools"],
-                     ["status", "--call", "x"], ["nope"]):
+        for argv in (["--client", "bad label", "status"], ["call"], ["call", "angelo_inspect_scene", "not-json"],
+                     ["call", "angelo_inspect_scene", "[]"], ["status", "--call", "x"], ["nope"]):
             with self.subTest(argv=argv):
                 code, stdout, _ = self.run_main(argv)
                 envelope = json.loads(stdout)

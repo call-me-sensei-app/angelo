@@ -123,6 +123,7 @@ class Model:
     id: str              # The server's own model name, sent as is.
     format: str
     profile: str | None  # The Angelo model it is (a ``model_profiles.MODELS`` id), or None: untested.
+    images: bool | None = None   # Explicit image-input capability, or None: inherit profile / allow images.
 
 
 @dataclass(frozen=True)
@@ -375,7 +376,9 @@ def endpoint(value, source="console"):
                 or (raw["format"], model_id) in seen):
             return None
         seen.add((raw["format"], model_id))
-        models.append(Model(model_id, raw["format"], _profile(raw.get("profile"), raw["format"])))
+        raw_images = raw.get("images")
+        images = raw_images if isinstance(raw_images, bool) else None
+        models.append(Model(model_id, raw["format"], _profile(raw.get("profile"), raw["format"]), images))
     if not models:
         return None
     server = value.get("server") if isinstance(value.get("server"), str) and _HEADER.fullmatch(value["server"]) else "other"

@@ -653,6 +653,8 @@ void ui_template_modifier_asset_menu_items(const bContext &C,
 using AngeloBakeCopyRestoreFn = bool (*)(const char *job);
 /** Register the direct Python copy-restorer used before copying staged bake inputs (no operator). */
 void angelo_bake_inputs_set_copy_restorer(AngeloBakeCopyRestoreFn fn);
+/** Release any active bake input watches before Blender frees its allocators during exit. */
+void angelo_bake_inputs_exit();
 /** Control or query a guarded bake input watch directly on the main thread (no operator). */
 bool angelo_bake_inputs_control(Main *bmain,
                                 Scene *scene,

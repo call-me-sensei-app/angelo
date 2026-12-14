@@ -163,6 +163,10 @@ class MTLShader : public Shader {
   std::atomic<int> pso_prebuilding_count_ = 0;
   std::atomic<int> warm_parent_built_ = -1;
 
+  /* Monotonic shader identity and global destruction epoch for lock-free context MRU PSO cache. */
+  uint64_t shader_uid_ = 0;
+  static std::atomic<uint64_t> shader_destroy_epoch_;
+
   /** Compute pipeline state and Compute PSO caching. */
   MTLComputePipelineStateCommon compute_pso_common_state_;
   Map<MTLComputePipelineStateDescriptor, MTLComputePipelineStateInstance *> compute_pso_cache_;
@@ -170,6 +174,15 @@ class MTLShader : public Shader {
  public:
   MTLShader(MTLContext *ctx, const char *name);
   ~MTLShader();
+
+  uint64_t shader_uid() const
+  {
+    return shader_uid_;
+  }
+  static uint64_t shader_destroy_epoch()
+  {
+    return shader_destroy_epoch_.load(std::memory_order_acquire);
+  }
 
   void init(const shader::ShaderCreateInfo & /*info*/, bool /*is_codegen_only*/) override {};
 

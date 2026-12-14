@@ -87,7 +87,7 @@ def plan_mode(context, external):
 
 
 @functools.lru_cache(maxsize=8)
-def _documents(allowed):
+def _documents(allowed, short_forms=True, catalog_key=None):
     # A grammar can refuse nothing, so pointers show only the handle (action_schema_types.stored_forms).
     document = stored_forms(plan_document(TOOLS, plan_tools(allowed)))
     # No verify (a Codex turn reads results in-turn) and no "conf" (Auto
@@ -95,21 +95,36 @@ def _documents(allowed):
     for name in ("verify", "conf"):
         document["properties"].pop(name, None)
     document["required"] = ["reply", "operations"]
-    if SHORT_FORMS:
+    if short_forms:
         annotate(document)  # Everyday objects may be closed early instead of padded with nulls (strict_shapes).
     # Order preserved: the model writes properties in schema order (strict_schema._discriminators_first).
     strict = compact_schema(strict_schema(document), min_shared_bytes=STRICT_SHARED_BYTES, preserve_order=True)
-    return inline_references(document), compact_nullable_scalars(strict)
+    return (json.dumps(inline_references(document), ensure_ascii=False, separators=(",", ":")),
+            json.dumps(compact_nullable_scalars(strict), ensure_ascii=False, separators=(",", ":")))
+
+
+def clear_caches():
+    """Clear bounded Codex plan schema caches (called on worker refresh and unregister)."""
+    _documents.cache_clear()
+
+
+def _document_pair(allowed):
+    from . import tool_specs
+    allowed_key = None if allowed is None else frozenset(allowed)
+    cache_key = tool_specs._catalog_cache_key() if TOOLS is tool_specs.TOOLS else None
+    if cache_key is None:
+        return _documents.__wrapped__(allowed_key, bool(SHORT_FORMS), None)
+    return _documents(allowed_key, bool(SHORT_FORMS), cache_key)
 
 
 def output_schema(allowed=None):
-    """The thread's strict plan schema (``turn/start`` ``outputSchema``); never mutate it."""
-    return _documents(None if allowed is None else frozenset(allowed))[1]
+    """The thread's strict plan schema (``turn/start`` ``outputSchema``); fresh copy per call."""
+    return json.loads(_document_pair(allowed)[1])
 
 
 def ordinary_schema(allowed=None):
-    """The plan schema ``decode`` reads strict outputs against (references inlined)."""
-    return _documents(None if allowed is None else frozenset(allowed))[0]
+    """The plan schema ``decode`` reads strict outputs against (references inlined); fresh copy per call."""
+    return json.loads(_document_pair(allowed)[0])
 
 
 def parse_plan(text, allowed=None):

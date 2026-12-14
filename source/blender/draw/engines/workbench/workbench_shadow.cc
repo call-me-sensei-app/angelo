@@ -316,6 +316,7 @@ void ShadowPass::init(const SceneState &scene_state, SceneResources &resources)
     raytrace_ps_synced_ = false;
     cached_rt_instances_.clear();
     pending_rt_instances_.clear();
+    rt_object_index_map_.clear();
   }
 
   if (!enabled_) {
@@ -434,7 +435,7 @@ void ShadowPass::object_sync(SceneState &scene_state,
       const int count = ob_ref.instances_count();
       pending_rt_instances_.reserve(pending_rt_instances_.size() + count);
       for (int i : IndexRange(count)) {
-        pending_rt_instances_.append({blas, ob_ref.object_to_world(i)});
+        pending_rt_instances_.append({ob, blas, ob_ref.object_to_world(i)});
       }
     }
     return;
@@ -494,6 +495,7 @@ void ShadowPass::end_sync(SceneResources &resources)
     bound_shadow_as_ = nullptr;
     raytrace_ps_synced_ = false;
     cached_rt_instances_.clear();
+    rt_object_index_map_.clear();
   };
 
   /* Compare caster membership, monotonic BLAS generation UIDs (evaluated post-extraction after
@@ -514,18 +516,30 @@ void ShadowPass::end_sync(SceneResources &resources)
   }
 
   if (topology_changed) {
+    const bool track_delta_map = !DRW_context_get()->is_scene_render();
     gpu::TopLevelASPtr new_tlas(GPU_ray_tracing_tlas_alloc("WorkbenchShadowTLAS"));
     Vector<RTInstanceRecord> new_records;
+    Map<const Object *, int64_t> new_index_map;
     bool build_ok = (new_tlas != nullptr);
     if (build_ok) {
       new_records.reserve(pending_rt_instances_.size());
+      if (track_delta_map) {
+        new_index_map.reserve(pending_rt_instances_.size());
+      }
       for (const RTPendingInstance &inst : pending_rt_instances_) {
         gpu::InstanceID id = new_tlas->add_instance(*inst.blas, inst.transform);
         if (id.id < 0) {
           build_ok = false;
           break;
         }
-        new_records.append({inst.blas, inst.blas->uid(), inst.transform, id});
+        const int64_t record_idx = new_records.size();
+        new_records.append({inst.object, inst.blas, inst.blas->uid(), inst.transform, id});
+        if (track_delta_map && inst.object != nullptr) {
+          new_index_map.add_or_modify(
+              inst.object,
+              [&](int64_t *slot) { *slot = record_idx; },
+              [&](int64_t *slot) { *slot = -1; });
+        }
       }
       if (build_ok) {
         new_tlas->build();
@@ -535,6 +549,7 @@ void ShadowPass::end_sync(SceneResources &resources)
     if (build_ok) {
       shadow_as_ = std::move(new_tlas);
       cached_rt_instances_ = std::move(new_records);
+      rt_object_index_map_ = std::move(new_index_map);
     }
     else {
       invalidate_rt_shadow();
@@ -577,6 +592,58 @@ void ShadowPass::end_sync(SceneResources &resources)
     raytrace_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
     bound_shadow_as_ = shadow_as_.get();
     raytrace_ps_synced_ = true;
+  }
+}
+
+bool ShadowPass::can_delta_sync_transforms(Span<Object *> moved_objects) const
+{
+  if (!enabled_ || !use_raytracing_) {
+    return true;
+  }
+  if (!shadow_as_ || !shadow_as_->is_valid() || force_rt_rebuild_ || !raytrace_ps_synced_) {
+    return false;
+  }
+  for (Object *ob : moved_objects) {
+    const int64_t *idx_ptr = rt_object_index_map_.lookup_ptr(ob);
+    blender::gpu::BottomLevelAS *blas = DRW_cache_object_surface_blas_get(ob);
+    if (idx_ptr == nullptr) {
+      if (blas != nullptr) {
+        return false;
+      }
+      continue;
+    }
+    if (*idx_ptr < 0 || *idx_ptr >= cached_rt_instances_.size()) {
+      return false;
+    }
+    const RTInstanceRecord &rec = cached_rt_instances_[*idx_ptr];
+    if (rec.id.id < 0 || blas != rec.blas || blas == nullptr || blas->uid() != rec.blas_uid) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void ShadowPass::delta_sync_transforms(Span<Object *> moved_objects)
+{
+  if (!enabled_ || !use_raytracing_ || !shadow_as_ || !shadow_as_->is_valid()) {
+    return;
+  }
+  bool any_changed = false;
+  for (Object *ob : moved_objects) {
+    const int64_t *idx_ptr = rt_object_index_map_.lookup_ptr(ob);
+    if (idx_ptr == nullptr || *idx_ptr < 0) {
+      continue;
+    }
+    RTInstanceRecord &rec = cached_rt_instances_[*idx_ptr];
+    const float4x4 new_mat = ob->object_to_world();
+    if (new_mat != rec.transform) {
+      shadow_as_->update_instance(rec.id, new_mat);
+      rec.transform = new_mat;
+      any_changed = true;
+    }
+  }
+  if (any_changed) {
+    shadow_as_->build();
   }
 }
 

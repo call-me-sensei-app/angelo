@@ -145,3 +145,114 @@ LIGHT_FIELDS = ("type", "color", "energy", "exposure", "normalize", "use_tempera
                 "use_absolute_resolution", "angle", "shadow_cascade_max_distance", "shadow_cascade_count",
                 "shadow_cascade_exponent", "shadow_cascade_fade", "spot_size", "spot_blend", "show_cone",
                 "use_square", "shape", "size", "size_y", "spread")
+
+
+def _safe_prop(owner, key):
+    if owner is None:
+        return None
+    getter = getattr(owner, "get", None)
+    if callable(getter):
+        try:
+            return getter(key)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _json_prop(owner, key):
+    import json
+    raw = _safe_prop(owner, key)
+    if raw is None:
+        return None
+    if isinstance(raw, (dict, list)):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def v250_scene_summary(scene):
+    """Compact read-only v2.5.0 scene inspection (Takes & Light Mixer); returns ``{}`` when absent (0 overhead)."""
+    info = {}
+    raw_takes = _safe_prop(scene, "angelo_takes_v1")
+    if raw_takes:
+        from . import takes_spec
+        store = takes_spec.parse_store(raw_takes)
+        if store["order"] or store["active_take"]:
+            info["takes"] = {
+                "active_take": store["active_take"],
+                "takes": [{"name": name, "marked": bool(store["takes"][name].get("marked", True))}
+                          for name in store["order"][:32]],
+            }
+    raw_mixer = _safe_prop(scene, "angelo_light_mixer_v1")
+    if raw_mixer:
+        from . import light_mixer_spec
+        mixer = light_mixer_spec.parse_mixer_store(raw_mixer)
+        groups = []
+        for name in mixer["order"][:32]:
+            ch = mixer["channels"].get(name)
+            if not isinstance(ch, dict):
+                continue
+            ev = round(float(ch.get("ev", 0.0)), 4)
+            groups.append({
+                "group": name,
+                "ev": ev,
+                "gain": round(light_mixer_spec.ev_multiplier(ev), 4),
+                "mute": bool(ch.get("muted", False)),
+                "solo": bool(ch.get("solo", False)),
+            })
+        if groups:
+            info["light_mixer"] = groups
+    return info
+
+
+def v250_object_markers(obj):
+    """Compact read-only v2.5.0 per-object markers; returns ``{}`` when absent (0 overhead, zero file paths)."""
+    if obj is None:
+        return {}
+    data = getattr(obj, "data", None)
+    markers = {}
+    pattern = _json_prop(data, "angelo_garment_pattern") or _json_prop(obj, "angelo_garment_pattern")
+    if isinstance(pattern, dict) and pattern:
+        compact = {k: pattern[k] for k in ("block", "fabric", "size", "source", "panel_count", "island_count")
+                   if pattern.get(k) is not None}
+        markers["garment_pattern"] = compact or True
+    wrinkle = _json_prop(data, "angelo_wrinkle_pack_manifest") or _json_prop(obj, "angelo_wrinkle_pack_manifest")
+    if isinstance(wrinkle, dict) and wrinkle:
+        compact = {k: wrinkle[k] for k in ("target_mode", "uv_map", "resolution") if wrinkle.get(k) is not None}
+        if isinstance(wrinkle.get("textures"), dict) and wrinkle["textures"]:
+            compact["textures"] = sorted(str(k) for k in wrinkle["textures"])[:8]
+        markers["wrinkle_pack"] = compact or True
+    rbf = (_json_prop(data, "angelo_pose_rbf_table") or _json_prop(data, "angelo_rbf_poses")
+           or _json_prop(obj, "angelo_rbf_poses"))
+    if isinstance(rbf, list) and rbf:
+        markers["pose_rbf_count"] = len(rbf)
+    picker = _json_prop(data, "angelo_rig_picker_v1") or _json_prop(obj, "angelo_rig_picker_v1")
+    if isinstance(picker, dict) and isinstance(picker.get("buttons"), list) and picker["buttons"]:
+        markers["rig_picker_buttons"] = len(picker["buttons"])
+    sim = _json_prop(data, "angelo_deformable_sim") or _json_prop(obj, "angelo_deformable_sim")
+    if isinstance(sim, dict) and sim:
+        compact = {k: sim[k] for k in ("role", "frames", "bake_mode", "compute_backend",
+                                       "neural_weights_active", "tet_count") if sim.get(k) is not None}
+        markers["deformable_sim"] = compact or True
+    gobo = (_safe_prop(data, "angelo_gobo_pattern") or _safe_prop(obj, "angelo_gobo_pattern")
+            or _safe_prop(data, "angelo_gobo") or _safe_prop(obj, "angelo_gobo"))
+    if isinstance(gobo, str) and gobo.strip() and gobo.strip().upper() != "NONE":
+        markers["gobo_pattern"] = gobo.strip()[:64]
+    conform = _json_prop(data, "angelo_char_conform_v1") or _json_prop(obj, "angelo_char_conform_v1")
+    if isinstance(conform, dict) and conform:
+        compact = {k: conform[k] for k in ("mode", "region", "min_iou", "worst_p95_mm", "mean_surface_mm",
+                                           "worst_region", "shape_keys_transferred", "rig_bones_refit",
+                                           "write_as_shape_key")
+                   if conform.get(k) is not None}
+        markers["char_conform"] = compact or True
+    rtx = _json_prop(data, "angelo_rig_transfer_v1") or _json_prop(obj, "angelo_rig_transfer_v1")
+    if isinstance(rtx, dict) and rtx:
+        compact = {k: rtx[k] for k in ("rig_name", "donor", "bone_count", "helper_bone_count",
+                                       "shape_keys_transferred", "mean_wrap_mm", "override_count")
+                   if rtx.get(k) is not None}
+        markers["rig_transfer"] = compact or True
+    return markers

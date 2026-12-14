@@ -303,7 +303,8 @@ bool RawWriteWrap::open(const char *filepath)
   /* `filepath` is the predictable `<target>@` name in a folder others may write to. Replace
    * whatever is there instead of opening through it: a link planted at that name would otherwise
    * make this save truncate and overwrite the file it points at. Each (re)open starts a new
-   * file, as the minimum-size writer's switch to compression expects. */
+   * file, as the minimum-size writer's switch to compression expects. The file gate checks
+   * the creation mode below, including when the document sits in a shared command directory. */
   BLI_file_identity_release(closed_hold_);
   closed_hold_ = nullptr;
   closed_other_ = missing_at_close_ = false;

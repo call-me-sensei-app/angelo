@@ -528,6 +528,9 @@ class PlanTests(unittest.TestCase):
             "test_blender_studio_workflows": ("ANGELO_QA_CHARACTER", "ANGELO_QA_SHEET", "ANGELO_QA_PARTS",
                                               "ANGELO_QA_GROUNDING"),
             "test_blender_route_parity": ("ANGELO_ROUTE_PARITY_RECORD",),
+            "test_blender_rig_auto_motion": ("ANGELO_QA_HAND_PREVIEW",),
+            "test_blender_rig_auto_body_motion": ("ANGELO_QA_BODY_PREVIEW",),
+            "test_blender_rig_auto_toes": ("ANGELO_QA_TOE_PREVIEW",),
             "test_blender_essentials": ("ANGELO_QA_ESSENTIALS_ONLINE",),
             "test_blender_fab_formats": ("ANGELO_QA_FAB_SAMPLES",),
             "test_blender_godot_link_e2e": ("ANGELO_QA_GODOT",),
@@ -556,6 +559,7 @@ class PlanTests(unittest.TestCase):
                         ANGELO_COMPLETE_PHASE="capture", ANGELO_PTCACHE_CASE="external",
                         ANGELO_QA_ADDRESS_BASELINE="1", ANGELO_SETTINGS_OWNERS_CASE="save_as_undo",
                         ANGELO_WORKSPACE_UNDO_CASE="duplicate_skin",
+                        ANGELO_QA_HAND_PREVIEW="all", ANGELO_QA_BODY_PREVIEW="1", ANGELO_QA_TOE_PREVIEW="render",
                         ANGELO_UNDECLARED_OPTION="must not reach a child")
         values = {**self.base, **supplied}
         for suite in (*with_options, SUITES["test_blender_struct_lifetime"]):

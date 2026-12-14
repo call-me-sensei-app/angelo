@@ -55,11 +55,11 @@ class BaselineRatchetTests(unittest.TestCase):
         self.assertTrue(any(p.startswith("stale baseline") for p in problems))
 
     def test_the_baseline_is_well_formed(self):
-        self.assertTrue(baseline.BASELINE)
+        self.assertEqual(baseline.BASELINE, {})
         for (file, scope, kind), statements in baseline.BASELINE.items():
             self.assertTrue(file.endswith(".py") and scope and kind and statements, (file, scope, kind))
             self.assertTrue(isinstance(statements, tuple) and all(isinstance(s, str) and s for s in statements))
-        self.assertEqual(baseline.REASON, "R12 2.3.0 UI code, conversion in 2.4.0")
+        self.assertEqual(baseline.REASON, "R12 2.3.0 UI code, converted in 2.4.0")
 
     def test_the_gate_checks_every_unproven_finding_against_the_baseline(self):
         source = (HERE / "run_address_identity_gate.py").read_text(encoding="utf-8")

@@ -20,6 +20,7 @@
 CCL_NAMESPACE_BEGIN
 
 class DeviceQueue;
+struct MetalKernelSource;
 
 class MetalDevice : public Device {
  public:
@@ -28,12 +29,9 @@ class MetalDevice : public Device {
   id<MTLCommandQueue> mtlComputeCommandQueue = nil;
   id<MTLCommandQueue> mtlGeneralCommandQueue = nil;
   id<MTLCounterSampleBuffer> mtlCounterSampleBuffer = nil;
-  string source[PSO_NUM];
-  string source_fingerprint[PSO_NUM];
+  std::shared_ptr<const MetalKernelSource> source[PSO_NUM];
   string kernels_md5[PSO_NUM];
-  string global_defines_md5[PSO_NUM];
-  string library_defines_md5[PSO_NUM];
-  string library_source_fingerprint[PSO_NUM];
+  string library_source_md5[PSO_NUM];
   mutable string dispatched_compile_md5[PSO_NUM];
   std::shared_ptr<const MetalKernelSnapshot> kernel_snapshot[PSO_NUM];
   bool specialization_dispatched = false;
@@ -63,6 +61,15 @@ class MetalDevice : public Device {
 
   API_AVAILABLE(macos(11.0))
   id<MTLAccelerationStructure> accel_struct = nil;
+
+  std::atomic<uint64_t> blas_epoch_{1};
+  uint64_t synced_blas_epoch_ = 0;
+
+  /* Tiny compute pipeline for clearing small device buffers inline inside an active compute
+   * encoder without tearing it down for a Blit encoder round-trip. */
+  id<MTLComputePipelineState> zero_u32_pso_ = nil;
+  std::once_flag zero_u32_pso_once_;
+  id<MTLComputePipelineState> get_zero_u32_pso();
 
   /* Residency sets -----------------------------------*/
   void prepare_residency();
@@ -113,6 +120,8 @@ class MetalDevice : public Device {
   device_vector<KernelImageInfo> image_info;
   id<MTLBuffer> image_bindings = nil;
   std::vector<id<MTLResource>> image_info_id_map;
+  std::atomic<uint64_t> image_info_epoch_{1};
+  uint64_t synced_image_info_epoch_ = 0;
 
   MetalPipelineType kernel_specialization_level = PSO_GENERIC;
 
@@ -168,8 +177,6 @@ class MetalDevice : public Device {
 
   void refresh_source_and_kernels_md5(MetalPipelineType pso_type,
                                       const KernelData *data_override = nullptr);
-
-  void make_source(MetalPipelineType pso_type, uint64_t kernel_features);
 
   bool load_kernels(uint64_t kernel_features) override;
 

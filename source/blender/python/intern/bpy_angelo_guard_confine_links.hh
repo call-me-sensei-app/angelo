@@ -152,6 +152,8 @@ struct Walker {
    * point, still a folder); a hit that isn't is probed again, so a swap made since by anyone, another process too, is
    * seen. Null: every hit trusted (the made-up file systems' tests). */
   std::function<bool(const std::wstring &folder)> still_plain;
+  /** Each link seen, before following it, with whether it is the addressed leaf. */
+  std::function<void(const std::wstring &path, bool leaf)> on_link;
   int probes = 0; /* Out: probes made. */
 };
 

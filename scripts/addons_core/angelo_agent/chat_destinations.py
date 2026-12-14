@@ -28,9 +28,9 @@ from .ui_text import n_
 
 # The features Angelo ships, in menu order. A module that adds one registers it at its own register(); a feature
 # from another branch adds its id here with its registration (test_native_chat_destinations checks both).
-TOP_LEVEL = ("attach", "goal", "markup", "plan", "media_studio", "photo_to_3d", "library", "video_tools", "flows", "render_engine", "render_tools",
+TOP_LEVEL = ("attach", "goal", "markup", "plan", "learn", "media_studio", "photo_to_3d", "library", "video_tools", "flows", "render_engine", "render_tools",
              "workflows", "scatter", "base_mesh", "rig", "model", "inspect", "web_export", "web_preview",
-             "godot_link", "apps_settings", "context_folder", "rules", "learn", "report_bug", "request_feature")
+             "godot_link", "apps_settings", "context_folder", "rules", "report_bug", "request_feature")
 # Features drawn inside a built-in group rather than as rows of their own (1.0.8: six Create rows for video and
 # rendering pushed the base meshes and Workflows below the fold). A member whose group is not registered is drawn at
 # the top level, so a feature is never hidden; a built-in group with no member yet is left out.
@@ -44,19 +44,19 @@ PARENTS = {
     "video": VIDEO_GROUP, "shot_to_video": VIDEO_GROUP, "shot_motion": VIDEO_GROUP,
     "ai_render": RENDER_GROUP, "render_region": RENDER_GROUP, "bake_maps": RENDER_GROUP,
     "camera_look": RENDER_GROUP, "camera_autofocus": RENDER_GROUP, "camera_autofocus_bake": RENDER_GROUP,
-    "sky": RENDER_GROUP, "light_place": RENDER_GROUP, "light_list": RENDER_GROUP, "anime_toolkit": RENDER_GROUP,
+    "sky": RENDER_GROUP, "light_place": RENDER_GROUP, "light_list": RENDER_GROUP, "anime_toolkit": RENDER_GROUP, "takes": RENDER_GROUP, "light_mixer": RENDER_GROUP,
     "select_through": INSPECT_GROUP, "tension_map": INSPECT_GROUP, "uv_checker": INSPECT_GROUP,
     "uv_inspect": INSPECT_GROUP, "engine_skeleton": INSPECT_GROUP, "engine_export": INSPECT_GROUP,
     "splat_mesh": MODEL_GROUP, "collision_hulls": MODEL_GROUP, "retopology": MODEL_GROUP,
     "shape_cut": MODEL_GROUP, "bevel_edit": MODEL_GROUP, "insert_detail": MODEL_GROUP,
     "uv_layout": MODEL_GROUP, "detail_kit": MODEL_GROUP, "decals": MODEL_GROUP,
-    "helpers": MODEL_GROUP, "pixel_art": MODEL_GROUP,
+    "helpers": MODEL_GROUP, "pixel_art": MODEL_GROUP, "stylized_hair": MODEL_GROUP, "garment_studio": MODEL_GROUP, "char_conform": MODEL_GROUP, "char_precision": MODEL_GROUP, "volume_array": MODEL_GROUP, "shelves_migrator": MODEL_GROUP,
     "hands": RIG_GROUP, "rig_auto": RIG_GROUP, "rig_pose_body": RIG_GROUP, "rig_retarget": RIG_GROUP,
     "rig_game_rig": RIG_GROUP, "rig_root_motion": RIG_GROUP, "rig_clips": RIG_GROUP,
     "rig_ik_controls": RIG_GROUP, "rig_ik_fk": RIG_GROUP, "rig_twist": RIG_GROUP,
     "ai_motion": RIG_GROUP, "ai_inbetween": RIG_GROUP,
     "face_expressions": RIG_GROUP, "face_controls": RIG_GROUP, "face_capture": RIG_GROUP, "face_live": RIG_GROUP,
-    "hand_grab": RIG_GROUP, "shape_keys": RIG_GROUP, "rig_flesh": RIG_GROUP, "anim_layers": RIG_GROUP,
+    "hand_grab": RIG_GROUP, "shape_keys": RIG_GROUP, "cloth_refit": RIG_GROUP, "rig_transfer": RIG_GROUP, "rig_flesh": RIG_GROUP, "anim_layers": RIG_GROUP, "animator_pack": RIG_GROUP,
 }
 # The most rows of grid tiles the top level shows without scrolling at a 1280 x 800 screen in every language
 # (test_native_chat_add_layout keeps it exact). Rows, not tiles: the grid has two columns, so a tile joining a section
@@ -106,6 +106,7 @@ class Feature:
     placement: str = "grid"    # Where the launcher draws it: a grid tile, beside search ("bar") or in the footer.
     owner: str = field(default="", compare=False)   # The registering module, for the coverage test.
     opens: object = ""         # A row: its click's first surface (OPENS, or a tuple when it depends). A group: "".
+    keywords: tuple = ()       # Optional extra search keywords for the + menu launcher.
 
 
 _features = {}
@@ -137,7 +138,8 @@ def feature(feature_id):
 def _row(item):
     return {"kind": "row", "action": item.action or "popup_add_open", "value": item.id, "label": item.title,
             "subtitle": item.why, "glyph": item.glyph, "feature": item.id, "operator": item.operator,
-            "properties": item.properties, "placement": item.placement, "opens": item.opens}
+            "properties": item.properties, "placement": item.placement, "opens": item.opens,
+            "keywords": item.keywords}
 
 
 def _offered(item, worker):
@@ -269,12 +271,15 @@ def menu_rows(chosen=(), fit_target="", open_groups=(), worker=False):
 register(Feature("video_tools", n_("Video"), n_("Generate a clip, or make one from a camera's shot or move"),
                  glyph="video", order=15, section=CREATE, children=_members_of(VIDEO_GROUP), owner="chat_destinations"))
 register(Feature("render_tools", n_("Render"),
-                 n_("AI render, a region over the last render, every map at once, or a camera's look"),
+                 n_("AI render, light mixer & gobos, takes & overrides, maps, sky and camera look"),
                  glyph="render_tools", order=22, section=CREATE, children=_members_of(RENDER_GROUP),
                  owner="chat_destinations"))
-register(Feature("rig", n_("Rig"), n_("Hands, retarget, game rigs, root motion, clips, IK and flesh"), glyph="rig_tools",
+register(Feature("rig", n_("Rig"),
+                 n_("Auto-rig, rig transfer, hands, animator pack, motion trails, clothing refit, IK and flesh"), glyph="rig_tools",
                  order=45, children=_members_of(RIG_GROUP), owner="chat_destinations"))   # Where hands was.
-register(Feature("model", n_("Model"), n_("Cut shapes into surfaces and lay out UVs for a texture"), glyph="model_tools",
+register(Feature("model", n_("Model"),
+                 n_("Garment studio, precision retopo, volume & array, custom shelves, UVs and cuts"),
+                 glyph="model_tools",
                  order=46, section=TOOLS, children=_members_of(MODEL_GROUP), owner="chat_destinations"))
 register(Feature("inspect", n_("Inspect"),
                  n_("Select through, see stretch, check UVs, check or export for a game engine"),

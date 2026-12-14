@@ -100,6 +100,9 @@ if [[ ! -f "$SSL_PREFIX/.complete" ]]; then
 fi
 TARGET_ENV="$(echo "$TARGET" | tr 'a-z-' 'A-Z_')"
 export "${TARGET_ENV}_OPENSSL_DIR=$SSL_PREFIX" "${TARGET_ENV}_OPENSSL_NO_VENDOR=1" "${TARGET_ENV}_OPENSSL_STATIC=1"
+# Keep C dependencies such as bzip2-sys from probing distro pkg-config files (e.g. bzip2-devel in Blender's Rocky 8
+# image) and dynamically linking libraries whose sonames vary across distributions.
+export PKG_CONFIG_LIBDIR=/nonexistent PKG_CONFIG_PATH=""
 # No folder of this build in the binaries: Rust's panic locations and the C dependencies' __FILE__ name the fork, the
 # Cargo and rustup homes and the builder's home by neutral names (release_checks builder-paths checks the result).
 CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"

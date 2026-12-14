@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Genshin / Star-Rail style 2D Anime Face Shadow SDF generator & Blender 5.3 Shader Node Group.
 
-Generates a mathematically smooth, bilaterally mirrorable 2D Face Shadow SDF threshold texture
-packed into a Blender Image datablock and wired into an EEVEE Next + Cycles compatible Shader
-Node Group with left/right mirrored U flip, cheek blush, Fresnel rim, and optional light_target.
+Generates a crisp, landmark-aligned, bilaterally mirrorable 2D Face Shadow SDF threshold map
+packed into a Blender Image and wired into an EEVEE Next + Cycles compatible Shader Node Group
+with linear-decoded AgX/Standard palette, subtle forehead bangs AO shadow, rosy cheek blush,
+Fresnel rim, chin-to-neck continuity, and optional live light_target tracking.
 """
 
 import math
@@ -18,7 +19,7 @@ from mathutils import Vector
 from . import color_spaces, material_display_sync
 from .action_anime_shaders import _by_id, _ensure_node_tree
 from .anime_char_common import read_landmarks
-from .anime_char_shaders import build_toon_material
+from .anime_char_shaders import build_toon_material, srgb_to_linear_rgba
 
 
 def _math(tree, op, a=None, b=None, clamp=False):
@@ -74,11 +75,26 @@ def _gaussian_blur_2d(arr, sigma):
     return sum(w * padded2[k:k + arr.shape[0], :] for k, w in enumerate(kernel))
 
 
-def generate_face_sdf_pixels(resolution, v_lo=0.44, v_hi=0.94):
-    """Generate a smooth 2D Anime Face Shadow SDF threshold field (res x res, float32 RGBA).
+def _smin(a, b, k):
+    """Polynomial smooth minimum for crisp organic SDF feature blending."""
+    h = np.clip(0.5 + 0.5 * (b - a) / np.maximum(k, 1e-5), 0.0, 1.0)
+    return b * (1.0 - h) + a * h - k * h * (1.0 - h)
+
+
+def _smoothstep_np(e0, e1, x):
+    t = np.clip((x - e0) / np.maximum(e1 - e0, 1e-6), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def generate_face_sdf_pixels(
+    resolution, v_lo=0.44, v_hi=0.94, *, nose_fy=0.34, eye_fy=0.45, brow_fy=0.57, mouth_fy=0.22,
+):
+    """Generate a crisp, landmark-aligned 2D Anime Face Shadow SDF map (res x res, float32 RGBA).
 
     Encoded for light from the character's right (-X, U < 0.5 lit, U > 0.5 shadow).
-    Mirrored cleanly across U = 0.5 by the shader when light moves to the left (+X).
+    Calibrated so 25-40 deg portrait key lighting engages a crisp stylized anime nose triangle
+    and gentle far-cheek wrap, while 55-90 deg sweeps smoothly across the far cheek with a lit
+    under-eye pocket. Mirrored cleanly across U = 0.5 when light moves to the left (+X).
     """
     res = int(resolution)
     u, v = np.meshgrid(np.linspace(0.0, 1.0, res, dtype=np.float32),
@@ -86,26 +102,37 @@ def generate_face_sdf_pixels(resolution, v_lo=0.44, v_hi=0.94):
     fx = (u - 0.5) / 0.44
     fy = (v - v_lo) / max(v_hi - v_lo, 0.1)
 
-    sdf = 0.50 - 0.47 * np.clip(fx, -1.05, 1.05)
+    # Smooth base cheek sweep: U=0.25 (fx=-0.57) -> ~0.82, U=0.75 (fx=+0.57) -> ~0.23.
+    sdf = 0.53 - 0.52 * np.clip(fx, -1.04, 1.04)
 
-    # 1. Iconic anime nose-bridge triangle shadow on shadow side (fx in [0, 0.28], fy in [0.26, 0.56])
-    nose_y_t = np.clip((fy - 0.28) / 0.28, 0.0, 1.0)
-    nose_width = 0.23 * (1.0 - 0.72 * nose_y_t)
-    nose_x = np.exp(-((fx - 0.52 * nose_width) / np.maximum(0.46 * nose_width, 0.02)) ** 2)
-    nose_y = np.exp(-((fy - 0.39) / 0.115) ** 2)
-    nose_side = 1.0 / (1.0 + np.exp(-24.0 * (fx + 0.015)))
-    sdf -= 0.24 * nose_x * nose_y * nose_side
+    # 1. Crisp triangular anime nose shadow on shadow side (engages cleanly at 24-38 deg key!).
+    ny_lo, ny_hi = float(nose_fy) - 0.048, float(nose_fy) + 0.115
+    ny_t = np.clip((fy - ny_lo) / max(ny_hi - ny_lo, 0.04), 0.0, 1.0)
+    # Tapered right-triangle width: wider near nose tip, sharp delicate tip at upper bridge.
+    nose_w = 0.155 * (1.0 - 0.80 * (ny_t ** 0.85))
+    in_y = _smoothstep_np(ny_lo - 0.018, ny_lo + 0.018, fy) * (1.0 - _smoothstep_np(ny_hi - 0.025, ny_hi + 0.018, fy))
+    in_x_left = _smoothstep_np(-0.022, 0.012, fx)
+    in_x_right = 1.0 - _smoothstep_np(nose_w - 0.024, nose_w + 0.024, fx)
+    nose_mask = in_y * in_x_left * in_x_right
+    nose_target = 0.095 + 0.045 * (fx / np.maximum(nose_w, 0.02)) + 0.045 * ny_t
+    sdf = _smin(sdf, np.where(nose_mask > 0.01, nose_target + (1.0 - nose_mask) * 0.55, 1.0), 0.045)
 
-    # 2. Painterly far-cheek S-curve sweep
-    sdf -= 0.095 * np.exp(-((fy - 0.62) / 0.18) ** 2) * np.exp(-((fx - 0.48) / 0.34) ** 2)
-    sdf += 0.065 * np.exp(-((fy - 0.26) / 0.14) ** 2) * np.exp(-((fx - 0.34) / 0.30) ** 2)
+    # 2. Painterly far-cheek S-curve + bright under-eye cheek pocket (Rembrandt anime curve).
+    eye_pocket = np.exp(-((fy - (float(eye_fy) - 0.07)) / 0.11) ** 2) * np.exp(-((fx - 0.34) / 0.24) ** 2)
+    sdf += 0.115 * eye_pocket
+    # Temple & far-jaw sculptural wrap so 35-45 deg lighting frames the far side cleanly.
+    temple_wrap = np.exp(-((fy - (float(brow_fy) + 0.04)) / 0.20) ** 2) * _smoothstep_np(0.28, 0.72, fx)
+    jaw_wrap = _smoothstep_np(0.25, 0.75, fx) * (1.0 - _smoothstep_np(0.06, 0.32, fy))
+    sdf -= 0.12 * temple_wrap + 0.11 * jaw_wrap
 
-    # 3. Delicate brow-ridge overhang shadow + subtle lip & far jaw curve
-    sdf -= 0.085 * np.exp(-((fy - 0.57) / 0.055) ** 2) * np.exp(-((fx - 0.30) / 0.36) ** 2)
-    sdf -= 0.065 * np.exp(-((fy - 0.13) / 0.045) ** 2) * np.exp(-((fx - 0.04) / 0.12) ** 2)
-    sdf -= 0.085 * np.exp(-((fy - 0.10) / 0.12) ** 2) * np.clip((fx - 0.05) / 0.65, 0.0, 1.0)
+    # 3. Subtle under-lip crease shadow (only appears gently under oblique side light, never a chin mole!)
+    lip_mask = np.exp(-((fy - (float(mouth_fy) - 0.012)) / 0.018) ** 2) * np.exp(-((fx - 0.04) / 0.11) ** 2)
+    sdf = _smin(sdf, 0.34 + (1.0 - lip_mask) * 0.50, 0.05)
+    brow_oh = np.exp(-((fy - (float(brow_fy) - 0.025)) / 0.036) ** 2) * np.exp(-((fx - 0.24) / 0.26) ** 2)
+    sdf -= 0.085 * brow_oh
 
-    sdf = np.clip(_gaussian_blur_2d(np.clip(sdf, 0.02, 0.98), max(1.2, res / 110.0)), 0.01, 0.99).astype(np.float32)
+    # Light anti-alias blur only (preserves crisp cel anime nose/cheek silhouette).
+    sdf = np.clip(_gaussian_blur_2d(np.clip(sdf, 0.02, 0.98), max(0.55, res / 260.0)), 0.01, 0.99).astype(np.float32)
     rgba = np.ones((res, res, 4), dtype=np.float32)
     rgba[:, :, :3] = sdf[:, :, None]
     return rgba.ravel()
@@ -126,8 +153,8 @@ def _encode_sdf_png(sdf_2d):
     return b'\x89PNG\r\n\x1a\n' + _chunk(b'IHDR', ihdr) + _chunk(b'IDAT', zlib.compress(raw.tobytes(), 6)) + _chunk(b'IEND', b'')
 
 
-def _create_sdf_image(context, name, resolution, v_lo, v_hi):
-    pixels = generate_face_sdf_pixels(resolution, v_lo=v_lo, v_hi=v_hi)
+def _create_sdf_image(context, name, resolution, v_lo, v_hi, feat_fy):
+    pixels = generate_face_sdf_pixels(resolution, v_lo=v_lo, v_hi=v_hi, **feat_fy)
     sdf_2d = pixels.reshape((int(resolution), int(resolution), 4))[:, :, 0]
     png_bytes = _encode_sdf_png(sdf_2d)
     img = context.track_id(bpy.data.images.new(name, width=resolution, height=resolution, alpha=False, float_buffer=False))
@@ -147,10 +174,10 @@ def _add_group_socket(tree, name, in_out, socket_type, default=None):
 
 
 def _add_uv_blush_mask(tree, u_sock, v_sock, v_blush):
-    """Build bilaterally symmetric soft rosy anime cheek blush mask in UV space."""
+    """Build bilaterally symmetric soft rosy anime upper-cheek blush mask in UV space."""
     abs_u = _math(tree, 'ABSOLUTE', _math(tree, 'SUBTRACT', u_sock, 0.5))
-    sx = _math(tree, 'DIVIDE', _math(tree, 'SUBTRACT', abs_u, 0.175), 0.105)
-    sy = _math(tree, 'DIVIDE', _math(tree, 'SUBTRACT', v_sock, v_blush), 0.042)
+    sx = _math(tree, 'DIVIDE', _math(tree, 'SUBTRACT', abs_u, 0.190), 0.115)
+    sy = _math(tree, 'DIVIDE', _math(tree, 'SUBTRACT', v_sock, v_blush), 0.038)
     r2 = _math(tree, 'ADD', _math(tree, 'MULTIPLY', sx, sx), _math(tree, 'MULTIPLY', sy, sy))
     mr = tree.nodes.new('ShaderNodeMapRange')
     mr.clamp, mr.interpolation_type = True, 'SMOOTHSTEP'
@@ -160,17 +187,51 @@ def _add_uv_blush_mask(tree, u_sock, v_sock, v_blush):
     return mr.outputs['Result']
 
 
-def _build_face_sdf_node_group(context, group_name, sdf_img, v_blush):
+def _add_forehead_bangs_ao(ng, lit_sock, v_sock, v_eye, v_brow):
+    """Subtle AO-driven forehead shadow drop from overhanging bangs (100% EEVEE Next + Cycles safe)."""
+    ao = ng.nodes.new('ShaderNodeAmbientOcclusion')
+    ao.samples = 8
+    ao.only_local = False
+    ao.inputs['Distance'].default_value = 0.048
+
+    ao_mr = ng.nodes.new('ShaderNodeMapRange')
+    ao_mr.clamp, ao_mr.interpolation_type = True, 'SMOOTHSTEP'
+    ao_mr.inputs['From Min'].default_value = 0.44
+    ao_mr.inputs['From Max'].default_value = 0.90
+    ao_mr.inputs['To Min'].default_value = 0.22
+    ao_mr.inputs['To Max'].default_value = 1.0
+    ng.links.new(ao.outputs['AO'], ao_mr.inputs['Value'])
+
+    # Gate strongly to upper forehead/temples (above eyes) so bald faces and eye sockets stay spotless.
+    fore_mr = ng.nodes.new('ShaderNodeMapRange')
+    fore_mr.clamp, fore_mr.interpolation_type = True, 'SMOOTHSTEP'
+    fore_mr.inputs['From Min'].default_value = float(v_eye)
+    fore_mr.inputs['From Max'].default_value = float(v_brow) + 0.025
+    fore_mr.inputs['To Min'].default_value = 0.0
+    fore_mr.inputs['To Max'].default_value = 0.88
+    ng.links.new(v_sock, fore_mr.inputs['Value'])
+
+    # mix(1.0, ao_mr, fore_mr) -> 1.0 below eyes, ao_mr under bangs on forehead.
+    mix_ao = ng.nodes.new('ShaderNodeMix')
+    mix_ao.data_type = 'FLOAT'
+    mix_ao.clamp_factor = True
+    ng.links.new(fore_mr.outputs['Result'], _by_id(mix_ao.inputs, 'Factor_Float'))
+    _by_id(mix_ao.inputs, 'A_Float').default_value = 1.0
+    ng.links.new(ao_mr.outputs['Result'], _by_id(mix_ao.inputs, 'B_Float'))
+    return _math(ng, 'MULTIPLY', lit_sock, _by_id(mix_ao.outputs, 'Result_Float'), clamp=True)
+
+
+def _build_face_sdf_node_group(context, group_name, sdf_img, v_blush, v_eye, v_brow):
     """Build reusable Blender 5.3 AnimeFaceSDF ShaderNodeTree (100% EEVEE Next + Cycles safe)."""
     ng = context.track_id(bpy.data.node_groups.new(group_name, 'ShaderNodeTree'))
     _add_group_socket(ng, 'LightDir', 'INPUT', 'NodeSocketVector', (0.52, -0.74, 0.42))
-    _add_group_socket(ng, 'SkinColor', 'INPUT', 'NodeSocketColor', (0.98, 0.85, 0.78, 1.0))
-    _add_group_socket(ng, 'ShadowColor', 'INPUT', 'NodeSocketColor', (0.82, 0.62, 0.62, 1.0))
-    _add_group_socket(ng, 'BlushColor', 'INPUT', 'NodeSocketColor', (0.96, 0.56, 0.58, 1.0))
+    _add_group_socket(ng, 'SkinColor', 'INPUT', 'NodeSocketColor', srgb_to_linear_rgba((0.98, 0.85, 0.78, 1.0)))
+    _add_group_socket(ng, 'ShadowColor', 'INPUT', 'NodeSocketColor', srgb_to_linear_rgba((0.82, 0.62, 0.62, 1.0)))
+    _add_group_socket(ng, 'BlushColor', 'INPUT', 'NodeSocketColor', srgb_to_linear_rgba((0.96, 0.56, 0.58, 1.0)))
     _add_group_socket(ng, 'BlushStrength', 'INPUT', 'NodeSocketFloat', 0.35)
-    _add_group_socket(ng, 'ShadowSoftness', 'INPUT', 'NodeSocketFloat', 0.03)
-    _add_group_socket(ng, 'RimColor', 'INPUT', 'NodeSocketColor', (1.0, 0.96, 0.92, 1.0))
-    _add_group_socket(ng, 'RimStrength', 'INPUT', 'NodeSocketFloat', 0.25)
+    _add_group_socket(ng, 'ShadowSoftness', 'INPUT', 'NodeSocketFloat', 0.015)
+    _add_group_socket(ng, 'RimColor', 'INPUT', 'NodeSocketColor', srgb_to_linear_rgba((1.0, 0.96, 0.92, 1.0)))
+    _add_group_socket(ng, 'RimStrength', 'INPUT', 'NodeSocketFloat', 0.22)
     _add_group_socket(ng, 'Shader', 'OUTPUT', 'NodeSocketShader')
 
     g_in = ng.nodes.new('NodeGroupInput')
@@ -229,23 +290,25 @@ def _build_face_sdf_node_group(context, group_name, sdf_img, v_blush):
     ng.links.new(_math(ng, 'MULTIPLY', g_in.outputs['ShadowSoftness'], -1.0), lit_mask.inputs['From Min'])
     ng.links.new(g_in.outputs['ShadowSoftness'], lit_mask.inputs['From Max'])
 
-    skin_col = _mix_rgba(ng, lit_mask.outputs['Result'], g_in.outputs['ShadowColor'], g_in.outputs['SkinColor'])
+    eff_lit = _add_forehead_bangs_ao(ng, lit_mask.outputs['Result'], sep.outputs['Y'], v_eye, v_brow)
+    skin_col = _mix_rgba(ng, eff_lit, g_in.outputs['ShadowColor'], g_in.outputs['SkinColor'])
 
     blush_uv = _add_uv_blush_mask(ng, sep.outputs['X'], sep.outputs['Y'], v_blush)
-    blush_fac = _math(ng, 'MULTIPLY', blush_uv, _math(ng, 'MULTIPLY', g_in.outputs['BlushStrength'], 0.72), clamp=True)
+    blush_fac = _math(ng, 'MULTIPLY', blush_uv, _math(ng, 'MULTIPLY', g_in.outputs['BlushStrength'], 0.65), clamp=True)
     blushed = _mix_rgba(ng, blush_fac, skin_col, g_in.outputs['BlushColor'])
 
     lw = ng.nodes.new('ShaderNodeLayerWeight')
-    lw.inputs['Blend'].default_value = 0.48
+    lw.inputs['Blend'].default_value = 0.44
     rim_mr = ng.nodes.new('ShaderNodeMapRange')
     rim_mr.clamp, rim_mr.interpolation_type = True, 'SMOOTHSTEP'
-    rim_mr.inputs['From Min'].default_value, rim_mr.inputs['From Max'].default_value = 0.64, 0.88
+    rim_mr.inputs['From Min'].default_value, rim_mr.inputs['From Max'].default_value = 0.70, 0.92
     ng.links.new(lw.outputs['Facing'], rim_mr.inputs['Value'])
-    rim_fac = _math(ng, 'MULTIPLY', rim_mr.outputs['Result'], g_in.outputs['RimStrength'], clamp=True)
+    rim_fac = _math(ng, 'MULTIPLY', rim_mr.outputs['Result'],
+                    _math(ng, 'MULTIPLY', g_in.outputs['RimStrength'], 0.38), clamp=True)
     final_col = _mix_rgba(ng, rim_fac, blushed, g_in.outputs['RimColor'], blend='ADD', clamp_res=True)
 
     emit = ng.nodes.new('ShaderNodeEmission')
-    emit.inputs['Strength'].default_value = 1.0
+    emit.inputs['Strength'].default_value = 0.90
     ng.links.new(final_col, emit.inputs['Color'])
     ng.links.new(emit.outputs['Emission'], g_out.inputs['Shader'])
     return ng
@@ -308,14 +371,41 @@ def _detect_face_uv_range(obj):
     return (0.44, 0.94) if obj.get('angelo_anime_landmarks') else (0.05, 0.95)
 
 
+def _landmark_feature_fy(obj, v_lo, v_hi):
+    """Map actual head landmarks into normalized SDF fy in [0, 1] so nose/brow shadows sit exact."""
+    lm = read_landmarks(obj)
+    cz = float(lm['head_center'][2])
+    rz = max(float(lm.get('head_radii', [0.1, 0.11, 0.12])[2]), 1e-4)
+    span = max(v_hi - v_lo, 0.1)
+
+    def _to_fy(z_val):
+        v_est = 0.44 + 0.50 * max(0.0, min(1.0, (z_val - (cz - rz)) / (2.0 * rz)))
+        return max(0.08, min(0.92, (v_est - v_lo) / span))
+
+    return {
+        'nose_fy': _to_fy(float(lm['nose_tip'][2])),
+        'eye_fy': _to_fy(float(lm['eye_l'][2])),
+        'brow_fy': _to_fy(float(lm['brow_l'][2])),
+        'mouth_fy': _to_fy(float(lm['mouth_center'][2])),
+    }
+
+
 def apply_face_sdf_shader(context, obj, params, light_obj=None):
-    """Build SDF image + ShaderNodeGroup + face/body materials and assign cleanly to ``obj``."""
+    """Build SDF image + ShaderNodeGroup + matched face/body materials and assign cleanly to ``obj``."""
     mesh = obj.data
     v_lo, v_hi = _detect_face_uv_range(obj)
+    feat_fy = _landmark_feature_fy(obj, v_lo, v_hi) if obj.get('angelo_anime_landmarks') else {
+        'nose_fy': 0.34, 'eye_fy': 0.45, 'brow_fy': 0.57, 'mouth_fy': 0.22,
+    }
     res = int(params['sdf_resolution'])
     base_name = obj.name[:40]
-    sdf_img = _create_sdf_image(context, f'{base_name}_FaceSDF_{res}', res, v_lo, v_hi)
-    ng = _build_face_sdf_node_group(context, f'{base_name}_FaceSDF_Group', sdf_img, v_lo + 0.37 * (v_hi - v_lo))
+    sdf_img = _create_sdf_image(context, f'{base_name}_FaceSDF_{res}', res, v_lo, v_hi, feat_fy)
+
+    span = v_hi - v_lo
+    v_eye = v_lo + feat_fy['eye_fy'] * span
+    v_brow = v_lo + feat_fy['brow_fy'] * span
+    v_blush = v_lo + max(0.22, feat_fy['eye_fy'] - 0.085) * span
+    ng = _build_face_sdf_node_group(context, f'{base_name}_FaceSDF_Group', sdf_img, v_blush, v_eye, v_brow)
 
     face_mat = context.track_id(bpy.data.materials.new(f'{base_name}_FaceSDF'))
     tree = _ensure_node_tree(context, face_mat)
@@ -325,12 +415,12 @@ def apply_face_sdf_shader(context, obj, params, light_obj=None):
     gnode.node_tree = ng
     ldir = _light_direction(params, obj, light_obj)
     gnode.inputs['LightDir'].default_value = (ldir.x, ldir.y, ldir.z)
-    gnode.inputs['SkinColor'].default_value = tuple(params['skin_color'])
-    gnode.inputs['ShadowColor'].default_value = tuple(params['shadow_color'])
-    gnode.inputs['BlushColor'].default_value = tuple(params['blush_color'])
+    gnode.inputs['SkinColor'].default_value = srgb_to_linear_rgba(params['skin_color'])
+    gnode.inputs['ShadowColor'].default_value = srgb_to_linear_rgba(params['shadow_color'])
+    gnode.inputs['BlushColor'].default_value = srgb_to_linear_rgba(params['blush_color'])
     gnode.inputs['BlushStrength'].default_value = float(params['blush_strength'])
     gnode.inputs['ShadowSoftness'].default_value = float(params['shadow_softness'])
-    gnode.inputs['RimColor'].default_value = tuple(params['rim_color'])
+    gnode.inputs['RimColor'].default_value = srgb_to_linear_rgba(params['rim_color'])
     gnode.inputs['RimStrength'].default_value = float(params['rim_strength'])
 
     driven = _attach_native_light_drivers(tree, light_obj, gnode) if light_obj is not None else False
@@ -350,10 +440,11 @@ def apply_face_sdf_shader(context, obj, params, light_obj=None):
     mesh.materials.append(face_mat)
     body_mat = None
     if has_body:
-        # Match face SDF lit/shadow palette seamlessly so chin-to-neck transition has zero seam!
+        # Energy-conserving BodySkin calibrated directly to FaceSDF's linear radiance for seamless chin->neck.
         body_mat = build_toon_material(
             context, f'{base_name}_BodySkin', params['skin_color'], params['shadow_color'],
-            params['rim_color'], float(params['rim_strength']) * 0.70, shadow_size=0.62, shadow_smooth=0.05, fill_strength=0.62,
+            params['rim_color'], float(params['rim_strength']) * 0.65,
+            shadow_size=0.62, shadow_smooth=0.05, fill_strength=0.84,
         )
         mesh.materials.append(body_mat)
     if ink_mat is not None:

@@ -86,7 +86,7 @@ def build(context, head, faces, landmarks):
         # Beside the head in a collection only this scene holds, that can take a new object, else the scene's own:
         # never one another scene shares (scene_homes; W-20 r2 MUST-1).
         shown = scene_homes.included(context.view_layer)   # Made active there next (W-20 review r3 MUST-4).
-        scene_homes.home(context.scene, head.users_collection, usable=lambda c: c.as_pointer() in shown) \
+        scene_homes.home(context.scene, head.users_collection, usable=lambda c: c.session_uid in shown) \
             .objects.link(arm)
         arm.matrix_world = head.matrix_world @ local
     # The capture values first, before anything evaluates the armature: a driver evaluated while the armature's

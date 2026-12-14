@@ -1391,6 +1391,10 @@ static PyMethodDef gltf_fast_methods[] = {
      py_extract_mesh_primitives,
      METH_VARARGS,
      "Extract glTF-ready deduplicated mesh primitive byte buffers directly from a Blender Mesh."},
+    {"encode_images_batch",
+     py_gltf_fast_encode_images_batch,
+     METH_VARARGS,
+     "Encode a batch of glTF texture images in parallel in-memory with stock-identical output."},
     {nullptr, nullptr, 0, nullptr},
 };
 

@@ -29,12 +29,10 @@ ENGINES = ("GODOT", "UNITY", "UNREAL", "WEB")   # WEB: a Three.js page through i
 APP_FEATURE_TOOLS = [{
     "name": TOOL,
     "description": (
-        "Turn an Angelo feature on or off as its + menu row does; approved on a card. ENGINE_LINK: ON listens on this "
-        "computer for the Angelo Link plugin of Godot, Unity, Unreal and a Three.js page's Vite dev server; OFF stops "
-        "it; ADD_TO_PROJECT opens a folder picker for the engine's project, copies the plugin there (WEB: puts the npm "
-        "install command on the clipboard) and turns the link on. MARKUP: OPEN opens the picture viewer for the "
-        "person on this chat's picture reference_id (or the 3D view as it is now without one), so they can draw and "
-        "comment to show what they mean; they send it."),
+        "Toggle an Angelo feature (+ menu row), approved on a card. ENGINE_LINK: ON listens locally for Godot/Unity/"
+        "Unreal/Three.js Vite plugins; OFF stops; ADD_TO_PROJECT picks engine project folder, installs plugin (WEB "
+        "copies npm install cmd) & enables link. MARKUP: OPEN opens markup viewer on chat picture reference_id (or "
+        "current 3D view) so user can annotate and send."),
     "inputSchema": {"type": "object", "properties": {
         "feature": {"type": "string", "enum": sorted(ACTIONS)},
         "action": {"type": "string", "enum": sorted({action for actions in ACTIONS.values() for action in actions})},

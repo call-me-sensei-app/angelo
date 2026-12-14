@@ -80,6 +80,7 @@
 #include "BKE_global.hh" /* evil G.* */
 #include "BKE_idprop.hh"
 #include "BKE_idtype.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_main.hh"
 #include "BKE_mesh_types.hh"
 #include "BKE_report.hh"
@@ -3883,18 +3884,30 @@ static int pyrna_prop_collection_subscript_str_lib_pair_ptr(BPy_PropertyRNA *sel
 
   /* lib is either a valid pointer or nullptr,
    * either way can do direct comparison with id.lib */
-
-  RNA_PROP_BEGIN (&self->ptr.value(), itemptr, self->prop) {
-    ID *id = static_cast<ID *>(itemptr.data); /* Always an ID. */
-    if (id->lib == lib && STREQLEN(keyname, id->name + 2, sizeof(id->name) - 2)) {
+  Main *bmain = static_cast<Main *>(self->ptr->data);
+  StructRNA *item_type = RNA_property_pointer_type(&self->ptr.value(), self->prop);
+  const short id_code = item_type ? RNA_type_to_ID_code(item_type) : 0;
+  if (id_code != 0) {
+    if (ID *id = BKE_libblock_find_name(bmain, id_code, keyname, lib)) {
       found = true;
       if (r_ptr) {
-        *r_ptr = itemptr;
+        *r_ptr = RNA_id_pointer_create(id);
       }
-      break;
     }
   }
-  RNA_PROP_END;
+  else {
+    RNA_PROP_BEGIN (&self->ptr.value(), itemptr, self->prop) {
+      ID *id = static_cast<ID *>(itemptr.data); /* Always an ID. */
+      if (id->lib == lib && STREQLEN(keyname, id->name + 2, sizeof(id->name) - 2)) {
+        found = true;
+        if (r_ptr) {
+          *r_ptr = itemptr;
+        }
+        break;
+      }
+    }
+    RNA_PROP_END;
+  }
 
   /* We may want to fail silently as with collection.get(). */
   if ((found == false) && err_not_found) {
@@ -4978,7 +4991,45 @@ static int pyrna_struct_ass_subscript(BPy_StructRNA *self, PyObject *key, PyObje
     }
   }
 
-  return BPy_Wrap_SetMapItem(group, key, value);
+  const char *subscript_key_name = nullptr;
+  if (key && PyUnicode_Check(key)) {
+    subscript_key_name = PyUnicode_AsUTF8(key);
+    if (subscript_key_name == nullptr) {
+      return -1;
+    }
+    if (BLI_fileops_confine_possible() && value && PyUnicode_Check(value)) {
+      const char *str_val = PyUnicode_AsUTF8(value);
+      if (str_val == nullptr) {
+        return -1;
+      }
+      if (const char *refusal = BPY_angelo_guard_subscript_path_refusal(
+              &self->ptr.value(), subscript_key_name, str_val))
+      {
+        BPY_angelo_guard_raise(refusal, str_val);
+        return -1;
+      }
+    }
+  }
+
+  const int result = BPy_Wrap_SetMapItem(group, key, value);
+  if (result == 0 && subscript_key_name != nullptr && self->ptr->owner_id != nullptr &&
+      BLI_fileops_agent_origin_possible() && BLI_angelo_agent_origin_active())
+  {
+    if (const BLI_FileGate *file_gate = BLI_fileops_gate_get();
+        file_gate != nullptr && file_gate->script_property_set != nullptr)
+    {
+      file_gate->script_property_set(self->ptr.value(), subscript_key_name);
+    }
+    if (self->ptr->type != nullptr && self->ptr->owner_id->id_type() == ID_GR &&
+        (RNA_struct_is_a(self->ptr->type, RNA_OperatorProperties) ||
+         RNA_struct_is_a(self->ptr->type, RNA_IDPropertyWrapPtr)) &&
+        (STREQ(subscript_key_name, "filepath") || STREQ(subscript_key_name, "directory")))
+    {
+      BLI_angelo_propagate_property_provenance(
+          0, self->ptr->owner_id->session_uid, "CollectionExport", subscript_key_name);
+    }
+  }
+  return result;
 }
 
 static PyMappingMethods pyrna_struct_as_mapping = {

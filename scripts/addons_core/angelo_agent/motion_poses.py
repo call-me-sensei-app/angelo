@@ -175,22 +175,19 @@ LIMBS = tuple(((side + upper, side + lower, side + end), bends) for side in ("Le
               for upper, lower, end, bends in (("Leg", "Shin", "Foot", -1.0), ("Arm", "ForeArm", "Hand", 1.0)))
 # ``bends``: the side of a clearly bent joint's hinge (square to the bone and the facing) on the model's skeleton: a
 # knee bends with the shin going back, an elbow with the forearm going forward (read off FK rigs' context poses).
-BENT_DEG = 15.0   # A joint bent at least this much bends the way its kind does; a straighter one keeps the nearer side.
+STRAIGHT_DEG = 2.0   # A limb bent less than this has no hinge to set a twist from.
+BENT_DEG = 20.0      # Full canonical proximal twist reached smoothly by this bend angle (C1 ramp over 2..20 deg).
 FORWARD = np.array([0.0, 0.0, 1.0])   # The model's facing, in its frame.
-STRAIGHT_SIN = math.sin(math.radians(2.0))   # A limb bent less than this has no hinge to set a twist from.
+STRAIGHT_SIN = math.sin(math.radians(STRAIGHT_DEG))   # Sine threshold matching STRAIGHT_DEG.
 
 
 def canonical_twist(joints, rest, rotations, positions):
-    """``rotations`` (world rotations from rest [J, 3, 3], the model's frame) with each limb bone's turn about its own
-    length set from the limb, not from the rig: its elbow's or knee's hinge (the normal of the plane through the
-    limb's three joints) put square to both the bone's rest direction and the model's facing, on the side its kind of
-    joint bends (a knee back, an elbow forward) when bent at least ``BENT_DEG``, else on the side nearer the upper
-    bone's (the least turn); the lower bone, on one hinge with it, on the same side. No joint moves. A
-    character's limb twist is its rig's: an IK solve leaves a thigh turned 55 degrees about its own length where an
-    FK rig has none, with every joint in the same place, and the model, reading joint turns, then made another
-    motion of it (2.3.0 lane VM: a hand-built IK rig's in-between settled 7.5 cm into the floor where its FK twin
-    settled 2.4 cm). A limb bent less than 2 degrees (no hinge worth the name), or a bone along the facing, is
-    left as read."""
+    """``rotations`` (world rotations from rest [J, 3, 3], the model's frame) with each proximal limb bone's turn about
+    its own length set from the limb, not from the rig: its elbow's or knee's hinge (the normal of the plane through
+    the limb's three joints) smoothly aligned square to both the upper bone's rest direction and the model's facing,
+    on the anatomical bend side (a knee back, an elbow forward), ramping with C1 smoothstep from ``STRAIGHT_DEG`` to
+    ``BENT_DEG`` so there is no discontinuity. Distal bones (ForeArm pronation/supination, Shin tibial rotation) are
+    preserved untouched so natural palm orientation is never stripped and dumped into the wrist. No joint moves."""
     out = np.array(rotations, dtype=float)
     index = {name: i for i, name in enumerate(joints)}
     for chain, bends in LIMBS:
@@ -206,27 +203,30 @@ def canonical_twist(joints, rest, rotations, positions):
         if h_len < STRAIGHT_SIN * u_len * l_len:
             continue   # Too straight (or folded back) for a hinge: its direction would be noise.
         bent = math.degrees(math.atan2(h_len, float(upper.dot(lower))))   # Between the two bones' lines: 0 straight.
+        if bent <= STRAIGHT_DEG:
+            continue
+        t = min(1.0, max(0.0, (bent - STRAIGHT_DEG) / (BENT_DEG - STRAIGHT_DEG)))
+        weight = t * t * (3.0 - 2.0 * t)
         hinge = hinge / h_len
-        side = bends if bent >= BENT_DEG else None   # Else the upper bone's nearer side; the lower takes the same.
-        for bone, child in ((a, b), (b, c)):
-            along = rest[child] - rest[bone]
-            if np.linalg.norm(along) < 1e-9:
-                continue
-            along /= np.linalg.norm(along)
-            square = np.cross(along, FORWARD)
-            if np.linalg.norm(square) < 1e-3:
-                continue
-            square /= np.linalg.norm(square)
-            seen = out[bone].T @ hinge   # The hinge in the bone's rest frame.
-            seen -= along * seen.dot(along)
-            if np.linalg.norm(seen) < 1e-6:
-                continue
-            seen /= np.linalg.norm(seen)
-            if side is None:
-                side = 1.0 if seen.dot(square) >= 0.0 else -1.0
-            target = square * side
-            angle = math.atan2(np.dot(along, np.cross(target, seen)), np.dot(target, seen))
-            out[bone] = out[bone] @ _about(along, angle)   # Turned in its rest frame about its own length.
+        along = rest[b] - rest[a]
+        a_len = float(np.linalg.norm(along))
+        if a_len < 1e-9:
+            continue
+        along = along / a_len
+        square = np.cross(along, FORWARD)
+        s_len = float(np.linalg.norm(square))
+        if s_len < 1e-3:
+            continue
+        square = square / s_len
+        seen = out[a].T @ hinge   # The hinge in the proximal bone's rest frame.
+        seen = seen - along * seen.dot(along)
+        seen_len = float(np.linalg.norm(seen))
+        if seen_len < 1e-6:
+            continue
+        seen = seen / seen_len
+        target = square * bends
+        angle = math.atan2(np.dot(along, np.cross(target, seen)), np.dot(target, seen))
+        out[a] = out[a] @ _about(along, angle * weight)   # Turned in its rest frame about its own length.
     return out
 
 

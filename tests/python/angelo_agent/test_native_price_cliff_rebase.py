@@ -19,6 +19,7 @@ from angelo_agent.routing import TOOLSET_VERSION, route_key  # noqa: E402
 class PriceCliffLimitTests(unittest.TestCase):
     def test_stepped_models_trigger_at_88_percent_of_price_step(self):
         expected = {
+            "gpt-6.3-astra": int(272000 * 0.88),
             "gpt-6.2-astra": int(272000 * 0.88),   # 239,360 (2x cliff at 272K)
             "gpt-6.2-sol": int(272000 * 0.88),     # 239,360
             "gpt-6-luna": int(272000 * 0.88),      # 239,360

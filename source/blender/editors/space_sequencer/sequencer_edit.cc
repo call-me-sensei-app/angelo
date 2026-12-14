@@ -61,8 +61,10 @@
 #include "ANIM_animdata.hh"
 
 #include "WM_api.hh"
+#include "WM_message.hh"
 #include "WM_types.hh"
 
+#include "RNA_access.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
@@ -4092,6 +4094,8 @@ static wmOperatorStatus sequencer_change_path_exec(bContext *C, wmOperator *op)
   Strip *strip = seq::select_active_get(scene);
   const bool is_relative_path = RNA_boolean_get(op->ptr, "relative_path");
   const bool use_placeholders = RNA_boolean_get(op->ptr, "use_placeholders");
+  const bool from_agent = BLI_angelo_agent_origin_active();
+  const uint64_t strip_uid = strip->runtime != nullptr ? strip->runtime->session_uid.hash() : 0;
 
   if (strip->type == STRIP_TYPE_IMAGE) {
     char directory[FILE_MAX];
@@ -4117,6 +4121,8 @@ static wmOperatorStatus sequencer_change_path_exec(bContext *C, wmOperator *op)
       BLI_path_rel(directory, BKE_main_blendfile_path(bmain));
     }
     STRNCPY(strip->data->dirpath, directory);
+    BLI_angelo_note_strip_provenance(strip_uid, "directory", from_agent);
+    BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_ImageStrip, "directory");
 
     if (strip->data->stripdata) {
       MEM_delete(strip->data->stripdata);
@@ -4178,6 +4184,9 @@ static wmOperatorStatus sequencer_change_path_exec(bContext *C, wmOperator *op)
     char filepath[FILE_MAX];
     RNA_string_get(op->ptr, "filepath", filepath);
     STRNCPY(sound->filepath, filepath);
+    BLI_angelo_note_native_property_set(sound->id.session_uid, RNA_Sound, "filepath");
+    BLI_angelo_note_strip_provenance(strip_uid, "sound", from_agent);
+    BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_SoundStrip, "sound");
     BKE_sound_load(bmain, sound);
   }
   else {
@@ -4190,10 +4199,34 @@ static wmOperatorStatus sequencer_change_path_exec(bContext *C, wmOperator *op)
     RNA_string_get(op->ptr, "filepath", filepath);
     prop = RNA_struct_find_property(&strip_ptr, "filepath");
     RNA_property_string_set(&strip_ptr, prop, filepath);
+    if (strip->type == STRIP_TYPE_MOVIE) {
+      BLI_angelo_note_strip_provenance(strip_uid, "filepath", from_agent);
+      BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_MovieStrip, "filepath");
+    }
     RNA_property_update(C, &strip_ptr, prop);
   }
 
   seq::relations_invalidate_cache_raw(scene, strip);
+  if (wmMsgBus *mbus = CTX_wm_message_bus(C)) {
+    if (strip->type == STRIP_TYPE_IMAGE) {
+      PointerRNA strip_ptr = RNA_pointer_create_discrete(&scene->id, RNA_ImageStrip, strip);
+      if (PropertyRNA *prop = RNA_struct_find_property(&strip_ptr, "directory")) {
+        WM_msg_publish_rna(mbus, &strip_ptr, prop);
+      }
+    }
+    else if (strip->type == STRIP_TYPE_SOUND && strip->sound != nullptr) {
+      PointerRNA sound_ptr = RNA_id_pointer_create(&strip->sound->id);
+      if (PropertyRNA *prop = RNA_struct_find_property(&sound_ptr, "filepath")) {
+        WM_msg_publish_rna(mbus, &sound_ptr, prop);
+      }
+    }
+    else {
+      PointerRNA strip_ptr = RNA_pointer_create_discrete(&scene->id, RNA_Strip, strip);
+      if (PropertyRNA *prop = RNA_struct_find_property(&strip_ptr, "filepath")) {
+        WM_msg_publish_rna(mbus, &strip_ptr, prop);
+      }
+    }
+  }
   WM_event_add_notifier(C, NC_SCENE | ND_SEQUENCER, scene);
 
   return OPERATOR_FINISHED;

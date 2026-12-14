@@ -261,6 +261,9 @@ class CaretMeasuredAsDrawn(StubbedCanvas):
             "asset_shelf_add.py": "its pill's label, measured at the size and font it is drawn with",
             "rig_auto_markers.py": "its marker labels and hint bar, measured at the size and font they are drawn with",
             "rig_auto_draw.py": "label(): a marker's label, measured at the size and font it is drawn with",
+            "char_conform_pin_modal.py": "its 3D pin badge labels, measured at the size and font they are drawn with",
+            "rig_transfer_joints_draw.py": "its 3D joint badge labels, measured at the size and font they are drawn with",
+            "viewport_hud.py": "its viewport modal HUD pill and slider labels, measured at the size and font they are drawn with",
         }
         for path in sorted(ADDON.glob("*.py")):
             if path.name not in allowed:

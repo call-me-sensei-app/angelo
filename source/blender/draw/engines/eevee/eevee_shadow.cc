@@ -909,12 +909,12 @@ void ShadowModule::sync_object(const ObjectHandle &ob_handle,
   }
 }
 
-void ShadowModule::end_sync()
+void ShadowModule::end_sync(bool retained)
 {
   /* Delete unused shadows first to release tile-maps that could be reused for new lights. */
   for (Light &light : inst_.lights.light_map_.values()) {
     /* Do not discard lights in baking mode. See WORKAROUND in `surfels_create`. */
-    if ((!light.used || !enabled_) && !inst_.is_baking()) {
+    if (((!retained && !light.used) || !enabled_) && !inst_.is_baking()) {
       light.shadow_discard_safe(*this);
     }
     else if (light.directional != nullptr) {
@@ -947,26 +947,29 @@ void ShadowModule::end_sync()
   any_light_uses_jitter_ = any_light_uses_jitter;
   tilemap_pool.end_sync(*this);
 
-  /* Search for deleted or updated shadow casters */
-  auto it_end = objects_.items().end();
-  for (auto it = objects_.items().begin(); it != it_end; ++it) {
-    ShadowObject &shadow_ob = (*it).value;
-    /* Do not discard casters in baking mode. See WORKAROUND in `surfels_create`. */
-    if (!shadow_ob.used && !inst_.is_baking()) {
-      /* May not be a caster, but it does not matter, be conservative. */
-      past_casters_updated_.append(shadow_ob.resource_handle.raw());
-      objects_.remove(it);
-    }
-    else {
-      /* Clear for next sync. */
-      shadow_ob.used = false;
+  if (!retained) {
+    /* Search for deleted or updated shadow casters */
+    auto it_end = objects_.items().end();
+    for (auto it = objects_.items().begin(); it != it_end; ++it) {
+      ShadowObject &shadow_ob = (*it).value;
+      /* Do not discard casters in baking mode. See WORKAROUND in `surfels_create`. */
+      if (!shadow_ob.used && !inst_.is_baking()) {
+        /* May not be a caster, but it does not matter, be conservative. */
+        past_casters_updated_.append(shadow_ob.resource_handle.raw());
+        objects_.remove(it);
+      }
+      else {
+        /* Clear for next sync. */
+        shadow_ob.used = false;
+      }
     }
   }
-  past_casters_updated_.push_update();
-  curr_casters_updated_.push_update();
-  jittered_transparent_casters_.push_update();
-
-  curr_casters_.push_update();
+  past_casters_updated_.push_update_used();
+  curr_casters_updated_.push_update_used();
+  if (!retained) {
+    jittered_transparent_casters_.push_update_used();
+    curr_casters_.push_update_used();
+  }
 
   const bool did_full_update = do_full_update_;
   if (do_full_update_) {
@@ -1349,6 +1352,56 @@ void ShadowModule::end_sync()
     vp_prev_tilemap_count_ = -1;
     reset_viewport_shadow_cache(false);
   }
+}
+
+void ShadowModule::retained_sync_view()
+{
+  past_casters_updated_.clear();
+  curr_casters_updated_.clear();
+  update_casters_ = true;
+  end_sync(/*retained=*/true);
+}
+
+bool ShadowModule::can_delta_sync_transforms(Span<Object *> moved_objects) const
+{
+  if (!enabled_) {
+    return true;
+  }
+  if (do_full_update_ || !jittered_transparent_casters_.is_empty()) {
+    return false;
+  }
+  for (Object *ob : moved_objects) {
+    if ((ob->visibility_flag & OB_HIDE_SHADOW) != 0) {
+      continue;
+    }
+    ObjectRef ob_ref(ob, nullptr, nullptr);
+    const ShadowObject *shadow_ob = objects_.lookup_ptr(ObjectKey(ob_ref));
+    if (shadow_ob == nullptr || !shadow_ob->resource_handle.is_valid()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void ShadowModule::delta_sync_transforms(Span<Object *> moved_objects)
+{
+  past_casters_updated_.clear();
+  curr_casters_updated_.clear();
+  update_casters_ = true;
+  if (enabled_) {
+    for (Object *ob : moved_objects) {
+      if ((ob->visibility_flag & OB_HIDE_SHADOW) != 0) {
+        continue;
+      }
+      ObjectRef ob_ref(ob, nullptr, nullptr);
+      const ShadowObject *shadow_ob = objects_.lookup_ptr(ObjectKey(ob_ref));
+      if (shadow_ob != nullptr && shadow_ob->resource_handle.is_valid()) {
+        past_casters_updated_.append(shadow_ob->resource_handle.raw());
+        curr_casters_updated_.append(shadow_ob->resource_handle.raw());
+      }
+    }
+  }
+  end_sync(/*retained=*/true);
 }
 
 void ShadowModule::debug_end_sync()

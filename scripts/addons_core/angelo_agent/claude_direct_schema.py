@@ -15,16 +15,14 @@ import json
 
 from .plan_kinds import CLAUDE_CORE_ACTIONS, DEFERRED_TOOLS
 from .plan_schema import PLAN_MIN_SHARED_BYTES, SCRIPT_TARGETS, plan_arguments, without_lengths
-from .schema_compaction import compact_schema
+from .schema_compaction import compact_nullable_scalars, compact_schema
 from .tagged_unions import discriminated
 from .tool_specs import TOOLS, TOOL_MAP, declared
 
-DEFERRED_DESCRIPTION = ("Deferred: read its exact schema and guidance with angelo_agent_capabilities family TOOLS "
-                        "and this name before calling it.")
+DEFERRED_DESCRIPTION = "Deferred: angelo_agent_capabilities family TOOLS."
 
 
-@functools.lru_cache(maxsize=16)
-def _tools(allowed):
+def _build_tools(allowed):
     tools = []
     for tool in declared(allowed):   # A lead's "every tool" never lists a worker's own progress tool (P1-6 L).
         name = tool["name"]
@@ -35,10 +33,21 @@ def _tools(allowed):
         if name == "angelo_execute_python":
             for field, target in SCRIPT_TARGETS.items():
                 schema["properties"][field] = dict(schema["properties"][field], description=target)
-        schema = object_root(compact_schema(discriminated(schema), min_shared_bytes=PLAN_MIN_SHARED_BYTES))
+        schema = object_root(compact_nullable_scalars(
+            compact_schema(discriminated(schema), min_shared_bytes=PLAN_MIN_SHARED_BYTES)))
         # No description, as the plan's variants have none: the instructions carry each tool's guidance.
         tools.append({"name": name, "inputSchema": schema})
     return json.dumps(tools, ensure_ascii=False, sort_keys=False, separators=(",", ":"))
+
+
+@functools.lru_cache(maxsize=16)
+def _tools(allowed, cache_key=None):
+    return _build_tools(allowed)
+
+
+def clear_caches():
+    """Clear bounded direct-tools schema cache (called on worker refresh and unregister)."""
+    _tools.cache_clear()
 
 
 def object_root(schema):
@@ -97,7 +106,12 @@ def object_root(schema):
 
 def tool_list(allowed=None):
     """The tools/list answer's tools for ``allowed`` (None: every tool): byte-identical for the same set."""
-    return json.loads(_tools(None if allowed is None else frozenset(allowed)))
+    from . import tool_specs
+    allowed_key = None if allowed is None else frozenset(allowed)
+    cache_key = tool_specs._catalog_cache_key() if TOOLS is tool_specs.TOOLS else None
+    if cache_key is None:
+        return json.loads(_build_tools(allowed_key))
+    return json.loads(_tools(allowed_key, (cache_key, DEFERRED_TOOLS, CLAUDE_CORE_ACTIONS)))
 
 
 _JSON_TYPES = {"integer": lambda v: isinstance(v, int) and not isinstance(v, bool),

@@ -26,11 +26,8 @@ def tones():
 
 
 def __getattr__(name):
-    # Preserve the old module attributes for callers while resolving colours in the current draw.
-    if name == "PAGE_BG":
-        return tk.DETAIL_FILL
-    if name == "TONES":
-        return tones()
+    if name == "PAGE_BG": return tk.DETAIL_FILL
+    if name == "TONES": return tones()
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
@@ -47,28 +44,21 @@ class Page:
 
     def measure(self, text, size, mono=False):
         return self.view.measure(text, size * self.s, self.view._mono if mono else self.view._font)
-
     def lines(self, text, width, size):
         return [line.rstrip("\n") for line, _ in self.view.wrap(text, max(40, int(width)), round(size * self.s, 2), self.view._font)]
 
     def text_block(self, text, x, top, width, size, color, leading=1.45):
-        """Wrapped text from ``top``; returns its height."""
         height = size * self.s * leading
         rows = self.lines(text, width, size) if text else []
         for index, line in enumerate(rows):
-            if line:
-                self.items.append(("text", line, x, top + index * height, size * self.s, height, color))
+            if line: self.items.append(("text", line, x, top + index * height, size * self.s, height, color))
         return len(rows) * height
 
     def rect(self, x, top, w, h, color, radius=0):
-        item = ["rect", x, top, w, h, color, radius * self.s]
-        self.items.append(item)
-        return item
+        item = ["rect", x, top, w, h, color, radius * self.s]; self.items.append(item); return item
 
     def hit(self, x, top, w, h, action, value, enabled=True):
-        if enabled:
-            self.hits.append((x, top, w, h, action, value))
-            self.focus.append((action, value))
+        if enabled: self.hits.append((x, top, w, h, action, value)); self.focus.append((action, value))
 
     def button(self, x, top, label, style, action, value, enabled=True, size=13, height=30, icon=None):
         s = self.s
@@ -109,6 +99,8 @@ def layout(view, model, region_w, top, scale, ui=None):
     page = Page(view, s, width, ui)
     page.y = 24 * s
     _hero(page, model["hero"])
+    if model.get("nav"):
+        _nav(page, model["nav"])
     if model.get("attention"):
         _attention(page, model["attention"])
     if model.get("team"):
@@ -221,12 +213,26 @@ def _team(page, team):
     _section(page, team)
 
 
+def _nav(page, items):
+    s, w, x = page.s, page.width, 0
+    for label, action, value in items:
+        bw = page.button_width(label, 12)
+        if x + bw > w and x: x, page.y = 0, page.y + 34 * s
+        x += page.button(x, page.y, label, "secondary", action, value, size=12, height=28) + 8 * s
+    page.y += 28 * s + 16 * s
+
+
 def _section(page, section):
     s, w = page.s, page.width
+    if section.get("group_title"):
+        page.y += 8 * s
+        if section.get("group_id"): page.anchors[section["group_id"]] = page.y
+        page.rect(0, page.y, w, 1 * s, tk.LINE)
+        page.y += 12 * s
+        page.y += page.text_block(section["group_title"], 0, page.y, w, 12, tk.TEAL, 1.35) + 6 * s
     page.y += 4 * s
     top = page.y
-    if section.get("id"):
-        page.anchors[section["id"]] = top
+    if section.get("id"): page.anchors[section["id"]] = top
     add = section.get("add")
     add_w = page.button_width(add[0], icon="plus") if add else 0
     page.y += page.text_block(section["title"], 0, page.y, w - add_w - 12 * s, 17, tk.TEXT, 1.3) + 3 * s
@@ -236,16 +242,14 @@ def _section(page, section):
         page.y += 10 * s
         _attention(page, section["notices"])
         page.y -= 8 * s
-    if add:
-        page.button(w - add_w, top + 6 * s, add[0], "ghost", add[1], add[2], icon="plus")
+    if add: page.button(w - add_w, top + 6 * s, add[0], "ghost", add[1], add[2], icon="plus")
     page.y += 12 * s
     rows = section.get("rows", ())
     if section.get("chips"):
         x = 0
         for label, action, value in section["chips"]:
             bw = page.button_width(label, 12.5, icon="plus")
-            if x + bw > w and x:
-                x, page.y = 0, page.y + 36 * s
+            if x + bw > w and x: x, page.y = 0, page.y + 36 * s
             x += page.button(x, page.y, label, "secondary", action, value, size=12.5, icon="plus") + 8 * s
         page.y += 30 * s + 10 * s
     if section.get("lock"):   # A section a policy turned off: why, in its place (a managed setting's lock line).
@@ -260,7 +264,7 @@ def _section(page, section):
     box = page.rect(0, box_top, w, 0, tk.PANEL, 16)
     y = box_top
     for index, row in enumerate(rows):
-        if index:
+        if index and rows[index - 1].get("kind") != "divider":
             page.rect(18 * s, y, w - 36 * s, 1 * s, tk.LINE)
         y = _row(page, row, y)
     box[4] = y - box_top
@@ -269,6 +273,11 @@ def _section(page, section):
 
 def _row(page, row, top):
     kind = row.get("kind", "connection")
+    if kind == "divider":
+        s, pad = page.s, 18 * page.s
+        y = top + 14 * s
+        y += page.text_block(row["label"], pad, y, page.width - 2 * pad, 11.5, tk.MUTED, 1.3)
+        return y + 4 * s
     if kind == "switch":
         return _switch_row(page, row, top)
     s, w, pad = page.s, page.width, 18 * page.s

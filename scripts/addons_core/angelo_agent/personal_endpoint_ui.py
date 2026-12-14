@@ -25,7 +25,8 @@ Nothing here does network or key-store I/O on the main thread; draw code only re
 import threading
 import time
 
-from . import credential_binding, endpoint_connections, endpoint_routes, grant_guard, personal_endpoints
+from . import (credential_binding, endpoint_capabilities, endpoint_connections, endpoint_routes, grant_guard,
+               personal_endpoints)
 from .display_text import Text
 from .endpoint_connections import PERSONAL_CONTEXT, needs_key, personal_key_identity
 from .ui_text import n_
@@ -51,6 +52,7 @@ _checks = {}         # Endpoint id -> endpoint_check.Report (the last Test conne
 _running = set()     # Endpoint ids whose Test connection runs.
 _steps = {}          # Endpoint id -> (Text, monotonic start): the running check's current step, set by its thread.
 _discovery = {}      # Token -> ("running", None) | ("done", [model names]) | ("failed", Text)
+_discovery_images = {}   # Token -> {model_id: bool}: image support advertised in /v1/models.
 _finished = []       # ("check", endpoint id, report) and ("models", token, outcome) from threads, applied by ``pump``.
 _lock = threading.Lock()
 
@@ -119,6 +121,7 @@ def refresh(ui=None, force=False):
             _keys.pop(endpoint.id, None)
             _routes.pop(endpoint.id, None)
             _checks.pop(endpoint.id, None)
+            endpoint_capabilities.clear_detected(endpoint.id)
             for record in _endpoint_records(endpoint.id):
                 withdraw_connection(ui, record["id"])
     for identity in previous.keys() - _records.keys():
@@ -222,7 +225,7 @@ def send_refusal(mode, connection_id):
     return (reason(record) or None) if record is not None else Text(endpoint_connections.PERSONAL_REMOVED)
 
 
-def add(name, address, format_id, models, key="", remember=True, bound_route=None):
+def add(name, address, format_id, models, key="", remember=True, bound_route=None, model_images=None):
     """Add a server the person described; its id. Raises ``ValueError`` (a ``Text``) or ``StoreError``."""
     if not _policy_allows():
         from . import managed_policy   # Not signed in to the team yet: to sign in (int29 review N1, int30 N2).
@@ -233,7 +236,7 @@ def add(name, address, format_id, models, key="", remember=True, bound_route=Non
         key = credential_binding.enforce_binding(key, bound, target)
     else:
         key = ""
-    entry = personal_endpoints.describe(name, address, format_id, models, bool(key))
+    entry = personal_endpoints.describe(name, address, format_id, models, bool(key), model_images=model_images)
     if entry is None:
         raise ValueError(Text(n_("Angelo can't use that address. Use a server on this computer or your own network, "
                                  "such as http://localhost:11434.")))
@@ -290,6 +293,7 @@ def remove(endpoint_id):
     _keys.pop(endpoint_id, None)
     _routes.pop(endpoint_id, None)
     _checks.pop(endpoint_id, None)
+    endpoint_capabilities.clear_detected(endpoint_id)
     vault = _vault()
     if vault is not None:
         vault.forget(personal_key_identity(endpoint_id))
@@ -362,15 +366,19 @@ def start_discovery(token, address, key="", bound_route=None):
     else:
         key = ""
     _discovery[token] = ("running", None)
+    _discovery_images.pop(token, None)
 
     def run():
+        endpoint_discovery.clear_thread_images()
         try:
             outcome = endpoint_discovery.models(root, key)
+            images = endpoint_discovery.take_thread_images() if outcome[0] == "done" else {}
         except Exception as error:  # noqa: BLE001 - shown as the search's own failure, never a crash.
             outcome = ("failed", Text(endpoint_discovery.FAILED, message=str(error)[:200].replace(key, "[REDACTED]")
                                       if key else str(error)[:200]))
+            images = {}
         with _lock:
-            _finished.append(("models", token, outcome))
+            _finished.append(("models", token, (outcome, images)))
 
     threading.Thread(target=run, daemon=True, name="AngeloPersonalEndpointModels").start()
 
@@ -379,8 +387,43 @@ def discovery(token):
     return _discovery.get(token)
 
 
+def discovery_images(token):
+    return dict(_discovery_images.get(token) or {})
+
+
 def forget_discovery(token):
     _discovery.pop(token, None)
+    _discovery_images.pop(token, None)
+
+
+def _effective_images(endpoint_id):
+    return {r["mode"]: {m["id"]: m["images"] for m in endpoint_connections.spec(r["mode"])["models"]}
+            for r in _endpoint_records(endpoint_id)}
+
+
+def _refresh_endpoint_models(endpoint_id):
+    """Push updated model capabilities into open catalogs and idle chats for ``endpoint_id``."""
+    from . import team_runtime
+    ui = _ui()
+    catalogs = getattr(ui, "_catalogs", None)
+    controllers = getattr(ui, "_controllers", None) or {}
+    for record in _endpoint_records(endpoint_id):
+        identity, mode = record["id"], record["mode"]
+        try:
+            models = team_runtime.endpoint_models(mode)
+        except Exception:  # noqa: BLE001 - removed or unavailable endpoint needs no refresh.
+            continue
+        if catalogs is not None and identity in getattr(catalogs, "entries", ()):
+            catalogs.entries[identity] = list(models)
+        for controller in controllers.values():
+            if controller.state.get("connection_id") == identity:
+                controller.models = list(models)
+                if not getattr(controller, "busy", False) and getattr(controller, "provider", None) is not None:
+                    threading.Thread(target=controller.provider.close, daemon=True).start()
+                    controller.provider = None
+            nxt = getattr(controller, "_next_binding", None)
+            if isinstance(nxt, dict) and getattr(controller, "selection_connection_id", None) == identity:
+                nxt["models"] = list(models)
 
 
 def pump():
@@ -395,8 +438,21 @@ def pump():
                 _steps.pop(identity, None)
             if endpoint_connections.find_personal(identity) is not None:
                 _checks[identity] = outcome
+                detected = getattr(outcome, "detected_images", ())
+                if detected:
+                    before = _effective_images(identity)
+                    endpoint_capabilities.set_detected(identity, dict(detected))
+                    if _effective_images(identity) != before:
+                        _refresh_endpoint_models(identity)
         elif identity in _discovery:
-            _discovery[identity] = outcome
+            if isinstance(outcome, tuple) and len(outcome) == 2 and isinstance(outcome[0], tuple):
+                _discovery[identity], images = outcome
+                if images:
+                    _discovery_images[identity] = images
+                else:
+                    _discovery_images.pop(identity, None)
+            else:
+                _discovery[identity] = outcome
     _load_missing()
     return changed or bool(finished)
 
@@ -417,6 +473,8 @@ def close():
     with _lock:
         _steps.clear()
     _discovery.clear()
+    _discovery_images.clear()
+    endpoint_capabilities.clear_detected()
     endpoint_connections.set_personal(())
 
 

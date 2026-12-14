@@ -230,6 +230,10 @@ class TeamAccount(OwnedSignIn, RefreshTasks, TokenKeeping, QuitTasks, GrantKeyTa
         with self._lock:
             view, last, epoch = self._view, dict(self._last), self._epoch
         due = lambda name, every: now - last.get(name, float("-inf")) >= every  # noqa: E731
+        if view.status in {SIGNED_IN, OFFLINE} and due("ended", RETRY_EVERY):   # Read from the ledger even when the OS
+            self._enqueue("ended", epoch)   # store stopped sharing or is locked: ended in another window, no more use.
+        elif self._stored.shares and due("cleanup", RETRY_EVERY):   # An ended sign-in's items left to erase (the
+            self._enqueue("cleanup")   # task reads the record first and takes the team lock only when one is due).
         if view.status == OFFLINE and due("refresh", RETRY_EVERY):
             self._enqueue("refresh", epoch)
         if (self._unsaved or self._pending_gen) and due("save", RETRY_EVERY):  # Not saved yet (team_refresh_marks).
@@ -238,10 +242,6 @@ class TeamAccount(OwnedSignIn, RefreshTasks, TokenKeeping, QuitTasks, GrantKeyTa
             self._enqueue("cleanup")
         if self._revoke_later and due("revoke_later", RETRY_EVERY):   # A Sign Out's revoke that was never sent.
             self._enqueue("revoke_later")
-        if view.status == SIGNED_IN and due("ended", RETRY_EVERY):   # Read from the ledger even when the OS store
-            self._enqueue("ended", epoch)   # stopped sharing: ended in another window, bearer and key handed out no more.
-        elif self._stored.shares and due("cleanup", RETRY_EVERY):   # An ended sign-in's items left to erase (the
-            self._enqueue("cleanup")   # task reads the record first and takes the team lock only when one is due).
         if view.status != SIGNED_IN:
             return
         if due("providers", RETRY_EVERY if view.providers is None else PROVIDERS_EVERY):

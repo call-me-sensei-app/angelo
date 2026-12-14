@@ -20,9 +20,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import attacks_table  # noqa: E402
 
-ADDON = HERE.parents[2] / "scripts/addons_core/angelo_agent"
-
-
 def _child(*extra):
     with tempfile.TemporaryDirectory(prefix="confinement-") as work:
         done = subprocess.run([sys.executable, "-I", str(HERE / "confinement_attacks.py"), work, *extra],
@@ -281,12 +278,13 @@ class ConfinementTextTests(unittest.TestCase):
     """The refusals are English to the agent and translated where the person reads them."""
 
     def test_every_refusal_is_in_every_catalogue(self):
+        from angelo_agent.private_conventions import STARTUP_MESSAGE
         from angelo_agent.script_confinement import REASONS
         locale = HERE.parents[2] / "locale/angelo"
         catalogues = [locale / "angelo.pot", locale / "src/ar.po"] + sorted((locale / "po").glob("*.po"))
         for catalogue in catalogues:
             text = catalogue.read_text(encoding="utf-8").replace("\r\n", "\n")   # A Windows checkout's line ends.
-            for reason in REASONS:
+            for reason in (*REASONS, STARTUP_MESSAGE):
                 with self.subTest(catalogue=catalogue.name, reason=reason[:40]):
                     escaped = reason.replace('"', '\\"')
                     self.assertIn('msgid "%s"\nmsgstr "' % escaped, text)
@@ -295,10 +293,20 @@ class ConfinementTextTests(unittest.TestCase):
 
     def test_the_person_sees_the_refusal_not_an_exception_name(self):
         from angelo_agent import activity_text
-        from angelo_agent.script_confinement import PRIVATE, PROGRAMS
-        for reason in (PRIVATE, PROGRAMS):
+        from angelo_agent.script_confinement import OS_STARTUP, PRIVATE, PROGRAMS
+        for reason in (PRIVATE, PROGRAMS, OS_STARTUP):
             with self.subTest(reason=reason[:40]):
                 self.assertEqual(activity_text.friendly_error("ScriptConfined: %s (/x) (line 3)" % reason), reason)
+
+    def test_startup_file_tool_message_is_translated_at_display(self):
+        from unittest.mock import patch
+        from angelo_agent import activity_text
+        from angelo_agent.private_conventions import STARTUP_MESSAGE
+
+        with patch.object(activity_text, "iface_", return_value="translated refusal") as translate:
+            self.assertEqual(activity_text.refusal(STARTUP_MESSAGE), "translated refusal")
+            translate.assert_called_once_with(STARTUP_MESSAGE)
+
 
 
 if __name__ == "__main__":

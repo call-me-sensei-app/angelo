@@ -72,6 +72,33 @@ class HeldOut(_Shapes, unittest.TestCase):
     SHAPES = rig_auto_shapes.HELD_OUT
 
 
+class Facing(unittest.TestCase):
+    def test_bent_limbs_with_unequal_segment_lengths(self):
+        # Vary upper/lower lengths independently from the standard proportions, including two unseen
+        # combinations of height, arm drop and flexion.
+        shapes = (dict(height=1.62, bend=0.042, thigh=0.205, shin=0.29, upper_arm=0.145, forearm=0.19),
+                  dict(height=1.34, bend=0.047, thigh=0.269, shin=0.217, upper_arm=0.158, forearm=0.193, arm=18.),
+                  dict(height=1.88, bend=0.044, thigh=0.215, shin=0.274, upper_arm=0.217, forearm=0.15, arm=34.))
+        for params in shapes:
+            with self.subTest(params=params):
+                err, _ = errors(dict(rig_auto_shapes.ADULT, **params))
+                for joint in ("ELBOW_L", "ELBOW_R", "KNEE_L", "KNEE_R"):
+                    self.assertLess(err[joint], 0.015, joint)
+
+    def test_diagonal_body_keeps_its_own_front_and_both_feet(self):
+        for name, degrees in (("adult_a", 39), ("child_a", -52), ("stocky_t", 136)):
+            with self.subTest(shape=name, degrees=degrees):
+                vertices, triangles, truth = rig_auto_shapes.build(rig_auto_shapes.DEVELOPMENT[name])
+                a = np.deg2rad(degrees)
+                turn = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
+                found = rig_auto_landmarks.find(vertices @ turn.T, triangles)
+                front = found.body.direction_to_world([0.0, -1.0, 0.0])
+                self.assertGreater(front @ -turn[:, 1], np.cos(np.deg2rad(2.0)))
+                world = found.world()
+                for marker in SCORED:
+                    self.assertLess(np.linalg.norm(world[marker] - turn @ truth[marker]), BAR * found.height, marker)
+
+
 class Notes(unittest.TestCase):
     def test_a_robe_says_the_groin_is_a_guess(self):
         shape = dict(rig_auto_shapes.ADULT)

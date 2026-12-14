@@ -2,7 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What the operating system, a shell or a desktop session runs later on its own (script_confinement_blender's
 never-write list): a script that writes there starts a program outside its confinement, so these places are read,
-never changed (doc/angelo/script_confinement.rst)."""
+never changed (doc/angelo/script_confinement.rst).
+
+Since 2.3.0 a confined script writes only inside its chat's work folders (S1: ``write_roots`` publishes them, the C
+confinement's ``write_allowed`` judges each write), so these fixed places are a backstop inside a work folder, never
+the protection itself. The places are not discovered per system: what runs on its own outside the work folders is
+outside them, and inside them the inner rules (hidden entries, code and loader suffixes, Git's names) hold."""
 
 import os
 import sys
@@ -42,6 +47,11 @@ def os_startup(environ=None, platform=None, home=None):
         if appdata:
             found.append(os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup"))
             found.append(os.path.join(appdata, "alsoft.ini"))
+        # PowerShell runs its per-user profiles (``profile.ps1``, ``Microsoft.PowerShell_profile.ps1``) from these
+        # folders in Documents on every start (Windows PowerShell 5 and PowerShell 7). Documents is the known folder,
+        # followed where it is redirected (OneDrive), and its default spelling under the home folder.
+        for documents in dict.fromkeys(filter(None, (_windows_documents(), os.path.join(home, "Documents")))):
+            found.extend([os.path.join(documents, "PowerShell"), os.path.join(documents, "WindowsPowerShell")])
     else:
         found.extend(linux_session_startup(environ, home, config))
     try:
@@ -50,6 +60,31 @@ def os_startup(environ=None, platform=None, home=None):
     except (ImportError, AttributeError):
         pass
     return found
+
+
+def _windows_documents():
+    """The Documents known folder (``FOLDERID_Documents``, redirection followed), or None off Windows or on failure."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        import uuid
+        from ctypes import wintypes
+
+        folder = uuid.UUID("{FDD39AD0-238F-46AF-ADB4-6C85480369C7}")
+        guid = (ctypes.c_byte * 16).from_buffer_copy(folder.bytes_le)
+        path = ctypes.c_wchar_p()
+        shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
+        shell32.SHGetKnownFolderPath.argtypes = (ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
+                                                 ctypes.POINTER(ctypes.c_wchar_p))
+        if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) != 0:
+            return None
+        try:
+            return path.value
+        finally:
+            ole32.CoTaskMemFree(path)
+    except (OSError, AttributeError, ValueError):
+        return None
 
 
 def linux_session_startup(environ, home, config):
@@ -78,3 +113,71 @@ def linux_session_startup(environ, home, config):
     desktops = [name.strip().lower() for name in environ.get("XDG_CURRENT_DESKTOP", "").split(":") if name.strip()]
     found.extend(os.path.join(config, "%s-mimeapps.list" % name) for name in desktops)
     return found
+
+
+def register_app_folders(bpy, private, write_only, families, trusted, output):
+    """Install the confinement's folders with these fixed places held, and republish the write roots after the
+    person opens or saves a document. Returns (first install, trusted)."""
+    from . import script_confinement
+
+    first = script_confinement.install(private=private, write_only=write_only, families=families, trusted=trusted,
+                                       tool_output=output, os_startup=os_startup())
+    handlers = getattr(bpy.app, "handlers", None)
+    if handlers is not None and hasattr(handlers, "persistent"):
+        callback = handlers.persistent(refresh_active_roots)
+        for events in (handlers.load_post, handlers.save_post):
+            if callback not in events:
+                events.append(callback)
+    return first, trusted
+
+
+def _refresh_write_roots(bpy):
+    """Publish each chat's write roots through the collector (``write_roots``), when the C confinement takes them.
+    A build without the collector module publishes none: every chat then has the shared roots only (fail closed)."""
+    from . import script_confinement
+
+    if not hasattr(script_confinement._guard, "set_write_roots"):
+        return
+    try:
+        from . import write_roots
+    except ImportError:
+        from importlib.util import find_spec
+
+        if find_spec(f"{__package__}.write_roots") is not None:
+            raise   # The collector exists but fails to import: never hide that.
+        return
+    write_roots.refresh(bpy)
+
+
+def refresh_active_roots(*_event):
+    """After load or save, or a change to a chat's folders: republish the write roots, once no script runs."""
+    if (bpy := sys.modules.get("bpy")) is None:
+        return
+    from . import script_confinement
+
+    if script_confinement.confined():
+        return
+    if script_confinement.agent_modal():
+        timers = bpy.app.timers
+        if not timers.is_registered(_settle_active_roots):
+            timers.register(_settle_active_roots, first_interval=0.0, persistent=True)
+        return
+    _refresh_write_roots(bpy)
+
+
+def refresh_before_script(bpy):
+    """Before a script runs: the write roots it is pinned to are current."""
+    from . import script_confinement
+
+    if script_confinement.confined() or script_confinement.agent_modal():
+        return
+    _refresh_write_roots(bpy)
+
+
+def _settle_active_roots():
+    from . import script_confinement
+
+    if script_confinement.confined() or script_confinement.agent_modal():
+        return 0.05
+    refresh_active_roots()
+    return None

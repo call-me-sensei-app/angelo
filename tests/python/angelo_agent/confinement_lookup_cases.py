@@ -122,7 +122,7 @@ UNNAMED_REASONS = {"Python/sysmodule.c": "PySys_AuditTuple and sys.audit pass th
 
 
 HOOK = Path(__file__).resolve().parents[3] / "source" / "blender" / "python" / "intern" / \
-    "bpy_angelo_guard_confine_hook.cc"
+    "bpy_angelo_guard_confine_hook_events.cc"
 
 
 def judged_events(text):

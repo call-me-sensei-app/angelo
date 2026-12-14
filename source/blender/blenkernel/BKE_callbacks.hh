@@ -159,6 +159,9 @@ struct bCallbackFuncStore {
   short alloc;
   /** Python dispatcher observes each actual handler itself, including empty-list no-op. */
   bool checkpoint_python_dispatch = false;
+  /** Optional fast predicate returning false when this store currently has no active handlers
+   * (e.g. an empty `bpy.app.handlers.*` list), allowing callers to skip RNA pointer setup. */
+  bool (*has_handlers)(void *arg) = nullptr;
 };
 
 void BKE_callback_exec(Main *bmain, PointerRNA **pointers, int pointers_num, eCbEvent evt);

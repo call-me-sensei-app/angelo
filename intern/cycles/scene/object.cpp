@@ -257,8 +257,18 @@ void Object::tag_update(Scene *scene)
     }
   }
 
+  bool affects_lights = false;
+  if (!geometry || geometry->is_light() || geometry_is_modified() ||
+      receiver_light_set_is_modified() || light_set_membership_is_modified() ||
+      shadow_set_membership_is_modified() || lightgroup_is_modified() ||
+      is_shadow_catcher_is_modified() || use_holdout_is_modified() || visibility_is_modified() ||
+      usable_as_light())
+  {
+    affects_lights = true;
+  }
+
   scene->camera->need_flags_update = true;
-  scene->object_manager->tag_update(scene, flag);
+  scene->object_manager->tag_update(scene, flag, affects_lights);
 }
 
 bool Object::use_motion() const
@@ -932,6 +942,97 @@ void ObjectManager::device_update(Device *device,
 
   LOG_INFO << "Total " << scene->objects.size() << " objects.";
 
+  /* Wave 2 O(K) transform-only fast-lane: when ONLY transforms changed on existing objects
+   * with no motion blur/pass and existing device buffers match size, patch only modified
+   * objects' KernelObject transforms & flags in-place without rebuilding all N objects. */
+  const uint32_t tfm_only_mask = OBJECT_MODIFIED | TRANSFORM_MODIFIED;
+  if (scene->params.bvh_type == BVH_TYPE_DYNAMIC && (update_flags & ~tfm_only_mask) == 0 &&
+      !scene->objects.empty() && !dscene->objects.need_realloc() &&
+      !dscene->object_flag.need_realloc() && dscene->objects.size() == scene->objects.size() &&
+      dscene->object_flag.size() == scene->objects.size() &&
+      scene->need_motion() == Scene::MOTION_NONE)
+  {
+    bool fast_ok = true;
+    vector<Object *> modified_objects;
+    for (size_t i = 0; i < scene->objects.size(); i++) {
+      Object *ob = scene->objects[i];
+      if (ob->index != int(i)) {
+        fast_ok = false;
+        break;
+      }
+      if (ob->is_modified()) {
+        /* Only take fast-lane when ONLY tfm is modified (no color, visibility, asset, etc.). */
+        if (ob->geometry == nullptr || ob->geometry->transform_applied || !ob->tfm_is_modified() ||
+            ob->asset_name_is_modified() ||
+            ob->visibility_is_modified() || ob->color_is_modified() || ob->alpha_is_modified() ||
+            ob->pass_id_is_modified() || ob->random_id_is_modified() ||
+            ob->dupli_generated_is_modified() || ob->dupli_uv_is_modified() ||
+            ob->is_bake_target_is_modified() || ob->hide_on_missing_motion_is_modified() ||
+            ob->use_holdout_is_modified() ||
+            ob->is_shadow_catcher_is_modified() || ob->geometry_is_modified() ||
+            ob->motion_is_modified() || ob->particle_system_is_modified() ||
+            ob->particle_index_is_modified() || ob->ao_distance_is_modified() ||
+            ob->lightgroup_is_modified() || ob->light_set_membership_is_modified() ||
+            ob->receiver_light_set_is_modified() || ob->shadow_set_membership_is_modified() ||
+            ob->blocker_shadow_set_is_modified() || ob->is_caustics_caster_is_modified() ||
+            ob->is_caustics_receiver_is_modified() ||
+            ob->shadow_terminator_shading_offset_is_modified() ||
+            ob->shadow_terminator_geometry_offset_is_modified())
+        {
+          fast_ok = false;
+          break;
+        }
+        modified_objects.push_back(ob);
+      }
+    }
+
+    if (fast_ok) {
+      KernelObject *kobjects = dscene->objects.data();
+      uint *object_flag = dscene->object_flag.data();
+      bool any_flag_changed = false;
+      bool any_volume_modified = false;
+      for (Object *ob : modified_objects) {
+        KernelObject &kobject = kobjects[ob->index];
+        const Transform tfm = ob->tfm;
+        kobject.tfm = tfm;
+        kobject.itfm = transform_inverse(tfm);
+        Geometry *geom = ob->geometry;
+        if (geom->is_mesh() || geom->is_volume()) {
+          kobject.mesh_volume.volume_density = object_volume_density(tfm, geom);
+        }
+        if (geom->has_volume) {
+          any_volume_modified = true;
+        }
+        const uint prev_flag = object_flag[ob->index];
+        uint new_flag = prev_flag;
+        if (transform_negative_scale(tfm)) {
+          new_flag |= SD_OBJECT_NEGATIVE_SCALE;
+        }
+        else {
+          new_flag &= ~SD_OBJECT_NEGATIVE_SCALE;
+        }
+        if (new_flag != prev_flag) {
+          object_flag[ob->index] = new_flag;
+          any_flag_changed = true;
+        }
+        ob->clear_modified();
+      }
+      if (!modified_objects.empty()) {
+        dscene->objects.tag_modified();
+        dscene->objects.copy_to_device_if_modified();
+        dscene->objects.clear_modified();
+      }
+      if (any_volume_modified) {
+        dscene->volume_step_size.tag_modified();
+      }
+      if (any_flag_changed) {
+        dscene->object_flag.tag_modified();
+        need_flags_update = true;
+      }
+      return;
+    }
+  }
+
   device_free(device, dscene, false);
 
   if (scene->objects.empty()) {
@@ -1069,6 +1170,7 @@ void ObjectManager::device_update_flags(Device * /*unused*/,
     }
 
     if (bounds_valid) {
+      object_flag[object->index] &= ~SD_OBJECT_INTERSECTS_VOLUME;
       object->intersects_volume = false;
       for (Object *volume_object : volume_objects) {
         if (object == volume_object) {
@@ -1267,23 +1369,16 @@ void ObjectManager::apply_static_transforms(DeviceScene *dscene, Scene *scene, P
   /* todo: normals and displacement should be done before applying transform! */
   /* todo: create objects/geometry in right order! */
 
-  /* counter geometry users */
-  map<Geometry *, int> geometry_users;
+  /* Count geometry users using an O(1) hash map instead of std::map. */
+  unordered_map<Geometry *, int> geometry_users;
+  geometry_users.reserve(scene->geometry.size());
   const Scene::MotionType need_motion = scene->need_motion();
   const bool motion_blur = need_motion == Scene::MOTION_BLUR;
   const bool apply_to_motion = need_motion != Scene::MOTION_PASS &&
                                need_motion != Scene::MOTION_PASS_INTERACTIVE;
-  int i = 0;
 
   for (Object *object : scene->objects) {
-    const map<Geometry *, int>::iterator it = geometry_users.find(object->geometry);
-
-    if (it == geometry_users.end()) {
-      geometry_users[object->geometry] = 1;
-    }
-    else {
-      it->second++;
-    }
+    geometry_users[object->geometry]++;
   }
 
   if (progress.get_cancel()) {
@@ -1292,7 +1387,12 @@ void ObjectManager::apply_static_transforms(DeviceScene *dscene, Scene *scene, P
 
   uint *object_flag = dscene->object_flag.data();
 
-  /* apply transforms for objects with single user geometry */
+  /* Collect single-user geometries eligible for static transform baking so they can be
+   * transformed in parallel across disjoint Geometry instances. */
+  vector<pair<Object *, int>> objects_to_transform;
+  objects_to_transform.reserve(scene->objects.size());
+
+  int i = 0;
   for (Object *object : scene->objects) {
     /* Annoying feedback loop here: we can't use is_instanced() because
      * it'll use uninitialized transform_applied flag.
@@ -1323,24 +1423,44 @@ void ObjectManager::apply_static_transforms(DeviceScene *dscene, Scene *scene, P
 
     if (apply) {
       if (!(motion_blur && object->use_motion())) {
-        if (!geom->transform_applied) {
-          object->apply_transform(apply_to_motion);
-          geom->transform_applied = true;
-
-          if (progress.get_cancel()) {
-            return;
-          }
+        if (geom->transform_applied) {
+          object_flag[i] |= SD_OBJECT_TRANSFORM_APPLIED;
         }
-
-        object_flag[i] |= SD_OBJECT_TRANSFORM_APPLIED;
+        else {
+          objects_to_transform.emplace_back(object, i);
+        }
       }
     }
 
     i++;
   }
+
+  auto apply_one = [&](const pair<Object *, int> &entry) {
+    Object *object = entry.first;
+    object->apply_transform(apply_to_motion);
+    object->geometry->transform_applied = true;
+    object_flag[entry.second] |= SD_OBJECT_TRANSFORM_APPLIED;
+  };
+
+  if (objects_to_transform.size() >= 4) {
+    parallel_for(size_t(0), objects_to_transform.size(), [&](size_t idx) {
+      if (progress.get_cancel()) {
+        return;
+      }
+      apply_one(objects_to_transform[idx]);
+    });
+  }
+  else {
+    for (const pair<Object *, int> &entry : objects_to_transform) {
+      if (progress.get_cancel()) {
+        return;
+      }
+      apply_one(entry);
+    }
+  }
 }
 
-void ObjectManager::tag_update(Scene *scene, const uint32_t flag)
+void ObjectManager::tag_update(Scene *scene, const uint32_t flag, const bool tag_lights)
 {
   update_flags |= flag;
 
@@ -1365,7 +1485,11 @@ void ObjectManager::tag_update(Scene *scene, const uint32_t flag)
     scene->geometry_manager->tag_update(scene, geometry_flag);
   }
 
-  scene->light_manager->tag_update(scene, LightManager::OBJECT_MANAGER);
+  if (tag_lights || (flag & (OBJECT_ADDED | OBJECT_REMOVED | GEOMETRY_MANAGER |
+                             VISIBILITY_MODIFIED | HOLDOUT_MODIFIED)) != 0)
+  {
+    scene->light_manager->tag_update(scene, LightManager::OBJECT_MANAGER);
+  }
 
   /* Integrator's shadow catcher settings depends on object visibility settings. */
   if (flag & (OBJECT_ADDED | OBJECT_REMOVED | OBJECT_MODIFIED)) {

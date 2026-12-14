@@ -44,6 +44,7 @@
 #include "DNA_windowmanager_types.h"
 #include "DNA_world_types.h"
 
+#include "BLI_fileops.hh"
 #include "BLI_function_ref.hh"
 #include "BLI_listbase.hh"
 #include "BLI_math_base_c.hh"
@@ -1250,13 +1251,14 @@ static bool strip_foreach_path_callback(Strip *strip, void *user_data)
   if (STRIP_HAS_PATH(strip)) {
     StripElem *se = strip->data->stripdata;
     BPathForeachPathData *bpath_data = static_cast<BPathForeachPathData *>(user_data);
+    bool modified = false;
 
     if (ELEM(strip->type, STRIP_TYPE_MOVIE, STRIP_TYPE_SOUND) && se) {
-      BKE_bpath_foreach_path_dirfile_fixed_process(bpath_data,
-                                                   strip->data->dirpath,
-                                                   sizeof(strip->data->dirpath),
-                                                   se->filename,
-                                                   sizeof(se->filename));
+      modified = BKE_bpath_foreach_path_dirfile_fixed_process(bpath_data,
+                                                              strip->data->dirpath,
+                                                              sizeof(strip->data->dirpath),
+                                                              se->filename,
+                                                              sizeof(se->filename));
     }
     else if ((strip->type == STRIP_TYPE_IMAGE) && se) {
       /* NOTE: An option not to loop over all strips could be useful? */
@@ -1269,17 +1271,32 @@ static bool strip_foreach_path_callback(Strip *strip, void *user_data)
       }
 
       for (i = 0; i < len; i++, se++) {
-        BKE_bpath_foreach_path_dirfile_fixed_process(bpath_data,
-                                                     strip->data->dirpath,
-                                                     sizeof(strip->data->dirpath),
-                                                     se->filename,
-                                                     sizeof(se->filename));
+        modified |= BKE_bpath_foreach_path_dirfile_fixed_process(bpath_data,
+                                                                 strip->data->dirpath,
+                                                                 sizeof(strip->data->dirpath),
+                                                                 se->filename,
+                                                                 sizeof(se->filename));
       }
     }
     else {
       /* simple case */
-      BKE_bpath_foreach_path_fixed_process(
+      modified = BKE_bpath_foreach_path_fixed_process(
           bpath_data, strip->data->dirpath, sizeof(strip->data->dirpath));
+    }
+    if (modified && !bpath_data->is_checkpoint_temporary && strip->runtime != nullptr &&
+        BLI_angelo_agent_origin_active())
+    {
+      const char *prop = strip->type == STRIP_TYPE_IMAGE ?
+                             "directory" :
+                             (strip->type == STRIP_TYPE_SOUND ? "sound" : "filepath");
+      const char *struct_name = strip->type == STRIP_TYPE_IMAGE ?
+                                    "ImageStrip" :
+                                    (strip->type == STRIP_TYPE_SOUND ? "SoundStrip" : "MovieStrip");
+      BLI_angelo_note_strip_provenance(strip->runtime->session_uid.hash(), prop, true);
+      if (bpath_data->owner_id != nullptr) {
+        BLI_angelo_propagate_property_provenance(
+            0, bpath_data->owner_id->session_uid, struct_name, prop, nullptr, true);
+      }
     }
   }
   return true;
@@ -1644,6 +1661,10 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
   BLO_read_struct(reader, Base, &sce->basact);
 
   BLO_read_struct(reader, ToolSettings, &sce->toolsettings);
+  /* Tool settings are required, except in old files where versioning adds them. */
+  if (sce->toolsettings == nullptr && BLO_read_fileversion_get(reader) > 238) [[unlikely]] {
+    BLO_read_data_invalidate(reader, "Corrupt .blend file, missing scene tool settings");
+  }
   if (sce->toolsettings) {
     UnifiedPaintSettings *ups = &sce->toolsettings->unified_paint_settings;
 
@@ -1823,7 +1844,7 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
   BKE_curvemapping_blend_read(reader, &sce->r.mblur_shutter_curve);
 
   /* insert into global old-new map for reading without UI (link_global accesses it again) */
-  BLO_read_glob_list(reader, &sce->view_layers);
+  BLO_read_glob_list(reader, ViewLayer, &sce->view_layers);
   for (ViewLayer &view_layer : sce->view_layers) {
     BKE_view_layer_blend_read_data(reader, &view_layer);
   }

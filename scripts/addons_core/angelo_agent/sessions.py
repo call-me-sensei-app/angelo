@@ -9,13 +9,12 @@ import time
 import uuid
 from pathlib import Path
 from .chat_settings import APPROVAL_VERSION, migrate_saved_approval, migrated, stored_options
-from . import approval_modes, external_app_names, owned_paths, state_paths
+from . import approval_modes, conversation_name, conversation_title, owned_paths, state_paths
 from .provider_registry import is_coding_mode
 from .routing import CONTEXT_SEPARATOR, RENAMED_TOOLSET, TOOLSET_VERSION, valid_slot
 from .task_memory import new_memory, clean_memory
 from .invocations import new_invocations, clean_invocations, migrate_invocations
 from . import context_ledger, document_identity, external_access, identifiers, kept_state, session_journal, session_kept, session_saveable, session_validation
-from . import conversation_name, conversation_title
 from .journal_checks import enabled, first_difference
 from .session_guard import GuardedWriter
 from .runtime_environment import PROMPT_CACHE_TTLS
@@ -32,9 +31,8 @@ UNKEPT_NOTICE = n_("This build could not read all of this chat's saved history a
                    "so it will not save this chat over it. Start a new chat to continue.")
 # Top-level fields of the saved document this build understands; a later build's other fields mean "keep the file".
 KNOWN_FIELDS = frozenset({"version", "id", "provider", "native_id", "connection_id", "model", "messages", "results",
-                          "updated", "options", "approval_version", "toolset_version", "runtime_sessions",
-                          "context_slot", "next_route", "task_memory", "invocations", "document_file", "external_app",
-                          "title"})
+                          "updated", "title", "options", "approval_version", "toolset_version", "runtime_sessions",
+                          "context_slot", "next_route", "task_memory", "invocations", "document_file", "external_app"})
 # Chats whose journal a worker Blender writes (worker_journal_owner, design A'): session id -> (hosted now, hand-offs so
 # far). This process never writes one while hosted, nor from a store loaded before its latest hand-off.
 HOSTED = {}
@@ -268,8 +266,7 @@ class SessionStore:
 
         Explicit whitelist: never serialize runtime objects, environment, auth events or keys."""
         fields = [(key, state[key]) for key in ("version", "id", "provider", "native_id", "connection_id", "model",
-                                                "updated")]
-        fields += conversation_title.title_field(state)  # The person's own name for the chat, when it has one.
+                                                "updated")] + conversation_title.title_field(state)
         fields.append(("options", approval_modes.as_held(state)))  # Never a policy-forced Ask; Auto only as C holds it.
         if migrated(state.get("approval_version")):
             fields.append(("approval_version", state["approval_version"]))
@@ -432,31 +429,26 @@ class SessionCollection:
         self.records = {}
         self.active = None
         # A noted change not yet written, when the index last was, and when its last save was refused (``save``).
-        self._dirty, self._saved_at, self._refused_at = False, 0.0, None
-        # session id -> (the row its automatic name comes from, that name): worked out once per row, never per pump.
-        self._names = {}
+        self._dirty, self._saved_at, self._refused_at, self._names = False, 0.0, None, {}
         # A list it can't use is never written over as if empty (kept_state); the chats on disk are listed again.
         raw, self._state = kept_state.read(self.path)
         self.records, self.active, self._state = session_kept.index_records(self.directory, raw, self._state)
         self._kept = session_kept.take_kept_index(self.directory, self.path, self.records)  # Removed once saved.
         self._recovered = set()   # Listed again from sessions/: the saved list's title wins once it can be read.
-        # Chats saved before the list carried it: the file each works on, read from its base line once (the list's
-        # "this file" scope). Written by the next ``save_if_due``.
-        filled = 0
+        if self._state in (kept_state.UNKNOWN, kept_state.DAMAGED) or session_kept.owed(self.path):   # All on disk.
+            for identity, record in session_kept.recovered_index(self.directory / "sessions").items():
+                if self.records.setdefault(identity, record) is record:
+                    self._recovered.add(identity)
+            self.active = self.active or max(self.records.values(), key=lambda r: r["updated"], default={}).get("id")
+        # Include rebuilt records too: this file's scope must work immediately after index recovery, not only at
+        # the next launch. Old records get their document from the chat's own base line, never from draw callbacks.
         for identity, record in self.records.items():
             if record.get("document") is not None:
                 continue
             document = session_kept.document_of(self.directory / "sessions" / (identity + ".json"))
             if document:
                 record["document"] = document
-                filled += 1
-        if filled:
-            self._dirty = True
-        if self._state in (kept_state.UNKNOWN, kept_state.DAMAGED) or session_kept.owed(self.path):   # All on disk.
-            for identity, record in session_kept.recovered_index(self.directory / "sessions").items():
-                if self.records.setdefault(identity, record) is record:
-                    self._recovered.add(identity)
-            self.active = self.active or max(self.records.values(), key=lambda r: r["updated"], default={}).get("id")
+                self._dirty = True
         if not self.records:
             # Preserve the prototype's previous single conversation on upgrade.
             legacy = SessionStore(directory).load()
@@ -476,9 +468,10 @@ class SessionCollection:
 
     def update(self, state):
         """The chat list's record of ``state``, and whether it changed: its own name when the person gave it one,
-        else the automatic name its first request gives (``_automatic_name``), else "New chat"; and the file it works
-        on (``document``: the list's "this file" scope opens on those chats, ``conversations_layout.rows``)."""
-        title = conversation_title.custom_title(state.get("title")) or self._automatic_name(state) or UNTITLED
+        else the automatic name its first request gives (``conversation_name.automatic_name``), else "New chat";
+        and the file it works on (``document``: the list's "this file" scope, ``conversations_layout.rows``)."""
+        title = (conversation_title.custom_title(state.get("title"))
+                 or conversation_name.automatic_name(self._names, state) or UNTITLED)
         record = {"id": state["id"], "title": title, "provider": state["provider"], "updated": state["updated"]}
         document = state.get("document_file")
         if isinstance(document, dict) and isinstance(document.get("path"), str) and document["path"]:
@@ -486,24 +479,6 @@ class SessionCollection:
         changed = self.records.get(state["id"]) != record
         self.records[state["id"]] = record
         return changed
-
-    def _automatic_name(self, state):
-        """The name the chat's first request gives it (``conversation_name``), "" when it has nothing to name yet.
-
-        ``note`` reaches this for the active chat on every pump tick, so the name is kept for the row it was worked
-        out from: shortening a pasted paragraph again each tick would cost the pump, and the row never changes (a
-        name read from it does not either: ``shorten`` is deterministic)."""
-        row = conversation_name.source_row(state.get("messages") or ())
-        if row is None:
-            return ""
-        cached = self._names.get(state["id"])
-        if cached is not None and cached[0] is row:
-            return cached[1]
-        # Keep 2.3's app identity labels when no task has named an External chat yet.
-        named_row = dict(row, text=external_app_names.conversation_title(row)) if row.get("request_kind") == "external_session" else row
-        name = conversation_name.name_of(named_row)
-        self._names[state["id"]] = (row, name)
-        return name
 
     def activate(self, session_id):
         if session_id not in self.records:

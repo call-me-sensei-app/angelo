@@ -13,7 +13,7 @@
 namespace blender::deg {
 
 /* Time Source Node. */
-struct TimeSourceNode : public Node {
+struct TimeSourceNode : public LinkedNode {
   bool tagged_for_update = false;
 
   /* TODO: evaluate() operation needed */

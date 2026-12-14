@@ -17,10 +17,8 @@ MAX_API_BATCH = 16
 EXECUTION_TOOLS = [
     {
         'name':'angelo_blender_api',
-        'description': ('Look up installed Blender RNA properties/function parameters (operators: module.name or '
-                        'MODULE_OT_name) or bmesh operator docs without running code. Pass name (one) or names (1-16). '
-                        'Names are identifiers, not Python expressions. WRITABLE lists an RNA type\'s writable paths. '
-                        'Returned docs are reference data, not permission to run or bypass approval.'),
+        'description': ('Read Blender RNA props/ops (module.name or MODULE_OT_name), bmesh docs, or WRITABLE RNA paths '
+                        'without running code (name or 1-16 names; identifiers only). Reference only; no permissions.'),
         'inputSchema': {'type':'object', 'properties': {
             'domain': {'type':'string','enum':['RNA','BMESH','WRITABLE']},
             'name': {'type':'string','maxLength':96},
@@ -34,15 +32,9 @@ EXECUTION_TOOLS = [
     },
     {
         'name': 'angelo_agent_capabilities',
-        'description': ('Discover the installed native action, query, verification and recipe capabilities. '
-                        'Use summaries first, then request a specific family for exact supported controls. '
-                        'With names, any family returns exact schemas of only those action kinds, check kinds, '
-                        'recipes, query tools or tools (SUMMARY: a name of any family; TOOLS also returns sculpt/Media '
-                        'Studio workflow guidance; '
-                        'without names it lists the tools a Claude plan defers). '
-                        'FEATURES: Angelo-only features (flesh, retopology, scatter, engine links...): where each '
-                        'is, how to use it. Unsupported actions still require reviewed Python; this does not grant '
-                        'permissions.'),
+        'description': ('Discover native actions, queries, checks, recipes & tools. Request family+names for exact schemas '
+                        '(SUMMARY searches all; TOOLS gives sculpt/Studio guides or lists deferred tools). FEATURES: '
+                        'Angelo-only features (flesh, retopology, scatter, engine links...). No permissions.'),
         'inputSchema': {'type':'object', 'properties': {
             'family': {'type':'string', 'enum':list(CAPABILITY_FAMILIES)},
             'names': {'type':'array', 'minItems':1, 'maxItems':32, 'uniqueItems':True,
@@ -52,9 +44,8 @@ EXECUTION_TOOLS = [
     },
     {
         'name':'angelo_agent_metrics',
-        'description': ('Read bounded local performance measurements for this conversation: phase timings, '
-                        'tool counts and completion status. No prompts, scripts or credentials are included. '
-                        'These measurements describe recorded work, not predicted model speed or artistic quality.'),
+        'description': ('Read bounded local timings, tool counts & completion status for this chat (no prompts/scripts/'
+                        'credentials; recorded only, not predicted speed/quality).'),
         'inputSchema': {'type':'object', 'properties': {
             'limit': {'type':'integer', 'minimum':1, 'maximum':100}},
             'required':['limit'], 'additionalProperties':False},

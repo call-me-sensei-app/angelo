@@ -33,6 +33,8 @@ live objects (``live_checks``).
 """
 
 
+from .action_v250_registry import V250_GEOMETRY_KEEPS
+
 GEOMETRY_FAMILIES = frozenset({"mesh", "curve", "data"})
 # Effect classes of a geometry change. TOPOLOGY: elements added, removed or reconnected. EXTENT: how far the
 # geometry reaches (a resize, an extrude's displacement). SHAPE: where vertices or points are within it (a
@@ -73,7 +75,11 @@ GEOMETRY_KEEPS = frozenset({
     "anime_cel_shader", "anime_outline", "anime_face_normals", "anime_hair_strand", "scene_studio_setup",
     "anime_character_base", "anime_eye_kit", "anime_hair_style", "anime_face_sdf_shader",
     "anime_garment_fit", "anime_character_check",
-})
+    "stylized_hair_panel", "stylized_hair_wall", "stylized_hair_braid", "stylized_hair_highlight",
+    "stylized_hair_spec",
+    # Profile-free avatar clothing refit & Angelo v2.5.0 ops (quantitative verification receipts).
+    "cloth_refit_avatar", "cloth_refit_multilayer", "cloth_refit_clipping_fix", "cloth_refit_export_toggle",
+}) | V250_GEOMETRY_KEEPS
 # property_set (and property_keyframe) data paths that rewrite points beside the value they state, and how.
 # test_blender_geometry_measures sweeps every settable curve, lattice and mesh data setting and pins this table.
 POINT_PATHS = {"data.dimensions": {SHAPE},  # A curve made 2D flattens its points.

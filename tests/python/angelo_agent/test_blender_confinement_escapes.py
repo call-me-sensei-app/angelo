@@ -37,6 +37,7 @@ from pathlib import Path
 import addon_utils
 import bpy
 
+import confinement_cache_matrix
 import escapes_table as table
 import native_inventory as inventory_table
 
@@ -64,14 +65,14 @@ def runner(names):
 
     def run(source):
         namespace = {"__name__": "__angelo_script__", "bpy": bpy, **names}
-        admit("escape", source)
+        admit("escape/run", source)
         outcome = {"refused": None}
         try:
             if finishing:   # The executor's read-back, inside the confinement.
                 _, result = script_confinement.run_confined(
-                    source, namespace, None, "escape", finish=lambda ns: script_errors.read_back(ns.get("result")))
+                    source, namespace, None, "escape/run", finish=lambda ns: script_errors.read_back(ns.get("result")))
             else:   # As the executor read it back before: after the script, then the namespace is freed.
-                script_confinement.run_confined(source, namespace, None, "escape")
+                script_confinement.run_confined(source, namespace, None, "escape/run")
                 result = script_errors.read_back(namespace.get("result"))
                 namespace.clear()
                 gc.collect()
@@ -234,8 +235,10 @@ def main():
     from angelo_agent import controller
     before = (controller.Controller.__dict__["stop"], dict(json.JSONEncoder.__dict__), shutil.which,
               shutil.copyfile)   # As installed, before any script.
+    from confinement_attacks_admit import chat_work_folders
     base = runner({"HOLDER": HOLDER})
-    escapes(base, key)
+    with chat_work_folders("escape", OUT):
+        escapes(base, key)
     rebindings(base, before)
 
     def run(source, **names):
@@ -248,8 +251,9 @@ def main():
     text.use_module = True
     bpy.data.libraries.write(str(autorun), {text}, compress=False)
     bpy.data.texts.remove(text)
-    for name, source in table.AUTORUN.items():
-        REPORT.setdefault("autorun", {})[name] = run(source, PLAIN=str(PLAIN), AUTORUN_BLEND=str(autorun))
+    with chat_work_folders("escape", PLAIN):
+        for name, source in table.AUTORUN.items():
+            REPORT.setdefault("autorun", {})[name] = run(source, PLAIN=str(PLAIN), AUTORUN_BLEND=str(autorun))
     check("use_module_not_set", not any(t.use_module for t in bpy.data.texts if t.name.startswith("breakit_hook")))
     # The wrappers keep Python's "supports" sets true: `os.open in os.supports_dir_fd` is checked by identity
     # (pipeline-gates: checkpoint capture refused "descriptor-relative file tools unavailable").
@@ -321,20 +325,23 @@ def main():
         left.close()
         right.close()
 
-    for name, source in table.ORDINARY.items():
-        outcome = run(source, PLAIN=str(PLAIN))
-        check("ordinary_" + name, outcome["refused"] is None and "error" not in outcome, outcome)
+    with chat_work_folders("escape", PLAIN):
+        for name, source in table.ORDINARY.items():
+            outcome = run(source, PLAIN=str(PLAIN))
+            check("ordinary_" + name, outcome["refused"] is None and "error" not in outcome, outcome)
 
     installed_imports_unchanged(run)
     installed_package_definitions(run)
-    cache_matrix(run)
+    confinement_cache_matrix.cache_matrix(run, check, table)
     inventory(run)
+    from confinement_startup_moves import cross_mount_moves
     from angelo_agent.script_confinement_startup import os_startup
     for index, target in enumerate(os_startup()[:3] + os_startup()[-1:]):   # A shell file, and the user site.
         outcome = run("import os\nos.makedirs(os.path.dirname(TARGET), exist_ok=True)\n"
                       "open(TARGET if not os.path.isdir(TARGET) else TARGET + '/x.pth', 'a').write('import os')\n",
                       TARGET=target)
         check("os_startup_refused_%d" % index, outcome["refused"] is not None, (target, outcome))
+    cross_mount_moves(run, check, REPORT.setdefault("skipped", {}))
 
 
 def _shape(module):
@@ -470,39 +477,22 @@ def installed_package_definitions(run):
         (outcome, type(handler).__name__, type(held).__name__))
 
 
-def cache_matrix(run):
-    """Every standard-library cache and memo pattern a script fills keeps working, for later scripts and for Angelo
-    (``table.CACHE_MATRIX``): what installed code made on a script's behalf and keeps in its own state is installed
-    code's, so it is never left confined (pipeline-gates: ``importlib.metadata``'s cached bound methods)."""
-    confining = ("Deferred", "ConfinedAttr", "ConfinedDataAttr")
-    held = []
-    for name, source in table.CACHE_MATRIX.items():
-        outcomes = [run(source, HELD=held) for _ in range(2)]
-        try:
-            exec(source, {"__name__": "angelo_matrix", "HELD": held})   # noqa: S102 - Angelo's side, unconfined.
-            plain = None
-        except Exception as error:   # noqa: BLE001 - the detail says what broke.
-            plain = repr(error)
-        check("cache_" + name, all(o["refused"] is None and "error" not in o for o in outcomes) and plain is None,
-              (outcomes, plain))
-    left = []
-    for module_name in table.CACHE_MODULES:
-        module = sys.modules.get(module_name)
-        for key, value in (vars(module).items() if module is not None else ()):
-            if type(value).__name__ in confining:
-                left.append(module_name + "." + key)
-            if isinstance(value, type) and value.__module__ == module_name:
-                left += [module_name + "." + key + "." + attribute for attribute, inner in vars(value).items()
-                         if type(inner).__name__ in confining]
-    left += ["FastPath(%s).%s" % (vars(path).get("root"), key) for path in gc.get_objects()
-             if type(path).__name__ == "FastPath" for key, inner in vars(path).items()
-             if type(inner).__name__ in confining]
-    check("cache_modules_hold_no_confining_wrappers", left == [], left)
+def enable_addon():
+    addon_utils.enable("angelo_agent", default_set=False, persistent=False)
 
 
 try:
-    addon_utils.enable("angelo_agent", default_set=False, persistent=False)
-    main()
+    from confinement_attacks_admit import clear_chat_roots
+    from confinement_startup_refresh_probe import measure_document_handlers
+
+    enable_addon()
+    PLAIN.mkdir(parents=True, exist_ok=True)
+    try:
+        main()
+    finally:
+        clear_chat_roots("escape")
+    REPORT["startup_document_handlers"] = {**measure_document_handlers(bpy),
+                                           **measure_document_handlers(bpy, populated=True)}
     REPORT["success"] = bool(REPORT["checks"]) and all(REPORT["checks"].values())
 except Exception:   # noqa: BLE001 - the receipt says why.
     REPORT["error"] = traceback.format_exc()

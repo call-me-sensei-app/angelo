@@ -6,8 +6,12 @@
  * \ingroup spnode
  */
 
+#include <mutex>
+#include <string>
+
 #include "DNA_space_types.h"
 
+#include "BLI_fileops.hh"
 #include "BLI_listbase.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_vector_set.hh"
@@ -24,6 +28,7 @@
 #include "BKE_main_idmap.hh"
 #include "BKE_main_invariants.hh"
 #include "BKE_node.hh"
+#include "BKE_node_legacy_types.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_report.hh"
 
@@ -51,6 +56,47 @@ namespace blender::ed::space_node {
 static void node_copybuffer_filepath_get(char filepath[FILE_MAX], size_t filepath_maxncpy)
 {
   BLI_path_join(filepath, filepath_maxncpy, BKE_tempdir_base(), "copybuffer_nodes.blend");
+}
+
+struct NodeClipboardProvenance {
+  std::string path;
+  uint64_t dev = 0;
+  uint64_t ino = 0;
+  int64_t mtime = 0;
+  int64_t size = 0;
+  uint32_t src_owner_uid = 0;
+  bool valid = false;
+  bool copied_by_agent = false;
+};
+
+static std::mutex g_node_clipboard_provenance_lock;
+static NodeClipboardProvenance g_node_clipboard_provenance;
+
+static bool node_clipboard_stat_match(const char *filepath,
+                                      const NodeClipboardProvenance &record)
+{
+  if (!record.valid || record.path != filepath) {
+    return false;
+  }
+  BLI_stat_t st = {};
+  if (BLI_stat(filepath, &st) != 0) {
+    return false;
+  }
+  return uint64_t(st.st_dev) == record.dev && uint64_t(st.st_ino) == record.ino &&
+         int64_t(st.st_mtime) == record.mtime && int64_t(st.st_size) == record.size;
+}
+
+static ID *node_tree_owner_id(bNodeTree &tree)
+{
+  if (tree.owner_id != nullptr) {
+    return tree.owner_id;
+  }
+  if (tree.id.flag & ID_FLAG_EMBEDDED_DATA) {
+    if (ID *owner = BKE_id_owner_get(&tree.id)) {
+      return owner;
+    }
+  }
+  return &tree.id;
 }
 
 static bool node_can_copy(const bNode &node, const bNodeTree &tree, const char **disabled_hint)
@@ -155,6 +201,27 @@ static int node_copy_local(bNodeTree &from_tree,
   for (bNode *new_node : node_map.values()) {
     /* Update multi input socket indices in case all connected nodes weren't copied. */
     update_multi_input_indices_for_removed_links(*new_node);
+  }
+
+  /* OP1-05: Propagate CompositorNodeOutputFile directory provenance across node copies. */
+  const ID *from_owner = node_tree_owner_id(from_tree);
+  const ID *to_owner = node_tree_owner_id(to_tree);
+  if (from_owner != nullptr && to_owner != nullptr) {
+    for (bNode *new_node : node_map.values()) {
+      if (new_node->type_legacy == CMP_NODE_OUTPUT_FILE && new_node->storage != nullptr) {
+        const auto *file_out = static_cast<const NodeCompositorFileOutput *>(new_node->storage);
+        BLI_angelo_propagate_property_provenance(from_owner->session_uid,
+                                                 to_owner->session_uid,
+                                                 "CompositorNodeOutputFile",
+                                                 "directory",
+                                                 file_out->directory);
+        BLI_angelo_propagate_property_provenance(from_owner->session_uid,
+                                                 to_owner->session_uid,
+                                                 "CompositorNodeOutputFile",
+                                                 "base_path",
+                                                 file_out->directory);
+      }
+    }
   }
 
   return node_map.size();
@@ -324,6 +391,24 @@ static wmOperatorStatus node_clipboard_copy_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   };
 
+  /* OP1-05: Record source owner and agent-origin state for copybuffer_nodes.blend so
+   * clipboard paste cannot launder CompositorNodeOutputFile paths into a person-owned tree. */
+  const ID *src_owner = node_tree_owner_id(*node_tree);
+  const uint32_t src_owner_uid = src_owner != nullptr ? src_owner->session_uid : 0;
+  {
+    BLI_stat_t st = {};
+    const bool stat_ok = BLI_stat(filepath, &st) == 0;
+    std::lock_guard<std::mutex> guard(g_node_clipboard_provenance_lock);
+    g_node_clipboard_provenance.path = filepath;
+    g_node_clipboard_provenance.dev = stat_ok ? uint64_t(st.st_dev) : 0;
+    g_node_clipboard_provenance.ino = stat_ok ? uint64_t(st.st_ino) : 0;
+    g_node_clipboard_provenance.mtime = stat_ok ? int64_t(st.st_mtime) : 0;
+    g_node_clipboard_provenance.size = stat_ok ? int64_t(st.st_size) : 0;
+    g_node_clipboard_provenance.src_owner_uid = src_owner_uid;
+    g_node_clipboard_provenance.valid = stat_ok;
+    g_node_clipboard_provenance.copied_by_agent = BLI_angelo_agent_origin_active();
+  }
+
   BKE_reportf(op->reports, RPT_INFO, "Copied %d selected node(s)", num_copied);
   return OPERATOR_FINISHED;
 }
@@ -443,10 +528,38 @@ static wmOperatorStatus node_clipboard_paste_exec(bContext *C, wmOperator *op)
   const bool snap_to_grid = CTX_data_scene(C)->toolsettings->snap_flag_node & SCE_SNAP;
   const int num_copied = node_copy_local(
       *from_tree, *snode->edittree, false, true, offset, snap_to_grid, op->reports);
-  if (num_copied == 0) {
-    /* Note: we don't return OPERATOR_CANCELLED here although the copy fails to avoid corrupting
-     * the undo stack after merging two bmains. */
-  };
+  if (num_copied > 0) {
+    uint32_t src_owner_uid = 0;
+    bool force_taint = BLI_angelo_agent_origin_active() || BLI_angelo_file_script_wrote(filepath);
+    {
+      std::lock_guard<std::mutex> guard(g_node_clipboard_provenance_lock);
+      if (node_clipboard_stat_match(filepath, g_node_clipboard_provenance)) {
+        src_owner_uid = g_node_clipboard_provenance.src_owner_uid;
+        force_taint = force_taint || g_node_clipboard_provenance.copied_by_agent;
+      }
+    }
+    if (force_taint || src_owner_uid != 0) {
+      if (const ID *to_owner = node_tree_owner_id(*snode->edittree)) {
+        for (const bNode &node : from_tree->nodes) {
+          if (node.type_legacy == CMP_NODE_OUTPUT_FILE && node.storage != nullptr) {
+            const auto *file_out = static_cast<const NodeCompositorFileOutput *>(node.storage);
+            BLI_angelo_propagate_property_provenance(src_owner_uid,
+                                                     to_owner->session_uid,
+                                                     "CompositorNodeOutputFile",
+                                                     "directory",
+                                                     file_out->directory,
+                                                     force_taint);
+            BLI_angelo_propagate_property_provenance(src_owner_uid,
+                                                     to_owner->session_uid,
+                                                     "CompositorNodeOutputFile",
+                                                     "base_path",
+                                                     file_out->directory,
+                                                     force_taint);
+          }
+        }
+      }
+    }
+  }
   BKE_id_delete(bmain_dst, &from_tree->id);
 
   BKE_main_ensure_invariants(*bmain_dst);

@@ -4,10 +4,7 @@
 
 from .refusal_codes import RefusalError, refusal_code, refusal_details
 
-import contextlib
-import io
-import threading
-import time
+import contextlib, io, threading, time  # noqa: E401
 from itertools import islice
 import bpy
 
@@ -312,6 +309,9 @@ class BlenderExecutor:
         if name == "angelo_scene_settings":
             from . import scene_settings
             return scene_settings.execute(self.window, arguments)
+        if name == "angelo_coach_guide":   # Read-only 3D viewport guide overlay (zero .blend mutation).
+            from . import learn_guide_presets
+            return learn_guide_presets.execute_tool(self.window, arguments)
         if name in SCENE_NAMES:
             from . import scene_queries
             result = scene_queries.execute(self.window,name,arguments)
@@ -390,20 +390,20 @@ class BlenderExecutor:
                 return sculpt.execute(self.window, area, region, name, arguments, self.observation_store)
             if name == "angelo_execute_python":
                 from . import (ensure_deferred_registered, fab_browser_verdict, material_display_sync, script_after,
-                               script_errors, script_mesh_check, script_prepare)
+                               script_errors, script_mesh_check, script_prepare, write_roots)
                 ensure_deferred_registered(catch_errors=True)
                 output, mode = LimitedOutput(), bpy.context.mode
                 point = script_errors.restore_point(bpy, self.window)   # One Undo step holding the whole file as it is now.
                 from .script_kit import ScriptKit
                 kit = ScriptKit(bpy, scene)   # Exact solids, cuts and self-checks; the host reads kit.checks.
                 namespace = script_prepare.namespace(bpy, scene, kit)
-                # Full Python privileges, disclosed in every approval; only the reviewed-script approval gate calls here.
                 watch = script_errors.watch_history(bpy, point)  # Undo, Redo or a load inside the script.
                 prepared = script_prepare.Prepared(bpy, self.window.view_layer)   # Parent-inverse statements read fresh matrices.
                 observe = script_after.Observing(bpy, self._prior, output)   # Names it assigns, Booleans it applies.
                 display = material_display_sync.ScriptPass(bpy)   # Solid view of what it makes or edits, in its own step.
                 try:
                     from .grant_guard import agent_script   # The one signal that agent code runs; Fab's check after.
+                    write_roots.refresh_for_studio(bpy, getattr(self, "studio_context", None))
                     with fab_browser_verdict.after_scripts(), contextlib.redirect_stdout(output), \
                             contextlib.redirect_stderr(output), observe, agent_script():
                         confinement, read = run_confined(   # Compiled by Angelo's rewrite; read back while confined.

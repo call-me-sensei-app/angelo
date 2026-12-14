@@ -38,10 +38,12 @@
 #include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_meta_types.h"
+#include "DNA_modifier_types.h"
 #include "DNA_movieclip_types.h"
 #include "DNA_nla_types.h"
 #include "DNA_object_fluidsim_types.h"
 #include "DNA_object_types.h"
+#include "DNA_pointcache_types.h"
 #include "DNA_pointcloud_types.h"
 #include "DNA_rigidbody_types.h"
 #include "DNA_scene_types.h"
@@ -49,6 +51,7 @@
 #include "DNA_view3d_types.h"
 
 #include "BLI_bounds.hh"
+#include "BLI_fileops.hh"
 #include "BLI_kdtree.hh"
 #include "BLI_linklist.hh"
 #include "BLI_listbase.hh"
@@ -1537,6 +1540,96 @@ static ParticleSystem *object_copy_modifier_particle_system_ensure(Main *bmain,
   return psys_dst;
 }
 
+static void angelo_propagate_object_ptcaches_provenance(const Object *ob_src, Object *ob_dst)
+{
+  if (ob_src == nullptr || ob_dst == nullptr) {
+    return;
+  }
+  const uint32_t src_uid = ob_src->id.session_uid;
+  const uint32_t dst_uid = ob_dst->id.session_uid;
+  ListBaseT<PTCacheID> pidlist = {nullptr, nullptr};
+  BKE_ptcache_ids_from_object(&pidlist, ob_dst, nullptr, 0);
+  for (const PTCacheID &pid : pidlist) {
+    if (pid.cache != nullptr) {
+      BLI_angelo_propagate_property_provenance(
+          src_uid, dst_uid, "PointCache", "filepath", pid.cache->path);
+    }
+    if (pid.ptcaches != nullptr) {
+      for (const PointCache &pc : *pid.ptcaches) {
+        BLI_angelo_propagate_property_provenance(
+            src_uid, dst_uid, "PointCache", "filepath", pc.path);
+      }
+    }
+  }
+  BLI_freelistN(&pidlist);
+}
+
+static void angelo_propagate_modifier_provenance(const Object *ob_src,
+                                                 Object *ob_dst,
+                                                 const ModifierData *md)
+{
+  if (ob_src == nullptr || ob_dst == nullptr || md == nullptr) {
+    return;
+  }
+  const uint32_t src_uid = ob_src->id.session_uid;
+  const uint32_t dst_uid = ob_dst->id.session_uid;
+  switch (md->type) {
+    case eModifierType_Fluid: {
+      const auto *fmd = reinterpret_cast<const FluidModifierData *>(md);
+      if (fmd->domain != nullptr) {
+        BLI_angelo_propagate_property_provenance(
+            src_uid, dst_uid, "FluidDomainSettings", "cache_directory", fmd->domain->cache_directory);
+      }
+      break;
+    }
+    case eModifierType_MeshCache: {
+      const auto *mcmd = reinterpret_cast<const MeshCacheModifierData *>(md);
+      BLI_angelo_propagate_property_provenance(
+          src_uid, dst_uid, "MeshCacheModifier", "filepath", mcmd->filepath);
+      break;
+    }
+    case eModifierType_Ocean: {
+      const auto *omd = reinterpret_cast<const OceanModifierData *>(md);
+      BLI_angelo_propagate_property_provenance(
+          src_uid, dst_uid, "OceanModifier", "filepath", omd->cachepath);
+      break;
+    }
+    case eModifierType_Nodes: {
+      const auto *nmd = reinterpret_cast<const NodesModifierData *>(md);
+      BLI_angelo_propagate_property_provenance(
+          src_uid, dst_uid, "NodesModifier", "bake_directory", nmd->bake_directory);
+      for (int i = 0; i < nmd->bakes_num; ++i) {
+        BLI_angelo_propagate_property_provenance(
+            src_uid, dst_uid, "NodesModifierBake", "directory", nmd->bakes[i].directory);
+      }
+      break;
+    }
+    case eModifierType_DynamicPaint: {
+      const auto *dpmd = reinterpret_cast<const DynamicPaintModifierData *>(md);
+      if (dpmd->canvas != nullptr) {
+        for (const DynamicPaintSurface &surface : dpmd->canvas->surfaces) {
+          BLI_angelo_propagate_property_provenance(src_uid,
+                                                   dst_uid,
+                                                   "DynamicPaintSurface",
+                                                   "image_output_path",
+                                                   surface.image_output_path);
+          if (surface.pointcache != nullptr) {
+            BLI_angelo_propagate_property_provenance(
+                src_uid, dst_uid, "PointCache", "filepath", surface.pointcache->path);
+          }
+          for (const PointCache &pc : surface.ptcaches) {
+            BLI_angelo_propagate_property_provenance(
+                src_uid, dst_uid, "PointCache", "filepath", pc.path);
+          }
+        }
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 ModifierData *BKE_object_copy_modifier(Main *bmain,
                                        const Scene *scene,
                                        Object *ob_dst,
@@ -1639,6 +1732,11 @@ ModifierData *BKE_object_copy_modifier(Main *bmain,
     BKE_modifiers_persistent_uid_init(*ob_dst, *md_dst);
   }
 
+  if (md_dst != nullptr) {
+    angelo_propagate_modifier_provenance(ob_src, ob_dst, md_dst);
+    angelo_propagate_object_ptcaches_provenance(ob_src, ob_dst);
+  }
+
   return md_dst;
 }
 
@@ -1673,6 +1771,11 @@ bool BKE_object_modifier_stack_copy(Object *ob_dst,
   /* It is mandatory that this happens after copying modifiers, as it will update their `psys`
    * pointers accordingly. */
   BKE_object_copy_particlesystems(ob_dst, ob_src, flag_subdata);
+
+  for (const ModifierData &md_dst : ob_dst->modifiers) {
+    angelo_propagate_modifier_provenance(ob_src, ob_dst, &md_dst);
+  }
+  angelo_propagate_object_ptcaches_provenance(ob_src, ob_dst);
 
   return true;
 }
@@ -2925,31 +3028,60 @@ void BKE_object_rot_to_mat3(const Object *ob, float mat[3][3], bool use_drot)
   if (ob->rotmode > 0) {
     /* Euler rotations
      * (will cause gimbal lock, but this can be alleviated a bit with rotation orders). */
+    const bool zero_rot = (ob->rot[0] == 0.0f && ob->rot[1] == 0.0f && ob->rot[2] == 0.0f);
+    const bool apply_drot = use_drot &&
+                            (ob->drot[0] != 0.0f || ob->drot[1] != 0.0f || ob->drot[2] != 0.0f);
+    if (zero_rot) {
+      if (apply_drot) {
+        eulO_to_mat3(mat, ob->drot, ob->rotmode);
+      }
+      else {
+        unit_m3(mat);
+      }
+      return;
+    }
+    if (!apply_drot) {
+      eulO_to_mat3(mat, ob->rot, ob->rotmode);
+      return;
+    }
     eulO_to_mat3(rmat, ob->rot, ob->rotmode);
     eulO_to_mat3(dmat, ob->drot, ob->rotmode);
+    mul_m3_m3m3(mat, dmat, rmat);
+    return;
   }
   else if (ob->rotmode == ROT_MODE_AXISANGLE) {
     /* axis-angle - not really that great for 3D-changing orientations */
+    const bool apply_drot = use_drot && (ob->drotAngle != 0.0f);
+    if (!apply_drot) {
+      axis_angle_to_mat3(mat, ob->rotAxis, ob->rotAngle);
+      return;
+    }
     axis_angle_to_mat3(rmat, ob->rotAxis, ob->rotAngle);
     axis_angle_to_mat3(dmat, ob->drotAxis, ob->drotAngle);
+    mul_m3_m3m3(mat, dmat, rmat);
+    return;
   }
   else {
-    /* Quaternions are normalized before use to eliminate scaling issues. */
+    /* Quaternions are normalized before use to eliminate scaling issues.
+     * Note that `normalize_qt` maps `(0, 0, 0, 0)` (and underflowing `dw * dw == 0`) to
+     * `(0, 1, 0, 0)` (180-deg X rotation), not identity, so only skip `dquat` when `dw * dw > 0`
+     * and finite. */
     float tquat[4];
-
+    const float dw = ob->dquat[0];
+    const bool identity_dquat = (ob->dquat[1] == 0.0f && ob->dquat[2] == 0.0f &&
+                                 ob->dquat[3] == 0.0f && (dw * dw) > 0.0f && std::isfinite(dw));
+    const bool apply_drot = use_drot && !identity_dquat;
     normalize_qt_qt(tquat, ob->quat);
+    if (!apply_drot) {
+      quat_to_mat3(mat, tquat);
+      return;
+    }
     quat_to_mat3(rmat, tquat);
 
     normalize_qt_qt(tquat, ob->dquat);
     quat_to_mat3(dmat, tquat);
-  }
-
-  /* combine these rotations */
-  if (use_drot) {
     mul_m3_m3m3(mat, dmat, rmat);
-  }
-  else {
-    copy_m3_m3(mat, rmat);
+    return;
   }
 }
 
@@ -3121,15 +3253,30 @@ void BKE_object_tfm_copy(Object *object_dst, const Object *object_src)
 
 void BKE_object_to_mat3(const Object *ob, float r_mat[3][3]) /* no parent */
 {
-  float smat[3][3];
-  float rmat[3][3];
+  const float sx = ob->scale[0] * ob->dscale[0];
+  const float sy = ob->scale[1] * ob->dscale[1];
+  const float sz = ob->scale[2] * ob->dscale[2];
 
-  /* Scale. */
-  BKE_object_scale_to_mat3(ob, smat);
+  if (ob->rotmode > 0 && ob->rot[0] == 0.0f && ob->rot[1] == 0.0f && ob->rot[2] == 0.0f &&
+      ob->drot[0] == 0.0f && ob->drot[1] == 0.0f && ob->drot[2] == 0.0f)
+  {
+    r_mat[0][0] = sx;
+    r_mat[0][1] = 0.0f;
+    r_mat[0][2] = 0.0f;
+    r_mat[1][0] = 0.0f;
+    r_mat[1][1] = sy;
+    r_mat[1][2] = 0.0f;
+    r_mat[2][0] = 0.0f;
+    r_mat[2][1] = 0.0f;
+    r_mat[2][2] = sz;
+    return;
+  }
 
-  /* Rotation. */
-  BKE_object_rot_to_mat3(ob, rmat, true);
-  mul_m3_m3m3(r_mat, rmat, smat);
+  /* Rotation, then right-multiply by diagonal scale (scales each column). */
+  BKE_object_rot_to_mat3(ob, r_mat, true);
+  mul_v3_fl(r_mat[0], sx);
+  mul_v3_fl(r_mat[1], sy);
+  mul_v3_fl(r_mat[2], sz);
 }
 
 void BKE_object_to_mat4(const Object *ob, float r_mat[4][4])
@@ -4616,7 +4763,9 @@ const Mesh *BKE_object_get_mesh_deform_eval(const Object *object)
   }
   const auto *component = geometry_set->get_component<GeometryComponentEditData>();
   if (!component) {
-    return nullptr;
+    /* Unmodified object-mode meshes omit GeometryComponentEditData because the deform mesh is
+     * identical to the evaluated mesh component (edit mode always creates EditData). */
+    return geometry_set->get_mesh();
   }
   const MeshEditHints *edit_hints = component->mesh_edit_hints_.get();
   if (!edit_hints) {

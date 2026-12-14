@@ -110,6 +110,9 @@ class Instance : public DrawEngine {
   int default_empty_material_index_ = -1;
 
   const char *hair_buffer_overflow_error_ = nullptr;
+  bool retained_sync_active_ = false;
+  bool has_non_mesh_sync_ = false;
+  bool synced_while_finished_ = false;
 
   int append_or_lookup_material(const Material &material)
   {
@@ -197,11 +200,41 @@ class Instance : public DrawEngine {
     anti_aliasing_ps_.sync(scene_state_, resources_);
 
     hair_buffer_overflow_error_ = nullptr;
+    retained_sync_active_ = false;
+    has_non_mesh_sync_ = false;
+    synced_while_finished_ = scene_state_.render_finished;
+  }
+
+  bool can_retain_sync(bool /*camera_changed*/) const final
+  {
+    return !in_image_render_loop_ && hair_buffer_overflow_error_ == nullptr &&
+           !volume_ps_.is_active() && !has_non_mesh_sync_ && !scene_state_.draw_dof &&
+           !synced_while_finished_;
+  }
+
+  bool can_delta_sync_transforms(Span<Object *> moved_objects,
+                                 bool camera_changed,
+                                 bool & /*r_needs_prev_bounds*/) const final
+  {
+    return can_retain_sync(camera_changed) && shadow_ps_.can_delta_sync_transforms(moved_objects);
+  }
+
+  void retained_sync_view(Manager & /*manager*/) final
+  {
+    retained_sync_active_ = true;
+    anti_aliasing_ps_.update_sample(scene_state_);
+  }
+
+  void delta_sync_transforms(Span<Object *> moved_objects, Manager & /*manager*/) final
+  {
+    retained_sync_active_ = true;
+    shadow_ps_.delta_sync_transforms(moved_objects);
+    anti_aliasing_ps_.update_sample(scene_state_);
   }
 
   void end_sync() final
   {
-    resources_.material_buf.push_update();
+    resources_.material_buf.push_update_used();
     opaque_ps_.end_sync();
     transparent_ps_.end_sync();
     transparent_depth_ps_.end_sync();
@@ -267,6 +300,7 @@ class Instance : public DrawEngine {
 
     if (is_object_data_visible) {
       if (object_state.sculpt_pbvh) {
+        has_non_mesh_sync_ = true;
         ResourceHandleRange handle = manager.unique_handle_for_sculpt(ob_ref);
         this->sculpt_sync(manager, ob_ref, handle, object_state);
         emitter_handle = handle;
@@ -277,12 +311,15 @@ class Instance : public DrawEngine {
         emitter_handle = handle;
       }
       else if (ob->type == OB_POINTCLOUD) {
+        has_non_mesh_sync_ = true;
         this->pointcloud_sync(manager, ob_ref, object_state);
       }
       else if (ob->type == OB_CURVES) {
+        has_non_mesh_sync_ = true;
         this->curves_sync(manager, ob_ref, object_state);
       }
       else if (ob->type == OB_VOLUME) {
+        has_non_mesh_sync_ = true;
         if (scene_state_.shading.type != OB_WIRE) {
           volume_ps_.object_sync_volume(manager,
                                         resources_,
@@ -306,6 +343,7 @@ class Instance : public DrawEngine {
         const int draw_as = (part->draw_as == PART_DRAW_REND) ? part->ren_as : part->draw_as;
 
         if (draw_as == PART_DRAW_PATH) {
+          has_non_mesh_sync_ = true;
           this->hair_sync(manager, ob_ref, emitter_handle, object_state, psys, &md);
         }
       }
@@ -624,8 +662,12 @@ class Instance : public DrawEngine {
       return;
     }
 
-    const bool want_reuse_visibility = in_image_render_loop_ && scene_state_.draw_aa &&
-                                       scene_state_.samples_len > 1;
+    const bool want_reuse_visibility =
+        scene_state_.draw_aa && scene_state_.samples_len > 1 &&
+        (in_image_render_loop_ ||
+         (!draw_ctx->is_scene_render() &&
+          (scene_state_.sample == 0 ||
+           (retained_sync_active_ && manager.is_view_visibility_valid(view_)))));
     const bool reuse_visibility = anti_aliasing_ps_.setup_view(
         view_, scene_state_, want_reuse_visibility);
 

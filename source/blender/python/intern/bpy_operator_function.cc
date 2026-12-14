@@ -316,7 +316,15 @@ static std::optional<wmOperatorStatus> bpy_op_fn_call_impl(const char *opname,
     PointerRNA ptr = WM_operator_properties_create_ptr(ot);
     WM_operator_properties_sanitize(&ptr, false);
 
-    if (kw && PyDict_Size(kw)) {
+    /* Unconditionally denied operators (programs, installs, preferences, grants) fail on their
+     * operator id before converting path arguments, so e.g. wm.path_open(filepath='/tmp') reports
+     * the operator refusal rather than a path refusal. */
+    if (const char *refusal = BPY_angelo_guard_operator_id_refusal(ot)) {
+      BPY_angelo_guard_raise(refusal, opname_as_py(opname, opname_buf));
+      error_val = -1;
+    }
+
+    if (error_val == 0 && kw && PyDict_Size(kw)) {
       error_val = pyrna_pydict_to_props(
           &ptr, kw, false, "Converting py args to operator properties:");
     }

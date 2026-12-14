@@ -71,8 +71,8 @@ class ToolNameTests(unittest.TestCase):
         # angelo_app_feature (46), angelo_skeleton_check (47), angelo_game_ready_check (48), the engine
         # preflight's two tools (49), the two engine link tools (50), angelo_download (55), angelo_plan (59) and
         # angelo_context_folder (60), angelo_context_folder_write (61), angelo_attachment_file (63),
-        # angelo_engine_export (66) and angelo_rig_hand_grab (67).
-        self.assertEqual(len(TOOL_MAP), 93)
+        # angelo_engine_export (66), angelo_rig_hand_grab (67) and angelo_coach_guide (68).
+        self.assertEqual(len(TOOL_MAP), 94)
         self.assertTrue(all(name.startswith("angelo_") for name in TOOL_MAP))
         # Toolset 16 added angelo_apply_recipe after the rename (toolset 15);
         # toolset 17 added the capabilities lookup of deferred plan schemas;
@@ -120,8 +120,9 @@ class ToolNameTests(unittest.TestCase):
         # node_maps (long_jobs.rst, "Lighting maps", "Node maps"); 65 lets angelo_engine_fix take clip_outside_range
         # (engine_preflight.rst), 66 adds the deferred angelo_engine_export (engine_export.rst); 67 (2.3.0) integrates
         # semantic selectors, object_align, mesh_boolean, PIPE, patterns, spatial checks, anime toolkit, hand_grab_prop
-        # (+ angelo_rig_hand_grab), shape key toolkit, FLESH modifier, and anim_layer.
-        self.assertEqual((TOOLSET_VERSION, RENAMED_TOOLSET), (67, 15))
+        # (+ angelo_rig_hand_grab), shape key toolkit, FLESH modifier, and anim_layer; 68 (2.4.0) adds deferred
+        # angelo_coach_guide, clothing refit, and stylized hair toolkit kinds.
+        self.assertEqual((TOOLSET_VERSION, RENAMED_TOOLSET), (68, 15))
 
     def test_pre_rename_names_are_readable_but_never_executable(self):
         for name in TOOL_MAP:

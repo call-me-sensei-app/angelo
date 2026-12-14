@@ -24,6 +24,7 @@
 
 #  include "DNA_mask_types.h"
 
+#  include "BLI_fileops.hh"
 #  include "BLI_listbase.hh"
 #  include "BLI_path_utils.hh"
 #  include "BLI_string.hh"
@@ -272,6 +273,7 @@ static Strip *rna_Strips_new_image(ID *id,
   char dirpath[FILE_MAX], filename[FILE_MAXFILE];
   BLI_path_split_dir_file(file, dirpath, sizeof(dirpath), filename, sizeof(filename));
   seq::add_image_set_directory(strip, dirpath);
+  BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_ImageStrip, "directory");
   seq::add_image_load_file(scene, strip, 0, filename);
   seq::add_image_init_alpha_mode(bmain, scene, strip);
 
@@ -333,6 +335,9 @@ static Strip *rna_Strips_new_movie(ID *id,
   float fps_old = scene->r.frs_sec / scene->r.frs_sec_base;
 
   Strip *strip = seq::add_movie_strip(bmain, scene, seqbase, &load_data);
+  if (strip != nullptr) {
+    BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_MovieStrip, "filepath");
+  }
 
   if (!STREQ(vt_old, scene->view_settings.view_transform)) {
     BKE_reportf(reports,
@@ -409,6 +414,7 @@ static Strip *rna_Strips_new_sound(ID *id,
     BKE_report(reports, RPT_ERROR, "Unable to open sound file");
     return nullptr;
   }
+  BLI_angelo_note_native_property_set(scene->id.session_uid, RNA_SoundStrip, "sound");
 
   DEG_relations_tag_update(bmain);
   DEG_id_tag_update(&scene->id, ID_RECALC_SEQUENCER_STRIPS);

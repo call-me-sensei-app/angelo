@@ -241,13 +241,15 @@ def write(path, header, arrays):
     return stem
 
 
-TIE = 0.1   # Children whose direction is this close (cosine) to the best one's share the bone's tail.
+TIE = 0.04   # Children whose direction is this close (cosine) to the best one's share the bone's tail.
+LEAF_ALIGN = math.cos(math.radians(30.0))   # Leaf-only children (eyes, jaw) bent farther off incoming don't steer the tail.
 
 
 def _tail_children(clip, j, children):
     """The children a joint's bone points at (its tail is their mean head): the one continuing the parent's direction
-    (a spine into the neck, a hand into its middle finger) with any that tie with it (a head between its two eyes),
-    or for the root the child with the most joints below it (the spine, not a leg)."""
+    (a spine into the neck, a hand into its middle finger) with any that tie with it, or for the root the child with
+    the most joints below it (the spine, not a leg). A joint whose only children are leaves angled off its incoming
+    axis (a head's eyes and jaw) extends along its own incoming axis instead of pitching forward."""
     kids = children[j]
     if len(kids) <= 1:
         return kids
@@ -259,6 +261,8 @@ def _tail_children(clip, j, children):
     incoming = clip.offsets[j] / (np.linalg.norm(clip.offsets[j]) or 1.0)
     score = {k: float(incoming @ (clip.offsets[k] / (np.linalg.norm(clip.offsets[k]) or 1.0))) for k in kids}
     best = max(score.values())
+    if all(not children[k] for k in kids) and best < LEAF_ALIGN:
+        return []
     return [k for k in kids if score[k] >= best - TIE]
 
 
@@ -349,6 +353,21 @@ def _source_steps(clip, name, collection, scene_fps, start_frame):
         rig_pose_write.write(obj, desired, frame=start_frame + t * step, keys=keys)
         yield
     yield from keys.flush_steps()
+    if clip.contacts is not None and clip.contact_joints:
+        runs = {}
+        for col, jname in enumerate(clip.contact_joints):
+            flags = np.asarray(clip.contacts[:, col], dtype=bool)
+            segs, s0 = [], None
+            for idx, on in enumerate(list(flags) + [False]):
+                if on and s0 is None:
+                    s0 = idx
+                elif not on and s0 is not None:
+                    segs.append([s0, idx - 1])
+                    s0 = None
+            runs[jname] = segs
+        data["angelo_clip_contacts"] = json.dumps({
+            "fps": float(clip.fps), "scene_fps": float(scene_fps), "start": float(start_frame),
+            "frames": int(clip.frames), "joints": runs})
     return obj
 
 

@@ -106,6 +106,22 @@ class WorkerShowsItTranslatedTests(unittest.TestCase):
     def test_every_support_code_has_one_reason(self):
         self.assertEqual(len(worker_reasons.BY_SUPPORT), len(worker_reasons.SUPPORT))
         self.assertEqual(worker_reasons.SUPPORT[worker_reasons.NO_CONNECTION], "WRK-NO-CONNECTION")
+        self.assertEqual(worker_reasons.SUPPORT[worker_reasons.DENY_READ], "WRK-DENY-READ")
+
+    def test_deny_read_refusal_translates_with_wrk_deny_read(self):
+        failure = self.ask({"type": "Refused", "message": "raw lead message", "support": "WRK-DENY-READ"})
+        self.assertIn("support code WRK-DENY-READ", str(failure))
+        self.assertIn(worker_reasons.DENY_READ, str(failure))
+        self.assertEqual(failure.i18n[1]["code"], "WRK-DENY-READ")
+
+    def test_runtime_service_maps_policy_deny_read_refusal_to_wrk_deny_read(self):
+        from angelo_agent import policy_deny_read
+        chat = SimpleNamespace(provider_id="codex", connection_id="c1", mode="codex_subscription", api_key="")
+        svc = runtime_service.RuntimeService(chats=lambda session: chat, worker_pid=-31)
+        with mock.patch.object(svc, "launch", side_effect=policy_deny_read.DenyReadRefused("unreadable org policy")):
+            with self.assertRaises(runtime_service.Refused) as caught:
+                svc.handle({"op": "runtime.launch", "session": SESSION})
+        self.assertEqual(caught.exception.support, "WRK-DENY-READ")
 
 
 def setUpModule():   # Journal reads run inline here, as each pump asks; the reader thread has its own tests.

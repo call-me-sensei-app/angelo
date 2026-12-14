@@ -93,11 +93,15 @@ void BlenderSync::reset(blender::Main &b_data, blender::Scene &b_scene)
    * reset is also used during viewport navigation. */
   this->b_data = &b_data;
   this->b_scene = &b_scene;
+  transform_only_eligible_ = false;
+  transform_only_objects_.clear();
 }
 
 void BlenderSync::tag_update()
 {
   has_updates_ = true;
+  transform_only_eligible_ = false;
+  transform_only_objects_.clear();
 }
 
 void BlenderSync::set_bake_target(blender::Object &b_object, blender::Depsgraph &b_depsgraph)
@@ -109,6 +113,8 @@ void BlenderSync::set_bake_target(blender::Object &b_object, blender::Depsgraph 
    * depsgraph is compared too, so a new bake's object at a freed one's address still syncs. */
   if (b_bake_target != &b_object || b_bake_depsgraph != &b_depsgraph) {
     has_updates_ = true;
+    transform_only_eligible_ = false;
+    transform_only_objects_.clear();
   }
   b_bake_target = &b_object;
   b_bake_depsgraph = &b_depsgraph;
@@ -125,6 +131,14 @@ void BlenderSync::sync_recalc(blender::Depsgraph &b_depsgraph,
    * so we can do it later on if doing it immediate is not suitable. */
   blender::Object *b_dicing_camera_object = get_dicing_camera_object(b_v3d, b_rv3d);
   bool dicing_camera_updated = false;
+
+  if (transform_only_depsgraph_ != &b_depsgraph) {
+    if (!transform_only_objects_.empty()) {
+      transform_only_eligible_ = false;
+      transform_only_objects_.clear();
+    }
+    transform_only_depsgraph_ = &b_depsgraph;
+  }
 
   /* Iterate over all IDs in this depsgraph. */
   blender::DEGIDIterData deg_iter_data{};
@@ -148,10 +162,12 @@ void BlenderSync::sync_recalc(blender::Depsgraph &b_depsgraph,
 
     /* Material */
     if (b_id->id_type() == blender::ID_MA) {
+      transform_only_eligible_ = false;
       shader_map.set_recalc(b_id);
     }
     /* Light */
     else if (b_id->id_type() == blender::ID_LA) {
+      transform_only_eligible_ = false;
       shader_map.set_recalc(b_id);
       geometry_map.set_recalc(b_id);
     }
@@ -182,6 +198,24 @@ void BlenderSync::sync_recalc(blender::Depsgraph &b_depsgraph,
                                                *b_ob, preview, use_adaptive_subdivision) !=
                                            Mesh::SUBDIVISION_NONE;
 
+          /* Wave 2: check strict transform-only fast-lane eligibility for this object. */
+          const bool has_geonode_instances =
+              (b_ob->runtime && b_ob->runtime->geometry_set_eval &&
+               b_ob->runtime->geometry_set_eval->has_instances());
+          const bool pure_transform_only =
+              transform_only_eligible_ && (b_id->recalc == blender::ID_RECALC_TRANSFORM) &&
+              !updated_geometry && !updated_shading && !use_adaptive_subdiv &&
+              ((b_ob->transflag & blender::OB_DUPLI) == 0) && !has_geonode_instances &&
+              (b_ob->type == blender::OB_MESH) && (b_dicing_camera_object != b_ob) &&
+              b_ob->particlesystem.is_empty() &&
+              (instance_geometries_by_object.find(b_ob) == instance_geometries_by_object.end());
+          if (pure_transform_only) {
+            transform_only_objects_.insert(b_ob);
+          }
+          else {
+            transform_only_eligible_ = false;
+          }
+
           /* Need to recompute geometry if the geometry changed, or the transform changed
            * and using adaptive subdivision. */
           if (updated_geometry || (updated_transform && use_adaptive_subdiv)) {
@@ -208,6 +242,7 @@ void BlenderSync::sync_recalc(blender::Depsgraph &b_depsgraph,
         }
         /* Light */
         else if (is_light) {
+          transform_only_eligible_ = false;
           if (updated_transform || updated_shading) {
             object_map.set_recalc(b_ob);
             geometry_map.set_recalc(b_ob);
@@ -219,19 +254,26 @@ void BlenderSync::sync_recalc(blender::Depsgraph &b_depsgraph,
         }
       }
       else if (object_is_camera(*b_ob)) {
+        transform_only_eligible_ = false;
         shader_map.set_recalc(b_ob);
+      }
+      else {
+        transform_only_eligible_ = false;
       }
 
       if (b_dicing_camera_object == b_ob) {
+        transform_only_eligible_ = false;
         dicing_camera_updated = true;
       }
     }
     /* Mesh */
     else if (b_id->id_type() == blender::ID_ME) {
+      transform_only_eligible_ = false;
       geometry_map.set_recalc(b_id);
     }
     /* World */
     else if (b_id->id_type() == blender::ID_WO) {
+      transform_only_eligible_ = false;
       const blender::World *b_world = blender::id_cast<blender::World *>(b_id);
       if (world_map == b_world) {
         world_recalc = true;
@@ -240,17 +282,23 @@ void BlenderSync::sync_recalc(blender::Depsgraph &b_depsgraph,
     }
     /* Scene */
     else if (b_id->id_type() == blender::ID_SCE) {
+      transform_only_eligible_ = false;
       shader_map.set_recalc(b_id);
     }
     /* Volume */
     else if (b_id->id_type() == blender::ID_VO) {
+      transform_only_eligible_ = false;
       geometry_map.set_recalc(b_id);
     }
     /* Camera */
     else if (b_id->id_type() == blender::ID_CA) {
+      transform_only_eligible_ = false;
       if (b_dicing_camera_object && b_dicing_camera_object->data == b_id) {
         dicing_camera_updated = true;
       }
+    }
+    else {
+      transform_only_eligible_ = false;
     }
   }
   ITER_END;
@@ -280,6 +328,7 @@ void BlenderSync::sync_recalc(blender::Depsgraph &b_depsgraph,
         dicing_prop_changed)
     {
       has_updates_ = true;
+      transform_only_eligible_ = false;
 
       for (const pair<const GeometryKey, Geometry *> &iter : geometry_map.key_to_scene_data()) {
         Geometry *geom = iter.second;
@@ -299,9 +348,13 @@ void BlenderSync::sync_recalc(blender::Depsgraph &b_depsgraph,
     if (viewport_parameters.shader_modified(new_viewport_parameters)) {
       world_recalc = true;
       has_updates_ = true;
+      transform_only_eligible_ = false;
     }
 
-    has_updates_ |= viewport_parameters.modified(new_viewport_parameters);
+    if (viewport_parameters.modified(new_viewport_parameters)) {
+      has_updates_ = true;
+      transform_only_eligible_ = false;
+    }
   }
 }
 
@@ -328,6 +381,55 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
   if (!has_updates_ && !auto_refresh_update) {
     return;
   }
+
+  /* Wave 2 O(K) transform-only sync fast-lane: when every update since the last full sync was a
+   * pure transform edit on already-synced instanced meshes (no motion blur, no culling, no bake,
+   * no shader/geometry/view/frame changes), patch ONLY those K Objects' transforms directly. */
+  if (has_synced_once_ && transform_only_eligible_ && !transform_only_objects_.empty() &&
+      transform_only_depsgraph_ == &b_depsgraph && !frame_update && !auto_refresh_update &&
+      !b_bake_target && !shader_map.has_recalc() && !geometry_map.has_recalc() &&
+      !particle_system_map.has_recalc() && !world_recalc &&
+      scene->need_motion() == Scene::MOTION_NONE && scene->bvh != nullptr)
+  {
+    blender::PointerRNA scene_rna_ptr = RNA_id_pointer_create(&b_scene->id);
+    blender::PointerRNA cscene = RNA_pointer_get(&scene_rna_ptr, "cycles");
+    const bool use_culling = (b_scene->r.mode & blender::R_SIMPLIFY) != 0 &&
+                             (get_boolean(cscene, "use_camera_cull") ||
+                              get_boolean(cscene, "use_distance_cull"));
+    if (!use_culling) {
+      vector<pair<Object *, Transform>> updates;
+      updates.reserve(transform_only_objects_.size());
+      bool all_ok = true;
+      for (blender::Object *b_ob : transform_only_objects_) {
+        const ObjectKey key(b_ob, nullptr, b_ob, false);
+        Object *ob = object_map.find(key);
+        if (ob == nullptr || ob->get_geometry() == nullptr || ob->get_geometry()->is_light() ||
+            ob->get_geometry()->is_volume() || !ob->get_geometry()->is_instanced() ||
+            object_has_particle_hair(b_ob))
+        {
+          all_ok = false;
+          break;
+        }
+        updates.emplace_back(ob, get_transform(b_ob->object_to_world()));
+      }
+      if (all_ok) {
+        for (const auto &[ob, tfm] : updates) {
+          if (!ob->tfm_equals(tfm)) {
+            ob->set_tfm(tfm);
+            ob->tag_update(scene);
+          }
+        }
+        object_map.clear_recalc();
+        transform_only_objects_.clear();
+        has_updates_ = false;
+        return;
+      }
+    }
+  }
+
+  transform_only_objects_.clear();
+  transform_only_eligible_ = false;
+  transform_only_depsgraph_ = &b_depsgraph;
 
   const scoped_timer timer;
 
@@ -357,6 +459,9 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
   LOG_INFO << "Total time spent synchronizing data: " << timer.get_time();
 
   has_updates_ = false;
+  has_synced_once_ = true;
+  transform_only_eligible_ = true;
+  transform_only_objects_.clear();
 }
 
 /* Integrator */

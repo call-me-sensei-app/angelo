@@ -200,7 +200,14 @@ class ContractTests(unittest.TestCase):
         self.assertIn(NAME, DEFERRED_TOOLS)
         self.assertNotIn(NAME, {tool["name"] for tool in dynamic_tools()})   # Never by voice.
         self.assertNotIn(NAME, BOUNDED_MUTATIONS)
-        self.assertIn(NAME, external_clients.NEVER_FOR_APPS)   # The chat's own files.
+        # 2.4.0: external apps may import pictures/models from human-granted context folders ({path, folder?}),
+        # while chat {reference} ids stay refused up front (EXTERNAL_REFERENCE_REFUSED).
+        self.assertNotIn(NAME, external_clients.NEVER_FOR_APPS)
+        external = SimpleNamespace(external_client="claude-code", state={"id": "attach-chat", "messages": []})
+        refusal = attachment_file._up_front(external, str(uuid.uuid4()))
+        self.assertIsNotNone(refusal)
+        self.assertEqual(refusal["error"], attachment_file.EXTERNAL_REFERENCE_REFUSED)
+        self.assertEqual(refusal["error_code"], "UNSUPPORTED")
         self.assertIn(NAME, codex_plan.IN_TURN_ONLY)   # Its image or objects are what the next script uses.
         self.assertIn(NAME, request_path.NOT_TYPED)
         chat = SimpleNamespace(state={"id": "attach-chat"})

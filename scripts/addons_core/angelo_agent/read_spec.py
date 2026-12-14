@@ -34,12 +34,9 @@ READ_TOOLS = [
     {
         "name": "angelo_read_data",
         "description": (
-            "Read one data path of the open document, read-only and without approval: a struct's properties with "
-            "current values, a page of a collection (names; node socket and modifier input identifiers), or one "
-            "property with its enum choices. Covers add-on settings (Cycles). Nothing is called or evaluated. Up "
-            "to 64 rows (default 32) and 12,000 characters per call; truncated gives next_offset. File paths, "
-            "scripts, driver expressions and socket text are withheld. A wrong name returns found=false with the "
-            "valid names."),
+            "Read one open-doc data path (read-only, no approval/eval): struct props/values, collection page "
+            "(names, socket/modifier IDs) or enum choices (incl. add-ons). Max 64 rows (default 32)/12k chars; "
+            "next_offset paginates. Paths/scripts/drivers/socket text withheld; bad names give found=false + valid names."),
         "inputSchema": {"type": "object", "properties": {
             "path": {"type": "string", "maxLength": MAX_PATH_CHARS,
                      "description": 'From scene or data (bpy.data): .name, [index], ["name"] only, e.g. '
@@ -52,13 +49,10 @@ READ_TOOLS = [
     {
         "name": "angelo_blend_file",
         "description": (
-            "Summarize a .blend as a file, read-only and without approval. No file: the open file's datablock "
-            "counts by type with unused (zero-user) data, linked libraries, external files as packed, present or "
-            "missing, and unresolved references. file (a .blend path relative to the selected file workspace; no "
-            "link escapes): that file's datablock names and counts, without opening or linking it. list pages one "
-            "part: a datablock type (meshes ...) or UNUSED, FILES, LIBRARIES, UNRESOLVED. Up to 64 rows a page "
-            "(default 32). Files are named workspace-relative or by base name, never absolutely. An unreadable "
-            "file returns readable=false."),
+            "Summarize .blend file (read-only, no approval). Omit file: open file datablock counts, unused data, "
+            "libraries, external files (packed/present/missing), unresolved refs. With workspace-relative file "
+            "(no link escapes): datablock names/counts without opening. list pages a datablock type or "
+            "UNUSED/FILES/LIBRARIES/UNRESOLVED (max 64 rows, default 32; relative/base paths; unreadable->readable=false)."),
         "inputSchema": {"type": "object", "properties": {
             "file": {"type": "string", "maxLength": MAX_FILE_CHARS},
             "list": {"type": "string", "maxLength": MAX_LIST_CHARS},

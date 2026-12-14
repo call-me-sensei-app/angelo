@@ -268,13 +268,13 @@ class ReleaseLabelTests(unittest.TestCase):
 
     def test_the_shipped_notes_quote_uv_layout_as_the_plus_menu_row_shows_it(self):
         """The + -> Model row draws "UV Layout" through ``iface_`` (null); F3 shows the operator's label. In Spanish they
-        differ (Organización de UV / Disposición UV), so a newest note bound to Operator would quote the wrong one."""
+        differ (Organización de UV / Disposición UV), so a shipped note bound to Operator would quote the wrong one."""
         notes = json.loads((ROOT / release_labels.NOTES).read_text(encoding="utf-8"))
-        newest = release_labels.note_lines(notes)[0][1]
+        shipped = [line for _, lines in release_labels.note_lines(notes) for line in lines]
         table, cats = release_labels.load_table(ROOT), release_labels.Catalogues(ROOT)
         menu, f3 = (cats.resolve("es", "UV Layout", context).text for context in (None, "Operator"))
         self.assertNotEqual(menu, f3, "the case this guards: the two lookups differ in Spanish")
-        quoting = [line for line in newest if any(item[0] == "UV Layout" and item[1] is not False
+        quoting = [line for line in shipped if any(item[0] == "UV Layout" and item[1] is not False
                                                    for item in table.get(line, ()))]
         self.assertTrue(quoting)
         for line in quoting:

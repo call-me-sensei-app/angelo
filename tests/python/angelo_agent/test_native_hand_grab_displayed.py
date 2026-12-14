@@ -754,7 +754,8 @@ class RouteTests(unittest.TestCase):
         return SimpleNamespace(name=name, modifiers=[SimpleNamespace(name=n, type=t, show_viewport=v,
                                                                      particle_system=ps, node_group=None)
                                                      for n, t, v, ps in mods], particle_systems=list(systems),
-                               as_pointer=lambda: id(extra) + hash(name), **extra)
+                               as_pointer=lambda: id(extra) + hash(name),
+                               session_uid=id(extra) + hash(name), **extra)
 
     def test_read_only_predicts_the_armature_reading_the_mesh_and_non_geometric_modifiers_after_it(self):
         armature = ("Armature", "ARMATURE", True, None)
@@ -794,7 +795,8 @@ class RouteTests(unittest.TestCase):
                 with self.subTest(kind=kind):
                     self.assertEqual(HDS.staged_blocker([self._obj(("It", kind, True, None))])[1].name, "It")
         node = lambda idname, tree=None: SimpleNamespace(bl_idname=idname, node_tree=tree)
-        group = lambda *nodes: SimpleNamespace(nodes=list(nodes), as_pointer=lambda: id(nodes))
+        group = lambda *nodes: SimpleNamespace(nodes=list(nodes), as_pointer=lambda: id(nodes),
+                                               session_uid=suite_isolation.next_session_uid())
         nested = group(node("GeometryNodeGroup", group(node("GeometryNodeSimulationOutput"))))
         for tree, kept in ((nested, True), (group(node("GeometryNodeBake")), True),
                            (group(node("GeometryNodeSubdivideMesh")), False)):

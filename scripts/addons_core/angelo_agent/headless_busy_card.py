@@ -125,7 +125,7 @@ class BusyCard(kit.BaseCard):
             margin = 10 * b.s   # Only a state that would leave the region's bottom moves up, as far as it must.
             top_y = min(max((region_h + asked) / 2, b.height() + margin), region_h - margin)
             placed = b.place((region_w - b.width) / 2, top_y, True, (region_w, region_h))
-            backdrop = ("scrim", (0, 0, region_w, region_h), self.backdrop, 0)   # Nothing of this launch shows.
+            backdrop = ("screen", ("shape", (0, 0, region_w, region_h), self.backdrop, 0))   # RTL-exempt opaque backdrop.
             placed.ops.insert(0, backdrop)
             return placed
         asking = kit.fit(lambda size: plan(size, ASK), region_w, region_h, scale)

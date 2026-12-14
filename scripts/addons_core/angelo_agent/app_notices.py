@@ -51,7 +51,9 @@ def ready():
     from . import director, input_policy, intro, ui
     windows = live_windows.windows(bpy.context.window_manager, temporary=False)
     welcome_pending = not (intro.seen() or product_env.flag("DISABLE_INTRO"))   # First launch: the welcome comes first.
-    if not windows or welcome_pending or intro.is_open() or intro._timer is not None:
+    startup_done = getattr(intro, "startup_done", None)
+    if not windows or welcome_pending or intro.is_open() or intro._timer is not None or (
+            callable(startup_done) and not startup_done()):
         return False
     if director._timer is not None or ui._layout_timer is not None:
         return False

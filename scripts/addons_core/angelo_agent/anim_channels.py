@@ -119,13 +119,105 @@ def layer_plays(layer, soloed):
             and (getattr(layer, "solo", False) or not soloed))
 
 
-def curve_plays(curve):
-    """Whether an F-Curve is evaluated (native is_fcurve_evaluatable): a path, not muted, and not empty by Blender's
-    own test (``FCurve.is_empty``: no keys, no sampled points, no modifier that generates values)."""
+def curve_resolves(owner, curve):
+    """Whether ``curve``'s RNA path and array index resolve to an animatable target on ``owner``
+    (``BKE_animsys_rna_path_resolve`` in ``anim_sys.cc``)."""
+    resolve = getattr(owner, "path_resolve", None)
+    if not callable(resolve):
+        return True   # Minimal host-test stand-in without path_resolve.
+    path = getattr(curve, "data_path", None)
+    if path is None:
+        return True
+    if not path:
+        return False
+    index = int(getattr(curve, "array_index", 0))
+    try:
+        try:
+            raw = resolve(path, False)
+        except TypeError:
+            raw = resolve(path)
+    except (ValueError, KeyError, IndexError, AttributeError):
+        return False
+    kind = type(raw).__name__
+    if kind in ("bpy_prop", "bpy_prop_array"):
+        clean = path.rstrip(".")
+        holder = getattr(raw, "data", None)
+        bl_rna = getattr(holder, "bl_rna", None)
+        prop, sub_index = None, None
+        if bl_rna is not None:
+            from .rna_fields import property_declarations
+            decls = property_declarations(bl_rna)
+            if not clean.endswith("]"):
+                prop = decls.get(clean.rsplit(".", 1)[-1])
+            else:
+                import re
+                m_str = re.search(r'\[(["\'])((?:(?!\1)[^\\]|\\.)*)\1\]$', clean)
+                if m_str is not None:
+                    key = re.sub(r"\\(.)", r"\1", m_str.group(2))
+                    prop = decls.get(key)
+                else:
+                    m_idx = re.search(r'\[(-?\d+)\]$', clean)
+                    if m_idx is not None:
+                        base = clean[:m_idx.start()].rstrip(".")
+                        prop = decls.get(base.rsplit(".", 1)[-1])
+                        sub_index = int(m_idx.group(1))
+        if prop is not None:
+            prop_type = getattr(prop, "type", None)
+            if prop_type is not None and prop_type not in ("BOOLEAN", "INT", "FLOAT", "ENUM"):
+                return False
+            if not prop.is_animatable:
+                return False
+            if getattr(prop, "is_array", False):
+                check_idx = sub_index if sub_index is not None else index
+                return 0 <= check_idx < prop.array_length
+            return True
+        if kind == "bpy_prop_array":
+            length = len(raw)
+            return 0 <= index < length and isinstance(raw[0], (bool, int, float))
+        try:
+            val = resolve(path)
+        except (ValueError, KeyError, IndexError, AttributeError):
+            return False
+        if isinstance(val, (bool, int, float)):
+            return True
+        raw_rna = getattr(raw, "bl_rna", None) or getattr(raw, "rna_type", None)
+        return (isinstance(val, str) and getattr(raw_rna, "type", None) == "ENUM"
+                and bool(getattr(raw_rna, "is_animatable", True)))
+    if hasattr(owner, "bl_rna"):
+        return False   # Real Blender animatable targets always resolve to bpy_prop / bpy_prop_array above.
+    if isinstance(raw, (bool, int, float)):
+        return True
+    if raw is None or isinstance(raw, (str, bytes, dict)) or hasattr(raw, "bl_rna") or kind == "bpy_prop_collection":
+        return False
+    if hasattr(raw, "__len__") and hasattr(raw, "__getitem__"):
+        return 0 <= index < len(raw) and isinstance(raw[index], (bool, int, float))
+    return False
+
+
+def curve_plays(curve, owner=None):
+    """Whether an F-Curve is evaluated (native is_fcurve_evaluatable + BKE_animsys_rna_path_resolve): a non-blank
+    path, not muted, not empty by Blender's own test (``FCurve.is_empty``: no keys, no sampled points, no modifier
+    that generates values), and (when ``owner`` is supplied) resolvable to an animatable target on ``owner``."""
+    path = getattr(curve, "data_path", None)
+    if path is not None and not path:
+        return False
+    if getattr(curve, "mute", False):
+        return False
+    if not getattr(curve, "is_valid", True):
+        return False
+    group = getattr(curve, "group", None)
+    if group is not None and getattr(group, "mute", False):
+        return False
     empty = getattr(curve, "is_empty", None)
     if empty is None:   # A stand-in without Blender's test.
-        empty = not (len(curve.keyframe_points) or len(getattr(curve, "modifiers", ())))
-    return bool(curve.data_path) and not getattr(curve, "mute", False) and not empty
+        kpts = getattr(curve, "keyframe_points", None)
+        if kpts is not None:
+            empty = not (len(kpts) or len(getattr(curve, "modifiers", ())) or len(getattr(curve, "sampled_points", ())))
+        else:
+            empty = False
+    if empty:
+        return False
+    return True if owner is None else curve_resolves(owner, curve)
 
 
 def every_curve(action, slot):
@@ -153,7 +245,7 @@ def action_editable(action):
 SILENT = "the bottom layer does not play"   # layered_refusal's answer when only the bottom layer is wrong.
 
 
-def layered_refusal(action, slot):
+def layered_refusal(action, slot, owner=None):
     """Why absolute values written into ``action``'s bottom layer for ``slot`` would not play as written, or None when
     they would: the bottom layer plays and no other playing layer has an evaluated F-Curve for the slot. The bottom
     layer is taken whole (its mix mode and influence aside), so with nothing above it playing its values are the
@@ -163,7 +255,10 @@ def layered_refusal(action, slot):
         return None
     soloed = solo_set(layers)
     others = [layer.name for layer in layers[1:] if slot is not None and layer_plays(layer, soloed) and any(
-        curve_plays(curve) for curve in getattr(layer_bag(layer, slot), "fcurves", ()))]
+        curve_plays(curve, owner)
+        for strip in getattr(layer, "strips", ())
+        for bag in (strip.channelbag(slot),) if bag is not None
+        for curve in bag.fcurves)]
     if layer_plays(layers[0], soloed) and not others:
         return None
     if not layer_plays(layers[0], soloed) and not others:
@@ -175,10 +270,10 @@ def absolute_refusal(owner):
     """``layered_refusal`` for ``owner``'s assigned Action and slot (None without an Action)."""
     animation = getattr(owner, "animation_data", None)
     action = getattr(animation, "action", None)
-    return layered_refusal(action, getattr(animation, "action_slot", None)) if action is not None else None
+    return layered_refusal(action, getattr(animation, "action_slot", None), owner=owner) if action is not None else None
 
 
-def absolute_check(action, slot):
+def absolute_check(action, slot, owner=None):
     """Refuse writing absolute values into ``action`` for ``slot`` (a bake, a held pose, constant rest keys): a
     linked or overridden Action (``ACTION_LINKED``: the keys would be lost on reload), or one whose bottom layer is not
     all that plays (``ACTION_LAYERED``). A writer of several Actions checks them all before its first write."""
@@ -187,7 +282,7 @@ def absolute_check(action, slot):
     if not action_editable(action):
         raise AnimationError("ACTION_LINKED", "%s is linked or overridden, so keys written into it would be lost "
                              "on reload; make it local first" % action.name[:64], details={"action": action.name[:64]})
-    reason = layered_refusal(action, slot)
+    reason = layered_refusal(action, slot, owner=owner)
     if reason == SILENT:
         raise AnimationError("ACTION_LAYERED", "%s's bottom layer is muted or has no influence, so absolute keys "
                              "written into it would not play; unmute it or raise its influence first"
@@ -234,7 +329,7 @@ def absolute_channelbag(owner, ensure=False, slot=None):
     a writer is about to assign (its admission checked before anything is written), else the assigned one."""
     animation = getattr(owner, "animation_data", None)
     slot = slot if slot is not None else getattr(animation, "action_slot", None)
-    absolute_check(getattr(animation, "action", None), slot)
+    absolute_check(getattr(animation, "action", None), slot, owner=owner)
     return bottom_channelbag(owner, ensure, slot)
 
 

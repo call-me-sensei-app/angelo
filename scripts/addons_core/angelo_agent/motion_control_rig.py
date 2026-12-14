@@ -281,8 +281,10 @@ def _height(rig, roles):
 
 
 def _driven_transform(rig, bone):
+    from . import rig_twist_pose
     prefix = 'pose.bones["%s"].' % bpy.utils.escape_identifier(bone)
-    return any(d.data_path.startswith(prefix) for d in (rig.animation_data.drivers if rig.animation_data else ()))
+    return any(d.data_path.startswith(prefix) and not rig_twist_pose.is_ours(rig, data_path=d.data_path)
+               for d in (rig.animation_data.drivers if rig.animation_data else ()))
 
 
 def _ancestors(rig, bone):
@@ -344,6 +346,7 @@ def _moved(base, moved, bone, height):
 
 
 def _find(rig, roles, modes, driven):
+    from .motion_control_limbs import auto_follow, free_control, plane_control_steps
     height = _height(rig, roles)
     deform = set(roles.values())
     evaluated = _evaluate(rig)
@@ -367,9 +370,10 @@ def _find(rig, roles, modes, driven):
             unsupported.append(role)   # Placed by IK: the chain step below gives it its plane control.
             continue
         bone, parent_role = roles[role], _parent_role(role, roles)
+        if role in OPTIONAL and auto_follow(rig, bone):
+            continue
         closure = [(n, d) for n, d in _closure(evaluated, bone)[0]
-                   if not rig.pose.bones[n].constraints and rig.pose.bones[n].custom_shape is not None
-                   and n not in deform and not _driven_transform(rig, n)]
+                   if n not in deform and free_control(rig, n, _driven_transform)]
         if role not in driven:   # A deforming bone that follows its own keys is its own control.
             closure.insert(0, (bone, 0))
         targets = end_targets.get(role, set())   # An IK limb's hand or foot: its handle moves the IK target.
@@ -402,8 +406,7 @@ def _find(rig, roles, modes, driven):
     # so in IK mode it is the rig's root, in FK mode the torso).
     common = None   # Only a control every body bone depends on can carry them all.
     for name in deform:
-        deps = {n for n, _ in _closure(evaluated, name)[0] if not rig.pose.bones[n].constraints
-                and rig.pose.bones[n].custom_shape is not None and not _driven_transform(rig, n)}
+        deps = {n for n, _ in _closure(evaluated, name)[0] if free_control(rig, n, _driven_transform)}
         common = deps if common is None else common & deps
     candidates = sorted(common or ())
     probe_ = _Perturb(rig, set(candidates) | deform)
@@ -421,7 +424,6 @@ def _find(rig, roles, modes, driven):
     travel = deepest[0] if deepest else None
     if travel is None:
         unsupported.append("Hips (travel)")
-    from .motion_control_limbs import plane_control_steps
     chains, positioned = {}, set()
     for upper, lower, end in ik_limbs:   # Its plane control; the end's control is placed, not only turned.
         if end in handles:

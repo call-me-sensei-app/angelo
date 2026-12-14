@@ -73,6 +73,8 @@ def main():
     escapes_writers.run_all(run, check, PLAIN)
     import escapes_writers_data   # Round 3: the data a path is built from decides (names, suffixes, saves, MUST-E).
     escapes_writers_data.run_all(run, check, PLAIN)
+    from confinement_startup_writers import exercise
+    exercise(run, check, document)
 
 
 try:

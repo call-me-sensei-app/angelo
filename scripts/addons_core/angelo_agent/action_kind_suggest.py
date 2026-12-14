@@ -45,8 +45,12 @@ def score(asked, kind, named=None):
     family = 0.0
     if named:
         limit = max(3, TELLING_SHARE * named["*"])
-        rare = [named[word] for word in common if 0 < named.get(word, 0) <= limit]
-        family = max((0.55 + 0.35 / count for count in rare), default=0.0)
+        rare = [
+            0.55 + 0.35 / named[word] + (0.05 if k.startswith(word + "_") else 0.0)
+            for word in common
+            if 0 < named.get(word, 0) <= limit
+        ]
+        family = max(rare, default=0.0)
     return max(difflib.SequenceMatcher(None, a, k).ratio(), overlap, family)
 
 

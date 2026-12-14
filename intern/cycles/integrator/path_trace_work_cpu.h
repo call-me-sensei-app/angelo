@@ -11,6 +11,7 @@
 
 #include "integrator/path_trace_work.h"
 
+#include "util/tbb.h"
 #include "util/vector.h"
 
 CCL_NAMESPACE_BEGIN
@@ -73,11 +74,15 @@ class PathTraceWorkCPU : public PathTraceWork {
  protected:
   /* Core path tracing routine. Renders given work time on the given queue. */
   void render_samples_full_pipeline(ThreadKernelGlobalsCPU *kernel_globals,
+                                    IntegratorStateCPU *integrator_states,
                                     const KernelWorkTile &work_tile,
                                     const int samples_num);
 
   /* CPU kernels. */
   const CPUKernels &kernels_;
+
+  /* Cached TBB arena reused across sample batches, display copies, and post-processing. */
+  tbb::task_arena local_arena_;
 
   /* Pointer to device-owned kernel globals which is suitable for concurrent access from multiple
    * threads. This allows dynamic updates to image_info when textures are loaded on demand. */

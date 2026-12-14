@@ -292,7 +292,8 @@ def read_probe(request):
         return value
     except urllib.error.HTTPError as error:
         error.close()
-        messages = {401: Text(n_("API key was rejected")),
+        qwen_401 = n_("API key was rejected. Qwen API uses the international (Singapore) endpoint (dashscope-intl.aliyuncs.com); mainland China keys won't work here")
+        messages = {401: Text(qwen_401 if "dashscope-intl.aliyuncs.com" in request.full_url else n_("API key was rejected")),
                     403: Text(n_("API key has insufficient permissions for this check")),
                     402: "Provider requires billing or credits", 404: "Provider check endpoint is unavailable",
                     429: "Provider rate limit reached; try the check again later"}
@@ -414,10 +415,10 @@ def check_connection(mode, api_key, transport=None):
                        True, models, tier_verified=tier_verified)
 
 
-def policy_refusal():
+def policy_refusal(group=None):
     """Why the managed policy forbids checking a personal key now, or None (``connection_access``)."""
     from . import connection_access
-    return connection_access.personal_refusal_now()
+    return connection_access.personal_refusal_now(group)
 
 
 class ApiConnections:
@@ -435,17 +436,16 @@ class ApiConnections:
         identity, mode = record["id"], record["mode"]
         if self.closed or identity in self.running:
             raise RuntimeError("A connection check is already running")
-        refusal = policy_refusal()
+        try:
+            refusal = policy_refusal(spec_for(mode)["group"])
+        except TypeError:
+            refusal = policy_refusal()
         if refusal is not None:
-            # A personal key the policy forbids is never sent to its provider, not even to check it (a saved key
-            # loading at start-up included): nothing outside the team's gateway is contacted.
-            self.invalidate(identity)
-            self.results[identity] = CheckResult("failed", refusal)
-            return
+            self.invalidate(identity); self.results[identity] = CheckResult("failed", refusal); return
         try:   # Binding, issuer and key-format checks run before any request; a refusal is this check's result.
             if bound_route is not None:
                 api_key = credential_binding.enforce_binding(
-                    api_key, bound_route, credential_binding.provider_route(mode), mode=mode)
+                    api_key, bound_route, credential_binding.record_route(record), mode=mode)
             else:
                 api_key = clean_key(api_key, mode)
         except ValueError as error:

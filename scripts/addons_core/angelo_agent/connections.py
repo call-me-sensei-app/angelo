@@ -31,6 +31,7 @@ FIELDS = ("id", "name", "provider", "method", "mode", "model", "reuse_native")
 FIELDS += ("group", "native_profile")
 FIELDS += ("key_from",)   # The connection whose API key this one uses (shared_keys), or None for its own key.
 FIELDS += ("extended_context_1m",)  # Opt-in 1M context window (default False: 400K efficiency cap for Claude & Codex).
+FIELDS += ("workspace_id", "region")  # Workspace-scoped provider metadata (e.g. Alibaba Model Studio; never a secret).
 READ_ATTEMPTS = 3          # Reads of the file while its signature keeps moving under them (``reload``).
 _UNSTABLE = ("unstable",)  # The signature of a read the file kept changing under: no stat's signature equals it.
 _added = threading.local()   # Active list collecting exact committed IDs inside ``capture_added()``.
@@ -106,6 +107,12 @@ def _parsed(raw):
             entry["native_profile"] = valid_profile_directory(record.get("native_profile"), identity, record["mode"])
             entry["key_from"] = _key_from(record.get("key_from"), identity)
             entry["extended_context_1m"] = (record.get("extended_context_1m") is True) and group == CODING
+            if spec_for(record["mode"]).get("workspace_host"):
+                from . import alibaba_models
+                entry["workspace_id"] = alibaba_models.clean_workspace_id(record.get("workspace_id"))
+                entry["region"] = alibaba_models.valid_region(record.get("region"))
+            else:
+                entry["workspace_id"], entry["region"] = None, None
             records[identity] = entry
         except (ValueError, TypeError, KeyError, AttributeError):
             continue
@@ -188,11 +195,12 @@ class ConnectionStore:
         self.reload()
         return True
 
-    def add(self, provider, method, name="", model="", reuse_native=False, group=CODING, extended_context_1m=False):
+    def add(self, provider, method, name="", model="", reuse_native=False, group=CODING, extended_context_1m=False,
+            workspace_id="", region=""):
         if method == TEAM:
             raise ValueError("Team connections come from signing in to an Angelo team; they are never stored")
-        refusal = managed_policy.personal_refusal(managed_policy.current(), True)
-        if refusal:  # AllowPersonalConnections off: no subscription or API key can be added.
+        refusal = managed_policy.personal_refusal(managed_policy.current(), True, group=group)
+        if refusal:  # AllowPersonalConnections / AllowPersonalMediaConnections off: no personal key can be added.
             raise ValueError(refusal)
         try:
             mode = MODE_BY_CONNECTION[(group, provider, method)]
@@ -204,6 +212,12 @@ class ConnectionStore:
                   "reuse_native": bool(reuse_native) and mode in MODES.values()}
         record["native_profile"], record["key_from"] = None, None
         record["extended_context_1m"] = (extended_context_1m is True) and group == CODING
+        if spec_for(mode).get("workspace_host"):
+            from . import alibaba_models
+            record["workspace_id"] = alibaba_models.clean_workspace_id(workspace_id)
+            record["region"] = alibaba_models.valid_region(region)
+        else:
+            record["workspace_id"], record["region"] = None, None
         self.records[record["id"]] = record
         if reuse_native:
             self.ignored_native_modes.discard(mode)

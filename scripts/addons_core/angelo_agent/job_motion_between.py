@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The MOTION job's in-between: fills the motion between two keyed frames with MotionBricks (doc/angelo/ai_motion.rst,
 "In-between"; ``job_motion_spec`` ``between``). Reads four context and four target poses onto SOMA, generates the gap,
-retargets (on control rigs: pose-seamed, baked with the person's action underneath, merged cleanly with rotation
-continuity at both joins, and verified through the rig's own solve at whole and affected fractional times), and keeps
-the original action."""
+retargets (on control rigs: pose-seamed, baked underneath, merged with rotation continuity, and verified through the
+rig's own solve at whole and affected fractional times), and keeps the original action."""
 
 import bpy
 import numpy as np
@@ -53,13 +52,14 @@ def skeleton():
 
 class BetweenRunner(MotionRunner):
     UNDO_STEP = "In-between"   # i18n: undo history entry, named in English as Blender's own are.
-    pinned = True   # The model works from the action's own poses: a changed action is refused, never re-read.
+    pinned, replaces_action = True, False   # The model works from the action's own poses: a changed action is refused.
 
     def admit(self):
         from . import motion_install, motion_runtime
         target = self.target
         name = admit_rig(target)
-        if target.animation_data is None or target.animation_data.action is None:
+        ad = target.animation_data
+        if ad is None or ad.action is None or getattr(ad, "action_slot", None) is None:
             raise refusal(NO_ACTION, "VALIDATION", name=name)
         self.name = name
         from .motion_between_control import refuse
@@ -87,8 +87,7 @@ class BetweenRunner(MotionRunner):
         return {"objects": [self.name], "between": list(self.request["between"])}
 
     def _copy_values(self):
-        """The copy works at the gap's first frame: every channel of the person's action as it plays there (its
-        switches included), so a control rig is worked out in the modes the gap plays in."""
+        """Copy starts at the gap's first frame (all playing channels, switches included)."""
         from . import motion_workspace
         return motion_workspace.values_at(self.target, self.request["between"][0])
 
@@ -107,8 +106,7 @@ class BetweenRunner(MotionRunner):
         from .motion_between_control import refuse
         refuse(self, None)   # Again before assignment: drivers changed while it waited (hardening r1 MUST 3).
         _refuse_nla(self.target, self.name)   # A strip added while it waited (hardening r4).
-        # An NLA track or constraint animation enabled while it waited: on a rig whose bones carry their keys (a
-        # control rig's animated constraint settings are its switches, refused at the rig stage when they change).
+        # Re-check NLA/constraint takeover for FK rigs (control-rig switches are checked at the rig stage).
         found = takes_over(self.target) if self.plan is None else None
         if found:
             raise refusal(TAKEOVER, "UNSUPPORTED", name=self.name, setting=found)
@@ -121,9 +119,8 @@ class BetweenRunner(MotionRunner):
         safety.keep(original, merged)   # The person can switch back to it; linked data never written.
 
     def _rig_steps(self):
-        """``MotionRunner._rig_steps`` evaluated at the gap's start frame (so ``copy.data``'s action plays in the gap's
-        starting mode during probing), then ``motion_between_control.refuse`` (drivers reading the scene; a control
-        rig's switches through the gap) or ``takes_over`` on FK rigs."""
+        """Run ``MotionRunner._rig_steps`` at the gap's start frame, then ``motion_between_control.refuse_steps`` or
+        ``takes_over`` on FK rigs."""
         scene = self.work.scene
         current, sub = scene.frame_current, scene.frame_subframe
         scene.frame_set(int(self.request["between"][0]))
@@ -142,9 +139,8 @@ class BetweenRunner(MotionRunner):
         return plan
 
     def _begin(self):
-        """With the rig stage running: poses read on a copy in the work scene, then the model asked."""
-        import os
-        import time
+        """Read poses on a work-scene copy and launch the motion worker."""
+        import os, time  # noqa: E401
         from . import motion_poses, motion_runtime
         from .motion_conditions import job_fps
         first, last = self.request["between"]
@@ -238,6 +234,10 @@ class BetweenRunner(MotionRunner):
                 control=self.plan is not None, seam=seam, underlay=under), 0.2, 0.8, 4 * (last - first + 1))
             seamed_desired = result.pop("desired", None)
             generated = result["action"]
+            fk_seamed = False
+            if self.plan is None and clip.contacts is not None:
+                from .motion_between_seam import fk_seam_steps
+                fk_seamed = yield from fk_seam_steps(copy, self.reader(), first, last, self.work)
             if self.plan is not None:   # Its switches play one value through the gap: only the controls merge.
                 _drop_switches(self.plan, copy)
                 from .motion_between_seam import played_steps
@@ -276,7 +276,7 @@ class BetweenRunner(MotionRunner):
                 raise refusal(LAYERED, "VALIDATION", name=self.name)
             bind_slot(reader.animation_data, merged, slot_handle)
             replaced, seam = yield from _replace_inside_steps(target, inside, first, last, unkeyed, carrier=reader,
-                                                              fade=self.plan is None, shifts=shifts)
+                                                              fade=self.plan is None and not fk_seamed, shifts=shifts)
         finally:
             if not timer_jobs.leaving():   # A load or quit frees this with the file: touch nothing then.
                 if copy.animation_data is not None:
@@ -324,25 +324,26 @@ class BetweenRunner(MotionRunner):
 
 
 def _refuse_nla(target, name):
-    """Refuse any NLA strip that can play beside the active action on ``target`` or its armature (A's effective NLA
-    rule, shared with ``motion_world``): muted, unsoloed stashes are admitted unless NLA itself is animated."""
+    """Refuse NLA strips that can play beside the active action (muted, unsoloed stashes & ``use_nla=False`` admitted)."""
     from .motion_revision import playback_owners
-    from .motion_world import nla_animated
+    from .motion_layers import nla_animated
     count = 0
     for owner in playback_owners(target):
-        ad = owner.animation_data
+        ad = getattr(owner, "animation_data", None)
         if ad is None:
             continue
-        if ad.use_tweak_mode:
+        if getattr(ad, "use_tweak_mode", False) or getattr(ad, "action_tweak_storage", None) is not None:
             raise refusal(NLA_TWEAK, "UNSUPPORTED", name=name)
         found = nla_animated(ad)
         if found:
             raise refusal(TAKEOVER, "UNSUPPORTED", name=name, setting=found)
-        for track in ad.nla_tracks:
-            if track.is_solo:
+        if not getattr(ad, "use_nla", True):
+            continue
+        for track in getattr(ad, "nla_tracks", ()):
+            if getattr(track, "is_solo", False):
                 raise refusal(NLA_SOLO, "UNSUPPORTED", name=name, track=track.name)
-            if not track.mute:
-                count += len(track.strips)
+            if not getattr(track, "mute", False):
+                count += len(getattr(track, "strips", ()))
     if count:
         raise refusal(NLA_STRIPS, "UNSUPPORTED", name=name, count=count)
 
@@ -381,23 +382,10 @@ def _ends_check(before, after, height):
             "ok": worst <= 0.02 * height}
 
 
-def _curves_inside(target, action, first, last):
-    """{(data_path, index): (group, [(frame, value)] strictly between ``first`` and ``last``, value at ``first``, value
-    at ``last``)} of ``action``'s curves on ``target``'s slot."""
-    from . import anim_channels
-    keep = target.animation_data.action
-    target.animation_data.action = action
-    try:
-        bag = anim_channels.channelbag(target)
-        out = {}
-        for curve in (bag.fcurves if bag is not None else ()):
-            points = [(k.co[0], k.co[1]) for k in curve.keyframe_points if first < k.co[0] < last]
-            if points:
-                out[(curve.data_path, curve.array_index)] = (curve.group.name if curve.group else "", points,
-                                                             curve.evaluate(first), curve.evaluate(last))
-        return out
-    finally:
-        target.animation_data.action = keep
+def _curves_inside(target, action, first, last, slot=None):
+    """{(data_path, index): (group, [(frame, value)] in (first, last), val_first, val_last)} on ``target``'s slot."""
+    from .motion_layers import read_curves_inside
+    return read_curves_inside(target, action, first, last, slot=slot)
 
 
 def _static(target, data_path, index, unkeyed):
@@ -418,16 +406,19 @@ def _replace_inside(target, inside, first, last, unkeyed, carrier=None, fade=Tru
 
 
 def _replace_inside_steps(target, inside, first, last, unkeyed, carrier=None, fade=True, per_step=2, shifts=None):
-    """Merge ``inside`` into the bottom layer of ``carrier``'s (or ``target``'s) action between ``first`` and ``last``,
-    preserving rotation continuity at both joins without changing exterior playback. Steps: yields every ``per_step``
-    curves so dense Actions never stall interaction. Returns (channels, max seam)."""
+    """Merge ``inside`` into the bottom layer of ``carrier``/``target`` between ``first`` and ``last``, preserving
+    rotation continuity and exterior playback, yielding every ``per_step`` curves. Returns (channels, max seam)."""
     import math
     from . import motion_seam
-    from .motion_layers import base_bag
+    from .motion_layers import base_bag, curve_plays, refuse_muted_base
     from .motion_seam_rotation import continuous_merge
     bag = base_bag(carrier or target, ensure=True)   # The bottom layer, whatever layer is active (motion_layers).
+    if bag is None:
+        raise ValueError("the character's action has no assigned slot; assign a slot before running In-between")
     curves = {(c.data_path, c.array_index): c for c in bag.fcurves}
-    own = {k: (curves[k].evaluate(first), curves[k].evaluate(last)) if k in curves
+    refuse_muted_base(bag, curves, inside)
+    own = {k: (curves[k].evaluate(first), curves[k].evaluate(last))
+           if k in curves and curve_plays(curves[k], target)
            else (_static(target, k[0], k[1], unkeyed),) * 2 for k in inside}
     turned, after_shift = continuous_merge(target, inside, own, first, last, fade_ends=fade)
     if shifts is not None:
@@ -453,6 +444,8 @@ def _replace_inside_steps(target, inside, first, last, unkeyed, carrier=None, fa
             if group:
                 found = bag.groups.get(group) if hasattr(bag.groups, "get") else None
                 curve.group = found or bag.groups.new(group)
+        elif getattr(curve, "is_empty", False):   # Empty Base curve holds static value outside the gap.
+            curve.extrapolation = 'CONSTANT'
         else:   # Its playback outside the gap kept exactly (motion_seam: r5 MUST 4).
             motion_seam.refuse_modifiers(curve)
             exterior = motion_seam.Exterior(curve, first, last)
@@ -464,8 +457,8 @@ def _replace_inside_steps(target, inside, first, last, unkeyed, carrier=None, fa
             curve.keyframe_points.remove(pts[idx], fast=True)
         for frame, value in ((first, mine_first), (last, end_value)):   # Both ends pinned to the character's own.
             curve.keyframe_points.insert(frame, value, options={'FAST'})
-        for frame, value in turned.get(key) or [(f, v + offset + d_start * (1.0 - (f - first) / span)
-                                                 + d_end * (f - first) / span) for f, v in points]:
+        for frame, value in turned.get(key) or [(f, v + offset + d_start * (1.0 - (u := (f - first) / span) * u * (3.0 - 2.0 * u))
+                                                 + d_end * (u * u * (3.0 - 2.0 * u))) for f, v in points]:
             pt = curve.keyframe_points.insert(frame, value, options={'FAST'})
             pt.interpolation = 'BEZIER'
             pt.handle_left_type = pt.handle_right_type = 'AUTO_CLAMPED'

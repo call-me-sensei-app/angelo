@@ -30,14 +30,13 @@ RESTORE_FAILED = n_("Couldn't restore this chat. The details are in the system c
 # long (``_write_owed``): the chat's next save takes it by itself, this is what makes the name durable at all.
 PENDING_INTERVAL = 0.5
 PENDING_SECONDS = 120
+_pending_timer_active = False
 
 
 def keep_sentence():
     """How long a deleted chat stays restorable, in the interface language.
 
-    ``plural_`` fills ``{count}`` from its own first argument: passing ``count=`` as well raised TypeError while the
-    Delete question was drawn, which took the row's Cancel/Delete buttons (and their hits) with it - the question
-    showed and could not be answered (2026-12-08).
+    ``plural_`` fills ``{count}`` from its first argument: passing ``count=`` as well raises TypeError.
     """
     return plural_(conversations.KEEP_DAYS, "It moves to Recently Deleted, where you can restore it for {count} day.",
                    "It moves to Recently Deleted, where you can restore it for {count} days.")
@@ -96,20 +95,31 @@ def rename(session_id, text):
 def _write_owed():
     """Write a name that waits for its chat's file from a timer, while one waits and for at most ``PENDING_SECONDS``:
     another live Angelo has the chat open or a worker writes it, and the chat's own file cannot be written until it
-    lets go. A timer never raises (``conversations.write_pending`` keeps what still waits)."""
+    lets go. Deduplicated so repeated renames do not stack timers, and never raises."""
     import time
 
-    import bpy
+    global _pending_timer_active
+    if _pending_timer_active:
+        return
+    _pending_timer_active = True
     started = time.monotonic()
 
     def _retry():
+        global _pending_timer_active
         try:
             conversations.write_pending()
         except Exception:   # noqa: BLE001 - a name is never worth a broken timer
+            _pending_timer_active = False
             return None
-        return PENDING_INTERVAL if conversations.owed() and time.monotonic() - started < PENDING_SECONDS else None
+        if conversations.owed() and time.monotonic() - started < PENDING_SECONDS:
+            return PENDING_INTERVAL
+        _pending_timer_active = False
+        return None
 
-    bpy.app.timers.register(_retry, first_interval=PENDING_INTERVAL)
+    try:
+        bpy.app.timers.register(_retry, first_interval=PENDING_INTERVAL)
+    except Exception:   # noqa: BLE001
+        _pending_timer_active = False
 
 
 def delete(session_id):

@@ -100,6 +100,7 @@ def _load_pixel_art_export(stack):
         ("angelo_agent.pixel_art_ui", pixel_art_ui_stub),
     ):
         sys.modules[key] = mod
+    sys.modules.pop("angelo_agent.pixel_art_export_io", None)
     sys.modules.pop("angelo_agent.pixel_art_export", None)
     px = importlib.import_module("angelo_agent.pixel_art_export")
     # Provide deterministic RGBA texels without Blender's native _angelo_texels C module.
@@ -521,18 +522,35 @@ class SiblingFiles(unittest.TestCase):
             self.assertTrue(self.png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertEqual(list(self.folder.glob("*.part")), [])
 
-    def test_sequential_publication_keeps_new_png_and_cleans_temporaries_when_palette_replace_fails(self):
-        """Option A (0190/0192): every PNG is staged and published exclusively (never visible before encoding finishes,
-        never overwriting an arrived file); when palette replacement fails after PNG publication (whether PNG was
-        existing or brand-new), the completed PNG stays, the old palette stays, zero .part temporaries remain,
-        shared_replace.on_refused names the held palette, and the operator reports BOTH that the PNG landed and which
-        output failed."""
+            # A palette failure under Windows stat semantics rolls the PNG back to its exact prior bytes.
+            prior_png = self.png.read_bytes()
+            prior_palette = self.palette.read_bytes()
+            real_replace = shared_replace.replace
+
+            def refuse_palette(source, target, *args, **kwargs):
+                if os.path.abspath(target) == os.path.abspath(self.palette):
+                    raise shared_replace.Refused(13, "fixture: held", target)
+                return real_replace(source, target, *args, **kwargs)
+
+            with mock.patch.object(shared_replace, "replace", side_effect=refuse_palette), \
+                    self.assertRaises(shared_replace.Refused) as raised:
+                px.export("Tiles", fake_image, str(self.png), 2, str(self.palette))
+            self.assertFalse(raised.exception.export_picture_saved)
+            self.assertEqual(self.png.read_bytes(), prior_png)
+            self.assertEqual(self.palette.read_bytes(), prior_palette)
+            self.assertEqual(list(self.folder.glob("*.part")), [])
+
+    def test_paired_rollback_restores_prior_files_and_guards_concurrent_edits(self):
+        """Paired rollback: every PNG is staged and published exclusively (never visible before encoding finishes,
+        never overwriting an arrived file); when palette publication fails after PNG publication, an overwritten PNG
+        is restored from its staged backup and a brand-new PNG is removed, zero .part temporaries remain,
+        shared_replace.on_refused names the held palette, and a concurrent second-actor edit at the PNG path is never
+        clobbered."""
         old_png = b"previous png bytes"
         old_palette = b"GIMP Palette\nName: Curated\nColumns: 8\n#\n"
         fake_image = SimpleNamespace(size=(2, 2))
-        real_replace = shared_replace.replace
 
-        def run_operator_refusal(px, with_png, fail_target, *, read_only=False):
+        def run_operator_refusal(px, fail_target, *, read_only=False):
             reports = []
             told = []
             props = Properties(filepath=str(self.png), write_palette=True, replace_palette=True)
@@ -569,19 +587,19 @@ class SiblingFiles(unittest.TestCase):
                 result = px.ANGELO_OT_pixel_art_export.execute(op, SimpleNamespace(active_object=fake_obj))
             return result, reports, told
 
-        # 1. Existing PNG + palette replace refused through operator: PNG lands, old palette stays, zero .part,
-        #    on_refused names the held .gpl, and operator reports both saved PNG and failed palette.
+        # 1. Existing PNG + existing palette refused through operator: PNG is rolled back to old_png,
+        #    old palette stays, zero .part remain, on_refused names the held .gpl, and operator does not claim Saved.
         self.png.write_bytes(old_png)
         self.palette.write_bytes(old_palette)
         with ExitStack() as stack:
             px = _load_pixel_art_export(stack)
-            result, reports, told = run_operator_refusal(px, True, self.palette)
+            result, reports, told = run_operator_refusal(px, self.palette)
             self.assertEqual(result, {"CANCELLED"})
             self.assertEqual([os.path.abspath(p) for p in told], [os.path.abspath(self.palette)])
-            self.assertTrue(any(lvl == {"ERROR"} and self.png.name in msg and self.palette.name in msg
-                                and "Saved" in msg for lvl, msg in reports), reports)
+            self.assertTrue(any(lvl == {"ERROR"} and self.palette.name in msg and "Saved" not in msg
+                                for lvl, msg in reports), reports)
             self.assertTrue(any(lvl == {"INFO"} and "System detail:" in msg for lvl, msg in reports), reports)
-            self.assertTrue(self.png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertEqual(self.png.read_bytes(), old_png)
             self.assertEqual(self.palette.read_bytes(), old_palette)
             self.assertEqual(list(self.folder.glob("*.part")), [])
 
@@ -589,10 +607,12 @@ class SiblingFiles(unittest.TestCase):
             approval_again = sibling_files.Confirmation((sibling_files.observe(self.palette),))
             self.assertEqual(px.export("Tiles", fake_image, str(self.png), 2, str(self.palette),
                                        replace=approval_again), (2, 2))
+            self.assertTrue(self.png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertIn("Name: Tiles", self.palette.read_text(encoding="utf-8"))
             self.assertEqual(list(self.folder.glob("*.part")), [])
 
-        # 2. Brand-new PNG: NEVER visible before _write_png finishes, AND kept after a later palette refusal!
+        # 2. Brand-new PNG + existing palette: NEVER visible before _write_png finishes, AND cleanly removed on
+        #    palette refusal so neither a stale PNG nor a .part file is left behind.
         self.png.unlink()
         self.palette.write_bytes(old_palette)
         with ExitStack() as stack:
@@ -605,18 +625,103 @@ class SiblingFiles(unittest.TestCase):
                 return orig_write_png(out, texels, scale)
 
             with mock.patch.object(px, "_write_png", side_effect=spy_write_png):
-                result, reports, told = run_operator_refusal(px, False, self.palette)
+                result, reports, told = run_operator_refusal(px, self.palette)
             self.assertEqual(visible_during_encode, [False], "fresh PNG must not exist before encoding finishes")
             self.assertEqual(result, {"CANCELLED"})
             self.assertEqual([os.path.abspath(p) for p in told], [os.path.abspath(self.palette)])
-            self.assertTrue(any(lvl == {"ERROR"} and self.png.name in msg and self.palette.name in msg
-                                and "Saved" in msg for lvl, msg in reports), reports)
-            self.assertTrue(self.png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"),
-                            "completed new PNG must stay after a later palette refusal")
+            self.assertTrue(any(lvl == {"ERROR"} and self.palette.name in msg and "Saved" not in msg
+                                for lvl, msg in reports), reports)
+            self.assertFalse(self.png.exists(), "brand-new PNG must be rolled back on palette refusal")
             self.assertEqual(self.palette.read_bytes(), old_palette)
             self.assertEqual(list(self.folder.glob("*.part")), [])
 
-        # 3. Fresh PNG race: a file arriving at the exclusive filesystem primitive itself (os.link on POSIX,
+        # 3. Brand-new PNG + brand-new palette: failure after PNG lands removes BOTH files cleanly.
+        self.palette.unlink()
+        with ExitStack() as stack:
+            px = _load_pixel_art_export(stack)
+            orig_publish = px._Output.publish
+
+            def fail_new_palette(output, also_verify=None):
+                if os.path.abspath(output.destination.path) == os.path.abspath(self.palette):
+                    self.assertTrue(self.png.exists())
+                    raise OSError(5, "fixture: palette publish failed", output.destination.path)
+                return orig_publish(output, also_verify=also_verify)
+
+            with mock.patch.object(px._Output, "publish", autospec=True, side_effect=fail_new_palette), \
+                    self.assertRaises(OSError) as raised:
+                px.export("Tiles", fake_image, str(self.png), 2, str(self.palette))
+            self.assertFalse(raised.exception.export_picture_saved)
+            self.assertEqual(os.path.abspath(raised.exception.export_failed_path), os.path.abspath(self.palette))
+        self.assertFalse(self.png.exists())
+        self.assertFalse(self.palette.exists())
+        self.assertEqual(list(self.folder.glob("*.part")), [])
+
+        # 4. Second-actor concurrency guard during rollback (overwrite and brand-new PNG):
+        #    if another actor changes tiles.png after it lands, rollback MUST NOT clobber or delete it.
+        for with_png in (True, False):
+            with self.subTest(concurrent_edit_with_png=with_png):
+                if with_png:
+                    self.png.write_bytes(old_png)
+                elif self.png.exists():
+                    self.png.unlink()
+                self.palette.write_bytes(old_palette)
+                with ExitStack() as stack:
+                    px = _load_pixel_art_export(stack)
+                    real_replace = shared_replace.replace
+
+                    def second_actor_then_refuse(source, target, *args, **kwargs):
+                        if os.path.abspath(target) == os.path.abspath(self.palette):
+                            interloper = self.folder / "interloper.png"
+                            interloper.write_bytes(b"second actor png")
+                            interloper.replace(self.png)
+                            raise shared_replace.Refused(13, "fixture: palette held", target)
+                        return real_replace(source, target, *args, **kwargs)
+
+                    approval = sibling_files.Confirmation((sibling_files.observe(self.palette),))
+                    with mock.patch.object(shared_replace, "replace", side_effect=second_actor_then_refuse), \
+                            self.assertRaises(px.RecoveryFailed) as raised:
+                        px.export("Tiles", fake_image, str(self.png), 2, str(self.palette), replace=approval)
+                    self.assertTrue(raised.exception.export_picture_saved)
+                    self.assertEqual(self.png.read_bytes(), b"second actor png")
+                    self.assertEqual(self.palette.read_bytes(), old_palette)
+                    leftovers = list(self.folder.glob("*.part"))
+                    if with_png:
+                        self.assertEqual(len(leftovers), 1)
+                        self.assertEqual(leftovers[0].read_bytes(), old_png)
+                        self.assertIn(str(leftovers[0]), raised.exception.paths)
+                        leftovers[0].unlink()
+                    else:
+                        self.assertEqual(leftovers, [])
+                    self.assertIn(str(self.png), raised.exception.paths)
+                    self.assertIn(str(self.palette), raised.exception.paths)
+
+        # 5. Cleanup warning when removing the backup .part fails after a successful paired export.
+        self.png.write_bytes(old_png)
+        self.palette.write_bytes(old_palette)
+        with ExitStack() as stack:
+            px = _load_pixel_art_export(stack)
+            warnings = []
+            real_remove = shared_replace.remove
+
+            def refuse_backup_cleanup(target, *args, **kwargs):
+                if str(target).endswith(".part"):
+                    raise OSError(13, "fixture: backup held", target)
+                return real_remove(target, *args, **kwargs)
+
+            approval = sibling_files.Confirmation((sibling_files.observe(self.palette),))
+            with mock.patch.object(shared_replace, "remove", side_effect=refuse_backup_cleanup):
+                size = px.export("Tiles", fake_image, str(self.png), 2, str(self.palette), replace=approval,
+                                 cleanup_warning=warnings.append)
+            self.assertEqual(size, (2, 2))
+            self.assertTrue(self.png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertIn("Name: Tiles", self.palette.read_text(encoding="utf-8"))
+            leftovers = list(self.folder.glob("*.part"))
+            self.assertEqual(len(leftovers), 1)
+            self.assertEqual(len(warnings), 1)
+            self.assertIn(str(leftovers[0]), warnings[0])
+            leftovers[0].unlink()
+
+        # 6. Fresh PNG race: a file arriving at the exclusive filesystem primitive itself (os.link on POSIX,
         #    os.rename on Windows) must fail atomically without falling back to os.replace.
         self.png.unlink()
         self.palette.write_bytes(old_palette)
@@ -787,7 +892,7 @@ class SiblingFiles(unittest.TestCase):
 
 class PixelArtExportSource(unittest.TestCase):
     def test_nothing_vouches_for_the_session(self):
-        for name in ("pixel_art_export.py", "sibling_files.py"):
+        for name in ("pixel_art_export.py", "pixel_art_export_io.py", "sibling_files.py"):
             calls = [n for n in ast.walk(ast.parse((ADDON / name).read_text(encoding="utf-8")))
                      if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "vouch"]
             self.assertEqual([ast.unparse(c) for c in calls], [], name)

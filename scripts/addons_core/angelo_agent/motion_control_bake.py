@@ -110,6 +110,38 @@ def _ill_conditioned_fallback(u, v):
     return u_lat if u_lat.length >= v_lat.length else v_lat
 
 
+def _soft_ik_stretch(plan, evaluated, wanted_bones, chain, ga, u):
+    """Perpendicular middle-joint offset explained purely by soft-IK bone stretch (e.g. Rigify's IK_Stretch) when
+    the wanted limb is straight and the evaluated limb bends along its own anatomical rest-bend direction."""
+    upper, lower, end = (plan.roles[r] for r in chain)
+    bones = evaluated.pose.bones
+    data = evaluated.data.bones
+    ru, rl, re = (data[n].head_local for n in (upper, lower, end))
+    r_line = re - ru
+    if r_line.length < 1e-9 or u.length < 1e-9:
+        return 0.0
+    ra = r_line.normalized()
+    r_off = (rl - ru) - ra * (rl - ru).dot(ra)
+    if r_off.length < 1e-6:
+        return 0.0
+    rot_u = bones[upper].matrix.to_3x3() @ data[upper].matrix_local.to_3x3().inverted()
+    nat = (rot_u @ r_off) - ga * (rot_u @ r_off).dot(ga)
+    if nat.length < 1e-6 or u.dot(nat) <= 0.0:
+        return 0.0
+    gu, gm, gt = (bones[n].matrix.translation for n in (upper, lower, end))
+    wu, wm, wt = (wanted_bones[n].translation for n in (upper, lower, end))
+    l1_g, l2_g = (gm - gu).length, (gt - gm).length
+    l_g = l1_g + l2_g
+    l_w = (wm - wu).length + (wt - wm).length
+    if l_w < 1e-9 or l_g <= l_w or (l_g - l_w) > 0.015 * l_w:
+        return 0.0
+    reach = min((wt - wu).length, l_g - 1e-9)
+    if reach < 1e-9:
+        return 0.0
+    x = (l1_g * l1_g - l2_g * l2_g + reach * reach) / (2.0 * reach)
+    return math.sqrt(max(l1_g * l1_g - x * x, 0.0))
+
+
 def chain_errors(plan, evaluated, wanted_bones, chain, frame=None):
     """(plane turn degrees, position share, world metres) for an IK limb: checks the limb root against the reference,
     the signed plane about each limb's own axis when both offsets clear ``STRAIGHT``, and the positional fallback
@@ -128,6 +160,10 @@ def chain_errors(plan, evaluated, wanted_bones, chain, frame=None):
     straight = STRAIGHT * plan.height
     if u.length >= straight and v.length >= straight:
         return abs(_plane_angle(ga, u, v)), share, metres
+    if v.length < PLANE_TURN_MIN * plan.height:
+        h_stretch = _soft_ik_stretch(plan, evaluated, wanted_bones, chain, ga, u)
+        if h_stretch > 0.0:
+            u = u - u.normalized() * min(u.length, h_stretch)
     d_fb = _ill_conditioned_fallback(u, v)
     return turn, max(share, d_fb.length / plan.height), max(metres, reach.metres(d_fb, at))
 
@@ -159,14 +195,27 @@ def bake_steps(plan, desired, frames, scale=True, active_layer=False):
         rests[c] = (bone, bone.parent.matrix_local.copy() if bone.parent else None)
     pbs = {c: rig.pose.bones[c] for c in plan.order}
     offsets, tried, planes = dict(plan.offsets), {}, {}
-    relations = {c: f.relation for c, f in plan.follows.items() if f.evaluate}
     stats = {"frames": len(frames), "evaluations": 0, "refined": [], "turn_deg": 0.0, "point_share": 0.0,
              "point_m": 0.0}
     current, sub = bpy.context.scene.frame_current, bpy.context.scene.frame_subframe
     try:
-        yield from _frames_steps(plan, desired, frames, keys, rests, pbs, offsets, tried, planes, relations, stats)
+        anchors = {c: f.anchor for c, f in plan.follows.items() if f.evaluate}
+        relations = {c: f.relation for c, f in plan.follows.items() if f.evaluate}
+        ext_anchors = {}
+        if active_layer and plan.order:
+            from .motion_control_follow import dynamic_follows
+            if frames:
+                bpy.context.scene.frame_set(frames[0])
+            all_anchors, relations = dynamic_follows(plan, _evaluated(rig))
+            ext_anchors = {c: a for c, a in all_anchors.items() if c not in anchors}
+            anchors = all_anchors
+        plan._dynamic_anchors = anchors
+        yield from _frames_steps(plan, desired, frames, keys, rests, pbs, offsets, tried, planes, relations,
+                                 stats, ext_anchors)
     finally:   # The scene found again (never held across a yield: a slice runs in the job's work scene).
         if not timer_jobs.leaving():   # A load or quit: touch nothing.
+            if hasattr(plan, "_dynamic_anchors"):
+                delattr(plan, "_dynamic_anchors")
             if bpy.context.scene is not None:
                 bpy.context.scene.frame_set(current, subframe=sub)
     yield from keys.flush_steps()
@@ -183,13 +232,15 @@ def _seed_rotation(pb, prev):
         pb.rotation_euler = prev
 
 
-def _frames_steps(plan, desired, frames, keys, rests, pbs, offsets, tried, planes, relations, stats):
+def _frames_steps(plan, desired, frames, keys, rests, pbs, offsets, tried, planes, relations, stats, ext_anchors=None):
     """``bake_steps``' frames, each placed and measured at its own time: whatever else on the rig plays (an In-between
     puts the person's own action under the bake, so a heel roll they keyed moves the foot; a driver on the frame) is
     where it will be when the action plays (2.3.0: a bake held at one time missed a heel roll by its full 20
     degrees). Carries each control's rotation branch from the previous baked frame rather than the underlay at
     ``frame``, so a Constant sign change or ``2*pi`` jump in the underlay never flips baked keys."""
     rig = plan.rig
+    anchors = getattr(plan, "_dynamic_anchors", None) or {}
+    ext_anchors = ext_anchors or {}
     since, every = 0, 1
     prev_rot = {}
     for index, frame in enumerate(frames):
@@ -218,6 +269,7 @@ def _frames_steps(plan, desired, frames, keys, rests, pbs, offsets, tried, plane
             every = 1
         since = 0
         best = None
+        ext_frame_drift = 0.0
         for _ in range(REFINE_PASSES):
             for c, prev in prev_rot.items():
                 _seed_rotation(pbs[c], prev)
@@ -226,15 +278,20 @@ def _frames_steps(plan, desired, frames, keys, rests, pbs, offsets, tried, plane
                 actual = {c: m for c, m in actual.items() if c not in plan.chains.values()}
             yield
             evaluated = _evaluated(rig, stats)
-            drift = 0.0
-            for c, relation in list(relations.items()):   # A blended parent's place, learned again from the rig.
+            drift = ext_drift = 0.0
+            for c, relation in list(relations.items()):   # A blended/underlay-driven parent's place, read live.
                 follow = plan.follows[c]
-                now = actual[follow.anchor].inverted() @ evaluated.pose.bones[follow.parent].matrix
-                drift = max(drift, _turn(now, relation), (now.translation - relation.translation).length / plan.height
-                            * 100.0)
+                anchor = anchors.get(c, follow.anchor)
+                now = evaluated.pose.bones[anchor].matrix.inverted() @ evaluated.pose.bones[follow.parent].matrix
+                step_d = max(_turn(now, relation), (now.translation - relation.translation).length / plan.height * 100.0)
+                drift = max(drift, step_d)
+                if c in ext_anchors:
+                    ext_drift = max(ext_drift, step_d)
                 relations[c] = now
+            ext_frame_drift = max(ext_frame_drift, ext_drift)
             # Steady relations: refine less often (up to every VERIFY_EVERY frames); moving ones: every frame.
-            every = min(VERIFY_EVERY, every * 2) if drift < RELATION_STEADY else 1
+            if not ext_anchors:
+                every = min(VERIFY_EVERY, every * 2) if drift < RELATION_STEADY else 1
             errors = {}
             for role, handle in plan.handles.items():
                 got, want = evaluated.pose.bones[plan.roles[role]].matrix, wanted[plan.roles[role]]
@@ -244,15 +301,14 @@ def _frames_steps(plan, desired, frames, keys, rests, pbs, offsets, tried, plane
             left = max(e for r, e in errors.items() if r not in plan.twist_elsewhere) if errors else 0.0
             measured = frame_errors(plan, evaluated, wanted, frame)
             # Ranked by every tolerance (2.2.0 v6 review S1): a pass within the match (``within``) beats any that
-            # isn't; then the smaller turn left, then the smaller distance in the world.
-            rank = (not within(*measured), left, measured[2])
+            # isn't; then any correctable turn left above REFINE_DEG; then the smaller distance in the world.
+            rank = (not within(*measured), max(left, REFINE_DEG), measured[2], left)
             if best is None or rank < best[0]:
                 best = (rank, measured, dict(planes),
                         {c: (pbs[c].location.copy(), pbs[c].rotation_quaternion.copy(), pbs[c].rotation_euler.copy(),
                              tuple(pbs[c].rotation_axis_angle)) for c in plan.order})
-            # Done once every correctable role is in AND the frame measures within the carry on every tolerance,
-            # its compared-by-direction roles' swing included (``left`` leaves those out: r3 S1).
-            if left <= REFINE_DEG and within(*measured, part=CARRY):
+            # Done once every correctable role is in, underlay relations held steady, AND the frame measures in carry.
+            if ext_drift < RELATION_STEADY and left <= REFINE_DEG and within(*measured, part=CARRY):
                 break
             for role, error in errors.items():
                 if error <= REFINE_DEG or role in plan.swing_only or role not in plan.handles:
@@ -267,6 +323,8 @@ def _frames_steps(plan, desired, frames, keys, rests, pbs, offsets, tried, plane
                 tried[role] = error
                 handle = evaluated.pose.bones[plan.handles[role]].matrix
                 offsets[role] = handle.inverted() @ got
+        if ext_anchors:
+            every = min(VERIFY_EVERY, every * 2) if ext_frame_drift < RELATION_STEADY else 1
         _, measured, kept_planes, pose = best
         planes.clear()
         planes.update(kept_planes)   # The next frame starts from the turns this one is keyed with.
@@ -303,11 +361,12 @@ def _pass(plan, wanted_bones, offsets, rests, pbs, relations, shift):
     ``Bone.convert_local_to_pose`` (Local Location, Inherit Rotation and Scale as the bone has them), with the
     parent's pose as predicted here."""
     actual, frame_bases = {}, {}
+    anchors = getattr(plan, "_dynamic_anchors", None) or {}
     back = Matrix.Translation(-shift) if shift is not None else None
     for c in plan.order:
         follow = plan.follows[c]
-        if follow.evaluate:   # A blend of several controls: its place relative to its anchor, as last read.
-            parent_now = actual[follow.anchor] @ relations[c]
+        if c in relations:   # Blended or underlay-driven parent: its place relative to its anchor, as last read.
+            parent_now = actual[anchors.get(c, follow.anchor)] @ relations[c]
         else:
             parent_now = follow.place(actual)
         bone, parent_rest = rests[c]
@@ -352,6 +411,25 @@ def _pass(plan, wanted_bones, offsets, rests, pbs, relations, shift):
     return actual, found
 
 
+def _plane_frame(evaluated, pbs, plane):
+    """Pre-IK orientation of ``plane`` when it is solved by an IK chain (e.g. Rigify's ``thigh_ik`` / ``upper_arm_ik``)
+    so rotating about the limb axis stays a pure axial twist instead of injecting the IK bend into ``matrix_basis``."""
+    pb = evaluated.pose.bones[plane]
+    is_ik = any(c.type == 'IK' and c.influence > 0.0 for c in pb.constraints) or any(
+        c.type == 'IK' and c.influence > 0.0 for ch in pb.children for c in ch.constraints)
+    if not is_ik:
+        return pb.matrix.to_3x3()
+    bone = evaluated.data.bones[plane]
+    parent = bone.parent
+    if parent is not None:
+        p_mat = evaluated.pose.bones[parent.name].matrix
+        pre = bone.convert_local_to_pose(pbs[plane].matrix_basis, bone.matrix_local,
+                                         parent_matrix=p_mat, parent_matrix_local=parent.matrix_local)
+    else:
+        pre = bone.convert_local_to_pose(pbs[plane].matrix_basis, bone.matrix_local)
+    return pre.to_3x3()
+
+
 def _turn_planes(plan, wanted_bones, pbs, carried, stats, frame=None):
     """Each IK limb's plane control turned about the limb's root-to-end axis so its middle joint (elbow, knee) comes
     where the motion puts it, including near-straight limbs whose offsets clear ``PLANE_TURN_MIN`` so an opposite-side
@@ -393,7 +471,7 @@ def _turn_planes(plan, wanted_bones, pbs, carried, stats, frame=None):
             if not needs:
                 continue   # Already in: the evaluation stays exactly what is keyed.
             worst = max(worst, abs(angle))
-            local = (bones[plane].matrix.to_3x3().inverted() @ axis).normalized()
+            local = (_plane_frame(evaluated, pbs, plane).inverted() @ axis).normalized()
             turned = pbs[plane].matrix_basis.to_quaternion() @ Quaternion(local, math.radians(angle))
             rig_pose_write._set_rotation(pbs[plane], turned.normalized())
         if worst < PLANE_DEG_LEFT or (done >= PLANE_PASSES and not beyond_carry):

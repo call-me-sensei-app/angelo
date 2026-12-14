@@ -231,7 +231,7 @@ class RegistryTests(unittest.TestCase):
             sol, house = spec["models"]
             self.assertEqual((sol["efforts"], sol["context_window"], sol["untested"]),
                              (["low", "medium", "high"], 922000, False))
-            self.assertEqual((house["efforts"], house["images"], house["untested"]), ([], False, True))
+            self.assertEqual((house["efforts"], house["images"], house["untested"]), ([], True, True))
             self.assertFalse(spec["web_search"])
             self.assertFalse(spec["openai_service"], "an unmapped model may sit behind a translating server")
             gemini = spec_for(mode_for(HEX, "gemini"))
@@ -240,6 +240,16 @@ class RegistryTests(unittest.TestCase):
         only_gpt = description(models=[{"id": "a", "format": "openai-responses", "profile": "gpt-6.1-sol"}])
         with Endpoints(only_gpt):
             self.assertTrue(spec_for(mode_for(HEX, "openai-responses"))["openai_service"])
+        explicit = description(models=[
+            {"id": "text-only-local", "format": "openai-responses", "images": False},
+            {"id": "deepseek-alias", "format": "openai-responses", "profile": "deepseek-v4-pro"},
+            {"id": "vision-override", "format": "openai-responses", "profile": "deepseek-v4-pro", "images": True},
+        ])
+        with Endpoints(explicit):
+            by_id = {m["id"]: m for m in spec_for(mode_for(HEX, "openai-responses"))["models"]}
+            self.assertFalse(by_id["text-only-local"]["images"])
+            self.assertFalse(by_id["deepseek-alias"]["images"])
+            self.assertTrue(by_id["vision-override"]["images"])
 
     def test_a_removed_endpoint_still_resolves_and_refuses_to_run(self):
         mode = mode_for(HEX, "openai-responses")

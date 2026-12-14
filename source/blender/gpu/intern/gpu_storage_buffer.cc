@@ -96,6 +96,11 @@ void GPU_storagebuf_update(gpu::StorageBuf *ssbo, const void *data)
   ssbo->update(data);
 }
 
+void GPU_storagebuf_update_sub(gpu::StorageBuf *ssbo, size_t offset, size_t size, const void *data)
+{
+  ssbo->update_sub(offset, size, data);
+}
+
 void GPU_storagebuf_bind(gpu::StorageBuf *ssbo, int slot)
 {
   ssbo->bind(slot);

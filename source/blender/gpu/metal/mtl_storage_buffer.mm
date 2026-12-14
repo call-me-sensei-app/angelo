@@ -192,6 +192,9 @@ void MTLStorageBuf::update(const void *data)
 
   BLI_assert(do_upload_data);
   if (do_upload_data) {
+    const size_t upload_size = (usage_size_in_bytes_ > 0 && usage_size_in_bytes_ <= size_in_bytes_) ?
+                                   usage_size_in_bytes_ :
+                                   size_in_bytes_;
     if (device_only) {
 
       /* Fetch active context. */
@@ -200,9 +203,9 @@ void MTLStorageBuf::update(const void *data)
 
       /* Prepare staging buffer. */
       gpu::MTLBuffer *staging_buf = MTLContext::get_global_memory_manager()->allocate(
-          size_in_bytes_, true);
-      memcpy(staging_buf->get_host_ptr(), data, size_in_bytes_);
-      staging_buf->flush_range(0, size_in_bytes_);
+          upload_size, true);
+      memcpy(staging_buf->get_host_ptr(), data, upload_size);
+      staging_buf->flush_range(0, upload_size);
       id<MTLBuffer> staging_buf_mtl = staging_buf->get_metal_buffer();
       BLI_assert(staging_buf_mtl != nil);
 
@@ -216,20 +219,71 @@ void MTLStorageBuf::update(const void *data)
                       sourceOffset:0
                           toBuffer:dst_buf
                  destinationOffset:0
-                              size:size_in_bytes_];
+                              size:upload_size];
       staging_buf->free();
     }
     else {
       /* Upload data. */
       BLI_assert(data != nullptr);
       BLI_assert(!(metal_buffer_->get_resource_options() & MTLResourceStorageModePrivate));
-      BLI_assert(size_in_bytes_ <= metal_buffer_->get_size());
-      BLI_assert(size_in_bytes_ <= [metal_buffer_->get_metal_buffer() length]);
-      memcpy(metal_buffer_->get_host_ptr(), data, size_in_bytes_);
-      metal_buffer_->flush_range(0, size_in_bytes_);
+      BLI_assert(upload_size <= metal_buffer_->get_size());
+      BLI_assert(upload_size <= [metal_buffer_->get_metal_buffer() length]);
+      memcpy(metal_buffer_->get_host_ptr(), data, upload_size);
+      metal_buffer_->flush_range(0, upload_size);
     }
     has_data_ = true;
   }
+}
+
+void MTLStorageBuf::update_sub(size_t offset, size_t size, const void *data)
+{
+  if (storage_source_ != MTL_STORAGE_BUF_TYPE_DEFAULT || size == 0 || data == nullptr) {
+    return;
+  }
+
+  BLI_assert(offset + size <= size_in_bytes_);
+  if (offset + size > size_in_bytes_) {
+    return;
+  }
+
+  if (flush_cmd_buf_ != nil) {
+    [flush_cmd_buf_ release];
+    flush_cmd_buf_ = nil;
+  }
+
+  if (metal_buffer_ == nullptr) {
+    init();
+  }
+
+  /* Flush any deferred initial upload before applying a partial sub-update so a subsequent bind()
+   * cannot overwrite the patched range. */
+  if (data_ != nullptr) {
+    this->update(data_);
+    MEM_SAFE_DELETE_VOID(data_);
+  }
+
+  /* Copy via a small transient staging buffer inside the active command stream so in-flight GPU
+   * reads of this SSBO are never raced by host writes, while uploading only `size` bytes. */
+  MTLContext *ctx = MTLContext::get();
+  BLI_assert(ctx);
+
+  gpu::MTLBuffer *staging_buf = MTLContext::get_global_memory_manager()->allocate(size, true);
+  memcpy(staging_buf->get_host_ptr(), data, size);
+  staging_buf->flush_range(0, size);
+  id<MTLBuffer> staging_buf_mtl = staging_buf->get_metal_buffer();
+  BLI_assert(staging_buf_mtl != nil);
+
+  id<MTLBuffer> dst_buf = this->metal_buffer_->get_metal_buffer();
+  BLI_assert(dst_buf != nil);
+
+  id<MTLBlitCommandEncoder> blit_encoder = ctx->main_command_buffer.ensure_begin_blit_encoder();
+  [blit_encoder copyFromBuffer:staging_buf_mtl
+                  sourceOffset:0
+                      toBuffer:dst_buf
+             destinationOffset:offset
+                          size:size];
+  staging_buf->free();
+  has_data_ = true;
 }
 
 /** \} */

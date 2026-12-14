@@ -41,6 +41,35 @@ class BVHMetal : public BVH {
 
   bool extended_limits = false;
 
+  /* Wave 2 persistent TLAS refit cache: keeps instance buffer, scratch buffer, BLAS array,
+   * and ping-pong TLAS structures alive across dynamic transform edits so TLAS refit avoids
+   * all per-edit GPU allocations and MetalDevice::update_bvh avoids residency-set churn. */
+  bool last_tlas_refit_same_blases = false;
+
+  struct TLASInstanceMeta {
+    id<MTLAccelerationStructure> blas = nil;
+    uint32_t accel_struct_index = 0;
+    uint32_t user_id = 0;
+    uint32_t mask = 0;
+    uint32_t options = 0;
+    bool is_instanced = false;
+    Transform tfm = transform_identity();
+  };
+
+  API_AVAILABLE(macos(11.0))
+  id<MTLBuffer> tlas_instance_buf_ = nil;
+  API_AVAILABLE(macos(11.0))
+  id<MTLBuffer> tlas_scratch_buf_ = nil;
+  NSMutableArray *tlas_all_blas_ = nil;
+  API_AVAILABLE(macos(11.0))
+  id<MTLAccelerationStructure> tlas_ring_[2] = {nil, nil};
+  int tlas_ring_index_ = 0;
+  NSUInteger tlas_ring_size_[2] = {0, 0};
+  bool tlas_extended_limits_ = false;
+  vector<TLASInstanceMeta> tlas_meta_;
+
+  void release_tlas_cache();
+
   bool build(Progress &progress, id<MTLDevice> device, id<MTLCommandQueue> queue, bool refit);
 
   BVHMetal(const BVHParams &params,

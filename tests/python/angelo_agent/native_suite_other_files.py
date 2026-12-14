@@ -125,6 +125,10 @@ EXCLUDED = {
     "measure_atlas_grow.py": "Measures bake_maps_atlas.grow's peak memory (the source of GROW_TEXEL_BYTES); run by hand.",
     "measure_sky_keys_playback.py": "Playback cost of keyed and still Sky and Sun skies (frame_set, small renders); "
                                     "run by hand, numbers recorded in sky_atmosphere.rst.",
+    "benchmark_blender_startup_gate.py": "R2-compatible timings for whole document operations and confined agent "
+                                         "work; run alone on a quiet machine.",
+    "startup_gate_compare.py": "Host CLI comparing startup-gate benchmark timings against Angelo R2; no Blender, "
+                               "run by hand.",
     "measure_sky_table.py": "Re-measures world_light_table.SKY_TABLE (Cycles renders) for a new Blender; run by hand.",
     "measure_parts_check.py": "Measures the parts check on the research characters (the gate on parts_check.READY); "
                               "billed on a subscription, run by hand under its pre-registration in a background "
@@ -327,6 +331,8 @@ HELPERS = frozenset({
     "confinement_loader_cases.py", "confinement_link_cases.py", "confinement_lookup_cases.py",
     "confinement_move_cases.py", "confinement_protected_move_cases.py", "confinement_audit_probe.py",
     "confinement_persistence_cases.py", "confinement_identity_cases.py",
+    "confinement_startup_moves.py", "confinement_startup_refresh_probe.py", "confinement_startup_writers.py",
+    "confinement_cache_matrix.py",    # Cache routes in the native escapes suite.
     "child_blender.py",   # A child Angelo running a suite's code from its own file (escapes_*).
     "cpython_audit_table.py", "confinement_descriptor_cases.py",   # Generated from CPython's source (scripts/angelo/generate_cpython_audit_table.py).
     "escapes_later.py",
@@ -507,6 +513,10 @@ HELPERS = frozenset({
     "motion_gui_jobs.py",      # The MOTION job with a stand-in worker, for the motion job and file-change GUI suites.
     "motion_held_clips.py",    # Held-out edits of the real walk for the control-rig suite (test_blender_motion_control_rig).
     "rig_auto_shapes.py",   # Standing characters from known joints for the auto-rig tests (host and background).
+    "rig_motion_fixture.py",   # Shared skinned meshes, joint measurements and Workbench motion previews.
+    "rig_motion_contact.py",   # Surface separation and rigid contact checks on the evaluated skin.
+    "rig_motion_regions.py",   # Combined gestures and facial expressions on generated human rigs.
+    "cloth_fabric_motion_checks.py", "cloth_fabric_swatch.py",   # Imported by the fabric suite.
     "qa_clip_files.py",   # A clip set read back (glTF animations, clip FBX via the importer) for the clip suites.
     "qa_boot.py", "qa_fixtures.py", "qa_flow_view.py", "qa_frames.py", "qa_input.py", "qa_machine.py", "qa_operator.py",
     "qa_waits.py", "qa_stale_frames.py", "installed_engine_fixture.py",

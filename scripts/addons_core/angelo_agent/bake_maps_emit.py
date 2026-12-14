@@ -156,6 +156,34 @@ def emit(material, channel, record, ao=(1.0, 16), mesh=None, *, scene=None):
     return record
 
 
+def emit_multi(material, primary_channel, aov_channels, record, ao=(1.0, 16), mesh=None, *, scene=None):
+    """Add a single-session multi-AOV graph to ``material``: each ``(aov_name, channel)`` pair drives a temporary
+    ``ShaderNodeOutputAOV`` node, and when ``primary_channel`` is not None it also drives a temporary Cycles
+    ``Emission`` output (when None, the material's existing Cycles output stays active so pass 0 bakes NORMAL).
+    Every channel value is resolved before replacing the active output so ``Graph`` walks the original tree."""
+    tree = material.node_tree
+    graph = Graph(material, build=True, record=record, keep_group=partial(bake_maps_held.hold, scene=scene))
+    primary_value = None
+    if primary_channel is not None:
+        record["active"] = [node.angelo_identifier for node in tree.nodes
+                            if node.bl_idname == "ShaderNodeOutputMaterial" and node.is_active_output]
+        primary_value = _value(graph, tree, primary_channel, ao, mesh)
+    for aov_name, channel in aov_channels:
+        aov_value = _value(graph, tree, channel, ao, mesh)
+        aov = graph._new(tree, "ShaderNodeOutputAOV")
+        aov.aov_name = aov_name
+        graph._link(tree, aov_value, aov.inputs["Color"])
+    if primary_value is not None:
+        emission = graph._new(tree, "ShaderNodeEmission")
+        graph._link(tree, primary_value, emission.inputs["Color"])
+        emission.inputs["Strength"].default_value = 1.0
+        output = graph._new(tree, "ShaderNodeOutputMaterial")
+        output.target = 'CYCLES'
+        tree.links.new(emission.outputs[0], output.inputs["Surface"])
+        output.is_active_output = True
+    return record
+
+
 def _stale_wiring():
     return JobRequestError(OUTPUTS_CHANGED, code="STALE_REVISION")
 

@@ -27,15 +27,15 @@ jobs:
     # minutes with a third still to run). Each shard's run stops itself at HOST_TESTS_LIMIT_MINUTES and says why
     # (--timeout), before the job cap, which leaves room for set-up; it warns past 60% of it, and
     # test_native_host_ci_shards keeps every shard's predicted time under half of it, so growth asks for a shard.
-    name: Host tests (Linux ${{ matrix.shard }}/12)
+    name: Host tests (Linux ${{ matrix.shard }}/13)
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     env:
-      HOST_TESTS_LIMIT_MINUTES: 40
+      HOST_TESTS_LIMIT_MINUTES: 45
       # Branding, base-mesh thumbnail and showcase-still tests read Git LFS content; LFS
       # bandwidth is metered, so fetch just these paths and cache them by content hash.
       LFS_ASSETS: release/branding/angelo/**,release/windows/msix/Assets/**,scripts/addons_core/angelo_agent/assets/base_mesh_thumbs/**,scripts/addons_core/angelo_agent/assets/hero-*
@@ -84,7 +84,7 @@ jobs:
 
       - name: Run host tests (no unexpected skips)
         run: >-
-          python tests/python/angelo_agent/run_host_tests.py --max-skips 0 --shard ${{ matrix.shard }}/12
+          python tests/python/angelo_agent/run_host_tests.py --max-skips 0 --shard ${{ matrix.shard }}/13
           --timeout $((HOST_TESTS_LIMIT_MINUTES * 60)) --durations-out "$RUNNER_TEMP/host-test-seconds.json"
 
       - name: Keep the shard's measured file times (host_shards.py update)
@@ -100,13 +100,13 @@ jobs:
     # handling differ there, and nothing else runs these tests on Windows. Six shards (run_host_tests.py --shard)
     # run in parallel, each one process, balanced and time-limited as on Linux. Platform skips carry
     # host_test_policy.environment_skip and are listed with their reasons; any other skip fails the shard.
-    name: Host tests (Windows ${{ matrix.shard }}/12)
+    name: Host tests (Windows ${{ matrix.shard }}/13)
     runs-on: windows-latest
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     defaults:
       run:
         shell: bash
@@ -161,7 +161,7 @@ jobs:
 
       - name: Run host tests (no unexpected skips)
         run: >-
-          python tests/python/angelo_agent/run_host_tests.py --max-skips 0 --shard ${{ matrix.shard }}/12
+          python tests/python/angelo_agent/run_host_tests.py --max-skips 0 --shard ${{ matrix.shard }}/13
           --timeout $((HOST_TESTS_LIMIT_MINUTES * 60)) --durations-out "$RUNNER_TEMP/host-test-seconds.json"
 
       - name: Keep the shard's measured file times (host_shards.py update)

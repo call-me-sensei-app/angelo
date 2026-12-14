@@ -206,7 +206,7 @@ TEST_F(FileOpsTest, dir_create_recursive)
 static int gate_name_checks = 0;
 static int gate_carry_checks = 0;
 
-static bool gate_test_refused(const char * /*path*/, bool /*write*/)
+static bool gate_test_refused(const char * /*path*/, BLI_FileOperation /*operation*/, int /*mode*/)
 {
   gate_name_checks++;
   return false;
@@ -221,7 +221,7 @@ static bool gate_test_move_refused(const char *from)
 TEST(fileops, gate_refuses_what_a_move_or_trash_carries)
 {
   BLI_FileGate gate = {};
-  gate.refused = gate_test_refused;
+  gate.path_refused = gate_test_refused;
   gate.move_refused = gate_test_move_refused;
   char temp[FILE_MAX];
   BLI_temp_directory_path_get(temp, sizeof(temp));
@@ -252,6 +252,68 @@ TEST(fileops, gate_refuses_what_a_move_or_trash_carries)
   EXPECT_GE(gate_carry_checks, 3);
   BLI_delete(base.c_str(), true, true);
 }
+
+#ifndef WIN32
+static int gate_test_open_descriptor_calls = 0;
+static bool gate_test_open_descriptor_refuse = false;
+
+static bool gate_test_confined_true()
+{
+  return true;
+}
+
+static int gate_test_open_descriptor_impl(const char *path, const int flags, const int mode)
+{
+  gate_test_open_descriptor_calls++;
+  if (gate_test_open_descriptor_refuse) {
+    errno = EACCES;
+    return -1;
+  }
+  return open(path, flags, mode);
+}
+
+TEST(fileops, confined_fopen_gzopen_and_copy_use_pinned_open_descriptor)
+{
+  /* OP1-25: Confined POSIX BLI_fopen, BLI_gzopen, and BLI_copy route writes through
+   * gate->open_descriptor rather than raw pathname fopen/gzopen. */
+  BLI_FileGate gate = {};
+  gate.path_refused = gate_test_refused;
+  gate.confined = gate_test_confined_true;
+  gate.open_descriptor = gate_test_open_descriptor_impl;
+
+  char temp[FILE_MAX];
+  BLI_temp_directory_path_get(temp, sizeof(temp));
+  const std::string base = std::string(temp) + SEP_STR + "angelo-gate-pin-" +
+                           std::to_string(int(getpid()));
+  ASSERT_TRUE(BLI_dir_create_recursive(base.c_str()));
+  const std::string f_path = base + SEP_STR + "a.txt";
+  const std::string g_path = base + SEP_STR + "b.gz";
+  const std::string c_path = base + SEP_STR + "c.txt";
+
+  BLI_fileops_gate_set(&gate);
+  gate_test_open_descriptor_calls = 0;
+  gate_test_open_descriptor_refuse = false;
+
+  FILE *fp = BLI_fopen(f_path.c_str(), "wb");
+  ASSERT_NE(fp, nullptr);
+  EXPECT_EQ(gate_test_open_descriptor_calls, 1);
+  fputs("hello", fp);
+  fclose(fp);
+
+  const int copy_res = BLI_copy(f_path.c_str(), c_path.c_str());
+  EXPECT_EQ(copy_res, 0);
+  EXPECT_EQ(gate_test_open_descriptor_calls, 2);
+
+  gate_test_open_descriptor_refuse = true;
+  void *gz = BLI_gzopen(g_path.c_str(), "wb");
+  EXPECT_EQ(gz, nullptr);
+  EXPECT_EQ(gate_test_open_descriptor_calls, 3);
+
+  BLI_fileops_gate_set(nullptr);
+  gate_test_open_descriptor_refuse = false;
+  BLI_delete(base.c_str(), true, true);
+}
+#endif
 
 /*
  * fstream tests.

@@ -11,6 +11,7 @@
 #include "draw_model.bsl.hh"
 #include "draw_view.bsl.hh"
 #include "eevee_closure.bsl.hh"
+#include "eevee_colorspace_lib.bsl.hh"
 #include "eevee_gbuffer_read.bsl.hh"
 #include "eevee_hiz.bsl.hh"
 #include "eevee_light_eval.bsl.hh"
@@ -76,6 +77,7 @@ struct LightEval {
   [[specialization_constant(true)]] bool use_split_indirect;
   [[specialization_constant(true)]] bool use_lightprobe_eval;
   [[specialization_constant(false)]] bool use_transmission;
+  [[specialization_constant(false)]] bool use_fused_combine;
   [[specialization_constant(-1)]] int render_pass_shadow_id;
   [[specialization_constant(1)]] int shadow_ray_count;
   [[specialization_constant(6)]] int shadow_ray_step_count;
@@ -122,8 +124,10 @@ void light_eval_frag([[resource_table]] LightEval &srt,
                      [[resource_table]] const gbuffer::Reader &reader,
                      [[resource_table]] RenderPassOutput &render_passes,
                      [[frag_coord]] const float4 frag_co,
-                     [[in]] const VertOut v_out)
+                     [[in]] const VertOut v_out,
+                     [[out]] FragOut &frag_out)
 {
+  frag_out.radiance = float4(0.0f);
   [[resource_table]] LightEvalData &lrt = lights.inner;
 
   const int2 texel = int2(frag_co.xy);
@@ -216,6 +220,41 @@ void light_eval_frag([[resource_table]] LightEval &srt,
     float clamp_indirect = uni.uniform_buf.clamp.surface_indirect;
     samp.volume_irradiance = spherical_harmonics::clamp_energy(samp.volume_irradiance,
                                                                clamp_indirect);
+
+    if (srt.use_fused_combine) {
+      /* Wave 3 fused Light + Combine path (non-RT, non-SSS, non-feedback, no split radiance or
+       * deferred combine render passes): apply in-register rgb9e5 roundtrip + closure color,
+       * brightness clamp, direct scale, and NaN guard to match Deferred.Combine bit-for-bit
+       * while eliminating direct_radiance_imgs VRAM write/read and the second GBuffer read. */
+      float3 out_direct = float3(0.0f);
+      for (uint i = 0u; i < 3; i++) [[unroll]] {
+        if (lrt.constants.light_closure_eval_count_reflect > i) [[static_branch]] {
+          if (i < closure_count) {
+            ClosureUndetermined cl = gbuf.layer[i];
+            if (cl.type != CLOSURE_NONE_ID) {
+              float3 indirect_light = lightprobes.eval(samp, cl, P, V, thickness);
+              float3 direct_light = ctx.stack.cl[i].light_shadowed;
+              float3 closure_direct_light = rgb9e5_decode(
+                  rgb9e5_encode(direct_light + indirect_light));
+              if ((cl.type == CLOSURE_BSDF_TRANSLUCENT_ID ||
+                   cl.type == CLOSURE_BSDF_MICROFACET_GGX_REFRACTION_ID) &&
+                  (thickness.value() != 0.0f))
+              {
+                cl.color *= cl.color;
+              }
+              out_direct += closure_direct_light * cl.color;
+            }
+          }
+        }
+      }
+      out_direct = colorspace::brightness_clamp_max(
+          out_direct, uni.uniform_buf.clamp.surface_direct);
+      out_direct *= uni.uniform_buf.clamp.direct_scale;
+      float4 combined = float4(out_direct, 0.0f);
+      combined = any(isnan(combined)) ? float4(1.0f, 0.0f, 1.0f, 0.0f) : combined;
+      frag_out.radiance = colorspace::safe_color(combined);
+      return;
+    }
 
     uint3 bin_indices = gbuf.header.bin_index_per_layer();
 

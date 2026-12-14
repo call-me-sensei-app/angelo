@@ -34,6 +34,7 @@ from .engine_link_tool_spec import ENGINE_LINK_NAMES
 from .download_spec import DOWNLOAD_NAMES
 from .goal_spec import GOAL_NAMES
 from .planning_spec import PLAN_NAMES
+from .learn_guide_spec import LEARN_GUIDE_NAMES
 
 
 # Exact in the plan: the kinds and checks of ordinary modeling, material,
@@ -87,7 +88,7 @@ DEFERRED_TOOLS = frozenset(SCULPT_NAMES | STUDIO_NAMES | FLOW_NAMES | TEAM_NAMES
                            | ENGINE_NAMES
                            | SKELETON_NAMES
                            | GAME_READY_NAMES
-                           | RIG_NAMES | APP_FEATURE_NAMES | ENGINE_LINK_NAMES | DOWNLOAD_NAMES
+                           | RIG_NAMES | APP_FEATURE_NAMES | ENGINE_LINK_NAMES | DOWNLOAD_NAMES | LEARN_GUIDE_NAMES
                            | GOAL_NAMES   # A goal is held when the person asks for one (goal_mode.rst): looked up then.
                            | PLAN_NAMES   # Plan mode, when the person asks to plan first (plan_mode.rst).
                            | {"angelo_context_folder", "angelo_context_folder_write"}   # Only a chat with folders attached.

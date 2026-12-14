@@ -24,7 +24,7 @@ from angelo_agent.strict_schema import _union
 HANDLE_SHORT, REVISION_PREFIX = "o1", "bbbbbbbb"
 # The Codex plan output schema's byte cap, one number for every test that pins it (test_native_codex_plan,
 # test_native_nullable_schema); its history is in test_native_codex_plan.test_size_stays_within_its_budget.
-OUTPUT_SCHEMA_CAP = 40078
+OUTPUT_SCHEMA_CAP = 40240
 PATTERN_EXAMPLES = {
     "^recovery:[a-f0-9]{32}$": "recovery:" + "a" * 32,
     "^[A-Za-z][A-Za-z0-9_]{0,31}$": "cube",

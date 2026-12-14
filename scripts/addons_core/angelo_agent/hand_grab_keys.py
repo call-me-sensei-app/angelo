@@ -35,6 +35,104 @@ def check_frame_safety(scene):
         )
 
 
+def _live_name(armature, staged_context=None, target_ref=None):
+    live = (staged_context.extras.get("live_names", {}).get(target_ref)
+            if staged_context is not None and target_ref is not None else None)
+    return live or armature.name
+
+
+def _target_slot(armature, live_name):
+    """Resolve the Action slot hand-grab preflight and flush target (assigned slot or ``auto_slot`` match)."""
+    from . import anim_actions
+    anim = getattr(armature, "animation_data", None)
+    if anim is None or anim.action is None:
+        return None
+    slot = getattr(anim, "action_slot", None)
+    if slot is None:
+        slot = anim_actions.auto_slot(anim.action, live_name, getattr(anim, "last_slot_identifier", ""))
+    return slot
+
+
+def _slot_bags(action, slot):
+    """Every channelbag for ``slot`` across all retained layers of ``action`` (including muted/zero-influence layers)."""
+    if action is None or slot is None:
+        return []
+    out = []
+    for layer in getattr(action, "layers", ()):
+        for strip in getattr(layer, "strips", ()):
+            bag = strip.channelbag(slot)
+            if bag is not None:
+                out.append(bag)
+                break
+    return out
+
+
+KEYED_TIME_MAP = "keys_need_time_map"
+
+
+def check_time_map(scene):
+    """Refuse keying in a time-stretched scene (Time Stretching's old and new frame maps differ): a key written at a
+    scene frame would play at another one."""
+    render = scene.render
+    if render.frame_map_old != render.frame_map_new:
+        raise RefusalError(
+            "The scene stretches time (frame map %d to %d), so hand grab keys would play, and a staged grab would "  # i18n: model-facing tool result
+            "measure its props, at other frames; set Time Stretching back to equal values (a grab without keys can "
+            "also run from its card)" % (render.frame_map_old, render.frame_map_new),
+            code="UNSUPPORTED",
+        )
+
+
+def check_commit_time_map(scene, extras, stage_scene=None):
+    """Refuse commit when a staged keyed grab's destination (or stage) scene stretches time (preview vs commit)."""
+    if not extras.get(KEYED_TIME_MAP):
+        return
+    from .program_jobs import ProgramError
+    if scene is None:
+        raise ProgramError(
+            "The staged program has no scene to check its frames in; it was discarded, not applied",
+            code="STALE_SETTING",
+        )
+    for sc in (scene, stage_scene):
+        if sc is None:
+            continue
+        render = sc.render
+        if render.frame_map_old != render.frame_map_new:
+            raise ProgramError(
+                "The scene's Time Stretching changed (frame map %d to %d) after the program was staged; "
+                "its keys would play at other frames. The staged program was discarded, not applied"
+                % (render.frame_map_old, render.frame_map_new),
+                code="STALE_SETTING",
+            )
+
+
+def _keys_play(armature):
+    """Refuse a destination whose keys Blender would not play as written (action_layers.cc:419, anim_sys.cc:3758):
+    NLA tweak mode, enabled NLA suppressing or playing strips alongside the Action (saved Action blend/influence
+    settings are ignored by Blender when NLA is off or inactive), or a bottom layer that does not play (Blender
+    takes the lowest playing layer as-is regardless of its influence or mix mode)."""
+    from .motion_layers import has_solo, layer_plays, nla_suppresses_action
+    anim = getattr(armature, "animation_data", None)
+    if anim is None:
+        return
+    why = None
+    if getattr(anim, "use_tweak_mode", False) or nla_suppresses_action(anim):
+        why = "NLA suppresses the active Action"
+    elif getattr(anim, "use_nla", True) and any(
+            not getattr(t, "mute", False) and len(getattr(t, "strips", ()))
+            for t in getattr(anim, "nla_tracks", ())):
+        why = "NLA tracks play with the Action"
+    elif anim.action is not None and len(getattr(anim.action, "layers", ())):
+        layers = list(anim.action.layers)
+        if not layer_plays(layers[0], has_solo(layers)):
+            why = "its bottom animation layer does not play"
+    if why:
+        raise RefusalError(
+            "Hand grab keys would not play as written: %s; key the hand without them or bake to a plain Action" % why,
+            code="UNSUPPORTED",
+        )
+
+
 def check_keying_preflight(armature, bone_names=None, staged_context=None, target_ref=None):
     """Shared animation/Action preflight across both staged and live operator paths."""
     from . import anim_channels
@@ -46,7 +144,7 @@ def check_keying_preflight(armature, bone_names=None, staged_context=None, targe
     _keys_play(armature)
     if bone_names is not None:
         # A driver on a channel the grab keys would override the keys, Action or not; drivers elsewhere (a control
-        # rig's own) don't.
+        # rig's own, e.g. Rigify IK/FK switches) don't.
         wanted = {'pose.bones["%s"].%s' % (bpy.utils.escape_identifier(n), ROTATION_PATH.get(
             armature.pose.bones[n].rotation_mode, "rotation_euler")) for n in bone_names if n in armature.pose.bones}
         driven = sorted(d.data_path for d in anim.drivers if d.data_path in wanted)
@@ -55,6 +153,8 @@ def check_keying_preflight(armature, bone_names=None, staged_context=None, targe
                                code="UNSUPPORTED")
     if anim.action is None:
         return
+    live_name = _live_name(armature, staged_context, target_ref)
+    cand_slot = _target_slot(armature, live_name)
     if staged_context is not None:
         anim_channels.guard(staged_context, target_ref, "object")
         try:   # The live Action the staged copy stands for: a linked one would lose its library link at commit.
@@ -76,14 +176,11 @@ def check_keying_preflight(armature, bone_names=None, staged_context=None, targe
                         "Armature Action slot is shared with %r; make the Action single-user first"
                         % other.name[:64], code="VALIDATION",
                     )
-    try:   # Posed rotations are absolute values: the bottom layer, while it alone plays (animation_layers.rst).
-        anim_channels.absolute_check(anim.action, getattr(anim, "action_slot", None))
+    try:   # Posed rotations are absolute values: check the bottom-layer destination bag (refuses multi-layer play).
+        bag = anim_channels.absolute_channelbag(armature, ensure=False, slot=cand_slot)
     except anim_channels.AnimationError as error:
         raise RefusalError(str(error), code=error.refusal_code) from None
-    if bone_names is None:
-        return
-    bag = anim_channels.bottom_channelbag(armature, ensure=False)
-    if bag is None:
+    if bone_names is None or bag is None:
         return
     wanted_paths = set()
     for bname in bone_names:
@@ -106,38 +203,6 @@ def check_keying_preflight(armature, bone_names=None, staged_context=None, targe
         if len(curve.sampled_points):
             raise RefusalError("Rotation curve %s is baked to samples; convert it to keyframes before keying"
                                % curve.data_path[:80], code="UNSUPPORTED")
-
-
-def check_time_map(scene):
-    """Refuse keying in a time-stretched scene (Time Stretching's old and new frame maps differ): a key written at a
-    scene frame would play at another one."""
-    render = scene.render
-    if render.frame_map_old != render.frame_map_new:
-        raise RefusalError("The scene stretches time (frame map %d to %d), so hand grab keys would play, and a staged "  # i18n: model-facing tool result
-                           "grab would measure its props, at other frames; set Time Stretching back to equal values (a grab "
-                           "without keys can also run from its card)" % (render.frame_map_old, render.frame_map_new),
-                           code="UNSUPPORTED")
-
-
-def _keys_play(armature):
-    """Refuse a destination whose keys Blender would not play as written: the active Action blended, faded or
-    overridden by the NLA (a soloed or unmuted track), or a bottom layer that does not play (``absolute_channelbag``
-    admits a single layer whatever its mute or influence)."""
-    anim = armature.animation_data
-    if anim is None:
-        return
-    why = None
-    if anim.action_blend_type != "REPLACE" or anim.action_influence < 1.0 - 1e-6:
-        why = "the Action is blended (%s, influence %.2f)" % (anim.action_blend_type, anim.action_influence)
-    elif anim.use_nla and any(t.is_solo or (not t.mute and len(t.strips)) for t in anim.nla_tracks):
-        why = "NLA tracks play with the Action"
-    elif anim.action is not None and len(getattr(anim.action, "layers", ())):
-        bottom = anim.action.layers[0]
-        if bottom.mute or bottom.influence < 1.0 - 1e-6:
-            why = "its bottom animation layer is muted or faded"
-    if why:
-        raise RefusalError("Hand grab keys would not play as written: %s; key the hand without them or bake to a "  # i18n: model-facing tool result
-                           "plain Action" % why, code="UNSUPPORTED")
 
 
 def apply_pose_rotations(armature, skel, posed, bone_indices, prev_rot=None):
@@ -199,24 +264,21 @@ def flush_rotation_keys(armature, buffer, staged_context=None, target_ref=None):
     if not buffer:
         return None
     from . import anim_actions, anim_channels
-    live = (staged_context.extras.get("live_names", {}).get(target_ref)
-            if staged_context is not None and target_ref is not None else None)
-    live_name = live or armature.name
+    _keys_play(armature)
+    live_name = _live_name(armature, staged_context, target_ref)
     slot_name = live_name[:62]
 
-    # Pre-check key & channel limits and curve locks BEFORE mutating any Action or creating slots.
+    # Pre-check destination admission, curve locks/mutes/modifiers, and slot-wide budgets BEFORE mutating any Action.
     existing_anim = armature.animation_data
-    existing_bag = None
+    existing_bag, slot_bags = None, []
     if existing_anim is not None and existing_anim.action is not None:
-        cand_slot = getattr(existing_anim, "action_slot", None)
-        if cand_slot is None:
-            cand_slot = anim_actions.auto_slot(existing_anim.action, live_name, existing_anim.last_slot_identifier)
+        cand_slot = _target_slot(armature, live_name)
         if cand_slot is not None:
-            # The channelbag the writer below writes for that slot (one rule: absolute_channelbag, which refuses
-            # a layered Action), checked before anything is written.
-            existing_bag = anim_channels.absolute_channelbag(armature, slot=cand_slot)
-    existing_keys = sum(len(c.keyframe_points) for c in existing_bag.fcurves) if existing_bag is not None else 0
-    existing_ch = len(existing_bag.fcurves) if existing_bag is not None else 0
+            # Check the absolute destination bag and count slot-wide stored keys/channels across all layers.
+            existing_bag = anim_channels.absolute_channelbag(armature, ensure=False, slot=cand_slot)
+            slot_bags = _slot_bags(existing_anim.action, cand_slot)
+    existing_keys = sum(len(c.keyframe_points) for sbag in slot_bags for c in sbag.fcurves)
+    existing_ch = sum(len(sbag.fcurves) for sbag in slot_bags)
     new_keys, new_ch = 0, 0
     for (data_path, index, _group), points in buffer.items():
         curve = existing_bag.fcurves.find(data_path, index=index) if existing_bag is not None else None
@@ -345,7 +407,7 @@ def restore_frame_guard(guard, skip_owner=None, skip_paths=()):
 
 
 def snapshot_live_armature(armature):
-    """Snapshot live pose bone rotations and Action/slot assignment for exception rollback."""
+    """Snapshot live pose bone transforms and Action/slot assignment for exception rollback."""
     anim = armature.animation_data
     return {
         "bones": {

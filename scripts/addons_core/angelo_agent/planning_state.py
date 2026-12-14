@@ -11,6 +11,8 @@ so it is saved with the chat and reads the same after a restart: nothing here is
 * ``chosen``: the newest plan the person went with, for the composer's plan chip.
 """
 
+import re
+
 from .planning_spec import TOOL_NAME
 
 SHOWN = "SHOWN"
@@ -134,35 +136,172 @@ def choice_for_text(messages, text):
     return None
 
 
-MAX_MARK_LINES = 13   # An approach's title and its 12 steps.
+def from_plan_for_text(messages, text):
+    """Whether the newest person user row matching ``text`` carried ``from_plan`` (Edit draft provenance)."""
+    if not isinstance(text, str) or not text:
+        return False
+    for message in reversed(list(messages or ())):
+        if isinstance(message, dict) and message.get("role") == "user" and not message.get("request_kind") and message.get("text") == text:
+            return message.get("from_plan") is True
+    return False
 
 
-def edit_mark(call_id, plan, index):
+MAX_MARK_LINES = 256   # Covers long Plan Edit drafts + user preambles without truncating later copied steps.
+_STEP_PREFIX_RE = re.compile(r"^\s*\d+\.\s+")
+
+
+def _strip_step_prefix(line):
+    return _STEP_PREFIX_RE.sub("", line.strip())
+
+
+def _path_tokens(text):
+    """Complete canonical path tokens parsed by the write-roots collector's own parser."""
+    from . import write_roots_named as named_paths
+    return named_paths.path_tokens(text)
+
+
+def _line_matches_text(line, text, text_tokens):
+    """Match a copied plan line against ``text`` using complete path tokens whenever the line carries a path."""
+    s = line.strip()
+    if not s:
+        return False
+    line_tokens = _path_tokens(s)
+    if line_tokens:
+        # Never raw substring match a path-bearing line (e.g. "/project/shot" must NOT match "/project/shot-final").
+        return bool(line_tokens & text_tokens)
+    if s in text:
+        return True
+    unnumbered = _strip_step_prefix(s)
+    return bool(unnumbered and unnumbered != s and unnumbered in text)
+
+
+def _matching_plan_lines(messages, text):
+    """Recover original title/steps of any proposed plan in ``messages`` whose lines or paths appear in ``text``."""
+    if not messages or not isinstance(text, str) or not text:
+        return []
+    text_tokens = _path_tokens(text)
+    matched, seen = [], set()
+    for _index, _cid, plan in reversed(plans(messages)):
+        for approach in plan.get("approaches") or ():
+            title = str(approach.get("title") or "").strip()
+            steps = [str(step).strip() for step in (approach.get("steps") or ()) if str(step).strip()]
+            candidates = ([title] if title else []) + steps
+            if any(_line_matches_text(item, text, text_tokens) for item in candidates):
+                for item in candidates:
+                    clipped = item[:240]
+                    if clipped and clipped not in seen:
+                        seen.add(clipped)
+                        matched.append(clipped)
+    return matched
+
+
+def _mark_dict(call_id, lines, paths=(), draft=None):
+    result = {"call_id": str(call_id)[:200], "lines": list(lines)}
+    clean_paths = [p[:240] for p in paths if isinstance(p, str) and p.strip()][:MAX_MARK_LINES]
+    if clean_paths:
+        result["paths"] = clean_paths
+    if isinstance(draft, str) and draft:
+        result["draft"] = draft[:32000]
+    return result
+
+
+def mark_for_text(text, call_id="from_plan", messages=None, *, draft=None):
+    """Build a ``plan_draft`` provenance mark from copied plan draft ``text`` (Put back / pending Edit / resend).
+
+    Prioritizes original plan lines from ``messages``, retains all non-empty lines (both raw and without leading
+    step numbers) up to ``MAX_MARK_LINES``, and records canonical complete path tokens separately from prose lines.
+    """
+    raw_text = str(text or "")
+    lines, seen = [], set()
+
+    def add(value):
+        s = value.strip()[:240]
+        if s and s not in seen and len(lines) < MAX_MARK_LINES:
+            seen.add(s)
+            lines.append(s)
+
+    for item in _matching_plan_lines(messages, raw_text):
+        add(item)
+    for raw_line in raw_text.splitlines():
+        s = raw_line.strip()
+        if not s:
+            continue
+        add(s)
+        unnumbered = _strip_step_prefix(s)
+        if unnumbered and unnumbered != s:
+            add(unnumbered)
+    paths = sorted(_path_tokens(raw_text))
+    return _mark_dict(call_id, lines, paths, draft=draft) if (lines or paths) else None
+
+
+def merge_marks(first, second, *, draft=None):
+    """Combine two ``plan_draft`` marks without losing earlier copied lines or path tokens."""
+    a, b = clean_mark(first), clean_mark(second)
+    if a is None:
+        if b is None:
+            return None
+        return _mark_dict(b["call_id"], b["lines"], b.get("paths") or (),
+                          draft=draft if draft is not None else b.get("draft"))
+    if b is None:
+        return _mark_dict(a["call_id"], a["lines"], a.get("paths") or (),
+                          draft=draft if draft is not None else a.get("draft"))
+    lines, seen = [], set()
+    for item in (*a["lines"], *b["lines"]):
+        if item not in seen and len(lines) < MAX_MARK_LINES:
+            seen.add(item)
+            lines.append(item)
+    paths = sorted({*(a.get("paths") or ()), *(b.get("paths") or ())})
+    bound = draft if draft is not None else (b.get("draft") or a.get("draft"))
+    return _mark_dict(b["call_id"], lines, paths, draft=bound) if (lines or paths) else None
+
+
+def edit_mark(call_id, plan, index, *, draft=None):
     """The mark Edit leaves on the chat's draft (``options.plan_draft``, saved with the chat): which plan it copied,
-    and the lines it copied, so a send or a Go can tell whether the draft still holds them (N2b)."""
+    the lines and complete path tokens it copied, and optionally the draft text it is bound to."""
     approach = plan["approaches"][index]
-    return {"call_id": str(call_id)[:200], "lines": [approach["title"]] + list(approach["steps"])}
+    lines = [approach["title"]] + list(approach["steps"])
+    paths = sorted({tok for line in lines for tok in _path_tokens(line)})
+    return _mark_dict(call_id, lines, paths, draft=draft)
 
 
 def clean_mark(value):
     """A stored ``plan_draft`` as it is kept, or None (``chat_settings.stored_options``)."""
     if not isinstance(value, dict) or not isinstance(value.get("call_id"), str) or not isinstance(value.get("lines"), list):
         return None
-    lines = [line for line in value["lines"][:MAX_MARK_LINES] if isinstance(line, str) and line.strip()]
-    return {"call_id": value["call_id"][:200], "lines": [line[:240] for line in lines]} if lines else None
+    lines = [line[:240] for line in value["lines"][:MAX_MARK_LINES] if isinstance(line, str) and line.strip()]
+    raw_paths = value.get("paths")
+    paths = ([p[:240] for p in raw_paths[:MAX_MARK_LINES] if isinstance(p, str) and p.strip()]
+             if isinstance(raw_paths, list) else [])
+    draft = value.get("draft") if isinstance(value.get("draft"), str) and value.get("draft") else None
+    return _mark_dict(value["call_id"], lines, paths, draft=draft) if (lines or paths) else None
 
 
 def marked(mark, text):
-    """Whether ``text`` still holds a line Edit copied (``mark``): an emptied and retyped draft does not."""
+    """Whether ``text`` still holds a line or complete path token Edit copied (``mark``)."""
     mark = clean_mark(mark)
-    return bool(mark) and isinstance(text, str) and any(line.strip() in text for line in mark["lines"])
+    if not mark or not isinstance(text, str) or not text:
+        return False
+    text_tokens = _path_tokens(text)
+    if mark.get("paths") and (frozenset(mark["paths"]) & text_tokens):
+        return True
+    for line in mark["lines"]:
+        if _line_matches_text(line, text, text_tokens):
+            return True
+    return False
 
 
-def draft_for(messages, text):
+def draft_for(messages, text, *, from_plan=False, request=None):
     """``(text, mark)`` to put back where the person types for a request's ``text``: a Go's own text is the model's
-    plan, so only the person's notes go back, marked when they began with Edit (N2: Put message back, an unsent Go)."""
-    choice = choice_for_text(messages, text)
+    plan, so only the person's notes go back, marked when they began with Edit and bound to those notes."""
+    if isinstance(request, dict):
+        choice = choice_of(request)
+        req_from_plan = from_plan or (request.get("from_plan") is True)
+    else:
+        choice = choice_for_text(messages, text)
+        req_from_plan = from_plan or from_plan_for_text(messages, text)
     if choice is None:
+        if req_from_plan:
+            return text, mark_for_text(text, messages=messages, draft=text)
         return text, None
     notes = str(choice.get("notes") or "")
     if not choice.get("edited"):
@@ -170,8 +309,9 @@ def draft_for(messages, text):
     found = next((plan for _index, call_id, plan in plans(messages) if call_id == choice["call_id"]), None)
     index = choice.get("approach")
     valid = found is not None and type(index) is int and 0 <= index < len(found["approaches"])
-    return notes, (edit_mark(choice["call_id"], found, index) if valid else {"call_id": choice["call_id"],
-                                                                                "lines": [notes[:240]]})
+    notes_mark = mark_for_text(notes, call_id=choice["call_id"], messages=messages, draft=notes)
+    plan_mark = edit_mark(choice["call_id"], found, index, draft=notes) if valid else None
+    return notes, merge_marks(plan_mark, notes_mark, draft=notes)
 
 
 def goal_objective(choice, text):

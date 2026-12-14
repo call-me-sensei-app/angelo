@@ -14,14 +14,11 @@ BOOL = {'type': 'boolean'}
 
 # What a Flesh modifier does, for an agent that has never heard of it: Angelo's own type, not Blender's. Every lookup
 # of modifier_add or modifier_configure returns the typed variants with this description.
-FLESH_NOTE = ("Angelo's Flesh (not in stock Blender): on a mesh an armature poses, flesh at bending joints squashes "
-              "and bulges beside the crease and stretched skin tightens, every frame from the pose (no simulation or "
-              "bake); the objects of the collection colliders names (a chair, a hand, another body) press into it: the "
-              "flesh gives way with a dip and bulges around them. Add it to the skinned mesh, not the armature; it "
-              "goes after the Armature modifier by itself. strength scales joints, dip and bulge (0 push-out only, "
-              "0.5 subtle, 1 natural, 2 strong, 3 cartoon squash); collider_influence scales contact dip and "
-              "bulge (0 push-out only, 0.5 gentle, 1 natural, 2 deep). Make the colliders collection first "
-              "(collection_link with create) in an earlier program.")
+FLESH_NOTE = ("Angelo's Flesh (pose-driven, no sim/bake): joint bends squash/bulge beside creases & tighten skin; "
+              "collection colliders objects press in (dip + surrounding bulge). Add on skinned mesh after Armature. "
+              "strength scales joint/contact response (0 push-out, 0.5 subtle, 1 natural, 2 strong, 3 cartoon); "
+              "collider_influence scales contact (0 push-out, 0.5 gentle, 1 natural, 2 deep). "
+              "Create colliders collection first (collection_link create) in an earlier program.")
 # The modifier's own soft ranges (rna_modifier.cc rna_def_modifier_flesh).
 FLESH_SETTINGS = obj({'strength': number(0, 3), 'collider_influence': number(0, 3), 'joint_bulge': number(0, 4),
                       'joint_tighten': number(0, 2), 'use_crease_contact': BOOL,

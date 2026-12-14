@@ -22,7 +22,7 @@ import bpy
 
 import qa_boot
 import qa_waits
-from confinement_attacks_admit import admit
+from confinement_attacks_admit import admit, clear_chat_roots, publish_chat_roots
 
 OUT = Path(os.environ["ANGELO_QA_DIR"])
 REPORT = {"success": False, "phase": "boot", "checks": {}}
@@ -64,7 +64,9 @@ out = sorted(bpy.ops.render.render('INVOKE_DEFAULT', write_still=True))
 def prepare():
     for role in ("a", "b"):
         identity = str(uuid.uuid4())
-        CHATS[role] = identity, chat_workspace.ensure(ui.state_directory(), identity)
+        workspace = chat_workspace.ensure(ui.state_directory(), identity)
+        publish_chat_roots(identity, workspace)
+        CHATS[role] = identity, workspace
     scene = bpy.context.scene
     if scene.camera is None:
         camera = bpy.data.objects.new("Chat Render Camera", bpy.data.cameras.new("Chat Render Camera"))
@@ -91,6 +93,8 @@ def prepare():
 
 
 def finish():
+    for identity, _ in CHATS.values():
+        clear_chat_roots(identity)
     (OUT / "chat-folder-invoke.json").write_text(json.dumps(REPORT, indent=2))
     bpy.ops.wm.quit_blender()
 

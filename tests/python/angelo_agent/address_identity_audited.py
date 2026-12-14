@@ -57,10 +57,13 @@ NODE_COPY = ("Both digests use one exact read fence after the copy is built, bef
              "the two digests are compared immediately.")
 DECLARATION = ("The key identifies a StructRNA within its native declaration generation. exact_fence.check "
                "drops the memo at the end of the guarded read, and registration or removal advances the generation.")
+DECLARATION_MEMO = ("declaration_memo() is thread-local and cleared in finally at the end of one synchronous read "
+                    "span; runtime StructRNA keys pair the address with exact_fence.declaration_generation() after "
+                    "_angelo_registered_group(rna).")
 OPERATOR_PROPS = ("OperatorProperties has no session_uid; _SHOWN holds an open file browser's offer from invoke() "
                   "until execute() or cancel() pops it, and BrowserOffer verifies selection and file stamps.")
-AUTOFOCUS_ANIM = ("Every caller drains _slot_curves/_places synchronously during a single read-only traversal without "
-                  "mutating actions, channelbags, or F-curves; the local seen set dies with that walk.")
+OPERATOR_FORM = ("OperatorProperties has no session_uid; invoke() clears or binds this dialog's route and cancel() "
+                 "or execute() pops it before enforce_binding validates the secret's route and issuer.")
 
 
 def addon(file, line, column, scope, kind, detail, statement, reason, *, occurrence=1):
@@ -71,15 +74,26 @@ def addon(file, line, column, scope, kind, detail, statement, reason, *, occurre
 AUDITED = (
     addon("approval_arming", 59, 13, "window_state", "passed", "angelo_guard_twin.window_state(window)",
           "state = reader(live.as_pointer()) if live is not None else None", WINDOW),
-    addon("card_host_input", 82, 13, "_cover", "passed", "angelo_guard_twin.cover(window)",
+    addon("card_host_input", 80, 13, "_cover", "passed", "angelo_guard_twin.cover(window)",
           'authority.GUARD.cover(window.as_pointer(), "card", rect, region.as_pointer()) # C keys by address.',
           WINDOW),
     addon("card_host_cover", 28, 13, "_clear_after_script.clear_cover", "passed", "angelo_guard_twin.cover(window)",
           'grant_guard._authority().GUARD.cover(window.as_pointer(), "card", None, region.as_pointer())', WINDOW),
+    addon("connection_form", 276, 5, "new_connection_key_source_changed", "stored", "item of _form_key_sources",
+          "_form_key_sources[token] = current", OPERATOR_FORM),
+    addon("connection_form", 288, 5, "new_connection_api_key_changed", "stored", "item of _form_bindings",
+          "_form_bindings[token] = form_route_of(self)", OPERATOR_FORM),
+    addon("connection_form", 331, 9, "api_key_bind_target", "stored", "item of _form_bindings",
+          "_form_bindings[token] = credential_binding.provider_route(mode)", OPERATOR_FORM),
+    addon("connection_form", 347, 9, "api_key_changed", "stored", "item of _form_bindings",
+          '_form_bindings[token] = credential_binding.provider_route(mode) if mode in {"codex_api", "claude_api"} else None',
+          OPERATOR_FORM),
     addon("flow_menu_guard", 37, 17, "_cover", "passed", "angelo_guard_twin.cover(window)",
           "authority.GUARD.cover(win_ptr, SURFACE, rect) # C keys by address, read now.", WINDOW),
     addon("flow_menu_guard", 39, 17, "_cover", "passed", "angelo_guard_twin.cover(window)",
           "authority.GUARD.cover(win_ptr, SURFACE, rect, region.as_pointer())", WINDOW),
+    addon("flow_menu_guard", 81, 21, "closed", "passed", "angelo_guard_twin.consent_regions(window)",
+          "guard.consent_regions(window.as_pointer(), SURFACE, (), region.as_pointer())", WINDOW),
     addon("exact_fence", 209, 9, "table", "stored", "item of memo.tables",
           "found = memo.tables[key] = build(rna)",
           "Only registered groups use an address. It is keyed with the native declaration generation, "
@@ -87,24 +101,20 @@ AUDITED = (
     addon("grant_guard", 440, 9, "canvas_regions", "passed", "angelo_guard_twin.consent_regions(window)",
           "grant_authority.GUARD.consent_regions(window.as_pointer(), surface, tuple(regions), region.as_pointer())",
           WINDOW),
-    addon("look_autofocus_anim", 56, 31, "_slot_curves", "across", "elements",
-          "if bag is None or bag.as_pointer() in seen:", AUTOFOCUS_ANIM),
-    addon("look_autofocus_anim", 89, 12, "_places", "across", "elements",
-          "if curve.as_pointer() not in seen:", AUTOFOCUS_ANIM),
     addon("node_copy", 130, 23, "copy_node", "across", "digest(node)",
           "matches = digest(node) == digest(source)", NODE_COPY),
     addon("node_copy", 130, 39, "copy_node", "across", "digest(source)",
           "matches = digest(node) == digest(source)", NODE_COPY),
-    addon("pixel_art_export", 317, 67, "ANGELO_OT_pixel_art_export.<lambda@317:47>", "stored",
+    addon("pixel_art_export", 248, 67, "ANGELO_OT_pixel_art_export.<lambda@248:47>", "stored",
           "sibling_files.invalidate fills shown",
           "update=lambda props, _ctx: sibling_files.invalidate(_SHOWN, props))", OPERATOR_PROPS),
-    addon("pixel_art_export", 325, 70, "ANGELO_OT_pixel_art_export.<lambda@325:50>", "stored",
+    addon("pixel_art_export", 256, 70, "ANGELO_OT_pixel_art_export.<lambda@256:50>", "stored",
           "sibling_files.invalidate fills shown",
           "update=lambda props, _ctx: sibling_files.invalidate(_SHOWN, props))", OPERATOR_PROPS),
-    addon("pixel_art_export", 371, 9, "ANGELO_OT_pixel_art_export.draw", "stored", "item of _SHOWN",
+    addon("pixel_art_export", 302, 9, "ANGELO_OT_pixel_art_export.draw", "stored", "item of _SHOWN",
           "offer = _SHOWN[key] = sibling_files.show_offer(_SHOWN[key], self.properties, self._theirs(),",
           OPERATOR_PROPS),
-    addon("pixel_art_export", 394, 9, "ANGELO_OT_pixel_art_export.invoke", "stored", "item of _SHOWN",
+    addon("pixel_art_export", 325, 9, "ANGELO_OT_pixel_art_export.invoke", "stored", "item of _SHOWN",
           "_SHOWN[self.properties.as_pointer()] = None", OPERATOR_PROPS),
     addon("program_commit_scope", 105, 9, "CommitScope.__init__", "stored", "attribute self.main_pointer",
           "self.document, self.main_pointer = preparation.document, current_main_pointer()", MAIN),
@@ -125,7 +135,24 @@ AUDITED = (
     addon("program_dependencies", 182, 17, "_visit", "stored", "setdefault of walk.struct_ordinals",
           "known = walk.struct_ordinals.setdefault((value.as_pointer(), rna.identifier), ordinal)",
           "The embedded struct address is held only by _rna_values during its callback-free read fence; it emits ordinals."),
-    addon("rna_fields", 47, 12, "registered_group", "passed", "exact_fence.check(key)",
+    addon("rigging_ops", 152, 78, "ANGELO_OT_export_action_clips.<lambda@152:58>", "stored",
+          "sibling_files.invalidate fills shown",
+          "filepath: StringProperty(subtype='FILE_PATH', update=lambda props, _ctx: clip_paths.invalidate(_SHOWN, props))",
+          OPERATOR_PROPS),
+    addon("rigging_ops", 158, 50, "ANGELO_OT_export_action_clips.<lambda@158:30>", "stored",
+          "sibling_files.invalidate fills shown",
+          "), default='GLB', update=lambda props, _ctx: clip_paths.invalidate(_SHOWN, props))",
+          OPERATOR_PROPS),
+    addon("rigging_ops", 192, 9, "ANGELO_OT_export_action_clips.draw", "stored", "item of _SHOWN",
+          'offer = _SHOWN[key] = clip_paths.show_offer(_SHOWN[key], self.properties, self._theirs(context), "filepath", "format")',
+          OPERATOR_PROPS),
+    addon("rigging_ops", 206, 9, "ANGELO_OT_export_action_clips.invoke", "stored", "item of _SHOWN",
+          "_SHOWN[self.properties.as_pointer()] = None", OPERATOR_PROPS),
+    addon("rna_fields", 79, 13, "property_declarations", "stored", "item of tables",
+          "is_reg = tables[rg_key] = bool(_angelo_registered_group(rna))", DECLARATION_MEMO),
+    addon("rna_fields", 95, 9, "property_declarations", "stored", "item of tables",
+          "found = tables[key] = _effective_declarations(rna)", DECLARATION_MEMO),
+    addon("rna_fields", 101, 12, "registered_group", "passed", "exact_fence.check(key)",
           'return exact_fence.check("registered_group", key, lambda: _angelo_registered_group(rna))', DECLARATION),
     addon("rna_schema", 112, 9, "_type_facts", "stored", "module name _TYPES",
           "_TYPES = (compiled, frozenset(open_types), {key: tuple(value) for key, value in children.items()})", RNA),

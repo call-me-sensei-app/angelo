@@ -111,7 +111,9 @@ class ExternalScriptConsentTests(unittest.TestCase):
     def person(self, controller, call):
         """The card's buttons, as their handlers run them (trusted_scripts_ui, which needs bpy, is a thin shell over
         these: ``test_the_card_handlers_go_through_these_routes``)."""
-        if self.choice == "session":
+        if self.choice == "decline":
+            controller.decline_tool(call.id)
+        elif self.choice == "session":
             self.assertTrue(controller.session_allow_script(call))
         elif self.choice == "always":
             if not always_allow.enabled():
@@ -223,33 +225,38 @@ class ExternalScriptConsentTests(unittest.TestCase):
         controller.set_document(("another document",))
         self.assertFalse(controller.trusted_scripts, "a changed document ends it, as in any chat")
 
-    def test_no_external_path_runs_code_the_app_sends(self):
-        """Break-it review M2: an app's own code is never run, whatever the person allowed. Its MCP tool call of
-        angelo_execute_python is refused before anything is queued, the CLI's call command is refused for an app,
-        so only Angelo's agent writes scripts here."""
-        from angelo_agent.external_mcp import Server
-        from angelo_agent.trusted_scripts import app_supplied
+    def test_direct_app_script_never_inherits_standing_agent_consent(self):
+        """2.4.0 security invariant (break-it review M2 preserved): even when Always allow scripts is on for
+        Angelo's agent, an external app's direct angelo_execute_python call carries APP_CALL ('external-call/') so
+        app_supplied(call) is True and it ALWAYS waits for exact-code human review (never auto-runs)."""
+        from angelo_agent.trusted_scripts import APP_CALL, app_supplied
         always_allow.set_enabled(True)
         self.host.pump()
-        out = io.StringIO()
-        Server(self.name, self.state, stdout=out).dispatch({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": {"name": "angelo_execute_python", "arguments": dict(SCRIPT)}})
-        deadline = time.monotonic() + CAP_S
-        answers = []
-        while not answers and time.monotonic() < deadline:
-            self.tick()
-            answers = [json.loads(line) for line in out.getvalue().splitlines() if line]
-            answers = [line for line in answers if line.get("id") == 5]
-            time.sleep(0.005)
-        self.assertTrue(answers and answers[0]["result"]["isError"], "the tool is never offered to an app")
-        from angelo_agent import cli_client
+        self.choice = "decline"   # Person sees the approval card and declines.
         key = AppRegistry(self.state).key(self.name)
-        refused = cli_client.run({"command": "call", "args": {"tool": "angelo_execute_python",
-                                                              "arguments": dict(SCRIPT)}}, self.state, self.name, 10,
-                                 key=key)
-        self.assertEqual(refused["code"], "refused")
+        from angelo_agent import cli_client
+        box = {}
+        done = threading.Event()
+
+        def run_direct():
+            box["value"] = cli_client.run(
+                {"command": "call", "args": {"tool": "angelo_execute_python", "arguments": dict(SCRIPT),
+                                             "id": "direct-py-1", "wait": 5}},
+                self.state, self.name, 10, key=key)
+            done.set()
+
+        threading.Thread(target=run_direct, daemon=True).start()
+        deadline = time.monotonic() + CAP_S
+        while not done.is_set() and time.monotonic() < deadline:
+            self.tick()
+            time.sleep(0.005)
+        self.assertTrue(done.is_set(), "direct script call did not settle")
+        self.assertEqual(len(self.asked), 1, "direct app script MUST ask for exact-code human review")
+        self.assertIn(APP_CALL, self.asked[0])
+        self.assertTrue(app_supplied(types.SimpleNamespace(id=self.asked[0])))
+        self.assertEqual(box["value"]["code"], "not_applied")
+        self.assertEqual(self.executor.calls, [], "declined direct script never executed")
         self.assertFalse(app_supplied(types.SimpleNamespace(id="chat/script-1")), "Angelo's agent's calls never match")
-        self.assertEqual(self.asked, [], "nothing asked: nothing of the app's was queued")
 
     def session_trust_ends(self, end):
         """Break-it review S3: the trust given for an app's conversation holds only while that connection does."""

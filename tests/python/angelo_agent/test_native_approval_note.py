@@ -89,6 +89,28 @@ class RequestContextTests(unittest.TestCase):
         self.assertIn("Approval mode now: Read only", text)
         self.assertNotIn("angelo_plan", text)
 
+    def test_coach_mode_note_reaches_every_runtime_only_while_coaching(self):
+        from angelo_agent import coach_controls, learn_option
+        self.addCleanup(learn_option.reset)
+        learn_option.reset()
+        self.assertNotIn("Guided Coach", self.message())
+        learn_option.set_mode(self.c, learn_option.MODE_WATCH, persist=False)
+        self.assertNotIn("Guided Coach", self.message())
+        learn_option.set_mode(self.c, learn_option.MODE_COACH, persist=False)
+        lines = {}
+        for provider in ("claude_subscription", "codex_subscription", "gemini_api"):
+            self.c.state["provider"] = provider
+            self.c._runtime_context = None
+            text = self.message()
+            self.assertEqual(text.count(coach_controls.COACH_NOTE), 1, provider)
+            self.assertIn("angelo_coach_guide", text)
+            self.assertIn("measure_fit", text)
+            lines[provider] = [line for line in text.splitlines() if line.startswith("[Angelo] Approval mode now")]
+        self.assertEqual(len({tuple(found) for found in lines.values()}), 1, lines)
+        self.assertEqual(lines["claude_subscription"], ["[Angelo] " + approval_note.NOTES[approval_note.COACH]])
+        learn_option.set_mode(self.c, learn_option.MODE_OFF, persist=False)
+        self.assertNotIn("Guided Coach", self.message())
+
 
 class DeltaTests(unittest.TestCase):
     def blocks(self, received=None):

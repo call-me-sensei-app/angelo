@@ -37,14 +37,14 @@ from .action_catalog import geometry_node_work
 from .action_context import _mesh, _counts, _require_subdivision, _check_counts
 from .action_flesh_dependencies import (COLLIDER_KINDS, NON_GEOMETRY_OBJECTS, collider_modifier_problem,
                                         collider_stack_bound, collection_label, curve_collider_work,
-                                        flesh_contact_checks, budget_note, free_profile_handles,
-                                        record_contact_checks, surface_collider_work)
+                                        flesh_contact_checks, flesh_contact_checks_for_modifier, budget_note,
+                                        free_profile_handles, record_contact_checks, surface_collider_work)
 from .action_node_graphs import _node_parameters
 from .action_schema_types import (MAX_EVALUATED_BONES, MAX_EVALUATED_VERTICES, MAX_RENDER_VERTICES,
                                   MAX_SUBDIVISION_LEVELS, MAX_SUBDIVISION_RENDER_LEVELS)
 from .generic_settings import DEFORM_MODIFIERS
 
-# Collider kinds with no bound before evaluation (maintainer ruling 2026-12-05: refused in 2.3.0, planned for 2.4.0).
+# Collider kinds with no sound pre-evaluation bound/fingerprint from Python without C++ (doc/angelo/flesh.rst).
 UNBOUNDED_KINDS = {'FONT': ': a text\'s glyph outlines come from its font, unknown before evaluation',
                    'META': ': a metaball\'s surface comes from its whole family across objects'}
 # Keep the one-collider workload admissible up to the evaluated vertex budget.
@@ -175,14 +175,14 @@ def _modifier_bound(context, obj, extra=None, replacing=None, visiting=None, sha
                                    'version (set them to Auto or Vector)', code='UNSUPPORTED')
             if not is_dict and settings.collection is not None:
                 members_for = getattr(context, 'flesh_members', None)
-                members = members_for(obj, settings) if members_for is not None else settings.collection.all_objects
+                members = tuple(members_for(obj, settings) if members_for is not None else settings.collection.all_objects)
                 topology, count = flesh_collider_work(members)
                 cname = collection_label(context, settings.collection)
                 shares[cname] = shares.get(cname, 0) + topology
                 if count:
                     if not prefix_bounded:
                         raise RefusalError('FLESH contact needs a bounded body modifier stack', code='UNSUPPORTED')
-                    checks = flesh_contact_checks(bound, count)
+                    checks = flesh_contact_checks_for_modifier(obj, settings, members, bound, count)
                     flesh_checks += checks
                     contact_shares[cname] = contact_shares.get(cname, 0) + checks
         elif kind == 'CURVE':

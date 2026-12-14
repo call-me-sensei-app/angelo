@@ -13,5 +13,6 @@
 namespace blender {
 
 PyObject *BPY_gltf_fast_module();
+PyObject *py_gltf_fast_encode_images_batch(PyObject *self, PyObject *args);
 
 }  // namespace blender

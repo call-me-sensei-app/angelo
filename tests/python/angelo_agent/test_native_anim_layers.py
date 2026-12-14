@@ -357,12 +357,18 @@ class ReachTests(unittest.TestCase):
                          + (ADDON / "w3_card_glyphs.py").read_text(encoding="utf-8"))
         self.assertIn('glyph == "layers"', glyph_sources)
 
-    def test_panel_layer_operators_declare_register_and_undo(self):
+    def test_layer_operator_declares_register_and_undo_without_double_push(self):
         tree = ast.parse((ADDON / "anim_layers_ui.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_LayerOperator")
-        opts = next(ast.literal_eval(s.value) for s in cls.body
-                    if isinstance(s, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "bl_options" for t in s.targets))
-        self.assertEqual(opts, {"REGISTER", "UNDO"})
+        bl_opts = next(
+            _literal(stmt.value) for stmt in cls.body
+            if isinstance(stmt, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "bl_options" for t in stmt.targets)
+        )
+        self.assertEqual(bl_opts, {"REGISTER", "UNDO"})
+        exec_fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "execute")
+        called = {n.func.id for n in ast.walk(exec_fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        self.assertNotIn("_undo", called)
 
 
 if __name__ == "__main__":

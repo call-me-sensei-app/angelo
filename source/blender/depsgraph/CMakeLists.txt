@@ -61,6 +61,7 @@ set(SRC
   intern/eval/deg_eval_runtime_backup_sound.cc
   intern/eval/deg_eval_runtime_backup_volume.cc
   intern/eval/deg_eval_stats.cc
+  intern/eval/deg_eval_transform_fast_lane.cc
   intern/eval/deg_eval_visibility.cc
   intern/eval/deg_eval_visibility.h
   intern/node/deg_node.cc
@@ -131,6 +132,7 @@ set(SRC
   intern/eval/deg_eval_runtime_backup_sound.h
   intern/eval/deg_eval_runtime_backup_volume.h
   intern/eval/deg_eval_stats.h
+  intern/eval/deg_eval_transform_fast_lane.hh
   intern/node/deg_node.hh
   intern/node/deg_node_component.hh
   intern/node/deg_node_factory.hh

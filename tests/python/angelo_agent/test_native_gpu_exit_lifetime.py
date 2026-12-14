@@ -74,7 +74,7 @@ NATIVE = FakeScope()
 LIVE = SimpleNamespace(_angelo_live=SimpleNamespace(
     gpu_context=lambda: NATIVE.bound, draw_context_enter=lambda allow_init=True: NATIVE.enter(allow_init),
     draw_context_exit=lambda: NATIVE.exit(), set_exit_drain=lambda drain: NATIVE.set_exit_drain(drain)))
-WINDOW = SimpleNamespace(as_pointer=lambda: 1, scene=SimpleNamespace(session_uid=10))
+WINDOW = SimpleNamespace(session_uid=1, as_pointer=lambda: 1, scene=SimpleNamespace(session_uid=10))
 
 
 def fake_bpy():
@@ -262,10 +262,10 @@ class PoolLifetimeTest(unittest.TestCase):
         with patch.dict(sys.modules, {"bpy": bpy}):
             first = self.pooled()
             self.assertIs(self.pooled(), first)
-            other_window = SimpleNamespace(as_pointer=lambda: 2, scene=WINDOW.scene)
-            other_scene = SimpleNamespace(as_pointer=lambda: 1, scene=SimpleNamespace(session_uid=99))
+            other_window = SimpleNamespace(session_uid=2, as_pointer=lambda: 2, scene=WINDOW.scene)
+            other_scene = SimpleNamespace(session_uid=1, as_pointer=lambda: 1, scene=SimpleNamespace(session_uid=99))
             self.assertIsNot(self.pooled(window=other_window), first)
-            third_scene = SimpleNamespace(as_pointer=lambda: 1, scene=SimpleNamespace(session_uid=11))
+            third_scene = SimpleNamespace(session_uid=1, as_pointer=lambda: 1, scene=SimpleNamespace(session_uid=11))
             self.assertIsNot(self.pooled(window=third_scene), first)
             self.assertIsNot(self.pooled(window=other_scene), first)
             self.assertEqual((first.freed, first.freed_in), (True, VIEWPORT), "evicted under its own context")

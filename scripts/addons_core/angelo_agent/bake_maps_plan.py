@@ -67,11 +67,12 @@ def ao_settings(scene, samples, data_samples):
 @dataclass
 class Step:
     """One Cycles bake: its type, what the materials emit (EMIT), and whether it reads the sources."""
-    key: object               # The sum, map or geometry it fills; a tuple of the sums a packed bake holds.
+    key: object               # The sum, map or geometry it fills; a tuple of the sums a packed/bundled bake holds.
     bake_type: str            # EMIT, NORMAL, or a lighting map's (COMBINED, SHADOW, DIFFUSE, GLOSSY, TRANSMISSION).
     from_sources: bool
     samples: int
     emits: object = None      # bake_maps_graph.emit's channel for EMIT steps.
+    bundle: tuple = ()        # Non-empty tuple of member Steps for a single-session multi-AOV bake.
 
 
 @dataclass
@@ -240,7 +241,7 @@ def check_override(plan):
     import bpy
     layer = plan.view_layer if plan.view_layer is not None else bpy.context.view_layer
     override = getattr(layer, "material_override", None)
-    if override is not None and (plan.constants or any(step.bake_type == "EMIT" for step in plan.steps)):
+    if override is not None and (plan.constants or any(step.bake_type == "EMIT" or step.bundle for step in plan.steps)):
         raise JobRequestError("The view layer %s has a Material Override (%s), which renders in place of every "
                               "material, so the materials' maps can't be baked there; clear it under View Layer "
                               "Properties > Override, or bake from another view layer" % (layer.name, override.name),
@@ -249,12 +250,13 @@ def check_override(plan):
     # shared set's coverage) must render every face with a material, or the bake shades Cycles' default surface
     # there (review r13).
     for step in plan.steps:
-        if step.bake_type == "EMIT":
-            for obj in plan.sources if step.from_sources and plan.sources else [plan.target]:
-                read = _render_read(obj, plan.view_layer, plan.rendered)[0]
-                if None in read or (obj == plan.target and not read):
-                    raise JobRequestError("%s renders with no material (a modifier takes them from its faces); give "
-                                          "its faces a material before baking" % obj.name, code="VALIDATION")
+        for sub in step.bundle or (step,):
+            if sub.bake_type == "EMIT":
+                for obj in plan.sources if sub.from_sources and plan.sources else [plan.target]:
+                    read = _render_read(obj, plan.view_layer, plan.rendered)[0]
+                    if None in read or (obj == plan.target and not read):
+                        raise JobRequestError("%s renders with no material (a modifier takes them from its faces); give "
+                                              "its faces a material before baking" % obj.name, code="VALIDATION")
 
 
 class _EveryTile:
@@ -388,6 +390,9 @@ def plan(target, sources, cage, request, scene_samples=None, view_layer=None, *,
         facts["light_samples"] = light_samples
     if any(reading["displacement"] == "vector" for reading in readings):
         facts["vector_displacement"] = True
+    from . import bake_maps_aov
+    opaque_surface = (folded.get("TRANSPARENCY") == (0.0, 0.0, 0.0) and folded.get("WEIGHT") == (1.0, 1.0, 1.0))
+    steps = bake_maps_aov.bundle_steps(steps, high_to_low, opaque_surface)
     tiles = uv_tiles(target)
     mesh = mesh_settings(target, sources, request, tiles) if {"CURVATURE", "THICKNESS"} & set(channels) else {}
     if node_emits:   # What a packed bake's node map component reads (bake_maps_emit._scalar).

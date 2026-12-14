@@ -184,8 +184,10 @@ def tick():
             controller.choose_connection(gpt["mode"], ui.connection_settings(gpt["mode"], record=gpt), "", gpt["id"], gpt_models, "")
             for mode in sorted(HTTP_MODES):
                 spec = SPECS[mode]
+                api_key = ("fixture-id:" + KEY) if mode in {"higgsfield_api", "scenario_api"} else spec.get("key_prefix", "") + KEY
+                extra = {"workspace_id": "llm-fixture01", "region": "ap-southeast-1"} if spec.get("workspace_host") else {}
                 result = __import__("angelo_agent.grant_guard").grant_guard.stand_in().new_connection('EXEC_DEFAULT', group=spec["group"], provider=spec["provider"],
-                    method=spec["method"], connection_name=spec["name"], api_key=spec.get("key_prefix", "") + KEY)
+                    method=spec["method"], connection_name=spec["name"], api_key=api_key, **extra)
                 assert 'FINISHED' in result, mode
             state["phase"] = "checks"
             save()

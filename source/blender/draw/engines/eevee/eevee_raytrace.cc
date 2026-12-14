@@ -402,52 +402,67 @@ void RayTraceModule::sync()
     pass.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
   }
 
-  for (int i : IndexRange(3)) {
-    const bool use_denoise = (ray_tracing_options_.flag & RAYTRACE_EEVEE_USE_DENOISE);
-    const bool use_spatial_denoise = (ray_tracing_options_.denoise_stages &
-                                      RAYTRACE_EEVEE_DENOISE_SPATIAL) &&
-                                     use_denoise;
-    const bool use_temporal_denoise = (ray_tracing_options_.denoise_stages &
-                                       RAYTRACE_EEVEE_DENOISE_TEMPORAL) &&
-                                      use_spatial_denoise;
-    const bool use_bilateral_denoise = (ray_tracing_options_.denoise_stages &
-                                        RAYTRACE_EEVEE_DENOISE_BILATERAL) &&
-                                       use_temporal_denoise;
+  WarmSpecKey warm_key;
+  warm_key.valid = true;
+  warm_key.flag = ray_tracing_options_.flag;
+  warm_key.denoise_stages = ray_tracing_options_.denoise_stages;
+  warm_key.resolution_scale = max_ii(1, power_of_2_max_i(ray_tracing_options_.resolution_scale));
+  warm_key.tracing_method = int(tracing_method_);
+  warm_key.planar_probes_enabled = inst_.planar_probes.enabled();
+  warm_key.use_fast_gi_scan = ray_tracing_options_.trace_max_roughness < 1.0f;
+  warm_key.tile_classify_sh = inst_.shaders.static_shader_get(RAY_TILE_CLASSIFY);
+  warm_key.fast_gi_scan_sh = warm_key.use_fast_gi_scan ?
+                                 inst_.shaders.static_shader_get(FAST_GI_SCAN) :
+                                 nullptr;
 
-    data_.closure_index = i;
-    data_.trace_pixel_scale = max_ii(1, power_of_2_max_i(ray_tracing_options_.resolution_scale));
-    data_.skip_denoise = !use_spatial_denoise;
-    inst_.manager->warm_shader_specialization(tile_classify_ps_);
-    inst_.manager->warm_shader_specialization(tile_compact_ps_);
-    inst_.manager->warm_shader_specialization(generate_ps_);
-    if (tracing_method_ == RAYTRACE_EEVEE_METHOD_SCREEN) {
-      if (inst_.planar_probes.enabled()) {
-        inst_.manager->warm_shader_specialization(trace_planar_ps_);
+  if (last_warm_spec_key_ != warm_key) {
+    last_warm_spec_key_ = warm_key;
+    for (int i : IndexRange(3)) {
+      const bool use_denoise = (ray_tracing_options_.flag & RAYTRACE_EEVEE_USE_DENOISE);
+      const bool use_spatial_denoise = (ray_tracing_options_.denoise_stages &
+                                        RAYTRACE_EEVEE_DENOISE_SPATIAL) &&
+                                       use_denoise;
+      const bool use_temporal_denoise = (ray_tracing_options_.denoise_stages &
+                                         RAYTRACE_EEVEE_DENOISE_TEMPORAL) &&
+                                        use_spatial_denoise;
+      const bool use_bilateral_denoise = (ray_tracing_options_.denoise_stages &
+                                          RAYTRACE_EEVEE_DENOISE_BILATERAL) &&
+                                         use_temporal_denoise;
+
+      data_.closure_index = i;
+      data_.trace_pixel_scale = warm_key.resolution_scale;
+      data_.skip_denoise = !use_spatial_denoise;
+      inst_.manager->warm_shader_specialization(tile_classify_ps_);
+      inst_.manager->warm_shader_specialization(tile_compact_ps_);
+      inst_.manager->warm_shader_specialization(generate_ps_);
+      if (tracing_method_ == RAYTRACE_EEVEE_METHOD_SCREEN) {
+        if (inst_.planar_probes.enabled()) {
+          inst_.manager->warm_shader_specialization(trace_planar_ps_);
+        }
+        for (int j : IndexRange(2)) {
+          data_.trace_refraction = bool(j);
+          inst_.manager->warm_shader_specialization(trace_screen_ps_);
+        }
       }
-      for (int j : IndexRange(2)) {
-        data_.trace_refraction = bool(j);
-        inst_.manager->warm_shader_specialization(trace_screen_ps_);
+      else {
+        inst_.manager->warm_shader_specialization(trace_fallback_ps_);
       }
-    }
-    else {
-      inst_.manager->warm_shader_specialization(trace_fallback_ps_);
-    }
-    if (use_spatial_denoise) {
-      inst_.manager->warm_shader_specialization(denoise_spatial_ps_);
-    }
-    if (use_temporal_denoise) {
-      inst_.manager->warm_shader_specialization(denoise_temporal_ps_);
-    }
-    if (use_bilateral_denoise) {
-      inst_.manager->warm_shader_specialization(denoise_bilateral_ps_);
-    }
-    bool use_fast_gi_scan = ray_tracing_options_.trace_max_roughness < 1.0f;
-    if (use_fast_gi_scan) {
-      inst_.manager->warm_shader_specialization(fast_gi_schedule_ps_);
-      inst_.manager->warm_shader_specialization(fast_gi_setup_ps_);
-      inst_.manager->warm_shader_specialization(fast_gi_scan_ps_);
-      inst_.manager->warm_shader_specialization(fast_gi_denoise_ps_);
-      inst_.manager->warm_shader_specialization(fast_gi_resolve_ps_);
+      if (use_spatial_denoise) {
+        inst_.manager->warm_shader_specialization(denoise_spatial_ps_);
+      }
+      if (use_temporal_denoise) {
+        inst_.manager->warm_shader_specialization(denoise_temporal_ps_);
+      }
+      if (use_bilateral_denoise) {
+        inst_.manager->warm_shader_specialization(denoise_bilateral_ps_);
+      }
+      if (warm_key.use_fast_gi_scan) {
+        inst_.manager->warm_shader_specialization(fast_gi_schedule_ps_);
+        inst_.manager->warm_shader_specialization(fast_gi_setup_ps_);
+        inst_.manager->warm_shader_specialization(fast_gi_scan_ps_);
+        inst_.manager->warm_shader_specialization(fast_gi_denoise_ps_);
+        inst_.manager->warm_shader_specialization(fast_gi_resolve_ps_);
+      }
     }
   }
 }

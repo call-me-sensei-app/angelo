@@ -88,7 +88,7 @@ class StatFollowUp(unittest.TestCase):
         self.assertIn("which == CREATE_DYNAMIC", guarded)   # An extension under another name.
         # The only call with the script's own arguments is the unconfined one, before the spec is read.
         self.assertEqual([m.start() < steady for m in re.finditer(r"call_original\(which, args", guarded)], [True])
-        replace = body("bpy_angelo_guard_confine_wrap.cc", "replace_references")
+        replace = body("bpy_angelo_guard_confine_wrap_references.cc", "replace_references")
         self.assertTrue(replace.lstrip("{ \n").startswith("note_wrapped_owner(original);"), replace)
         owners = (INTERN / "bpy_angelo_guard_confine_wrap_owners.cc").read_text(encoding="utf-8")
         self.assertIn("PyCFunction_GET_SELF(original)", owners)
@@ -146,7 +146,7 @@ class StatFollowUp(unittest.TestCase):
                                   "chroot": ("posix", "angelo.os.chroot")})
         call = body("bpy_angelo_guard_confine_wrap_lookup.cc", "audit_call")
         self.assertLess(call.index("PySys_Audit(wrap.event"), call.index("PyObject_Call(wrap.original"))
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
         self.assertIn('{"angelo.os.mkfifo", {Kind::File, {{0, \'m\', 1}}}}', hook)
         self.assertIn('{"angelo.os.mknod", {Kind::File, {{0, \'m\', 1}}}}', hook)
         self.assertIn('{"angelo.os.chroot", {Kind::ProcessState}}', hook)
@@ -169,15 +169,18 @@ class StatFollowUp(unittest.TestCase):
     def test_descriptors_by_number_are_judged_or_refused(self):
         """head-12 private-file class: a descriptor's copy, space, replacement, close, position, flags or lock judges
         its file (wrap_io.cc); a range closed, a new session, a terminal's group and a namespace are refused."""
-        io = (INTERN / "bpy_angelo_guard_confine_wrap_io.cc").read_text(encoding="utf-8")
-        for row in ('{{"posix", nullptr}, "_fcopyfile", {0, -1}, {1, -1}, nullptr}',
-                    '{{"posix", nullptr}, "posix_fallocate", {-1, -1}, {0, -1}, nullptr}',
-                    '{{"posix", "nt"}, "dup2", {0, -1}, {-1, -1}, nullptr, {1, -1}, true}',
-                    '{{"posix", "nt"}, "close", {-1, -1}, {-1, -1}, nullptr, {0, -1}, true}',
-                    '{{"posix", "nt"}, "lseek", {-1, -1}, {-1, -1}, nullptr, {0, -1}, true}',
-                    '{{"posix", nullptr}, "lockf", {-1, -1}, {-1, -1}, nullptr, {0, -1}, true}'):
+        io = (INTERN / "bpy_angelo_guard_confine_wrap_descriptors.cc").read_text(encoding="utf-8")
+        handles_source = (INTERN / "bpy_angelo_guard_confine_wrap_handles.cc").read_text(encoding="utf-8")
+        for row in ('{{"posix", nullptr}, "_fcopyfile", {{0, "in_fd"}, {-1, nullptr}}, {{1, "out_fd"}, {-1, nullptr}}, nullptr}',
+                    '{{"posix", nullptr}, "posix_fallocate", {{-1, nullptr}, {-1, nullptr}}, {{0, "fd"}, {-1, nullptr}}, nullptr}',
+                    '{{"posix", "nt"}, "dup2", {{0, "fd"}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, nullptr, {{1, "fd2"}, {-1, nullptr}}, true}',
+                    '{{"posix", "nt"}, "close", {{-1, nullptr}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, nullptr, {{0, "fd"}, {-1, nullptr}}, true}',
+                    '{{"posix", "nt"}, "lseek", {{-1, nullptr}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, nullptr, {{0, "fd"}, {-1, nullptr}}, true}',
+                    '{{"posix", nullptr}, "lockf", {{-1, nullptr}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, nullptr, {{0, "fd"}, {-1, nullptr}}, true}'):
             self.assertIn(row, io)
-        handles = dict(re.findall(r'\{"(?:_winapi|_overlapped)", "(\w+)", \{(-?\d, -?\d)\}, (?:true|false), nullptr\}', io))
+        handles = {name: f"{p0}, {p1}" for name, p0, p1 in re.findall(
+            r'\{"(?:_winapi|_overlapped)", "(\w+)", \{\{(-?\d), (?:"[^"]+"|nullptr)\}, \{(-?\d), (?:"[^"]+"|nullptr)\}\}, (?:true|false), nullptr\}',
+            handles_source)}
         self.assertEqual(handles, {"ReadFile": "0, -1", "WriteFile": "0, -1", "CloseHandle": "0, -1",
                                    "DuplicateHandle": "1, -1", "PeekNamedPipe": "0, -1", "ConnectNamedPipe": "0, -1",
                                    "SetNamedPipeHandleState": "0, -1", "SetEvent": "0, -1", "ResetEvent": "0, -1",
@@ -186,29 +189,31 @@ class StatFollowUp(unittest.TestCase):
                                    "RegisterWaitWithQueue": "0, 1", "UnregisterWait": "0, -1",
                                    "UnregisterWaitEx": "0, 1"})
         # A row may end with `, true`: refused while confined as the network (36bcdd2 read MUST-3).
-        overlapped = dict(re.findall(r'\{"(\w+)", \{(\d, -?\d)\}, (?:true|false), nullptr(?:, true)?\}', io))
+        overlapped = {name: f"{p0}, {p1}" for name, p0, p1 in re.findall(
+            r'\{"(\w+)", \{\{(\d), (?:"[^"]+"|nullptr)\}, \{(-?\d), (?:"[^"]+"|nullptr)\}\}, (?:true|false), nullptr(?:, true)?\}',
+            handles_source)}
         self.assertEqual(set(overlapped), {"ReadFile", "ReadFileInto", "WSARecv", "WSARecvInto", "WSARecvFrom",
                                            "WSARecvFromInto", "WriteFile", "WSASend", "WSASendTo", "AcceptEx",
                                            "ConnectEx", "DisconnectEx", "TransmitFile", "ConnectNamedPipe"})
         self.assertEqual((overlapped["AcceptEx"], overlapped["TransmitFile"]), ("0, 1", "0, 1"))
-        call = body("bpy_angelo_guard_confine_wrap_io.cc", "overlapped_call")
+        call = body("bpy_angelo_guard_confine_wrap_handles.cc", "overlapped_call")
         self.assertLess(call.index("judge_handle("), call.index("PyObject_Call(wrap.original"))
         # msvcrt.open_osfhandle is judged like any handle, never refused whole (build3: multiprocessing's spawn makes
         # its own pipe a descriptor before its start, which must then be refused as a program).
-        self.assertIn('{"msvcrt", "open_osfhandle", {0, -1}, false, nullptr}', io)
-        hook_rows = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        self.assertIn('{"msvcrt", "open_osfhandle", {{0, "handle"}, {-1, nullptr}}, false, nullptr}', handles_source)
+        hook_rows = (INTERN / "bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
         self.assertNotIn('{"msvcrt.open_osfhandle", {Kind::Guard}}', hook_rows)
-        handle = body("bpy_angelo_guard_confine_wrap_io.cc", "handle_call")
+        handle = body("bpy_angelo_guard_confine_wrap_handles.cc", "handle_call")
         # Past the Strict-off pass-through (R-4): the handle is judged before the call that uses it.
         self.assertLess(handle.index("judge_handle("), handle.rindex("PyObject_Call(wrap.original"))
         self.assertIn('return refuse(PRIVATE, "a file handle whose file can\'t be told")',
-                      body("bpy_angelo_guard_confine_wrap_io.cc", "judge_handle"))
+                      body("bpy_angelo_guard_confine_wrap_handles.cc", "judge_handle"))
         lookup = (INTERN / "bpy_angelo_guard_confine_wrap_lookup.cc").read_text(encoding="utf-8")
         refused = dict(re.findall(r'\{"(\w+)", "[^"]*", (true|false), nullptr\}', lookup))
         self.assertEqual(refused, {"closerange": "false", "login_tty": "true", "tcsetpgrp": "true", "setns": "true"})
         call = body("bpy_angelo_guard_confine_wrap_lookup.cc", "refused_call")
         self.assertLess(call.index("refuse("), call.index("PyObject_Call(wrap.original"))
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
         for row in ('{"os.lockf", {Kind::File, {{0, \'f\', -1}}}}',
                     '{"msvcrt.get_osfhandle", {Kind::File, {{0, \'f\', -1}}}}',
                     '{"pathlib.Path.glob", {Kind::File, {{0, \'r\', -1}}}}',
@@ -262,7 +267,7 @@ class StatFollowUp(unittest.TestCase):
         which shutil.copy2 raises with no shutil event) or the standard library raises, unknown to the hook (unknown
         events pass), fails it; a function that raises none and is not classified fails it too."""
         import confinement_lookup_cases as cases
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
         report = {"_winapi.CopyFile2": {"events": ["_winapi.CopyFile2"]}, "posix.listdir": {"events": ["os.listdir"]},
                   "posix.stat": {"events": []}, "posix.angelo_new": {"events": []},
                   "posix.close": {"events": [], "descriptor": True}}
@@ -294,7 +299,7 @@ class StatFollowUp(unittest.TestCase):
         self.assertIn("_winapi.CopyFile2", table.C_EVENTS)
         events, unexplained, _ = cases.cpython_events()
         self.assertEqual(unexplained, [])
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_events.cc").read_text(encoding="utf-8")
         self.assertEqual(cases.classify({}, sorted(events), cases.judged_events(hook))[1], [])
         without = "\n".join(line for line in hook.splitlines() if '"fcntl.' not in line)
         self.assertEqual(cases.classify({}, sorted(events), cases.judged_events(without))[1],
@@ -321,37 +326,37 @@ class StatFollowUp(unittest.TestCase):
         close = body("bpy_angelo_guard_confine_made.cc", "fileio_close")
         # Past the nothing-owned fast path (Ruling 17): the number is forgotten before the close that frees it.
         self.assertLess(close.index("forget_descriptor(fd)"), close.rindex("original_fileio_close"))
-        io_name, hook_name = "bpy_angelo_guard_confine_wrap_io.cc", "bpy_angelo_guard_confine_hook.cc"
+        io_name, hook_name = "bpy_angelo_guard_confine_wrap_descriptors.cc", "bpy_angelo_guard_confine_hook_files.cc"
         io = (INTERN / io_name).read_text(encoding="utf-8")
-        for row in ('"dup2", {0, -1}, {-1, -1}, nullptr, {1, -1}, true}',
-                    '"close", {-1, -1}, {-1, -1}, nullptr, {0, -1}, true}',
-                    '"lseek", {-1, -1}, {-1, -1}, nullptr, {0, -1}, true}',
-                    '"dup", {0, -1}, {-1, -1}, nullptr, {-1, -1}, true}',
-                    '"eventfd_write", {-1, -1}, {-1, -1}, nullptr, {0, -1}, true}',
-                    '"eventfd_read", {0, -1}, {-1, -1}'):
+        for row in ('"dup2", {{0, "fd"}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, nullptr, {{1, "fd2"}, {-1, nullptr}}, true}',
+                    '"close", {{-1, nullptr}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, nullptr, {{0, "fd"}, {-1, nullptr}}, true}',
+                    '"lseek", {{-1, nullptr}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, nullptr, {{0, "fd"}, {-1, nullptr}}, true}',
+                    '"dup", {{0, "fd"}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, nullptr, {{-1, nullptr}, {-1, nullptr}}, true}',
+                    '"eventfd_write", {{-1, nullptr}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}, nullptr, {{0, "fd"}, {-1, nullptr}}, true}',
+                    '"eventfd_read", {{0, "fd"}, {-1, nullptr}}, {{-1, nullptr}, {-1, nullptr}}'):
             self.assertIn(row, io)
         call = body(io_name, "io_call")
         self.assertLess(call.index("judge_change("), call.rindex("PyObject_Call(wrap.original"))   # Past the R-4 exits.
         self.assertLess(call.index("PyObject_Call(wrap.original"), call.index("forget_descriptor(closed)"))
         self.assertIn('strcmp(wrap.name, "close") == 0 || strcmp(wrap.name, "dup2") == 0', call)
-        self.assertIn("forget_handle(closed_handle)", body(io_name, "handle_call"))
+        self.assertIn("forget_handle(closed_handle)", body("bpy_angelo_guard_confine_wrap_handles.cc", "handle_call"))
         for name, function, made_call in ((io_name, "judge_descriptor", "made_descriptor(fd)"),
-                                          (io_name, "judge_handle", "made_handle(handle)"),
+                                          ("bpy_angelo_guard_confine_wrap_handles.cc", "judge_handle", "made_handle(handle)"),
                                           (hook_name, "judge_path", "made_descriptor(fd)")):
             whole = strip_comments((INTERN / name).read_text(encoding="utf-8"))
             start = re.search(r"^(?:static )?\w+ \*?%s\(" % function, whole, re.M).start()
             text = whole[start:whole.index("\n}\n", start)]   # The definition, to its closing brace at column 0.
             self.assertLess(text.index(made_call), text.index("the script didn't make"), function)
-        self.assertIn("note_made_socket_pair(result);", body(io_name, "wrapped_socketpair"))
+        self.assertIn("note_made_socket_pair(result);", body("bpy_angelo_guard_confine_wrap_io.cc", "wrapped_socketpair"))
         region = (INTERN / "bpy_angelo_guard_confine_region.cc").read_text(encoding="utf-8")
         self.assertEqual(region.count("made_objects_forget();"), 2)
-        confine = (INTERN / "bpy_angelo_guard_confine.cc").read_text(encoding="utf-8")
+        confine = (INTERN / "bpy_angelo_guard_confine_module.cc").read_text(encoding="utf-8")
         self.assertLess(confine.index("install_wrappers_io() == 0"), confine.index("(install_makers(), true)"))
         # fcntl.ioctl: only requests that read (TIOCSTI injects into a terminal).
         ioctl = body(hook_name, "ioctl_refused")
         self.assertIn("value == (unsigned long)FIONREAD || value == (unsigned long)TIOCGWINSZ", ioctl)
         # An original captured in a function's defaults or a class (multiprocessing's Connection) is replaced too.
-        walk = body("bpy_angelo_guard_confine_wrap.cc", "walk_references")
+        walk = body("bpy_angelo_guard_confine_wrap_references.cc", "walk_references")
         self.assertIn("replace_in_defaults(value);", walk)
         self.assertIn("replace_in_class(value);", walk)
 
@@ -399,12 +404,12 @@ class StatFollowUp(unittest.TestCase):
         self.assertIn("lookup_cache_forget();", body("bpy_angelo_guard_confine_owned.cc", "owned_region_began"))
         # Blender's C forgets them only when a write changes which folders exist or where they are (a folder made,
         # anything removed, a move): BLI_FileGate::folders_changed; a content write keeps them (head-14 read SHOULD).
-        self.assertNotIn("lookup_cache_forget();", body("bpy_angelo_guard_confine.cc", "gate_refused"))
-        confine = (INTERN / "bpy_angelo_guard_confine.cc").read_text(encoding="utf-8")
-        self.assertIn("move_refused_by_gate,\n                                      lookup_cache_forget};", confine)
+        self.assertNotIn("lookup_cache_forget();", body("bpy_angelo_guard_confine_file_gate.cc", "gate_refused"))
+        confine = (INTERN / "bpy_angelo_guard_confine_file_gate.cc").read_text(encoding="utf-8")
+        self.assertIn("move_refused_by_gate,\n                                      lookup_cache_forget,", confine)
         # Blender's C makes no link: only its moves start a new generation, never a plain write (head 14 SHOULD-2).
-        self.assertIn("lookup_cache_forget();", body("bpy_angelo_guard_confine.cc", "move_refused_by_gate"))
-        hook = (INTERN / "bpy_angelo_guard_confine_hook.cc").read_text(encoding="utf-8")
+        self.assertIn("lookup_cache_forget();", body("bpy_angelo_guard_confine_file_gate.cc", "move_refused_by_gate"))
+        hook = (INTERN / "bpy_angelo_guard_confine_hook_files.cc").read_text(encoding="utf-8")
         self.assertRegex(hook, r'strchr\("mvl", arg\.role\) != nullptr\) \{\n\s*lookup_cache_forget\(\);')
 
 

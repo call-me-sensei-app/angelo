@@ -105,8 +105,12 @@ class WiringTests(unittest.TestCase):
 
     def test_the_external_conversation_inherits_the_same_way(self):
         source = self.body("external_host.py")
-        self.assertIn("from .new_chat_model import inherited_model, remembered", source)
-        self.assertIn('state["model"] = model', source)
+        start = source.index("    def create_conversation(")
+        body = source[start:source.index("\n    def ", start + 10)]
+        self.assertIn("from .new_chat_model import for_chat", body)
+        self.assertIn('for_chat(directory, shown, record["id"])', body)
+        self.assertIn('state["model"] = model', body)
+        self.assertLess(body.index("model = for_chat("), body.index('.save(state)'))
 
 
 if __name__ == "__main__":

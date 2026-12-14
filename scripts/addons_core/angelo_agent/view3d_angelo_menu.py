@@ -27,6 +27,8 @@ MODEL_OPS = (
     "angelo.insert_detail",
     "angelo.decals",
     "angelo.pixel_art",
+    "angelo.stylized_hair_card",
+    "angelo.stylized_hair_draw",
     "angelo.uv_layout",
     "angelo.splat_to_mesh",
     "angelo.export_splat_ply",
@@ -70,6 +72,7 @@ RIG_OPS = (
     "angelo.ai_inbetween",
     "angelo.hand_grab_card",
     "angelo.shape_key_card",
+    "angelo.cloth_refit_card",
     "angelo.flesh",
     "angelo.anim_layers_show",
 )
@@ -98,6 +101,11 @@ INSPECT_OPS = (
     "angelo.skeleton_check",
     "angelo.engine_export",
     "angelo.tension_map",
+)
+
+LEARN_OPS = (
+    "angelo.learn",
+    "angelo.learn_coach",
 )
 
 
@@ -177,6 +185,14 @@ class ANGELO_MT_view3d_inspect(bpy.types.Menu):
         _draw_ops(self.layout, INSPECT_OPS)
 
 
+class ANGELO_MT_view3d_learn(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_learn"
+    bl_label = "Learn"
+
+    def draw(self, _context):
+        _draw_ops(self.layout, LEARN_OPS)
+
+
 class ANGELO_MT_view3d_tools(bpy.types.Menu):
     bl_idname = "ANGELO_MT_view3d_tools"
     bl_label = "Angelo"
@@ -187,6 +203,8 @@ class ANGELO_MT_view3d_tools(bpy.types.Menu):
         layout.menu(ANGELO_MT_view3d_rig.bl_idname)
         layout.menu(ANGELO_MT_view3d_render.bl_idname)
         layout.menu(ANGELO_MT_view3d_inspect.bl_idname)
+        layout.separator()
+        layout.menu(ANGELO_MT_view3d_learn.bl_idname)
 
 
 CLASSES = (
@@ -197,6 +215,7 @@ CLASSES = (
     ANGELO_MT_view3d_rig,
     ANGELO_MT_view3d_render,
     ANGELO_MT_view3d_inspect,
+    ANGELO_MT_view3d_learn,
     ANGELO_MT_view3d_tools,
 )
 

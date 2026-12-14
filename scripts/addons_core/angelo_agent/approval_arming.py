@@ -250,8 +250,8 @@ def refused(window, region, rect, result):
             from . import chat_view, grant_hints
             scale, (x, y, width, height) = chat_view.ui_scale(), rect
             left = region.width - (x + width) * scale if chat_view.is_rtl() else x * scale
-            grant_hints.show((window.as_pointer(), region.x + left, region.y + y * scale, width * scale,
-                              height * scale))   # R12's hint spot: the window by its address (grant_hints).
+            grant_hints.show((window.session_uid, region.x + left, region.y + y * scale, width * scale,
+                              height * scale))
     except Exception as error:   # noqa: BLE001 - a hint never stops the press's own answer.
         print("Angelo: the hint could not be shown:", error)
     return result

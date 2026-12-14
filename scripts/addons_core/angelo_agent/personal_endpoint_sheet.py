@@ -66,6 +66,7 @@ class PersonalEndpointSheet(BaseCard):
         self.remember = True
         self.chosen = []          # Model names the person ticked, in the server's order.
         self.found = []           # The last search's model names.
+        self.found_images = {}    # Model name -> bool, when /v1/models advertised image support.
         self.token = ""           # The running or last model search (personal_endpoint_ui.discovery).
         self.confirm_remove = False
         self.findings_open = False   # The passed checks, folded behind their disclosure.
@@ -103,7 +104,7 @@ class PersonalEndpointSheet(BaseCard):
 
     def _destination_changed(self):
         self.wipe()
-        self.found, self.chosen, self._found_route = [], [], None
+        self.found, self.found_images, self.chosen, self._found_route = [], {}, [], None
         if self.token:
             personal.forget_discovery(self.token)
             self.token = ""
@@ -373,7 +374,8 @@ class PersonalEndpointSheet(BaseCard):
     def _find(self, host):
         if self.token:
             personal.forget_discovery(self.token)
-        self.token, self.found, self.chosen, self._found_route, self.status = uuid.uuid4().hex, [], [], None, None
+        self.token, self.found, self.found_images, self.chosen, self._found_route, self.status = (
+            uuid.uuid4().hex, [], {}, [], None, None)
         address = self.address.text.strip()
         target = credential_binding.personal_discovery_route(address)
         secret = self.key.text.strip()
@@ -393,6 +395,7 @@ class PersonalEndpointSheet(BaseCard):
         search = personal.discovery(self.token) if self.token else None
         if search and search[0] == "done" and self._found_route is not None and self._found_route == self._draft_route():
             self.found = list(search[1])
+            self.found_images = personal.discovery_images(self.token)
             self.chosen = self.found[:1]   # The first the server lists; the person ticks any other.
         self._changed(host)
         if search and search[0] == "running":
@@ -422,9 +425,11 @@ class PersonalEndpointSheet(BaseCard):
                 raise ValueError("Destination changed after models were discovered; search again")
             if secret:
                 secret = credential_binding.enforce_binding(secret, bound_route, target)
+            model_images = {m: self.found_images[m] for m in self.chosen if m in self.found_images}
             self.endpoint_id = personal.add(self.name.text.strip() or self._default_name(), address,
                                             self.format_id, list(self.chosen), secret, self.remember,
-                                            bound_route=bound_route if secret else None)
+                                            bound_route=bound_route if secret else None,
+                                            model_images=model_images or None)
             self._shown_route = endpoint_routes.route(self._endpoint())
         except (ValueError, RuntimeError, OSError) as error:
             reason = error.strerror if isinstance(error, OSError) and error.strerror else (

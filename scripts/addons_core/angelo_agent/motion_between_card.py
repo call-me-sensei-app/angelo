@@ -23,10 +23,10 @@ WARN, ERROR = "warn", "error"   # i18n: notice kinds (ui_kit_status), never show
 
 
 def key_frames(rig):
-    """The whole frames the rig's action has keys on, sorted (any channel)."""
-    from .motion_layers import curves
+    """The whole frames the rig's action has keys on, sorted (any playing channel)."""
+    from .motion_layers import playing_curves
     frames = set()
-    for curve in (curves(rig) if rig is not None else ()):
+    for curve in (playing_curves(rig) if rig is not None else ()):
         frames.update(int(round(k.co[0])) for k in curve.keyframe_points)
     return sorted(frames)
 

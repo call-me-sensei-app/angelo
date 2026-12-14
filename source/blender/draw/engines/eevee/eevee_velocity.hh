@@ -111,6 +111,9 @@ class VelocityModule {
   eVelocityStep step_ = STEP_CURRENT;
   /** Step referenced as next step. */
   eVelocityStep next_step_ = STEP_NEXT;
+  /** Wave 2: true when this viewport frame skipped full sync (keep pointer stability in step_swap). */
+  bool retained_sync_active_ = false;
+  Vector<std::pair<uint32_t, float4x4>> pending_delta_transforms_;
 
  public:
   VelocityModule(Instance &inst) : inst_(inst)
@@ -157,6 +160,12 @@ class VelocityModule {
   void begin_sync();
   /** This is the end of the current frame sync. Not the step_sync. */
   void end_sync();
+
+  /** Wave 2: O(1) camera-only velocity sync for retained viewport frames. */
+  void retained_sync_camera();
+  /** Wave 2: Validate & record O(K) moved transforms for retained delta viewport frames. */
+  bool can_delta_sync_transforms(Span<Object *> moved_objects) const;
+  void delta_sync_transforms(Span<Object *> moved_objects);
 
   template<typename PassType> void bind_resources(PassType &pass)
   {

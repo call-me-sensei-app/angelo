@@ -17,9 +17,11 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
-from angelo_agent import conversations_layout as layout  # noqa: E402
+from angelo_agent import conversations, conversations_delete, conversations_layout as layout  # noqa: E402
 from angelo_agent.sessions import SessionCollection, SessionStore  # noqa: E402
 
 DOC = str(Path("D:/Work/Project/chair.blend"))
@@ -106,6 +108,31 @@ class RecordTests(unittest.TestCase):
         opened.save()
         saved = json.loads((self.directory / "conversations.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["sessions"][0]["document"], DOC, "and the list keeps it")
+
+    def test_index_recovery_fills_document_before_the_first_file_scope(self):
+        state = SessionStore(self.directory, self.identity).load()
+        state["document_file"] = {"id": None, "path": DOC, "scene": "Scene", "file": None}
+        SessionStore(self.directory, self.identity).save(state)
+        self.collection.path.write_text("{broken index", encoding="utf-8")
+        opened = SessionCollection(self.directory)
+        self.assertEqual(opened.records[self.identity]["document"], DOC)
+        found = layout.rows(opened.ordered(), None, {}, scope="file", document=DOC)
+        self.assertEqual([row["id"] for row in found if row["kind"] == "chat"], [self.identity])
+
+    def test_undo_restores_file_scope_without_waiting_for_a_restart(self):
+        state = SessionStore(self.directory, self.identity).load()
+        state["document_file"] = {"id": None, "path": DOC, "scene": "Scene", "file": None}
+        SessionStore(self.directory, self.identity).save(state)
+        self.collection.update(state)
+        conversations.delete(self.directory, self.collection.records[self.identity])
+        self.collection.records.pop(self.identity)
+        ui = SimpleNamespace(_sessions=self.collection, state_directory=lambda: self.directory)
+        with mock.patch.object(conversations_delete, "search_index"):
+            restored = conversations_delete.restore(ui, self.identity, switch=mock.Mock())
+        self.assertEqual(restored["document"], DOC)
+        found = layout.rows(self.collection.ordered(), None, {}, scope="file", document=DOC)
+        self.assertEqual([row["id"] for row in found if row["kind"] == "chat"], [self.identity])
+        self.assertTrue((self.directory / "sessions" / (self.identity + ".json")).exists())
 
     def test_a_record_without_a_readable_file_is_left_unscoped(self):
         identity = str(uuid.uuid4())

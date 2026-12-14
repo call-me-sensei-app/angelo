@@ -157,10 +157,24 @@ def make(platform=None):
     class Roots:
         """A set of folders: their keys (resolved, compared by the system's rule) and identities. Add-only: a folder
         once private stays private for the life of the process."""
-        __slots__ = ("keys", "ids")
+        __slots__ = ("_roots",)
 
         def __init__(self):
-            self.keys, self.ids = [], _set()
+            self._roots = ([], _set())
+
+        @property
+        def keys(self):
+            return self._roots[0]
+
+        @property
+        def ids(self):
+            return self._roots[1]
+
+        def reset(self, folders):
+            updated = Roots()
+            for folder in folders:
+                updated.add(folder)
+            self._roots = updated._roots
 
         def add(self, folder):
             try:
@@ -179,12 +193,13 @@ def make(platform=None):
         def holds(self, resolved, chain=None):
             """Whether ``resolved`` is one of these folders or inside one."""
             path_key = key(resolved)
-            for root in self.keys:
+            keys, ids = self._roots
+            for root in keys:
                 if path_key == root or path_key.startswith(root if root.endswith(sep) else root + sep):
                     return True
-            if self.ids:
+            if ids:
                 for found in (chain if chain is not None else ancestors(resolved)):
-                    if found in self.ids:
+                    if found in ids:
                         return True
             return False
 

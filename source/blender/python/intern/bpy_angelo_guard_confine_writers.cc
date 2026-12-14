@@ -30,6 +30,7 @@
 #include "BLI_function_ref.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_string.hh"
+#include "BLI_threads.hh"
 
 #include "BLT_translation.hh"
 
@@ -52,6 +53,7 @@
 #include "bpy_angelo_guard_confine_vouches.hh"
 #include "bpy_angelo_guard_confine_winpath.hh"
 #include "bpy_angelo_guard_confine_writable_intern.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 
 namespace blender {
 
@@ -206,6 +208,25 @@ bool unsteered_owned_job_allowed(const char *path, const int own)
          !angelo_guard::folders().in_chat_folders(angelo_guard::write_plain(path));
 }
 
+angelo_guard::WritePin writer_write_pin()
+{
+  const angelo_writers::Job *job = angelo_writers::current_job();
+  if (job != nullptr) {
+    if (auto pin = angelo_guard::job_write_pin(job->pin_owner ? job->pin_owner : job)) {
+      return pin;
+    }
+  }
+  return angelo_guard::current_write_pin();
+}
+
+/** A writer with no confined run behind it (no pin, or a person-started job's frozen pin, on an
+ * unconfined thread) works for the person: judged against every chat's work folders (PersonWriterScope).
+ * A confined thread without a pin keeps the shared ones only. */
+bool for_the_person(const angelo_guard::WritePin &pin)
+{
+  return !angelo_guard::confined_now() && (!pin || pin->person_job);
+}
+
 bool can_use_confirmation()
 {
   const angelo_writers::Job *job = angelo_writers::current_job();
@@ -292,6 +313,8 @@ DerivedStatus derived_output_status(const char *path,
   const std::string spelling = write_plain(setting);
   const bool require_change = tag.property == angelo_writers::Property::RenderSettings_filepath ||
                               tag.property == angelo_writers::Property::CompositorNodeOutputFile_directory ||
+                              tag.property == angelo_writers::Property::BakeSettings_filepath ||
+                              tag.property == angelo_writers::Property::DynamicPaintSurface_image_output_path ||
                               tag.property == angelo_writers::Property::NodesModifier_bake_directory ||
                               tag.property == angelo_writers::Property::NodesModifierBake_directory;
   if (!derived.confirmed_by_operator &&
@@ -347,6 +370,12 @@ angelo_writers::PathAccess writers_path_access(const char *path,
   const int own = own_roots();
   if (own > 0) {
     if (roots_cover(own, path)) {
+      const std::string plain = angelo_guard::write_plain(path);
+      if (!angelo_guard::confined_now() && !plain.empty() &&
+          !angelo_guard::write_link_at(plain) && angelo_guard::may_write(plain))
+      {
+        return PathAccess::Allowed;
+      }
       steering = angelo_writers::NOT_STEERED;
     }
     else if (angelo_guard::folders().in_chat_folders(angelo_guard::write_plain(path))) {
@@ -367,6 +396,8 @@ angelo_writers::PathAccess writers_path_access(const char *path,
   const bool is_unconfirmable_property =
       tag.property == Property::RenderSettings_filepath ||
       tag.property == Property::CompositorNodeOutputFile_directory ||
+      tag.property == Property::BakeSettings_filepath ||
+      tag.property == Property::DynamicPaintSurface_image_output_path ||
       tag.property == Property::NodesModifier_bake_directory ||
       tag.property == Property::NodesModifierBake_directory;
   const bool agent_choice_unconfirmable =
@@ -389,8 +420,16 @@ angelo_writers::PathAccess writers_path_access(const char *path,
   const auto allowed = !folder ? BPY_angelo_guard_output_allowed :
                        create  ? BPY_angelo_guard_folder_allowed :
                                  BPY_angelo_guard_folder_check;
-  if (allowed(path, original_of(tag.owner), tag.data, !uses_derivation && can_confirm ? tag.prop : nullptr, steering)) {
-    return PathAccess::Allowed;
+  {
+    angelo_guard::WritePin pin = writer_write_pin();
+    if (!angelo_guard::confined_now() && BLI_thread_is_main() && (!pin || !pin->job_scoped)) {
+      angelo_guard::refresh_live_write_roots();
+    }
+    const angelo_guard::PersonWriterScope person(for_the_person(pin));
+    const angelo_guard::WritePinScope scope(std::move(pin));
+    if (allowed(path, original_of(tag.owner), tag.data, !uses_derivation && can_confirm ? tag.prop : nullptr, steering)) {
+      return PathAccess::Allowed;
+    }
   }
   if (!can_confirm) {
     return PathAccess::Unconfirmable;

@@ -22,7 +22,7 @@ library only; no bpy.
 
 import unicodedata
 
-from . import external_transcript, request_rows
+from . import external_app_names, external_transcript, request_rows
 from .conversation_title import clean_name
 
 # A chat is named by a request from its start: the rows before it are Angelo's notices and the app's own line. A
@@ -38,7 +38,7 @@ MINIMUM = 10
 SENTENCE_MARKS = "。！？!?；;\n"
 # Clause ends, tried when the first sentence is too long. A comma counts only between words: never the one in "1,000".
 CLAUSE_MARKS = "，,、；;"
-# Brackets whose contents read as one phrase: a name never stops inside them ("检查模型（边缘要平整、表面要连续）").
+# Brackets whose contents read as one phrase: a name never stops inside them ("按参考图（车不能压实线、车道要连续）").
 OPENING = "（(【[「『《{"
 CLOSING = "）)】]」』》}"
 # What a paste may open with (a markdown heading, a list bullet, a quote) and what a name neither opens nor ends with.
@@ -52,8 +52,24 @@ def name_of(row, budget=BUDGET):
     """The name ``row`` gives a chat (``shorten`` of its words, ``text_of``): "" when it names nothing. The line an
     app opens a chat with ("External: <app>") is a label, not a request: it is kept whole, not cut at its colon."""
     if isinstance(row, dict) and row.get("request_kind") == "external_session":
-        return _bounded(clean_name(text_of(row)), budget)
+        label = external_app_names.conversation_title(row) or text_of(row)
+        return _bounded(clean_name(label), budget)
     return shorten(text_of(row), budget)
+
+
+def automatic_name(cache, state):
+    """The name ``state``'s first request gives it, cached in ``cache`` per session id by row object identity so
+    ``SessionCollection.note`` never re-shortens a pasted paragraph on every pump tick."""
+    row = source_row(state.get("messages") or ())
+    if row is None:
+        return ""
+    identity = state["id"]
+    cached = cache.get(identity)
+    if cached is not None and cached[0] is row:
+        return cached[1]
+    name = name_of(row)
+    cache[identity] = (row, name)
+    return name
 
 
 def text_of(row):
@@ -210,7 +226,7 @@ def _cut(text, budget):
         end = index + 1
     head = text[:end].rstrip()
     space = head.rfind(" ")
-    if space >= budget // 2:
+    if space > 0 and _units(head[:space]) >= budget // 2:
         head = head[:space].rstrip()
     return head.rstrip(OPENING)
 

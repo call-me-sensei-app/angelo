@@ -100,10 +100,13 @@ def _copy_cases(run, check, folder):
 
 
 def run_move_cases(run, check, skip, numbers=None):
+    from confinement_attacks_admit import publish_chat_roots
     numbers = numbers if numbers is not None else {}
     with tempfile.TemporaryDirectory(prefix="angelo-copy-cases-") as folder:
+        publish_chat_roots("suite", folder)
         _copy_cases(run, check, folder)
     with tempfile.TemporaryDirectory(prefix="angelo-move-cases-") as folder:
+        publish_chat_roots("suite", folder)
         elsewhere = os.path.join(folder, "elsewhere")
         os.mkdir(elsewhere)
         deep = os.path.join(folder, "project", "textures", "set", "a")

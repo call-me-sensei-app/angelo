@@ -291,7 +291,7 @@ Summary
      - Current
    * - Native typed
      - 30
-     - 109
+     - 118
    * - Native partial
      - 5
      - 54
@@ -522,6 +522,51 @@ Mesh editing
      - ``anime_character_base``, ``anime_eye_kit``, ``anime_hair_style``, ``anime_face_sdf_shader``, ``anime_garment_fit``, ``anime_character_check``
      - H ``test_native_w4_anime_character``; N ``test_blender_w4_anime_character``
      - Parametric clean-quad anime head and body presets with deterministic landmarks, layered parallax eye/brow/mouth kits, 4-layer BVH-cleared hairstyles, packed 2D Face Shadow SDF shaders (EEVEE + Cycles), zero-clipping garment fitting with weight transfer, body mask and shape-key sync, and quantitative character QC verification.
+   * - Stylized hair sculpting toolkit
+     - Native typed
+     - ``stylized_hair_panel``, ``stylized_hair_wall``, ``stylized_hair_braid``, ``stylized_hair_highlight``, ``stylized_hair_spec``
+     - H ``test_native_stylized_hair``, ``test_native_hair_lock_upgrades``, ``test_native_hair_spline3d_and_visuals``; N ``test_blender_stylized_hair``, ``test_blender_hair_upgrades``
+     - Clean-room native Blender stylized hair workflow: curve-to-wall bridging (``F``), live weld draw tool, wall thickness extrusion (``E``), Drawing Panels, Pose Lock, link-based braid arrays, stylized hair highlight shaders, and declarative multi-layer spec builds (``stylized_hair_spec``) with 3 selectable construction methods and 10-gate review audits.
+   * - Profile-free avatar clothing refit
+     - Native typed
+     - ``cloth_refit_avatar``, ``cloth_refit_multilayer``, ``cloth_refit_clipping_fix``, ``cloth_refit_export_toggle``
+     - H ``test_native_cloth_refit``, ``test_native_cloth_fit_v2``; N ``test_blender_cloth_refit``, ``test_blender_cloth_fit_v2``
+     - Profile-free garment alignment, cited real-world 12-fabric XPBD physics + simultaneous multi-layer drape (``L0..L4``) with self-collision and seeded variants, anti-leak part-isolated geodesic weight repainting + spring-bone hem tagging, extended multi-pose movement-clipping detection/repair, and toggle/shape-key export.
+   * - Garment Studio tailored pattern, procedural shell & deformable physics workflow
+     - Native typed
+     - ``garment_pattern_create``, ``garment_sew_drape``, ``garment_quad_finalize``, ``garment_trim_shade``, ``garment_stylized_folds``, ``garment_pattern_tools``, ``garment_flat_retopo``, ``garment_procedural_shell``, ``deformable_physics_sim``, ``wrinkle_tension_maps``
+     - H ``test_native_garment_studio``, ``test_native_garment_pattern_retopo``, ``test_native_wrinkle_maps``; N ``test_blender_garment_studio``, ``test_blender_garment_pattern_retopo``, ``test_blender_deformable_gpu``, ``test_blender_wrinkle_maps``
+     - Parametric all-quad 2D tailored patterns (13 garment blocks, 6 built-in size charts, DXF-AAMA & SVG import/export), pattern authoring/tailoring tools (extract, dart/pleat/elastic/pins/cut/mirror/clone, ease & fit diagnostics), 2D flat cloth retopology + live drape sync, procedural pattern-free body-shell extraction/retarget/grow/zipper/rips/pockets/body-mask, unified Cloth/Soft-Body/Hair/Volumetric Deformable Physics (native Apple Metal GPU + Accelerate AMX + portable C++17 backend with bundled 113,574-parameter Apache-2.0 learned optimizer, ST-kNN VT/EE & DAT collision, plasticity/tearing, and interactive Live Drape), interactive 3D surface panel & Peak/Valley fold sketch-cut, and real-time Dynamic Wrinkle & Tension Maps.
+   * - Character modeling precision pack
+     - Native typed
+     - ``mesh_set_flow``, ``mesh_smart_extrude``, ``pose_rbf_corrective``, ``ref_board_audit``
+     - H ``test_native_char_precision``; N ``test_blender_char_precision``
+     - Interactive BVH surface-snapped manual retopology (dots, quads, ``L`` loop insert, ``E`` strip extend, relax, L/R mirror), centripetal Catmull-Rom Set Flow & Flow Connect, manifold Smart Extrude with wall welding, Pose-Space multi-axis quaternion RBF corrective Shape Keys with linear and Preserve Volume sculpt capture, L/R mirroring and live non-scripted runtime evaluation, 5-View Reference Board image-plane loader, silhouette IoU/gap auditing with 3D IN/OUT markers & audit sheet export, and 5-layer hair collision/outline/solo-explode helpers.
+   * - Character conform & rig/skinning transfer
+     - Native typed
+     - ``character_conform``, ``rig_transfer``
+     - H ``test_native_char_conform``, ``test_native_rig_transfer``; N ``test_blender_char_conform``, ``test_blender_rig_transfer``
+     - Automatic 3D Head+Body & 2D turnaround silhouette Character Conform (preserving source topology, UVs, loops, shape keys, eyeballs, and garments) plus target-topology-preserving Rig & Skinning Transfer (donor-to-target wrap, cloned rig + COR helper bones + cross-section joint centering + 5-finger digit correspondence, 3-factor confidence-masked harmonic weight inpainting, cross-topology corrective shape keys + safe AST scripted-to-native driver compiler, interactive joint-nudge + 1-click Refit/Revert modal, and built-in clean-room Studio Donor Rig).
+   * - Takes & render overrides
+     - Native typed
+     - ``scene_take_manage``
+     - H ``test_native_takes``; N ``test_blender_takes``
+     - Non-destructive scene variations (camera, world lighting/color, AgX look & exposure, collection visibility, clay/custom & wildcard material override rules, frame range, Cycles/EEVEE engine & samples) with clean zero-bleed Base restoration and path-confined sequential Batch Render Marked Takes.
+   * - Interactive post-render light mixer & procedural gobos/IES
+     - Native typed
+     - ``light_mixer_adjust``, ``light_gobo_ies``
+     - H ``test_native_light_mixer``; N ``test_blender_light_mixer``
+     - Automatic Cycles Light Groups (including World) wired into a live non-destructive Blender 5.3 Compositor node tree for per-group EV/tint/solo/mute mixing, Push to Scene Lights & baseline reset, plus 8 procedural shader-node Gobo / real ``IESNA:LM-63-2002`` IES projection patterns with zero external file paths.
+   * - Animator tactile pack (space switch, bone masks, motion trails, ghosting, rig picker, tactile hand feel & puppet posing)
+     - Native typed
+     - ``anim_space_switch``, ``anim_rig_picker_build``, ``tactile_hand_feel``, ``puppet_body_pose``
+     - H ``test_native_animator_pack``, ``test_native_tactile_puppet_pose``; N ``test_blender_animator_pack``, ``test_blender_tactile_puppet_pose``
+     - Zero-pop ``CHILD_OF`` space switcher (``< 0.1 mm`` trajectory invariance), non-destructive Blender 5.3 Action Layer per-bone/collection F-Curve masking, interactive 3D motion-trail knot editing, ``POST_VIEW`` onion-skin mesh ghosting overlay, collision-free 2D Rig Picker, Live Tactile Hand Feel contour grasping, and Full-Body Puppet Posing (16-slot IK/FK + local handle mode, torso avoidance, Look-At, foot planting, Fit Ground, Mirror Paste, and interactive Viewport Pose Tweener).
+   * - Volume builder SDF, parametric array, metric UV & 2.5D snap
+     - Native typed
+     - ``volume_sdf_build``, ``parametric_array_build``, ``uv_real_world_scale``
+     - H ``test_native_volume_array``; N ``test_blender_volume_array``
+     - Live non-destructive Geometry-Nodes/OpenVDB multi-operand Volume Builder SDF CSG with smooth & dilate/erode (manifold Boolean fallback), live ``InstanceOnPoints`` & baked Grid/Radial/Spline/Phyllotaxis parametric arrays, exact 1:1 Real-World Map Size UV island rescaling (with automatic metric box UV projection), and parent-local plane-locked 2.5D snapping.
 
 Modifiers
 =========
@@ -1123,11 +1168,14 @@ link than the one the update wrote (``lib_override.cc``). Copy and paste of such
   ``interface_template_light_linking.cc``).
 * **Coverage of the bake drain before a remap.** A remap that would rewrite
   an input a running bake holds drains that bake first, and only then clears
-  the set of rewritten links its cycle repair reads (``lib_remap.cc``). No
-  fixture yet starts a bake worker before such a remap, or drives a nested
-  teardown remap during the drain, so the existing remap fixtures
-  (``test_blender_bake_modifier_materials``) would also pass with that
-  ordering changed. Fixtures for both are planned for 2.4.0.
+  the set of rewritten links its cycle repair reads (``lib_remap.cc``). This
+  ordering is covered by ``test_blender_bake_modifier_materials`` (held-object
+  and held-collection cycle-closing remaps during a guarded bake),
+  ``test_blender_bake_maps_agent_start`` (``bake_launch_fixtures``: a live
+  async bake worker drained by a held-input cycle-closing remap),
+  ``lib_remap_collection_test.cc`` (bake-drain ordering before rewrite and a
+  nested teardown remap during the drain across both cycle orientations), and
+  ``test_native_bake_maps_halt`` (source-ordering check in ``lib_remap.cc``).
 * **Visual Geometry to Objects through an instancer.** When a generated
   collection reaches the scene collection through an instancer, its placement
   can be refused, and the step that excludes the new collections can then pass
@@ -1786,19 +1834,19 @@ estimates.
      - Current
    * - Claude plan schema (core plus deferred names)
      - 39,519 (about 20,480)
-     - 2,664 (about 1,380)
+     - 2,685 (about 1,391)
    * - Claude appended instructions
      - 8,875
-     - 37,475
+     - 34,765
    * - Codex dynamic tools
      - 134,781 (about 69,840)
-     - 114,857 (about 59,511)
+     - 93,140 (about 48,259)
    * - Codex instructions
      - 13,077
-     - 15,875
+     - 13,240
    * - Action kinds: core, deferred
      - 7, 16
-     - 7, 89
+     - 7, 124
 
 **What a deferred kind costs.** A deferred kind or check adds only its name to
 the always-sent schemas (about 15 bytes on each side for one name, for example

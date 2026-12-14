@@ -217,7 +217,7 @@ class ConnectionSheetProtectionTests(StandInBpy):
         stubs = {"angelo_agent.ui": fake_ui,
                  "angelo_agent.saved_keys_ui": SimpleNamespace(is_remembered=lambda _i: True, available=lambda: True,
                                                                TEXT=saved_keys_ui.TEXT),
-                 "angelo_agent.connection_access": SimpleNamespace(personal_refusal_now=lambda: None)}
+                 "angelo_agent.connection_access": SimpleNamespace(personal_refusal_now=lambda _group=None: None)}
         for patcher in (patch.dict(sys.modules, stubs),
                         patch.multiple(angelo_agent, create=True, **{k.split(".")[1]: v for k, v in stubs.items()})):
             patcher.start()
@@ -973,6 +973,7 @@ class ConnectionSheetProtectionTests(StandInBpy):
             "is_coding": lambda r: r["group"] == provider_registry.CODING,
             "runtime_kind": lambda mode: "claude" if "claude" in mode else "codex",
             "preferences": lambda: None, "preferences_ui": SimpleNamespace(redraw=lambda: None),
+            "connection_in_use": lambda _id: False,
             "connection_settings": lambda mode, record: {"connection_id": record["id"]},
             "state_directory": lambda: str(store.directory), "_authentication": auth,
             "_controllers": {}, "_memory_keys": {}, "_api_connections": SimpleNamespace(start=lambda *a: None),

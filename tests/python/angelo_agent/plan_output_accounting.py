@@ -443,7 +443,7 @@ def codex_after(message):
     from angelo_agent import codex_plan
     from angelo_agent.action_recipes import DEFAULTS
     from angelo_agent.strict_schema import decode, encode
-    document = codex_plan._documents(None)[0]
+    document = codex_plan.ordinary_schema(None)
     plan = decode(json.loads(message), document)
     for operation in plan.get("operations") or ():
         arguments = operation.get("arguments")

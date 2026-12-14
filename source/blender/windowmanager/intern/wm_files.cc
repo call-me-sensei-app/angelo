@@ -77,6 +77,7 @@
 
 #include "DNA_scene_types.h"
 #include "DNA_screen_types.h"
+#include "DNA_sequence_types.h"
 #include "DNA_space_types.h"
 #include "DNA_userdef_types.h"
 #include "DNA_windowmanager_types.h"
@@ -180,6 +181,7 @@
 
 #include "GPU_context.hh"
 
+#include "SEQ_iterator.hh"
 #include "SEQ_sequencer.hh"
 
 #include "UI_interface.hh"
@@ -1543,6 +1545,25 @@ static void wm_file_read_post(bContext *C,
     /* Load-post must run before evaluating drivers & depsgraph, see: #109720.
      * On failure, the caller handles #BKE_CB_EVT_LOAD_POST_FAIL. */
     if (params->success) {
+      /* OP1-29: Prune strip provenance records from closed documents on non-undo file loads. */
+      {
+        std::vector<uint64_t> live_strip_uids;
+        for (const Scene &scene : bmain->scenes) {
+          if (scene.ed != nullptr) {
+            seq::foreach_strip(
+                &scene.ed->seqbase,
+                [](Strip *strip, void *user_data) -> bool {
+                  if (strip->runtime != nullptr && strip->runtime->session_uid.is_generated()) {
+                    static_cast<std::vector<uint64_t> *>(user_data)->push_back(
+                        strip->runtime->session_uid.hash());
+                  }
+                  return true;
+                },
+                &live_strip_uids);
+          }
+        }
+        BLI_angelo_strip_provenance_prune(live_strip_uids.data(), live_strip_uids.size());
+      }
       BKE_callback_exec_string(bmain, filepath, BKE_CB_EVT_LOAD_POST);
       if (!wm_checkpoint_read_post_live(C, *params)) { return; }
 #ifdef WITH_PYTHON

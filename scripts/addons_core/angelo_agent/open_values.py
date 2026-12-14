@@ -26,8 +26,15 @@ settings, operator properties) take ``SCALAR_VALUE``, whose schema offers no
 """
 
 import re
+from types import MappingProxyType
 
 from .action_schema_types import HANDLE, OBJECT_REFERENCE
+from . import read_only
+
+_MAPS = (dict, MappingProxyType)
+_SEQ = (list, tuple)
+_FROZEN_HANDLE = read_only.frozen(HANDLE)
+_FROZEN_OBJECT_REFERENCE = read_only.frozen(OBJECT_REFERENCE)
 
 LONG_HANDLE = re.compile(r"scn:[a-f0-9]{32}:[1-9][0-9]{0,19}\Z")  # identifiers.LONG_HANDLE
 SHORT_HANDLE = re.compile(r"o[1-9][0-9]{0,8}\Z")  # identifiers.SHORT_HANDLE
@@ -37,8 +44,12 @@ def open_position(schema):
     """Whether ``schema`` types a value RNA types at run time that may name an object (a map's value)."""
     if schema is True:
         return True
-    union = schema.get("oneOf") if isinstance(schema, dict) else None
-    return isinstance(union, list) and OBJECT_REFERENCE in union and HANDLE not in union
+    union = schema.get("oneOf") if isinstance(schema, _MAPS) else None
+    if type(union) is list:
+        return OBJECT_REFERENCE in union and HANDLE not in union
+    if type(union) is tuple:
+        return _FROZEN_OBJECT_REFERENCE in union and _FROZEN_HANDLE not in union
+    return False
 
 
 def long_handle(text):
@@ -46,9 +57,9 @@ def long_handle(text):
 
 
 def _selects(value, branch):
-    properties = branch.get("properties") if isinstance(branch, dict) else None
-    return isinstance(properties, dict) and branch.get("type", "object") == "object" and all(
-        value.get(key) == child["const"] for key, child in properties.items() if isinstance(child, dict) and "const" in child)
+    properties = branch.get("properties") if isinstance(branch, _MAPS) else None
+    return isinstance(properties, _MAPS) and branch.get("type", "object") == "object" and all(
+        value.get(key) == child["const"] for key, child in properties.items() if isinstance(child, _MAPS) and "const" in child)
 
 
 def wrapped(value, schema, reference):
@@ -60,18 +71,18 @@ def wrapped(value, schema, reference):
     if isinstance(value, str):
         named = reference(value) if open_position(schema) else None
         return {"object": named} if named else value
-    if not isinstance(schema, dict):
+    if not isinstance(schema, _MAPS):
         return value
     if isinstance(value, list):
         items = schema.get("items")
-        return [wrapped(item, items, reference) for item in value] if isinstance(items, dict) else value
+        return [wrapped(item, items, reference) for item in value] if isinstance(items, _MAPS) else value
     if not isinstance(value, dict):
         return value
     properties = schema.get("properties")
-    if not isinstance(properties, dict):
+    if not isinstance(properties, _MAPS):
         branches = [branch for branch in schema.get("oneOf") or schema.get("anyOf") or () if _selects(value, branch)]
         if len(branches) > 1:  # A typed variant whose const matched wins over a generic one.
-            typed = [branch for branch in branches if any(isinstance(child, dict) and "const" in child
+            typed = [branch for branch in branches if any(isinstance(child, _MAPS) and "const" in child
                                                           for child in branch["properties"].values())]
             branches = typed if len(typed) == 1 else branches
         return wrapped(value, branches[0], reference) if len(branches) == 1 else value

@@ -120,6 +120,22 @@ def _apply(context, operation):
     if kind == 'anime_character_base':
         from .anime_char_ops import apply_anime_character_base
         return apply_anime_character_base(context, operation)
+    if kind == 'stylized_hair_panel':
+        from .action_hair_ops import apply_stylized_hair_panel
+        return apply_stylized_hair_panel(context, operation)
+    if kind == 'stylized_hair_wall':
+        from .action_hair_ops import apply_stylized_hair_wall
+        return apply_stylized_hair_wall(context, operation)
+    if kind == 'stylized_hair_braid':
+        from .action_hair_ops import apply_stylized_hair_braid
+        return apply_stylized_hair_braid(context, operation)
+    if kind == 'stylized_hair_spec':
+        from .action_hair_ops import apply_stylized_hair_spec
+        return apply_stylized_hair_spec(context, operation)
+    from . import action_v250_registry as _v250
+    v250_scene_res = _v250.v250_apply_scene_or_create_kernel(context, operation)
+    if v250_scene_res is not None:
+        return v250_scene_res
     obj = context.resolve(operation['target'])
     assert_evaluation_budget(context, obj)
     _guard_index_scope(context, obj, operation)
@@ -141,6 +157,9 @@ def _apply(context, operation):
     if kind in {'anime_eye_kit', 'anime_hair_style', 'anime_face_sdf_shader', 'anime_garment_fit', 'anime_character_check'}:
         from .anime_char_ops import dispatch_anime_character_op
         return dispatch_anime_character_op(context, obj, operation)
+    if kind == 'stylized_hair_highlight':
+        from .action_hair_ops import apply_stylized_hair_highlight
+        return apply_stylized_hair_highlight(context, obj, operation)
     if kind == 'transform':
         return _transform(context, obj, operation)
     if kind == 'object_align':
@@ -157,6 +176,9 @@ def _apply(context, operation):
     if kind == 'mesh_bridge_fill':
         from .action_mesh_hygiene_ops import apply_mesh_bridge_fill
         return apply_mesh_bridge_fill(context, obj, operation)
+    v250_obj_res = _v250.v250_apply_object_kernel(context, obj, operation)
+    if v250_obj_res is not None:
+        return v250_obj_res
     if kind == 'curve_points':
         return curves.set_points(context, obj, operation)
     if kind == 'operator_run':
@@ -197,6 +219,14 @@ def _apply(context, operation):
         from . import shape_key_ops
         return {'shape_key_sync': shape_key_ops.apply_sync, 'shape_key_cleanup': shape_key_ops.apply_cleanup,
                 'shape_key_batch': shape_key_ops.apply_batch}[kind](context, obj, operation)
+    if kind == 'cloth_refit_multilayer':
+        from . import cloth_multilayer_ops
+        return cloth_multilayer_ops.apply_cloth_refit_multilayer(context, obj, operation)
+    if kind in {'cloth_refit_avatar', 'cloth_refit_clipping_fix', 'cloth_refit_export_toggle'}:
+        from . import action_cloth_refit_ops
+        return {'cloth_refit_avatar': action_cloth_refit_ops.apply_cloth_refit_avatar,
+                'cloth_refit_clipping_fix': action_cloth_refit_ops.apply_cloth_refit_clipping_fix,
+                'cloth_refit_export_toggle': action_cloth_refit_ops.apply_cloth_refit_export_toggle}[kind](context, obj, operation)
     if kind == 'nla_push_down':
         return animation.push_down(context, obj, operation)
     if kind in {'material_principled', 'shader_nodes'}:

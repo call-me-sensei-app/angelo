@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Explicit scene recovery from a terminal one-file import's bound request checkpoint."""
 
-from . import checkpoint_images, restored_document, ui_text
+from . import checkpoint_images, restored_document, ui_text, write_roots
 
 ONLY_CHECKPOINT = ui_text.n_("Restore the request checkpoint for the pending import to recover this scene.")
 UNAVAILABLE = ui_text.n_("The request checkpoint is unavailable for this import.")
@@ -49,6 +49,7 @@ def restore(ui, controller, operator, bound):
         _restore_bindings, _save
 
     owner = prepared = None
+    replaced = False
     _, checkpoint, transaction = bound
     warnings = []
     try:
@@ -66,10 +67,12 @@ def restore(ui, controller, operator, bound):
         ui._restoring_snapshot = True
         with ui.bpy.context.temp_override(window=ui.main_window()):
             native.restore_one_file(prepared, transaction)
+            replaced = True
     except Exception as error:
         if prepared is None or not native.one_file_restore_replaced(prepared):
             operator.report({'ERROR'}, _error(controller, error))
             return {'CANCELLED'}
+        replaced = True
         warnings.append(_error(controller, error))
     finally:
         try:
@@ -83,6 +86,8 @@ def restore(ui, controller, operator, bound):
         except Exception as error:
             warnings.append(_error(controller, error))
         ui._restoring_snapshot = False
+        if replaced:
+            write_roots.on_snapshot_restored(getattr(ui, "bpy", None))
     restored_document.adopt_or_say(warnings, controller.redact)
     _finish_chats(ui, controller, checkpoint, scopes, record, None, warnings, names, scene_only=True)
     _refresh_views(ui, warnings)

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstring>
 #include <set>
+#include <map>
 #include <string>
 #include <thread>
 #include <utility>
@@ -15,6 +16,7 @@
 #include "testing/testing.h"
 
 #include "BLI_angelo_writers.hh"
+#include "BLI_fileops.hh"
 #include "BLI_task_c.hh"
 #include "BLI_threads.hh"
 
@@ -376,6 +378,86 @@ TEST_F(AngeloWritersTest, BakeRecordsFirstRefusalAcrossEvaluationTasks)
   EXPECT_STREQ(seen, REFUSED);
   EXPECT_STREQ(writes.message(), REFUSED);
   EXPECT_STREQ(writes.path(), "/person/cache_000002_00.bphys");
+}
+
+}  // namespace blender::angelo_writers::tests
+
+namespace blender::angelo_writers::tests {
+
+/* S1 review MUST-2: a writer job begun inside a confined run carries that run (the gate's pin) for its own writes and
+ * for the task-pool threads that run under it; it is released when the job ends, and nothing is bound outside a
+ * run. */
+static std::map<const void *, const void *> bound_pins;
+static int live_pins = 0;
+
+static void *capture_pin()
+{
+  live_pins++;
+  return new int(7);
+}
+
+static void release_pin(void *pin)
+{
+  live_pins--;
+  delete static_cast<int *>(pin);
+}
+
+static void bind_pin(const void *job, const void *pin)
+{
+  if (pin) {
+    bound_pins[job] = pin;
+  }
+  else {
+    bound_pins.erase(job);
+  }
+}
+
+TEST_F(AngeloWritersTest, WriterJobsCarryTheirRunToPoolThreads)
+{
+  BLI_FileGate file_gate{};
+  file_gate.capture_job = capture_pin;
+  file_gate.release_job = release_pin;
+  file_gate.bind_job = bind_pin;
+  BLI_fileops_gate_set(&file_gate);
+  bound_pins.clear();
+  live_pins = 0;
+
+  fake_inside = true;
+  {
+    const OwnJob own;
+    const Job *job = current_job();
+    ASSERT_NE(job, nullptr);
+    EXPECT_EQ(bound_pins.count(job), 1u);
+    const Job *seen = nullptr;
+    std::thread pool([&] {
+      const JobScope scope(job); /* What task_pool.cc does for a pushed task. */
+      seen = current_job();
+    });
+    pool.join();
+    EXPECT_EQ(seen, job);
+    EXPECT_EQ(bound_pins.count(seen), 1u);
+    {
+      const OwnJob nested; /* Runs under the outer job: no second binding. */
+      EXPECT_EQ(current_job(), job);
+      EXPECT_EQ(bound_pins.size(), 1u);
+    }
+  }
+  EXPECT_TRUE(bound_pins.empty());
+  EXPECT_EQ(live_pins, 0);
+  {
+    const HeldJob held;
+    EXPECT_EQ(bound_pins.count(held.get()), 1u);
+  }
+  EXPECT_TRUE(bound_pins.empty());
+  EXPECT_EQ(live_pins, 0);
+
+  fake_inside = false; /* The person's own job: no run to carry. */
+  {
+    const OwnJob own;
+    EXPECT_TRUE(bound_pins.empty());
+  }
+  EXPECT_EQ(live_pins, 0);
+  BLI_fileops_gate_set(nullptr);
 }
 
 }  // namespace blender::angelo_writers::tests

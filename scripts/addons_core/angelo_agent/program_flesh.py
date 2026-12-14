@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Bind Flesh's read collections to the artist scene and snapshot them for private evaluation."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .action_flesh_dependencies import (COLLIDER_KINDS, EVALUATION_SETTINGS, collider_scene_settings,
                                         collection_membership, object_collection_pointers, scene_default_reads)
-from .program_dependencies import MAX_STAGE_IDS, _bpy, _fingerprint, fingerprint_budget
+from .program_dependencies import MAX_STAGE_IDS, _bpy, _embedded_links, _fingerprint, _mutable_dependencies, _uid, fingerprint_budget
 from .program_jobs import ProgramError
 from .refusal_codes import RefusalError, refusal_code
 from .scene_read_values import SceneQueryError, hash_value
@@ -14,6 +14,13 @@ from .scene_read_values import SceneQueryError, hash_value
 COPIED_TYPES = ("MESH", "CURVE", "SURFACE")   # Colliders the stage evaluates (a Curve or Surface as its mesh).
 STALE = "FLESH collider collection, geometry or evaluation settings changed in the bound scene. Observe again."
 
+from .program_flesh_contact import (
+    CONTACT_FREE_CHECK_KINDS, CONTACT_FREE_KINDS, CONTACT_FREE_OBJECT_PROPERTIES,
+    _FLESH_SCENE_PATHS, _check_mentions_handle, _dependency_handles,
+    _edits_body_collider_collections, _is_contact_free_check, _is_contact_free_operation,
+    _is_contact_free_property_path, _program_writes_flesh_scene_settings,
+    contact_free_detachments, initial_detachments,
+)
 
 @dataclass(frozen=True)
 class ColliderBinding:
@@ -24,13 +31,23 @@ class ColliderBinding:
     geometry: tuple
     evaluation_settings: tuple
     detached: dict
+    contact_free: dict = field(default_factory=dict)
 
     @property
     def digest(self):
-        return hash_value([self.memberships, self.geometry, self.evaluation_settings])
+        return hash_value([self.memberships, self.geometry, self.evaluation_settings,
+                           tuple(sorted((int(getattr(obj, "session_uid", 0)), names)
+                                        for obj, names in self.contact_free.items()))])
+
+    def _skipped(self, obj, modifier):
+        return (modifier.name in self.detached.get(obj, ())
+                or modifier.name in self.contact_free.get(obj, ()))
+
+    def is_contact_free(self, obj):
+        return bool(self.contact_free.get(obj))
 
     def members_for(self, obj, modifier):
-        if modifier.name in self.detached.get(obj, ()):
+        if self._skipped(obj, modifier):
             return ()
         return self.sources[modifier.collection]
 
@@ -160,24 +177,6 @@ def _geometry(scene, sources, budget):
             ("textures", textures_state(read, scene, budget)))
 
 
-def initial_detachments(originals, operations):
-    """Skip old pointers only for the opening edits that discard them before reading any evaluated result."""
-    detached = {}
-    for operation in operations:
-        kind, params = operation["kind"], operation["parameters"]
-        clears = (kind == "modifier_configure" and params["type"] == "FLESH"
-                  and "colliders" in params["settings"] and params["settings"]["colliders"] is None)
-        if kind != "modifier_remove" and not clears:
-            break
-        obj = originals.get(operation["target"])
-        modifier = obj.modifiers.get(params["modifier"]) if obj is not None else None
-        if modifier is None or modifier.type != "FLESH":
-            break
-        if modifier.collection is not None:
-            detached.setdefault(obj, set()).add(modifier.name)
-    return {obj: tuple(sorted(names)) for obj, names in detached.items()}
-
-
 def bind_revision(backend, obj, handle, expected, detaching):
     """Prefer the opening detachments' scope, while accepting ordinary exact observations too. The agent observed
     some scope (the assignments that blocked its observation then; ``scene_fingerprints`` records it with the
@@ -215,6 +214,26 @@ def bind_revision(backend, obj, handle, expected, detaching):
         raise revision_refusal(backend.window, obj, error, state) from error
 
 
+def rebind_contact_free(backend, scene, originals, entries, program, detached, revisions, detach_revisions):
+    """Recompute contact-free detachments after inferred dependencies; re-bind any narrowed ``detach_revisions``."""
+    contact_free = contact_free_detachments(scene, originals, program)
+    for handle, scope in list(detach_revisions.items()):
+        obj = originals[handle]
+        allowed = set(detached.get(obj, ())) | set(contact_free.get(obj, ()))
+        if set(scope).issubset(allowed):
+            continue
+        actual, new_scope = bind_revision(backend, obj, handle, entries[handle], tuple(sorted(allowed)))
+        if actual != entries[handle]:
+            raise ProgramError("An exact object revision changed; inspect the target before retrying",
+                               code="STALE_REVISION", details={"handles": [handle]})
+        revisions[handle] = actual
+        if new_scope:
+            detach_revisions[handle] = new_scope
+        else:
+            detach_revisions.pop(handle, None)
+    return contact_free
+
+
 def revision_refusal(window, obj, error, state=None):
     """``error`` (a body with no exact revision) naming the Flesh collider input that stopped it, its reason and the
     way out, when one did (``scene_dependency_revisions``: ``flesh_blockers``); else ``error`` itself. Whichever layer
@@ -241,14 +260,18 @@ def revision_refusal(window, obj, error, state=None):
            ", ".join(first["limitations"]), " and %d more" % others if others > 0 else ""), code=code)
 
 
-def bind(scene, originals, program, budget, detached):
+def bind(scene, originals, program, budget, detached, contact_free=None):
     """Bind named scene roots and retained assignments before creating any private IDs."""
     from .action_object_management import MASTER_COLLECTION
     from .stage_links import available
 
+    contact_free = {} if contact_free is None else contact_free
     operations = program["operations"]
+    skipped = {obj: set(detached.get(obj, ())) | set(contact_free.get(obj, ()))
+               for obj in set(detached) | set(contact_free)}
     existing = {collection: (obj, modifier.name) for obj in originals.values()
-                for modifier, _, collection in object_collection_pointers(obj) if modifier.name not in detached.get(obj, ())}
+                for modifier, _, collection in object_collection_pointers(obj)
+                if modifier.name not in skipped.get(obj, ())}
     edits = [op["parameters"]["settings"] for op in operations
              if op["kind"] in {"modifier_add", "modifier_configure"} and op["parameters"]["type"] == "FLESH"]
     names = {settings.get("colliders") for settings in edits}
@@ -256,7 +279,7 @@ def bind(scene, originals, program, budget, detached):
     if not (names or existing):
         if not edits and not any(mod.type == "FLESH" for obj in originals.values() for mod in obj.modifiers):
             return None
-        return ColliderBinding(scene, {}, (), {}, (), collider_scene_settings(scene), detached)
+        return ColliderBinding(scene, {}, (), {}, (), collider_scene_settings(scene), detached, contact_free)
     if not available():
         raise ProgramError("FLESH colliders require native stage links", code="UNSUPPORTED")
     if MASTER_COLLECTION in names or scene.collection in existing:
@@ -276,9 +299,9 @@ def bind(scene, originals, program, budget, detached):
         roots[collection] = None
     for collection, owner in existing.items():
         roots[collection] = None if scene_roots.get(collection.name) == collection else owner
-    # Every program staging a Flesh body evaluates its contact exactly; one whose existing colliders the route cannot
-    # stage is refused, naming the collider and what unblocks the edit (orchestrator ruling, review tk-flesh5: a
-    # contact-only fallback is planned for 2.4.0).
+    # Every contact-dependent program (or PREVIEW) staging a Flesh body evaluates its contact exactly; one whose
+    # existing colliders the route cannot stage is refused, naming the collider and what unblocks the edit.
+    # Strictly contact-free APPLY programs are handled via ``contact_free`` above (doc/angelo/flesh.rst).
     try:
         memberships, sources = _read_collections(scene, roots, scene_roots)
         geometry = _geometry(scene, sources, budget)
@@ -312,7 +335,8 @@ def bind(scene, originals, program, budget, detached):
             or not bound_objects.isdisjoint(_dependencies(readers))):   # A copy would read its stale self.
         raise ProgramError("FLESH colliders are read-only within the program. Edit their collection separately.",
                            code="VALIDATION")
-    return ColliderBinding(scene, roots, memberships, sources, geometry, collider_scene_settings(scene), detached)
+    return ColliderBinding(scene, roots, memberships, sources, geometry, collider_scene_settings(scene),
+                           detached, contact_free)
 
 
 def guard_new_memberships(stage):
@@ -397,10 +421,20 @@ def stage_copies(backend, stage, sources):
     shared = {int(stage.originals[handle].session_uid): copy for handle, copy in stage.objects.items()
               if handle in stage.originals}
     copies = stage_links.copy_read_collections(backend, stage, meshes, dependencies, shared) if meshes else {}
+    contact_free_cols = {}
     for handle, obj in stage.objects.items():
+        orig = stage.originals[handle]
         for modifier, field, collection in object_collection_pointers(obj):
-            detached = modifier.name in binding.detached.get(stage.originals[handle], ())
-            setattr(modifier, field, None if detached else copies[collection])
+            if modifier.name in binding.detached.get(orig, ()):
+                setattr(modifier, field, None)
+            elif modifier.name in binding.contact_free.get(orig, ()):
+                # Empty reference collection: evaluates zero colliders on stage while preserving the live
+                # collection's identity for settings_storage parity (property_set commits).
+                if collection not in contact_free_cols:
+                    contact_free_cols.update(stage_links.copy_read_collections(backend, stage, {collection: ()}))
+                setattr(modifier, field, contact_free_cols[collection])
+            else:
+                setattr(modifier, field, copies[collection])
     if not stage.binding.get("scene"):
         with stage_scene_context(stage.scene):
             for name, value in zip(EVALUATION_SETTINGS, binding.evaluation_settings):

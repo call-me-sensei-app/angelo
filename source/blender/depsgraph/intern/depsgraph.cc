@@ -43,6 +43,7 @@
 #include "intern/depsgraph_relation.hh"
 
 #include "intern/eval/deg_eval_copy_on_write.h"
+#include "intern/eval/deg_eval_transform_fast_lane.hh"
 
 #include "intern/node/deg_node.hh"
 #include "intern/node/deg_node_component.hh"
@@ -76,6 +77,7 @@ Depsgraph::Depsgraph(Main *bmain, Scene *scene, ViewLayer *view_layer, eEvaluati
       is_active(false),
       use_visibility_optimization(true),
       is_evaluating(false),
+      active_tag_writers(0),
       is_render_pipeline_depsgraph(false),
       use_editors_update(false),
       physics_relations_effector(nullptr),
@@ -102,7 +104,7 @@ Depsgraph::~Depsgraph()
   }
 #endif
   clear_id_nodes();
-  delete time_source;
+  destroy_node(time_source);
   BLI_spin_end(&lock);
 }
 
@@ -124,6 +126,7 @@ TimeSourceNode *Depsgraph::find_time_source() const
 
 void Depsgraph::tag_time_source()
 {
+  promote_transform_fast_lane_to_entry_tags(this);
   time_source->tag_update(this, DEG_UPDATE_SOURCE_TIME);
 }
 
@@ -138,7 +141,9 @@ IDNode *Depsgraph::add_id_node(ID *id, ID *id_cow_hint)
   IDNode *id_node = find_id_node(id);
   if (!id_node) {
     DepsNodeFactory *factory = type_get_factory(NodeType::ID_REF);
-    id_node = static_cast<IDNode *>(factory->create_node(id, "", id->name));
+    id_node = static_cast<IDNode *>(
+        factory->create_node(id, "", id->name, &this->build_allocator));
+    id_node->owner_graph = this;
     id_node->init_copy_on_write(id_cow_hint);
     /* Register node in ID hash.
      *
@@ -181,6 +186,11 @@ static void clear_id_nodes_conditional(Depsgraph::IDDepsNodes *id_nodes, const F
 
 void Depsgraph::clear_id_nodes()
 {
+  /* Reset fast-lane before freeing ID nodes so it never retains dangling node pointers. */
+  transform_fast_lane.reset();
+  transform_fast_lane_compiled = false;
+  invalidate_transform_delta_ring();
+
   /* Free memory used by ID nodes. */
 
   /* Stupid workaround to ensure we free IDs in a proper order. */
@@ -188,7 +198,7 @@ void Depsgraph::clear_id_nodes()
   clear_id_nodes_conditional(&id_nodes, [](ID_Type id_type) { return id_type != ID_PA; });
 
   for (IDNode *id_node : id_nodes) {
-    delete id_node;
+    destroy_node(id_node);
   }
   /* Clear containers. */
   id_hash.clear();
@@ -208,9 +218,14 @@ void Depsgraph::clear_id_nodes()
   light_linking_cache.clear();
   camera_objects.clear();
   has_autofocus_camera = false;
+  node_eval_times.reset();
+  angelo_path_reads.clear();
 }
 
-Relation *Depsgraph::add_new_relation(Node *from, Node *to, const char *description, int flags)
+Relation *Depsgraph::add_new_relation(LinkedNode *from,
+                                      LinkedNode *to,
+                                      const char *description,
+                                      int flags)
 {
   Relation *rel = nullptr;
   if (flags & RELATION_CHECK_BEFORE_ADD) {
@@ -242,8 +257,8 @@ Relation *Depsgraph::add_new_relation(Node *from, Node *to, const char *descript
   return rel;
 }
 
-Relation *Depsgraph::check_nodes_connected(const Node *from,
-                                           const Node *to,
+Relation *Depsgraph::check_nodes_connected(const LinkedNode *from,
+                                           const LinkedNode *to,
                                            const char *description)
 {
   for (Relation *rel : from->outlinks) {
@@ -299,10 +314,16 @@ void Depsgraph::drain_pending_entry_tags()
   }
 }
 
+bool Depsgraph::has_fast_lane_dirty() const
+{
+  return transform_fast_lane != nullptr && transform_fast_lane->has_dirty();
+}
+
 bool Depsgraph::has_entry_tags() const
 {
   return !entry_tags.is_empty() ||
-         has_pending_off_thread_entry_tags.load(std::memory_order_acquire);
+         has_pending_off_thread_entry_tags.load(std::memory_order_acquire) ||
+         has_fast_lane_dirty();
 }
 
 void Depsgraph::mark_operation_dirty_direct(OperationNode *node)
@@ -315,16 +336,29 @@ void Depsgraph::mark_operation_dirty_direct(OperationNode *node)
 
 void Depsgraph::mark_operation_dirty(OperationNode *node)
 {
-  if (!BLI_thread_is_main() || is_evaluating.load(std::memory_order_acquire)) {
+  if (!BLI_thread_is_main()) {
+    has_untracked_dirty_ops.store(true, std::memory_order_release);
+    return;
+  }
+  BLI_spin_lock(&lock);
+  if (is_evaluating.load(std::memory_order_acquire)) {
+    BLI_spin_unlock(&lock);
     has_untracked_dirty_ops.store(true, std::memory_order_release);
     return;
   }
   mark_operation_dirty_direct(node);
+  BLI_spin_unlock(&lock);
 }
 
 void Depsgraph::mark_id_node_dirty(IDNode *id_node)
 {
-  if (!BLI_thread_is_main() || is_evaluating.load(std::memory_order_acquire)) {
+  if (!BLI_thread_is_main()) {
+    has_untracked_recalc_ids.store(true, std::memory_order_release);
+    return;
+  }
+  BLI_spin_lock(&lock);
+  if (is_evaluating.load(std::memory_order_acquire)) {
+    BLI_spin_unlock(&lock);
     has_untracked_recalc_ids.store(true, std::memory_order_release);
     return;
   }
@@ -332,10 +366,12 @@ void Depsgraph::mark_id_node_dirty(IDNode *id_node)
     id_node->in_dirty_ids = true;
     dirty_id_nodes.append(id_node);
   }
+  BLI_spin_unlock(&lock);
 }
 
 void Depsgraph::reset_sparse_tracking()
 {
+  BLI_spin_lock(&lock);
   for (OperationNode *op : dirty_operations) {
     op->in_dirty_ops = false;
   }
@@ -344,6 +380,7 @@ void Depsgraph::reset_sparse_tracking()
     id_node->in_dirty_ids = false;
   }
   dirty_id_nodes.clear();
+  BLI_spin_unlock(&lock);
   has_untracked_dirty_ops.store(true, std::memory_order_release);
   has_untracked_recalc_ids.store(true, std::memory_order_release);
   flush_state_dirty.store(true, std::memory_order_release);
@@ -352,8 +389,12 @@ void Depsgraph::reset_sparse_tracking()
 void Depsgraph::clear_all_nodes()
 {
   clear_id_nodes();
-  delete time_source;
+  destroy_node(time_source);
   time_source = nullptr;
+  has_built_graph = false;
+  need_full_relations_rebuild = true;
+  has_shifted_base_indices = false;
+  pending_removed_ids.clear();
   /* Memory used by the build allocator is now unused. Rebuild it from scratch. */
   std::destroy_at(&this->build_allocator);
   new (&this->build_allocator) LinearAllocator<>();
@@ -404,6 +445,13 @@ void DEG_graph_replace_owners(Depsgraph *depsgraph,
 {
   deg::Depsgraph *deg_graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
 
+  if (BLI_thread_is_main()) {
+    deg::promote_transform_fast_lane_to_entry_tags(deg_graph);
+    deg_graph->transform_fast_lane.reset();
+    deg_graph->transform_fast_lane_compiled = false;
+    deg_graph->invalidate_transform_delta_ring();
+  }
+
   const bool do_update_register = deg_graph->bmain != bmain;
   if (do_update_register && deg_graph->bmain != nullptr) {
     deg::unregister_graph(deg_graph);
@@ -412,6 +460,8 @@ void DEG_graph_replace_owners(Depsgraph *depsgraph,
   deg_graph->bmain = bmain;
   deg_graph->scene = scene;
   deg_graph->view_layer = view_layer;
+  deg_graph->built_id_free_generation =
+      (bmain != nullptr) ? bmain->angelo_id_free_generation.load(std::memory_order_acquire) : 0;
 
   if (do_update_register) {
     deg::register_graph(deg_graph);
@@ -480,6 +530,12 @@ void DEG_make_active(Depsgraph *depsgraph)
 void DEG_make_inactive(Depsgraph *depsgraph)
 {
   deg::Depsgraph *deg_graph = reinterpret_cast<deg::Depsgraph *>(depsgraph);
+  if (BLI_thread_is_main()) {
+    deg::promote_transform_fast_lane_to_entry_tags(deg_graph);
+    deg_graph->transform_fast_lane.reset();
+    deg_graph->transform_fast_lane_compiled = false;
+    deg_graph->invalidate_transform_delta_ring();
+  }
   deg_graph->is_active = false;
 }
 

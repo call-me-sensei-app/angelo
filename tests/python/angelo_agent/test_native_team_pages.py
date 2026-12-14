@@ -40,9 +40,9 @@ class PageTests(unittest.TestCase):
         return status, headers, body.decode("utf-8")
 
     def test_every_state_is_a_complete_branded_page(self):
-        expected = {"signed_in": 200, "no_seat": 200, "refused": 403, "denied": 200, "expired": 400,
-                    "unreachable": 502, "error": 502, "mismatch": 400, "already_used": 200, "waiting": 200,
-                    "not_found": 404}
+        expected = {"signed_in": 200, "no_seat": 200, "refused": 403, "denied": 200, "mcp_denied": 200,
+                    "expired": 400, "unreachable": 502, "error": 502, "mismatch": 400, "already_used": 200,
+                    "waiting": 200, "not_found": 404}
         self.assertEqual(set(STATES), set(expected))
         for kind, code in expected.items():
             with self.subTest(state=kind):

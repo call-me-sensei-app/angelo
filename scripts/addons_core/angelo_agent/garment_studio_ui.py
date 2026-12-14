@@ -1,0 +1,482 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Garment Studio card launcher, live scene bridge, and + menu / F3 registration
+(``GarmentStudioCard`` via ``angelo.garment_studio_card``)."""
+
+import contextlib
+import json
+
+import bpy
+
+from . import (
+    card_identity, card_keep_clear as keep, garment_pattern_ops as pat_ops,
+    garment_studio_card as card_mod, garment_studio_ops as ops, live_windows,
+)
+from .cloth_refit_weights import find_body_armature
+from .display_text import operator_reason
+from .garment_studio_spec import GARMENT_BLOCK_LIBRARY, PATTERN_META_PROP
+from .ui_text import iface_, n_, plural_
+from .wrinkle_maps_spec import WRINKLE_MOD_NAME, WRINKLE_PACK_PROP
+
+TITLE = n_("Garment Studio")
+WHY = n_("Draft 2D patterns, sew and drape cloth physics, bake wrinkle maps, and polish stylized garments")
+GLYPH = "garment_studio"
+FAILED = n_("Garment Studio action could not run")
+DRAFT_DONE = n_("Drafted {name}: {quads} quads ({tris} tris)")
+DRAPE_DONE = n_("Draped {name}: {clips} body clips")
+FINAL_DONE = n_("Finalized {name}: {quads} quads, metric UVs & smooth normals")
+TRIM_DONE = n_("Styled {name}: {tris} tris, shader {mat}")
+DRAW_STARTED = n_("Click points on the avatar surface to draw a panel, then press Enter")
+FOLDS_STARTED = n_("Sketch Peak (P) or Valley (V) fold lines on the mesh, then press Enter")
+FOLDS_DONE = n_("Applied planar folds to {name}: {bevels} beveled faces")
+WRINKLES_DONE = n_("Dynamic wrinkle maps ready on {name}: {imgs} maps ({res}px)")
+WRINKLES_EXPORT_STARTED = n_("Choose an export folder for the dynamic wrinkle texture pack")
+IMPORT_PATTERN_STARTED = n_("Choose a DXF-AAMA (.dxf) or SVG (.svg) pattern file to import")
+EXPORT_PATTERN_STARTED = n_("Choose a DXF-AAMA (.dxf) or SVG (.svg) path to export the 2D pattern")
+EXTRACT_DONE = n_("Extracted {islands} and {seams}")
+PATTERN_EDIT_DONE = n_("Applied {op} on {name}")
+ARRANGE_DONE = n_("Arranged {name} onto {region} guide")
+LIVE_DRAPE_STARTED = n_("Live Drape active: LMB grab, Shift+LMB smooth, P pin, Enter commit")
+EASE_DONE = n_("Height {h} mm | Chest ease {c} mm | Waist ease {w} mm")
+DIAG_DONE = n_("Max stretch {s}x | {pen} body penetrating verts")
+RETOPO_DONE = n_("2D Flat Retopo: {step} complete")
+PROC_DONE = n_("Applied {step}")
+DAT_SIM_DONE = n_("{frames} frames · Peak stretch {peak_stretch_ratio}× at frame {peak_stretch_frame}")
+SWAPPED_ROLES = n_("Swapped Body and Active Garment")
+CLEARED_DIAG = n_("Cleared cloth diagnosis overlay")
+SHELL_DONE = n_("Extracted Body Shell '{name}' as active garment")
+
+_PROC_LABELS = {
+    "body_shell": card_mod.BODY_SHELL, "proc_edge_grow": card_mod.PROC_EDGE_GROW,
+    "proc_zipper": card_mod.PROC_ZIPPER, "proc_rips": card_mod.PROC_RIPS, "proc_hide_body": card_mod.PROC_HIDE_BODY,
+}
+_RETOPO_LABELS = {
+    "retopo_prepare": card_mod.RETOPO_PREPARE, "retopo_build": card_mod.RETOPO_BUILD,
+    "retopo_sync": card_mod.RETOPO_SYNC, "retopo_finalize": card_mod.RETOPO_FINALIZE, "retopo_bake_maps": card_mod.RETOPO_BAKE_MAPS,
+}
+_PATTERN_EDIT_LABELS = dict(card_mod.PATTERN_EDIT_CHOICES)
+_REGION_LABELS = {
+    "AUTO": n_("Auto"), "TORSO": n_("Torso"), "NECK": n_("Neck"),
+    "ARM_L": n_("Left Arm"), "ARM_R": n_("Right Arm"),
+    "LEG_L": n_("Left Leg"), "LEG_R": n_("Right Leg"), "GROUND": n_("Ground"),
+}
+
+
+def _wrinkle_status(obj):
+    if obj is None or obj.type != "MESH" or obj.data is None:
+        return False, 0
+    has_tension = WRINKLE_MOD_NAME in obj.modifiers
+    raw = obj.data.get(WRINKLE_PACK_PROP) or obj.get(WRINKLE_PACK_PROP)
+    if not raw:
+        return has_tension, 0
+    try:
+        meta = json.loads(str(raw))
+        textures = meta.get("textures") or meta.get("maps") or {}
+        return has_tension, sum(1 for v in textures.values() if v)
+    except (ValueError, TypeError):
+        return has_tension, 0
+
+
+def _detect_body_and_garment(view_layer):
+    if view_layer is None:
+        return None, None
+    selected = [o for o in view_layer.objects if o.type == "MESH" and o.library is None and o.select_get(view_layer=view_layer)]
+    active = getattr(view_layer.objects, "active", None)
+    if active is not None and active.type == "MESH" and active.library is None and active not in selected:
+        selected.insert(0, active)
+    if not selected:
+        return None, None
+    selected.sort(key=lambda o: o == active)
+    garments = [o for o in selected if PATTERN_META_PROP in o.data]
+    rigged = [o for o in selected if find_body_armature(o) is not None and o not in garments]
+    body = rigged[0] if rigged else next((o for o in selected if o not in garments), selected[0])
+    garment = garments[-1] if garments else next((o for o in reversed(selected) if o != body), None)
+    return body, garment
+
+
+class Live:
+    """Reads live scene state and dispatches Undoable Garment Studio operators in the bound scene."""
+
+    def __init__(self, body, garment, scope=None):
+        self._body = card_identity.Ref(body)
+        self._garment = card_identity.Ref(garment)
+        self._manual_sel_sig = None
+        self.card = None
+        self.scope = scope
+
+    def _scene_and_layer(self, host=None):
+        from . import card_scene
+        return card_scene.scene_and_layer(self.card, self.scope, host)
+
+    @staticmethod
+    def _sel_sig(layer):
+        if layer is None:
+            return ()
+        sel = tuple(sorted(o.name for o in layer.objects if o.type == "MESH" and o.select_get(view_layer=layer)))
+        act = getattr(layer.objects, "active", None)
+        return sel, (act.name if act is not None else "")
+
+    def _resolve(self, layer):
+        body = self._body.get()
+        garment = self._garment.get()
+        valid_b = body is not None and body.type == "MESH" and (layer is None or layer.objects.get(body.name) == body)
+        valid_g = garment is not None and garment.type == "MESH" and (layer is None or layer.objects.get(garment.name) == garment)
+        if not valid_b:
+            body = None
+        if not valid_g:
+            garment = None
+        cur_sig = self._sel_sig(layer)
+        if self._manual_sel_sig is not None and cur_sig == self._manual_sel_sig:
+            return body, (None if (body is not None and garment == body) else garment)
+        self._manual_sel_sig = None
+        live_b, live_g = _detect_body_and_garment(layer)
+        if live_b is not None and (body is None or (live_g is not None and live_b != body)):
+            self._body = card_identity.Ref(live_b)
+            body = live_b
+        if live_g is not None:
+            self._garment = card_identity.Ref(live_g)
+            garment = live_g
+        if body is not None and garment == body:
+            garment = None
+        return body, garment
+
+    def snapshot(self):
+        _w, _s, layer = self._scene_and_layer()
+        body, garment = self._resolve(layer)
+        tracked = [o for o in (body, garment) if o is not None]
+        screen = keep.view_screen(tracked) if tracked else keep.NOTHING
+        target = garment or body
+        tris = sum(max(1, len(p.vertices) - 2) for p in garment.data.polygons) if garment is not None else 0
+        has_tension, map_count = _wrinkle_status(target)
+        badge = ""
+        try:
+            from .deformable_native_bridge import native_backend_info
+            bi = native_backend_info()
+            if bi.get("available"):
+                badge = iface_(n_("Metal GPU · {name}"), name=bi["device_name"]) if bi.get("has_metal") else bi.get("device_name", "")
+        except Exception:
+            badge = ""
+        return card_mod.Snapshot(
+            body_name=body.name if body is not None else "", garment_name=garment.name if garment is not None else "",
+            tri_count=tris, has_live_tension=has_tension, wrinkle_map_count=map_count, compute_badge=badge, keep_clear=screen,
+        )
+
+    def apply(self, action, options, host):
+        from . import card_scene
+
+        window, scene, layer = self._scene_and_layer(host)
+        if scene is None or layer is None:
+            return False, card_mod.ERROR_KIND, iface_(card_scene.SCENE_GONE), ""
+        body, garment = self._resolve(layer)
+        if action == "swap_roles":
+            if body is None and garment is None:
+                return False, card_mod.ERROR_KIND, iface_(card_mod.SELECT_BODY_HINT), ""
+            self._body, self._garment = card_identity.Ref(garment), card_identity.Ref(body)
+            self._manual_sel_sig = self._sel_sig(layer)
+            return True, card_mod.INFO_KIND, iface_(SWAPPED_ROLES), ""
+        if action == "clear_diagnosis":
+            bpy.ops.angelo.garment_diagnose("EXEC_DEFAULT", clear_overlay=True)
+            return True, card_mod.INFO_KIND, iface_(CLEARED_DIAG), ""
+        _garment_only = (
+            "sketch_folds", "planar_folds", "export_pattern", "extract_patterns", "pattern_edit_apply",
+            "live_drape", "diagnose_cloth", "dat_physics", "fabric_physics",
+            "retopo_prepare", "retopo_build", "retopo_sync", "retopo_finalize", "retopo_bake_maps",
+            "proc_edge_grow", "proc_zipper", "proc_rips", "trim_shade",
+        )
+        wrinkle_target = garment if str(options.get("wrinkle_mode", "CLOTHING")) == "CLOTHING" else (garment or body)
+        if action == "import_pattern":
+            pass
+        elif action in _garment_only:
+            if garment is None:
+                return False, card_mod.ERROR_KIND, iface_(card_mod.SELECT_GARMENT_HINT), ""
+        elif action in ("wrinkle_maps", "wrinkle_export"):
+            if wrinkle_target is None:
+                return False, card_mod.ERROR_KIND, iface_(card_mod.SELECT_GARMENT_HINT), ""
+        elif action in ("measure_ease", "body_shell"):
+            if body is None:
+                return False, card_mod.ERROR_KIND, iface_(card_mod.SELECT_BODY_HINT), ""
+        elif body is None:
+            return False, card_mod.ERROR_KIND, iface_(card_mod.SELECT_BODY_HINT), ""
+        elif action in ("drape", "finalize", "auto_arrange", "proc_hide_body") and garment is None:
+            return False, card_mod.ERROR_KIND, iface_(card_mod.SELECT_GARMENT_HINT), ""
+
+        outer = {"window": window} if window is not None else {}
+        area = next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None) if window else None
+        if area is not None:
+            outer["area"] = area
+        inner = {"scene": scene, "view_layer": layer}
+        if garment is not None:
+            inner["active_object"] = garment
+            inner["object"] = garment
+        elif body is not None:
+            inner["active_object"] = body
+            inner["object"] = body
+
+        stack = contextlib.ExitStack()
+        try:
+            stack.enter_context(bpy.context.temp_override(**outer))
+            stack.enter_context(bpy.context.temp_override(**inner))
+        except TypeError as err:
+            stack.close()
+            return False, card_mod.ERROR_KIND, operator_reason(err), ""
+
+        bevel_mm = float(options.get("fold_bevel_mm", 5.0))
+        bake_norms = bool(options.get("bake_fold_normals", False))
+        apply_sub = bool(options.get("apply_subdiv_for_game", False)) and bake_norms
+
+        with stack:
+            def _modal_reply(res, started_msg):
+                return (True, card_mod.INFO_KIND, iface_(started_msg), "") if (res & {"RUNNING_MODAL", "FINISHED"}) else (False, card_mod.ERROR_KIND, iface_(FAILED), "")
+
+            try:
+                if action == "fabric_physics":
+                    from .cloth_fabric_ops import open_fabric
+
+                    return _modal_reply(open_fabric(garment, options["fabric_preset"]), "")
+                if options.get("fabric_preset") == "AUTO" and action in {
+                        "draft", "import_pattern", "wrinkle_maps", "live_drape", "dat_physics", "drape", "trim_shade"}:
+                    from .cloth_fabric_settings import garment_controls
+
+                    fabric = GARMENT_BLOCK_LIBRARY[options["block"]].default_fabric
+                    if garment is not None and action not in {"draft", "import_pattern"}:
+                        fabric, _ = garment_controls(garment, fallback=fabric)
+                    options = dict(options, fabric_preset=fabric)
+                if action == "draw_panel":
+                    return _modal_reply(bpy.ops.angelo.garment_draw_panel("INVOKE_DEFAULT"), DRAW_STARTED)
+                if action == "sketch_folds":
+                    return _modal_reply(bpy.ops.angelo.garment_sketch_folds(
+                        "INVOKE_DEFAULT", bevel_width_mm=bevel_mm, bake_game_normals=bake_norms, apply_subdiv_for_game=apply_sub,
+                    ), FOLDS_STARTED)
+                if action == "planar_folds":
+                    res = bpy.ops.angelo.garment_stylized_folds(
+                        "EXEC_DEFAULT", True, garment_name=garment.name,
+                        body_name=body.name if (body is not None and body != garment) else "",
+                        mode="PHYSICS_PLANAR_FINISH", bevel_width_mm=bevel_mm, bake_game_normals=bake_norms, apply_subdiv_for_game=apply_sub,
+                    )
+                elif action == "wrinkle_maps":
+                    res = bpy.ops.angelo.wrinkle_tension_maps(
+                        "EXEC_DEFAULT", True, target_name=wrinkle_target.name, operation="FULL_PIPELINE",
+                        target_mode=str(options.get("wrinkle_mode", "CLOTHING")), resolution=int(options.get("wrinkle_res", 512)),
+                        fabric_preset=options["fabric_preset"],
+                    )
+                elif action == "wrinkle_export":
+                    return _modal_reply(bpy.ops.angelo.wrinkle_export_pack("INVOKE_DEFAULT", target_name=wrinkle_target.name), WRINKLES_EXPORT_STARTED)
+                elif action == "import_pattern":
+                    return _modal_reply(bpy.ops.angelo.garment_import_pattern("INVOKE_DEFAULT", fabric_preset=options["fabric_preset"]), IMPORT_PATTERN_STARTED)
+                elif action == "export_pattern":
+                    return _modal_reply(bpy.ops.angelo.garment_export_pattern("INVOKE_DEFAULT"), EXPORT_PATTERN_STARTED)
+                elif action == "extract_patterns":
+                    res = bpy.ops.angelo.garment_extract_patterns(
+                        "EXEC_DEFAULT", True, garment_name=garment.name,
+                        body_name=body.name if (body is not None and body != garment) else "",
+                    )
+                elif action == "pattern_edit_apply":
+                    res = bpy.ops.angelo.garment_pattern_edit(
+                        "EXEC_DEFAULT", True, garment_name=garment.name, operation=str(options.get("pattern_edit", "ADD_DART")),
+                    )
+                elif action == "auto_arrange":
+                    res = bpy.ops.angelo.garment_auto_arrange(
+                        "EXEC_DEFAULT", True, garment_name=garment.name, body_name=body.name, guide_region="AUTO",
+                    )
+                elif action == "live_drape":
+                    return _modal_reply(bpy.ops.angelo.garment_live_drape(
+                        "INVOKE_DEFAULT", garment_name=garment.name,
+                        body_name=body.name if (body is not None and body != garment) else "",
+                        fabric_preset=options["fabric_preset"],
+                    ), LIVE_DRAPE_STARTED)
+                elif action == "measure_ease":
+                    res = bpy.ops.angelo.garment_measure_ease(
+                        "EXEC_DEFAULT", True,
+                        garment_name=garment.name if garment is not None else "",
+                        body_name=body.name if body is not None else "",
+                    )
+                elif action == "diagnose_cloth":
+                    res = bpy.ops.angelo.garment_diagnose(
+                        "EXEC_DEFAULT", True, garment_name=garment.name,
+                        body_name=body.name if (body is not None and body != garment) else "",
+                        install_overlay=True,
+                    )
+                elif action in ("retopo_prepare", "retopo_build", "retopo_sync", "retopo_finalize", "retopo_bake_maps"):
+                    op_map = {
+                        "retopo_prepare": "PREPARE_GUIDE", "retopo_build": "BUILD_2D_RETOPO",
+                        "retopo_sync": "SYNC_3D_MIRROR", "retopo_finalize": "FINALIZE_3D",
+                        "retopo_bake_maps": "BAKE_GUIDE_MAPS",
+                    }
+                    retopo_name = garment.name
+                    if action in ("retopo_sync", "retopo_finalize", "retopo_bake_maps"):
+                        base = garment.name
+                        for sfx in ("_3DMirror", "_Final", "_Retopo2D", "_FlatGuide"):
+                            if base.endswith(sfx):
+                                base = base[:-len(sfx)]
+                        cand = scene.objects.get(f"{base}_Retopo2D")
+                        if cand is not None and cand.type == "MESH":
+                            retopo_name = cand.name
+                    res = bpy.ops.angelo.garment_flat_retopo(
+                        "EXEC_DEFAULT", True, garment_name=retopo_name, operation=op_map[action],
+                    )
+                elif action in ("body_shell", "proc_edge_grow", "proc_zipper", "proc_rips", "proc_hide_body"):
+                    pmap = {
+                        "body_shell": "EXTRACT_BODY_SHELL", "proc_edge_grow": "EDGE_GROW",
+                        "proc_zipper": "ADD_ZIPPER", "proc_rips": "BROKEN_AND_THREAD",
+                        "proc_hide_body": "HIDE_COVERED_BODY",
+                    }
+                    tgt = body if action == "body_shell" else garment
+                    res = bpy.ops.angelo.garment_procedural_shell(
+                        "EXEC_DEFAULT", True, target_name=tgt.name,
+                        body_name=body.name if (body is not None and body != tgt) else "",
+                        operation=pmap[action],
+                    )
+                elif action == "dat_physics":
+                    res = bpy.ops.angelo.deformable_simulate(
+                        "EXEC_DEFAULT", True, target_name=garment.name, role="CLOTH",
+                        body_name=body.name if (body is not None and body != garment) else "",
+                        pin_group="angelo_pin" if garment.vertex_groups.get("angelo_pin") else "",
+                        fabric_preset=options["fabric_preset"], frames=8, enable_dat=True,
+                    )
+                elif action == "draft":
+                    res = bpy.ops.angelo.garment_pattern_create(
+                        "EXEC_DEFAULT", True,
+                        body_name=body.name,
+                        garment_name=options["block"].replace("_", " ").title(),
+                        block=options["block"],
+                        fabric_preset=options["fabric_preset"],
+                    )
+                elif action == "drape":
+                    res = bpy.ops.angelo.garment_sew_drape(
+                        "EXEC_DEFAULT", True,
+                        garment_name=garment.name, body_name=body.name,
+                        fabric_preset=options["fabric_preset"],
+                        tag_spring_chains=bool(options["tag_spring_chains"]),
+                    )
+                elif action == "finalize":
+                    res = bpy.ops.angelo.garment_quad_finalize(
+                        "EXEC_DEFAULT", True,
+                        garment_name=garment.name, body_name=body.name,
+                    )
+                else:
+                    res = bpy.ops.angelo.garment_trim_shade(
+                        "EXEC_DEFAULT", True,
+                        garment_name=garment.name,
+                        fabric_preset=options["fabric_preset"],
+                        add_collar=bool(options["add_collar"]),
+                        add_hardware=options["hardware"],
+                    )
+            except (ValueError, ReferenceError, RuntimeError) as err:
+                return False, card_mod.ERROR_KIND, operator_reason(err), ""
+
+        if not (res & {"FINISHED"}):
+            return False, card_mod.ERROR_KIND, iface_(FAILED), ""
+
+        rec = ops.last_studio_receipt()
+        if action == "draft":
+            new_obj = scene.objects.get(rec.get("name", ""))
+            if new_obj is not None:
+                self._garment = card_identity.Ref(new_obj)
+            return True, card_mod.SUCCESS_KIND, iface_(DRAFT_DONE, name=rec.get("name", ""), quads=rec.get("quads", 0), tris=rec.get("tri_count", 0)), ""
+        if action == "drape":
+            return True, card_mod.SUCCESS_KIND, iface_(DRAPE_DONE, name=garment.name, clips=rec.get("post_body_clipped_verts", 0)), ""
+        if action == "finalize":
+            return True, card_mod.SUCCESS_KIND, iface_(FINAL_DONE, name=garment.name, quads=rec.get("quads", 0)), ""
+        if action == "planar_folds":
+            return True, card_mod.SUCCESS_KIND, iface_(FOLDS_DONE, name=garment.name, bevels=rec.get("beveled_faces", 0)), ""
+        if action == "wrinkle_maps":
+            from . import wrinkle_maps_ops as wops
+            wrec = wops.last_wrinkle_receipt()
+            return True, card_mod.SUCCESS_KIND, iface_(WRINKLES_DONE, name=wrinkle_target.name, imgs=wrec.get("images_baked", 0), res=wrec.get("resolution", 512)), ""
+        if action == "body_shell":
+            from . import garment_procedural_ops as pops
+            sname = pops.last_procedural_receipt().get("shell_name", "")
+            new_shell = scene.objects.get(sname) if sname else None
+            if new_shell is not None:
+                self._garment = card_identity.Ref(new_shell)
+                layer.objects.active = new_shell
+                self._manual_sel_sig = self._sel_sig(layer)
+                return True, card_mod.SUCCESS_KIND, iface_(SHELL_DONE, name=new_shell.name), ""
+            return True, card_mod.SUCCESS_KIND, iface_(PROC_DONE, step=iface_(card_mod.BODY_SHELL)), ""
+        if action in ("extract_patterns", "pattern_edit_apply", "auto_arrange", "measure_ease", "diagnose_cloth",
+                      "retopo_prepare", "retopo_build", "retopo_sync", "retopo_finalize", "retopo_bake_maps",
+                      "proc_edge_grow", "proc_zipper", "proc_rips", "proc_hide_body", "dat_physics"):
+            return self._pattern_status(action, garment or body, pat_ops.last_pattern_receipt())
+        return True, card_mod.SUCCESS_KIND, iface_(TRIM_DONE, name=garment.name, tris=rec.get("tri_count", 0), mat=rec.get("material", "")), ""
+
+    @staticmethod
+    def _pattern_status(action, target, prec):
+        tname = target.name if target is not None else ""
+        if action == "dat_physics":
+            from . import deformable_solver_ops as dops
+            return True, card_mod.SUCCESS_KIND, iface_(DAT_SIM_DONE, **dops.last_deformable_receipt()), ""
+        if action in _PROC_LABELS:
+            return True, card_mod.SUCCESS_KIND, iface_(PROC_DONE, step=iface_(_PROC_LABELS[action])), ""
+        if action == "extract_patterns":
+            islands_txt = plural_(int(prec.get("island_count", 0)), "{count} 2D pattern island", "{count} 2D pattern islands")
+            seams_txt = plural_(int(prec.get("seam_edge_count", 0)), "{count} seam edge", "{count} seam edges")
+            return True, card_mod.SUCCESS_KIND, iface_(EXTRACT_DONE, islands=islands_txt, seams=seams_txt), ""
+        if action == "pattern_edit_apply":
+            raw_op = str(prec.get("operation", "")).upper()
+            op_lbl = iface_(_PATTERN_EDIT_LABELS[raw_op]) if raw_op in _PATTERN_EDIT_LABELS else raw_op.replace("_", " ").title()
+            return True, card_mod.SUCCESS_KIND, iface_(PATTERN_EDIT_DONE, op=op_lbl, name=tname), ""
+        if action == "auto_arrange":
+            reg = str(prec.get("guide_region", "TORSO")).upper()
+            reg_lbl = iface_(_REGION_LABELS[reg]) if reg in _REGION_LABELS else reg.replace("_", " ").title()
+            return True, card_mod.SUCCESS_KIND, iface_(ARRANGE_DONE, name=tname, region=reg_lbl), ""
+        if action == "measure_ease":
+            lvls = prec.get("levels") or {}
+            c = (lvls.get("chest_bust") or {}).get("ease_mm")
+            w = (lvls.get("waist") or {}).get("ease_mm")
+            return True, card_mod.SUCCESS_KIND, iface_(EASE_DONE, h=prec.get("body_height_mm", 0.0), c=c if c is not None else 0.0, w=w if w is not None else 0.0), ""
+        if action == "diagnose_cloth":
+            return True, card_mod.INFO_KIND, iface_(DIAG_DONE, s=prec.get("max_stretch_ratio", 1.0), pen=prec.get("penetrating_verts", 0)), ""
+        step_lbl = iface_(_RETOPO_LABELS[action]) if action in _RETOPO_LABELS else action.replace("retopo_", "").replace("_", " ").title()
+        return True, card_mod.SUCCESS_KIND, iface_(RETOPO_DONE, step=step_lbl), ""
+
+
+class ANGELO_OT_garment_studio_card(bpy.types.Operator):
+    bl_idname = "angelo.garment_studio_card"
+    bl_label = "Garment Studio"
+    bl_description = "Author clean tailored garments from parametric 2D patterns or 3D surface panels"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        from . import card_host, card_scene
+
+        if card_host.is_active(card_mod.KIND):
+            return {"FINISHED"}
+        try:
+            scope = card_scene.resolve(context)
+            body, garment = _detect_body_and_garment(scope.view_layer())
+            scope.take([o for o in (body, garment) if o is not None])
+        except card_scene.Refused as why:
+            self.report({"ERROR"}, str(why))
+            return {"CANCELLED"}
+        source = Live(body, garment, scope)
+        card = card_mod.GarmentStudioCard(source)
+        source.card = card
+        card_host.request(card, scope=scope)
+        card_host.pump(lambda: True)
+        return {"FINISHED"}
+
+
+CLASSES = (ANGELO_OT_garment_studio_card,)
+
+
+def register():
+    from . import chat_destinations
+
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
+    chat_destinations.register(chat_destinations.Feature(
+        "garment_studio", TITLE, WHY, glyph=GLYPH, order=58,
+        operator="angelo.garment_studio_card", owner="garment_studio_ui", opens="card",
+        keywords=("garment", "pattern", "sewing", "drape", "cloth", "physics", "simulate", "soft body", "wrinkle", "tension", "flat retopo", "marvelous"),  # i18n: search keywords
+    ))
+
+
+def unregister():
+    from . import card_host, chat_destinations
+
+    chat_destinations.unregister("garment_studio")
+    if card_host.is_active(card_mod.KIND):
+        card_host.close("done")
+    card_host.withdraw(card_mod.KIND)
+    for cls in reversed(CLASSES):
+        bpy.utils.unregister_class(cls)

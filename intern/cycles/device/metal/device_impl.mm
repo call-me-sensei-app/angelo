@@ -302,6 +302,11 @@ MetalDevice::~MetalDevice()
     }
   }
 
+  if (zero_u32_pso_) {
+    [zero_u32_pso_ release];
+    zero_u32_pso_ = nil;
+  }
+
   [mtlComputeCommandQueue release];
   [mtlGeneralCommandQueue release];
   if (mtlCounterSampleBuffer) {
@@ -490,46 +495,69 @@ string MetalDevice::preprocess_source(MetalPipelineType pso_type,
   return md5.get_hex();
 }
 
-struct BaseMetalSource {
-  string source;
-  string fingerprint;
+/* The generic and specialized Metal programs depend only on the included source and build
+ * defines. Function constants and pipeline selection still belong to each device and scene. */
+struct MetalKernelSource {
+  string text;
+  string defines_md5;
+  string md5;
 };
 
-static BaseMetalSource get_base_metal_source()
+struct MetalSourceCache {
+  std::mutex mutex;
+  string directory;
+  string base;
+  std::shared_ptr<const MetalKernelSource> generic, specialized;
+};
+
+static MetalSourceCache &metal_source_cache()
 {
+  static MetalSourceCache cache;
+  return cache;
+}
+
+static std::shared_ptr<const MetalKernelSource> get_metal_source(MetalDevice &device,
+                                                                MetalPipelineType type,
+                                                                uint64_t features)
+{
+  /* A background render can create a fresh device for every frame. Retain one source per
+   * program across renders. Both specialization levels use the same source. Outstanding
+   * compiler jobs hold their own immutable references if either cache entry is replaced. */
+  const bool use_cache = getenv("CYCLES_METAL_NO_SOURCE_CACHE") == nullptr;
   const string source_dir = path_get("source");
-  auto expand_and_hash = [&]() -> BaseMetalSource {
-    BaseMetalSource result;
-    result.source = path_source_replace_includes("\n#include \"kernel/device/metal/kernel.metal\"\n",
-                                                 source_dir);
-    MD5Hash md5;
-    md5.append(result.source);
-    result.fingerprint = md5.get_hex();
-    return result;
-  };
+  const string defines_md5 = device.preprocess_source(type, features);
 
-  if (getenv("CYCLES_METAL_NO_SOURCE_CACHE") != nullptr) {
-    return expand_and_hash();
+  MetalSourceCache &cache = metal_source_cache();
+  std::lock_guard<std::mutex> lock(cache.mutex);
+  auto &cached = (type == PSO_GENERIC) ? cache.generic : cache.specialized;
+  const bool have_base = use_cache && cache.directory == source_dir && !cache.base.empty();
+  if (have_base && cached && cached->defines_md5 == defines_md5) {
+    return cached;
   }
 
-  static std::mutex s_source_cache_mutex;
-  static string s_cached_dir;
-  static BaseMetalSource s_cached_source;
-  std::lock_guard<std::mutex> lock(s_source_cache_mutex);
-  if (s_cached_dir != source_dir || s_cached_source.source.empty()) {
-    BaseMetalSource expanded = expand_and_hash();
-    /* Only cache complete expansions so transient read failures or missing kernel headers are
-     * never pinned for the lifetime of the process. */
-    const bool expansion_ok = !expanded.source.empty() &&
-                              expanded.source.find("#include \"kernel/") == string::npos &&
-                              expanded.source.find("#include \"util/") == string::npos;
-    if (expansion_ok) {
-      s_cached_dir = source_dir;
-      s_cached_source = expanded;
+  auto result = std::make_shared<MetalKernelSource>();
+  if (have_base) {
+    result->text = cache.base;
+  }
+  else {
+    result->text = path_source_replace_includes("\n#include \"kernel/device/metal/kernel.metal\"\n",
+                                                source_dir);
+    if (use_cache) {
+      cache.directory = source_dir;
+      cache.base = result->text;
+      cache.generic.reset();
+      cache.specialized.reset();
     }
-    return expanded;
   }
-  return s_cached_source;
+
+  result->defines_md5 = device.preprocess_source(type, features, &result->text);
+  MD5Hash md5;
+  md5.append(result->text);
+  result->md5 = md5.get_hex();
+  if (use_cache) {
+    cached = result;
+  }
+  return result;
 }
 
 static void hash_specialized_value(MD5Hash &md5, const int value)
@@ -554,18 +582,36 @@ static void hash_specialized_value(MD5Hash &md5, const float4 &value)
   md5.append(reinterpret_cast<const uint8_t *>(components), sizeof(components));
 }
 
-void MetalDevice::make_source(MetalPipelineType pso_type, const uint64_t kernel_features)
+id<MTLComputePipelineState> MetalDevice::get_zero_u32_pso()
 {
-  string &source = this->source[pso_type];
-  BaseMetalSource base = get_base_metal_source();
-  source = std::move(base.source);
-  source_fingerprint[pso_type] = std::move(base.fingerprint);
-
-  /* Perform any required specialization on the source.
-   * With Metal function constants we can generate a single variant of the kernel source which can
-   * be repeatedly respecialized.
-   */
-  global_defines_md5[pso_type] = preprocess_source(pso_type, kernel_features, &source);
+  std::call_once(zero_u32_pso_once_, [&]() {
+    @autoreleasepool {
+      static NSString *const kZeroU32Source =
+          @"#include <metal_stdlib>\n"
+           "using namespace metal;\n"
+           "kernel void cycles_zero_u32(device uint *buf [[buffer(0)]],\n"
+           "                            constant uint &count [[buffer(1)]],\n"
+           "                            uint gid [[thread_position_in_grid]])\n"
+           "{\n"
+           "  if (gid < count) {\n"
+           "    buf[gid] = 0;\n"
+           "  }\n"
+           "}\n";
+      NSError *error = nil;
+      id<MTLLibrary> lib = [mtlDevice newLibraryWithSource:kZeroU32Source
+                                                   options:nil
+                                                     error:&error];
+      if (lib) {
+        id<MTLFunction> fn = [lib newFunctionWithName:@"cycles_zero_u32"];
+        if (fn) {
+          zero_u32_pso_ = [mtlDevice newComputePipelineStateWithFunction:fn error:&error];
+          [fn release];
+        }
+        [lib release];
+      }
+    }
+  });
+  return zero_u32_pso_;
 }
 
 bool MetalDevice::load_kernels(const uint64_t _kernel_features)
@@ -637,47 +683,10 @@ bool MetalDevice::load_kernels(const uint64_t _kernel_features)
 void MetalDevice::refresh_source_and_kernels_md5(MetalPipelineType pso_type,
                                                  const KernelData *data_override)
 {
-  const bool no_source_cache = (getenv("CYCLES_METAL_NO_SOURCE_CACHE") != nullptr);
   const uint64_t local_kernel_features = kernel_features;
   const bool local_use_metalrt = use_metalrt;
   const int local_max_threads = max_threads_per_threadgroup;
-  string defines_md5 = preprocess_source(pso_type, local_kernel_features);
-
-  string local_source;
-  string local_source_fingerprint;
-  string local_defines_md5;
-  bool rebuild_source = false;
-  bool copied_from_sibling = false;
-  {
-    thread_scoped_lock lock(existing_devices_mutex);
-    rebuild_source = no_source_cache || (global_defines_md5[pso_type] != defines_md5) ||
-                     source[pso_type].empty();
-    if (!rebuild_source) {
-      local_source = source[pso_type];
-      local_source_fingerprint = source_fingerprint[pso_type];
-      local_defines_md5 = global_defines_md5[pso_type];
-    }
-    else if (!no_source_cache && pso_type == PSO_SPECIALIZED_SHADE &&
-             global_defines_md5[PSO_SPECIALIZED_INTERSECT] == defines_md5 &&
-             !source[PSO_SPECIALIZED_INTERSECT].empty())
-    {
-      /* PSO_SPECIALIZED_INTERSECT and PSO_SPECIALIZED_SHADE share identical preprocessed MSL
-       * source and KernelData patching; reuse it instead of re-expanding and re-patching. */
-      local_source = source[PSO_SPECIALIZED_INTERSECT];
-      local_source_fingerprint = source_fingerprint[PSO_SPECIALIZED_INTERSECT];
-      local_defines_md5 = defines_md5;
-      rebuild_source = false;
-      copied_from_sibling = true;
-    }
-  }
-
-  /* Rebuild the source string if the injected block of #defines has changed. */
-  if (rebuild_source) {
-    BaseMetalSource base = get_base_metal_source();
-    local_source = std::move(base.source);
-    local_source_fingerprint = std::move(base.fingerprint);
-    local_defines_md5 = preprocess_source(pso_type, local_kernel_features, &local_source);
-  }
+  const auto program = get_metal_source(*this, pso_type, local_kernel_features);
 
   KernelData local_data = {};
   if (pso_type != PSO_GENERIC) {
@@ -715,7 +724,8 @@ void MetalDevice::refresh_source_and_kernels_md5(MetalPipelineType pso_type,
 #  undef KERNEL_STRUCT_MEMBER_DONT_SPECIALIZE
   }
 
-  md5.append(local_source);
+  md5.append("source_md5_v1:");
+  md5.append(program->md5);
   if (local_use_metalrt) {
     md5.append(string_printf("metalrt_features=%llu", local_kernel_features & METALRT_FEATURE_MASK));
   }
@@ -724,24 +734,33 @@ void MetalDevice::refresh_source_and_kernels_md5(MetalPipelineType pso_type,
     md5.append(string_printf("kernel_features=%llu", local_data.kernel_features));
   }
 
-  auto snapshot = std::make_shared<MetalKernelSnapshot>();
-  snapshot->kernels_md5 = md5.get_hex();
-  snapshot->global_defines_md5 = local_defines_md5;
-  snapshot->kernel_features = local_kernel_features;
-  snapshot->use_metalrt = local_use_metalrt;
-  snapshot->max_threads_per_threadgroup = local_max_threads;
-  if (pso_type != PSO_GENERIC) {
-    snapshot->kernel_data_ = local_data;
-    snapshot->has_kernel_data = true;
-  }
+  const string new_kernels_md5 = md5.get_hex();
 
   {
     thread_scoped_lock lock(existing_devices_mutex);
-    if (rebuild_source || copied_from_sibling) {
-      source[pso_type] = std::move(local_source);
-      source_fingerprint[pso_type] = std::move(local_source_fingerprint);
-      global_defines_md5[pso_type] = std::move(local_defines_md5);
+    const auto &existing = kernel_snapshot[pso_type];
+    if (existing && source[pso_type] == program &&
+        kernels_md5[pso_type] == new_kernels_md5 &&
+        existing->kernel_features == local_kernel_features &&
+        existing->use_metalrt == local_use_metalrt &&
+        existing->max_threads_per_threadgroup == local_max_threads &&
+        existing->has_kernel_data == (pso_type != PSO_GENERIC))
+    {
+      return;
     }
+
+    auto snapshot = std::make_shared<MetalKernelSnapshot>();
+    snapshot->kernels_md5 = new_kernels_md5;
+    source[pso_type] = program;
+    snapshot->kernel_features = local_kernel_features;
+    snapshot->use_metalrt = local_use_metalrt;
+    snapshot->max_threads_per_threadgroup = local_max_threads;
+    if (pso_type != PSO_GENERIC) {
+      snapshot->kernel_data_ = local_data;
+      snapshot->has_kernel_data = true;
+      snapshot->required_only = pso_type > kernel_specialization_level;
+    }
+
     kernels_md5[pso_type] = snapshot->kernels_md5;
     kernel_snapshot[pso_type] = std::move(snapshot);
     md5_generation.fetch_add(1, std::memory_order_release);
@@ -759,9 +778,7 @@ void MetalDevice::compile_and_load(const int device_id,
     id<MTLDevice> mtlDevice = nil;
     id<MTLDevice> notify_mtl_device = nil;
     id<MTLLibrary> reused_library = nil;
-    string source;
-    string captured_defines_md5;
-    string captured_source_fingerprint;
+    std::shared_ptr<const MetalKernelSource> program;
     string captured_kernels_md5;
 
     /* Safely gather any state required for the MSL->AIR compilation. */
@@ -814,17 +831,13 @@ void MetalDevice::compile_and_load(const int device_id,
         return;
       }
 
-      captured_defines_md5 = instance->global_defines_md5[pso_type];
-      captured_source_fingerprint = instance->source_fingerprint[pso_type];
-
-      /* Reuse an already-compiled MTLLibrary with identical preprocessed defines and source
-       * fingerprint (unless source caching is disabled for live kernel editing). */
+      program = instance->source[pso_type];
+      /* The checksum includes both the build defines and the expanded kernel source. */
       const bool allow_library_reuse = (getenv("CYCLES_METAL_NO_SOURCE_CACHE") == nullptr);
       if (allow_library_reuse) {
         for (int k = 0; k < PSO_NUM; k++) {
           if (instance->mtlLibrary[k] != nil &&
-              instance->library_defines_md5[k] == captured_defines_md5 &&
-              instance->library_source_fingerprint[k] == captured_source_fingerprint)
+              instance->library_source_md5[k] == program->md5)
           {
             reused_library = [instance->mtlLibrary[k] retain];
             break;
@@ -834,7 +847,6 @@ void MetalDevice::compile_and_load(const int device_id,
 
       if (!reused_library) {
         mtlDevice = [instance->mtlDevice retain];
-        source = instance->source[pso_type];
       }
     }
 
@@ -875,7 +887,7 @@ void MetalDevice::compile_and_load(const int device_id,
 
       if (getenv("CYCLES_METAL_PROFILING") || getenv("CYCLES_METAL_DEBUG")) {
         path_write_text(path_cache_get(string_printf("%s.metal", kernel_type_as_string(pso_type))),
-                        source);
+                        program->text);
       }
 
       /* Release async task tracking across Apple's blocking newLibraryWithSource: call so process
@@ -888,7 +900,7 @@ void MetalDevice::compile_and_load(const int device_id,
         paused_async_task = true;
       }
 
-      mtlLibrary = [mtlDevice newLibraryWithSource:@(source.c_str())
+      mtlLibrary = [mtlDevice newLibraryWithSource:@(program->text.c_str())
                                            options:options
                                              error:&error];
 
@@ -912,6 +924,18 @@ void MetalDevice::compile_and_load(const int device_id,
     }
     else {
       metal_printf("Reusing compiled MTLLibrary (%s)", kernel_type_as_string(pso_type));
+    }
+
+    /* Inactive preprocessor branches legitimately retain CPU-only includes. Let Metal
+     * diagnose missing headers, then allow a fresh read after a failed compilation. */
+    if (!mtlLibrary) {
+      MetalSourceCache &cache = metal_source_cache();
+      std::lock_guard<std::mutex> lock(cache.mutex);
+      if (cache.generic == program || cache.specialized == program) {
+        cache.base.clear();
+        cache.generic.reset();
+        cache.specialized.reset();
+      }
     }
 
     bool blocking_pso_build = (getenv("CYCLES_METAL_PROFILING") ||
@@ -941,9 +965,7 @@ void MetalDevice::compile_and_load(const int device_id,
                         << [[error localizedDescription] UTF8String];
           }
 
-          if (instance->global_defines_md5[pso_type] != captured_defines_md5 ||
-              instance->source_fingerprint[pso_type] != captured_source_fingerprint)
-          {
+          if (instance->source[pso_type]->md5 != program->md5) {
             metal_printf("Discarding stale %s MTLLibrary after source change",
                          kernel_type_as_string(pso_type));
             [mtlLibrary release];
@@ -955,8 +977,7 @@ void MetalDevice::compile_and_load(const int device_id,
               [instance->mtlLibrary[pso_type] release];
             }
             instance->mtlLibrary[pso_type] = mtlLibrary;
-            instance->library_defines_md5[pso_type] = captured_defines_md5;
-            instance->library_source_fingerprint[pso_type] = captured_source_fingerprint;
+            instance->library_source_md5[pso_type] = program->md5;
             mtlLibrary = nil;
 
             /* Queue PSOs using the latest snapshot matching this MTLLibrary so any features added
@@ -1436,6 +1457,23 @@ void MetalDevice::optimize_for_scene(Scene *scene)
       if (device_id == 0 || has_error.load(std::memory_order_acquire) || is_cancelled()) {
         return;
       }
+      /* Fast early-out if all requested specialized pipelines for the current snapshot are
+       * already resident in memory (e.g. camera orbit / transform update with unchanged
+       * specialized constants). */
+      bool all_loaded = true;
+      for (int level = 1; level <= max_level; level++) {
+        const MetalPipelineType pso_type = MetalPipelineType(level);
+        const auto &snap = kernel_snapshot[pso_type];
+        if (!snap ||
+            MetalDeviceKernels::get_loaded_kernel_count(this, pso_type, snap) != DEVICE_KERNEL_NUM)
+        {
+          all_loaded = false;
+          break;
+        }
+      }
+      if (all_loaded) {
+        return;
+      }
       this_device_id = device_id;
       if (specialize_in_background) {
         my_gen = ++specialization_requested_gen;
@@ -1686,7 +1724,16 @@ void MetalDevice::const_copy_to(const char *name, void *host, const size_t size)
     /* Refresh immutable compilation snapshots & checksums for specialized kernel sets from the
      * incoming KernelData buffer. */
     const KernelData *incoming_data = static_cast<const KernelData *>(host);
-    for (int level = 1; level <= int(kernel_specialization_level); level++) {
+    /* Some MetalRT kernels need scene constants even with optional optimizations disabled.
+     * Keep their snapshots current across scene edits. */
+    int max_level = int(kernel_specialization_level);
+    if (use_metalrt && (kernel_features & KERNEL_FEATURE_TRANSPARENT)) {
+      max_level = int(PSO_SPECIALIZED_SHADE);
+    }
+    else if (use_metalrt && (kernel_features & KERNEL_FEATURE_MNEE)) {
+      max_level = std::max(max_level, int(PSO_SPECIALIZED_INTERSECT));
+    }
+    for (int level = 1; level <= max_level; level++) {
       refresh_source_and_kernels_md5(MetalPipelineType(level), incoming_data);
     }
     return;
@@ -1767,6 +1814,7 @@ void MetalDevice::image_alloc_as_buffer(device_image &mem)
 
   image_info[image_info_id] = mem.info;
   image_info_id_map[image_info_id] = mmem->mtlBuffer;
+  image_info_epoch_.fetch_add(1, std::memory_order_release);
 
   if (is_nanovdb_type(mem.info.data_type)) {
     using_nanovdb = true;
@@ -1915,6 +1963,7 @@ void MetalDevice::image_alloc(device_image &mem)
     image_info_id_map[image_info_id] = mtlTexture;
     image_info[image_info_id] = mem.info;
     image_info[image_info_id].data = uint64_t(image_info_id) | (sampler_index << 32);
+    image_info_epoch_.fetch_add(1, std::memory_order_release);
 
     if (max_working_set_exceeded()) {
       set_error("System is out of GPU memory");
@@ -1940,18 +1989,19 @@ void MetalDevice::image_copy_to(device_image &mem)
     }
     else {
       generic_copy_to(mem);
+      image_info_epoch_.fetch_add(1, std::memory_order_release);
     }
   }
 }
 
 void MetalDevice::image_free(device_image &mem)
 {
+  std::lock_guard<std::recursive_mutex> lock(metal_mem_map_mutex);
   int image_info_id = mem.image_info_id;
   if (mem.data_height == 0) {
     generic_free(mem);
   }
   else if (metal_mem_map.contains(&mem)) {
-    std::lock_guard<std::recursive_mutex> lock(metal_mem_map_mutex);
     MetalMem &mmem = *metal_mem_map.at(&mem);
 
     /* Free bindless texture. */
@@ -1960,6 +2010,7 @@ void MetalDevice::image_free(device_image &mem)
     erase_allocation(mem);
   }
   image_info_id_map[image_info_id] = nil;
+  image_info_epoch_.fetch_add(1, std::memory_order_release);
 }
 
 unique_ptr<DeviceQueue> MetalDevice::gpu_queue_create()
@@ -2035,10 +2086,28 @@ void MetalDevice::free_bvh()
     metal_mem_free(accel_struct);
     accel_struct = nil;
   }
+
+  blas_epoch_.fetch_add(1, std::memory_order_release);
 }
 
 void MetalDevice::update_bvh(BVHMetal *bvh_metal)
 {
+  /* Wave 2 fast-path: when a dynamic TLAS refit kept the exact same BLAS set, swap ONLY the
+   * TLAS in the residency set without tearing down all BLASes or reallocating blas_buffer. */
+  if (bvh_metal && bvh_metal->last_tlas_refit_same_blases && blas_buffer != nil &&
+      unique_blas_array == bvh_metal->unique_blas_array && blas_array == bvh_metal->blas_array)
+  {
+    if (accel_struct != bvh_metal->accel_struct) {
+      if (accel_struct) {
+        metal_mem_free(accel_struct);
+      }
+      accel_struct = bvh_metal->accel_struct;
+      [accel_struct retain];
+      metal_mem_alloc(accel_struct);
+    }
+    return;
+  }
+
   free_bvh();
 
   if (!bvh_metal) {
@@ -2063,6 +2132,7 @@ void MetalDevice::update_bvh(BVHMetal *bvh_metal)
   uint64_t buffer_size = blas_array.size() * sizeof(uint64_t);
   blas_buffer = [mtlDevice newBufferWithLength:buffer_size options:MTLResourceStorageModeShared];
   metal_mem_alloc(blas_buffer);
+  blas_epoch_.fetch_add(1, std::memory_order_release);
 }
 
 CCL_NAMESPACE_END

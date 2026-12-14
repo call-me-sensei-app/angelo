@@ -350,7 +350,9 @@ class OnlyAClick(unittest.TestCase):
                                 # A plan card's Go (plan_mode.rst): the operator its ticketed press runs.
                                 ("planning_controls.py", "_send"),
                                 # A stopped request's Try Again: once per notice, from its pill (stopped_request).
-                                ("stopped_request.py", "try_again")},
+                                ("stopped_request.py", "try_again"),
+                                # The Learn Coach composer chip's "Check step" button: the person's click (learn_chip).
+                                ("learn_chip.py", "dispatch")},
                "resend": {("chat_notices.py", "dispatch")},
                "try_again": {("chat_notices.py", "dispatch")}}
 

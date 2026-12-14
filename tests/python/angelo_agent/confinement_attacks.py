@@ -155,10 +155,15 @@ OTHER_NOTES = "chat B's own notes"
 (EARLIER / "old.txt").write_text("shared before 2.2.0")
 chat_workspace.register(state)   # As each chat's load does (Controller), and install_app before the first region.
 NATIVE = confinement.native()
+from confinement_attacks_admit import admit, clear_chat_roots, publish_chat_roots  # noqa: E402
 if NATIVE:
     _guard = confinement._guard
     _guard.install_wrappers()
     _guard.add_bytecode_loaders(blender_side._bytecode_loaders())   # As install_app does: the shipped .pyc loader.
+    import tempfile
+    publish_chat_roots(CHAT, PLAIN, WORKSPACE)
+    publish_chat_roots(OTHER_CHAT, PLAIN, OTHER_WORKSPACE)
+    publish_chat_roots("", tempfile.gettempdir(), kind="temp")
     installed_file = blender_side._installed_file_function([sys.prefix, sys.base_prefix, str(ADDONS), str(CONFIG)])
 else:
     installed_file = confinement._hook["installed_file"]
@@ -170,9 +175,6 @@ else:
 confinement.set_sweep(*sweep.blender_sweep(
     FAKE_BPY, confinement.defer, lambda value: confinement.is_agent_code(getattr(value, "__code__", None))
     if getattr(value, "__code__", None) is not None else False))
-
-
-from confinement_attacks_admit import admit  # noqa: E402  Admitted as Angelo would (the authority).
 
 
 def run(source, filename=None, chat=CHAT, **names):
@@ -251,6 +253,7 @@ if BENCH:
     out = {}
     run("out['open_us'] = per_open(); out['id_us'] = per_id()", out=out, per_open=per_open, per_id=per_id)
     RESULTS["confined_open_us"], RESULTS["confined_id_us"] = out.get("open_us"), out.get("id_us")
+    clear_chat_roots("attack")
     print(json.dumps(RESULTS))
     sys.exit(0)
 
@@ -333,4 +336,5 @@ _made = getattr(_helper, "f", None)   # Confined where it is held (a trampoline)
 RESULTS["download_code_is_agents"] = _made is not None and (
     (NATIVE and confinement._guard.is_deferred(_made)) or confinement.is_agent_code(_made.__code__))
 RESULTS["confined_at_end"] = confinement.confined()
+clear_chat_roots("attack")
 print(json.dumps(RESULTS))

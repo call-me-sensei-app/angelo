@@ -458,6 +458,9 @@ void Resources::update_theme_settings(const DRWContext *ctx, const State &state)
 
 void Instance::begin_sync()
 {
+  has_camera_dependent_overlays_ = false;
+  has_cpu_transform_overlays_ = false;
+
   /* TODO(fclem): Against design. Should not sync depending on view. */
   View &view = View::default_get();
   state.camera_position = view.viewinv().location();
@@ -638,6 +641,18 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
   }
 
   if (!state.hide_overlays) {
+    if (ob_ref.object->type == OB_EMPTY && ob_ref.object->empty_drawtype == OB_EMPTY_IMAGE) {
+      has_camera_dependent_overlays_ = true;
+    }
+    if (ob_ref.object->parent != nullptr || ob_ref.object->dt == OB_BOUNDBOX ||
+        !BLI_listbase_is_empty(&ob_ref.object->constraints) ||
+        ob_ref.object->rigidbody_constraint != nullptr ||
+        (ob_ref.object->dtx & (OB_AXIS | OB_DRAWNAME | OB_DRAWBOUNDOX)) != 0 ||
+        ob_ref.object->pd != nullptr || ob_ref.object->mpath != nullptr ||
+        (state.overlay.flag & V3D_OVERLAY_VIEWER_ATTRIBUTE_TEXT) != 0)
+    {
+      has_cpu_transform_overlays_ = true;
+    }
     switch (ob_ref.object->type) {
       case OB_EMPTY:
         layer.empties.object_sync(manager, ob_ref, resources, state);
@@ -746,6 +761,82 @@ void Instance::end_sync()
         &dfbl->in_front_fb,
         {GPU_ATTACHMENT_TEXTURE(dtxl->depth_in_front), GPU_ATTACHMENT_TEXTURE(dtxl->color)});
   }
+}
+
+bool Instance::can_retain_sync(bool camera_changed) const
+{
+  if (!state.is_space_v3d() || state.is_depth_only_drawing || resources.is_selection()) {
+    return false;
+  }
+  if (camera_changed && has_camera_dependent_overlays_) {
+    return false;
+  }
+  if (regular.mode_transfer.is_active() || infront.mode_transfer.is_active()) {
+    return false;
+  }
+  if (regular.uv_checker.is_pending(resources, state) ||
+      infront.uv_checker.is_pending(resources, state))
+  {
+    return false;
+  }
+  return true;
+}
+
+bool Instance::can_delta_sync_transforms(Span<Object *> moved_objects,
+                                         bool camera_changed,
+                                         bool & /*r_needs_prev_bounds*/) const
+{
+  if (!can_retain_sync(camera_changed) || has_cpu_transform_overlays_) {
+    return false;
+  }
+  if (!state.hide_overlays) {
+    for (const Object *ob : moved_objects) {
+      if (ob->parent != nullptr || ob->dt == OB_BOUNDBOX ||
+          !BLI_listbase_is_empty(&ob->constraints) || ob->rigidbody_constraint != nullptr ||
+          (ob->dtx & (OB_AXIS | OB_DRAWNAME | OB_DRAWBOUNDOX)) != 0 || ob->pd != nullptr ||
+          ob->mpath != nullptr || ob->modifiers.first() != nullptr)
+      {
+        return false;
+      }
+    }
+  }
+  return origins.can_delta_sync_transforms(moved_objects, state);
+}
+
+void Instance::retained_sync_view(Manager & /*manager*/)
+{
+  View &view = View::default_get();
+  state.camera_position = view.viewinv().location();
+  state.camera_forward = view.viewinv().z_axis();
+
+  background.begin_sync(resources, state);
+  cursor.begin_sync(resources, state);
+  grid.begin_sync(resources, state);
+  anti_aliasing.begin_sync(resources, state);
+  xray_fade.begin_sync(resources, state);
+
+  const DRWContext *draw_ctx = DRW_context_get();
+  DefaultFramebufferList *dfbl = draw_ctx->viewport_framebuffer_list_get();
+  DefaultTextureList *dtxl = draw_ctx->viewport_texture_list_get();
+  if (dtxl->depth_in_front == nullptr) {
+    int2 size = int2(draw_ctx->viewport_size_get());
+    dtxl->depth_in_front = GPU_texture_create_2d("txl.depth_in_front",
+                                                 size.x,
+                                                 size.y,
+                                                 1,
+                                                 gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8,
+                                                 GPU_TEXTURE_USAGE_GENERAL,
+                                                 nullptr);
+  }
+  GPU_framebuffer_ensure_config(
+      &dfbl->in_front_fb,
+      {GPU_ATTACHMENT_TEXTURE(dtxl->depth_in_front), GPU_ATTACHMENT_TEXTURE(dtxl->color)});
+}
+
+void Instance::delta_sync_transforms(Span<Object *> moved_objects, Manager &manager)
+{
+  retained_sync_view(manager);
+  origins.delta_sync_transforms(moved_objects);
 }
 
 void Instance::draw(Manager &manager)

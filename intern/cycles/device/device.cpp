@@ -616,6 +616,11 @@ GPUDevice::~GPUDevice() noexcept(false) = default;
 
 bool GPUDevice::load_image_info(DeviceQueue *queue)
 {
+  /* Fast lock-free exit when no image info changed (the common case on every kernel enqueue). */
+  if (!need_image_info.load(std::memory_order_acquire)) {
+    return false;
+  }
+
   /* Note image_info is never host mapped, and load_image_info() should only
    * be called right before kernel enqueue when all memory operations have completed. */
 
@@ -626,10 +631,10 @@ bool GPUDevice::load_image_info(DeviceQueue *queue)
     /* Clear the flag before copying and under a lock, multiple GPU host threads
      * may call this function in parallel. */
     const thread_scoped_lock lock(image_info_mutex);
-    if (!need_image_info) {
+    if (!need_image_info.load(std::memory_order_relaxed)) {
       return false;
     }
-    need_image_info = false;
+    need_image_info.store(false, std::memory_order_relaxed);
   }
 
   /* If the host buffer was grown with host_only_resize() while a kernel was reading the old
@@ -664,7 +669,7 @@ void GPUDevice::image_info_update(const uint image_info_id, const KernelImageInf
   }
 
   image_info[image_info_id] = info;
-  need_image_info = true;
+  need_image_info.store(true, std::memory_order_release);
 }
 
 void GPUDevice::init_host_memory(const size_t preferred_texture_headroom,
@@ -775,7 +780,7 @@ void GPUDevice::move_textures_to_host(size_t size, const size_t headroom, const 
       size = (max_size >= size) ? 0 : size - max_size;
 
       /* Tag image info update for new pointers. */
-      need_image_info = true;
+      need_image_info.store(true, std::memory_order_release);
     }
     else {
       break;

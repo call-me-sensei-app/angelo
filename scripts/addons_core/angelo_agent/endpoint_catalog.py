@@ -22,10 +22,10 @@ Angelo's runtime has (Gemini) that wire's built-in models, listed offline as
 the release check lists them (``scripts/angelo/runtime_wires.py``). A mapped
 model's entry comes from the catalog of its profile's own wire
 (``provider_registry.registry_wire``), whatever the endpoint's format. A
-connection of the registry on such a wire (``gemini_api``) gets a catalog too:
+registry connection missing a model on its wire gets a catalog too:
 a model the runtime lists keeps its own entry, and one it lacks that runs like
 one it lists (``provider_registry.RUNTIME_ENTRY_LIKE``: Gemini 4 Neon like
-Carbon, the same API) gets that entry with its own name, efforts and default.
+Carbon, GPT-6.3 Astra like GPT-6.2 Astra) gets that entry with its own name, efforts and default.
 An explicit catalog replaces the provider wire's built-in one, so the written
 catalog also carries that wire's own entries under their names (after Angelo's,
 which win): a model the server names as the runtime does keeps what it had.
@@ -245,7 +245,9 @@ def needs_catalog(spec, wire=None, endpoint=False):
     """Whether launching ``spec`` needs a process-local ``model_catalog_json``."""
     if endpoint or wire:
         return True
-    return any(responses_entry(model["id"]) is not None for model in spec.get("models", ()))
+    from .provider_registry import RUNTIME_ENTRY_LIKE
+    return any(model["id"] in RUNTIME_ENTRY_LIKE or responses_entry(model["id"]) is not None
+               for model in spec.get("models", ()))
 
 
 def _levels(levels, efforts, default):
@@ -334,6 +336,10 @@ def write(executable, spec, home, run=None, wire=None, own=False):
     static_responses = (own and (not wire or wire == "responses") and bool(spec_models)
                         and all(responses_entry(model["id"]) is not None for model in spec_models))
     models = entries(spec, {} if static_responses else catalogs, own)
+    if own and not wire and not static_responses:
+        # A team OpenAI connection only needs a file when we can fill a gap in the bundled catalog.
+        # On a newer runtime leave native discovery and model ordering intact.
+        models = [model for model in models if model["slug"] not in catalogs(wire)]
     if models and not static_responses:
         # The provider wire's own entries, after Angelo's: an explicit catalog replaces its built-in one.
         named = {model["slug"] for model in models}

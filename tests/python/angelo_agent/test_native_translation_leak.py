@@ -186,6 +186,29 @@ class StoredTextTests(unittest.TestCase):
         finally:
             ui_text._pgettext["iface"] = saved
 
+    def test_shared_agent_ops_never_raise_translated_rpt_strings(self):
+        """Modules imported by agent actions must raise display_text.Text(n_(...)), never rpt_(...),
+        so localized report text can never leak into model-facing RefusalError payloads."""
+        import ast
+        addon = ROOT / "scripts/addons_core/angelo_agent"
+        shared = (
+            "char_conform_ops.py", "rig_transfer_ops.py", "rig_transfer_refit.py",
+            "cloth_multilayer_ops.py", "cloth_refit_ops.py", "cloth_refit_pipeline.py",
+            "cloth_fabric_ops.py", "garment_flat_retopo_ops.py", "garment_studio_ops.py",
+            "garment_procedural_ops.py", "garment_pattern_ops.py", "deformable_solver_colliders.py",
+            "deformable_solver_ops.py", "char_precision_extra_ops.py", "wrinkle_maps_ops.py",
+            "puppet_pose_ops.py",
+        )
+        leaks = []
+        for name in shared:
+            tree = ast.parse((addon / name).read_text(encoding="utf-8"), filename=name)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Raise) and node.exc is not None:
+                    for sub in ast.walk(node.exc):
+                        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "rpt_":
+                            leaks.append("%s:%d" % (name, sub.lineno))
+        self.assertEqual([], leaks, "Use Text(n_(...)) instead of rpt_(...) inside raised exceptions")
+
 
 if __name__ == "__main__":
     unittest.main()

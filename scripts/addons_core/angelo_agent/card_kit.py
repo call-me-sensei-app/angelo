@@ -190,6 +190,13 @@ def turn(plan, ui, event, x, y):
     box = scroll_box_at(plan, x, y, delta) if delta else None
     if box is None:
         return any(inside(cover, x, y) for cover in getattr(plan, "covers", ()))
+    # Never let a single wheel notch jump further than 75% of the visible window, or short windows at high UI scale
+    # skip completely past controls between two wheel stops.
+    vis = plan.scroll[box].get("visible", 0.0)
+    if vis > 0.0 and event.type in ("WHEELUPMOUSE", "WHEELDOWNMOUSE"):
+        cap = max(12.0 * plan.scale, vis * 0.75)
+        if abs(delta) > cap:
+            delta = cap if delta > 0 else -cap
     old = ui.scroll.get(box, 0.0)   # A licence group comes to rest whole (card_kit_section.snap).
     ui.scroll[box] = section.snap(plan.scroll[box], old, clamp_scroll(plan, box, old + delta))
     return True

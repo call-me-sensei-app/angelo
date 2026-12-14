@@ -309,7 +309,7 @@ def _row(view, state, popup, controller, index, row, rect, clip, width, height):
 
 def _chat(view, state, popup, controller, row, rect, pointed, clip, width, height):
     from . import ui
-    from .ui_formats import format_when   # The row says its day, not only a clock time (2026-12-09).
+    from .ui_formats import format_when   # Always include the day, not only a bare clock time.
     rx, ry, rw, rh = rect
     record, identity = row["record"], row["id"]
     if identity == controller.state["id"]:   # The chat on screen: a teal mark at the row's start.
@@ -322,14 +322,11 @@ def _chat(view, state, popup, controller, row, rect, pointed, clip, width, heigh
         status, color = iface_(WAITING), ui_tokens.AMBER
     elif other is not None and other.busy:
         status, color = iface_(WORKING), ui_tokens.TEAL
-    # Always with its day: the group heading may be scrolled out of view, and a bare clock time then reads as
-    # "today" for a chat from yesterday (2026-12-09).
-    used = format_when(record["updated"]) if record.get("updated") else ""
+    used = format_when(record["updated"]) if record.get("updated") else ""   # 0: a chat listed again, time unknown.
     line = join([part for part in (status, used, row.get("snippet")) if part])
     view.text(view.elide(line, room, 11.5), rx + 14, ry + 9, 11.5, color if status and not row.get("snippet")
               else ui_tokens.MUTED)
-    # While the row's buttons show, Open covers only what is left of it: a press inside two consent regions is
-    # refused as ambiguous, which made Rename and Delete do nothing (2026-12-08).
+    # While the row's buttons show, Open stops before Rename/Delete so C never refuses overlapping consent regions.
     _hit(view, state, (rx, ry, rw - 64, rh) if pointed else rect, "open", identity, width, height, clip)
     if pointed:
         rename, delete = layout.buttons(rect)

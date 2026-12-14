@@ -59,6 +59,9 @@ STATES = {
     "denied": State(200, "error", NOT_SIGNED_IN, n_("Sign-in cancelled"),
                     n_("Angelo wasn't given access to your team."),
                     n_("To try again, return to Angelo and choose Sign in. You can close this tab.")),
+    "mcp_denied": State(200, "error", NOT_SIGNED_IN, n_("Sign-in cancelled"),
+                        n_("Angelo wasn't given access to {org}."),
+                        n_("To try again, return to Angelo and choose Sign in again. You can close this tab.")),
     "expired": State(400, "error", NOT_SIGNED_IN, n_("This sign-in expired"),
                      n_("It took too long to finish, or this sign-in was already used. Nothing was shared."),
                      n_("Return to Angelo and choose Sign in to start again.")),
@@ -168,9 +171,10 @@ def translations(translate, locale=""):
 class Pages:
     """Renders the states with a fixed catalog; safe to call from the listener's threads."""
 
-    def __init__(self, console_url, *, catalog=None, language="en", direction="ltr"):
+    def __init__(self, console_url, *, catalog=None, language="en", direction="ltr", show_devices=True):
         self.console_url = console_url
         self.catalog, self.language, self.direction = dict(catalog or {}), language, direction
+        self.show_devices = show_devices
 
     def _(self, template):
         return self.catalog.get(template, template)
@@ -207,7 +211,7 @@ class Pages:
                     console="<b>%s</b>" % values["console"])
         devices = ('<p class="devices"><a href="%s/account/devices" rel="noreferrer">%s</a></p>'  # i18n: HTML markup; the link text is translated
                    % (html.escape(self.console_url, quote=True), html.escape(self._(DEVICES)))
-                   if kind in {"signed_in", "no_seat"} else "")
+                   if self.show_devices and self.console_url and kind in {"signed_in", "no_seat"} else "")
         title = html.escape(self._(state.title))
         page = (
             '<!doctype html><html lang="%s" dir="%s"><head><meta charset="utf-8">'  # i18n: HTML page markup; every text is translated through the catalog

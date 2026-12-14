@@ -216,6 +216,7 @@ class VerificationTests(unittest.TestCase):
         args["samples"][0]["expected"] = [4, 8, 12.5]
         self.assertFalse(self.check("animation", **args)["passed"], "Values are still compared")
         curves[2].keyframe_points = []
+        curves[2].is_empty = False   # Keyless curve backed by baked samples or a generator modifier.
         args["samples"][0]["expected"] = [4, 8, 12]
         curves[2].evaluate = lambda frame: 12
         self.assertFalse(self.check("animation", **args)["passed"], "A channel without keys is not keyframed")

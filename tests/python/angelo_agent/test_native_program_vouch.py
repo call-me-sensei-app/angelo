@@ -126,7 +126,13 @@ class CRules:
 EXE = ".exe" if os.name == "nt" else ""
 
 
-def program(path, version="2.1.300"):
+BASE_VERSION = claude_transport.MINIMUM_VERSION
+BASE_VERSION_STR = ".".join(str(part) for part in BASE_VERSION)
+UPDATED_VERSION = (BASE_VERSION[0], BASE_VERSION[1], BASE_VERSION[2] + 1)
+UPDATED_VERSION_STR = ".".join(str(part) for part in UPDATED_VERSION)
+
+
+def program(path, version=BASE_VERSION_STR):
     """A stand-in CLI that answers ``--version`` as Claude Code does (a shell script: POSIX runs it, Windows only
     finds it by name and checks it, as these tests need, apart from the version probe)."""
     path = path.with_name(path.name + EXE)
@@ -139,7 +145,7 @@ def program(path, version="2.1.300"):
 class ProgramsThroughALink(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="angelo-program-vouch-"))
-        self.real = program(self.root / "share/claude/versions/2.1.300")
+        self.real = program(self.root / f"share/claude/versions/{BASE_VERSION_STR}")
         self.link = self.root / ("bin/claude" + EXE)
         self.link.parent.mkdir(parents=True)
         try:
@@ -201,14 +207,14 @@ class ProgramsThroughALink(unittest.TestCase):
     def test_an_update_that_retargets_the_link_starts_after_a_script(self):   # The installer's versions/Y.
         cli_runtime.find_executable("claude")
         self.c.region = True
-        update = program(self.root / "share/claude/versions/2.1.310", "2.1.310")
+        update = program(self.root / f"share/claude/versions/{UPDATED_VERSION_STR}", UPDATED_VERSION_STR)
         self.link.unlink()
         self.link.symlink_to(update)
         found = cli_runtime.find_executable("claude")
         self.assertTrue(owned_paths.may_run(found))
         self.assertEqual(owned_paths.require_runnable(found), found)
         if os.name != "nt":   # [environment] The stand-in is a shell script: only POSIX can start it.
-            self.assertEqual(tuple(claude_transport.require_supported_runtime(found, dict(os.environ))), (2, 1, 310))
+            self.assertEqual(tuple(claude_transport.require_supported_runtime(found, dict(os.environ))), UPDATED_VERSION)
 
     def test_a_link_a_script_made_is_never_vouched_through(self):
         self.c.mark_made(str(self.link))   # As C keys it: the file the link resolves to.

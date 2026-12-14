@@ -1021,6 +1021,111 @@ class ReopenCases(ModifierCase):
             self.assertEqual(scene[steps.SCRATCH_REFS][record[1]].name, record[0], "the copy lost its reference")
 
 
+class BakeDrainRemapCases(ModifierCase):
+    """Held-input remaps that also close an instancing cycle while a guarded bake holds scene inputs."""
+    group = "HELD_OUT"
+
+    @staticmethod
+    def _instancer(name, collection):
+        ob = bpy.data.objects.new(name, None)
+        ob.instance_type = 'COLLECTION'
+        ob.instance_collection = collection
+        return ob
+
+    def _kit_showing(self, target_col, prefix):
+        inner = bpy.data.collections.new(prefix + "Kit1")
+        inner.objects.link(self._instancer(prefix + "Inst1", target_col))
+        outer_kit = bpy.data.collections.new(prefix + "Kit0")
+        outer_kit.objects.link(self._instancer(prefix + "Inst0", inner))
+        return outer_kit
+
+    def test_held_object_cycle_remap_during_guarded_bake_interrupts_bake_and_cuts_new_link(self):
+        import warnings
+        scene = bpy.context.scene
+        target = fx.plane("BakeRemapObjectTarget")
+        cycle_col = bpy.data.collections.new("BakeRemapObjectCycle")
+        scene.collection.children.link(cycle_col)
+        cycle_col.objects.link(target)
+        home = bpy.data.collections.new("BakeRemapObjectHome")
+        scene.collection.children.link(home)
+        kit = self._kit_showing(cycle_col, "Obj")
+        outer = self._instancer("BakeRemapObjectOuter", kit)
+        home.objects.link(outer)
+
+        mat = masked("BakeRemapObjectMat", 0.6)
+        target.data.materials.append(mat)
+        image = scratch("BakeRemapObjectDest", 0.5)
+        pointed(mat, image)
+
+        remapped, caught = [], []
+
+        def on_depsgraph(_scene, graph):
+            if graph.mode == 'RENDER' and not remapped:
+                remapped.append(True)
+                with warnings.catch_warnings(record=True) as w:
+                    warnings.simplefilter("always")
+                    target.user_remap(outer)
+                caught.extend(str(item.message) for item in w if issubclass(item.category, RuntimeWarning))
+
+        bpy.app.handlers.depsgraph_update_post.append(on_depsgraph)
+        try:
+            result = native_bake(target, [mat], image)
+        finally:
+            bpy.app.handlers.depsgraph_update_post.remove(on_depsgraph)
+
+        self.assertEqual(remapped, [True])
+        self.assertEqual(result, {'CANCELLED'})
+        self.assertTrue((values(image) == 0.5).all(), "interrupted bake wrote to destination image")
+        self.assertIs(outer.instance_collection, kit)
+        self.assertNotIn(outer, cycle_col.objects[:])
+        self.assertIn(outer, home.objects[:])
+        self.assertTrue(any("Removed object 'BakeRemapObjectOuter' from collection 'BakeRemapObjectCycle'" in m
+                            for m in caught), caught)
+        bpy.context.view_layer.update()
+
+    def test_held_collection_cycle_remap_during_guarded_bake_interrupts_bake_and_keeps_users(self):
+        import warnings
+        scene = bpy.context.scene
+        target = fx.plane("BakeRemapColTarget")
+        cycle_col = bpy.data.collections.new("BakeRemapColCycle")
+        scene.collection.children.link(cycle_col)
+        old_col = bpy.data.collections.new("BakeRemapColOld")
+        cycle_col.children.link(old_col)
+        old_col.objects.link(target)
+        kit = self._kit_showing(cycle_col, "Col")
+        users_before = kit.users
+
+        mat = masked("BakeRemapColMat", 0.6)
+        target.data.materials.append(mat)
+        image = scratch("BakeRemapColDest", 0.5)
+        pointed(mat, image)
+
+        remapped, caught = [], []
+
+        def on_depsgraph(_scene, graph):
+            if graph.mode == 'RENDER' and not remapped:
+                remapped.append(True)
+                with warnings.catch_warnings(record=True) as w:
+                    warnings.simplefilter("always")
+                    old_col.user_remap(kit)
+                caught.extend(str(item.message) for item in w if issubclass(item.category, RuntimeWarning))
+
+        bpy.app.handlers.depsgraph_update_post.append(on_depsgraph)
+        try:
+            result = native_bake(target, [mat], image)
+        finally:
+            bpy.app.handlers.depsgraph_update_post.remove(on_depsgraph)
+
+        self.assertEqual(remapped, [True])
+        self.assertEqual(result, {'CANCELLED'})
+        self.assertTrue((values(image) == 0.5).all(), "interrupted bake wrote to destination image")
+        self.assertNotIn(kit, cycle_col.children[:])
+        self.assertEqual(kit.users, users_before)
+        self.assertTrue(any("Removed child collection 'ColKit0' of 'BakeRemapColCycle'" in m
+                            for m in caught), caught)
+        bpy.context.view_layer.update()
+
+
 if __name__ == "__main__":
     arguments = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     receipt = Path(arguments[0]) if arguments else Path(os.environ["ANGELO_QA_DIR"]) / "bake-modifier-materials.json"
@@ -1029,6 +1134,7 @@ if __name__ == "__main__":
     suite = unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(DevCases),
                                 unittest.defaultTestLoader.loadTestsFromTestCase(ReviewR8Cases),
                                 unittest.defaultTestLoader.loadTestsFromTestCase(HeldOutCases),
+                                unittest.defaultTestLoader.loadTestsFromTestCase(BakeDrainRemapCases),
                                 unittest.defaultTestLoader.loadTestsFromTestCase(ReopenCases)])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     receipt.write_text(json.dumps({"success": result.wasSuccessful(), "tests": result.testsRun,

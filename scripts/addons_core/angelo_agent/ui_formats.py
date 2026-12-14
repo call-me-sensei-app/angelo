@@ -14,6 +14,8 @@ and is never translated.
     format_time(epoch) -> str          "18:20"
     format_date_time(epoch) -> str     "5 November 2026, 18:20"
     format_clock(epoch, now=None)      the time alone today, else the date and time
+    format_when(epoch, now=None)       always with its day: "Today 18:20", "Yesterday 18:20", or full date and time
+    local_date(epoch) -> date | None   local calendar day using the OS time zone (Windows ignores process TZ)
     format_day(year, month, day)       "26 November 2026": a calendar day (no clock), in the interface language
     format_decimal(value, places=1)    "8.4" with the language's decimal mark
     format_significant(value, 3)       "70.1", "1250", "0.0125": three significant digits, the language's mark
@@ -23,8 +25,8 @@ and is never translated.
 """
 
 import datetime
-import math
 from functools import lru_cache
+import math
 import sys
 import time
 
@@ -70,11 +72,13 @@ def _win_clock():
 
 
 def _local(epoch):
+    if type(epoch) not in (int, float) or not math.isfinite(epoch):
+        return None
     try:
         if sys.platform == "win32":
             return _win_clock()(epoch)
         t = time.localtime(epoch)
-        return datetime.datetime(*t[:6])
+        return datetime.datetime(t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, min(t.tm_sec, 59))
     except (OverflowError, OSError, ValueError, TypeError):
         return None
 
@@ -136,8 +140,8 @@ def format_clock(epoch, now=None):
 def format_when(epoch, now=None):
     """When something happened, always with its day: "Today 20:02", "Yesterday 15:46", "7 December 2026, 15:46".
 
-    A chat list read the next morning cannot rely on a bare clock time: "20:02" alone never says whether it was last
-    night or the day before (2026-12-09). Same shape as ``format_clock`` otherwise; "" when it cannot be converted.
+    A chat list read after scrolling past group headings cannot rely on a bare clock time; same shape as
+    ``format_clock`` otherwise, and "" when the timestamp cannot be converted.
     """
     moment, today = _local(epoch), _local(time.time() if now is None else now)
     if moment is None or today is None:
@@ -148,6 +152,7 @@ def format_when(epoch, now=None):
     if days == 1:
         return iface_(YESTERDAY_AT, time=_clock(moment))
     return _date_time(moment)
+
 
 
 def message_time(row, now=None):

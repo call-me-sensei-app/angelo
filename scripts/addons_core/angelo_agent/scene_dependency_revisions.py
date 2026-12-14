@@ -5,7 +5,10 @@
 from . import field_encodings
 from .action_flesh_dependencies import (COLLIDER_KINDS, collider_modifier_problem, collection_membership,
                                         object_collection_pointers, scene_member_ids)
+from .generic_settings import foreign_ids
+from .object_dependencies import object_pointers as rna_object_pointers
 from .refusal_codes import refusal_code
+from .scene_read_fields import KNOWN_CONSTRAINTS
 from .scene_read_values import BudgetExceeded, SceneQueryError, hash_value, label, session_uid, vector
 
 
@@ -130,12 +133,32 @@ def _target_state(reader, target, work, unsupported, mirror_only, collider, clos
     if target.modifiers and bounded_stack:
         row["modifiers"], limits = metadata.modifiers(target, work, textures=scene)
         unsupported.extend(limits)
-    if closure and (target.constraints or (target.pose and any(b.constraints for b in target.pose.bones))):
+    # An armature whose pose-bone constraints are strictly self-contained (e.g. COR helper Copy Rotation / Damped Track
+    # or twist bones referencing only bones on the same armature, with known constraint types and no foreign IDs)
+    # introduces no external nested object dependency; fingerprinting its bone_constraints keeps revision tracking exact.
+    self_armature_constraints = False
+    if target.type == "ARMATURE" and not target.constraints and target.parent is None and target.pose is not None:
+        has_con, all_self = False, True
+        for bone in target.pose.bones:
+            for entry in bone.constraints:
+                has_con = True
+                work.take(items=1)
+                if entry.type not in KNOWN_CONSTRAINTS or foreign_ids(entry):
+                    all_self = False
+                    break
+                if not all(ptr == target for ptr in rna_object_pointers(entry)):
+                    all_self = False
+                    break
+            if not all_self:
+                break
+        self_armature_constraints = has_con and all_self
+    if (closure or self_armature_constraints) and (target.constraints or (target.pose and any(b.constraints for b in target.pose.bones))):
         row["constraints"] = [metadata.constraint(entry, work) for entry in target.constraints]
         row["bone_constraints"] = [[bone.name, [metadata.constraint(entry, work) for entry in bone.constraints]]
                                    for bone in (target.pose.bones if target.pose else ()) if bone.constraints]
     if ((target.modifiers and not (mirror_transform or bounded_stack)) or (not closure and (
-            target.constraints or target.parent or (target.pose and any(b.constraints for b in target.pose.bones))))):
+            target.constraints or target.parent
+            or (not self_armature_constraints and target.pose and any(b.constraints for b in target.pose.bones))))):
         unsupported.append("nested_dependency_configuration")
     if target.mode == "SCULPT":
         unsupported.append("live_sculpt_dependency_requires_exact_sculpt_observation")

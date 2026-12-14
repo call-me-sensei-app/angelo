@@ -18,7 +18,8 @@ objects, one Undo step, the copy removed); nothing of the folder's location reac
   item 2).
 * **Only pictures and models a scene uses** (``SCENE_SUFFIXES``): anything else (a program, a document, a ``.blend``)
   is refused before a byte is read; what the file is, is then judged by its content (``attachment_import.inspect``).
-* Never a worker's chat (it has no folders) nor an outside app's conversation (``external_clients``).
+* Never a worker's chat (it has no folders). In an outside app's conversation, only a folder the person explicitly
+  attached (and C holds a read grant for) is reachable.
 
 The metadata probe and file read run off the UI thread.
 """
@@ -127,6 +128,9 @@ class FolderCopyJob(context_folder.FolderJob):
                     self._complete(removed())
                     return
             data = self.workspace.read_file(relative)
+        except files.policy_deny_read.Denied:
+            self._complete(problem("READ_ONLY", files.policy_deny_read.TOOL_DENIED))
+            return
         except (OSError, ValueError):
             self._complete(problem("VALIDATION", UNAVAILABLE))
             return
@@ -194,6 +198,8 @@ class FolderBinding:
             return None
         folder = self.store.readable(self.chat, self.folder_id)
         if folder is not None and self.holds():
+            if files.policy_deny_read.denies(folder):
+                raise files.policy_deny_read.Denied(files.policy_deny_read.TOOL_DENIED)
             return folders._workspace(controller, folder, self.folder_id, chat=self.chat)
         return None
 
@@ -292,7 +298,8 @@ class FolderAdmission:
                     if self.error is not None:
                         return
             if self.binding is None:
-                self.error = problem("VALIDATION", self.selection_error or CHANGED)
+                code = "READ_ONLY" if self.selection_error == files.policy_deny_read.TOOL_DENIED else "VALIDATION"
+                self.error = problem(code, self.selection_error or CHANGED)
                 return
             reader = self.binding.reader(self.host)
             if reader is None:
@@ -303,6 +310,8 @@ class FolderAdmission:
                 if self.error is not None or self.settled:
                     return
             reader.check_file(self.binding.relative)
+        except files.policy_deny_read.Denied:
+            self.error = problem("READ_ONLY", files.policy_deny_read.TOOL_DENIED)
         except (OSError, ValueError):
             self.error = problem("VALIDATION", UNAVAILABLE)
         except Exception:

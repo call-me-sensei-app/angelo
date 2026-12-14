@@ -196,6 +196,12 @@ class Instance : public DrawEngine {
   /** Debug mode from debug value. */
   eDebugMode debug_mode = eDebugMode::DEBUG_NONE;
 
+  /** Wave 2 retained-sync tracking flags (populated during full sync). */
+  bool has_alpha_blend_objects_ = false;
+  bool has_any_object_motion_ = false;
+  bool has_non_mesh_objects_ = false;
+  bool sync_shaders_ready_ = false;
+
  public:
   Instance()
       : shaders(*ShaderModule::module_get()),
@@ -256,6 +262,13 @@ class Instance : public DrawEngine {
   void begin_sync() final;
   void object_sync(ObjectRef &ob_ref, Manager &manager) final;
   void end_sync() final;
+
+  bool can_retain_sync(bool camera_changed) const final;
+  bool can_delta_sync_transforms(Span<Object *> moved_objects,
+                                 bool camera_changed,
+                                 bool &r_needs_prev_bounds) const final;
+  void retained_sync_view(Manager &manager) final;
+  void delta_sync_transforms(Span<Object *> moved_objects, Manager &manager) final;
 
   bool is_loaded(ShaderGroups groups) const
   {

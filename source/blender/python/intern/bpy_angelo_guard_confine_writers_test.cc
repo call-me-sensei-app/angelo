@@ -30,12 +30,16 @@
 #include "BKE_path_templates.hh"
 
 #include "DNA_ID.h"
+#include "DNA_dynamicpaint_types.h"
 #include "DNA_fluid_types.h"
 #include "DNA_image_types.h"
 #include "DNA_modifier_types.h"
 #include "DNA_node_types.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
+#include "DNA_sequence_types.h"
+
+#include "SEQ_sequencer.hh"
 
 #include "RNA_access.hh"
 #include "RNA_define.hh"
@@ -48,6 +52,7 @@
 #include "bpy_angelo_guard_confine_test_names.hh"
 #include "bpy_angelo_guard_confine_vouches.hh"
 #include "bpy_angelo_guard_confine_writable_intern.hh"
+#include "bpy_angelo_guard_confine_write_roots.hh"
 
 namespace blender::angelo_guard::tests {
 
@@ -540,6 +545,7 @@ TEST_F(ConfinementWritersTest, RealClassifierWithholdsReselectWhenRetryCannotAut
     bool any_region;
     ~RestoreGuard()
     {
+      publish_write_roots("", {});
       vouches::forget_scope(vouches::Scope::Session);
       vouches::forget_scope(vouches::Scope::Typed);
       writable::any_region.store(any_region, std::memory_order_relaxed);
@@ -604,8 +610,10 @@ TEST_F(ConfinementWritersTest, RealClassifierWithholdsReselectWhenRetryCannotAut
   EXPECT_STREQ(refusal_for(via_linked_dir.c_str(), inputs, nullptr, &linked_root_derived), WRITE);
 #endif
 
-  /* 6. Non-creating folder check refuses an unanchored missing folder without creating it, AND
-   * permits an eligible missing folder under an accepted anchor while leaving it absent on disk. */
+  /* 6. Under S1 write-roots confinement, non-creating and writer folder checks both refuse a missing
+   * folder outside published write roots (and a lone file vouch does not bypass write-roots), AND
+   * permit a missing folder below an authorized write root while leaving it absent on disk until the
+   * writer itself creates it. */
   const std::string non_existent_dir = outside_dir + "/should-not-exist";
   EXPECT_NE(refusal_folder_check(non_existent_dir.c_str(), inputs, nullptr, &valid_derived),
             nullptr);
@@ -619,13 +627,18 @@ TEST_F(ConfinementWritersTest, RealClassifierWithholdsReselectWhenRetryCannotAut
                            ""));
   const std::string eligible_parent = outside_dir + "/eligible-missing";
   const std::string eligible_missing = eligible_parent + "/nested";
+  EXPECT_NE(refusal_folder_check(eligible_missing.c_str(), inputs, nullptr, &valid_derived),
+            nullptr);
+  EXPECT_FALSE(BLI_exists(eligible_parent.c_str()));
+
+  publish_write_roots(
+      "", {{WriteRootKind::Grant, outside_dir, true, folder_identity(outside_dir)}});
   EXPECT_EQ(refusal_folder_check(eligible_missing.c_str(), inputs, nullptr, &valid_derived),
             nullptr);
   EXPECT_FALSE(BLI_exists(eligible_parent.c_str()));
   EXPECT_FALSE(BLI_exists(eligible_missing.c_str()));
-  /* Control: the creating folder check permits and creates the same missing folder. */
   EXPECT_EQ(refusal_folder(eligible_missing.c_str(), inputs, nullptr, &valid_derived), nullptr);
-  EXPECT_TRUE(BLI_exists(eligible_missing.c_str()));
+  EXPECT_FALSE(BLI_exists(eligible_missing.c_str()));
 }
 
 TEST_F(ConfinementWritersTest, NewArtistPathConfirmedOverOriginOrRefinement)
@@ -662,6 +675,7 @@ TEST_F(ConfinementWritersTest, NewArtistPathConfirmedOverOriginOrRefinement)
     bool any_region;
     ~RestoreGuard()
     {
+      publish_write_roots("", {});
       vouches::forget_scope(vouches::Scope::Session);
       vouches::forget_scope(vouches::Scope::Typed);
       writable::any_region.store(any_region, std::memory_order_relaxed);
@@ -1121,6 +1135,119 @@ TEST_F(ConfinementWritersTest, NewArtistPathConfirmedOverOriginOrRefinement)
   EXPECT_STREQ(
       refusal_for(delivery_file.c_str(), Span<Input>(shared_inner_inputs, 1), nullptr, &delivery_derived),
       WRITE);
+}
+
+TEST_F(ConfinementWritersTest, bake_settings_and_dynamic_paint_agent_values_are_unconfirmable)
+{
+  /* OP1-24: Agent-chosen BakeSettings.filepath and DynamicPaintSurface.image_output_path are
+   * never confirmable via typed vouch or operator confirmation until person changes them. */
+  const std::string outside_dir = root_ + "/op1_24_outside";
+  ASSERT_TRUE(BLI_dir_create_recursive(outside_dir.c_str()));
+  const std::string outside_bake = outside_dir + "/bake.png";
+  const std::string outside_dp = outside_dir + "/dp_0001.png";
+
+  const bool prev_any_region = writable::any_region.exchange(true, std::memory_order_relaxed);
+  writers_install();
+  struct RestoreGuard {
+    const Gate *gate;
+    bool any_region;
+    ~RestoreGuard()
+    {
+      publish_write_roots("", {});
+      vouches::forget_scope(vouches::Scope::Session);
+      vouches::forget_scope(vouches::Scope::Typed);
+      writable::any_region.store(any_region, std::memory_order_relaxed);
+      gate_set(gate);
+    }
+  } restore{&test_gate, prev_any_region};
+
+  const OwnJob person_job;
+
+  Scene scene{};
+  STRNCPY(scene.id.name, "SCBakeUnconfirm");
+  scene.id.session_uid = 0xffff1024;
+  STRNCPY(scene.r.bake.filepath, outside_bake.c_str());
+  {
+    PointerRNA ptr(&scene.id, RNA_BakeSettings, &scene.r.bake);
+    const RunChat run(chat_handle(chat_a));
+    void *edit = script_property_edit_begin(ptr, "filepath", PropertyEditKind::Store);
+    ASSERT_NE(edit, nullptr);
+    script_property_edit_end(edit, ptr, true);
+  }
+  const Input bake_inputs[] = {
+      {InputKind::Location, &scene.id, &scene.r.bake, Property::BakeSettings_filepath}};
+  const DerivedPath bake_derived{outside_bake.c_str(), outside_bake, true};
+  EXPECT_STREQ(refusal_for(outside_bake.c_str(), Span<Input>(bake_inputs, 1), nullptr, &bake_derived),
+               WRITE);
+
+  Object ob{};
+  STRNCPY(ob.id.name, "OBDynPaintUnconfirm");
+  ob.id.session_uid = 0xffff1025;
+  DynamicPaintModifierData dpmd{};
+  dpmd.modifier.type = eModifierType_DynamicPaint;
+  STRNCPY(dpmd.modifier.name, "DynamicPaint");
+  dpmd.modifier.persistent_uid = 77;
+  DynamicPaintCanvasSettings canvas{};
+  canvas.pmd = &dpmd;
+  DynamicPaintSurface surface{};
+  STRNCPY(surface.name, "Surface");
+  STRNCPY(surface.image_output_path, outside_dir.c_str());
+  surface.canvas = &canvas;
+  BLI_addtail(&canvas.surfaces, &surface);
+  dpmd.canvas = &canvas;
+  BLI_addtail(&ob.modifiers, &dpmd.modifier);
+  {
+    PointerRNA ptr(&ob.id, RNA_DynamicPaintSurface, &surface);
+    const RunChat run(chat_handle(chat_a));
+    void *edit = script_property_edit_begin(ptr, "image_output_path", PropertyEditKind::Store);
+    ASSERT_NE(edit, nullptr);
+    script_property_edit_end(edit, ptr, true);
+  }
+  const Input dp_inputs[] = {
+      {InputKind::Location, &ob.id, &surface, Property::DynamicPaintSurface_image_output_path}};
+  const DerivedPath dp_derived{outside_dir.c_str(), outside_dir, true};
+  EXPECT_STREQ(refusal_for(outside_dp.c_str(), Span<Input>(dp_inputs, 1), nullptr, &dp_derived),
+               WRITE);
+}
+
+TEST_F(ConfinementWritersTest, native_strip_provenance_steers_writer_setter)
+{
+  /* OP1-08: Native C strip path setters record per-strip provenance without properties_set;
+   * BPY_angelo_guard_script_setter must consult per-strip provenance for strip/proxy inputs. */
+  Scene scene{};
+  STRNCPY(scene.id.name, "SCStripSetter");
+  scene.id.session_uid = 0xffff1026;
+  Editing ed{};
+  scene.ed = &ed;
+
+  Strip strip{};
+  StripData data{};
+  StripProxy proxy{};
+  seq::StripRuntime runtime{};
+  runtime.session_uid.uid_ = 0x55AA1008ULL;
+  data.proxy = &proxy;
+  strip.type = STRIP_TYPE_IMAGE;
+  strip.data = &data;
+  strip.runtime = &runtime;
+  BLI_addtail(&ed.seqbase, &strip);
+
+  const Input strip_input{InputKind::Location, &scene.id, &strip, Property::ImageStrip_directory};
+  const Input proxy_input{InputKind::Location, &scene.id, &proxy, Property::StripProxy_directory};
+
+  EXPECT_EQ(BPY_angelo_guard_script_setter(&scene.id, strip_input, nullptr), NOT_STEERED);
+  EXPECT_EQ(BPY_angelo_guard_script_setter(&scene.id, proxy_input, nullptr), NOT_STEERED);
+
+  strip_provenance_set(runtime.session_uid.hash(), "directory", true);
+  EXPECT_EQ(BPY_angelo_guard_script_setter(&scene.id, strip_input, nullptr), 0);
+  EXPECT_EQ(BPY_angelo_guard_script_setter(&scene.id, proxy_input, nullptr), NOT_STEERED);
+
+  strip_provenance_set(runtime.session_uid.hash(), "proxy.directory", true);
+  EXPECT_EQ(BPY_angelo_guard_script_setter(&scene.id, proxy_input, nullptr), 0);
+
+  strip_provenance_set(runtime.session_uid.hash(), "directory", false);
+  strip_provenance_set(runtime.session_uid.hash(), "proxy.directory", false);
+  EXPECT_EQ(BPY_angelo_guard_script_setter(&scene.id, strip_input, nullptr), NOT_STEERED);
+  EXPECT_EQ(BPY_angelo_guard_script_setter(&scene.id, proxy_input, nullptr), NOT_STEERED);
 }
 
 }  // namespace blender::angelo_guard::tests
